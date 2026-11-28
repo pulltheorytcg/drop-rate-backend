@@ -73,7 +73,15 @@ function fixture({account='a',server=new Map(),device=[],products,saveOverride}=
     :{items:[{...card,name:'Ash Blossom'}],has_more:false,catalogue_scope:'R2_FIRST_SYSTEM'})});
   await f.browser.open();await f.submit('Ash Blossom');await new Promise(r=>setTimeout(r,5));await tick();
   const request=new URL(f.lastProduct().url,'https://test').searchParams;
-  assert.equal(request.get('system_code'),'YUGIOH');assert.equal(request.get('q'),'Ash Blossom');f.finish();groups++;
+  assert.equal(request.get('system_code'),'YUGIOH');assert.equal(request.get('q'),'Ash Blossom');
+  // Leaving the game with the same search must not bounce back into it.
+  f.browser.filters.system_code='';await f.browser.load();await new Promise(r=>setTimeout(r,5));await tick();
+  assert.equal(new URL(f.lastProduct().url,'https://test').searchParams.get('system_code'),null);
+  assert.ok(f.browser.find('.dr-browse-r2-scope'),'offers the catalogue instead');
+  // A new search text may auto-open again.
+  await f.submit('Ash Blossom & Joyous');await new Promise(r=>setTimeout(r,5));await tick();
+  assert.equal(new URL(f.lastProduct().url,'https://test').searchParams.get('system_code'),'YUGIOH');
+  f.finish();groups++;
  }
  {
   const f=fixture();await f.browser.open();await f.submit('Pikachu');
