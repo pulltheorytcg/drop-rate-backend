@@ -38,6 +38,7 @@ from .shopify_completeness import (
 )
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
 from .shopify_copy_groups import sync_shopify_copy_group_metadata
+from .shopify_pool_join import join_existing_raw_pool
 
 
 logger = logging.getLogger(__name__)
@@ -2653,6 +2654,46 @@ async def publish_inventory_to_shopify(
                 status_code=500,
                 detail="Shopify draft link was not persisted",
             )
+
+        if not test_mode:
+            joined = await join_existing_raw_pool(
+                connection,
+                shopify,
+                settings=settings,
+                item=item,
+                inventory_id=inventory_id,
+                owner_id=owner_id,
+                actor_user_id=actor_user_id,
+                automation_event_id=automation_event_id,
+                request_id=request_id,
+                draft_product_id=product_id,
+                draft_inventory_item_id=inventory_item_id,
+            )
+            if joined is not None:
+                try:
+                    joined["copy_group_sync"] = await sync_shopify_copy_group_metadata(
+                        connection,
+                        shopify,
+                        catalogue_id=item["catalogue_id"],
+                    )
+                except (ShopifyApiError, ValueError, RuntimeError) as exc:
+                    logger.exception(
+                        "Shopify copy-group metadata sync failed for catalogue %s",
+                        item["catalogue_id"],
+                    )
+                    joined["copy_group_sync"] = {
+                        "status": "ERROR",
+                        "catalogue_id": str(item["catalogue_id"]),
+                        "detail": type(exc).__name__,
+                    }
+                joined["inventory"] = {
+                    "id": item["id"],
+                    "inventory_code": item["inventory_code"],
+                    "name": item["name"],
+                    "store_price_minor": item["store_price_minor"],
+                }
+                joined["remote_verification"] = {"draft": draft_verification}
+                return jsonable_encoder(joined)
 
         await shopify.set_product_status(product_id=product_id, status="ACTIVE")
         await shopify.publish_product(

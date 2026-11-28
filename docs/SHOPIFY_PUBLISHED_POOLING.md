@@ -80,6 +80,19 @@ silently becoming sellable again.
 - audit event for every physical link migration;
 - no mutation of SOLD/ARCHIVED historical links.
 
+## New copies join at publication (28 November 2026)
+
+Phase B cleans up duplicates after they are live. `backend/app/shopify_pool_join.py`
+prevents them: when a newly approved raw copy matches exactly one live offer (same
+card, language, condition, Store Price, location and publication), its own product
+stays unpublished and is archived at quantity 0, the live offer gains one unit by
+compare-and-set and becomes pooled if it was a single copy, and
+`tcg.join_shopify_raw_pool_member` repoints the links with audit. Unlike Phase B it
+accepts automation-published members and an automation actor. It is gated by
+`TCG_SHOPIFY_JOIN_EXISTING_POOL_ENABLED` (default off) and requires migration
+`20261128200000_shopify_raw_pool_join_member.sql`. Copies already split across
+several products are left to Phase B.
+
 ## Production launch finding — 30 September 2026
 
 Brand Redesign checkout testing exposed that Uta OP13-023 still had sellable copies split
