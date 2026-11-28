@@ -609,6 +609,25 @@ def test_invalid_mcm_ids_quarantined_without_removing_canonical_cards(value):
     assert all("cardmarket_product_id" not in row["details"] for row in result.records)
 
 
+def test_scryfall_id_kept_as_image_locator_only_when_canonical():
+    good = "0000579f-7b35-4ed3-b44c-db2a538066fe"
+    result = parse(payload([card(identifiers={"scryfallId": good})]))
+    assert all(row["details"]["scryfall_id"] == good for row in result.records)
+    for bad in ("ignored", "0000579F-7B35-4ED3-B44C-DB2A538066FE", "00000000-0000-0000-0000-000000000000", 7):
+        result = parse(payload([card(identifiers={"scryfallId": bad})]))
+        assert len(result.records) == 2 and all("scryfall_id" not in row["details"] for row in result.records)
+
+
+def test_scryfall_image_url_is_exact_printing_and_magic_only():
+    from app.r2_first_service import scryfall_image
+    good = "0000579f-7b35-4ed3-b44c-db2a538066fe"
+    magic = {"provider": "mtgjson", "system_code": "MAGIC_THE_GATHERING", "details": {"scryfall_id": good}}
+    assert scryfall_image(magic) == f"https://cards.scryfall.io/normal/front/0/0/{good}.jpg"
+    assert scryfall_image({**magic, "system_code": "YUGIOH"}) is None
+    assert scryfall_image({**magic, "details": {"scryfall_id": "../../x"}}) is None
+    assert scryfall_image({**magic, "details": {}}) is None
+
+
 def test_no_mcm_id_does_not_infer_from_name_or_cross_provider_id():
     result = parse(payload([card(identifiers={"scryfallId":"123456", "tcgplayerProductId":123456})]))
     assert all("cardmarket_product_id" not in row["details"] for row in result.records)

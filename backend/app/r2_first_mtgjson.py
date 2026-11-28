@@ -46,7 +46,7 @@ from .r2_first_sources import (
 DOWNLOAD_URL = "https://mtgjson.com/api/v5/AllPrintings.json.xz"
 CHECKSUM_URL = DOWNLOAD_URL + ".sha256"
 PERMISSION_REF = "https://mtgjson.com/license/"
-SOURCE_REVISION = "all-printings-v5-metadata-v2-mcm-id"
+SOURCE_REVISION = "all-printings-v5-metadata-v3-scryfall-id"
 PROVIDER = "mtgjson"
 SYSTEM_CODE = "MAGIC_THE_GATHERING"
 SOURCE_DETAILS = {
@@ -334,9 +334,21 @@ def _selected_card(card: dict, set_code: str) -> dict | None:
     release = card.get("originalReleaseDate")
     if release is not None:
         release = _date(release, "printing release date")
+    # identifiers.scryfallId names this exact printing on Scryfall (owner
+    # decision 28 Nov 2026: show Scryfall card images for the Magic catalogue).
+    # Only a canonical non-nil UUID is kept; anything else means no image.
+    scryfall_id = None
+    raw_scryfall = card.get("scryfallId")
+    if isinstance(raw_scryfall, str):
+        try:
+            parsed = UUID(raw_scryfall)
+            if str(parsed) == raw_scryfall and parsed.int:
+                scryfall_id = raw_scryfall
+        except ValueError:
+            pass
     return {"uuid": native_id, "name": name, "number": number,
             "rarity": rarity, "finishes": sorted(finishes), "release_date": release,
-            "cardmarket_product_id": mcm_id}
+            "cardmarket_product_id": mcm_id, "scryfall_id": scryfall_id}
 
 
 def _json(value) -> bytes:
@@ -445,6 +457,8 @@ def parse_mtgjson(source: BinaryIO, *, deadline: float | None = None,
                                     # check the exact finish and set/edition.
                                     if item["cardmarket_product_id"] is not None:
                                         row["details"]["cardmarket_product_id"] = item["cardmarket_product_id"]
+                                    if item.get("scryfall_id"):
+                                        row["details"]["scryfall_id"] = item["scryfall_id"]
                                     count = len(records) + 1
                                     if count > codec.MAX_ROWS:
                                         raise SourceError("MTGJSON exceeds catalogue row bound; no truncation")
@@ -498,6 +512,9 @@ def parse_mtgjson(source: BinaryIO, *, deadline: float | None = None,
                         if event not in {"string", "number", "null", "boolean"}:
                             raise SourceError("Malformed MTGJSON Cardmarket ID structure")
                         card["mcmId"] = value
+                    elif field == "identifiers.scryfallId":
+                        # Image locator only; a malformed value just means no image.
+                        card["scryfallId"] = value if event == "string" else None
                     elif field in _CARD_ARRAYS:
                         if event == "start_array":
                             card[field] = []

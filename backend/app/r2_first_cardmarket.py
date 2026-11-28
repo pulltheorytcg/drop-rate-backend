@@ -272,6 +272,7 @@ async def refresh_r2_first_guides(pool, actor, fx, *, snapshots=None, http_clien
 
 
 RETRY_AFTER = timedelta(hours=6)
+REPUBLISH_RETRY = timedelta(minutes=30)
 FRESH_FOR = timedelta(hours=20)
 _last_attempt: datetime | None = None
 
@@ -289,7 +290,7 @@ async def scheduled_pass(pool, actor, *, now=None, fx=None):
     from .db import user_connection
 
     now = now or datetime.now(timezone.utc)
-    if not r2_first_service.enabled() or (_last_attempt and now - _last_attempt < RETRY_AFTER):
+    if not r2_first_service.enabled() or (_last_attempt and now - _last_attempt < REPUBLISH_RETRY):
         return None
     async with user_connection(pool, actor, "r2-first-cardmarket-" + str(uuid4()),
                                readonly_snapshot=True) as connection:
@@ -297,8 +298,18 @@ async def scheduled_pass(pool, actor, *, now=None, fx=None):
         if not await _ready(connection):
             return None
         latest = await connection.fetchval("select max(checked_at) from tcg.r2_first_cardmarket_guides")
-    if latest is not None and latest > now - FRESH_FOR:
-        return None
+        stored = {(row["system_code"], row["source_manifest_sha256"]) for row in await connection.fetch(
+            "select distinct system_code,source_manifest_sha256 from tcg.r2_first_cardmarket_guides")}
+        active = {(p["system_code"], p["manifest_sha256"]) for p in await r2_first_service.sources(connection)
+                  if p["system_code"] in GAMES}
+    # A republished catalogue has new keys/generation: its guides are hidden
+    # until relinked, so relink soon instead of waiting for tomorrow's file.
+    priced_systems = {system for system, _ in stored}
+    republished = not {pair for pair in active if pair[0] in priced_systems} <= stored
+    if not republished:
+        if (_last_attempt and now - _last_attempt < RETRY_AFTER) or (
+                latest is not None and latest > now - FRESH_FOR):
+            return None
     _last_attempt = now
     if fx is None:
         from .fx import EcbHistoricalFxProvider

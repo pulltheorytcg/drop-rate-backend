@@ -56,6 +56,8 @@ DETAIL_FIELDS = frozenset({
     "manufacturer_sku", "barcode_gtin", "box_number",
     # Source identity only, never a market price or ownership signal.
     "cardmarket_product_id",
+    # Scryfall printing UUID: the Magic catalogue image locator only.
+    "scryfall_id",
 })
 MANIFEST_FIELDS = frozenset({
     "schema", "provider", "system_code", "language", "source_url",

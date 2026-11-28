@@ -145,17 +145,26 @@ def test_scheduled_pass_runs_once_per_window(monkeypatch):
 
     now = datetime(2026, 11, 28, 6, tzinfo=timezone.utc)
     latest = {"value": now - timedelta(hours=2)}
+    manifests = {"active": "a" * 64, "stored": "a" * 64}
     calls = []
 
     class Ctx:
         async def __aenter__(self):
-            return SimpleNamespace(fetchval=self.fetchval)
+            return SimpleNamespace(fetchval=self.fetchval, fetch=self.fetch)
 
         async def __aexit__(self, *exc):
             return False
 
         async def fetchval(self, query, *args):
             return True if "to_regclass" in query else latest["value"]
+
+        async def fetch(self, query, *args):
+            return [{"system_code": "MAGIC_THE_GATHERING", "source_manifest_sha256": manifests["stored"]}]
+
+    async def sources(connection):
+        return [{"system_code": "MAGIC_THE_GATHERING", "manifest_sha256": manifests["active"]},
+                {"system_code": "SPORTS_CARDS", "manifest_sha256": "c" * 64}]
+    monkeypatch.setattr(r2_first_service, "sources", sources)
 
     async def admin(connection):
         return None
@@ -175,6 +184,12 @@ def test_scheduled_pass_runs_once_per_window(monkeypatch):
     asyncio.run(cm.scheduled_pass(None, "actor", now=now, fx=fx()))
     asyncio.run(cm.scheduled_pass(None, "actor", now=now + timedelta(hours=1), fx=fx()))
     assert calls == [now]  # second call is inside the six-hour retry window
+    # A republished Magic catalogue is relinked within 30 minutes, not tomorrow.
+    latest["value"] = now + timedelta(minutes=5)
+    manifests["active"] = "b" * 64
+    asyncio.run(cm.scheduled_pass(None, "actor", now=now + timedelta(minutes=20), fx=fx()))
+    asyncio.run(cm.scheduled_pass(None, "actor", now=now + timedelta(minutes=40), fx=fx()))
+    assert calls == [now, now + timedelta(minutes=40)]
 
 
 def test_migration_keeps_rls_and_display_only_scope():
