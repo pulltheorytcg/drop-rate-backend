@@ -403,6 +403,49 @@ async def test_final_remote_verification_failure_forces_product_back_to_draft(
 
 
 @pytest.mark.asyncio
+async def test_copy_that_joins_a_live_offer_is_never_activated_alone(monkeypatch) -> None:
+    _patch_launch(monkeypatch)
+    seen = {}
+
+    async def joined(connection, shopify, **kwargs):
+        seen.update(kwargs)
+        return {"status": "PUBLISHED_TO_POOL", "link": {"sync_state": "PUBLISHED"},
+                "pool": {"quantity": 2}}
+
+    monkeypatch.setattr(pipeline, "join_existing_raw_pool", joined)
+    client = FakeShopify()
+    connection = FakeConnection(_context())
+
+    result = await _publish(connection, client)
+
+    assert result["status"] == "PUBLISHED_TO_POOL"
+    assert result["inventory"]["inventory_code"] == "INV-PKM-000001"
+    assert seen["draft_product_id"] == "gid://shopify/Product/10"
+    assert seen["draft_inventory_item_id"] == "gid://shopify/InventoryItem/30"
+    assert seen["automation_event_id"] == EVENT_ID
+    assert client.statuses == []
+    assert "publish" not in client.calls
+    assert not any("mark_shopify_inventory_published" in call for call in connection.calls)
+    assert any("pg_advisory_unlock" in call for call in connection.calls)
+
+
+@pytest.mark.asyncio
+async def test_no_join_target_keeps_single_copy_publication(monkeypatch) -> None:
+    _patch_launch(monkeypatch)
+
+    async def no_target(connection, shopify, **kwargs):
+        return None
+
+    monkeypatch.setattr(pipeline, "join_existing_raw_pool", no_target)
+    client = FakeShopify()
+
+    result = await _publish(FakeConnection(_context()), client)
+
+    assert result["status"] == "PUBLISHED"
+    assert client.statuses == ["ACTIVE"]
+
+
+@pytest.mark.asyncio
 async def test_database_finalize_conflict_forces_remote_product_back_to_draft(
     monkeypatch,
 ) -> None:

@@ -152,6 +152,7 @@ class Settings:
     ebay_notification_verification_token: str | None = None
     ebay_shared_store_owner_id: str | None = None
     shopify_seller_sync_enabled: bool = False
+    shopify_join_existing_pool_enabled: bool = False
     ebay_seller_sync_enabled: bool = False
     ebay_publish_enabled: bool = False
     ebay_price_markup_bps: int = 0
@@ -296,6 +297,9 @@ class Settings:
             ),
             ebay_shared_store_owner_id=_optional("TCG_EBAY_SHARED_STORE_OWNER_ID"),
             shopify_seller_sync_enabled=_boolean("TCG_SHOPIFY_SELLER_SYNC_ENABLED", False),
+            shopify_join_existing_pool_enabled=_boolean(
+                "TCG_SHOPIFY_JOIN_EXISTING_POOL_ENABLED", False
+            ),
             ebay_seller_sync_enabled=_boolean("TCG_EBAY_SELLER_SYNC_ENABLED", False),
             ebay_publish_enabled=_boolean("TCG_EBAY_PUBLISH_ENABLED", False),
             ebay_price_markup_bps=_bounded_int(

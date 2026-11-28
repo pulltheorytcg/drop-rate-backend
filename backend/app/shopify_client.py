@@ -1260,7 +1260,15 @@ class ShopifyAdminClient:
         location_id: str,
         quantity: int,
         idempotency_key: str,
+        change_from_quantity: int | None = None,
     ) -> None:
+        """Set available stock.
+
+        ``change_from_quantity`` makes the write compare-and-set: Shopify
+        rejects it if available stock is no longer that number (for example a
+        checkout reserved a unit in the meantime). ``None`` keeps the legacy
+        unconditional write.
+        """
         data = await self.graphql(
             query="""
             mutation DropRateInventorySet(
@@ -1284,7 +1292,7 @@ class ShopifyAdminClient:
                         "inventoryItemId": inventory_item_id,
                         "locationId": location_id,
                         "quantity": quantity,
-                        "changeFromQuantity": None,
+                        "changeFromQuantity": change_from_quantity,
                     }],
                 },
                 "idempotencyKey": idempotency_key,
