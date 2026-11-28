@@ -156,10 +156,13 @@ def test_scheduled_pass_runs_once_per_window(monkeypatch):
             return False
 
         async def fetchval(self, query, *args):
+            if "source_manifest_sha256" in query:
+                assert "limit 1" in query and "distinct" not in query
+                return manifests["stored"] if args == ("MAGIC_THE_GATHERING",) else None
             return True if "to_regclass" in query else latest["value"]
 
         async def fetch(self, query, *args):
-            return [{"system_code": "MAGIC_THE_GATHERING", "source_manifest_sha256": manifests["stored"]}]
+            raise AssertionError("no full-table read")
 
     async def sources(connection):
         return [{"system_code": "MAGIC_THE_GATHERING", "manifest_sha256": manifests["active"]},
