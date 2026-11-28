@@ -591,6 +591,21 @@ class Snapshot:
         return {"items": [_decode(row[0].encode("utf-8")) for row in found],
                 "total": total, "limit": limit, "offset": offset}
 
+    def iter_rows(self, *, batch=5000):
+        """Every record in index order, in bounded batches (read-only)."""
+        last = 0
+        while True:
+            with self._lock:
+                self._available()
+                found = self._connection.execute(
+                    "select rowid, payload from records where rowid > ? order by rowid limit ?",
+                    (last, batch)).fetchall()
+            if not found:
+                return
+            last = found[-1][0]
+            for _, payload in found:
+                yield _decode(payload.encode("utf-8"))
+
     def get(self, key: str) -> dict | None:
         _require(type(key) is str and _KEY.fullmatch(key), "Invalid catalogue key")
         with self._lock:
