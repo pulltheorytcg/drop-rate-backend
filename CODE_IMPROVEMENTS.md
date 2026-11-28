@@ -217,10 +217,11 @@ Fixes, in order:
 
 - Listing from the app to eBay has been attempted **once** (4 November, one card, £35). eBay rejected it with HTTP 400 and the link has stayed in ERROR since. Nothing has been listed on eBay from the app.
 - App-to-eBay sync is gated by three server settings (seller sync, publish, shared store owner); the app answers "Seller sync to Drop Rate eBay is not enabled yet" while any is off.
-- The 400 error detail was not stored (only `PUBLISH:400`), so the exact eBay complaint is unknown. Common causes: missing item specifics for the trading-card category, fulfilment/return/payment policies, condition values or images.
-- Separately, the `droprate_tcg` eBay account is connected to Shopify through Shopify's Marketplace Connect app, a different route from the app's own eBay listing. Which route is intended needs the owner's answer.
+- **Cause (found in `docs/EBAY_AUDIT_PUBLICATION_FIX_20261104.md`):** the final attempt failed at publish with eBay error 25002 and the hints "missing / account / verification". That is eBay asking for a **seller-account action in Seller Hub** (identity, payments or business verification), not a code bug. An earlier 400 (card name over 65 characters) was already fixed.
+- Only `PUBLISH:400` is stored on the item; eBay's full error goes to the server logs only.
+- The owner confirmed (28 Nov) that "eBay sync" means **listing cards on eBay from the Drop Rate app**. Shopify's Marketplace Connect on `droprate_tcg` is a separate route and stays separate.
 
-Fixes: store eBay's full error response; fix the listing payload against eBay's requirements on a test card; switch the gates on only after one card lists successfully; show the seller the real reason when a listing fails.
+Fixes: the owner clears the Seller Hub verification on the Drop Rate eBay account; store eBay's full error on the item; list one test card; then switch the gates on. See 10.4 for what else eBay listing lacks.
 
 ### 8.5 Filters not working properly (R5) — confirmed
 
@@ -241,6 +242,8 @@ Tested live, read-only:
 
 ## 9. Breakdown: what to fix, in order
 
+*Superseded by section 12, which folds these into the full end-goal plan.*
+
 | # | Task | Fixes | Size |
 |---|---|---|---|
 | 1 | Show "Confirm this card to get its value" on unconfirmed drafts, with one-tap confirm and a labelled catalogue guide meanwhile | R2, drafts | Small |
@@ -252,3 +255,160 @@ Tested live, read-only:
 | 7 | Record printing (base / alt art / manga) on stock so alt arts get values | R2 | Medium |
 | 8 | Images: Pokémon gaps source; decide on Yu-Gi-Oh!/Lorcana images | R3 | Owner decision + medium |
 | 9 | Split background jobs from the web service | Speed, reliability | Large |
+
+## 10. End-goal audit (28 November 2026)
+
+The end goal is one journey: **a seller signs up → adds a card (scan or search) → sees an accurate value → lists it on Shopify and eBay from the app → it sells → the seller is paid.** Each step was reviewed in the code, and the biggest claims were checked against the code and the live database (read-only).
+
+Ratings: **Complete** = works end to end; **Works with gaps** = works, with known holes; **Partial** = some pieces exist but the step cannot finish; **Not built**.
+
+### 10.0 Live usage today
+
+| Measure | Live value |
+|---|---|
+| Seller accounts | 6 (3 have any items) |
+| Items | 621: 507 approved, 107 draft, 3 in inspection, 4 withdrawn |
+| Live on Shopify | 506 listings, all from 2 accounts (the owner's own) |
+| Listed on eBay from the app | 0 (one attempt, 4 Nov, rejected) |
+| Orders ever | 3, all from September, all cancelled or refunded |
+| Money paid to sellers | £0. No payout request has ever been made; Stripe is a test account only |
+
+### 10.1 Step 1: Sign up and accounts — Works with gaps
+
+- **Good:** login (Supabase) is properly checked; roles come from the database, not from the login token; self sign-up needs a verified email; invites, Google/Apple sign-in exist; each seller's data is fenced off by database row security.
+- **Gaps:**
+  - The waitlist form has no rate limit.
+  - Login rate limiting trusts an IP header a client could fake.
+  - The Stripe tables' database rules allow every row; only the Python code keeps sellers apart there.
+  - No test checks seller isolation against a real database.
+
+### 10.2 Step 2: Add a card — Works with gaps (web); phone app is only the website
+
+- **Scan (web):** the full chain exists and is careful (no duplicates, nothing saved without the seller confirming). But it is slow (12–37 s, see 8.1) because the whole AI step runs while the phone waits, and there are **three overlapping scanner programs** in the web code.
+- **Search to add:** works (1–50 copies at once). Condition is optional, graded slabs use a separate path, and photos can only be added after the item is saved. There are four separate search endpoints doing similar jobs.
+- **Phone app:** the Expo app has three screens that **open the website inside the app**. Its native scan/search screens were built as a prototype but are not connected. It has never been tested on a real phone or published to the App Store / Play Store.
+- **Tests:** the matching engine is well tested; several intake tests only check that words appear in the source code rather than calling the endpoints.
+
+### 10.3 Step 3: Value — Works with gaps
+
+- **Matches your rule for standard cards:** eBay asking prices, one price per seller, outliers removed with a median filter (the "9 at £40, 1 at £200 → £40" case gives £40), needs 3 sellers, and must agree with Cardmarket or the Cardmarket guide is used instead. Exchange rates are proper.
+- **Gaps:**
+  - It only applies to **raw Near Mint** cards. Worn cards have no condition adjustment; **graded slabs** need 5 UK sales in 90 days (most will show no value); **sealed** and **comics/manga** use sold data only.
+  - Magic, Yu-Gi-Oh! and Lorcana Cardmarket prices show in the catalogue but **never become a stock value**.
+  - eBay asking data covers about 300 cards a day (eBay limit).
+  - **Two pricing systems run side by side:** the old engine still writes a value onto each item, and one screen (`/pricing/inventory`) reads that old value instead of the new one.
+  - An admin-only Collectr import can **set the selling price automatically from US prices**, which breaks your own rules (store price is never automatic; US prices are never a UK value).
+- The value is never pushed into the listing price by design: the seller (or you) sets the store price.
+
+### 10.4 Step 4a: List on Shopify — engine Complete; seller self-serve broken
+
+- **Good:** the publishing engine is the strongest part of the codebase: one item = one listing (SKU = Inventory ID), no duplicates, checks Shopify after each write and rolls back to draft if something is wrong. Price changes sync. Orders come in through verified webhooks.
+- **Confirmed bug:** when a **seller** presses "Check & sync to Shopify", the database refuses unless that person is a Drop Rate admin. A half-made Shopify draft is left behind. Sellers' cards only reach Shopify through the background job, and only after **you approve each card** (sealed items excepted).
+- **Gaps:** after a Shopify sale the product is not archived (it just hits 0 stock); an order for an unlinked product keeps failing and Shopify keeps retrying it.
+
+### 10.5 Step 4b: List on eBay — code mostly there; never worked live
+
+- **Account setup blocker:** eBay asked for a Seller Hub verification on the Drop Rate eBay account (see 8.4). Nothing in code can fix that; you have to clear it in Seller Hub.
+- **Model:** every seller's card goes on **one shared Drop Rate eBay store** (not each seller's own eBay account).
+- **What works in code:** create, publish, check it went live; condition codes for raw NM and graded cards; when a card sells on Shopify the eBay listing is ended (and the reverse).
+- **Not built / gaps:**
+  - **Price changes never reach a live eBay listing.**
+  - Only Near Mint raw cards are allowed.
+  - Some recommended eBay card details are missing (e.g. Graded, Manufacturer).
+  - eBay sales are detected **only by eBay's notification**; if one is missed, nothing re-checks, so the card stays for sale on Shopify (oversell risk).
+  - eBay cancellations and refunds are not handled.
+- All three eBay switches are off.
+
+### 10.6 Step 5: It sells — Works with gaps
+
+- **Good:** a paid Shopify order records the order, the exact item, its owner, the sale and the 10% commission in a ledger that cannot be edited; refunds reverse the commission.
+- **Gaps:**
+  - **Shipping is not built:** label buying, dispatch and tracking are switched off; who physically posts the card (seller or Drop Rate) is not decided in the system.
+  - Shopify shipping money goes to Drop Rate, eBay shipping money goes to the seller (inconsistent).
+  - Fees from Shopify/eBay are entered by hand by the founder.
+
+### 10.7 Step 6: The seller is paid — Not built
+
+Checked in the code and the live database:
+
+1. Every marketplace sale is recorded as **"pending" money**, and **nothing ever turns it into "available"**. So a seller's withdrawable balance from Shopify or eBay sales is always £0.
+2. Approving a payout only creates a "prepared" record. **The app never sends a transfer to Stripe**; only a test script does.
+3. No "paid out" entry is ever written to the ledger, so an approved payout would stay reserved forever.
+4. The payout queue screens probably return nothing for the founder because they skip the database user setting (to confirm).
+5. Stripe live mode and payout execution are switched off; there is one test Stripe account.
+
+### 10.8 Code health
+
+- 306 Python files (~94,000 lines); the biggest are `shopify_pipeline.py` (3,723), `recognition_engine.py` (2,173), `finance.py` (1,903); several JS files over 2,000 lines.
+- 16 `shopify_*` modules, three overlapping scanners, two pricing systems, four search endpoints.
+- About 1,650 lines of Cloudflare D1 "shadow" code that nothing uses, plus 38 tests for it.
+- Migrations in two folders (`migrations/` 5 files, `database/migrations/` 178).
+- 324 docs, and a 2,200-line `BUILD_STATUS.md`.
+- Many tests check that words appear in source files rather than testing behaviour.
+
+### 10.9 Scorecard
+
+| Step | Rating | Blocks the end goal? |
+|---|---|---|
+| 1 Sign up | Works with gaps | No |
+| 2 Add a card (web) | Works with gaps (slow scan) | No, but hurts every seller |
+| 2 Add a card (phone) | Website inside the app; not on app stores | Yes, if the goal is a phone app |
+| 3 Value | Works with gaps (raw NM only) | Partly |
+| 4a Shopify | Engine complete; seller button broken; every card needs your approval | **Yes** for other sellers |
+| 4b eBay | Never worked live; account verification needed; price updates missing | **Yes** |
+| 5 Sale | Records well; shipping not built | **Yes** |
+| 6 Payout | Not built | **Yes** |
+
+**In one line:** the front half (add a card, value it, Shopify engine) is real and mostly good; the back half (eBay live, shipping, getting sellers paid) is not finished, so the journey has never completed once.
+
+## 11. Optimal setup for building with Claude
+
+Keep the Claude desktop app (VS Code optional, see section 7). Add structure in the repository so every session starts from the same plan:
+
+1. **`plans/` folder: one short file per piece of work**, each with: goal in one sentence, what "done" means (a checkable list), current status, next step, decisions needed from the owner. Sessions update it as they go. This replaces long chats as the memory of the project.
+2. **`.claude/skills/`** for repeated routines: `safe-merge`, `migration-gate`, `price-status`, `live-verify` (see section 7).
+3. **Short `CLAUDE.md` files** in `backend/app/`, `backend/app/static/` and `database/` with the rules that bite there.
+4. **`docs/README.md` index** pointing to the ~5 documents that matter; mark the rest as history.
+5. **Agents:** one session per plan file, run one or two at a time, each in its own worktree, each ending in a PR that a separate review checks. Not a swarm: the problem here is finishing, not volume.
+6. **Freeze side projects** (Cloudflare D1 migration work, new catalogues, new games) until the journey completes once.
+7. Later: run tests in WSL2/Linux so local results match CI.
+
+## 12. What to build, in order
+
+**Phase A: make one real sale pay a seller (the critical path).** Goal: one card from a second seller, listed by them, sold on Shopify, posted, and paid out in Stripe test mode, then live.
+
+| # | Task | Why |
+|---|---|---|
+| A1 | Fix the seller "sync to Shopify" button (allow the seller's own approved item through the publisher safely) | Sellers cannot list themselves today |
+| A2 | Decide and build who ships: seller posts it, or Drop Rate does; then labels/dispatch/tracking for that choice | A sale cannot complete without posting |
+| A3 | Release funds: turn "pending" into "available" when the order is delivered/after a hold period, as new ledger entries | Sellers can never be paid today |
+| A4 | Execute payouts: approved payout → Stripe transfer → "paid out" ledger entry → webhook confirms | Payout is not wired |
+| A5 | End-to-end test in Stripe test mode, then switch live with owner approval | Proves the loop |
+
+**Phase B: eBay as the second channel.**
+
+| # | Task |
+|---|---|
+| B1 | Owner clears the Seller Hub verification on the Drop Rate eBay account |
+| B2 | Store eBay's full error; list one test card; switch the gates on |
+| B3 | Push price changes to live eBay listings |
+| B4 | Add an eBay order check every few minutes as a backstop, plus eBay cancellations/refunds |
+
+**Phase C: the seller experience (your reported issues).**
+
+| # | Task |
+|---|---|
+| C1 | Faster scanning (8.1) and remove the two older scanner programs |
+| C2 | "Confirm this card to get its value" on drafts |
+| C3 | Value sort for every game; faster catalogue queries; Collection counts and "Not listed" |
+| C4 | Condition and graded valuation; record printing for alt arts |
+| C5 | Decide: real phone app on the stores, or keep the website (it works on phones) for now |
+
+**Phase D: clean-up (alongside, small pieces).** Retire the old pricing engine and stop the Collectr import setting prices; remove the unused D1 shadow code; merge the duplicate search endpoints; split background jobs from the web service; replace source-text tests with real ones in the areas being changed.
+
+**Conflict to resolve first (eBay route).** Another session on 28 Nov recorded the owner choosing **Shopify Marketplace Connect** for eBay: auto-list ON (new Shopify products go to eBay), order import for linked products only, and at 18:47 UTC it set the app's own eBay flags (`TCG_EBAY_PUBLISH_ENABLED`, `TCG_EBAY_SELLER_SYNC_ENABLED`) to `false` to avoid double listing. In this session the owner said eBay sync means listing from the Drop Rate app. Only one route can be on. If Marketplace Connect stays, Phase B becomes: check Marketplace Connect lists Drop Rate cards correctly, that a sale on eBay reaches the backend (the order → owner → payout chain needs the order), and that existing `droprate_tcg` listings stay separate.
+
+**Owner decisions needed before Phase A:**
+1. Who posts sold cards: the seller, or Drop Rate (consignment)?
+2. When does a seller's money become available: on delivery, or a fixed number of days after the sale?
+3. Should sellers' non-sealed cards still need your approval before listing?
