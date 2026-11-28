@@ -18,6 +18,8 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from statistics import median
 from typing import Any
 
+from .pokemon_japanese_names import english_pokemon_name
+
 
 SOURCE = "EBAY_OFFICIAL_BROWSE"
 METHOD_VERSION = "EBAY_UK_RAW_ASK_V1"
@@ -237,9 +239,12 @@ def _bracket_release_codes(set_name: object) -> set[str]:
 # A Japanese One Piece or Fusion World card carries the same collector number
 # as its English printing. UK sellers title Japanese cards in English
 # ("Sabo OP10-049 Japanese"), so the English printing's name and release title
-# are how such a listing names the card. Pokemon Japanese numbering differs
-# from English and is not covered here.
+# are how such a listing names the card. Japanese Pokemon numbers differ from
+# English, so its English name comes from PokeAPI species names
+# (pokemon_japanese_names) and its release from the set code printed on the
+# card (SV3, S12a, SM7b), which UK sellers write in titles and Set specifics.
 _TWIN_GAMES = frozenset({"ONE_PIECE_CARD_GAME", "DRAGON_BALL_SUPER_FUSION_WORLD"})
+_JAPANESE_POKEMON_SET_CODE = re.compile(r"(?:SV|SM|XY|BW|S)\d{1,2}[A-Za-z]{0,2}")
 _TWIN_LABEL = re.compile(
     r"(?:(?:BOOSTER PACK|EXTRA BOOSTER|PREMIUM BOOSTER|STARTER DECK(?: EX)?)\s*-\s*)?"
     r"(?P<title>.+?)\s*[\[【][^\]】]{2,40}[\]】]", re.I)
@@ -252,8 +257,18 @@ def english_twin(reference: Mapping[str, Any]) -> tuple[str | None, tuple[str, .
     number. The name is used only when all of them agree on one name; a
     release title only when its printed code is the card number's own prefix
     (OP05-119 -> the [OP-05] release, not its reprints in other products).
+    Japanese Pokemon: the translated species name (None for trainers, items,
+    energy and anything not fully known) and its printed modern set code.
     """
-    if reference.get("language") != "Japanese" or reference.get("system_code") not in _TWIN_GAMES:
+    if reference.get("language") != "Japanese":
+        return None, ()
+    if reference.get("system_code") == "POKEMON_TCG":
+        name = english_pokemon_name(reference.get("name"))
+        if not name:
+            return None, ()
+        code = str(reference.get("set_id") or "").strip()
+        return name, ((code,) if _JAPANESE_POKEMON_SET_CODE.fullmatch(code) else ())
+    if reference.get("system_code") not in _TWIN_GAMES:
         return None, ()
     twins = reference.get("english_twins")
     if isinstance(twins, str):
@@ -390,6 +405,10 @@ def _reference_spec(reference: Mapping[str, Any]) -> tuple[dict[str, Any] | None
             set_alternatives += ((english_title,),)
     canonical_text = _text(" ".join(str(reference.get(k) or "") for k in ("name", "finish", "rarity")))
     markers = _variant_markers(canonical_text + " " + _text(set_name))
+    # "リザードンex" carries its mechanic glued to the Japanese name; the English
+    # name ("Charizard ex") states it as a word, so the card is known to be an ex.
+    if english_name:
+        markers |= _variant_markers(_text(english_name))
     markers |= _variant_markers(_text(" ".join(proof)))
     rarity = _text(reference.get("rarity"))
     implied_finish = None

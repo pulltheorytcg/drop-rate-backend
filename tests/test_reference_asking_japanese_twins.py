@@ -128,6 +128,60 @@ def test_every_other_check_still_rejects(row, reason):
     assert _matches(row, sabo(), spec) == reason
 
 
+def charizard(**overrides):
+    data = {
+        "provider": "TCGdex", "system_code": "POKEMON_TCG", "language": "Japanese",
+        "provider_id": "SV3-134", "name": "リザードンex", "card_number": "134/108",
+        "set_id": "SV3", "set_name": "黒炎の支配者", "finish": None, "rarity": "SR",
+        "reference_group_count": 1, "evidence": {},
+    }
+    data.update(overrides)
+    return data
+
+
+def pokemon_listing(i, *, title="Pokemon Charizard ex SR 134/108 SV3 Japanese Near Mint", price="30.00", aspects=None):
+    # Japanese Pokemon records have no stored finish, so the listing must state one (existing rule).
+    row = listing(i, title=title, price=price,
+                  aspects={"Card Number": "134/108", "Game": "Pokémon TCG", "Finish": "Holo", **(aspects or {})})
+    return row
+
+
+def test_japanese_pokemon_gets_its_english_name_and_printed_set_code():
+    assert english_twin(charizard()) == ("Charizard ex", ("SV3",))
+    assert search_query(charizard()) == "Pokemon Charizard ex 134/108"
+    assert english_twin(charizard(name="シロナ")) == (None, ())
+    assert english_twin(charizard(set_id="PCG3")) == ("Charizard ex", ())
+
+
+def test_three_uk_sellers_of_a_japanese_pokemon_card_give_a_price():
+    rows = [pokemon_listing(1, price="28.00"), pokemon_listing(2, price="30.00"), pokemon_listing(3, price="32.00")]
+    result = estimate_reference_asking_price(charizard(), rows, observed_at=NOW, now=NOW)
+    assert result["status"] == "READY", result["rejection_counts"]
+    assert result["estimate_minor"] == 3000
+
+
+@pytest.mark.parametrize("row,reason", [
+    (pokemon_listing(1, title="Pokemon Charizard ex SR 134/108 Japanese"), "SET_MISMATCH"),         # no set code
+    (pokemon_listing(2, title="Pokemon Charizard ex SR 134/108 SV3a Japanese"), "SET_MISMATCH"),    # another set
+    (pokemon_listing(3, title="Pokemon Charizard ex SR 134/108 SV3", aspects={"Language": None}),
+     "LANGUAGE_MISMATCH_OR_UNKNOWN"),                                                            # Japanese not stated
+    (pokemon_listing(4, title="Pokemon Charizard SR 134/108 SV3 Japanese"), "NAME_MISMATCH"),       # not the ex card
+    (pokemon_listing(6, title="Pokemon Charizard ex SR 134/108 SV3 Japanese",
+                     aspects={"Finish": None}), "FINISH_MISMATCH_OR_UNKNOWN"),                    # finish not stated
+    (pokemon_listing(5, title="Pokemon Charizard ex SR 135/108 SV3 Japanese",
+                     aspects={"Card Number": "135/108"}), "CARD_NUMBER_MISMATCH"),
+])
+def test_japanese_pokemon_other_checks_still_reject(row, reason):
+    spec, _ = _reference_spec(charizard())
+    assert _matches(row, charizard(), spec) == reason
+
+
+def test_set_code_in_the_set_specific_is_accepted():
+    spec, _ = _reference_spec(charizard())
+    row = pokemon_listing(1, title="Pokemon Charizard ex SR 134/108 Japanese", aspects={"Set": "SV3: Ruler of the Black Flame"})
+    assert _matches(row, charizard(), spec) is None
+
+
 def test_first_look_selects_english_titled_japanese_listings_for_detail_reads():
     summaries = [{k: v for k, v in listing(i).items() if k != "localizedAspects"} for i in range(1, 4)]
     assert len(item_detail_candidates(sabo(), summaries)) == 3
