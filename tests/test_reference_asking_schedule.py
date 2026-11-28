@@ -102,20 +102,37 @@ def test_catalogue_pool_covers_every_card_of_three_pounds_or_more():
     assert schedule.CATALOGUE_POOL >= 15000
 
 
+@pytest.fixture(autouse=True)
+def fresh_pool_cache():
+    schedule._pool_cache.update(read_at=None, rows=None)
+    yield
+    schedule._pool_cache.update(read_at=None, rows=None)
+
+
 class Connection:
     def __init__(self, *, last_started=None, used_today=0, stock=(), guide=(), busy=(), valid=None,
-                 stock_guides=()):
+                 stock_guides=(), now=NOW):
         self.state = {"last_started": last_started, "used_today": used_today}
         self.stock, self.guide, self.busy, self.valid = list(stock), list(guide), list(busy), valid
         self.stock_guides = list(stock_guides)
+        self.now = now
         self.queries = []
+        self.executed = []
+        self.timeouts = []
+
+    async def execute(self, sql, *args):
+        self.executed.append(sql)
 
     async def fetchrow(self, sql, *args):
         self.queries.append("state")
         assert sql is schedule.STATE_SQL and args == (ACTOR,)
         return self.state
 
-    async def fetch(self, sql, *args):
+    async def fetch(self, sql, *args, timeout=None):
+        if sql is not schedule.STATE_SQL:
+            # Selection reads run with their own longer limit.
+            assert self.executed == [schedule.SELECTION_TIMEOUT_SQL]
+            self.timeouts.append(timeout)
         if sql is schedule.STOCK_SQL:
             self.queries.append("stock"); return self.stock
         if sql is schedule.STOCK_GUIDE_SQL:
@@ -131,7 +148,7 @@ class Connection:
             return self.guide
         if sql is schedule.BUSY_SQL:
             self.queries.append("busy")
-            assert args == (NOW - schedule.ATTEMPT_MEMORY,)
+            assert args == (self.now - schedule.ATTEMPT_MEMORY,)
             return self.busy
         assert sql is schedule.VALID_SQL
         self.queries.append("valid")
@@ -200,6 +217,50 @@ def test_cheap_stock_is_not_asked_about_but_unpriced_and_valuable_stock_is(wired
     run(schedule.scheduled_asking_pass("pool", ACTOR, settings(), now=NOW, client="client",
                                        collect=collector(calls)))
     assert [target[3] for target in calls[0]["reference_keys"]] == ["card-002", "card-003", "card-009"]
+
+
+def test_the_pool_is_read_once_an_hour_and_reused_in_between(wired):
+    guide = [key(9, guide=5000), key(8, guide=4000)]
+    first = Connection(guide=guide)
+    wired(first)
+    calls = []
+    run(schedule.scheduled_asking_pass("pool", ACTOR, settings(), now=NOW, client="client",
+                                       collect=collector(calls)))
+    assert "guide" in first.queries
+    assert set(first.timeouts) == {schedule.SELECTION_TIMEOUT_SECONDS}
+
+    later = NOW + timedelta(minutes=45)
+    # The table would now return nothing, but it is not read again within the hour.
+    second = Connection(guide=[], now=later, busy=[key(9)], valid=guide)
+    wired(second)
+    before = len(calls)
+    run(schedule.scheduled_asking_pass("pool", ACTOR, settings(), now=later, client="client",
+                                       collect=collector(calls)))
+    assert "guide" not in second.queries and len(calls) == before + 1
+    # Busy cards are still left out of the cached pool every pass.
+    assert [target[3] for target in calls[-1]["reference_keys"]] == ["card-008"]
+
+    after_an_hour = NOW + timedelta(minutes=61)
+    third = Connection(guide=[key(7, guide=3000)], now=after_an_hour)
+    wired(third)
+    before = len(calls)
+    run(schedule.scheduled_asking_pass("pool", ACTOR, settings(), now=after_an_hour, client="client",
+                                       collect=collector(calls)))
+    assert "guide" in third.queries and len(calls) == before + 1
+    assert [target[3] for target in calls[-1]["reference_keys"]] == ["card-007"]
+
+
+def test_a_clock_going_backwards_rereads_the_pool(wired):
+    first = Connection(guide=[key(9, guide=5000)])
+    wired(first)
+    run(schedule.scheduled_asking_pass("pool", ACTOR, settings(), now=NOW, client="client",
+                                       collect=collector([])))
+    earlier = NOW - timedelta(minutes=30)
+    second = Connection(guide=[key(9, guide=5000)], now=earlier)
+    wired(second)
+    run(schedule.scheduled_asking_pass("pool", ACTOR, settings(), now=earlier, client="client",
+                                       collect=collector([])))
+    assert "guide" in second.queries
 
 
 def test_no_stock_means_no_stock_guide_read(wired):
