@@ -162,6 +162,11 @@ async def main():
         joined = json.loads(await db.fetchval(join_sql, item_a2, seller_a, user_a, key, sku, SHOP, LOCATION, PUBLICATION, members))
         assert joined["sync_state"] == "PUBLISHED" and joined["allocation_priority"] == 2
 
+        # The helper is a strict yes/no, never NULL.
+        await as_user(None)
+        assert await db.fetchval("select tcg.shopify_publication_user_allowed($1,$2)", seller_a, user_a) is False
+        assert await db.fetchval("select tcg.shopify_publication_user_allowed($1,null)", seller_a) is False
+
         # Grants: only the API role may call the helper.
         assert await db.fetchval(
             "select has_function_privilege('tcg_api','tcg.shopify_publication_user_allowed(uuid,uuid)','execute')")

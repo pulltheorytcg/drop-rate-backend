@@ -24,8 +24,12 @@ stable
 security definer
 set search_path to 'pg_catalog'
 as $function$
-    select p_user_id is not null
+    -- coalesce: a NULL (no signed-in user) must mean "not allowed", never
+    -- "unknown", because callers test it with IF NOT.
+    select coalesce(
+       p_user_id is not null
        and p_owner_id is not null
+       and tcg.current_user_id() is not null
        and p_user_id = tcg.current_user_id()
        and (
            tcg.is_platform_admin()
@@ -37,7 +41,9 @@ as $function$
                  and om.active
                  and om.role in ('OWNER', 'PLATFORM_ADMIN')
            )
-       );
+       ),
+       false
+    );
 $function$;
 
 revoke all on function tcg.shopify_publication_user_allowed(uuid, uuid) from public;
