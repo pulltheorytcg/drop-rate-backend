@@ -169,3 +169,86 @@ What would help more:
    - Optional **hooks**, e.g. run the relevant test file after an edit to `backend/app/*.py`.
 3. **Layered `CLAUDE.md` files.** Keep the root safety contract, and add short ones where rules differ: `backend/app/CLAUDE.md` (pricing rules, "stock never uses reference-only quotes", 15-second statement limit, batch writes), `backend/app/static/CLAUDE.md` (bump `?v=` versions in `main.py`, `owner.html` and tests until a build step exists), `database/CLAUDE.md` (migrations only via the gate).
 4. **A docs index** (`docs/README.md`) so a session reads the five documents that matter instead of searching 329.
+
+## 8. Issues reported by the owner (28 November 2026)
+
+Confirmed goal: sellers add a card in the app (scan or search), get an accurate value, list it on Shopify and eBay from the app, and are paid when it sells. The owner's main focus now is what has been built and to what quality. Reported from using the app:
+
+| # | Reported | Investigation |
+|---|---|---|
+| R1 | Scanning takes forever. | See 8.1 |
+| R2 | Pricing is missing or wrong for some cards. | See 8.2 |
+| R3 | Some images do not show up. | See 8.3 |
+| R4 | eBay does not sync. | See 8.4 |
+| R5 | Filters are not working properly. | See 8.5 |
+
+### 8.1 Scanning takes forever (R1) — confirmed
+
+Evidence from `tcg.recognition_runs` (last 30 days) and each scan's recorded stage timings:
+
+- 53 scans. 27 failed on 29 October and 1 November ("Recognition vision request was rejected"); none have failed since.
+- Every scan that ran took **12–37 seconds**. Not one has ever been confirmed automatically: 20 ended "needs review" and 6 "no match" (including today's).
+- Where the time goes: the AI vision call (`gpt-6.1-sol`) is 11.7 s of today's 11.8 s and 18.2 s of 23.1 s on 15 November. The rest: reference library lookup 4.1 s, everything else under 1 s.
+- Why the AI call is slow: it writes 500–1,100 output tokens of structured answer per scan, with image detail "high", and 0 cached prompt tokens (the fixed instructions are never reused from cache).
+
+Fixes, in order:
+1. Ask the model for a much smaller answer (name, number, set code, language, finish only), lower reasoning effort, and put the fixed instructions first so prompt caching applies.
+2. Use "low" image detail for the first pass; only retry with "high" when the match is unclear.
+3. Try the image-fingerprint match against our own catalogue images first and skip the AI call when it is confident.
+4. Show progress in the app ("Reading card…", "Matching…") instead of a silent wait.
+5. Speed up the 4 s reference-library step.
+
+### 8.2 Pricing missing (R2) — causes found
+
+- **Seller drafts never get a value.** 107 items are drafts, many with the identity not confirmed (for example a seller's Japanese OP14 cards). Valuation needs a confirmed identity, so the Collection shows "Value unavailable" with no hint why. Fix: say "Confirm this card to get its value" with a one-tap confirm, and show the catalogue price as a labelled guide meanwhile.
+- **Japanese One Piece:** 12 reprint/promo copies stay in identity review; OP16 has no Japanese checklist source yet.
+- **Alternate-art stock** cannot use catalogue prices until stock records which printing (base, alt art, manga) the copy is.
+- **eBay asking prices** cover about 300 cards a day (quota); they reject most listings for wrong language, mixed lots or wrong card number, so few cards reach 3 sellers.
+- **Gaps by source:** Naruto 0%, Fusion World Japanese 13%, One Piece Japanese 34–43%, Yu-Gi-Oh! 30% (reprints left unpriced on purpose).
+
+### 8.3 Images not showing (R3) — causes found
+
+- No source image at all: 2,894 Japanese and 581 English Pokémon cards.
+- Yu-Gi-Oh! (45,500), Lorcana (3,500), sports cards and figures show no images by earlier choice; only Magic was switched on (28 Nov).
+- Scryfall images were briefly blocked by the page's security policy for anyone with the page open from before the fix; a reload fixes it.
+- Seller photos load through `/api/v1/inventory/{id}/image`; one 401 then 200 was seen when the login token refreshed, which can leave a blank tile until scrolled again.
+
+### 8.4 eBay does not sync (R4) — confirmed
+
+- Listing from the app to eBay has been attempted **once** (4 November, one card, £35). eBay rejected it with HTTP 400 and the link has stayed in ERROR since. Nothing has been listed on eBay from the app.
+- App-to-eBay sync is gated by three server settings (seller sync, publish, shared store owner); the app answers "Seller sync to Drop Rate eBay is not enabled yet" while any is off.
+- The 400 error detail was not stored (only `PUBLISH:400`), so the exact eBay complaint is unknown. Common causes: missing item specifics for the trading-card category, fulfilment/return/payment policies, condition values or images.
+- Separately, the `droprate_tcg` eBay account is connected to Shopify through Shopify's Marketplace Connect app, a different route from the app's own eBay listing. Which route is intended needs the owner's answer.
+
+Fixes: store eBay's full error response; fix the listing payload against eBay's requirements on a test card; switch the gates on only after one card lists successfully; show the seller the real reason when a listing fails.
+
+### 8.5 Filters not working properly (R5) — confirmed
+
+Tested live, read-only:
+
+- **"Value: high to low" does nothing for Magic, Yu-Gi-Oh! and Lorcana.** The new catalogues ignore value sorting (Magic came back £21.54, £3.57, £0.13, £0.24…).
+- **Slow filters:** Pokémon Japanese sorted by value took 6.8 s; "Items you own" 5.9 s. Across the week the catalogue search takes 0.5 s for half of requests but over 5.8 s for 1 in 10 and 22 s for the slowest 1%.
+- **Search kept jumping back into a game** after leaving it (introduced by #1145; fixed in #1149).
+- **Collection counts disagree:** header "50 products shown · 106 copies" while the list says "96 products".
+- **"Not listed"** in the Collection also returns items labelled "In collection".
+- Collection filters for language, game, graded, sealed and selling status returned matching items.
+
+### 8.6 Other issues found in this sweep
+
+- **Background jobs share the web process** (see I1), so price runs and imports slow the app.
+- **The money loop has barely run:** 3 orders ever, no live payouts, no eBay listings.
+- **107 drafts** across sellers never confirmed or approved; nothing prompts sellers to finish them.
+
+## 9. Breakdown: what to fix, in order
+
+| # | Task | Fixes | Size |
+|---|---|---|---|
+| 1 | Show "Confirm this card to get its value" on unconfirmed drafts, with one-tap confirm and a labelled catalogue guide meanwhile | R2, drafts | Small |
+| 2 | Make scans fast: smaller AI answer, prompt caching, low detail first, fingerprint match first, progress messages | R1 | Medium |
+| 3 | Value sorting for Magic/Yu-Gi-Oh!/Lorcana (sort by the stored Cardmarket guide) | R5 | Medium |
+| 4 | Fix the slow catalogue queries (value sort, "items you own") | R5, speed | Medium |
+| 5 | eBay listing: store full errors, fix the payload on one test card, then enable | R4 | Medium |
+| 6 | Collection count and "Not listed" fixes | R5 | Small |
+| 7 | Record printing (base / alt art / manga) on stock so alt arts get values | R2 | Medium |
+| 8 | Images: Pokémon gaps source; decide on Yu-Gi-Oh!/Lorcana images | R3 | Owner decision + medium |
+| 9 | Split background jobs from the web service | Speed, reliability | Large |
