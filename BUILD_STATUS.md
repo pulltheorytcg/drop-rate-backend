@@ -1,3 +1,12 @@
+## 28 November 2026 — Sellers may publish their own approved items (step 1 of simple scan-to-sell; migration not applied)
+
+- **Owner request (28 Nov):** "the database shouldn't only let admins publish". Scan → Add and sell → Shopify (eBay follows via Marketplace Connect), built in four steps: (1) seller publication permission, (2) simple screens, (3) who posts the card, (4) seller confirmation for cards under £50 with human review above.
+- **Found:** `save_shopify_inventory_draft` and `mark_shopify_inventory_published` (20261010153600, live definition checked) accept a signed-in user only if they are a platform administrator, so the seller route `POST /owner/inventory/{id}/channels/shopify/sync` always fails for a consignor. `join_shopify_raw_pool_member` (20261128200000) required a PLATFORM_ADMIN membership on the item's own owner, which would also refuse a founder publishing a consignor's copy (not reachable today: consignor cards cannot yet be APPROVED).
+- **Change:** migration `20261128210000_seller_publication_owner_actor.sql` adds `tcg.shopify_publication_user_allowed(owner, user)`: the claimed user must equal `tcg.current_user_id()` and be a platform administrator or an active OWNER/PLATFORM_ADMIN member of that exact owner. All three publication functions use it. Item must still be APPROVED + FOR_SALE at the expected version; owner/item match, automation-event path, audit rows, grants and RLS unchanged.
+- **Not changed yet:** who can mark a consignor card APPROVED (steps 3–4), the Shopify seller-sync flags (`TCG_SHOPIFY_SELLER_SYNC_ENABLED`, `TCG_SHOPIFY_PUBLISH_ENABLED`).
+- **Tests:** `tests/seller_publication_actor_postgres.py` on disposable PostgreSQL via `.github/workflows/seller-publication-actor.yml`: own item, another seller's item, spoofed/absent/inactive user, approval still required, admin still allowed, pool join by owner and refusal for another seller, idempotent publish, audit actor, grants.
+- **To go live (owner approval):** merge, then apply through the Supabase migration gate.
+
 ## 28 November 2026 — A new raw-card copy joins the live Shopify offer instead of becoming a duplicate (built, OFF)
 
 - **Why:** every approved copy is published as its own Shopify product. A second copy of the same card, language and condition becomes a second live listing until an operator runs raw pooling, and Phase B refuses automation-published links ("no admin actor"). With Shopify Marketplace Connect auto-listing new Shopify products on eBay (owner decision, 28 Nov), each duplicate would also be listed on eBay.
