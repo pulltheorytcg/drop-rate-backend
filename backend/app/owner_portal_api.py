@@ -173,6 +173,7 @@ def _owner_scan_inventory_payload(row: object, catalogue: object, *, replayed: b
     return {
         "inventory": {
             "id": inventory.get("id"),
+            "version": inventory.get("version"),
             "inventory_code": inventory.get("inventory_code"),
             "catalogue_id": inventory.get("catalogue_id"),
             "status": inventory.get("status"),

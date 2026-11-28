@@ -1,3 +1,22 @@
+## 28 November 2026 — Simple scan-to-sell, steps 2–4 built on branch (plan 15; not merged, owner asked to merge only when everything works)
+
+- **Sell action** (`backend/app/quick_sell.py`): `POST /api/v1/owner/inventory/{id}/sell` saves price/condition/place, approves when allowed and publishes through `publish_inventory_to_shopify`, answering LIVE / QUEUED / CHECKING / SEND_TO_DROP_RATE / BLOCKED with plain reasons. `POST /{id}/stop-selling` reuses the Personal Collection route (takes the card off Shopify and eBay).
+- **Identity rule:** live without a person only if already confirmed, confirmed by the founder, or a seller-confirmed EXACT recognition match of that exact card with no risk flags and Store Price and known values under £50 (owner decision). Everything else waits in INSPECTION.
+- **Who posts it:** seller self-posting gets an owner-scoped `SELLER-DISPATCH` location and, if missing, a RAW_CARD/GRADED_CARD shipping profile copied from Drop Rate's approved packaging standard. "Drop Rate posts it" waits for the founder to confirm arrival, which records an owner-scoped `DROP-RATE-HELD` location.
+- **Founder queue** (`backend/app/seller_checks.py`, platform admin only): list, confirm (identity + approve + publish as the admin), reject (back to the seller's collection with a reason). Decisions stored in `source_record.seller_check`.
+- **Screens:** scan form with prefilled price, who posts it / storage location, **Add and sell** and **Add to collection only**; Sell/Stop on collection rows and tiles; "Seller cards to check" panel for the founder (`owner-quick-sell.js/.css`).
+- **Tests:** `test_quick_sell.py`, `test_quick_sell_endpoint.py`, `test_seller_checks.py`, `tests/ui/owner-quick-sell.cjs`; existing owner page, RBAC and Node UI suites pass locally.
+- **Not done:** seen running against a real app; full CI; owner yes to merge, apply migrations and switch on seller Shopify sync; one live list-and-stop check.
+
+## 28 November 2026 — Sellers may publish their own approved items (step 1 of simple scan-to-sell; migration not applied)
+
+- **Owner request (28 Nov):** "the database shouldn't only let admins publish". Scan → Add and sell → Shopify (eBay follows via Marketplace Connect), built in four steps: (1) seller publication permission, (2) simple screens, (3) who posts the card, (4) seller confirmation for cards under £50 with human review above.
+- **Found:** `save_shopify_inventory_draft` and `mark_shopify_inventory_published` (20261010153600, live definition checked) accept a signed-in user only if they are a platform administrator, so the seller route `POST /owner/inventory/{id}/channels/shopify/sync` always fails for a consignor. `join_shopify_raw_pool_member` (20261128200000) required a PLATFORM_ADMIN membership on the item's own owner, which would also refuse a founder publishing a consignor's copy (not reachable today: consignor cards cannot yet be APPROVED).
+- **Change:** migration `20261128235000_seller_publication_owner_actor.sql` adds `tcg.shopify_publication_user_allowed(owner, user)`: the claimed user must equal `tcg.current_user_id()` and be a platform administrator or an active OWNER/PLATFORM_ADMIN member of that exact owner. All three publication functions use it. Item must still be APPROVED + FOR_SALE at the expected version; owner/item match, automation-event path, audit rows, grants and RLS unchanged.
+- **Not changed yet:** who can mark a consignor card APPROVED (steps 3–4), the Shopify seller-sync flags (`TCG_SHOPIFY_SELLER_SYNC_ENABLED`, `TCG_SHOPIFY_PUBLISH_ENABLED`).
+- **Tests:** `tests/seller_publication_actor_postgres.py` on disposable PostgreSQL via `.github/workflows/seller-publication-actor.yml`: own item, another seller's item, spoofed/absent/inactive user, approval still required, admin still allowed, pool join by owner and refusal for another seller, idempotent publish, audit actor, grants.
+- **To go live (owner approval):** merge, then apply through the Supabase migration gate.
+
 ## 28 November 2026 — A new raw-card copy joins the live Shopify offer instead of becoming a duplicate (built, OFF)
 
 - **Why:** every approved copy is published as its own Shopify product. A second copy of the same card, language and condition becomes a second live listing until an operator runs raw pooling, and Phase B refuses automation-published links ("no admin actor"). With Shopify Marketplace Connect auto-listing new Shopify products on eBay (owner decision, 28 Nov), each duplicate would also be listed on eBay.

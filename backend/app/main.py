@@ -19,6 +19,8 @@ from .seller_channel_sync import router as seller_channel_sync_router
 from .seller_hub_launch import router as seller_hub_launch_router
 from .seller_hub_shopify_sync import run_shopify_waitlist_sync
 from .owner_inventory import router as owner_inventory_router
+from .quick_sell import router as quick_sell_router
+from .seller_checks import router as seller_checks_router
 from .owner_imports import router as owner_csv_imports_router
 from .founder_accounts import router as founder_accounts_router
 from .access_control import require_platform_admin_request, router as access_control_router
@@ -526,6 +528,7 @@ def create_app() -> FastAPI:
     app.include_router(founder_accounts_router)
     app.include_router(seller_channel_sync_router)
     app.include_router(owner_inventory_router)
+    app.include_router(quick_sell_router)
     app.include_router(comic_listing_preparation_router)
     app.include_router(owner_books_router)
     app.include_router(book_recognition_router)
@@ -591,6 +594,7 @@ def create_app() -> FastAPI:
     app.include_router(shopify_readiness_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(purchase_lots_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(storage_locations_router, dependencies=[Depends(require_platform_admin_request)])
+    app.include_router(seller_checks_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(object_storage_router, dependencies=[Depends(require_platform_admin_request)])
     # Independently authenticated by exact signed GitHub OIDC workflow, never browser auth.
     app.include_router(d1_r2_shadow_export_router)
