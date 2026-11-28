@@ -822,7 +822,10 @@ window.DropRateCatalogue = (() => {
         const listingCredit=node("div","book-ebay-credit-slot"),artwork=this.productImage(row,"dr-browse-product-image",listingCredit);
         const open=button("",()=>this.openProduct(row),"dr-browse-product-open");open.dataset.productKey=row.key;open.append(artwork,node("strong","dr-browse-product-title",decode(row.name)));
         open.setAttribute("aria-label","View "+decode(row.name));
-        const meta=[row.rarity,row.card_number].filter(Boolean).join(" · ");
+        // Metadata references can list the same number once per finish
+        // (foil and non-foil priced separately): name the finish.
+        const finish=row.metadata_only?({nonfoil:"Non-foil",foil:"Foil",etched:"Etched foil"})[String(row.finish||"").toLowerCase()]:null;
+        const meta=[row.rarity,row.card_number,finish].filter(Boolean).join(" · ");
         open.append(node("small","",decode(row.set_name)),node("small","",meta),node("small","",[displayLanguage(row),
           row.product_type==="SEALED"?"Sealed":row.product_type==="COMIC"?"Collectible book":printingMarker(row)||decode(row.variant)].filter(Boolean).join(" · ")));
         card.append(open);
