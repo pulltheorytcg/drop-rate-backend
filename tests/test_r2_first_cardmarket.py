@@ -197,3 +197,57 @@ def test_migration_keeps_rls_and_display_only_scope():
     assert "enable row level security" in sql and "force row level security" in sql
     assert "tcg.is_platform_admin()" in sql and "references" not in sql.lower()
     assert "never physical Market Value" in sql
+
+
+def test_refresh_writes_small_batches_then_prunes_rows_not_rewritten(monkeypatch):
+    """28 Nov 2026: 2,000-row rewrites and a 150k-element prune timed out for Magic."""
+    import app.db as db
+    import app.access_control as access
+
+    statements = []
+
+    class Conn:
+        async def fetchval(self, query, *args):
+            statements.append(("fetchval", query))
+            return datetime(2026, 11, 28, 15, 40, tzinfo=timezone.utc)
+
+        async def execute(self, query, *args):
+            statements.append(("execute", query, args))
+
+    class Ctx:
+        async def __aenter__(self):
+            return Conn()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def admin(connection):
+        return None
+
+    rows = [mtg_row(n, f"Card {n}", 1000 + n) for n in range(1, 1202)]
+    products = {str(1000 + n): product(1000 + n, f"Card {n}") for n in range(1, 1202)}
+    guides = {str(1000 + n): {"trend": 1.0} for n in range(1, 1202)}
+    observed = datetime(2026, 11, 28, 3, tzinfo=timezone.utc)
+
+    async def download(client, path, *, rows_key, now):
+        return (products if "productList" in path else guides), observed
+
+    class Rate:
+        rate, source, effective_at = Decimal("0.85"), "ECB", observed
+
+    class FX:
+        async def quote(self, **kwargs):
+            return Rate()
+
+    snapshot = SimpleNamespace(manifest_digest="d" * 64, record_count=len(rows), iter_rows=lambda: iter(rows))
+    monkeypatch.setattr(db, "user_connection", lambda *a, **k: Ctx())
+    monkeypatch.setattr(access, "require_platform_admin", admin)
+    monkeypatch.setattr(cm, "download", download)
+    report = asyncio.run(cm.refresh_r2_first_guides(None, "actor", FX(), snapshots={"MAGIC_THE_GATHERING": snapshot},
+                                                    http_client=object(), now=observed))
+    assert report["games"]["MAGIC_THE_GATHERING"]["priced"] == 1201
+    upserts = [s for s in statements if s[0] == "execute" and "insert into" in s[1]]
+    assert [len(__import__("json").loads(s[2][0])) for s in upserts] == [500, 500, 201]
+    prune = [s for s in statements if s[0] == "execute" and "delete from" in s[1]]
+    assert len(prune) == 1 and "checked_at<$2" in prune[0][1] and "any(" not in prune[0][1]
+    assert prune[0][2] == ("MAGIC_THE_GATHERING", datetime(2026, 11, 28, 15, 40, tzinfo=timezone.utc))
