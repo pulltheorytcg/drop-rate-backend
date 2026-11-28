@@ -64,8 +64,15 @@ UPSERT_SQL = """insert into tcg.r2_first_cardmarket_guides
 
 # Links that no longer hold (renamed card, new catalogue generation, ID now
 # shared) must not keep a price: drop this game's rows the run did not confirm.
+# Every confirmed row was rewritten with a newer checked_at during this run,
+# so "not rewritten since the run started" is exactly "not confirmed". This
+# uses the (system_code, checked_at) index instead of a 150k-element array
+# comparison, which ran past the 15-second statement limit for Magic.
 PRUNE_SQL = """delete from tcg.r2_first_cardmarket_guides
- where system_code=$1 and not (reference_key=any($2::text[]))"""
+ where system_code=$1 and checked_at<$2"""
+# Small batches, each its own short transaction: rewriting 2,000 existing
+# Magic rows in one statement exceeded the statement limit on 28 Nov 2026.
+BATCH = 500
 
 READ_SQL = """select reference_key,system_code,source_manifest_sha256,cardmarket_product_id,match_basis,
  market_value_minor,quotes,observed_at,expires_at
@@ -256,9 +263,16 @@ async def refresh_r2_first_guides(pool, actor, fx, *, snapshots=None, http_clien
                 written = guide_rows(system_code, snapshot.manifest_digest, links, basis, guides, rate, observed)
                 async with user_connection(pool, actor, "r2-first-cardmarket-" + str(uuid4())) as connection:
                     await require_platform_admin(connection)
-                    for start in range(0, len(written), 2000):
-                        await connection.execute(UPSERT_SQL, json.dumps(written[start:start + 2000]))
-                    await connection.execute(PRUNE_SQL, system_code, [row["reference_key"] for row in written])
+                    started = await connection.fetchval("select clock_timestamp()")
+                for start in range(0, len(written), BATCH):
+                    async with user_connection(pool, actor, "r2-first-cardmarket-" + str(uuid4())) as connection:
+                        await require_platform_admin(connection)
+                        await connection.execute(UPSERT_SQL, json.dumps(written[start:start + BATCH]))
+                # Prune only after every batch landed; a failure above keeps
+                # the previous rows (hidden if their generation is gone).
+                async with user_connection(pool, actor, "r2-first-cardmarket-" + str(uuid4())) as connection:
+                    await require_platform_admin(connection)
+                    await connection.execute(PRUNE_SQL, system_code, started)
                 entry.update(status="COMPLETE", cards=snapshot.record_count, linked=len(links),
                              priced=len(written), observed_at=observed.isoformat())
                 report["rows_written"] += len(written)
@@ -298,8 +312,16 @@ async def scheduled_pass(pool, actor, *, now=None, fx=None):
         if not await _ready(connection):
             return None
         latest = await connection.fetchval("select max(checked_at) from tcg.r2_first_cardmarket_guides")
-        stored = {(row["system_code"], row["source_manifest_sha256"]) for row in await connection.fetch(
-            "select distinct system_code,source_manifest_sha256 from tcg.r2_first_cardmarket_guides")}
+        # The oldest row per game (index on system_code, checked_at): a partial
+        # relink leaves old-generation rows, so this still says republished. Never a
+        # scan of the whole 150k-row table inside the 15-second limit.
+        stored = set()
+        for system_code in GAMES:
+            manifest = await connection.fetchval(
+                "select source_manifest_sha256 from tcg.r2_first_cardmarket_guides where system_code=$1 "
+                "order by checked_at asc limit 1", system_code)
+            if manifest:
+                stored.add((system_code, manifest))
         active = {(p["system_code"], p["manifest_sha256"]) for p in await r2_first_service.sources(connection)
                   if p["system_code"] in GAMES}
     # A republished catalogue has new keys/generation: its guides are hidden
