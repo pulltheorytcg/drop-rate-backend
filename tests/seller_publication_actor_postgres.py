@@ -11,7 +11,7 @@ import asyncpg
 ROOT = Path(__file__).parents[1]
 MIGRATIONS = [
     "database/migrations/20261128200000_shopify_raw_pool_join_member.sql",
-    "database/migrations/20261128210000_seller_publication_owner_actor.sql",
+    "database/migrations/20261128235000_seller_publication_owner_actor.sql",
 ]
 SHOP = "fqu56y-hm.myshopify.com"
 LOCATION = "gid://shopify/Location/40"
