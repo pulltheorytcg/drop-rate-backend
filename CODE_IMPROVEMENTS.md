@@ -219,9 +219,7 @@ Fixes, in order:
 - App-to-eBay sync is gated by three server settings (seller sync, publish, shared store owner); the app answers "Seller sync to Drop Rate eBay is not enabled yet" while any is off.
 - **Cause (found in `docs/EBAY_AUDIT_PUBLICATION_FIX_20261104.md`):** the final attempt failed at publish with eBay error 25002 and the hints "missing / account / verification". That is eBay asking for a **seller-account action in Seller Hub** (identity, payments or business verification), not a code bug. An earlier 400 (card name over 65 characters) was already fixed.
 - Only `PUBLISH:400` is stored on the item; eBay's full error goes to the server logs only.
-- The owner confirmed (28 Nov) that "eBay sync" means **listing cards on eBay from the Drop Rate app**. Shopify's Marketplace Connect on `droprate_tcg` is a separate route and stays separate.
-
-Fixes: the owner clears the Seller Hub verification on the Drop Rate eBay account; store eBay's full error on the item; list one test card; then switch the gates on. See 10.4 for what else eBay listing lacks.
+- **Decision (owner, 28 Nov):** eBay listing goes through **Shopify's Marketplace Connect**, not the app's own eBay code, which stays switched off. The work is now to check the connector end to end; see Phase B in section 12.
 
 ### 8.5 Filters not working properly (R5) — confirmed
 
@@ -355,7 +353,7 @@ Checked in the code and the live database:
 | 2 Add a card (phone) | Website inside the app; not on app stores | Yes, if the goal is a phone app |
 | 3 Value | Works with gaps (raw NM only) | Partly |
 | 4a Shopify | Engine complete; seller button broken; every card needs your approval | **Yes** for other sellers |
-| 4b eBay | Never worked live; account verification needed; price updates missing | **Yes** |
+| 4b eBay | Now via Shopify Marketplace Connect (owner decision); an eBay sale reaching the backend is untested | **Yes**, until one eBay sale records correctly |
 | 5 Sale | Records well; shipping not built | **Yes** |
 | 6 Payout | Not built | **Yes** |
 
@@ -385,14 +383,18 @@ Keep the Claude desktop app (VS Code optional, see section 7). Add structure in 
 | A4 | Execute payouts: approved payout → Stripe transfer → "paid out" ledger entry → webhook confirms | Payout is not wired |
 | A5 | End-to-end test in Stripe test mode, then switch live with owner approval | Proves the loop |
 
-**Phase B: eBay as the second channel.**
+**Phase B: eBay as the second channel, through Shopify Marketplace Connect.**
+
+Decided by the owner on 28 Nov: eBay listing goes through **Shopify's Marketplace Connect** on the `droprate_tcg` eBay account (auto-list new Shopify products; import eBay orders for linked products only). The app's own eBay listing code stays **off** (`TCG_EBAY_PUBLISH_ENABLED` and `TCG_EBAY_SELLER_SYNC_ENABLED` set to `false` on 28 Nov). The ~398 eBay listings that existed before are separate stock and are never linked or imported. So the eBay gaps in 10.5 (price updates, missed eBay notifications, Seller Hub verification for the app's own route) no longer block the goal; the connector handles listing, price and stock on eBay.
+
+What still has to be checked or built:
 
 | # | Task |
 |---|---|
-| B1 | Owner clears the Seller Hub verification on the Drop Rate eBay account |
-| B2 | Store eBay's full error; list one test card; switch the gates on |
-| B3 | Push price changes to live eBay listings |
-| B4 | Add an eBay order check every few minutes as a backstop, plus eBay cancellations/refunds |
+| B1 | Check one Drop Rate card on eBay: correct title, photos, condition, price and category, and that it ends when it sells on Shopify |
+| B2 | Sell one test card on eBay: confirm the connector imports the order into Shopify, the backend's Shopify order webhook matches it to the exact item and owner, and the ledger records it. **Risk:** the backend rejects an order whose price differs from the Shopify price, so if the connector sets a different eBay price, eBay sales would fail to record |
+| B3 | Record eBay's fees on these orders (today fees are entered by hand) |
+| B4 | Hide or remove the app's own "Sync to Drop Rate eBay" button and, later, retire the unused eBay listing code (Phase D) |
 
 **Phase C: the seller experience (your reported issues).**
 
@@ -405,8 +407,6 @@ Keep the Claude desktop app (VS Code optional, see section 7). Add structure in 
 | C5 | Decide: real phone app on the stores, or keep the website (it works on phones) for now |
 
 **Phase D: clean-up (alongside, small pieces).** Retire the old pricing engine and stop the Collectr import setting prices; remove the unused D1 shadow code; merge the duplicate search endpoints; split background jobs from the web service; replace source-text tests with real ones in the areas being changed.
-
-**Conflict to resolve first (eBay route).** Another session on 28 Nov recorded the owner choosing **Shopify Marketplace Connect** for eBay: auto-list ON (new Shopify products go to eBay), order import for linked products only, and at 18:47 UTC it set the app's own eBay flags (`TCG_EBAY_PUBLISH_ENABLED`, `TCG_EBAY_SELLER_SYNC_ENABLED`) to `false` to avoid double listing. In this session the owner said eBay sync means listing from the Drop Rate app. Only one route can be on. If Marketplace Connect stays, Phase B becomes: check Marketplace Connect lists Drop Rate cards correctly, that a sale on eBay reaches the backend (the order → owner → payout chain needs the order), and that existing `droprate_tcg` listings stay separate.
 
 **Owner decisions needed before Phase A:**
 1. Who posts sold cards: the seller, or Drop Rate (consignment)?
