@@ -240,6 +240,14 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False,
                        if key not in disagree and key not in matches}
             report['cardtrader_bridge'] = {**bridge_report, 'disagreements': len(disagree),
                                            'added': len(bridged)}
+            # Japanese base printings the checklist-pairing matcher could not
+            # resolve (e.g. EB04, sold in English inside OP15): CardTrader's
+            # base blueprint names its one Japanese/Asia-region product.
+            from .one_piece_cardtrader_market import cardtrader_japanese_matches
+            jp_bridged, jp_report = await cardtrader_japanese_matches(
+                cardtrader_client, references, singles, packaging, jp_matches)
+            jp_matches = {**jp_matches, **{k: v for k, v in jp_bridged.items() if k not in jp_matches}}
+            report['cardtrader_japanese_bridge'] = {**jp_report, 'added': len(jp_bridged)}
         jp_references = [ref for ref in references if ref['language']=='Japanese']
         report.update(checked=len(references),matched=len(matches)+len(jp_matches))
         starter_refs = [r for r in references if r['language']=='English' and

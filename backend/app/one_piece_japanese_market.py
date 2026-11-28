@@ -213,7 +213,9 @@ def japanese_nonenglish_quote(
         "physical_valuation_eligible": False,
         "reference_language": "Japanese",
         "marketplace_region_label": match["region_marker"],
-        "match_basis": JP_MATCH_BASIS,
+        "match_basis": match.get("match_basis", JP_MATCH_BASIS),
+        **({"marketplace_release_title": match["marketplace_release_title"]}
+           if match.get("marketplace_release_title") else {}),
         "reference_printing_id": ref["provider_id"],
         "reference_rarity": ref.get("rarity"),
         "reference_identity": {
