@@ -558,6 +558,25 @@ def test_closed_resume_starts_new_run_after_prior_cursor(sql_dependencies):
     assert resumed["cursor"] == prior["cursor"] and resumed["requests"] == 0
 
 
+def test_opening_a_run_closes_runs_cut_off_by_a_restart_but_not_the_resumed_one(sql_dependencies):
+    """28 Nov 2026: a deploy left a RUNNING row behind; later runs never closed it."""
+    class Capture(Connection):
+        async def execute(self, sql, *params):
+            self.sqls = getattr(self, "sqls", []) + [(sql, params)]
+            await super().execute(sql, *params)
+
+    prior = report()
+    prior["cursor"] = worker.cursor_for(reference("9"))
+    prior_id = UUID(prior["run_id"])
+    connection = Capture({"id": prior_id, "actor_user_id": ACTOR, "report": prior,
+                          "status": "RUNNING", "budget_day": NOW.date(), "requests": 3})
+    run_now(worker.SqlBackfillStore(connection, ACTOR, clock=lambda: NOW).open_run(
+        uuid4(), prior_id, apply=False, scope=prior["scope"], digest=prior["benchmark_digest"], limit=25))
+    sql, params = next(row for row in connection.sqls if "reference_asking_runs" in row[0])
+    assert "set status='STOPPED'" in sql and "status='RUNNING'" in sql and "actor_user_id=$1" in sql
+    assert params == (ACTOR, prior_id)
+
+
 def test_capacity_pause_prevents_reservation_and_price_writes(sql_dependencies, monkeypatch):
     async def full(connection):
         return SimpleNamespace(refresh_allowed=False, reason="BULK_REFRESH_DEFERRED_CAPACITY")
