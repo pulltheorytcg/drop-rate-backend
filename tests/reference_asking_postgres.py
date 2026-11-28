@@ -184,6 +184,22 @@ async def assert_acquisition_scope_query(db):
         await db.execute("reset role")
         current = await db.fetchrow(CURRENT_SQL, "TCGdex", "POKEMON_TCG", "English", "scope-asking")
         assert current["has_current_asking"] is True and current["needs_price"] is False
+        assert current["english_twins"] is None
+        # A Japanese One Piece card carries its English printing's name and
+        # release, found by the same collector number; English cards carry none.
+        await db.execute("""
+          insert into tcg.reference_sets values
+            ('Punk Records','ONE_PIECE_CARD_GAME','English','op10','BOOSTER PACK -ROYAL BLOOD- [OP-10]'),
+            ('Punk Records','ONE_PIECE_CARD_GAME','Japanese','550110','ブースターパック 王族の血統【OP-10】');
+          insert into tcg.reference_cards(provider,system_code,language,provider_id,set_id,name,
+            card_number,finish,rarity,number_key) values
+            ('Punk Records','ONE_PIECE_CARD_GAME','English','OP10-049','op10','Sabo','OP10-049',null,'SR','OP:10:49'),
+            ('Punk Records','ONE_PIECE_CARD_GAME','Japanese','OP10-049','550110','サボ','OP10-049',null,'SR','OP:10:49');
+        """)
+        japanese = await db.fetchrow(CURRENT_SQL, "Punk Records", "ONE_PIECE_CARD_GAME", "Japanese", "OP10-049")
+        assert japanese["english_twins"] == [{"name": "Sabo", "set_name": "BOOSTER PACK -ROYAL BLOOD- [OP-10]"}]
+        english = await db.fetchrow(CURRENT_SQL, "Punk Records", "ONE_PIECE_CARD_GAME", "English", "OP10-049")
+        assert english["english_twins"] is None
         # A second printing with the same number that is NOT on the requested
         # page still counts: the group is taken over the whole set, so the
         # cached ask (recorded for a group of one) stops being shown.
@@ -226,7 +242,7 @@ async def main():
           create table tcg.reference_sets(provider text,system_code text,language text,set_id text,name text,
             primary key(provider,system_code,language,set_id));
           create table tcg.reference_cards(provider text,system_code text,language text,provider_id text,
-            set_id text,name text,card_number text,finish text,rarity text,
+            set_id text,name text,card_number text,finish text,rarity text,number_key text,
             primary key(provider,system_code,language,provider_id));
           create table tcg.audit_events(id bigint generated always as identity primary key,
             occurred_at timestamptz not null default clock_timestamp(),actor text not null,
