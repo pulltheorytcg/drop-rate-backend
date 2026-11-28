@@ -45,6 +45,7 @@ function httpError(status, detail, message = 'error') {
     assert.equal(f.quick.rowButton({...base, status: 'INSPECTION', sale_intent: 'FOR_SALE'}).querySelector('button').textContent, 'Stop');
     assert.equal(f.quick.rowButton({...base, status: 'SOLD', sale_intent: 'FOR_SALE'}), null);
     assert.equal(f.quick.rowButton({...base, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION', grouped_quantity: 2}), null);
+    assert.equal(f.quick.rowButton({...base, status: 'APPROVED', sale_intent: 'FOR_SALE', grouped_quantity: 3}), null, 'no Stop on grouped copies');
     f.dom.window.close(); checks++;
   }
 

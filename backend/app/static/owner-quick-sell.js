@@ -113,8 +113,11 @@
 
   // Collection rows: a Sell or Stop button next to the price.
   function rowButton(item) {
+    // Grouped rows stand for several physical copies; one button would act on
+    // only one of them, so grouped rows keep using the item details instead.
+    if ((item.grouped_quantity || 1) !== 1) return null;
     const forSale = item.sale_intent === "FOR_SALE" && ["APPROVED", "INSPECTION"].includes(item.status);
-    const sellable = ["DRAFT", "INSPECTION", "APPROVED"].includes(item.status) && (item.grouped_quantity || 1) === 1;
+    const sellable = ["DRAFT", "INSPECTION", "APPROVED"].includes(item.status);
     if (!sellable && !forSale) return null;
     const button = document.createElement("button");
     button.type = "button";
