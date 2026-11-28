@@ -57,8 +57,9 @@ DAILY_HEADROOM = 10
 # How many of the highest guide values are considered beyond stock each run,
 # and how many candidates are checked against the catalogue per run. With a
 # 4,500-call day (about 2,400 cards) a 2,000-card pool was used up within a
-# day and then sat out the three-day memory; 15,000 covers every card with a
-# guide of GBP 3 or more (about 12,300 on 28 Nov 2026).
+# day and then sat out the three-day memory; 15,000 per price table covers
+# every card with a guide of GBP 3 or more (28 Nov 2026: 12,321 price rows,
+# 9,216 distinct cards, about 3.7 days of asking at 2,400 cards a day).
 CATALOGUE_POOL = 15000
 VALIDATE_LIMIT = 200
 # Cards whose current Cardmarket guide is below this are not asked about.
