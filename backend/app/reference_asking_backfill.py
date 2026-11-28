@@ -565,6 +565,12 @@ class SqlBackfillStore:
     async def open_run(self, run_id, resume_run, *, apply, scope, digest, limit):
         async with self.transaction():
             prior = None
+            # Called under the collector's advisory lock, so no other run of
+            # this actor is live: a RUNNING row here was cut off by a restart.
+            await self.connection.execute(
+                "update tcg.reference_asking_runs set status='STOPPED',finished_at=clock_timestamp() "
+                "where actor_user_id=$1 and status='RUNNING' and id is distinct from $2",
+                self.actor, resume_run)
             if resume_run:
                 prior = await self.connection.fetchrow("select * from tcg.reference_asking_runs where id=$1 for update", resume_run)
                 if not prior or prior["actor_user_id"] != self.actor:
