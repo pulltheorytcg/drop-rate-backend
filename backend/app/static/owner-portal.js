@@ -1173,6 +1173,7 @@ async function loadOwnerInventory() {
   catch(error){if(!current() || error.name==="AbortError")return;if(byId("owner-collection-context"))byId("owner-collection-context").textContent="Collection could not update. Try again.";throw error;}
   finally{if(current()){byId("owner-inventory-grid")?.removeAttribute("aria-busy");byId("owner-inventory-table-wrap")?.removeAttribute("aria-busy");}}
   if (!current()) return;
+  window.DropRateQuickSell?.refreshChecks();
   state.inventory.total = Number(data.total || 0);
   if(data.facets)state.inventory.facets=data.facets;
   // Removing the last item on a page returns to the nearest real page.

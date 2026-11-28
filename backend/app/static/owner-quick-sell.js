@@ -147,5 +147,79 @@
     return wrap;
   }
 
-  window.DropRateQuickSell = {sell, stop, render, rowButton, loadLocations, priceFromValues, poundsToMinor, isFounder};
+  // Founder only: seller cards waiting for a person (unclear, graded, £50+,
+  // or posted by Drop Rate). The server enforces platform-admin access.
+  function money(minor) {
+    return minor == null ? "—" : `£${(minor / 100).toFixed(2)}`;
+  }
+
+  function checkRow(item) {
+    const row = document.createElement("div");
+    row.className = "owner-seller-check";
+    const copy = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = [item.name, item.card_number].filter(Boolean).join(" · ");
+    const meta = document.createElement("small");
+    meta.textContent = [item.set_name, item.variant, item.language,
+      item.grading_company ? `${item.grading_company} ${item.grade || ""}`.trim() : item.condition,
+      `Seller: ${item.seller_name || "—"}`].filter(Boolean).join(" · ");
+    const values = document.createElement("small");
+    values.textContent = `Price ${money(item.store_price_minor)} · market ${money(item.market_value_minor)}` +
+      (item.who_posts === "DROP_RATE" ? " · Drop Rate posts it: confirm only once it has arrived" : " · seller posts it") +
+      (item.scan_decision ? ` · scan: ${String(item.scan_decision).replaceAll("_", " ").toLowerCase()}` : "");
+    copy.append(name, meta, values);
+    const actions = document.createElement("div");
+    actions.className = "owner-seller-check-actions";
+    const result = document.createElement("div");
+    result.className = "owner-quick-sell-result";
+    result.hidden = true;
+    const confirm = document.createElement("button");
+    confirm.type = "button";
+    confirm.className = "owner-quick-sell-button";
+    confirm.textContent = item.who_posts === "DROP_RATE" ? "Arrived and correct" : "Confirm version";
+    const reject = document.createElement("button");
+    reject.type = "button";
+    reject.className = "owner-quick-sell-button is-stop";
+    reject.textContent = "Reject";
+    const decide = async (path, body) => {
+      confirm.disabled = reject.disabled = true;
+      let answer;
+      try {
+        answer = await apiRequest(`/api/v1/seller-checks/${encodeURIComponent(item.id)}/${path}`,
+          {method: "POST", body: JSON.stringify(body)});
+      } catch (error) {
+        answer = errorAnswer(error);
+      }
+      render(result, answer);
+      setTimeout(refreshChecks, 1500);
+    };
+    confirm.addEventListener("click", () => decide("confirm", {version: item.version}));
+    reject.addEventListener("click", () => {
+      const reason = window.prompt("Why can't this card be sold? The seller sees this.", "");
+      if (reason === null) return;
+      decide("reject", {version: item.version, reason});
+    });
+    actions.append(confirm, reject);
+    row.append(copy, actions, result);
+    return row;
+  }
+
+  let checksBusy = false;
+  async function refreshChecks() {
+    const panel = document.getElementById("owner-seller-checks");
+    if (!panel || !isFounder() || checksBusy) { if (panel && !isFounder()) panel.hidden = true; return; }
+    checksBusy = true;
+    try {
+      const data = await apiRequest("/api/v1/seller-checks");
+      const list = document.getElementById("owner-seller-checks-list");
+      list.replaceChildren(...(data.items || []).map(checkRow));
+      panel.hidden = !(data.items || []).length;
+    } catch (error) {
+      panel.hidden = true;
+    } finally {
+      checksBusy = false;
+    }
+  }
+
+  window.DropRateQuickSell = {sell, stop, render, rowButton, loadLocations, priceFromValues, poundsToMinor, isFounder, refreshChecks};
 })();

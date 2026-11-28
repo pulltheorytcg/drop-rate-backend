@@ -35,6 +35,8 @@ def harness(monkeypatch):
         "published": [],
         "publish_error": None,
         "settings": _settings(),
+        "profiles": set(),
+        "profile_inserts": [],
     }
 
     class Connection:
@@ -69,6 +71,9 @@ def harness(monkeypatch):
                 return state["dispatch"]
             if "exists(select 1 from tcg.storage_locations where id=$1" in sql:
                 return args[0] in state["locations"] and args[1] == OWNER
+            if "from tcg.shopify_shipping_profiles" in sql:
+                assert args[0] == OWNER
+                return args[1] in state["profiles"]
             raise AssertionError(sql)
 
         async def fetch(self, sql, *args):
@@ -77,6 +82,10 @@ def harness(monkeypatch):
             raise AssertionError(sql)
 
         async def execute(self, sql, *args):
+            if "insert into tcg.shopify_shipping_profiles" in sql:
+                assert args[0] == OWNER and args[4] == USER
+                state["profiles"].add(args[1])
+                state["profile_inserts"].append(args[1])
             return "UPDATE 0"
 
     @asynccontextmanager
@@ -205,6 +214,24 @@ async def test_publisher_blockers_come_back_as_plain_reasons(harness):
     result = await _sell(SELLER)
     assert result["state"] == "QUEUED"
     assert any("front and back photos" in reason for reason in result["reasons"])
+
+
+@pytest.mark.asyncio
+async def test_seller_gets_drop_rates_raw_card_shipping_default_once(harness):
+    await _sell(SELLER)
+    assert harness["profile_inserts"] == ["RAW_CARD"]
+    harness["item"]["version"] = 3
+    await _sell(SELLER)
+    assert harness["profile_inserts"] == ["RAW_CARD"]  # existing profile untouched
+
+
+@pytest.mark.asyncio
+async def test_no_shipping_default_for_cards_waiting_for_a_check_or_for_the_founder(harness):
+    await _sell(SELLER, price=5_000)
+    harness["item"]["version"] = 3
+    harness["locations"] = [LOC]
+    await _sell(FOUNDER)
+    assert harness["profile_inserts"] == []
 
 
 @pytest.mark.asyncio
