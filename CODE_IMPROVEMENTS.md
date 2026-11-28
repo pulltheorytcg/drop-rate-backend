@@ -139,6 +139,12 @@ Many modules import inside functions (`main.py` 10, `cardmarket_valuations.py` 9
 
 ## 6. Suggested order of work
 
+**Done 28 November 2026 (quick wins):**
+- I4: `/assets` with `?v=` now `public, max-age=86400`, without `?v=` `no-cache` (ETag revalidation); pages and API stay `no-store` (#1147, verified live).
+- I7: n8n watch patterns set to `automation/n8n/**` and `Dockerfile.n8n`; its deployment for #1147 was SKIPPED as intended.
+- Branches: GitHub "Automatically delete head branches" turned on; 118 remote branches whose content is provably already in `main` (merge-tree check) deleted, 1,159 → 1,042. The rest were not proven merged by git alone and were kept.
+- I3 is not a quick win: Railway's only European region is Amsterdam and Supabase has no Amsterdam region. Co-locating means migrating the database; London ↔ Amsterdam adds about 5–8 ms per query. Separately, n8n runs in US West (`sfo`) while the API is in Amsterdam; moving it needs its data volume moved, so it is left for a planned change.
+
 1. **Quick, safe wins:** cache versioned assets (I4); move Railway to London (I3); delete merged branches; n8n watch patterns.
 2. **Split jobs from the web service** (I1), then add web workers (I2).
 3. **Daily pass as a list of jobs** (5.1) and a **shared Cardmarket file cache** (5.4).
