@@ -1,0 +1,165 @@
+# Code improvements
+
+Written 28 November 2026 from the repository at `main` (`1c7ce23`), the live Railway configuration and the live Supabase database. Read-only review: nothing in this document has been changed yet. Each item says what we found, why it matters and what to do, roughly in order of value for effort.
+
+## 1. What Drop Rate is built on
+
+| Layer | What we use |
+|---|---|
+| Backend | Python 3.12, **FastAPI** served by **uvicorn**. Database access through **asyncpg** with hand-written SQL (no ORM). httpx for provider calls, PyJWT for Supabase tokens, Pillow for images, boto3 for R2, ijson for the MTGJSON stream. |
+| Web front end | **Plain HTML, CSS and JavaScript, no framework or build step.** Served by FastAPI from `backend/app/static` (`owner.html` is the Seller Hub, `index.html` the founder dashboard, plus join and launch pages). |
+| Storefront | **Shopify** with our own theme (`storefront/theme`). Shopify is the shop, cart, checkout and orders; Drop Rate stays authoritative for identity, stock, ownership, pricing and settlement. |
+| Mobile | **Expo / React Native** (React 19, Expo Router) in `mobile/`. In the repository; store publication not verified. |
+| Automation | **n8n** as its own Railway service. Schedules and triggers only; business rules stay in the API. |
+| Database | **Supabase PostgreSQL 17.6**, project `pull-theory-dev`, region **eu-west-2 (London)**. Supabase Auth for sign-in. 117 tables, 168 migrations, row-level security throughout. 769 MB on the Pro plan (8 GB included). |
+| Object storage | **Cloudflare R2**: R2-first catalogues (Magic, Yu-Gi-Oh!, Lorcana, sports, figures), about 66,000 mirrored card images, price snapshots, history archives. Experimental Cloudflare Workers / D1 shadow copies in `cloudflare/`. |
+| Payments | **Stripe Connect** for seller payouts; sandbox self-tests run before every deploy, live payouts behind a setting. |
+| Data sources | eBay (Browse and seller account), Cardmarket daily files, CardTrader, PokéWallet, TCGdex, MTGJSON, YGOPRODeck, Lorcast, Scryfall images, Bandai and Punk Records checklists, PSA, OpenAI (recognition). |
+
+## 2. Where it runs and how it deploys
+
+- **Code:** GitHub `pulltheorytcg/drop-rate-backend`. Branch → pull request → about 60 CI workflows → squash merge. 680 merged PRs and 1,159 remote branches since 22 September 2026.
+- **Hosting:** Railway project `drop-rate-backend`, environment `production`.
+  - `drop-rate-api-live`: **1 replica in Amsterdam (`ams`), 1 uvicorn process**, 8 GB memory available (1.4–1.9 GB used), CPU about 2% on average. Domains `app.droprate.co.uk` and `drop-rate-api-live-production.up.railway.app`.
+  - Build: Railpack. Start: `uvicorn app.main:create_app --factory --app-dir backend`.
+  - Pre-deploy gate (5-minute limit): compile, the **whole pytest suite**, Stripe sandbox self-tests, social-market probe. Health check `/health/ready`.
+  - Other services: n8n, payout scheduler, Shopify reconciliation worker, reference-pricing batch, PSA fetchers, plus several finished one-off services and an older `drop-rate-api` that can be removed.
+- **Database changes:** applied by hand through the "Supabase migration gate" GitHub workflow (dry run, then apply). Never automatic.
+
+## 3. Features in production (by area)
+
+1. **Inventory and ownership:** exact Inventory ID and owner per physical copy, cost (including bulk allocation), condition, grading, storage location, Action Required queue, approval, full database audit trail.
+2. **Catalogue:** about 70,000 database reference cards plus about 200,000 R2-first records across Pokémon (EN/JP), One Piece, Dragon Ball Masters and Fusion World, Naruto, Magic, Yu-Gi-Oh!, Lorcana, sports, figures, comics, manga and sealed. Sets, saved items, number and name search, images (Magic from Scryfall).
+3. **Pricing:** UK eBay asking average with outlier removal checked against Cardmarket; Cardmarket daily guides (including Magic, Yu-Gi-Oh!, Lorcana and Japanese One Piece prints); CardTrader bridges for exact printings; PokéWallet, TCGdex; eBay sold research; Drop Rate daily model; price history; stock Market Value. Store Price always set by the owner.
+4. **Identity and recognition:** scanning with AI assistance and image matching, identity and condition review queues, provider mappings, graded slabs and PSA certificates.
+5. **Shopify:** verified webhooks, single-item and automatic sync (506 live items), order → exact Inventory ID, refunds and restocks, media audits, pooled listings with row-locked reservations (built, bulk switched off).
+6. **eBay:** OAuth, seller listing (behind a setting), deletion and notification endpoints, market data.
+7. **Seller Hub:** registration, invitations, collection, search, scan, selling, finance, payout preferences, books, launch waitlist.
+8. **Operations:** daily catalogue imports, hourly and daily price jobs, R2 history archive, capacity guard, D1 experiments.
+
+## 4. Infrastructure bottlenecks
+
+| # | Bottleneck | Evidence | What to do |
+|---|---|---|---|
+| I1 | **The website and all background jobs share one process.** | `main.py` starts 10 long-running tasks in the web app's lifespan: maintenance loop, R2 import loop, R2 prewarm, reference mirror loop, live market refresh, Shopify bootstrap, linked-draft reconciliation, and more. A price run takes 4–10 minutes and a Magic import parses a 107 MB catalogue in the same event loop that serves pages. Every deploy restarts them all, and an interrupted price run backs off for an hour. | Move the loops into a separate Railway **worker** service (same image, start command `python -m app.worker`). The web service then only answers requests and can restart freely. Biggest single win. |
+| I2 | **One web process, one replica.** | Start command has no `--workers`; `numReplicas: 1`. | After I1: run 2–4 uvicorn workers (or 2 replicas). Do not do this before I1, or every job would run several times. |
+| I3 | **Server and database in different countries.** | Railway `ams` (Amsterdam), Supabase `eu-west-2` (London). Every query crosses the sea; a catalogue page makes several. | Move the Railway service to a London region (or the database to Amsterdam). |
+| I4 | **Scripts and styles are never cached by browsers.** | Live check: `/assets/catalogue-browser.js?v=…` and `owner.html` both answer `Cache-Control: no-store`. The app's own JS and CSS total about 600 KB, re-downloaded on every visit even though each file name already carries a version. | Send `Cache-Control: public, max-age=31536000, immutable` for `/assets/*` requests that carry `?v=`; keep `no-store` for HTML and API responses. Small change, noticeably faster on phones. |
+| I5 | **Slow database queries near the 15-second limit.** | Catalogue parity checks log database-side browse at 10–17 s (why the R2 copies exist). Supabase advisors: 103 unused indexes (slower writes), four RLS policies re-evaluating `current_setting()` per row, nine tables with overlapping permissive policies, one unindexed foreign key. | Wrap `current_setting()` in `(select …)` in those policies; drop confirmed-unused indexes in a reviewed migration; add the missing foreign-key index. Needs owner OK because it touches security policies. |
+| I6 | **Data growth.** | `r2_first_cardmarket_guides` 278 MB (about half is reusable space from its daily rewrite), `audit_events` 117 MB and growing, `reference_market_prices` 75 MB. | Archive audit events older than 90 days to R2 (the history archive already exists for prices). Consider storing guide quotes in a compact form. |
+| I7 | **Slow, frequent deploys.** | The full test suite runs in the pre-deploy step; n8n redeploys on every merge, including docs-only ones. | Keep CI as the gate and run only a smoke subset pre-deploy; add watch patterns to n8n so it ignores unrelated changes. |
+| I8 | **Provider limits, not CPU, cap pricing coverage.** | eBay about 300 cards a day; CardTrader and PokéWallet hourly budgets. CPU is mostly idle. | Prioritise by value (already done for stock first); apply to eBay for a higher Browse limit. |
+
+## 5. Code sweep: where the code is unoptimised or should be split
+
+Measured with a read-only AST scan of `backend/app` (306 modules, 104,268 lines).
+
+### 5.1 Very large functions
+
+164 functions are longer than 100 lines; 35 are longer than 200. The worst:
+
+| Function | Lines | Branches | Suggested split |
+|---|---|---|---|
+| `recognition.py:recognize_card` | 609 | 53 | Input validation → candidate gathering → scoring → persistence → response, each a function. |
+| `recognition_engine.py:score_candidate` | 533 | 130 | One scorer per signal (name, number, set, art, language, finish) returning a typed score; a small combiner. The most complex function in the codebase. |
+| `shopify_pipeline.py:publish_inventory_to_shopify` | 458 | 66 | Eligibility check, product build, media, GraphQL write, verification read-back, ledger write. |
+| `recognition_engine.py:resolve_candidates` | 416 | 109 | As above. |
+| `shopify_pipeline.py:_process_refund` | 412 | 50 | Validate, allocate to order items, restock decision, ledger. |
+| `main.py:create_app` | 372 | 51 | Lifespan task wiring, middleware, router registration and static pages into separate modules (`app/startup.py`, `app/middleware.py`). |
+| `catalogue_maintenance.py:daily_pass` | 273 | 89 | One function per job (PokéWallet ×3, eBay asking, Cardmarket guides, CardTrader bulk, daily model, reference prices…) behind a small "job" interface `due(latest, now) / run(pool, actor)`; `daily_pass` becomes a loop over a list. Makes adding a job a one-file change and stops one job's bug blocking the rest. |
+| `reference_asking_backfill.py:execute_backfill` | 289 | 73 | Discovery, listing fetch, matching, writing. |
+
+### 5.2 Very large modules
+
+| Module | Lines | Notes |
+|---|---|---|
+| `shopify_pipeline.py` | 3,952 | Publishing, media, refunds, reconciliation, prices and orders in one file with 103 SQL statements. Split into `shopify/publish.py`, `shopify/media.py`, `shopify/orders.py`, `shopify/refunds.py`, `shopify/reconcile.py`. |
+| `recognition_engine.py` | 2,375 | See scorers above. |
+| `finance.py` | 2,026 | Analytics vs postage reconciliation vs ledgers. |
+| `ebay_sales.py`, `recognition.py`, `owner_portal_api.py` | 1,600–1,700 each | `owner_portal_api.py` holds 10+ route handlers of 200+ lines; move logic into services, keep routes thin. |
+
+### 5.3 Copy-pasted helpers
+
+The same small helpers are re-implemented in many modules, often with slightly different rules, which is how pricing edge cases drift apart:
+
+| Helper | Copies |
+|---|---|
+| `normalise` / `normalized` / `_norm` / `_text` / `clean_text` | 12 + 5 + 12 + 12 + 5 |
+| `_money_minor` / `_money` / `_to_gbp_minor` | 8 + 7 + 5 |
+| `_time`, `_date`, `_json`, `_key`, `digest` | 4–6 each |
+| HTTP client `__init__` | 6 identical (`cardtrader_client`, `punk_records_client`, `shopify_client`, `tcgdex_client`, `tcggraph_client`, `recognition_vision`) |
+| `_shopify_client` factory | 4 identical |
+| R2 `_authorize` | 3 identical |
+
+Create `app/common/text.py`, `app/common/money.py`, `app/common/http.py` and move callers over one area at a time, with the existing tests as the safety net. Do not merge helpers that intentionally differ (for example card-number normalisation per game); give those explicit names instead.
+
+### 5.4 Pricing module sprawl
+
+Ten `cardmarket_*`, eight `market_*`, eight `pricing_*`, seven `cardtrader_*`, plus one `*_market.py` per game. The same Cardmarket daily files (`products_singles_N`, `price_guide_N`, `products_nonsingles_N`) are downloaded separately by `one_piece_market`, `dragon_ball_market`, `pokemon_catalogue_market`, `sealed_market` and `r2_first_cardmarket` in the same hour.
+
+- Add one **Cardmarket file cache** (download once per game per day, keep in memory or R2, shared by every caller).
+- Group pricing into `app/pricing/` with one adapter per source and one module per game that only does matching.
+
+### 5.5 Database access patterns
+
+- `user_connection(` appears **431 times**. Each call checks out a connection, opens a transaction and runs `set_config` for the user and request.
+- In `cardmarket_valuations.refresh_cardmarket_values` a **new connection is opened for every single value** (351 catalogue values plus every stock item each run); `one_piece_market` writes 100 rows per connection with `executemany`.
+- Prefer set-based writes: one `jsonb_to_recordset` upsert per batch of a few hundred rows (as `r2_first_cardmarket` now does), and one connection per batch.
+- SQL lives as strings inside business modules (103 statements in `shopify_pipeline.py` alone). Moving queries into per-area `queries.py` files makes them reviewable and lets the database tests cover them directly.
+
+### 5.6 Imports inside functions
+
+Many modules import inside functions (`main.py` 10, `cardmarket_valuations.py` 9, `one_piece_cardtrader_market.py` 9, `r2_first_cardmarket.py` 9, and others), mostly to avoid circular imports. That hides the dependency graph and costs a lookup per call in hot loops. The splits above (shared helpers, thin routes, services) remove most cycles; then move imports to the top.
+
+### 5.7 Error handling
+
+- 1 `except Exception: pass` (`main.py:368`, task shutdown). It hides why a background task died. Log the exception type and task name.
+- Many job steps catch `Exception` and log only `type(exc).__name__`. Fine for not leaking data, but add the failing step and record counts so failures like "Magic relink TimeoutError" are diagnosable without code reading.
+
+### 5.8 Front end
+
+| File | Size |
+|---|---|
+| `scanner-flow.js` | 113 KB |
+| `owner-portal.js` | 109 KB |
+| `catalogue-browser.js` | 102 KB |
+| `owner-recognition.js` | 87 KB |
+| `styles.css` | 87 KB |
+| `owner-portal.css` | 78 KB |
+
+- Fix caching first (I4).
+- Versions are bumped by hand in `main.py`, `owner.html` and two tests (`?v=…`). A tiny build step (esbuild) that writes content-hashed file names and minifies would remove that chore and the risk of a forgotten bump.
+- The large single files mix rendering, state and network code. Split by feature into ES modules (for example `catalogue/search.js`, `catalogue/detail.js`, `catalogue/pricing-labels.js`).
+
+### 5.9 Repository hygiene
+
+- **1,159 remote branches**, almost all merged. Delete merged branches (GitHub "automatically delete head branches" setting) so tools and people can find live work.
+- `BUILD_STATUS.md` is 2,200 lines and `docs/` holds 329 files. Keep `BUILD_STATUS.md` to the last two weeks and move older entries to `BUILD_STATUS.history-*.md`; add `docs/README.md` as an index.
+- Remove finished one-off Railway services and the old `drop-rate-api` service once confirmed unused.
+
+## 6. Suggested order of work
+
+1. **Quick, safe wins:** cache versioned assets (I4); move Railway to London (I3); delete merged branches; n8n watch patterns.
+2. **Split jobs from the web service** (I1), then add web workers (I2).
+3. **Daily pass as a list of jobs** (5.1) and a **shared Cardmarket file cache** (5.4).
+4. **Shared helpers** (5.3) and **set-based writes** (5.5), area by area.
+5. **Supabase advisor fixes** (I5) with owner sign-off.
+6. **Large-module splits** (5.2) when each area is next touched: Shopify pipeline, recognition engine, finance.
+
+## 7. Working with Claude on this codebase
+
+**Do we need to move to VS Code?** No. Claude Code is the same agent in the desktop app, the terminal and the VS Code extension, and it reads the same project files in all of them. What makes Claude effective here is what is in the repository, not the editor. VS Code is worth using if you want to read diffs and files side by side while Claude works, but it is optional.
+
+What would help more:
+
+1. **Run in Linux, not Windows PowerShell.** On this Windows machine 30 tests fail and 188 error before any change (temporary-folder permissions and path length), PowerShell 5.1 rewrites file encodings, and PATH needs refreshing per command. WSL2 (Ubuntu) or a dev container matches Railway and CI, so the full suite becomes a reliable local check and sessions waste less time on shell workarounds.
+2. **Commit a project `.claude/` folder** (currently there is none in the repository):
+   - `.claude/settings.json` with a permission allowlist for routine read-only commands (pytest, git status/log/diff, read-only SQL) so sessions stop asking for them.
+   - **Skills** for the procedures repeated every session:
+     - `safe-merge`: check no `REFERENCE_PRICES` / eBay asking run is active, check CI on the PR page, squash-merge, confirm the Railway deploy and `/health/ready`.
+     - `migration-gate`: run the Supabase migration workflow dry run, read the pending list, then apply and verify.
+     - `price-status`: one query for the latest job receipts, coverage and stock values.
+     - `live-verify`: reload the app properly and check a named card's price and image.
+   - Optional **hooks**, e.g. run the relevant test file after an edit to `backend/app/*.py`.
+3. **Layered `CLAUDE.md` files.** Keep the root safety contract, and add short ones where rules differ: `backend/app/CLAUDE.md` (pricing rules, "stock never uses reference-only quotes", 15-second statement limit, batch writes), `backend/app/static/CLAUDE.md` (bump `?v=` versions in `main.py`, `owner.html` and tests until a build step exists), `database/CLAUDE.md` (migrations only via the gate).
+4. **A docs index** (`docs/README.md`) so a session reads the five documents that matter instead of searching 329.
