@@ -377,7 +377,36 @@ async def save_selling_price(inventory_id, payload, request, user, access, *, ap
     return result
 
 
+# Mirrors quick_sell.SELLER_CONFIRMATION_LIMIT_MINOR / SELLER_BASIS_UNDER_LIMIT
+# (quick_sell imports this module, so the values are repeated, and a test
+# pins them together).
+SELLER_CONFIRMATION_LIMIT_MINOR = 5_000
+SELLER_BASIS_UNDER_LIMIT = "SELLER_CONFIRMED_UNDER_LIMIT"
+
+
+def seller_confirmed_price_over_limit(item, access, store_price_minor) -> bool:
+    """A live card confirmed only by its seller (under £50) may not be re-priced to £50+."""
+
+    if access.get("owner_type") == "FOUNDER" and access.get("access_role") == "PLATFORM_ADMIN":
+        return False
+    if item.get("status") != "APPROVED" or store_price_minor is None:
+        return False
+    if int(store_price_minor) < SELLER_CONFIRMATION_LIMIT_MINOR:
+        return False
+    source = item.get("source_record") or {}
+    if isinstance(source, str):
+        try:
+            source = json.loads(source)
+        except ValueError:
+            return False
+    quick = source.get("quick_sell") if isinstance(source, dict) else None
+    return isinstance(quick, dict) and quick.get("identity_basis") == SELLER_BASIS_UNDER_LIMIT
+
+
 async def _save_review_price(connection, inventory_id, payload, item, access, approval_request):
+    if seller_confirmed_price_over_limit(item, access, payload.store_price_minor):
+        raise HTTPException(409, "Cards priced at £50 or more are checked by Drop Rate first. "
+                                 "Stop selling this card, then sell it again at the new price.")
     target = "INSPECTION" if approval_request and item["status"] == "DRAFT" else item["status"]
     row = await connection.fetchrow("""update tcg.inventory_items
         set store_price_minor=$4,status=$5,sale_intent=$6,condition=coalesce($7::text,condition),version=version+1,updated_at=clock_timestamp()

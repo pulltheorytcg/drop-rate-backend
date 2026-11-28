@@ -55,6 +55,7 @@ from .shopify_pipeline import publish_inventory_to_shopify
 router = APIRouter(prefix="/api/v1/owner/inventory", tags=["owner-quick-sell"])
 
 SELLER_CONFIRMATION_LIMIT_MINOR = 5_000
+SELLER_BASIS_UNDER_LIMIT = "SELLER_CONFIRMED_UNDER_LIMIT"
 # Seller actions in tcg.recognition_feedback that mean "this is my card".
 SELLER_CONFIRMATION_OUTCOMES = {"CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH"}
 # Scanner flags meaning the card may be a different print of the same card
@@ -81,6 +82,23 @@ class StopRequest(BaseModel):
 
 def _is_founder(access: dict[str, Any]) -> bool:
     return access.get("owner_type") == "FOUNDER" and access.get("access_role") == "PLATFORM_ADMIN"
+
+
+def _at_or_over_limit(item: dict[str, Any], price_minor: int) -> bool:
+    values = [price_minor, item.get("market_value_minor"), item.get("recommended_retail_minor")]
+    return any(value is not None and int(value) >= SELLER_CONFIRMATION_LIMIT_MINOR for value in values)
+
+
+def seller_only_identity(source_record: Any) -> bool:
+    """True when the card's identity rests only on the seller's under-£50 confirmation."""
+
+    if isinstance(source_record, str):
+        try:
+            source_record = json.loads(source_record)
+        except ValueError:
+            return False
+    quick = source_record.get("quick_sell") if isinstance(source_record, dict) else None
+    return isinstance(quick, dict) and quick.get("identity_basis") == SELLER_BASIS_UNDER_LIMIT
 
 
 def _graded(item: dict[str, Any]) -> bool:
@@ -116,17 +134,26 @@ def identity_decision(
     run: dict[str, Any] | None,
     feedback: dict[str, Any] | None,
     price_minor: int,
+    prior_basis: str | None = None,
 ) -> tuple[str, str | None]:
-    """Return (basis, reason_to_check). ``reason_to_check`` set means CHECKING."""
+    """Return (basis, reason_to_check). ``reason_to_check`` set means CHECKING.
+
+    ``prior_basis`` is the identity basis recorded by the last one-tap sale.
+    A card whose identity rests only on the seller's own under-£50
+    confirmation is not "already confirmed" for a £50+ listing: otherwise a
+    seller could sell at £49, stop, and sell again at any price unchecked.
+    """
 
     if item.get("identity_ready") is True:
-        return "ALREADY_CONFIRMED", None
+        seller_only = prior_basis == SELLER_BASIS_UNDER_LIMIT
+        if founder or not seller_only or not _at_or_over_limit(item, price_minor):
+            return "ALREADY_CONFIRMED", None
+        return "", "Cards worth £50 or more are checked by Drop Rate before they go on sale."
     if founder:
         return "FOUNDER_CONFIRMED", None
     if _graded(item):
         return "", "Drop Rate checks graded cards before they go on sale."
-    values = [price_minor, item.get("market_value_minor"), item.get("recommended_retail_minor")]
-    if any(value is not None and int(value) >= SELLER_CONFIRMATION_LIMIT_MINOR for value in values):
+    if _at_or_over_limit(item, price_minor):
         return "", "Cards worth £50 or more are checked by Drop Rate before they go on sale."
     if run is None or feedback is None:
         return "", "Drop Rate will confirm the exact version of this card first."
@@ -145,7 +172,7 @@ def identity_decision(
         return "", "The scan could be an alternate art or a different printing, so Drop Rate will confirm the version."
     # Owner decision 28 Nov 2026: under £50, the seller confirming the match
     # on screen counts as the identity check, whatever the scanner's verdict.
-    return "SELLER_CONFIRMED_UNDER_LIMIT", None
+    return SELLER_BASIS_UNDER_LIMIT, None
 
 
 def _publication_reasons(detail: Any) -> list[str]:
@@ -317,8 +344,14 @@ async def sell(
                        where run_id=$1 and owner_id=$2 order by created_at desc,id desc limit 1""",
                     UUID(str(run_id)), owner_id)
                 feedback = dict(feedback_row) if feedback_row else None
+            seller_only = seller_only_identity(source)
             basis, check_reason = identity_decision(
-                item, founder=founder, run=run, feedback=feedback, price_minor=payload.store_price_minor)
+                item, founder=founder, run=run, feedback=feedback, price_minor=payload.store_price_minor,
+                prior_basis=SELLER_BASIS_UNDER_LIMIT if seller_only else None)
+            if check_reason and seller_only:
+                # Keep the marker while the card waits for Drop Rate, so a
+                # later Stop and Sell cannot read it as already confirmed.
+                basis = SELLER_BASIS_UNDER_LIMIT
             target = "INSPECTION" if check_reason else "APPROVED"
             if not founder and target == "APPROVED":
                 await ensure_default_shipping_profile(connection, owner_id, user.user_id, graded=_graded(item))
