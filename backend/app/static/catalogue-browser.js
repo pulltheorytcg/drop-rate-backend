@@ -518,13 +518,22 @@ window.DropRateCatalogue = (() => {
         if(this.categoryId==='TCG' && !this.filters.watch && !this.filters.system_code
            && data.catalogue_scope==='LEGACY_WITH_SEPARATE_R2_SYSTEMS'){
           const systems=new Set(data.additional_catalogue_systems||[]);
-          const games=this.games.filter(game=>systems.has(game.system_code)&&tcgSystems.has(game.system_code));
+          const counts=data.additional_catalogue_counts&&typeof data.additional_catalogue_counts==="object"?data.additional_catalogue_counts:null;
+          let games=this.games.filter(game=>systems.has(game.system_code)&&tcgSystems.has(game.system_code));
+          // With match counts, only offer catalogues that actually match.
+          if(counts)games=games.filter(game=>Number.isInteger(counts[game.system_code])&&counts[game.system_code]>0);
+          const open=game=>{this.filters.system_code=game.system_code;this.set=null;this.page='products';this.browseAll=true;this.load();};
+          if(counts && games.length===1 && !this.rows.length && this.filters.q && !more){
+            // After this load has finished (its finally clears loading).
+            const target=games[0],expected=this.revision;
+            setTimeout(()=>{if(this.active()&&this.revision===expected&&!this.filters.system_code)open(target);},0);
+          }
           if(games.length){
             const scope=node('section','dr-browse-empty-actions dr-browse-r2-scope');
-            scope.append(node('p','dr-browse-reference-note','New catalogues currently have a separate game search. Search the same name or number below:'));
-            for(const game of games)scope.append(button('Search '+game.game,()=>{
-              this.filters.system_code=game.system_code;this.set=null;this.page='products';this.browseAll=true;this.load();
-            },'dr-browse-empty-action'));
+            scope.append(node('p','dr-browse-reference-note',counts?'Also found in these catalogues:'
+              :'New catalogues currently have a separate game search. Search the same name or number below:'));
+            for(const game of games)scope.append(button('Search '+game.game+(counts?' · '+counts[game.system_code].toLocaleString()+(counts[game.system_code]===1?' match':' matches'):''),
+              ()=>open(game),'dr-browse-empty-action'));
             this.find('.dr-browse-content').append(scope);
           }
         }

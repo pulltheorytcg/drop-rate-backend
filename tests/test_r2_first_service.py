@@ -614,3 +614,15 @@ async def test_materialization_requires_active_membership_before_resolving_or_wr
         await service.materialize(connection, current)
     assert error.value.status_code == 403 and connection.calls == []
     service.resolve.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_match_counts_use_only_loaded_indexes_and_never_raise(snapshots):
+    snapshot = await snapshots([row("one", name="Ash Blossom"), row("two", name="Ash Blossom & Joyous Spring"),
+                                row("three", name="Blue-Eyes")])
+    pub = cache(snapshot)
+    assert await service.cached_match_counts([pub], "Ash") == {"YUGIOH": 2}
+    assert await service.cached_match_counts([pub], "  ") == {}
+    # A cold or mismatched catalogue is simply left out (no load, no 503).
+    assert await service.cached_match_counts([{**pub, "manifest_sha256": "f" * 64}], "Ash") == {}
+    assert await service.cached_match_counts([{**pub, "record_count": 999}], "Ash") == {}

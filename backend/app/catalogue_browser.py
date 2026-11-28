@@ -1038,6 +1038,14 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
         result["catalogue_scope"] = "LEGACY_WITH_SEPARATE_R2_SYSTEMS"
         result["additional_catalogue_systems"] = sorted({
             source["system_code"] for source in publications})
+        # How many matches each separate catalogue has, so the page can say so
+        # (and open the only one that matches). Already-loaded indexes only.
+        if q.strip() and not offset and not key_list and owned == "all" and not set_id:
+            counts = await r2_first_service.cached_match_counts(
+                [p for p in publications if p["system_code"] in r2_first_service.TCG_GAMES], q,
+                product_type=product_type if product_type == "CARD" else "")
+            if counts:
+                result["additional_catalogue_counts"] = counts
     t_complete = time.perf_counter()
     pool_ms, shared_ms, index_ms, sql_ms, enrich_ms, serialize_ms, total_ms = (
         _catalogue_latency_ms((t_begin, t_connection, t_shared, t_index,
