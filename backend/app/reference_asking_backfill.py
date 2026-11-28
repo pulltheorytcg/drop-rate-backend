@@ -29,7 +29,7 @@ from .reference_multi_query_search import (
 )
 from .reference_asking_display import asking_cache_join, matching_reference_evidence, reference_number_alias as _number_alias
 from .reference_asking_estimator import (
-    _GRADE_RE, _MULTI_RE, _aspects, _number_matches, _text,
+    _GRADE_RE, _MULTI_RE, _aspects, _names_in_title, _number_matches, _text, english_twin,
     _LANGUAGES, _SET_CODES, _SPECIAL_MARKERS, _condition_matches,
     _explicitly_denies, _listing_finish, _matches, _phrase, _reference_spec,
     _variant_markers,
@@ -39,7 +39,10 @@ from .reference_asking_estimator import (
 KEYS = ("provider", "system_code", "language", "provider_id")
 IDENTITY = ("name", "set_id", "card_number", "set_name", "finish", "rarity")
 CONTEXT = "CONFIGURED_SHOP_POSTCODE_BENCHMARK"
-MAX_DAILY = 2000
+# eBay's Browse allowance for this application is 5,000 calls a day; HEADROOM
+# keeps 500 of them for other use (owner decision, 28 Nov 2026). The database
+# enforces the same daily ceiling (reference_asking_budget_4500 migration).
+MAX_DAILY = 4500
 # Dedicated one-search-per-reference mode has a separate, explicit upper cap.
 # Provider-reported remaining calls and HEADROOM below remain authoritative.
 ONE_CALL_DAILY_LIMIT = 5000
@@ -83,7 +86,17 @@ GROUP_COUNT = f"""(select count(*)::integer from tcg.reference_cards other
  where (other.provider,other.system_code,other.language,other.set_id)=
        (r.provider,r.system_code,r.language,r.set_id)
  and {_number_alias('other')}={_number_alias('r')}) as reference_group_count"""
-SELECT_SQL = f"select r.*,s.name as set_name,{GROUP_COUNT},({NEEDS_PRICE}) as needs_price, (a.provider_id is not null) as has_current_asking\n{FROM_SQL}"
+# English records with the same collector number as a Japanese One Piece or
+# Fusion World card: UK sellers title Japanese cards with the English name and
+# release (estimator.english_twin). An index lookup on (system_code, language,
+# number_key); null for every other card.
+ENGLISH_TWINS = """(case when r.language='Japanese'
+   and r.system_code in ('ONE_PIECE_CARD_GAME','DRAGON_BALL_SUPER_FUSION_WORLD') then (
+ select jsonb_agg(distinct jsonb_build_object('name',e.name,'set_name',es.name))
+ from tcg.reference_cards e join tcg.reference_sets es using(provider,system_code,language,set_id)
+ where e.system_code=r.system_code and e.language='English'
+  and e.number_key=r.number_key and e.card_number=r.card_number) end) as english_twins"""
+SELECT_SQL = f"select r.*,s.name as set_name,{GROUP_COUNT},{ENGLISH_TWINS},({NEEDS_PRICE}) as needs_price, (a.provider_id is not null) as has_current_asking\n{FROM_SQL}"
 CANDIDATES_SQL = SELECT_SQL + f"""where not ({DIGITAL_REFERENCE_SQL}) and r.language<>'Unknown'
  and (({NEEDS_PRICE}) or ($8::boolean and a.provider_id is null))
  and (r.provider,r.system_code,r.language,r.provider_id)>($1,$2,$3,$4)
@@ -183,8 +196,11 @@ def search_query(reference):
     # still requires exact set/printing proof before accepting any listing.
     # Language is often available only in item details. It remains mandatory
     # matching evidence, but including it in q hides those legitimate listings.
+    # A Japanese One Piece/Fusion World card is searched by its English name:
+    # UK sellers title it in English, and Japanese must still be stated.
+    english_name, _ = english_twin(reference)
     value = " ".join(str(v).strip() for v in (GAMES.get(reference["system_code"], ""),
-        reference["name"], reference["card_number"]) if v)
+        english_name or reference["name"], reference["card_number"]) if v)
     value = " ".join(value.split())
     if not value or len(value) > 100:
         raise BackfillStop("QUERY_EXCEEDS_BROWSE_LIMIT")
@@ -203,8 +219,7 @@ def _summary_rank(row, reference, spec):
     if any(aspects.get(key) not in (None, "", "no", "ungraded", "not graded", "not professionally graded")
            for key in ("professional grader", "grade", "certification number", "graded")):
         return None
-    if (not all(token in title.split() for token in _text(reference["name"]).split())
-            or _explicitly_denies(title, (reference["name"],))
+    if (not _names_in_title(title, spec.get("names") or (reference["name"],))
             or not _number_matches(str(row.get("title", "")), aspects.get("card number", ""), reference["card_number"])):
         return None
     language_text = " ".join((title, aspects.get("language", "")))

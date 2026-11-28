@@ -81,10 +81,33 @@ def test_targets_are_stock_by_value_then_catalogue_and_fit_the_collector():
     assert len(json.dumps(schedule.target_keys(long, set())).encode()) <= 4000
 
 
+def test_cheap_stock_is_only_a_current_cardmarket_guide_under_three_pounds():
+    rows = [dict(key(1), cardmarket_minor=299), dict(key(2), cardmarket_minor=300),
+            dict(key(3), cardmarket_minor=None), dict(key(4), cardmarket_minor=0),
+            dict(key(5), cardmarket_minor=1), dict(key(6), cardmarket_minor=12_000)]
+    assert schedule.MIN_GUIDE_MINOR == 300
+    assert schedule.cheap_stock(rows) == {schedule._key(key(1)), schedule._key(key(5))}
+
+
+def test_stock_guide_sql_counts_only_current_cardmarket_prices():
+    sql = " ".join(schedule.STOCK_GUIDE_SQL.split())
+    assert sql.count("expires_at>now()") == 2
+    assert sql.count("quotes->0->>'source'=any($2::text[])") == 2
+    assert "using(provider,system_code,language,provider_id)" in sql
+
+
+def test_catalogue_pool_covers_every_card_of_three_pounds_or_more():
+    sql = " ".join(schedule.TOP_GUIDE_SQL.split())
+    assert sql.count("market_value_minor>=$4") == 2 and "market_value_minor>0" not in sql
+    assert schedule.CATALOGUE_POOL >= 15000
+
+
 class Connection:
-    def __init__(self, *, last_started=None, used_today=0, stock=(), guide=(), busy=(), valid=None):
+    def __init__(self, *, last_started=None, used_today=0, stock=(), guide=(), busy=(), valid=None,
+                 stock_guides=()):
         self.state = {"last_started": last_started, "used_today": used_today}
         self.stock, self.guide, self.busy, self.valid = list(stock), list(guide), list(busy), valid
+        self.stock_guides = list(stock_guides)
         self.queries = []
 
     async def fetchrow(self, sql, *args):
@@ -95,9 +118,16 @@ class Connection:
     async def fetch(self, sql, *args):
         if sql is schedule.STOCK_SQL:
             self.queries.append("stock"); return self.stock
+        if sql is schedule.STOCK_GUIDE_SQL:
+            self.queries.append("stock_guide")
+            assert args[1] == sorted(schedule.CARDMARKET_SOURCES)
+            wanted = [tuple(item[name] for name in schedule.KEYS) for item in json.loads(args[0])]
+            assert wanted == [schedule._key(row) for row in self.stock]
+            return [row for row in self.stock_guides if schedule._key(row) in wanted]
         if sql is schedule.TOP_GUIDE_SQL:
             self.queries.append("guide")
-            assert args == (schedule.SYSTEMS, schedule.LANGUAGES, schedule.CATALOGUE_POOL)
+            assert args == (schedule.SYSTEMS, schedule.LANGUAGES, schedule.CATALOGUE_POOL,
+                            schedule.MIN_GUIDE_MINOR)
             return self.guide
         if sql is schedule.BUSY_SQL:
             self.queries.append("busy")
@@ -146,7 +176,7 @@ def test_pass_asks_about_stock_first_with_the_collectors_write_and_scope_options
     calls = []
     result = run(schedule.scheduled_asking_pass("pool", ACTOR, settings(), now=NOW, client="client",
                                                 collect=collector(calls)))
-    assert connection.queries == ["state", "stock", "guide", "busy", "valid"]
+    assert connection.queries == ["state", "stock", "stock_guide", "guide", "busy", "valid"]
     assert len(calls) == 1
     call = calls[0]
     assert call["actor"] == ACTOR and call["client"] == "client"
@@ -157,6 +187,29 @@ def test_pass_asks_about_stock_first_with_the_collectors_write_and_scope_options
     assert result == {"status": "COMPLETE", "stop_reason": None, "run_id": "run", "targets": 3,
                       "stock_targets": 2, "requests": 9, "searched": 3, "priced": 2, "written": 2,
                       "rejections": {}}
+
+
+def test_cheap_stock_is_not_asked_about_but_unpriced_and_valuable_stock_is(wired):
+    stock = [key(1), key(2), key(3)]
+    connection = Connection(stock=stock, guide=[key(9, guide=5000)], stock_guides=[
+        dict(key(1), cardmarket_minor=150),      # Cardmarket prices it under GBP 3: skipped
+        dict(key(2), cardmarket_minor=None),     # no Cardmarket price: eBay is its only source
+        dict(key(3), cardmarket_minor=4500)])    # worth asking about
+    wired(connection)
+    calls = []
+    run(schedule.scheduled_asking_pass("pool", ACTOR, settings(), now=NOW, client="client",
+                                       collect=collector(calls)))
+    assert [target[3] for target in calls[0]["reference_keys"]] == ["card-002", "card-003", "card-009"]
+
+
+def test_no_stock_means_no_stock_guide_read(wired):
+    connection = Connection(guide=[key(9, guide=5000)])
+    wired(connection)
+    calls = []
+    run(schedule.scheduled_asking_pass("pool", ACTOR, settings(), now=NOW, client="client",
+                                       collect=collector(calls)))
+    assert connection.queries == ["state", "stock", "guide", "busy", "valid"]
+    assert [target[3] for target in calls[0]["reference_keys"]] == ["card-009"]
 
 
 @pytest.mark.parametrize("connection", [
@@ -238,7 +291,7 @@ def test_listing_outcomes_are_logged_without_the_seller(caplog):
 
 
 def test_selection_sql_reads_only_and_keeps_the_collectors_cursor_order():
-    for sql in (schedule.STATE_SQL, schedule.STOCK_SQL, schedule.TOP_GUIDE_SQL,
+    for sql in (schedule.STATE_SQL, schedule.STOCK_SQL, schedule.STOCK_GUIDE_SQL, schedule.TOP_GUIDE_SQL,
                 schedule.BUSY_SQL, schedule.VALID_SQL):
         lowered = " " + " ".join(sql.lower().split()) + " "
         assert not any(word in lowered for word in (" insert ", " update ", " delete ", " truncate "))

@@ -45,8 +45,9 @@ requests. No database transaction is held across provider I/O.
 
 The worker checks the application's actual eBay quota and every applicable
 window, leaves headroom for existing features, and additionally caps this
-backfill at 2,000 Browse attempts per UTC day. An operator can request 1,000 or
-2,000 eligible card checks in one run. This is a maximum number of searches,
+backfill at 4,500 Browse attempts per UTC day (eBay's 5,000 less 500 headroom;
+raised from 2,000 on 28 November 2026). An operator can request up to 4,500
+eligible card checks in one run. This is a maximum number of searches,
 not a promise of that many accepted prices. The worker scans up to 20,000
 candidate references in 100-row pages and durably records each attempted card.
 
@@ -84,7 +85,8 @@ connection. Metadata availability alone is not pricing evidence. Its cheapest
 25 offers per product are a limited asking sample, and shipping/currency,
 language and printing still need explicit treatment before any import.
 
-The original pilot ceiling was 500/day; the larger-batch ceiling is 2,000/day.
+The original pilot ceiling was 500/day; the larger-batch ceiling was 2,000/day
+and is 4,500/day from migration `20261128230000_reference_asking_budget_4500.sql`.
 With a three-day evidence lifetime and one reference per request, this supports
 at most roughly 6,000 current estimates sustainably at a 100% acceptance rate. Existing
 guide refreshes, permitted bulk sources and exact mapping improvements must
@@ -146,7 +148,8 @@ See [the live correction receipt](SV11B_NUMBER_RECOVERY.md).
 Apply the additive budget migration before running a worker configured above
 500 searches. It preserves all existing requests, history, audit records and
 access controls; it does not reset today's usage. The database and Python
-worker both enforce the 2,000-request daily ceiling.
+worker both enforce the daily ceiling (4,500 requests since the
+`reference_asking_budget_4500` migration).
 
 After CI and deployment verification, a controlled first batch is:
 

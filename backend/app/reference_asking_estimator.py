@@ -8,6 +8,7 @@ when an existing report is evaluated again.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -16,6 +17,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from statistics import median
 from typing import Any
+
+from .pokemon_japanese_names import english_pokemon_name
 
 
 SOURCE = "EBAY_OFFICIAL_BROWSE"
@@ -222,12 +225,86 @@ def _variant_markers(text: str) -> set[str]:
 
 
 def _bracket_release_codes(set_name: object) -> set[str]:
-    """Printed release codes in a set label's brackets: [OP-01], [OP15-EB04]."""
+    """Printed release codes in a set label's brackets: [OP-01], [OP15-EB04].
+
+    Japanese labels use full-width brackets: ブースターパック 王族の血統【OP-10】.
+    """
     codes: set[str] = set()
-    for bracket in re.findall(r"\[([^\]]{1,40})\]", set_name if isinstance(set_name, str) else ""):
+    for bracket in re.findall(r"[\[【]([^\]】]{1,40})[\]】]", set_name if isinstance(set_name, str) else ""):
         for prefix, number in re.findall(r"(OP|ST|EB|PRB|FB|FS|BT|SD|EX|TB)\s*-?\s*(\d{1,3})", bracket, re.I):
             codes.add(prefix.upper() + number)
     return codes
+
+
+# A Japanese One Piece or Fusion World card carries the same collector number
+# as its English printing. UK sellers title Japanese cards in English
+# ("Sabo OP10-049 Japanese"), so the English printing's name and release title
+# are how such a listing names the card. Japanese Pokemon numbers differ from
+# English, so its English name comes from PokeAPI species names
+# (pokemon_japanese_names) and its release from the set code printed on the
+# card (SV3, S12a, SM7b), which UK sellers write in titles and Set specifics.
+_TWIN_GAMES = frozenset({"ONE_PIECE_CARD_GAME", "DRAGON_BALL_SUPER_FUSION_WORLD"})
+_JAPANESE_POKEMON_SET_CODE = re.compile(r"(?:SV|SM|XY|BW|S)\d{1,2}[A-Za-z]{0,2}")
+_TWIN_LABEL = re.compile(
+    r"(?:(?:BOOSTER PACK|EXTRA BOOSTER|PREMIUM BOOSTER|STARTER DECK(?: EX)?)\s*-\s*)?"
+    r"(?P<title>.+?)\s*[\[【][^\]】]{2,40}[\]】]", re.I)
+
+
+def english_twin(reference: Mapping[str, Any]) -> tuple[str | None, tuple[str, ...]]:
+    """English name and English release titles for a Japanese card, or (None, ()).
+
+    ``english_twins`` lists the English records with the same collector
+    number. The name is used only when all of them agree on one name; a
+    release title only when its printed code is the card number's own prefix
+    (OP05-119 -> the [OP-05] release, not its reprints in other products).
+    Japanese Pokemon: the translated species name (None for trainers, items,
+    energy and anything not fully known) and its printed modern set code.
+    """
+    if reference.get("language") != "Japanese":
+        return None, ()
+    if reference.get("system_code") == "POKEMON_TCG":
+        name = english_pokemon_name(reference.get("name"))
+        if not name:
+            return None, ()
+        code = str(reference.get("set_id") or "").strip()
+        return name, ((code,) if _JAPANESE_POKEMON_SET_CODE.fullmatch(code) else ())
+    if reference.get("system_code") not in _TWIN_GAMES:
+        return None, ()
+    twins = reference.get("english_twins")
+    if isinstance(twins, str):
+        try:
+            twins = json.loads(twins)
+        except ValueError:
+            return None, ()
+    if not isinstance(twins, list):
+        return None, ()
+    rows = [twin for twin in twins if isinstance(twin, Mapping) and isinstance(twin.get("name"), str)]
+    names = {_text(twin["name"]): twin["name"].strip() for twin in rows if _text(twin["name"])}
+    if len(names) != 1:
+        return None, ()
+    name = next(iter(names.values()))
+    printed = re.match(r"^((?:OP|ST|EB|PRB|FB|FS)\d{1,3})-", str(reference.get("card_number") or ""), re.I)
+    titles: set[str] = set()
+    # The English release title describes this card only when the Japanese
+    # record is itself that release's printing. The same number in a promo or
+    # limited-product set (プロモーションカード) is another printing.
+    if printed and printed.group(1).upper() in _bracket_release_codes(reference.get("set_name")):
+        for twin in rows:
+            label_text = twin.get("set_name")
+            if not isinstance(label_text, str) or printed.group(1).upper() not in _bracket_release_codes(label_text):
+                continue
+            label = _TWIN_LABEL.fullmatch(label_text.strip())
+            short = label.group("title").strip(" -") if label else ""
+            if 3 <= len(short) <= 90:
+                titles.add(short)
+    return name, tuple(sorted(titles))
+
+
+def _names_in_title(title: str, names: Sequence[str]) -> bool:
+    """Every word of at least one of the card's names is in the title, and none is denied."""
+    words = title.split()
+    return (any(all(token in words for token in _text(name).split()) for name in names if _text(name))
+            and not _explicitly_denies(title, names))
 
 
 # One Piece prints commons, uncommons and leaders without foil and rares and
@@ -321,8 +398,17 @@ def _reference_spec(reference: Mapping[str, Any]) -> tuple[dict[str, Any] | None
             set_alternatives += ((alias,),)
             set_conflicts = tuple(other for other in _MASTERS_SET_ALIASES.values() if other != alias)
             set_alias_source = "https://www.dbs-cardgame.com/us-en/cardlist/?search=true&category=" + reference["set_id"]
+    english_name, english_titles = english_twin(reference)
+    names: tuple[str, ...] = (reference["name"],) + ((english_name,) if english_name else ())
+    for english_title in english_titles:
+        if (english_title,) not in set_alternatives:
+            set_alternatives += ((english_title,),)
     canonical_text = _text(" ".join(str(reference.get(k) or "") for k in ("name", "finish", "rarity")))
     markers = _variant_markers(canonical_text + " " + _text(set_name))
+    # "リザードンex" carries its mechanic glued to the Japanese name; the English
+    # name ("Charizard ex") states it as a word, so the card is known to be an ex.
+    if english_name:
+        markers |= _variant_markers(_text(english_name))
     markers |= _variant_markers(_text(" ".join(proof)))
     rarity = _text(reference.get("rarity"))
     implied_finish = None
@@ -333,7 +419,7 @@ def _reference_spec(reference: Mapping[str, Any]) -> tuple[dict[str, Any] | None
         # Base printings only: parallels and reprints carry a suffix.
         implied_finish = _ONE_PIECE_FINISH_BY_RARITY.get(rarity)
     return {"game": game, "language": language, "finish": finish, "implied_finish": implied_finish,
-            "set_terms": set_terms,
+            "names": names, "set_terms": set_terms,
             "set_alternatives": set_alternatives, "set_conflicts": set_conflicts,
             "set_alias_source": set_alias_source, "variant_terms": proof, "markers": markers}, None
 
@@ -394,17 +480,34 @@ def _number_parts(value: str) -> tuple[str, ...]:
     return tuple(re.sub(r"^0+(?=\d)", "", part) for part in _text(value).split())
 
 
+def _number_pattern(expected: str) -> str:
+    """The canonical number as printed, tolerant of padding and separators only.
+
+    Modern cards print "234/091" where the checklist stores 234/91, and sellers
+    type "OP05 119" for OP05-119. Each group must still be the same number in
+    the same order: a fraction keeps its slash, digits keep their value.
+    """
+    groups = [group for group in re.split(r"[\s/-]+", expected.strip()) if group]
+    separator = r"\s*/\s*" if "/" in expected else r"\s*-?\s*"
+    body = separator.join("0*" + str(int(group)) if group.isdigit() else re.escape(group) for group in groups)
+    return r"(?<![A-Za-z0-9])" + body + r"(?![A-Za-z0-9])"
+
+
 def _title_number(title: str, expected: str) -> bool:
     """True when the title prints the complete canonical collector number."""
-    pattern = re.escape(expected).replace(r"\ ", r"\s*")
-    return bool(re.search(r"(?<![\w])" + pattern + r"(?![\w])", title, re.I))
+    return bool(re.search(_number_pattern(expected), title, re.I))
 
 
 def _number_matches(title: str, aspect: str, expected: str) -> bool:
     compact = lambda v: re.sub(r"\s+", "", v).casefold()
     canonical = compact(expected)
+    wanted_parts = _number_parts(expected)
     seen = {compact(m.group()) for pattern in (_CARD_CODES, _FRACTIONS) for m in pattern.finditer(title)}
-    if any(number != canonical and not ("/" not in canonical and number.split("/", 1)[0] == canonical) for number in seen):
+    # A number in the title that is not the card's number rejects the listing.
+    # Leading zeros are not a different number ("234/091" is 234/91).
+    if any(_number_parts(number) != wanted_parts
+           and not ("/" not in canonical and _number_parts(number.split("/", 1)[0]) == wanted_parts)
+           for number in seen):
         return False
     # The same printed number, typed with different padding or punctuation
     # ("010/025" for 10/25, "OP16 064" for OP16-064), is agreement. A specific
@@ -431,14 +534,11 @@ def _number_matches(title: str, aspect: str, expected: str) -> bool:
             r"((?:OP|ST|EB|PRB|FB|FS)\d{1,3})-(\d{1,4})", expected, re.I
         )
         shortened = re.fullmatch(r"0*(\d{1,4})", aspect.strip())
-        full_in_title = bool(re.search(
-            r"(?<![A-Z0-9])" + re.escape(expected) + r"(?![A-Z0-9])", title, re.I
-        ))
+        full_in_title = _title_number(title, expected)
         if not (full and shortened and full_in_title
                 and int(shortened.group(1)) == int(full.group(2))):
             return False
-    pattern = re.escape(expected).replace(r"\ ", r"\s*")
-    return bool(aspect or re.search(r"(?<![\w])" + pattern + r"(?![\w])", title, re.I))
+    return bool(aspect or _title_number(title, expected))
 
 
 def _condition_matches(text: str) -> bool:
@@ -542,7 +642,7 @@ def _matches(row: Mapping[str, Any], reference: Mapping[str, Any], spec: Mapping
         # still be named: a UK seller is no evidence of Japanese.
         if spec["language"] != "english" or _JAPANESE_RELEASE_CODE.search(title):
             return "LANGUAGE_MISMATCH_OR_UNKNOWN"
-    if not all(token in title.split() for token in _text(reference["name"]).split()) or _explicitly_denies(title, (reference["name"],)):
+    if not _names_in_title(title, spec.get("names") or (reference["name"],)):
         return "NAME_MISMATCH"
     if not _number_matches(str(raw_title), aspects.get("card number", ""), reference["card_number"]):
         return "CARD_NUMBER_MISMATCH"
