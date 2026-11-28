@@ -312,13 +312,14 @@ async def scheduled_pass(pool, actor, *, now=None, fx=None):
         if not await _ready(connection):
             return None
         latest = await connection.fetchval("select max(checked_at) from tcg.r2_first_cardmarket_guides")
-        # The newest row per game (index on system_code, checked_at): never a
+        # The oldest row per game (index on system_code, checked_at): a partial
+        # relink leaves old-generation rows, so this still says republished. Never a
         # scan of the whole 150k-row table inside the 15-second limit.
         stored = set()
         for system_code in GAMES:
             manifest = await connection.fetchval(
                 "select source_manifest_sha256 from tcg.r2_first_cardmarket_guides where system_code=$1 "
-                "order by checked_at desc limit 1", system_code)
+                "order by checked_at asc limit 1", system_code)
             if manifest:
                 stored.add((system_code, manifest))
         active = {(p["system_code"], p["manifest_sha256"]) for p in await r2_first_service.sources(connection)
