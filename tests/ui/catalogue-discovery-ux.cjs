@@ -59,6 +59,23 @@ function fixture({account='a',server=new Map(),device=[],products,saveOverride}=
   assert.equal(f.browser.find('.dr-browse-r2-scope'),null);f.finish();groups++;
  }
  {
+  // With match counts: only matching catalogues are offered, with their count.
+  const f=fixture({products:params=>({items:[{...card}],has_more:false,...(!params.get('system_code')?{catalogue_scope:'LEGACY_WITH_SEPARATE_R2_SYSTEMS',additional_catalogue_systems:['YUGIOH','COMICS'],additional_catalogue_counts:{YUGIOH:13}}:{catalogue_scope:'R2_FIRST_SYSTEM'})})});
+  await f.browser.open();await f.submit('Ash Blossom');
+  const scope=f.browser.find('.dr-browse-r2-scope');assert.ok(scope);
+  assert.match(scope.textContent,/Also found in these catalogues/);assert.match(scope.textContent,/Yu-Gi-Oh! · 13 matches/);
+  assert.equal(scope.querySelectorAll('button').length,1);f.finish();groups++;
+ }
+ {
+  // Nothing in the main search and one catalogue matches: open it.
+  const f=fixture({products:params=>(!params.get('system_code')
+    ?{items:[],has_more:false,catalogue_scope:'LEGACY_WITH_SEPARATE_R2_SYSTEMS',additional_catalogue_systems:['YUGIOH'],additional_catalogue_counts:{YUGIOH:2}}
+    :{items:[{...card,name:'Ash Blossom'}],has_more:false,catalogue_scope:'R2_FIRST_SYSTEM'})});
+  await f.browser.open();await f.submit('Ash Blossom');await new Promise(r=>setTimeout(r,5));await tick();
+  const request=new URL(f.lastProduct().url,'https://test').searchParams;
+  assert.equal(request.get('system_code'),'YUGIOH');assert.equal(request.get('q'),'Ash Blossom');f.finish();groups++;
+ }
+ {
   const f=fixture();await f.browser.open();await f.submit('Pikachu');
   assert.doesNotMatch(f.browser.find('.dr-browse-chips').textContent,/Cards Only/);
   assert.equal(f.browser.find('[data-action="menu"]'),null);assert.equal(f.browser.find('[data-action="sort-visible"]'),null);

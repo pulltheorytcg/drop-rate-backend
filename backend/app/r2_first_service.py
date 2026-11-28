@@ -307,6 +307,41 @@ async def resolve(connection, key):
     return None
 
 
+async def cached_match_counts(publications, q, *, product_type=""):
+    """{system_code: matches} for a search, from already-loaded indexes only.
+
+    Never loads a cold catalogue, waits on R2 or raises: a missing or
+    mismatched index is simply left out. Publications come from the
+    caller's authorized registry read.
+    """
+    counts = {}
+    query = q.strip()[:200]
+    if not query:
+        return counts
+    snapshots = []
+    for publication in publications:
+        snapshot = _cache.get(publication["manifest_sha256"])
+        if snapshot is None:
+            continue
+        try:
+            _binding(snapshot, publication)
+        except codec.R2FirstCatalogueError:
+            continue
+        snapshots.append(snapshot)
+
+    def count():
+        for snapshot in snapshots:
+            try:
+                total = snapshot.search(q=query, product_type=product_type, limit=1)["total"]
+            except codec.R2FirstCatalogueError:
+                continue
+            if total:
+                counts[snapshot.system_code] = counts.get(snapshot.system_code, 0) + total
+    with _borrow(snapshots):
+        await asyncio.to_thread(count)
+    return counts
+
+
 async def sets(connection, *, owner_id, system_code, language="", q="", limit=80, offset=0, browse_group=""):
     from .catalogue_browse_groups import group_for, validate_browse_group
     try:
