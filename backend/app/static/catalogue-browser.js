@@ -523,7 +523,11 @@ window.DropRateCatalogue = (() => {
           // With match counts, only offer catalogues that actually match.
           if(counts)games=games.filter(game=>Number.isInteger(counts[game.system_code])&&counts[game.system_code]>0);
           const open=game=>{this.filters.system_code=game.system_code;this.set=null;this.page='products';this.browseAll=true;this.load();};
-          if(counts && games.length===1 && !this.rows.length && this.filters.q && !more){
+          // Once per new search text: if the person then leaves that game (removes
+          // the filter, "All games"), stay on the general results.
+          const query=this.filters.q.trim();
+          if(counts && games.length===1 && !this.rows.length && query && !more && this.autoOpenedQuery!==query){
+            this.autoOpenedQuery=query;
             // After this load has finished (its finally clears loading).
             const target=games[0],expected=this.revision;
             setTimeout(()=>{if(this.active()&&this.revision===expected&&!this.filters.system_code)open(target);},0);
