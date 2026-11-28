@@ -52,7 +52,8 @@ BANDAI_REFERENCES_SQL = '''select p.id as catalogue_id,r.provider,r.system_code,
  r.language as reference_language,r.name as reference_name,s.name as reference_set_name,
  r.card_number as reference_number,r.rarity as reference_rarity,m.quotes
  from tcg.catalogue_products p join tcg.reference_cards r
- on p.product_type='CARD' and r.language='English'
+ on p.product_type='CARD'
+ and (r.language='English' or (r.language='Japanese' and p.game='One Piece' and r.provider='Punk Records'))
  and ((p.game='One Piece' and r.system_code='ONE_PIECE_CARD_GAME' and r.provider in ('Punk Records','Bandai Official'))
    or (p.game='Dragon Ball Super' and r.system_code='DRAGON_BALL_SUPER_MASTERS' and r.provider='Bandai Official')
    or (p.game='Dragon Ball Super Fusion World' and r.system_code='DRAGON_BALL_SUPER_FUSION_WORLD' and r.provider='Bandai Official'))
@@ -91,7 +92,8 @@ def guide_values(product, references, *, now):
     if product.get('product_type') != 'CARD':
         return []
     if product.get('game') != 'Pokemon':
-        return bandai_guide_values(product,references,now=now)
+        return (bandai_guide_values(product,references,now=now)
+                + one_piece_japanese_guide_values(product,references,now=now))
     finish = product.get('variant')
     if finish not in {'Normal', 'Holofoil', 'Reverse Holofoil'}:
         return []
@@ -265,6 +267,83 @@ def bandai_guide_values(product,references,*,now):
         quotes[json.dumps(quote,sort_keys=True)]=quote
     if len(quotes)!=1:return []
     return [_guide_value(ref,next(iter(quotes.values())),'English',finish,now=now)]
+
+
+ONE_PIECE_EXPECTED_FINISH={'C':'Normal','UC':'Normal','L':'Normal','R':'Foil','SR':'Foil','SEC':'Foil'}
+
+
+def one_piece_japanese_guide_values(product,references,*,now):
+    """Japanese One Piece copies valued at Cardmarket's EU price for the Japanese print.
+
+    Owner decision (28 Nov 2026): Japanese cards are priced on what they sell
+    for in the UK/EU (Cardmarket or eBay). Cardmarket lists the Japanese
+    printing as its own product; that guide is used here under the same gates
+    as English copies: the unsuffixed base printing in its own booster only,
+    same English name, set, rarity and finish, and exactly one current quote.
+    A parallel, promo, reprint or "(Parallel)" title never takes the base price.
+    """
+    from .one_piece_japanese_market import JP_MATCH_BASIS
+    from .one_piece_market import SOURCE as BULK_SOURCE,normalized,release_identity
+    if (product.get('game')!='One Piece' or product.get('product_type')!='CARD'
+            or _text(product.get('language')) not in {'','unknown','japanese'}):
+        return []
+    number=str(product.get('card_number') or '').replace(' ','').upper()
+    if not re.fullmatch(r'(?:OP|EB)\d{2}-\d{3}',number):
+        return []
+    japanese=[r for r in references if r.get('reference_language')=='Japanese'
+              and r.get('provider')=='Punk Records' and r.get('system_code')=='ONE_PIECE_CARD_GAME'
+              and r.get('provider_id')==number and r.get('reference_number')==number]
+    if len(japanese)!=1:
+        return []
+    ref=japanese[0]
+    rarity=rarity_key(ref.get('reference_rarity'))
+    expected=ONE_PIECE_EXPECTED_FINISH.get(rarity)
+    finish=product.get('variant')
+    if (not expected or ('Foil' if finish=='Holofoil' else finish)!=expected
+            or rarity_key(product.get('rarity')) not in {'','UNKNOWN',rarity}):
+        return []
+    identity={'name':ref['reference_name'],'set_id':ref['set_id'],
+              'card_number':ref['reference_number'],'set_name':ref['reference_set_name']}
+    quotes={}
+    for quote in ref.get('quotes') or []:
+        if (not isinstance(quote,dict) or quote.get('source')!=BULK_SOURCE
+                or quote.get('match_basis')!=JP_MATCH_BASIS or quote.get('source_field')!='trend'
+                or quote.get('reference_language')!='Japanese'
+                or quote.get('reference_printing_id')!=ref['provider_id']
+                or quote.get('reference_identity')!=identity
+                or quote.get('reference_rarity')!=ref.get('reference_rarity')):
+            continue
+        try:
+            original=quote['original_minor'];gbp=quote['price_gbp_minor'];rate=Decimal(str(quote['fx_rate_to_gbp']))
+            observed=_time(quote['observed_at'])
+            if (quote.get('original_currency')!='EUR' or type(original) is not int or type(gbp) is not int
+                    or original<=0 or gbp<=0 or not rate.is_finite() or rate<=0
+                    or not str(quote.get('product_id','')).isdigit() or int(quote['product_id'])<=0
+                    or type(quote.get('expansion_id')) is not int or quote['expansion_id']<=0
+                    or quote.get('fx_source')!='ECB_EURO_REFERENCE_RATES'
+                    or not now-MAX_AGE<=observed<=now
+                    or int((Decimal(original)*rate).quantize(Decimal('1'),rounding=ROUND_HALF_UP))!=gbp):continue
+            _time(quote['fx_effective_at']);_time(quote['fx_retrieved_at'])
+        except (ValueError,TypeError,KeyError,InvalidOperation):continue
+        quotes[json.dumps(quote,sort_keys=True)]=quote
+    if len(quotes)!=1:
+        return []
+    quote=next(iter(quotes.values()))
+    # The English base the Japanese print was paired with names the card and
+    # its booster in the catalogue's own (English) terms.
+    english=[r for r in references if r.get('reference_language')=='English'
+             and r.get('provider_id')==quote.get('english_checklist_provider_id')
+             and r.get('set_id')==quote.get('english_checklist_set_id')
+             and r.get('provider')==quote.get('english_checklist_provider')]
+    if len(english)!=1:
+        return []
+    release=release_identity(english[0].get('reference_set_name') or '',include_starters=False)
+    title=normalized(product.get('set_name'))
+    if title=='500yearsinthefuture':title='500yearsintothefuture'
+    if (not release or release[0]!=title
+            or bandai_name(product.get('name'),number)!=bandai_name(english[0].get('reference_name'),number)):
+        return []
+    return [_guide_value(ref,quote,'Japanese',finish,now=now)]
 
 
 def inventory_eligible(item, value, *, now):
