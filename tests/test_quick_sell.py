@@ -73,18 +73,29 @@ def test_founder_confirmation_counts_as_the_human_check():
 
 def test_seller_exact_match_under_limit_goes_live():
     basis, reason = identity_decision(_item(), founder=False, run=RUN, feedback=FEEDBACK, price_minor=150)
-    assert basis == "SELLER_CONFIRMED_EXACT_UNDER_LIMIT" and reason is None
+    assert basis == "SELLER_CONFIRMED_UNDER_LIMIT" and reason is None
+
+
+@pytest.mark.parametrize("run, feedback", [
+    ({**RUN, "decision": "NEEDS_REVIEW"}, FEEDBACK),
+    ({**RUN, "decision": "NO_MATCH", "top_catalogue_id": None}, {**FEEDBACK, "outcome": "CORRECTED_BY_SEARCH"}),
+    ({**RUN, "top_catalogue_id": str(uuid4())}, {**FEEDBACK, "outcome": "CORRECTED_TO_CANDIDATE"}),
+    ({**RUN, "risk_flags": ["UNMAPPED_PROVIDER_CANDIDATE", "POOR_IMAGE_QUALITY"]}, FEEDBACK),
+])
+def test_seller_confirmation_counts_under_50_whatever_the_scanner_said(run, feedback):
+    basis, reason = identity_decision(_item(), founder=False, run=run, feedback=feedback, price_minor=150)
+    assert basis == "SELLER_CONFIRMED_UNDER_LIMIT" and reason is None
 
 
 @pytest.mark.parametrize("item, run, feedback, price, expected", [
     (_item(), RUN, FEEDBACK, SELLER_CONFIRMATION_LIMIT_MINOR, "£50 or more"),
     (_item(market_value_minor=6_000), RUN, FEEDBACK, 150, "£50 or more"),
     (_item(recommended_retail_minor=5_000), RUN, FEEDBACK, 150, "£50 or more"),
-    (_item(), {**RUN, "decision": "NEEDS_REVIEW"}, FEEDBACK, 150, "not an exact match"),
-    (_item(), {**RUN, "top_catalogue_id": str(uuid4())}, FEEDBACK, 150, "different match"),
-    (_item(), {**RUN, "risk_flags": ["HIGH_VALUE_REVIEW"]}, FEEDBACK, 150, "flagged"),
-    (_item(), {**RUN, "risk_flags": '["PARALLEL_RISK"]'}, FEEDBACK, 150, "flagged"),
-    (_item(), RUN, {**FEEDBACK, "outcome": "CORRECTED_BY_SEARCH"}, 150, "confirm the exact version"),
+    (_item(), {**RUN, "risk_flags": ["ART_TREATMENT_CONFLICT"]}, FEEDBACK, 150, "alternate art"),
+    (_item(), {**RUN, "risk_flags": '["PROVIDER_PRINTING_AMBIGUITY"]'}, FEEDBACK, 150, "alternate art"),
+    (_item(), {**RUN, "risk_flags": ["UNMAPPED_PROVIDER_CHALLENGER"]}, FEEDBACK, 150, "alternate art"),
+    (_item(), RUN, {**FEEDBACK, "outcome": "REJECTED_ALL"}, 150, "confirm the exact version"),
+    (_item(), RUN, {**FEEDBACK, "selected_catalogue_id": str(uuid4())}, 150, "confirm the exact version"),
     (_item(), RUN, None, 150, "confirm the exact version"),
     (_item(), None, None, 150, "confirm the exact version"),
     (_item(grading_company="PSA", grade="9"), RUN, FEEDBACK, 150, "graded"),
