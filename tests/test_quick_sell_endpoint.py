@@ -1,0 +1,214 @@
+from __future__ import annotations
+
+import json
+from contextlib import asynccontextmanager
+from copy import deepcopy
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+
+from app import quick_sell as qs
+
+OWNER, USER, ITEM, CAT, RUN_ID, LOC = (uuid4() for _ in range(6))
+
+
+def _settings(enabled=True):
+    return SimpleNamespace(shopify_seller_sync_enabled=enabled, shopify_publish_enabled=enabled)
+
+
+@pytest.fixture
+def harness(monkeypatch):
+    state = {
+        "item": {"id": ITEM, "owner_id": OWNER, "version": 3, "status": "DRAFT",
+                 "sale_intent": "PERSONAL_COLLECTION", "storage_location_id": None,
+                 "source_record": {"recognition_run_id": str(RUN_ID)}},
+        "detail": {"product_type": "CARD", "catalogue_id": CAT, "language": "English",
+                   "condition": "Near Mint", "grading_company": None, "grade": None,
+                   "identity_ready": False, "market_value_minor": 120, "recommended_retail_minor": 150},
+        "run": {"decision": "EXACT_CANDIDATE", "top_catalogue_id": CAT, "risk_flags": []},
+        "feedback": {"outcome": "CONFIRMED_TOP", "selected_catalogue_id": CAT},
+        "locations": [],  # founder's active locations
+        "dispatch": None,
+        "update": None,
+        "published": [],
+        "publish_error": None,
+        "settings": _settings(),
+    }
+
+    class Connection:
+        async def fetchrow(self, sql, *args):
+            if sql.startswith("select * from tcg.inventory_items"):
+                assert args == (ITEM, OWNER) or args[1] == OWNER
+                return deepcopy(state["item"]) if args[0] == ITEM else None
+            if sql == qs.DETAIL_SQL:
+                return deepcopy(state["detail"])
+            if "from tcg.recognition_runs" in sql:
+                assert args[1] == OWNER
+                return deepcopy(state["run"])
+            if "from tcg.recognition_feedback" in sql:
+                assert args[1] == OWNER
+                return deepcopy(state["feedback"])
+            if sql.lstrip().startswith("update tcg.inventory_items"):
+                assert "owner_id=$2 and version=$3" in sql and args[1] == OWNER
+                state["update"] = {"price": args[3], "condition": args[4], "location": args[5],
+                                   "status": args[6], "confirm": args[7], "quick_sell": json.loads(args[8])}
+                state["item"].update(version=args[2] + 1, status=args[6], sale_intent="FOR_SALE")
+                return {"id": ITEM, "inventory_code": "INV-1", "status": args[6], "sale_intent": "FOR_SALE",
+                        "version": args[2] + 1, "store_price_minor": args[3]}
+            raise AssertionError(sql)
+
+        async def fetchval(self, sql, *args):
+            if "from tcg.storage_locations where owner_id=$1 and code=$2" in sql:
+                assert args == (OWNER, qs.SELLER_DISPATCH_CODE)
+                return state["dispatch"]
+            if "insert into tcg.storage_locations" in sql:
+                assert args == (OWNER, qs.SELLER_DISPATCH_CODE)
+                state["dispatch"] = uuid4()
+                return state["dispatch"]
+            if "exists(select 1 from tcg.storage_locations where id=$1" in sql:
+                return args[0] in state["locations"] and args[1] == OWNER
+            raise AssertionError(sql)
+
+        async def fetch(self, sql, *args):
+            if "from tcg.storage_locations where owner_id=$1 and active" in sql:
+                return [{"id": loc} for loc in state["locations"][:2]]
+            raise AssertionError(sql)
+
+        async def execute(self, sql, *args):
+            return "UPDATE 0"
+
+    @asynccontextmanager
+    async def connection(*args):
+        yield Connection()
+
+    async def publish(connection, **kwargs):
+        if state["publish_error"]:
+            raise state["publish_error"]
+        state["published"].append(kwargs)
+        return {"status": "PUBLISHED"}
+
+    monkeypatch.setattr(qs, "user_connection", connection)
+    monkeypatch.setattr(qs, "publish_inventory_to_shopify", publish)
+    monkeypatch.setattr(qs, "request_shopify_sync", lambda request: None)
+    monkeypatch.setattr(qs, "get_settings", lambda: state["settings"])
+    return state
+
+
+REQUEST = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=object())),
+                          state=SimpleNamespace(request_id="req-1"))
+USER_OBJ = SimpleNamespace(user_id=USER)
+SELLER = {"owner_id": OWNER, "owner_type": "CONSIGNOR", "access_role": "OWNER"}
+FOUNDER = {"owner_id": OWNER, "owner_type": "FOUNDER", "access_role": "PLATFORM_ADMIN"}
+
+
+async def _sell(access, **body):
+    payload = qs.SellRequest(version=3, store_price_minor=body.pop("price", 150), **body)
+    return await qs.sell(ITEM, payload, REQUEST, USER_OBJ, access)
+
+
+@pytest.mark.asyncio
+async def test_seller_exact_match_under_50_goes_live_with_own_dispatch_location(harness):
+    result = await _sell(SELLER, condition="Near Mint")
+    assert result["state"] == "LIVE"
+    assert harness["update"]["status"] == "APPROVED" and harness["update"]["confirm"] is True
+    assert harness["update"]["location"] == harness["dispatch"] is not None
+    assert harness["update"]["quick_sell"]["identity_basis"] == "SELLER_CONFIRMED_EXACT_UNDER_LIMIT"
+    assert harness["update"]["quick_sell"]["who_posts"] == "SELF"
+    published = harness["published"][0]
+    assert published["actor_user_id"] == USER and published["expected_version"] == 4
+    assert published["owner_id"] == OWNER and published["test_mode"] is False
+
+
+@pytest.mark.asyncio
+async def test_seller_card_worth_50_waits_for_a_person_and_is_not_published(harness):
+    result = await _sell(SELLER, price=5_000)
+    assert result["state"] == "CHECKING" and "£50" in result["reasons"][0]
+    assert harness["update"]["status"] == "INSPECTION" and harness["update"]["confirm"] is False
+    assert harness["published"] == []
+
+
+@pytest.mark.asyncio
+async def test_seller_choosing_drop_rate_to_post_waits_for_arrival(harness):
+    result = await _sell(SELLER, who_posts="DROP_RATE")
+    assert result["state"] == "SEND_TO_DROP_RATE"
+    assert harness["update"]["status"] == "INSPECTION" and harness["update"]["location"] is None
+    assert harness["dispatch"] is None and harness["published"] == []
+
+
+@pytest.mark.asyncio
+async def test_founder_confirmation_goes_live_with_their_only_location(harness):
+    harness["locations"] = [LOC]
+    harness["run"] = None
+    result = await _sell(FOUNDER, price=20_000)
+    assert result["state"] == "LIVE"
+    assert harness["update"]["location"] == LOC
+    assert harness["update"]["quick_sell"]["identity_basis"] == "FOUNDER_CONFIRMED"
+
+
+@pytest.mark.asyncio
+async def test_founder_with_several_locations_must_choose(harness):
+    harness["locations"] = [LOC, uuid4()]
+    with pytest.raises(HTTPException) as exc:
+        await _sell(FOUNDER)
+    assert exc.value.status_code == 422 and exc.value.detail["needs"] == "storage_location"
+    assert harness["update"] is None
+    result = await _sell(FOUNDER, storage_location_id=LOC)
+    assert result["state"] == "LIVE" and harness["update"]["location"] == LOC
+
+
+@pytest.mark.asyncio
+async def test_founder_cannot_pick_someone_elses_location(harness):
+    harness["locations"] = [LOC]
+    with pytest.raises(HTTPException) as exc:
+        await _sell(FOUNDER, storage_location_id=uuid4())
+    assert exc.value.status_code == 422 and harness["update"] is None
+
+
+@pytest.mark.asyncio
+async def test_not_near_mint_is_blocked_before_any_change(harness):
+    with pytest.raises(HTTPException) as exc:
+        await _sell(SELLER, condition="Lightly Played")
+    assert exc.value.detail["state"] == "BLOCKED"
+    assert "Near Mint" in exc.value.detail["reasons"][0]
+    assert harness["update"] is None and harness["published"] == []
+
+
+@pytest.mark.asyncio
+async def test_stale_version_is_refused(harness):
+    harness["item"]["version"] = 4
+    with pytest.raises(HTTPException) as exc:
+        await _sell(SELLER)
+    assert exc.value.status_code == 409 and harness["update"] is None
+
+
+@pytest.mark.asyncio
+async def test_sold_card_cannot_be_put_on_sale(harness):
+    harness["item"]["status"] = "SOLD"
+    with pytest.raises(HTTPException) as exc:
+        await _sell(SELLER)
+    assert exc.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_listing_switched_off_leaves_card_approved_and_queued(harness):
+    harness["settings"] = _settings(enabled=False)
+    result = await _sell(SELLER)
+    assert result["state"] == "QUEUED" and "switched off" in result["reasons"][0]
+    assert harness["update"]["status"] == "APPROVED" and harness["published"] == []
+
+
+@pytest.mark.asyncio
+async def test_publisher_blockers_come_back_as_plain_reasons(harness):
+    harness["publish_error"] = HTTPException(422, {"message": "not eligible", "missing": ["FRONT/BACK photos"]})
+    result = await _sell(SELLER)
+    assert result["state"] == "QUEUED"
+    assert any("front and back photos" in reason for reason in result["reasons"])
+
+
+@pytest.mark.asyncio
+async def test_existing_dispatch_location_is_reused(harness):
+    harness["dispatch"] = existing = uuid4()
+    await _sell(SELLER)
+    assert harness["update"]["location"] == existing

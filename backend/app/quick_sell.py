@@ -1,0 +1,356 @@
+"""One-tap selling for the owner portal: Add and sell, Sell, Stop.
+
+The owner portal used to need a four-step form, a founder review and a
+separate "Check & sync to Shopify" press. ``POST /sell`` does it in one
+request and answers in plain words:
+
+* ``LIVE``             listed on Shopify (Marketplace Connect lists it on eBay)
+* ``QUEUED``           approved; Shopify publishing will pick it up
+* ``CHECKING``         a person must confirm the exact printing first
+* ``SEND_TO_DROP_RATE``the seller chose Drop Rate to post it; live on arrival
+* ``BLOCKED``          cannot sell yet, with the reasons
+
+Rules (deterministic, server side):
+
+* Identity (CLAUDE.md section 9). The card can go live without a person
+  checking it only if it is already identity-confirmed, the founder (platform
+  administrator selling their own stock) confirms it, or the seller confirmed
+  an EXACT recognition match whose top candidate is this exact card, with no
+  recognition risk flags, and both its Store Price and known market values are
+  under ``SELLER_CONFIRMATION_LIMIT_MINOR`` (owner decision 28 Nov: £50).
+  Everything else waits in INSPECTION as "Checking version".
+* Who posts it. A seller who posts it themselves gets an owner-scoped
+  dispatch location so a sale can be recorded against an exact place; a
+  seller who sends it to Drop Rate waits until it is received.
+* Raw cards must be Near Mint to publish today, a price of at least £1 and a
+  language are required, and graded cards are reviewed by Drop Rate.
+
+Publication still runs every existing Shopify gate and database check; this
+module never bypasses them.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+import asyncpg
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from pydantic import BaseModel, ConfigDict, Field
+
+from .access_control import require_owner_portal_request
+from .auth import AuthenticatedUser, require_user
+from .channel_sync_wakeup import request_shopify_sync
+from .db import user_connection
+from .inventory_sale_intent import change_inventory_sale_intent
+from .owner_inventory import ACTIVE, CARD_CONDITIONS, DETAIL_SQL
+from .schemas import InventorySaleIntentChange
+from .settings import get_settings
+from .shopify_pipeline import publish_inventory_to_shopify
+
+router = APIRouter(prefix="/api/v1/owner/inventory", tags=["owner-quick-sell"])
+
+SELLER_CONFIRMATION_LIMIT_MINOR = 5_000
+PUBLISHABLE_RAW_CONDITION = "Near Mint"
+SELLER_DISPATCH_CODE = "SELLER-DISPATCH"
+LIVE_STATUSES = {"PUBLISHED", "PUBLISHED_TO_POOL", "ALREADY_LINKED"}
+
+
+class SellRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1, strict=True)
+    store_price_minor: int = Field(ge=100, le=100_000_000, strict=True)
+    condition: str | None = Field(default=None, max_length=80)
+    who_posts: Literal["SELF", "DROP_RATE"] = "SELF"
+    storage_location_id: UUID | None = None
+
+
+class StopRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1, strict=True)
+
+
+def _is_founder(access: dict[str, Any]) -> bool:
+    return access.get("owner_type") == "FOUNDER" and access.get("access_role") == "PLATFORM_ADMIN"
+
+
+def _graded(item: dict[str, Any]) -> bool:
+    return bool((item.get("grading_company") or "").strip() or (item.get("grade") or "").strip())
+
+
+def sell_blockers(item: dict[str, Any], *, condition: str | None, price_minor: int) -> list[str]:
+    """Plain-language reasons a card cannot be listed at all right now."""
+
+    reasons: list[str] = []
+    if item.get("product_type") != "CARD":
+        reasons.append("One-tap selling is for single cards. Use the full listing form for this item.")
+        return reasons
+    if price_minor < 100:
+        reasons.append("Set a price of at least £1.")
+    language = (item.get("language") or "").strip()
+    if not language or language.casefold() == "unknown":
+        reasons.append("Add the card's language.")
+    if not _graded(item):
+        if not condition:
+            reasons.append("Choose the card's condition.")
+        elif condition not in CARD_CONDITIONS:
+            reasons.append("Choose a valid card condition.")
+        elif condition != PUBLISHABLE_RAW_CONDITION:
+            reasons.append("Only Near Mint raw cards can be listed right now.")
+    return reasons
+
+
+def identity_decision(
+    item: dict[str, Any],
+    *,
+    founder: bool,
+    run: dict[str, Any] | None,
+    feedback: dict[str, Any] | None,
+    price_minor: int,
+) -> tuple[str, str | None]:
+    """Return (basis, reason_to_check). ``reason_to_check`` set means CHECKING."""
+
+    if item.get("identity_ready") is True:
+        return "ALREADY_CONFIRMED", None
+    if founder:
+        return "FOUNDER_CONFIRMED", None
+    if _graded(item):
+        return "", "Drop Rate checks graded cards before they go on sale."
+    values = [price_minor, item.get("market_value_minor"), item.get("recommended_retail_minor")]
+    if any(value is not None and int(value) >= SELLER_CONFIRMATION_LIMIT_MINOR for value in values):
+        return "", "Cards worth £50 or more are checked by Drop Rate before they go on sale."
+    if run is None or feedback is None:
+        return "", "Drop Rate will confirm the exact version of this card first."
+    if run.get("decision") != "EXACT_CANDIDATE":
+        return "", "The scan was not an exact match, so Drop Rate will confirm the version."
+    if str(run.get("top_catalogue_id")) != str(item.get("catalogue_id")):
+        return "", "You picked a different match from the scan, so Drop Rate will confirm the version."
+    flags = run.get("risk_flags")
+    if isinstance(flags, str):
+        try:
+            flags = json.loads(flags)
+        except ValueError:
+            flags = [flags]
+    if flags:
+        return "", "The scan flagged this card for a check, so Drop Rate will confirm the version."
+    if feedback.get("outcome") != "CONFIRMED_TOP" or str(feedback.get("selected_catalogue_id")) != str(item.get("catalogue_id")):
+        return "", "Drop Rate will confirm the exact version of this card first."
+    return "SELLER_CONFIRMED_EXACT_UNDER_LIMIT", None
+
+
+def _publication_reasons(detail: Any) -> list[str]:
+    """Turn publisher blockers into short seller-facing reasons."""
+
+    if isinstance(detail, str):
+        return [detail]
+    if not isinstance(detail, dict):
+        return ["Shopify could not list the card yet."]
+    raw = list(detail.get("missing") or []) + list(detail.get("blockers") or [])
+    text = " ".join(str(item) for item in raw).casefold()
+    reasons: list[str] = []
+    if "photo" in text or "media" in text or "image" in text:
+        reasons.append("Needs front and back photos of this card (cards worth £50 or more, or not Near Mint).")
+    if "shipping" in text:
+        reasons.append("Drop Rate needs to finish the shipping setup for this kind of card.")
+    if "condition" in text and "photo" not in text:
+        reasons.append("Drop Rate needs to confirm the card's condition.")
+    if not reasons:
+        reasons.append(str(detail.get("message") or "Shopify could not list the card yet."))
+    return reasons
+
+
+async def _dispatch_location(connection: asyncpg.Connection, owner_id: UUID) -> UUID:
+    """The seller's own 'I post it myself' location (owner-scoped by RLS)."""
+
+    existing = await connection.fetchval(
+        "select id from tcg.storage_locations where owner_id=$1 and code=$2",
+        owner_id,
+        SELLER_DISPATCH_CODE,
+    )
+    if existing is not None:
+        await connection.execute(
+            "update tcg.storage_locations set active=true,version=version+1,updated_at=clock_timestamp() "
+            "where id=$1 and owner_id=$2 and not active",
+            existing,
+            owner_id,
+        )
+        return existing
+    return await connection.fetchval(
+        """insert into tcg.storage_locations(owner_id,code,label,location_type,active,notes)
+           values($1,$2,'I post it myself','OTHER',true,
+                  'Created by one-tap selling: the seller keeps and posts this stock.')
+           on conflict do nothing returning id""",
+        owner_id,
+        SELLER_DISPATCH_CODE,
+    ) or await connection.fetchval(
+        "select id from tcg.storage_locations where owner_id=$1 and code=$2",
+        owner_id,
+        SELLER_DISPATCH_CODE,
+    )
+
+
+async def _founder_location(connection: asyncpg.Connection, owner_id: UUID, requested: UUID | None,
+                            current: UUID | None) -> UUID:
+    if requested is not None:
+        ok = await connection.fetchval(
+            "select exists(select 1 from tcg.storage_locations where id=$1 and owner_id=$2 and active)",
+            requested,
+            owner_id,
+        )
+        if not ok:
+            raise HTTPException(422, {"state": "BLOCKED", "reasons": ["Choose one of your active storage locations."]})
+        return requested
+    if current is not None:
+        return current
+    rows = await connection.fetch(
+        "select id from tcg.storage_locations where owner_id=$1 and active order by created_at limit 2",
+        owner_id,
+    )
+    if len(rows) == 1:
+        return rows[0]["id"]
+    raise HTTPException(422, {
+        "state": "BLOCKED",
+        "reasons": ["Choose where this card is stored."],
+        "needs": "storage_location",
+    })
+
+
+@router.post("/{inventory_id}/sell")
+async def sell(
+    inventory_id: UUID,
+    payload: SellRequest,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+    access: Annotated[dict, Depends(require_owner_portal_request)],
+) -> dict[str, Any]:
+    settings = get_settings()
+    founder = _is_founder(access)
+    owner_id = access["owner_id"]
+
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        locked = await connection.fetchrow(
+            "select * from tcg.inventory_items where id=$1 and owner_id=$2 for update",
+            inventory_id,
+            owner_id,
+        )
+        if locked is None:
+            raise HTTPException(404, "Inventory item not found")
+        locked = dict(locked)
+        if locked["version"] != payload.version:
+            raise HTTPException(409, "This card changed. Refresh and try again.")
+        if locked["status"] not in ACTIVE or locked["status"] == "WITHDRAWN":
+            raise HTTPException(409, "Sold, reserved or withdrawn cards cannot be put on sale here.")
+        item = dict(await connection.fetchrow(DETAIL_SQL, inventory_id, owner_id))
+
+        condition = payload.condition if payload.condition is not None else item.get("condition")
+        reasons = sell_blockers(item, condition=condition, price_minor=payload.store_price_minor)
+        if reasons:
+            raise HTTPException(422, {"state": "BLOCKED", "reasons": reasons})
+
+        if not founder and payload.who_posts == "DROP_RATE":
+            target, basis, check_reason = "INSPECTION", "", None
+            location_id = locked["storage_location_id"]
+        else:
+            if founder:
+                location_id = await _founder_location(
+                    connection, owner_id, payload.storage_location_id, locked["storage_location_id"])
+            else:
+                location_id = locked["storage_location_id"] or await _dispatch_location(connection, owner_id)
+
+            source = locked.get("source_record") or {}
+            if isinstance(source, str):
+                source = json.loads(source)
+            run_id = source.get("recognition_run_id") if isinstance(source, dict) else None
+            run = feedback = None
+            if run_id:
+                run_row = await connection.fetchrow(
+                    "select decision,top_catalogue_id,risk_flags from tcg.recognition_runs where id=$1 and owner_id=$2",
+                    UUID(str(run_id)), owner_id)
+                run = dict(run_row) if run_row else None
+                feedback_row = await connection.fetchrow(
+                    """select outcome,selected_catalogue_id from tcg.recognition_feedback
+                       where run_id=$1 and owner_id=$2 order by created_at desc,id desc limit 1""",
+                    UUID(str(run_id)), owner_id)
+                feedback = dict(feedback_row) if feedback_row else None
+            basis, check_reason = identity_decision(
+                item, founder=founder, run=run, feedback=feedback, price_minor=payload.store_price_minor)
+            target = "INSPECTION" if check_reason else "APPROVED"
+
+        quick_sell = {
+            "who_posts": "DROP_RATE" if (not founder and payload.who_posts == "DROP_RATE") else "SELF",
+            "identity_basis": basis or None,
+            "actor_user_id": str(user.user_id),
+            "at": datetime.now(timezone.utc).isoformat(),
+        }
+        row = await connection.fetchrow(
+            """update tcg.inventory_items set
+                 store_price_minor=$4,
+                 condition=case when coalesce(grading_company,'')='' and coalesce(grade,'')='' then $5 else condition end,
+                 storage_location_id=coalesce($6,storage_location_id),
+                 status=$7,
+                 sale_intent='FOR_SALE',
+                 identity_confirmed=case when $8 then true else identity_confirmed end,
+                 source_record=coalesce(source_record,'{}'::jsonb) || jsonb_build_object('quick_sell',$9::jsonb),
+                 version=version+1,
+                 updated_at=clock_timestamp()
+               where id=$1 and owner_id=$2 and version=$3
+               returning id,inventory_code,status,sale_intent,version,store_price_minor""",
+            inventory_id, owner_id, payload.version, payload.store_price_minor, condition,
+            location_id, target, target == "APPROVED", json.dumps(quick_sell),
+        )
+        if row is None:
+            raise HTTPException(409, "This card changed. Refresh and try again.")
+        updated = dict(row)
+
+    request_shopify_sync(request)
+    if quick_sell["who_posts"] == "DROP_RATE":
+        return jsonable_encoder({"state": "SEND_TO_DROP_RATE", "item": updated, "reasons": [
+            "Send this card to Drop Rate. It goes on sale when it arrives."]})
+    if target == "INSPECTION":
+        return jsonable_encoder({"state": "CHECKING", "item": updated, "reasons": [check_reason]})
+    if not (settings.shopify_seller_sync_enabled and settings.shopify_publish_enabled):
+        return jsonable_encoder({"state": "QUEUED", "item": updated, "reasons": [
+            "Approved. Shopify listing is switched off right now; it goes live once it is switched on."]})
+
+    try:
+        async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+            result = await publish_inventory_to_shopify(
+                connection,
+                inventory_id=inventory_id,
+                owner_id=owner_id,
+                expected_version=int(updated["version"]),
+                actor_user_id=user.user_id,
+                automation_event_id=None,
+                request_id=request.state.request_id,
+                test_mode=False,
+            )
+    except HTTPException as exc:
+        if exc.status_code in {422, 409}:
+            return jsonable_encoder({"state": "QUEUED", "item": updated,
+                                     "reasons": _publication_reasons(exc.detail)})
+        return jsonable_encoder({"state": "QUEUED", "item": updated, "reasons": [
+            "Approved. Shopify is busy; it will be listed automatically."]})
+    state = "LIVE" if result.get("status") in LIVE_STATUSES else "QUEUED"
+    return jsonable_encoder({"state": state, "item": updated, "reasons": [], "shopify_status": result.get("status")})
+
+
+@router.post("/{inventory_id}/stop-selling")
+async def stop_selling(
+    inventory_id: UUID,
+    payload: StopRequest,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+    access: Annotated[dict, Depends(require_owner_portal_request)],
+) -> dict[str, Any]:
+    """Keep the card in the collection and take it off Shopify and eBay."""
+
+    result = await change_inventory_sale_intent(
+        inventory_id,
+        InventorySaleIntentChange(version=payload.version, sale_intent="PERSONAL_COLLECTION"),
+        request,
+        user,
+    )
+    return jsonable_encoder({"state": "IN_COLLECTION", "result": result})
