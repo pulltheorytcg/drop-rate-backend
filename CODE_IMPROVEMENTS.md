@@ -406,6 +406,8 @@ Keep the Claude desktop app (VS Code optional, see section 7). Add structure in 
 
 **Phase D: clean-up (alongside, small pieces).** Retire the old pricing engine and stop the Collectr import setting prices; remove the unused D1 shadow code; merge the duplicate search endpoints; split background jobs from the web service; replace source-text tests with real ones in the areas being changed.
 
+**Conflict to resolve first (eBay route).** Another session on 28 Nov recorded the owner choosing **Shopify Marketplace Connect** for eBay: auto-list ON (new Shopify products go to eBay), order import for linked products only, and at 18:47 UTC it set the app's own eBay flags (`TCG_EBAY_PUBLISH_ENABLED`, `TCG_EBAY_SELLER_SYNC_ENABLED`) to `false` to avoid double listing. In this session the owner said eBay sync means listing from the Drop Rate app. Only one route can be on. If Marketplace Connect stays, Phase B becomes: check Marketplace Connect lists Drop Rate cards correctly, that a sale on eBay reaches the backend (the order → owner → payout chain needs the order), and that existing `droprate_tcg` listings stay separate.
+
 **Owner decisions needed before Phase A:**
 1. Who posts sold cards: the seller, or Drop Rate (consignment)?
 2. When does a seller's money become available: on delivery, or a fixed number of days after the sale?
