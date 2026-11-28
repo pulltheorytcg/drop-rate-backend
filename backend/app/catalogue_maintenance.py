@@ -322,7 +322,9 @@ async def warm_prices(pool,actor,limit,cardtrader_api_token=''):
                     api_token=cardtrader_api_token,timeout_seconds=8))
         else:
             report['pokemon_catalogue']=await refresh_pokemon_catalogue_prices(pool,actor,fx)
-        report['one_piece']=await refresh_one_piece_prices(pool,actor,fx)
+        report['one_piece']=await refresh_one_piece_prices(
+            pool,actor,fx,cardtrader_client=CardTraderClient(
+                api_token=cardtrader_api_token,timeout_seconds=8) if cardtrader_api_token else None)
         if cardtrader_api_token:
             report['dragon_ball']=await refresh_dragon_ball_prices(
                 pool,actor,fx,cardtrader_client=CardTraderClient(

@@ -205,7 +205,7 @@ async def test_daily_price_warm_stops_on_provider_failure_and_reuses_fx(monkeypa
         requests.append((args,kwargs));return [{'market_value_minor':None,'provider_refresh_failed':True} for _ in args[3]]
     monkeypatch.setattr(jobs,'user_connection',user_connection);monkeypatch.setattr(jobs,'receipt',receipt)
     monkeypatch.setattr(jobs,'refresh_reference_prices',refresh)
-    async def one_piece(*args):return {'checked':1,'priced':1,'provider_failures':0}
+    async def one_piece(*args,**kwargs):return {'checked':1,'priced':1,'provider_failures':0}
     monkeypatch.setattr(jobs,'refresh_one_piece_prices',one_piece)
     monkeypatch.setattr(jobs,'refresh_dragon_ball_prices',one_piece)
     monkeypatch.setattr(jobs,'refresh_pokemon_catalogue_prices',one_piece)

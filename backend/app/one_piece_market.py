@@ -200,7 +200,7 @@ def matched_products(references, singles, packaging):
     return {key:value for key,value in result.items() if key not in conflicts}
 
 
-async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False):
+async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False, cardtrader_client=None):
     report = {'checked':0, 'matched':0, 'priced':0, 'provider_failures':0}
     now = datetime.now(timezone.utc)
     try:
@@ -225,6 +225,21 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False)
         official_base_groups = {key for key, refs in english_groups.items()
                                 if official_base_with_parallels(refs) is not None}
         jp_matches = matched_japanese_products(references,singles,packaging)
+        # Bases with parallels and single alternate arts, through CardTrader's
+        # exact English Cardmarket IDs. A disagreement with a plain match
+        # removes both: never pick one of two products.
+        bridged = {}
+        if cardtrader_client is not None and not official_base_only:
+            from .one_piece_cardtrader_market import cardtrader_matches
+            bridged, bridge_report = await cardtrader_matches(
+                cardtrader_client, references, singles, packaging, matches)
+            disagree = {key for key, product in bridged.items()
+                        if key in matches and matches[key]['idProduct'] != product['idProduct']}
+            matches = {key: value for key, value in matches.items() if key not in disagree}
+            bridged = {key: value for key, value in bridged.items()
+                       if key not in disagree and key not in matches}
+            report['cardtrader_bridge'] = {**bridge_report, 'disagreements': len(disagree),
+                                           'added': len(bridged)}
         jp_references = [ref for ref in references if ref['language']=='Japanese']
         report.update(checked=len(references),matched=len(matches)+len(jp_matches))
         starter_refs = [r for r in references if r['language']=='English' and
@@ -248,7 +263,7 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False)
                 product = jp_match['product'] if jp_match else None
             elif ref['language']=='English':
                 jp_match = None
-                product = matches.get(ref['provider_id'])
+                product = matches.get(ref['provider_id']) or bridged.get(ref['provider_id'])
             else:
                 jp_match = None
                 product = None
@@ -290,6 +305,9 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False)
                              physical_valuation_eligible=False)
             if quote and ref['language']=='English' and ref['set_name'] in STARTER_RELEASE_ALIASES:
                 quote.update(match_basis=STARTER_ALIAS_BASIS, physical_valuation_eligible=False)
+            if quote and ref['language']=='English' and ref['provider_id'] in bridged:
+                from .one_piece_cardtrader_market import MATCH_BASIS as BRIDGE_BASIS
+                quote.update(match_basis=BRIDGE_BASIS, physical_valuation_eligible=False)
             value = quote['price_gbp_minor'] if quote else None
             values.append((ref['provider'],ref['system_code'],ref['language'],ref['provider_id'],
                 [quote] if quote else [],value,value,observed if quote else None,now,now+timedelta(days=1),
