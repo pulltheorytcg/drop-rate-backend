@@ -20,11 +20,10 @@ Store Price (Shopify) is unchanged: always set by the owner, never automatic.
 |---|---|
 | Asking average with outlier removal (`reference_asking_estimator.py`) | Live. Three or more independent UK sellers, raw Near Mint, delivered price, valid three days. |
 | Scheduled collection of asking prices (`reference_asking_schedule.py`) | Live from 28 Nov 2026. Every 15 minutes while the day's allowance lasts, approved stock first, then the highest-value catalogue cards. Each listing read and each card's outcome is logged (`EBAY_ASKING_LISTING`, `EBAY_ASKING_CARD`). |
-| Asking average shown ahead of a fresh Cardmarket guide | **Not yet.** `add_asking_estimates` still fills only cards with no guide or an expired one. |
-| Cardmarket comparison for every game | **Not yet.** `estimate_uk_eu_market` compares only Pokémon priced through TCGdex. |
-| Asking average as stock Market Value | **Not yet.** Stock still follows Rule 1 below. |
+| Asking average shown ahead of a fresh Cardmarket guide | Live from 28 Nov 2026 (#1133). Every raw catalogue card is checked; an average more than double and more than £3 away from the card's Cardmarket guide is held, not shown. Label: "UK asking average: £X · N sellers · checked against Cardmarket". |
+| Asking average as stock Market Value | Live from 28 Nov 2026 (#1136) for raw copies whose current Cardmarket estimate names the same reference card and finish, when the two agree. Labelled as an estimate. |
 | Comics and manga | **Not yet.** They show only UK sold values; the eBay asking range is display context. |
-| Cardmarket for Magic, Yu-Gi-Oh! and Lorcana | **Not yet.** Cardmarket publishes the files; nothing imports them. |
+| Cardmarket for Magic, Yu-Gi-Oh! and Lorcana | Built 28 Nov 2026 (#1138, `r2_first_cardmarket.py`), live once its migration is applied. Daily official Cardmarket files, exact links only: Magic by the Cardmarket ID MTGJSON stores on each printing; Yu-Gi-Oh! and Lorcana when a card's name is unique in both its set and one confirmed Cardmarket expansion of similar size (about 30% and 74% of cards). Catalogue display only, never stock Market Value. |
 
 Until a row above says live, the rules of 27 Nov below are what the code does.
 

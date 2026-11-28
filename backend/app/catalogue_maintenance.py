@@ -42,6 +42,7 @@ from .reference_feeds import ReferenceFeeds, ReferenceFeedError
 from .reference_library import save_reference_set
 from .reference_applicability import DIGITAL_REFERENCE_SQL
 from .reference_asking_schedule import scheduled_asking_pass
+from .r2_first_cardmarket import scheduled_pass as r2_first_cardmarket_pass
 from .reference_market import REVISION, refresh_reference_prices
 from .one_piece_market import refresh_one_piece_prices
 from .pokewallet_one_piece_market import refresh_pokewallet_one_piece
@@ -566,6 +567,12 @@ async def daily_pass(pool,settings):
                                                       timeout_seconds=20))
                 except Exception as exc:
                     log.error('ONE_PIECE_CARDTRADER_PROBE_FAILED %s',type(exc).__name__)
+            # Cardmarket daily guides for Magic, Yu-Gi-Oh! and Lorcana catalogue
+            # cards, exact links only. Catalogue display; never stock values.
+            try:
+                await r2_first_cardmarket_pass(pool,actor,now=now)
+            except Exception as exc:
+                log.error('R2_FIRST_CARDMARKET_GUIDES_FAILED %s',type(exc).__name__)
             # Official expansion-level marketplace API: one read for all
             # blueprints in a set, without the 2,000-call eBay Browse bottleneck.
             # This is opt-in and starts as a dry run. It never writes inventory,

@@ -502,6 +502,9 @@ async def browse(connection, *, owner_id, q="", system_code="", language="", cat
         for row in page["items"]:
             if row["key"] in photo_paths:
                 row["owner_inventory_image_path"] = photo_paths[row["key"]]
+        # Catalogue display only: exact Cardmarket daily guide where linked.
+        from .r2_first_cardmarket import attach_guides
+        await attach_guides(connection, page["items"])
         return page
 
 

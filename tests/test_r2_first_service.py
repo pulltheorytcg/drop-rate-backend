@@ -84,6 +84,10 @@ class Connection:
         self.calls.append((sql, args))
         if "select * from tcg_private.r2_first_catalogue_publications" in sql:
             return [deepcopy(p) for p in self.publications if p["active"]]
+        if "tcg.r2_first_cardmarket_guides" in sql:
+            # Read-only, bounded to the visible page's exact keys.
+            assert len(args) == 1 and all(key.startswith("x:") for key in args[0])
+            return [deepcopy(g) for g in getattr(self, "guides", []) if g["reference_key"] in args[0]]
         if "R2_FIRST_OWNER_PHOTOS" in sql:
             assert len(args) == 2
             assert "l.source_manifest_sha256=r.manifest" in sql
@@ -371,6 +375,28 @@ async def test_owner_filters_and_overlays_never_mutate_shared_catalogue_cache(sn
     assert snapshot.search()["items"] == before
     assert all("owner_id" not in r and "owned_count" not in r for r in before)
 
+
+
+@pytest.mark.asyncio
+async def test_browse_shows_exact_cardmarket_guide_for_the_same_generation_only(snapshots, monkeypatch):
+    from app import r2_first_cardmarket
+    monkeypatch.setattr(r2_first_cardmarket, "_table_ready", False)
+    snapshot = await snapshots([row("one", name="Alpha"), row("two", name="Beta")])
+    connection = Connection([cache(snapshot)])
+    alpha, beta = snapshot.search()["items"]
+    connection.guides = [
+        {"reference_key": alpha["key"], "source_manifest_sha256": snapshot.manifest_digest,
+         "market_value_minor": 170, "quotes": [], "observed_at": "2026-11-28T03:00:00+00:00",
+         "match_basis": "MTGJSON_MCM_ID"},
+        {"reference_key": beta["key"], "source_manifest_sha256": "f" * 64,
+         "market_value_minor": 999, "quotes": [], "observed_at": "2026-11-28T03:00:00+00:00",
+         "match_basis": "MTGJSON_MCM_ID"}]
+    result = await service.browse(connection, owner_id=OWNER_A, limit=2)
+    by_key = {item["key"]: item for item in result["items"]}
+    assert by_key[alpha["key"]]["market_value_minor"] == 170
+    assert by_key[alpha["key"]]["market_value_source"] == "CARDMARKET_BULK_SINGLES"
+    assert by_key[beta["key"]]["market_value_minor"] is None
+    assert snapshot.search()["items"][0].get("market_value_minor") is None
 
 
 @pytest.mark.asyncio
