@@ -64,6 +64,15 @@ CATALOGUE_POOL = 15000
 VALIDATE_LIMIT = 200
 # Cards whose current Cardmarket guide is below this are not asked about.
 MIN_GUIDE_MINOR = 300
+# The pool read scans both price tables (about 126 MB). Cold, it took 6-12 s
+# on 28 Nov 2026 and passed the 15 s statement limit while other jobs ran, so
+# every pass failed before asking eBay anything. Guide values change daily,
+# so the pool is read at most once an hour and kept in memory; the selection
+# reads get their own longer limit. Busy cards are still left out every pass.
+POOL_REFRESH = timedelta(hours=1)
+SELECTION_TIMEOUT_SECONDS = 60
+SELECTION_TIMEOUT_SQL = "set local statement_timeout = '60s'"
+_pool_cache: dict = {"read_at": None, "rows": None}
 
 STATE_SQL = """select
  max(started_at) filter (where actor_user_id=$1
@@ -260,20 +269,35 @@ def log_listing_outcomes(reference, details, estimate, observed):
     }, ensure_ascii=False, sort_keys=True))
 
 
+async def catalogue_pool(connection, now):
+    """The £3+ guide pool, read at most once per POOL_REFRESH and kept in memory."""
+    read_at, rows = _pool_cache["read_at"], _pool_cache["rows"]
+    if rows is not None and read_at is not None and timedelta(0) <= now - read_at < POOL_REFRESH:
+        return rows
+    fetched = await connection.fetch(TOP_GUIDE_SQL, SYSTEMS, LANGUAGES, CATALOGUE_POOL, MIN_GUIDE_MINOR,
+                                     timeout=SELECTION_TIMEOUT_SECONDS)
+    rows = [{**{name: row[name] for name in KEYS}, "guide_minor": row["guide_minor"]} for row in fetched]
+    _pool_cache.update(read_at=now, rows=rows)
+    return rows
+
+
 async def choose_targets(connection, now):
-    stock = await connection.fetch(STOCK_SQL)
+    # Background selection only: its reads may take longer than a request.
+    await connection.execute(SELECTION_TIMEOUT_SQL)
+    stock = await connection.fetch(STOCK_SQL, timeout=SELECTION_TIMEOUT_SECONDS)
     if stock:
         stock_keys = [dict(zip(KEYS, _key(row))) for row in stock]
-        guides = await connection.fetch(STOCK_GUIDE_SQL, json.dumps(stock_keys), sorted(CARDMARKET_SOURCES))
+        guides = await connection.fetch(STOCK_GUIDE_SQL, json.dumps(stock_keys), sorted(CARDMARKET_SOURCES),
+                                        timeout=SELECTION_TIMEOUT_SECONDS)
         cheap = cheap_stock(guides)
         stock = [row for row in stock if _key(row) not in cheap]
-    guide = await connection.fetch(TOP_GUIDE_SQL, SYSTEMS, LANGUAGES, CATALOGUE_POOL, MIN_GUIDE_MINOR)
-    busy = await connection.fetch(BUSY_SQL, now - ATTEMPT_MEMORY)
+    guide = await catalogue_pool(connection, now)
+    busy = await connection.fetch(BUSY_SQL, now - ATTEMPT_MEMORY, timeout=SELECTION_TIMEOUT_SECONDS)
     candidates, held = candidate_keys(stock, guide, busy)
     if not candidates:
         return [], 0
     wanted = [dict(zip(KEYS, key)) for key in candidates]
-    valid = await connection.fetch(VALID_SQL, json.dumps(wanted), LANGUAGES)
+    valid = await connection.fetch(VALID_SQL, json.dumps(wanted), LANGUAGES, timeout=SELECTION_TIMEOUT_SECONDS)
     targets = target_keys(valid, held)
     return targets, sum(1 for key in targets if tuple(key) in held)
 
