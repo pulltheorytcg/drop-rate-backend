@@ -394,17 +394,34 @@ def _number_parts(value: str) -> tuple[str, ...]:
     return tuple(re.sub(r"^0+(?=\d)", "", part) for part in _text(value).split())
 
 
+def _number_pattern(expected: str) -> str:
+    """The canonical number as printed, tolerant of padding and separators only.
+
+    Modern cards print "234/091" where the checklist stores 234/91, and sellers
+    type "OP05 119" for OP05-119. Each group must still be the same number in
+    the same order: a fraction keeps its slash, digits keep their value.
+    """
+    groups = [group for group in re.split(r"[\s/-]+", expected.strip()) if group]
+    separator = r"\s*/\s*" if "/" in expected else r"\s*-?\s*"
+    body = separator.join("0*" + str(int(group)) if group.isdigit() else re.escape(group) for group in groups)
+    return r"(?<![A-Za-z0-9])" + body + r"(?![A-Za-z0-9])"
+
+
 def _title_number(title: str, expected: str) -> bool:
     """True when the title prints the complete canonical collector number."""
-    pattern = re.escape(expected).replace(r"\ ", r"\s*")
-    return bool(re.search(r"(?<![\w])" + pattern + r"(?![\w])", title, re.I))
+    return bool(re.search(_number_pattern(expected), title, re.I))
 
 
 def _number_matches(title: str, aspect: str, expected: str) -> bool:
     compact = lambda v: re.sub(r"\s+", "", v).casefold()
     canonical = compact(expected)
+    wanted_parts = _number_parts(expected)
     seen = {compact(m.group()) for pattern in (_CARD_CODES, _FRACTIONS) for m in pattern.finditer(title)}
-    if any(number != canonical and not ("/" not in canonical and number.split("/", 1)[0] == canonical) for number in seen):
+    # A number in the title that is not the card's number rejects the listing.
+    # Leading zeros are not a different number ("234/091" is 234/91).
+    if any(_number_parts(number) != wanted_parts
+           and not ("/" not in canonical and _number_parts(number.split("/", 1)[0]) == wanted_parts)
+           for number in seen):
         return False
     # The same printed number, typed with different padding or punctuation
     # ("010/025" for 10/25, "OP16 064" for OP16-064), is agreement. A specific
@@ -431,14 +448,11 @@ def _number_matches(title: str, aspect: str, expected: str) -> bool:
             r"((?:OP|ST|EB|PRB|FB|FS)\d{1,3})-(\d{1,4})", expected, re.I
         )
         shortened = re.fullmatch(r"0*(\d{1,4})", aspect.strip())
-        full_in_title = bool(re.search(
-            r"(?<![A-Z0-9])" + re.escape(expected) + r"(?![A-Z0-9])", title, re.I
-        ))
+        full_in_title = _title_number(title, expected)
         if not (full and shortened and full_in_title
                 and int(shortened.group(1)) == int(full.group(2))):
             return False
-    pattern = re.escape(expected).replace(r"\ ", r"\s*")
-    return bool(aspect or re.search(r"(?<![\w])" + pattern + r"(?![\w])", title, re.I))
+    return bool(aspect or _title_number(title, expected))
 
 
 def _condition_matches(text: str) -> bool:
