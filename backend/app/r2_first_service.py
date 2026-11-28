@@ -36,7 +36,7 @@ SOURCE_ATTRIBUTION = {
     "lorcast": {"label": "Lorcast", "url": "https://lorcast.com/docs/api",
         "coverage": "English printing metadata; physical foil finish is not established."},
     "mtgjson": {"label": "MTGJSON · MIT", "url": "https://mtgjson.com/license/",
-        "coverage": "English paper printing and finish references; no artwork or price feed."},
+        "coverage": "English paper printing and finish references. Card images from Scryfall (scryfall.com); prices from Cardmarket where linked exactly."},
     "cardcollectorcapital": {"label": "Card Collector Capital · CC BY 4.0",
         "url": "https://cardcollectorcapital.com/data",
         "coverage": "Selected Bowman checklists only, reviewed 27 October 2026. Not all sports cards; physical parallel and language need confirmation."},
@@ -227,6 +227,23 @@ async def close():
     _failures.clear()
 
 
+_SCRYFALL_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def scryfall_image(record):
+    """Scryfall's image of this exact Magic printing (owner decision 28 Nov 2026).
+
+    Catalogue display only: never copied into catalogue products, inventory
+    media, Shopify or listings. Unmodified, with Scryfall credited.
+    """
+    if record.get("system_code") != "MAGIC_THE_GATHERING" or record.get("provider") != "mtgjson":
+        return None
+    value = str((record.get("details") or {}).get("scryfall_id") or "")
+    if not _SCRYFALL_ID.fullmatch(value):
+        return None
+    return f"https://cards.scryfall.io/normal/front/{value[0]}/{value[1]}/{value}.jpg"
+
+
 def _view(record, digest):
     from .catalogue_browse_groups import group_for
     details = record.get("details", {})
@@ -238,6 +255,10 @@ def _view(record, digest):
             "reference_verified": False, "identity_review_required": True,
             "source_manifest_sha256": digest,
             "browse_group": group_for(record["system_code"], details)}
+    image = scryfall_image(record)
+    if image:
+        result["image_url"] = image
+        result["image_source"] = "SCRYFALL"
     attribution = SOURCE_ATTRIBUTION.get(record["provider"])
     if attribution:
         result["source_attribution"] = {**attribution, "notice_url": "/assets/catalogue-source-notices.txt"}
