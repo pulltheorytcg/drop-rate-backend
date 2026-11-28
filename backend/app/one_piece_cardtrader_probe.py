@@ -59,6 +59,12 @@ async def probe_once(client):
             for blueprint in blueprints:
                 numbers.setdefault(_collector_number(blueprint), []).append(blueprint)
             shared = [rows for rows in numbers.values() if len(rows) > 1][:4]
+            # Every single in compact form, one log line per set, to design the
+            # parallel bridge from the full picture (not only shared numbers).
+            singles = [[b.get("id"), _collector_number(b), (b.get("fixed_properties") or {}).get("onepiece_rarity"),
+                        b.get("version"), b.get("name"), (b.get("card_market_ids") or [])[:4]]
+                       for b in blueprints if _collector_number(b)]
+            log.warning("ONE_PIECE_CARDTRADER_SINGLES %s %s", code, json.dumps(singles, default=str)[:60000])
             report["expansions"].append({
                 "code": code, "expansion": chosen[0].get("name"), "blueprints": len(blueprints),
                 "with_cardmarket_ids": sum(bool(b.get("card_market_ids")) for b in blueprints),
