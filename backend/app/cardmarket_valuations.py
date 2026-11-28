@@ -282,6 +282,7 @@ def one_piece_japanese_guide_values(product,references,*,now):
     same English name, set, rarity and finish, and exactly one current quote.
     A parallel, promo, reprint or "(Parallel)" title never takes the base price.
     """
+    from .one_piece_cardtrader_market import JP_BRIDGE_BASIS
     from .one_piece_japanese_market import JP_MATCH_BASIS
     from .one_piece_market import SOURCE as BULK_SOURCE,normalized,release_identity
     if (product.get('game')!='One Piece' or product.get('product_type')!='CARD'
@@ -307,7 +308,7 @@ def one_piece_japanese_guide_values(product,references,*,now):
     quotes={}
     for quote in ref.get('quotes') or []:
         if (not isinstance(quote,dict) or quote.get('source')!=BULK_SOURCE
-                or quote.get('match_basis')!=JP_MATCH_BASIS or quote.get('source_field')!='trend'
+                or quote.get('match_basis') not in {JP_MATCH_BASIS,JP_BRIDGE_BASIS} or quote.get('source_field')!='trend'
                 or quote.get('reference_language')!='Japanese'
                 or quote.get('reference_printing_id')!=ref['provider_id']
                 or quote.get('reference_identity')!=identity
@@ -340,7 +341,14 @@ def one_piece_japanese_guide_values(product,references,*,now):
     release=release_identity(english[0].get('reference_set_name') or '',include_starters=False)
     title=normalized(product.get('set_name'))
     if title=='500yearsinthefuture':title='500yearsintothefuture'
-    if (not release or release[0]!=title
+    # The booster is the English release, or (CardTrader bridge only) the
+    # Cardmarket Japanese/Asia release the exact product belongs to, e.g. EB04
+    # "Egghead Crisis", sold in English inside another booster.
+    same_release=bool(release) and release[0]==title
+    if (quote.get('match_basis')==JP_BRIDGE_BASIS and not same_release
+            and quote.get('marketplace_release_title')==title and title):
+        same_release=True
+    if (not same_release
             or bandai_name(product.get('name'),number)!=bandai_name(english[0].get('reference_name'),number)):
         return []
     return [_guide_value(ref,quote,'Japanese',finish,now=now)]

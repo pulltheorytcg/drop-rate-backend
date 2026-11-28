@@ -135,3 +135,30 @@ async def test_provider_failure_links_nothing_new(monkeypatch):
     result, report = await bridge.cardtrader_matches(
         Client(fail=True), [ref("OP15-007", "Gin", "SR"), ref("OP15-007_p1", "Gin", "SR")], SINGLES, {}, {})
     assert result == {} and report["status"] == "PARTIAL" and report["provider_failures"] == 1
+
+
+def test_japanese_eb04_base_takes_its_asia_region_product_only():
+    regions = {6478: ("eggheadcrisis", "Asia Region Legal")}
+    singles = {**SINGLES, "871478": single(871478, "Koby", "EB04-044", 6478),
+               "871479": single(871479, "Koby", "EB04-044", 6478),
+               "879519": single(879519, "Koby", "EB04-044", ENGLISH),
+               "879520": single(879520, "Koby", "EB04-044", ENGLISH)}
+    jp = {**ref("EB04-044", "コビー", "SuperRare", "Punk Records"), "language": "Japanese"}
+    english = {"EB04-044": [{**ref("EB04-044", "Koby", "SR"), "set_id": "op15-eb04"}]}
+    prints = [bp("EB04-044", "Super Rare", "Koby", [879519, 871478]),
+              bp("EB04-044", "Alternate Art", "Koby", [879520, 871479], "Alternate Art")]
+    linked = bridge.match_japanese([jp], english, prints, singles, regions)
+    assert linked["EB04-044"]["product"]["idProduct"] == 871478
+    assert linked["EB04-044"]["marketplace_release_title"] == "eggheadcrisis"
+    assert linked["EB04-044"]["match_basis"] == bridge.JP_BRIDGE_BASIS
+    # Rarity disagreement or no region-tagged product: nothing.
+    assert bridge.match_japanese([{**jp, "rarity": "Rare"}], english, prints, singles, regions) == {}
+    assert bridge.match_japanese([jp], english, prints, singles, {}) == {}
+
+
+def test_region_expansions_come_from_tagged_booster_names_only():
+    packaging = {"a": {"idCategory": 1622, "categoryName": "One Piece Booster", "idExpansion": 6478,
+                       "name": "Egghead Crisis Booster (Asia Region Legal)"},
+                 "b": {"idCategory": 1622, "categoryName": "One Piece Booster", "idExpansion": 6456,
+                       "name": "Adventure on Kami's Island Booster"}}
+    assert bridge.nonenglish_expansions(packaging) == {6478: ("eggheadcrisis", "Asia Region Legal")}

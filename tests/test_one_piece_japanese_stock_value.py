@@ -79,3 +79,13 @@ def test_fail_closed(changes):
 def test_stale_or_inconsistent_quote_is_ignored(changes):
     assert [v for v in guide_values(product(), refs(quote(**changes)), now=NOW)
             if v["language"] == "Japanese"] == []
+
+
+def test_eb04_japanese_copy_matches_cardmarkets_release_title_via_bridge_only():
+    from app.one_piece_cardtrader_market import JP_BRIDGE_BASIS
+    q = quote(match_basis=JP_BRIDGE_BASIS, marketplace_release_title="eggheadcrisis")
+    values = guide_values(product(set_name="Egghead Crisis"), refs(q), now=NOW)
+    assert [v["language"] for v in values] == ["Japanese"]
+    # The pairing matcher's basis cannot borrow a marketplace title.
+    q = quote(marketplace_release_title="eggheadcrisis")
+    assert guide_values(product(set_name="Egghead Crisis"), refs(q), now=NOW) == []
