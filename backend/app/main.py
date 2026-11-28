@@ -430,7 +430,17 @@ def create_app() -> FastAPI:
         reference_image = (request.method.upper() == 'GET'
             and request.url.path == '/api/v1/catalogue-browser/reference-image'
             and response.status_code == 200)
-        if not (reference_image and response.headers.get('Cache-Control', '').startswith('private, max-age=')):
+        # Public code and style files under /assets may be reused by the
+        # browser: versioned (?v=) for a day, otherwise revalidated each time
+        # (ETag/Last-Modified make that a cheap 304). Never applied to pages,
+        # API responses or anything personal.
+        static_asset = (request.method.upper() in {'GET', 'HEAD'}
+            and request.url.path.startswith('/assets/')
+            and response.status_code in {200, 304})
+        if static_asset:
+            response.headers["Cache-Control"] = (
+                "public, max-age=86400" if request.query_params.get('v') else "no-cache")
+        elif not (reference_image and response.headers.get('Cache-Control', '').startswith('private, max-age=')):
             response.headers["Cache-Control"] = "no-store"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
