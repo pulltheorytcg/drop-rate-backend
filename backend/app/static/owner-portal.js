@@ -419,6 +419,8 @@ function renderInventoryRows(items) {
     const storeCell = document.createElement("td");storeCell.className="owner-collection-price-cell";storeCell.dataset.label="Selling price";
     storeCell.textContent = sellingPriceText(item);
     storeCell.classList.toggle("is-personal",!sellingCopies(item).length);
+    const quickSell=window.DropRateQuickSell?.rowButton(item);
+    if(quickSell)storeCell.append(quickSell);
 
     row.append(cardCell, statusCell, marketCell, storeCell);
     body.append(row);
@@ -570,6 +572,10 @@ function renderInventoryCards(items) {
       });
       actions.append(refresh);
     }
+    // Sell / Stop sits in the same raised action bar as refresh, above the
+    // full-tile details button, so it never opens the item by accident.
+    const quickSell = window.DropRateQuickSell?.rowButton(item);
+    if (quickSell) actions.append(quickSell);
 
     card.append(imageWrap, body, openDetails);
     // An unrefreshable item has no action bar at all; do not leave an empty
@@ -1800,7 +1806,7 @@ function errorMessage(data) {
 
 async function readJson(response) {
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) { const error=new Error(errorMessage(data));error.status=response.status;error.code=data.code||data.error_code;throw error; }
+  if (!response.ok) { const error=new Error(errorMessage(data));error.status=response.status;error.code=data.code||data.error_code;error.detail=data.detail;throw error; }
   return data;
 }
 

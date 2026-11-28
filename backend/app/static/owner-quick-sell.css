@@ -1,0 +1,14 @@
+.owner-portal-page .owner-quick-sell-row{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+.owner-portal-page .owner-card-actions .owner-quick-sell-row{margin-top:0;flex:1 1 auto}
+.owner-portal-page .owner-quick-sell-button{min-height:36px;padding:0 14px;border-radius:8px;border:1px solid #10233a;background:#10233a;color:#fff;font:inherit;font-weight:600;cursor:pointer}
+.owner-portal-page .owner-quick-sell-button.is-stop{background:#fff;color:#10233a;border-color:#c9d4df}
+.owner-portal-page .owner-quick-sell-button:disabled{opacity:.6;cursor:progress}
+.owner-portal-page .owner-quick-sell-result{border-radius:8px;padding:10px 12px;font-size:.85rem;line-height:1.4;background:#f4f7fa;color:#1d3247;border:1px solid #dbe4ed}
+.owner-portal-page .owner-quick-sell-result p{margin:4px 0 0}
+.owner-portal-page .owner-quick-sell-result.is-success{background:#eaf6ef;border-color:#bfe3cc;color:#14532d}
+.owner-portal-page .owner-quick-sell-result.is-warning{background:#fff7e6;border-color:#f3d9a4;color:#7a4b05}
+.owner-portal-page .owner-quick-sell-result.is-error{background:#fdecec;border-color:#f4c2c2;color:#7f1d1d}
+.owner-portal-page .owner-scan-who{border:0;padding:0;margin:0;display:flex;gap:8px;flex-wrap:wrap}
+.owner-portal-page .owner-scan-who legend{width:100%;margin-bottom:4px;font-size:.85rem}
+.owner-portal-page .owner-scan-who label{display:flex;align-items:center;gap:6px;padding:8px 12px;border:1px solid #dbe4ed;border-radius:8px;cursor:pointer}
+.owner-portal-page .owner-scan-add-only{width:100%;justify-content:center;margin-top:8px}

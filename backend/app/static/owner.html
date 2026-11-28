@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/assets/owner-imports.css?v=review-v2">
   <link rel="stylesheet" href="/assets/owner-books.css?v=book-auto-v6">
   <link rel="stylesheet" href="/assets/owner-inventory.css?v=review-20261103">
+  <link rel="stylesheet" href="/assets/owner-quick-sell.css?v=quick-sell-20261128">
   <link rel="stylesheet" href="/assets/reference-library.css?v=2">
   <link rel="stylesheet" href="/assets/unified-app.css?v=1">
   <link rel="stylesheet" href="/assets/scanner-flow.css?v=scan-review-20261103">
@@ -503,8 +504,16 @@
                     <label>Certificate number<input id="owner-scan-certificate" maxlength="120" placeholder="Optional"></label>
                   </div>
                   <label>Language<input id="owner-scan-language" maxlength="80" placeholder="e.g. English"></label>
-                  <button id="owner-scan-add" class="owner-primary-action owner-scan-add-button" type="submit">Add to my inventory <span>→</span></button>
-                  <p class="owner-scan-form-note">This creates a seller-owned DRAFT item. It does not approve or publish the card.</p>
+                  <label>Price (£)<input id="owner-scan-price" inputmode="decimal" maxlength="12" placeholder="Suggested from market value"></label>
+                  <fieldset id="owner-scan-who-wrap" class="owner-scan-who">
+                    <legend>Who posts it when it sells?</legend>
+                    <label><input type="radio" name="owner-scan-who" value="SELF" checked><span>I'll post it</span></label>
+                    <label><input type="radio" name="owner-scan-who" value="DROP_RATE"><span>Drop Rate</span></label>
+                  </fieldset>
+                  <label id="owner-scan-location-wrap" class="hidden">Stored at<select id="owner-scan-location"></select></label>
+                  <button id="owner-scan-add-sell" class="owner-primary-action owner-scan-add-button" type="submit" data-action="sell">Add and sell <span>→</span></button>
+                  <button id="owner-scan-add" class="owner-header-action owner-scan-add-only" type="submit" data-action="collect">Add to collection only</button>
+                  <p class="owner-scan-form-note">Add and sell lists it on Shopify, and eBay follows automatically. Cards worth £50 or more, or not an exact scan match, are checked by Drop Rate first.</p>
                 </form>
               </div>
               <div id="owner-scan-intake-message" class="owner-card-message" role="status"></div>
@@ -518,6 +527,7 @@
                 <div><span>Status</span><strong>In collection</strong></div>
               </div>
               <div id="owner-scan-valuation-note" class="owner-scan-valuation-note"></div>
+              <div id="owner-scan-sell-result" class="owner-quick-sell-result" role="status" hidden></div>
               <div class="owner-scan-success-actions">
                 <button type="button" class="owner-header-action primary" data-owner-jump="inventory">View collection</button>
                 <button id="owner-scan-another" type="button" class="owner-header-action">Scan another card</button>
@@ -918,13 +928,14 @@
   <script src="/assets/book-ebay-context.js?v=1" defer></script>
   <script src="/assets/scan-photos.js?v=scan-review-20261103" defer></script>
   <script src="/assets/owner-inventory.js?v=slab-only-20261112" defer></script>
-  <script src="/assets/owner-portal.js?v=slab-only-20261112" defer></script>
+  <script src="/assets/owner-portal.js?v=quick-sell-20261128" defer></script>
+  <script src="/assets/owner-quick-sell.js?v=quick-sell-20261128" defer></script>
   <script src="/assets/owner-books.js?v=cbcs-20261108" defer></script>
   <script src="/assets/owner-imports.js?v=simple-v1" defer></script>
   <script src="/assets/owner-fulfillment.js?v=3" defer></script>
   <script src="/assets/owner-fulfill-wizard.js?v=ux-20261103" defer></script>
   <script src="/assets/scanner-flow.js?v=market-values-20261104" defer></script>
-  <script src="/assets/owner-recognition.js?v=market-values-20261104" defer></script>
+  <script src="/assets/owner-recognition.js?v=quick-sell-20261128" defer></script>
   <script src="/assets/reference-library.js?v=2" defer></script>
   <script src="/assets/catalogue-title-art.js?v=game-logos-20261106" defer></script>
   <script src="/assets/catalogue-browser.js?v=catalogue-autoopen-20261128" defer></script>

@@ -1079,6 +1079,24 @@ function ownerScanRenderSelected(candidate) {
     : `${ownerScanPercent(candidate.score)} identity confidence`;
   copy.append(kicker, title, meta, score);
   container.append(imageWrap, copy);
+  ownerScanPrepareSellChoices(candidate);
+}
+
+// Prefill the price from the match's known values and show founders their
+// storage locations instead of "Who posts it?". Rules stay server-side.
+function ownerScanPrepareSellChoices(candidate) {
+  const quick = window.DropRateQuickSell;
+  const price = byId("owner-scan-price");
+  if (price) {
+    const minor = candidate?.recommended_retail_minor || candidate?.market_value_minor || null;
+    price.value = minor ? (minor / 100).toFixed(2) : "";
+  }
+  const founder = Boolean(quick?.isFounder());
+  byId("owner-scan-who-wrap")?.classList.toggle("hidden", founder);
+  byId("owner-scan-location-wrap")?.classList.toggle("hidden", !founder);
+  if (founder) quick.loadLocations(byId("owner-scan-location"));
+  const result = byId("owner-scan-sell-result");
+  if (result) result.hidden = true;
 }
 
 async function ownerScanConfirmCandidate(run, candidate) {
@@ -1142,6 +1160,13 @@ async function ownerScanSubmitIntake(event) {
   }
 
   const graded = document.querySelector('input[name="owner-scan-state"]:checked')?.value === "graded";
+  const wantsSale = event.submitter?.dataset?.action === "sell";
+  const quick = window.DropRateQuickSell;
+  const salePrice = wantsSale ? quick?.poundsToMinor(byId("owner-scan-price")?.value) : null;
+  if (wantsSale && !salePrice) {
+    ownerScanIntakeMessage("Enter a price of at least £1 to sell, or choose Add to collection only.", "error");
+    return;
+  }
   const payload = {
     recognition_run_id: run?.id || null,
     selected_catalogue_id: candidate.catalogue_id,
@@ -1161,9 +1186,10 @@ async function ownerScanSubmitIntake(event) {
     return;
   }
 
-  const button = byId("owner-scan-add");
-  button.disabled = true;
-  ownerScanIntakeMessage("Adding your card and calculating valuation…");
+  const button = event.submitter || byId("owner-scan-add");
+  const buttons = [byId("owner-scan-add"), byId("owner-scan-add-sell")].filter(Boolean);
+  buttons.forEach(node => { node.disabled = true; });
+  ownerScanIntakeMessage(wantsSale ? "Adding your card and putting it on sale…" : "Adding your card and calculating valuation…");
   state.ownerRecognition.intakeKey ||= crypto.randomUUID();
 
   try {
@@ -1199,6 +1225,18 @@ async function ownerScanSubmitIntake(event) {
       note.className = "owner-scan-valuation-note";
     }
 
+    const sellResult = byId("owner-scan-sell-result");
+    if (sellResult) sellResult.hidden = true;
+    if (wantsSale && quick && data.inventory?.id) {
+      const answer = await quick.sell(data.inventory, {
+        store_price_minor: salePrice,
+        condition: graded ? null : payload.condition,
+        who_posts: document.querySelector('input[name="owner-scan-who"]:checked')?.value || "SELF",
+        storage_location_id: byId("owner-scan-location")?.value || null,
+      });
+      quick.render(sellResult, answer);
+    }
+
     byId("owner-scan-success").classList.remove("hidden");
     ownerScanIntakeMessage("Item added successfully.", "success");
     await Promise.all([loadOwnerOverview(), loadOwnerInventory()]);
@@ -1206,7 +1244,8 @@ async function ownerScanSubmitIntake(event) {
   } catch (error) {
     ownerScanIntakeMessage(error.message, "error");
   } finally {
-    button.disabled = false;
+    buttons.forEach(node => { node.disabled = false; });
+    if (button) button.disabled = false;
   }
 }
 
