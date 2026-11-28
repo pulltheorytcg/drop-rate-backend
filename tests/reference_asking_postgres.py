@@ -420,6 +420,40 @@ async def main():
                        message="ASKING_DAILY_REQUEST_BUDGET_EXHAUSTED")
         assert await db.fetchval("select sum(requests) from tcg.reference_asking_runs") == 2000
 
+        # The 4,500 migration (eBay's 5,000 less 500 headroom, 28 Nov 2026)
+        # keeps today's 2,000 reservations, history, audits and permissions
+        # and makes another 2,500 available under the same guards.
+        await db.execute("reset role")
+        before_runs = await db.fetch("select * from tcg.reference_asking_runs order by id")
+        before_history = await db.fetch("select * from tcg.reference_asking_history order by snapshot_id")
+        before_audits = await db.fetch("select * from tcg.audit_events order by id")
+        raised = sorted((ROOT / "database/migrations").glob("*_reference_asking_budget_4500.sql"))
+        assert len(raised) == 1, "Expected one additive 4,500-request budget migration"
+        await db.execute(raised[0].read_text(encoding="utf-8"))
+        assert await db.fetch("select * from tcg.reference_asking_runs order by id") == before_runs
+        assert await db.fetch("select * from tcg.reference_asking_history order by snapshot_id") == before_history
+        assert await db.fetch("select * from tcg.audit_events order by id") == before_audits
+        constraint = await db.fetchval("""select pg_get_constraintdef(oid) from pg_constraint
+          where conrelid='tcg.reference_asking_runs'::regclass
+          and conname='reference_asking_runs_requests_check'""")
+        assert "requests >= 0" in constraint and "requests <= 4500" in constraint, constraint
+        await assert_security_metadata(db)
+
+        await actor(db)
+        await rejected(db, "update tcg.reference_asking_runs set requests=requests+2 where id=$1", (exhausted_run,),
+                       message="ASKING_REQUEST_COUNTER_MUST_INCREMENT_BY_ONE")
+        await db.execute("""do $$ declare n integer; begin for n in 1..2499 loop
+          perform tcg.reserve_reference_asking_request('%s'::uuid); end loop; end $$""" % exhausted_run)
+        assert await db.fetchval("select requests from tcg.reference_asking_runs where id=$1", exhausted_run) == 2499
+        assert await db.fetchval("select sum(requests) from tcg.reference_asking_runs") == 4499
+        final_run = await db.fetchval("insert into tcg.reference_asking_runs(actor_user_id) values($1) returning id", ADMIN)
+        await race_last_reservation(dsn, exhausted_run, final_run)
+        assert await db.fetchval("select sum(requests) from tcg.reference_asking_runs") == 4500
+        late_run = await db.fetchval("insert into tcg.reference_asking_runs(actor_user_id) values($1) returning id", ADMIN)
+        await rejected(db, "select tcg.reserve_reference_asking_request($1)", (late_run,),
+                       message="ASKING_DAILY_REQUEST_BUDGET_EXHAUSTED")
+        assert await db.fetchval("select sum(requests) from tcg.reference_asking_runs") == 4500
+
         # History is append-only even for its database owner, not merely an
         # application-role privilege convention.
         await db.execute("reset role")
@@ -429,7 +463,7 @@ async def main():
                        errors=(asyncpg.InsufficientPrivilegeError,), message="ASKING_HISTORY_IS_APPEND_ONLY")
     finally:
         await db.close()
-    print("PASS: asking cache/history atomicity, identity/basis guards, audit, RLS, 500-to-2000 budget migration and concurrency")
+    print("PASS: asking cache/history atomicity, identity/basis guards, audit, RLS, 500-to-2000-to-4500 budget migrations and concurrency")
 
 
 if __name__ == "__main__":

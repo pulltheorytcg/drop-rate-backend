@@ -39,7 +39,10 @@ from .reference_asking_estimator import (
 KEYS = ("provider", "system_code", "language", "provider_id")
 IDENTITY = ("name", "set_id", "card_number", "set_name", "finish", "rarity")
 CONTEXT = "CONFIGURED_SHOP_POSTCODE_BENCHMARK"
-MAX_DAILY = 2000
+# eBay's Browse allowance for this application is 5,000 calls a day; HEADROOM
+# keeps 500 of them for other use (owner decision, 28 Nov 2026). The database
+# enforces the same daily ceiling (reference_asking_budget_4500 migration).
+MAX_DAILY = 4500
 # Dedicated one-search-per-reference mode has a separate, explicit upper cap.
 # Provider-reported remaining calls and HEADROOM below remain authoritative.
 ONE_CALL_DAILY_LIMIT = 5000

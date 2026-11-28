@@ -180,7 +180,8 @@ def test_cli_accepts_larger_explicit_batches(limit):
 
 def test_cli_retains_small_default_and_rejects_out_of_range():
     assert arguments(["--from-settings"]).max_queries == 25
-    for limit in (0, 2001):
+    assert arguments(["--from-settings", "--run", "--max-queries", str(worker.MAX_DAILY)]).max_queries == worker.MAX_DAILY
+    for limit in (0, worker.MAX_DAILY + 1):
         with pytest.raises(SystemExit) as error:
             arguments(["--from-settings", "--max-queries", str(limit)])
         assert error.value.code == 2
@@ -453,7 +454,7 @@ def ready(ref):
 
 
 def test_global_ledger_and_day_boundary_block_before_reservation(sql_dependencies):
-    connection = Connection(daily=2000)
+    connection = Connection(daily=worker.MAX_DAILY)
     store = worker.SqlBackfillStore(connection, ACTOR, clock=lambda: NOW)
     with pytest.raises(worker.BackfillStop, match="DAILY_BROWSE_BUDGET"):
         run_now(store.reserve(report(), reference()))
@@ -464,13 +465,18 @@ def test_global_ledger_and_day_boundary_block_before_reservation(sql_dependencie
         run_now(store.reserve(state, reference()))
 
 
-def test_global_ledger_allows_last_request_of_two_thousand(sql_dependencies):
-    connection = Connection(daily=1999)
+def test_daily_cap_is_ebays_allowance_less_headroom():
+    assert worker.MAX_DAILY == 5000 - worker.HEADROOM == 4500
+
+
+def test_global_ledger_allows_the_last_request_of_the_day(sql_dependencies):
+    last = worker.MAX_DAILY
+    connection = Connection(daily=last - 1)
     store = worker.SqlBackfillStore(connection, ACTOR, clock=lambda: NOW)
-    prior = report(2000)
-    prior.update(requests=1999, session_requests=1999)
+    prior = report(last)
+    prior.update(requests=last - 1, session_requests=last - 1)
     state = run_now(store.reserve(prior, reference()))
-    assert state["requests"] == state["session_requests"] == 2000
+    assert state["requests"] == state["session_requests"] == last
     assert connection.events.index("budget_reservation") < connection.events.index("receipt") < connection.events.index("commit")
 
 
@@ -501,7 +507,7 @@ def test_history_cache_and_receipt_atomic_and_ordered(sql_dependencies):
     assert original["stats"]["written"] == 0
 
 
-@pytest.mark.parametrize("limit", [0, 2001, True])
+@pytest.mark.parametrize("limit", [0, worker.MAX_DAILY + 1, True])
 def test_invalid_request_cap_rejected_before_database(limit):
     with pytest.raises(ValueError):
         run_now(worker.backfill_reference_asking(None, ACTOR, max_queries=limit))
