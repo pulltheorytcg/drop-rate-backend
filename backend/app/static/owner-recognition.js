@@ -911,6 +911,19 @@ function ownerScanCandidateCard(candidate, run, index) {
     button.textContent = candidate.hard_rejected ? "Rejected by evidence" : "This is my card";
     if (!button.disabled) {
       button.addEventListener("click", () => ownerScanConfirmCandidate(run, candidate));
+      // Owner decision 28 Nov: Scan -> Capture -> Sell, three taps. Sell
+      // confirms this match and lists it with Near Mint, the match's language,
+      // its market price and "I'll post it"; "This is my card" still opens the
+      // details form for anyone who wants to change them first.
+      if (ownerScanMode() !== "graded") {
+        const sell = document.createElement("button");
+        sell.type = "button";
+        sell.className = "owner-scan-sell-button";
+        sell.textContent = "Sell";
+        sell.addEventListener("click", () => ownerScanQuickSell(run, candidate, sell));
+        body.append(sell);
+        button.textContent = "This is my card · edit details";
+      }
     }
   } else if (canMaterialize) {
     button.textContent = "This is my card · add to Drop Rate";
@@ -919,9 +932,29 @@ function ownerScanCandidateCard(candidate, run, index) {
     button.textContent = "Needs Drop Rate review";
   }
 
-  body.append(rank, title, meta, evidence, button);
+  body.prepend(rank, title, meta, evidence);
+  body.append(button);
   card.append(imageWrap, body);
   return card;
+}
+
+async function ownerScanQuickSell(run, candidate, sellButton) {
+  if (sellButton) sellButton.disabled = true;
+  try {
+    const confirmed = await ownerScanConfirmCandidate(run, candidate);
+    if (!confirmed) return;
+    const form = byId("owner-scan-intake-form");
+    const submitter = byId("owner-scan-add-sell");
+    if (!byId("owner-scan-price")?.value) {
+      ownerScanIntakeMessage("No market price yet: enter a price, then tap Add and sell.", "error");
+      byId("owner-scan-price")?.focus();
+      return;
+    }
+    if (typeof form.requestSubmit === "function") form.requestSubmit(submitter);
+    else submitter.click();
+  } finally {
+    if (sellButton) sellButton.disabled = false;
+  }
 }
 
 function ownerScanRenderResult(data) {
@@ -1100,7 +1133,7 @@ function ownerScanPrepareSellChoices(candidate) {
 }
 
 async function ownerScanConfirmCandidate(run, candidate) {
-  if (!run?.id || !candidate?.catalogue_id) return;
+  if (!run?.id || !candidate?.catalogue_id) return false;
   ownerScanMessage("Saving your confirmed card identity…");
   try {
     const outcome = candidate.catalogue_id === run.top_catalogue_id
@@ -1121,7 +1154,8 @@ async function ownerScanConfirmCandidate(run, candidate) {
     const snapshot = candidate.candidate_snapshot || {};
     byId("owner-scan-language").value =
       snapshot.language || state.ownerRecognition.result?.run?.ai_observation?.language || "";
-    byId("owner-scan-condition").value = "";
+    // Owner decision 28 Nov: default Near Mint; editable before selling.
+    byId("owner-scan-condition").value = "Near Mint";
     byId("owner-scan-grading-company").value = "";
     byId("owner-scan-grade").value = "";
     byId("owner-scan-certificate").value = "";
@@ -1131,10 +1165,12 @@ async function ownerScanConfirmCandidate(run, candidate) {
     byId("owner-scan-intake-panel").classList.remove("hidden");
     byId("owner-scan-success").classList.add("hidden");
     ownerScanIntakeMessage();
-    ownerScanMessage("Match confirmed. Add the physical condition to finish.", "success");
+    ownerScanMessage("Match confirmed. Check the details, then add or sell it.", "success");
     byId("owner-scan-intake-panel").scrollIntoView({behavior: "smooth", block: "start"});
+    return true;
   } catch (error) {
     ownerScanMessage(error.message, "error");
+    return false;
   }
 }
 
@@ -2014,11 +2050,14 @@ function ownerBatchRenderReview() {
   const needsCardCondition = items.some(
     (item) => item.status !== "added" && !ownerBatchIsSealed(item)
   );
-  byId("owner-batch-add-all").disabled =
+  const blocked =
     !items.length
     || unresolved > 0
     || (needsCardCondition && !condition)
     || items.every((item) => item.status === "added");
+  byId("owner-batch-add-all").disabled = blocked;
+  const sellAll = byId("owner-batch-sell-all");
+  if (sellAll) sellAll.disabled = blocked;
 }
 
 function ownerBatchOpenReview() {
@@ -2058,7 +2097,13 @@ async function ownerBatchEnsureFeedback(item) {
   item.feedbackOutcome = outcome;
 }
 
-async function ownerBatchAddAll() {
+async function ownerBatchAddAll(event) {
+  // "Sell all" (owner decision 28 Nov: three taps) adds each card and then
+  // lists it with its market price and "I'll post it"; the server decides
+  // whether it goes live, waits for a Drop Rate check, or cannot sell yet.
+  const sellAll = event?.currentTarget?.id === "owner-batch-sell-all";
+  const quick = window.DropRateQuickSell;
+  const sold = {LIVE: 0, CHECKING: 0, QUEUED: 0, BLOCKED: 0};
   const condition = byId("owner-batch-condition").value;
   const items = state.ownerRecognition.batch.items;
   const unresolved = ownerBatchUnresolvedCount();
@@ -2079,6 +2124,7 @@ async function ownerBatchAddAll() {
 
   const button = byId("owner-batch-add-all");
   button.disabled = true;
+  if (byId("owner-batch-sell-all")) byId("owner-batch-sell-all").disabled = true;
   let added = 0;
   let failed = 0;
   let marketPending = 0;
@@ -2134,6 +2180,15 @@ async function ownerBatchAddAll() {
         }
       }
       added += 1;
+      if (sellAll && quick && !sealed && data.inventory?.id) {
+        const price = quick.priceFromValues(data.inventory) || quick.priceFromValues(item.selected);
+        const answer = price
+          ? await quick.sell(data.inventory, {store_price_minor: price, condition, who_posts: "SELF"})
+          : {state: "BLOCKED", reasons: ["No market price yet: set a price from your collection."]};
+        item.sellState = answer?.state || "BLOCKED";
+        item.sellReasons = answer?.reasons || [];
+        sold[item.sellState in sold ? item.sellState : "BLOCKED"] += 1;
+      }
     } catch (error) {
       item.error = error.message;
       item.status = "error";
@@ -2160,6 +2215,15 @@ async function ownerBatchAddAll() {
       message.textContent += ` ${marketPending} market ${marketPending === 1 ? "value is" : "values are"} pending exact UK sold evidence.`;
     }
     message.className = "owner-card-message success";
+  }
+  if (sellAll) {
+    const parts = [];
+    if (sold.LIVE) parts.push(`${sold.LIVE} on sale`);
+    if (sold.QUEUED) parts.push(`${sold.QUEUED} approved and queued`);
+    if (sold.CHECKING) parts.push(`${sold.CHECKING} waiting for a Drop Rate check`);
+    if (sold.BLOCKED) parts.push(`${sold.BLOCKED} can't sell yet (see each card in your collection)`);
+    message.textContent = `${added} added. ${parts.join(", ") || "Nothing listed"}.` + (failed ? ` ${failed} need attention.` : "");
+    message.className = `owner-card-message ${failed || sold.BLOCKED ? "error" : "success"}`;
   }
 }
 
@@ -2303,6 +2367,7 @@ byId("owner-batch-search-input").addEventListener("input", (event) => {
 });
 byId("owner-batch-condition").addEventListener("change", ownerBatchRenderReview);
 byId("owner-batch-add-all").addEventListener("click", ownerBatchAddAll);
+byId("owner-batch-sell-all")?.addEventListener("click", ownerBatchAddAll);
 byId("owner-scan-capture").addEventListener("click", ownerScanCapture);
 byId("owner-scan-file").addEventListener("change", ownerScanHandleFile);
 byId("owner-scan-run").addEventListener("click", ownerScanRun);

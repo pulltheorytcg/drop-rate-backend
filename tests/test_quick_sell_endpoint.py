@@ -123,7 +123,7 @@ async def test_seller_exact_match_under_50_goes_live_with_own_dispatch_location(
     assert result["state"] == "LIVE"
     assert harness["update"]["status"] == "APPROVED" and harness["update"]["confirm"] is True
     assert harness["update"]["location"] == harness["dispatch"] is not None
-    assert harness["update"]["quick_sell"]["identity_basis"] == "SELLER_CONFIRMED_EXACT_UNDER_LIMIT"
+    assert harness["update"]["quick_sell"]["identity_basis"] == "SELLER_CONFIRMED_UNDER_LIMIT"
     assert harness["update"]["quick_sell"]["who_posts"] == "SELF"
     published = harness["published"][0]
     assert published["actor_user_id"] == USER and published["expected_version"] == 4

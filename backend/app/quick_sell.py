@@ -12,12 +12,13 @@ request and answers in plain words:
 
 Rules (deterministic, server side):
 
-* Identity (CLAUDE.md section 9). The card can go live without a person
+* Identity (CLAUDE.md section 9). The card can go live without Drop Rate
   checking it only if it is already identity-confirmed, the founder (platform
   administrator selling their own stock) confirms it, or the seller confirmed
-  an EXACT recognition match whose top candidate is this exact card, with no
-  recognition risk flags, and both its Store Price and known market values are
-  under ``SELLER_CONFIRMATION_LIMIT_MINOR`` (owner decision 28 Nov: £50).
+  this exact card on the scan screen, the scan has no alt-art / printing
+  ambiguity flag, and both its Store Price and known market values are under
+  ``SELLER_CONFIRMATION_LIMIT_MINOR`` (owner decisions 28 Nov: £50, and the
+  seller's on-screen confirmation counts whatever the scanner's verdict).
   Everything else waits in INSPECTION as "Checking version".
 * Who posts it. A seller who posts it themselves gets an owner-scoped
   dispatch location so a sale can be recorded against an exact place; a
@@ -54,6 +55,11 @@ from .shopify_pipeline import publish_inventory_to_shopify
 router = APIRouter(prefix="/api/v1/owner/inventory", tags=["owner-quick-sell"])
 
 SELLER_CONFIRMATION_LIMIT_MINOR = 5_000
+# Seller actions in tcg.recognition_feedback that mean "this is my card".
+SELLER_CONFIRMATION_OUTCOMES = {"CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH"}
+# Scanner flags meaning the card may be a different print of the same card
+# (alt art, parallel, unmapped competing printing): these always go to a person.
+PRINTING_AMBIGUITY_FLAGS = {"ART_TREATMENT_CONFLICT", "PROVIDER_PRINTING_AMBIGUITY", "UNMAPPED_PROVIDER_CHALLENGER"}
 PUBLISHABLE_RAW_CONDITION = "Near Mint"
 SELLER_DISPATCH_CODE = "SELLER-DISPATCH"
 LIVE_STATUSES = {"PUBLISHED", "PUBLISHED_TO_POOL", "ALREADY_LINKED"}
@@ -124,21 +130,22 @@ def identity_decision(
         return "", "Cards worth £50 or more are checked by Drop Rate before they go on sale."
     if run is None or feedback is None:
         return "", "Drop Rate will confirm the exact version of this card first."
-    if run.get("decision") != "EXACT_CANDIDATE":
-        return "", "The scan was not an exact match, so Drop Rate will confirm the version."
-    if str(run.get("top_catalogue_id")) != str(item.get("catalogue_id")):
-        return "", "You picked a different match from the scan, so Drop Rate will confirm the version."
+    if (feedback.get("outcome") not in SELLER_CONFIRMATION_OUTCOMES
+            or str(feedback.get("selected_catalogue_id")) != str(item.get("catalogue_id"))):
+        return "", "Drop Rate will confirm the exact version of this card first."
     flags = run.get("risk_flags")
     if isinstance(flags, str):
         try:
             flags = json.loads(flags)
         except ValueError:
             flags = [flags]
-    if flags:
-        return "", "The scan flagged this card for a check, so Drop Rate will confirm the version."
-    if feedback.get("outcome") != "CONFIRMED_TOP" or str(feedback.get("selected_catalogue_id")) != str(item.get("catalogue_id")):
-        return "", "Drop Rate will confirm the exact version of this card first."
-    return "SELLER_CONFIRMED_EXACT_UNDER_LIMIT", None
+    if not isinstance(flags, list):
+        flags = [flags] if flags else []
+    if any(str(flag) in PRINTING_AMBIGUITY_FLAGS for flag in flags):
+        return "", "The scan could be an alternate art or a different printing, so Drop Rate will confirm the version."
+    # Owner decision 28 Nov 2026: under £50, the seller confirming the match
+    # on screen counts as the identity check, whatever the scanner's verdict.
+    return "SELLER_CONFIRMED_UNDER_LIMIT", None
 
 
 def _publication_reasons(detail: Any) -> list[str]:
