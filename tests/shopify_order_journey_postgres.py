@@ -212,8 +212,14 @@ async def main():
         assert totals == {"SALE_REVENUE": PRICE_MINOR, "COMMISSION": -45, "REFUND": -PRICE_MINOR,
                           "COMMISSION_REVERSAL": 45}, totals
         assert sum(totals.values()) == 0
+        # Shopify retries reuse X-Shopify-Webhook-Id, which routes/shopify.py de-duplicates before
+        # processing. A second delivery of the same full refund under a new ID is refused (the item
+        # has nothing left to refund) and rolls back: never a second reversal.
         before = await journey.counts()
-        await webhook(db, "refunds/create", refund_payload(1, 909010101), "wh-a-refund-2")
+        try:
+            await webhook(db, "refunds/create", refund_payload(1, 909010101), "wh-a-refund-2")
+        except ShopifyProcessingError as exc:
+            assert exc.code == "REFUND_ALLOCATION_MISMATCH", exc.code
         assert await journey.counts() == before
         assert (await journey.card_state(item_a))["status"] == "SOLD"
         print("A paid->created->refund: sale, commission, refund and commission reversal recorded once; net 0")
