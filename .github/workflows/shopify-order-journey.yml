@@ -12,6 +12,7 @@ on:
       - 'backend/app/order_posting.py'
       - 'backend/app/owner_fulfillment.py'
       - 'tests/order_posting_postgres.py'
+      - 'database/migrations/20261129120000_order_item_tracking_events.sql'
       - 'backend/app/funds_release.py'
       - 'tests/funds_release_postgres.py'
       - 'backend/app/payout_execution.py'
