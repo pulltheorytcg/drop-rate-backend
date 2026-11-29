@@ -238,3 +238,12 @@ def test_reprice_refuses_when_seller_connection_not_ready(monkeypatch):
     with pytest.raises(HTTPException) as error:
         run_reprice(monkeypatch, [link("a", 100, 100)], client, missing=("eBay seller readiness",))
     assert error.value.status_code == 409 and client.updates == []
+
+
+def test_revising_a_published_offer_accepts_ebays_200_with_warnings():
+    # Live check 29 Nov 2026: PUT offer on a published listing returned 200
+    # and the price changed on eBay; treating it as a failure left the
+    # recorded price stale.
+    import inspect
+    from app.ebay_sell_client import EbaySellClient
+    assert "expected={200, 204}" in inspect.getsource(EbaySellClient.update_offer)
