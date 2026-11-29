@@ -124,6 +124,10 @@ window.DropRateScanner = (() => {
       card.language || observed.language, card.variant || card.art_treatment].filter(Boolean).join(" · ");
   };
   const conditions = ["Near Mint", "Lightly Played", "Moderately Played", "Heavily Played", "Damaged"];
+  // Plan 18 WP-B: when the catalogue entry has no language, use the one the
+  // scan read from the card, so the saved copy is not left without one.
+  const scanLanguages = ["English", "Japanese", "Chinese", "Korean", "French", "German", "Italian", "Spanish"];
+  const scanLanguage = item => scanLanguages.includes(item.run?.ai_observation?.language) ? item.run.ai_observation.language : null;
   const graded = item => item.mode === "GRADED";
   const graders = ["PSA", "BGS", "CGC", "TAG", "ACE", "BVG", "BCCG"];
   const slabLabelHints = observation => {
@@ -889,7 +893,7 @@ window.DropRateScanner = (() => {
 
     async recognise(photo, retryItem = null) {
       if (this.atCapacity() || !this.active() || ["processing", "queued"].includes(retryItem?.status) || retryItem?.requests || this.saving) return;
-      const item = retryItem || {id: crypto.randomUUID(), photo, mode: this.mode, quantity: 1, condition: "", selected: null};
+      const item = retryItem || {id: crypto.randomUUID(), photo, mode: this.mode, quantity: 1, condition: "Near Mint", selected: null};
       if (!retryItem) this.items.push(item);
       item.photo = photo; item.status = "queued"; item.error = null; item.guess = "Queued · waiting to read";
       item.researchController?.abort();
@@ -1303,7 +1307,7 @@ window.DropRateScanner = (() => {
           ["Printing", bookFields.printing_number || "Check your copy"],
           ["Copy details", item.status === "added" ? "Confirmed in book review" : "Review edition, condition and any grading label"], ["Quantity", 1]] : [["Variant", card.variant || card.art_treatment || card.sealed_product_type || "—"],
           ["Type", graded(item) ? item.grading_company + " " + item.grade : sealed(item) ? "Sealed product" : "Ungraded card"],
-          [graded(item) ? "Certificate" : "Condition", graded(item) ? item.certificate_number : sealed(item) ? "Sealed" : item.condition || "Not recorded — needed when selling"], ["Quantity", item.quantity]];
+          [graded(item) ? "Certificate" : "Condition", graded(item) ? item.certificate_number : sealed(item) ? "Sealed" : item.condition || "Not recorded"], ["Quantity", item.quantity]];
         for (const [label, value] of details) {
           fields.append(node("dt", "", label), node("dd", "", value));
         }
@@ -1493,10 +1497,10 @@ window.DropRateScanner = (() => {
       }
       const isSealed = sealed(candidateItem);
       content.append(isSealed ? node("span", "dr-scan-type-chip", "Sealed product") : this.graderChoices());
-      const optional = node("details", "dr-scan-optional");optional.open = isGraded;
-      optional.append(node("summary", "", isGraded ? "Grading details" : "Quantity & condition (optional)"));
+      const optional = node("details", "dr-scan-optional");optional.open = true;
+      optional.append(node("summary", "", isGraded ? "Grading details" : "Quantity & condition"));
       const fields = node("div", "dr-scan-detail-fields");
-      const conditionLabel = node("label", "", isGraded ? "Grade" : "Condition (optional)");
+      const conditionLabel = node("label", "", isGraded ? "Grade" : "Condition");
       const condition = node("select"); condition.setAttribute("aria-label", isGraded ? "Grade" : "Condition");
       (isSealed ? ["Sealed"] : isGraded ? ["Choose grade", ...gradeOptions(edit.grading_company)] : ["Not recorded", ...conditions]).forEach((value, index) => {
         const label = isGraded && value === "10" ? (edit.grading_company === "BGS" ? "Pristine · 10" : "10") : value;
@@ -1812,7 +1816,7 @@ window.DropRateScanner = (() => {
         : item.selected.catalogue_id === item.run.top_catalogue_id ? "CONFIRMED_TOP" : "CORRECTED_TO_CANDIDATE",
       selected_catalogue_id: item.selected.catalogue_id, notes: "Confirmed in Drop Rate scanner review"});
       const physical = {condition: isSealed ? null : item.condition || null, seal_status: isSealed ? "SEALED" : null,
-        grading_company: null, grade: null, certificate_number: null, language: card.language || null};
+        grading_company: null, grade: null, certificate_number: null, language: card.language || scanLanguage(item)};
       const payload = this.options.role === "seller"
         ? {...physical, recognition_run_id: item.run.id, selected_catalogue_id: item.selected.catalogue_id}
         : {...physical, catalogue_id: item.selected.catalogue_id, identity_confirmed: false,
