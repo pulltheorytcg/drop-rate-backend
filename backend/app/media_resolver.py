@@ -524,7 +524,46 @@ def resolve_media(
     if purpose not in MEDIA_PURPOSES:
         raise ValueError("Unsupported media purpose")
 
-    if channel == "EBAY":
+    graded_item = bool(_text(item.get("grading_company")) or _text(item.get("grade")))
+    if channel == "EBAY" and not graded_item:
+        # Owner decision 29 Nov 2026: raw cards may list on eBay with the same
+        # media Shopify uses (an approved photo of the exact copy first, else
+        # exact STOREFRONT_ALLOWED catalogue art). The listing description says
+        # when the photo is a stock image. Graded slabs stay physical-only below.
+        # Keep eBay's second ownership check: a copy photo is only usable when
+        # it belongs to this owner's exact inventory item; catalogue art keeps
+        # its own exact-identity and rights checks inside the resolver.
+        inventory_id = _text(item.get("id"))
+        owner_id = _text(item.get("owner_id"))
+        eligible = [
+            asset for asset in assets
+            if _text(asset.get("scope")) != "INVENTORY_ITEM"
+            or (
+                inventory_id and owner_id
+                and _text(asset.get("inventory_id")) == inventory_id
+                and _text(asset.get("owner_id")) == owner_id
+                and _text(asset.get("source_type")) in _FIRST_PARTY_SOURCES
+            )
+        ]
+        storefront = resolve_storefront_media(
+            item, eligible, threshold_minor=threshold_minor
+        )
+        result = {
+            **storefront,
+            "imageUrls": [
+                url for asset in storefront["selectedMedia"]
+                if (url := _channel_image_url(asset.get("shopifyCdnUrl")))
+            ],
+        }
+        if storefront["complete"] and len(result["imageUrls"]) != len(storefront["selectedMedia"]):
+            result["imageUrls"] = []
+            result["selectedMedia"] = []
+            result["complete"] = False
+            result["blockers"] = ["Shopify-hosted HTTPS image for eBay"]
+        result["stockImage"] = (
+            result["complete"] and storefront["resolutionSource"] != FIRST_PARTY_CAPTURE
+        )
+    elif channel == "EBAY":
         by_side = _ebay_physical_candidates(item, assets)
         blockers = [
             "approved FRONT + BACK physical photos are required"

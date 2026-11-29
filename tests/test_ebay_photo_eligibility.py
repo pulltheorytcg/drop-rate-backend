@@ -36,15 +36,29 @@ insert into ebay_photo_test.media_assets values
 """
 
 
+CATALOGUE_SETUP = SETUP + """
+alter table ebay_photo_test.media_assets add column catalogue_id text;
+alter table ebay_photo_test.media_assets add column created_at timestamptz default now();
+alter table ebay_photo_test.media_assets add column id text;
+update ebay_photo_test.media_assets set id=shopify_cdn_url;
+update ebay_photo_test.media_assets set catalogue_id='cat', inventory_id=null
+  where scope='CANONICAL_CARD';
+insert into ebay_photo_test.media_assets(owner_id,inventory_id,catalogue_id,scope,media_kind,side,
+  source_type,rights_tier,rights_status,approval_status,source_status,shopify_file_status,shopify_cdn_url,id)
+values ('other',null,'other-cat','CANONICAL_CARD','IMAGE','FRONT','OFFICIAL_PROVIDER',
+  'STOREFRONT_ALLOWED','VERIFIED','APPROVED','ACTIVE','READY','other-catalogue-art','other-catalogue-art');
+"""
+
+
 def publisher_sql(*, graded: bool) -> str:
     query = next(
         node.value for node in ast.walk(ast.parse(inspect.getsource(_load_listing_plan)))
         if isinstance(node, ast.Constant) and isinstance(node.value, str)
-        and "select side, shopify_cdn_url" in node.value
+        and "from tcg.media_assets" in node.value
     )
     return (query.replace("tcg.media_assets", "ebay_photo_test.media_assets")
             .replace("$1", "'seller'").replace("$2", "'copy'")
-            .replace("$3", "true" if graded else "false"))
+            .replace("$3", "true" if graded else "false").replace("$4", "'cat'"))
 
 
 def readiness_sql() -> str:
@@ -58,24 +72,30 @@ def readiness_sql() -> str:
 
 
 @pytest.mark.parametrize("graded", [False, True])
-def test_publisher_selects_only_first_party_rights_cleared_images(tmp_path, graded):
+def test_publisher_query_is_scoped_to_this_owners_copy_and_this_card(tmp_path, graded):
+    # The query only scopes rows; the shared media resolver (tested in
+    # test_universal_media_resolver) applies rights, approval and capture rules.
     result = run_sql(
-        tmp_path, [publisher_sql(graded=graded)], setup=SETUP, inspect="select 1"
+        tmp_path, [publisher_sql(graded=graded)], setup=CATALOGUE_SETUP, inspect="select 1"
     )
     assert result["results"][0]["ok"], result
     rows = result["results"][0]["rows"]
-    assert [{key: row[key] for key in ("side", "shopify_cdn_url")} for row in rows] == [
-        {"side": "FRONT", "shopify_cdn_url": "front"},
-        {"side": "BACK", "shopify_cdn_url": "back"},
-    ]
-    assert all(row["owner_id"] == "seller" and row["inventory_id"] == "copy"
-               and row["rights_tier"] == "FIRST_PARTY_CAPTURE"
-               and row["approval_status"] == "APPROVED"
-               and row["capture_context"] == "GRADED_SLAB" for row in rows)
+    urls = {row["shopify_cdn_url"] for row in rows}
+    assert {"foreign-owner", "foreign-copy", "other-catalogue-art"}.isdisjoint(urls)
+    assert all(
+        (row["scope"] == "INVENTORY_ITEM" and row["owner_id"] == "seller"
+         and row["inventory_id"] == "copy")
+        or (row["scope"] == "CANONICAL_CARD" and row["catalogue_id"] == "cat")
+        for row in rows
+    )
+    assert {"front", "back"} <= urls
+    # Raw cards may use the card's catalogue art (owner decision 29 Nov 2026);
+    # graded slabs never even load it.
+    assert ("reference-art" in urls) is (not graded)
 
 
-def test_publisher_rejects_provider_reference_only_photos(tmp_path):
-    setup = SETUP + """
+def test_graded_publisher_query_never_loads_catalogue_art(tmp_path):
+    setup = CATALOGUE_SETUP + """
     delete from ebay_photo_test.media_assets
     where source_type in ('FOUNDER_UPLOAD','CONSIGNOR_UPLOAD');
     """
@@ -83,27 +103,8 @@ def test_publisher_rejects_provider_reference_only_photos(tmp_path):
         tmp_path, [publisher_sql(graded=True)], setup=setup, inspect="select 1"
     )
     assert result["results"][0]["ok"], result
-    assert result["results"][0]["rows"] == []
-
-
-def test_publisher_rejects_wrong_capture_context_for_graded_card(tmp_path):
-    setup = SETUP + """
-    update ebay_photo_test.media_assets set capture_context='RAW_CARD'
-    where rights_tier='FIRST_PARTY_CAPTURE';
-    """
-    result = run_sql(
-        tmp_path,
-        [publisher_sql(graded=True), publisher_sql(graded=False)],
-        setup=setup,
-        inspect="select 1",
-    )
-    assert all(step["ok"] for step in result["results"]), result
-    assert result["results"][0]["rows"] == []
-    assert [{key: row[key] for key in ("side", "shopify_cdn_url")}
-            for row in result["results"][1]["rows"]] == [
-        {"side": "FRONT", "shopify_cdn_url": "front"},
-        {"side": "BACK", "shopify_cdn_url": "back"},
-    ]
+    assert all(row["scope"] == "INVENTORY_ITEM" for row in result["results"][0]["rows"])
+    assert all(row["rights_tier"] != "STOREFRONT_ALLOWED" for row in result["results"][0]["rows"])
 
 
 def test_founder_photo_readiness_agrees_with_publisher(tmp_path):

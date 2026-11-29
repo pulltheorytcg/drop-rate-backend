@@ -149,7 +149,11 @@ def test_ebay_inventory_payload_is_one_physical_unit_with_front_and_back() -> No
         "https://cdn.example/front.jpg",
         "https://cdn.example/back.jpg",
     ]
-    assert "INV-PKM-000001" in payload["product"]["description"]
+    # The buyer-facing description no longer shows internal Inventory IDs;
+    # the eBay SKU still carries the exact Inventory ID linkage.
+    assert "INV-PKM-000001" not in payload["product"]["description"]
+    assert payload["product"]["aspects"]["Game"] == ["Pokémon TCG"]
+    assert payload["product"]["aspects"]["Graded"] == ["No"]
 
 
 def test_ebay_offer_is_fixed_price_gtc_and_policy_driven() -> None:
