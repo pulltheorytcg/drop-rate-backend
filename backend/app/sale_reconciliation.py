@@ -13,7 +13,8 @@ be paid.
   the seller's postage cost is confirmed as £0 (no ledger row); the shipping
   money the buyer paid already belongs to the platform.
 
-Runs as the configured system admin; idempotent.
+Sellers only (founder sales keep their manual routes). Runs as the configured
+system admin; idempotent.
 """
 from __future__ import annotations
 
@@ -37,6 +38,7 @@ select oi.id as order_item_id, oi.order_id, oi.owner_id,
        rec.shipping_cost_reconciled_at is not null as postage_done
 from tcg.order_items oi
 join tcg.orders o on o.id=oi.order_id and o.source='SHOPIFY'
+join tcg.owners w on w.id=oi.owner_id and w.owner_type='CONSIGNOR'
 left join tcg.order_item_reconciliations rec on rec.order_item_id=oi.id
 where (rec.order_item_id is null or rec.fees_reconciled_at is null or rec.shipping_cost_reconciled_at is null)
   and o.placed_at > now() - interval '120 days'
