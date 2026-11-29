@@ -127,3 +127,5 @@
 }
 .owner-portal-page .owner-dispatch-mark-posted:disabled{opacity:.6}
 .owner-portal-page .owner-dispatch-posting-message{flex-basis:100%;margin:2px 0 0;font-size:.75rem;color:#8a3b12}
+.owner-portal-page .owner-dispatch-deadline{margin:0 0 6px;font-size:.85rem;font-weight:800;color:#142d4b}
+.owner-portal-page .owner-dispatch-deadline.is-overdue{color:#a3330b}

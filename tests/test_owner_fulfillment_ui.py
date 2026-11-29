@@ -28,8 +28,8 @@ def test_dispatch_is_inside_existing_sales_tab():
     assert 'id="owner-fulfill-shipping-status"' in html
     assert 'id="owner-fulfill-confirm"' in html
 
-    assert '<script src="/assets/owner-fulfillment.js?v=4" defer></script>' in html
-    assert '<link rel="stylesheet" href="/assets/owner-fulfillment.css?v=5">' in html
+    assert '<script src="/assets/owner-fulfillment.js?v=5" defer></script>' in html
+    assert '<link rel="stylesheet" href="/assets/owner-fulfillment.css?v=6">' in html
     assert 'data-owner-view="fulfilment"' not in html
 
 
