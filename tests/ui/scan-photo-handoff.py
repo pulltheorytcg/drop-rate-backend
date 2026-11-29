@@ -85,7 +85,7 @@ def fixture_server():
                 if target.path == "/api/v1/owner/recognition-intake":
                     payload = json.loads(body)
                     assert payload["recognition_run_id"] == RUN and payload["selected_catalogue_id"] == CATALOGUE
-                    assert payload["language"] == "English" and payload["condition"] is None
+                    assert payload["language"] == "English" and payload["condition"] == "Near Mint"  # plan 18 WP-B default
                     assert "acquisition_cost_minor" not in payload, "Optional cost must not be invented"
                     key = self.headers.get("Idempotency-Key")
                     assert re.fullmatch(r"[0-9a-f-]{36}", key or "", re.I), "Missing inventory retry key"

@@ -320,7 +320,7 @@ def test_scanner_autocapture_rejects_texture_only_card_presence() -> None:
     assert "present: detected?.present === true" in legacy
     assert "batch.absenceFrames >= 3" in legacy
     assert "|| deviation >= 0.18" not in legacy
-    assert 'src="/assets/scanner-flow.js?v=add-20261129"' in html
+    assert 'src="/assets/scanner-flow.js?v=autofill-20261129"' in html
     assert 'src="/assets/owner-recognition.js?v=one-refresh-20261129"' in html
 
 

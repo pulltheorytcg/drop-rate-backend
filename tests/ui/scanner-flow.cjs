@@ -438,6 +438,21 @@ async function matched(scanner, quantity = 1) {
     assert.equal(f.scanner.find('.dr-scan-review-total').textContent, 'Market value unavailable');
     f.finish(); checks += 1;
   }
+  // Plan 18 WP-B: a catalogue entry with no language takes the one the scan
+  // read; an unreadable ("Unknown") language is never sent as a guess.
+  for (const [observed, expected] of [['Japanese', 'Japanese'], ['Unknown', null], [undefined, null]]) {
+    const base = result();
+    const data = {...base, run: {...base.run, ai_observation: {language: observed}},
+      candidates: [{...base.candidates[0], candidate_snapshot: {...base.candidates[0].candidate_snapshot, language: null}}]};
+    const f = fixture('seller', async url => url.endsWith('/resolve') ? data : url.endsWith('/recognition-intake')
+      ? {inventory:{inventory_code:'INV-1',identity_confirmed:false}} : {});
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');
+    assert.equal(f.scanner.items[0].condition, 'Near Mint', 'A new scan starts as Near Mint');
+    f.scanner.showReview(); await f.scanner.saveAll();
+    const body = JSON.parse(f.calls.find(call => call.headers?.['Idempotency-Key']).body);
+    assert.equal(body.language, expected); assert.equal(body.condition, 'Near Mint');
+    f.finish(); checks += 1;
+  }
   // Both roles use their existing intake endpoint, never an owner supplied by the browser.
   for (const role of ['seller', 'founder']) {
     const f = fixture(role, async url => url.endsWith('/resolve') ? result() : url.endsWith('/intake') || url.endsWith('/recognition-intake')
@@ -448,6 +463,7 @@ async function matched(scanner, quantity = 1) {
     assert.equal(save.url, role === 'seller' ? '/api/v1/owner/recognition-intake' : '/api/v1/inventory/intake');
     const body = JSON.parse(save.body);
     assert.equal(body.condition, 'Near Mint'); assert.equal(body.owner_id, undefined);
+    assert.equal(body.language, 'English', 'The catalogue language is sent');
     assert.equal(body.identity_confirmed, role === 'seller' ? undefined : false);
     assert.equal(item.status, 'added'); assert.equal(item.photo, null);
     assert.ok(f.calls.findIndex(call => call.url.endsWith('/feedback')) < f.calls.indexOf(save));
@@ -710,7 +726,8 @@ async function matched(scanner, quantity = 1) {
     f.finish(); checks += 1;
   }
   // An unreadable number can be human-confirmed against the governed reference.
-  // Missing prices do not block this path; condition remains an explicit choice.
+  // Missing prices do not block this path. Plan 18 WP-B: a scanned raw card
+  // starts as Near Mint, shown and editable, and "Not recorded" stays a choice.
   for (const role of ['seller', 'founder']) {
     const reference = {provider:'Punk Records', system_code:'ONE_PIECE_CARD_GAME', language:'Japanese', provider_id:'OP12-106_p2'};
     const data = result({run:{id:'run-law', decision:'NEEDS_REVIEW', top_catalogue_id:null}, candidates:[{
@@ -732,7 +749,10 @@ async function matched(scanner, quantity = 1) {
     assert.match(f.scanner.details.textContent,/Value unavailable/);
     await f.scanner.confirmDetails(); f.scanner.showReview();
     const saveRequest=f.calls.find(call=>call.headers?.['Idempotency-Key']);
-    assert.equal(JSON.parse(saveRequest.body).condition,null,'Unknown condition is not guessed as Near Mint');
+    const conditionField=f.scanner.details.querySelector('[aria-label="Condition"]');
+    assert.equal(conditionField.value,'Near Mint');assert.equal(conditionField.closest('details').open,true);
+    assert.equal([...conditionField.options].some(option=>option.value===''),true,'Not recorded stays available');
+    assert.equal(JSON.parse(saveRequest.body).condition,'Near Mint','A scanned raw card is saved as Near Mint');
     assert.equal(f.scanner.find('[data-action="save"]').disabled,false);
     await f.scanner.saveAll();
     assert.equal(item.status,'added');

@@ -84,7 +84,12 @@
   }
 
   function priceFromValues(item) {
-    return item?.store_price_minor || item?.recommended_retail_minor || item?.market_value_minor || null;
+    // Plan 18 WP-B: fall back to the value the tile shows (a labelled guide
+    // estimate included) so the seller is not asked to type a price they can
+    // already see. Nothing is saved until they press Sell.
+    const shown = window.DropRateReferenceValue?.marketMinor?.(item);
+    return item?.store_price_minor || item?.recommended_retail_minor || item?.market_value_minor
+      || (Number.isSafeInteger(shown) && shown >= 100 ? shown : null);
   }
 
   function poundsToMinor(value) {
