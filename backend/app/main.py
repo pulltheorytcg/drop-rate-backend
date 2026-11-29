@@ -73,6 +73,7 @@ from .owner_login import router as owner_login_router
 from .owner_portal_api import router as owner_portal_api_router
 from .owner_portal_finance import router as owner_portal_finance_router
 from .owner_fulfillment import router as owner_fulfillment_router
+from .order_posting import admin_router as order_posting_admin_router, router as order_posting_router
 from .owner_onboarding import router as owner_onboarding_router
 from .imported_benchmark_pricing import router as imported_benchmark_pricing_router
 from .ebay_sold_pricing import router as ebay_sold_pricing_router
@@ -556,6 +557,8 @@ def create_app() -> FastAPI:
     app.include_router(owner_portal_api_router)
     app.include_router(owner_portal_finance_router)
     app.include_router(owner_fulfillment_router)
+    app.include_router(order_posting_router)
+    app.include_router(order_posting_admin_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(owner_onboarding_router)
     app.include_router(imported_benchmark_pricing_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(ebay_sold_pricing_router, dependencies=[Depends(require_platform_admin_request)])
