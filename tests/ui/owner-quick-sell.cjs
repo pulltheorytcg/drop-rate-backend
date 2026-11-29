@@ -181,5 +181,26 @@ function httpError(status, detail, message = 'error') {
     f.dom.window.close(); checks++;
   }
 
+  // Plan 18 WP-B: the Sell button offers the value the tile shows, guide
+  // estimates included, instead of asking the seller to type a price.
+  {
+    const f = fixture('CONSIGNOR');
+    assert.equal(f.quick.priceFromValues({}), null);
+    f.w.DropRateReferenceValue = {marketMinor: item => item.shown ?? null};
+    assert.equal(f.quick.priceFromValues({shown: 177}), 177);
+    assert.equal(f.quick.priceFromValues({shown: 99}), null, 'Below the one pound minimum is not offered');
+    assert.equal(f.quick.priceFromValues({shown: 177, store_price_minor: 200}), 200, 'A saved price wins');
+    assert.equal(f.quick.priceFromValues({shown: 177, market_value_minor: 150}), 150);
+    let prompted = 0; f.w.prompt = () => { prompted++; return null; };
+    const row = f.quick.rowButton({id: 'guide-1', version: 2, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION',
+      name: 'Guide card', condition: 'Near Mint', shown: 177});
+    f.w.document.getElementById('host').append(row);
+    f.responses.push({data: {state: 'LIVE', item: {}}});
+    row.querySelector('button').click(); await tick();
+    const sent = f.calls.find(call => call.method === 'POST');
+    assert.equal(prompted, 0); assert.equal(sent.body.store_price_minor, 177);
+    checks++;
+  }
+
   console.log(`Owner quick sell: ${checks} Sell/Stop, retry, plain-reason, price prompt and founder check-queue groups passed.`);
 })().catch(error => { console.error(error); process.exitCode = 1; });
