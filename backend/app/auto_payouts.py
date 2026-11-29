@@ -74,8 +74,8 @@ limit $1
 OPEN_PROBLEMS_SQL = """
 select a.code from tcg.action_required_items a
 where a.status='OPEN' and a.code = any($2::text[])
-  and (a.metadata->>'owner_id' = $1::text
-       or a.metadata->>'order_item_id' in (select oi.id::text from tcg.order_items oi where oi.owner_id=$1))
+  and (a.metadata->>'owner_id' = $1::uuid::text
+       or a.metadata->>'order_item_id' in (select oi.id::text from tcg.order_items oi where oi.owner_id=$1::uuid))
 limit 1
 """
 
