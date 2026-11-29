@@ -3198,6 +3198,25 @@ async def _select_order_units(
     return selected_units
 
 
+async def _reservation_transition(connection: asyncpg.Connection, sql: str, *args: Any) -> Any:
+    """Run one APPROVED<->RESERVED->SOLD status change the reservation guard allows.
+
+    ``tcg.protect_reserved_inventory`` (the ``inventory_reserved_guard``
+    trigger) refuses any move into or out of RESERVED unless
+    ``tcg.allow_reserved_transition`` is on, and even then only a pure
+    status+version change. The Shopify order path never set it, so a normal
+    ``orders/create`` (before ``orders/paid``) failed in the database. Switch
+    it on for exactly this statement, transaction-local, and back off. (If the
+    statement fails the transaction aborts and the local setting goes with
+    it; resetting there would only mask the real error.)
+    """
+
+    await connection.execute("select set_config('tcg.allow_reserved_transition','on',true)")
+    row = await connection.fetchrow(sql, *args)
+    await connection.execute("select set_config('tcg.allow_reserved_transition','off',true)")
+    return row
+
+
 async def process_shopify_webhook(
     connection: asyncpg.Connection,
     *,
@@ -3338,7 +3357,8 @@ async def _process_created_order(
                 "RESERVATION_STATE_MISMATCH",
                 "New Shopify order can only reserve APPROVED inventory",
             )
-        inventory = await connection.fetchrow(
+        inventory = await _reservation_transition(
+            connection,
             """
             update tcg.inventory_items
             set status='RESERVED',version=version+1,updated_at=now()
@@ -3516,7 +3536,8 @@ async def _process_paid_order(
                 "Shopify gross line revenue; platform/payment fees are not yet settled.",
             )
         expected_status = link["inventory_status"]
-        sold = await connection.fetchrow(
+        sold = await _reservation_transition(
+            connection,
             """
             update tcg.inventory_items
             set status='SOLD',version=version+1,updated_at=now()
@@ -3612,7 +3633,8 @@ async def _process_cancelled_order(
                     "RESERVATION_STATE_MISMATCH",
                     "Reserved Shopify link is not backed by RESERVED inventory",
                 )
-            released = await connection.fetchrow(
+            released = await _reservation_transition(
+                connection,
                 """
                 update tcg.inventory_items
                 set status='APPROVED',version=version+1,updated_at=now()
