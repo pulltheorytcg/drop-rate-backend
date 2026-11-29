@@ -54,18 +54,26 @@ async def main():
         if not await db.fetchval("select to_regclass('tcg.order_item_fulfilments') is not null"):
             await db.execute(MIGRATION.read_text(encoding="utf-8"))
 
-        admin, seller_user = uuid4(), uuid4()
-        founder, seller = uuid4(), uuid4()
-        await db.execute("insert into auth.users(id,email_confirmed_at) values($1,now()),($2,now())", admin, seller_user)
-        slot = await db.fetchval("select coalesce(max(founder_slot),0)+1 from tcg.owners")
-        await db.execute("insert into tcg.owners(id,display_name,owner_type,commission_bps,founder_slot) "
-                         "values($1,'Founder R','FOUNDER',0,$2)", founder, slot)
+        seller_user, seller = uuid4(), uuid4()
+        await db.execute("insert into auth.users(id,email_confirmed_at) values($1,now())", seller_user)
+        # Founder slots are 1-3 and earlier steps in this database may have used them all:
+        # reuse an existing founder admin when there is one.
+        existing = await db.fetchrow("select user_id,owner_id from tcg.founder_app_accounts order by founder_slot limit 1")
+        if existing:
+            admin, founder = existing["user_id"], existing["owner_id"]
+        else:
+            admin, founder = uuid4(), uuid4()
+            await db.execute("insert into auth.users(id,email_confirmed_at) values($1,now())", admin)
+            await db.execute("insert into tcg.owners(id,display_name,owner_type,commission_bps,founder_slot) "
+                             "values($1,'Founder R','FOUNDER',0,1)", founder)
+            await db.execute("insert into tcg.owner_memberships(user_id,owner_id,role) values($1,$2,'PLATFORM_ADMIN')",
+                             admin, founder)
+            await db.execute("insert into tcg.founder_app_accounts(user_id,owner_id,founder_slot) values($1,$2,1)",
+                             admin, founder)
         await db.execute("insert into tcg.owners(id,display_name,owner_type,commission_bps) "
                          "values($1,'Seller R','CONSIGNOR',1000)", seller)
-        await db.execute("insert into tcg.owner_memberships(user_id,owner_id,role) values($1,$2,'PLATFORM_ADMIN'),"
-                         "($3,$4,'OWNER')", admin, founder, seller_user, seller)
-        await db.execute("insert into tcg.founder_app_accounts(user_id,owner_id,founder_slot) values($1,$2,$3)",
-                         admin, founder, slot)
+        await db.execute("insert into tcg.owner_memberships(user_id,owner_id,role) values($1,$2,'OWNER')",
+                         seller_user, seller)
         await db.execute("select set_config('tcg.user_id',$1,false)", str(admin))  # delivery needs an admin
 
         async def sold(delivered_days_ago, *, refund_minor=0, order_status="PAID"):
