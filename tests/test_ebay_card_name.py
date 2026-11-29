@@ -33,7 +33,7 @@ def test_valid_card_names_are_unchanged(name):
 def test_long_specifics_are_bounded_but_full_name_remains_in_description(name):
     item = {"name": name, "card_number": "004"}
     assert 1 <= len(_ebay_aspects(item)["Card Name"][0]) <= 65
-    assert name in _ebay_description(item)
+    assert name.strip() in _ebay_description(item)
     assert item["name"] == name
 
 

@@ -42,7 +42,7 @@ def request():
 @pytest.mark.parametrize('cost',[None,0,800])
 async def test_ebay_readiness_preserves_nullable_cost_and_photo_requirement(monkeypatch,cost):
     owner,inventory,actor=uuid4(),uuid4(),uuid4()
-    row=dict(id=inventory,owner_id=owner,inventory_code='INV-SYNTHETIC',acquisition_cost_minor=cost,
+    row=dict(id=inventory,owner_id=owner,inventory_code='INV-SYNTHETIC',acquisition_cost_minor=cost,catalogue_id=None,
         product_type='CARD',status='APPROVED',sale_intent='FOR_SALE',identity_confirmed=True,
         language='English',store_price_minor=2000,storage_location_id=uuid4(),version=3,
         grading_company=None,grade=None,condition='Near Mint',condition_review_status='VERIFIED_NEAR_MINT')
@@ -55,9 +55,10 @@ async def test_ebay_readiness_preserves_nullable_cost_and_photo_requirement(monk
         async def fetchval(self,sql,*params):
             assert 'tcg.shopify_shipping_profiles' in sql;return True
         async def fetch(self,sql,*params):
-            assert 'tcg.media_assets' in sql and params==(owner,inventory,False)
-            assert "rights_tier='FIRST_PARTY_CAPTURE'" in sql
-            assert "capture_context='GRADED_SLAB'" in sql
+            # Raw card: this owner's copy photos plus the card's catalogue art
+            # (owner decision 29 Nov 2026); the resolver applies rights rules.
+            assert 'tcg.media_assets' in sql and params==(owner,inventory,False,None)
+            assert "scope='INVENTORY_ITEM' and owner_id=$1 and inventory_id=$2" in sql
             return [dict(
                 side=side,
                 shopify_cdn_url=f'https://cdn.shopify.com/s/files/{side.lower()}.jpg',
@@ -66,7 +67,9 @@ async def test_ebay_readiness_preserves_nullable_cost_and_photo_requirement(monk
                 source_type='FOUNDER_UPLOAD', rights_tier='FIRST_PARTY_CAPTURE',
                 capture_context='RAW_UNSLEEVED', rights_status='VERIFIED',
                 approval_status='APPROVED', source_status='ACTIVE',
-                revoked_at=None, shopify_file_status='READY'
+                revoked_at=None, shopify_file_status='READY',
+                shopify_file_gid=f'gid://shopify/MediaImage/{side.lower()}',
+                id=side, created_at='2026-11-29T00:00:00Z'
             ) for side in photos]
     @asynccontextmanager
     async def connection(*args,**kwargs):
@@ -77,11 +80,12 @@ async def test_ebay_readiness_preserves_nullable_cost_and_photo_requirement(monk
     settings=SimpleNamespace(ebay_price_markup_bps=0)
     plan=await ebay_sales._load_listing_plan(request(),SimpleNamespace(user_id=actor),inventory,3,settings)
     assert plan['item']['acquisition_cost_minor']==cost and plan['already_live'] is True
-    photos.pop()
+    # No usable image at all (no copy photo and no catalogue art) still blocks.
+    photos.clear()
     with pytest.raises(HTTPException) as error:
         await ebay_sales._load_listing_plan(request(),SimpleNamespace(user_id=actor),inventory,3,settings)
     assert error.value.status_code==409
-    assert error.value.detail['blockers']==['approved FRONT + BACK physical photos are required']
+    assert error.value.detail['blockers'][0]=='exact storefront-allowed canonical front image'
 
 
 @pytest.mark.asyncio

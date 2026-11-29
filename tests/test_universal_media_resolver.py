@@ -84,16 +84,26 @@ def test_all_channels_resolve_from_one_inventory_without_mutating_source():
     {"shopify_cdn_url": "https://cdn.shopify.com/ok#frag"},
 ])
 def test_ebay_never_promotes_wrong_owner_unapproved_or_untrusted_photo(bad):
-    front = physical()
+    # Graded slabs: the physical-only rule still blocks the listing.
+    slab = owned_item(grading_company="PSA", grade="10",
+                      certificate_number="123456789", condition=None)
+    front = physical(context="GRADED_SLAB")
     front.update(bad)
     decision = resolve_media(
-        owned_item(), [_asset(), front, physical(side="BACK", asset_id="back")],
+        slab, [_asset(), front, physical(side="BACK", asset_id="back", context="GRADED_SLAB")],
         channel="EBAY",
     )
     assert not decision["complete"]
     assert not decision["publishReady"]
     assert decision["imageUrls"] == []
     assert decision["blockers"] == ["approved FRONT + BACK physical photos are required"]
+
+    # Raw cards: the bad copy photo is never selected for eBay.
+    raw = resolve_media(
+        owned_item(), [front, physical(side="BACK", asset_id="back")], channel="EBAY",
+    )
+    assert all(asset["id"] != "photo" for asset in raw["selectedMedia"])
+    assert "https://cdn.shopify.com/s/files/1/photo.jpg" not in raw["imageUrls"]
 
 
 def test_ebay_requires_approved_photograph_of_the_exact_slab_not_raw_art():
@@ -109,8 +119,52 @@ def test_ebay_requires_approved_photograph_of_the_exact_slab_not_raw_art():
     assert exact["selectedMedia"][0]["captureContext"] == "GRADED_SLAB"
 
 
-def test_ebay_never_uses_stock_images_as_fallback():
-    blocked = resolve_media(owned_item(), [_asset()], channel="EBAY")
+def _shopify_art(**changes):
+    art = _asset(**changes)
+    art["shopify_cdn_url"] = f"https://cdn.shopify.com/s/files/1/{art['id']}.png"
+    return art
+
+
+def test_raw_card_ebay_uses_same_catalogue_art_as_shopify_and_flags_stock_image():
+    # Owner decision 29 Nov 2026: raw cards may use storefront-allowed art.
+    result = resolve_media(owned_item(), [_shopify_art()], channel="EBAY")
+    assert result["complete"] and result["publishReady"]
+    assert result["resolutionSource"] == "CANONICAL_STOREFRONT"
+    assert result["stockImage"] is True
+    assert result["imageUrls"] == ["https://cdn.shopify.com/s/files/1/asset-1.png"]
+
+
+def test_raw_card_ebay_prefers_own_photo_and_then_is_not_a_stock_image():
+    result = resolve_media(
+        owned_item(), [_shopify_art(), physical(), physical(side="BACK", asset_id="back")],
+        channel="EBAY",
+    )
+    assert result["resolutionSource"] == FIRST_PARTY_CAPTURE
+    assert result["stockImage"] is False
+    assert result["imageUrls"][0] == "https://cdn.shopify.com/s/files/1/photo.jpg"
+
+
+def test_raw_card_ebay_art_must_be_shopify_hosted_exact_and_rights_cleared():
+    off_cdn = resolve_media(owned_item(), [_asset()], channel="EBAY")
+    assert not off_cdn["complete"] and off_cdn["imageUrls"] == []
+    for wrong in (
+        _shopify_art(variant="Reverse Holofoil"),
+        _shopify_art(language="Japanese"),
+        _shopify_art(rights_tier=INTERNAL_REFERENCE_ONLY),
+    ):
+        blocked = resolve_media(owned_item(), [wrong], channel="EBAY")
+        assert not blocked["complete"] and blocked["imageUrls"] == []
+
+
+def test_valuable_raw_card_still_needs_real_photos_on_ebay():
+    blocked = resolve_media(owned_item(store_price_minor=8000), [_shopify_art()], channel="EBAY")
+    assert not blocked["complete"] and blocked["imageUrls"] == []
+
+
+def test_graded_slab_never_uses_stock_images_on_ebay():
+    slab = owned_item(grading_company="PSA", grade="10",
+                      certificate_number="123456789", condition=None)
+    blocked = resolve_media(slab, [_shopify_art()], channel="EBAY")
     assert not blocked["complete"]
     assert blocked["imageUrls"] == []
     assert blocked["resolutionSource"] == "NONE"
@@ -147,6 +201,7 @@ def test_unknown_channels_purposes_and_missing_ownership_fail_closed():
     no_owner = resolve_media(_item(), [physical(), physical(side="BACK")],
                              channel="EBAY")
     assert not no_owner["complete"]
+    assert no_owner["imageUrls"] == []
 
 
 def test_unconnected_whatnot_does_not_reuse_a_valid_shopify_publish_decision():
