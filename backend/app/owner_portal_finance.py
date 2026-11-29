@@ -30,7 +30,7 @@ async def owner_finance_summary(
         request.state.request_id,
     ) as connection:
         owner = await connection.fetchrow(
-            "select commission_bps from tcg.owners where id=$1",
+            "select commission_bps,owner_type from tcg.owners where id=$1",
             owner_id,
         )
         ledger = await connection.fetchrow(
@@ -139,6 +139,17 @@ async def owner_finance_summary(
             "status": scheduled_request["status"],
             "amount_basis": "SCHEDULED_REQUEST",
             "payout_code": scheduled_request["payout_code"],
+        }
+    elif owner["owner_type"] == "CONSIGNOR":
+        # Plan 16 account fixes: sellers are paid automatically 7 days after
+        # delivery; there is no schedule to estimate.
+        next_payout = {
+            "scheduled_for": None,
+            "amount_minor": int(balances["available_to_withdraw_minor"]),
+            "currency": "GBP",
+            "status": "AUTOMATIC",
+            "amount_basis": "AUTOMATIC_AFTER_DELIVERY",
+            "payout_code": None,
         }
     else:
         next_payout = {

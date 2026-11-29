@@ -64,6 +64,18 @@ async def current_access_context(connection: asyncpg.Connection) -> dict:
     }
 
 
+def is_founder(access: dict) -> bool:
+    """The one founder test (plan 16 account fixes).
+
+    True only for a roster-enrolled founder: PLATFORM_ADMIN membership (which
+    current_access_context already refuses without the founder roster) on a
+    FOUNDER owner in slot 1-3. Every "is this a founder?" decision in Python
+    and in the screens (access.business_allowed) uses this.
+    """
+
+    return access.get("business_allowed") is True
+
+
 async def require_platform_admin(connection: asyncpg.Connection) -> dict:
     context = await current_access_context(connection)
     if context["access_role"] != "PLATFORM_ADMIN":

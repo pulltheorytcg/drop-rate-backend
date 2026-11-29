@@ -3263,6 +3263,7 @@ async def flag_order_for_founder(
     owner_id = await connection.fetchval(
         """select owner_id from tcg.owner_memberships
            where user_id=tcg.current_user_id() and active and role='PLATFORM_ADMIN'
+             and tcg.is_platform_admin()
            order by created_at limit 1"""
     )
     if owner_id is None:

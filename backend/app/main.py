@@ -61,7 +61,6 @@ from .market_adapter_config import configure_market_adapters
 from .market_ingestion import router as market_ingestion_router
 from .market_discovery import router as market_discovery_router
 from .market_mappings import router as market_mappings_router
-from .marketplace_listings import router as marketplace_listings_router
 from .market_provider_probe import router as market_provider_probe_router
 from .lovable_market_context import router as lovable_market_context_router
 from .market_smoke import router as market_smoke_router
@@ -579,7 +578,6 @@ def create_app() -> FastAPI:
     app.include_router(pricing_preview_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(market_ingestion_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(market_mappings_router, dependencies=[Depends(require_platform_admin_request)])
-    app.include_router(marketplace_listings_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(market_discovery_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(market_provider_probe_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(lovable_market_context_router, dependencies=[Depends(require_platform_admin_request)])

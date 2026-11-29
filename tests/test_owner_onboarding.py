@@ -107,7 +107,7 @@ def test_owner_join_route_and_router_are_wired() -> None:
 
     assert '@app.get("/owner/join", include_in_schema=False)' in main
     assert "app.include_router(owner_onboarding_router)" in main
-    assert '<script src="/assets/owner-join.js?v=ux-20261103" defer></script>' in html
+    assert '<script src="/assets/owner-join.js?v=finish-setup-20261129" defer></script>' in html
 
 
 def test_owner_invite_ui_discloses_commission_before_signup() -> None:
@@ -119,12 +119,13 @@ def test_owner_invite_ui_discloses_commission_before_signup() -> None:
     assert "Drop Rate commission:" in source
 
 
-def test_founder_redeem_is_bound_to_verified_jwt_email_too() -> None:
+def test_founder_redeem_is_retired_and_writes_nothing() -> None:
+    # Plan 16 account fixes: founders are enrolled by Drop Rate directly.
     source = (ROOT / "backend" / "app" / "founder_onboarding.py").read_text()
 
-    assert "if not user.email:" in source
-    assert "payload.email," not in source
-    assert "user.email," in source
+    redeem = source.split("async def redeem_founder_invite")[1]
+    assert redeem.strip().splitlines()[-1].strip() == "raise _retired()"
+    assert "redeem_founder_invite($1" not in source
 
 def test_founder_hq_settings_can_create_and_revoke_restricted_owner_invites() -> None:
     source = (ROOT / "backend" / "app" / "static" / "dashboard-shell.js").read_text()

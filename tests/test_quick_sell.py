@@ -167,7 +167,7 @@ def test_seller_only_identity_reads_the_last_quick_sell_basis(source, expected):
 # --- re-pricing a live seller-confirmed card ---------------------------------
 
 SELLER_ACCESS = {"owner_type": "CONSIGNOR", "access_role": "OWNER"}
-FOUNDER_ACCESS = {"owner_type": "FOUNDER", "access_role": "PLATFORM_ADMIN"}
+FOUNDER_ACCESS = {"owner_type": "FOUNDER", "access_role": "PLATFORM_ADMIN", "business_allowed": True}
 SELLER_ONLY = {"quick_sell": {"identity_basis": "SELLER_CONFIRMED_UNDER_LIMIT"}}
 
 

@@ -11,7 +11,6 @@ STATE = ROOT / "backend" / "app" / "inventory_state.py"
 SHOPIFY = ROOT / "backend" / "app" / "shopify_pipeline.py"
 SHOPIFY_READINESS = ROOT / "backend" / "app" / "shopify_readiness.py"
 EBAY = ROOT / "backend" / "app" / "ebay_sales.py"
-MARKETPLACE = ROOT / "backend" / "app" / "marketplace_listings.py"
 MAIN = ROOT / "backend" / "app" / "main.py"
 
 
@@ -102,13 +101,6 @@ def test_ebay_never_publishes_or_sells_personal_collection_stock() -> None:
     assert "status='APPROVED' and sale_intent='FOR_SALE'" in source
 
 
-def test_pooled_marketplace_never_reserves_personal_collection_stock() -> None:
-    source = MARKETPLACE.read_text()
-    assert 'item["sale_intent"] != "FOR_SALE"' in source
-    assert "and sale_intent='FOR_SALE' and version=$3" in source
-    assert 'missing.append("FOR_SALE intent")' in source
-
-
 def test_personal_collection_is_not_a_shopify_readiness_work_item() -> None:
     readiness = SHOPIFY_READINESS.read_text()
     shopify = SHOPIFY.read_text()
@@ -168,18 +160,6 @@ def test_personal_collection_dashboard_has_filter_and_explicit_actions() -> None
     assert "Personal collection · not for sale" in frontend
     assert 'badge.textContent = "Not for sale"' in frontend
     assert "const workTotal = data.for_sale ?? data.total" in frontend
-
-
-def test_listing_membership_cannot_reactivate_collection_stock() -> None:
-    source = MARKETPLACE.read_text()
-    start = source.index("async def update_my_listing_membership(")
-    end = source.index('@router.post("/listings/{listing_id}/test-reservations"', start)
-    block = source[start:end]
-    assert 'values.get("state") == "ACTIVE"' in block
-    assert "select status,sale_intent" in block
-    assert 'inventory["status"] != "APPROVED"' in block
-    assert 'inventory["sale_intent"] != "FOR_SALE"' in block
-    assert "marketplace listing can be reactivated" in block
 
 
 def test_collection_withdrawal_recovers_uncertain_ebay_offer_state() -> None:

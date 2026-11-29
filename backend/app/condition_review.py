@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
+from .access_control import current_access_context, is_founder
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .media_resolver import physical_photo_policy
@@ -37,12 +38,10 @@ class ConditionReviewRequest(BaseModel):
 
 
 async def _founder(connection: asyncpg.Connection) -> asyncpg.Record:
-    owner = await _owner(connection)
-    # main.py verifies PLATFORM_ADMIN against the enrolled founder roster.
-    # FOUNDER is an owner type, not a membership role after the access migration.
-    if owner["role"] != "PLATFORM_ADMIN" or owner["owner_type"] != "FOUNDER":
+    # Plan 16 account fixes: the one founder test (roster-enrolled founder).
+    if not is_founder(await current_access_context(connection)):
         raise HTTPException(status_code=403, detail="Only a founder can review card condition")
-    return owner
+    return await _owner(connection)
 
 
 def _is_graded(item: asyncpg.Record | dict) -> bool:

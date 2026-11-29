@@ -117,11 +117,15 @@ def test_rbac_migration_separates_permission_from_owner_type() -> None:
     assert "alter column role set default 'OWNER'" in sql
 
 
-def test_founder_hq_invite_route_requires_platform_admin() -> None:
+def test_founder_invites_are_retired_and_fail_closed() -> None:
+    # Plan 16 account fixes: a redeemed founder invite could never sign in (no
+    # founder roster row), so every founder-invite route now refuses with 410
+    # and none of them writes to the database.
     source = (ROOT / "backend" / "app" / "founder_onboarding.py").read_text()
 
-    assert "require_platform_admin" in source
-    assert "await require_platform_admin(connection)" in source
+    assert source.count("raise _retired()") == 3
+    assert "status_code=410" in source
+    assert "user_connection" not in source and "create_founder_invite(" not in source.split("async def create_founder_invite")[1]
 
 def test_internal_control_plane_routers_are_platform_admin_only() -> None:
     main = (ROOT / "backend" / "app" / "main.py").read_text()
@@ -133,7 +137,6 @@ def test_internal_control_plane_routers_are_platform_admin_only() -> None:
         "pricing_preview_router",
         "market_ingestion_router",
         "market_mappings_router",
-        "marketplace_listings_router",
         "market_discovery_router",
         "market_provider_probe_router",
         "market_smoke_router",
