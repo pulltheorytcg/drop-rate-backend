@@ -1347,9 +1347,10 @@ byId("login-form").addEventListener("submit", async (event) => {
   const form = event.currentTarget;
   setBusy(form, true); showMessage("login-message");
   try {
-    const session = await readJson(await fetch("/api/v1/public/owner-session", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({identifier:byId("login-email").value.trim(), password:byId("login-password").value})}));
+    // Plan 17 WP-B: sign-in never sits on "Please wait…" for ever.
+    const session = await readJson(await fetch("/api/v1/public/owner-session", {method:"POST", signal:AbortSignal.timeout(20000), headers:{"Content-Type":"application/json"}, body:JSON.stringify({identifier:byId("login-email").value.trim(), password:byId("login-password").value})}));
     saveSession(session); await openDashboard();
-  } catch (error) { showMessage("login-message", error.message, "error"); }
+  } catch (error) { showMessage("login-message", ["TimeoutError", "AbortError"].includes(error?.name) ? "Sign-in is taking too long. Please try again in a moment." : error.message, "error"); }
   finally { setBusy(form, false); }
 });
 byId("show-reset").addEventListener("click", () => { byId("reset-email").value = byId("login-email").value; showForm("request-reset-form"); });

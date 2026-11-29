@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 
 import asyncpg
@@ -80,6 +81,33 @@ from .book_research import public_result
 router = APIRouter(prefix="/api/v1/recognition", tags=["recognition"])
 ENGINE_VERSION = "v1.10.0"
 TERMINAL_STATUSES = {"EXACT_CANDIDATE", "NEEDS_REVIEW", "NO_MATCH", "FAILED"}
+
+logger = logging.getLogger(__name__)
+
+# Plan 17 WP-B: a scan that is still "in progress" after this long can never
+# finish (the longest request deadline is 55 s). Two such rows were left by
+# the 29 Nov 2026 database restart.
+ABANDONED_AFTER_MINUTES = 5
+ABANDONED_DETAIL = "The scan did not finish (the server was interrupted). Scan the item again."
+CLOSE_ABANDONED_SQL = """
+update tcg.recognition_runs
+set status='FAILED',decision='FAILED',error_code='ABANDONED',error_detail=$2,
+    decision_reasons=$3::jsonb,completed_at=clock_timestamp(),
+    updated_at=clock_timestamp(),version=version+1
+where owner_id=$1 and status in ('OBSERVING','CANDIDATES_READY')
+  and created_at < now() - make_interval(mins => $4)
+"""
+
+
+async def close_abandoned_runs(connection, owner_id) -> None:
+    """Mark this owner's never-finished scans FAILED. Never blocks a new scan."""
+
+    try:
+        async with connection.transaction():
+            await connection.execute(CLOSE_ABANDONED_SQL, owner_id, ABANDONED_DETAIL,
+                                     json.dumps([ABANDONED_DETAIL]), ABANDONED_AFTER_MINUTES)
+    except asyncpg.PostgresError as exc:
+        logger.warning("RECOGNITION_ABANDONED_SWEEP_FAILED sqlstate=%s", exc.sqlstate)
 
 
 def _vision_terminal_evidence(
@@ -1112,6 +1140,10 @@ async def recognize_card(
         if payload.force_refresh:
             idempotency_key = f"{idempotency_key}:{request.state.request_id}"
 
+        # Plan 17 WP-B: close this owner's scans that never finished (server
+        # restart, lost connection, request deadline). Runs under the owner's
+        # own access, so it can only touch their own runs.
+        await close_abandoned_runs(connection, owner_id)
         existing = await connection.fetchrow(
             """
             select id,status
