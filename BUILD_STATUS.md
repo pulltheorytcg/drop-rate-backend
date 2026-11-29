@@ -1,3 +1,11 @@
+## 29 November 2026 — eBay prices cover eBay's fees; postage £2.90 buyer-paid
+
+- **Owner decision (29 Nov):** every eBay listing is priced so the seller nets the Store Price after eBay's fees, and buyers pay £2.90 postage. Listing ~274 cards showed eBay charges business sellers without a Shop 30p per fixed-price listing, every month for Good 'Til Cancelled listings.
+- **Price:** `_ebay_listing_price` solves `price − 11.25%·(price + postage) − per-order fee − listing fee ≥ Store Price` (Collectables 10.9% + regulatory 0.35%; per-order 30p up to a £10 order, 40p above; 30p listing fee), rounded up to the penny. All rates are settings (`TCG_EBAY_FEE_*`, `TCG_EBAY_PER_ORDER_FEE_*`, `TCG_EBAY_LISTING_FEE_MINOR`); `TCG_EBAY_FEE_COVER_ENABLED=false` restores the plain markup.
+- **Postage:** complete-setup keeps the policy named "Drop Rate - Royal Mail Tracked 48" at `TCG_EBAY_STANDARD_SHIPPING_MINOR`, buyer-paid, verified by read-back; other policies are never touched.
+- **Live listings:** `POST /api/v1/ebay/reprice` (platform admin, `limit` ≤ 50, `dry_run`) revises out-of-date live prices from the re-read eBay offer (eBay's quantity kept), records a price only after eBay confirms it, and audits `EBAY_PRICE_REVISED`. Price revisions add no listing fee.
+- **Paused:** `TCG_EBAY_PUBLISH_ENABLED=false` since 29 Nov 18:51 (owner asked to stop new eBay listings); sale and withdrawal sync unaffected.
+
 ## 29 November 2026 — eBay moves from Marketplace Connect to the backend eBay channel (branch, not yet live)
 
 - **Owner decisions (29 Nov):** list on eBay through the backend Sell API (`ebay_sales.py`), not Shopify Marketplace Connect, which could not set eBay's required trading-card "Card Condition" in bulk, defaulted these cards to "Everything Else" and left existing cards with free postage. Raw cards may use the same image as Shopify (copy photo first, else exact STOREFRONT_ALLOWED catalogue art) and seller-declared Near Mint; graded slabs keep real slab photos and VERIFIED_GRADED review.

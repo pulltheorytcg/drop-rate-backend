@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import html
 import secrets
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 from urllib.parse import urlencode
 from uuid import UUID
@@ -330,6 +332,68 @@ async def _ensure_drop_rate_fulfillment_policy(
             }],
         }],
     })
+
+
+def _domestic_postage_values(policy: dict[str, Any]) -> list[tuple[Any, Any, Any]]:
+    values = []
+    for option in policy.get("shippingOptions") or []:
+        if str(option.get("optionType") or "").upper() != "DOMESTIC":
+            continue
+        for service in option.get("shippingServices") or []:
+            cost = service.get("shippingCost") or {}
+            values.append((cost.get("value"), cost.get("currency"), service.get("freeShipping")))
+    return values
+
+
+def _postage_matches(value: Any, want: Decimal) -> bool:
+    try:
+        return Decimal(str(value)) == want
+    except (InvalidOperation, ValueError):
+        return False
+
+
+async def _sync_drop_rate_postage(
+    client: EbaySellClient,
+    policy_id: str,
+    policy: dict[str, Any],
+    settings: Settings,
+) -> dict[str, Any]:
+    """Keep Drop Rate's own postage policy at the configured buyer-paid price.
+
+    Only the policy Drop Rate created by name is ever changed. Every listing
+    that uses it picks up the new postage price on eBay.
+    """
+
+    if str(policy.get("name") or "") != DROP_RATE_FULFILLMENT_POLICY_NAME:
+        return policy
+    want = Decimal(settings.ebay_standard_shipping_minor) / Decimal(100)
+    current = _domestic_postage_values(policy)
+    if not current:
+        raise EbaySellApiError("Drop Rate eBay postage policy has no UK postage service")
+    if all(
+        _postage_matches(value, want) and currency == "GBP" and not free
+        for value, currency, free in current
+    ):
+        return policy
+    body = {
+        key: copy.deepcopy(value) for key, value in policy.items()
+        if key not in {"fulfillmentPolicyId", "warnings"}
+    }
+    for option in body.get("shippingOptions") or []:
+        if str(option.get("optionType") or "").upper() != "DOMESTIC":
+            continue
+        option["costType"] = "FLAT_RATE"
+        for service in option.get("shippingServices") or []:
+            service["shippingCost"] = {"value": f"{want:.2f}", "currency": "GBP"}
+            service["freeShipping"] = False
+    await client.update_fulfillment_policy(policy_id, body)
+    updated = await client.get_fulfillment_policy(policy_id)
+    if not all(
+        _postage_matches(value, want) and currency == "GBP" and not free
+        for value, currency, free in _domestic_postage_values(updated) or [(None, None, None)]
+    ):
+        raise EbaySellApiError("eBay postage price update could not be verified")
+    return updated
 
 
 async def _ensure_drop_rate_location(
@@ -905,6 +969,9 @@ async def complete_ebay_seller_setup(
             raise EbaySellApiError("eBay payment policy does not require immediate payment")
         if fulfillment.get("marketplaceId") not in {None, settings.ebay_marketplace_id}:
             raise EbaySellApiError("eBay fulfilment policy is not for EBAY_GB")
+        fulfillment = await _sync_drop_rate_postage(
+            client, fulfillment_id, fulfillment, settings
+        )
         if returns.get("marketplaceId") not in {None, settings.ebay_marketplace_id}:
             raise EbaySellApiError("eBay return policy is not for EBAY_GB")
         if _normalise_location_status(location) != "ENABLED":
