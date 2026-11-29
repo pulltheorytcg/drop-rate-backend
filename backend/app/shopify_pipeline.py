@@ -14,6 +14,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
 from .action_required import upsert_action_required
+from .funds_release import release_keys
 from .auth import AuthenticatedUser, require_user
 from .brands import brand_for_game
 from .db import user_connection
@@ -3321,6 +3322,46 @@ async def alert_failed_order(connection: asyncpg.Connection, *, topic: str, payl
         logger.error("SHOPIFY_ORDER_ALERT_FAILED code=%s type=%s", code, type(exc).__name__)
 
 
+async def _flag_negative_balance(
+    connection: asyncpg.Connection,
+    *,
+    owner_id: UUID,
+    order_reference: str,
+    order_item_id: UUID,
+    refund_minor: int,
+) -> None:
+    """Alert the founder when a refund after release leaves a seller owing money.
+
+    The seller's next withdrawal is already blocked (requests are capped at the
+    AVAILABLE balance minus open requests). Whether to chase or absorb small
+    amounts is owner decision 5 (still open), so nothing is written off here.
+    """
+
+    available = await connection.fetchval(
+        """select coalesce(sum(amount_minor) filter (where funds_status='AVAILABLE'),0)::bigint
+           - coalesce((select sum(amount_minor) from tcg.payout_requests
+                       where owner_id=$1 and status in ('REQUESTED','APPROVED')),0)::bigint
+           from tcg.financial_ledger_entries where owner_id=$1""",
+        owner_id,
+    )
+    if int(available or 0) >= 0:
+        return
+    await flag_order_for_founder(
+        connection,
+        code="SELLER_BALANCE_NEGATIVE",
+        order_reference=order_reference,
+        dedupe_suffix=f"negative:{order_item_id}",
+        title=f"A refund left a seller owing £{-int(available) / 100:.2f}",
+        detail=(
+            f"A £{refund_minor / 100:.2f} refund arrived after this card's money was released to the seller. "
+            "Their withdrawals are blocked until the balance is back above zero."
+        ),
+        recommended_action="Decide whether to recover the amount from the seller or absorb it.",
+        metadata={"owner_id": str(owner_id), "order_item_id": str(order_item_id),
+                  "available_minor": int(available), "refund_minor": refund_minor},
+    )
+
+
 async def _reservation_transition(connection: asyncpg.Connection, sql: str, *args: Any) -> Any:
     """Run one APPROVED<->RESERVED->SOLD status change the reservation guard allows.
 
@@ -4033,18 +4074,33 @@ async def _process_refund(
                 return_to_stock, note, occurred_at,
             )
             if amount_minor:
+                # Plan 16 WP-C5: once this item's money was released (C3), a
+                # refund must come off the seller's AVAILABLE balance, not
+                # PENDING. Take the release's per-item lock first so a release
+                # and a refund never interleave.
+                await connection.execute(
+                    "select pg_advisory_xact_lock(hashtext($1))", str(allocation["order_item_id"]))
+                released = await connection.fetchval(
+                    "select exists(select 1 from tcg.financial_ledger_entries where source_key=$1)",
+                    release_keys(allocation["order_item_id"])[1],
+                )
                 await connection.execute(
                     """
                     insert into tcg.financial_ledger_entries(
                       owner_id,order_id,order_item_id,entry_type,amount_minor,
                       currency,funds_status,source_key,occurred_at,notes
-                    ) values($1,$2,$3,'REFUND',$4,'GBP','PENDING',$5,$6,$7)
+                    ) values($1,$2,$3,'REFUND',$4,'GBP',$8,$5,$6,$7)
                     """,
                     allocation["owner_id"], allocation["order_id"], allocation["order_item_id"],
                     -amount_minor,
                     f"refund:{allocation['order_item_id']}:{source_reference}",
-                    occurred_at, note,
+                    occurred_at, note, "AVAILABLE" if released else "PENDING",
                 )
+                if released:
+                    await _flag_negative_balance(
+                        connection, owner_id=allocation["owner_id"], order_reference=order_reference,
+                        order_item_id=allocation["order_item_id"], refund_minor=amount_minor,
+                    )
             if return_to_stock:
                 if client is None:
                     client = _client()
