@@ -574,6 +574,141 @@ async def stripe_payout_queue(
     return jsonable_encoder({"items": items})
 
 
+async def approve_payout_request(
+    connection: asyncpg.Connection,
+    *,
+    payout_id: UUID,
+    version: int,
+    approver_user_id: UUID,
+    approver_owner_id: UUID,
+    request_id: str,
+) -> dict[str, Any]:
+    """Approve one REQUESTED payout inside the caller's transaction.
+
+    Shared by the founder's Approve button and the automatic payout job
+    (plan 16 automation) so both apply exactly the same checks: version,
+    REQUESTED state, active owner, Stripe readiness, every sale's fees and
+    postage confirmed, and a balance that covers all open requests.
+    """
+
+    payout = await connection.fetchrow(
+        "select * from tcg.payout_requests where id=$1 for update",
+        payout_id,
+    )
+    if payout is None:
+        raise HTTPException(status_code=404, detail="Payout request not found")
+    if payout["status"] == "APPROVED":
+        execution = await connection.fetchrow(
+            "select * from tcg.stripe_payout_executions where payout_request_id=$1",
+            payout_id,
+        )
+        return (
+            {"payout": dict(payout), "execution": dict(execution) if execution else None,
+             "idempotent": True}
+        )
+    if payout["version"] != version:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": "Payout request changed; refresh and try again",
+                    "current_version": payout["version"]},
+        )
+    if payout["status"] != "REQUESTED":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Payout is {payout['status']} and cannot be approved",
+        )
+
+    payee = await connection.fetchrow(
+        "select active from tcg.owners where id=$1 for update",
+        payout["owner_id"],
+    )
+    if payee is None:
+        raise HTTPException(status_code=409, detail="Payout owner no longer exists")
+
+    account = await connection.fetchrow(
+        "select * from tcg.stripe_connected_accounts where owner_id=$1 for update",
+        payout["owner_id"],
+    )
+    blockers = _readiness_blockers(account)
+    if not bool(payee["active"]):
+        blockers.append("OWNER_INACTIVE")
+    unreconciled = await _unreconciled_sales_count(
+        connection, payout["owner_id"]
+    )
+    if unreconciled:
+        blockers.append("UNRECONCILED_EXTERNAL_SALES")
+    ledger_available, reserved = await _owner_payout_balance(
+        connection, payout["owner_id"]
+    )
+    if ledger_available < reserved:
+        blockers.append("OWNER_BALANCE_SHORTFALL")
+    if blockers:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Payout is not eligible for approval",
+                "blockers": sorted(set(blockers)),
+            },
+        )
+
+    execution = await connection.fetchrow(
+        """
+        insert into tcg.stripe_payout_executions(
+            payout_request_id,owner_id,connected_account_id,
+            idempotency_key,amount_minor,currency,state,transfer_group
+        ) values ($1,$2,$3,$4,$5,$6,'PREPARED',$7)
+        on conflict (payout_request_id) do nothing
+        returning *
+        """,
+        payout["id"],
+        payout["owner_id"],
+        account["id"],
+        f"drop-rate:payout:{payout['id']}",
+        payout["amount_minor"],
+        payout["currency"],
+        payout["payout_code"],
+    )
+    if execution is None:
+        execution = await connection.fetchrow(
+            "select * from tcg.stripe_payout_executions where payout_request_id=$1",
+            payout_id,
+        )
+
+    updated = await connection.fetchrow(
+        """
+        update tcg.payout_requests
+        set status='APPROVED',
+            approved_at=clock_timestamp(),
+            approved_by_user_id=$2,
+            rejected_reason=null,
+            version=version+1,
+            updated_at=clock_timestamp()
+        where id=$1
+        returning *
+        """,
+        payout_id,
+        approver_user_id,
+    )
+    await connection.execute(
+        """
+        insert into tcg.audit_events(
+            actor,request_id,action,entity_type,entity_id,old_values,new_values
+        ) values ($1,$2,'STRIPE_PAYOUT_APPROVED','PAYOUT_REQUEST',$3,$4::jsonb,$5::jsonb)
+        """,
+        str(approver_user_id),
+        str(request_id),
+        payout_id,
+        json.dumps({"status": payout["status"], "version": payout["version"]}),
+        json.dumps({
+            "status": updated["status"],
+            "version": updated["version"],
+            "approved_by_owner_id": str(approver_owner_id),
+            "execution_state": execution["state"],
+        }),
+    )
+    return {"payout": dict(updated), "execution": dict(execution), "idempotent": False}
+
+
 @router.post("/payouts/{payout_id}/approve")
 async def approve_stripe_payout(
     payout_id: UUID,
@@ -590,126 +725,17 @@ async def approve_stripe_payout(
     ) as connection:
         await require_platform_admin(connection)
         async with connection.transaction():
-            payout = await connection.fetchrow(
-                "select * from tcg.payout_requests where id=$1 for update",
-                payout_id,
+            result = await approve_payout_request(
+                connection, payout_id=payout_id, version=payload.version,
+                approver_user_id=user.user_id, approver_owner_id=operator["id"],
+                request_id=request.state.request_id,
             )
-            if payout is None:
-                raise HTTPException(status_code=404, detail="Payout request not found")
-            if payout["status"] == "APPROVED":
-                execution = await connection.fetchrow(
-                    "select * from tcg.stripe_payout_executions where payout_request_id=$1",
-                    payout_id,
-                )
-                return jsonable_encoder(
-                    {"payout": dict(payout), "execution": dict(execution) if execution else None,
-                     "idempotent": True}
-                )
-            if payout["version"] != payload.version:
-                raise HTTPException(
-                    status_code=409,
-                    detail={"message": "Payout request changed; refresh and try again",
-                            "current_version": payout["version"]},
-                )
-            if payout["status"] != "REQUESTED":
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Payout is {payout['status']} and cannot be approved",
-                )
-
-            payee = await connection.fetchrow(
-                "select active from tcg.owners where id=$1 for update",
-                payout["owner_id"],
-            )
-            if payee is None:
-                raise HTTPException(status_code=409, detail="Payout owner no longer exists")
-
-            account = await connection.fetchrow(
-                "select * from tcg.stripe_connected_accounts where owner_id=$1 for update",
-                payout["owner_id"],
-            )
-            blockers = _readiness_blockers(account)
-            if not bool(payee["active"]):
-                blockers.append("OWNER_INACTIVE")
-            unreconciled = await _unreconciled_sales_count(
-                connection, payout["owner_id"]
-            )
-            if unreconciled:
-                blockers.append("UNRECONCILED_EXTERNAL_SALES")
-            ledger_available, reserved = await _owner_payout_balance(
-                connection, payout["owner_id"]
-            )
-            if ledger_available < reserved:
-                blockers.append("OWNER_BALANCE_SHORTFALL")
-            if blockers:
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "message": "Payout is not eligible for approval",
-                        "blockers": sorted(set(blockers)),
-                    },
-                )
-
-            execution = await connection.fetchrow(
-                """
-                insert into tcg.stripe_payout_executions(
-                    payout_request_id,owner_id,connected_account_id,
-                    idempotency_key,amount_minor,currency,state,transfer_group
-                ) values ($1,$2,$3,$4,$5,$6,'PREPARED',$7)
-                on conflict (payout_request_id) do nothing
-                returning *
-                """,
-                payout["id"],
-                payout["owner_id"],
-                account["id"],
-                f"drop-rate:payout:{payout['id']}",
-                payout["amount_minor"],
-                payout["currency"],
-                payout["payout_code"],
-            )
-            if execution is None:
-                execution = await connection.fetchrow(
-                    "select * from tcg.stripe_payout_executions where payout_request_id=$1",
-                    payout_id,
-                )
-
-            updated = await connection.fetchrow(
-                """
-                update tcg.payout_requests
-                set status='APPROVED',
-                    approved_at=clock_timestamp(),
-                    approved_by_user_id=$2,
-                    rejected_reason=null,
-                    version=version+1,
-                    updated_at=clock_timestamp()
-                where id=$1
-                returning *
-                """,
-                payout_id,
-                user.user_id,
-            )
-            await connection.execute(
-                """
-                insert into tcg.audit_events(
-                    actor,request_id,action,entity_type,entity_id,old_values,new_values
-                ) values ($1,$2,'STRIPE_PAYOUT_APPROVED','PAYOUT_REQUEST',$3,$4::jsonb,$5::jsonb)
-                """,
-                str(user.user_id),
-                str(request.state.request_id),
-                payout_id,
-                json.dumps({"status": payout["status"], "version": payout["version"]}),
-                json.dumps({
-                    "status": updated["status"],
-                    "version": updated["version"],
-                    "approved_by_owner_id": str(operator["id"]),
-                    "execution_state": execution["state"],
-                }),
-            )
+    if result["idempotent"]:
+        return jsonable_encoder(result)
     # Plan 16 WP-C4.3: send it now (outside the approval transaction) when
     # execution is switched on; otherwise it waits as PREPARED.
     sent = await execute_payout(request.app.state.db_pool, user.user_id, request.state.request_id, payout_id)
-    return jsonable_encoder({"payout": dict(updated), "execution": dict(execution), "idempotent": False,
-                             "transfer": sent})
+    return jsonable_encoder({**result, "transfer": sent})
 
 
 @router.post("/payouts/{payout_id}/execute")

@@ -9,6 +9,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from html import escape
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -204,39 +205,163 @@ def _condition_payload(item: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]
     return "USED_VERY_GOOD", [{"name": "40001", "values": ["400010"]}]
 
 
+EBAY_TITLE_MAX = 80
+
+# eBay GB "Game" values for the games Drop Rate stocks; anything else is sent
+# as stored rather than guessed.
+_EBAY_GAME_NAMES = {
+    "pokemon": "Pokémon TCG",
+    "pokémon": "Pokémon TCG",
+    "pokemon tcg": "Pokémon TCG",
+    "one piece": "One Piece Card Game",
+    "one piece card game": "One Piece Card Game",
+    "dragon ball super": "Dragon Ball Super Card Game",
+    "dragon ball super masters": "Dragon Ball Super Card Game",
+    "dragon ball super fusion world": "Dragon Ball Super Card Game Fusion World",
+    "yu-gi-oh!": "Yu-Gi-Oh! TCG",
+    "yu-gi-oh": "Yu-Gi-Oh! TCG",
+    "magic: the gathering": "Magic: The Gathering",
+    "lorcana": "Disney Lorcana",
+    "disney lorcana": "Disney Lorcana",
+}
+_EBAY_TITLE_GAME = {
+    "Pokémon TCG": "Pokemon",
+    "One Piece Card Game": "One Piece",
+    "Dragon Ball Super Card Game": "Dragon Ball Super",
+    "Dragon Ball Super Card Game Fusion World": "Dragon Ball Fusion World",
+    "Yu-Gi-Oh! TCG": "Yu-Gi-Oh!",
+    "Magic: The Gathering": "MTG",
+    "Disney Lorcana": "Lorcana",
+}
+_EBAY_LANGUAGES = {
+    "en": "English", "english": "English",
+    "jp": "Japanese", "ja": "Japanese", "japanese": "Japanese",
+    "kr": "Korean", "ko": "Korean", "korean": "Korean",
+    "cn": "Chinese", "zh": "Chinese", "chinese": "Chinese",
+    "fr": "French", "french": "French", "de": "German", "german": "German",
+    "it": "Italian", "italian": "Italian", "es": "Spanish", "spanish": "Spanish",
+}
+_EBAY_LOGO_URL = (
+    "https://cdn.shopify.com/s/files/1/1038/7482/2491/files/"
+    "drop-rate-ebay-logo.png?v=1795963735"
+)
+
+
+def _clean(value: object) -> str:
+    return " ".join(str(value or "").split())
+
+
+def _ebay_game(item: dict[str, Any]) -> str:
+    game = _clean(item.get("game"))
+    return _EBAY_GAME_NAMES.get(game.casefold(), game)
+
+
+def _ebay_language(item: dict[str, Any]) -> str:
+    language = _clean(item.get("language"))
+    return _EBAY_LANGUAGES.get(language.casefold(), language)
+
+
+def _ebay_condition_label(item: dict[str, Any]) -> str:
+    grade = _clean(item.get("grade"))
+    if grade:
+        return f"{_clean(item.get('grading_company'))} {grade}".strip()
+    return "Near Mint"
+
+
+def _fit_words(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rstrip()
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" -|,(")
+
+
 def _ebay_title(item: dict[str, Any]) -> str:
-    language = str(item.get("language") or "").strip()
-    grade = str(item.get("grade") or "").strip()
-    grader = str(item.get("grading_company") or "").strip()
-    condition = f"{grader} {grade}".strip() if grade else "Near Mint"
-    parts = [
-        str(item.get("name") or "").strip(),
-        str(item.get("card_number") or "").strip(),
-        str(item.get("set_name") or "").strip(),
-        language,
-        condition,
-    ]
-    title = " | ".join(part for part in parts if part)
-    return title[:80].rstrip(" |")
+    """Searchable title within eBay's 80 characters, never cut mid-word.
+
+    Order: card name, number, set, game, language, condition/grade. When it is
+    too long the least useful parts go first (game, then set), and only then
+    is the card name shortened at a word boundary, so the number, language and
+    grade always survive.
+    """
+
+    name = _clean(item.get("name"))
+    number = _clean(item.get("card_number"))
+    set_name = _clean(item.get("set_name"))
+    game = _EBAY_TITLE_GAME.get(_ebay_game(item), _ebay_game(item))
+    language = _ebay_language(item)
+    condition = _ebay_condition_label(item)
+    if item.get("variant") and _clean(item.get("variant")).casefold() not in {"normal", ""}:
+        condition = f"{_clean(item.get('variant'))} {condition}"
+
+    def build(parts: list[str]) -> str:
+        return " ".join(part for part in parts if part)
+
+    for optional in ([set_name, game], [set_name], []):
+        title = build([name, number, *optional, language, condition])
+        if len(title) <= EBAY_TITLE_MAX:
+            return title
+    tail = build([number, language, condition])
+    room = EBAY_TITLE_MAX - len(tail) - 1
+    return build([_fit_words(name, max(room, 10)), tail])[:EBAY_TITLE_MAX].rstrip()
 
 
 def _ebay_description(item: dict[str, Any]) -> str:
-    facts = [
-        f"Card: {item.get('name') or ''}",
-        f"Set: {item.get('set_name') or ''}",
-        f"Card number: {item.get('card_number') or ''}",
-        f"Language: {item.get('language') or ''}",
-        f"Inventory ID: {item.get('inventory_code') or ''}",
+    """Drop Rate branded HTML (inline styles only: eBay strips scripts/CSS)."""
+
+    graded = bool(_clean(item.get("grade")))
+    rows = [
+        ("Card", item.get("name")),
+        ("Game", _ebay_game(item)),
+        ("Set", item.get("set_name")),
+        ("Card number", item.get("card_number")),
+        ("Rarity", item.get("rarity")),
+        ("Variant", item.get("variant")),
+        ("Language", _ebay_language(item)),
     ]
-    if item.get("grade"):
-        facts.extend([
-            f"Grader: {item.get('grading_company') or ''}",
-            f"Grade: {item.get('grade') or ''}",
-            f"Certification: {item.get('certificate_number') or 'Not recorded'}",
+    if graded:
+        rows.extend([
+            ("Grading company", item.get("grading_company")),
+            ("Grade", item.get("grade")),
+            ("Certification", item.get("certificate_number") or "Not recorded"),
         ])
     else:
-        facts.append(f"Condition: {item.get('condition') or ''}")
-    return "\n".join(facts)
+        rows.append(("Condition", "Ungraded, Near Mint or better"))
+    cell = "padding:6px 10px;border-bottom:1px solid #e7e1d4;font-size:14px"
+    table = "".join(
+        f'<tr><td style="{cell};color:#6f7786;width:38%">{escape(label)}</td>'
+        f'<td style="{cell};color:#071b3f;font-weight:bold">{escape(_clean(value))}</td></tr>'
+        for label, value in rows if _clean(value)
+    )
+    photo_note = (
+        '<p style="margin:12px 0 0;font-size:13px;color:#6f7786">The photo is a stock '
+        "image of this card. You will receive the exact card described above, in the "
+        "condition stated.</p>"
+        if item.get("stock_image") else ""
+    )
+    badge = (
+        'style="display:inline-block;margin:4px;padding:8px 12px;background:#071b3f;'
+        'color:#ffffff;border-radius:8px;font-size:13px"'
+    )
+    return (
+        '<div style="font-family:Arial,Helvetica,sans-serif;color:#10213f;'
+        'background:#f8f4e8;padding:0 0 16px;max-width:900px;margin:0 auto">'
+        '<div style="background:#071b3f;border-bottom:6px solid #ffc83d;'
+        'text-align:center;padding:16px 12px">'
+        f'<img src="{_EBAY_LOGO_URL}" alt="Drop Rate" style="max-width:240px;width:60%;height:auto">'
+        '<p style="margin:6px 0 0;color:#22dff2;font-size:12px;letter-spacing:2px;'
+        'font-weight:bold">TRADING CARDS &middot; TRACKED UK DELIVERY</p></div>'
+        '<div style="background:#ffffff;margin:16px;padding:16px 20px;border-radius:10px;'
+        'border-top:4px solid #22dff2">'
+        f'<h2 style="margin:0 0 12px;color:#071b3f;font-size:22px">{escape(_clean(item.get("name")))}</h2>'
+        f'<table style="width:100%;border-collapse:collapse">{table}</table>{photo_note}</div>'
+        '<div style="text-align:center;margin:0 16px">'
+        f'<span {badge}><b style="color:#ffc83d">Tracked delivery</b><br>Royal Mail Tracked</span>'
+        f'<span {badge}><b style="color:#ffc83d">30-day returns</b><br>Returns accepted</span>'
+        f'<span {badge}><b style="color:#ffc83d">UK business seller</b><br>DROP RATE LTD &middot; 17561112</span>'
+        "</div></div>"
+    )
 
 
 def _ebay_card_name(item: dict[str, Any]) -> str:
@@ -259,13 +384,22 @@ def _ebay_card_name(item: dict[str, Any]) -> str:
 
 
 def _ebay_aspects(item: dict[str, Any]) -> dict[str, list[str]]:
+    graded = bool(_clean(item.get("grade")))
     rows = {
-        "Game": item.get("game"),
+        "Game": _ebay_game(item),
         "Card Name": _ebay_card_name(item),
         "Set": item.get("set_name"),
         "Card Number": item.get("card_number"),
-        "Language": item.get("language"),
+        "Language": _ebay_language(item),
         "Rarity": item.get("rarity"),
+        # Grader and grade travel as condition descriptors (27501/27502), the
+        # form eBay validates; free-text duplicates here could conflict.
+        "Graded": "Yes" if graded else "No",
+        "Features": (
+            item.get("variant")
+            if _clean(item.get("variant")).casefold() not in {"", "normal"}
+            else None
+        ),
     }
     return {
         key: [str(value).strip()]
@@ -381,6 +515,7 @@ async def _load_listing_plan(
         item = await connection.fetchrow(
             """
             select i.id, i.inventory_code, i.owner_id, i.acquisition_cost_minor,
+                   i.catalogue_id,
                    i.currency, i.condition, i.grading_company, i.grade,
                    i.certificate_number, i.language, i.storage_location_id,
                    i.store_price_minor, i.identity_confirmed, i.status, i.sale_intent,
@@ -417,8 +552,10 @@ async def _load_listing_plan(
         if row["storage_location_id"] is None:
             blockers.append("registered storage location is required")
         graded = bool(row["grade"] or row["grading_company"])
-        required_condition = "VERIFIED_GRADED" if graded else "VERIFIED_NEAR_MINT"
-        if row["condition_review_status"] != required_condition:
+        # Graded slabs keep photo-backed verification (CLAUDE.md section 10).
+        # Raw cards follow the Shopify rule: seller-declared Near Mint (owner
+        # decision 29 Nov 2026), with the listing image chosen like Shopify's.
+        if graded and row["condition_review_status"] != "VERIFIED_GRADED":
             blockers.append("photo-backed condition verification is required")
         if not graded and row["condition"] != "Near Mint":
             blockers.append("raw-card eBay v1 requires Near Mint")
@@ -438,39 +575,32 @@ async def _load_listing_plan(
 
         media_rows = await connection.fetch(
             """
-            select side, shopify_cdn_url, owner_id, inventory_id, scope,
-                   media_kind, source_type, rights_tier, capture_context,
-                   rights_status, approval_status, source_status, revoked_at,
-                   shopify_file_status
+            select *
             from tcg.media_assets
-            where owner_id=$1
-              and inventory_id=$2
-              and scope='INVENTORY_ITEM'
-              and media_kind='IMAGE'
+            where media_kind='IMAGE'
               and side in ('FRONT','BACK')
-              and rights_tier='FIRST_PARTY_CAPTURE'
-              and source_type in ('FOUNDER_UPLOAD','CONSIGNOR_UPLOAD')
-              and ($3::boolean = false or capture_context='GRADED_SLAB')
-              and rights_status='VERIFIED'
-              and approval_status='APPROVED'
-              and source_status='ACTIVE'
-              and revoked_at is null
-              and shopify_file_status='READY'
-              and shopify_cdn_url is not null
-            order by case side when 'FRONT' then 1 when 'BACK' then 2 else 3 end
+              and (
+                (scope='INVENTORY_ITEM' and owner_id=$1 and inventory_id=$2)
+                or ($3::boolean = false and scope='CANONICAL_CARD' and catalogue_id=$4)
+              )
+            order by scope,
+                     case side when 'FRONT' then 1 when 'BACK' then 2 else 3 end,
+                     created_at, id
             """,
             owner["id"],
             inventory_id,
             graded,
+            row["catalogue_id"],
         )
-        # The SQL remains restricted to this owner's approved first-party
-        # physical photos; the shared deterministic media resolver rechecks
-        # owner, inventory, capture context and channel-specific requirements.
+        # The shared deterministic media resolver applies every rights, owner,
+        # exact-identity and approval check (the same one Shopify uses). Graded
+        # slabs only ever receive this owner's approved physical photos.
         media_decision = resolve_media(
             row, [dict(media) for media in media_rows],
             channel="EBAY", purpose="LISTING",
         )
         blockers.extend(media_decision["blockers"])
+        row["stock_image"] = bool(media_decision.get("stockImage"))
         if blockers:
             raise HTTPException(status_code=409, detail={"blockers": blockers})
 
@@ -968,7 +1098,11 @@ async def _publish_inventory_to_ebay(
         await _mark_link_error(
             request.app.state.db_pool,
             link_id,
-            f"PUBLISH:{getattr(exc, 'status_code', None) or 'FAILED'}",
+            ":".join([
+                "PUBLISH",
+                str(getattr(exc, "status_code", None) or "FAILED"),
+                *[str(code) for code in (getattr(exc, "error_ids", None) or [])[:3]],
+            ]),
         )
         raise HTTPException(
             status_code=502 if getattr(exc, "retryable", False) else 409,

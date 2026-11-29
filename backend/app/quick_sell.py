@@ -4,7 +4,8 @@ The owner portal used to need a four-step form, a founder review and a
 separate "Check & sync to Shopify" press. ``POST /sell`` does it in one
 request and answers in plain words:
 
-* ``LIVE``             listed on Shopify (Marketplace Connect lists it on eBay)
+* ``LIVE``             listed on Shopify; when the backend eBay channel is on
+                       it is also listed on eBay (``ebay_status``)
 * ``QUEUED``           approved; Shopify publishing will pick it up
 * ``CHECKING``         a person must confirm the exact printing first
 * ``SEND_TO_DROP_RATE``the seller chose Drop Rate to post it; live on arrival
@@ -47,10 +48,12 @@ from .access_control import require_owner_portal_request
 from .auth import AuthenticatedUser, require_user
 from .channel_sync_wakeup import request_shopify_sync
 from .db import user_connection
+from .ebay_sales import EbayListRequest, publish_inventory_to_ebay
 from .inventory_reference_values import add_shared_reference_values
 from .inventory_sale_intent import change_inventory_sale_intent
 from .owner_inventory import ACTIVE, CARD_CONDITIONS, DETAIL_SQL
 from .schemas import InventorySaleIntentChange
+from .seller_inventory_policy import ebay_listing_scope_blocker
 from .settings import get_settings
 from .shopify_pipeline import publish_inventory_to_shopify
 
@@ -479,7 +482,63 @@ async def sell(
         return jsonable_encoder({"state": "QUEUED", "item": updated, "reasons": [
             "Listing is taking longer than usual; we'll keep trying."]})
     state = "LIVE" if result.get("status") in LIVE_STATUSES else "QUEUED"
-    return jsonable_encoder({"state": state, "item": updated, "reasons": [], "shopify_status": result.get("status")})
+    ebay = await _list_on_ebay(inventory_id, request, user, access) if state == "LIVE" else None
+    return jsonable_encoder({
+        "state": state, "item": updated, "reasons": [],
+        "shopify_status": result.get("status"),
+        "ebay_status": ebay,
+    })
+
+
+async def _list_on_ebay(
+    inventory_id: UUID,
+    request: Request,
+    user: AuthenticatedUser,
+    access: dict,
+) -> str | None:
+    """List a card that just went live on Shopify on eBay too (owner decision 29 Nov).
+
+    Runs only when the backend eBay channel is switched on, after Shopify has
+    committed, and reuses every eBay gate in ``publish_inventory_to_ebay``.
+    It never undoes or fails the Shopify sale: any refusal is returned as a
+    short status and the card stays live on Shopify.
+    """
+
+    settings = get_settings()
+    if not (
+        getattr(settings, "ebay_seller_sync_enabled", False)
+        and getattr(settings, "ebay_publish_enabled", False)
+        and getattr(settings, "ebay_shared_store_owner_id", None)
+    ):
+        return None
+    try:
+        async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+            row = await connection.fetchrow(
+                """select i.version,p.product_type from tcg.inventory_items i
+                   join tcg.catalogue_products p on p.id=i.catalogue_id
+                   where i.id=$1 and i.owner_id=$2""",
+                inventory_id, access["owner_id"],
+            )
+        if row is None:
+            return "NOT_LISTED"
+        if ebay_listing_scope_blocker(access.get("owner_type"), row["product_type"]):
+            return "NOT_SUPPORTED"
+        result = await publish_inventory_to_ebay(
+            inventory_id, EbayListRequest(version=int(row["version"])), request, user,
+        )
+        return str(result.get("status") or "LIVE")
+    except HTTPException as exc:
+        log.info(
+            "QUICK_SELL_EBAY_NOT_LISTED inventory_id=%s request_id=%s status=%s",
+            inventory_id, request.state.request_id, exc.status_code,
+        )
+        return "NOT_LISTED"
+    except Exception as exc:
+        log.error(
+            "QUICK_SELL_EBAY_FAILED inventory_id=%s request_id=%s type=%s location=%s",
+            inventory_id, request.state.request_id, type(exc).__name__, _error_location(exc),
+        )
+        return "NOT_LISTED"
 
 
 @router.post("/{inventory_id}/stop-selling")

@@ -122,10 +122,16 @@ def test_payout_approval_blocks_unreconciled_external_sales() -> None:
     assert "TRANSFERS_NOT_ACTIVE" in source
 
 
+def _approval_block(source: str) -> str:
+    # The checks live in approve_payout_request, shared by the founder's
+    # Approve button and the automatic payout job (plan 16 automation).
+    start = source.index("async def approve_payout_request(")
+    return source[start:source.index('@router.post("/payouts/{payout_id}/reject")')]
+
+
 def test_payout_approval_rechecks_owner_active_state_under_lock() -> None:
     source = STRIPE_SOURCE.read_text()
-    start = source.index('@router.post("/payouts/{payout_id}/approve")')
-    block = source[start:source.index('@router.post("/payouts/{payout_id}/reject")')]
+    block = _approval_block(source)
     assert "select active from tcg.owners where id=$1 for update" in block
     assert 'blockers.append("OWNER_INACTIVE")' in block
 
@@ -164,9 +170,8 @@ def test_founder_hq_surfaces_connect_readiness_and_approval_queue() -> None:
 
 def test_approved_payout_retry_is_idempotent_before_version_check() -> None:
     source = STRIPE_SOURCE.read_text()
-    start = source.index('@router.post("/payouts/{payout_id}/approve")')
-    block = source[start:source.index('@router.post("/payouts/{payout_id}/reject")')]
-    assert block.index('payout["status"] == "APPROVED"') < block.index('payout["version"] != payload.version')
+    block = _approval_block(source)
+    assert block.index('payout["status"] == "APPROVED"') < block.index('payout["version"] != version')
 
 
 def test_stripe_client_supports_read_only_platform_probe_and_v2_cleanup() -> None:

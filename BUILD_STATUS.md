@@ -1,3 +1,10 @@
+## 29 November 2026 — eBay moves from Marketplace Connect to the backend eBay channel (branch, not yet live)
+
+- **Owner decisions (29 Nov):** list on eBay through the backend Sell API (`ebay_sales.py`), not Shopify Marketplace Connect, which could not set eBay's required trading-card "Card Condition" in bulk, defaulted these cards to "Everything Else" and left existing cards with free postage. Raw cards may use the same image as Shopify (copy photo first, else exact STOREFRONT_ALLOWED catalogue art) and seller-declared Near Mint; graded slabs keep real slab photos and VERIFIED_GRADED review.
+- **Listing content:** word-boundary 80-character titles (name, number, set, game, language, variant, condition/grade); Drop Rate branded HTML description with a stock-image note when applicable and no internal Inventory ID; item specifics mapped to eBay values (Game, Language, Graded, Features).
+- **Sell → eBay:** `POST /sell` lists on eBay after Shopify goes live when `TCG_EBAY_SELLER_SYNC_ENABLED`, `TCG_EBAY_PUBLISH_ENABLED` and `TCG_EBAY_SHARED_STORE_OWNER_ID` are set; an eBay refusal never undoes the Shopify sale (`ebay_status`). Publish errors now store eBay's numeric error IDs (e.g. `PUBLISH:400:25002`).
+- **Not done:** switch-over (connector listing off, flags on), one-card live test, eBay order round trip; sealed products, extra graders and order polling remain unsupported.
+
 ## 28 November 2026 — Simple scan-to-sell, steps 2–4 built on branch (plan 15; not merged, owner asked to merge only when everything works)
 
 - **Sell action** (`backend/app/quick_sell.py`): `POST /api/v1/owner/inventory/{id}/sell` saves price/condition/place, approves when allowed and publishes through `publish_inventory_to_shopify`, answering LIVE / QUEUED / CHECKING / SEND_TO_DROP_RATE / BLOCKED with plain reasons. `POST /{id}/stop-selling` reuses the Personal Collection route (takes the card off Shopify and eBay).

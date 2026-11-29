@@ -386,11 +386,15 @@ class EbaySellClient:
                     "Open eBay Seller Hub to check and complete the required "
                     "account action, then retry."
                 )
-            raise EbaySellApiError(
+            error = EbaySellApiError(
                 detail,
                 status_code=response.status_code,
                 retryable=response.status_code == 429 or response.status_code >= 500,
             )
+            # Numeric eBay error IDs only (no provider prose), so a stored
+            # link error says why eBay refused, e.g. PUBLISH:400:25002.
+            error.error_ids = error_ids
+            raise error
         if response.status_code == 204 or not response.content:
             return None
         try:
