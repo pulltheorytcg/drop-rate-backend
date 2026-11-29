@@ -27,7 +27,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from .auth import AuthenticatedUser, require_user
 from .channel_sync_wakeup import request_shopify_sync
 from .db import user_connection
-from .quick_sell import LIVE_STATUSES, _publication_reasons, ensure_default_shipping_profile
+from .quick_sell import (LIVE_STATUSES, _dispatch_location, _publication_reasons,
+                         ensure_default_shipping_profile)
 from .settings import get_settings
 from .shopify_pipeline import publish_inventory_to_shopify
 
@@ -49,7 +50,6 @@ join tcg.catalogue_products p on p.id=i.catalogue_id
 left join tcg.recognition_runs r
   on r.id=nullif(i.source_record->>'recognition_run_id','')::uuid and r.owner_id=i.owner_id
 where i.status='INSPECTION' and i.sale_intent='FOR_SALE'
-  and i.source_record ? 'quick_sell'
 order by i.updated_at,i.id
 limit 200
 """
@@ -135,6 +135,10 @@ async def confirm(inventory_id: UUID, payload: Decision, request: Request,
         location = item["storage_location_id"]
         if quick.get("who_posts") == "DROP_RATE":
             location = await _held_location(connection, item["owner_id"])
+        if location is None:
+            # Sent by the old listing form (no one-tap marker): the seller
+            # keeps and posts it, the same default the one-tap path uses.
+            location = await _dispatch_location(connection, item["owner_id"])
         if location is None:
             raise HTTPException(409, "This card has no place recorded. Ask the seller to choose who posts it.")
         graded = await connection.fetchval(

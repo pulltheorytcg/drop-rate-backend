@@ -21,6 +21,9 @@ def _settings(enabled=True):
 
 @pytest.fixture
 def harness(monkeypatch):
+    # Most tests here describe the optional Drop Rate check (plan 16 WP-B).
+    # Plan 18 WP-A made it off by default; `auto` below tests the default.
+    monkeypatch.setenv("TCG_SELLER_LISTING_CHECK_ENABLED", "true")
     state = {
         "item": {"id": ITEM, "owner_id": OWNER, "version": 3, "status": "DRAFT",
                  "sale_intent": "PERSONAL_COLLECTION", "storage_location_id": None,
@@ -369,3 +372,87 @@ async def test_founder_sale_does_not_look_up_values(harness):
     harness["screen"] = {"market_value_minor": 90_000}
     result = await _sell(FOUNDER, price=4_900)
     assert result["state"] == "LIVE" and harness["value_lookups"] == 0
+
+
+# --- plan 18 WP-A: "Auto approve all" is the default --------------------------
+
+@pytest.fixture
+def auto(harness, monkeypatch):
+    monkeypatch.delenv("TCG_SELLER_LISTING_CHECK_ENABLED", raising=False)
+    return harness
+
+
+@pytest.mark.asyncio
+async def test_auto_seller_card_worth_50_goes_live_and_records_why(auto):
+    result = await _sell(SELLER, price=5_000)
+    assert result["state"] == "LIVE"
+    assert auto["update"]["status"] == "APPROVED" and auto["update"]["confirm"] is True
+    assert auto["update"]["quick_sell"]["identity_basis"] == qs.SELLER_BASIS_AUTO
+    assert len(auto["published"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_auto_graded_card_goes_live_with_the_graded_shipping_default(auto):
+    auto["detail"].update(grading_company="PSA", grade="9", condition=None)
+    result = await _sell(SELLER, price=2_000)
+    assert result["state"] == "LIVE"
+    assert auto["update"]["quick_sell"]["identity_basis"] == qs.SELLER_BASIS_AUTO
+    assert len(auto["profile_inserts"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_auto_card_the_seller_picked_without_a_scan_goes_live(auto):
+    auto["item"]["source_record"] = {}
+    result = await _sell(SELLER)
+    assert result["state"] == "LIVE"
+    assert auto["update"]["quick_sell"]["identity_basis"] == qs.SELLER_BASIS_UNDER_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_auto_alternate_art_warning_no_longer_holds_the_card(auto):
+    auto["run"]["risk_flags"] = ["ART_TREATMENT_CONFLICT"]
+    assert (await _sell(SELLER))["state"] == "LIVE"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("feedback", [
+    {"outcome": "REJECTED_ALL", "selected_catalogue_id": None},
+    {"outcome": "CONFIRMED_TOP", "selected_catalogue_id": str(uuid4())},
+])
+async def test_auto_scan_that_disagrees_with_the_saved_card_still_waits(auto, feedback):
+    auto["feedback"] = feedback
+    result = await _sell(SELLER)
+    assert result["state"] == "CHECKING" and "do not match" in result["reasons"][0]
+    assert auto["update"]["status"] == "INSPECTION" and auto["update"]["confirm"] is False
+    assert auto["published"] == []
+    # It waits where founders can see it: the one-tap marker is always written.
+    assert auto["update"]["quick_sell"]["who_posts"] == "SELF"
+
+
+@pytest.mark.asyncio
+async def test_auto_value_lookup_failure_does_not_hold_the_card(auto):
+    auto["screen_error"] = RuntimeError("values down")
+    assert (await _sell(SELLER))["state"] == "LIVE"
+
+
+@pytest.mark.asyncio
+async def test_auto_card_with_no_condition_recorded_sells_as_near_mint(auto):
+    auto["detail"]["condition"] = None
+    result = await _sell(SELLER)
+    assert result["state"] == "LIVE" and auto["update"]["condition"] == "Near Mint"
+
+
+@pytest.mark.asyncio
+async def test_auto_seller_stated_played_condition_is_still_refused(auto):
+    with pytest.raises(HTTPException) as error:
+        await _sell(SELLER, condition="Lightly Played")
+    assert error.value.status_code == 422 and auto["update"] is None
+
+
+@pytest.mark.asyncio
+async def test_auto_founder_with_no_condition_is_not_defaulted(auto):
+    auto["detail"]["condition"] = None
+    auto["locations"] = [LOC]
+    with pytest.raises(HTTPException) as error:
+        await _sell(FOUNDER)
+    assert error.value.status_code == 422

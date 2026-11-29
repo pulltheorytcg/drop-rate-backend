@@ -938,6 +938,25 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   assert.equal(opened,1);assert.equal(f.w.document.querySelector('#owner-view-inventory').classList.contains('hidden'),true);
   assert.equal(f.w.document.querySelector('#owner-view-overview').classList.contains('hidden'),false);f.finish();checks++;
  }
+ // Plan 18 WP-A: a seller's card is sold in one step, Near Mint unless they say otherwise.
+ for(const founder of [false,true]){
+  const card={...item,product_type:'CARD',seal_status:null,condition:null,language:'English'};const f=fixture(card);
+  f.w.DropRateQuickSell={isFounder:()=>founder};
+  f.setHandler(async(url,options)=>options.method?{state:'LIVE',item:card,message:'On sale now.'}:{item:card,copies:[card]});
+  await f.open();
+  const condition=f.w.document.querySelector('[aria-label="Condition when selling"]');
+  assert.equal(condition.value,founder?'':'Near Mint');
+  assert.equal(Boolean(btn(f.w,'Sell this card')),!founder);assert.equal(Boolean(btn(f.w,'Request listing review')),founder);
+  if(!founder){
+   assert.match(f.w.document.querySelector('.owner-item-dialog').textContent,/on sale straight away/);
+   assert.doesNotMatch(f.w.document.querySelector('.owner-item-dialog').textContent,/Drop Rate selling review; approval/);
+   f.w.document.querySelector('[aria-label="Your selling price in pounds"]').value='2.00';
+   await click(f.w,'Sell this card');const sent=f.calls.find(c=>c.method);
+   assert.ok(sent.url.endsWith('/approval-request'));
+   assert.deepEqual(JSON.parse(sent.body),{version:3,store_price_minor:200,condition:'Near Mint'});
+  }
+  f.finish();checks++;
+ }
  console.log(`Seller inventory: ${checks} detail, image, approval, sync, copy, guided selling, filter and isolation scenarios passed.`);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 

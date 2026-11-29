@@ -44,11 +44,12 @@ def harness(monkeypatch):
 
         async def fetchval(self, sql, *args):
             if "code=$2" in sql and "select id from tcg.storage_locations" in sql:
-                assert args == (OWNER, sc.HELD_BY_DROP_RATE_CODE)
-                return state["held"]
+                assert args[0] == OWNER and args[1] in (sc.HELD_BY_DROP_RATE_CODE, "SELLER-DISPATCH")
+                return state["held"] if args[1] == sc.HELD_BY_DROP_RATE_CODE else state.get("dispatch")
             if "insert into tcg.storage_locations" in sql:
-                state["held"] = uuid4()
-                return state["held"]
+                key = "held" if sc.HELD_BY_DROP_RATE_CODE in (sql, *args) or "Held by Drop Rate" in sql else "dispatch"
+                state[key] = uuid4()
+                return state[key]
             if "coalesce(grading_company" in sql:
                 return state["graded"]
             if "from tcg.shopify_shipping_profiles" in sql:
@@ -103,6 +104,18 @@ async def test_confirming_a_drop_rate_posted_card_records_it_as_held_by_drop_rat
     await sc.confirm(ITEM, sc.Decision(version=5), REQUEST, USER)
     assert harness["update"]["location"] == harness["held"] is not None
     assert harness["update"]["check"]["received_by_drop_rate"] is True
+
+
+@pytest.mark.asyncio
+async def test_card_sent_by_the_old_listing_form_can_be_confirmed(harness):
+    # Plan 18 WP-A: no one-tap marker and no place recorded. The seller keeps
+    # and posts it, so it gets their own dispatch location instead of a 409.
+    harness["item"]["quick_sell"] = None
+    harness["item"]["storage_location_id"] = None
+    result = await sc.confirm(ITEM, sc.Decision(version=5), REQUEST, USER)
+    assert result["state"] == "LIVE"
+    assert harness["update"]["location"] == harness["dispatch"] is not None
+    assert harness["held"] is None and harness["update"]["check"]["received_by_drop_rate"] is False
 
 
 @pytest.mark.asyncio

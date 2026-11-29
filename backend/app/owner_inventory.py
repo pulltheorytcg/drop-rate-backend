@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -389,6 +390,9 @@ def seller_confirmed_price_over_limit(item, access, store_price_minor) -> bool:
 
     if is_founder(access):
         return False
+    if os.getenv("TCG_SELLER_LISTING_CHECK_ENABLED", "false").strip().lower() != "true":
+        # Plan 18 WP-A, owner decision 29 Nov 2026: no £50 check for sellers.
+        return False
     if item.get("status") != "APPROVED" or store_price_minor is None:
         return False
     if int(store_price_minor) < SELLER_CONFIRMATION_LIMIT_MINOR:
@@ -430,7 +434,41 @@ async def selling_price(inventory_id: UUID, payload: SellingPrice, request: Requ
 async def approval_request(inventory_id: UUID, payload: ListingRequest, request: Request,
                            user: Annotated[AuthenticatedUser, Depends(require_user)],
                            access: Annotated[dict, Depends(require_owner_portal_request)]):
+    # Plan 18 WP-A: a seller's card is sold through the one-tap rules, however
+    # it was started. The old path set INSPECTION with no marker, which no
+    # founder screen listed, so the "request" went nowhere (owner's 29 Nov
+    # test). Founders and non-card items keep the listing-preparation path.
+    if not is_founder(access):
+        async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+            row = await connection.fetchrow(
+                "select * from tcg.inventory_items where id=$1 and owner_id=$2", inventory_id, access["owner_id"])
+            kind = None if row is None else await connection.fetchval(
+                "select product_type from tcg.catalogue_products where id=$1", row["catalogue_id"])
+        if kind == "CARD":
+            from .quick_sell import SellRequest, sell  # quick_sell imports this module
+
+            try:
+                answer = await sell(inventory_id, SellRequest(version=payload.version,
+                                    store_price_minor=payload.store_price_minor,
+                                    condition=getattr(payload, "condition", None)),
+                                    request, user, access)
+            except HTTPException as exc:
+                detail = exc.detail
+                if isinstance(detail, dict) and detail.get("reasons"):
+                    raise HTTPException(exc.status_code, " ".join(str(r) for r in detail["reasons"])) from exc
+                raise
+            return {**answer, "message": SELL_MESSAGES.get(answer.get("state"), "Saved.")
+                    + ("" if answer.get("state") == "LIVE" or not answer.get("reasons")
+                       else " " + " ".join(str(r) for r in answer["reasons"]))}
     return await save_selling_price(inventory_id, payload, request, user, access, approval_request=True)
+
+
+SELL_MESSAGES = {
+    "LIVE": "On sale now.",
+    "QUEUED": "Approved for sale.",
+    "CHECKING": "Drop Rate needs to look at this one first.",
+    "SEND_TO_DROP_RATE": "Send this card to Drop Rate.",
+}
 
 
 @router.post("/{inventory_id}/copies", status_code=201)
