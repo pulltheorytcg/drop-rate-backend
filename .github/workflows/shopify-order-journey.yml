@@ -10,8 +10,6 @@ on:
       - 'tests/fixtures/shopify_order_schema.sql'
       - 'tests/shopify_order_journey_postgres.py'
       - '.github/workflows/shopify-order-journey.yml'
-  push:
-    branches: ['task/16a-order-safety']
 permissions:
   contents: read
 jobs:
