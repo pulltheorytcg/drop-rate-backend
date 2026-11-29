@@ -1,0 +1,270 @@
+"""Posted / delivered records for sold cards (plan 16 WP-C1/C2, owner option b)."""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from copy import deepcopy
+from datetime import date, datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+
+from app import order_posting as op
+from app.owner_fulfillment import posting_state
+
+LINE = "gid://shopify/LineItem/466157049"
+
+
+def _fulfilment(fid, *, line=LINE, status="FULFILLED", created="2026-11-29T10:00:00Z", delivered=None,
+                number="AB123456789GB", url="https://www.royalmail.com/track-your-item#/tracking-results/AB123456789GB",
+                company="Royal Mail"):
+    return {"id": f"gid://shopify/Fulfillment/{fid}", "createdAt": created, "deliveredAt": delivered,
+            "displayStatus": status, "trackingInfo": [{"company": company, "number": number, "url": url}],
+            "fulfillmentLineItems": {"nodes": [{"lineItem": {"id": line}}]}}
+
+
+def test_line_fulfilment_picks_the_latest_live_fulfilment_for_the_exact_line():
+    order = {"fulfillments": [
+        _fulfilment(1, created="2026-11-29T09:00:00Z", status="LABEL_VOIDED", number="ZZ000000000GB"),
+        _fulfilment(2, line="gid://shopify/LineItem/999", number="XX111111111GB"),
+        _fulfilment(3, created="2026-11-29T11:00:00Z", status="DELIVERED", delivered="2026-12-01T13:05:00Z"),
+    ]}
+    result = op.line_fulfilment(order, LINE)
+    assert result["shopify_fulfillment_gid"] == "gid://shopify/Fulfillment/3"
+    assert result["tracking_number"] == "AB123456789GB" and result["carrier"] == "Royal Mail"
+    assert result["display_status"] == "DELIVERED"
+    assert result["delivered_at"] == datetime(2026, 12, 1, 13, 5, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("order", [None, {}, {"fulfillments": []},
+                                   {"fulfillments": [_fulfilment(1, status="CANCELED")]},
+                                   {"fulfillments": [_fulfilment(1, line="gid://shopify/LineItem/2")]}])
+def test_line_fulfilment_is_none_without_a_live_fulfilment_for_the_line(order):
+    assert op.line_fulfilment(order, LINE) is None
+
+
+def test_line_fulfilment_drops_malformed_tracking_and_non_https_urls():
+    order = {"fulfillments": [_fulfilment(1, number="<script>", url="http://example.com/x", company="")]}
+    result = op.line_fulfilment(order, LINE)
+    assert result["tracking_number"] is None and result["tracking_url"] is None and result["carrier"] is None
+
+
+def _row(**overrides):
+    row = {"order_status": "PAID", "physical_status": "SOLD", "shopify_line_item_id": "466157049",
+           "shopify_order_id": "8200", "source_reference": "8200", "who_posts": "SELF",
+           "posted_at": None, "tracking_number": None}
+    row.update(overrides)
+    return row
+
+
+@pytest.mark.parametrize("overrides, can_post", [
+    ({}, True),
+    ({"who_posts": "DROP_RATE"}, False),
+    ({"order_status": "PARTIALLY_REFUNDED"}, False),
+    ({"physical_status": "INSPECTION"}, False),
+    ({"shopify_order_id": None}, False),
+    ({"shopify_order_id": "8201"}, False),
+    ({"posted_at": datetime.now(timezone.utc)}, False),
+])
+def test_to_ship_says_when_the_seller_can_mark_posted(overrides, can_post):
+    state = posting_state(_row(**overrides))
+    assert state["can_mark_posted"] is can_post
+    assert "address" not in str(state).lower()
+
+
+def test_to_ship_offers_adding_tracking_once_after_posting():
+    assert posting_state(_row(posted_at=datetime.now(timezone.utc)))["can_add_tracking"] is True
+    assert posting_state(_row(posted_at=datetime.now(timezone.utc), tracking_number="AB123456789GB"))[
+        "can_add_tracking"] is False
+
+
+@pytest.mark.parametrize("value", ["<b>", "12345", "A" * 41, "AB12;DROP"])
+def test_tracking_number_is_validated(value):
+    with pytest.raises(ValueError):
+        op.PostedRequest(tracking_number=value)
+
+
+# record_posted against a fake database.
+
+OWNER, USER, ITEM = uuid4(), uuid4(), uuid4()
+PLACED = datetime.now(timezone.utc) - timedelta(days=2)
+
+
+@pytest.fixture
+def db(monkeypatch):
+    state = {"line": {"order_item_id": ITEM, "owner_id": OWNER, "source": "SHOPIFY", "order_status": "PAID",
+                      "source_reference": "8200", "placed_at": PLACED, "physical_status": "SOLD",
+                      "who_posts": "SELF", "shopify_order_id": "8200", "shopify_line_item_id": "466157049",
+                      "already_posted": False},
+             "row": None, "remote": None, "remote_calls": 0, "owner_filter": "unset"}
+
+    class Connection:
+        async def fetchrow(self, sql, *args):
+            if sql == op.SOLD_LINE_SQL:
+                state["owner_filter"] = args[1]
+                return deepcopy(state["line"]) if args[0] == ITEM else None
+            if sql.lstrip().startswith("insert into tcg.order_item_fulfilments"):
+                if state["row"] is not None:
+                    return None
+                keys = ["order_item_id", "owner_id", "who_posted", "carrier", "tracking_number", "tracking_url",
+                        "tracking_source", "shopify_fulfillment_gid", "posted_at", "created_by_user_id"]
+                state["row"] = dict(zip(keys, args), delivered_at=None, delivered_source=None, version=1)
+                return deepcopy(state["row"])
+            if sql.lstrip().startswith("select order_item_id"):
+                return deepcopy(state["row"])
+            if sql.lstrip().startswith("update tcg.order_item_fulfilments set tracking_number"):
+                state["row"].update(tracking_number=args[1], tracking_source=args[2], version=2)
+                return deepcopy(state["row"])
+            raise AssertionError(sql)
+
+    @asynccontextmanager
+    async def connection(pool, user_id, request_id):
+        yield Connection()
+
+    async def remote(order_reference, line_reference, client=None):
+        state["remote_calls"] += 1
+        assert (order_reference, line_reference) == ("8200", "466157049")
+        return state["remote"]
+
+    monkeypatch.setattr(op, "user_connection", connection)
+    monkeypatch.setattr(op, "shopify_line_fulfilment", remote)
+    return state
+
+
+async def _post(**body):
+    founder = body.pop("founder", False)
+    return await op.record_posted(object(), USER, "req-1", ITEM, op.PostedRequest(**body),
+                                  owner_id=None if founder else OWNER, founder=founder)
+
+
+@pytest.mark.asyncio
+async def test_seller_posts_with_tracking_from_shopify_label(db):
+    db["remote"] = {"tracking_number": "AB123456789GB", "carrier": "Royal Mail",
+                    "tracking_url": "https://track.example/AB", "shopify_fulfillment_gid": "gid://shopify/Fulfillment/3"}
+    result = await _post()
+    assert result["state"] == "POSTED" and db["owner_filter"] == OWNER
+    assert db["row"]["tracking_number"] == "AB123456789GB" and db["row"]["tracking_source"] == "SHOPIFY"
+    assert db["row"]["who_posted"] == "SELF" and db["row"]["created_by_user_id"] == USER
+
+
+@pytest.mark.asyncio
+async def test_seller_typed_tracking_wins_and_skips_the_shopify_read(db):
+    await _post(tracking_number="CD123456789GB", carrier="Royal Mail")
+    assert db["remote_calls"] == 0
+    assert db["row"]["tracking_number"] == "CD123456789GB" and db["row"]["tracking_source"] == "SELLER"
+
+
+@pytest.mark.asyncio
+async def test_posting_without_any_tracking_is_allowed_and_tracking_can_be_added_once(db):
+    assert (await _post())["state"] == "POSTED"
+    assert db["row"]["tracking_number"] is None
+    assert (await _post(tracking_number="CD123456789GB"))["state"] == "TRACKING_ADDED"
+    assert (await _post(tracking_number="CD123456789GB"))["state"] == "ALREADY_POSTED"
+    with pytest.raises(HTTPException) as error:
+        await _post(tracking_number="EF123456789GB")
+    assert error.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_a_card_drop_rate_posts_is_not_the_sellers_to_mark(db):
+    db["line"]["who_posts"] = "DROP_RATE"
+    with pytest.raises(HTTPException) as error:
+        await _post()
+    assert error.value.status_code == 409 and db["row"] is None
+    # The founder can record it.
+    assert (await _post(founder=True))["fulfilment"]["who_posted"] == "DROP_RATE"
+    assert db["owner_filter"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change, status", [
+    ({"order_status": "REFUNDED"}, 409), ({"order_status": "PARTIALLY_REFUNDED"}, 409),
+    ({"physical_status": "INSPECTION"}, 409), ({"shopify_line_item_id": None}, 409),
+    ({"shopify_order_id": "9999"}, 409),
+])
+async def test_cancelled_refunded_or_unlinked_sales_cannot_be_posted(db, change, status):
+    db["line"].update(change)
+    with pytest.raises(HTTPException) as error:
+        await _post()
+    assert error.value.status_code == status and db["row"] is None
+
+
+@pytest.mark.asyncio
+async def test_another_sellers_card_is_not_found(db):
+    db["line"] = None
+    with pytest.raises(HTTPException) as error:
+        await _post()
+    assert error.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_posted_date_rules(db):
+    with pytest.raises(HTTPException) as error:
+        await _post(posted_on=date.today() + timedelta(days=1))
+    assert error.value.status_code == 422
+    with pytest.raises(HTTPException) as error:
+        await _post(posted_on=(PLACED - timedelta(days=3)).date())
+    assert error.value.status_code == 422
+    await _post(posted_on=(PLACED + timedelta(days=1)).date())
+    assert db["row"]["posted_at"].date() == (PLACED + timedelta(days=1)).date()
+
+
+@pytest.mark.asyncio
+async def test_delivery_refresh_records_only_carrier_confirmed_deliveries(monkeypatch):
+    items = [{"order_item_id": uuid4(), "shopify_order_id": str(8200 + n), "shopify_line_item_id": str(500 + n)}
+             for n in range(4)]
+    remote = {
+        "8200": {"display_status": "DELIVERED", "delivered_at": datetime(2026, 12, 2, 9, tzinfo=timezone.utc)},
+        "8201": {"display_status": "IN_TRANSIT", "delivered_at": None},
+        "8202": None,  # Shopify unavailable for this order
+        "8203": {"display_status": "DELIVERED", "delivered_at": None},  # no date: never assume
+    }
+    recorded, admin_checks = [], []
+
+    class Connection:
+        async def fetch(self, sql, *args):
+            assert "delivered_at is null" in sql
+            return items
+
+    @asynccontextmanager
+    async def connection(pool, user_id, request_id):
+        yield Connection()
+
+    async def require_admin(conn):
+        admin_checks.append(conn)
+
+    async def line(order_reference, line_reference, client=None):
+        return remote[order_reference]
+
+    async def delivered(conn, order_item_id, at, source, reason, user_id):
+        recorded.append((order_item_id, at, source, reason))
+        return {"order_item_id": order_item_id}
+
+    monkeypatch.setattr(op, "user_connection", connection)
+    monkeypatch.setattr(op, "require_platform_admin", require_admin)
+    monkeypatch.setattr(op, "shopify_line_fulfilment", line)
+    monkeypatch.setattr(op, "record_delivered", delivered)
+    counts = await op.refresh_carrier_deliveries(object(), USER, "req-1", client=object())
+    assert counts == {"checked": 4, "delivered": 1, "unavailable": 1}
+    assert recorded == [(items[0]["order_item_id"], datetime(2026, 12, 2, 9, tzinfo=timezone.utc), "CARRIER", "")]
+    assert len(admin_checks) == 2  # the listing and the one write both run as an admin
+
+
+@pytest.mark.asyncio
+async def test_delivery_refresh_without_shopify_config_reads_nothing(monkeypatch):
+    class Connection:
+        async def fetch(self, sql, *args):
+            return [{"order_item_id": uuid4(), "shopify_order_id": "1", "shopify_line_item_id": "2"}]
+
+    @asynccontextmanager
+    async def connection(pool, user_id, request_id):
+        yield Connection()
+
+    async def require_admin(conn):
+        return None
+
+    monkeypatch.setattr(op, "user_connection", connection)
+    monkeypatch.setattr(op, "require_platform_admin", require_admin)
+    monkeypatch.setattr(op, "_client", lambda: None)
+    assert await op.refresh_carrier_deliveries(object(), USER, "req-1") == {
+        "checked": 0, "delivered": 0, "unavailable": 1}

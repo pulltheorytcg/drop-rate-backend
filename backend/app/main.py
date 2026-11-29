@@ -73,6 +73,7 @@ from .owner_login import router as owner_login_router
 from .owner_portal_api import router as owner_portal_api_router
 from .owner_portal_finance import router as owner_portal_finance_router
 from .owner_fulfillment import router as owner_fulfillment_router
+from .order_posting import admin_router as order_posting_admin_router, router as order_posting_router
 from .owner_onboarding import router as owner_onboarding_router
 from .imported_benchmark_pricing import router as imported_benchmark_pricing_router
 from .ebay_sold_pricing import router as ebay_sold_pricing_router
@@ -281,6 +282,11 @@ def create_app() -> FastAPI:
         from .r2_reference_images import worker_enabled, run_reference_mirror_loop
         if worker_enabled() and settings.catalogue_maintenance_actor_user_id:
             maintenance_tasks.append(asyncio.create_task(run_reference_mirror_loop(
+                job_db, settings.catalogue_maintenance_actor_user_id)))
+        # Plan 16 WP-C2: hourly read of Shopify delivery for posted cards.
+        if settings.catalogue_maintenance_actor_user_id and os.getenv('TCG_DELIVERY_REFRESH_ENABLED', 'true').strip().lower() != 'false':
+            from .order_posting import run_delivery_refresh_loop
+            maintenance_tasks.append(asyncio.create_task(run_delivery_refresh_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
@@ -556,6 +562,8 @@ def create_app() -> FastAPI:
     app.include_router(owner_portal_api_router)
     app.include_router(owner_portal_finance_router)
     app.include_router(owner_fulfillment_router)
+    app.include_router(order_posting_router)
+    app.include_router(order_posting_admin_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(owner_onboarding_router)
     app.include_router(imported_benchmark_pricing_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(ebay_sold_pricing_router, dependencies=[Depends(require_platform_admin_request)])

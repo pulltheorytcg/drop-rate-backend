@@ -510,7 +510,13 @@ async def stripe_payout_queue(
     user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> dict[str, Any]:
     await _require_founder_operator(request, user)
-    async with request.app.state.db_pool.acquire() as connection:
+    # The founder's own identity must be set on THIS connection: the
+    # payout_requests / owners RLS policies hide every row otherwise
+    # (plan 16 WP-C4.2). Operator check repeated on the same connection.
+    async with user_connection(
+        request.app.state.db_pool, user.user_id, request.state.request_id
+    ) as connection:
+        await require_platform_admin(connection)
         rows = await connection.fetch(
             """
             select
@@ -575,7 +581,13 @@ async def approve_stripe_payout(
     user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> dict[str, Any]:
     operator = await _require_founder_operator(request, user)
-    async with request.app.state.db_pool.acquire() as connection:
+    # The founder's own identity must be set on THIS connection: the
+    # payout_requests / owners RLS policies hide every row otherwise
+    # (plan 16 WP-C4.2). Operator check repeated on the same connection.
+    async with user_connection(
+        request.app.state.db_pool, user.user_id, request.state.request_id
+    ) as connection:
+        await require_platform_admin(connection)
         async with connection.transaction():
             payout = await connection.fetchrow(
                 "select * from tcg.payout_requests where id=$1 for update",
@@ -706,7 +718,13 @@ async def reject_stripe_payout(
     reason = payload.reason.strip()
     if not reason:
         raise HTTPException(status_code=422, detail="A rejection reason is required")
-    async with request.app.state.db_pool.acquire() as connection:
+    # The founder's own identity must be set on THIS connection: the
+    # payout_requests / owners RLS policies hide every row otherwise
+    # (plan 16 WP-C4.2). Operator check repeated on the same connection.
+    async with user_connection(
+        request.app.state.db_pool, user.user_id, request.state.request_id
+    ) as connection:
+        await require_platform_admin(connection)
         async with connection.transaction():
             payout = await connection.fetchrow(
                 "select * from tcg.payout_requests where id=$1 for update",

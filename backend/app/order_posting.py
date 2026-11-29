@@ -1,0 +1,388 @@
+"""Posted and delivered records for sold cards (plan 16 WP-C1/C2).
+
+Owner decision 29 Nov 2026 (option b): Drop Rate buys the postage label in
+Shopify admin and sends it to the seller, who posts the card. Buying the label
+in Shopify fulfils the order line, stores the tracking number and emails the
+buyer, so this module never writes to Shopify. It records:
+
+* the seller's (or founder's) confirmation that the card is posted, with the
+  tracking number if they have it, falling back to the tracking Shopify holds
+  for that exact order line;
+* the delivered date, from Shopify's own fulfilment record (``deliveredAt``)
+  or set by the founder with a reason. Delivery starts the 7-day wait before a
+  seller's money becomes available (owner decision 9), so only Drop Rate may
+  record it: the endpoint is admin-only and the database refuses it from
+  anyone else (``tcg.guard_order_item_fulfilment``).
+
+No buyer name or address is read or stored here.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from datetime import date, datetime, time, timezone
+from typing import Annotated, Any
+from uuid import UUID
+
+import asyncpg
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .access_control import current_access_context, require_platform_admin
+from .auth import AuthenticatedUser, require_user
+from .db import user_connection
+from .settings import get_settings
+from .shopify_client import ShopifyAdminClient, ShopifyApiError
+from .shopify_shipping_labels import canonical_shopify_line_gid, canonical_shopify_order_gid
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/v1/fulfilment", tags=["seller-fulfilment"])
+admin_router = APIRouter(prefix="/api/v1/fulfilment/admin", tags=["founder-fulfilment"])
+
+TRACKING_RE = re.compile(r"^[A-Za-z0-9 -]{6,40}$")
+CANCELLED_DISPLAY = {"CANCELED", "LABEL_VOIDED", "FAILURE"}
+
+ORDER_FULFILMENTS_QUERY = """
+query DropRateOrderLineFulfilments($id: ID!) {
+  order(id: $id) {
+    id
+    fulfillments(first: 25) {
+      id
+      createdAt
+      deliveredAt
+      displayStatus
+      trackingInfo(first: 3) { company number url }
+      fulfillmentLineItems(first: 50) { nodes { lineItem { id } } }
+    }
+  }
+}
+"""
+
+SOLD_LINE_SQL = """
+select oi.id as order_item_id, oi.owner_id, o.source, o.status as order_status,
+       o.source_reference, o.placed_at, i.status as physical_status,
+       coalesce(i.source_record->'quick_sell'->>'who_posts','SELF') as who_posts,
+       sol.shopify_order_id, sol.shopify_line_item_id,
+       f.order_item_id is not null as already_posted
+from tcg.order_items oi
+join tcg.orders o on o.id=oi.order_id
+join tcg.inventory_items i on i.id=oi.inventory_id and i.owner_id=oi.owner_id
+left join tcg.shopify_order_item_links sol on sol.order_item_id=oi.id and sol.owner_id=oi.owner_id
+left join tcg.order_item_fulfilments f on f.order_item_id=oi.id
+where oi.id=$1 and ($2::uuid is null or oi.owner_id=$2)
+"""
+
+FULFILMENT_COLUMNS = """order_item_id,owner_id,who_posted,carrier,tracking_number,tracking_url,
+  tracking_source,shopify_fulfillment_gid,posted_at,delivered_at,delivered_source,version"""
+
+
+class PostedRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    posted_on: date | None = None
+    tracking_number: str | None = Field(default=None, max_length=40)
+    carrier: str | None = Field(default=None, max_length=60)
+
+    @field_validator("tracking_number", "carrier")
+    @classmethod
+    def _strip(cls, value: str | None) -> str | None:
+        value = (value or "").strip()
+        return value or None
+
+    @field_validator("tracking_number")
+    @classmethod
+    def _tracking(cls, value: str | None) -> str | None:
+        if value is not None and not TRACKING_RE.fullmatch(value):
+            raise ValueError("Tracking numbers are 6 to 40 letters, numbers, spaces or dashes")
+        return value
+
+
+class DeliveredRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    delivered_on: date
+    reason: str = Field(min_length=3, max_length=500)
+
+
+def line_fulfilment(order: Any, line_gid: str) -> dict[str, Any] | None:
+    """The latest live Shopify fulfilment containing ``line_gid``, or None.
+
+    Pure: takes the ``order`` object from ORDER_FULFILMENTS_QUERY. Cancelled,
+    failed or voided fulfilments are ignored. Tracking values that do not look
+    like a tracking number are dropped rather than stored.
+    """
+
+    if not isinstance(order, dict):
+        return None
+    matches = []
+    for fulfilment in order.get("fulfillments") or []:
+        if not isinstance(fulfilment, dict) or fulfilment.get("displayStatus") in CANCELLED_DISPLAY:
+            continue
+        nodes = ((fulfilment.get("fulfillmentLineItems") or {}).get("nodes")) or []
+        if any(isinstance(n, dict) and (n.get("lineItem") or {}).get("id") == line_gid for n in nodes):
+            matches.append(fulfilment)
+    if not matches:
+        return None
+    latest = max(matches, key=lambda f: str(f.get("createdAt") or ""))
+    tracking = next((t for t in latest.get("trackingInfo") or [] if isinstance(t, dict)), {})
+    number = str(tracking.get("number") or "").strip()
+    url = str(tracking.get("url") or "").strip()
+    fulfilment_id = str(latest.get("id") or "")
+    return {
+        "shopify_fulfillment_gid": fulfilment_id if fulfilment_id.startswith("gid://shopify/Fulfillment/") else None,
+        "tracking_number": number if TRACKING_RE.fullmatch(number) else None,
+        "tracking_url": url if url.startswith("https://") else None,
+        "carrier": (str(tracking.get("company") or "").strip() or None),
+        "delivered_at": _parse_time(latest.get("deliveredAt")),
+        "display_status": latest.get("displayStatus"),
+    }
+
+
+def _parse_time(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _client() -> ShopifyAdminClient | None:
+    settings = get_settings()
+    if not all((settings.shopify_shop_domain, settings.shopify_client_id,
+                settings.shopify_client_secret, settings.shopify_api_version)):
+        return None
+    return ShopifyAdminClient(shop_domain=settings.shopify_shop_domain, client_id=settings.shopify_client_id,
+                              client_secret=settings.shopify_client_secret,
+                              api_version=settings.shopify_api_version)
+
+
+async def shopify_line_fulfilment(order_reference: str, line_reference: str,
+                                  client: ShopifyAdminClient | None = None) -> dict[str, Any] | None:
+    """Best-effort read of Shopify's fulfilment for one order line; never raises."""
+
+    try:
+        order_gid = canonical_shopify_order_gid(order_reference)
+        line_gid = canonical_shopify_line_gid(line_reference)
+        client = client or _client()
+        if client is None:
+            return None
+        data = await client.graphql(query=ORDER_FULFILMENTS_QUERY, variables={"id": order_gid})
+        return line_fulfilment(data.get("order"), line_gid)
+    except (ValueError, ShopifyApiError) as exc:
+        log.warning("SHOPIFY_LINE_FULFILMENT_UNAVAILABLE type=%s", type(exc).__name__)
+        return None
+
+
+def _posted_at(posted_on: date | None, placed_at: datetime) -> datetime:
+    now = datetime.now(timezone.utc)
+    if posted_on is None or posted_on == now.date():
+        return now
+    if posted_on > now.date():
+        raise HTTPException(422, "The posted date cannot be in the future.")
+    posted = datetime.combine(posted_on, time(12, 0), tzinfo=timezone.utc)
+    if posted_on < placed_at.astimezone(timezone.utc).date():
+        raise HTTPException(422, "The posted date cannot be before the card sold.")
+    return max(posted, placed_at)
+
+
+def _check_sold_line(row: Any) -> None:
+    if row is None:
+        raise HTTPException(404, "Sold card not found")
+    if row["source"] != "SHOPIFY" or row["order_status"] != "PAID":
+        raise HTTPException(409, "This order is cancelled, refunded or under review, so it should not be posted.")
+    if row["physical_status"] != "SOLD":
+        raise HTTPException(409, "This card is not recorded as sold.")
+    if not row["shopify_order_id"] or not row["shopify_line_item_id"] \
+            or str(row["shopify_order_id"]) != str(row["source_reference"]):
+        raise HTTPException(409, "This sale is not linked to its Shopify order yet. Drop Rate will check it.")
+
+
+async def record_posted(pool: Any, user_id: UUID, request_id: str, order_item_id: UUID,
+                        payload: PostedRequest, *, owner_id: UUID | None, founder: bool,
+                        client: ShopifyAdminClient | None = None) -> dict[str, Any]:
+    """Record that a sold card was posted. Idempotent; tracking may be added once later."""
+
+    async with user_connection(pool, user_id, request_id) as connection:
+        row = await connection.fetchrow(SOLD_LINE_SQL, order_item_id, owner_id)
+        _check_sold_line(row)
+        who_posted = "DROP_RATE" if row["who_posts"] == "DROP_RATE" else "SELF"
+        if who_posted == "DROP_RATE" and not founder:
+            raise HTTPException(409, "Drop Rate posts this card for you, so there is nothing to do here.")
+        posted_at = _posted_at(payload.posted_on, row["placed_at"])
+        order_reference, line_reference = row["shopify_order_id"], row["shopify_line_item_id"]
+
+    # Read Shopify outside any database transaction.
+    remote = None
+    if payload.tracking_number is None:
+        remote = await shopify_line_fulfilment(order_reference, line_reference, client)
+    tracking = payload.tracking_number or (remote or {}).get("tracking_number")
+    source = None if tracking is None else ("SHOPIFY" if payload.tracking_number is None
+                                            else "FOUNDER" if founder else "SELLER")
+    carrier = payload.carrier or ((remote or {}).get("carrier") if payload.tracking_number is None else None)
+    url = (remote or {}).get("tracking_url") if payload.tracking_number is None else None
+    fulfilment_gid = (remote or {}).get("shopify_fulfillment_gid")
+
+    async with user_connection(pool, user_id, request_id) as connection:
+        created = await connection.fetchrow(
+            f"""insert into tcg.order_item_fulfilments(order_item_id,owner_id,who_posted,carrier,tracking_number,
+                  tracking_url,tracking_source,shopify_fulfillment_gid,posted_at,created_by_user_id)
+                values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+                on conflict (order_item_id) do nothing
+                returning {FULFILMENT_COLUMNS}""",
+            order_item_id, row["owner_id"], who_posted, carrier, tracking, url, source, fulfilment_gid,
+            posted_at, user_id)
+        if created is not None:
+            return {"state": "POSTED", "fulfilment": dict(created)}
+        existing = await connection.fetchrow(
+            f"select {FULFILMENT_COLUMNS} from tcg.order_item_fulfilments where order_item_id=$1 for update",
+            order_item_id)
+        if existing is None:  # pragma: no cover - conflict row hidden by RLS
+            raise HTTPException(404, "Sold card not found")
+        if tracking and existing["tracking_number"] is None:
+            updated = await connection.fetchrow(
+                f"""update tcg.order_item_fulfilments set tracking_number=$2,tracking_source=$3,
+                      carrier=coalesce(carrier,$4),tracking_url=coalesce(tracking_url,$5),
+                      shopify_fulfillment_gid=coalesce(shopify_fulfillment_gid,$6),
+                      version=version+1,updated_at=now()
+                    where order_item_id=$1 and tracking_number is null
+                    returning {FULFILMENT_COLUMNS}""",
+                order_item_id, tracking, source, carrier, url, fulfilment_gid)
+            return {"state": "TRACKING_ADDED", "fulfilment": dict(updated or existing)}
+        if tracking and existing["tracking_number"] and tracking != existing["tracking_number"] \
+                and payload.tracking_number is not None:
+            raise HTTPException(409, "This card already has a different tracking number. Contact Drop Rate to change it.")
+        return {"state": "ALREADY_POSTED", "fulfilment": dict(existing)}
+
+
+async def record_delivered(connection: asyncpg.Connection, order_item_id: UUID, delivered_at: datetime,
+                           source: str, reason: str, user_id: UUID) -> dict[str, Any] | None:
+    """Set delivery once on a posted card. The caller's connection must be a platform admin's."""
+
+    row = await connection.fetchrow(
+        f"""update tcg.order_item_fulfilments set delivered_at=greatest($2,posted_at),delivered_source=$3,
+              delivered_reason=$4,delivered_by_user_id=$5,version=version+1,updated_at=now()
+            where order_item_id=$1 and delivered_at is null
+            returning {FULFILMENT_COLUMNS}""",
+        order_item_id, delivered_at, source, reason, user_id)
+    return dict(row) if row else None
+
+
+@router.post("/to-ship/{order_item_id}/posted")
+async def seller_posted(order_item_id: UUID, payload: PostedRequest, request: Request,
+                        user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """The seller confirms they posted their own sold card."""
+
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        access = await current_access_context(connection)
+    result = await record_posted(request.app.state.db_pool, user.user_id, request.state.request_id,
+                                 order_item_id, payload, owner_id=access["owner_id"], founder=False)
+    return jsonable_encoder(result)
+
+
+@admin_router.post("/{order_item_id}/posted")
+async def founder_posted(order_item_id: UUID, payload: PostedRequest, request: Request,
+                         user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """The founder records posting for any sold card (Drop Rate-posted, or on a seller's behalf)."""
+
+    result = await record_posted(request.app.state.db_pool, user.user_id, request.state.request_id,
+                                 order_item_id, payload, owner_id=None, founder=True)
+    return jsonable_encoder(result)
+
+
+@admin_router.post("/{order_item_id}/delivered")
+async def founder_delivered(order_item_id: UUID, payload: DeliveredRequest, request: Request,
+                            user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """The founder records delivery by hand, with a reason (audited)."""
+
+    if payload.delivered_on > datetime.now(timezone.utc).date():
+        raise HTTPException(422, "The delivered date cannot be in the future.")
+    delivered_at = datetime.combine(payload.delivered_on, time(12, 0), tzinfo=timezone.utc)
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        await require_platform_admin(connection)
+        row = await record_delivered(connection, order_item_id, delivered_at, "FOUNDER",
+                                     payload.reason.strip(), user.user_id)
+        if row is None:
+            exists = await connection.fetchval(
+                "select delivered_at is not null from tcg.order_item_fulfilments where order_item_id=$1",
+                order_item_id)
+            if exists is None:
+                raise HTTPException(409, "Record the card as posted before marking it delivered.")
+            raise HTTPException(409, "Delivery is already recorded for this card.")
+    return jsonable_encoder({"state": "DELIVERED", "fulfilment": row})
+
+
+async def refresh_carrier_deliveries(pool: Any, actor_user_id: UUID, request_id: str, *, limit: int = 50,
+                                     client: ShopifyAdminClient | None = None) -> dict[str, int]:
+    """Read Shopify for posted, undelivered cards and record carrier-confirmed delivery.
+
+    Reads only; one Shopify call per order; database writes happen after each
+    read, never during it. ``actor_user_id`` must be a platform admin.
+    """
+
+    async with user_connection(pool, actor_user_id, request_id) as connection:
+        await require_platform_admin(connection)
+        pending = await connection.fetch(
+            """select f.order_item_id,sol.shopify_order_id,sol.shopify_line_item_id
+               from tcg.order_item_fulfilments f
+               join tcg.shopify_order_item_links sol on sol.order_item_id=f.order_item_id
+               where f.delivered_at is null
+               order by f.posted_at limit $1""", limit)
+    client = client or _client()
+    counts = {"checked": 0, "delivered": 0, "unavailable": 0}
+    if client is None:
+        counts["unavailable"] = len(pending)
+        return counts
+    for item in pending:
+        counts["checked"] += 1
+        remote = await shopify_line_fulfilment(item["shopify_order_id"], item["shopify_line_item_id"], client)
+        if remote is None:
+            counts["unavailable"] += 1
+            continue
+        if remote.get("display_status") != "DELIVERED" or remote.get("delivered_at") is None:
+            continue
+        async with user_connection(pool, actor_user_id, request_id) as connection:
+            await require_platform_admin(connection)
+            if await record_delivered(connection, item["order_item_id"], remote["delivered_at"], "CARRIER",
+                                      "", actor_user_id):
+                counts["delivered"] += 1
+    return counts
+
+
+@admin_router.post("/refresh-deliveries")
+async def founder_refresh_deliveries(request: Request,
+                                     user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Check Shopify now for delivered cards (the founder can run this any time)."""
+
+    return await refresh_carrier_deliveries(request.app.state.db_pool, user.user_id, request.state.request_id)
+
+
+DELIVERY_REFRESH_SECONDS = 3600
+DELIVERY_REFRESH_FIRST_DELAY_SECONDS = 300
+
+
+async def run_delivery_refresh_loop(pool: Any, actor_user_id: str) -> None:
+    """Hourly: record carrier-confirmed delivery from Shopify (reads only).
+
+    Runs as the configured system admin. Any failure is logged and retried
+    next hour; it never stops the other background jobs.
+    """
+
+    import asyncio
+    from uuid import uuid4
+
+    await asyncio.sleep(DELIVERY_REFRESH_FIRST_DELAY_SECONDS)
+    while True:
+        try:
+            counts = await refresh_carrier_deliveries(pool, UUID(str(actor_user_id)), f"delivery-refresh:{uuid4()}")
+            if counts["checked"]:
+                log.info("DELIVERY_REFRESH checked=%s delivered=%s unavailable=%s",
+                         counts["checked"], counts["delivered"], counts["unavailable"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - background loop must keep running
+            log.error("DELIVERY_REFRESH_FAILED type=%s", type(exc).__name__)
+        await asyncio.sleep(DELIVERY_REFRESH_SECONDS)

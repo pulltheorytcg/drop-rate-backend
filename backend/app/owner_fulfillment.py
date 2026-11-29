@@ -76,6 +76,36 @@ def evaluate_dispatch_review(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def posting_state(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Posted / delivered status for one sold line (plan 16 WP-C1, option b).
+
+    Drop Rate buys the label in Shopify admin and sends it to the seller; the
+    seller then confirms "posted" (order_posting.py). Cards Drop Rate posts
+    itself are not the seller's to mark. Never includes buyer details. The
+    app-driven label/fulfilment capabilities above stay off.
+    """
+    who_posts = "DROP_RATE" if row.get("who_posts") == "DROP_RATE" else "SELF"
+    posted = row.get("posted_at") is not None
+    sold_line = (
+        str(row.get("order_status") or "").upper() == "PAID"
+        and str(row.get("physical_status") or "").upper() == "SOLD"
+        and bool(row.get("shopify_line_item_id"))
+        and str(row.get("shopify_order_id") or "") == str(row.get("source_reference") or "")
+    )
+    return {
+        "who_posts": who_posts,
+        "posting": {
+            "posted_at": row.get("posted_at"),
+            "carrier": row.get("carrier"),
+            "tracking_number": row.get("tracking_number"),
+            "tracking_url": row.get("tracking_url"),
+            "delivered_at": row.get("delivered_at"),
+        },
+        "can_mark_posted": sold_line and not posted and who_posts == "SELF",
+        "can_add_tracking": posted and not row.get("tracking_number") and who_posts == "SELF",
+    }
+
+
 @router.get("/to-ship")
 async def owner_to_ship(
     request: Request,
@@ -114,7 +144,10 @@ async def owner_to_ship(
               p.name as card_name, p.game, p.set_name, p.card_number,
               oi.net_sale_minor,
               sol.shopify_order_id, sol.shopify_line_item_id,
-              sol.shopify_variant_gid
+              sol.shopify_variant_gid,
+              coalesce(i.source_record->'quick_sell'->>'who_posts','SELF') as who_posts,
+              f.posted_at, f.carrier, f.tracking_number, f.tracking_url,
+              f.delivered_at
             from tcg.order_items oi
             join tcg.orders o on o.id=oi.order_id
             join tcg.inventory_items i
@@ -122,6 +155,8 @@ async def owner_to_ship(
             join tcg.catalogue_products p on p.id=i.catalogue_id
             left join tcg.shopify_order_item_links sol
               on sol.order_item_id=oi.id and sol.owner_id=$1
+            left join tcg.order_item_fulfilments f
+              on f.order_item_id=oi.id and f.owner_id=$1
             where oi.owner_id=$1
               and o.source='SHOPIFY'
               and o.status in ('PAID','PARTIALLY_REFUNDED')
@@ -147,6 +182,7 @@ async def owner_to_ship(
             "card_number": record["card_number"],
             "net_sale_minor": record["net_sale_minor"],
             **review,
+            **posting_state(record),
         })
     return jsonable_encoder({
         "total": int(total or 0),

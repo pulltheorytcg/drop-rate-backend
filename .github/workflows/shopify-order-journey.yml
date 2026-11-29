@@ -7,6 +7,11 @@ on:
       - 'backend/app/finance.py'
       - 'backend/app/quick_sell.py'
       - 'backend/app/seller_checks.py'
+      - 'backend/app/stripe_connect.py'
+      - 'tests/payout_queue_rls_postgres.py'
+      - 'backend/app/order_posting.py'
+      - 'backend/app/owner_fulfillment.py'
+      - 'tests/order_posting_postgres.py'
       - 'tests/seller_check_marker_postgres.py'
       - 'database/migrations/**'
       - 'tests/fixtures/shopify_order_schema.sql'
@@ -41,5 +46,13 @@ jobs:
           SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test
       - name: Drop Rate approval clears the seller-only identity marker
         run: PYTHONPATH=backend python tests/seller_check_marker_postgres.py
+        env:
+          SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test
+      - name: Founder payout queue sees requests only with the founder's identity
+        run: PYTHONPATH=backend python tests/payout_queue_rls_postgres.py
+        env:
+          SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test
+      - name: Posted and delivered records are owner-scoped and delivery is Drop Rate only
+        run: PYTHONPATH=backend python tests/order_posting_postgres.py
         env:
           SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test

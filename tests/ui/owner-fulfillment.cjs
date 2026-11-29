@@ -44,8 +44,13 @@ function fixture(handler=async()=>result()){
   const portal=fs.readFileSync(path.join(root,"owner-portal.js"),"utf8")
     .replace(/\ninitialise\(\);\s*$/,"");
   run(portal);
-  w.__mockDispatchApi=async(url)=>{
+  const posted=[];
+  w.__mockDispatchApi=async(url,options)=>{
     requests.push(url);
+    if(/^\/api\/v1\/fulfilment\/to-ship\/[a-f0-9-]+\/posted$/i.test(url)){
+      posted.push({url,method:options&&options.method,body:JSON.parse((options&&options.body)||"{}")});
+      return {state:"POSTED"};
+    }
     if(url==="/api/v1/fulfilment/shopify-status")
       return {store_connected:true,shopify_fulfilment_read_access:true,shop:"Drop Rate",carrier_label_purchase:false};
     if(/^\/api\/v1\/fulfilment\/to-ship\/[a-f0-9-]+\/packing-slip$/i.test(url))
@@ -84,7 +89,7 @@ function fixture(handler=async()=>result()){
     activateOwnerView("sales",false);`);
   w.document.dispatchEvent(new w.Event("hub-ready"));
   return {
-    w,requests,run,
+    w,requests,run,posted,
     list:()=>w.document.getElementById("owner-dispatch-list"),
     status:()=>w.document.getElementById("owner-dispatch-message").textContent,
     finish:()=>w.close(),
@@ -240,6 +245,69 @@ function fixture(handler=async()=>result()){
     f.w.document.getElementById("owner-fulfill-close").click();
     assert.equal(f.w.document.getElementById("owner-fulfill-dialog").open,false);
     assert.equal(f.w.document.getElementById("owner-fulfill-print-label").disabled,true);
+    f.finish();checks++;
+  }
+  {
+    // Plan 16 WP-C1 (option b): a sold card the seller posts themselves.
+    let calls=0;
+    const f=fixture(async()=>{calls++;return result([{...paidItem,who_posts:"SELF",can_mark_posted:true,
+      can_add_tracking:false,posting:{posted_at:null}}]);});
+    await tick();await tick();
+    const form=f.list().querySelector(".owner-dispatch-posting-form");
+    assert.ok(form,"a postable card shows the posting form");
+    assert.match(f.list().textContent,/Drop Rate emails you the postage label/);
+    const button=form.querySelector(".owner-dispatch-mark-posted");
+    assert.equal(button.textContent,"Mark as posted");
+    const input=form.querySelector("input");
+    input.value="<b>bad";
+    form.dispatchEvent(new f.w.Event("submit",{cancelable:true}));
+    await tick();
+    assert.equal(f.posted.length,0,"malformed tracking never reaches the server");
+    assert.match(form.textContent,/Check the tracking number/);
+    input.value=" AB 1234 5678 9GB ";
+    form.dispatchEvent(new f.w.Event("submit",{cancelable:true}));
+    await tick();await tick();await tick();
+    assert.equal(f.posted.length,1);
+    assert.equal(f.posted[0].method,"POST");
+    assert.match(f.posted[0].url,new RegExp(paidItem.order_item_id+"/posted$"));
+    assert.deepEqual(f.posted[0].body,{tracking_number:"AB 1234 5678 9GB"});
+    assert.equal(calls,2,"the list reloads after posting");
+    f.finish();checks++;
+  }
+  {
+    const f=fixture(async()=>result([{...paidItem,who_posts:"SELF",can_mark_posted:false,can_add_tracking:false,
+      posting:{posted_at:"2026-11-30T10:00:00Z",tracking_number:"AB123456789GB",
+        tracking_url:"https://www.royalmail.com/track-your-item#/tracking-results/AB123456789GB",
+        delivered_at:null}}]));
+    await tick();await tick();
+    assert.match(f.list().textContent,/Posted 30 Nov · Tracking AB123456789GB/);
+    assert.match(f.list().textContent,/Waiting for delivery/);
+    const link=f.list().querySelector(".owner-dispatch-posted a");
+    assert.equal(link.rel,"noopener noreferrer");
+    assert.match(link.href,/^https:\/\/www\.royalmail\.com\//);
+    assert.equal(f.list().querySelectorAll(".owner-dispatch-posting-form").length,0);
+    f.finish();checks++;
+  }
+  {
+    const f=fixture(async()=>result([{...paidItem,who_posts:"SELF",can_mark_posted:false,can_add_tracking:true,
+      posting:{posted_at:"2026-11-30T10:00:00Z",tracking_number:null,tracking_url:"javascript:alert(1)",
+        delivered_at:"2026-12-02T12:00:00Z"}}]));
+    await tick();await tick();
+    assert.match(f.list().textContent,/Delivered 2 Dec/);
+    assert.equal(f.list().querySelectorAll("a").length,0,"no link without an https tracking URL");
+    const form=f.list().querySelector(".owner-dispatch-posting-form");
+    assert.equal(form.querySelector("button").textContent,"Add tracking");
+    form.dispatchEvent(new f.w.Event("submit",{cancelable:true}));
+    await tick();
+    assert.equal(f.posted.length,0,"adding tracking needs a number");
+    f.finish();checks++;
+  }
+  {
+    const f=fixture(async()=>result([{...paidItem,who_posts:"DROP_RATE",can_mark_posted:false,
+      can_add_tracking:false,posting:{posted_at:null}}]));
+    await tick();await tick();
+    assert.match(f.list().textContent,/Drop Rate posts this card for you/);
+    assert.equal(f.list().querySelectorAll(".owner-dispatch-posting-form").length,0);
     f.finish();checks++;
   }
   console.log("Seller dispatch review: "+checks+" DOM scenarios passed.");
