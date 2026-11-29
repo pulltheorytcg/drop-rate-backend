@@ -530,6 +530,31 @@ def test_compact_evidence_keeps_every_median_member_without_seller_name():
     assert "seller_username" not in str(evidence)
 
 
+def test_price_run_counts_printing_groups_only_in_the_sets_it_needs():
+    """29 Nov 2026: counting every asking set took 3.4 s warm and timed out runs."""
+    from app.reference_asking_display import ASKING_SETS_SQL, asking_cache_join
+
+    def flat(sql):
+        return " ".join(sql.split())
+
+    candidates, current = flat(worker.CANDIDATES_SQL), flat(worker.CURRENT_SQL)
+    # Named cards: the sets come from those cards, read by primary key.
+    assert ("from jsonb_array_elements($9::jsonb) target_key join tcg.reference_cards target_ref"
+            in candidates)
+    # No named cards: the old whole scope, and only then.
+    assert f"select * from ({flat(ASKING_SETS_SQL)}) every_asking_set where $9::jsonb is null" in candidates
+    # The re-read before writing counts only that card's own set.
+    assert ("join ( select provider,system_code,language,set_id from tcg.reference_cards "
+            "where (provider,system_code,language,provider_id)=($1,$2,$3,$4) ) asking_sets") in current
+    assert flat(ASKING_SETS_SQL) not in current
+    # Every eligibility rule after the set scope is the shared text, unchanged.
+    marker = ") asking_sets using(provider,system_code,language,set_id)"
+    shared = flat(asking_cache_join()).split(marker)[1]
+    for sql in (candidates, current):
+        assert sql.count(marker) == 1 and shared in sql.split(marker)[1]
+        assert "from tcg.reference_cards other where" in sql  # the whole-set count is still per card
+
+
 def test_sql_uses_current_coverage_guards_and_unfiltered_variant_group():
     assert "CARDTRADER_MASTERS_NUMBER_RARITY_SINGLETON_CARDMARKET_ID" in worker.CANDIDATES_SQL
     assert "CARDMARKET_BULK_SINGLES" in worker.CANDIDATES_SQL
