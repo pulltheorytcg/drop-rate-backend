@@ -146,6 +146,76 @@ async def main():
             assert "admin" in str(exc).lower() or getattr(exc, "status_code", None) == 403, exc
         else:
             raise AssertionError("a seller must not be able to release funds")
+        # C5: a refund after release comes off AVAILABLE; if the seller was already paid,
+        # the balance goes negative and the founder is alerted.
+        from types import SimpleNamespace
+
+        from app import shopify_pipeline
+        shopify_pipeline.get_settings = lambda: SimpleNamespace(catalogue_maintenance_actor_user_id=str(admin))
+        catalogue = await db.fetchval("insert into tcg.catalogue_products(identity_key,product_type,game,name,set_name) "
+                                      "values($1,'CARD','Pokemon','Eevee','Jungle') returning id", f"release:{uuid4()}")
+        code = f"INV-REL-{uuid4().hex[:6]}"
+        inventory = await db.fetchval(
+            "insert into tcg.inventory_items(inventory_code,catalogue_id,owner_id,status,sale_intent,store_price_minor,"
+            "condition) values($1,$2,$3,'SOLD','FOR_SALE',450,'Near Mint') returning id", code, catalogue, seller)
+        variant = "gid://shopify/ProductVariant/8800001"
+        await db.execute(
+            """insert into tcg.shopify_inventory_links(inventory_id,owner_id,created_by_user_id,listing_key,
+                 allocation_priority,shop_domain,shopify_product_gid,shopify_variant_gid,shopify_inventory_item_gid,
+                 shopify_location_gid,sku,sync_state,test_mode,synced_price_minor)
+               values($1,$2,$3,$4,1,'fqu56y-hm.myshopify.com','gid://shopify/Product/8800000',$5,
+                 'gid://shopify/InventoryItem/8800002','gid://shopify/Location/40',$6,'SOLD',false,450)""",
+            inventory, seller, seller_user, f"inventory:{inventory}", variant, code)
+        order_ref = "880000000000001"
+        order = await db.fetchval("insert into tcg.orders(source,source_reference,status) values('SHOPIFY',$1,'PAID') "
+                                  "returning id", order_ref)
+        paid_item = await db.fetchval(
+            "insert into tcg.order_items(order_id,inventory_id,owner_id,sale_price_minor,sold_at) "
+            "values($1,$2,$3,450,now()-interval '20 days') returning id", order, inventory, seller)
+        await db.execute(
+            "insert into tcg.shopify_order_item_links(order_item_id,owner_id,created_by_user_id,shopify_order_id,"
+            "shopify_line_item_id,shopify_variant_gid,allocation_index) values($1,$2,$3,$4,'88001',$5,1)",
+            paid_item, seller, seller_user, order_ref, variant)
+        await db.execute("insert into tcg.financial_ledger_entries(owner_id,order_id,order_item_id,entry_type,"
+                         "amount_minor,funds_status,source_key) values($1,$2,$3,'SALE_REVENUE',450,'PENDING',$4)",
+                         seller, order, paid_item, f"sale:{paid_item}")
+        await db.execute(
+            """insert into tcg.order_item_fulfilments(order_item_id,owner_id,who_posted,posted_at,delivered_at,
+                 delivered_source,created_by_user_id)
+               values($1,$2,'SELF',now()-interval '12 days',now()-interval '10 days','CARRIER',$3)""",
+            paid_item, seller, admin)
+        assert (await funds_release.release_due_funds(pool, admin))["released"] == 1
+        assert await by_status(paid_item) == {"PENDING": 0, "AVAILABLE": 405}
+        # The seller withdraws everything they have available (all of it, across this seller).
+        seller_available = await db.fetchval("select sum(amount_minor) from tcg.financial_ledger_entries "
+                                             "where owner_id=$1 and funds_status='AVAILABLE'", seller)
+        await db.execute("insert into tcg.financial_ledger_entries(owner_id,entry_type,amount_minor,funds_status,"
+                         "source_key) values($1,'PAYOUT',$2,'AVAILABLE',$3)", seller, -seller_available,
+                         f"payout:test:{uuid4()}")
+        refund = {"id": 9910001, "order_id": int(order_ref), "created_at": "2026-12-20T09:00:00Z",
+                  "processed_at": "2026-12-20T09:00:00Z", "note": "Late return",
+                  "refund_line_items": [{"line_item_id": 88001, "quantity": 1, "subtotal": "4.50",
+                                         "restock_type": "no_restock"}]}
+        async with db.transaction():
+            result = await shopify_pipeline.process_shopify_webhook(
+                db, topic="refunds/create", payload=refund, webhook_id="wh-c5-refund")
+        assert result["status"] == "PROCESSED", result
+        rows = {r["entry_type"]: (r["funds_status"], r["amount_minor"]) for r in await db.fetch(
+            "select entry_type,funds_status,amount_minor from tcg.financial_ledger_entries "
+            "where order_item_id=$1 and entry_type in ('REFUND','COMMISSION_REVERSAL')", paid_item)}
+        assert rows == {"REFUND": ("AVAILABLE", -450), "COMMISSION_REVERSAL": ("AVAILABLE", 45)}, rows
+        assert await by_status(paid_item) == {"PENDING": 0, "AVAILABLE": 0}  # 405 - 450 + 45
+        owed = await db.fetchval("select sum(amount_minor) from tcg.financial_ledger_entries "
+                                 "where owner_id=$1 and funds_status='AVAILABLE'", seller)
+        assert owed == -405, owed
+        alert = await db.fetchrow("select owner_id,severity,metadata from tcg.action_required_items "
+                                  "where code='SELLER_BALANCE_NEGATIVE'")
+        assert alert and alert["owner_id"] == founder and alert["severity"] == "HIGH", alert
+        assert alert["metadata"]["available_minor"] == -405 and alert["metadata"]["refund_minor"] == 450
+        # Nothing left to release for that card.
+        assert (await funds_release.release_due_funds(pool, admin))["released"] == 0
+        print("C5 refund after release and payout: taken from AVAILABLE, seller owes 4.05, founder alerted")
+
         print("Funds release PostgreSQL: 7-day release, refunds, idempotency, race, immutability, admin-only passed")
     finally:
         await pool.close()
