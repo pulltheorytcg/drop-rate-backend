@@ -1724,6 +1724,47 @@ async def _zero_shopify_for_ebay_sale(pool: Any, inventory_ids: list[str]) -> No
             raise ShopifyApiError("Shopify cross-channel stock removal could not be verified")
 
 
+@router.post(
+    "/listings/{inventory_id}/end",
+    dependencies=[Depends(require_platform_admin_request)],
+)
+async def end_ebay_listing(
+    inventory_id: UUID,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict[str, Any]:
+    """End one live eBay listing; the card stays for sale on Shopify.
+
+    Uses the same verified withdrawal as cross-channel sales (eBay is re-read
+    to confirm the offer is no longer published) and records OWNER_ENDED, so
+    the listing is never restored automatically.
+    """
+
+    pool = request.app.state.db_pool
+    async with user_connection(pool, user.user_id, request.state.request_id) as connection:
+        owner = await _owner(connection)
+        link = await connection.fetchrow(
+            "select id, state from tcg.ebay_inventory_links where inventory_id=$1 and owner_id=$2",
+            inventory_id, owner["id"],
+        )
+    if link is None:
+        raise HTTPException(status_code=404, detail="No eBay listing for this item")
+    if link["state"] not in {"LIVE", "ERROR"}:
+        return {"inventory_id": str(inventory_id), "state": link["state"], "idempotent": True}
+    try:
+        await withdraw_ebay_for_inventory(pool, [str(inventory_id)], reason="OWNER_ENDED")
+    except EbaySellApiError as exc:
+        raise HTTPException(
+            status_code=502 if getattr(exc, "retryable", False) else 409,
+            detail=getattr(exc, "detail", str(exc)),
+        ) from exc
+    async with user_connection(pool, user.user_id, request.state.request_id) as connection:
+        state = await connection.fetchval(
+            "select state from tcg.ebay_inventory_links where id=$1", link["id"]
+        )
+    return {"inventory_id": str(inventory_id), "state": state}
+
+
 class EbayRepriceRequest(BaseModel):
     limit: int = Field(default=25, ge=1, le=50)
     dry_run: bool = False
