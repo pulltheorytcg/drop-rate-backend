@@ -2894,15 +2894,25 @@ async def _set_shopify_actor(
     connection: asyncpg.Connection,
     user_id: Any,
 ) -> None:
-    await connection.execute(
-        "select set_config('tcg.user_id',$1,true)",
-        str(user_id),
-    )
-    if not await connection.fetchval("select tcg.is_platform_admin()"):
-        raise ShopifyProcessingError(
-            "SHOPIFY_ACTOR_NOT_ADMIN",
-            "Managed Shopify processing requires a platform-admin actor",
+    # A webhook is Shopify acting, not the person who published the card.
+    # Since sellers publish their own cards the link's creator can be a
+    # non-admin seller (or null for automation-published links), so fall back
+    # to the configured system admin instead of refusing the order: a refused
+    # order leaves a sold card on sale with no ledger entry.
+    candidates = [user_id, get_settings().catalogue_maintenance_actor_user_id]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        await connection.execute(
+            "select set_config('tcg.user_id',$1,true)",
+            str(candidate),
         )
+        if await connection.fetchval("select tcg.is_platform_admin()"):
+            return
+    raise ShopifyProcessingError(
+        "SHOPIFY_ACTOR_NOT_ADMIN",
+        "Managed Shopify processing requires a platform-admin actor",
+    )
 
 
 async def _resolve_order_scopes(

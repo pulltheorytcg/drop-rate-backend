@@ -116,3 +116,78 @@ def test_unknown_publisher_detail_is_passed_through_safely():
     assert _publication_reasons({"message": "Shopify product is not launch-complete."}) == [
         "Shopify product is not launch-complete."]
     assert _publication_reasons(None) == ["Shopify could not list the card yet."]
+
+
+# --- a seller-only confirmation never covers a £50+ listing ------------------
+
+def test_seller_confirmed_card_relisted_at_50_or_more_waits_for_a_person():
+    item = _item(identity_ready=True)
+    basis, reason = identity_decision(item, founder=False, run=None, feedback=None,
+                                      price_minor=SELLER_CONFIRMATION_LIMIT_MINOR,
+                                      prior_basis="SELLER_CONFIRMED_UNDER_LIMIT")
+    assert basis == "" and "£50 or more" in reason
+
+
+def test_seller_confirmed_card_relisted_under_50_stays_confirmed():
+    assert identity_decision(_item(identity_ready=True), founder=False, run=None, feedback=None,
+                             price_minor=4_999, prior_basis="SELLER_CONFIRMED_UNDER_LIMIT"
+                             ) == ("ALREADY_CONFIRMED", None)
+
+
+def test_seller_confirmed_card_whose_value_rose_past_50_waits_for_a_person():
+    item = _item(identity_ready=True, market_value_minor=7_500)
+    basis, reason = identity_decision(item, founder=False, run=None, feedback=None, price_minor=150,
+                                      prior_basis="SELLER_CONFIRMED_UNDER_LIMIT")
+    assert basis == "" and "£50 or more" in reason
+
+
+def test_drop_rate_confirmed_card_can_be_listed_at_any_price():
+    assert identity_decision(_item(identity_ready=True), founder=False, run=None, feedback=None,
+                             price_minor=99_999, prior_basis=None) == ("ALREADY_CONFIRMED", None)
+
+
+def test_founder_is_not_held_by_a_seller_only_marker():
+    assert identity_decision(_item(identity_ready=True), founder=True, run=None, feedback=None,
+                             price_minor=99_999, prior_basis="SELLER_CONFIRMED_UNDER_LIMIT"
+                             ) == ("ALREADY_CONFIRMED", None)
+
+
+@pytest.mark.parametrize("source, expected", [
+    ({"quick_sell": {"identity_basis": "SELLER_CONFIRMED_UNDER_LIMIT"}}, True),
+    ('{"quick_sell": {"identity_basis": "SELLER_CONFIRMED_UNDER_LIMIT"}}', True),
+    ({"quick_sell": {"identity_basis": "FOUNDER_CONFIRMED"}}, False),
+    ({"quick_sell": {"identity_basis": None}}, False),
+    ({}, False), (None, False), ("not json", False),
+])
+def test_seller_only_identity_reads_the_last_quick_sell_basis(source, expected):
+    from app.quick_sell import seller_only_identity
+    assert seller_only_identity(source) is expected
+
+
+# --- re-pricing a live seller-confirmed card ---------------------------------
+
+SELLER_ACCESS = {"owner_type": "CONSIGNOR", "access_role": "OWNER"}
+FOUNDER_ACCESS = {"owner_type": "FOUNDER", "access_role": "PLATFORM_ADMIN"}
+SELLER_ONLY = {"quick_sell": {"identity_basis": "SELLER_CONFIRMED_UNDER_LIMIT"}}
+
+
+@pytest.mark.parametrize("item, access, price, expected", [
+    ({"status": "APPROVED", "source_record": SELLER_ONLY}, SELLER_ACCESS, 5_000, True),
+    ({"status": "APPROVED", "source_record": '{"quick_sell": {"identity_basis": "SELLER_CONFIRMED_UNDER_LIMIT"}}'},
+     SELLER_ACCESS, 30_000, True),
+    ({"status": "APPROVED", "source_record": SELLER_ONLY}, SELLER_ACCESS, 4_999, False),
+    ({"status": "APPROVED", "source_record": SELLER_ONLY}, FOUNDER_ACCESS, 30_000, False),
+    ({"status": "APPROVED", "source_record": {"quick_sell": {"identity_basis": None}}}, SELLER_ACCESS, 30_000, False),
+    ({"status": "APPROVED", "source_record": None}, SELLER_ACCESS, 30_000, False),
+    ({"status": "DRAFT", "source_record": SELLER_ONLY}, SELLER_ACCESS, 30_000, False),
+    ({"status": "APPROVED", "source_record": SELLER_ONLY}, SELLER_ACCESS, None, False),
+])
+def test_live_seller_confirmed_card_cannot_be_repriced_to_50_or_more(item, access, price, expected):
+    from app.owner_inventory import seller_confirmed_price_over_limit
+    assert seller_confirmed_price_over_limit(item, access, price) is expected
+
+
+def test_price_limit_constants_stay_in_step():
+    from app import owner_inventory, quick_sell
+    assert owner_inventory.SELLER_CONFIRMATION_LIMIT_MINOR == quick_sell.SELLER_CONFIRMATION_LIMIT_MINOR
+    assert owner_inventory.SELLER_BASIS_UNDER_LIMIT == quick_sell.SELLER_BASIS_UNDER_LIMIT
