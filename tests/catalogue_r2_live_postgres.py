@@ -184,7 +184,7 @@ async def check(db):
             for field in ('created_by_user_id','acquisition_cost_minor','store_price_minor','owned_quantity','private_notes','attributes','evidence'):
                 assert ('"'+field+'"').encode() not in raw
         assert (await live.publish(Pool(),ACTOR_A,storage=storage))['status']=='CURRENT'
-        cases=[{},dict(q='Alpha'),dict(q="' % _"),dict(q='BT1-001'),dict(q='001/100'),
+        cases=[{},dict(q='Alpha'),dict(q="' % _"),dict(q='BT1-001'),dict(q='001/100'),dict(q='001'),dict(q='Alpha fixture'),
             dict(owned='owned'),dict(owned='not_owned'),dict(product_type='SEALED'),dict(product_type='COMIC'),
             dict(system_code='COMICS'),dict(system_code='MANGA'),dict(language='Japanese'),
             dict(keys=[]),dict(keys=['c:30000000-0000-0000-0000-000000000020']),
@@ -205,6 +205,18 @@ async def check(db):
                         # whole-population value sort and live canonical values.
                         from app.catalogue_browser import SOURCE_CTE
                         if sort in ('value_desc','value_asc') and query.startswith(SOURCE_CTE):
+                            actual=[dict(r) for r in await live.fetch_snapshot(db,query,args,snapshot)]
+                            assert original==actual,(actor,options,sort,original,actual)
+                        # Plan 17 WP-A: a name search bounded inside the reference
+                        # CTE returns exactly the same page as the unbounded query,
+                        # and a plain printed number is an indexed number lookup.
+                        if options.get('q') in ('Alpha','Alpha fixture',"' % _"):
+                            bounded,bounded_args=product_query(owner_id=owner,sort=sort,limit=3,offset=0,
+                                bound_reference_text=True,**options)
+                            assert live.TEXT_REFERENCE_FILTER in bounded
+                            assert original==[dict(r) for r in await db.fetch(bounded,*bounded_args)],(actor,options,sort)
+                        if options.get('q') in ('001/100','001'):
+                            assert live.COLLECTOR_NUMBER_FILTER in query
                             actual=[dict(r) for r in await live.fetch_snapshot(db,query,args,snapshot)]
                             assert original==actual,(actor,options,sort,original,actual)
                         # A collector-number search keeps its indexed live SQL.
