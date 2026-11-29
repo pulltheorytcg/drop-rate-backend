@@ -32,7 +32,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .access_control import current_access_context, require_platform_admin
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
-from .posting_rules import ASSUMED_DELIVERY_DAYS, may_assume_delivered
+from .posting_rules import ASSUMED_DELIVERY_DAYS, CARRIER_PROBLEM_STATUSES, may_assume_delivered
+from .shopify_pipeline import flag_order_for_founder
 from .settings import get_settings
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
 from .shopify_shipping_labels import canonical_shopify_line_gid, canonical_shopify_order_gid
@@ -43,6 +44,7 @@ router = APIRouter(prefix="/api/v1/fulfilment", tags=["seller-fulfilment"])
 admin_router = APIRouter(prefix="/api/v1/fulfilment/admin", tags=["founder-fulfilment"])
 
 TRACKING_RE = re.compile(r"^[A-Za-z0-9 -]{6,40}$")
+EVENT_STATUS_RE = re.compile(r"^[A-Z_]{2,40}$")
 CANCELLED_DISPLAY = {"CANCELED", "LABEL_VOIDED", "FAILURE"}
 
 ORDER_FULFILMENTS_QUERY = """
@@ -53,8 +55,10 @@ query DropRateOrderLineFulfilments($id: ID!) {
       id
       createdAt
       deliveredAt
+      estimatedDeliveryAt
       displayStatus
       trackingInfo(first: 3) { company number url }
+      events(first: 50) { nodes { id status happenedAt } }
       fulfillmentLineItems(first: 50) { nodes { lineItem { id } } }
     }
   }
@@ -138,6 +142,15 @@ def line_fulfilment(order: Any, line_gid: str) -> dict[str, Any] | None:
         "carrier": (str(tracking.get("company") or "").strip() or None),
         "delivered_at": _parse_time(latest.get("deliveredAt")),
         "display_status": latest.get("displayStatus"),
+        "created_at": _parse_time(latest.get("createdAt")),
+        "estimated_delivery_at": _parse_time(latest.get("estimatedDeliveryAt")),
+        # Status + time only: event street/town/postcode are never read or stored.
+        "events": [
+            {"gid": str(e.get("id")), "status": str(e.get("status")), "happened_at": _parse_time(e.get("happenedAt"))}
+            for e in ((latest.get("events") or {}).get("nodes") or [])
+            if isinstance(e, dict) and str(e.get("id") or "").startswith("gid://shopify/FulfillmentEvent/")
+            and EVENT_STATUS_RE.fullmatch(str(e.get("status") or "")) and _parse_time(e.get("happenedAt"))
+        ],
     }
 
 
@@ -329,6 +342,52 @@ async def founder_delivered(order_item_id: UUID, payload: DeliveredRequest, requ
     return jsonable_encoder({"state": "DELIVERED", "fulfilment": row})
 
 
+async def record_tracking(pool: Any, actor_user_id: UUID, request_id: str, item: Any,
+                          remote: dict[str, Any]) -> int:
+    """Store new carrier events and the latest status; alert the founder on a carrier problem.
+
+    Returns 1 when anything new was recorded. Idempotent: events are unique by
+    Shopify id, and the status row only changes when the status changes.
+    """
+
+    status = remote.get("display_status")
+    if not (isinstance(status, str) and EVENT_STATUS_RE.fullmatch(status)):
+        status = None
+    events = remote.get("events") or []
+    latest_at = max((e["happened_at"] for e in events), default=None)
+    changed = 0
+    async with user_connection(pool, actor_user_id, request_id) as connection:
+        await require_platform_admin(connection)
+        for event in events:
+            inserted = await connection.fetchval(
+                """insert into tcg.order_item_tracking_events(order_item_id,owner_id,shopify_event_gid,status,happened_at)
+                   values($1,$2,$3,$4,$5) on conflict (shopify_event_gid) do nothing returning 1""",
+                item["order_item_id"], item["owner_id"], event["gid"], event["status"], event["happened_at"])
+            changed |= bool(inserted)
+        if status and status != item.get("carrier_status"):
+            await connection.execute(
+                """update tcg.order_item_fulfilments
+                   set carrier_status=$2,carrier_status_at=coalesce($3,now()),
+                       estimated_delivery_at=coalesce($4,estimated_delivery_at),
+                       version=version+1,updated_at=now()
+                   where order_item_id=$1""",
+                item["order_item_id"], status, latest_at, remote.get("estimated_delivery_at"))
+            changed = 1
+            if status in CARRIER_PROBLEM_STATUSES:
+                await flag_order_for_founder(
+                    connection,
+                    code="DELIVERY_PROBLEM",
+                    order_reference=str(item["shopify_order_id"]),
+                    dedupe_suffix=f"{item['order_item_id']}:{status}",
+                    title=f"Delivery problem: {status.replace('_', ' ').lower()}",
+                    detail="The carrier reported a problem delivering this card. Its money is not released "
+                           "and no payout is made until it is delivered.",
+                    recommended_action="Check the tracking and contact the buyer or seller if needed.",
+                    metadata={"order_item_id": str(item["order_item_id"]), "carrier_status": status},
+                )
+    return int(bool(changed))
+
+
 async def refresh_carrier_deliveries(pool: Any, actor_user_id: UUID, request_id: str, *, limit: int = 50,
                                      client: ShopifyAdminClient | None = None) -> dict[str, int]:
     """Read Shopify for posted, undelivered cards and record carrier-confirmed delivery.
@@ -340,13 +399,14 @@ async def refresh_carrier_deliveries(pool: Any, actor_user_id: UUID, request_id:
     async with user_connection(pool, actor_user_id, request_id) as connection:
         await require_platform_admin(connection)
         pending = await connection.fetch(
-            """select f.order_item_id,f.posted_at,sol.shopify_order_id,sol.shopify_line_item_id
+            """select f.order_item_id,f.owner_id,f.posted_at,f.carrier_status,
+                      sol.shopify_order_id,sol.shopify_line_item_id
                from tcg.order_item_fulfilments f
                join tcg.shopify_order_item_links sol on sol.order_item_id=f.order_item_id
                where f.delivered_at is null
                order by f.posted_at limit $1""", limit)
     client = client or _client()
-    counts = {"checked": 0, "delivered": 0, "assumed": 0, "unavailable": 0}
+    counts = {"checked": 0, "delivered": 0, "assumed": 0, "unavailable": 0, "status_updates": 0}
     if client is None:
         counts["unavailable"] = len(pending)
         return counts
@@ -359,6 +419,8 @@ async def refresh_carrier_deliveries(pool: Any, actor_user_id: UUID, request_id:
             counts["unavailable"] += 1
             continue
         status = (remote or {}).get("display_status")
+        if remote is not None:
+            counts["status_updates"] += await record_tracking(pool, actor_user_id, request_id, item, remote)
         if status == "DELIVERED" and (remote or {}).get("delivered_at") is not None:
             delivered_at, source, reason, key = remote["delivered_at"], "CARRIER", "", "delivered"
         elif may_assume_delivered(item["posted_at"], now, status):
@@ -385,12 +447,76 @@ async def founder_refresh_deliveries(request: Request,
     return await refresh_carrier_deliveries(request.app.state.db_pool, user.user_id, request.state.request_id)
 
 
-DELIVERY_REFRESH_SECONDS = 3600
+AWAITING_POSTING_SQL = """
+select oi.id as order_item_id, oi.owner_id, o.placed_at,
+       sol.shopify_order_id, sol.shopify_line_item_id,
+       coalesce(i.source_record->'quick_sell'->>'who_posts','SELF') as who_posts
+from tcg.order_items oi
+join tcg.orders o on o.id=oi.order_id and o.source='SHOPIFY' and o.status='PAID'
+join tcg.inventory_items i on i.id=oi.inventory_id and i.owner_id=oi.owner_id and i.status='SOLD'
+join tcg.shopify_order_item_links sol
+  on sol.order_item_id=oi.id and sol.owner_id=oi.owner_id and sol.shopify_order_id=o.source_reference
+left join tcg.order_item_fulfilments f on f.order_item_id=oi.id
+where f.order_item_id is null and o.placed_at > now() - interval '60 days'
+order by o.placed_at, oi.id
+limit $1
+"""
+
+
+async def detect_posted_from_shopify(pool: Any, actor_user_id: UUID, request_id: str, *, limit: int = 50,
+                                     client: ShopifyAdminClient | None = None) -> dict[str, int]:
+    """Record "posted" automatically once Shopify has a label / fulfilment for the line.
+
+    Owner decision 29 Nov 2026: when a label is produced, the tracking is
+    applied with no one typing it. Buying a Shopify Shipping label (or any
+    fulfilment) for the exact order line is the signal. Reads only; one row
+    per order item (``on conflict do nothing``), written as the system admin.
+    """
+
+    async with user_connection(pool, actor_user_id, request_id) as connection:
+        await require_platform_admin(connection)
+        waiting = await connection.fetch(AWAITING_POSTING_SQL, limit)
+    counts = {"waiting": len(waiting), "posted": 0, "unavailable": 0}
+    client = client or _client()
+    if client is None:
+        counts["unavailable"] = len(waiting)
+        return counts
+    now = datetime.now(timezone.utc)
+    for item in waiting:
+        read_ok, remote = await read_line_fulfilment(
+            item["shopify_order_id"], item["shopify_line_item_id"], client)
+        if not read_ok:
+            counts["unavailable"] += 1
+            continue
+        if remote is None:
+            continue
+        posted_at = remote.get("created_at") or now
+        posted_at = min(max(posted_at, item["placed_at"]), now)
+        async with user_connection(pool, actor_user_id, request_id) as connection:
+            await require_platform_admin(connection)
+            row = await connection.fetchrow(
+                """insert into tcg.order_item_fulfilments(order_item_id,owner_id,who_posted,carrier,tracking_number,
+                     tracking_url,tracking_source,shopify_fulfillment_gid,posted_at,created_by_user_id)
+                   values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+                   on conflict (order_item_id) do nothing
+                   returning order_item_id""",
+                item["order_item_id"], item["owner_id"],
+                "DROP_RATE" if item["who_posts"] == "DROP_RATE" else "SELF",
+                remote.get("carrier"), remote.get("tracking_number"), remote.get("tracking_url"),
+                "SHOPIFY" if remote.get("tracking_number") else None,
+                remote.get("shopify_fulfillment_gid"), posted_at, actor_user_id,
+            )
+        if row is not None:
+            counts["posted"] += 1
+    return counts
+
+
+DELIVERY_REFRESH_SECONDS = 900
 DELIVERY_REFRESH_FIRST_DELAY_SECONDS = 300
 
 
 async def run_delivery_refresh_loop(pool: Any, actor_user_id: str) -> None:
-    """Hourly: record carrier-confirmed delivery from Shopify (reads only).
+    """Every 15 minutes: pick up new labels (posted + tracking), then carrier delivery (reads only).
 
     Runs as the configured system admin. Any failure is logged and retried
     next hour; it never stops the other background jobs.
@@ -402,10 +528,20 @@ async def run_delivery_refresh_loop(pool: Any, actor_user_id: str) -> None:
     await asyncio.sleep(DELIVERY_REFRESH_FIRST_DELAY_SECONDS)
     while True:
         try:
+            detected = await detect_posted_from_shopify(pool, UUID(str(actor_user_id)), f"posting-detect:{uuid4()}")
+            if detected["posted"]:
+                log.info("POSTING_DETECTED waiting=%s posted=%s unavailable=%s",
+                         detected["waiting"], detected["posted"], detected["unavailable"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - background loop must keep running
+            log.error("POSTING_DETECT_FAILED type=%s", type(exc).__name__)
+        try:
             counts = await refresh_carrier_deliveries(pool, UUID(str(actor_user_id)), f"delivery-refresh:{uuid4()}")
             if counts["checked"]:
-                log.info("DELIVERY_REFRESH checked=%s delivered=%s assumed=%s unavailable=%s",
-                         counts["checked"], counts["delivered"], counts["assumed"], counts["unavailable"])
+                log.info("DELIVERY_REFRESH checked=%s status_updates=%s delivered=%s assumed=%s unavailable=%s",
+                         counts["checked"], counts["status_updates"], counts["delivered"], counts["assumed"],
+                         counts["unavailable"])
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - background loop must keep running

@@ -252,8 +252,16 @@ async def test_delivery_refresh_records_carrier_delivery_and_assumes_only_after_
     monkeypatch.setattr(op, "require_platform_admin", require_admin)
     monkeypatch.setattr(op, "read_line_fulfilment", read)
     monkeypatch.setattr(op, "record_delivered", delivered)
+    tracked = []
+
+    async def record_tracking(pool, actor, request_id, item, remote):
+        tracked.append(item["shopify_order_id"])
+        return 1
+
+    monkeypatch.setattr(op, "record_tracking", record_tracking)
     counts = await op.refresh_carrier_deliveries(object(), USER, "req-1", client=object())
-    assert counts == {"checked": 8, "delivered": 1, "assumed": 2, "unavailable": 1}
+    assert counts == {"checked": 8, "delivered": 1, "assumed": 2, "unavailable": 1, "status_updates": 6}
+    assert sorted(tracked) == ["8200", "8201", "8203", "8205", "8206", "8207"]  # every readable remote
     by_item = {r[0]: r for r in recorded}
     assert by_item[items[0]["order_item_id"]][1:] == (carrier_day, "CARRIER", "")
     for index in (4, 5):
@@ -280,7 +288,7 @@ async def test_delivery_refresh_without_shopify_config_reads_nothing(monkeypatch
     monkeypatch.setattr(op, "require_platform_admin", require_admin)
     monkeypatch.setattr(op, "_client", lambda: None)
     assert await op.refresh_carrier_deliveries(object(), USER, "req-1") == {
-        "checked": 0, "delivered": 0, "assumed": 0, "unavailable": 1}
+        "checked": 0, "delivered": 0, "assumed": 0, "unavailable": 1, "status_updates": 0}
 
 
 class _FakeShopify:
@@ -303,3 +311,139 @@ async def test_read_line_fulfilment_reports_outages_separately_from_no_update():
         True, None)
 
 
+
+
+@pytest.mark.asyncio
+async def test_label_bought_in_shopify_records_posted_with_tracking_automatically(monkeypatch):
+    placed = datetime.now(timezone.utc) - timedelta(days=1)
+    label_time = placed + timedelta(hours=3)
+    waiting = [
+        {"order_item_id": uuid4(), "owner_id": OWNER, "placed_at": placed, "shopify_order_id": "8301",
+         "shopify_line_item_id": "1", "who_posts": "SELF"},          # label bought -> posted with tracking
+        {"order_item_id": uuid4(), "owner_id": OWNER, "placed_at": placed, "shopify_order_id": "8302",
+         "shopify_line_item_id": "1", "who_posts": "SELF"},          # no label yet
+        {"order_item_id": uuid4(), "owner_id": OWNER, "placed_at": placed, "shopify_order_id": "8303",
+         "shopify_line_item_id": "1", "who_posts": "SELF"},          # Shopify unreachable
+        {"order_item_id": uuid4(), "owner_id": OWNER, "placed_at": placed, "shopify_order_id": "8304",
+         "shopify_line_item_id": "1", "who_posts": "DROP_RATE"},     # Drop Rate posts; label time before sale
+    ]
+    reads = {
+        "8301": (True, {"tracking_number": "AB123456789GB", "carrier": "Royal Mail",
+                        "tracking_url": "https://track.example/AB", "shopify_fulfillment_gid": "gid://shopify/Fulfillment/9",
+                        "created_at": label_time, "display_status": "LABEL_PURCHASED"}),
+        "8302": (True, None),
+        "8303": (False, None),
+        "8304": (True, {"tracking_number": None, "carrier": None, "tracking_url": None,
+                        "shopify_fulfillment_gid": "gid://shopify/Fulfillment/10",
+                        "created_at": placed - timedelta(days=2), "display_status": "FULFILLED"}),
+    }
+    inserted, already = [], set()
+
+    class Connection:
+        async def fetch(self, sql, *args):
+            assert sql == op.AWAITING_POSTING_SQL
+            return waiting
+
+        async def fetchrow(self, sql, *args):
+            assert sql.lstrip().startswith("insert into tcg.order_item_fulfilments") and "on conflict" in sql
+            if args[0] in already:
+                return None
+            already.add(args[0])
+            inserted.append(args)
+            return {"order_item_id": args[0]}
+
+    @asynccontextmanager
+    async def connection(pool, user_id, request_id):
+        yield Connection()
+
+    async def require_admin(conn):
+        return None
+
+    async def read(order_reference, line_reference, client=None):
+        return reads[order_reference]
+
+    monkeypatch.setattr(op, "user_connection", connection)
+    monkeypatch.setattr(op, "require_platform_admin", require_admin)
+    monkeypatch.setattr(op, "read_line_fulfilment", read)
+    counts = await op.detect_posted_from_shopify(object(), USER, "req-1", client=object())
+    assert counts == {"waiting": 4, "posted": 2, "unavailable": 1}
+    first, drop_rate = inserted
+    assert first[0] == waiting[0]["order_item_id"] and first[2] == "SELF"
+    assert first[3:8] == ("Royal Mail", "AB123456789GB", "https://track.example/AB", "SHOPIFY",
+                          "gid://shopify/Fulfillment/9")
+    assert first[8] == label_time and first[9] == USER
+    assert drop_rate[2] == "DROP_RATE" and drop_rate[4] is None and drop_rate[6] is None  # no tracking source
+    assert drop_rate[8] == placed  # never before the sale
+    # A second pass writes nothing twice.
+    again = await op.detect_posted_from_shopify(object(), USER, "req-1", client=object())
+    assert again["posted"] == 0
+
+
+def test_awaiting_posting_only_considers_recent_paid_sold_unposted_lines():
+    sql = " ".join(op.AWAITING_POSTING_SQL.split())
+    assert "o.status='PAID'" in sql and "i.status='SOLD'" in sql
+    assert "f.order_item_id is null" in sql and "sol.shopify_order_id=o.source_reference" in sql
+    assert "interval '60 days'" in sql
+
+
+@pytest.mark.asyncio
+async def test_record_tracking_stores_new_events_status_and_alerts_on_problems(monkeypatch):
+    item = {"order_item_id": uuid4(), "owner_id": OWNER, "shopify_order_id": "8400", "carrier_status": "IN_TRANSIT"}
+    t1, t2 = datetime(2026, 12, 1, 9, tzinfo=timezone.utc), datetime(2026, 12, 2, 9, tzinfo=timezone.utc)
+    remote = {"display_status": "ATTEMPTED_DELIVERY", "estimated_delivery_at": t2,
+              "events": [{"gid": "gid://shopify/FulfillmentEvent/1", "status": "IN_TRANSIT", "happened_at": t1},
+                         {"gid": "gid://shopify/FulfillmentEvent/2", "status": "ATTEMPTED_DELIVERY", "happened_at": t2}]}
+    stored, updates, alerts = set(), [], []
+
+    class Connection:
+        async def fetchval(self, sql, *args):
+            assert "insert into tcg.order_item_tracking_events" in sql and "on conflict" in sql
+            if args[2] in stored:
+                return None
+            stored.add(args[2])
+            return 1
+
+        async def execute(self, sql, *args):
+            assert "update tcg.order_item_fulfilments" in sql
+            updates.append(args)
+
+    @asynccontextmanager
+    async def connection(pool, user_id, request_id):
+        yield Connection()
+
+    async def require_admin(conn):
+        return None
+
+    async def flag(conn, **kwargs):
+        alerts.append(kwargs)
+
+    monkeypatch.setattr(op, "user_connection", connection)
+    monkeypatch.setattr(op, "require_platform_admin", require_admin)
+    monkeypatch.setattr(op, "flag_order_for_founder", flag)
+    assert await op.record_tracking(object(), USER, "r", item, remote) == 1
+    assert stored == {"gid://shopify/FulfillmentEvent/1", "gid://shopify/FulfillmentEvent/2"}
+    assert updates == [(item["order_item_id"], "ATTEMPTED_DELIVERY", t2, t2)]
+    assert alerts[0]["code"] == "DELIVERY_PROBLEM" and alerts[0]["order_reference"] == "8400"
+    assert alerts[0]["dedupe_suffix"] == f"{item['order_item_id']}:ATTEMPTED_DELIVERY"
+    # Same remote again with the status already stored: nothing new, no second alert.
+    item["carrier_status"] = "ATTEMPTED_DELIVERY"
+    assert await op.record_tracking(object(), USER, "r", item, remote) == 0
+    assert len(updates) == 1 and len(alerts) == 1
+
+
+def test_line_fulfilment_keeps_event_status_and_time_but_never_location():
+    order = {"fulfillments": [{
+        "id": "gid://shopify/Fulfillment/1", "createdAt": "2026-12-01T08:00:00Z", "displayStatus": "IN_TRANSIT",
+        "estimatedDeliveryAt": "2026-12-03T12:00:00Z", "trackingInfo": [],
+        "fulfillmentLineItems": {"nodes": [{"lineItem": {"id": LINE}}]},
+        "events": {"nodes": [
+            {"id": "gid://shopify/FulfillmentEvent/5", "status": "IN_TRANSIT", "happenedAt": "2026-12-01T10:00:00Z",
+             "address1": "1 Buyer Street", "zip": "AB1 2CD", "city": "Town"},
+            {"id": "bad", "status": "IN_TRANSIT", "happenedAt": "2026-12-01T10:00:00Z"},
+            {"id": "gid://shopify/FulfillmentEvent/6", "status": "lower case", "happenedAt": "2026-12-01T10:00:00Z"},
+        ]}}]}
+    result = op.line_fulfilment(order, LINE)
+    assert result["estimated_delivery_at"] == datetime(2026, 12, 3, 12, tzinfo=timezone.utc)
+    assert result["events"] == [{"gid": "gid://shopify/FulfillmentEvent/5", "status": "IN_TRANSIT",
+                                 "happened_at": datetime(2026, 12, 1, 10, tzinfo=timezone.utc)}]
+    assert "Buyer Street" not in str(result) and "AB1" not in str(result)

@@ -26,6 +26,7 @@ import asyncpg
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / "tests" / "fixtures" / "shopify_order_schema.sql"
 MIGRATION = ROOT / "database" / "migrations" / "20261129100000_order_item_fulfilments.sql"
+TRACKING_MIGRATION = ROOT / "database" / "migrations" / "20261129120000_order_item_tracking_events.sql"
 
 ROLES_AND_OWNER_RLS = """
 do $$ begin
@@ -74,6 +75,7 @@ async def main():
             await db.execute(SCHEMA.read_text(encoding="utf-8"))
         await db.execute(ROLES_AND_OWNER_RLS)
         await db.execute(MIGRATION.read_text(encoding="utf-8"))
+        await db.execute(TRACKING_MIGRATION.read_text(encoding="utf-8"))
 
         admin, user_a, user_b = uuid4(), uuid4(), uuid4()
         founder, seller_a, seller_b = uuid4(), uuid4(), uuid4()
@@ -154,6 +156,22 @@ async def main():
             await expect(api.execute(
                 "update tcg.order_item_fulfilments set delivered_at=now()+interval '1 hour' where order_item_id=$1",
                 item_a), "55000")  # delivery is set once
+
+            # Tracking timeline: only Drop Rate records it; sellers read their own.
+            event = """insert into tcg.order_item_tracking_events(order_item_id,owner_id,shopify_event_gid,status,happened_at)
+                       values($1,$2,$3,'IN_TRANSIT',now())"""
+            await api.execute(event, item_a, seller_a, "gid://shopify/FulfillmentEvent/1")
+            await api.execute("update tcg.order_item_fulfilments set carrier_status='IN_TRANSIT',carrier_status_at=now() "
+                              "where order_item_id=$1", item_a)
+            await as_user(user_a)
+            await expect(api.execute(event, item_a, seller_a, "gid://shopify/FulfillmentEvent/2"), "42501")
+            await expect(api.execute("update tcg.order_item_fulfilments set carrier_status='DELIVERED' "
+                                     "where order_item_id=$1", item_a), "42501")
+            assert await api.fetchval("select count(*) from tcg.order_item_tracking_events") == 1
+            await expect(api.execute("delete from tcg.order_item_tracking_events"), "42501")
+            await as_user(user_b)
+            assert await api.fetchval("select count(*) from tcg.order_item_tracking_events") == 0
+            await as_user(admin)
 
             # Every change audited with the acting user.
             actors = {r["actor"] for r in await db.fetch(
