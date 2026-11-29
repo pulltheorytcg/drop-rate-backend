@@ -1,4 +1,10 @@
-/* One tab-scoped session for the two existing hubs. Authorization stays in /access/me. */
+/* One session for the two existing hubs. Authorization stays in /access/me.
+
+   Plan 17 WP-E, owner decision 29 Nov 2026 ("Yes, stay signed in"): the tab's
+   session is also kept on the device, so an iPhone Safari reload (which can
+   drop the tab's own storage) does not send the person back to sign-in. The
+   device copy is removed on sign-out, ignored after 30 days, and only ever
+   handed to the same origin; the server still checks the role on every open. */
 (function () {
   "use strict";
   const key = "drop_rate_hub_session";
@@ -10,6 +16,35 @@
   ]);
   function removeLegacy() {
     legacyKeys.forEach(legacy => sessionStorage.removeItem(legacy));
+  }
+  const deviceKey = "drop_rate_hub_session_device";
+  const DEVICE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+  function readDevice() {
+    try {
+      const stored = JSON.parse(localStorage.getItem(deviceKey));
+      const session = stored?.session;
+      if (!session?.access_token || !session.refresh_token
+          || !(Date.now() - Number(stored.saved_at || 0) <= DEVICE_MAX_AGE_MS)) {
+        localStorage.removeItem(deviceKey);
+        return null;
+      }
+      return session;
+    } catch (_) { return null; }
+  }
+  function writeDevice(session) {
+    // Storage can be unavailable (private mode, full): the tab session still works.
+    try {
+      if (session?.access_token && session.refresh_token) {
+        localStorage.setItem(deviceKey, JSON.stringify({saved_at: Date.now(), session}));
+      }
+    } catch (_) { /* tab-only session */ }
+  }
+  function clearDevice(userId) {
+    try {
+      const device = readDevice();
+      // Signing out of one account never removes another account's device copy.
+      if (!device || !userId || !device.user?.id || device.user.id === userId) localStorage.removeItem(deviceKey);
+    } catch (_) { /* nothing stored */ }
   }
   window.PullTheoryHubSession = Object.freeze({
     showFailure(message) {
@@ -64,12 +99,27 @@
           }
         }
         removeLegacy();
+        if (!session?.access_token) {
+          // The tab lost its storage (Safari reload) but this device is still signed in.
+          const device = readDevice();
+          if (device) {
+            session = device;
+            sessionStorage.setItem(key, JSON.stringify(session));
+          }
+        }
         return session;
       } catch (_) {
         sessionStorage.removeItem(key);
         removeLegacy();
-        return null;
+        return readDevice();
       }
+    },
+    /* After a "refresh token already used" answer: another tab (or the page
+       before a reload) may already hold the newer session for this account. */
+    recover(current) {
+      const device = readDevice();
+      return device?.user?.id && device.user.id === current?.user?.id
+        && device.refresh_token !== current?.refresh_token ? device : null;
     },
     save(session) {
       let previous;
@@ -81,10 +131,14 @@
       }
       removeLegacy();
       sessionStorage.setItem(key, JSON.stringify(session));
+      writeDevice(session);
     },
     clear() {
       sessionEpoch++;
       refreshPromise = null;
+      let signedIn;
+      try { signedIn = JSON.parse(sessionStorage.getItem(key)); } catch (_) { signedIn = null; }
+      clearDevice(signedIn?.user?.id);
       sessionStorage.removeItem(key);
       removeLegacy();
       window.dispatchEvent(new Event("hub-session-cleared"));
