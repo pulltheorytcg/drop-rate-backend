@@ -592,9 +592,14 @@ function ownerSharedScanner() {
         role: "seller", session: () => state.session,
         // Scanner owns account-bound refresh; do not retry a stale request using a new login.
         request: (path, options) => apiRequest(path, options, false),
-        refreshSession: token => authRequest("/token?grant_type=refresh_token", {
-          method: "POST", body: JSON.stringify({refresh_token: token}),
-        }),
+        // Plan 17 WP-E: one refresh at a time for the whole page. A second
+        // refresh of the same token (scanner + portal) revokes the session.
+        refreshSession: async token => {
+          const refreshed = await window.PullTheoryHubSession.refresh(() => authRequest("/token?grant_type=refresh_token", {
+            method: "POST", body: JSON.stringify({refresh_token: token}),
+          }));
+          return refreshed?.access_token ? refreshed : state.session;
+        },
         saveSession: session => saveSession(session),
         afterSave: () => Promise.all([loadOwnerOverview(), loadOwnerInventory()]),
         viewInventory: () => activateOwnerView("inventory"),

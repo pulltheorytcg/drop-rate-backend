@@ -27,6 +27,18 @@ window.DropRateScanner = (() => {
     return "";
   };
 
+  /* Plan 17 WP-E: "Add to collection" used to wait on each photo upload (a
+     minute or more through Shopify) before saying anything. Saving the item
+     and uploading its photo are now separate, each with its own time limit. */
+  const SAVE_TIMEOUT_MS = 25000, PHOTO_TIMEOUT_MS = 90000;
+  const SAVE_SLOW = "Saving took too long. Retry: your details are locked, so nothing is added twice.";
+  const PHOTO_SLOW = "The photo upload took too long. Retry the photo; the item is already saved.";
+  const timeoutSignal = ms => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    return {signal: controller.signal, done: () => clearTimeout(timer)};
+  };
+
   const button = (label, action, className = "dr-scan-text-button") => {
     const element = node("button", className, label);
     element.type = "button";
@@ -1200,7 +1212,13 @@ window.DropRateScanner = (() => {
     async saveScanPhoto(item, epoch = this.epoch) {
       const draft = this.scanPhoto(item);
       if (!draft || !window.DropRateScanPhotos) return;
-      const result = await window.DropRateScanPhotos.attach({request: this.request.bind(this),
+      const limited = async (path, options = {}) => {
+        const limit = timeoutSignal(PHOTO_TIMEOUT_MS);
+        try { return await this.request(path, {...options, signal: limit.signal}); }
+        catch (error) { throw error.name === "AbortError" && this.active(epoch) ? new Error(PHOTO_SLOW) : error; }
+        finally { limit.done(); }
+      };
+      const result = await window.DropRateScanPhotos.attach({request: limited,
         inventory: item.requests?.[0]?.result?.inventory, drafts: [draft], active: () => this.active(epoch)});
       if (!this.active(epoch)) return;
       item.photoPending = !result.complete;
@@ -1209,7 +1227,7 @@ window.DropRateScanner = (() => {
     }
 
     async retryScanPhoto(item) {
-      if (this.saving || !this.active() || item.status !== "added" || !item.photoPending) return;
+      if (this.saving || !this.active() || item.status !== "added" || !item.photoPending || item.photoUploading) return;
       const epoch = this.epoch; this.saving = true; this.renderReview();
       try { await this.saveScanPhoto(item, epoch); }
       catch (error) { if (this.active(epoch)) item.photoError = error.message; }
@@ -1301,7 +1319,8 @@ window.DropRateScanner = (() => {
         edit.disabled = !this.editable(item); copy.append(edit);
         copy.append(this.removeControl(item));
         if (item.status === "added") copy.append(node("span", "dr-scan-added", "Added to collection"));
-        if (item.photoPending) {
+        if (item.photoUploading) copy.append(node("p", "dr-scan-photo-note", "Photo uploading… you can keep going."));
+        else if (item.photoPending) {
           copy.append(node("p", "dr-scan-item-error", "Item added. " + (item.photoError || "Its photo still needs saving.")));
           const retryPhoto = button("Retry photo", () => this.retryScanPhoto(item));
           retryPhoto.disabled = this.saving; copy.append(retryPhoto);
@@ -1815,18 +1834,19 @@ window.DropRateScanner = (() => {
       const epoch = this.epoch;
       const message = this.find(".dr-scan-save-message");
       let added = 0, failed = 0;
+      const withPhotos = [];
       for (const item of targets) {
         if (!this.active(epoch)) return;
         if (item.status === "added") continue;
         try {
           message.textContent = "Adding " + name(item) + "…";
           if (!item.feedbackSaved) {
-            await this.request("/api/v1/recognition/runs/" + item.run.id + "/feedback", {method: "POST", body: item.feedback});
+            await this.saveRequest("/api/v1/recognition/runs/" + item.run.id + "/feedback", {method: "POST", body: item.feedback});
             item.feedbackSaved = true;
           }
           for (const pending of item.requests) {
             if (pending.result) continue;
-            const data = await this.request(graded(item) ? (this.options.role === "seller" ? "/api/v1/owner/graded-certificate-intake" : "/api/v1/inventory/graded-intake")
+            const data = await this.saveRequest(graded(item) ? (this.options.role === "seller" ? "/api/v1/owner/graded-certificate-intake" : "/api/v1/inventory/graded-intake")
               : this.options.role === "seller" ? "/api/v1/owner/recognition-intake" : "/api/v1/inventory/intake", {
               method: "POST", headers: {"Idempotency-Key": pending.key}, body: pending.body,
             });
@@ -1836,14 +1856,11 @@ window.DropRateScanner = (() => {
             if (graded(item)) item.savedGradedValue = data.valuation?.market_value_minor ?? data.inventory.market_value_minor ?? null;
           }
           item.status = "added"; item.error = null;
-          // Inventory has already committed. Photo failures get their own retry
-          // and must never turn this into another inventory-intake request.
-          try { await this.saveScanPhoto(item, epoch); }
-          catch (error) {
-            if (!this.active(epoch)) return;
-            item.photoPending = true; item.photoError = error.message;
-          }
-          if (!item.photoPending) item.photo = null;
+          // Inventory has committed: the item is Added now. Its photo uploads
+          // afterwards in the background with its own status and retry, and
+          // can never turn into another inventory-intake request.
+          if (this.scanPhoto(item) && window.DropRateScanPhotos) { item.photoUploading = true; withPhotos.push(item); }
+          else item.photo = null;
         } catch (error) {
           if (!this.active(epoch)) return;
           item.status = "save-error"; item.error = error.message; failed += 1;
@@ -1854,12 +1871,44 @@ window.DropRateScanner = (() => {
       this.saving = false; this.render();
       message.textContent = failed ? added + " added. Retry the remaining saves; their details are locked to prevent duplicate copies."
         : added + " added to your collection. Listing for sale is a separate action.";
-      const photosPending = this.items.filter(item => item.photoPending).length;
-      if (photosPending) message.textContent += ` ${photosPending} ${photosPending === 1 ? "photo needs" : "photos need"} retrying; the items are already saved.`;
+      if (withPhotos.length) message.textContent += withPhotos.length === 1 ? " Its photo is uploading." : " Their photos are uploading.";
       if (this.items.some(item => !item.requests && !this.ready(item))) message.textContent += " Uncertain matches remain for confirmation.";
       this.status(message.textContent);
+      const photoWork = this.uploadPhotos(withPhotos, epoch);
       try { await this.options.afterSave(); }
       catch (_) { if (this.active(epoch)) message.textContent += " Refresh your collection to see the latest totals."; }
+      await photoWork;
+    }
+
+    /* One save request with a time limit and a plain message when it runs out. */
+    async saveRequest(path, options) {
+      const limit = timeoutSignal(SAVE_TIMEOUT_MS);
+      try { return await this.request(path, {...options, signal: limit.signal}); }
+      catch (error) { throw error.name === "AbortError" && this.active() ? new Error(SAVE_SLOW) : error; }
+      finally { limit.done(); }
+    }
+
+    /* Photos for items that are already saved. Never blocks the Add button. */
+    async uploadPhotos(items, epoch) {
+      for (const item of items) {
+        if (!this.active(epoch)) return;
+        try { await this.saveScanPhoto(item, epoch); }
+        catch (error) {
+          if (!this.active(epoch)) return;
+          item.photoPending = true; item.photoError = error.message;
+        }
+        item.photoUploading = false;
+        if (!item.photoPending) item.photo = null;
+        if (this.active(epoch)) this.render();
+      }
+      if (!items.length || !this.active(epoch)) return;
+      const message = this.find(".dr-scan-save-message");
+      const pending = this.items.filter(item => item.photoPending).length;
+      const note = pending
+        ? `${pending} ${pending === 1 ? "photo needs" : "photos need"} retrying; the items are already saved.`
+        : items.length === 1 ? "Photo saved for review." : "Photos saved for review.";
+      message.textContent = message.textContent.replace(/ (Its photo is|Their photos are) uploading\./, "") + " " + note;
+      this.status(note);
     }
   }
 

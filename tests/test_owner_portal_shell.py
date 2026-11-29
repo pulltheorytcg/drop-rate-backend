@@ -18,7 +18,7 @@ def test_owner_portal_is_served_separately_from_founder_hq() -> None:
     assert '@app.get("/owner", include_in_schema=False)' in main
     assert 'STATIC_DIR / "owner.html"' in main
     assert '<script src="/assets/owner-portal.js?v=accounts-20261129" defer></script>' in html
-    assert '<script src="/assets/owner-recognition.js?v=three-click-20261129" defer></script>' in html
+    assert '<script src="/assets/owner-recognition.js?v=one-refresh-20261129" defer></script>' in html
 
     for founder_script in (
         "dashboard-shell.js",
@@ -320,8 +320,8 @@ def test_scanner_autocapture_rejects_texture_only_card_presence() -> None:
     assert "present: detected?.present === true" in legacy
     assert "batch.absenceFrames >= 3" in legacy
     assert "|| deviation >= 0.18" not in legacy
-    assert 'src="/assets/scanner-flow.js?v=errors-20261129"' in html
-    assert 'src="/assets/owner-recognition.js?v=three-click-20261129"' in html
+    assert 'src="/assets/scanner-flow.js?v=add-20261129"' in html
+    assert 'src="/assets/owner-recognition.js?v=one-refresh-20261129"' in html
 
 
 def test_mobile_batch_scanner_keeps_unresolved_cards_and_supports_search_correction() -> None:
