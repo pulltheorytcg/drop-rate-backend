@@ -1942,6 +1942,15 @@ async function refreshSession() {
       return session.access_token;
     } catch (error) {
       checkSession();
+      // Plan 17 WP-E: this refresh token was already used (another tab, or the
+      // page before a reload). Use the newer session kept for the same account
+      // instead of signing the person out.
+      const newer = window.PullTheoryHubSession.isExpiredRefresh(error)
+        ? window.PullTheoryHubSession.recover?.(previous) : null;
+      if (newer) {
+        saveSession(newer);
+        return newer.access_token;
+      }
       error.refreshSession = previous;
       error.sessionExpired ||= window.PullTheoryHubSession.isExpiredRefresh(error);
       throw error;
