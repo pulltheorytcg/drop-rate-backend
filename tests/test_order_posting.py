@@ -210,20 +210,28 @@ async def test_posted_date_rules(db):
 
 
 @pytest.mark.asyncio
-async def test_delivery_refresh_records_only_carrier_confirmed_deliveries(monkeypatch):
-    items = [{"order_item_id": uuid4(), "shopify_order_id": str(8200 + n), "shopify_line_item_id": str(500 + n)}
-             for n in range(4)]
-    remote = {
-        "8200": {"display_status": "DELIVERED", "delivered_at": datetime(2026, 12, 2, 9, tzinfo=timezone.utc)},
-        "8201": {"display_status": "IN_TRANSIT", "delivered_at": None},
-        "8202": None,  # Shopify unavailable for this order
-        "8203": {"display_status": "DELIVERED", "delivered_at": None},  # no date: never assume
-    }
+async def test_delivery_refresh_records_carrier_delivery_and_assumes_only_after_5_quiet_days(monkeypatch):
+    now = datetime.now(timezone.utc)
+    old, recent = now - timedelta(days=6), now - timedelta(days=2)
+    carrier_day = datetime(2026, 12, 2, 9, tzinfo=timezone.utc)
+    cases = [  # (order ref, posted_at, read_ok, remote)
+        ("8200", recent, True, {"display_status": "DELIVERED", "delivered_at": carrier_day}),
+        ("8201", recent, True, {"display_status": "IN_TRANSIT", "delivered_at": None}),          # too soon
+        ("8202", old, False, None),                                                               # outage: never assume
+        ("8203", recent, True, {"display_status": "DELIVERED", "delivered_at": None}),            # no date, too soon
+        ("8204", old, True, None),                                                                # no fulfilment, 6 days
+        ("8205", old, True, {"display_status": "IN_TRANSIT", "delivered_at": None}),             # quiet 6 days
+        ("8206", old, True, {"display_status": "ATTEMPTED_DELIVERY", "delivered_at": None}),     # carrier problem
+        ("8207", old, True, {"display_status": "NOT_DELIVERED", "delivered_at": None}),          # carrier problem
+    ]
+    items = [{"order_item_id": uuid4(), "posted_at": posted, "shopify_order_id": ref, "shopify_line_item_id": "5"}
+             for ref, posted, _, _ in cases]
+    reads = {ref: (ok, remote) for ref, _, ok, remote in cases}
     recorded, admin_checks = [], []
 
     class Connection:
         async def fetch(self, sql, *args):
-            assert "delivered_at is null" in sql
+            assert "delivered_at is null" in sql and "f.posted_at" in sql
             return items
 
     @asynccontextmanager
@@ -233,8 +241,8 @@ async def test_delivery_refresh_records_only_carrier_confirmed_deliveries(monkey
     async def require_admin(conn):
         admin_checks.append(conn)
 
-    async def line(order_reference, line_reference, client=None):
-        return remote[order_reference]
+    async def read(order_reference, line_reference, client=None):
+        return reads[order_reference]
 
     async def delivered(conn, order_item_id, at, source, reason, user_id):
         recorded.append((order_item_id, at, source, reason))
@@ -242,19 +250,24 @@ async def test_delivery_refresh_records_only_carrier_confirmed_deliveries(monkey
 
     monkeypatch.setattr(op, "user_connection", connection)
     monkeypatch.setattr(op, "require_platform_admin", require_admin)
-    monkeypatch.setattr(op, "shopify_line_fulfilment", line)
+    monkeypatch.setattr(op, "read_line_fulfilment", read)
     monkeypatch.setattr(op, "record_delivered", delivered)
     counts = await op.refresh_carrier_deliveries(object(), USER, "req-1", client=object())
-    assert counts == {"checked": 4, "delivered": 1, "unavailable": 1}
-    assert recorded == [(items[0]["order_item_id"], datetime(2026, 12, 2, 9, tzinfo=timezone.utc), "CARRIER", "")]
-    assert len(admin_checks) == 2  # the listing and the one write both run as an admin
+    assert counts == {"checked": 8, "delivered": 1, "assumed": 2, "unavailable": 1}
+    by_item = {r[0]: r for r in recorded}
+    assert by_item[items[0]["order_item_id"]][1:] == (carrier_day, "CARRIER", "")
+    for index in (4, 5):
+        _, at, source, reason = by_item[items[index]["order_item_id"]]
+        assert at == old + timedelta(days=5) and source == "ASSUMED" and "5 days" in reason
+    assert len(recorded) == 3 and len(admin_checks) == 4  # listing + one per write, all as an admin
 
 
 @pytest.mark.asyncio
 async def test_delivery_refresh_without_shopify_config_reads_nothing(monkeypatch):
     class Connection:
         async def fetch(self, sql, *args):
-            return [{"order_item_id": uuid4(), "shopify_order_id": "1", "shopify_line_item_id": "2"}]
+            return [{"order_item_id": uuid4(), "posted_at": datetime.now(timezone.utc) - timedelta(days=9),
+                     "shopify_order_id": "1", "shopify_line_item_id": "2"}]
 
     @asynccontextmanager
     async def connection(pool, user_id, request_id):
@@ -267,4 +280,26 @@ async def test_delivery_refresh_without_shopify_config_reads_nothing(monkeypatch
     monkeypatch.setattr(op, "require_platform_admin", require_admin)
     monkeypatch.setattr(op, "_client", lambda: None)
     assert await op.refresh_carrier_deliveries(object(), USER, "req-1") == {
-        "checked": 0, "delivered": 0, "unavailable": 1}
+        "checked": 0, "delivered": 0, "assumed": 0, "unavailable": 1}
+
+
+class _FakeShopify:
+    def __init__(self, result=None, error=None):
+        self.result, self.error = result, error
+
+    async def graphql(self, *, query, variables=None):
+        if self.error:
+            raise self.error
+        return self.result
+
+
+@pytest.mark.asyncio
+async def test_read_line_fulfilment_reports_outages_separately_from_no_update():
+    from app.shopify_client import ShopifyApiError
+    assert await op.read_line_fulfilment("8200", "5", _FakeShopify(error=ShopifyApiError("down"))) == (False, None)
+    assert await op.read_line_fulfilment("8200", "5", _FakeShopify(result={"order": None})) == (False, None)
+    assert await op.read_line_fulfilment("not-a-number", "5", _FakeShopify(result={})) == (False, None)
+    assert await op.read_line_fulfilment("8200", "5", _FakeShopify(result={"order": {"fulfillments": []}})) == (
+        True, None)
+
+

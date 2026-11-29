@@ -100,6 +100,16 @@
     } else if (entry.who_posts === "DROP_RATE") {
       box.append(tag("p", "owner-dispatch-posted", "Drop Rate posts this card for you."));
     } else if (entry.can_mark_posted) {
+      // Owner rules 29 Nov 2026: post within 2 working days; tracked always;
+      // Special Delivery over £75 (both decided server side).
+      const due = entry.post_by ? new Date(`${entry.post_by}T12:00:00Z`) : null;
+      const dueText = due && !Number.isNaN(due.getTime())
+        ? due.toLocaleDateString("en-GB", {weekday: "short", day: "numeric", month: "short"}) : "";
+      if (dueText) {
+        box.append(tag("p", entry.post_overdue ? "owner-dispatch-deadline is-overdue" : "owner-dispatch-deadline",
+          `${entry.post_overdue ? "Overdue: post by " : "Post by "}${dueText}`
+            + (entry.postage_service_label ? ` · ${entry.postage_service_label}` : "")));
+      }
       box.append(tag("p", "owner-dispatch-posting-help",
         "Drop Rate emails you the postage label. Post the card, then tell us here."));
     }
