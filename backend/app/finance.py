@@ -1280,15 +1280,25 @@ async def _reconcile_shopify_fees_once(
     user_id: UUID,
     request_id: str,
     order_id: UUID,
+    owner_id: UUID | None = None,
 ) -> dict:
+    """Import Shopify's own transaction fees for one owner's line of an order.
+
+    ``owner_id`` is given only by the system reconciliation job (plan 16
+    automation), which runs as a platform admin and so may act for any
+    seller; the founder routes omit it and act for their own owner.
+    """
+    system_run = owner_id is not None
     async with user_connection(pool, user_id, request_id) as connection:
-        owner = await _owner(connection)
+        if system_run:
+            await require_platform_admin(connection)
+        else:
+            owner_id = (await _owner(connection))["id"]
         order, item = await _shopify_fee_reconciliation_context(
             connection,
-            owner_id=owner["id"],
+            owner_id=owner_id,
             order_id=order_id,
         )
-        owner_id = owner["id"]
         item_id = item["id"]
         order_number = order["order_number"]
         source_reference = str(order["source_reference"] or "").strip()
@@ -1316,8 +1326,9 @@ async def _reconcile_shopify_fees_once(
     fees_complete = not unsettled
 
     async with user_connection(pool, user_id, request_id) as connection:
-        current_owner = await _owner(connection)
-        if current_owner["id"] != owner_id:
+        if system_run:
+            await require_platform_admin(connection)
+        elif (await _owner(connection))["id"] != owner_id:
             raise HTTPException(
                 status_code=409,
                 detail="Owner scope changed during fee reconciliation",
