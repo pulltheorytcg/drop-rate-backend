@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import json
 import logging
 from typing import Annotated, Any, Mapping
 from uuid import UUID, uuid4
@@ -179,6 +181,113 @@ def _money(minor: int) -> str:
     return f"{Decimal(minor) / Decimal(100):.2f}"
 
 
+ORPHAN_DRAFT_CHECK_LIMIT = 5
+
+
+async def _discard_orphan_shopify_drafts(
+    pool: Any,
+    inventory_ids: list[str],
+    *,
+    owner_id: UUID,
+    actor_user_id: UUID,
+    request_id: str,
+) -> list[dict[str, Any]]:
+    """Delete a Shopify DRAFT a failed publish left behind with no link row.
+
+    A publish creates the remote draft before its link row commits; if the
+    request dies in between, the product exists at Shopify but Drop Rate has
+    no record of it. A later publish adopts it by handle, but a card taken out
+    of sale never would. Fail closed at every step: delete only when, under the
+    same advisory lock publication holds, Drop Rate has no link row for the
+    item and the remote product found by the item's deterministic handle is a
+    DRAFT whose ``drop_rate.inventory_id`` metafield is this item's code.
+    Never raises: the card is already off sale, so a skipped check is logged
+    and reported, not turned into a failed Stop selling.
+    """
+
+    if not inventory_ids or len(inventory_ids) > ORPHAN_DRAFT_CHECK_LIMIT:
+        return []
+    try:
+        client = _client()
+    except HTTPException:
+        return []  # Shopify not configured: there can be no remote draft to check.
+
+    results: list[dict[str, Any]] = []
+    for inventory_id in inventory_ids:
+        lock_key = f"shopify-publication:{inventory_id}"
+        try:
+            async with pool.acquire() as lock_connection:
+                if not await lock_connection.fetchval(
+                        "select pg_try_advisory_lock(hashtextextended($1,0))", lock_key):
+                    results.append({"inventory_id": str(inventory_id), "status": "ORPHAN_CHECK_SKIPPED",
+                                    "reason": "PUBLICATION_IN_PROGRESS"})
+                    continue
+                try:
+                    result = await _discard_one_orphan_draft(
+                        pool, client, UUID(str(inventory_id)), owner_id=owner_id,
+                        actor_user_id=actor_user_id, request_id=request_id)
+                finally:
+                    await lock_connection.fetchval(
+                        "select pg_advisory_unlock(hashtextextended($1,0))", lock_key)
+        except (ShopifyApiError, asyncpg.PostgresError) as exc:
+            logger.warning("SHOPIFY_ORPHAN_DRAFT_CHECK_FAILED inventory_id=%s type=%s",
+                           inventory_id, type(exc).__name__)
+            result = {"inventory_id": str(inventory_id), "status": "ORPHAN_CHECK_FAILED", "retryable": True}
+        if result is not None:
+            results.append(result)
+    return results
+
+
+async def _discard_one_orphan_draft(
+    pool: Any,
+    client: Any,
+    inventory_id: UUID,
+    *,
+    owner_id: UUID,
+    actor_user_id: UUID,
+    request_id: str,
+) -> dict[str, Any] | None:
+    async with user_connection(pool, actor_user_id, request_id) as connection:
+        inventory_code = await connection.fetchval(
+            """
+            select i.inventory_code from tcg.inventory_items i
+            where i.id=$1 and i.owner_id=$2
+              and not exists(select 1 from tcg.shopify_inventory_links l where l.inventory_id=i.id)
+            """,
+            inventory_id,
+            owner_id,
+        )
+    if not inventory_code:
+        return None  # unknown item, or Drop Rate already tracks its Shopify product
+    handle = _handle(str(inventory_code))
+    remote = await client.find_product_by_handle(handle)
+    if remote is None:
+        return None
+    metafield = remote.get("metafield")
+    remote_code = metafield.get("value") if isinstance(metafield, dict) else None
+    product_id = str(remote.get("id") or "")
+    if remote.get("status") != "DRAFT" or remote_code != inventory_code or not product_id:
+        logger.warning("SHOPIFY_ORPHAN_DRAFT_KEPT inventory_id=%s reason=NOT_AN_OWNED_DRAFT", inventory_id)
+        return {"inventory_id": str(inventory_id), "status": "ORPHAN_CHECK_SKIPPED",
+                "reason": "REMOTE_PRODUCT_NOT_AN_OWNED_DRAFT"}
+    await client.delete_product(product_id=product_id)
+    if await client.find_product_by_handle(handle) is not None:
+        raise ShopifyApiError("Shopify orphan draft delete could not be verified")
+    async with user_connection(pool, actor_user_id, request_id) as connection:
+        await connection.execute(
+            """
+            insert into tcg.audit_events(actor,request_id,action,entity_type,entity_id,old_values,new_values)
+            values ($1,$2,'SHOPIFY_ORPHAN_DRAFT_DELETED','INVENTORY_ITEM',$3,$4::jsonb,null)
+            """,
+            str(actor_user_id),
+            str(request_id),
+            inventory_id,
+            json.dumps({"shopify_product_gid": product_id, "handle": handle, "status": "DRAFT"}),
+        )
+    logger.info("SHOPIFY_ORPHAN_DRAFT_DELETED inventory_id=%s product=%s", inventory_id, product_id)
+    return {"inventory_id": str(inventory_id), "status": "ORPHAN_DRAFT_DELETED", "retryable": False}
+
+
 async def withdraw_shopify_for_inventory(
     pool: Any,
     inventory_ids: list[str],
@@ -211,7 +320,8 @@ async def withdraw_shopify_for_inventory(
             inventory_ids,
         )
     if not rows:
-        return []
+        return await _discard_orphan_shopify_drafts(
+            pool, inventory_ids, owner_id=owner_id, actor_user_id=actor_user_id, request_id=request_id)
 
     try:
         client = _client()
@@ -2359,7 +2469,18 @@ async def publish_inventory_to_shopify(
             },
         )
 
+    remote_session = AsyncExitStack()
     try:
+        in_transaction = getattr(connection, "is_in_transaction", None)
+        if in_transaction is not None and in_transaction():
+            # Request-path callers (quick sell, seller checks, seller channel
+            # sync) hold one transaction across ~12 Shopify calls. The pool's
+            # 10 s idle limit could kill it after the remote draft exists but
+            # before the link row commits, leaving an orphan draft.
+            await connection.execute("set local idle_in_transaction_session_timeout='60s'")
+        session = getattr(shopify, "session", None)
+        if session is not None:
+            await remote_session.enter_async_context(session())
         context = await connection.fetchval(
             "select tcg.shopify_publication_context($1,$2)",
             inventory_id,
@@ -2808,6 +2929,7 @@ async def publish_inventory_to_shopify(
             "copy_group_sync": copy_group_sync,
         })
     finally:
+        await remote_session.aclose()
         await connection.fetchval(
             "select pg_advisory_unlock(hashtextextended($1,0))",
             lock_key,
@@ -3076,6 +3198,25 @@ async def _select_order_units(
     return selected_units
 
 
+async def _reservation_transition(connection: asyncpg.Connection, sql: str, *args: Any) -> Any:
+    """Run one APPROVED<->RESERVED->SOLD status change the reservation guard allows.
+
+    ``tcg.protect_reserved_inventory`` (the ``inventory_reserved_guard``
+    trigger) refuses any move into or out of RESERVED unless
+    ``tcg.allow_reserved_transition`` is on, and even then only a pure
+    status+version change. The Shopify order path never set it, so a normal
+    ``orders/create`` (before ``orders/paid``) failed in the database. Switch
+    it on for exactly this statement, transaction-local, and back off. (If the
+    statement fails the transaction aborts and the local setting goes with
+    it; resetting there would only mask the real error.)
+    """
+
+    await connection.execute("select set_config('tcg.allow_reserved_transition','on',true)")
+    row = await connection.fetchrow(sql, *args)
+    await connection.execute("select set_config('tcg.allow_reserved_transition','off',true)")
+    return row
+
+
 async def process_shopify_webhook(
     connection: asyncpg.Connection,
     *,
@@ -3216,7 +3357,8 @@ async def _process_created_order(
                 "RESERVATION_STATE_MISMATCH",
                 "New Shopify order can only reserve APPROVED inventory",
             )
-        inventory = await connection.fetchrow(
+        inventory = await _reservation_transition(
+            connection,
             """
             update tcg.inventory_items
             set status='RESERVED',version=version+1,updated_at=now()
@@ -3394,7 +3536,8 @@ async def _process_paid_order(
                 "Shopify gross line revenue; platform/payment fees are not yet settled.",
             )
         expected_status = link["inventory_status"]
-        sold = await connection.fetchrow(
+        sold = await _reservation_transition(
+            connection,
             """
             update tcg.inventory_items
             set status='SOLD',version=version+1,updated_at=now()
@@ -3490,7 +3633,8 @@ async def _process_cancelled_order(
                     "RESERVATION_STATE_MISMATCH",
                     "Reserved Shopify link is not backed by RESERVED inventory",
                 )
-            released = await connection.fetchrow(
+            released = await _reservation_transition(
+                connection,
                 """
                 update tcg.inventory_items
                 set status='APPROVED',version=version+1,updated_at=now()

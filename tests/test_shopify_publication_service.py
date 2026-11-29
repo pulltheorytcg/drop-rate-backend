@@ -459,3 +459,66 @@ async def test_database_finalize_conflict_forces_remote_product_back_to_draft(
     assert client.statuses == ["ACTIVE", "DRAFT"]
     assert any("save_shopify_inventory_draft" in call for call in connection.calls)
     assert any("mark_shopify_inventory_published" in call for call in connection.calls)
+
+
+class TransactionConnection(FakeConnection):
+    """A request-path caller: publish runs inside one open transaction."""
+
+    def __init__(self, *args, in_transaction: bool, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.in_transaction = in_transaction
+        self.executed: list[str] = []
+
+    def is_in_transaction(self) -> bool:
+        return self.in_transaction
+
+    async def execute(self, query: str, *args):
+        self.executed.append(" ".join(query.split()))
+        return "SET"
+
+
+class SessionShopify(FakeShopify):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.session_events: list[str] = []
+
+    def session(self):
+        client = self
+
+        class _Session:
+            async def __aenter__(self):
+                client.session_events.append("open")
+                return client
+
+            async def __aexit__(self, *exc):
+                client.session_events.append("close")
+
+        return _Session()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [False, True], ids=["published", "remote-failure"])
+async def test_request_path_publish_extends_idle_limit_and_reuses_one_connection(monkeypatch, fail) -> None:
+    _patch_launch(monkeypatch)
+    client = SessionShopify(collections_error=ShopifyApiError("timeout", retryable=True) if fail else None)
+    connection = TransactionConnection(_context(), in_transaction=True)
+
+    if fail:
+        with pytest.raises(HTTPException):
+            await _publish(connection, client)
+    else:
+        assert (await _publish(connection, client))["status"] == "PUBLISHED"
+
+    assert connection.executed == ["set local idle_in_transaction_session_timeout='60s'"]
+    # Opened before the first remote call and closed before the lock is released.
+    assert client.session_events == ["open", "close"]
+    assert "pg_advisory_unlock" in connection.calls[-1]
+
+
+@pytest.mark.asyncio
+async def test_autocommit_publish_does_not_issue_set_local() -> None:
+    client = SessionShopify(collections_error=ShopifyApiError("timeout", retryable=True))
+    connection = TransactionConnection(_context(), in_transaction=False)
+    with pytest.raises(HTTPException):
+        await _publish(connection, client)
+    assert connection.executed == [] and client.session_events == ["open", "close"]
