@@ -28,7 +28,8 @@ def middleware():
     namespace=dict(os=os,ObjectStorageConfig=ObjectStorageConfig,ObjectStorageError=ObjectStorageError,
         Request=Request,JSONResponse=JSONResponse,logger=logging.getLogger(__name__),
         get_settings=lambda:SimpleNamespace(supabase_url="https://database.example",market_ingestion_enabled=False),
-        _valid_request_id=lambda _: "test-request")
+        _valid_request_id=lambda _: "test-request",
+        request_deadline_seconds=lambda *_: None)
     exec(compile(ast.fix_missing_locations(ast.Module(body=[factory],type_ignores=[])),"actual-csp-middleware","exec"),namespace)
     return namespace["create_app"]()
 

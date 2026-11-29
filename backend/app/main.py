@@ -13,7 +13,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import router
-from .db import DATABASE_WRITE_READY_SQL, create_pool
+from .db import DATABASE_WRITE_READY_SQL, DatabaseBusy, create_pool
+from .request_deadlines import REQUEST_TOO_SLOW, request_deadline_seconds
 from .job_database import JobDatabase
 from .seller_channel_sync import router as seller_channel_sync_router
 from .seller_hub_launch import router as seller_hub_launch_router
@@ -416,7 +417,28 @@ def create_app() -> FastAPI:
             )
         else:
             try:
-                response = await call_next(request)
+                # Plan 17 WP-B: long endpoints get an overall deadline so a slow
+                # provider or database produces a clear answer, not a hang.
+                deadline = request_deadline_seconds(request.method, request.url.path)
+                if deadline is None:
+                    response = await call_next(request)
+                else:
+                    async with asyncio.timeout(deadline):
+                        response = await call_next(request)
+            except DatabaseBusy as exc:
+                response = JSONResponse(
+                    status_code=503,
+                    content={"detail": str(exc), "request_id": request_id},
+                    headers={"Retry-After": "5"},
+                )
+            except TimeoutError:
+                logger.warning("REQUEST_DEADLINE_EXCEEDED request_id=%s method=%s path=%s",
+                               request_id, request.method, request.url.path)
+                response = JSONResponse(
+                    status_code=504,
+                    content={"detail": REQUEST_TOO_SLOW, "request_id": request_id},
+                    headers={"Retry-After": "5"},
+                )
             except asyncpg.PostgresError as exc:
                 response = _database_error_response(exc, request_id)
                 if response.status_code >= 500:

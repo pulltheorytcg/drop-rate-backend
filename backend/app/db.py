@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
 from uuid import UUID
@@ -122,6 +123,45 @@ async def create_pool(
     )
 
 
+# Plan 17 WP-B: on 29 Nov 2026 the database restarted and every request then
+# queued for a connection with no limit, so the app hung for ten minutes,
+# sign-in included. A request now waits a bounded time for a connection and is
+# answered "busy, try again" instead.
+DATABASE_BUSY = "Drop Rate is busy right now. Please try again in a moment."
+DEFAULT_ACQUIRE_TIMEOUT_SECONDS = 10.0
+
+
+def acquire_timeout_seconds() -> float:
+    try:
+        value = float(os.getenv("TCG_DB_ACQUIRE_TIMEOUT_SECONDS", str(DEFAULT_ACQUIRE_TIMEOUT_SECONDS)))
+    except ValueError:
+        return DEFAULT_ACQUIRE_TIMEOUT_SECONDS
+    return value if 0 < value <= 60 else DEFAULT_ACQUIRE_TIMEOUT_SECONDS
+
+
+class DatabaseBusy(Exception):
+    """No database connection became free in time (HTTP 503 in main.py)."""
+
+
+@asynccontextmanager
+async def acquire_connection(pool: Pool) -> AsyncIterator[Connection]:
+    """``pool.acquire()`` with a bounded wait; the connection is always released."""
+
+    context = pool.acquire()
+    try:
+        connection = await asyncio.wait_for(context.__aenter__(), timeout=acquire_timeout_seconds())
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        _log.warning("DATABASE_POOL_BUSY waited_seconds=%s", acquire_timeout_seconds())
+        raise DatabaseBusy(DATABASE_BUSY) from exc
+    try:
+        yield connection
+    except BaseException as exc:
+        if not await context.__aexit__(type(exc), exc, exc.__traceback__):
+            raise
+    else:
+        await context.__aexit__(None, None, None)
+
+
 @asynccontextmanager
 async def user_connection(
     pool: Pool,
@@ -130,7 +170,7 @@ async def user_connection(
     *,
     readonly_snapshot: bool = False,
 ) -> AsyncIterator[Connection]:
-    async with pool.acquire() as connection:
+    async with acquire_connection(pool) as connection:
         options = {"isolation": "repeatable_read", "readonly": True} if readonly_snapshot else {}
         async with connection.transaction(**options):
             await connection.execute(
