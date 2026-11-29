@@ -251,7 +251,7 @@ def main():
                         page.screenshot(path=str(OUT / f"{prefix}-review.png"))
                         layout(page, width)
                         page.locator('.dr-scan-review-footer [data-action="save"]').click()
-                        page.wait_for_function("scanner.items[0]?.status==='added' && !scanner.saving")
+                        page.wait_for_function("scanner.items[0]?.status==='added' && !scanner.saving && !scanner.items[0].photoUploading")
                         assert not server.errors, server.errors
                         assert len(server.fixture["inventory"]) == quantity and server.fixture["feedback"] == 1
                         assert all(item["status"] == "DRAFT" and item["acquisition_cost_minor"] is None for item in server.fixture["inventory"])
