@@ -84,3 +84,27 @@ async def test_session_closes_connection_when_a_call_fails(client):
             FakeHttp.created[0].post = boom
             await client.graphql(query="{ shop { id } }")
     assert FakeHttp.created[0].closed and client._http is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload, ok", [
+    ({"deletedProductId": "gid://shopify/Product/9", "userErrors": []}, True),
+    ({"deletedProductId": None, "userErrors": [{"field": ["id"], "message": "Product does not exist"}]}, False),
+    ({"deletedProductId": None, "userErrors": []}, False),
+    ({"deletedProductId": "gid://shopify/Product/8", "userErrors": []}, False),
+], ids=["confirmed", "user-error", "unconfirmed", "wrong-product"])
+async def test_delete_product_requires_shopify_to_confirm_this_product(monkeypatch, client, payload, ok):
+    seen = {}
+
+    async def graphql(*, query, variables=None):
+        seen["query"], seen["variables"] = query, variables
+        return {"productDelete": payload}
+
+    monkeypatch.setattr(client, "graphql", graphql)
+    if ok:
+        await client.delete_product(product_id="gid://shopify/Product/9")
+    else:
+        with pytest.raises(sc.ShopifyApiError):
+            await client.delete_product(product_id="gid://shopify/Product/9")
+    assert "productDelete(input: $input)" in seen["query"]
+    assert seen["variables"] == {"input": {"id": "gid://shopify/Product/9"}}

@@ -1352,6 +1352,27 @@ class ShopifyAdminClient:
             raise ShopifyApiError("Shopify product status update returned an invalid response")
         self._raise_user_errors(payload, "Shopify rejected product status update")
 
+    async def delete_product(self, *, product_id: str) -> None:
+        """Delete one product synchronously; raise unless Shopify confirms it."""
+
+        data = await self.graphql(
+            query="""
+            mutation DropRateProductDelete($input: ProductDeleteInput!) {
+              productDelete(input: $input) {
+                deletedProductId
+                userErrors { field message }
+              }
+            }
+            """,
+            variables={"input": {"id": product_id}},
+        )
+        payload = data.get("productDelete")
+        if not isinstance(payload, dict):
+            raise ShopifyApiError("Shopify product delete returned an invalid response")
+        self._raise_user_errors(payload, "Shopify rejected product delete")
+        if payload.get("deletedProductId") != product_id:
+            raise ShopifyApiError("Shopify did not confirm the product delete")
+
     async def publish_product(self, *, product_id: str, publication_id: str) -> None:
         data = await self.graphql(
             query="""
