@@ -156,6 +156,16 @@ class Settings:
     ebay_seller_sync_enabled: bool = False
     ebay_publish_enabled: bool = False
     ebay_price_markup_bps: int = 0
+    # eBay price covers eBay's selling fees so the Store Price is what the
+    # seller nets (owner decision 29 Nov 2026). Rates from eBay UK business
+    # fees: Collectables final value fee 10.9% + regulatory 0.35% on item +
+    # postage, a per-order fee, and the monthly 30p fixed-price listing fee.
+    ebay_fee_cover_enabled: bool = True
+    ebay_fee_variable_bps: int = 1125
+    ebay_per_order_fee_minor: int = 30
+    ebay_per_order_fee_large_minor: int = 40
+    ebay_per_order_fee_threshold_minor: int = 1000
+    ebay_listing_fee_minor: int = 30
     ebay_origin_postcode: str | None = None
     ebay_alert_email: str | None = None
     ebay_standard_shipping_minor: int = 499
@@ -306,6 +316,22 @@ class Settings:
             ebay_publish_enabled=_boolean("TCG_EBAY_PUBLISH_ENABLED", False),
             ebay_price_markup_bps=_bounded_int(
                 "TCG_EBAY_PRICE_MARKUP_BPS", 0, minimum=0, maximum=10000
+            ),
+            ebay_fee_cover_enabled=_boolean("TCG_EBAY_FEE_COVER_ENABLED", True),
+            ebay_fee_variable_bps=_bounded_int(
+                "TCG_EBAY_FEE_VARIABLE_BPS", 1125, minimum=0, maximum=5000
+            ),
+            ebay_per_order_fee_minor=_bounded_int(
+                "TCG_EBAY_PER_ORDER_FEE_MINOR", 30, minimum=0, maximum=500
+            ),
+            ebay_per_order_fee_large_minor=_bounded_int(
+                "TCG_EBAY_PER_ORDER_FEE_LARGE_MINOR", 40, minimum=0, maximum=500
+            ),
+            ebay_per_order_fee_threshold_minor=_bounded_int(
+                "TCG_EBAY_PER_ORDER_FEE_THRESHOLD_MINOR", 1000, minimum=0, maximum=100000
+            ),
+            ebay_listing_fee_minor=_bounded_int(
+                "TCG_EBAY_LISTING_FEE_MINOR", 30, minimum=0, maximum=500
             ),
             ebay_origin_postcode=_optional("TCG_EBAY_ORIGIN_POSTCODE"),
             ebay_alert_email=_optional("TCG_EBAY_ALERT_EMAIL"),

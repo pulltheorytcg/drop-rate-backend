@@ -721,6 +721,16 @@ class EbaySellClient:
             raise EbaySellApiError("eBay fulfillment policy response was empty")
         return payload
 
+    async def update_fulfillment_policy(
+        self, policy_id: str, payload: dict[str, Any]
+    ) -> None:
+        await self._request(
+            "PUT",
+            f"/sell/account/v1/fulfillment_policy/{quote(policy_id, safe='')}",
+            json_body=payload,
+            expected={200},
+        )
+
     async def get_return_policy(self, policy_id: str) -> dict[str, Any]:
         payload = await self._request(
             "GET",

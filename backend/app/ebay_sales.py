@@ -154,6 +154,38 @@ def _channel_price(store_price_minor: int, markup_bps: int) -> int:
     return max(100, (store_price_minor * (10_000 + markup_bps) + 5_000) // 10_000)
 
 
+def _ebay_listing_price(store_price_minor: int, settings: Any) -> int:
+    """eBay price that leaves the seller the Store Price after eBay's fees.
+
+    eBay takes a percentage of item + postage, a per-order fee (higher above
+    the order threshold) and a monthly listing fee. Solve
+    ``price - pct*(price+postage) - per_order - listing >= target`` and round
+    up to the penny so the seller never nets less than the Store Price.
+    """
+
+    target = _channel_price(
+        store_price_minor, int(getattr(settings, "ebay_price_markup_bps", 0) or 0)
+    )
+    if not getattr(settings, "ebay_fee_cover_enabled", False):
+        return target
+    variable = int(settings.ebay_fee_variable_bps)
+    if not 0 <= variable < 10_000:
+        raise ValueError("eBay variable fee must be below 100%")
+    postage = int(settings.ebay_standard_shipping_minor)
+    listing = int(settings.ebay_listing_fee_minor)
+    threshold = int(settings.ebay_per_order_fee_threshold_minor)
+    price = target
+    for per_order in (
+        int(settings.ebay_per_order_fee_minor),
+        int(settings.ebay_per_order_fee_large_minor),
+    ):
+        numerator = (target + per_order + listing) * 10_000 + variable * postage
+        price = -(-numerator // (10_000 - variable))
+        if price + postage <= threshold:
+            return price
+    return price
+
+
 def _money_value(minor: int) -> str:
     return f"{Decimal(minor) / Decimal(100):.2f}"
 
@@ -604,7 +636,7 @@ async def _load_listing_plan(
         if blockers:
             raise HTTPException(status_code=409, detail={"blockers": blockers})
 
-        price_minor = _channel_price(int(row["store_price_minor"]), settings.ebay_price_markup_bps)
+        price_minor = _ebay_listing_price(int(row["store_price_minor"]), settings)
         existing = await connection.fetchrow(
             "select * from tcg.ebay_inventory_links where inventory_id=$1 for update",
             inventory_id,
@@ -1690,6 +1722,142 @@ async def _zero_shopify_for_ebay_sale(pool: Any, inventory_ids: list[str]) -> No
         verified_quantity = exact[0].get('inventoryQuantity') if len(exact) == 1 else None
         if snapshot.get("status") != status or verified_quantity != quantity:
             raise ShopifyApiError("Shopify cross-channel stock removal could not be verified")
+
+
+class EbayRepriceRequest(BaseModel):
+    limit: int = Field(default=25, ge=1, le=50)
+    dry_run: bool = False
+
+
+def _offer_price_minor(offer: dict[str, Any]) -> int | None:
+    value = ((offer.get("pricingSummary") or {}).get("price") or {}).get("value")
+    try:
+        return int((Decimal(str(value)) * 100).to_integral_value(ROUND_HALF_UP))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+@router.post("/reprice", dependencies=[Depends(require_platform_admin_request)])
+async def reprice_live_ebay_listings(
+    payload: EbayRepriceRequest,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict[str, Any]:
+    """Move live eBay prices to the current fee-covering eBay price, in batches.
+
+    Revising a fixed-price listing's price adds no listing fee. The offer is
+    re-read from eBay first so its live quantity is kept as eBay has it (a
+    sale in flight is never re-stocked), and the new price is read back from
+    eBay before the link records it. Sold or withdrawn listings are skipped.
+    """
+
+    settings = get_settings()
+    pool = request.app.state.db_pool
+    async with user_connection(pool, user.user_id, request.state.request_id) as connection:
+        owner = await _owner(connection)
+        rows = await connection.fetch(
+            """
+            select l.id, l.version, l.offer_id, l.sku, l.listed_price_minor,
+                   i.store_price_minor
+            from tcg.ebay_inventory_links l
+            join tcg.inventory_items i on i.id=l.inventory_id
+            where l.owner_id=$1 and l.state='LIVE' and l.offer_id is not null
+            order by l.published_at, l.id
+            """,
+            owner["id"],
+        )
+    pending: list[tuple[Any, int]] = []
+    for row in rows:
+        try:
+            target = _ebay_listing_price(int(row["store_price_minor"]), settings)
+        except (TypeError, ValueError):
+            continue
+        if target != int(row["listed_price_minor"]):
+            pending.append((row, target))
+    batch = pending[: payload.limit]
+    result: dict[str, Any] = {
+        "live": len(rows),
+        "needs_change": len(pending),
+        "dry_run": payload.dry_run,
+        "revised": [],
+        "skipped": [],
+        "errors": [],
+        "remaining": len(pending) - len(batch),
+    }
+    if payload.dry_run:
+        result["preview"] = [
+            {"sku": row["sku"], "from_minor": int(row["listed_price_minor"]), "to_minor": target}
+            for row, target in batch
+        ]
+        result["remaining"] = len(pending)
+        return result
+    if not batch:
+        return result
+
+    effective = await load_effective_seller_config(pool, settings, owner_id=owner["id"])
+    missing = _seller_publish_missing(settings, effective, include_publish_gate=False)
+    if missing:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": "eBay seller connection is not ready", "missing": missing},
+        )
+    client, effective = await seller_client(pool, settings, owner_id=owner["id"])
+    for row, target in batch:
+        offer_id = str(row["offer_id"])
+        try:
+            offer = await client.get_offer(offer_id)
+            if not _offer_is_live(offer) or int(offer.get("availableQuantity") or 0) < 1:
+                result["skipped"].append({"sku": row["sku"], "reason": "not live on eBay"})
+                continue
+            body = {
+                key: value for key, value in offer.items()
+                if key not in {"offerId", "status", "listing", "listingId", "warnings"}
+            }
+            body["pricingSummary"] = {
+                **(offer.get("pricingSummary") or {}),
+                "price": {"currency": "GBP", "value": _money_value(target)},
+            }
+            await client.update_offer(offer_id, body)
+            verified = await client.get_offer(offer_id)
+            if not _offer_is_live(verified) or _offer_price_minor(verified) != target:
+                raise EbaySellApiError("eBay price revision could not be verified")
+        except (EbaySellApiError, ValueError) as exc:
+            result["errors"].append(
+                {"sku": row["sku"], "error": str(getattr(exc, "detail", exc))[:200]}
+            )
+            continue
+        async with user_connection(pool, user.user_id, request.state.request_id) as connection:
+            updated = await connection.fetchrow(
+                """
+                update tcg.ebay_inventory_links
+                set listed_price_minor=$3, markup_bps=$4,
+                    last_verified_at=clock_timestamp(),
+                    version=version+1, updated_at=clock_timestamp()
+                where id=$1 and version=$2 and state='LIVE'
+                returning id
+                """,
+                row["id"], row["version"], target, settings.ebay_price_markup_bps,
+            )
+            if updated is None:
+                result["errors"].append(
+                    {"sku": row["sku"], "error": "listing changed during revision; eBay price was revised"}
+                )
+                continue
+            await connection.execute(
+                """
+                insert into tcg.marketplace_audit_events(
+                  owner_id, actor_user_id, action, entity_type, entity_id, old_values, new_values, notes
+                ) values ($1,$2,'EBAY_PRICE_REVISED','EBAY_INVENTORY_LINK',$3,$4::jsonb,$5::jsonb,$6)
+                """,
+                owner["id"], user.user_id, row["id"],
+                json.dumps({"price_minor": int(row["listed_price_minor"])}),
+                json.dumps({"price_minor": target}),
+                "eBay price moved to the fee-covering price; verified by eBay read-back",
+            )
+        result["revised"].append(
+            {"sku": row["sku"], "from_minor": int(row["listed_price_minor"]), "to_minor": target}
+        )
+    return result
 
 
 @router.get("/order-notifications")
