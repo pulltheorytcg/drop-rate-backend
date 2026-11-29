@@ -84,7 +84,30 @@ async def shared_price_coverage(pool, user_id, request_id):
 
     return await _shared_coverage_cache.get(load)
 
-COVERAGE_SQL = f'''with coverage as (
+# Cards with a current eBay asking price, found from the (small) asking cache
+# first and read back by primary key. The shared eligibility text is unchanged.
+# Joining asking_cache_join() straight onto the 70k-card scan let the planner
+# estimate its printing-group count as one row and merge it on game/language
+# only: 167 million rejected row pairs, 94 s against the 45 s budget
+# (live EXPLAIN ANALYZE, 29 Nov 2026). Every daily pass then failed before the
+# Cardmarket download from 00:08 UTC that day.
+# The cached cards are materialised first: with the group count estimated as
+# one row the planner otherwise drives from all ~9,600 groups (17 s).
+ASKING_REFS_SQL = '''select r.* from tcg.reference_asking_prices cached
+ join tcg.reference_cards r
+   on (r.provider,r.system_code,r.language,r.provider_id)=
+      (cached.provider,cached.system_code,cached.language,cached.provider_id)'''
+ASKING_CURRENT_SQL = f'''select r.provider,r.system_code,r.language,r.provider_id
+ from asking_refs r
+ left join tcg.reference_sets s using(provider,system_code,language,set_id)
+ {asking_cache_join()}
+ where a.provider_id is not null'''
+
+ASKING_CURRENT_CTES = f'''with asking_refs as materialized ({ASKING_REFS_SQL}
+), asking_current as materialized ({ASKING_CURRENT_SQL}
+)'''
+
+COVERAGE_SQL = f'''{ASKING_CURRENT_CTES}, coverage as (
  select 'CARD'::text as kind,r.system_code,r.language,
    case when {DIGITAL_REFERENCE_SQL} then 'NOT_APPLICABLE_DIGITAL'
         when p.market_value_minor>0 and (p.pricing_updated_at>=now()-interval '7 days' and p.expires_at>now())
@@ -103,7 +126,7 @@ COVERAGE_SQL = f'''with coverage as (
         when p.market_value_minor>0 and (p.pricing_updated_at>=now()-interval '7 days' and p.expires_at>now()) then 'MIXED_LANGUAGE_GUIDE'
         -- Founder-approved asking-based market model: exact UK Browse listings,
         -- independent sellers and unchanged printing identity. Not sold proof.
-        when a.provider_id is not null then 'ASKING_BASED_MARKET_VALUE'
+        when ak.provider_id is not null then 'ASKING_BASED_MARKET_VALUE'
         when p.market_value_minor>0 and (p.expires_at is null or p.expires_at<=now()) then 'STALE_EVIDENCE'
         when b.market_value_minor>0 and (b.expires_at is null or b.expires_at<=now()) then 'STALE_EVIDENCE'
         when b.market_value_minor>0
@@ -128,7 +151,7 @@ COVERAGE_SQL = f'''with coverage as (
         when r.provider='TCGdex' and r.language in ('English','Japanese') then 'EXACT_QUOTE_UNAVAILABLE'
         else 'PROVIDER_MAPPING_REQUIRED' end as status,
    greatest(p.checked_at,b.checked_at) as checked_at,
-   (a.provider_id is not null) as asking_estimate_available,
+   (ak.provider_id is not null) as asking_estimate_available,
    (nullif(btrim(r.provider_id),'') is not null and nullif(btrim(r.name),'') is not null
     and nullif(btrim(r.set_id),'') is not null and nullif(btrim(r.card_number),'') is not null
     and nullif(btrim(r.source_url),'') is not null) as reference_complete,
@@ -145,7 +168,8 @@ COVERAGE_SQL = f'''with coverage as (
  on (b.provider,b.system_code,b.language,b.provider_id)=(r.provider,r.system_code,r.language,r.provider_id)
  and b.quotes->0->'reference_identity'=jsonb_build_object(
   'name',r.name,'set_id',r.set_id,'card_number',r.card_number,'set_name',s.name)
- {asking_cache_join()}
+ left join asking_current ak
+ on (ak.provider,ak.system_code,ak.language,ak.provider_id)=(r.provider,r.system_code,r.language,r.provider_id)
  union all
  select 'SEALED',r.system_code,r.language,
    case when p.market_value_minor>0 and (p.pricing_updated_at>=now()-interval '7 days' and p.expires_at>now()) then 'MIXED_LANGUAGE_GUIDE'
