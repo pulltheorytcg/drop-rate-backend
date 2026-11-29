@@ -181,6 +181,18 @@ class Settings:
     # Hourly UK asking-price collection for stock and high-value catalogue
     # cards. On by default; it still needs the eBay application and postcode.
     ebay_asking_schedule_enabled: bool = True
+    # "Worth grading" marker for raw stock (owner decision 29 Nov 2026).
+    # Built on UK eBay ASKING prices for graded copies; off until the owner
+    # approves the migration and the switch. Money amounts are pence, rates
+    # are basis points (1300 = 13%).
+    grading_check_enabled: bool = False
+    grading_cost_minor: int = 3800
+    grading_selling_fee_bps: int = 1300
+    grading_asking_discount_bps: int = 1500
+    grading_min_profit_minor: int = 4000
+    grading_daily_calls: int = 200
+    grading_refresh_days: int = 7
+    grading_stale_days: int = 14
     shopify_shop_domain: str | None = None
     shopify_client_id: str | None = None
     shopify_client_secret: str | None = None
@@ -356,6 +368,18 @@ class Settings:
             ),
             book_ebay_context_probe_isbn=_optional("TCG_BOOK_EBAY_CONTEXT_PROBE_ISBN"),
             ebay_asking_schedule_enabled=_boolean("TCG_EBAY_ASKING_SCHEDULE_ENABLED", True),
+            grading_check_enabled=_boolean("TCG_GRADING_CHECK_ENABLED", False),
+            grading_cost_minor=_bounded_int("TCG_GRADING_COST_MINOR", 3800, minimum=0, maximum=100000),
+            grading_selling_fee_bps=_bounded_int("TCG_GRADING_SELLING_FEE_BPS", 1300, minimum=0, maximum=5000),
+            grading_asking_discount_bps=_bounded_int(
+                "TCG_GRADING_ASKING_DISCOUNT_BPS", 1500, minimum=0, maximum=9000
+            ),
+            grading_min_profit_minor=_bounded_int(
+                "TCG_GRADING_MIN_PROFIT_MINOR", 4000, minimum=0, maximum=1000000
+            ),
+            grading_daily_calls=_bounded_int("TCG_GRADING_DAILY_CALLS", 200, minimum=0, maximum=1000),
+            grading_refresh_days=_bounded_int("TCG_GRADING_REFRESH_DAYS", 7, minimum=1, maximum=60),
+            grading_stale_days=_bounded_int("TCG_GRADING_STALE_DAYS", 14, minimum=1, maximum=120),
             shopify_shop_domain=_shopify_domain("TCG_SHOPIFY_SHOP_DOMAIN"),
             shopify_client_id=_optional("TCG_SHOPIFY_CLIENT_ID"),
             shopify_client_secret=_optional("TCG_SHOPIFY_CLIENT_SECRET"),

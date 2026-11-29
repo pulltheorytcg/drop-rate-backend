@@ -41,6 +41,7 @@ from . import catalogue_r2_market
 from .reference_feeds import ReferenceFeeds, ReferenceFeedError
 from .reference_library import save_reference_set
 from .reference_applicability import DIGITAL_REFERENCE_SQL
+from .graded_asking_schedule import PASS_TIMEOUT_SECONDS as GRADED_PASS_TIMEOUT_SECONDS, graded_asking_pass
 from .reference_asking_schedule import scheduled_asking_pass
 from .r2_first_cardmarket import scheduled_pass as r2_first_cardmarket_pass
 from .reference_market import REVISION, refresh_reference_prices
@@ -569,6 +570,14 @@ async def daily_pass(pool,settings):
                     if result['writes_attempted']:
                         await record_coverage_safely(pool,actor)
                         coverage_recorded=True
+            # Graded asking prices for raw stock (the "worth grading" marker).
+            # Runs first so its small daily allowance is not crowded out; it
+            # charges the same daily ledger. Off unless switched on.
+            try:
+                await asyncio.wait_for(graded_asking_pass(pool,actor,settings),
+                                       timeout=GRADED_PASS_TIMEOUT_SECONDS)
+            except Exception as exc:
+                log.error('EBAY_GRADED_ASKING_FAILED %s',type(exc).__name__)
             # UK eBay asking prices, stock first. One bounded run per UTC hour
             # inside this lock; the collector keeps its own quota ledger and
             # daily cap. A failure here must not stop the feeds that follow.

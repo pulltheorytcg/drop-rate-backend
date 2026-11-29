@@ -23,6 +23,7 @@ from .db import user_connection
 from .inventory_sale_intent import change_inventory_sale_intent
 from .recognition_images import _trusted_reference_url
 from .schemas import InventorySaleIntentChange
+from .grading_worth import BASIS_LABEL, add_grading_checks, policy_from
 from .settings import get_settings
 from .seller_inventory_policy import sealed_seller_candidate, ebay_preparation
 from .physical_state import CARD_CONDITIONS, validate_physical_state
@@ -213,6 +214,57 @@ def approval_blockers(item):
     return missing
 
 
+GRADING_ITEMS_SQL = """
+select i.id,i.inventory_code,i.catalogue_id,i.status,i.sale_intent,i.condition,i.seal_status,
+ i.grading_company,i.grade,coalesce(i.language,p.language) as language,p.language as catalogue_language,
+ i.store_price_minor,i.recommended_retail_minor,p.product_type,p.game,p.name,p.set_name,p.card_number,
+ p.variant,p.rarity
+ from tcg.inventory_items i join tcg.catalogue_products p on p.id=i.catalogue_id
+ where i.owner_id=$1 and i.status in ('DRAFT','INSPECTION','APPROVED')
+  and i.grading_company is null and p.product_type='CARD'
+ order by i.id limit 3000
+"""
+_GRADING_ORDER = ("WORTH_GRADING", "ONLY_IF_FLAWLESS", "OUT_OF_DATE", "RAW_VALUE_UNKNOWN",
+                  "PRINTING_UNSUPPORTED", "NOT_WORTH_IT", "NO_GRADED_LISTINGS", "NOT_CHECKED")
+
+
+@router.get("/grading-candidates")
+async def grading_candidates(request: Request,
+                             user: Annotated[AuthenticatedUser, Depends(require_user)],
+                             access: Annotated[dict, Depends(require_owner_portal_request)],
+                             include_all: bool = False):
+    """This owner's raw cards with the worth-grading band, numbers and evidence.
+
+    Read-only. It flags cards; it never withdraws, re-prices or changes one.
+    By default only cards worth a look are listed; ``include_all`` adds the rest.
+    """
+    settings = get_settings()
+    policy = policy_from(settings)
+    assumptions = {key: policy[key] for key in
+                   ("grading_cost_minor", "selling_fee_bps", "asking_discount_bps", "min_profit_minor")}
+    if not settings.grading_check_enabled:
+        return {"enabled": False, "basis_label": BASIS_LABEL, "assumptions": assumptions,
+                "counts": {}, "items": []}
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
+                               readonly_snapshot=True) as connection:
+        items = [dict(row) for row in await connection.fetch(GRADING_ITEMS_SQL, access["owner_id"])]
+        await add_shared_reference_values(connection, items)
+        await add_grading_checks(connection, items, settings)
+    checked = [item for item in items if item.get("grading_check")]
+    counts: dict[str, int] = {}
+    for item in checked:
+        band = item["grading_check"]["band"]
+        counts[band] = counts.get(band, 0) + 1
+    shown = [item for item in checked
+             if include_all or item["grading_check"]["band"] in ("WORTH_GRADING", "ONLY_IF_FLAWLESS", "OUT_OF_DATE")]
+    shown.sort(key=lambda item: (_GRADING_ORDER.index(item["grading_check"]["band"]),
+                                 -(item["grading_check"]["psa10_gain_minor"] or 0), str(item["id"])))
+    keep = ("id", "inventory_code", "catalogue_id", "status", "sale_intent", "name", "set_name", "card_number",
+            "variant", "language", "game", "store_price_minor", "grading_check")
+    return jsonable_encoder({"enabled": True, "basis_label": BASIS_LABEL, "assumptions": assumptions,
+                             "counts": counts, "items": [{key: item.get(key) for key in keep} for item in shown]})
+
+
 @router.get("/{inventory_id}")
 async def details(inventory_id: UUID, request: Request,
                   user: Annotated[AuthenticatedUser, Depends(require_user)],
@@ -260,6 +312,7 @@ async def details(inventory_id: UUID, request: Request,
         await add_reference_artwork(connection, [item])
         await add_shared_inventory_media(connection, [item])
         await add_shared_reference_values(connection, [item])
+        await add_grading_checks(connection, [item], get_settings())
         copies = await connection.fetch(COPIES_SQL, inventory_id, access["owner_id"])
     item["seller_approval_available"] = sealed_seller_candidate(item)
     item["is_consignment"] = access.get("owner_type", item.get("owner_type")) == "CONSIGNOR"

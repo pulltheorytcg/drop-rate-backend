@@ -63,6 +63,17 @@ The first available value is shown:
 
 The internal Drop Rate model never supplies a displayed value.
 
+## Worth grading (owner decision of 29 Nov 2026)
+
+A marker on raw cards, not a price. It never changes Market Value, Store Price, totals or a listing.
+
+- **Source.** UK eBay asking prices for graded copies of the exact printing: PSA 10, PSA 9, BGS 10, BGS 10 Black Label and CGC 10. The owner ruled out other data providers. eBay offers no sold prices and Cardmarket no graded prices, so every graded figure is labelled as asking, not sold.
+- **Estimate.** The middle delivered asking price, one seller counted once, far-out prices dropped. Three or more sellers make an average; one or two are used as a very-low-confidence figure. Fewer than five sellers is shown as thin evidence.
+- **Sums.** Asking price less 15% (cards sell for less than they are listed at), less 13% selling fees, less £38 grading, compared with the raw value. All four numbers and the £40 minimum profit are settings (`TCG_GRADING_*`).
+- **Bands.** Worth grading: a PSA 10 clears the minimum profit and a PSA 9 does not lose money. Only if flawless: a 10 pays, a 9 loses or cannot be judged. Not worth it: otherwise. A check older than 14 days is out of date and gives no band.
+- **Printing.** A catalogue card with a bracketed treatment or an unusual finish is never searched as its base card. Candidates whose number also exists as a parallel, alternate art, other language or early-Pokémon version carry "Check the printing".
+- **Enforced in** `backend/app/graded_asking.py` (matching, estimate), `graded_asking_schedule.py` (what, when, budget) and `grading_worth.py` (rule, labels). Switch: `TCG_GRADING_CHECK_ENABLED` (off by default).
+
 ## How an eBay listing is matched to a card
 
 `reference_asking_estimator._matches` decides. A listing must be a single raw card, fixed price, located in the UK, with a known delivered price, and must match the card's name, collector number, release, finish and Near Mint condition. From 28 Nov 2026:

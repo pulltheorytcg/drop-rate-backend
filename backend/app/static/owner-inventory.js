@@ -753,6 +753,8 @@ window.DropRateInventory = (() => {
     }
     if (item.pricing_updated_at) values.append(el("small", "", `Updated ${new Date(item.pricing_updated_at).toLocaleDateString("en-GB")}`));
     content.append(values);
+    const gradingPanel = window.DropRateGrading?.panel(item.grading_check, formatMoney);
+    if (gradingPanel) content.append(gradingPanel);
     const marketMinor = window.DropRateReferenceValue?.marketMinor(item) ?? null;
     const suggestedPrice = marketMinor != null && marketMinor >= 100 ? marketMinor : null;
     const priceBasisNote = el("p", "owner-item-note",

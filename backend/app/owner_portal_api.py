@@ -34,6 +34,7 @@ from .physical_state import validate_physical_state
 from .pricing import _recalculate_one
 from .language import clean_language
 from .recognition_games import SYSTEM_BY_GAME, collector_key
+from .grading_worth import add_grading_checks, summary as grading_summary
 from .settings import get_settings
 from .seller_inventory_policy import ebay_listing_scope_blocker
 from .owner_inventory import add_reference_artwork
@@ -1134,6 +1135,12 @@ async def owner_inventory(
             value_page.apply(items)
         else:
             await add_shared_reference_values(connection, items)
+        # "Worth grading" marker for raw cards: a small summary per row; the
+        # item page carries the full evidence. Read-only, off unless enabled.
+        await add_grading_checks(connection, items, get_settings())
+        for item in items:
+            if item.get("grading_check"):
+                item["grading_check"] = grading_summary(item["grading_check"])
         await add_reference_artwork(connection, items)
         await add_shared_inventory_media(connection, items)
 
