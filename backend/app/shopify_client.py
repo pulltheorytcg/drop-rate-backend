@@ -1389,6 +1389,48 @@ class ShopifyAdminClient:
             raise ShopifyApiError("Shopify product publication returned an invalid response")
         self._raise_user_errors(payload, "Shopify rejected product publication")
 
+    async def unpublish_product(self, *, product_id: str, publication_id: str) -> None:
+        data = await self.graphql(
+            query="""
+            mutation DropRateUnpublishProduct($id: ID!, $input: [PublicationInput!]!) {
+              publishableUnpublish(id: $id, input: $input) {
+                userErrors { field message }
+              }
+            }
+            """,
+            variables={"id": product_id, "input": [{"publicationId": publication_id}]},
+        )
+        payload = data.get("publishableUnpublish")
+        if not isinstance(payload, dict):
+            raise ShopifyApiError("Shopify product unpublication returned an invalid response")
+        self._raise_user_errors(payload, "Shopify rejected product unpublication")
+
+    async def product_featured_image_size(self, product_id: str) -> tuple[int, int] | None:
+        """Width and height of the product's main image, or None when unknown."""
+        data = await self.graphql(
+            query="""
+            query DropRateFeaturedImageSize($id: ID!) {
+              product(id: $id) {
+                id
+                featuredMedia { ... on MediaImage { image { width height } } }
+              }
+            }
+            """,
+            variables={"id": product_id},
+        )
+        product = data.get("product")
+        if not isinstance(product, dict) or product.get("id") != product_id:
+            raise ShopifyApiError("Shopify image size check returned no product")
+        media = product.get("featuredMedia")
+        image = media.get("image") if isinstance(media, dict) else None
+        if not isinstance(image, dict):
+            return None
+        width, height = image.get("width"), image.get("height")
+        if (not isinstance(width, int) or isinstance(width, bool)
+                or not isinstance(height, int) or isinstance(height, bool)):
+            return None
+        return width, height
+
     async def set_product_metafields(
         self,
         *,
