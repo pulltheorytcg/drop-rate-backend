@@ -9,6 +9,7 @@ from .access_control import require_owner_portal_request
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .finance import PayoutRequestCreate, _balance_components, request_payout
+from .order_status import payout_stage
 from .payout_preferences import next_scheduled_at
 
 
@@ -463,22 +464,29 @@ async def owner_payout_history(
         rows = await connection.fetch(
             """
             select
-              payout_code,
-              amount_minor,
-              currency,
-              status,
-              request_origin,
-              scheduled_for,
-              requested_at,
-              resolved_at
-            from tcg.payout_requests
-            where owner_id=$1
-            order by requested_at desc
+              p.payout_code,
+              p.amount_minor,
+              p.currency,
+              p.status,
+              p.request_origin,
+              p.scheduled_for,
+              p.requested_at,
+              p.resolved_at,
+              e.state as execution_state
+            from tcg.payout_requests p
+            left join tcg.stripe_payout_executions e on e.payout_request_id=p.id
+            where p.owner_id=$1
+            order by p.requested_at desc
             """,
             owner_id,
         )
 
-    return jsonable_encoder({"items": [dict(row) for row in rows]})
+    # Plan 16 automation: one plain stage per payout (waiting / sending / sent).
+    return jsonable_encoder({"items": [
+        {**{k: v for k, v in dict(row).items() if k != "execution_state"},
+         **{f"stage_{k}": v for k, v in payout_stage(row["status"], row["execution_state"]).items()}}
+        for row in rows
+    ]})
 
 
 @router.post("/payouts", status_code=201)

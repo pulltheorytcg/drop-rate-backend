@@ -314,7 +314,7 @@ function ensureFounderFinanceUI() {
         <div>
           <p class="eyebrow">Payout control</p>
           <h3>Approval queue</h3>
-          <p class="muted">Founder review is required before a payout can ever reach Stripe execution.</p>
+          <p class="muted">Seller payouts up to £250 are approved and sent automatically 7 days after delivery. Larger payouts, and any that could not be sent, wait here for you.</p>
         </div>
       </div>
       <div id="stripe-payout-queue-message" class="message panel-message" role="status"></div>
@@ -325,6 +325,33 @@ function ensureFounderFinanceUI() {
         </table>
       </div>
       <div id="stripe-payout-queue-empty" class="empty-state"><div>◇</div><h3>No payouts awaiting review</h3><p>Requested or approved payouts will appear here.</p></div>
+    </section>
+
+    <section id="founder-orders-section" class="finance-settlement-section">
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">Every seller</p>
+          <h3>Orders &amp; delivery</h3>
+          <p class="muted">Tracking is picked up from the Shopify label and checked every 15 minutes. Money is released 7 days after delivery.</p>
+        </div>
+        <div class="topbar-actions">
+          <select id="founder-orders-view" aria-label="Which orders">
+            <option value="OPEN">Still in progress</option>
+            <option value="TO_POST">Waiting to be posted</option>
+            <option value="PROBLEMS">Problems</option>
+            <option value="ALL">All</option>
+          </select>
+          <button id="founder-orders-refresh" class="ghost-button compact" type="button">Check carriers now</button>
+        </div>
+      </div>
+      <div id="founder-orders-message" class="message panel-message" role="status"></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Seller</th><th>Card</th><th>Sold</th><th>Delivery</th><th>Money</th><th>Problems</th><th></th></tr></thead>
+          <tbody id="founder-orders-body"></tbody>
+        </table>
+      </div>
+      <div id="founder-orders-empty" class="empty-state hidden"><div>◇</div><h3>Nothing here</h3><p>Sold cards will appear here.</p></div>
     </section>
 
     <div class="page-heading">
@@ -842,7 +869,7 @@ function renderStripePayoutQueue(items) {
     row.cells[2].textContent = formatFinanceMoney(item.amount_minor);
     row.cells[3].textContent = item.stripe_status || "NOT CONNECTED";
     row.cells[4].textContent = item.blockers?.length ? item.blockers.join(", ") : "Passed";
-    row.cells[5].textContent = item.execution_state || item.status;
+    row.cells[5].textContent = payoutStageLabel(item);
 
     if (item.status === "REQUESTED") {
       const actions = document.createElement("div");
@@ -860,9 +887,50 @@ function renderStripePayoutQueue(items) {
       reject.addEventListener("click", () => rejectStripePayout(item));
       actions.append(approve, reject);
       row.cells[6].append(actions);
+    } else if (item.status === "APPROVED" && ["PREPARED", "FAILED"].includes(item.execution_state)) {
+      const send = document.createElement("button");
+      send.type = "button";
+      send.className = "primary-button compact";
+      send.textContent = item.execution_state === "FAILED" ? "Send again" : "Send now";
+      send.addEventListener("click", () => sendStripePayout(item, send));
+      row.cells[6].append(send);
     }
     body.append(row);
   });
+}
+
+/* Plan 16 automation: one plain stage per payout, matching the seller's view. */
+function payoutStageLabel(item) {
+  const state = String(item.execution_state || "").toUpperCase();
+  if (item.status === "REQUESTED") return "Waiting for your approval";
+  if (["TRANSFERRED", "PAYOUT_PENDING", "PAID"].includes(state)) return "Sent";
+  if (state === "FAILED") {
+    return `Sending failed${item.execution_error ? ` (${item.execution_error})` : ""}`;
+  }
+  if (item.status === "APPROVED") return "Approved – waiting to send";
+  return item.status || "";
+}
+
+function transferMessage(code, transfer) {
+  const state = String(transfer?.state || "").toUpperCase();
+  if (["TRANSFERRED", "PAYOUT_PENDING", "PAID"].includes(state)) return `${code} sent to the seller's Stripe account.`;
+  if (state === "DISABLED") return `${code} approved. Stripe sending is switched off, so no money has moved yet.`;
+  if (state === "FAILED") return `${code} approved, but Stripe refused it (${transfer.error_code || "error"}). Try Send again.`;
+  return `${code} approved.`;
+}
+
+async function sendStripePayout(item, button) {
+  button.disabled = true;
+  showMessage("stripe-payout-queue-message", `Sending ${item.payout_code}…`);
+  try {
+    const transfer = await apiRequest(`/api/v1/stripe/payouts/${item.id}/execute`, {method: "POST"});
+    await loadFounderFinance();
+    const failed = String(transfer?.state || "").toUpperCase() === "FAILED";
+    showMessage("stripe-payout-queue-message", transferMessage(item.payout_code, transfer), failed ? "error" : "success");
+  } catch (error) {
+    showMessage("stripe-payout-queue-message", error.message, "error");
+    button.disabled = false;
+  }
 }
 
 async function loadStripePayoutControl() {
@@ -919,16 +987,12 @@ async function syncStripePayoutAccount() {
 async function approveStripePayout(item) {
   showMessage("stripe-payout-queue-message", `Approving ${item.payout_code}…`);
   try {
-    await apiRequest(`/api/v1/stripe/payouts/${item.id}/approve`, {
+    const result = await apiRequest(`/api/v1/stripe/payouts/${item.id}/approve`, {
       method: "POST",
       body: JSON.stringify({version: item.version, reason: ""}),
     });
     await loadFounderFinance();
-    showMessage(
-      "stripe-payout-queue-message",
-      `${item.payout_code} approved and prepared. No money has moved.`,
-      "success"
-    );
+    showMessage("stripe-payout-queue-message", transferMessage(item.payout_code, result?.transfer), "success");
   } catch (error) {
     showMessage("stripe-payout-queue-message", error.message, "error");
   }

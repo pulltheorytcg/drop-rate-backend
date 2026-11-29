@@ -129,3 +129,11 @@
 .owner-portal-page .owner-dispatch-posting-message{flex-basis:100%;margin:2px 0 0;font-size:.75rem;color:#8a3b12}
 .owner-portal-page .owner-dispatch-deadline{margin:0 0 6px;font-size:.85rem;font-weight:800;color:#142d4b}
 .owner-portal-page .owner-dispatch-deadline.is-overdue{color:#a3330b}
+/* Plan 16 automation: delivery stage, tracking history and money line. */
+.owner-portal-page .owner-dispatch-delivery.is-problem{color:#a3330b;font-weight:800}
+.owner-portal-page .owner-dispatch-money{margin:0 0 6px;font-size:.8rem;font-weight:700;color:#142d4b}
+.owner-portal-page .owner-dispatch-money.is-available{color:#16794a}
+.owner-portal-page .owner-dispatch-money.is-refunded{color:#4f6680;font-weight:600}
+.owner-portal-page .owner-dispatch-timeline{margin:0 0 8px;font-size:.78rem;color:#4f6680}
+.owner-portal-page .owner-dispatch-timeline summary{cursor:pointer;min-height:32px;display:flex;align-items:center;font-weight:700;color:#1d5fbf}
+.owner-portal-page .owner-dispatch-timeline ol{margin:4px 0 0;padding-left:18px;line-height:1.5}

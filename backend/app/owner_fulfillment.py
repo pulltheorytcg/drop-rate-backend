@@ -16,6 +16,7 @@ from fastapi.encoders import jsonable_encoder
 from datetime import datetime, timezone
 
 from .access_control import current_access_context
+from .order_status import card_status, tracking_events
 from .posting_rules import SERVICE_LABELS, post_by, required_service
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
@@ -160,7 +161,11 @@ async def owner_to_ship(
               sol.shopify_variant_gid,
               coalesce(i.source_record->'quick_sell'->>'who_posts','SELF') as who_posts,
               f.posted_at, f.carrier, f.tracking_number, f.tracking_url,
-              f.delivered_at
+              f.delivered_at, f.delivered_source, f.carrier_status,
+              f.estimated_delivery_at,
+              exists(select 1 from tcg.financial_ledger_entries le
+                     where le.owner_id=$1
+                       and le.source_key='release:'||oi.id::text||':available') as released
             from tcg.order_items oi
             join tcg.orders o on o.id=oi.order_id
             join tcg.inventory_items i
@@ -178,6 +183,7 @@ async def owner_to_ship(
             """,
             owner_id, limit, offset,
         )
+        events = await tracking_events(connection, [row["order_item_id"] for row in rows])
 
     items: list[dict[str, Any]] = []
     for row in rows:
@@ -196,6 +202,9 @@ async def owner_to_ship(
             "net_sale_minor": record["net_sale_minor"],
             **review,
             **posting_state(record),
+            # Plan 16 automation: one plain stage for delivery and money, plus
+            # the carrier's scans (status and time only, never addresses).
+            **card_status(record, events.get(record["order_item_id"])),
         })
     return jsonable_encoder({
         "total": int(total or 0),
