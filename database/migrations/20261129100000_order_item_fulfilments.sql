@@ -64,14 +64,21 @@ revoke all on tcg.order_item_fulfilments from anon, authenticated;
 grant select, insert, update on tcg.order_item_fulfilments to tcg_api;
 revoke delete on tcg.order_item_fulfilments from tcg_api;
 
--- Only Drop Rate may set or change delivery (it starts the money clock), and
--- the row's owner, order item and who posted never change once written.
+-- The row's owner must be the sale's owner; only Drop Rate may set delivery
+-- (it starts the money clock); owner, order item and who posted never change.
+-- SECURITY DEFINER so the owner check reads order_items regardless of RLS.
 create function tcg.guard_order_item_fulfilment()
 returns trigger
 language plpgsql
+security definer
 set search_path = ''
 as $guard$
 begin
+    if tg_op = 'INSERT' and new.owner_id is distinct from (
+        select oi.owner_id from tcg.order_items oi where oi.id = new.order_item_id) then
+        raise exception 'Posting records belong to the owner of the sale'
+            using errcode = '42501';
+    end if;
     if tg_op = 'UPDATE' then
         if new.order_item_id <> old.order_item_id
            or new.owner_id <> old.owner_id
