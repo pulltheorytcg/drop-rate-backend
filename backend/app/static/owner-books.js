@@ -477,7 +477,17 @@
   }
 
   function applySuggestion(result) {
-    if (result.status !== "NEEDS_REVIEW") { clearIdentification(); node("scan-message").textContent = (result.warnings || ["No book could be read. Try a clearer photo."]).join(" "); return; }
+    if (result.status !== "NEEDS_REVIEW") {
+      clearIdentification();
+      // Plan 17 WP-D: keep whatever the scan did manage to read instead of an
+      // empty form. Nothing is trusted: every field is the owner's to check.
+      const partial = result.fields || {};
+      const readSomething = Object.values(partial).some(value => typeof value === "string" && value.trim());
+      if (readSomething) fillBookFields(partial);
+      node("scan-message").textContent = (result.warnings?.length ? result.warnings : ["No book could be read. Try a clearer photo."]).join(" ")
+        + (readSomething ? " We filled in what we could read — check every field." : " Type the details below, or scan the cover again.");
+      return;
+    }
     const fields = result.fields || {};
     identityEdited = false;
     fillBookFields(fields);

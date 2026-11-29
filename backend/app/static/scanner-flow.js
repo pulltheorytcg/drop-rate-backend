@@ -485,7 +485,7 @@ window.DropRateScanner = (() => {
     }
 
     manualSlab(parsed = {}) {
-      if (this.processing || this.saving) return;
+      if (this.saving) return;
       const item = {id: crypto.randomUUID(), mode: "GRADED", quantity: 1, photo: null,
         grading_company: parsed.provider || "PSA", certificate_number: parsed.certificate_number || "",
         grade: "", condition: "", selected: null, candidates: [], status: "unresolved", guess: "Choose the graded card"};
@@ -528,7 +528,7 @@ window.DropRateScanner = (() => {
       const epoch = this.epoch;
       item.selected = null; item.suggested = null; item.candidates = []; item.slab = null;
       item.grading_company = ""; item.grade = ""; item.certificate_number = ""; item.label = null;
-      item.status = "processing"; item.guess = "Reading slab label…"; item.error = null;
+      item.status = "processing"; item.guess = "Reading slab label…"; item.error = null; item.failed = false;
       if (isNew) this.items.push(item);
       this.inFlight += 1; this.status("Reading slab · you can capture the next item"); this.render();
       const controller = new AbortController(); this.controllers.add(controller);
@@ -548,12 +548,17 @@ window.DropRateScanner = (() => {
         this.status("Slab read · tap its thumbnail to confirm the card and grade");
       } catch (error) {
         if (!this.active(epoch) || !this.items.includes(item)) return;
+        // Plan 17 WP-D: the tile used to keep saying "Reading slab label…"
+        // for ever after a failure. Say it failed and what to do next.
+        item.failed = true; item.guess = "Couldn’t read this slab";
         item.error = error.name === "AbortError" ? "Slab reading timed out. Retry the photo or enter the certificate." : error.message;
-        this.status("Check slab details · certificate entry is available");
+        this.status("Couldn’t read the slab · tap it to enter the certificate or retry");
       } finally {
         clearTimeout(timeout); this.controllers.delete(controller);
         this.releaseRecognition(item, controller);
-        if (this.active(epoch) && this.items.includes(item)) { item.status = "unresolved"; this.render(); }
+        if (this.active(epoch) && this.items.includes(item) && item.status === "processing") item.status = "unresolved";
+        this.settle(item, "Couldn’t read this slab");
+        if (this.active(epoch)) this.render();
       }
     }
 
@@ -899,7 +904,7 @@ window.DropRateScanner = (() => {
       if (book(item)) { await this.recogniseBook(photo, item, false); return; }
       if (graded(item)) { await this.recogniseSlab(photo, item, false); return; }
       item.run = null; item.selected = null; item.suggested = null; item.candidates = [];
-      item.status = "processing"; item.error = null; item.guess = "Photo captured · identifying…";
+      item.status = "processing"; item.error = null; item.failed = false; item.guess = "Photo captured · identifying…";
       this.inFlight += 1;
       this.status("Identifying your items · keep scanning"); this.render();
       const controller = new AbortController(); this.controllers.add(controller);
@@ -951,19 +956,20 @@ window.DropRateScanner = (() => {
         this.status(item.selected ? "Match found · tap its thumbnail to check details" : "Check the match · tap its thumbnail");
       } catch (error) {
         if (!this.active(epoch) || !this.items.includes(item)) return;
-        item.status = "unresolved"; item.guess = "Recognition failed";
+        item.status = "unresolved"; item.guess = "Recognition failed"; item.failed = true;
         item.error = error.name === "AbortError" ? "Recognition timed out. Retry this photo." : error.message;
         this.status("Couldn’t recognise this item · tap its thumbnail to retry");
       } finally {
         clearTimeout(timeout); this.controllers.delete(controller);
         this.releaseRecognition(item, controller);
+        this.settle(item, "Recognition failed");
         if (this.active(epoch)) this.render();
       }
     }
 
     async recogniseBook(photo, item, addItem) {
       const epoch = this.epoch;
-      item.bookResult = null; item.status = "processing"; item.error = null;
+      item.bookResult = null; item.status = "processing"; item.error = null; item.failed = false;
       item.guess = "Photo captured · identifying book…";
       if (addItem) this.items.push(item);
       this.inFlight += 1; this.status("Reading the book cover · you can capture the next book"); this.render();
@@ -977,11 +983,12 @@ window.DropRateScanner = (() => {
         this.acceptBookResult(item, result, photo, epoch);
       } catch (error) {
         if (!this.active(epoch) || !this.items.includes(item)) return;
-        item.status = "unresolved"; item.guess = "Book scan needs another look";
+        item.status = "unresolved"; item.guess = "Couldn’t read this book"; item.failed = true;
         item.error = error.name === "AbortError" ? "Book recognition timed out. Retry the photo in review." : error.message;
         this.status("Couldn’t read this book · tap its thumbnail to retry");
       } finally {
         clearTimeout(timeout); this.controllers.delete(controller); this.releaseRecognition(item, controller);
+        this.settle(item, "Couldn’t read this book");
         if (this.active(epoch)) this.render();
       }
     }
@@ -1059,7 +1066,9 @@ window.DropRateScanner = (() => {
           image.referrerPolicy = "no-referrer"; image.crossOrigin = "anonymous";
           image.addEventListener("error", () => missing(reason), {once: true});
           image.hidden = false; image.src = photo;
-          if (captureLabel) captureLabel.hidden = false;
+          // Before saving, the photo is standing in for a missing reference
+          // picture: say so. A saved copy's own photo stays "Scan photo".
+          if (captureLabel) { captureLabel.textContent = item.status === "added" ? "Scan photo" : "Your photo · no reference picture"; captureLabel.hidden = false; }
           return;
         }
         missing(reason);
@@ -1130,6 +1139,24 @@ window.DropRateScanner = (() => {
       }
       else this.artwork(image, item, candidate);
       return wrap;
+    }
+
+    /* Plan 17 WP-D: no tile may stay "processing" once its request has
+       finished, whatever happened (lost session, early return, error). */
+    settle(item, guess) {
+      if (!this.items.includes(item) || item.status !== "processing") return;
+      item.status = "unresolved"; item.failed = true; item.guess = guess;
+      item.error ||= "This scan was interrupted. Tap it to try again.";
+    }
+
+    /* What the tray is really doing: being read, waiting, and finished scans
+       that still need a person to check them. */
+    progress() {
+      const waiting = item => ["processing", "queued"].includes(item.status);
+      const toCheck = this.items.filter(item => !waiting(item) && item.status !== "added" && !this.ready(item)).length;
+      return [this.inFlight ? this.inFlight + " reading" : "",
+        this.recognitionQueue.length ? this.recognitionQueue.length + " queued" : "",
+        toCheck ? toCheck + " to check" : ""].filter(Boolean).join(" · ");
     }
 
     totals() {
@@ -1213,7 +1240,8 @@ window.DropRateScanner = (() => {
         copy.append(node("strong", "", item.status === "processing" ? item.guess : name(item)));
         const card = snapshot(selected(item));
         if (!["processing", "queued"].includes(item.status)) copy.append(node("span", "", card.card_number || card.product_code || ""),
-          node("span", "", book(item) ? (item.status === "added" ? "Added to collection" : researching(item.bookResult) ? "Finding publisher cover…" : bookCoverVerified(item) ? "Review and add" : "Review publisher cover") : item.status === "unresolved" ? "Check match" : priceText(item)));
+          node("span", "", book(item) ? (item.status === "added" ? "Added to collection" : researching(item.bookResult) ? "Finding publisher cover…" : item.failed ? "Tap to retry" : bookCoverVerified(item) ? "Review and add" : "Review publisher cover")
+            : item.status === "unresolved" ? (item.failed ? (graded(item) ? "Tap to enter certificate" : "Tap to retry") : "Check match") : priceText(item)));
         tile.append(copy);
         const queued = node("div", "dr-scan-queued"), remove = this.removeControl(item, "dr-scan-remove-queued");
         remove.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>';
@@ -1224,12 +1252,12 @@ window.DropRateScanner = (() => {
           + (this.inFlight ? " · " + this.inFlight + " reading" : "")
           + (this.recognitionQueue.length ? " · " + this.recognitionQueue.length + " queued" : "")
           + (this.researchInFlight ? " · finding covers" : "")
-        : "Total: " + money(totals.value) + (totals.unknown ? " · " + totals.unknown + " pending" : "");
+        : "Total: " + money(totals.value) + (this.progress() ? " · " + this.progress() : "");
       this.find('[data-action="next"]').disabled = !this.items.length;
       this.find('[data-action="capture"]').disabled = this.atCapacity() || !this.stream;
       this.find('[data-action="gallery"]').disabled = mobileScannerOnly() || this.atCapacity();
       this.dialog.querySelectorAll('[data-mode]').forEach(control => { control.disabled = this.processing || this.saving; });
-      this.find('[data-action="certificate"]').disabled = this.processing || this.saving;
+      this.find('[data-action="certificate"]').disabled = this.saving;
       if (this.view === "review") this.renderReview();
     }
 

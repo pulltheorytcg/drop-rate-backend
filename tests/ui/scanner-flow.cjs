@@ -144,7 +144,7 @@ async function matched(scanner, quantity = 1) {
     const image=wrap.querySelector('img'),label=wrap.querySelector('.dr-scan-capture-label');
     assert.equal(image.src,'data:image/jpeg;base64,AA==');
     assert.equal(label.hidden,false);
-    assert.equal(label.textContent,'Scan photo');
+    assert.equal(label.textContent,'Your photo · no reference picture');
     assert.match(image.title,/not verified catalogue artwork/);
     assert.equal(item.selected?.r2_image_url,undefined);
     f.finish();checks++;
