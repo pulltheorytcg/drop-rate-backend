@@ -64,8 +64,11 @@ def test_interrupted_and_first_time_work_are_not_abandoned():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("coverage_fails", [False, True])
 @pytest.mark.parametrize("case", ["same_day", "next_day", "monday"])
-async def test_railway_loop_runs_cardmarket_daily_and_other_value_jobs_weekly(monkeypatch,case):
+async def test_railway_loop_runs_cardmarket_daily_and_other_value_jobs_weekly(monkeypatch,case,coverage_fails):
+    # coverage_fails: the read-only coverage receipt timing out (29 Nov 2026)
+    # must not stop the Cardmarket download or anything after it.
     # Owner decision (28 Nov 2026): Cardmarket and reference prices daily at
     # 03:00 UK; the other value jobs keep their Monday slot.
     now={"same_day":datetime(2026,10,16,10,tzinfo=timezone.utc),
@@ -140,7 +143,11 @@ async def test_railway_loop_runs_cardmarket_daily_and_other_value_jobs_weekly(mo
     monkeypatch.setattr(jobs,"refresh_cardmarket_values",record("cardmarket"))
     monkeypatch.setattr(jobs,"refresh_sealed_prices",record("sealed"))
     monkeypatch.setattr(jobs,"warm_prices",record("reference"))
-    monkeypatch.setattr(jobs,"record_coverage",record("coverage"))
+    async def coverage(*args,**kwargs):
+        events.append("coverage")
+        if coverage_fails:
+            raise TimeoutError
+    monkeypatch.setattr(jobs,"record_coverage",coverage)
     monkeypatch.setattr(jobs,"sync_source",record("source"))
 
     await jobs.daily_pass(Pool(),SimpleNamespace(catalogue_maintenance_actor_user_id=str(uuid4()), catalogue_price_refresh_limit=20000))

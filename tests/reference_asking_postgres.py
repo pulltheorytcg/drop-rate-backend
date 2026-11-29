@@ -185,6 +185,10 @@ async def assert_acquisition_scope_query(db):
             assert await db.fetch(sql, [], shown_at) == []
             # After the three-day window the same row is no longer current.
             assert await db.fetch(sql, page, shown_at + timedelta(days=4)) == []
+        # Catalogue coverage finds the same current ask from the cache first.
+        from app.catalogue_coverage import ASKING_CURRENT_CTES
+        coverage_asks = ASKING_CURRENT_CTES + " select provider_id from asking_current"
+        assert [row["provider_id"] for row in await db.fetch(coverage_asks)] == ["scope-asking"]
         await db.execute("reset role")
         current = await db.fetchrow(CURRENT_SQL, "TCGdex", "POKEMON_TCG", "English", "scope-asking")
         assert current["has_current_asking"] is True and current["needs_price"] is False
@@ -213,6 +217,7 @@ async def assert_acquisition_scope_query(db):
         await actor(db)
         for sql in (ASKING_DISPLAY_SQL, MODEL_DISPLAY_SQL):
             assert await db.fetch(sql, page, shown_at) == [], sql
+        assert await db.fetch(coverage_asks) == []
         # The price run counts the same whole-set group, named card or not, so
         # the stale ask no longer holds the card back.
         assert "scope-asking" in [row["provider_id"] for row in await candidates(True)]

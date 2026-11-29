@@ -427,6 +427,22 @@ def guide_values_lag_prices(latest):
     return prices is not None and (values is None or values['started_at']<prices['started_at'])
 
 
+async def record_coverage_safely(pool,actor):
+    """The coverage receipt is a read-only summary; it must not stop pricing.
+
+    On 29 Nov 2026 the coverage query outgrew its 45 s budget. Its failure
+    before warm_prices stopped the daily Cardmarket download from 23:50 UTC
+    on 28 Nov, and after the hourly feeds it skipped the rest of each pass.
+    A failed receipt is retried by the next pass (coverage_lags_pricing).
+    """
+    try:
+        await record_coverage(pool,actor)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.error('CATALOGUE_COVERAGE_RECEIPT_FAILED type=%s',type(exc).__name__)
+
+
 async def daily_pass(pool,settings):
     actor=UUID(settings.catalogue_maintenance_actor_user_id)
     async with lock_session(pool) as lock:
@@ -491,7 +507,7 @@ async def daily_pass(pool,settings):
                                    **({'replayed_trial_started_at':replay['replayed_trial_started_at']}
                                       if replay is not None else {})})
                     if result['writes_attempted']:
-                        await record_coverage(pool,actor)
+                        await record_coverage_safely(pool,actor)
                         coverage_recorded=True
             if (pokewallet_key and
                     getattr(settings,'pokewallet_dragon_ball_enabled',False)):
@@ -526,7 +542,7 @@ async def daily_pass(pool,settings):
                                    **({'replayed_trial_started_at':replay['replayed_trial_started_at']}
                                       if replay is not None else {})})
                     if result['writes_attempted']:
-                        await record_coverage(pool,actor)
+                        await record_coverage_safely(pool,actor)
                         coverage_recorded=True
             if (pokewallet_key and getattr(settings,'pokewallet_pokemon_enabled',False)):
                 prior=latest.get('POKEWALLET_POKEMON_PRICES')
@@ -551,7 +567,7 @@ async def daily_pass(pool,settings):
                                   'INCOMPLETE' if result.get('provider_failures') or result.get('reason') else 'COMPLETE',
                                   {'importer_revision':revision,**result})
                     if result['writes_attempted']:
-                        await record_coverage(pool,actor)
+                        await record_coverage_safely(pool,actor)
                         coverage_recorded=True
             # UK eBay asking prices, stock first. One bounded run per UTC hour
             # inside this lock; the collector keeps its own quota ledger and
@@ -603,7 +619,7 @@ async def daily_pass(pool,settings):
                                   'INCOMPLETE' if result.get('provider_failures') else 'COMPLETE',
                                   {'importer_revision':revision,**result})
                     if result.get('writes_applied'):
-                        await record_coverage(pool,actor)
+                        await record_coverage_safely(pool,actor)
                         coverage_recorded=True
             # Drop Rate's own rules-verified 04:00 UK catalogue values.
             # This runs inside the existing worker lock/capacity guard and
@@ -644,7 +660,7 @@ async def daily_pass(pool,settings):
                     finally:
                         await receipt(pool,actor,DROP_RATE_DAILY_JOB,status,result,run_id)
                     if result.get('writes_applied'):
-                        await record_coverage(pool,actor)
+                        await record_coverage_safely(pool,actor)
                         coverage_recorded=True
             # The hourly quota feeds run before *all* bulk work, including
             # daily metadata. A slow metadata source cannot spend their slot.
@@ -653,7 +669,7 @@ async def daily_pass(pool,settings):
                     result=await asyncio.wait_for(
                         refresh_exports(pool,actor,previous=last.get(TCGCSV_JOB)),timeout=600)
                     if result and result.get('writes_attempted'):
-                        await record_coverage(pool,actor)
+                        await record_coverage_safely(pool,actor)
                         coverage_recorded=True
                 except asyncio.TimeoutError:
                     log.error('TCGCSV_DAILY_IMPORT_TIMEOUT')
@@ -676,16 +692,16 @@ async def daily_pass(pool,settings):
             if weekly_due:
                 # Record the complete database scope before a potentially long
                 # first fill; the final receipt then reflects its progress.
-                await record_coverage(pool,actor)
+                await record_coverage_safely(pool,actor)
                 await warm_prices(pool,actor,settings.catalogue_price_refresh_limit,
                                   getattr(settings,'cardtrader_api_token',''))
                 await refresh_cardmarket_values(pool,actor)
-                await record_coverage(pool,actor)
+                await record_coverage_safely(pool,actor)
                 coverage_recorded=True
             elif (getattr(settings,'one_piece_base_recovery_enabled',False)
                   and one_piece_recovery_due(latest.get(ONE_PIECE_BASE_RECOVERY_JOB),now)):
                 if await run_one_piece_base_recovery(pool,actor)=='COMPLETE':
-                    await record_coverage(pool,actor)
+                    await record_coverage_safely(pool,actor)
                     coverage_recorded=True
             if (not weekly_due and not guide_values_applied
                     and guide_values_lag_prices(latest)):
@@ -698,7 +714,7 @@ async def daily_pass(pool,settings):
                   or coverage_lags_pricing(latest))):
                 # Retry only the cheap, read-only coverage receipt when the
                 # source refresh succeeded but the final summary timed out.
-                await record_coverage(pool,actor)
+                await record_coverage_safely(pool,actor)
         finally:await lock.execute('select pg_advisory_unlock($1)',847220092)
 
 
