@@ -248,6 +248,77 @@ async def main():
         assert await journey.counts() == before
         print("C created->cancelled: reservation released, card back on sale, no money rows")
 
+        founder_alerts = ("select code,severity,metadata,owner_id,entity_id from tcg.action_required_items "
+                          "where code=$1 order by created_at")
+
+        # D. Plan 16 A2: paid at £5.00 while Drop Rate last synced £4.50 -> recorded at the price paid,
+        # commission on the price paid, and one alert for the founder.
+        item_d = await journey.seller_listed_card(4)
+        paid = await webhook(db, "orders/paid", order_payload(4, price="5.00"), "wh-d-paid")
+        assert paid["action"] == "PAID_ORDER_RECORDED", paid
+        assert paid["items"][0]["price_mismatch"] == {"paid_minor": 500, "synced_minor": PRICE_MINOR}
+        order_d = await db.fetchrow("select id from tcg.orders where source_reference=$1", str(order_payload(4)["id"]))
+        item_row = await db.fetchrow("select * from tcg.order_items where order_id=$1", order_d["id"])
+        assert item_row["inventory_id"] == item_d and item_row["sale_price_minor"] == 500
+        assert item_row["commission_minor"] == 50
+        totals = {r["entry_type"]: r["amount_minor"] for r in await db.fetch(
+            "select entry_type,amount_minor from tcg.financial_ledger_entries where order_item_id=$1", item_row["id"])}
+        assert totals == {"SALE_REVENUE": 500, "COMMISSION": -50}, totals
+        assert (await journey.card_state(item_d))["status"] == "SOLD"
+        alerts = await db.fetch(founder_alerts, "SHOPIFY_ORDER_PRICE_MISMATCH")
+        assert len(alerts) == 1 and alerts[0]["owner_id"] == journey.founder and alerts[0]["severity"] == "HIGH"
+        assert alerts[0]["entity_id"] == order_d["id"]
+        meta = alerts[0]["metadata"]
+        assert (meta["paid_minor"], meta["synced_minor"]) == (500, PRICE_MINOR)
+        again = await webhook(db, "orders/paid", order_payload(4, price="5.00"), "wh-d-paid-2")
+        assert again["action"] == "ORDER_ALREADY_RECORDED"
+        assert len(await db.fetch(founder_alerts, "SHOPIFY_ORDER_PRICE_MISMATCH")) == 1
+        print("D price mismatch: recorded at the price paid with commission on it, founder alerted once")
+
+        # E. A basket with one of our cards and one item Drop Rate does not manage.
+        item_e = await journey.seller_listed_card(5)
+        mixed = order_payload(5)
+        mixed["line_items"] = mixed["line_items"] + [{
+            "id": 77700001, "variant_id": 99999001, "product_id": 99999000, "quantity": 1,
+            "price": "12.00", "total_discount": "0.00"}]
+        paid = await webhook(db, "orders/paid", mixed, "wh-e-paid")
+        assert paid["action"] == "PAID_ORDER_RECORDED" and paid["unmanaged_lines"] == ["77700001"], paid
+        assert [i["inventory_id"] for i in paid["items"]] == [str(item_e)]
+        assert (await journey.card_state(item_e))["status"] == "SOLD"
+        print("E mixed basket: our card recorded and taken off sale; the other item skipped")
+
+        # F. Nothing in the order is ours: ignored (HTTP 200), nothing written.
+        before = await journey.counts()
+        foreign = dict(order_payload(6), line_items=[{
+            "id": 77700002, "variant_id": 99999002, "product_id": 99999003, "quantity": 1,
+            "price": "3.00", "total_discount": "0.00"}])
+        for topic in ("orders/create", "orders/paid"):
+            ignored = await webhook(db, topic, foreign, f"wh-f-{topic}")
+            assert ignored == {"status": "IGNORED", "action": "UNMANAGED_ORDER",
+                               "order_reference": str(foreign["id"])}, ignored
+        assert await journey.counts() == before
+        print("F unmanaged order: ignored, nothing written")
+
+        # G. A second sale of a card that already sold still fails loudly (never 'unmanaged'),
+        # and the founder is alerted outside the rolled-back transaction.
+        double = dict(order_payload(1), id=820982911946154599)
+        before = await journey.counts()
+        try:
+            await webhook(db, "orders/paid", double, "wh-g-paid")
+        except ShopifyProcessingError as exc:
+            assert exc.code == "INSUFFICIENT_LINKED_STOCK", exc.code
+            await shopify_pipeline.alert_failed_order(db, topic="orders/paid", payload=double, code=exc.code)
+        else:
+            raise AssertionError("a second sale of a sold card must not be recorded or ignored")
+        assert await journey.counts() == before
+        critical = await db.fetch(founder_alerts, "SHOPIFY_ORDER_NOT_RECORDED")
+        assert len(critical) == 1 and critical[0]["severity"] == "CRITICAL"
+        assert critical[0]["owner_id"] == journey.founder
+        assert critical[0]["metadata"]["error_code"] == "INSUFFICIENT_LINKED_STOCK"
+        await shopify_pipeline.alert_failed_order(db, topic="orders/paid", payload=double, code="INSUFFICIENT_LINKED_STOCK")
+        assert len(await db.fetch(founder_alerts, "SHOPIFY_ORDER_NOT_RECORDED")) == 1  # retries update, not duplicate
+        print("G double sale: refused, nothing written, founder alerted once")
+
         print("Shopify order journey PostgreSQL: seller-published card paid, reserved, refunded and cancelled passed")
     finally:
         await db.close()

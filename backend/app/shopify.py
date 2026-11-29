@@ -20,7 +20,7 @@ from .ebay_sell_client import EbaySellApiError
 from .ownership import current_owner as _owner
 from .settings import get_settings
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
-from .shopify_pipeline import ShopifyProcessingError, process_shopify_webhook
+from .shopify_pipeline import ShopifyProcessingError, alert_failed_order, process_shopify_webhook
 
 
 logger = logging.getLogger(__name__)
@@ -481,6 +481,10 @@ async def shopify_webhook(
                 """,
                 event["id"], exc.code,
             )
+            # Plan 16 A2: a paid card that cannot be recorded must reach the
+            # founder now, not after Shopify gives up retrying. Best effort,
+            # in its own transaction; never masks the 500 that makes Shopify retry.
+            await alert_failed_order(connection, topic=topic, payload=payload, code=exc.code)
             return JSONResponse(
                 status_code=500,
                 content={"received": True, "processed": False, "error_code": exc.code},
