@@ -72,6 +72,11 @@ def test_the_reference_is_the_same_number_in_the_same_release():
     assert padded["provider_id"] == "base1-58"
 
 
+def test_a_number_in_brackets_is_not_a_special_treatment():
+    chosen, reason = job.choose_reference(card(name="Pikachu (58)"), [])
+    assert reason is None and chosen["name"] == "Pikachu"
+
+
 def test_without_a_checklist_row_a_pokemon_card_uses_its_own_catalogue_identity():
     chosen, reason = job.choose_reference(card(), [])
     assert reason is None and chosen["provider"] == "Drop Rate Catalogue"

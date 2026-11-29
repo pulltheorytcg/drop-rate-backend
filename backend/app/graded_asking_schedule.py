@@ -69,19 +69,23 @@ select h.catalogue_id,h.language,p.game,p.name,p.set_name,p.card_number,p.varian
  order by c.checked_at nulls first,h.value_hint desc,h.catalogue_id limit $3"""
 
 # The reference card of the same printing: Pokémon by name and release,
-# the Bandai games by the base (unsuffixed) collector number.
-REFERENCES_SQL = """select r.*,s.name as set_name,
+# the Bandai games by the base (unsuffixed) collector number. Two statements
+# so each is an index lookup (name index; primary key).
+_REFERENCE_COLUMNS = """select r.*,s.name as set_name,
  (select count(*)::integer from tcg.reference_cards o
-   where o.system_code=r.system_code and o.card_number=r.card_number
+   where o.number_key=r.number_key and o.system_code=r.system_code
     and (r.system_code<>'POKEMON_TCG' or (o.provider,o.language,o.set_id)=(r.provider,r.language,r.set_id))
  ) as same_number_printings
  from tcg.reference_cards r
- join tcg.reference_sets s using(provider,system_code,language,set_id)
- where r.system_code=$1 and r.language=$2 and (
-  ($1='POKEMON_TCG' and r.provider='TCGdex' and lower(r.name)=lower($3) and lower(s.name)=lower($4))
-  or ($1<>'POKEMON_TCG' and r.card_number=$5 and r.provider_id=$5
-      and (r.provider='Bandai Official' or (r.provider='Punk Records' and r.system_code='ONE_PIECE_CARD_GAME'))))
- order by r.provider,r.provider_id limit 20"""
+ join tcg.reference_sets s using(provider,system_code,language,set_id)"""
+POKEMON_REFERENCES_SQL = _REFERENCE_COLUMNS + """
+ where r.system_code='POKEMON_TCG' and r.language=$1 and lower(r.name)=lower($2)
+  and r.provider='TCGdex' and lower(s.name)=lower($3)
+ order by r.provider_id limit 20"""
+CODED_REFERENCES_SQL = _REFERENCE_COLUMNS + """
+ where r.provider=any($1::text[]) and r.system_code=$2 and r.language=$3 and r.provider_id=$4
+  and r.card_number=$4
+ order by r.provider limit 20"""
 
 SAVE_SQL = """insert into tcg.graded_asking_checks(catalogue_id,language,status,method_version,checked_at,
  reference_identity,grades,rejections,same_number_printings,requests,run_id,actor_user_id)
@@ -129,7 +133,9 @@ def choose_reference(card, references):
     is not a plain one, is never searched as its base card.
     """
     system = SYSTEMS.get(card.get("game"))
-    name, number = str(card.get("name") or "").strip(), str(card.get("card_number") or "").strip()
+    # "Monkey.D.Luffy (118)" only tells two cards of one name apart by number.
+    name = re.sub(r"\s*\(\d{1,4}\)$", "", str(card.get("name") or "").strip())
+    number = str(card.get("card_number") or "").strip()
     variant = " ".join(str(card.get("variant") or "").casefold().split())
     if not system or not name or not number:
         return None, "MISSING_CATALOGUE_IDENTITY"
@@ -196,10 +202,15 @@ class Store:
         return [dict(row) for row in rows]
 
     async def references(self, card):
+        system = SYSTEMS[card["game"]]
         async with self.transaction():
-            rows = await self.connection.fetch(
-                REFERENCES_SQL, SYSTEMS[card["game"]], card["language"], card["name"],
-                set_term(card["set_name"]), card["card_number"])
+            if system == "POKEMON_TCG":
+                rows = await self.connection.fetch(
+                    POKEMON_REFERENCES_SQL, card["language"], card["name"], set_term(card["set_name"]))
+            else:
+                providers = ["Bandai Official"] + (["Punk Records"] if system == "ONE_PIECE_CARD_GAME" else [])
+                rows = await self.connection.fetch(
+                    CODED_REFERENCES_SQL, providers, system, card["language"], card["card_number"])
         return [dict(row) for row in rows]
 
     async def open_run(self, run_id, report):
