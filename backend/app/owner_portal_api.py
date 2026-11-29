@@ -1137,7 +1137,7 @@ async def owner_inventory(
             await add_shared_reference_values(connection, items)
         # "Worth grading" marker for raw cards: a small summary per row; the
         # item page carries the full evidence. Read-only, off unless enabled.
-        await add_grading_checks(connection, items, get_settings())
+        await add_grading_checks(connection, items, getattr(request.app.state, "settings", None))
         for item in items:
             if item.get("grading_check"):
                 item["grading_check"] = grading_summary(item["grading_check"])

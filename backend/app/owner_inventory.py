@@ -312,7 +312,7 @@ async def details(inventory_id: UUID, request: Request,
         await add_reference_artwork(connection, [item])
         await add_shared_inventory_media(connection, [item])
         await add_shared_reference_values(connection, [item])
-        await add_grading_checks(connection, [item], get_settings())
+        await add_grading_checks(connection, [item], getattr(request.app.state, "settings", None))
         copies = await connection.fetch(COPIES_SQL, inventory_id, access["owner_id"])
     item["seller_approval_available"] = sealed_seller_candidate(item)
     item["is_consignment"] = access.get("owner_type", item.get("owner_type")) == "CONSIGNOR"
