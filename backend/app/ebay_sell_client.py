@@ -803,7 +803,9 @@ class EbaySellClient:
             "PUT",
             f"/sell/inventory/v1/offer/{quote(offer_id, safe='')}",
             json_body=payload,
-            expected={204},
+            # eBay answers 200 (with warnings) when the offer is already
+            # published and the live listing was revised, 204 otherwise.
+            expected={200, 204},
             content_language=True,
         )
 
