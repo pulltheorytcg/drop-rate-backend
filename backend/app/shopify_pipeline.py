@@ -40,6 +40,7 @@ from .shopify_completeness import (
 )
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
 from .shopify_copy_groups import sync_shopify_copy_group_metadata
+from .shopify_google_channel import sync_google_channel
 from .shopify_pool_join import join_existing_raw_pool
 
 
@@ -2910,6 +2911,12 @@ async def publish_inventory_to_shopify(
                 "detail": type(exc).__name__,
             }
 
+        google_channel = (
+            {"status": "SKIPPED_TEST_ITEM"}
+            if test_mode
+            else await sync_google_channel(shopify, settings=settings, product_id=product_id)
+        )
+
         return jsonable_encoder({
             "status": "PUBLISHED_TEST_ITEM" if test_mode else "PUBLISHED",
             "inventory": {
@@ -2927,6 +2934,7 @@ async def publish_inventory_to_shopify(
                 "published_on_publication": published,
             },
             "copy_group_sync": copy_group_sync,
+            "google_channel": google_channel,
         })
     finally:
         await remote_session.aclose()
