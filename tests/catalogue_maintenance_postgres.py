@@ -107,7 +107,7 @@ async def main():
         for number,name,rarity in [('011/094','Charmander','Normal'),('012/094',"Farfetch'd %_",'Foil'),('013/094','Évoli','Rare')]:
             await db.execute("insert into tcg.reference_cards(provider,system_code,language,provider_id,set_id,name,card_number,rarity) values('Test','POKEMON_TCG','English',$1,'literal',$2,$1,$3)",number,name,rarity)
         import re
-        for search in ['Charmander 011/094','charMANDER Normal',"Farfetch'd %_",'Évoli Rare','no such card',"% OR true --",'011/094']:
+        for search in ['Charmander 011/094','charMANDER Normal',"Farfetch'd %_",'Évoli Rare','no such card',"% OR true --"]:
             for order in ['newest','name','value_desc']:
                 query,args=product_query(owner_id=owner,q=search,category='TCG',product_type='CARD',sort=order)
                 term_index=next(i for i,v in enumerate(args,1) if v==search.split())
@@ -120,6 +120,25 @@ async def main():
                 after=await db.fetch(query,*args)
                 assert before==after, 'Literal search changed identities, order, values or ownership'
                 if search=='Charmander 011/094':assert len(after)==1 and after[0]['name']=='Charmander'
+        # Plan 17 WP-A: a plain printed number is an identity lookup bounded
+        # inside the reference CTE (number_key, or the legacy comparison for
+        # rows without one), not a whole-catalogue text search.
+        from app import catalogue_r2_live
+        for search,expected in [('011/094',['Charmander']),('011',['Charmander']),('012/094',["Farfetch'd %_"]),('099/094',[])]:
+            for order in ['newest','name','value_desc']:
+                query,args=product_query(owner_id=owner,q=search,category='TCG',product_type='CARD',sort=order)
+                assert catalogue_r2_live.COLLECTOR_NUMBER_FILTER in query
+                names=[row['name'] for row in await db.fetch(query,*args)]
+                assert set(expected)<=set(names) and (expected or not names),(search,order,names)
+                assert all(name in ('Charmander',"Farfetch'd %_") or search=='011' for name in names),(search,order,names)
+        # A name search bounded inside the reference CTE returns the same page.
+        for search in ['Charmander','charMANDER Normal',"Farfetch'd %_",'Évoli Rare','no such card']:
+            for order in ['newest','name','value_desc']:
+                query,args=product_query(owner_id=owner,q=search,category='TCG',product_type='CARD',sort=order)
+                bounded,bounded_args=product_query(owner_id=owner,q=search,category='TCG',product_type='CARD',
+                    sort=order,bound_reference_text=True)
+                assert catalogue_r2_live.TEXT_REFERENCE_FILTER in bounded
+                assert await db.fetch(query,*args)==await db.fetch(bounded,*bounded_args),(search,order)
         await db.execute('rollback')
         from app.sealed_market import WRITE_SQL
         from app.catalogue_coverage import COVERAGE_SQL

@@ -771,8 +771,13 @@ def product_query(*, owner_id, q="", system_code="", language="", set_id="", pro
                             f"'[^A-Za-z0-9]','','g'))={key})")
             where.append(number_match)
             indexed_key = bind(collector_key(q.strip()))
+            # Legacy rows without a number_key keep the normalised comparison.
+            legacy = "lower(regexp_replace({},'[^A-Za-z0-9]','','g'))=" + key
             reference_number_filter = (f" and (r.number_key={indexed_key}"
-                                       f" or r.number_key like {indexed_key}||':/:%')")
+                                       f" or r.number_key like {indexed_key}||':/:%'"
+                                       f" or (r.number_key is null and ("
+                                       + legacy.format("coalesce(r.card_number,'')") + " or "
+                                       + legacy.format("split_part(coalesce(r.card_number,''),'/',1)") + ")))")
         elif collector_query:
             where.append(number_match)
             # Complete printed numbers have an indexed provider key. Bound
