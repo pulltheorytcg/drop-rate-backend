@@ -658,7 +658,11 @@
                 <button id="owner-stripe-onboard" class="owner-primary-action" type="button">Set up payouts <span>→</span></button>
               </section>
 
-              <section class="owner-panel">
+              <section id="owner-payout-automatic" class="owner-panel hidden">
+                <div class="owner-panel-heading"><div><span class="owner-section-kicker">When you get paid</span><h3>Paid automatically</h3><p>Your money is sent to your Stripe account automatically 7 days after the buyer receives the card. There is nothing to set up here.</p></div></div>
+              </section>
+
+              <section id="owner-payout-schedule-panel" class="owner-panel">
                 <div class="owner-panel-heading"><div><span class="owner-section-kicker">Schedule</span><h3>Payout frequency</h3><p>Choose when cleared funds should be scheduled for payout.</p></div></div>
                 <div class="owner-form-stack">
                   <label>Frequency<select id="owner-payout-cadence"><option value="MANUAL">Manual</option><option value="DAILY">Daily</option><option value="WEEKLY">Weekly</option><option value="FORTNIGHTLY">Every 2 weeks</option><option value="MONTHLY">Monthly</option></select></label>
@@ -933,8 +937,8 @@
   <script src="/assets/book-ebay-context.js?v=1" defer></script>
   <script src="/assets/scan-photos.js?v=scan-review-20261103" defer></script>
   <script src="/assets/owner-inventory.js?v=slab-only-20261112" defer></script>
-  <script src="/assets/owner-portal.js?v=payout-stage-20261129" defer></script>
-  <script src="/assets/owner-quick-sell.js?v=quick-sell-20261129" defer></script>
+  <script src="/assets/owner-portal.js?v=accounts-20261129" defer></script>
+  <script src="/assets/owner-quick-sell.js?v=accounts-20261129" defer></script>
   <script src="/assets/owner-books.js?v=cbcs-20261108" defer></script>
   <script src="/assets/owner-imports.js?v=simple-v1" defer></script>
   <script src="/assets/owner-fulfillment.js?v=6" defer></script>

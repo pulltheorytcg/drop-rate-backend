@@ -80,9 +80,16 @@ test('providing the missing name completes registration using the same authentic
 });
 
 test('social sign-in never skips the seller acknowledgement', async () => {
+  // Plan 16 account fixes: on another device/browser (no remembered tick) the
+  // agreement is asked for again instead of failing; nothing is created first.
   const browser = ownerHarness({acknowledged: false});
-  await assert.rejects(browser.finish('Casey Collector'), /acknowledgement/);
+  await browser.finish('Casey Collector');
   assert.deepEqual(browser.registrations, []);
+  assert.deepEqual(browser.redirects, []);
+  assert.equal(browser.nodes.get('owner-oauth-name-form').classList.contains('hidden'), false);
+  assert.equal(browser.nodes.get('owner-oauth-acknowledgement').classList.contains('hidden'), false);
+  assert.equal(browser.nodes.get('owner-oauth-ack').required, true);
+  assert.equal(browser.nodes.get('owner-oauth-name').value, 'Casey Collector');
 });
 
 test('a provider account without an email cannot register as a seller', async () => {

@@ -20,7 +20,10 @@ function fixture(ownerType) {
     if (!next) return Promise.resolve({});
     return next.error ? Promise.reject(next.error) : Promise.resolve(next.data);
   };
-  run(`var state = {profile: {owner_type: ${JSON.stringify(ownerType)}}};
+  // Plan 16 account fixes: founder controls follow the server's founder test
+  // (access.business_allowed from /api/v1/access/me), not the profile owner type.
+  run(`var state = {profile: {owner_type: ${JSON.stringify(ownerType)}},
+       access: {business_allowed: ${JSON.stringify(ownerType === 'FOUNDER')}}};
        async function apiRequest(path, options) { return window.__record(path, options); }`);
   run(fs.readFileSync(path.join(base, 'owner-quick-sell.js'), 'utf8'));
   w.prompt = () => null;

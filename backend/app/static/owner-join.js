@@ -336,13 +336,19 @@ function requestSocialDisplayName(session, displayName = "", needsAcknowledgemen
 
 async function finishAuthenticatedOnboarding(session, displayName = null) {
   const pendingAck = Number(localStorage.getItem(PENDING_OWNER_ACK_KEY) || 0);
+  const user = await authenticatedUser(session);
   if (pendingAck !== Number(state.acknowledgementVersion || 1)) {
-    throw new Error(
-      "Please return to the invitation and confirm the seller onboarding acknowledgement."
+    // Plan 16 account fixes: the agreement was ticked on another device or
+    // browser (it is remembered per browser). Ask for it here instead of
+    // failing; the server still requires it before creating the account.
+    requestSocialDisplayName(
+      session,
+      displayName || user.user_metadata?.display_name || user.user_metadata?.full_name || "",
+      true,
     );
+    return;
   }
 
-  const user = await authenticatedUser(session);
   const name =
     displayName
     || user.user_metadata?.display_name
@@ -444,6 +450,31 @@ async function initialise() {
         return;
       }
       await finishAuthenticatedOnboarding(session);
+      return;
+    }
+
+    // Plan 16 account fixes: /owner/join?finish=1 is where the sign-in pages send
+    // a login that has no Drop Rate account yet (the seller step was never
+    // finished). Reuse that session: ask for a name and the agreement, then the
+    // normal self-registration creates the seller account.
+    if (new URLSearchParams(window.location.search).get("finish") === "1" && !state.token) {
+      history.replaceState({}, document.title, "/owner/join");
+      const stored = window.PullTheoryHubSession.read();
+      if (stored?.access_token) {
+        try {
+          const user = await authenticatedUser(stored);
+          if (user?.email) {
+            requestSocialDisplayName(stored, user.user_metadata?.display_name || user.user_metadata?.full_name || "", true);
+            showMessage("owner-oauth-name-message",
+              "You're signed in, but your seller account was never finished. Add your name and confirm below.");
+            return;
+          }
+        } catch (_error) {
+          // Session no longer valid: fall through to sign in again below.
+        }
+      }
+      showJoin();
+      showMessage("owner-join-message", "Sign in or create your account below to finish setting up as a seller.");
       return;
     }
 

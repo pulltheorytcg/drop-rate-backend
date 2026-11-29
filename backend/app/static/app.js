@@ -1275,8 +1275,15 @@ async function openDashboard() {
     catch (error) { showMessage("inventory-message", "Some data could not load. Use Refresh to try again. " + error.message, "error"); }
   } catch (error) {
     if ("refreshSession" in error && state.session !== error.refreshSession) return;
+    // Plan 16 account fixes: a login with no Drop Rate account behind it (the
+    // seller step was never finished) goes to finish setting up, keeping the
+    // session, instead of being told it expired.
+    if (error.message === "No active owner membership") {
+      state.routing = true;
+      window.location.replace("/owner/join?finish=1");
+      return;
+    }
     const denied = error.message === "FOUNDER_HQ_ACCESS_DENIED"
-      || error.message === "No active owner membership"
       || error.message === "Platform administrator access required";
     const expired = error.sessionExpired || [401,403].includes(error.status);
     if (denied || expired) clearSession();

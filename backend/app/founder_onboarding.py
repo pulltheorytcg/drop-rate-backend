@@ -1,18 +1,12 @@
 from __future__ import annotations
 
 import hashlib
-import secrets
-from datetime import datetime, timedelta, timezone
 from typing import Annotated
-from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field, field_validator
 
-from .access_control import require_platform_admin
 from .auth import AuthenticatedUser, require_user
-from .db import user_connection
 
 
 router = APIRouter(tags=["founder-onboarding"])
@@ -63,65 +57,34 @@ class FounderInviteRedeem(BaseModel):
         return clean
 
 
+# Plan 16 account fixes (29 Nov 2026): founder invites are retired. A redeemed
+# invite created a PLATFORM_ADMIN membership but never the founder roster row
+# (tcg.founder_app_accounts, writable only by an audited operator enrollment),
+# so the new founder could never sign in. All three founder slots are filled;
+# a new founder is enrolled by Drop Rate directly. Fail closed with one clear
+# message instead of creating an account that cannot be used.
+FOUNDER_INVITES_RETIRED = (
+    "Founder invitations are no longer used. Drop Rate adds founders directly; "
+    "if you were sent one of these links, contact Drop Rate."
+)
+
+
+def _retired() -> HTTPException:
+    return HTTPException(status_code=410, detail=FOUNDER_INVITES_RETIRED)
+
+
 @router.post("/api/v1/founder-invites")
 async def create_founder_invite(
     payload: FounderInviteCreate,
     request: Request,
     user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> dict:
-    raw_token = secrets.token_urlsafe(32)
-    expires_at = datetime.now(timezone.utc) + timedelta(days=payload.expires_in_days)
-
-    async with user_connection(
-        request.app.state.db_pool,
-        user.user_id,
-        request.state.request_id,
-    ) as connection:
-        await require_platform_admin(connection)
-        row = await connection.fetchrow(
-            """
-            select *
-            from tcg.create_founder_invite($1,$2,$3,$4,$5)
-            """,
-            _token_hash(raw_token),
-            payload.invited_name,
-            payload.founder_slot,
-            payload.invited_email,
-            expires_at,
-        )
-
-    if row is None:
-        raise HTTPException(status_code=500, detail="Founder invite could not be created")
-
-    origin = str(request.base_url).rstrip("/")
-    invite_url = f"{origin}/join?invite={quote(raw_token, safe='')}"
-    return jsonable_encoder({**dict(row), "invite_url": invite_url})
+    raise _retired()
 
 
 @router.get("/api/v1/public/founder-invites/{token}")
 async def preview_founder_invite(token: str, request: Request) -> dict:
-    clean = token.strip()
-    if len(clean) < 20 or len(clean) > 500:
-        raise HTTPException(status_code=404, detail="Founder invite not found")
-
-    async with request.app.state.db_pool.acquire() as connection:
-        row = await connection.fetchrow(
-            "select * from tcg.preview_founder_invite($1)",
-            _token_hash(clean),
-        )
-
-    if row is None:
-        raise HTTPException(status_code=404, detail="Founder invite not found")
-    if not row["available"]:
-        raise HTTPException(status_code=410, detail="Founder invite is no longer available")
-
-    return jsonable_encoder(
-        {
-            "invited_name": row["invited_name"],
-            "founder_slot": row["founder_slot"],
-            "expires_at": row["expires_at"],
-        }
-    )
+    raise _retired()
 
 
 @router.post("/api/v1/founder-invites/redeem")
@@ -130,24 +93,4 @@ async def redeem_founder_invite(
     request: Request,
     user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> dict:
-    if not user.email:
-        raise HTTPException(
-            status_code=403,
-            detail="A verified account email is required to redeem this invitation",
-        )
-
-    async with user_connection(
-        request.app.state.db_pool,
-        user.user_id,
-        request.state.request_id,
-    ) as connection:
-        row = await connection.fetchrow(
-            "select * from tcg.redeem_founder_invite($1,$2,$3)",
-            _token_hash(payload.token),
-            payload.display_name,
-            user.email,
-        )
-
-    if row is None:
-        raise HTTPException(status_code=409, detail="Founder invite could not be redeemed")
-    return jsonable_encoder({"owner": dict(row)})
+    raise _retired()

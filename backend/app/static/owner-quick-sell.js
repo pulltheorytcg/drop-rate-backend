@@ -15,7 +15,9 @@
 
   function isFounder() {
     // `state` is the owner portal's shared top-level object (owner-portal.js).
-    return typeof state !== "undefined" && state?.profile?.owner_type === "FOUNDER";
+    // Plan 16 account fixes: the same founder test the server uses
+    // (access_control.is_founder -> business_allowed from /api/v1/access/me).
+    return typeof state !== "undefined" && state?.access?.business_allowed === true;
   }
 
   async function currentVersion(id) {

@@ -149,6 +149,14 @@ async def update_payout_preference(
         request.app.state.db_pool, user.user_id, request.state.request_id
     ) as connection:
         owner = await _owner(connection)
+        if owner["owner_type"] == "CONSIGNOR":
+            # Plan 16 account fixes: seller payouts are automatic, 7 days after
+            # delivery (auto_payouts.py). A seller schedule would only create
+            # requests that block the automatic payout, so it is not offered.
+            raise HTTPException(
+                status_code=409,
+                detail="Seller payouts are automatic: paid 7 days after the buyer receives the card.",
+            )
         existing = await connection.fetchrow(
             "select * from tcg.payout_preferences where owner_id=$1 for update",
             owner["id"],

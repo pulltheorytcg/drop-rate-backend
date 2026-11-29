@@ -11,7 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from .access_control import require_owner_portal_request
+from .access_control import is_founder, require_owner_portal_request
 from .auth import AuthenticatedUser, require_user
 from .catalogue_artwork import reference_thumbnail
 from .language import clean_language
@@ -387,7 +387,7 @@ SELLER_BASIS_UNDER_LIMIT = "SELLER_CONFIRMED_UNDER_LIMIT"
 def seller_confirmed_price_over_limit(item, access, store_price_minor) -> bool:
     """A live card confirmed only by its seller (under £50) may not be re-priced to £50+."""
 
-    if access.get("owner_type") == "FOUNDER" and access.get("access_role") == "PLATFORM_ADMIN":
+    if is_founder(access):
         return False
     if item.get("status") != "APPROVED" or store_price_minor is None:
         return False

@@ -130,7 +130,7 @@ REQUEST = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=obje
                           state=SimpleNamespace(request_id="req-1"))
 USER_OBJ = SimpleNamespace(user_id=USER)
 SELLER = {"owner_id": OWNER, "owner_type": "CONSIGNOR", "access_role": "OWNER"}
-FOUNDER = {"owner_id": OWNER, "owner_type": "FOUNDER", "access_role": "PLATFORM_ADMIN"}
+FOUNDER = {"owner_id": OWNER, "owner_type": "FOUNDER", "access_role": "PLATFORM_ADMIN", "business_allowed": True}
 
 
 async def _sell(access, **body):

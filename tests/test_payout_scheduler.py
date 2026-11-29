@@ -79,8 +79,9 @@ def test_cycle_key_is_stable_and_timezone_explicit() -> None:
 
 
 class FakeConnection:
-    def __init__(self, *, create_reason: str = "CREATED"):
+    def __init__(self, *, create_reason: str = "CREATED", owner_type: str = "FOUNDER"):
         self.create_reason = create_reason
+        self.owner_type = owner_type
         self.create_calls = 0
 
     async def fetch(self, query: str):
@@ -88,7 +89,7 @@ class FakeConnection:
         return [
             {
                 "owner_id": UUID("11111111-1111-1111-1111-111111111111"),
-                "owner_type": "CONSIGNOR",
+                "owner_type": self.owner_type,
                 "owner_active": True,
                 "cadence": "WEEKLY",
                 "weekday": 4,
@@ -147,6 +148,19 @@ async def test_worker_treats_same_cycle_as_idempotent_duplicate() -> None:
     assert result["created"] == 0
     assert result["duplicate"] == 1
     assert connection.create_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_worker_never_schedules_sellers_who_are_paid_automatically() -> None:
+    # Plan 16 account fixes: sellers are paid 7 days after delivery by
+    # auto_payouts.py; a scheduled request would block that payout.
+    connection = FakeConnection(owner_type="CONSIGNOR")
+    result = await queue_due_payouts(
+        connection,
+        now=datetime(2026, 9, 26, 12, 0, tzinfo=LONDON),
+    )
+    assert result["created"] == 0 and result["automatic_seller"] == 1
+    assert connection.create_calls == 0
 
 
 def test_scheduler_database_boundary_rechecks_invariants() -> None:

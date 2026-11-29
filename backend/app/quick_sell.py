@@ -44,7 +44,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 
-from .access_control import require_owner_portal_request
+from .access_control import is_founder, require_owner_portal_request
 from .auth import AuthenticatedUser, require_user
 from .channel_sync_wakeup import request_shopify_sync
 from .db import user_connection
@@ -88,7 +88,7 @@ class StopRequest(BaseModel):
 
 
 def _is_founder(access: dict[str, Any]) -> bool:
-    return access.get("owner_type") == "FOUNDER" and access.get("access_role") == "PLATFORM_ADMIN"
+    return is_founder(access)
 
 
 def _at_or_over_limit(item: dict[str, Any], price_minor: int) -> bool:

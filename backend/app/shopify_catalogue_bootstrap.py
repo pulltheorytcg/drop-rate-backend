@@ -449,13 +449,7 @@ async def run_shopify_catalogue_bootstrap(
         actor_is_platform_admin = bool(
             await connection.fetchval(
                 """
-                select exists(
-                    select 1
-                    from tcg.owner_memberships
-                    where user_id=tcg.current_user_id()
-                      and active
-                      and role='PLATFORM_ADMIN'
-                )
+                select tcg.is_platform_admin()
                 """
             )
         )

@@ -630,6 +630,17 @@ function renderOwnerPayoutTracker(data) {
   const scheduled = payout.scheduled_for || null;
   const amount = Number(payout.amount_minor || 0);
 
+  if (status === "AUTOMATIC") {
+    byId("owner-next-payout-date").textContent = "7 days after delivery";
+    byId("owner-next-payout-amount").textContent = formatMoney(amount);
+    const automaticStatus = byId("owner-next-payout-status");
+    automaticStatus.textContent = "Automatic";
+    automaticStatus.className = "owner-payout-tracker-status scheduled";
+    byId("owner-next-payout-basis").textContent =
+      "Paid to your Stripe account automatically 7 days after the buyer receives each card.";
+    return;
+  }
+
   byId("owner-next-payout-date").textContent = scheduled
     ? formatDateTime(scheduled)
     : "Manual payout";
@@ -2047,6 +2058,11 @@ async function openOwnerPortal() {
     throw new Error("OWNER_PORTAL_ACCESS_DENIED");
   }
   state.access = access;
+  // Plan 16 account fixes: sellers are paid automatically 7 days after
+  // delivery, so the payout schedule is only for founders' own payouts.
+  const founderAccess = access.business_allowed === true;
+  byId("owner-payout-schedule-panel")?.classList.toggle("hidden", !founderAccess);
+  byId("owner-payout-automatic")?.classList.toggle("hidden", founderAccess);
   document.dispatchEvent(new CustomEvent("hub:access-verified", {detail: {access}}));
 
   const name = access.display_name || "Owner";
@@ -2070,6 +2086,14 @@ async function finishSignIn(session) {
   saveSession(session);
   await hydrateSessionUser();
   await openOwnerPortal();
+}
+
+/* Plan 16 account fixes: a login with no Drop Rate account behind it is sent
+   to finish setting up as a seller (session kept) instead of a dead end. */
+function finishSetupInstead(error) {
+  if (error?.message !== "No active owner membership") return false;
+  window.location.replace("/owner/join?finish=1");
+  return true;
 }
 
 function denyAccess(message) {
@@ -2102,6 +2126,7 @@ async function initialise() {
       await hydrateSessionUser();
       await openOwnerPortal();
     } catch (error) {
+      if (finishSetupInstead(error)) return;
       denyAccess(
         error.message === "OWNER_PORTAL_ACCESS_DENIED"
           || error.message === "No active owner membership"
@@ -2120,6 +2145,7 @@ async function initialise() {
     }
   } catch (error) {
     if ("refreshSession" in error && state.session !== error.refreshSession) return;
+    if (finishSetupInstead(error)) return;
     if(error.sessionExpired||[401,403].includes(error.status)) denyAccess("Your session has expired. Please sign in again.");
     else if(error.message==="OWNER_PORTAL_ACCESS_DENIED"||error.message==="No active owner membership") denyAccess("Please sign in with an authorised Drop Rate account.");
     else window.PullTheoryHubSession.showFailure("Your workspace couldn’t load. Your session is kept; please retry.");
@@ -2142,6 +2168,7 @@ byId("owner-login-form").addEventListener("submit", async (event) => {
     }));
     await finishSignIn(session);
   } catch (error) {
+    if (finishSetupInstead(error)) return;
     denyAccess(
       error.message === "OWNER_PORTAL_ACCESS_DENIED"
         || error.message === "No active owner membership"

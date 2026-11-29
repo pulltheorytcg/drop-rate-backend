@@ -134,6 +134,7 @@ async def queue_due_payouts(
         "no_balance": 0,
         "stripe_not_ready": 0,
         "owner_inactive": 0,
+        "automatic_seller": 0,
         "preference_changed": 0,
         "not_yet_due": 0,
         "errors": [],
@@ -148,6 +149,11 @@ async def queue_due_payouts(
                     "code": "UNSUPPORTED_TIMEZONE",
                 }
             )
+            continue
+        if candidate.owner_type == "CONSIGNOR":
+            # Plan 16 account fixes: sellers are paid automatically 7 days after
+            # delivery (auto_payouts.py); a scheduled request would block that.
+            summary["automatic_seller"] += 1
             continue
         if not candidate.owner_active:
             summary["owner_inactive"] += 1

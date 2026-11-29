@@ -30,6 +30,11 @@ MIGRATION = (
 async def test_founder_condition_review_uses_current_role_and_retains_owner_scope(monkeypatch, role, owner_type, allowed):
     owner = {"id": "synthetic-founder", "role": role, "owner_type": owner_type}
     monkeypatch.setattr(condition_review, "_owner", AsyncMock(return_value=owner))
+    # Plan 16 account fixes: the one founder test reads the access context
+    # (business_allowed = roster-enrolled PLATFORM_ADMIN on a FOUNDER owner).
+    access = {"access_role": role, "owner_type": owner_type,
+              "business_allowed": role == "PLATFORM_ADMIN" and owner_type == "FOUNDER"}
+    monkeypatch.setattr(condition_review, "current_access_context", AsyncMock(return_value=access))
     if allowed:
         assert await condition_review._founder(object()) == owner
     else:
