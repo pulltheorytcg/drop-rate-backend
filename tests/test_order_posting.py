@@ -207,3 +207,64 @@ async def test_posted_date_rules(db):
     assert error.value.status_code == 422
     await _post(posted_on=(PLACED + timedelta(days=1)).date())
     assert db["row"]["posted_at"].date() == (PLACED + timedelta(days=1)).date()
+
+
+@pytest.mark.asyncio
+async def test_delivery_refresh_records_only_carrier_confirmed_deliveries(monkeypatch):
+    items = [{"order_item_id": uuid4(), "shopify_order_id": str(8200 + n), "shopify_line_item_id": str(500 + n)}
+             for n in range(4)]
+    remote = {
+        "8200": {"display_status": "DELIVERED", "delivered_at": datetime(2026, 12, 2, 9, tzinfo=timezone.utc)},
+        "8201": {"display_status": "IN_TRANSIT", "delivered_at": None},
+        "8202": None,  # Shopify unavailable for this order
+        "8203": {"display_status": "DELIVERED", "delivered_at": None},  # no date: never assume
+    }
+    recorded, admin_checks = [], []
+
+    class Connection:
+        async def fetch(self, sql, *args):
+            assert "delivered_at is null" in sql
+            return items
+
+    @asynccontextmanager
+    async def connection(pool, user_id, request_id):
+        yield Connection()
+
+    async def require_admin(conn):
+        admin_checks.append(conn)
+
+    async def line(order_reference, line_reference, client=None):
+        return remote[order_reference]
+
+    async def delivered(conn, order_item_id, at, source, reason, user_id):
+        recorded.append((order_item_id, at, source, reason))
+        return {"order_item_id": order_item_id}
+
+    monkeypatch.setattr(op, "user_connection", connection)
+    monkeypatch.setattr(op, "require_platform_admin", require_admin)
+    monkeypatch.setattr(op, "shopify_line_fulfilment", line)
+    monkeypatch.setattr(op, "record_delivered", delivered)
+    counts = await op.refresh_carrier_deliveries(object(), USER, "req-1", client=object())
+    assert counts == {"checked": 4, "delivered": 1, "unavailable": 1}
+    assert recorded == [(items[0]["order_item_id"], datetime(2026, 12, 2, 9, tzinfo=timezone.utc), "CARRIER", "")]
+    assert len(admin_checks) == 2  # the listing and the one write both run as an admin
+
+
+@pytest.mark.asyncio
+async def test_delivery_refresh_without_shopify_config_reads_nothing(monkeypatch):
+    class Connection:
+        async def fetch(self, sql, *args):
+            return [{"order_item_id": uuid4(), "shopify_order_id": "1", "shopify_line_item_id": "2"}]
+
+    @asynccontextmanager
+    async def connection(pool, user_id, request_id):
+        yield Connection()
+
+    async def require_admin(conn):
+        return None
+
+    monkeypatch.setattr(op, "user_connection", connection)
+    monkeypatch.setattr(op, "require_platform_admin", require_admin)
+    monkeypatch.setattr(op, "_client", lambda: None)
+    assert await op.refresh_carrier_deliveries(object(), USER, "req-1") == {
+        "checked": 0, "delivered": 0, "unavailable": 1}

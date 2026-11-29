@@ -283,6 +283,11 @@ def create_app() -> FastAPI:
         if worker_enabled() and settings.catalogue_maintenance_actor_user_id:
             maintenance_tasks.append(asyncio.create_task(run_reference_mirror_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
+        # Plan 16 WP-C2: hourly read of Shopify delivery for posted cards.
+        if settings.catalogue_maintenance_actor_user_id and os.getenv('TCG_DELIVERY_REFRESH_ENABLED', 'true').strip().lower() != 'false':
+            from .order_posting import run_delivery_refresh_loop
+            maintenance_tasks.append(asyncio.create_task(run_delivery_refresh_loop(
+                job_db, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
         for enabled,shopify in ((settings.catalogue_daily_refresh_enabled,False),(settings.shopify_auto_sync_enabled,True)):

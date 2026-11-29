@@ -358,3 +358,31 @@ async def founder_refresh_deliveries(request: Request,
     """Check Shopify now for delivered cards (the founder can run this any time)."""
 
     return await refresh_carrier_deliveries(request.app.state.db_pool, user.user_id, request.state.request_id)
+
+
+DELIVERY_REFRESH_SECONDS = 3600
+DELIVERY_REFRESH_FIRST_DELAY_SECONDS = 300
+
+
+async def run_delivery_refresh_loop(pool: Any, actor_user_id: str) -> None:
+    """Hourly: record carrier-confirmed delivery from Shopify (reads only).
+
+    Runs as the configured system admin. Any failure is logged and retried
+    next hour; it never stops the other background jobs.
+    """
+
+    import asyncio
+    from uuid import uuid4
+
+    await asyncio.sleep(DELIVERY_REFRESH_FIRST_DELAY_SECONDS)
+    while True:
+        try:
+            counts = await refresh_carrier_deliveries(pool, UUID(str(actor_user_id)), f"delivery-refresh:{uuid4()}")
+            if counts["checked"]:
+                log.info("DELIVERY_REFRESH checked=%s delivered=%s unavailable=%s",
+                         counts["checked"], counts["delivered"], counts["unavailable"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - background loop must keep running
+            log.error("DELIVERY_REFRESH_FAILED type=%s", type(exc).__name__)
+        await asyncio.sleep(DELIVERY_REFRESH_SECONDS)
