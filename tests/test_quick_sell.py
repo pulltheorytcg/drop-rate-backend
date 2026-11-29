@@ -14,6 +14,15 @@ from app.quick_sell import (
 CAT = str(uuid4())
 
 
+@pytest.fixture(autouse=True)
+def _seller_check_switched_on(monkeypatch):
+    # These tests describe the optional Drop Rate check (plan 16 WP-B). Since
+    # plan 18 WP-A it is off by default ("Auto approve all"); the default is
+    # covered in tests/test_seller_auto_approve.py.
+    monkeypatch.setenv("TCG_SELLER_LISTING_CHECK_ENABLED", "true")
+
+
+
 def _item(**overrides):
     item = {
         "product_type": "CARD",

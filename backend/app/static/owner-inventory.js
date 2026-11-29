@@ -787,6 +787,10 @@ window.DropRateInventory = (() => {
     }
     sale.append(priceBasisNote);
     if (item.product_type === "COMIC") sale.append(renderComicPreparation(item));
+    // Plan 18 WP-A: a seller's card goes on sale in one step, with no
+    // request to Drop Rate. Founders and other item types keep the old flow.
+    const quickSell = window.DropRateQuickSell;
+    const sellerCard = item.product_type === "CARD" && Boolean(quickSell) && quickSell.isFounder() !== true;
     let saleCondition;
     if (["CARD", "COMIC", "FIGURE"].includes(item.product_type) && !item.grading_company && ["DRAFT", "INSPECTION"].includes(item.status)) {
       const label = el("label", "", "Condition when selling"); saleCondition = el("select");
@@ -796,7 +800,7 @@ window.DropRateInventory = (() => {
         const option = el("option", "", value || "Choose condition"); option.value = value; saleCondition.append(option);
       }
       const saved=listingDraft(item);
-      saleCondition.value = saved?.condition || item.condition || ""; label.append(saleCondition); sale.append(label);
+      saleCondition.value = saved?.condition || item.condition || (sellerCard ? "Near Mint" : ""); label.append(saleCondition); sale.append(label);
     }
     const priceLabel = el("label", "", "Your selling price (£)"), priceInput = el("input");
     priceInput.type = "number"; priceInput.min = "1"; priceInput.step = "0.01"; priceInput.inputMode = "decimal";
@@ -855,6 +859,7 @@ window.DropRateInventory = (() => {
     if(!publishedOnShopify && !approvedForSale){
       const approve=button(
         item.seller_approval_available?"List on Shopify":
+        sellerCard?"Sell this card":
         item.status==="INSPECTION"?"Update listing request":"Request listing review",
         ()=>priceAction("approval-request","POST"),"primary"
       );
@@ -868,6 +873,7 @@ window.DropRateInventory = (() => {
       if(!approvedForSale) {
         sale.append(el("p","owner-item-note",item.seller_approval_available
           ?"List on Shopify confirms that you hold this exact sealed product and want it offered for sale. Your stock stays with you and uses approved catalogue artwork."
+          :sellerCard?"Sell this card puts it on sale straight away at your price. You keep the card and post it when it sells."
           :"Your item is already saved in your collection. This request sends the selected copy for Drop Rate selling review; approval can then trigger Shopify publication."));
       }
       if(!item.shopify_sync_enabled) sale.append(el("p","owner-item-note","Shopify publishing is currently unavailable."));

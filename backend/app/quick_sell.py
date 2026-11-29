@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -63,6 +64,19 @@ router = APIRouter(prefix="/api/v1/owner/inventory", tags=["owner-quick-sell"])
 
 SELLER_CONFIRMATION_LIMIT_MINOR = 5_000
 SELLER_BASIS_UNDER_LIMIT = "SELLER_CONFIRMED_UNDER_LIMIT"
+# Plan 18 WP-A, owner decision 29 Nov 2026 ("Auto approve all"): a seller's
+# listing goes on sale with no Drop Rate check, including cards worth £50 or
+# more and graded slabs. This reverses plan 16 WP-B's £50 check and overrides
+# CLAUDE.md §9 for seller listings, by the owner's decision. The basis below
+# records that the listing rests on the seller's own confirmation at any value.
+# Set TCG_SELLER_LISTING_CHECK_ENABLED=true to bring the £50/graded/ambiguity
+# checks back without a code change.
+SELLER_BASIS_AUTO = "SELLER_CONFIRMED_AUTO_APPROVED"
+
+
+def seller_listing_check_enabled() -> bool:
+    return os.getenv("TCG_SELLER_LISTING_CHECK_ENABLED", "false").strip().lower() == "true"
+
 # Seller actions in tcg.recognition_feedback that mean "this is my card".
 SELLER_CONFIRMATION_OUTCOMES = {"CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH"}
 # Scanner flags meaning the card may be a different print of the same card
@@ -174,13 +188,24 @@ def identity_decision(
     seller could sell at £49, stop, and sell again at any price unchecked.
     """
 
+    checks = seller_listing_check_enabled()
     if item.get("identity_ready") is True:
         seller_only = prior_basis == SELLER_BASIS_UNDER_LIMIT
-        if founder or not seller_only or not _at_or_over_limit(item, price_minor):
+        if founder or not checks or not seller_only or not _at_or_over_limit(item, price_minor):
             return "ALREADY_CONFIRMED", None
         return "", "Cards worth £50 or more are checked by Drop Rate before they go on sale."
     if founder:
         return "FOUNDER_CONFIRMED", None
+    if not checks:
+        # Auto approve all. The one thing still sent to a person is a scan the
+        # seller confirmed as a *different* card than the one saved: that is a
+        # mismatch in the record, not a judgement call about value.
+        if run is not None and feedback is not None and (
+                feedback.get("outcome") not in SELLER_CONFIRMATION_OUTCOMES
+                or str(feedback.get("selected_catalogue_id")) != str(item.get("catalogue_id"))):
+            return "", "The scan and the saved card do not match, so Drop Rate will confirm which card this is."
+        over = _graded(item) or _at_or_over_limit(item, price_minor)
+        return (SELLER_BASIS_AUTO if over else SELLER_BASIS_UNDER_LIMIT), None
     if _graded(item):
         return "", "Drop Rate checks graded cards before they go on sale."
     if _at_or_over_limit(item, price_minor):
@@ -358,6 +383,10 @@ async def sell(
         item = dict(await connection.fetchrow(DETAIL_SQL, inventory_id, owner_id))
 
         condition = payload.condition if payload.condition is not None else item.get("condition")
+        if not condition and not founder and not _graded(item) and item.get("product_type") == "CARD":
+            # Owner decision 28 Nov 2026: an ungraded card with no condition
+            # recorded sells as Near Mint. The seller can change it first.
+            condition = PUBLISHABLE_RAW_CONDITION
         reasons = sell_blockers(item, condition=condition, price_minor=payload.store_price_minor)
         if reasons:
             raise HTTPException(422, {"state": "BLOCKED", "reasons": reasons})
@@ -401,12 +430,12 @@ async def sell(
             basis, check_reason = identity_decision(
                 item, founder=founder, run=run, feedback=feedback, price_minor=payload.store_price_minor,
                 prior_basis=SELLER_BASIS_UNDER_LIMIT if seller_only else None)
-            if value_unavailable and not check_reason and (
+            if value_unavailable and seller_listing_check_enabled() and not check_reason and (
                     basis == SELLER_BASIS_UNDER_LIMIT or (basis == "ALREADY_CONFIRMED" and seller_only)):
                 # The seller's word only counts under £50; if the value cannot
                 # be read right now, Drop Rate checks it instead of guessing.
                 basis, check_reason = "", "Drop Rate will check this card's value before it goes on sale."
-            if check_reason and seller_only:
+            if check_reason and seller_only and seller_listing_check_enabled():
                 # Keep the marker while the card waits for Drop Rate, so a
                 # later Stop and Sell cannot read it as already confirmed.
                 basis = SELLER_BASIS_UNDER_LIMIT

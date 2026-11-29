@@ -1,9 +1,13 @@
 """Extend disposable seller PostgreSQL suite: collecting vs selling remain separate."""
+import json
+import os
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 from fastapi import HTTPException
 from app import owner_inventory as api
+from app import quick_sell as qs
 
 async def verify_collection_selling(db,pool,request,user,access,foreign):
     root=Path(__file__).resolve().parents[1]
@@ -14,8 +18,23 @@ async def verify_collection_selling(db,pool,request,user,access,foreign):
     await db.execute("insert into tcg.catalogue_product_profiles(catalogue_id,system_code,identity_status) values($1,'ONE_PIECE_CARD_GAME','VERIFIED')",card)
     await db.executemany("insert into tcg.inventory_items(id,owner_id,catalogue_id,inventory_code,status,sale_intent,language,grading_company,grade) values($1,$2,$3,$4,$5,'PERSONAL_COLLECTION','Japanese',$6,$7)",[(raw,access['owner_id'],card,'INV-LIST-RAW','DRAFT',None,None),(other,foreign,card,'INV-LIST-OTHER','DRAFT',None,None),(slab,access['owner_id'],card,'INV-LIST-SLAB','DRAFT','PSA','10'),(approved,access['owner_id'],card,'INV-LIST-APPROVED','APPROVED',None,None)])
     before=await db.fetch('select * from tcg.inventory_items where id=any($1::uuid[]) order by id',[raw,other,slab,approved])
-    with patch.object(api,'request_shopify_sync',return_value=False):
-        for identifier,payload,status in ((raw,api.ListingRequest(version=1,store_price_minor=1000),422),(raw,api.ListingRequest(version=1,store_price_minor=1000,condition='Mint-ish'),422),(other,api.ListingRequest(version=1,store_price_minor=1000,condition='Near Mint'),404),(slab,api.ListingRequest(version=1,store_price_minor=1000,condition='Near Mint'),422),(approved,api.ListingRequest(version=1,store_price_minor=1000,condition='Near Mint'),409)):
+    # Plan 18 WP-A (owner decision 29 Nov 2026, "Auto approve all"): a seller's
+    # card sent from the listing form is sold by the one-tap rules. Nothing is
+    # parked in INSPECTION, and no Drop Rate check is needed at any value.
+    # This suite's hand-built schema has no owner-scoped storage locations or
+    # shipping-profile writes; those are covered by the quick-sell suites.
+    place=uuid4();await db.execute('insert into tcg.storage_locations(id,active) values($1,true)',place)
+    await db.execute('grant update(storage_location_id,source_record) on tcg.inventory_items to tcg_api')
+    off=SimpleNamespace(shopify_seller_sync_enabled=False,shopify_publish_enabled=False)
+    def source(row):
+        value=row['source_record'];return json.loads(value) if isinstance(value,str) else (value or {})
+    with patch.object(api,'request_shopify_sync',return_value=False), \
+         patch.object(qs,'request_shopify_sync',return_value=False), \
+         patch.object(qs,'get_settings',return_value=off), \
+         patch.object(qs,'_dispatch_location',AsyncMock(return_value=place)), \
+         patch.object(qs,'ensure_default_shipping_profile',AsyncMock(return_value=None)), \
+         patch.dict(os.environ,{'TCG_SELLER_LISTING_CHECK_ENABLED':'false'}):
+        for identifier,payload,status in ((raw,api.ListingRequest(version=1,store_price_minor=1000,condition='Mint-ish'),422),(raw,api.ListingRequest(version=1,store_price_minor=1000,condition='Lightly Played'),422),(raw,api.ListingRequest(version=9,store_price_minor=1000,condition='Near Mint'),409),(other,api.ListingRequest(version=1,store_price_minor=1000,condition='Near Mint'),404)):
             try:await api.approval_request(identifier,payload,request,user,access);raise AssertionError('Invalid/foreign/stale condition request accepted')
             except HTTPException as e:assert e.status_code==status,str(e)
         assert await db.fetch('select * from tcg.inventory_items where id=any($1::uuid[]) order by id',[raw,other,slab,approved])==before
@@ -23,14 +42,22 @@ async def verify_collection_selling(db,pool,request,user,access,foreign):
         await api.selling_price(raw,api.SellingPrice(version=1,store_price_minor=1200),request,user,access)
         row=await db.fetchrow('select * from tcg.inventory_items where id=$1',raw)
         assert row['sale_intent']=='PERSONAL_COLLECTION' and row['status']=='DRAFT' and row['condition'] is None and row['version']==2
-        result=await api.approval_request(raw,api.ListingRequest(version=2,store_price_minor=1200,condition='Near Mint'),request,user,access)
+        # No condition chosen: an ungraded seller card sells as Near Mint.
+        result=await api.approval_request(raw,api.ListingRequest(version=2,store_price_minor=1200),request,user,access)
         row=await db.fetchrow('select * from tcg.inventory_items where id=$1',raw)
         assert row['condition']=='Near Mint' and row['store_price_minor']==1200 and row['version']==3
-        assert row['status']=='INSPECTION' and row['sale_intent']=='FOR_SALE' and not row['identity_confirmed']
-        assert result['item']['status']=='INSPECTION','Selling request was falsely reported published'
-        try:await api.approval_request(raw,api.ListingRequest(version=2,store_price_minor=1000,condition='Damaged'),request,user,access);raise AssertionError('Stale update accepted')
+        assert row['status']=='APPROVED' and row['sale_intent']=='FOR_SALE' and row['identity_confirmed']
+        assert row['storage_location_id']==place
+        assert source(row)['quick_sell']['identity_basis']=='SELLER_CONFIRMED_UNDER_LIMIT'
+        assert result['state']=='QUEUED' and result['message'].startswith('Approved for sale.'),'Listing was falsely reported live'
+        try:await api.approval_request(raw,api.ListingRequest(version=2,store_price_minor=1000,condition='Near Mint'),request,user,access);raise AssertionError('Stale update accepted')
         except HTTPException as e:assert e.status_code==409
         assert await db.fetchrow('select * from tcg.inventory_items where id=$1',raw)==row
+        # A graded slab at 60 pounds is approved on the seller's word and says so.
+        result=await api.approval_request(slab,api.ListingRequest(version=1,store_price_minor=6000),request,user,access)
+        row=await db.fetchrow('select * from tcg.inventory_items where id=$1',slab)
+        assert row['status']=='APPROVED' and row['sale_intent']=='FOR_SALE' and row['identity_confirmed'] and row['condition'] is None
+        assert source(row)['quick_sell']['identity_basis']=='SELLER_CONFIRMED_AUTO_APPROVED' and result['state']=='QUEUED'
+        assert await db.fetchval("select count(*) from tcg.inventory_items where status='INSPECTION' and id=any($1::uuid[])",[raw,slab,approved])==0
     assert await db.fetchrow('select * from tcg.inventory_items where id=$1',other)==next(r for r in before if r['id']==other)
-    assert await db.fetchrow('select * from tcg.inventory_items where id=$1',slab)==next(r for r in before if r['id']==slab)
-    print('PASS: restricted-role explicit selling request records condition/price/intent atomically, keeps review, rejects foreign/slab/approved/stale conflicts; price-only save stays personal. No real publication.')
+    print('PASS: restricted-role seller listing is approved by the one-tap rules with condition/price/intent written atomically; nothing waits in INSPECTION; foreign/invalid/stale requests are refused; price-only save stays personal. No real publication.')
