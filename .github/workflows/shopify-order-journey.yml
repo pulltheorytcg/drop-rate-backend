@@ -1,4 +1,4 @@
-name: Shopify order journey (real schema)
+name: Shopify order journey (PostgreSQL)
 on:
   pull_request:
     paths:
@@ -7,7 +7,7 @@ on:
       - 'backend/app/finance.py'
       - 'backend/app/quick_sell.py'
       - 'database/migrations/**'
-      - 'tests/postgres_full_schema.py'
+      - 'tests/fixtures/shopify_order_schema.sql'
       - 'tests/shopify_order_journey_postgres.py'
       - '.github/workflows/shopify-order-journey.yml'
   push:
@@ -24,7 +24,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: disposable-ci-only
-          POSTGRES_DB: full_schema_test
+          POSTGRES_DB: shopify_order_journey_test
         ports: ['5432:5432']
         options: >-
           --health-cmd pg_isready --health-interval 5s
@@ -35,7 +35,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install --requirement requirements.txt
-      - name: Replay every migration on a fresh database, then run the order journey
+      - name: Order journey on production order-path schema
         run: PYTHONPATH=backend python tests/shopify_order_journey_postgres.py
         env:
-          FULL_SCHEMA_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/full_schema_test
+          SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test
