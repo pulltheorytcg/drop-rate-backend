@@ -8,7 +8,7 @@ from fastapi.encoders import jsonable_encoder
 from .access_control import require_owner_portal_request
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
-from .finance import _balance_components
+from .finance import PayoutRequestCreate, _balance_components, request_payout
 from .payout_preferences import next_scheduled_at
 
 
@@ -479,3 +479,20 @@ async def owner_payout_history(
         )
 
     return jsonable_encoder({"items": [dict(row) for row in rows]})
+
+
+@router.post("/payouts", status_code=201)
+async def owner_request_payout(
+    payload: PayoutRequestCreate,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+    access: Annotated[dict, Depends(require_owner_portal_request)],
+) -> dict:
+    """The seller's Withdraw button (plan 16 WP-C4.1).
+
+    Same owner-scoped, balance-checked request as the founder dashboard uses:
+    the owner row is locked and the amount is capped at AVAILABLE minus open
+    requests. Drop Rate still approves every payout before Stripe is asked.
+    """
+
+    return await request_payout(payload, request, user)

@@ -14,6 +14,8 @@ on:
       - 'tests/order_posting_postgres.py'
       - 'backend/app/funds_release.py'
       - 'tests/funds_release_postgres.py'
+      - 'backend/app/payout_execution.py'
+      - 'tests/payout_execution_postgres.py'
       - 'tests/seller_check_marker_postgres.py'
       - 'database/migrations/**'
       - 'tests/fixtures/shopify_order_schema.sql'
@@ -60,5 +62,9 @@ jobs:
           SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test
       - name: Seller funds are released 7 days after delivery, once
         run: PYTHONPATH=backend python tests/funds_release_postgres.py
+        env:
+          SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test
+      - name: Approved payouts are sent through Stripe once (fake Stripe)
+        run: PYTHONPATH=backend python tests/payout_execution_postgres.py
         env:
           SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test

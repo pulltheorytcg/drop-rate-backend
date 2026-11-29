@@ -23,7 +23,7 @@ import asyncpg
 SCHEMA = Path(__file__).resolve().parent / "fixtures" / "shopify_order_schema.sql"
 
 PAYOUT_SCHEMA = """
-create table tcg.payout_requests (
+create table if not exists tcg.payout_requests (
   id uuid default gen_random_uuid() not null primary key,
   owner_id uuid not null,
   payout_code text not null,

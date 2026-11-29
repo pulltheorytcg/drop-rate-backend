@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from .access_control import require_platform_admin
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
+from .payout_execution import execute_payout
 from .ownership import current_owner as _owner
 from .settings import Settings, get_settings
 from .stripe_connect_client import StripeApiError, StripeConnectClient
@@ -704,7 +705,24 @@ async def approve_stripe_payout(
                     "execution_state": execution["state"],
                 }),
             )
-    return jsonable_encoder({"payout": dict(updated), "execution": dict(execution), "idempotent": False})
+    # Plan 16 WP-C4.3: send it now (outside the approval transaction) when
+    # execution is switched on; otherwise it waits as PREPARED.
+    sent = await execute_payout(request.app.state.db_pool, user.user_id, request.state.request_id, payout_id)
+    return jsonable_encoder({"payout": dict(updated), "execution": dict(execution), "idempotent": False,
+                             "transfer": sent})
+
+
+@router.post("/payouts/{payout_id}/execute")
+async def execute_stripe_payout(
+    payout_id: UUID,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict[str, Any]:
+    """Send (or safely retry) an approved payout. Same idempotency key every time."""
+
+    await _require_founder_operator(request, user)
+    return jsonable_encoder(
+        await execute_payout(request.app.state.db_pool, user.user_id, request.state.request_id, payout_id))
 
 
 @router.post("/payouts/{payout_id}/reject")
@@ -766,6 +784,28 @@ async def reject_stripe_payout(
                 }),
             )
     return jsonable_encoder({"payout": dict(updated)})
+
+
+async def _credit_reversed_payout(connection: asyncpg.Connection, execution: Any) -> None:
+    """A reversed transfer returns the money to the seller's AVAILABLE balance (plan 16 WP-C4.4).
+
+    A new compensating ledger row (never an edit), once per payout request,
+    written as the configured system admin so RLS admits it.
+    """
+
+    actor = get_settings().catalogue_maintenance_actor_user_id
+    if not actor:
+        raise HTTPException(status_code=503, detail="System actor is not configured")
+    await connection.execute("select set_config('tcg.user_id',$1,true)", str(actor))
+    await require_platform_admin(connection)
+    await connection.execute(
+        """insert into tcg.financial_ledger_entries(owner_id,payout_request_id,entry_type,amount_minor,
+             currency,funds_status,source_key,notes)
+           values($1,$2,'PAYOUT',$3,'GBP','AVAILABLE',$4,'Stripe reversed this payout; money returned.')
+           on conflict (source_key) do nothing""",
+        execution["owner_id"], execution["payout_request_id"], int(execution["amount_minor"]),
+        f"payout-reversal:{execution['payout_request_id']}",
+    )
 
 
 @router.post("/webhooks")
@@ -909,7 +949,8 @@ async def stripe_webhook(
                 elif event_type in {"transfer.created", "transfer.updated", "transfer.reversed"}:
                     transfer_id = str(obj.get("id") or "").strip()
                     execution = await connection.fetchrow(
-                        "select id from tcg.stripe_payout_executions where stripe_transfer_id=$1",
+                        """select id,payout_request_id,owner_id,amount_minor
+                           from tcg.stripe_payout_executions where stripe_transfer_id=$1""",
                         transfer_id,
                     )
                     if execution:
@@ -926,6 +967,8 @@ async def stripe_webhook(
                             execution["id"],
                             event_type,
                         )
+                        if event_type == "transfer.reversed":
+                            await _credit_reversed_payout(connection, execution)
                         processing_status = "PROCESSED"
 
                 await connection.execute(

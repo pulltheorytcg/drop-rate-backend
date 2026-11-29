@@ -425,6 +425,34 @@ create table tcg.action_required_items (
   constraint action_required_items_version_check CHECK ((version >= 1))
 );
 
+create table tcg.payout_requests (
+  id uuid default gen_random_uuid() not null primary key,
+  owner_id uuid not null,
+  payout_code text not null,
+  amount_minor bigint not null,
+  currency text default 'GBP'::text not null,
+  status text default 'REQUESTED'::text not null,
+  requested_at timestamp with time zone default now() not null,
+  resolved_at timestamp with time zone,
+  notes text default ''::text not null,
+  version integer default 1 not null,
+  created_at timestamp with time zone default now() not null,
+  updated_at timestamp with time zone default now() not null,
+  approved_at timestamp with time zone,
+  approved_by_user_id uuid,
+  rejected_reason text,
+  request_origin text default 'MANUAL'::text not null,
+  schedule_cycle_key text,
+  scheduled_for timestamp with time zone,
+  CHECK ((amount_minor > 0)),
+  CHECK ((currency = 'GBP'::text)),
+  CHECK ((request_origin = ANY (ARRAY['MANUAL'::text, 'SCHEDULED'::text]))),
+  UNIQUE (owner_id, payout_code),
+  CHECK ((((request_origin = 'MANUAL'::text) AND (schedule_cycle_key IS NULL) AND (scheduled_for IS NULL)) OR ((request_origin = 'SCHEDULED'::text) AND (schedule_cycle_key IS NOT NULL) AND ((char_length(schedule_cycle_key) >= 16) AND (char_length(schedule_cycle_key) <= 128)) AND (scheduled_for IS NOT NULL)))),
+  CHECK ((status = ANY (ARRAY['REQUESTED'::text, 'APPROVED'::text, 'PAID'::text, 'REJECTED'::text, 'CANCELLED'::text]))),
+  CHECK ((version >= 1))
+);
+
 CREATE OR REPLACE FUNCTION tcg.is_platform_admin()
  RETURNS boolean
  LANGUAGE sql
