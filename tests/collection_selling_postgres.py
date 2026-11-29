@@ -24,6 +24,7 @@ async def verify_collection_selling(db,pool,request,user,access,foreign):
     # This suite's hand-built schema has no owner-scoped storage locations or
     # shipping-profile writes; those are covered by the quick-sell suites.
     place=uuid4();await db.execute('insert into tcg.storage_locations(id,active) values($1,true)',place)
+    await db.execute('grant update(storage_location_id,source_record) on tcg.inventory_items to tcg_api')
     off=SimpleNamespace(shopify_seller_sync_enabled=False,shopify_publish_enabled=False)
     def source(row):
         value=row['source_record'];return json.loads(value) if isinstance(value,str) else (value or {})
