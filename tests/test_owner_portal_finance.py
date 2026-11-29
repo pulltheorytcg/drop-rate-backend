@@ -17,7 +17,15 @@ def test_owner_finance_surface_is_read_only_and_owner_guarded() -> None:
 
     assert 'router = APIRouter(prefix="/api/v1/owner/finance"' in source
     assert source.count("Depends(require_owner_portal_request)") >= 4
-    for mutation in ("@router.post(", "@router.put(", "@router.patch(", "@router.delete("):
+    # The one write (plan 16 WP-C4.1, owner-approved Withdraw button) is the
+    # owner-guarded payout request, delegated to the balance-checked
+    # finance.request_payout. Nothing else may write.
+    assert source.count("@router.post(") == 1
+    assert '@router.post("/payouts", status_code=201)' in source
+    withdraw = source[source.index('@router.post("/payouts"'):]
+    assert "Depends(require_owner_portal_request)" in withdraw
+    assert "return await request_payout(payload, request, user)" in withdraw
+    for mutation in ("@router.put(", "@router.patch(", "@router.delete("):
         assert mutation not in source
 
 
