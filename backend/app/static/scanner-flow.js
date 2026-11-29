@@ -8,6 +8,25 @@ window.DropRateScanner = (() => {
     if (text != null) element.textContent = text;
     return element;
   };
+  /* Plan 17 WP-A: a half-typed card number ("Eb", "Eb01-0") used to send a
+     whole-catalogue search for every character. Mirror of the server's
+     catalogue_browser.search_hint: an incomplete query is answered here with
+     a hint and no request at all. */
+  const SEARCH_DEBOUNCE_MS = 400, SEARCH_TIMEOUT_MS = 8000;
+  const SEARCH_FULL_NUMBER = "Type the full card number, for example EB01-003.";
+  const SEARCH_MORE_LETTERS = "Type at least 3 letters, or the full card number.";
+  const SEARCH_SLOW = "Search is taking too long. Try the full card number, for example EB01-003.";
+  const searchHint = query => {
+    const text = String(query || "").trim();
+    if (!text) return "";
+    if (/^(?:(?:OP|ST|EB|PRB|FB|FS|BT|EX|P)[\s-]*\d{0,2}[\s-]+\d{3}|(?:OP|ST|EB|PRB|FB|FS|BT|EX)\d{5})$/i.test(text)) return "";
+    const digit = /\d/.test(text);
+    if (digit && /^(?:OP|ST|EB|PRB|FB|FS|BT|EX|P)[\s-]*\d{0,2}[\s-]*\d{0,2}$/i.test(text)) return SEARCH_FULL_NUMBER;
+    if (digit && /^(?:\d{1,4}|[A-Za-z]{0,3}\d{1,4}\s*\/\s*[A-Za-z]{0,3}\d{1,4})$/.test(text)) return "";
+    if (text.replace(/[\W_]/g, "").length < 3) return digit ? SEARCH_FULL_NUMBER : SEARCH_MORE_LETTERS;
+    return "";
+  };
+
   const button = (label, action, className = "dr-scan-text-button") => {
     const element = node("button", className, label);
     element.type = "button";
@@ -1598,13 +1617,19 @@ window.DropRateScanner = (() => {
         const revision = this.searchRevision;
         this.searchFilters();
         this.details.querySelector(".dr-scan-search-results").replaceChildren();
-        if (state.query.length < 2 && !state.system) {
-          this.details.querySelector(".dr-scan-search-message").textContent = state.query ? "Enter at least two characters." : "Quick Filters · browse every card, including cards you don’t own";
+        if (!state.query && !state.system) {
+          this.details.querySelector(".dr-scan-search-message").textContent = "Quick Filters · browse every card, including cards you don’t own";
+          return;
+        }
+        const hint = searchHint(state.query);
+        if (hint) {
+          // Too incomplete to search: say what to type; send nothing.
+          this.details.querySelector(".dr-scan-search-message").textContent = hint;
           return;
         }
         this.details.querySelector(".dr-scan-search-message").textContent = "Searching…";
         if (immediate) this.search(state.query, revision);
-        else this.searchTimer = setTimeout(() => this.search(state.query, revision), 180);
+        else this.searchTimer = setTimeout(() => this.search(state.query, revision), SEARCH_DEBOUNCE_MS);
       };
       input.addEventListener("input", () => refresh());
       input.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); refresh(true); input.blur(); } });
@@ -1674,6 +1699,17 @@ window.DropRateScanner = (() => {
         for (let index = 0; index < 4; index += 1) results.append(node("div", "dr-scan-search-skeleton"));
       }
       const message = this.details.querySelector(".dr-scan-search-message"); message.textContent = "Searching…";
+      // Never leave "Searching…" up for ever: give up after a few seconds and offer Retry.
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; controller.abort(); }, SEARCH_TIMEOUT_MS);
+      const failed = text => {
+        message.textContent = text;
+        results.querySelectorAll(".dr-scan-search-skeleton").forEach(element => element.remove());
+        results.querySelectorAll("button").forEach(element => { element.disabled = false; });
+        if (!results.querySelector(".dr-scan-search-retry")) {
+          results.append(button("Try again", () => this.search(query, revision, more), "dr-scan-search-more dr-scan-search-retry"));
+        }
+      };
       try {
         const cached = state.cache.get(params.toString());
         const data = cached && Date.now() - cached.time < 60000 ? cached.data
@@ -1684,7 +1720,8 @@ window.DropRateScanner = (() => {
         const rows = (data.items || []).filter(row => row.product_type !== "SEALED");
         state.rows = more ? state.rows.concat(rows) : rows;
         results.replaceChildren();
-        message.textContent = state.rows.length ? state.rows.length + " matches · compare artwork, number and language" : "No results. Try the exact card number or clear filters.";
+        message.textContent = state.rows.length ? state.rows.length + " matches · compare artwork, number and language"
+          : data.search_hint || "No results. Try the exact card number or clear filters.";
         for (const row of state.rows) {
           const candidate = this.searchCandidate(row), choice = button("", () => this.chooseSearch(row), "dr-scan-search-result");
           choice.append(this.thumb({selected: candidate}, "dr-scan-search-art", candidate));
@@ -1697,12 +1734,10 @@ window.DropRateScanner = (() => {
           results.append(load);
         }
       } catch (error) {
-        if (error.name !== "AbortError" && this.active() && this.edit === edit && revision === this.searchRevision) {
-          message.textContent = error.message;
-          results.querySelectorAll(".dr-scan-search-skeleton").forEach(element => element.remove());
-          results.querySelectorAll("button").forEach(element => { element.disabled = false; });
-        }
-      } finally { this.controllers.delete(controller); }
+        const current = this.active() && this.edit === edit && revision === this.searchRevision;
+        if (timedOut && current) failed(SEARCH_SLOW);
+        else if (error.name !== "AbortError" && current) failed(error.message || SEARCH_SLOW);
+      } finally { clearTimeout(timer); this.controllers.delete(controller); }
     }
 
     async chooseSearch(row) {

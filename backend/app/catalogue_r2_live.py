@@ -482,7 +482,10 @@ async def prewarm(pool, maintenance_actor_user_id: str | None) -> bool:
         return False
 
 
-async def fetch(connection, query, params, snapshot, *, shared_keys=(), **scope):
+async def fetch(connection, query, params, snapshot, *, shared_keys=(), bounded=None, **scope):
+    """``bounded`` is an equivalent (query, params) whose name search is applied
+    inside the reference CTE (plan 17 WP-A). It replaces every whole-catalogue
+    fallback below; the indexed R2 shortcuts are still tried first."""
     from .catalogue_browser import REFERENCE_VALUES_CTE
     if REFERENCE_VALUES_CTE in query:
         # A filtered value sort must rank *all* matching printings using live
@@ -508,7 +511,8 @@ async def fetch(connection, query, params, snapshot, *, shared_keys=(), **scope)
                 raise
             except Exception as exc:
                 log.warning('CATALOGUE_R2_FILTERED_VALUE_FALLBACK type=%s',type(exc).__name__)
-        rows=await connection.fetch(query,*params)
+        rows=await (connection.fetch(bounded[0],*bounded[1]) if bounded is not None
+                    else connection.fetch(query,*params))
         log.info('CATALOGUE_DYNAMIC_VALUE_DATABASE rows=%s',len(rows))
         return rows
     if snapshot is not None and navigation_enabled():
@@ -559,6 +563,10 @@ async def fetch(connection, query, params, snapshot, *, shared_keys=(), **scope)
                 raise
             log.warning('CATALOGUE_R2_INDEXED_BROWSE_FALLBACK type=%s',
                         type(exc).__name__)
+    if bounded is not None:
+        rows=await connection.fetch(bounded[0],*bounded[1])
+        log.info('CATALOGUE_BOUNDED_TEXT_SEARCH rows=%s',len(rows))
+        return rows
     if snapshot is not None:
         try:
             rows=await fetch_snapshot(connection,query,params,snapshot,**scope)
@@ -574,6 +582,8 @@ async def fetch(connection, query, params, snapshot, *, shared_keys=(), **scope)
 # catalogue_browser.product_query adds this to the reference CTE for a complete
 # printed collector number ("OP15-024", "BT21-079").
 COLLECTOR_NUMBER_FILTER = " and (r.number_key="
+# Name searches bound their reference cards inside the CTE too (plan 17 WP-A).
+TEXT_REFERENCE_FILTER = " and (/*bounded-text*/ "
 
 
 async def fetch_snapshot(connection, query, params, snapshot, **scope):
@@ -587,13 +597,17 @@ async def fetch_snapshot(connection, query, params, snapshot, **scope):
     """
     async with connection.transaction():
         from .catalogue_browser import REFERENCE_VALUES_CTE
-        if REFERENCE_VALUES_CTE in query or COLLECTOR_NUMBER_FILTER in query:
+        if (REFERENCE_VALUES_CTE in query or COLLECTOR_NUMBER_FILTER in query
+                or TEXT_REFERENCE_FILTER in query):
             # Complete value ranking remains the live SQL authority. Sending
             # all 70k identities as one parameter message stalls the production
             # connection; ordinary bounded pages still use R2 inputs/prices.
             # A collector-number search is already bounded to an index lookup
             # in the live SQL; the snapshot would replace that with all 70k
             # cards (33 s and a timeout for "OP15-024" on 28 Nov 2026).
+            # A name search is bounded the same way: on 29 Nov 2026 half-typed
+            # numbers took this path, timed out five times in 30 s and the
+            # production database restarted (plan 17).
             return await connection.fetch(query,*params)
         previous=await connection.fetchrow("select current_setting('enable_nestloop') as nestloop,current_setting('enable_mergejoin') as mergejoin,current_setting('jit') as jit")
         await connection.execute('set local enable_nestloop=off; set local enable_mergejoin=off; set local jit=off')

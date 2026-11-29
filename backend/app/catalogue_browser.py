@@ -668,9 +668,49 @@ def sets_query(*, owner_id, system_code, language="", q="", limit=40, offset=0, 
     return query, params
 
 
+# Plan 17 WP-A (29 Nov 2026): a search typed one character at a time sent a
+# whole-catalogue text query for every half-typed card number ("Eb", "Eb0",
+# "Eb01-0" ...). Five of them timed out in 30 s and the production database
+# restarted. A half-typed number or a one/two-letter query is now answered
+# with a hint and no SQL at all.
+BANDAI_NUMBER = r'(?:OP|ST|EB|PRB|FB|FS|BT|EX|P)[\s-]*\d{0,2}[\s-]+\d{3}|(?:OP|ST|EB|PRB|FB|FS|BT|EX)\d{5}'
+BANDAI_NUMBER_PREFIX = r'(?:OP|ST|EB|PRB|FB|FS|BT|EX|P)[\s-]*\d{0,2}[\s-]*\d{0,2}'
+GENERIC_NUMBER = r'\d{1,4}|[A-Za-z]{0,3}\d{1,4}\s*/\s*[A-Za-z]{0,3}\d{1,4}'
+SEARCH_MIN_LETTERS = 3
+HINT_FULL_NUMBER = "Type the full card number, for example EB01-003."
+HINT_MORE_LETTERS = "Type at least 3 letters, or the full card number."
+
+
+def search_hint(q: str) -> str | None:
+    """A plain hint when ``q`` is too incomplete to search; None when it can run."""
+
+    text = (q or "").strip()
+    if not text:
+        return None
+    if re.fullmatch(BANDAI_NUMBER, text, re.I):
+        return None
+    if any(character.isdigit() for character in text):
+        if re.fullmatch(BANDAI_NUMBER_PREFIX, text, re.I):
+            return HINT_FULL_NUMBER
+        if re.fullmatch(GENERIC_NUMBER, text):
+            return None
+    if len(re.sub(r"[\W_]", "", text)) < SEARCH_MIN_LETTERS:
+        return HINT_FULL_NUMBER if any(character.isdigit() for character in text) else HINT_MORE_LETTERS
+    return None
+
+
 def product_query(*, owner_id, q="", system_code="", language="", set_id="", provider=None, category="",
                   product_type="", owned="all", sort="newest", keys=None, limit=40, offset=0,
-                  shared_prices=None, reference_snapshot=None, browse_group=""):
+                  shared_prices=None, reference_snapshot=None, browse_group="",
+                  bound_reference_text=False):
+    """Build the catalogue page query.
+
+    ``bound_reference_text`` (plan 17 WP-A) also applies a name search to the
+    reference cards before they are joined to links and prices. The default
+    query text is unchanged because the R2 indexed browse recognises it by
+    shape; ``products`` passes the bounded form as the live-SQL fallback so a
+    name search never ships or joins the whole 70k-card catalogue.
+    """
     browse_group = validate_browse_group(browse_group, category=category, system_code=system_code)
     params = [owner_id]
     where = []
@@ -720,8 +760,20 @@ def product_query(*, owner_id, q="", system_code="", language="", set_id="", pro
                     and lower(regexp_replace(split_part(e.card_number,'_',1),'[^A-Za-z0-9]','','g'))={key}))"""
         # A complete Bandai collector number is an identity lookup. Splitting
         # 'EB04 007' into broad terms also matched set OP14-EB04/card 007.
-        collector_query = re.fullmatch(r'(?:OP|ST|EB|PRB|FB|FS|BT|EX|P)[\s-]*\d{0,2}[\s-]+\d{3}|(?:OP|ST|EB|PRB|FB|FS|BT|EX)\d{5}', q.strip(), re.I)
-        if collector_query:
+        collector_query = re.fullmatch(BANDAI_NUMBER, q.strip(), re.I)
+        generic_number = None if collector_query else re.fullmatch(GENERIC_NUMBER, q.strip())
+        if generic_number:
+            # A plain printed number ("020/108", "020", "TG12/TG30") is an
+            # identity lookup too. Bound the reference cards by their indexed
+            # number_key before any join (plan 17 WP-A); "020" also finds
+            # "020/108". No whole-catalogue text scan.
+            number_match = (f"({number_match} or lower(regexp_replace(split_part(coalesce(e.card_number,''),'/',1),"
+                            f"'[^A-Za-z0-9]','','g'))={key})")
+            where.append(number_match)
+            indexed_key = bind(collector_key(q.strip()))
+            reference_number_filter = (f" and (r.number_key={indexed_key}"
+                                       f" or r.number_key like {indexed_key}||':/:%')")
+        elif collector_query:
             where.append(number_match)
             # Complete printed numbers have an indexed provider key. Bound
             # the reference CTE before joins instead of regex-scanning every
@@ -747,6 +799,20 @@ def product_query(*, owner_id, q="", system_code="", language="", set_id="", pro
                 for index in range(1, len(words)+1)
             ) + ")"
             where.append(f"({number_match} or {text_match})")
+            if bound_reference_text:
+                # Plan 17 WP-A: apply the same all-terms test to the reference
+                # cards *before* they are joined to links and prices, so a name
+                # search joins a few hundred rows, not all 70k. The expression
+                # mirrors `searchable` for reference entries (variant=provider_id).
+                reference_searchable = ("lower(concat_ws(' ',r.name,s.name,r.card_number," + GAME_CASE
+                                        + ",r.provider_id,r.language,r.rarity))")
+                numbered = ""
+                if number_match != "false":
+                    numbered = f"lower(regexp_replace(coalesce(r.card_number,''),'[^A-Za-z0-9]','','g'))={key} or "
+                reference_number_filter = REFERENCE_TEXT_FILTER + numbered + "(" + " and ".join(
+                    f"strpos({reference_searchable},lower(({terms}::text[])[{index}]))>0"
+                    for index in range(1, len(words)+1)
+                ) + "))"
         if sort in ("newest", "oldest", "name", "name_desc", "number"):
             exact_query = bind(q.strip().lower())
             order = f"case when {number_match} then 0 when lower(e.name)={exact_query} then 1 else 2 end," + order
@@ -812,6 +878,13 @@ def product_query(*, owner_id, q="", system_code="", language="", set_id="", pro
     return query, params
 
 
+# Marks a name search whose reference cards are bounded inside the CTE. Like a
+# collector-number search, it must run as live SQL and never ship the whole
+# catalogue snapshot as a parameter (catalogue_r2_live.fetch_snapshot).
+REFERENCE_TEXT_FILTER = " and (/*bounded-text*/ "
+SEARCH_BUSY = "Search is busy right now. Try again in a moment, or type the full card number."
+
+
 def retry_broken_catalogue_read(function):
     """Retry one read-only browse after a broken SQL connection/transaction.
 
@@ -824,7 +897,12 @@ def retry_broken_catalogue_read(function):
         for attempt in range(2):
             try:
                 return await function(*args, **kwargs)
-            except (asyncpg.InterfaceError,asyncpg.PostgresConnectionError,TimeoutError,OSError) as exc:
+            except (asyncpg.QueryCanceledError, TimeoutError) as exc:
+                # Plan 17 WP-A: a slow search is never retried. Retrying held a
+                # second connection for another 15 s and starved the pool.
+                logger.warning('CATALOGUE_PRODUCTS_TIMEOUT type=%s',type(exc).__name__)
+                raise HTTPException(503, SEARCH_BUSY, headers={"Retry-After": "5"}) from exc
+            except (asyncpg.InterfaceError,asyncpg.PostgresConnectionError,OSError) as exc:
                 if attempt:
                     raise
                 logger.warning('CATALOGUE_PRODUCTS_CONNECTION_RETRY type=%s',type(exc).__name__)
@@ -913,6 +991,10 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
     key_list = keys.split(",") if keys else ([] if keys is not None else None)
     if key_list is not None and len(key_list) > 100:
         raise HTTPException(422, "Watchlist is limited to 100 products")
+    hint = search_hint(q) if key_list is None and not (slab_number or slab_name or slab_set) else None
+    if hint:
+        # Too incomplete to search: answer without touching the database.
+        return {"items": [], "has_more": False, "offset": offset, "search_hint": hint}
     cache_scope = reference_scope(provider=provider, system_code=system_code, language=language,
         set_id=set_id, product_type=product_type, owned=owned, sort=sort, q=q, keys=key_list,
         slab_number=slab_number, slab_name=slab_name, slab_set=slab_set) if delivery_enabled() and not browse_group else None
@@ -993,9 +1075,17 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
             # entry, so narrowing reference inputs cannot resurrect a duplicate.
             live_scope = dict(systems=browse_systems(system_code) if system_code else None,
                 language=language,provider=provider,set_id=set_id) if provider else {}
+            # Plan 17 WP-A: when the indexed R2 shortlist cannot serve a name
+            # search, fall back to live SQL bounded inside the reference CTE,
+            # never to the whole-catalogue snapshot parameter.
+            bounded = (product_query(**query_options, bound_reference_text=True)
+                       if q.strip() and catalogue_r2_live.TEXT_REFERENCE_FILTER not in query
+                       and catalogue_r2_live.COLLECTOR_NUMBER_FILTER not in query else None)
+            if bounded is not None and catalogue_r2_live.TEXT_REFERENCE_FILTER not in bounded[0]:
+                bounded = None
             rows = await catalogue_r2_live.fetch(connection, query, params, live,
                                                  shared_keys=tuple(shared) if sql_sort in ('value_desc', 'value_asc') else (),
-                                                 **live_scope)
+                                                 bounded=bounded, **live_scope)
         t_sql = time.perf_counter()
         if sql_sort not in ('value_desc', 'value_asc'):
             missing = [dict(row) for row in rows[:sql_limit] if row.get('market_value_minor') is None]

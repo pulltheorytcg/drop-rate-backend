@@ -500,7 +500,7 @@ window.DropRateCatalogue = (() => {
         if(!unchanged)this.rows=more?this.rows.concat(data.items||[]):data.items||[];
         this.hasMore=Boolean(data.has_more);this.offset=nextOffset;
         if(!unchanged)this.renderRows(more?nextOffset:0);
-        status.textContent=this.rows.length?"":"No matches. Try another search or clear the filters.";
+        status.textContent=this.rows.length?"":(data.search_hint||"No matches. Try another search or clear the filters.");
         if(this.page==="products"&&!this.rows.length&&this.isBookFamily()
           && this.filters.owned==="all"&&!this.filters.watch&&!this.filters.q.trim()&&!this.filters.browse_group&&!this.set){
           status.textContent=(this.filters.system_code==="MANGA"?"Manga":"Comics")+" catalogue is ready for your first verified book. No books have been added yet.";
