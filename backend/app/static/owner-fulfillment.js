@@ -94,9 +94,8 @@
           line.append(document.createTextNode(String(posting.tracking_number)));
         }
       }
-      box.append(line, tag("p", "owner-dispatch-delivery", posting.delivered_at
-        ? `Delivered ${day(posting.delivered_at)}`
-        : "Waiting for delivery"));
+      box.append(line);
+      renderDelivery(entry, box);
     } else if (entry.who_posts === "DROP_RATE") {
       box.append(tag("p", "owner-dispatch-posted", "Drop Rate posts this card for you."));
     } else if (entry.can_mark_posted) {
@@ -158,7 +157,45 @@
       });
       box.append(form);
     }
+    // Plan 16 automation: where the seller's money for this card is.
+    if (entry.money?.label) {
+      box.append(tag("p", `owner-dispatch-money is-${String(entry.money.stage || "").toLowerCase()}`,
+        `Your money: ${entry.money.label}`));
+    }
     if (box.childNodes.length) card.append(box);
+  }
+
+  /* Plan 16 automation: delivery updates come from the Shopify label on their
+     own (checked every 15 minutes). One plain stage, the expected date, and
+     the carrier's scans (status and time only, never addresses). */
+  function renderDelivery(entry, box) {
+    const delivery = entry.delivery || {};
+    const posting = entry.posting || {};
+    let text = delivery.label || (posting.delivered_at ? "Delivered" : "Waiting for delivery");
+    if (posting.delivered_at) {
+      text = `Delivered ${day(posting.delivered_at)}${delivery.detail ? ` (${delivery.detail})` : ""}`;
+    } else if (entry.estimated_delivery_at) {
+      text += ` · expected ${day(entry.estimated_delivery_at)}`;
+    }
+    box.append(tag("p", delivery.problem ? "owner-dispatch-delivery is-problem" : "owner-dispatch-delivery", text));
+    if (delivery.problem && delivery.detail) {
+      box.append(tag("p", "owner-dispatch-posting-help", delivery.detail));
+    }
+    const events = Array.isArray(entry.timeline) ? entry.timeline : [];
+    if (events.length) {
+      const details = document.createElement("details");
+      details.className = "owner-dispatch-timeline";
+      details.append(tag("summary", "", `Tracking history (${events.length})`));
+      const list = document.createElement("ol");
+      for (const event of events) {
+        const when = event.happened_at ? new Date(event.happened_at) : null;
+        const whenText = when && !Number.isNaN(when.getTime())
+          ? when.toLocaleString("en-GB", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "";
+        list.append(tag("li", "", `${whenText} · ${event.label || event.status || ""}`));
+      }
+      details.append(list);
+      box.append(details);
+    }
   }
 
   function renderPagination() {

@@ -69,6 +69,10 @@ function moveFinanceSections(sales, reports, balance) {
   const stripePayoutQueue = byId("stripe-payout-queue-section");
   if (stripePayoutQueue) balance.append(stripePayoutQueue);
 
+  // Plan 16 automation: every seller's sold cards, delivery and money.
+  const foundersOrders = byId("founder-orders-section");
+  if (foundersOrders) sales.prepend(foundersOrders);
+
   const salesBody = byId("finance-sales-body");
   if (salesBody) {
     sales.append(makeSellerHeading(

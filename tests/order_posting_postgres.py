@@ -173,6 +173,32 @@ async def main():
             assert await api.fetchval("select count(*) from tcg.order_item_tracking_events") == 0
             await as_user(admin)
 
+            # Founder HQ "Orders & delivery": the real query on the production order-path schema.
+            # (The snapshot carries no grants for the order tables, so it runs as the owner role;
+            # the route itself is mounted behind require_platform_admin_request.)
+            from app import order_status
+            rows = await db.fetch(order_status.ADMIN_ORDERS_SQL, 100, 0, list(order_status.PROBLEM_CODES), "ALL",
+                                  sorted(order_status.CARRIER_PROBLEM_STATUSES))
+            by_item = {r["order_item_id"]: r for r in rows}
+            assert {item_a, item_b} <= set(by_item), rows
+            events = await order_status.tracking_events(api, [item_a, item_b])
+            view_a = order_status.admin_order_row(dict(by_item[item_a]), events.get(item_a))
+            view_b = order_status.admin_order_row(dict(by_item[item_b]), events.get(item_b))
+            assert view_a["seller_name"] == "Seller PA" and view_a["delivery"]["stage"] == "DELIVERED"
+            assert view_a["money"]["stage"] == "HELD" and view_a["can_mark_delivered"] is False
+            assert [e["label"] for e in view_a["timeline"]] == ["In transit"]
+            assert view_b["delivery"]["stage"] == "POSTED" and view_b["can_mark_delivered"] is True
+            for view in ("OPEN", "TO_POST", "PROBLEMS"):
+                await db.fetch(order_status.ADMIN_ORDERS_SQL, 100, 0, list(order_status.PROBLEM_CODES), view,
+                               sorted(order_status.CARRIER_PROBLEM_STATUSES))
+            # The seller screen's timeline read goes through RLS: seller B sees none of A's scans.
+            await as_user(user_b)
+            assert await order_status.tracking_events(api, [item_a, item_b]) == {}
+            await as_user(user_a)
+            assert set(await order_status.tracking_events(api, [item_a, item_b])) == {item_a}
+            await as_user(admin)
+            print("orders overview: every seller with delivery, money and timeline; scans own-only for sellers")
+
             # Every change audited with the acting user.
             actors = {r["actor"] for r in await db.fetch(
                 "select actor from tcg.audit_events where entity_type='order_item_fulfilments'")}

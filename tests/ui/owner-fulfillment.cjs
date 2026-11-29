@@ -289,6 +289,34 @@ function fixture(handler=async()=>result()){
     f.finish();checks++;
   }
   {
+    // Plan 16 automation: carrier stage, expected date, tracking history and the money line.
+    const f=fixture(async()=>result([{...paidItem,who_posts:"SELF",can_mark_posted:false,can_add_tracking:false,
+      posting:{posted_at:"2026-11-30T10:00:00Z",tracking_number:"AB123456789GB",tracking_url:null,delivered_at:null},
+      delivery:{stage:"IN_TRANSIT",label:"In transit",detail:null,problem:false},
+      estimated_delivery_at:"2026-12-03T12:00:00Z",
+      timeline:[{status:"IN_TRANSIT",label:"In transit",happened_at:"2026-12-01T09:30:00Z"},
+                {status:"<img src=x onerror=alert(1)>",label:"<img src=x onerror=alert(1)>",happened_at:"2026-11-30T18:00:00Z"}],
+      money:{stage:"WAITING_DELIVERY",label:"Held until 7 days after delivery",available_on:null}}]));
+    await tick();await tick();
+    assert.match(f.list().textContent,/In transit · expected 3 Dec/);
+    assert.match(f.list().textContent,/Tracking history \(2\)/);
+    assert.equal(f.list().querySelectorAll(".owner-dispatch-timeline li").length,2);
+    assert.equal(f.list().querySelectorAll("img").length,0,"carrier text is never parsed as HTML");
+    assert.match(f.list().textContent,/Your money: Held until 7 days after delivery/);
+    f.finish();checks++;
+  }
+  {
+    const f=fixture(async()=>result([{...paidItem,who_posts:"SELF",can_mark_posted:false,can_add_tracking:false,
+      posting:{posted_at:"2026-11-30T10:00:00Z",tracking_number:"AB123456789GB",tracking_url:null,delivered_at:"2026-12-02T12:00:00Z"},
+      delivery:{stage:"DELIVERED",label:"Delivered",detail:"confirmed by the carrier",problem:false},
+      money:{stage:"HELD",label:"Available on 9 Dec",available_on:"2026-12-09"}}]));
+    await tick();await tick();
+    assert.match(f.list().textContent,/Delivered 2 Dec \(confirmed by the carrier\)/);
+    assert.match(f.list().textContent,/Your money: Available on 9 Dec/);
+    assert.equal(f.list().querySelectorAll(".owner-dispatch-money.is-held").length,1);
+    f.finish();checks++;
+  }
+  {
     const f=fixture(async()=>result([{...paidItem,who_posts:"SELF",can_mark_posted:false,can_add_tracking:true,
       posting:{posted_at:"2026-11-30T10:00:00Z",tracking_number:null,tracking_url:"javascript:alert(1)",
         delivered_at:"2026-12-02T12:00:00Z"}}]));

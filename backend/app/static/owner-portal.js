@@ -1566,8 +1566,8 @@ function renderPayouts(items) {
     const values = [
       safeText(item.payout_code),
       formatMoney(item.amount_minor),
-      item.request_origin === "SCHEDULED" ? "Scheduled" : "Manual",
-      safeText(item.status),
+      item.request_origin === "SCHEDULED" ? "Automatic" : "You asked",
+      safeText(item.stage_label || item.status),
       formatDateTime(item.scheduled_for),
       formatDateTime(item.requested_at),
       formatDateTime(item.resolved_at),

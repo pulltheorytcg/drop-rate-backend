@@ -104,6 +104,13 @@ def test_live_like_paged_query_never_leaks_other_owner_or_address(monkeypatch):
             return 1
 
         async def fetch(self, statement, *params):
+            if "order_item_tracking_events" in statement:
+                # Plan 16 automation: the carrier scans for the listed cards only
+                # (RLS limits them to this owner); status and time, no location.
+                captured.append(("events", statement, params))
+                assert params == ([item_id],)
+                assert "select order_item_id,status,happened_at" in statement
+                return []
             captured.append(("page", statement, params))
             assert params == (owner, 25, 0)
             assert "sol.owner_id=$1" in statement
@@ -152,4 +159,4 @@ def test_live_like_paged_query_never_leaks_other_owner_or_address(monkeypatch):
     assert "customer_email" not in str(response)
     assert "shipping_address" not in str(response)
     assert str(other_owner) not in str(response)
-    assert [kind for kind, *_ in captured] == ["count", "page"]
+    assert [kind for kind, *_ in captured] == ["count", "page", "events"]
