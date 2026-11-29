@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import logging
@@ -2359,7 +2360,18 @@ async def publish_inventory_to_shopify(
             },
         )
 
+    remote_session = AsyncExitStack()
     try:
+        in_transaction = getattr(connection, "is_in_transaction", None)
+        if in_transaction is not None and in_transaction():
+            # Request-path callers (quick sell, seller checks, seller channel
+            # sync) hold one transaction across ~12 Shopify calls. The pool's
+            # 10 s idle limit could kill it after the remote draft exists but
+            # before the link row commits, leaving an orphan draft.
+            await connection.execute("set local idle_in_transaction_session_timeout='60s'")
+        session = getattr(shopify, "session", None)
+        if session is not None:
+            await remote_session.enter_async_context(session())
         context = await connection.fetchval(
             "select tcg.shopify_publication_context($1,$2)",
             inventory_id,
@@ -2808,6 +2820,7 @@ async def publish_inventory_to_shopify(
             "copy_group_sync": copy_group_sync,
         })
     finally:
+        await remote_session.aclose()
         await connection.fetchval(
             "select pg_advisory_unlock(hashtextextended($1,0))",
             lock_key,

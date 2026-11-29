@@ -217,6 +217,38 @@ async def test_publisher_blockers_come_back_as_plain_reasons(harness):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error", [
+    pytest.param(lambda: __import__("asyncpg").exceptions.QueryCanceledError("statement timeout"), id="database"),
+    pytest.param(lambda: __import__("app.shopify_client", fromlist=["ShopifyApiError"]).ShopifyApiError(
+        "Shopify Admin API request timed out", retryable=True), id="shopify"),
+    pytest.param(lambda: RuntimeError("unexpected"), id="other"),
+])
+async def test_publish_failure_after_approval_is_queued_not_a_500(harness, caplog, error):
+    harness["publish_error"] = error()
+    with caplog.at_level("ERROR", logger="app.quick_sell"):
+        result = await _sell(SELLER)
+    assert result["state"] == "QUEUED"
+    assert result["reasons"] == ["Listing is taking longer than usual; we'll keep trying."]
+    # The approval committed before publishing stays consistent: the card is
+    # APPROVED and FOR_SALE at the new version, so the background pass lists it.
+    assert harness["update"]["status"] == "APPROVED"
+    assert result["item"]["status"] == "APPROVED" and result["item"]["version"] == 4
+    assert harness["item"]["sale_intent"] == "FOR_SALE"
+    record = next(r for r in caplog.records if "QUICK_SELL_PUBLISH_FAILED" in r.getMessage())
+    message = record.getMessage()
+    assert type(harness["publish_error"]).__name__ in message and "test_quick_sell_endpoint.py:publish:" in message
+    assert "statement timeout" not in message and "timed out" not in message and "unexpected" not in message
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_publish_is_not_swallowed(harness):
+    import asyncio
+    harness["publish_error"] = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await _sell(SELLER)
+
+
+@pytest.mark.asyncio
 async def test_seller_gets_drop_rates_raw_card_shipping_default_once(harness):
     await _sell(SELLER)
     assert harness["profile_inserts"] == ["RAW_CARD"]

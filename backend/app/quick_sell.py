@@ -33,6 +33,7 @@ module never bypasses them.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -51,6 +52,8 @@ from .owner_inventory import ACTIVE, CARD_CONDITIONS, DETAIL_SQL
 from .schemas import InventorySaleIntentChange
 from .settings import get_settings
 from .shopify_pipeline import publish_inventory_to_shopify
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/owner/inventory", tags=["owner-quick-sell"])
 
@@ -173,6 +176,19 @@ def identity_decision(
     # Owner decision 28 Nov 2026: under £50, the seller confirming the match
     # on screen counts as the identity check, whatever the scanner's verdict.
     return SELLER_BASIS_UNDER_LIMIT, None
+
+
+def _error_location(exc: BaseException) -> str:
+    """File, function and line where ``exc`` was raised (no message text)."""
+
+    trace = exc.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    if trace is None:
+        return "unknown"
+    code = trace.tb_frame.f_code
+    filename = code.co_filename.replace("\\", "/").rsplit("/", 1)[-1]
+    return f"{filename}:{code.co_name}:{trace.tb_lineno}"
 
 
 def _publication_reasons(detail: Any) -> list[str]:
@@ -410,6 +426,19 @@ async def sell(
                                      "reasons": _publication_reasons(exc.detail)})
         return jsonable_encoder({"state": "QUEUED", "item": updated, "reasons": [
             "Approved. Shopify is busy; it will be listed automatically."]})
+    except Exception as exc:
+        # The card is already approved and committed above, so a database or
+        # Shopify failure here must not surface as a 500. The publish ran in
+        # its own transaction and rolled back; the background Shopify pass
+        # (catalogue_maintenance.shopify_pass) picks up approved FOR_SALE
+        # cards with no live link. Log only the type and code location: the
+        # message can carry provider payloads.
+        log.error(
+            "QUICK_SELL_PUBLISH_FAILED inventory_id=%s request_id=%s type=%s location=%s",
+            inventory_id, request.state.request_id, type(exc).__name__, _error_location(exc),
+        )
+        return jsonable_encoder({"state": "QUEUED", "item": updated, "reasons": [
+            "Listing is taking longer than usual; we'll keep trying."]})
     state = "LIVE" if result.get("status") in LIVE_STATUSES else "QUEUED"
     return jsonable_encoder({"state": state, "item": updated, "reasons": [], "shopify_status": result.get("status")})
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -70,6 +72,36 @@ class ShopifyAdminClient:
         self._access_token: str | None = None
         self._token_expires_at = 0.0
         self._token_lock = asyncio.Lock()
+        self._http: httpx.AsyncClient | None = None
+        self._http_depth = 0
+
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator["ShopifyAdminClient"]:
+        """Reuse one HTTP connection for every call made inside this block.
+
+        A publish makes about a dozen Admin API calls; without this each call
+        opens (and TLS-handshakes) a fresh connection. Nested blocks share the
+        outer connection, which is closed when the outermost block exits.
+        """
+
+        if self._http is None:
+            self._http = httpx.AsyncClient(timeout=self._timeout)
+        self._http_depth += 1
+        try:
+            yield self
+        finally:
+            self._http_depth -= 1
+            if self._http_depth == 0:
+                http, self._http = self._http, None
+                await http.aclose()
+
+    @asynccontextmanager
+    async def _http_client(self) -> AsyncIterator[httpx.AsyncClient]:
+        if self._http is not None:
+            yield self._http
+            return
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            yield client
 
     @property
     def shop_domain(self) -> str:
@@ -161,7 +193,7 @@ class ShopifyAdminClient:
             f"{self._api_version}/graphql.json"
         )
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
+            async with self._http_client() as client:
                 response = await client.post(
                     url,
                     headers={
