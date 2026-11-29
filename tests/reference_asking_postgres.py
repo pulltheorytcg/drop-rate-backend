@@ -163,6 +163,10 @@ async def assert_acquisition_scope_query(db):
         assert await candidates(True, language="Japanese") == []
         after = await candidates(True, cursor=["TCGdex", "POKEMON_TCG", "English", "scope-missing"])
         assert [row["provider_id"] for row in after] == ["scope-priced"]
+        # With no named cards the printing groups of every asking set are
+        # counted, so the card with a current ask is still recognised.
+        unscoped = {row["provider_id"] for row in await candidates(True, targets=None)}
+        assert {"scope-missing", "scope-priced"} <= unscoped and "scope-asking" not in unscoped
         # The catalogue page queries run as written in real PostgreSQL: of a
         # page of cards only the one with a still-exact cached ask is returned.
         from app.reference_asking_display import ASKING_DISPLAY_SQL
@@ -209,7 +213,13 @@ async def assert_acquisition_scope_query(db):
         await actor(db)
         for sql in (ASKING_DISPLAY_SQL, MODEL_DISPLAY_SQL):
             assert await db.fetch(sql, page, shown_at) == [], sql
+        # The price run counts the same whole-set group, named card or not, so
+        # the stale ask no longer holds the card back.
+        assert "scope-asking" in [row["provider_id"] for row in await candidates(True)]
+        assert "scope-asking" in {row["provider_id"] for row in await candidates(True, targets=None)}
         await db.execute("reset role")
+        recheck = await db.fetchrow(CURRENT_SQL, "TCGdex", "POKEMON_TCG", "English", "scope-asking")
+        assert recheck["has_current_asking"] is False and recheck["needs_price"] is True
     finally:
         await transaction.rollback()
 

@@ -27,7 +27,9 @@ from .reference_multi_query_search import (
     EARLY_STOP_PLAUSIBLE, MAX_CANDIDATE_SUMMARIES, MAX_DETAILS_PER_REFERENCE,
     build_reference_search_plan,
 )
-from .reference_asking_display import asking_cache_join, matching_reference_evidence, reference_number_alias as _number_alias
+from .reference_asking_display import (
+    ASKING_SETS_SQL, asking_cache_join, matching_reference_evidence, reference_number_alias as _number_alias,
+)
 from .reference_asking_estimator import (
     _GRADE_RE, _MULTI_RE, _aspects, _names_in_title, _number_matches, _text, english_twin,
     _LANGUAGES, _SET_CODES, _SPECIAL_MARKERS, _condition_matches,
@@ -62,7 +64,29 @@ GAMES = {"POKEMON_TCG": "Pokemon", "ONE_PIECE_CARD_GAME": "One Piece",
 # These p/b joins preserve the current catalogue coverage identity guards. A
 # stale row's existence is not evidence, and an available guide must not be
 # replaced merely because the primary market-price row is missing.
-FROM_SQL = f"""from tcg.reference_cards r
+# Sets whose printing groups are counted for the asking-cache join. Counting
+# every set that holds any cached asking price walked 5,801 cards (3.4 s warm,
+# past the 15 s limit under load: 4 of 12 scheduled runs failed on 29 Nov
+# 2026) and grows with every new estimate. A scheduled run names its cards
+# ($9), so only those cards' sets are counted; a card with no cached asking row
+# cannot match alias a anyway. Without $9 the scope is unchanged.
+CANDIDATE_ASKING_SETS_SQL = f"""select target_ref.provider,target_ref.system_code,target_ref.language,target_ref.set_id
+   from jsonb_array_elements($9::jsonb) target_key
+   join tcg.reference_cards target_ref
+     on (target_ref.provider,target_ref.system_code,target_ref.language,target_ref.provider_id)=
+        (target_key->>0,target_key->>1,target_key->>2,target_key->>3)
+   where exists (select 1 from tcg.reference_asking_prices cached
+     where (cached.provider,cached.system_code,cached.language,cached.provider_id)=
+       (target_ref.provider,target_ref.system_code,target_ref.language,target_ref.provider_id))
+  union
+  select * from ({ASKING_SETS_SQL}) every_asking_set where $9::jsonb is null"""
+# CURRENT_SQL re-reads one card ($1-$4) before writing: only its own set.
+CURRENT_ASKING_SETS_SQL = """select provider,system_code,language,set_id from tcg.reference_cards
+   where (provider,system_code,language,provider_id)=($1,$2,$3,$4)"""
+
+
+def from_sql(sets_sql):
+    return f"""from tcg.reference_cards r
 join tcg.reference_sets s using(provider,system_code,language,set_id)
 left join tcg.reference_market_prices p
  on (p.provider,p.system_code,p.language,p.provider_id)=(r.provider,r.system_code,r.language,r.provider_id)
@@ -76,8 +100,10 @@ left join tcg.reference_catalogue_prices b
  and b.pricing_updated_at>=now()-interval '7 days'
  and b.quotes->0->'reference_identity'=jsonb_build_object(
   'name',r.name,'set_id',r.set_id,'card_number',r.card_number,'set_name',s.name)
-{asking_cache_join()}
+{asking_cache_join(sets_sql=sets_sql)}
 """
+
+
 NEEDS_PRICE = """not (coalesce(p.market_value_minor>0 and p.pricing_updated_at>=now()-interval '7 days',false)
  or coalesce(b.market_value_minor>0,false) or a.provider_id is not null)"""
 
@@ -96,8 +122,8 @@ ENGLISH_TWINS = """(case when r.language='Japanese'
  from tcg.reference_cards e join tcg.reference_sets es using(provider,system_code,language,set_id)
  where e.system_code=r.system_code and e.language='English'
   and e.number_key=r.number_key and e.card_number=r.card_number) end) as english_twins"""
-SELECT_SQL = f"select r.*,s.name as set_name,{GROUP_COUNT},{ENGLISH_TWINS},({NEEDS_PRICE}) as needs_price, (a.provider_id is not null) as has_current_asking\n{FROM_SQL}"
-CANDIDATES_SQL = SELECT_SQL + f"""where not ({DIGITAL_REFERENCE_SQL}) and r.language<>'Unknown'
+SELECT_COLUMNS = f"select r.*,s.name as set_name,{GROUP_COUNT},{ENGLISH_TWINS},({NEEDS_PRICE}) as needs_price, (a.provider_id is not null) as has_current_asking\n"
+CANDIDATES_SQL = SELECT_COLUMNS + from_sql(CANDIDATE_ASKING_SETS_SQL) + f"""where not ({DIGITAL_REFERENCE_SQL}) and r.language<>'Unknown'
  and (({NEEDS_PRICE}) or ($8::boolean and a.provider_id is null))
  and (r.provider,r.system_code,r.language,r.provider_id)>($1,$2,$3,$4)
  and ($6::text is null or r.system_code=$6) and ($7::text is null or r.language=$7)
@@ -106,7 +132,7 @@ CANDIDATES_SQL = SELECT_SQL + f"""where not ({DIGITAL_REFERENCE_SQL}) and r.lang
    where (r.provider,r.system_code,r.language,r.provider_id)=
          (target_key->>0,target_key->>1,target_key->>2,target_key->>3)))
  order by r.provider,r.system_code,r.language,r.provider_id limit $5"""
-CURRENT_SQL = SELECT_SQL + """where (r.provider,r.system_code,r.language,r.provider_id)=($1,$2,$3,$4)
+CURRENT_SQL = SELECT_COLUMNS + from_sql(CURRENT_ASKING_SETS_SQL) + """where (r.provider,r.system_code,r.language,r.provider_id)=($1,$2,$3,$4)
  for update of r"""
 SNAPSHOT_COLUMNS = ("provider", "system_code", "language", "provider_id", "snapshot_id", "reference_identity",
                     "estimate_minor", "estimate_high_minor", "currency", "listing_count", "seller_count",
