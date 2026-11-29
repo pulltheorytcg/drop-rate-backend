@@ -553,7 +553,11 @@ def test_paid_order_allocation_is_exact_and_fail_closed() -> None:
     assert "for update of sil, i" in source
     assert "INSUFFICIENT_LINKED_STOCK" in source
     assert "INVENTORY_RESERVED_OTHER_ORDER" in source
-    assert "PRICE_DRIFT" in source
+    # Owner decision 29 Nov 2026 (plan 16 A2): a price mismatch is recorded at
+    # the price paid and flagged, not refused (behaviour proven in the
+    # real-Postgres order journey).
+    assert "PRICE_DRIFT" not in selector
+    assert "SHOPIFY_ORDER_PRICE_MISMATCH" in source
     assert "SKU_MISMATCH" in source
     assert "PRODUCT_MISMATCH" in source
 
