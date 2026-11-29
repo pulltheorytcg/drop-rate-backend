@@ -13,7 +13,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 
+from datetime import datetime, timezone
+
 from .access_control import current_access_context
+from .posting_rules import SERVICE_LABELS, post_by, required_service
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .settings import get_settings
@@ -92,8 +95,18 @@ def posting_state(row: Mapping[str, Any]) -> dict[str, Any]:
         and bool(row.get("shopify_line_item_id"))
         and str(row.get("shopify_order_id") or "") == str(row.get("source_reference") or "")
     )
+    placed_at = row.get("placed_at")
+    deadline = post_by(placed_at) if isinstance(placed_at, datetime) else None
+    service = required_service(row.get("net_sale_minor"))
     return {
         "who_posts": who_posts,
+        # Owner decision 29 Nov 2026: post within 2 working days; tracked
+        # always; Special Delivery for cards over £75.
+        "post_by": deadline,
+        "post_overdue": bool(deadline and not posted and sold_line
+                             and datetime.now(timezone.utc).date() > deadline),
+        "postage_service": service,
+        "postage_service_label": SERVICE_LABELS[service],
         "posting": {
             "posted_at": row.get("posted_at"),
             "carrier": row.get("carrier"),

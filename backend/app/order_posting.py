@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .access_control import current_access_context, require_platform_admin
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
+from .posting_rules import ASSUMED_DELIVERY_DAYS, may_assume_delivered
 from .settings import get_settings
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
 from .shopify_shipping_labels import canonical_shopify_line_gid, canonical_shopify_order_gid
@@ -160,21 +161,34 @@ def _client() -> ShopifyAdminClient | None:
                               api_version=settings.shopify_api_version)
 
 
-async def shopify_line_fulfilment(order_reference: str, line_reference: str,
-                                  client: ShopifyAdminClient | None = None) -> dict[str, Any] | None:
-    """Best-effort read of Shopify's fulfilment for one order line; never raises."""
+async def read_line_fulfilment(order_reference: str, line_reference: str,
+                               client: ShopifyAdminClient | None = None) -> tuple[bool, dict[str, Any] | None]:
+    """(read_ok, fulfilment) for one order line; never raises.
+
+    ``read_ok`` is False when Shopify could not be asked (not configured,
+    bad reference, API error), so callers never treat an outage as "no update".
+    """
 
     try:
         order_gid = canonical_shopify_order_gid(order_reference)
         line_gid = canonical_shopify_line_gid(line_reference)
         client = client or _client()
         if client is None:
-            return None
+            return False, None
         data = await client.graphql(query=ORDER_FULFILMENTS_QUERY, variables={"id": order_gid})
-        return line_fulfilment(data.get("order"), line_gid)
+        if not isinstance(data.get("order"), dict):
+            return False, None
+        return True, line_fulfilment(data.get("order"), line_gid)
     except (ValueError, ShopifyApiError) as exc:
         log.warning("SHOPIFY_LINE_FULFILMENT_UNAVAILABLE type=%s", type(exc).__name__)
-        return None
+        return False, None
+
+
+async def shopify_line_fulfilment(order_reference: str, line_reference: str,
+                                  client: ShopifyAdminClient | None = None) -> dict[str, Any] | None:
+    """Best-effort read of Shopify's fulfilment for one order line; never raises."""
+
+    return (await read_line_fulfilment(order_reference, line_reference, client))[1]
 
 
 def _posted_at(posted_on: date | None, placed_at: datetime) -> datetime:
@@ -326,29 +340,40 @@ async def refresh_carrier_deliveries(pool: Any, actor_user_id: UUID, request_id:
     async with user_connection(pool, actor_user_id, request_id) as connection:
         await require_platform_admin(connection)
         pending = await connection.fetch(
-            """select f.order_item_id,sol.shopify_order_id,sol.shopify_line_item_id
+            """select f.order_item_id,f.posted_at,sol.shopify_order_id,sol.shopify_line_item_id
                from tcg.order_item_fulfilments f
                join tcg.shopify_order_item_links sol on sol.order_item_id=f.order_item_id
                where f.delivered_at is null
                order by f.posted_at limit $1""", limit)
     client = client or _client()
-    counts = {"checked": 0, "delivered": 0, "unavailable": 0}
+    counts = {"checked": 0, "delivered": 0, "assumed": 0, "unavailable": 0}
     if client is None:
         counts["unavailable"] = len(pending)
         return counts
+    now = datetime.now(timezone.utc)
     for item in pending:
         counts["checked"] += 1
-        remote = await shopify_line_fulfilment(item["shopify_order_id"], item["shopify_line_item_id"], client)
-        if remote is None:
+        read_ok, remote = await read_line_fulfilment(
+            item["shopify_order_id"], item["shopify_line_item_id"], client)
+        if not read_ok:
             counts["unavailable"] += 1
             continue
-        if remote.get("display_status") != "DELIVERED" or remote.get("delivered_at") is None:
+        status = (remote or {}).get("display_status")
+        if status == "DELIVERED" and (remote or {}).get("delivered_at") is not None:
+            delivered_at, source, reason, key = remote["delivered_at"], "CARRIER", "", "delivered"
+        elif may_assume_delivered(item["posted_at"], now, status):
+            # Owner decision 29 Nov 2026: no carrier delivery update -> treat
+            # as delivered 5 days after posting (never on a carrier problem).
+            delivered_at = item["posted_at"] + timedelta(days=ASSUMED_DELIVERY_DAYS)
+            source, key = "ASSUMED", "assumed"
+            reason = f"No carrier delivery update within {ASSUMED_DELIVERY_DAYS} days of posting"
+        else:
             continue
         async with user_connection(pool, actor_user_id, request_id) as connection:
             await require_platform_admin(connection)
-            if await record_delivered(connection, item["order_item_id"], remote["delivered_at"], "CARRIER",
-                                      "", actor_user_id):
-                counts["delivered"] += 1
+            if await record_delivered(connection, item["order_item_id"], delivered_at, source, reason,
+                                      actor_user_id):
+                counts[key] += 1
     return counts
 
 
@@ -379,8 +404,8 @@ async def run_delivery_refresh_loop(pool: Any, actor_user_id: str) -> None:
         try:
             counts = await refresh_carrier_deliveries(pool, UUID(str(actor_user_id)), f"delivery-refresh:{uuid4()}")
             if counts["checked"]:
-                log.info("DELIVERY_REFRESH checked=%s delivered=%s unavailable=%s",
-                         counts["checked"], counts["delivered"], counts["unavailable"])
+                log.info("DELIVERY_REFRESH checked=%s delivered=%s assumed=%s unavailable=%s",
+                         counts["checked"], counts["delivered"], counts["assumed"], counts["unavailable"])
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - background loop must keep running

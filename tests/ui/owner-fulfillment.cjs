@@ -310,5 +310,21 @@ function fixture(handler=async()=>result()){
     assert.equal(f.list().querySelectorAll(".owner-dispatch-posting-form").length,0);
     f.finish();checks++;
   }
+  {
+    // Owner rules: post within 2 working days; Special Delivery over £75.
+    const f=fixture(async()=>result([
+      {...paidItem,order_item_id:"1dbb6005-7be1-43cf-b872-3ba4a1bdbffe",who_posts:"SELF",can_mark_posted:true,
+        post_by:"2026-12-03",post_overdue:false,postage_service_label:"Royal Mail Tracked",posting:{posted_at:null}},
+      {...paidItem,order_item_id:"2dbb6005-7be1-43cf-b872-3ba4a1bdbffe",who_posts:"SELF",can_mark_posted:true,
+        post_by:"2026-11-27",post_overdue:true,postage_service_label:"Royal Mail Special Delivery",
+        posting:{posted_at:null}},
+    ]));
+    await tick();await tick();
+    const lines=[...f.list().querySelectorAll(".owner-dispatch-deadline")].map(n=>n.textContent);
+    assert.deepEqual(lines,["Post by Thu 3 Dec · Royal Mail Tracked",
+      "Overdue: post by Fri 27 Nov · Royal Mail Special Delivery"]);
+    assert.equal(f.list().querySelectorAll(".owner-dispatch-deadline.is-overdue").length,1);
+    f.finish();checks++;
+  }
   console.log("Seller dispatch review: "+checks+" DOM scenarios passed.");
 })().catch(error=>{console.error(error);process.exitCode=1;});

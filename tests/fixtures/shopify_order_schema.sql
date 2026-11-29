@@ -390,6 +390,41 @@ create table tcg.order_item_reconciliations (
   constraint order_item_reconciliations_version_check CHECK ((version >= 1))
 );
 
+create table tcg.action_required_items (
+  id uuid default gen_random_uuid() not null,
+  owner_id uuid not null,
+  category text not null,
+  code text not null,
+  severity text default 'MEDIUM'::text not null,
+  entity_type text not null,
+  entity_id uuid not null,
+  dedupe_key text not null,
+  title text not null,
+  detail text default ''::text not null,
+  recommended_action text default ''::text not null,
+  status text default 'OPEN'::text not null,
+  metadata jsonb default '{}'::jsonb not null,
+  first_seen_at timestamp with time zone default now() not null,
+  last_seen_at timestamp with time zone default now() not null,
+  resolved_at timestamp with time zone,
+  resolved_by_user_id uuid,
+  created_at timestamp with time zone default now() not null,
+  updated_at timestamp with time zone default now() not null,
+  version integer default 1 not null,
+  constraint action_required_items_category_check CHECK ((category = ANY (ARRAY['IDENTITY'::text, 'MEDIA'::text, 'PRICING'::text, 'IMPORT'::text, 'SHOPIFY'::text, 'CHANNEL'::text, 'SETTLEMENT'::text, 'OWNERSHIP'::text, 'DUPLICATE'::text, 'CUSTOMER_DISPUTE'::text, 'AUTOMATION'::text]))),
+  constraint action_required_items_check CHECK ((((status = 'OPEN'::text) AND (resolved_at IS NULL) AND (resolved_by_user_id IS NULL)) OR ((status = ANY (ARRAY['RESOLVED'::text, 'DISMISSED'::text])) AND (resolved_at IS NOT NULL)))),
+  constraint action_required_items_code_check CHECK ((NULLIF(btrim(code), ''::text) IS NOT NULL)),
+  constraint action_required_items_dedupe_key_check CHECK ((NULLIF(btrim(dedupe_key), ''::text) IS NOT NULL)),
+  constraint action_required_items_entity_type_check CHECK ((entity_type = ANY (ARRAY['IMPORT_BATCH'::text, 'INVENTORY_ITEM'::text, 'CATALOGUE_CARD'::text, 'ORDER'::text, 'SETTLEMENT'::text, 'OWNER'::text]))),
+  constraint action_required_items_metadata_check CHECK ((jsonb_typeof(metadata) = 'object'::text)),
+  constraint action_required_items_owner_id_dedupe_key_key UNIQUE (owner_id, dedupe_key),
+  constraint action_required_items_pkey PRIMARY KEY (id),
+  constraint action_required_items_severity_check CHECK ((severity = ANY (ARRAY['LOW'::text, 'MEDIUM'::text, 'HIGH'::text, 'CRITICAL'::text]))),
+  constraint action_required_items_status_check CHECK ((status = ANY (ARRAY['OPEN'::text, 'RESOLVED'::text, 'DISMISSED'::text]))),
+  constraint action_required_items_title_check CHECK ((NULLIF(btrim(title), ''::text) IS NOT NULL)),
+  constraint action_required_items_version_check CHECK ((version >= 1))
+);
+
 CREATE OR REPLACE FUNCTION tcg.is_platform_admin()
  RETURNS boolean
  LANGUAGE sql

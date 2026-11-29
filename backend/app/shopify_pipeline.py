@@ -6,13 +6,14 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
 import logging
 from typing import Annotated, Any, Mapping
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
+from .action_required import upsert_action_required
 from .auth import AuthenticatedUser, require_user
 from .brands import brand_for_game
 from .db import user_connection
@@ -3181,11 +3182,15 @@ async def _select_order_units(
                 "Shopify order exceeds Drop Rate linked stock",
             )
         for allocation_index, link in enumerate(eligible[:spec["quantity"]], start=1):
-            if spec["unit_price_minor"] != int(link["synced_price_minor"]):
-                raise ShopifyProcessingError(
-                    "PRICE_DRIFT",
-                    "Shopify order price does not match the last synced Drop Rate price",
-                )
+            # Owner decision 29 Nov 2026 (plan 16 A2): a sale at a price other
+            # than the one last synced (eBay via Marketplace Connect, a manual
+            # Shopify edit) is recorded at the price actually paid and flagged
+            # for the founder, instead of refusing the order and leaving the
+            # sold card on sale.
+            price_mismatch = (
+                {"paid_minor": spec["unit_price_minor"], "synced_minor": int(link["synced_price_minor"])}
+                if spec["unit_price_minor"] != int(link["synced_price_minor"]) else None
+            )
             sku = str(line.get("sku") or "").strip()
             if sku and sku != link["sku"]:
                 raise ShopifyProcessingError("SKU_MISMATCH", "Shopify order SKU does not match Drop Rate")
@@ -3202,8 +3207,118 @@ async def _select_order_units(
                 "sale_price_minor": spec["unit_price_minor"],
                 "line_discount_total": spec["discount_minor"],
                 "line_quantity": spec["quantity"],
+                "price_mismatch": price_mismatch,
             })
     return selected_units
+
+
+async def _split_managed_lines(
+    connection: asyncpg.Connection,
+    line_specs: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """(managed specs, managed variant GIDs, unmanaged line references).
+
+    A line is Drop Rate's when its variant has EVER been linked (any sync
+    state, so a sold-out or archived card still counts and a double sale still
+    fails loudly) or is a pool alias. Anything else in a mixed basket is not
+    ours and is skipped rather than blocking the whole order (plan 16 A2).
+    """
+
+    variants = sorted({spec["variant_gid"] for spec in line_specs})
+    managed = {
+        row["variant"] for row in await connection.fetch(
+            """
+            select v as variant from unnest($1::text[]) v
+            where exists(select 1 from tcg.shopify_inventory_links l where l.shopify_variant_gid=v)
+               or exists(select 1 from tcg.shopify_variant_pool_aliases a where a.legacy_variant_gid=v)
+            """,
+            variants,
+        )
+    }
+    kept = [spec for spec in line_specs if spec["variant_gid"] in managed]
+    skipped = [spec["line_reference"] for spec in line_specs if spec["variant_gid"] not in managed]
+    return kept, [spec["variant_gid"] for spec in kept], skipped
+
+
+def _order_entity_id(order_reference: str) -> UUID:
+    return uuid5(NAMESPACE_URL, f"shopify-order:{order_reference}")
+
+
+async def flag_order_for_founder(
+    connection: asyncpg.Connection,
+    *,
+    code: str,
+    order_reference: str,
+    dedupe_suffix: str,
+    title: str,
+    detail: str,
+    recommended_action: str,
+    metadata: dict[str, Any],
+    entity_id: UUID | None = None,
+    severity: str = "HIGH",
+) -> None:
+    """Raise an Action Required item on the acting admin's own (founder) owner."""
+
+    owner_id = await connection.fetchval(
+        """select owner_id from tcg.owner_memberships
+           where user_id=tcg.current_user_id() and active and role='PLATFORM_ADMIN'
+           order by created_at limit 1"""
+    )
+    if owner_id is None:
+        raise ShopifyProcessingError("SHOPIFY_ACTOR_NOT_ADMIN", "Order alerts need a platform-admin actor")
+    await upsert_action_required(
+        connection,
+        owner_id=owner_id,
+        category="SHOPIFY",
+        code=code,
+        entity_type="ORDER",
+        entity_id=entity_id or _order_entity_id(order_reference),
+        dedupe_key=f"{code.lower()}:{order_reference}:{dedupe_suffix}",
+        title=title,
+        detail=detail,
+        recommended_action=recommended_action,
+        severity=severity,
+        metadata={"shopify_order_id": order_reference, **metadata},
+    )
+
+
+FAILED_ORDER_MESSAGES = {
+    "INSUFFICIENT_LINKED_STOCK": "Shopify sold more copies than Drop Rate has linked for this card.",
+    "INVENTORY_RESERVED_OTHER_ORDER": "The card is already held for a different Shopify order.",
+    "SKU_MISMATCH": "The Shopify SKU on the order does not match the card Drop Rate linked.",
+    "PRODUCT_MISMATCH": "The Shopify product on the order does not match the card Drop Rate linked.",
+}
+
+
+async def alert_failed_order(connection: asyncpg.Connection, *, topic: str, payload: Any, code: str) -> None:
+    """Best effort: raise a founder alert for an order webhook that could not be recorded.
+
+    Runs in its own transaction as the configured system admin, after the
+    failed processing transaction has rolled back. Never raises.
+    """
+
+    if code == "SHOPIFY_ACTOR_NOT_ADMIN" or not isinstance(payload, dict):
+        return
+    order_reference = str(payload.get("order_id") or payload.get("id") or "").strip()
+    if not order_reference:
+        return
+    try:
+        async with connection.transaction():
+            await _set_shopify_actor(connection, None)
+            await flag_order_for_founder(
+                connection,
+                code="SHOPIFY_ORDER_NOT_RECORDED",
+                order_reference=order_reference,
+                dedupe_suffix=f"{topic}:{code}",
+                title=f"Shopify order {order_reference} could not be recorded ({topic})",
+                detail=FAILED_ORDER_MESSAGES.get(
+                    code, "Drop Rate refused this order update; Shopify will keep retrying for up to 48 hours."),
+                recommended_action="Open the order in Shopify admin and check which card sold before it is sold twice.",
+                metadata={"topic": topic, "error_code": code},
+                severity="CRITICAL",
+            )
+    except Exception as exc:  # noqa: BLE001 - alerting must never mask the original failure
+        logger.error("SHOPIFY_ORDER_ALERT_FAILED code=%s type=%s", code, type(exc).__name__)
 
 
 async def _reservation_transition(connection: asyncpg.Connection, sql: str, *args: Any) -> Any:
@@ -3254,6 +3369,9 @@ async def _process_created_order(
         payload,
         event_label="created order",
     )
+    line_specs, variant_gids, unmanaged_lines = await _split_managed_lines(connection, line_specs)
+    if not line_specs:
+        return {"status": "IGNORED", "action": "UNMANAGED_ORDER", "order_reference": order_reference}
 
     cancellation_seen = await connection.fetchval(
         """
@@ -3421,6 +3539,9 @@ async def _process_paid_order(
         payload,
         event_label="paid order",
     )
+    line_specs, variant_gids, unmanaged_lines = await _split_managed_lines(connection, line_specs)
+    if not line_specs:
+        return {"status": "IGNORED", "action": "UNMANAGED_ORDER", "order_reference": order_reference}
 
     scopes = await _resolve_order_scopes(connection, variant_gids=variant_gids)
     actor_user_id = scopes[0]["created_by_user_id"]
@@ -3584,16 +3705,37 @@ async def _process_paid_order(
             unit["line_reference"], link["shopify_variant_gid"],
             unit["allocation_index"],
         )
+        if unit.get("price_mismatch"):
+            paid = unit["price_mismatch"]["paid_minor"]
+            synced = unit["price_mismatch"]["synced_minor"]
+            await flag_order_for_founder(
+                connection,
+                code="SHOPIFY_ORDER_PRICE_MISMATCH",
+                order_reference=order_reference,
+                dedupe_suffix=f"{unit['line_reference']}:{unit['allocation_index']}",
+                entity_id=order_id,
+                title=f"{link['inventory_code']} sold for £{paid / 100:.2f}, listed at £{synced / 100:.2f}",
+                detail=(
+                    "The sale was recorded at the price the buyer paid. The price on Shopify "
+                    "differed from the last price Drop Rate sent (for example an eBay sale through "
+                    "Marketplace Connect, or a manual edit in Shopify)."
+                ),
+                recommended_action="Check the sale price and the seller's money for this order.",
+                metadata={"shopify_line_item_id": unit["line_reference"], "inventory_id": str(link["inventory_id"]),
+                          "order_item_id": str(order_item_id), "paid_minor": paid, "synced_minor": synced},
+            )
         created.append({
             "order_item_id": str(order_item_id),
             "inventory_id": str(link["inventory_id"]),
             "inventory_code": link["inventory_code"],
+            **({"price_mismatch": unit["price_mismatch"]} if unit.get("price_mismatch") else {}),
         })
     return {
         "status": "PROCESSED",
         "action": "PAID_ORDER_RECORDED",
         "order_id": str(order_id),
         "items": created,
+        "unmanaged_lines": unmanaged_lines,
     }
 
 
