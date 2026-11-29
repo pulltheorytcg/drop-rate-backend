@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 from fastapi import HTTPException
 from app import owner_inventory as api
@@ -21,12 +21,17 @@ async def verify_collection_selling(db,pool,request,user,access,foreign):
     # Plan 18 WP-A (owner decision 29 Nov 2026, "Auto approve all"): a seller's
     # card sent from the listing form is sold by the one-tap rules. Nothing is
     # parked in INSPECTION, and no Drop Rate check is needed at any value.
+    # This suite's hand-built schema has no owner-scoped storage locations or
+    # shipping-profile writes; those are covered by the quick-sell suites.
+    place=uuid4();await db.execute('insert into tcg.storage_locations(id,active) values($1,true)',place)
     off=SimpleNamespace(shopify_seller_sync_enabled=False,shopify_publish_enabled=False)
     def source(row):
         value=row['source_record'];return json.loads(value) if isinstance(value,str) else (value or {})
     with patch.object(api,'request_shopify_sync',return_value=False), \
          patch.object(qs,'request_shopify_sync',return_value=False), \
          patch.object(qs,'get_settings',return_value=off), \
+         patch.object(qs,'_dispatch_location',AsyncMock(return_value=place)), \
+         patch.object(qs,'ensure_default_shipping_profile',AsyncMock(return_value=None)), \
          patch.dict(os.environ,{'TCG_SELLER_LISTING_CHECK_ENABLED':'false'}):
         for identifier,payload,status in ((raw,api.ListingRequest(version=1,store_price_minor=1000,condition='Mint-ish'),422),(raw,api.ListingRequest(version=1,store_price_minor=1000,condition='Lightly Played'),422),(raw,api.ListingRequest(version=9,store_price_minor=1000,condition='Near Mint'),409),(other,api.ListingRequest(version=1,store_price_minor=1000,condition='Near Mint'),404)):
             try:await api.approval_request(identifier,payload,request,user,access);raise AssertionError('Invalid/foreign/stale condition request accepted')
@@ -41,7 +46,7 @@ async def verify_collection_selling(db,pool,request,user,access,foreign):
         row=await db.fetchrow('select * from tcg.inventory_items where id=$1',raw)
         assert row['condition']=='Near Mint' and row['store_price_minor']==1200 and row['version']==3
         assert row['status']=='APPROVED' and row['sale_intent']=='FOR_SALE' and row['identity_confirmed']
-        assert row['storage_location_id'] is not None
+        assert row['storage_location_id']==place
         assert source(row)['quick_sell']['identity_basis']=='SELLER_CONFIRMED_UNDER_LIMIT'
         assert result['state']=='QUEUED' and result['message'].startswith('Approved for sale.'),'Listing was falsely reported live'
         try:await api.approval_request(raw,api.ListingRequest(version=2,store_price_minor=1000,condition='Near Mint'),request,user,access);raise AssertionError('Stale update accepted')
