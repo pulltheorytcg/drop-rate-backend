@@ -65,6 +65,92 @@
     return value || entry.inventory_code || "Physical item";
   };
 
+  const day = (value) => {
+    const parsed = value ? new Date(value) : null;
+    return parsed && !Number.isNaN(parsed.getTime())
+      ? parsed.toLocaleDateString("en-GB", {day: "numeric", month: "short"}) : "";
+  };
+  const TRACKING = /^[A-Za-z0-9 -]{6,40}$/;
+
+  /* Plan 16 WP-C1 (owner option b): Drop Rate buys the postage label in Shopify
+     and sends it to the seller. The seller posts the card and confirms here.
+     Shows only this seller's own posting record; never buyer details. */
+  function renderPosting(entry, card) {
+    const posting = entry.posting || {};
+    const box = document.createElement("div");
+    box.className = "owner-dispatch-posting";
+    if (posting.posted_at) {
+      const line = tag("p", "owner-dispatch-posted", `Posted ${day(posting.posted_at)}`);
+      if (posting.tracking_number) {
+        line.append(document.createTextNode(" · Tracking "));
+        const url = String(posting.tracking_url || "");
+        if (url.startsWith("https://")) {
+          const link = tag("a", "", posting.tracking_number);
+          link.href = url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          line.append(link);
+        } else {
+          line.append(document.createTextNode(String(posting.tracking_number)));
+        }
+      }
+      box.append(line, tag("p", "owner-dispatch-delivery", posting.delivered_at
+        ? `Delivered ${day(posting.delivered_at)}`
+        : "Waiting for delivery"));
+    } else if (entry.who_posts === "DROP_RATE") {
+      box.append(tag("p", "owner-dispatch-posted", "Drop Rate posts this card for you."));
+    } else if (entry.can_mark_posted) {
+      box.append(tag("p", "owner-dispatch-posting-help",
+        "Drop Rate emails you the postage label. Post the card, then tell us here."));
+    }
+    if (entry.can_mark_posted || entry.can_add_tracking) {
+      const form = document.createElement("form");
+      form.className = "owner-dispatch-posting-form";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.inputMode = "text";
+      input.autocomplete = "off";
+      input.maxLength = 40;
+      input.placeholder = "Tracking number (optional)";
+      input.setAttribute("aria-label", "Tracking number");
+      const submit = tag("button", "owner-dispatch-mark-posted",
+        entry.can_mark_posted ? "Mark as posted" : "Add tracking");
+      submit.type = "submit";
+      const message = tag("p", "owner-dispatch-posting-message", "");
+      form.append(input, submit, message);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (!visible()) return;
+        const tracking = input.value.trim();
+        if (!entry.can_mark_posted && !tracking) {
+          itemText(message, "Enter the tracking number from the label.");
+          return;
+        }
+        if (tracking && !TRACKING.test(tracking)) {
+          itemText(message, "Check the tracking number: letters, numbers and spaces only.");
+          return;
+        }
+        const sequence = generation;
+        submit.disabled = true;
+        itemText(message, "Saving…");
+        try {
+          await apiRequest(`/api/v1/fulfilment/to-ship/${encodeURIComponent(entry.order_item_id)}/posted`, {
+            method: "POST",
+            body: JSON.stringify(tracking ? {tracking_number: tracking} : {}),
+          });
+          if (sequence !== generation || !visible()) return;
+          refresh();
+        } catch (error) {
+          if (sequence !== generation || !visible() || !card.isConnected) return;
+          itemText(message, error?.message ? String(error.message) : "Could not save. Try again.");
+          submit.disabled = false;
+        }
+      });
+      box.append(form);
+    }
+    if (box.childNodes.length) card.append(box);
+  }
+
   function renderPagination() {
     const start = page.total ? page.offset + 1 : 0;
     const end = Math.min(page.offset + page.limit, page.total);
@@ -121,6 +207,7 @@
         detail.append(tag("li", "", reasonLabels[reason] || "Dispatch verification required"));
       }
       card.append(detail);
+      renderPosting(entry, card);
 
       // This is a real Shopify read-only check. No "Buy" or "Dispatch"
       // affordance may be shown before a separately approved cost-backed

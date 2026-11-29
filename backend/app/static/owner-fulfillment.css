@@ -107,3 +107,23 @@
   .owner-fulfill-shipping-breakdown dl{gap:9px 12px}
   .owner-fulfill-shipping-breakdown dt,.owner-fulfill-shipping-breakdown dd{font-size:.68rem}
 }
+
+/* Plan 16 WP-C1: seller confirms posting (label bought by Drop Rate). Phone-first:
+   44px controls, 16px input text so phones do not zoom, 12px minimum labels. */
+.owner-portal-page .owner-dispatch-posting{margin-top:12px;border-top:1px solid #edf2f7;padding-top:10px}
+.owner-portal-page .owner-dispatch-posted,
+.owner-portal-page .owner-dispatch-delivery,
+.owner-portal-page .owner-dispatch-posting-help{margin:0 0 6px;font-size:.8rem;color:#1c3553;line-height:1.45}
+.owner-portal-page .owner-dispatch-posted a{color:#1d5fbf;font-weight:700}
+.owner-portal-page .owner-dispatch-delivery{color:#4f6680}
+.owner-portal-page .owner-dispatch-posting-form{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.owner-portal-page .owner-dispatch-posting-form input{
+  flex:1 1 180px;min-height:44px;padding:8px 12px;font-size:16px;
+  border:1px solid #c9d6e6;border-radius:10px;color:#142d4b;background:#fff;
+}
+.owner-portal-page .owner-dispatch-mark-posted{
+  min-height:44px;padding:0 16px;border:0;border-radius:10px;
+  background:#1d5fbf;color:#fff;font-size:.85rem;font-weight:800;
+}
+.owner-portal-page .owner-dispatch-mark-posted:disabled{opacity:.6}
+.owner-portal-page .owner-dispatch-posting-message{flex-basis:100%;margin:2px 0 0;font-size:.75rem;color:#8a3b12}
