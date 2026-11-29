@@ -1,0 +1,96 @@
+"""Confirm fees and postage for every seller's Shopify sale automatically (plan 16 automation).
+
+Payout approval (``stripe_connect.approve_stripe_payout``) and the 7-day
+release require each Shopify sale to have its fees and its postage cost
+confirmed in ``tcg.order_item_reconciliations``. Before this job only the
+founder could do that, and only for their own sales, so no seller could ever
+be paid.
+
+* Fees: Shopify's own transaction fees for the order, imported by the existing
+  ``finance._reconcile_shopify_fees_once`` (it stays unconfirmed until Shopify
+  has settled every transaction, and is retried on the next run).
+* Postage: owner decision 29 Nov 2026, "Drop Rate pays" the postage label, so
+  the seller's postage cost is confirmed as £0 (no ledger row); the shipping
+  money the buyer paid already belongs to the platform.
+
+Sellers only (founder sales keep their manual routes). Runs as the configured
+system admin; idempotent.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any
+from uuid import UUID, uuid4
+
+from fastapi import HTTPException
+
+from .access_control import require_platform_admin
+from .db import user_connection
+from .finance import _reconcile_shopify_fees_once
+
+log = logging.getLogger(__name__)
+
+POSTAGE_SOURCE = "DROP_RATE_PAYS_POSTAGE"
+
+UNCONFIRMED_SQL = """
+select oi.id as order_item_id, oi.order_id, oi.owner_id,
+       rec.fees_reconciled_at is not null as fees_done,
+       rec.shipping_cost_reconciled_at is not null as postage_done
+from tcg.order_items oi
+join tcg.orders o on o.id=oi.order_id and o.source='SHOPIFY'
+join tcg.owners w on w.id=oi.owner_id and w.owner_type='CONSIGNOR'
+left join tcg.order_item_reconciliations rec on rec.order_item_id=oi.id
+where (rec.order_item_id is null or rec.fees_reconciled_at is null or rec.shipping_cost_reconciled_at is null)
+  and o.placed_at > now() - interval '120 days'
+order by o.placed_at, oi.id
+limit $1
+"""
+
+
+async def confirm_postage(connection: Any, item: Any) -> bool:
+    """Confirm the seller's postage cost as nil (Drop Rate pays). Returns True if newly confirmed."""
+
+    row = await connection.fetchval(
+        """
+        insert into tcg.order_item_reconciliations(order_item_id,order_id,owner_id,
+          shipping_cost_reconciled_at,shipping_cost_source)
+        values($1,$2,$3,clock_timestamp(),$4)
+        on conflict(order_item_id) do update
+          set shipping_cost_reconciled_at=clock_timestamp(),shipping_cost_source=$4,
+              updated_at=clock_timestamp(),version=tcg.order_item_reconciliations.version+1
+          where tcg.order_item_reconciliations.shipping_cost_reconciled_at is null
+        returning 1
+        """,
+        item["order_item_id"], item["order_id"], item["owner_id"], POSTAGE_SOURCE,
+    )
+    return bool(row)
+
+
+async def reconcile_sales(pool: Any, actor_user_id: UUID, request_id: str | None = None, *,
+                          limit: int = 50) -> dict[str, int]:
+    request_id = request_id or f"sale-reconcile:{uuid4()}"
+    async with user_connection(pool, actor_user_id, request_id) as connection:
+        await require_platform_admin(connection)
+        items = await connection.fetch(UNCONFIRMED_SQL, limit)
+    counts = {"checked": len(items), "postage_confirmed": 0, "fees_confirmed": 0, "fees_waiting": 0,
+              "fees_blocked": 0}
+    for item in items:
+        if not item["postage_done"]:
+            async with user_connection(pool, actor_user_id, request_id) as connection:
+                await require_platform_admin(connection)
+                counts["postage_confirmed"] += await confirm_postage(connection, item)
+        if item["fees_done"]:
+            continue
+        try:
+            result = await _reconcile_shopify_fees_once(
+                pool=pool, user_id=actor_user_id, request_id=request_id,
+                order_id=item["order_id"], owner_id=item["owner_id"])
+        except HTTPException as exc:
+            counts["fees_blocked"] += 1
+            log.warning("SALE_FEES_BLOCKED order_item_id=%s status=%s", item["order_item_id"], exc.status_code)
+            continue
+        if result.get("fees_complete"):
+            counts["fees_confirmed"] += 1
+        else:
+            counts["fees_waiting"] += 1
+    return counts

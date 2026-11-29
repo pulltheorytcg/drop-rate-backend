@@ -40,6 +40,12 @@ join tcg.orders o on o.id=oi.order_id
 where f.delivered_at is not null
   and f.delivered_at <= now() - make_interval(days => $1)
   and o.status in ('PAID','PARTIALLY_REFUNDED')
+  -- Fees and postage must be confirmed first (sale_reconciliation), so a fee
+  -- that settles late is never left pending after the money was released.
+  and exists (
+    select 1 from tcg.order_item_reconciliations rec
+    where rec.order_item_id=oi.id
+      and rec.fees_reconciled_at is not null and rec.shipping_cost_reconciled_at is not null)
   and not exists (
     select 1 from tcg.financial_ledger_entries le
     where le.source_key = 'release:' || oi.id::text || ':available')
@@ -113,20 +119,28 @@ RELEASE_LOOP_FIRST_DELAY_SECONDS = 600
 
 
 async def run_funds_release_loop(pool: Any, actor_user_id: str) -> None:
-    """Hourly release of funds that reached 7 days after delivery. Failures are logged and retried."""
+    """Hourly: confirm fees/postage, release funds 7 days after delivery, then pay sellers.
+
+    Each stage runs on its own so a failure in one (logged) never stops the
+    others; everything is retried on the next run.
+    """
 
     import asyncio
 
+    from .auto_payouts import run_auto_payouts
+    from .sale_reconciliation import reconcile_sales
+
     await asyncio.sleep(RELEASE_LOOP_FIRST_DELAY_SECONDS)
+    actor = UUID(str(actor_user_id))
     while True:
-        try:
-            counts = await release_due_funds(pool, UUID(str(actor_user_id)))
-            if counts["due"]:
-                log.info("FUNDS_RELEASE due=%s released=%s amount_minor=%s nothing_pending=%s failed=%s",
-                         counts["due"], counts["released"], counts["released_minor"],
-                         counts["nothing_pending"], counts["failed"])
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - background loop must keep running
-            log.error("FUNDS_RELEASE_LOOP_FAILED type=%s", type(exc).__name__)
+        for stage, job in (("SALE_RECONCILE", reconcile_sales), ("FUNDS_RELEASE", release_due_funds),
+                           ("AUTO_PAYOUT", run_auto_payouts)):
+            try:
+                counts = await job(pool, actor)
+                if any(counts.values()):
+                    log.info("%s %s", stage, " ".join(f"{k}={v}" for k, v in counts.items()))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - background loop must keep running
+                log.error("%s_LOOP_FAILED type=%s", stage, type(exc).__name__)
         await asyncio.sleep(RELEASE_LOOP_SECONDS)

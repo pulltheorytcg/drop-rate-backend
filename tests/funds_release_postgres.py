@@ -76,7 +76,12 @@ async def main():
                          seller_user, seller)
         await db.execute("select set_config('tcg.user_id',$1,false)", str(admin))  # delivery needs an admin
 
-        async def sold(delivered_days_ago, *, refund_minor=0, order_status="PAID"):
+        async def confirmed(order, item):
+            await db.execute("insert into tcg.order_item_reconciliations(order_item_id,order_id,owner_id,"
+                             "fees_reconciled_at,fees_source,shipping_cost_reconciled_at,shipping_cost_source) "
+                             "values($1,$2,$3,now(),'TEST',now(),'TEST')", item, order, seller)
+
+        async def sold(delivered_days_ago, *, refund_minor=0, order_status="PAID", reconciled=True):
             order = await db.fetchval("insert into tcg.orders(source,source_reference,status) "
                                       "values('SHOPIFY',$1,$2) returning id", str(uuid4().int)[:15], order_status)
             item = await db.fetchval("insert into tcg.order_items(order_id,inventory_id,owner_id,sale_price_minor,sold_at) "
@@ -94,6 +99,8 @@ async def main():
                       delivered_source,created_by_user_id)
                     values($1,$2,'SELF',{posted},now()-make_interval(days => $3),'CARRIER',$4)""",
                 item, seller, delivered_days_ago, admin)
+            if reconciled:
+                await confirmed(order, item)
             return item
 
         async def by_status(item):
@@ -106,6 +113,7 @@ async def main():
         partial = await sold(10, refund_minor=150, order_status="PARTIALLY_REFUNDED")
         refunded = await sold(9, refund_minor=450, order_status="REFUNDED")
         zero = await sold(9, refund_minor=450)  # still PAID but nothing left pending
+        unconfirmed = await sold(9, reconciled=False)  # fees / postage not yet confirmed
 
         counts = await funds_release.release_due_funds(pool, admin)
         assert counts["released"] == 2 and counts["nothing_pending"] == 1 and counts["failed"] == 0, counts
@@ -114,12 +122,28 @@ async def main():
         assert "AVAILABLE" not in await by_status(early)                          # only 6 days
         assert "AVAILABLE" not in await by_status(refunded)                       # refunded order excluded
         assert "AVAILABLE" not in await by_status(zero)                           # nothing left to release
+        assert "AVAILABLE" not in await by_status(unconfirmed)                    # waits for fees + postage
         rows = await db.fetch("select entry_type,funds_status,amount_minor,source_key from tcg.financial_ledger_entries "
                               "where order_item_id=$1 and source_key like 'release:%' order by amount_minor", full)
         assert [(r["entry_type"], r["funds_status"], r["amount_minor"]) for r in rows] == [
             ("ADJUSTMENT", "PENDING", -405), ("ADJUSTMENT", "AVAILABLE", 405)]
         assert [r["source_key"] for r in rows] == list(funds_release.release_keys(full))
         print("release after 7 days: full 405, partial refund 270, early / refunded / nothing-left untouched")
+
+        # Drop Rate pays postage: confirmed as nil once; fees still unconfirmed, so no release yet.
+        from app import sale_reconciliation
+        from app.db import user_connection
+        pending_item = {"order_item_id": unconfirmed, "owner_id": seller,
+                        "order_id": await db.fetchval("select order_id from tcg.order_items where id=$1", unconfirmed)}
+        async with user_connection(pool, admin, "postage-test") as connection:
+            assert await sale_reconciliation.confirm_postage(connection, pending_item) is True
+            assert await sale_reconciliation.confirm_postage(connection, pending_item) is False
+        rec = await db.fetchrow("select fees_reconciled_at,shipping_cost_source from tcg.order_item_reconciliations "
+                                "where order_item_id=$1", unconfirmed)
+        assert rec["fees_reconciled_at"] is None and rec["shipping_cost_source"] == "DROP_RATE_PAYS_POSTAGE"
+        await funds_release.release_due_funds(pool, admin)
+        assert "AVAILABLE" not in await by_status(unconfirmed)
+        print("postage confirmed as Drop Rate's cost once; release still waits for Shopify's fees")
 
         # Running again releases nothing twice.
         again = await funds_release.release_due_funds(pool, admin)
@@ -184,6 +208,7 @@ async def main():
                  delivered_source,created_by_user_id)
                values($1,$2,'SELF',now()-interval '12 days',now()-interval '10 days','CARRIER',$3)""",
             paid_item, seller, admin)
+        await confirmed(order, paid_item)
         assert (await funds_release.release_due_funds(pool, admin))["released"] == 1
         assert await by_status(paid_item) == {"PENDING": 0, "AVAILABLE": 405}
         # The seller withdraws everything they have available (all of it, across this seller).
