@@ -1066,7 +1066,9 @@ window.DropRateScanner = (() => {
           image.referrerPolicy = "no-referrer"; image.crossOrigin = "anonymous";
           image.addEventListener("error", () => missing(reason), {once: true});
           image.hidden = false; image.src = photo;
-          if (captureLabel) { captureLabel.textContent = "Your photo · no reference picture"; captureLabel.hidden = false; }
+          // Before saving, the photo is standing in for a missing reference
+          // picture: say so. A saved copy's own photo stays "Scan photo".
+          if (captureLabel) { captureLabel.textContent = item.status === "added" ? "Scan photo" : "Your photo · no reference picture"; captureLabel.hidden = false; }
           return;
         }
         missing(reason);

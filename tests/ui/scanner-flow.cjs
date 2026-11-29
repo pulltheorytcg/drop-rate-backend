@@ -159,7 +159,7 @@ async function matched(scanner, quantity = 1) {
     assert.equal(image.src,url);assert.equal(image.hidden,false);
     assert.equal(image.referrerPolicy,'no-referrer');assert.equal(image.crossOrigin,'anonymous');
     assert.equal(wrap.querySelector('.dr-scan-capture-label').hidden,false);
-    assert.equal(wrap.querySelector('.dr-scan-capture-label').textContent,'Your photo · no reference picture');
+    assert.equal(wrap.querySelector('.dr-scan-capture-label').textContent,'Scan photo');
     assert.match(image.title,/not verified catalogue artwork/);
     assert.equal(item.selected.image_url,undefined);assert.equal(item.photoDraft.asset.approval_status,'PENDING');
     image.dispatchEvent(new f.w.Event('error'));
