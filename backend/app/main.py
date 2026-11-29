@@ -288,6 +288,11 @@ def create_app() -> FastAPI:
             from .order_posting import run_delivery_refresh_loop
             maintenance_tasks.append(asyncio.create_task(run_delivery_refresh_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
+        # Plan 16 WP-C3: hourly release of seller funds 7 days after delivery.
+        if settings.catalogue_maintenance_actor_user_id and os.getenv('TCG_FUNDS_RELEASE_ENABLED', 'true').strip().lower() != 'false':
+            from .funds_release import run_funds_release_loop
+            maintenance_tasks.append(asyncio.create_task(run_funds_release_loop(
+                job_db, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
         for enabled,shopify in ((settings.catalogue_daily_refresh_enabled,False),(settings.shopify_auto_sync_enabled,True)):
