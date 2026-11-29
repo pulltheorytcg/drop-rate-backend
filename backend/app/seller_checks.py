@@ -98,6 +98,22 @@ async def _held_location(connection, owner_id: UUID) -> UUID:
         owner_id, HELD_BY_DROP_RATE_CODE)
 
 
+# Drop Rate has now confirmed this card itself, so the seller's under-£50
+# confirmation (quick_sell.identity_basis) no longer limits a later £50+
+# re-list: mark it DROP_RATE_CONFIRMED. Plan 16 WP-B4.
+CONFIRM_SQL = """update tcg.inventory_items set
+     identity_confirmed=true,status='APPROVED',storage_location_id=$4,
+     source_record=coalesce(source_record,'{}'::jsonb) || jsonb_build_object('seller_check',$5::jsonb)
+       || case when jsonb_typeof(source_record->'quick_sell')='object'
+            then jsonb_build_object('quick_sell',
+                   (source_record->'quick_sell') || '{"identity_basis":"DROP_RATE_CONFIRMED"}'::jsonb)
+            else '{}'::jsonb end,
+     version=version+1,updated_at=clock_timestamp()
+   where id=$1 and owner_id=$2 and version=$3
+   returning id,owner_id,inventory_code,status,sale_intent,version"""
+DROP_RATE_CONFIRMED_BASIS = "DROP_RATE_CONFIRMED"
+
+
 @router.post("/{inventory_id}/confirm")
 async def confirm(inventory_id: UUID, payload: Decision, request: Request,
                   user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
@@ -129,13 +145,7 @@ async def confirm(inventory_id: UUID, payload: Decision, request: Request,
                  "at": datetime.now(timezone.utc).isoformat(),
                  "received_by_drop_rate": quick.get("who_posts") == "DROP_RATE"}
         row = await connection.fetchrow(
-            """update tcg.inventory_items set
-                 identity_confirmed=true,status='APPROVED',storage_location_id=$4,
-                 source_record=coalesce(source_record,'{}'::jsonb) || jsonb_build_object('seller_check',$5::jsonb),
-                 version=version+1,updated_at=clock_timestamp()
-               where id=$1 and owner_id=$2 and version=$3
-               returning id,owner_id,inventory_code,status,sale_intent,version""",
-            inventory_id, item["owner_id"], payload.version, location, json.dumps(check))
+            CONFIRM_SQL, inventory_id, item["owner_id"], payload.version, location, json.dumps(check))
         if row is None:
             raise HTTPException(409, "This card changed. Refresh the list and try again.")
         updated = dict(row)

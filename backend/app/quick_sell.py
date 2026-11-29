@@ -47,6 +47,7 @@ from .access_control import require_owner_portal_request
 from .auth import AuthenticatedUser, require_user
 from .channel_sync_wakeup import request_shopify_sync
 from .db import user_connection
+from .inventory_reference_values import add_shared_reference_values
 from .inventory_sale_intent import change_inventory_sale_intent
 from .owner_inventory import ACTIVE, CARD_CONDITIONS, DETAIL_SQL
 from .schemas import InventorySaleIntentChange
@@ -88,8 +89,31 @@ def _is_founder(access: dict[str, Any]) -> bool:
 
 
 def _at_or_over_limit(item: dict[str, Any], price_minor: int) -> bool:
-    values = [price_minor, item.get("market_value_minor"), item.get("recommended_retail_minor")]
+    values = [price_minor, item.get("market_value_minor"), item.get("recommended_retail_minor"),
+              *(item.get(SCREEN_VALUES_KEY) or [])]
     return any(value is not None and int(value) >= SELLER_CONFIRMATION_LIMIT_MINOR for value in values)
+
+
+# Values the seller is shown for this card, resolved the same way the
+# collection screen does (Cardmarket guide, UK sold, UK asking average, or the
+# labelled near-mint catalogue guide). Plan 16 WP-B3, owner decision 29 Nov
+# 2026: the £50 check uses them; with no value known at all the seller's
+# confirmation still stands (revisit once pricing coverage improves).
+SCREEN_VALUES_KEY = "screen_values_minor"
+
+
+async def screen_values(connection: Any, item: dict[str, Any]) -> list[int]:
+    """The values the seller sees for ``item``; never written back to inventory."""
+
+    shown = dict(item)
+    shown.pop("reference_value", None)
+    shown.pop("catalogue_reference", None)
+    await add_shared_reference_values(connection, [shown])
+    values = [shown.get("market_value_minor"), shown.get("recommended_retail_minor")]
+    guide = shown.get("catalogue_reference")
+    if isinstance(guide, dict):
+        values.append(guide.get("market_value_minor"))
+    return [int(value) for value in values if isinstance(value, (int, float)) and not isinstance(value, bool)]
 
 
 def seller_only_identity(source_record: Any) -> bool:
@@ -361,9 +385,24 @@ async def sell(
                     UUID(str(run_id)), owner_id)
                 feedback = dict(feedback_row) if feedback_row else None
             seller_only = seller_only_identity(source)
+            value_unavailable = False
+            if not founder:
+                try:
+                    # Savepoint: a failed lookup must not abort the sale's transaction.
+                    async with connection.transaction():
+                        item[SCREEN_VALUES_KEY] = await screen_values(connection, item)
+                except Exception as exc:  # noqa: BLE001 - fail closed below, never 500
+                    value_unavailable = True
+                    log.error("QUICK_SELL_VALUE_LOOKUP_FAILED inventory_id=%s type=%s location=%s",
+                              inventory_id, type(exc).__name__, _error_location(exc))
             basis, check_reason = identity_decision(
                 item, founder=founder, run=run, feedback=feedback, price_minor=payload.store_price_minor,
                 prior_basis=SELLER_BASIS_UNDER_LIMIT if seller_only else None)
+            if value_unavailable and not check_reason and (
+                    basis == SELLER_BASIS_UNDER_LIMIT or (basis == "ALREADY_CONFIRMED" and seller_only)):
+                # The seller's word only counts under £50; if the value cannot
+                # be read right now, Drop Rate checks it instead of guessing.
+                basis, check_reason = "", "Drop Rate will check this card's value before it goes on sale."
             if check_reason and seller_only:
                 # Keep the marker while the card waits for Drop Rate, so a
                 # later Stop and Sell cannot read it as already confirmed.
