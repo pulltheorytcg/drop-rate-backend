@@ -6,6 +6,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 from uuid import uuid4
 
+import asyncpg
 import pytest
 from fastapi import HTTPException
 
@@ -37,6 +38,11 @@ def harness(monkeypatch):
         "settings": _settings(),
         "profiles": set(),
         "profile_inserts": [],
+        # The value the seller is shown (defaults to the stored one: £1.20).
+        "screen": {"market_value_minor": 120, "recommended_retail_minor": 150},
+        "screen_error": None,
+        "value_lookups": 0,
+        "savepoints": 0,
     }
 
     class Connection:
@@ -88,9 +94,23 @@ def harness(monkeypatch):
                 state["profile_inserts"].append(args[1])
             return "UPDATE 0"
 
+        @asynccontextmanager
+        async def transaction(self):
+            state["savepoints"] += 1
+            yield
+
     @asynccontextmanager
     async def connection(*args):
         yield Connection()
+
+    async def shared_values(connection, items):
+        """Stand-in for add_shared_reference_values: what the seller's screen shows."""
+        state["value_lookups"] += 1
+        if state["screen_error"]:
+            raise state["screen_error"]
+        for item in items:
+            item.update(deepcopy(state["screen"]))
+        return items
 
     async def publish(connection, **kwargs):
         if state["publish_error"]:
@@ -102,6 +122,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(qs, "publish_inventory_to_shopify", publish)
     monkeypatch.setattr(qs, "request_shopify_sync", lambda request: None)
     monkeypatch.setattr(qs, "get_settings", lambda: state["settings"])
+    monkeypatch.setattr(qs, "add_shared_reference_values", shared_values)
     return state
 
 
@@ -271,3 +292,80 @@ async def test_existing_dispatch_location_is_reused(harness):
     harness["dispatch"] = existing = uuid4()
     await _sell(SELLER)
     assert harness["update"]["location"] == existing
+
+
+# Plan 16 WP-B3: the £50 check uses the value the seller is shown, not only the stored column.
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("screen", [
+    {"market_value_minor": 6_000, "recommended_retail_minor": None},
+    {"market_value_minor": None, "recommended_retail_minor": 5_000},
+    {"market_value_minor": None, "recommended_retail_minor": None,
+     "catalogue_reference": {"market_value_minor": 30_000, "status": "CONDITION_REFERENCE"}},
+], ids=["shown-market-60", "shown-retail-50", "near-mint-guide-300"])
+async def test_card_shown_at_50_or_more_is_checked_even_with_no_stored_value(harness, screen):
+    harness["detail"].update(market_value_minor=None, recommended_retail_minor=None)
+    harness["screen"] = screen
+    result = await _sell(SELLER, price=4_900)
+    assert result["state"] == "CHECKING"
+    assert result["reasons"] == ["Cards worth £50 or more are checked by Drop Rate before they go on sale."]
+    assert harness["update"]["status"] == "INSPECTION" and harness["update"]["confirm"] is False
+    assert harness["published"] == []
+    assert harness["savepoints"] == 1
+
+
+@pytest.mark.asyncio
+async def test_card_with_no_value_known_anywhere_still_goes_live_on_the_sellers_word(harness):
+    # Owner decision 29 Nov 2026 (B3 option a): unknown value -> seller's confirmation stands.
+    harness["detail"].update(market_value_minor=None, recommended_retail_minor=None)
+    harness["screen"] = {"market_value_minor": None, "recommended_retail_minor": None}
+    result = await _sell(SELLER, price=4_900)
+    assert result["state"] == "LIVE"
+    assert harness["update"]["quick_sell"]["identity_basis"] == qs.SELLER_BASIS_UNDER_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_screen_value_under_50_goes_live_and_is_never_written_to_the_card(harness):
+    harness["detail"].update(market_value_minor=None)
+    harness["screen"] = {"market_value_minor": 4_999, "recommended_retail_minor": None}
+    result = await _sell(SELLER, price=4_900)
+    assert result["state"] == "LIVE"
+    # The sale's UPDATE carries price/condition/location/status only: no value is persisted.
+    assert set(harness["update"]) == {"price", "condition", "location", "status", "confirm", "quick_sell"}
+    assert harness["detail"]["market_value_minor"] is None
+
+
+@pytest.mark.asyncio
+async def test_value_lookup_failure_sends_a_seller_confirmed_card_to_a_check(harness):
+    harness["screen_error"] = asyncpg.exceptions.QueryCanceledError("statement timeout")
+    result = await _sell(SELLER, price=4_900)
+    assert result["state"] == "CHECKING"
+    assert result["reasons"] == ["Drop Rate will check this card's value before it goes on sale."]
+    assert harness["update"]["status"] == "INSPECTION" and harness["published"] == []
+
+
+@pytest.mark.asyncio
+async def test_value_lookup_failure_does_not_block_a_card_drop_rate_already_confirmed(harness):
+    harness["detail"]["identity_ready"] = True
+    harness["screen_error"] = RuntimeError("lookup down")
+    result = await _sell(SELLER, price=4_900)
+    assert result["state"] == "LIVE"
+    assert harness["update"]["quick_sell"]["identity_basis"] == "ALREADY_CONFIRMED"
+
+
+@pytest.mark.asyncio
+async def test_relisting_a_seller_only_card_uses_the_shown_value_too(harness):
+    harness["detail"].update(identity_ready=True, market_value_minor=None, recommended_retail_minor=None)
+    harness["item"]["source_record"]["quick_sell"] = {"identity_basis": qs.SELLER_BASIS_UNDER_LIMIT}
+    harness["screen"] = {"market_value_minor": 7_500, "recommended_retail_minor": None}
+    result = await _sell(SELLER, price=1_000)
+    assert result["state"] == "CHECKING"
+    assert harness["update"]["quick_sell"]["identity_basis"] == qs.SELLER_BASIS_UNDER_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_founder_sale_does_not_look_up_values(harness):
+    harness["locations"] = [LOC]
+    harness["screen"] = {"market_value_minor": 90_000}
+    result = await _sell(FOUNDER, price=4_900)
+    assert result["state"] == "LIVE" and harness["value_lookups"] == 0
