@@ -58,6 +58,7 @@ from .seller_inventory_policy import ebay_listing_scope_blocker
 from .settings import get_settings
 from .shopify_pipeline import publish_inventory_to_shopify
 from .stock_listing_image import ensure_stock_image
+from .unlinked_items import CHECK_REASON as UNLINKED_CHECK_REASON, is_unlinked
 
 log = logging.getLogger(__name__)
 
@@ -197,6 +198,10 @@ def identity_decision(
         return "", "Cards worth £50 or more are checked by Drop Rate before they go on sale."
     if founder:
         return "FOUNDER_CONFIRMED", None
+    if is_unlinked(item):
+        # Hand-entered from a slab label: nobody has checked which printing
+        # it is (CLAUDE.md §9), so Drop Rate links it before it is sold.
+        return "", UNLINKED_CHECK_REASON
     if not checks:
         # Auto approve all. The one thing still sent to a person is a scan the
         # seller confirmed as a *different* card than the one saved: that is a

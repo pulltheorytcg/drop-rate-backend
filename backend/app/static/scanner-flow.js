@@ -111,7 +111,7 @@ window.DropRateScanner = (() => {
         || (candidate.name && (!nativeScript(candidate.name) || !nativeScript(observed.name_guess)))) return "";
     return observed.name_english_guess.trim();
   };
-  const name = item => englishScanName(item) || snapshot(selected(item)).name || item.guess || "Check this match";
+  const name = item => englishScanName(item) || snapshot(selected(item)).name || item.unlisted?.name || item.guess || "Check this match";
   const meta = item => {
     if (book(item)) {
       const fields = item.bookResult?.fields || {};
@@ -127,6 +127,13 @@ window.DropRateScanner = (() => {
   // Plan 18 WP-B: when the catalogue entry has no language, use the one the
   // scan read from the card, so the saved copy is not left without one.
   const scanLanguages = ["English", "Japanese", "Chinese", "Korean", "French", "German", "Italian", "Spanish"];
+  // Plan 18 WP-C: a slab whose card is not in the catalogue yet can still be
+  // added from what its label says. Nothing is guessed: every field is shown
+  // and must be filled in before Add is enabled.
+  const unlistedGames = ["Pokemon", "One Piece", "Dragon Ball Super Masters", "Dragon Ball Super Fusion World",
+    "Yu-Gi-Oh!", "Disney Lorcana", "Riftbound"];
+  const unlistedReady = entry => Boolean(entry && (entry.name || "").trim() && (entry.set_name || "").trim()
+    && (entry.card_number || "").trim() && unlistedGames.includes(entry.game) && scanLanguages.includes(entry.language));
   const scanLanguage = item => scanLanguages.includes(item.run?.ai_observation?.language) ? item.run.ai_observation.language : null;
   const graded = item => item.mode === "GRADED";
   const graders = ["PSA", "BGS", "CGC", "TAG", "ACE", "BVG", "BCCG"];
@@ -965,7 +972,9 @@ window.DropRateScanner = (() => {
           && top?.catalogue_id ? top : null;
         item.status = item.selected ? "matched" : "unresolved";
         item.guess = englishScanName(item) || observed.name_guess || "No match found";
-        if (!top && data.candidates?.length) item.error = "This item does not match " + item.mode + ". Choose the correct scan type and scan it again.";
+        if (!top && data.candidates?.length) item.error = item.mode === "SEALED"
+          ? "We don't have this sealed product in the catalogue yet. If it is not sealed, choose the correct scan type and scan it again."
+          : "This item does not match " + item.mode + ". Choose the correct scan type and scan it again.";
         if (!usableRun(item)) item.error = "Recognition could not complete. Retry this photo before choosing a match.";
         if (item.mode === "GRADED" && detectedObject === "GRADED_CARD") item.error =
           "Graded slab detected. Confirm the label, certificate and exact printing before adding. An ungraded card price is not a slab valuation.";
@@ -1202,7 +1211,9 @@ window.DropRateScanner = (() => {
         ? "Check the pending save before removing this scan" : item.status === "added" ? "Remove from this queue; your collection copy stays saved" : "Remove from scan queue";
       return control;
     }
-    ready(item) { return !book(item) && Boolean(item.requests || (item.selected?.catalogue_id && item.status === "matched"
+    ready(item) { return !book(item) && Boolean(item.requests
+      || (graded(item) && !item.selected && unlistedReady(item.unlisted) && gradeValid(item) && item.status === "matched")
+      || (item.selected?.catalogue_id && item.status === "matched"
       && (graded(item) ? gradeValid(item) && item.quantity === 1 : usableRun(item) && (!item.condition || conditions.includes(item.condition))))); }
 
     scanPhoto(item) {
@@ -1359,7 +1370,7 @@ window.DropRateScanner = (() => {
       this.edit = {item, mode: item.mode, selected: item.selected || item.suggested, condition: item.condition,
         quantity: item.quantity, searchSelected: item.searchSelected || false,
         grading_company: item.grading_company ?? "PSA", grade: item.grade || "", certificate_number: item.certificate_number || "",
-        slab: item.slab};
+        slab: item.slab, unlisted: item.unlisted ? {...item.unlisted} : null};
       this.sheet.hidden = false; this.camera.inert = true; this.review.inert = true;
       this.renderDetails();
     }
@@ -1539,6 +1550,7 @@ window.DropRateScanner = (() => {
         }
         content.append(node("p", "dr-scan-review-note", edit.lookupMessage || "Confirm every certificate digit against the slab. A read label is not a verified certificate. One certificate adds one slab; Drop Rate review still applies."));
         if (item.photo && item.mode === "GRADED") content.append(button("Read slab photo again", () => { this.closeDetails(); this.recognise(item.photo, item); }));
+        if (!edit.selected) this.renderUnlistedSlab(content, edit, item);
       }
       if (edit.selected && !edit.selected.catalogue_id) content.append(node("p", "dr-scan-review-note",
         isSealed ? "This sealed product needs Drop Rate identity review before inventory." : "Check that the artwork, edition and language match your card."));
@@ -1554,17 +1566,59 @@ window.DropRateScanner = (() => {
       close.focus();
     }
 
+    renderUnlistedSlab(content, edit, item) {
+      const box = node("section", "dr-scan-unlisted");
+      box.append(node("h4", "", "Not in the catalogue yet?"));
+      if (!edit.unlisted) {
+        box.append(node("p", "dr-scan-review-note", "You can still add this slab from what its label says. Drop Rate links the exact card later."));
+        box.append(button("Add from the slab label", () => {
+          const label = item.label || {};
+          edit.unlisted = {name: (label.card_name || "").trim(), set_name: (label.set_name || "").trim(),
+            card_number: (label.card_number || "").trim(), game: "",
+            language: scanLanguages.includes(label.language) ? label.language : ""};
+          edit.detailScroll = content.scrollTop; this.renderDetails();
+        }));
+        content.append(box); return;
+      }
+      box.append(node("p", "dr-scan-review-note", "Copy these from the slab label. Check each one before adding."));
+      const fields = node("div", "dr-scan-detail-fields");
+      const text = (label, key, max) => {
+        const wrap = node("label", "", label), input = node("input");
+        input.type = "text"; input.maxLength = max; input.value = edit.unlisted[key] || ""; input.autocomplete = "off";
+        input.setAttribute("aria-label", label);
+        input.addEventListener("input", () => { edit.unlisted[key] = input.value; this.updateDetailsSave(); });
+        wrap.append(input); fields.append(wrap);
+      };
+      const choice = (label, key, values, blank) => {
+        const wrap = node("label", "", label), select = node("select"); select.setAttribute("aria-label", label);
+        [["", blank], ...values.map(value => [value, value])].forEach(([value, shown]) => {
+          const option = node("option", "", shown); option.value = value; select.append(option);
+        });
+        select.value = edit.unlisted[key] || "";
+        select.addEventListener("change", () => { edit.unlisted[key] = select.value; this.updateDetailsSave(); });
+        wrap.append(select); fields.append(wrap);
+      };
+      text("Card name", "name", 300); text("Set", "set_name", 200); text("Card number", "card_number", 80);
+      choice("Game", "game", unlistedGames, "Choose game"); choice("Language", "language", scanLanguages, "Choose language");
+      box.append(fields, button("Cancel · choose from the catalogue instead", () => {
+        edit.unlisted = null; edit.detailScroll = content.scrollTop; this.renderDetails();
+      }, "dr-scan-text-button"));
+      content.append(box);
+    }
+
     updateDetailsSave() {
       const edit = this.edit; if (!edit) return;
       if (graded(edit)) {
-        const canLink = edit.selected?.catalogue_id || edit.selected?.browser_key
+        const fromLabel = !edit.selected && edit.unlisted;
+        const canLink = fromLabel ? unlistedReady(edit.unlisted) : edit.selected?.catalogue_id || edit.selected?.browser_key
           || (usableRun(edit.item) && edit.selected?.reference_selection);
         this.details.querySelector('[data-details-save]').disabled = this.editBusy || !canLink
           || !gradeValid({...edit.item, ...edit}) || edit.quantity !== 1;
         this.details.querySelector('.dr-scan-detail-message').textContent = (edit.slab || edit.item.slab)?.conflicts?.length
           ? "The certificate and label disagree. Resolve this before adding the slab."
           : !graders.includes(edit.grading_company) ? "Choose the grading company printed on the slab."
-          : !canLink ? "Choose the exact card or search for its printing."
+          : !canLink ? (fromLabel ? "Fill in the card's name, set, number, game and language from the label."
+            : "Choose the exact card or search for its printing.")
           : !gradeOptions(edit.grading_company).includes(edit.grade) ? "Choose the grade printed on the slab."
           : !certificateValid(edit) ? "Enter a valid certificate number for " + edit.grading_company + "." : "";
         return;
@@ -1590,6 +1644,15 @@ window.DropRateScanner = (() => {
       this.editBusy = true;
       this.details.querySelectorAll("button, input, select").forEach(control => { control.disabled = true; });
       try {
+        if (graded(edit) && !edit.selected && unlistedReady(edit.unlisted)) {
+          // No catalogue entry: save the slab from its label (plan 18 WP-C).
+          Object.assign(edit.item, {selected: null, suggested: null, unlisted: {...edit.unlisted}, mode: edit.mode, quantity: 1,
+            condition: null, status: "matched", error: null, grading_company: edit.grading_company, grade: edit.grade,
+            certificate_number: edit.certificate_number, slab: edit.slab, savedGradedValue: null});
+          this.editBusy = false; this.closeDetails(); this.render();
+          await this.saveAll([edit.item]);
+          return;
+        }
         if (!edit.selected.catalogue_id && graded(edit) && !usableRun(edit.item) && edit.selected.browser_key) {
           const data = await this.request("/api/v1/catalogue-browser/select", {method: "POST",
             body: JSON.stringify({key: edit.selected.browser_key, confirmed: true})});
@@ -1805,6 +1868,16 @@ window.DropRateScanner = (() => {
       if (book(item)) throw new Error("Review and save books through book intake.");
       if (item.requests) return;
       const isSealed = sealed(item), card = snapshot(item.selected);
+      if (graded(item) && !item.selected && item.unlisted) {
+        const entry = item.unlisted;
+        item.feedbackSaved = true; item.unlistedSave = true;
+        item.requests = [{key: crypto.randomUUID(), body: JSON.stringify({category: "GRADED_CARD",
+          new_catalogue: {product_type: "CARD", game: entry.game, name: entry.name.trim(), set_name: entry.set_name.trim(),
+            card_number: entry.card_number.trim(), language: entry.language},
+          grading_company: item.grading_company, grade: item.grade, certificate_number: item.certificate_number,
+          language: entry.language}), result: null}];
+        return;
+      }
       if (graded(item)) {
         item.feedbackSaved = true;
         item.requests = [{key: crypto.randomUUID(), body: JSON.stringify({selected_catalogue_id: item.selected.catalogue_id,
@@ -1850,7 +1923,9 @@ window.DropRateScanner = (() => {
           }
           for (const pending of item.requests) {
             if (pending.result) continue;
-            const data = await this.saveRequest(graded(item) ? (this.options.role === "seller" ? "/api/v1/owner/graded-certificate-intake" : "/api/v1/inventory/graded-intake")
+            const data = await this.saveRequest(item.unlistedSave
+              ? (this.options.role === "seller" ? "/api/v1/owner/collectibles/intake" : "/api/v1/inventory/collectibles/intake")
+              : graded(item) ? (this.options.role === "seller" ? "/api/v1/owner/graded-certificate-intake" : "/api/v1/inventory/graded-intake")
               : this.options.role === "seller" ? "/api/v1/owner/recognition-intake" : "/api/v1/inventory/intake", {
               method: "POST", headers: {"Idempotency-Key": pending.key}, body: pending.body,
             });

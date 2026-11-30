@@ -20,6 +20,7 @@ import json
 import re
 
 from .recognition_games import SYSTEM_BY_GAME
+from .unlinked_items import UNLINKED_VARIANTS
 
 _GAME={system:game for game,system in SYSTEM_BY_GAME.items()}
 _BOOKS=frozenset(("MARVEL_COMICS","DC_COMICS","OTHER_COMICS","MANGA"))
@@ -136,6 +137,8 @@ def build_browse_index(shared, *, today=None, verified_mappings=None):
             provider_id=r["provider_id"],source_url=r["source_url"],
             source_kind="SEALED_REFERENCE"))
     for p in shared["catalogue_products"]:
+        if p.get("variant") in UNLINKED_VARIANTS:
+            continue
         pr=profiles.get(p["id"])
         kind=pr["collectible_type"] if pr else None
         if pr and pr["system_code"] in ("SPORTS_CARDS", "FIGURES") and pr.get("identity_status") != "VERIFIED":

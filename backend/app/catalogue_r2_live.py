@@ -25,6 +25,7 @@ from uuid import UUID, uuid4
 import asyncpg
 
 from .access_control import require_platform_admin
+from .unlinked_items import UNLINKED_VARIANTS_SQL
 from .db import user_connection
 from .job_database import lock_session
 from .object_storage import ObjectStorageError, configured_object_storage
@@ -120,7 +121,8 @@ def chunk_sql(relation):
         guard = """where not exists(select 1 from tcg.catalogue_product_profiles private_profile
           where private_profile.catalogue_id=catalogue_products.id
           and private_profile.system_code in ('SPORTS_CARDS','FIGURES')
-          and private_profile.identity_status is distinct from 'VERIFIED')"""
+          and private_profile.identity_status is distinct from 'VERIFIED')
+          and catalogue_products.variant not in """ + UNLINKED_VARIANTS_SQL
     elif relation == 'catalogue_product_profiles':
         guard = "where coalesce(system_code,'') not in ('SPORTS_CARDS','FIGURES') or identity_status='VERIFIED'"
     return f'''select coalesce(jsonb_agg(to_jsonb(page) order by {order}),'[]'::jsonb)::text as payload

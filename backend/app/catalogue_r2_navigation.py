@@ -15,6 +15,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 
 from .recognition_games import SYSTEM_BY_GAME
+from .unlinked_items import UNLINKED_VARIANTS
 
 GAME_BY_SYSTEM = {system: game for game, system in SYSTEM_BY_GAME.items()}
 BOOK_SYSTEMS = frozenset(("MARVEL_COMICS", "DC_COMICS", "OTHER_COMICS", "MANGA"))
@@ -230,6 +231,8 @@ def build_navigation(
                 _day(s["release_date"]),None)
 
     for p in shared["catalogue_products"]:
+        if p.get("variant") in UNLINKED_VARIANTS:
+            continue
         pr=profile.get(p["id"])
         kind=pr["collectible_type"] if pr else None
         if pr and pr["system_code"] in ("SPORTS_CARDS", "FIGURES") and pr.get("identity_status") != "VERIFIED":
