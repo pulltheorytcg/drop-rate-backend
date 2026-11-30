@@ -294,3 +294,29 @@ body.premium-hub .owner-comic-review-status h4{margin:0;font-size:14px;font-weig
 body.premium-hub .owner-comic-review-status p{font-size:13px;color:var(--hub-muted,#a6b4c8);line-height:1.6}
 body.premium-hub .owner-comic-review-status ul{display:grid;gap:8px;padding-left:20px;font-size:13px;color:var(--hub-muted,#a6b4c8)}
 body.premium-hub .owner-comic-review-status button{justify-self:start;min-height:44px}
+
+/* "Worth grading" marker (raw cards). Wording and band come from the backend. */
+.owner-grading-marker{
+ display:block;width:fit-content;margin-top:4px;padding:2px 7px;border-radius:999px;
+ font-size:.66rem;line-height:1.5;font-weight:700;border:1px solid transparent;
+}
+.owner-grading-marker.is-worth,.owner-grading-band.is-worth{background:#e4f5ea;color:#17603a;border-color:#b5dfc4;}
+.owner-grading-marker.is-borderline,.owner-grading-band.is-borderline{background:#fdf2d8;color:#7a5200;border-color:#ecd49a;}
+.owner-grading-band.is-neutral{background:#eef1f5;color:#4a5a6e;border-color:#d8dee6;}
+.owner-grading-panel{margin-top:14px;padding:12px 14px;border:1px solid #d8dee6;border-radius:12px;background:#fff;color:#1d2a3a;}
+.owner-grading-heading{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:.8rem;font-weight:600;}
+.owner-grading-band{padding:2px 9px;border-radius:999px;border:1px solid transparent;font-size:.78rem;}
+.owner-grading-reason,.owner-grading-basis,.owner-grading-printing{margin:8px 0 0;font-size:.76rem;line-height:1.5;}
+.owner-grading-basis,.owner-grading-checked{color:#5b6b7f;}
+.owner-grading-printing{padding:6px 9px;border-radius:8px;background:#fdf2d8;color:#7a5200;}
+.owner-grading-table{width:100%;margin-top:10px;border-collapse:collapse;font-size:.74rem;}
+.owner-grading-table :is(th,td){padding:4px 6px;text-align:left;border-bottom:1px solid #e6eaf0;}
+.owner-grading-table th{color:#5b6b7f;font-weight:600;}
+.owner-grading-table .is-thin{color:#7a5200;}
+.owner-grading-table .is-loss{color:#a12727;}
+.owner-grading-table .is-empty{color:#7a8798;}
+.owner-grading-listings{margin-top:8px;font-size:.74rem;}
+.owner-grading-listings ul{margin:4px 0 8px;padding-left:18px;}
+.owner-grading-listings a{color:#1b4f9c;overflow-wrap:anywhere;}
+.owner-grading-checked{display:block;margin-top:8px;font-size:.7rem;}
+@media (max-width:640px){.owner-grading-table{display:block;overflow-x:auto;}}
