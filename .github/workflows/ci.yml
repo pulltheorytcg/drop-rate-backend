@@ -48,6 +48,7 @@ jobs:
           PYTHONPATH=backend:tests python tests/catalogue_review_evidence_postgres.py
           PYTHONPATH=backend:tests python tests/inventory_market_movers_postgres.py
           PYTHONPATH=backend:tests python tests/reference_values_sql_equivalence_postgres.py
+          PYTHONPATH=backend:tests python tests/asking_display_sql_equivalence_postgres.py
 
   dashboard-ui:
     runs-on: ubuntu-latest

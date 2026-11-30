@@ -50,21 +50,38 @@ def asking_cache_join(*, as_of_sql="now()", sets_sql=ASKING_SETS_SQL):
     taken over the whole set, so narrowing never changes a count.
     """
     return f"""left join (
- select other.provider,other.system_code,other.language,other.set_id,
-   {reference_number_alias('other')} as number_alias,count(*)::integer as reference_group_count
- from tcg.reference_cards other join (
-   {sets_sql}
- ) asking_sets using(provider,system_code,language,set_id)
- group by other.provider,other.system_code,other.language,other.set_id,{reference_number_alias('other')}
+{_asking_groups_sql(sets_sql)}
 ) asking_groups on (asking_groups.provider,asking_groups.system_code,asking_groups.language,asking_groups.set_id)=
  (r.provider,r.system_code,r.language,r.set_id) and asking_groups.number_alias={reference_number_alias('r')}
 left join tcg.reference_asking_prices a
  on (a.provider,a.system_code,a.language,a.provider_id)=(r.provider,r.system_code,r.language,r.provider_id)
- and a.reference_identity=jsonb_build_object('name',r.name,'set_id',r.set_id,
+{_ASKING_IDENTITY_RULES}
+{_ASKING_GROUP_RULE}
+{_asking_row_rules(as_of_sql)}"""
+
+
+# The pieces of asking_cache_join, shared verbatim with ASKING_DISPLAY_SQL so
+# the eligibility rules exist once. asking_cache_join reassembles them into
+# exactly the text it produced before plan 20 WP-A part 2.
+def _asking_groups_sql(sets_sql):
+    """Printing-group counts over every card of each named set."""
+    return f""" select other.provider,other.system_code,other.language,other.set_id,
+   {reference_number_alias('other')} as number_alias,count(*)::integer as reference_group_count
+ from tcg.reference_cards other join (
+   {sets_sql}
+ ) asking_sets using(provider,system_code,language,set_id)
+ group by other.provider,other.system_code,other.language,other.set_id,{reference_number_alias('other')}"""
+
+
+_ASKING_IDENTITY_RULES = f""" and a.reference_identity=jsonb_build_object('name',r.name,'set_id',r.set_id,
    'card_number',r.card_number,'set_name',s.name,'finish',r.finish,'rarity',r.rarity)
- and a.evidence->'matching_reference_evidence'={MATCHING_EVIDENCE_SQL}
- and a.evidence->'reference_group_count'=to_jsonb(asking_groups.reference_group_count)
- and a.method_version='{ASKING_METHOD_VERSION}' and a.currency='GBP'
+ and a.evidence->'matching_reference_evidence'={MATCHING_EVIDENCE_SQL}"""
+_ASKING_GROUP_RULE = " and a.evidence->'reference_group_count'=to_jsonb(asking_groups.reference_group_count)"
+
+
+def _asking_row_rules(as_of_sql):
+    """Sample, source, freshness and digital-exclusion rules for asking row a."""
+    return f""" and a.method_version='{ASKING_METHOD_VERSION}' and a.currency='GBP'
  and a.evidence->>'source'='{ASKING_SOURCE}'
  and a.evidence->>'shipping_basis'='ITEM_PLUS_SHIPPING'
  and a.evidence->>'shipping_context'='CONFIGURED_SHOP_POSTCODE_BENCHMARK'
@@ -78,11 +95,20 @@ left join tcg.reference_asking_prices a
 
 
 # A page asks about at most a few dozen cards, and only cards with a cached
-# asking row can produce a result (``a.provider_id is not null``). Both CTEs are
-# MATERIALIZED so PostgreSQL reads those cards by primary key first and counts
-# printing groups only inside their sets. Left to plan the flat join, it walked
-# every card of every asking set once per requested key: 5.5 s for a page that
-# returned no rows (measured in production, 28 Nov 2026).
+# asking row can produce a result. Every step is MATERIALIZED so PostgreSQL
+# follows this order: the page's cards with a cached ask (by primary key), the
+# printing groups of only their sets, then each card's own asking row by its
+# primary key, and only last the group-count check.
+#   28 Nov 2026: left to plan a flat join, it walked every card of every asking
+#   set once per requested key (5.5 s for a page that returned no rows).
+#   30 Nov 2026 (plan 20 WP-A part 2): with the groups and the asking row in one
+#   flat join, it estimated one page card, paired every printing group with
+#   every asking row of the same game and language (10,635 pairs for the
+#   founder's page, each re-reading the row's evidence) and matched the page's
+#   cards last (319,020 comparisons): 1.25 s per 100 cards. Reading each card's
+#   row by its key first returns the same rows (checked in production).
+# The final select keeps the aliases r and a, and its last line, so callers
+# that extend it (uk_eu_reference_display.MODEL_DISPLAY_SQL) still work.
 ASKING_DISPLAY_SQL = f"""with wanted as materialized (
  select * from jsonb_to_recordset($1::jsonb) as x(
    key text,provider text,system_code text,language text,provider_id text)
@@ -93,14 +119,30 @@ r as materialized (
  where exists (select 1 from tcg.reference_asking_prices cached
    where (cached.provider,cached.system_code,cached.language,cached.provider_id)=
      (card.provider,card.system_code,card.language,card.provider_id))
+),
+asking_groups as materialized (
+{_asking_groups_sql('select distinct provider,system_code,language,set_id from r')}
+),
+asking_pairs as materialized (
+ select r as card_row,a as asking_row,{reference_number_alias('r')} as number_alias,
+  {MATCHING_EVIDENCE_SQL} as current_matching_reference_evidence,
+  jsonb_build_object('name',r.name,'set_id',r.set_id,
+  'card_number',r.card_number,'set_name',s.name,'finish',r.finish,'rarity',r.rarity) as current_identity
+ from r join tcg.reference_sets s using(provider,system_code,language,set_id)
+ join tcg.reference_asking_prices a
+ on (a.provider,a.system_code,a.language,a.provider_id)=(r.provider,r.system_code,r.language,r.provider_id)
+{_ASKING_IDENTITY_RULES}
+{_asking_row_rules('$2::timestamptz')}
 )
-select r.key,a.*,{MATCHING_EVIDENCE_SQL} as current_matching_reference_evidence,
+select r.key,a.*,pair.current_matching_reference_evidence,
  asking_groups.reference_group_count as current_reference_group_count,
- jsonb_build_object('name',r.name,'set_id',r.set_id,
- 'card_number',r.card_number,'set_name',s.name,'finish',r.finish,'rarity',r.rarity) as current_identity
-from r join tcg.reference_sets s using(provider,system_code,language,set_id)
-{asking_cache_join(as_of_sql='$2::timestamptz',
-                   sets_sql='select distinct provider,system_code,language,set_id from r')}
+ pair.current_identity
+from asking_pairs pair
+cross join lateral (select (pair.card_row).*) r
+cross join lateral (select (pair.asking_row).*) a
+join asking_groups on (asking_groups.provider,asking_groups.system_code,asking_groups.language,asking_groups.set_id)=
+ (r.provider,r.system_code,r.language,r.set_id) and asking_groups.number_alias=pair.number_alias
+{_ASKING_GROUP_RULE}
 where a.provider_id is not null"""
 
 
