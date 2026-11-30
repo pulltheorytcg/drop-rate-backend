@@ -188,7 +188,7 @@ def test_overview_stock_type_breakdown_is_owner_scoped_and_honest_about_sealed_s
     assert "p.product_type in ('SEALED','COLLECTION')" in block
     assert "join tcg.catalogue_products p on p.id=i.catalogue_id" in block
     assert "where owner_id=$1" in block
-    assert "reference_portfolio(connection, [owner_id])" in block
+    assert "shared_owner_portfolio(connection, owner_id, user.user_id)" in block
     assert "summary.update(recommended_totals(shared))" in block
     assert "active_market_value_minor=refs" in block
     # Never infer missing prices from another owner, acquisition costs or asking prices.

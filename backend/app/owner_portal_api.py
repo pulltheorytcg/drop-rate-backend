@@ -38,7 +38,7 @@ from .grading_worth import add_grading_checks, summary as grading_summary
 from .settings import get_settings
 from .seller_inventory_policy import ebay_listing_scope_blocker
 from .owner_inventory import add_reference_artwork
-from .inventory_reference_values import add_shared_reference_values, reference_portfolio, reference_totals, recommended_totals
+from .inventory_reference_values import add_shared_reference_values, reference_totals, recommended_totals, shared_owner_portfolio
 from .inventory_market_movers import shared_weekly_movers
 from .inventory_reference_media import add_shared_inventory_media
 from .inventory_photo_readiness import photo_action_queue
@@ -348,7 +348,7 @@ async def owner_overview(
             owner_id,
         )
 
-        shared = await reference_portfolio(connection, [owner_id])
+        shared = await shared_owner_portfolio(connection, owner_id, user.user_id)
         refs = reference_totals(shared)
         summary = dict(summary)
         summary["collection_states"] = await collection_state_counts(connection, owner_id)
@@ -383,7 +383,7 @@ async def owner_insights(
         user.user_id,
         request.state.request_id,
     ) as connection:
-        shared = await reference_portfolio(connection, [owner_id])
+        shared = await shared_owner_portfolio(connection, owner_id, user.user_id)
         top_valued = sorted((item for item in shared if item["market_value_minor"] is not None),
                             key=lambda item: (-item["market_value_minor"], str(item["id"])))[:6]
         for item in top_valued:

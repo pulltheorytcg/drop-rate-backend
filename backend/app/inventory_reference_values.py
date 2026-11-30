@@ -27,7 +27,21 @@ ESTIMATE_REASON = ("Cardmarket EU guide converted to GBP, used because there are
 
 # DISTINCT ON bounds the returned history to one result per physical basis and
 # method. A new calculation cannot revive old evidence or a changed identity.
+#
+# reference_current is computed in the outer query, on the rows DISTINCT ON
+# kept, not on every history row. It is only an output column (never a filter
+# or sort key), so the rows and values are identical; but written inline,
+# PostgreSQL evaluated the cache lookup below the sort for every stored
+# snapshot: about 13,000 for the founder's 500 cards, 2.6 s per 100 cards, and
+# 0.24 s when moved out (measured in production, 30 Nov 2026; plan 20 WP-A).
 REFERENCE_VALUES_SQL = """
+select d.snapshot_id,d.catalogue_id,d.basis_condition,d.basis_language,
+ d.grading_company,d.grade,d.seal_status,d.market_value_minor,d.recommended_retail_minor,d.confidence,
+ d.evidence_checked_at,d.oldest_sale_at,d.calculated_at,d.algorithm_version,
+ d.method,d.limitation,d.input_sale_count,d.comps,d.book_identity_digest,d.guide_reference,
+ case when d.method='CATALOGUE_CARDMARKET_V1'
+      then tcg.cardmarket_reference_current(d.evidence) else true end as reference_current
+from (
 select distinct on(s.catalogue_id,s.basis_condition,s.basis_language,s.grading_company,s.grade,s.seal_status,s.evidence->>'method')
  s.id as snapshot_id,s.catalogue_id,s.basis_condition,s.basis_language,
  s.grading_company,s.grade,s.seal_status,s.market_value_minor,s.recommended_retail_minor,s.confidence,
@@ -37,8 +51,7 @@ select distinct on(s.catalogue_id,s.basis_condition,s.basis_language,s.grading_c
  s.evidence->'comps' as comps,
  s.evidence->>'book_identity_digest' as book_identity_digest,
  s.evidence->'reference' as guide_reference,
- case when s.evidence->>'method'='CATALOGUE_CARDMARKET_V1'
-      then tcg.cardmarket_reference_current(s.evidence) else true end as reference_current
+ s.evidence
 from tcg.catalogue_market_snapshots s
 join tcg.catalogue_products p on p.id=s.catalogue_id
 where s.catalogue_id=any($1::uuid[])
@@ -53,6 +66,7 @@ where s.catalogue_id=any($1::uuid[])
    and m.provider_language=s.basis_language and m.match_status in ('REVIEW','REJECTED')))
 order by s.catalogue_id,s.basis_condition,s.basis_language,s.grading_company,s.grade,s.seal_status,s.evidence->>'method',
  s.evidence_checked_at desc,s.calculated_at desc,s.id
+) d
 """
 
 
@@ -356,6 +370,53 @@ async def reference_portfolio(connection, owner_ids, *, statuses=("DRAFT", "INSP
       from tcg.inventory_items i join tcg.catalogue_products p on p.id=i.catalogue_id
       where i.owner_id=any($1::uuid[]) and i.status=any($2::text[]) order by i.id""", ids, list(statuses))
     return await add_shared_reference_values(connection, [dict(row) for row in rows])
+
+
+# One in-flight portfolio per (owner, signed-in user). The owner home page asks
+# for /owner/overview and /owner/insights at the same moment; both need the
+# same portfolio. A request arriving while that computation is running waits
+# for it instead of repeating it (plan 20 WP-A). Nothing outlives the
+# computation: once it finishes the entry is removed, so the next page load
+# reads fresh values. Keyed by user too, so the waiter's own row-level-security
+# view is exactly the one the computation ran under.
+_PORTFOLIO_IN_FLIGHT: dict[tuple[str, str], "asyncio.Future[list[dict]]"] = {}
+
+
+async def shared_owner_portfolio(connection, owner_id, user_id) -> list[dict]:
+    """``reference_portfolio(connection, [owner_id])``, shared between concurrent callers.
+
+    Each caller receives its own deep copy, so a handler that annotates items
+    cannot change what another handler sees. If the shared computation fails or
+    its request is cancelled, a waiter computes on its own connection; it never
+    receives a partial result.
+    """
+    import asyncio
+    import copy
+
+    key = (str(owner_id), str(user_id))
+    running = _PORTFOLIO_IN_FLIGHT.get(key)
+    if running is not None:
+        try:
+            return copy.deepcopy(await asyncio.shield(running))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return await reference_portfolio(connection, [owner_id])
+    future: asyncio.Future[list[dict]] = asyncio.get_running_loop().create_future()
+    # Mark any failure as retrieved so an unshared failure is not logged twice.
+    future.add_done_callback(lambda f: f.exception())
+    _PORTFOLIO_IN_FLIGHT[key] = future
+    try:
+        result = await reference_portfolio(connection, [owner_id])
+    except BaseException as error:
+        future.set_exception(RuntimeError(f"shared portfolio unavailable: {type(error).__name__}"))
+        raise
+    else:
+        future.set_result(result)
+        return copy.deepcopy(result)
+    finally:
+        if _PORTFOLIO_IN_FLIGHT.get(key) is future:
+            del _PORTFOLIO_IN_FLIGHT[key]
 
 
 def reference_totals(items):
