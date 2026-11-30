@@ -1134,6 +1134,18 @@ async function loadOwnerOverview() {
     : (marketIncomplete
       ? `${valued} of ${activeCount} valued · ${unvalued} awaiting eligible prices`
       : `${valued} of ${activeCount} valued from current evidence`) + estimateNote;
+  // Owner decision (30 Nov 2026): out-of-date values never count in the
+  // total; their last known amounts are shown on their own line instead.
+  const staleNode = byId("owner-market-value-out-of-date");
+  if (staleNode) {
+    const staleCount = Number(summary.out_of_date_count || 0);
+    const staleTotal = summary.out_of_date_last_known_minor;
+    const showStale = activeCount > 0 && staleCount > 0 && Number.isInteger(staleTotal) && staleTotal > 0;
+    staleNode.hidden = !showStale;
+    staleNode.textContent = showStale
+      ? `Out of date: ${formatMoney(staleTotal)} across ${staleCount} ${staleCount === 1 ? "card" : "cards"} (last known)`
+      : "";
+  }
 
   // Saved Store Prices represent real owner-entered asking prices. Never
   // replace that headline with £1 automatic floor-priced recommendations.

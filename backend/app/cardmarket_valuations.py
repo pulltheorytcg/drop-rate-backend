@@ -243,6 +243,14 @@ def bandai_guide_values(product,references,*,now):
         fields={'trend'} if quote_finish=='Normal' else {'trend-foil'}
     identity={'name':ref['reference_name'],'set_id':ref['set_id'],
               'card_number':ref['reference_number'],'set_name':ref['reference_set_name']}
+    accepted_bases={'UNIQUE_RELEASE_NAME_NUMBER_IN_BOTH_CHECKLISTS','UNIQUE_RELEASE_AND_PRINTING_IN_BOTH_CHECKLISTS'}
+    if system=='ONE_PIECE_CARD_GAME':
+        # Owner decision (30 Nov 2026): the exact English Cardmarket product
+        # that CardTrader names for a base printing counts, as the Japanese
+        # bridge already does. Only the base reaches here (the provider_id
+        # check above); parallels and alternate arts never take this price.
+        from .one_piece_cardtrader_market import MATCH_BASIS as CARDTRADER_ENGLISH_BASIS
+        accepted_bases=accepted_bases|{CARDTRADER_ENGLISH_BASIS}
     quotes={}
     for quote in ref.get('quotes') or []:
         if (not isinstance(quote,dict) or quote.get('source')!=BULK_SOURCE
@@ -250,7 +258,7 @@ def bandai_guide_values(product,references,*,now):
                 or quote.get('reference_printing_id')!=ref['provider_id']
                 or quote.get('reference_identity')!=identity
                 or quote.get('reference_rarity')!=ref.get('reference_rarity')
-                or quote.get('match_basis') not in {'UNIQUE_RELEASE_NAME_NUMBER_IN_BOTH_CHECKLISTS','UNIQUE_RELEASE_AND_PRINTING_IN_BOTH_CHECKLISTS'}):
+                or quote.get('match_basis') not in accepted_bases):
             continue
         try:
             original=quote['original_minor'];gbp=quote['price_gbp_minor'];rate=Decimal(str(quote['fx_rate_to_gbp']))

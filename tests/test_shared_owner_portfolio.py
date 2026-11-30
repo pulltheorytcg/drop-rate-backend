@@ -156,3 +156,31 @@ def test_home_endpoints_use_the_shared_portfolio_for_the_signed_in_owner():
         assert 'owner_id = access["owner_id"]' in block
         assert "shared_owner_portfolio(connection, owner_id, user.user_id)" in block
         assert "reference_portfolio(" not in block.replace("shared_owner_portfolio(", "")
+
+
+def test_out_of_date_values_are_reported_separately_and_never_totalled():
+    items = [
+        {"market_value_minor": 500, "reference_value": {"status": "AVAILABLE"}},
+        {"market_value_minor": 37, "reference_value": {"status": "REFERENCE_ESTIMATE"}},
+        {"market_value_minor": None, "reference_value": {"status": "STALE", "last_known_minor": 4546}},
+        {"market_value_minor": None, "reference_value": {"status": "STALE", "last_known_minor": 7246}},
+        {"market_value_minor": None, "reference_value": {"status": "STALE", "last_known_minor": None}},
+        {"market_value_minor": None, "reference_value": {"status": "STALE", "last_known_minor": 0}},
+        {"market_value_minor": None, "reference_value": {"status": "UNAVAILABLE", "last_known_minor": 999}},
+        {"market_value_minor": None},
+    ]
+    totals = values.reference_totals(items)
+    assert totals["total_minor"] == 537
+    assert totals["valued_count"] == 2 and totals["unvalued_count"] == 6
+    assert totals["out_of_date_count"] == 2
+    assert totals["out_of_date_last_known_minor"] == 4546 + 7246
+    empty = values.reference_totals([{"market_value_minor": 100, "reference_value": {"status": "AVAILABLE"}}])
+    assert empty["out_of_date_count"] == 0 and empty["out_of_date_last_known_minor"] is None
+
+
+def test_overview_reports_out_of_date_line_from_the_same_portfolio():
+    source = (ROOT / "backend/app/owner_portal_api.py").read_text(encoding="utf-8")
+    block = source[source.index('@router.get("/overview")'):source.index('@router.get("/insights")')]
+    assert 'out_of_date_count=refs["out_of_date_count"]' in block
+    assert 'out_of_date_last_known_minor=refs["out_of_date_last_known_minor"]' in block
+    assert 'active_market_value_minor=refs["total_minor"]' in block

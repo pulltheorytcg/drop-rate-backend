@@ -420,14 +420,26 @@ async def shared_owner_portfolio(connection, owner_id, user_id) -> list[dict]:
 
 
 def reference_totals(items):
-    """Totals include labelled guide estimates (owner rule 1) and report them separately."""
+    """Totals include labelled guide estimates (owner rule 1) and report them separately.
+
+    Out-of-date values (rule 4) are never in ``total_minor``. Owner decision
+    (30 Nov 2026): their last known amounts are reported on a separate line,
+    "Out of date: £X across N cards (last known)", so the total stays current
+    without hiding what the old evidence said.
+    """
     valued = [item for item in items if item.get('market_value_minor') is not None]
     estimates = [item for item in valued
                  if (item.get('reference_value') or {}).get('status') == 'REFERENCE_ESTIMATE']
+    stale = [item for item in items if item.get('market_value_minor') is None
+             and (item.get('reference_value') or {}).get('status') == 'STALE'
+             and type((item.get('reference_value') or {}).get('last_known_minor')) is int
+             and item['reference_value']['last_known_minor'] > 0]
     return {"count": len(items), "valued_count": len(valued), "unvalued_count": len(items)-len(valued),
             "total_minor": sum(item['market_value_minor'] for item in valued) if valued else None,
             "estimate_count": len(estimates),
-            "estimate_total_minor": sum(item['market_value_minor'] for item in estimates) if estimates else None}
+            "estimate_total_minor": sum(item['market_value_minor'] for item in estimates) if estimates else None,
+            "out_of_date_count": len(stale),
+            "out_of_date_last_known_minor": sum(item['reference_value']['last_known_minor'] for item in stale) if stale else None}
 
 
 def recommended_totals(items):

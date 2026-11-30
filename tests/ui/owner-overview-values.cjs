@@ -92,6 +92,40 @@ async function render(summary) {
     assert.equal(read("owner-store-value"),"Not set");
     dom.window.close();checks++;
   }
+  {
+    // Owner decision 30 Nov 2026: out-of-date values stay out of the total
+    // and are shown on their own line with their last known amount.
+    const {dom,read}=await render({
+      total_inventory_count:550,active_inventory_count:550,
+      active_valued_count:282,active_unvalued_count:268,
+      active_market_value_minor:8615,guide_estimate_count:282,guide_estimate_value_minor:8615,
+      out_of_date_count:84,out_of_date_last_known_minor:38492,
+      recorded_asking_count:547,recorded_asking_value_minor:154767,
+      active_recommended_count:0,active_recommended_retail_minor:null
+    });
+    const line=dom.window.document.getElementById("owner-market-value-out-of-date");
+    assert.equal(read("owner-market-value"),"£86.15","Out-of-date values are never added to the total");
+    assert.equal(line.hidden,false);
+    assert.equal(line.textContent,"Out of date: £384.92 across 84 cards (last known)");
+    dom.window.close();checks++;
+  }
+  for (const summary of [{out_of_date_count:0,out_of_date_last_known_minor:null},
+                         {out_of_date_count:2,out_of_date_last_known_minor:null},
+                         {}]) {
+    const {dom}=await render({total_inventory_count:3,active_inventory_count:3,active_valued_count:3,
+      active_unvalued_count:0,active_market_value_minor:300,...summary});
+    const line=dom.window.document.getElementById("owner-market-value-out-of-date");
+    assert.equal(line.hidden,true,JSON.stringify(summary));
+    assert.equal(line.textContent,"");
+    dom.window.close();checks++;
+  }
+  {
+    const {dom}=await render({total_inventory_count:1,active_inventory_count:1,active_valued_count:0,
+      active_unvalued_count:1,out_of_date_count:1,out_of_date_last_known_minor:4546});
+    assert.equal(dom.window.document.getElementById("owner-market-value-out-of-date").textContent,
+      "Out of date: £45.46 across 1 card (last known)");
+    dom.window.close();checks++;
+  }
   console.log("Owner homepage valuation integrity: "+checks+" truthful totals, partial coverages and read-only scenarios passed.");
 })().catch(e=>{console.error(e);process.exitCode=1});
 
