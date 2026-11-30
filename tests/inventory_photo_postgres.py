@@ -231,7 +231,8 @@ async def check(pglite=False):
 
         # Real queue SQL must include product_type. Otherwise the policy thinks
         # every selected card is an unrelated product and silently empties it.
-        with patch.object(condition_review, "user_connection", connection), patch.object(condition_review, "get_settings", return_value=settings):
+        # The value-based photo rule is optional since the owner rule of 29 Nov 2026; switch it on to exercise the queue.
+        with patch.dict(os.environ, {"TCG_LISTING_STOCK_IMAGES_ONLY": "false"}), patch.object(condition_review, "user_connection", connection), patch.object(condition_review, "get_settings", return_value=settings):
             request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=db)),
                                       state=SimpleNamespace(request_id="founder-condition-queue"))
             queue = await condition_review.condition_review_queue(request, SimpleNamespace(user_id=actors[2]))
