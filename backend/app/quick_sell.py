@@ -57,6 +57,7 @@ from .schemas import InventorySaleIntentChange
 from .seller_inventory_policy import ebay_listing_scope_blocker
 from .settings import get_settings
 from .shopify_pipeline import publish_inventory_to_shopify
+from .stock_listing_image import ensure_stock_image
 
 log = logging.getLogger(__name__)
 
@@ -243,9 +244,12 @@ def _error_location(exc: BaseException) -> str:
     return f"{filename}:{code.co_name}:{trace.tb_lineno}"
 
 
-def _publication_reasons(detail: Any) -> list[str]:
+def _publication_reasons(detail: Any, picture: dict[str, Any] | None = None) -> list[str]:
     """Turn publisher blockers into short seller-facing reasons."""
 
+    if picture and picture.get("reason"):
+        # The stock picture is the reason; say so instead of asking for photos.
+        return [str(picture["reason"])]
     if isinstance(detail, str):
         return [detail]
     if not isinstance(detail, dict):
@@ -254,7 +258,7 @@ def _publication_reasons(detail: Any) -> list[str]:
     text = " ".join(str(item) for item in raw).casefold()
     reasons: list[str] = []
     if "photo" in text or "media" in text or "image" in text:
-        reasons.append("Needs front and back photos of this card (cards worth £50 or more, or not Near Mint).")
+        reasons.append("Needs its own front and back photos (graded cards, or cards that are not Near Mint).")
     if "shipping" in text:
         reasons.append("Drop Rate needs to finish the shipping setup for this kind of card.")
     if "condition" in text and "photo" not in text:
@@ -348,6 +352,17 @@ async def _founder_location(connection: asyncpg.Connection, owner_id: UUID, requ
     )
     if len(rows) == 1:
         return rows[0]["id"]
+    if rows:
+        # Plan 18 F2: do not stop the sale to ask. Use the place most of this
+        # founder's stock for sale is already kept; it can be changed later.
+        usual = await connection.fetchval(
+            """select i.storage_location_id from tcg.inventory_items i
+               join tcg.storage_locations l on l.id=i.storage_location_id and l.owner_id=i.owner_id and l.active
+               where i.owner_id=$1 and i.status='APPROVED'
+               group by i.storage_location_id order by count(*) desc, i.storage_location_id limit 1""",
+            owner_id)
+        if usual is not None:
+            return usual
     raise HTTPException(422, {
         "state": "BLOCKED",
         "reasons": ["Choose where this card is stored."],
@@ -479,8 +494,12 @@ async def sell(
         return jsonable_encoder({"state": "QUEUED", "item": updated, "reasons": [
             "Approved. Shopify listing is switched off right now; it goes live once it is switched on."]})
 
+    picture: dict[str, Any] = {}
     try:
         async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+            # Plan 18 F1: the listing shows the stock picture, prepared here.
+            picture = await ensure_stock_image(
+                connection, inventory_id=inventory_id, owner_id=owner_id, user_id=user.user_id)
             result = await publish_inventory_to_shopify(
                 connection,
                 inventory_id=inventory_id,
@@ -494,7 +513,7 @@ async def sell(
     except HTTPException as exc:
         if exc.status_code in {422, 409}:
             return jsonable_encoder({"state": "QUEUED", "item": updated,
-                                     "reasons": _publication_reasons(exc.detail)})
+                                     "reasons": _publication_reasons(exc.detail, picture)})
         return jsonable_encoder({"state": "QUEUED", "item": updated, "reasons": [
             "Approved. Shopify is busy; it will be listed automatically."]})
     except Exception as exc:

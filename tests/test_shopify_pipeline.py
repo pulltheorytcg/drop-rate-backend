@@ -742,7 +742,10 @@ def _media_queue_card(**overrides):
     return row
 
 
-def test_media_intake_queue_only_contains_policy_required_physical_cards() -> None:
+def test_media_intake_queue_only_contains_policy_required_physical_cards(monkeypatch) -> None:
+    # The optional value rule: since the owner rule of 29 Nov 2026 a raw card lists
+    # with the stock picture whatever it is worth (tests/test_stock_listing_image.py).
+    monkeypatch.setenv("TCG_LISTING_STOCK_IMAGES_ONLY", "false")
     low_value = _media_queue_card()
     high_value = _media_queue_card(
         id="00000000-0000-0000-0000-000000000002",
@@ -845,7 +848,10 @@ def test_media_intake_queue_does_not_recapture_approved_processing_physical_medi
     assert result["missing_side_count"] == 0
 
 
-def test_canonical_media_never_satisfies_policy_required_physical_capture() -> None:
+def test_canonical_media_never_satisfies_policy_required_physical_capture(monkeypatch) -> None:
+    # The optional value rule: since the owner rule of 29 Nov 2026 a raw card lists
+    # with the stock picture whatever it is worth (tests/test_stock_listing_image.py).
+    monkeypatch.setenv("TCG_LISTING_STOCK_IMAGES_ONLY", "false")
     raw = _media_queue_card(store_price_minor=5000)
     canonical = [{
         "scope": "CANONICAL_CARD",

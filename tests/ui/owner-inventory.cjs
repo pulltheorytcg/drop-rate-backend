@@ -946,9 +946,10 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   await f.open();
   const condition=f.w.document.querySelector('[aria-label="Condition when selling"]');
   assert.equal(condition.value,founder?'':'Near Mint');
-  assert.equal(Boolean(btn(f.w,'Sell this card')),!founder);assert.equal(Boolean(btn(f.w,'Request listing review')),founder);
+  // Founders get the same one-step button (plan 18 F2); only the Near Mint default differs.
+  assert.equal(Boolean(btn(f.w,'Sell this card')),true);assert.equal(Boolean(btn(f.w,'Request listing review')),false);
   if(!founder){
-   assert.match(f.w.document.querySelector('.owner-item-dialog').textContent,/on sale straight away/);
+   assert.match(f.w.document.querySelector('.owner-item-dialog').textContent,/on sale straight away.*stock picture/);
    assert.doesNotMatch(f.w.document.querySelector('.owner-item-dialog').textContent,/Drop Rate selling review; approval/);
    f.w.document.querySelector('[aria-label="Your selling price in pounds"]').value='2.00';
    await click(f.w,'Sell this card');const sent=f.calls.find(c=>c.method);

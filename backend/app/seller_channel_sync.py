@@ -50,6 +50,9 @@ async def sync_inventory(
         if channel == "shopify":
             if not settings.shopify_seller_sync_enabled or not settings.shopify_publish_enabled:
                 raise HTTPException(409, "Seller sync to Drop Rate Shopify is not enabled yet")
+            from .stock_listing_image import ensure_stock_image
+            await ensure_stock_image(connection, inventory_id=inventory_id, owner_id=access["owner_id"],
+                                     user_id=user.user_id)
             result = await publish_inventory_to_shopify(
                 connection, inventory_id=inventory_id, owner_id=access["owner_id"],
                 expected_version=payload.version, actor_user_id=user.user_id,

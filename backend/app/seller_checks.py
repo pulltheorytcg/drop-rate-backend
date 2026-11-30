@@ -31,6 +31,7 @@ from .quick_sell import (LIVE_STATUSES, _dispatch_location, _publication_reasons
                          ensure_default_shipping_profile)
 from .settings import get_settings
 from .shopify_pipeline import publish_inventory_to_shopify
+from .stock_listing_image import ensure_stock_image
 
 router = APIRouter(prefix="/api/v1/seller-checks", tags=["seller-checks"])
 
@@ -158,14 +159,18 @@ async def confirm(inventory_id: UUID, payload: Decision, request: Request,
     if not (settings.shopify_seller_sync_enabled and settings.shopify_publish_enabled):
         return jsonable_encoder({"state": "QUEUED", "item": updated, "reasons": [
             "Confirmed. Shopify listing is switched off right now; it goes live once it is switched on."]})
+    picture: dict[str, Any] = {}
     try:
         async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+            picture = await ensure_stock_image(
+                connection, inventory_id=inventory_id, owner_id=updated["owner_id"], user_id=user.user_id)
             result = await publish_inventory_to_shopify(
                 connection, inventory_id=inventory_id, owner_id=updated["owner_id"],
                 expected_version=int(updated["version"]), actor_user_id=user.user_id,
                 automation_event_id=None, request_id=request.state.request_id, test_mode=False)
     except HTTPException as exc:
-        return jsonable_encoder({"state": "QUEUED", "item": updated, "reasons": _publication_reasons(exc.detail)})
+        return jsonable_encoder({"state": "QUEUED", "item": updated,
+                                 "reasons": _publication_reasons(exc.detail, picture)})
     state = "LIVE" if result.get("status") in LIVE_STATUSES else "QUEUED"
     return jsonable_encoder({"state": state, "item": updated, "reasons": []})
 
