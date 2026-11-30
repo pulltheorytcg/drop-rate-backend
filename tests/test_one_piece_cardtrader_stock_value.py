@@ -94,3 +94,73 @@ def test_dragon_ball_does_not_accept_the_one_piece_cardtrader_basis():
     for quote in ref['quotes']:
         quote['match_basis'] = CARDTRADER_ENGLISH_BASIS
     assert guide_values(product, [ref], now=NOW) == []
+
+
+# Live shape (30 Nov 2026): the checklist lists the base beside its parallel,
+# with the same name and number. #1192's tests had the base alone, so they
+# passed while every real card stayed ambiguous.
+def with_family(ref, *suffixes, priced_parallel=True):
+    family = [ref]
+    for suffix in suffixes:
+        other = dict(ref, provider_id=f"{ref['provider_id']}{suffix}", quotes=[])
+        if priced_parallel and suffix.startswith('_p'):
+            quote = dict(ref['quotes'][0], reference_printing_id=other['provider_id'], price_gbp_minor=999)
+            other['quotes'] = [quote]
+        family.append(other)
+    return family
+
+
+def test_plain_copy_takes_the_base_beside_its_parallel():
+    product, ref = one_piece_base()
+    values = guide_values(product, with_family(ref, '_p1'), now=NOW)
+    assert len(values) == 1
+    assert values[0]['evidence']['reference']['provider_id'] == 'OP11-101'
+    assert values[0]['result'].market_value_minor == ref['quotes'][0]['price_gbp_minor']
+    assert values[0]['result'].market_value_minor != 999, 'Never the parallel price'
+
+
+def test_plain_copy_with_several_parallels_and_a_reprint_still_takes_the_base():
+    product, ref = one_piece_base()
+    assert len(guide_values(product, with_family(ref, '_p1', '_p2', '_r1'), now=NOW)) == 1
+
+
+@pytest.mark.parametrize('name', ['Capone"Gang"Bege (101) (Parallel)', 'Capone"Gang"Bege (Alternate Art)',
+                                  'Capone"Gang"Bege (Manga)'])
+def test_a_parallel_titled_copy_never_takes_the_base(name):
+    product, ref = one_piece_base()
+    assert guide_values(dict(product, name=name), with_family(ref, '_p1'), now=NOW) == []
+
+
+def test_a_parallel_variant_copy_never_takes_the_base():
+    product, ref = one_piece_base()
+    assert guide_values(dict(product, variant='OP11-101_p1'), with_family(ref, '_p1'), now=NOW) == []
+
+
+def test_base_without_a_cardtrader_match_stays_ambiguous_beside_its_parallel():
+    product, ref = one_piece_base(OFFICIAL_BASE_PARALLEL_BASIS)
+    assert guide_values(product, with_family(ref, '_p1'), now=NOW) == []
+    product, ref = one_piece_base('UNIQUE_RELEASE_NAME_NUMBER_IN_BOTH_CHECKLISTS')
+    assert guide_values(product, with_family(ref, '_p1'), now=NOW) == []
+
+
+@pytest.mark.parametrize('change', [
+    {'provider_id': 'OP11-101-ALT'},           # unknown suffix
+    {'provider': 'Bandai Official'},           # another checklist's record
+    {'provider_id': 'OP11-101_x1'},            # suffix that is not a parallel or reprint
+])
+def test_any_other_kind_of_second_candidate_stays_ambiguous(change):
+    product, ref = one_piece_base()
+    other = dict(ref, quotes=[], **change)
+    assert guide_values(product, [ref, other], now=NOW) == []
+
+
+def test_two_bases_stay_ambiguous_even_with_cardtrader():
+    product, ref = one_piece_base()
+    second_base = dict(ref, provider='Bandai Official')
+    assert guide_values(product, [ref, second_base, dict(ref, provider_id='OP11-101_p1', quotes=[])], now=NOW) == []
+
+
+def test_cardtrader_quote_must_name_the_base_printing():
+    product, ref = one_piece_base()
+    ref['quotes'][0]['reference_printing_id'] = 'OP11-101_p1'
+    assert guide_values(product, with_family(ref, '_p1', priced_parallel=False), now=NOW) == []

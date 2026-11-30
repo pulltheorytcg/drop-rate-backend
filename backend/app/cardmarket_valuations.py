@@ -194,6 +194,42 @@ def bandai_name(value,collector):
     return normalized(text)
 
 
+def _one_piece_base_beside_its_parallels(system,candidates):
+    """The base printing when the only other candidates are its own parallels.
+
+    A One Piece checklist lists the base (``OP11-101``) and its parallels and
+    reprints (``OP11-101_p1``, ``_r1``) under one name and number, so a plain
+    catalogue card always has several candidates. Owner decision (30 Nov
+    2026): when CardTrader proved which Cardmarket product is the base (its
+    English blueprint match is stored on the base's quote), a plain copy takes
+    the base. This is identity, not availability: the parallels' own names
+    ("(Parallel)", "(Alternate Art)") and finishes never reach this point, a
+    second base or any other suffix stays ambiguous, and every other game or
+    match basis is unchanged.
+    """
+    if system!='ONE_PIECE_CARD_GAME':
+        return None
+    from .one_piece_cardtrader_market import MATCH_BASIS as CARDTRADER_ENGLISH_BASIS
+    candidates=list(candidates)
+    bases=[ref for ref in candidates if ref.get('provider_id')==ref.get('reference_number')]
+    if len(bases)!=1:
+        return None
+    base=bases[0];number=str(base.get('reference_number') or '')
+    if not re.fullmatch(r'(?:OP|EB|ST|PRB|P)\d{0,2}-\d{3}',number):
+        return None
+    for ref in candidates:
+        if ref is base:
+            continue
+        if (ref.get('provider')!=base.get('provider') or ref.get('reference_number')!=number
+                or not re.fullmatch(re.escape(number)+r'_[pr]\d+',str(ref.get('provider_id') or ''))):
+            return None
+    if not any(isinstance(quote,dict) and quote.get('match_basis')==CARDTRADER_ENGLISH_BASIS
+               and quote.get('reference_printing_id')==base.get('provider_id')
+               for quote in base.get('quotes') or []):
+        return None
+    return base
+
+
 def bandai_guide_values(product,references,*,now):
     from . import dragon_ball_market as db
     from .one_piece_market import SOURCE as BULK_SOURCE,normalized,release_identity
@@ -220,7 +256,10 @@ def bandai_guide_values(product,references,*,now):
             continue
         candidates[(ref['provider'],ref['provider_id'],ref['set_id'])]=ref
     # An unpriced duplicate is still a duplicate. Never choose by availability.
-    if len(candidates)!=1:return []
+    if len(candidates)!=1:
+        base=_one_piece_base_beside_its_parallels(system,candidates.values())
+        if base is None:return []
+        candidates={'base':base}
     ref=next(iter(candidates.values()))
     rarity=rarity_key(ref.get('reference_rarity'))
     if rarity and rarity_key(product.get('rarity')) not in {'','UNKNOWN',rarity}:return []
