@@ -12,3 +12,6 @@ build/
 coverage.xml
 htmlcov/
 node_modules/
+
+# Live Check private benchmark footage, labels and run records (plan 21 WP-A). Never commit.
+live-check-benchmark/

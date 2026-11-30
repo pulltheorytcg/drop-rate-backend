@@ -1,0 +1,14 @@
+# Live Check offline tools. Kept apart from the API's requirements.txt (changing that file
+# redeploys the API).
+#
+# WP-A (benchmark: span proposer, labelling page, scorer) needs only the standard library
+# and Pillow. Pillow is the version already in the backend's .venv; nothing new was installed.
+#   Pillow: MIT-CMU licence (HPND).
+pillow==11.3.0
+#
+# Tests: pytest (MIT), already in the backend's .venv.
+#   pytest==8.3.5
+#
+# WP-B will add numpy, opencv-python-headless, onnxruntime (and torch/torchvision for
+# training only), each pinned with its licence recorded in plan 21's Log, after the
+# owner's yes to install them on this PC (plan 21b section 3.1 item 7).

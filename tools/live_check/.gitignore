@@ -1,0 +1,19 @@
+# Live Check private benchmark data must never be committed (plan 21 WP-A).
+# The tools write it outside the repository (see paths.py); these rules are a second guard.
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.mp4
+*.mov
+*.jsonl
+*.thumbs
+reference_cards_export.csv
+labels/
+runs/
+spans/
+_cache/
+_sheets/
+_firstpass/
+_export_raw/
+live-check-benchmark/

@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Check labels</title>
+<style>
+  :root {
+    --bg: #071b3f; --panel: #10264a; --panel2: #0c2042; --text: #f7f9fc; --muted: #b4c4d9;
+    --action: #1768d4; --link: #9bc6ff; --accent: #ff9a52; --ok: #8be0b8; --bad: #ffaaa5; --warn: #f4cc8a;
+    --line: #23406e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 Inter, system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0 12px 0 0; }
+  select, input, button, textarea { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+  button { cursor: pointer; }
+  button.primary { background: var(--action); border-color: var(--action); }
+  .muted { color: var(--muted); }
+  main { display: grid; grid-template-columns: 260px 1fr 380px; gap: 12px; padding: 12px 16px; height: calc(100vh - 56px); }
+  #list { overflow: auto; background: var(--panel); border-radius: 12px; padding: 6px; }
+  .item { padding: 6px 8px; border-radius: 8px; cursor: pointer; display: flex; justify-content: space-between; gap: 6px; }
+  .item:hover { background: var(--panel2); }
+  .item.sel { outline: 2px solid var(--link); }
+  .pill { font-size: 11px; border-radius: 999px; padding: 1px 7px; background: var(--panel2); white-space: nowrap; }
+  .pill.owner { color: #071b3f; background: var(--warn); }
+  .pill.done { color: #071b3f; background: var(--ok); }
+  #view { overflow: auto; background: var(--panel); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  #big { position: relative; align-self: center; max-height: 68vh; }
+  #big img { max-height: 68vh; max-width: 100%; display: block; border-radius: 8px; }
+  #big svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  #strip { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 4px; }
+  #strip img { height: 96px; border-radius: 4px; cursor: pointer; opacity: .75; }
+  #strip img.cur { opacity: 1; outline: 2px solid var(--accent); }
+  form { overflow: auto; background: var(--panel); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 0; }
+  legend { color: var(--muted); padding: 0 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chips label { background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 3px 9px; cursor: pointer; }
+  .chips input { margin: 0 4px 0 0; }
+  #results { max-height: 220px; overflow: auto; display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
+  .res { padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+  .res:hover { background: var(--panel2); }
+  .chosen { background: var(--panel2); border: 1px solid var(--ok); border-radius: 8px; padding: 6px 8px; }
+  #msg { min-height: 1.4em; }
+  #msg.err { color: var(--bad); } #msg.ok { color: var(--ok); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  kbd { background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 12px; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; height: auto; } #list { max-height: 30vh; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Live Check · benchmark labels</h1>
+  <select id="folder" aria-label="Folder"></select>
+  <select id="filter" aria-label="Show">
+    <option value="all">All spans</option>
+    <option value="unlabelled">Not labelled yet</option>
+    <option value="owner">Needs the owner</option>
+    <option value="first">First pass only (not confirmed)</option>
+  </select>
+  <span id="progress" class="muted"></span>
+  <span class="muted">Keys: <kbd>N</kbd>/<kbd>P</kbd> next/previous · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> save · click the big picture 4 times for corners</span>
+</header>
+<main>
+  <div id="list" aria-label="Spans"></div>
+  <section id="view">
+    <div class="row"><strong id="spanTitle"></strong><span id="spanTimes" class="muted"></span></div>
+    <div id="big"><img id="bigImg" alt="Frame"><svg id="cornerSvg" viewBox="0 0 1 1" preserveAspectRatio="none"></svg></div>
+    <div id="strip"></div>
+  </section>
+  <form id="form" autocomplete="off">
+    <fieldset><legend>What is shown</legend><div class="chips" id="shown"></div></fieldset>
+    <fieldset>
+      <legend>The true card</legend>
+      <div id="chosen" class="muted">No card chosen.</div>
+      <div class="row" style="margin-top:6px">
+        <input id="q" placeholder="Search name, number or set (e.g. charizard 4/102)" style="flex:1">
+        <select id="game"><option value="">Any game</option><option value="POKEMON_TCG">Pokémon</option><option value="ONE_PIECE_CARD_GAME">One Piece</option></select>
+        <select id="lang"><option value="">Any language</option><option>English</option><option>Japanese</option></select>
+      </div>
+      <div id="results"></div>
+      <label class="row" style="margin-top:6px"><input type="checkbox" id="nidr"> Not in Drop Rate</label>
+      <textarea id="note" rows="2" placeholder="Note (what it is, what is unclear)"></textarea>
+    </fieldset>
+    <fieldset><legend>Printing and grade</legend>
+      <div class="row">Exact printing can be told from the video:
+        <select id="printing"><option value="unsure">unsure</option><option value="yes">yes</option><option value="no">no</option></select></div>
+      <div class="row" style="margin-top:6px"><input id="grader" placeholder="Grader (slabs)" size="10"><input id="grade" placeholder="Grade" size="8"></div>
+    </fieldset>
+    <fieldset><legend>Tags</legend><div class="chips" id="tags"></div></fieldset>
+    <fieldset><legend>Corners</legend>
+      <div class="row"><span id="cornerInfo" class="muted">None on this frame.</span><button type="button" id="clearCorners">Clear this frame</button></div>
+    </fieldset>
+    <fieldset><legend>How sure</legend>
+      <div class="row">
+        <select id="confidence"><option value="high">high</option><option value="medium">medium</option><option value="low">low</option></select>
+        <label><input type="checkbox" id="same"> Same card as the previous span</label>
+      </div>
+      <label class="row" style="margin-top:6px"><input type="checkbox" id="needsOwner"> Still needs the owner</label>
+      <input id="ownerQ" placeholder="Question for the owner" style="width:100%;margin-top:6px">
+      <div id="prior" class="muted" style="margin-top:6px"></div>
+    </fieldset>
+    <div class="row"><button class="primary" type="submit">Save</button><button type="button" id="next">Next</button><span id="msg"></span></div>
+  </form>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let META = null, SPANS = [], VIEW = [], cur = -1, frameIdx = 0, chosen = null, corners = {};
+
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function fmt(ms) { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
+async function api(path, opts) { const r = await fetch(path, opts); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j; }
+
+async function boot() {
+  META = await api('/api/meta');
+  $('folder').innerHTML = META.folders.map(f => `<option value="${esc(f.folder)}">${esc(f.folder)} (${f.labelled}/${f.spans})</option>`).join('');
+  $('shown').innerHTML = META.shown.map((s, i) => `<label><input type="radio" name="shown" value="${s}">${i + 1} ${s.replace('_', ' ')}</label>`).join('');
+  $('tags').innerHTML = META.tags.map(t => `<label><input type="checkbox" name="tag" value="${t}">${t.replace('_', ' ')}</label>`).join('');
+  try { const saved = localStorage.getItem('lc-folder'); if (saved) $('folder').value = saved; } catch (e) {}
+  await loadFolder();
+}
+
+async function loadFolder() {
+  try { localStorage.setItem('lc-folder', $('folder').value); } catch (e) {}
+  SPANS = await api('/api/spans?folder=' + encodeURIComponent($('folder').value));
+  applyFilter();
+  const first = VIEW.findIndex(i => !SPANS[i].label);
+  select(first >= 0 ? first : 0);
+}
+
+function applyFilter() {
+  const f = $('filter').value;
+  VIEW = SPANS.map((s, i) => i).filter(i => {
+    const l = SPANS[i].label;
+    if (f === 'unlabelled') return !l;
+    if (f === 'owner') return l && l.needs_owner;
+    if (f === 'first') return l && l.labelled_by !== 'owner';
+    return true;
+  });
+  const done = SPANS.filter(s => s.label).length, owner = SPANS.filter(s => s.label && s.label.needs_owner).length;
+  $('progress').textContent = `${done} of ${SPANS.length} labelled · ${owner} need the owner`;
+  $('list').innerHTML = VIEW.map((i, k) => {
+    const s = SPANS[i], l = s.label;
+    const pill = !l ? '<span class="pill">new</span>' : l.needs_owner ? '<span class="pill owner">owner</span>' : `<span class="pill done">${esc(l.shown.replace('_', ' '))}</span>`;
+    return `<div class="item" data-k="${k}"><span>#${i} ${fmt(s.start_ms)}–${fmt(s.end_ms)}<br><small class="muted">${esc(l && l.card ? l.card.name : (l ? l.note : ''))}</small></span>${pill}</div>`;
+  }).join('') || '<p class="muted">Nothing here.</p>';
+  document.querySelectorAll('.item').forEach(el => el.onclick = () => select(+el.dataset.k));
+}
+
+function select(k) {
+  if (!VIEW.length) return;
+  cur = Math.max(0, Math.min(k, VIEW.length - 1));
+  document.querySelectorAll('.item').forEach(el => el.classList.toggle('sel', +el.dataset.k === cur));
+  const s = SPANS[VIEW[cur]];
+  $('spanTitle').textContent = `Span #${VIEW[cur]} · ${s.split}`;
+  $('spanTimes').textContent = `${fmt(s.start_ms)}–${fmt(s.end_ms)} · ${s.frames} frames · f${s.first_frame}–f${s.last_frame}`;
+  const files = s.frame_files;
+  $('strip').innerHTML = files.map((f, i) => `<img loading="lazy" data-i="${i}" src="/frame/${encodeURIComponent(s.folder)}/${f}?w=160" alt="">`).join('');
+  document.querySelectorAll('#strip img').forEach(el => el.onclick = () => showFrame(+el.dataset.i));
+  fillForm(s.label);
+  showFrame(Math.floor(files.length / 2));
+  document.querySelector('.item.sel')?.scrollIntoView({ block: 'nearest' });
+}
+
+function frameNumber(name) { return parseInt(name.slice(1, name.indexOf('_')), 10); }
+
+function showFrame(i) {
+  const s = SPANS[VIEW[cur]];
+  frameIdx = i;
+  $('bigImg').src = `/frame/${encodeURIComponent(s.folder)}/${s.frame_files[i]}?w=900`;
+  document.querySelectorAll('#strip img').forEach(el => el.classList.toggle('cur', +el.dataset.i === i));
+  drawCorners();
+}
+
+function drawCorners() {
+  const s = SPANS[VIEW[cur]]; if (!s) return;
+  const n = frameNumber(s.frame_files[frameIdx]);
+  const pts = corners[n] || [];
+  $('cornerSvg').innerHTML = pts.map(p => `<circle cx="${p[0]}" cy="${p[1]}" r=".012" fill="#ff9a52"/>`).join('') +
+    (pts.length === 4 ? `<polygon points="${pts.map(p => p.join(',')).join(' ')}" fill="none" stroke="#ff9a52" stroke-width=".004"/>` : '');
+  const total = Object.values(corners).filter(p => p.length === 4).length;
+  $('cornerInfo').textContent = `${pts.length}/4 on this frame · ${total} frame(s) done in this span`;
+}
+
+$('bigImg').addEventListener('click', ev => {
+  const r = ev.target.getBoundingClientRect();
+  const x = +((ev.clientX - r.left) / r.width).toFixed(4), y = +((ev.clientY - r.top) / r.height).toFixed(4);
+  const n = frameNumber(SPANS[VIEW[cur]].frame_files[frameIdx]);
+  const pts = corners[n] = corners[n] || [];
+  if (pts.length >= 4) pts.length = 0;
+  pts.push([x, y]);
+  drawCorners();
+});
+$('bigImg').style.cursor = 'crosshair';
+$('clearCorners').onclick = () => { const n = frameNumber(SPANS[VIEW[cur]].frame_files[frameIdx]); delete corners[n]; drawCorners(); };
+
+function setChosen(card) {
+  chosen = card;
+  $('chosen').className = card ? 'chosen' : 'muted';
+  $('chosen').innerHTML = card ? `<strong>${esc(card.name)}</strong> · ${esc(card.number)}<br><small>${esc(card.set)} · ${esc(card.language)} · ${esc(card.system_code)} <button type="button" id="unchoose">Remove</button></small>` : 'No card chosen.';
+  if (card) $('unchoose').onclick = () => setChosen(null);
+}
+
+function fillForm(l) {
+  $('form').reset();
+  corners = {};
+  setChosen(null);
+  $('results').innerHTML = '';
+  $('msg').textContent = '';
+  $('prior').textContent = '';
+  if (!l) return;
+  const radio = document.querySelector(`input[name=shown][value="${l.shown}"]`); if (radio) radio.checked = true;
+  if (l.ref_key) api('/api/card?key=' + encodeURIComponent(l.ref_key)).then(c => c && setChosen(c));
+  $('nidr').checked = !!l.not_in_drop_rate; $('note').value = l.note || '';
+  $('printing').value = l.printing_knowable || 'unsure';
+  $('grader').value = l.grader || ''; $('grade').value = l.grade || '';
+  document.querySelectorAll('input[name=tag]').forEach(el => el.checked = (l.tags || []).includes(el.value));
+  (l.corners || []).forEach(c => corners[c.frame] = c.points);
+  $('confidence').value = l.confidence || 'high'; $('same').checked = !!l.same_as_previous;
+  $('needsOwner').checked = !!l.needs_owner; $('ownerQ').value = l.owner_question || '';
+  const cands = (l.candidates || []).length ? ` · ${l.candidates.length} candidate card(s) noted` : '';
+  $('prior').textContent = `Last saved by ${l.labelled_by} (${l.confidence})${cands}${l.owner_question ? ' · Question: ' + l.owner_question : ''}`;
+}
+
+let searchTimer = null;
+function runSearch() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(async () => {
+    const q = $('q').value.trim();
+    if (q.length < 2) { $('results').innerHTML = ''; return; }
+    const rows = await api(`/api/search?q=${encodeURIComponent(q)}&game=${$('game').value}&language=${encodeURIComponent($('lang').value)}`);
+    $('results').innerHTML = rows.map((r, i) => `<div class="res" data-i="${i}"><strong>${esc(r.name)}</strong> · ${esc(r.number)} <small class="muted">${esc(r.set)} · ${esc(r.language)} · ${esc(r.provider_id)}</small></div>`).join('') || '<p class="muted">No match in the local export.</p>';
+    document.querySelectorAll('.res').forEach(el => el.onclick = () => { setChosen(rows[+el.dataset.i]); $('nidr').checked = false; });
+  }, 200);
+}
+['q', 'game', 'lang'].forEach(id => $(id).addEventListener('input', runSearch));
+
+$('form').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const s = SPANS[VIEW[cur]];
+  const shown = document.querySelector('input[name=shown]:checked');
+  const label = {
+    folder: s.folder, span_id: s.span_id, shown: shown ? shown.value : null,
+    ref_key: chosen ? chosen.ref_key : null,
+    card: chosen ? { name: chosen.name, set: chosen.set, number: chosen.number, language: chosen.language, system_code: chosen.system_code } : null,
+    candidates: (s.label && !chosen ? s.label.candidates : []) || [],
+    not_in_drop_rate: $('nidr').checked, note: $('note').value,
+    printing_knowable: $('printing').value, grader: $('grader').value, grade: $('grade').value,
+    tags: [...document.querySelectorAll('input[name=tag]:checked')].map(el => el.value),
+    corners: Object.entries(corners).filter(([, p]) => p.length === 4).map(([f, p]) => ({ frame: +f, points: p })),
+    same_as_previous: $('same').checked, labelled_by: META.who, confidence: $('confidence').value,
+    needs_owner: $('needsOwner').checked, owner_question: $('ownerQ').value,
+  };
+  try {
+    const r = await api('/api/label', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(label) });
+    s.label = r.label;
+    $('msg').className = 'ok'; $('msg').textContent = 'Saved.';
+    const keep = cur; applyFilter(); select(Math.min(keep + ($('filter').value === 'all' ? 1 : 0), VIEW.length - 1));
+  } catch (e) { $('msg').className = 'err'; $('msg').textContent = e.message; }
+});
+$('next').onclick = () => select(cur + 1);
+$('folder').onchange = loadFolder;
+$('filter').onchange = () => { applyFilter(); select(0); };
+document.addEventListener('keydown', ev => {
+  if (ev.ctrlKey && ev.key === 'Enter') { $('form').requestSubmit(); return; }
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
+  if (ev.key === 'n' || ev.key === 'N') select(cur + 1);
+  else if (ev.key === 'p' || ev.key === 'P') select(cur - 1);
+  else if (/^[1-6]$/.test(ev.key)) { const r = document.querySelectorAll('input[name=shown]')[+ev.key - 1]; if (r) r.checked = true; }
+  else if (ev.key === 'ArrowRight') showFrame(Math.min(frameIdx + 1, SPANS[VIEW[cur]].frame_files.length - 1));
+  else if (ev.key === 'ArrowLeft') showFrame(Math.max(frameIdx - 1, 0));
+});
+boot().catch(e => { document.body.insertAdjacentHTML('afterbegin', `<p style="color:#ffaaa5;padding:16px">Could not start: ${esc(e.message)}</p>`); });
+</script>
+</body>
+</html>
