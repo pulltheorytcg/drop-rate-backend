@@ -216,3 +216,81 @@ async def test_identity_details_hide_other_collectors_manual_records_and_attribu
     result = await collectible_identity.collectible_identity(product["id"], request, user)
     assert result["figure_details"] == FIGURE
     assert "submitted_by_user_id" not in result["profile"]["attributes"]
+
+
+# --- plan 18 WP-C: slabs and sealed products with no catalogue entry ----------
+
+def _tcg(product_type="CARD", **changes):
+    values = dict(product_type=product_type, game="Pokemon", name="Eevee", set_name="SV5a Crimson Haze",
+                  card_number="078" if product_type == "CARD" else None, language="Japanese")
+    return {**values, **changes}
+
+
+def _slab(**changes):
+    values = dict(category="GRADED_CARD", new_catalogue=_tcg(), grading_company="PSA", grade="10",
+                  certificate_number="113437109", language="Japanese")
+    return {**values, **changes}
+
+
+def _sealed(**changes):
+    values = dict(category="SEALED", new_catalogue=_tcg("SEALED", name="Premium Card Collection Tin", set_name="One Piece tins",
+                                                        game="One Piece", language="English"), seal_status="SEALED")
+    return {**values, **changes}
+
+
+def test_slab_from_its_label_and_sealed_product_by_name_are_accepted():
+    slab = CollectibleIntakeRequest.model_validate(_slab())
+    assert (slab.grading_company, slab.grade, slab.certificate_number) == ("PSA", "10", "113437109")
+    assert slab.new_catalogue.product_type == "CARD" and slab.identity_confirmed is False
+    sealed = CollectibleIntakeRequest.model_validate(_sealed())
+    assert sealed.new_catalogue.product_type == "SEALED" and sealed.seal_status == "SEALED"
+
+
+@pytest.mark.parametrize("payload, message", [
+    (_slab(new_catalogue=_tcg(game="Made-up game")), "Choose the game"),
+    (_slab(new_catalogue=_tcg(language=None), language=None), "language"),
+    (_slab(grade=None, grading_company=None, certificate_number=None), "grading company, grade and certificate"),
+    (_slab(certificate_number=None), "grading company, grade and certificate"),
+    (_slab(condition="Near Mint"), "not a raw condition"),
+    (_slab(new_catalogue=_tcg("SEALED")), "card number shown on the slab label"),
+    (_slab(new_catalogue=None, catalogue_id=str(uuid4())), "choose it from the catalogue instead"),
+    (_slab(new_catalogue=sports().model_dump(mode="json")), "matching category"),
+    (_sealed(seal_status="UNSEALED"), "factory-sealed"),
+    (_sealed(seal_status=None), "factory-sealed"),
+    (_sealed(grading_company="PSA", grade="10", certificate_number="1"), "do not use a card condition or grade"),
+    (_sealed(new_catalogue=_tcg()), "saved as sealed products"),
+    (_slab(store_price_minor=1000), ""),
+    (_slab(identity_confirmed=True), ""),
+])
+def test_label_entries_never_guess_and_cannot_set_price_or_approval(payload, message):
+    with pytest.raises(ValidationError) as error:
+        CollectibleIntakeRequest.model_validate(payload)
+    assert message in str(error.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload, note", [(_slab(notes="Bought at an event"), owner_collectibles.LABEL_NOTE),
+                                            (_sealed(), owner_collectibles.SEALED_NOTE)])
+async def test_label_entries_are_saved_unconfirmed_with_a_note_and_no_catalogue_lookup(monkeypatch, payload, note):
+    saved = {}
+
+    async def intake(body, request, user, key):
+        saved.update(body=body, key=key)
+        return {"inventory": {"inventory_code": "INV-LABEL"}}
+
+    def no_database(*args, **kwargs):
+        raise AssertionError("A hand-entered item needs no catalogue lookup")
+
+    monkeypatch.setattr(owner_collectibles, "create_inventory_intake", intake)
+    monkeypatch.setattr(owner_collectibles, "user_connection", no_database)
+    request = CollectibleIntakeRequest.model_validate(payload)
+    result = await owner_collectibles._add_collectible(request, object(), SimpleNamespace(user_id=uuid4()),
+                                                       {"owner_id": uuid4(), "access_role": "OWNER"}, str(uuid4()))
+    assert result["inventory"]["inventory_code"] == "INV-LABEL"
+    body = saved["body"]
+    assert isinstance(body, ManualInventoryCreate) and body.identity_confirmed is False and body.store_price_minor is None
+    assert body.notes.startswith(note) and body.catalogue_id is None
+    if payload["category"] == "GRADED_CARD":
+        assert body.notes.endswith("Bought at an event") and body.certificate_number == "113437109"
+        validate_physical_state(product_type="CARD", condition=None, seal_status=None, grading_company=body.grading_company,
+                                grade=body.grade, certificate_number=body.certificate_number)

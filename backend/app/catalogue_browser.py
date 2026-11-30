@@ -37,6 +37,7 @@ from .book_artwork import book_cover_reference
 from .catalogue_set_artwork import resolve_set_artwork, artwork_coverage
 from .cardtrader_recognition import _cardtrader_image_url
 from .schemas import ManualCatalogueCreate, ManualInventoryCreate
+from .unlinked_items import UNLINKED_VARIANTS, UNLINKED_VARIANTS_SQL
 from .catalogue_display_prices import read_shared_prices, with_shared_price
 from .catalogue_price_history import add_reference_history
 from .reference_asking_display import add_asking_estimates
@@ -263,6 +264,7 @@ with reference_base as not materialized (
                and pr.system_code in ('MARVEL_COMICS','DC_COMICS','OTHER_COMICS','MANGA')))
    and (pr.release_date is null or pr.release_date<=current_date)
    and (coalesce(pr.system_code,'') not in ('SPORTS_CARDS','FIGURES') or pr.identity_status='VERIFIED')
+   and p.variant not in {UNLINKED_VARIANTS_SQL}
    and not exists(select 1 from exact_links l where l.catalogue_id=p.id)
 ), owned as (
  select i.catalogue_id,count(*)::int as quantity,sum(i.market_value_minor) as owned_value_minor,
@@ -434,6 +436,7 @@ with selected as materialized (
   left join tcg.catalogue_product_profiles pr on pr.catalogue_id=p.id
   where p.product_type='CARD'
     and (coalesce(pr.system_code,'') not in ('SPORTS_CARDS','FIGURES') or pr.identity_status='VERIFIED')
+    and p.variant not in """ + UNLINKED_VARIANTS_SQL + """
     and ($1::text='' or p.language=$1 or p.language is null)
     and (upper(btrim(p.card_number))=upper($2)
       or ($3::boolean and upper(btrim(p.card_number)) like upper($2)||'/%'))

@@ -961,6 +961,54 @@ async function matched(scanner, quantity = 1) {
     assert.match(f.scanner.details.textContent,/not configured/);assert.equal(f.calls.length,2);
     f.finish();checks++;
   }
+  // Plan 18 WP-C: a slab with no catalogue match can be added from its label.
+  // Every field is shown and required; nothing is guessed (the game is never
+  // inferred), and the slab goes through the hand-entered intake, not the
+  // catalogue-linked one.
+  for (const role of ['seller','founder']) {
+    const f=fixture(role,async url=>url.endsWith('/scan') ? {
+      provider_result:null,observation:{grader:'PSA',grade:'10',certificate_number:'113437109'},
+      normalized_provider:'PSA',normalized_certificate:'113437109',normalized_grade:'10',
+      catalogue_search_seed:'078',catalogue_label:{card_name:'Eevee',card_number:'078',set_name:'SV5a Crimson Haze',language:'Japanese'},
+      provider_error:'PROVIDER_NOT_CONFIGURED',conflicts:[]
+    } : url.includes('/collectibles/intake') ? {inventory:{inventory_code:'INV-SLAB'}} : {items:[]});
+    f.scanner.setMode('GRADED');await f.scanner.recognise('photo');const item=f.scanner.items[0];
+    assert.equal(f.scanner.ready(item),false);
+    f.scanner.openDetails(item);
+    const save=()=>f.scanner.details.querySelector('[data-details-save]');
+    const press=text=>[...f.scanner.details.querySelectorAll('button')].find(b=>b.textContent===text).click();
+    assert.ok(save().disabled);assert.match(f.scanner.details.textContent,/Not in the catalogue yet\?/);
+    press('Add from the slab label');
+    const field=label=>f.scanner.details.querySelector(`.dr-scan-unlisted [aria-label="${label}"]`);
+    assert.equal(field('Card name').value,'Eevee');assert.equal(field('Set').value,'SV5a Crimson Haze');
+    assert.equal(field('Card number').value,'078');assert.equal(field('Language').value,'Japanese');
+    assert.equal(field('Game').value,'','The game is never guessed');
+    assert.ok(save().disabled);assert.match(f.scanner.details.querySelector('.dr-scan-detail-message').textContent,/name, set, number, game and language/);
+    field('Game').value='Pokemon';field('Game').dispatchEvent(new f.w.Event('change'));
+    assert.equal(save().disabled,false);
+    field('Set').value='  ';field('Set').dispatchEvent(new f.w.Event('input'));assert.ok(save().disabled,'A blank set is refused');
+    field('Set').value='SV5a Crimson Haze';field('Set').dispatchEvent(new f.w.Event('input'));
+    await f.scanner.confirmDetails();
+    const saved=f.calls.find(call=>call.headers?.['Idempotency-Key']);
+    assert.equal(saved.url,role==='seller'?'/api/v1/owner/collectibles/intake':'/api/v1/inventory/collectibles/intake');
+    assert.deepEqual(JSON.parse(saved.body),{category:'GRADED_CARD',
+      new_catalogue:{product_type:'CARD',game:'Pokemon',name:'Eevee',set_name:'SV5a Crimson Haze',card_number:'078',language:'Japanese'},
+      grading_company:'PSA',grade:'10',certificate_number:'113437109',language:'Japanese'});
+    assert.equal(item.status,'added');assert.ok(!f.calls.some(c=>c.url.includes('graded')&&c.url.includes('intake')));
+    f.finish();checks++;
+  }
+  // Cancelling the label form goes back to choosing from the catalogue.
+  {
+    const f=fixture('seller',async url=>url.endsWith('/scan') ? {observation:{grader:'PSA',grade:'10',certificate_number:'113437109'},
+      normalized_provider:'PSA',normalized_certificate:'113437109',normalized_grade:'10',catalogue_label:{card_name:'Eevee'},conflicts:[]} : {items:[]});
+    f.scanner.setMode('GRADED');await f.scanner.recognise('photo');f.scanner.openDetails(f.scanner.items[0]);
+    const press=text=>[...f.scanner.details.querySelectorAll('button')].find(b=>b.textContent===text).click();
+    press('Add from the slab label');assert.ok(f.scanner.edit.unlisted);
+    press('Cancel · choose from the catalogue instead');assert.equal(f.scanner.edit.unlisted,null);
+    assert.ok(f.scanner.details.querySelector('[data-details-save]').disabled);
+    assert.equal(f.calls.filter(call=>call.headers?.['Idempotency-Key']).length,0);
+    f.finish();checks++;
+  }
   // An unknown company/ambiguous grade is not silently relabelled PSA/10.
   {
     const f=fixture('seller',async()=>({observation:{grader:'Unknown',grade:'10 or 9',card_name:'Unknown'},normalized_grade:null,conflicts:[]}));

@@ -130,7 +130,7 @@ def _dashboard_html() -> str:
         '<script src="/assets/dashboard-shell.js?v=orders-20261129" defer></script>',
         '<script src="/assets/seller-invites.js" defer></script>',
         '<script src="/assets/identity-review.js" defer></script>',
-        '<script src="/assets/scanner-flow.js?v=autofill-20261129" defer></script>',
+        '<script src="/assets/scanner-flow.js?v=slab-label-20261130" defer></script>',
         '<script src="/assets/recognition-scanner.js?v=shared-value-v1" defer></script>',
         '<script src="/assets/reference-library.js?v=2" defer></script>',
         '<script src="/assets/shopify-settings.js?v=comic-photo-20261101" defer></script>',
