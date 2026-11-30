@@ -74,6 +74,11 @@ def harness(monkeypatch):
         return {"status": "PUBLISHED_TO_POOL"}
 
     monkeypatch.setattr(sc, "user_connection", connection)
+    async def picture(connection, **kwargs):
+        state.setdefault("picture_calls", []).append(kwargs)
+        return {"state": "READY", "reason": None}
+
+    monkeypatch.setattr(sc, "ensure_stock_image", picture)
     monkeypatch.setattr(sc, "publish_inventory_to_shopify", publish)
     monkeypatch.setattr(sc, "request_shopify_sync", lambda request: None)
     monkeypatch.setattr(sc, "get_settings", lambda: state["settings"])
@@ -95,6 +100,8 @@ async def test_confirm_marks_identity_approves_and_publishes_as_the_admin(harnes
     assert harness["published"][0]["actor_user_id"] == ADMIN
     assert harness["published"][0]["owner_id"] == OWNER and harness["published"][0]["expected_version"] == 6
     assert harness["profiles"] == {"RAW_CARD"}
+    # The stock picture belongs to the seller's listing, prepared by the admin.
+    assert harness["picture_calls"] == [{"inventory_id": ITEM, "owner_id": OWNER, "user_id": ADMIN}]
 
 
 @pytest.mark.asyncio

@@ -145,7 +145,10 @@ def test_revoked_or_dead_source_never_satisfies_storefront() -> None:
         assert "inactive or revoked" in " ".join(result["blockers"])
 
 
-def test_high_value_raw_card_requires_exact_first_party_front_and_back() -> None:
+def test_high_value_raw_card_requires_exact_first_party_front_and_back(monkeypatch) -> None:
+    # The optional value rule: since the owner rule of 29 Nov 2026 a raw card lists
+    # with the stock picture whatever it is worth (tests/test_stock_listing_image.py).
+    monkeypatch.setenv("TCG_LISTING_STOCK_IMAGES_ONLY", "false")
     item = _item(store_price_minor=5_000)
     canonical = _asset()
     result = resolve_storefront_media(item, [canonical], threshold_minor=5_000)
@@ -239,7 +242,10 @@ def test_raw_scan_photo_is_fallback_when_official_printing_is_not_eligible() -> 
         assert result["selectedMedia"][0]["id"] == "owned-scan"
 
 
-def test_high_value_or_graded_items_keep_physical_media_requirement_even_with_official_art() -> None:
+def test_high_value_or_graded_items_keep_physical_media_requirement_even_with_official_art(monkeypatch) -> None:
+    # The optional value rule: since the owner rule of 29 Nov 2026 a raw card lists
+    # with the stock picture whatever it is worth (tests/test_stock_listing_image.py).
+    monkeypatch.setenv("TCG_LISTING_STOCK_IMAGES_ONLY", "false")
     physical_front = _asset(
         asset_id="real-front", scope="INVENTORY_ITEM", side="FRONT",
         rights_tier=FIRST_PARTY_CAPTURE, inventory_id="inventory-1",

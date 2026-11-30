@@ -42,6 +42,11 @@ def _int_value(value: object) -> int | None:
         return None
 
 
+def stock_images_only() -> bool:
+    import os
+    return os.getenv("TCG_LISTING_STOCK_IMAGES_ONLY", "true").strip().lower() != "false"
+
+
 def physical_photo_policy(
     item: Mapping[str, Any],
     *,
@@ -110,7 +115,12 @@ def physical_photo_policy(
         _int_value(item.get("recommended_retail_minor")),
     ]
     known_values = [value for value in values if value is not None]
-    if known_values and max(known_values) >= threshold_minor:
+    # Owner rule 29 Nov 2026: a raw card's listing always shows the stock
+    # picture, never the scan, whatever it is worth. Slabs, worn copies and
+    # unconfirmed cards keep their own-photo rule. Set
+    # TCG_LISTING_STOCK_IMAGES_ONLY=false to bring the value rule back.
+    if (known_values and max(known_values) >= threshold_minor
+            and (graded or not stock_images_only())):
         reasons.append(f"value at or above £{threshold_minor / 100:.2f}")
 
     condition = _text(item.get("condition"))

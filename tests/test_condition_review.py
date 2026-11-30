@@ -63,7 +63,10 @@ def ready_raw() -> dict:
     }
 
 
-def test_raw_card_only_requires_photo_backed_review_when_policy_requires_it() -> None:
+def test_raw_card_only_requires_photo_backed_review_when_policy_requires_it(monkeypatch) -> None:
+    # The optional value rule: since the owner rule of 29 Nov 2026 a raw card lists
+    # with the stock picture whatever it is worth (tests/test_stock_listing_image.py).
+    monkeypatch.setenv("TCG_LISTING_STOCK_IMAGES_ONLY", "false")
     assert _test_sync_missing(ready_raw()) == []
 
     low_value_unreviewed = {**ready_raw(), "condition_review_status": "NOT_REVIEWED"}

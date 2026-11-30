@@ -156,7 +156,10 @@ def test_raw_card_ebay_art_must_be_shopify_hosted_exact_and_rights_cleared():
         assert not blocked["complete"] and blocked["imageUrls"] == []
 
 
-def test_valuable_raw_card_still_needs_real_photos_on_ebay():
+def test_valuable_raw_card_still_needs_real_photos_on_ebay(monkeypatch):
+    # The optional value rule: since the owner rule of 29 Nov 2026 a raw card lists
+    # with the stock picture whatever it is worth (tests/test_stock_listing_image.py).
+    monkeypatch.setenv("TCG_LISTING_STOCK_IMAGES_ONLY", "false")
     blocked = resolve_media(owned_item(store_price_minor=8000), [_shopify_art()], channel="EBAY")
     assert not blocked["complete"] and blocked["imageUrls"] == []
 

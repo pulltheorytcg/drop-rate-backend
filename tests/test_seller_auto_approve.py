@@ -118,6 +118,18 @@ async def test_old_form_sells_a_sellers_card_through_the_one_tap_rules(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_old_form_sells_a_founders_own_card_the_same_way(monkeypatch):
+    # Third test, finding F2: "Request listing review" parked the founder's
+    # own card in INSPECTION where nobody could approve it.
+    item_id, request, user, old = _old_form(monkeypatch, "CARD")
+    sell = AsyncMock(return_value={"state": "LIVE", "item": {"status": "APPROVED"}})
+    monkeypatch.setattr(qs, "sell", sell)
+    payload = api.ListingRequest(version=4, store_price_minor=2000, condition="Near Mint")
+    result = await api.approval_request(item_id, payload, request, user, FOUNDER)
+    assert result["message"] == "On sale now." and sell.await_args.args[4] is FOUNDER and not old.called
+
+
+@pytest.mark.asyncio
 async def test_old_form_tells_the_seller_plainly_when_listing_is_queued(monkeypatch):
     item_id, request, user, _ = _old_form(monkeypatch, "CARD")
     monkeypatch.setattr(qs, "sell", AsyncMock(return_value={
@@ -138,9 +150,9 @@ async def test_old_form_turns_one_tap_blockers_into_a_plain_message(monkeypatch)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("access, product_type, exists", [
-    (FOUNDER, "CARD", True), (SELLER, "COMIC", True), (SELLER, "SEALED", True), (SELLER, "CARD", False),
+    (FOUNDER, "COMIC", True), (SELLER, "COMIC", True), (SELLER, "SEALED", True), (SELLER, "CARD", False),
 ])
-async def test_founders_other_item_types_and_unknown_items_keep_the_old_path(monkeypatch, access, product_type, exists):
+async def test_other_item_types_and_unknown_items_keep_the_old_path(monkeypatch, access, product_type, exists):
     item_id, request, user, old = _old_form(monkeypatch, product_type, exists)
     sell = AsyncMock()
     monkeypatch.setattr(qs, "sell", sell)

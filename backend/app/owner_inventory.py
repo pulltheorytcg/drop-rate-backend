@@ -490,8 +490,10 @@ async def approval_request(inventory_id: UUID, payload: ListingRequest, request:
     # Plan 18 WP-A: a seller's card is sold through the one-tap rules, however
     # it was started. The old path set INSPECTION with no marker, which no
     # founder screen listed, so the "request" went nowhere (owner's 29 Nov
-    # test). Founders and non-card items keep the listing-preparation path.
-    if not is_founder(access):
+    # test). The third test showed the same dead end for a founder's own card
+    # (finding F2), so founders' cards use the one-tap rules too. Non-card
+    # items keep the listing-preparation path.
+    if True:  # all owner types
         async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
             row = await connection.fetchrow(
                 "select * from tcg.inventory_items where id=$1 and owner_id=$2", inventory_id, access["owner_id"])

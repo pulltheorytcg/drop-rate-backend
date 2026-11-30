@@ -34,6 +34,8 @@ def harness(monkeypatch):
         "run": {"decision": "EXACT_CANDIDATE", "top_catalogue_id": CAT, "risk_flags": []},
         "feedback": {"outcome": "CONFIRMED_TOP", "selected_catalogue_id": CAT},
         "locations": [],  # founder's active locations
+        "usual": None,  # where most of the founder's stock for sale is kept
+        "picture": {"state": "READY", "reason": None}, "picture_calls": [],
         "dispatch": None,
         "update": None,
         "published": [],
@@ -78,6 +80,9 @@ def harness(monkeypatch):
                 assert args == (OWNER, qs.SELLER_DISPATCH_CODE)
                 state["dispatch"] = uuid4()
                 return state["dispatch"]
+            if "group by i.storage_location_id" in sql:
+                assert args == (OWNER,)
+                return state["usual"]
             if "exists(select 1 from tcg.storage_locations where id=$1" in sql:
                 return args[0] in state["locations"] and args[1] == OWNER
             if "from tcg.shopify_shipping_profiles" in sql:
@@ -122,6 +127,11 @@ def harness(monkeypatch):
         return {"status": "PUBLISHED"}
 
     monkeypatch.setattr(qs, "user_connection", connection)
+    async def picture(connection, **kwargs):
+        state["picture_calls"].append(kwargs)
+        return state["picture"]
+
+    monkeypatch.setattr(qs, "ensure_stock_image", picture)
     monkeypatch.setattr(qs, "publish_inventory_to_shopify", publish)
     monkeypatch.setattr(qs, "request_shopify_sync", lambda request: None)
     monkeypatch.setattr(qs, "get_settings", lambda: state["settings"])
@@ -181,7 +191,7 @@ async def test_founder_confirmation_goes_live_with_their_only_location(harness):
 
 
 @pytest.mark.asyncio
-async def test_founder_with_several_locations_must_choose(harness):
+async def test_founder_with_several_locations_and_no_stock_for_sale_must_choose(harness):
     harness["locations"] = [LOC, uuid4()]
     with pytest.raises(HTTPException) as exc:
         await _sell(FOUNDER)
@@ -237,7 +247,7 @@ async def test_publisher_blockers_come_back_as_plain_reasons(harness):
     harness["publish_error"] = HTTPException(422, {"message": "not eligible", "missing": ["FRONT/BACK photos"]})
     result = await _sell(SELLER)
     assert result["state"] == "QUEUED"
-    assert any("front and back photos" in reason for reason in result["reasons"])
+    assert any("front and back photos" in reason and "£50" not in reason for reason in result["reasons"])
 
 
 @pytest.mark.asyncio
@@ -456,3 +466,37 @@ async def test_auto_founder_with_no_condition_is_not_defaulted(auto):
     with pytest.raises(HTTPException) as error:
         await _sell(FOUNDER)
     assert error.value.status_code == 422
+
+
+# --- plan 18 third test: stock picture (F1) and the founder's place (F2) ------
+
+@pytest.mark.asyncio
+async def test_stock_picture_is_prepared_before_the_listing_is_published(harness):
+    result = await _sell(SELLER)
+    assert result["state"] == "LIVE"
+    assert harness["picture_calls"] == [{"inventory_id": ITEM, "owner_id": OWNER, "user_id": USER}]
+
+
+@pytest.mark.asyncio
+async def test_missing_stock_picture_is_the_reason_given_not_a_photo_request(harness):
+    harness["picture"] = {"state": "NONE", "reason": "There is no stock picture for this exact printing yet."}
+    harness["publish_error"] = HTTPException(422, {"message": "not eligible", "missing": ["canonical front image"]})
+    result = await _sell(SELLER)
+    assert result["state"] == "QUEUED"
+    assert result["reasons"] == ["There is no stock picture for this exact printing yet."]
+    assert harness["update"]["status"] == "APPROVED"
+
+
+@pytest.mark.asyncio
+async def test_no_picture_work_when_shopify_listing_is_switched_off_or_card_waits(harness):
+    harness["settings"] = _settings(False)
+    await _sell(SELLER)
+    assert harness["picture_calls"] == []
+
+
+@pytest.mark.asyncio
+async def test_founder_with_several_locations_uses_the_usual_one_without_asking(harness):
+    other = uuid4()
+    harness["locations"], harness["usual"] = [other, LOC], LOC
+    result = await _sell(FOUNDER)
+    assert result["state"] == "LIVE" and harness["update"]["location"] == LOC

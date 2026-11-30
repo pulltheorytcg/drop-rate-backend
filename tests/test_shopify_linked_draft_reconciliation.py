@@ -136,7 +136,10 @@ def test_graded_card_stays_blocked_without_slab_verification():
     assert "graded slab verification" in missing
 
 
-def test_high_value_raw_card_requires_photo_backed_condition_verification():
+def test_high_value_raw_card_requires_photo_backed_condition_verification(monkeypatch):
+    # The optional value rule: since the owner rule of 29 Nov 2026 a raw card lists
+    # with the stock picture whatever it is worth (tests/test_stock_listing_image.py).
+    monkeypatch.setenv("TCG_LISTING_STOCK_IMAGES_ONLY", "false")
     missing = _test_sync_missing(
         _launch_item(
             store_price_minor=6000,
