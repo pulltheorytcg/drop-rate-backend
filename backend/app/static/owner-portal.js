@@ -416,6 +416,8 @@ function renderInventoryRows(items) {
     }
     if((item.grouped_quantity||1)>1 && item.group_valued_count>0 && item.group_valued_count<item.grouped_quantity)
       {const coverage=document.createElement("small");coverage.className="owner-list-value-coverage";coverage.textContent=item.group_valued_count+"/"+item.grouped_quantity+" copies valued";marketCell.append(coverage);}
+    const gradingMarker=window.DropRateGrading?.marker(item.grading_check);
+    if(gradingMarker)marketCell.append(gradingMarker);
     const storeCell = document.createElement("td");storeCell.className="owner-collection-price-cell";storeCell.dataset.label="Selling price";
     storeCell.textContent = sellingPriceText(item);
     storeCell.classList.toggle("is-personal",!sellingCopies(item).length);
@@ -523,6 +525,10 @@ function renderInventoryCards(items) {
         note.className="owner-card-value-coverage";
         note.textContent=item.group_valued_count+"/"+item.grouped_quantity+" copies valued";
         box.append(note);
+      }
+      if(labelText==="Market value"){
+        const gradingMarker=window.DropRateGrading?.marker(item.grading_check);
+        if(gradingMarker)box.append(gradingMarker);
       }
       prices.append(box);
     }
