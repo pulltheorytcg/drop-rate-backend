@@ -37,7 +37,7 @@ def test_owner_insights_are_owner_scoped_and_use_real_pricing_history() -> None:
     block = _route(source, '@router.get("/insights")', '@router.get("/channels")')
 
     assert 'owner_id = access["owner_id"]' in block
-    assert 'reference_portfolio(connection, [owner_id])' in block
+    assert 'shared_owner_portfolio(connection, owner_id, user.user_id)' in block
     assert 'shared_weekly_movers(connection, shared)' in block
     assert 'movers = movement["movers"][:6]' in block
     assert '"weekly_movers_summary": movement["summary"]' in block
