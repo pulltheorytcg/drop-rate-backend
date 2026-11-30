@@ -34,10 +34,11 @@ def make_frame(path: Path, card: tuple[int, int, int] | None = None, shade: int 
     im.save(path, quality=92)
 
 
-def write_sequence(folder: Path, plan: list[tuple], step_ms: int = 400, start_number: int = 1) -> list[str]:
+def write_sequence(folder: Path, plan: list[tuple], step_ms: int = 400, start_number: int = 1,
+                   start_ms: int = 0) -> list[str]:
     """plan: list of (count, card_colour_or_None[, offset]). Returns file names in order."""
     folder.mkdir(parents=True, exist_ok=True)
-    names, n, t = [], start_number, 0
+    names, n, t = [], start_number, start_ms
     for item in plan:
         count, card = item[0], item[1]
         offset = item[2] if len(item) > 2 else 0

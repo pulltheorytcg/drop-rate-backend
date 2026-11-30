@@ -19,7 +19,7 @@ repo root are a second guard. **Never commit or upload anything from that folder
 |---|---|
 | `capture/frame_receiver.py`, `capture/capture_snippet.js` | The 30 Nov 2026 capture method. Capturing needs a fresh yes from the owner for that session (plan 21 0.4). |
 | `capture/sheet.py` | Contact sheet of evenly spaced frames from one folder. |
-| `bench/extract_appearances.py` | Proposes "a card is being shown" spans per folder: `spans/<folder>.csv`. |
+| `bench/extract_appearances.py` | Proposes "a card is being shown" spans per folder: `spans/<folder>.csv`. Hand-made spans for showings it misses go in `spans/<folder>.manual.csv` (`first_frame,last_frame,note`) and are merged in on every run. |
 | `bench/span_sheet.py` | Review sheets: one tile per span, a timeline, or a zoom into one span. |
 | `bench/build_card_export.py` | Assembles the local card list for the search box from one read-only export (the SQL is in its docstring). |
 | `bench/label_server.py` + `bench/label.html` | Local labelling page on 127.0.0.1 only; saves to `labels/<folder>.jsonl`. |
@@ -40,8 +40,8 @@ $py = "C:\Users\daiya\Documents\Drop Rate\drop-rate-backend\.venv\Scripts\python
 
 ## Splits and the final score
 
-Tuning: `s1`, `s2`, `s5` and the first half (by time) of `s4`. Held back: `s3`, `trial`, the second
-half of `s4`, and any later footage. `score.py --split heldout` refuses to run without `--final`,
+Tuning: `s1`, `s2`, `s5`, `s7`, `s8`, `s10`, `s11` and the first half (by time) of `s4`. Held back:
+`s3`, `trial`, `s6`, `s9`, the second half of `s4`, and any later footage not yet assigned (daily `d<date>-…` folders included). `s6` is held back rather than `s11` because `s11` is a collector showcase, not an auction. `score.py --split heldout` refuses to run without `--final`,
 and every final run is written to `runs/` in the private folder and never overwritten. A tuning
 run never feeds the engine a held-back frame.
 

@@ -13,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import FOLDERS, SHOWN, TAGS, bench_root, latest_labels, private_dir, read_jsonl, read_spans  # noqa: E402
+from common import SHOWN, all_folders, TAGS, bench_root, latest_labels, private_dir, read_jsonl, read_spans  # noqa: E402
 
 
 def fmt(ms: int) -> str:
@@ -23,7 +23,7 @@ def fmt(ms: int) -> str:
 
 def load(root: Path):
     rows = []
-    for folder in FOLDERS:
+    for folder in all_folders(root):
         span_path = root / "spans" / f"{folder}.csv"
         if not span_path.exists():
             continue
@@ -68,18 +68,26 @@ def tables(rows) -> str:
     return "\n".join(out)
 
 
-def confirm_list(rows, limit: int) -> list[dict]:
-    items = []
+def confirm_list(rows, limit: int) -> tuple[list[dict], int]:
+    """needs_owner spans grouped by question within a folder: one answer settles a whole group.
+
+    Returns (at most `limit` groups, largest and clearest first then in folder order, number left out)."""
+    groups: dict[tuple[str, str], dict] = {}
     for n, sp, lab in rows:
         if not lab or not lab.get("needs_owner"):
             continue
-        large = "small" not in (lab.get("tags") or []) and "partial" not in (lab.get("tags") or [])
-        items.append({"n": n, "span": sp, "label": lab,
-                      "rank": (not lab.get("same_as_previous"), large, sp["end_ms"] - sp["start_ms"])})
-    items.sort(key=lambda i: i["rank"], reverse=True)
-    picked = items[:limit]
-    picked.sort(key=lambda i: (FOLDERS.index(i["span"]["folder"]), i["n"]))
-    return picked
+        key = (sp["folder"], lab.get("owner_question") or "")
+        g = groups.setdefault(key, {"folder": sp["folder"], "question": key[1], "spans": [], "label": lab,
+                                    "first_n": n, "large": False, "held_ms": 0})
+        g["spans"].append((n, sp))
+        tags = lab.get("tags") or []
+        g["large"] = g["large"] or ("small" not in tags and "partial" not in tags)
+        g["held_ms"] += sp["end_ms"] - sp["start_ms"]
+    ranked = sorted(groups.values(), key=lambda g: (g["large"], g["held_ms"]), reverse=True)
+    picked = ranked[:limit]
+    order = {f: k for k, f in enumerate(dict.fromkeys(g["folder"] for g in groups.values()))}
+    picked.sort(key=lambda g: (order[g["folder"]], g["first_n"]))
+    return picked, len(ranked) - len(picked)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -93,20 +101,24 @@ def main(argv: list[str] | None = None) -> int:
     rows = load(root)
     text = tables(rows)
     print(text)
-    picked = confirm_list(rows, args.max)
-    lines = ["# Spans for the owner to confirm", "",
+    picked, left_out = confirm_list(rows, args.max)
+    lines = ["# Questions for the owner", "",
              "Open the labelling page (`label_server.py`, then http://localhost:8766/), choose the folder, set "
-             "\"Needs the owner\", and answer each question. Saving replaces the first-pass label; the old one "
-             "stays on record.", "",
-             "| # | folder | span | time | question | first-pass note |", "|---|---|---|---|---|---|"]
-    for k, i in enumerate(picked, 1):
-        sp, lab = i["span"], i["label"]
-        lines.append(f"| {k} | {sp['folder']} | #{i['n']} ({sp['span_id'].split(':')[1]}) | "
-                     f"{fmt(sp['start_ms'])}–{fmt(sp['end_ms'])} | {lab['owner_question']} | "
-                     f"{(lab.get('note') or '').replace('|', '/')[:160]} |")
+             "\"Needs the owner\", and answer each question. One answer settles every span in its row; save it on "
+             "each of those spans. Saving replaces the first-pass label; the old one stays on record.", "",
+             "| # | folder | spans | time | question | first-pass note |", "|---|---|---|---|---|---|"]
+    for k, g in enumerate(picked, 1):
+        spans = ", ".join(f"#{n}" for n, _ in g["spans"])
+        sp0 = g["spans"][0][1]
+        lines.append(f"| {k} | {g['folder']} | {spans} | {fmt(sp0['start_ms'])} | {g['question']} | "
+                     f"{(g['label'].get('note') or '').replace('|', '/')[:160]} |")
+    if left_out:
+        lines += ["", f"{left_out} more question(s) left out to keep this list short; they show in the page."]
     target = private_dir("labels", root=root) / "owner_confirm_list.md"
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"\nOwner confirm list: {len(picked)} span(s) -> {target}")
+    n_spans = sum(len(g["spans"]) for g in picked)
+    print(f"\nOwner confirm list: {len(picked)} question(s) covering {n_spans} span(s)"
+          f"{f', {left_out} left out' if left_out else ''} -> {target}")
     return 0
 
 

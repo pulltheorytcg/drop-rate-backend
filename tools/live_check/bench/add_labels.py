@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import FOLDERS, bench_root, private_dir, read_spans  # noqa: E402
+from common import all_folders, bench_root, private_dir, read_spans  # noqa: E402
 from labels import LabelError, append, validate  # noqa: E402
 
 
@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     root = (args.bench or bench_root()).resolve()
     cards = load_export(root)
     spans = {}
-    for f in FOLDERS:
+    for f in all_folders(root):
         p = root / "spans" / f"{f}.csv"
         if p.exists():
             spans.update({s["span_id"]: s for s in read_spans(p)})

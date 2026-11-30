@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (  # noqa: E402
-    FOLDERS, FRAME_RE, SHOWN, TAGS, bench_root, latest_labels, list_frames, private_dir,
+    FRAME_RE, SHOWN, TAGS, all_folders, bench_root, latest_labels, list_frames, private_dir,
     read_jsonl, read_spans,
 )
 from labels import LabelError, append, validate  # noqa: E402
@@ -75,7 +75,8 @@ class State:
         self.who = who
         self.labels_dir = private_dir("labels", root=root)
         self.catalogue = Catalogue(root / "reference_cards_export.csv")
-        self.frames = {f: list_frames(root / f) for f in FOLDERS if (root / f).is_dir()}
+        self.folders = all_folders(root)
+        self.frames = {f: list_frames(root / f) for f in self.folders if (root / f).is_dir()}
 
     def spans(self, folder: str) -> list[dict]:
         path = self.root / "spans" / f"{folder}.csv"
@@ -115,7 +116,7 @@ def make_handler(state: State):
                 return self._send(200, (HERE / "label.html").read_bytes(), "text/html; charset=utf-8")
             if url.path == "/api/meta":
                 folders = []
-                for f in FOLDERS:
+                for f in state.folders:
                     spans, labels = state.spans(f), state.labels(f)
                     folders.append({"folder": f, "spans": len(spans), "labelled": len(labels),
                                     "needs_owner": sum(1 for l in labels.values() if l.get("needs_owner"))})
@@ -123,7 +124,7 @@ def make_handler(state: State):
                                         "cards": len(state.catalogue.rows)})
             if url.path == "/api/spans":
                 folder = q.get("folder", "")
-                if folder not in FOLDERS:
+                if folder not in state.folders:
                     return self._json(404, {"error": "unknown folder"})
                 labels = state.labels(folder)
                 frames = state.frames.get(folder, [])
@@ -139,7 +140,7 @@ def make_handler(state: State):
                 return self._json(200, state.catalogue.by_key.get(q.get("key", "")))
             if url.path.startswith("/frame/"):
                 parts = [unquote(p) for p in url.path.split("/")[2:]]
-                if len(parts) != 2 or parts[0] not in FOLDERS or not FRAME_RE.match(parts[1]):
+                if len(parts) != 2 or parts[0] not in state.folders or not FRAME_RE.match(parts[1]):
                     return self._json(404, {"error": "not found"})
                 path = state.root / parts[0] / parts[1]
                 if not path.is_file():
@@ -171,7 +172,7 @@ def make_handler(state: State):
             try:
                 body = json.loads(self.rfile.read(length))
                 folder = body.get("folder")
-                if folder not in FOLDERS:
+                if folder not in state.folders:
                     raise LabelError("unknown folder")
                 span = next((s for s in state.spans(folder) if s["span_id"] == body.get("span_id")), None)
                 if span is None:

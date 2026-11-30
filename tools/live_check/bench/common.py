@@ -15,7 +15,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from paths import bench_root, private_dir  # noqa: E402,F401
 
-# The six capture folders of 30 Nov 2026, in the order the plans list them.
+# The capture folders of 30 Nov 2026, in the order the plans list them
+# (trial and s1-s5 about 17:20-18:35 UK; s6-s11 about 19:50-20:46 UK).
 FOLDERS = (
     "trial-uk-singles-20261130",
     "s1-pokemon-singles-pokepharoh",
@@ -23,12 +24,23 @@ FOLDERS = (
     "s3-pokemon-japanese-tcgjoejapan",
     "s4-onepiece-singles-aartoo",
     "s5-pokemon-vintage",
+    "s6-onepiece-singles-jamieb",
+    "s7-onepiece-singles-resolvetcg",
+    "s8-pokemon-slabs-primeslabs",
+    "s9-pokemon-fast-singles-kays",
+    "s10-pokemon-singles-nade",
+    "s11-onepiece-singles-mappychappy",
 )
 
-# Plan 21b section 6.1 step 3. Tuning: s1, s2, s5 and the first half of s4.
-# Held back (never looked at while tuning): s3, trial, second half of s4.
-TUNING_FOLDERS = {"s1-pokemon-singles-pokepharoh", "s2-pokemon-slabs-randhits", "s5-pokemon-vintage"}
-HELDOUT_FOLDERS = {"s3-pokemon-japanese-tcgjoejapan", "trial-uk-singles-20261130"}
+# Plan 21b section 6.1 step 3. Tuning: s1, s2, s5, s7, s8, s10, s11 and the first half of s4.
+# Held back (never looked at while tuning): s3, trial, s6, s9, second half of s4.
+# s6 rather than s11 is held back: s11 is a collector showcase, not an auction, and the final
+# score should be measured on real auctions (decided 30 Nov when labelling showed it).
+TUNING_FOLDERS = {"s1-pokemon-singles-pokepharoh", "s2-pokemon-slabs-randhits", "s5-pokemon-vintage",
+                  "s7-onepiece-singles-resolvetcg", "s11-onepiece-singles-mappychappy",
+                  "s8-pokemon-slabs-primeslabs", "s10-pokemon-singles-nade"}
+HELDOUT_FOLDERS = {"s3-pokemon-japanese-tcgjoejapan", "trial-uk-singles-20261130",
+                   "s6-onepiece-singles-jamieb", "s9-pokemon-fast-singles-kays"}
 SPLIT_FOLDER = "s4-onepiece-singles-aartoo"  # first half tuning, second half held back
 
 # What is shown (21b 6.1 step 2) and the tag list.
@@ -37,9 +49,19 @@ TAGS = ("sleeve", "toploader", "sticker", "marker", "glare", "blur", "partial", 
         "on_stand", "japanese", "chinese")
 GAME_BY_FOLDER = {
     "s4-onepiece-singles-aartoo": "ONE_PIECE",
+    "s6-onepiece-singles-jamieb": "ONE_PIECE",
+    "s7-onepiece-singles-resolvetcg": "ONE_PIECE",
+    "s11-onepiece-singles-mappychappy": "ONE_PIECE",
 }
 
 FRAME_RE = re.compile(r"^f(\d+)_(\d+)\.jpg$", re.IGNORECASE)
+
+# Daily capture folders (from 1 Dec 2026, capture_snippet_v2.js) are named d<YYYYMMDD>-<name> and
+# save a picture only when it changed (or every 3 s). In them a gap between pictures means
+# "the picture did not change": each picture lasts until the next one, at most MAX_HOLD_MS.
+# Any folder can also opt in with an empty file named CHANGED_ONLY.
+DAILY_RE = re.compile(r"^d\d{8}-[A-Za-z0-9_-]+$")
+MAX_HOLD_MS = 3500
 THUMB_SIZE = (32, 57)  # 21b 6.1 step 1: 32x57 grey thumbnail (portrait 9:16)
 
 
@@ -62,6 +84,26 @@ def list_frames(folder: Path) -> list[Frame]:
             found.append((int(m.group(2)), int(m.group(1)), path))
     found.sort()
     return [Frame(i, n, ms, p) for i, (ms, n, p) in enumerate(found)]
+
+
+def all_folders(root: Path) -> tuple[str, ...]:
+    """The fixed capture folders plus any daily-capture folders found in the benchmark folder."""
+    root = Path(root)
+    daily = sorted(p.name for p in root.iterdir() if p.is_dir() and DAILY_RE.match(p.name)) if root.is_dir() else []
+    return FOLDERS + tuple(d for d in daily if d not in FOLDERS)
+
+
+def is_changed_only(folder: str, root: Path | None = None) -> bool:
+    if DAILY_RE.match(folder):
+        return True
+    return root is not None and (Path(root) / folder / "CHANGED_ONLY").exists()
+
+
+def hold_end(frames: list[Frame], i: int, changed_only: bool) -> int:
+    """Until when picture i is what the screen shows. Evenly spaced capture: its own time."""
+    if not changed_only or i + 1 >= len(frames):
+        return frames[i].ms
+    return min(frames[i + 1].ms - 1, frames[i].ms + MAX_HOLD_MS)
 
 
 def frame_name(number: int, ms: int) -> str:
@@ -102,7 +144,7 @@ def span_id(folder: str, first_frame: int) -> str:
 
 
 SPAN_FIELDS = ["span_id", "folder", "first_frame", "last_frame", "start_ms", "end_ms",
-               "frames", "split"]
+               "frames", "split", "source"]
 
 
 def read_spans(path: Path) -> list[dict]:

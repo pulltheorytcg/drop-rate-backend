@@ -116,6 +116,42 @@ def test_split_rules():
     assert common.split_of("trial-uk-singles-20261130", 0, None) == "heldout"
     assert common.split_of("s4-onepiece-singles-aartoo", 100, 200) == "tuning"
     assert common.split_of("s4-onepiece-singles-aartoo", 200, 200) == "heldout"
+    assert common.split_of("s6-onepiece-singles-jamieb", 0, None) == "heldout"
+    assert common.split_of("s8-pokemon-slabs-primeslabs", 0, None) == "tuning"
+    assert common.split_of("s9-pokemon-fast-singles-kays", 0, None) == "heldout"
+    assert common.split_of("s11-onepiece-singles-mappychappy", 0, None) == "tuning"
     assert common.split_of("phone-clips-later", 0, None) == "heldout"
+    assert common.TUNING_FOLDERS.isdisjoint(common.HELDOUT_FOLDERS)
+    assert set(common.FOLDERS) == common.TUNING_FOLDERS | common.HELDOUT_FOLDERS | {common.SPLIT_FOLDER}
     with pytest.raises(ValueError):
         common.split_of("s4-onepiece-singles-aartoo", 0, None)
+
+
+def test_hand_made_span_is_merged_and_marked(bench):
+    folder = "s5-pokemon-vintage"
+    # frames 31-32: a card flashed past after the planned footage, too short to be proposed
+    write_sequence(bench / folder, [(2, (250, 250, 250), 20)], start_number=31, start_ms=12000)
+    (bench / "spans").mkdir(parents=True, exist_ok=True)
+    (bench / "spans" / f"{folder}.manual.csv").write_text("first_frame,last_frame,note\n31,32,flash\n", encoding="utf-8")
+    assert ex.main([folder, "--bench", str(bench)]) == 0
+    rows = common.read_spans(bench / "spans" / f"{folder}.csv")
+    manual = [r for r in rows if r["source"] == "manual"]
+    assert [(r["first_frame"], r["last_frame"]) for r in manual] == [(31, 32)]
+    assert all(r["source"] == "proposed" for r in rows if r not in manual)
+
+
+def test_hand_made_span_overlapping_a_proposed_one_is_refused(bench):
+    folder = "s5-pokemon-vintage"
+    (bench / "spans").mkdir(parents=True, exist_ok=True)
+    (bench / "spans" / f"{folder}.manual.csv").write_text("first_frame,last_frame,note\n8,10,x\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        ex.main([folder, "--bench", str(bench)])
+
+
+@pytest.mark.parametrize("line", ["999,1000,x", "10,8,x"])
+def test_bad_hand_made_span_is_refused(bench, line):
+    folder = "s5-pokemon-vintage"
+    (bench / "spans").mkdir(parents=True, exist_ok=True)
+    (bench / "spans" / f"{folder}.manual.csv").write_text("first_frame,last_frame,note\n" + line + "\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        ex.main([folder, "--bench", str(bench)])

@@ -38,7 +38,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (  # noqa: E402
-    FOLDERS, GAME_BY_FOLDER, SPLIT_FOLDER, TAGS, bench_root, latest_labels, list_frames, private_dir,
+    GAME_BY_FOLDER, SPLIT_FOLDER, TAGS, all_folders, bench_root, hold_end, is_changed_only, latest_labels,
+    list_frames, private_dir,
     read_jsonl, read_spans, split_of,
 )
 
@@ -173,19 +174,46 @@ def load_engine(spec: str):
     return engine
 
 
-def replay(engine, frames, t_from: int, t_to: int) -> tuple[list[dict], list[float]]:
-    """Feed frames with t_from <= ms < t_to, at most 4 a second. Returns (answers, work_ms list)."""
+def looks(frames, t_from: int, t_to: int, changed_only: bool = False):
+    """(frame, t_ms) pairs the device would look at, at most 4 a second.
+
+    Evenly spaced capture: each frame at its own time, skipping any within 250 ms of the last look.
+    Changed-only capture: a 250 ms clock; each look sees the latest picture while it still holds
+    (common.hold_end), so a card held still for 3 s gives about 12 looks of one picture."""
+    if not changed_only:
+        last = None
+        for fr in frames:
+            if fr.ms < t_from or fr.ms >= t_to:
+                continue
+            if last is not None and fr.ms - last < LOOK_EVERY_MS:
+                continue
+            last = fr.ms
+            yield fr, fr.ms
+        return
+    inside = [k for k, fr in enumerate(frames) if t_from <= fr.ms < t_to]
+    if not inside:
+        return
+    i, t = 0, frames[inside[0]].ms
+    while t < t_to:
+        while i + 1 < len(inside) and frames[inside[i + 1]].ms <= t:
+            i += 1
+        k = inside[i]
+        if t <= hold_end(frames, k, True):
+            yield frames[k], t
+            t += LOOK_EVERY_MS
+        elif i + 1 < len(inside):  # nothing is known until the next picture arrives
+            t = frames[inside[i + 1]].ms
+        else:
+            break
+
+
+def replay(engine, frames, t_from: int, t_to: int, changed_only: bool = False) -> tuple[list[dict], list[float]]:
+    """Feed the looks in [t_from, t_to) to the engine. Returns (answers, work_ms list)."""
     engine.reset()
     answers, work = [], []
-    last = None
-    for fr in frames:
-        if fr.ms < t_from or fr.ms >= t_to:
-            continue
-        if last is not None and fr.ms - last < LOOK_EVERY_MS:
-            continue
-        last = fr.ms
+    for fr, t_ms in looks(frames, t_from, t_to, changed_only):
         t0 = time.perf_counter()
-        ans = engine.look(fr.path, fr.ms)
+        ans = engine.look(fr.path, t_ms)
         measured = (time.perf_counter() - t0) * 1000
         if ans is None:
             continue
@@ -194,7 +222,7 @@ def replay(engine, frames, t_from: int, t_to: int) -> tuple[list[dict], list[flo
             raise SystemExit(f"engine answered an unknown decision {decision!r}")
         w = float(ans.get("server_ms", measured))
         work.append(w)
-        answers.append({"t_ms": fr.ms, "decision": decision, "ref_keys": list(ans.get("ref_keys") or []),
+        answers.append({"t_ms": t_ms, "decision": decision, "ref_keys": list(ans.get("ref_keys") or []),
                         "group": list(ans.get("group") or []), "work_ms": w})
     return answers, work
 
@@ -312,7 +340,7 @@ def score(root: Path, engine, split: str) -> tuple[list[dict], list[float], int,
     labels_dir = root / "labels"
     results, work_all, unlabelled = [], [], 0
     inputs = {}
-    for folder in FOLDERS:
+    for folder in all_folders(root):
         span_path = root / "spans" / f"{folder}.csv"
         if not span_path.exists():
             continue
@@ -332,7 +360,7 @@ def score(root: Path, engine, split: str) -> tuple[list[dict], list[float], int,
         t_from, t_to = frames[0].ms, frames[-1].ms + 1
         if folder == SPLIT_FOLDER:
             t_from, t_to = (t_from, mid) if split == "tuning" else (mid, t_to)
-        answers, work = replay(engine, frames, t_from, t_to)
+        answers, work = replay(engine, frames, t_from, t_to, is_changed_only(folder, root))
         work_all += work
         for app in apps:
             window = [a for a in answers if app["start_ms"] <= a["t_ms"] <= app["end_ms"]]
