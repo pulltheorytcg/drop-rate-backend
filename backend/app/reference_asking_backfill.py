@@ -132,6 +132,13 @@ CANDIDATES_SQL = SELECT_COLUMNS + from_sql(CANDIDATE_ASKING_SETS_SQL) + f"""wher
    where (r.provider,r.system_code,r.language,r.provider_id)=
          (target_key->>0,target_key->>1,target_key->>2,target_key->>3)))
  order by r.provider,r.system_code,r.language,r.provider_id limit $5"""
+# Plan CANDIDATES_SQL with its real values every time. Once a prepared
+# statement falls back to a generic plan the planner cannot see the run's
+# own keys ($9), so it walks every set instead of looking up the 25 cards:
+# live on 1 Dec 2026, 1.1 s on a quiet database against 0.2 s with the
+# values known, and past the 15 s limit while other jobs ran (19 of 98
+# scheduled runs failed before any eBay call that day).
+CUSTOM_PLAN_SQL = "set local plan_cache_mode = force_custom_plan"
 CURRENT_SQL = SELECT_COLUMNS + from_sql(CURRENT_ASKING_SETS_SQL) + """where (r.provider,r.system_code,r.language,r.provider_id)=($1,$2,$3,$4)
  for update of r"""
 SNAPSHOT_COLUMNS = ("provider", "system_code", "language", "provider_id", "snapshot_id", "reference_identity",
@@ -575,6 +582,7 @@ class SqlBackfillStore:
 
     async def candidates(self, cursor, scope, limit=100):
         async with self.transaction(readonly=True):
+            await self.connection.execute(CUSTOM_PLAN_SQL)
             rows = await self.connection.fetch(CANDIDATES_SQL, *validated_cursor(cursor), limit,
                                                 scope.get("system_code"), scope.get("language"),
                                                 scope.get("include_priced", False), scope.get("reference_keys"))
