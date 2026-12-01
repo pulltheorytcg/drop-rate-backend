@@ -229,13 +229,22 @@ def test_probe_passes_and_leaves_nothing_behind(stores):
     assert ok and receipt["probe"]["all_passed"]
     assert set(receipt["probe"]["checks"]) == {
         "missing_object_is_not_found", "put_with_app_headers", "read_back_sha256",
-        "list_prefix_and_start_after", "signed_link_download", "conditional_put_if_none_match"}
+        "list_prefix_and_start_after", "signed_link_download"}
+    assert receipt["probe"]["info"] == {"conditional_put_if_none_match": "ENFORCED"}
     assert stores[1].objects == {}
+
+
+def test_unenforced_if_none_match_is_reported_but_does_not_block(stores):
+    # What the real Supabase probe found on 1 Dec 2026: the guard is ignored.
+    stores[1].enforce_if_none_match = False
+    receipt, ok = tool.run(["probe", "copy", "verify"], migration(stores))
+    assert ok
+    assert receipt["probe"]["info"] == {"conditional_put_if_none_match": "NOT_ENFORCED"}
+    assert not any("plan22-probe" in k for k in stores[1].objects)
 
 
 @pytest.mark.parametrize("breakage,check", [
     ("missing_code", "missing_object_is_not_found"),
-    ("if_none_match", "conditional_put_if_none_match"),
     ("signed_bytes", "signed_link_download"),
 ])
 def test_failed_probe_blocks_the_copy(stores, breakage, check):
@@ -243,8 +252,6 @@ def test_failed_probe_blocks_the_copy(stores, breakage, check):
     kwargs = {}
     if breakage == "missing_code":
         target.missing_code = ("AccessDenied", 403)
-    elif breakage == "if_none_match":
-        target.enforce_if_none_match = False
     else:
         kwargs["fetch"] = lambda url: b"something else"
     receipt, ok = tool.run(["probe", "copy", "verify"], migration(stores, **kwargs))

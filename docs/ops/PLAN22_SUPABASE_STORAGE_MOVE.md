@@ -36,9 +36,12 @@ verify the copies with counts and checksums, then switch reads with a rollback.
   - put with app headers;
   - read-back;
   - list with prefix and `StartAfter`;
-  - signed-link download;
-  - `IfNoneMatch` conditional put.
+  - signed-link download.
 - If the probe fails, no copy is attempted.
+- The probe also reports, for information only, whether `IfNoneMatch` is enforced.
+  - The real run on 1 Dec found that Supabase does **not** enforce it.
+  - Its only user, the Drive archive control records (`drive_archive_transfer._create_once`), now reads
+    first and serialises writers in the process, so it never overwrites an existing record.
 
 It runs as a temporary Railway service with no domain, restart NEVER and reference variables only.
 Receipts are printed as one `PLAN22_RECEIPT` JSON line, with no endpoints or secrets.

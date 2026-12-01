@@ -44,6 +44,7 @@ DESTINATION_ID = hashlib.sha256((EXPECTED_ACCOUNT + '\0' + EXPECTED_FOLDER).enco
 SHA = re.compile(r'^[a-f0-9]{64}$')
 DRIVE_ID = re.compile(r'^[A-Za-z0-9_-]{10,200}$')
 _storage_slots = threading.BoundedSemaphore(2)
+_create_once_lock = threading.Lock()
 
 
 class ArchiveTransferError(ObjectStorageError):
@@ -363,18 +364,27 @@ class ArchiveTransfer:
     def _create_once(self, key, value):
         data = canonical_json(value)
         require(0 < len(data) <= MAX_RECORD_BYTES, 'RECORD_TOO_LARGE')
-        created = True
-        try:
-            self.client.put_object(Bucket=self.config.bucket,Key=key,Body=io.BytesIO(data),
-                ContentType='application/json',CacheControl='no-store',IfNoneMatch='*',
-                Metadata={'sha256':hashlib.sha256(data).hexdigest()})
-        except Exception as exc:
-            if self._error_code(exc) not in {'PreconditionFailed','412','ConditionalRequestConflict','409'}:
-                raise ArchiveTransferError('PRIVATE_STORAGE_WRITE_FAILED') from exc
-            created = False
-        actual = self._read(key,MAX_RECORD_BYTES)
-        require(not created or actual == data, 'RECORD_READBACK_MISMATCH')
-        return decode_json(actual)
+        # Plan 22: Supabase's S3 PutObject ignores If-None-Match (R2 enforces it),
+        # so never rely on it alone. Read first and serialise writers in this
+        # process: an existing record is returned and never overwritten. The
+        # API runs one replica; a cross-process race still fails closed on the
+        # read-back or on the reservation identity checks that follow.
+        with _create_once_lock:
+            existing = self._record(key)
+            if existing is not None:
+                return existing
+            created = True
+            try:
+                self.client.put_object(Bucket=self.config.bucket,Key=key,Body=io.BytesIO(data),
+                    ContentType='application/json',CacheControl='no-store',IfNoneMatch='*',
+                    Metadata={'sha256':hashlib.sha256(data).hexdigest()})
+            except Exception as exc:
+                if self._error_code(exc) not in {'PreconditionFailed','412','ConditionalRequestConflict','409'}:
+                    raise ArchiveTransferError('PRIVATE_STORAGE_WRITE_FAILED') from exc
+                created = False
+            actual = self._read(key,MAX_RECORD_BYTES)
+            require(not created or actual == data, 'RECORD_READBACK_MISMATCH')
+            return decode_json(actual)
 
     @staticmethod
     def _identity(bundle, member=None):

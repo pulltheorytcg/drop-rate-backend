@@ -281,7 +281,12 @@ class Migration:
             if hashlib.sha256(self.fetch(url)).hexdigest() != sha:
                 raise CopyFailure("SIGNED_URL_BYTES_MISMATCH")
 
-        def conditional_put():
+        def conditional_put() -> str:
+            """Informational: Supabase's S3 PutObject ignores If-None-Match.
+
+            The only caller (Drive archive control records) reads first and
+            serialises writers, so this no longer gates the copy.
+            """
             cond_key = f"{base}/conditional.json"
             self.dst.put_object(Bucket=self.bucket, Key=cond_key, Body=b"{}",
                                 ContentType="application/json", IfNoneMatch="*")
@@ -292,22 +297,27 @@ class Migration:
             except Exception as exc:  # noqa: BLE001
                 status = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
                 if status in (409, 412):
-                    return
+                    return "ENFORCED"
                 raise
-            raise CopyFailure("IF_NONE_MATCH_NOT_ENFORCED")
+            return "NOT_ENFORCED"
 
         check("missing_object_is_not_found", missing_key_code)
         check("put_with_app_headers", put_with_app_headers)
         check("read_back_sha256", read_back)
         check("list_prefix_and_start_after", list_prefix)
         check("signed_link_download", signed_get)
-        check("conditional_put_if_none_match", conditional_put)
+        info: dict[str, str] = {}
+        try:
+            info["conditional_put_if_none_match"] = conditional_put()
+        except Exception as exc:  # noqa: BLE001
+            info["conditional_put_if_none_match"] = "ERROR:" + error_code(exc)
         for created_key in created:
             try:
                 self.dst.delete_object(Bucket=self.bucket, Key=created_key)
             except Exception as exc:  # noqa: BLE001
                 checks[f"cleanup:{created_key.rsplit('/', 1)[-1]}"] = "FAIL:" + error_code(exc)
-        return {"checks": checks, "all_passed": all(v == "PASS" for v in checks.values())}
+        return {"checks": checks, "info": info,
+                "all_passed": all(v == "PASS" for v in checks.values())}
 
     # -- inventory -------------------------------------------------------------
     def inventory(self) -> dict[str, Any]:
