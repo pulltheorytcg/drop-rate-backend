@@ -24,7 +24,9 @@ from .catalogue_source_archives import (
     CHECKPOINT as SOURCE_CHECKPOINT, INPUTS as SOURCE_INPUTS,
     SCHEMA as SOURCE_SCHEMA, SOURCE_COMMIT,
 )
-from .object_storage import ObjectStorageConfig, ObjectStorageError
+from .object_storage import (
+    ObjectStorageConfig, ObjectStorageError, legacy_storage_origins, s3_client_config,
+)
 from .reference_history_archive import FORMAT as HISTORY_SCHEMA
 
 EXPECTED_ACCOUNT = 'dropratetcg@gmail.com'
@@ -204,11 +206,10 @@ class ArchiveTransfer:
         self.config = config
         if client is None:
             import boto3
-            from botocore.config import Config
             client = boto3.client('s3', endpoint_url=config.endpoint,
                 region_name=config.region, aws_access_key_id=config.access_key_id,
                 aws_secret_access_key=config.secret_access_key,
-                config=Config(signature_version='s3v4', connect_timeout=3,
+                config=s3_client_config(connect_timeout=3,
                               read_timeout=15, retries={'max_attempts': 1}))
         self.client = client
 
@@ -291,8 +292,13 @@ class ArchiveTransfer:
             require(type(manifest['row_count']) is int and 1 <= manifest['row_count'] <= 100_000
                 and type(manifest['raw_bytes']) is int and 1 <= manifest['raw_bytes'] <= 128_000_000,
                 'HISTORY_BOUNDS_INVALID')
+            # Manifests name the store that wrote them. After plan 22 the same
+            # verified bytes live in Supabase under identical keys, so the old
+            # R2 origin stays acceptable when listed as a legacy origin.
+            accepted = ({self.config.endpoint.rstrip('/'), self.config.origin}
+                        | legacy_storage_origins())
             require(isinstance(manifest['storage_endpoint'],str)
-                and manifest['storage_endpoint'].rstrip('/') == self.config.endpoint.rstrip('/')
+                and manifest['storage_endpoint'].rstrip('/') in accepted
                 and manifest['storage_bucket'] == self.config.bucket, 'HISTORY_STORAGE_MISMATCH')
             digest(manifest['ndjson_sha256'])
             digest(manifest['gzip_sha256'])

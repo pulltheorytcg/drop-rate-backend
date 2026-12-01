@@ -383,3 +383,37 @@ async def test_actual_reviewed_source_archiver_output_is_transport_compatible(se
         staged.cleanup()
     page = service.plan('OPENLIBRARY_REVIEWED')
     assert page['archives'][0]['manifest_sha256'] == bundle.manifest_sha256
+
+
+SUPABASE_ENDPOINT = 'https://projectref.storage.supabase.co/storage/v1/s3'
+OLD_R2_ORIGIN = 'https://account.eu.r2.cloudflarestorage.com'
+
+
+@pytest.fixture
+def supabase_service():
+    config = ObjectStorageConfig(SUPABASE_ENDPOINT,'private-test','eu-west-2','synthetic-id',
+        'synthetic-secret',provider='supabase')
+    return transfer.ArchiveTransfer(config,FakeS3())
+
+
+def test_plan22_supabase_store_accepts_its_own_origin_receipts(supabase_service):
+    # New archives written after the move record the bare Supabase origin.
+    sha,_,_ = history_fixture(supabase_service,change={'storage_endpoint':supabase_service.config.origin})
+    assert supabase_service.load_archive('REFERENCE_HISTORY',sha).members
+
+
+def test_plan22_old_r2_archives_need_an_explicit_legacy_origin(supabase_service,monkeypatch):
+    sha,_,_ = history_fixture(supabase_service,change={'storage_endpoint':OLD_R2_ORIGIN})
+    monkeypatch.delenv('TCG_OBJECT_STORE_LEGACY_ORIGINS',raising=False)
+    with pytest.raises(transfer.ArchiveTransferError,match='HISTORY_STORAGE_MISMATCH'):
+        supabase_service.load_archive('REFERENCE_HISTORY',sha)
+    monkeypatch.setenv('TCG_OBJECT_STORE_LEGACY_ORIGINS','https://someone-else.example')
+    with pytest.raises(transfer.ArchiveTransferError,match='HISTORY_STORAGE_MISMATCH'):
+        supabase_service.load_archive('REFERENCE_HISTORY',sha)
+    monkeypatch.setenv('TCG_OBJECT_STORE_LEGACY_ORIGINS',OLD_R2_ORIGIN + '/')
+    assert supabase_service.load_archive('REFERENCE_HISTORY',sha).members
+    # A different bucket is still refused even when the origin is accepted.
+    other,_,_ = history_fixture(supabase_service,raw=b'{"synthetic":"history-two"}\n',
+        change={'storage_endpoint':OLD_R2_ORIGIN,'storage_bucket':'another-bucket'})
+    with pytest.raises(transfer.ArchiveTransferError):
+        supabase_service.load_archive('REFERENCE_HISTORY',other)

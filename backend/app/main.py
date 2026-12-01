@@ -226,7 +226,9 @@ def create_app() -> FastAPI:
         mirror_config = ObjectStorageConfig.from_env()
     except ObjectStorageError:
         mirror_config = None
-    r2_img_origin = (" " + mirror_config.endpoint.rstrip("/")) if (
+    # Origin only: signed links live under the endpoint's path (Supabase uses
+    # /storage/v1/s3/...), and a CSP source with a path matches that exact path.
+    r2_img_origin = (" " + mirror_config.origin) if (
         mirror_config and any(os.getenv(flag, 'false').lower() in ('true', '1') for flag in (
             'TCG_R2_MEDIA_DELIVERY_ENABLED', 'TCG_R2_REFERENCE_CACHE_DELIVERY_ENABLED'))
     ) else ""

@@ -1,3 +1,10 @@
+## 1 December 2026 — Plan 22: private bucket moving from Cloudflare R2 to Supabase Storage (code in review, not switched)
+
+- **Owner decision (1 Dec):** stop paying Cloudflare and move everything back to Supabase. Cloudflare stays paid until the switch is verified live.
+- **Inventory (read-only):** one R2 bucket `drop-rate-private` (EU), ~97,100 objects / 6.61 GB under `drop-rate/`: `private-media` (67,260 verified reference pictures + 435 approved media), `catalogue-reference-inputs`, `reference-history` (168 archives), `exports`, `drive-archive-copy`. Only `drop-rate-api-live` holds R2 keys; n8n and GitHub reach it through the API. Cloudflare also holds 7 small D1 shadow databases and the `drop-rate-artwork-shadow` Worker (copies of Supabase data; nothing to move). DNS is not on Cloudflare.
+- **Change (this PR):** `TCG_OBJECT_STORE_PROVIDER` (`r2` default | `supabase`) with `TCG_SUPABASE_STORAGE_*`; Supabase `/storage/v1/s3` endpoint accepted (R2 still path-free); CSP uses the endpoint origin; signed links must stay under the endpoint path; shared `s3_client_config()` (path-style, checksums only when required); history receipts record `receipt_endpoint`; Drive transfer accepts `TCG_OBJECT_STORE_LEGACY_ORIGINS`. New copy tool `backend/scripts/copy_object_store_to_supabase.py` (probe, inventory, copy with read-back, full verify; never writes R2). Tests: `tests/test_supabase_object_storage.py`, `tests/test_copy_object_store_to_supabase.py`, Supabase cases in `tests/test_drive_archive_transfer.py`.
+- **Not yet done:** bucket, copy, merge, switch and live checks; each needs the owner's yes. Runbook and rollback: [docs/ops/PLAN22_SUPABASE_STORAGE_MOVE.md](docs/ops/PLAN22_SUPABASE_STORAGE_MOVE.md).
+
 ## 30 November 2026 — Why founder and seller totals were low; two owner-approved fixes
 
 - **Owner report (30 Nov):** totals on both accounts are lower than they should be. Founder home: £86.15 over 282 of 550 copies; seller: no value for 9 items.

@@ -230,7 +230,7 @@ async def archive_reference_history(pool, actor: UUID, *, cleanup=False,
                 verified_at = datetime.now(timezone.utc)
                 # Timestamp belongs in DB receipt; deterministic manifest avoids retry duplicates.
                 manifest.update(archive_object=receipt, restoration_verified=True,
-                                storage_endpoint=store.config.endpoint, storage_bucket=store.config.bucket,
+                                storage_endpoint=store.config.receipt_endpoint, storage_bucket=store.config.bucket,
                                 restoration_method='POSTGRES_TEMP_TABLE_EVERY_FIELD_V1')
                 manifest_path = root / 'reference-history.manifest.json'
                 manifest_bytes = (json.dumps(manifest, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
@@ -254,7 +254,7 @@ async def archive_reference_history(pool, actor: UUID, *, cleanup=False,
                         raw = await conn.fetchval(CLEANUP_SQL, archive_id, manifest['row_count'],
                             manifest['content_root_sha256'], receipt['key'], manifest_receipt['key'],
                             manifest['gzip_sha256'], manifest_receipt['sha256'],
-                            store.config.endpoint, store.config.bucket, verified_at)
+                            store.config.receipt_endpoint, store.config.bucket, verified_at)
                         completed = json.loads(raw) if isinstance(raw, str) else raw
                         if (not isinstance(completed, dict) or completed.get('status') not in {'ARCHIVED', 'ALREADY_ARCHIVED'}
                                 or completed.get('rows_archived') != manifest['row_count']
