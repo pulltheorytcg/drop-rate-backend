@@ -286,3 +286,30 @@ def test_label_checks_accept_and_clean():
     unsure = lab.validate(ok_label(ref_key=None, candidates=[KEY_A, KEY_B], needs_owner=True,
                                    owner_question="Which set?", confidence="low"), SPAN, {KEY_A, KEY_B})
     assert unsure["needs_owner"] and unsure["candidates"] == [KEY_A, KEY_B]
+
+
+# ------------------------------------------------------------------ "the owner can't tell"
+
+def test_owner_cannot_tell_keeps_candidates_and_clears_the_question():
+    out = lab.validate(ok_label(ref_key=None, candidates=[KEY_A, KEY_B], owner_cannot_tell=True,
+                                confidence="low"), SPAN, {KEY_A, KEY_B})
+    assert out["owner_cannot_tell"] and not out["needs_owner"] and out["candidates"] == [KEY_A, KEY_B]
+    several = lab.validate(ok_label(shown="several_cards", ref_key=None, owner_cannot_tell=True), SPAN, {KEY_A})
+    assert several["owner_cannot_tell"]
+
+
+@pytest.mark.parametrize("bad", [
+    {"ref_key": KEY_A, "owner_cannot_tell": True},                                   # identity known
+    {"ref_key": None, "not_in_drop_rate": True, "owner_cannot_tell": True},
+    {"ref_key": None, "owner_cannot_tell": True, "needs_owner": True, "owner_question": "x"},
+    {"ref_key": None, "shown": "nothing", "owner_cannot_tell": True},
+])
+def test_owner_cannot_tell_rejects(bad):
+    with pytest.raises(lab.LabelError):
+        lab.validate(ok_label(**bad), SPAN, {KEY_A, KEY_B})
+
+
+def test_owner_cannot_tell_is_scored_as_unresolved():
+    a = score.appearance_from(span(1, 0, 2000), label(ref=None, owner_cannot_tell=True, candidates=[KEY_A]))
+    assert a["kind"] == "unresolved"
+    assert score.judge(a, [ans(500, "EXACT", [KEY_A])])["outcome"] == "unscored"

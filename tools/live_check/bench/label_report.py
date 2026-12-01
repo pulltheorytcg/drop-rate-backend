@@ -46,9 +46,10 @@ def tables(rows) -> str:
         c["ref_key"] += bool(lab.get("ref_key"))
         c["not_in_drop_rate"] += bool(lab.get("not_in_drop_rate"))
         c["needs_owner"] += bool(lab.get("needs_owner"))
+        c["cannot_tell"] += bool(lab.get("owner_cannot_tell"))
         c["conf_" + lab["confidence"]] += 1
         c[sp["split"]] += 1
-    cols = ["spans", *SHOWN, "ref_key", "not_in_drop_rate", "needs_owner", "conf_high", "conf_medium",
+    cols = ["spans", *SHOWN, "ref_key", "not_in_drop_rate", "needs_owner", "cannot_tell", "conf_high", "conf_medium",
             "conf_low", "tuning", "heldout", "unlabelled"]
     total = Counter()
     out.append("| folder | " + " | ".join(cols) + " |")

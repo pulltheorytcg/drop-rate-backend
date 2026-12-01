@@ -87,7 +87,7 @@ def appearance_from(sp: dict, label: dict) -> dict:
     elif shown == "several_cards":
         kind = "several"
     else:
-        kind = "unresolved"
+        kind = "unresolved"  # needs the owner, or the owner cannot tell: counted, never scored as known
     card = label.get("card") or {}
     system = card.get("system_code") or ""
     if system:

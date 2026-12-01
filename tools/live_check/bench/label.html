@@ -99,6 +99,7 @@
         <label><input type="checkbox" id="same"> Same card as the previous span</label>
       </div>
       <label class="row" style="margin-top:6px"><input type="checkbox" id="needsOwner"> Still needs the owner</label>
+      <label class="row" style="margin-top:6px"><input type="checkbox" id="cannotTell"> The owner can't tell which card or printing this is</label>
       <input id="ownerQ" placeholder="Question for the owner" style="width:100%;margin-top:6px">
       <div id="prior" class="muted" style="margin-top:6px"></div>
     </fieldset>
@@ -143,7 +144,7 @@ function applyFilter() {
   $('progress').textContent = `${done} of ${SPANS.length} labelled · ${owner} need the owner`;
   $('list').innerHTML = VIEW.map((i, k) => {
     const s = SPANS[i], l = s.label;
-    const pill = !l ? '<span class="pill">new</span>' : l.needs_owner ? '<span class="pill owner">owner</span>' : `<span class="pill done">${esc(l.shown.replace('_', ' '))}</span>`;
+    const pill = !l ? '<span class="pill">new</span>' : l.needs_owner ? '<span class="pill owner">owner</span>' : l.owner_cannot_tell ? '<span class="pill">can\'t tell</span>' : `<span class="pill done">${esc(l.shown.replace('_', ' '))}</span>`;
     return `<div class="item" data-k="${k}"><span>#${i} ${fmt(s.start_ms)}–${fmt(s.end_ms)}<br><small class="muted">${esc(l && l.card ? l.card.name : (l ? l.note : ''))}</small></span>${pill}</div>`;
   }).join('') || '<p class="muted">Nothing here.</p>';
   document.querySelectorAll('.item').forEach(el => el.onclick = () => select(+el.dataset.k));
@@ -220,6 +221,7 @@ function fillForm(l) {
   (l.corners || []).forEach(c => corners[c.frame] = c.points);
   $('confidence').value = l.confidence || 'high'; $('same').checked = !!l.same_as_previous;
   $('needsOwner').checked = !!l.needs_owner; $('ownerQ').value = l.owner_question || '';
+  $('cannotTell').checked = !!l.owner_cannot_tell;
   const cands = (l.candidates || []).length ? ` · ${l.candidates.length} candidate card(s) noted` : '';
   $('prior').textContent = `Last saved by ${l.labelled_by} (${l.confidence})${cands}${l.owner_question ? ' · Question: ' + l.owner_question : ''}`;
 }
@@ -245,13 +247,14 @@ $('form').addEventListener('submit', async ev => {
     folder: s.folder, span_id: s.span_id, shown: shown ? shown.value : null,
     ref_key: chosen ? chosen.ref_key : null,
     card: chosen ? { name: chosen.name, set: chosen.set, number: chosen.number, language: chosen.language, system_code: chosen.system_code } : null,
-    candidates: (s.label && !chosen ? s.label.candidates : []) || [],
+    candidates: (s.label && !chosen ? s.label.candidates : []) || [],  // kept when the card stays unknown
     not_in_drop_rate: $('nidr').checked, note: $('note').value,
     printing_knowable: $('printing').value, grader: $('grader').value, grade: $('grade').value,
     tags: [...document.querySelectorAll('input[name=tag]:checked')].map(el => el.value),
     corners: Object.entries(corners).filter(([, p]) => p.length === 4).map(([f, p]) => ({ frame: +f, points: p })),
     same_as_previous: $('same').checked, labelled_by: META.who, confidence: $('confidence').value,
     needs_owner: $('needsOwner').checked, owner_question: $('ownerQ').value,
+    owner_cannot_tell: $('cannotTell').checked,
   };
   try {
     const r = await api('/api/label', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(label) });

@@ -22,6 +22,10 @@ Fields (plan 21b section 6.1 step 2, plus who labelled it and how sure they were
     confidence         high | medium | low
     needs_owner        true when the owner should confirm it
     owner_question     what to look at, in plain words
+    owner_cannot_tell  the owner looked and cannot tell which exact card or printing it is
+                       (1 Dec 2026: "a lot of these questions I can't actually tell"). The
+                       candidates stay; the span is scored as unresolved, never as a known card;
+                       it is not put to the owner again
     labelled_at        ISO time
 """
 from __future__ import annotations
@@ -122,8 +126,16 @@ def validate(label: dict, span: dict, known_keys: set[str] | None = None) -> dic
     out["owner_question"] = str(label.get("owner_question") or "")[:300]
     if out["needs_owner"] and not out["owner_question"]:
         raise LabelError("needs_owner needs an owner_question")
-    if shown in CARD_SHOWN and not ref_key and not nidr and not out["needs_owner"]:
-        raise LabelError("a card with no ref_key must be not_in_drop_rate or needs_owner")
+    out["owner_cannot_tell"] = bool(label.get("owner_cannot_tell"))
+    if out["owner_cannot_tell"]:
+        if out["needs_owner"]:
+            raise LabelError("owner_cannot_tell and needs_owner cannot both be set")
+        if ref_key or nidr:
+            raise LabelError("owner_cannot_tell is for a card whose identity is not known")
+        if shown not in CARD_SHOWN and shown != "several_cards":
+            raise LabelError("owner_cannot_tell needs shown = card_front, slab or several_cards")
+    if shown in CARD_SHOWN and not ref_key and not nidr and not out["needs_owner"] and not out["owner_cannot_tell"]:
+        raise LabelError("a card with no ref_key must be not_in_drop_rate, needs_owner or owner_cannot_tell")
     out["labelled_at"] = label.get("labelled_at") or datetime.now(timezone.utc).isoformat(timespec="seconds")
     return out
 
