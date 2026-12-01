@@ -593,6 +593,19 @@ class Snapshot:
         return {"items": [_decode(row[0].encode("utf-8")) for row in found],
                 "total": total, "limit": limit, "offset": offset}
 
+    def finish_counts(self, *, today=None) -> dict:
+        """Released records per finish (casefolded; '' when none). Read-only."""
+        with self._lock:
+            self._available()
+            found = self._connection.execute(
+                "select coalesce(json_extract(payload, '$.finish'), ''), count(*) from records "
+                "where release_date is null or release_date <= ? group by 1", (_today(today),)).fetchall()
+        counts = {}
+        for finish, count in found:
+            key = str(finish).casefold()
+            counts[key] = counts.get(key, 0) + count
+        return counts
+
     def iter_rows(self, *, batch=5000):
         """Every record in index order, in bounded batches (read-only)."""
         last = 0

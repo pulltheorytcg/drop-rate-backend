@@ -155,6 +155,14 @@ async def main():
         assert 'mixed-language' in priced['basis_condition']
         coverage=(await db.fetch(COVERAGE_SQL))[0]
         assert coverage['status']=='MIXED_LANGUAGE_GUIDE' and coverage['asking_estimates']==0
+        # Scoreboard count: a guide of one pound or more, and not a penny less.
+        assert coverage['priced_at_100_minor_or_more']==1
+        await db.execute('begin')
+        await db.execute('update tcg.reference_sealed_market_prices set market_value_minor=99,market_value_high_minor=99')
+        below=(await db.fetch(COVERAGE_SQL))[0]
+        assert below['status']=='MIXED_LANGUAGE_GUIDE' and below['priced_at_100_minor_or_more']==0
+        await db.execute('rollback')
+        assert (await db.fetch(COVERAGE_SQL))[0]==coverage,'The one-pound check changed stored evidence'
         older=list(args);older[5]=older[6]=500;older[8]=now-timedelta(days=1)
         await db.execute(WRITE_SQL,*older)
         assert await db.fetchval('select market_value_minor from tcg.reference_sealed_market_prices')==1000
@@ -468,6 +476,7 @@ async def main():
             assert len(found)==1 and found[0]['market_value_minor']==8000 and found[0]['owned_quantity']==0
             coverage=[r for r in await db.fetch(COVERAGE_SQL) if r['system_code']==system]
             assert len(coverage)==1 and coverage[0]['status']=='MIXED_LANGUAGE_GUIDE'
+            assert coverage[0]['priced_at_100_minor_or_more']==1
         assert await db.fetchval('select count(*) from tcg.inventory_items')==6
         # The shared guide remains visible with no owned or canonical product.
         # Actual SQL also verifies source priority, freshness, identity and RLS.
@@ -537,7 +546,22 @@ async def main():
           insert into tcg.reference_cards(provider,system_code,language,provider_id,set_id,name,card_number,source_url)
           values('TCGdex','POKEMON_TCG','English','A1-001','A1','Bulbasaur','001/226','https://api.tcgdex.net/v2/en/cards/A1-001');""")
         from app.catalogue_coverage import coverage_summary
-        digital=coverage_summary(await db.fetch(COVERAGE_SQL))
+        measured=await db.fetch(COVERAGE_SQL)
+        # Only a counted value can be "one pound or more"; a status without a
+        # value (digital, missing, stale) never is.
+        assert all(0<=r['priced_at_100_minor_or_more']<=r['products'] for r in measured)
+        assert all(r['priced_at_100_minor_or_more']==0 for r in measured if r['status'] not in
+                   {'REFERENCE_AVAILABLE','ASKING_BASED_MARKET_VALUE','MIXED_LANGUAGE_GUIDE'})
+        digital=coverage_summary(measured)
+        # Every physical card line is listed once, each card in exactly one tier.
+        physical={(g['system_code'],g['language']) for g in digital['by_game'] if g['kind']=='CARD'
+                  and g['total']>g['status_counts'].get('NOT_APPLICABLE_DIGITAL',0)}
+        assert {(l['system_code'],l['language']) for l in digital['by_line']}==physical
+        assert len(digital['by_line'])==len(physical)
+        for line in digital['by_line']:
+            assert line['exact']+line['guide']+line['none']==line['released']==line['stored']
+            assert sum(line['none_by_reason'].values())==line['none']
+            assert type(line['priced_at_100_minor_or_more']) is int
         assert digital['non_physical_cards']==1
         assert digital['by_kind']['CARD']['total']==digital['physical_cards']['total']+1
         assert digital['by_kind']['CARD']['priced']==digital['physical_cards']['priced']
