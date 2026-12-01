@@ -5,8 +5,11 @@ Run once as a temporary Railway service, with PYTHONPATH=backend:
     python -u backend/scripts/copy_object_store_to_supabase.py --mode probe,inventory
     python -u backend/scripts/copy_object_store_to_supabase.py --mode copy,verify
 
-Source = the R2 settings (TCG_OBJECT_STORE_*), destination = the Supabase
-settings (TCG_SUPABASE_STORAGE_*). Same bucket name, same object keys.
+Source = the old Cloudflare R2 settings, read only by this one-off tool
+(TCG_OBJECT_STORE_ENDPOINT/REGION/ACCESS_KEY_ID/SECRET_ACCESS_KEY, which the app
+itself no longer reads). Destination = the app's Supabase settings
+(TCG_SUPABASE_STORAGE_*). Same bucket name, same object keys. This tool is
+deleted together with the old R2 variables once Cloudflare is cancelled.
 
 Safety:
 - R2 is only ever listed and read. Nothing in R2 is written or deleted.
@@ -39,12 +42,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
-from app.object_storage import (
-    PROVIDER_R2,
-    PROVIDER_SUPABASE,
-    ObjectStorageConfig,
-    s3_client_config,
-)
+from urllib.parse import urlsplit
+
+from app.object_storage import ObjectStorageConfig, s3_client_config
 
 MODES = ("probe", "inventory", "copy", "verify")
 CHUNK = 1024 * 1024
@@ -61,6 +61,38 @@ class CopyFailure(RuntimeError):
     """A check failed; the code says which without leaking provider details."""
 
 
+@dataclass(frozen=True)
+class R2Source:
+    """The old Cloudflare R2 bucket: listed and read, never written."""
+    endpoint: str
+    bucket: str
+    region: str
+    access_key_id: str
+    secret_access_key: str
+    prefix: str = "drop-rate"
+
+    @property
+    def origin(self) -> str:
+        url = urlsplit(self.endpoint)
+        return f"{url.scheme}://{url.netloc}"
+
+    @classmethod
+    def from_env(cls) -> "R2Source":
+        import os
+
+        names = ("TCG_OBJECT_STORE_ENDPOINT", "TCG_OBJECT_STORE_BUCKET", "TCG_OBJECT_STORE_REGION",
+                 "TCG_OBJECT_STORE_ACCESS_KEY_ID", "TCG_OBJECT_STORE_SECRET_ACCESS_KEY")
+        values = [os.getenv(name, "").strip() for name in names]
+        if not all(values):
+            raise CopyFailure("R2_SOURCE_SETTINGS_MISSING")
+        source = cls(*values, prefix=os.getenv("TCG_OBJECT_STORE_PREFIX", "drop-rate").strip("/"))
+        url = urlsplit(source.endpoint)
+        if (url.scheme != "https" or not url.hostname or url.path not in {"", "/"}
+                or not url.hostname.endswith(".r2.cloudflarestorage.com")):
+            raise CopyFailure("R2_SOURCE_ENDPOINT_INVALID")
+        return source
+
+
 def error_code(exc: BaseException) -> str:
     if isinstance(exc, CopyFailure) and exc.args:
         return str(exc.args[0])
@@ -73,7 +105,7 @@ def error_code(exc: BaseException) -> str:
     return type(exc).__name__
 
 
-def make_client(config: ObjectStorageConfig, *, workers: int):
+def make_client(config: "ObjectStorageConfig | R2Source", *, workers: int):
     import boto3
 
     return boto3.client(
@@ -200,11 +232,12 @@ class Tally:
 
 
 class Migration:
-    def __init__(self, source: ObjectStorageConfig, target: ObjectStorageConfig, *,
+    def __init__(self, source: R2Source, target: ObjectStorageConfig, *,
                  workers: int, source_client=None, target_client=None,
                  fetch: Callable[[str], bytes] | None = None):
-        if source.provider != PROVIDER_R2 or target.provider != PROVIDER_SUPABASE:
+        if not isinstance(source, R2Source) or not isinstance(target, ObjectStorageConfig):
             raise CopyFailure("SOURCE_MUST_BE_R2_AND_TARGET_SUPABASE")
+        target.validate()
         if source.bucket != target.bucket or source.prefix != target.prefix:
             raise CopyFailure("BUCKET_AND_PREFIX_MUST_MATCH")
         if source.origin == target.origin:
@@ -447,10 +480,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print("PLAN22_START " + ",".join(modes), flush=True)
     try:
-        source = ObjectStorageConfig.from_env(provider=PROVIDER_R2)
-        target = ObjectStorageConfig.from_env(provider=PROVIDER_SUPABASE)
-        if source is None or target is None:
+        target = ObjectStorageConfig.from_env()
+        if target is None:
             raise CopyFailure("STORAGE_DISABLED")
+        source = R2Source.from_env()
         receipt, ok = run(modes, Migration(source, target, workers=args.workers))
     except Exception as exc:  # noqa: BLE001
         code = error_code(exc)

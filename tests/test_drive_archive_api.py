@@ -44,7 +44,7 @@ def signed(value, *, stamp=None, binary=False):
 def setup(monkeypatch):
     monkeypatch.setenv('TCG_DRIVE_ARCHIVE_TRANSFER_ENABLED','true')
     monkeypatch.setattr(api,'get_settings',lambda:SimpleNamespace(automation_command_secret=SECRET))
-    service = ArchiveTransfer(ObjectStorageConfig('https://fixture.invalid','private-test','auto',
+    service = ArchiveTransfer(ObjectStorageConfig('https://projectref.storage.supabase.co/storage/v1/s3','private-test','auto',
                                                  'synthetic-id','synthetic-secret'),FakeS3())
     manifest_sha,_,_ = history_fixture(service)
     bundle = service.load_archive('REFERENCE_HISTORY',manifest_sha)

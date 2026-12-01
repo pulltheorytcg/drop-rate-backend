@@ -31,7 +31,7 @@ class Client:
 
 def storage():
     client = Client()
-    config = ObjectStorageConfig('https://example.r2.cloudflarestorage.com',
+    config = ObjectStorageConfig('https://projectref.storage.supabase.co/storage/v1/s3',
         'private', 'auto', 'key', 'secret')
     return S3ObjectStorage(config, client=client), client
 

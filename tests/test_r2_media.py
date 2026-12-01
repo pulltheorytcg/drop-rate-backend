@@ -44,12 +44,12 @@ class FakeR2:
         assert operation == 'get_object' and Params['Bucket'] == 'drop-rate-private'
         assert 60 <= ExpiresIn <= 3600
         self.signs += 1
-        return f"https://account.eu.r2.cloudflarestorage.com/drop-rate-private/{Params['Key']}?X-Amz-Signature=test-{self.signs}"
+        return f"https://projectref.storage.supabase.co/storage/v1/s3/drop-rate-private/{Params['Key']}?X-Amz-Signature=test-{self.signs}"
 
 
 @pytest.fixture
 def store():
-    cfg = ObjectStorageConfig('https://account.eu.r2.cloudflarestorage.com',
+    cfg = ObjectStorageConfig('https://projectref.storage.supabase.co/storage/v1/s3',
                               'drop-rate-private','auto','key','secret')
     fake = FakeR2()
     return S3ObjectStorage(cfg, client=fake), fake
@@ -70,7 +70,7 @@ def test_private_media_roundtrip_is_idempotent_and_signed_by_exact_key(store):
     assert storage.put_verified_media(content) == receipt
     assert fake.puts == 1
     url = storage.signed_media_url(receipt['key'])
-    assert url.startswith('https://account.eu.r2.cloudflarestorage.com/')
+    assert url.startswith('https://projectref.storage.supabase.co/storage/v1/s3/')
     assert 'X-Amz-Signature=' in url
     for key in ('../exports/latest.ndjson.gz','drop-rate/private-media/../../secret',
                 'drop-rate/exports/' + receipt['sha256'] + '.webp'):
@@ -160,7 +160,7 @@ def test_signed_row_strips_private_object_key_and_falls_back(monkeypatch,store):
     monkeypatch.setenv('TCG_R2_MEDIA_DELIVERY_ENABLED','true')
     mirrored=r2_media.with_signed_mirror(row)
     assert 'r2_object_key' not in mirrored
-    assert mirrored['r2_image_url'].startswith('https://account.eu.r2.cloudflarestorage.com/')
+    assert mirrored['r2_image_url'].startswith('https://projectref.storage.supabase.co/storage/v1/s3/')
     assert mirrored['display_image_url']==row['display_image_url']
     monkeypatch.setattr(r2_media,'configured_object_storage',lambda:None)
     assert 'r2_image_url' not in r2_media.with_signed_mirror(row)

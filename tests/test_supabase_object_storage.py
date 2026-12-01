@@ -1,12 +1,10 @@
-"""Plan 22: Drop Rate's private bucket moves from Cloudflare R2 to Supabase Storage.
+"""Plan 22: Drop Rate's private bucket is Supabase Storage only.
 
-One switch (TCG_OBJECT_STORE_PROVIDER) picks the store, so rollback is a single
-variable. Supabase's S3 endpoint carries a fixed path, which must not loosen the
-endpoint, CSP or signed-link guards for anything else.
+Cloudflare R2 is no longer part of the stack: the app reads only the Supabase
+settings and refuses any other endpoint. Supabase's S3 endpoint carries a fixed
+path, which must not loosen the CSP or signed-link guards.
 """
 from __future__ import annotations
-
-import io
 
 import pytest
 from fastapi import Request
@@ -23,86 +21,73 @@ from app.object_storage import (
 from test_r2_csp import middleware
 
 SUPABASE = "https://projectref.storage.supabase.co/storage/v1/s3"
-R2 = "https://account.eu.r2.cloudflarestorage.com"
+OLD_R2 = "https://account.eu.r2.cloudflarestorage.com"
 MEDIA_KEY = "drop-rate/private-media/" + "a" * 64 + ".webp"
 
-R2_ENV = {
+ENV = {
     "TCG_OBJECT_STORE_ENABLED": "true",
-    "TCG_OBJECT_STORE_ENDPOINT": R2,
     "TCG_OBJECT_STORE_BUCKET": "drop-rate-private",
-    "TCG_OBJECT_STORE_REGION": "auto",
-    "TCG_OBJECT_STORE_ACCESS_KEY_ID": "r2-key",
-    "TCG_OBJECT_STORE_SECRET_ACCESS_KEY": "r2-secret",
-}
-SUPABASE_ENV = {
     "TCG_SUPABASE_STORAGE_ENDPOINT": SUPABASE,
     "TCG_SUPABASE_STORAGE_REGION": "eu-west-2",
     "TCG_SUPABASE_STORAGE_ACCESS_KEY_ID": "sb-key",
     "TCG_SUPABASE_STORAGE_SECRET_ACCESS_KEY": "sb-secret",
 }
+# Left on Railway until the clean-up after Cloudflare is cancelled; ignored by the app.
+OLD_R2_ENV = {
+    "TCG_OBJECT_STORE_ENDPOINT": OLD_R2,
+    "TCG_OBJECT_STORE_REGION": "auto",
+    "TCG_OBJECT_STORE_ACCESS_KEY_ID": "r2-key",
+    "TCG_OBJECT_STORE_SECRET_ACCESS_KEY": "r2-secret",
+}
 
 
 @pytest.fixture
 def env(monkeypatch):
-    for name in ("TCG_OBJECT_STORE_PROVIDER", "TCG_OBJECT_STORE_PREFIX",
-                 "TCG_OBJECT_STORE_LEGACY_ORIGINS", *SUPABASE_ENV):
+    for name in ("TCG_OBJECT_STORE_PREFIX", "TCG_OBJECT_STORE_LEGACY_ORIGINS",
+                 "TCG_OBJECT_STORE_PROVIDER", *OLD_R2_ENV):
         monkeypatch.delenv(name, raising=False)
-    for name, value in R2_ENV.items():
+    for name, value in ENV.items():
         monkeypatch.setenv(name, value)
     return monkeypatch
 
 
 def supabase_config(**changes):
     values = dict(endpoint=SUPABASE, bucket="drop-rate-private", region="eu-west-2",
-                  access_key_id="k", secret_access_key="s", provider="supabase")
+                  access_key_id="k", secret_access_key="s")
     values.update(changes)
     return ObjectStorageConfig(**values)
 
 
-def test_default_provider_is_unchanged_r2(env):
+def test_reads_only_supabase_settings_with_shared_bucket_and_prefix(env):
     config = ObjectStorageConfig.from_env()
-    assert (config.provider, config.endpoint, config.access_key_id) == ("r2", R2, "r2-key")
-    assert config.receipt_endpoint == R2
-
-
-def test_supabase_switch_uses_its_own_keys_and_shared_bucket_and_prefix(env):
-    for name, value in SUPABASE_ENV.items():
-        env.setenv(name, value)
-    env.setenv("TCG_OBJECT_STORE_PROVIDER", "supabase")
-    config = ObjectStorageConfig.from_env()
-    assert config.provider == "supabase"
     assert (config.endpoint, config.region, config.access_key_id, config.secret_access_key) == (
         SUPABASE, "eu-west-2", "sb-key", "sb-secret")
-    # Same bucket name and key prefix: every stored object key stays valid.
+    # Same bucket name and key prefix as before: every stored object key stays valid.
     assert (config.bucket, config.prefix) == ("drop-rate-private", "drop-rate")
     assert config.origin == "https://projectref.storage.supabase.co"
-    assert config.receipt_endpoint == config.origin
-    # The copy tool can still build the R2 source config explicitly.
-    assert ObjectStorageConfig.from_env(provider="r2").endpoint == R2
 
 
-def test_switch_to_supabase_without_its_keys_fails_closed_without_leaking(env):
-    env.setenv("TCG_OBJECT_STORE_PROVIDER", "supabase")
+def test_old_r2_settings_are_ignored_and_cannot_be_selected(env):
+    for name, value in OLD_R2_ENV.items():
+        env.setenv(name, value)
+    env.setenv("TCG_OBJECT_STORE_PROVIDER", "r2")
+    config = ObjectStorageConfig.from_env()
+    assert config.endpoint == SUPABASE and config.access_key_id == "sb-key"
+
+
+def test_missing_supabase_settings_fail_closed_even_with_old_r2_settings(env):
+    for name, value in OLD_R2_ENV.items():
+        env.setenv(name, value)
+    env.delenv("TCG_SUPABASE_STORAGE_ACCESS_KEY_ID")
     with pytest.raises(ObjectStorageError) as error:
         ObjectStorageConfig.from_env()
     message = str(error.value)
     assert "TCG_SUPABASE_STORAGE_ACCESS_KEY_ID" in message
-    assert "r2-secret" not in message and "r2-key" not in message
+    assert "secret" not in message.replace("SECRET_ACCESS_KEY", "")
 
 
-@pytest.mark.parametrize("value", ["cloudflare", "s3", "R2 ", "supabase;r2"])
-def test_unknown_provider_fails_closed(env, value):
-    env.setenv("TCG_OBJECT_STORE_PROVIDER", value)
-    if value.strip().lower() == "r2":
-        assert ObjectStorageConfig.from_env().provider == "r2"
-        return
-    with pytest.raises(ObjectStorageError):
-        ObjectStorageConfig.from_env()
-
-
-def test_storage_disabled_still_returns_none_for_both_providers(env):
+def test_storage_disabled_returns_none(env):
     env.setenv("TCG_OBJECT_STORE_ENABLED", "false")
-    env.setenv("TCG_OBJECT_STORE_PROVIDER", "supabase")
     assert ObjectStorageConfig.from_env() is None
 
 
@@ -114,25 +99,21 @@ def test_supabase_endpoint_accepted(endpoint):
 
 
 @pytest.mark.parametrize("endpoint", [
+    OLD_R2,
+    OLD_R2 + "/storage/v1/s3",
     "http://projectref.storage.supabase.co/storage/v1/s3",
     "https://projectref.storage.supabase.co",
     "https://projectref.storage.supabase.co/storage/v1",
     "https://projectref.storage.supabase.co/storage/v1/s3/drop-rate-private",
+    "https://projectref.storage.supabase.co:8443/storage/v1/s3",
     "https://evil.example/storage/v1/s3",
     "https://projectref.storage.supabase.co.evil.example/storage/v1/s3",
     "https://user:pw@projectref.storage.supabase.co/storage/v1/s3",
     "https://projectref.storage.supabase.co/storage/v1/s3?x=1",
 ])
-def test_supabase_endpoint_rejected(endpoint):
+def test_anything_but_a_supabase_s3_endpoint_is_rejected(endpoint):
     with pytest.raises(ObjectStorageError):
         supabase_config(endpoint=endpoint).validate()
-
-
-def test_r2_still_rejects_any_path_including_the_supabase_one():
-    with pytest.raises(ObjectStorageError):
-        ObjectStorageConfig(R2 + "/storage/v1/s3", "b", "auto", "k", "s").validate()
-    with pytest.raises(ObjectStorageError):
-        supabase_config(provider="other").validate()
 
 
 def test_client_config_is_path_style_and_skips_optional_checksums():
@@ -153,28 +134,23 @@ class SigningS3:
         return self.url.format(key=Params["Key"])
 
 
-def test_supabase_signed_links_must_stay_under_the_s3_path():
+def test_signed_links_must_stay_under_the_s3_path():
     good = S3ObjectStorage(supabase_config(), client=SigningS3(
         SUPABASE + "/drop-rate-private/{key}?X-Amz-Signature=x"))
     assert good.signed_media_url(MEDIA_KEY).startswith(SUPABASE + "/drop-rate-private/")
-    # Same host, but outside the S3 path (e.g. a public object route) is refused.
+    # Same host but outside the S3 path (e.g. a public object route), or another host, is refused.
     for url in ("https://projectref.storage.supabase.co/storage/v1/object/public/{key}",
                 "https://projectref.storage.supabase.co/storage/v1/s3x/{key}",
-                "https://other.storage.supabase.co/storage/v1/s3/drop-rate-private/{key}"):
+                "https://other.storage.supabase.co/storage/v1/s3/drop-rate-private/{key}",
+                OLD_R2 + "/drop-rate-private/{key}"):
         storage = S3ObjectStorage(supabase_config(), client=SigningS3(url))
         with pytest.raises(ObjectStorageError):
             storage.signed_media_url(MEDIA_KEY)
 
 
-def test_r2_signed_links_unchanged():
-    storage = S3ObjectStorage(ObjectStorageConfig(R2, "drop-rate-private", "auto", "k", "s"),
-                              client=SigningS3(R2 + "/drop-rate-private/{key}?X-Amz-Signature=x"))
-    assert storage.signed_media_url(MEDIA_KEY).startswith(R2 + "/")
-
-
 def test_legacy_origins_are_bare_https_only(monkeypatch):
-    monkeypatch.setenv("TCG_OBJECT_STORE_LEGACY_ORIGINS", f" {R2}/ ,https://old.example:8443")
-    assert legacy_storage_origins() == {R2, "https://old.example:8443"}
+    monkeypatch.setenv("TCG_OBJECT_STORE_LEGACY_ORIGINS", f" {OLD_R2}/ ,https://old.example:8443")
+    assert legacy_storage_origins() == {OLD_R2, "https://old.example:8443"}
     monkeypatch.setenv("TCG_OBJECT_STORE_LEGACY_ORIGINS", "")
     assert legacy_storage_origins() == frozenset()
     for bad in ("http://old.example", "https://old.example/path", "old.example"):
@@ -184,10 +160,9 @@ def test_legacy_origins_are_bare_https_only(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_csp_allows_the_supabase_origin_not_a_path(env):
-    for name, value in SUPABASE_ENV.items():
+async def test_csp_allows_the_supabase_origin_not_a_path_and_never_r2(env):
+    for name, value in OLD_R2_ENV.items():
         env.setenv(name, value)
-    env.setenv("TCG_OBJECT_STORE_PROVIDER", "supabase")
     env.setenv("TCG_R2_MEDIA_DELIVERY_ENABLED", "false")
     env.setenv("TCG_R2_REFERENCE_CACHE_DELIVERY_ENABLED", "true")
 
@@ -200,18 +175,14 @@ async def test_csp_allows_the_supabase_origin_not_a_path(env):
     image = next(part for part in policy.split(";") if part.strip().startswith("img-src")).split()
     assert "https://projectref.storage.supabase.co" in image
     assert not any("/storage/v1" in source for source in image)
-    assert R2 not in policy
+    assert "r2.cloudflarestorage.com" not in policy
     assert "sb-secret" not in policy and "sb-key" not in policy
 
 
-def test_cached_accessor_follows_provider(env):
+def test_cached_accessor_talks_to_supabase(env):
     object_storage.configured_object_storage.cache_clear()
     try:
-        for name, value in SUPABASE_ENV.items():
-            env.setenv(name, value)
-        env.setenv("TCG_OBJECT_STORE_PROVIDER", "supabase")
         store = object_storage.configured_object_storage()
-        assert store.config.provider == "supabase"
         assert store.client.meta.endpoint_url == SUPABASE
     finally:
         object_storage.configured_object_storage.cache_clear()

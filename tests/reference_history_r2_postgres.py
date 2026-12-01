@@ -198,7 +198,7 @@ async def worker_roundtrip(db,dsn):
         server_settings={"TimeZone":"Pacific/Auckland","statement_timeout":"15000"})
     transport=MemoryS3()
     store=S3ObjectStorage(ObjectStorageConfig(
-        endpoint="https://fixture.r2.cloudflarestorage.com",bucket="fixture-private",
+        endpoint="https://projectref.storage.supabase.co/storage/v1/s3",bucket="fixture-private",
         region="auto",access_key_id="synthetic",secret_access_key="synthetic",prefix="drop-rate"),
         client=transport)
     try:

@@ -36,41 +36,24 @@ def _media_sign_cache_clock() -> float:
     return time.monotonic()
 
 
-# Plan 22 (Dec 2026): Drop Rate leaves Cloudflare R2 for Supabase Storage's
-# S3-compatible endpoint. Both speak S3, so one switch picks the store and
-# rollback is a single Railway variable. Bucket name, key prefix and every
-# object key stay identical, so no database pointer changes.
-PROVIDER_R2 = "r2"
-PROVIDER_SUPABASE = "supabase"
-PROVIDERS = (PROVIDER_R2, PROVIDER_SUPABASE)
+# Plan 22 (Dec 2026): Drop Rate's private bucket lives in Supabase Storage,
+# reached through its S3-compatible endpoint. Cloudflare R2 is no longer part
+# of the stack. Bucket name, key prefix and every object key are unchanged
+# from the R2 era, so no database pointer changed in the move.
 SUPABASE_S3_PATH = "/storage/v1/s3"
-_PROVIDER_ENV = {
-    PROVIDER_R2: (
-        "TCG_OBJECT_STORE_ENDPOINT",
-        "TCG_OBJECT_STORE_REGION",
-        "TCG_OBJECT_STORE_ACCESS_KEY_ID",
-        "TCG_OBJECT_STORE_SECRET_ACCESS_KEY",
-    ),
-    PROVIDER_SUPABASE: (
-        "TCG_SUPABASE_STORAGE_ENDPOINT",
-        "TCG_SUPABASE_STORAGE_REGION",
-        "TCG_SUPABASE_STORAGE_ACCESS_KEY_ID",
-        "TCG_SUPABASE_STORAGE_SECRET_ACCESS_KEY",
-    ),
-}
-
-
-def configured_provider() -> str:
-    provider = os.getenv("TCG_OBJECT_STORE_PROVIDER", PROVIDER_R2).strip().lower() or PROVIDER_R2
-    if provider not in PROVIDERS:
-        raise ObjectStorageError("TCG_OBJECT_STORE_PROVIDER must be r2 or supabase")
-    return provider
+_ENV_NAMES = (
+    "TCG_SUPABASE_STORAGE_ENDPOINT",
+    "TCG_OBJECT_STORE_BUCKET",
+    "TCG_SUPABASE_STORAGE_REGION",
+    "TCG_SUPABASE_STORAGE_ACCESS_KEY_ID",
+    "TCG_SUPABASE_STORAGE_SECRET_ACCESS_KEY",
+)
 
 
 def s3_client_config(**overrides: Any):
-    """Shared botocore settings for every S3-compatible store we talk to.
+    """Shared botocore settings for the Supabase S3 endpoint.
 
-    Path-style addressing works on both R2 and Supabase. Newer botocore adds
+    Path-style addressing is what Supabase serves. Newer botocore adds
     optional CRC checksum headers that Supabase Storage does not implement;
     Drop Rate already verifies every object by reading back its SHA-256, so
     send them only where an operation strictly requires one.
@@ -95,26 +78,20 @@ class ObjectStorageConfig:
     access_key_id: str
     secret_access_key: str
     prefix: str = "drop-rate"
-    provider: str = PROVIDER_R2
 
     @classmethod
-    def from_env(cls, provider: str | None = None) -> ObjectStorageConfig | None:
+    def from_env(cls) -> ObjectStorageConfig | None:
         enabled = os.getenv("TCG_OBJECT_STORE_ENABLED", "false").strip().lower()
         if enabled in {"false", "0", "no", "off", ""}:
             return None
         if enabled not in {"true", "1", "yes", "on"}:
             raise ObjectStorageError("TCG_OBJECT_STORE_ENABLED must be true or false")
-        provider = configured_provider() if provider is None else provider
-        if provider not in PROVIDERS:
-            raise ObjectStorageError("Unknown object storage provider")
-        endpoint_name, region_name, key_name, secret_name = _PROVIDER_ENV[provider]
-        names = (endpoint_name, "TCG_OBJECT_STORE_BUCKET", region_name, key_name, secret_name)
-        values = [os.getenv(name, "").strip() for name in names]
+        values = [os.getenv(name, "").strip() for name in _ENV_NAMES]
         if not all(values):
-            missing = ", ".join(name for name, value in zip(names, values) if not value)
+            missing = ", ".join(name for name, value in zip(_ENV_NAMES, values) if not value)
             raise ObjectStorageError(f"Missing object storage configuration: {missing}")
         prefix = os.getenv("TCG_OBJECT_STORE_PREFIX", "drop-rate").strip("/")
-        config = cls(*values, prefix=prefix, provider=provider)
+        config = cls(*values, prefix=prefix)
         config.validate()
         return config
 
@@ -125,36 +102,19 @@ class ObjectStorageConfig:
         return f"{url.scheme}://{url.netloc}"
 
     @property
-    def receipt_endpoint(self) -> str:
-        """Endpoint recorded in archive receipts and manifests.
-
-        R2 keeps recording its configured endpoint unchanged (existing receipts
-        stay byte-identical); path-bearing endpoints record their bare origin,
-        which the database receipt constraint requires.
-        """
-        return self.endpoint if self.provider == PROVIDER_R2 else self.origin
-
-    @property
     def endpoint_path(self) -> str:
         return urlsplit(self.endpoint).path.rstrip("/")
 
     def validate(self) -> None:
         url = urlsplit(self.endpoint)
+        # Only Supabase Storage's S3 endpoint for a project is accepted.
         if (url.scheme != "https" or not url.hostname or url.username or url.password
-                or url.query or url.fragment):
-            raise ObjectStorageError("Object storage endpoint must be a bare HTTPS origin")
-        if self.provider == PROVIDER_SUPABASE:
-            # Supabase serves S3 under one fixed path on the project's storage host.
-            if (url.path.rstrip("/") != SUPABASE_S3_PATH
-                    or not url.hostname.endswith(".supabase.co")):
-                raise ObjectStorageError(
-                    "Supabase storage endpoint must be "
-                    "https://<project>.storage.supabase.co/storage/v1/s3")
-        elif self.provider == PROVIDER_R2:
-            if url.path not in {"", "/"}:
-                raise ObjectStorageError("Object storage endpoint must be a bare HTTPS origin")
-        else:
-            raise ObjectStorageError("Unknown object storage provider")
+                or url.port is not None or url.query or url.fragment
+                or url.path.rstrip("/") != SUPABASE_S3_PATH
+                or not url.hostname.endswith(".supabase.co")):
+            raise ObjectStorageError(
+                "Object storage endpoint must be the Supabase HTTPS S3 endpoint "
+                "(https://<project>.storage.supabase.co/storage/v1/s3)")
         if not self.bucket or any(character in self.bucket for character in "/\\ \r\n"):
             raise ObjectStorageError("Invalid object storage bucket name")
         if not self.prefix or not all(char.isalnum() or char in "-_" for char in self.prefix):
@@ -162,10 +122,12 @@ class ObjectStorageConfig:
 
 
 def legacy_storage_origins() -> frozenset[str]:
-    """Origins of stores we migrated away from (e.g. the old R2 account).
+    """Origins named by archive manifests written before plan 22.
 
-    Archive manifests written before the move name the old origin; the bytes
-    were copied with identical keys and verified, so they remain acceptable.
+    Those manifests record the store that wrote them. Their bytes were copied
+    into Supabase with identical keys and SHA-256-verified, so a manifest that
+    names a listed origin is still accepted. This is a string match on old
+    records only: nothing connects to these origins.
     """
     raw = os.getenv("TCG_OBJECT_STORE_LEGACY_ORIGINS", "")
     origins = set()

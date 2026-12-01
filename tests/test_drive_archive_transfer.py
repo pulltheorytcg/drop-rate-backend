@@ -91,7 +91,7 @@ def history_fixture(service, raw=b'{"synthetic":"history-one"}\n', change=None):
 
 @pytest.fixture
 def service():
-    config = ObjectStorageConfig('https://fixture.invalid','private-test','auto','synthetic-id','synthetic-secret')
+    config = ObjectStorageConfig('https://projectref.storage.supabase.co/storage/v1/s3','private-test','auto','synthetic-id','synthetic-secret')
     return transfer.ArchiveTransfer(config,FakeS3())
 
 
@@ -393,7 +393,7 @@ OLD_R2_ORIGIN = 'https://account.eu.r2.cloudflarestorage.com'
 @pytest.fixture
 def supabase_service():
     config = ObjectStorageConfig(SUPABASE_ENDPOINT,'private-test','eu-west-2','synthetic-id',
-        'synthetic-secret',provider='supabase')
+        'synthetic-secret')
     return transfer.ArchiveTransfer(config,FakeS3())
 
 

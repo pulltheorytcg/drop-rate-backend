@@ -93,11 +93,11 @@ class FakeStore:
         return f"{self.endpoint}/{Params['Bucket']}/{Params['Key']}?X-Amz-Signature=t"
 
 
-def config(provider, endpoint, region, **changes):
+def config(kind, endpoint, region, **changes):
     values = dict(endpoint=endpoint, bucket=BUCKET, region=region, access_key_id="key-id",
-                  secret_access_key="very-secret", provider=provider)
+                  secret_access_key="very-secret")
     values.update(changes)
-    return ObjectStorageConfig(**values)
+    return tool.R2Source(**values) if kind == "r2" else ObjectStorageConfig(**values)
 
 
 def sha(data):
@@ -289,7 +289,7 @@ def test_main_prints_receipt_without_endpoints_or_secrets(monkeypatch, capsys):
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("TCG_OBJECT_STORE_PREFIX", raising=False)
     monkeypatch.setattr(tool, "make_client",
-                        lambda cfg, workers: source if cfg.provider == "r2" else target)
+                        lambda cfg, workers: source if isinstance(cfg, tool.R2Source) else target)
     assert tool.main(["--mode", "inventory,copy,verify", "--workers", "2"]) == 0
     out = capsys.readouterr()
     text = out.out + out.err
@@ -313,3 +313,18 @@ def test_missing_supabase_settings_fail_before_any_listing(monkeypatch, capsys):
     monkeypatch.setattr(tool, "make_client", lambda *a, **k: pytest.fail("must not connect"))
     assert tool.main(["--mode", "inventory"]) == 1
     assert "PLAN22_FAILED:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("endpoint", [
+    "https://projectref.storage.supabase.co/storage/v1/s3",
+    "http://account.eu.r2.cloudflarestorage.com",
+    "https://account.eu.r2.cloudflarestorage.com/path",
+    "https://evil.example",
+])
+def test_r2_source_must_be_a_cloudflare_r2_origin(monkeypatch, endpoint):
+    for name, value in {"TCG_OBJECT_STORE_ENDPOINT": endpoint, "TCG_OBJECT_STORE_BUCKET": BUCKET,
+                        "TCG_OBJECT_STORE_REGION": "auto", "TCG_OBJECT_STORE_ACCESS_KEY_ID": "k",
+                        "TCG_OBJECT_STORE_SECRET_ACCESS_KEY": "s"}.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(tool.CopyFailure):
+        tool.R2Source.from_env()

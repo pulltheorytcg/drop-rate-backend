@@ -41,7 +41,7 @@ class ObjectClient:
 
 def storage(client):
     return S3ObjectStorage(ObjectStorageConfig(
-        'https://r2.example.test', 'drop-rate-private', 'auto', 'key', 'secret'),
+        'https://projectref.storage.supabase.co/storage/v1/s3', 'drop-rate-private', 'auto', 'key', 'secret'),
         client=client)
 
 

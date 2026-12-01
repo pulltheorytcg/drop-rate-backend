@@ -54,7 +54,7 @@ class FakeS3:
 @pytest.fixture
 def config():
     return ObjectStorageConfig(
-        endpoint="https://example.r2.cloudflarestorage.com",
+        endpoint="https://projectref.storage.supabase.co/storage/v1/s3",
         bucket="drop-rate-private",
         region="auto",
         access_key_id="key",
@@ -90,13 +90,15 @@ def test_disabled_by_default_and_incomplete_configuration_fails_closed(monkeypat
     monkeypatch.delenv("TCG_OBJECT_STORE_ENABLED", raising=False)
     assert ObjectStorageConfig.from_env() is None
     monkeypatch.setenv("TCG_OBJECT_STORE_ENABLED", "true")
-    for field in ("ENDPOINT", "BUCKET", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"):
-        monkeypatch.delenv("TCG_OBJECT_STORE_" + field, raising=False)
+    monkeypatch.delenv("TCG_OBJECT_STORE_BUCKET", raising=False)
+    for field in ("ENDPOINT", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"):
+        monkeypatch.delenv("TCG_SUPABASE_STORAGE_" + field, raising=False)
     with pytest.raises(ObjectStorageError, match="Missing object storage configuration"):
         ObjectStorageConfig.from_env()
-    monkeypatch.setenv("TCG_OBJECT_STORE_ENDPOINT", "http://unsecured.example.test")
-    for key in ("BUCKET", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"):
-        monkeypatch.setenv("TCG_OBJECT_STORE_" + key, "test")
+    monkeypatch.setenv("TCG_SUPABASE_STORAGE_ENDPOINT", "http://unsecured.example.test")
+    monkeypatch.setenv("TCG_OBJECT_STORE_BUCKET", "test")
+    for key in ("REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"):
+        monkeypatch.setenv("TCG_SUPABASE_STORAGE_" + key, "test")
     with pytest.raises(ObjectStorageError, match="HTTPS"):
         ObjectStorageConfig.from_env()
 

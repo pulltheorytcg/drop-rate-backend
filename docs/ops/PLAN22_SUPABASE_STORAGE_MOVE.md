@@ -1,70 +1,94 @@
-# Plan 22: private bucket moves from Cloudflare R2 to Supabase Storage
+# Plan 22: Cloudflare R2 removed; the private bucket is Supabase Storage only
 
-Owner decision (1 Dec 2026): stop paying Cloudflare and keep everything in Supabase. This continues the
-"Cloudflare migration cancelled" decision in `BUILD_STATUS.md`: preserve the R2 assets, trace dependencies,
-verify the copies with counts and checksums, then switch reads with a rollback.
+On 1 Dec 2026 the owner decided that Cloudflare leaves the stack completely: no default, no fallback. Everything that was in R2
+moves to Supabase Storage. This replaces the earlier "Cloudflare migration cancelled" stance of keeping R2 assets.
+The safety rules from that entry still apply:
+- trace every dependency;
+- verify the copies with counts and checksums;
+- keep the R2 originals untouched until the switch is verified live.
 
-## What changes
+## Application code (after this PR)
 
-- `TCG_OBJECT_STORE_PROVIDER` = `r2` (default, unchanged behaviour) or `supabase`.
-- With `supabase`, endpoint, region and keys come from `TCG_SUPABASE_STORAGE_ENDPOINT`,
-  `TCG_SUPABASE_STORAGE_REGION`, `TCG_SUPABASE_STORAGE_ACCESS_KEY_ID` and
-  `TCG_SUPABASE_STORAGE_SECRET_ACCESS_KEY`. Bucket (`TCG_OBJECT_STORE_BUCKET`) and key prefix
-  (`TCG_OBJECT_STORE_PREFIX`) are shared, so every stored key and database pointer stays valid.
-- The Supabase endpoint must be exactly `https://<project>.storage.supabase.co/storage/v1/s3`. R2 still
-  rejects any path.
+- The app reads only the Supabase settings:
+  - `TCG_SUPABASE_STORAGE_ENDPOINT`, `TCG_SUPABASE_STORAGE_REGION`, `TCG_SUPABASE_STORAGE_ACCESS_KEY_ID` and
+    `TCG_SUPABASE_STORAGE_SECRET_ACCESS_KEY`;
+  - plus `TCG_OBJECT_STORE_ENABLED`, `TCG_OBJECT_STORE_BUCKET` and `TCG_OBJECT_STORE_PREFIX`.
+- The endpoint must be exactly `https://<project>.storage.supabase.co/storage/v1/s3`. Any other endpoint, including
+  R2, is refused.
+- Bucket `drop-rate-private`, prefix `drop-rate` and every object key are unchanged. No database pointer changes.
 - The CSP `img-src` uses the endpoint **origin**. A CSP source with a path only matches that exact path.
-- Signed media links must sit on the same host *and* under the endpoint path.
-- Every boto3 client uses `s3_client_config()`, which means path-style addressing and
-  `request_checksum_calculation=when_required`. Supabase does not implement the optional CRC headers;
-  every object is already checked by SHA-256 read-back.
-- Reference-history archive receipts record `config.receipt_endpoint`. That is unchanged for R2, and the
-  bare origin otherwise, because the DB receipt constraint rejects paths.
-- The Drive archive transfer accepts manifests from the current store, plus origins listed in
-  `TCG_OBJECT_STORE_LEGACY_ORIGINS`. The 168 pre-move archives name the R2 origin.
+- Signed media links must be on that host *and* under `/storage/v1/s3/`.
+- `s3_client_config()` is used by every boto3 client. It sets path-style addressing and
+  `request_checksum_calculation=when_required`. Supabase does not implement the optional CRC headers; every object
+  is checked by SHA-256 read-back.
+- Reference-history archive receipts record the endpoint origin, because the DB receipt constraint rejects paths.
+- Drive archive transfer:
+  - It accepts the 168 pre-move manifests when their recorded origin is listed in `TCG_OBJECT_STORE_LEGACY_ORIGINS`.
+    This is a string match only; nothing connects to that origin.
+  - Supabase ignores `If-None-Match` on PutObject. The probe on 1 Dec proved it. Control records are therefore
+    created read-first, with writers serialised in the process, so an existing record is never rewritten.
+- Labels such as `TCG_R2_*` flags and `r2_*` module names are now only names. Nothing in the app talks to
+  Cloudflare. Renaming them is part of the clean-up.
 
-## Copy tool
+## One-off copy tool
 
 `backend/scripts/copy_object_store_to_supabase.py --mode probe,inventory|copy,verify`
 
+- This is the only code that reads R2. It uses the old `TCG_OBJECT_STORE_ENDPOINT/REGION/ACCESS_KEY_ID/SECRET_ACCESS_KEY`
+  variables, which the app ignores.
 - R2 is only listed and read.
 - Each copy is read back from Supabase and must match SHA-256 and size.
 - An existing target object of a different size is never overwritten.
 - `verify` re-reads both sides in full and checks content-addressed names.
-- `probe` exercises, with throwaway keys under `<prefix>/plan22-probe/`, every behaviour the app relies on:
+- `probe` uses throwaway keys and covers:
   - not-found codes;
   - put with app headers;
   - read-back;
   - list with prefix and `StartAfter`;
   - signed-link download.
-- If the probe fails, no copy is attempted.
-- The probe also reports, for information only, whether `IfNoneMatch` is enforced.
-  - The real run on 1 Dec found that Supabase does **not** enforce it.
-  - Its only user, the Drive archive control records (`drive_archive_transfer._create_once`), now reads
-    first and serialises writers in the process, so it never overwrites an existing record.
+- `If-None-Match` enforcement is reported, not required.
+- It runs as the temporary Railway service `plan22-storage-copy-once-20261201`:
+  - no domain, restart NEVER, pinned commit;
+  - reference variables only (R2 from `drop-rate-api-live`, Supabase from the project shared variables).
+- It is deleted with the clean-up.
 
-It runs as a temporary Railway service with no domain, restart NEVER and reference variables only.
-Receipts are printed as one `PLAN22_RECEIPT` JSON line, with no endpoints or secrets.
+1 Dec probe: all checks PASS. `If-None-Match` is NOT_ENFORCED.
+
+1 Dec inventory: 97,303 objects, 6.60 GB.
+
+| Folder | Objects | Size |
+|---|---|---|
+| `private-media` | 66,845 | 5.81 GB |
+| `catalogue-reference-inputs` | 30,074 | 668 MB |
+| `reference-history` | 338 | 50 MB |
+| `exports` | 46 | 70 MB |
+
+The largest object is 26.6 MB. The database names 66,788 distinct picture keys; each one equals its content SHA-256.
 
 ## Order of operations
 
-1. The owner pays the Cloudflare balance. R2 stays paid until step 7.
-2. Create the private Supabase bucket `drop-rate-private` with no storage policies. Raise the project upload
-   limit to 200 MB, because history archives can reach about 130 MB.
-3. The owner creates a Supabase S3 access key and stores it as Railway shared variables.
-4. Run the temporary service with `probe,inventory`, then `copy,verify`.
-5. Check that no price job is running, then merge. This makes no behaviour change while the provider is
-   `r2`.
-6. On `drop-rate-api-live`, set the four `TCG_SUPABASE_STORAGE_*` variables,
-   `TCG_OBJECT_STORE_LEGACY_ORIGINS` (the R2 origin) and `TCG_OBJECT_STORE_PROVIDER=supabase` in one
-   deploy. Straight away, rerun `copy,verify` for the delta. Then verify live: health, pictures, catalogue
-   browse speed, mirror writes and logs.
-7. After a few clean days, the owner cancels Cloudflare. Then:
-   - disable the seven scheduled `d1-*` GitHub workflows (they feed Cloudflare D1 shadow copies of
-     Supabase data);
-   - remove the old R2 variables.
+1. Create the private bucket: migration `20261201141304_plan22_private_storage_bucket`. No storage policies; RLS on;
+   200 MB object limit, and the 200 MB project upload limit is set.
+2. The owner creates the Supabase S3 key as Railway shared variables `SUPABASE_S3_ACCESS_KEY_ID` and
+   `SUPABASE_S3_SECRET_ACCESS_KEY`.
+3. Copy service `probe,inventory`, then `copy,verify`. Then cross-check in SQL that every database picture key
+   exists in `storage.objects`.
+4. On `drop-rate-api-live`, set these with no redeploy:
+   - the four `TCG_SUPABASE_STORAGE_*` variables (keys as `${{shared.…}}` references);
+   - `TCG_OBJECT_STORE_LEGACY_ORIGINS`, the old R2 origin.
+5. Check that no price job is running, then merge. The deploy switches the app to Supabase only.
+6. Straight away, run `copy,verify` again for the delta: objects R2 received before the deploy finished. Then live
+   checks:
+   - health;
+   - pictures and signed links;
+   - catalogue browse speed;
+   - mirror and catalogue writes landing in Supabase;
+   - no storage errors.
+7. After a few clean days, the owner cancels Cloudflare. Then a clean-up PR:
+   - deletes the copy tool and the temporary service;
+   - deletes the old `TCG_OBJECT_STORE_ENDPOINT/REGION/ACCESS_KEY_ID/SECRET_ACCESS_KEY` variables;
+   - deletes the Cloudflare D1/Worker code and the seven scheduled `d1-*` workflows;
+   - renames the leftover `r2` labels.
 
-**Rollback:** set `TCG_OBJECT_STORE_PROVIDER=r2`. The R2 variables stay untouched until step 7.
-
-Objects written to Supabase after the switch are not in R2. If we roll back after new writes, run the copy
-tool in reverse first. That needs a code change: today the tool refuses that direction.
+**If something is wrong before Cloudflare is cancelled:** revert the merge. Old code plus the untouched R2 variables put the
+app back on R2. Run the copy tool in reverse (a small change) for anything written only to Supabase in between.

@@ -56,7 +56,7 @@ def test_worker_bounds_cannot_be_disabled(rows, size):
 
 
 def config():
-    return ObjectStorageConfig('https://example.r2.cloudflarestorage.com', 'private', 'auto', 'key', 'secret')
+    return ObjectStorageConfig('https://projectref.storage.supabase.co/storage/v1/s3', 'private', 'auto', 'key', 'secret')
 
 
 class Body(io.BytesIO):
