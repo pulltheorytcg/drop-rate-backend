@@ -80,7 +80,13 @@ DBS_HOURLY_REQUEST_BUDGET=18
 ONE_PIECE_HOURLY_REQUEST_BUDGET=10
 POKEMON_HOURLY_REQUEST_BUDGET=7
 R2_PUBLICATION_TIMEOUT_SECONDS=180
+# The live catalogue publication runs eight read-only parity baselines of up to
+# catalogue_r2_live.parity_case_seconds() (60 s) each after extract/upload/
+# read-back (~50 s seen 1 Dec 2026). 180 s could not hold them.
+R2_LIVE_PUBLICATION_TIMEOUT_SECONDS=420
 R2_PUBLICATION_RETRY_SECONDS=3600
+# Statuses that mean "do the heavy work again later, not on the next pass".
+R2_LIVE_RETRY_LATER_STATUSES=frozenset({'PARITY_TIMEOUT'})
 POKEWALLET_POKEMON_JOB_REVISION=3
 
 
@@ -881,21 +887,29 @@ async def run_loop(pool,settings,*,shopify=False,wakeup=None):
                 log.error('CATALOGUE_R2_MARKET_PUBLICATION_FAILED type=%s',type(exc).__name__)
         if (not shopify and catalogue_r2_live.enabled('BUILD')
                 and asyncio.get_running_loop().time() >= next_live_publication_check):
+            # Await cancellation/lock cleanup before returning to pricing:
+            # never detach a publisher or start a competing attempt.
+            live_budget = asyncio.timeout(R2_LIVE_PUBLICATION_TIMEOUT_SECONDS)
             try:
-                # Await cancellation/lock cleanup before returning to pricing:
-                # never detach a publisher or start a competing attempt.
-                live_report = await asyncio.wait_for(
-                    catalogue_r2_live.publish(pool,
-                        UUID(settings.catalogue_maintenance_actor_user_id)),
-                    timeout=R2_PUBLICATION_TIMEOUT_SECONDS)
+                async with live_budget:
+                    live_report = await catalogue_r2_live.publish(pool,
+                        UUID(settings.catalogue_maintenance_actor_user_id))
                 log.warning('CATALOGUE_R2_LIVE_PUBLICATION %s',json.dumps(live_report,sort_keys=True))
+                if live_report.get('status') in R2_LIVE_RETRY_LATER_STATUSES:
+                    next_live_publication_check = (asyncio.get_running_loop().time()
+                                                   + R2_PUBLICATION_RETRY_SECONDS)
             except asyncio.CancelledError:
                 raise
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 next_live_publication_check = (asyncio.get_running_loop().time()
                                                + R2_PUBLICATION_RETRY_SECONDS)
-                log.error('CATALOGUE_R2_LIVE_PUBLICATION_TIMEOUT timeout_seconds=%s',
-                          R2_PUBLICATION_TIMEOUT_SECONDS)
+                if live_budget.expired():
+                    log.error('CATALOGUE_R2_LIVE_PUBLICATION_TIMEOUT timeout_seconds=%s',
+                              R2_LIVE_PUBLICATION_TIMEOUT_SECONDS)
+                else:
+                    # A query or storage call inside the run gave up on its own
+                    # (before 1 Dec 2026 this was misreported as the run limit).
+                    log.error('CATALOGUE_R2_LIVE_PUBLICATION_FAILED type=TimeoutError')
             except Exception as exc:
                 next_live_publication_check = (asyncio.get_running_loop().time()
                                                + R2_PUBLICATION_RETRY_SECONDS)
