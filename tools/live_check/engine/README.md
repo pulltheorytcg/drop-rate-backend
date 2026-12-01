@@ -17,3 +17,15 @@ It lives outside `backend/` and `tests/`, so it never redeploys the API. Run the
 ```powershell
 & "C:\Users\daiya\Documents\Drop Rate\drop-rate-backend\.venv\Scripts\python.exe" -m pytest tools/live_check/engine/tests -q -p no:cacheprovider
 ```
+
+## The reference library (`tools/live_check/index/`)
+
+`build_index.py` reads each launch-game card picture once from Drop Rate's own Supabase Storage (private bucket
+`drop-rate-private`, `drop-rate/private-media/` only, through a dedicated read-only login, at most 8 at a time),
+checks it against its recorded SHA-256, and writes a versioned library (signatures, card list, thumbnails, manifest)
+to Google Drive. Cloudflare is not used (removed from the stack on 1 Dec 2026). `export_card_list.sql` and
+`make_card_list.py` make its card list from a read-only export. Tests use the standard library:
+
+```powershell
+& "C:\Users\daiya\Documents\Drop Rate\live-check-venv\Scripts\python.exe" -m unittest discover -s tools\live_check\index -p "test_*.py"
+```
