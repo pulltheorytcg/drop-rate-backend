@@ -620,6 +620,42 @@ async def fetch_snapshot(connection, query, params, snapshot, **scope):
         return rows
 
 
+PARITY_CASE_SECONDS_DEFAULT = 60
+
+
+def parity_case_seconds():
+    """Time each read-only database baseline may take before publication refuses.
+
+    On 1 Dec 2026 the legacy baselines took 12-26 s (browse, owned) and the
+    whole-catalogue value sort passed 30 s, the old fixed limit, so every
+    hourly publication stopped there. The budget is bounded: a baseline that
+    needs longer fails closed (PARITY_TIMEOUT) instead of loading the database.
+    """
+    try:
+        value=int(os.getenv('TCG_R2_LIVE_PARITY_CASE_SECONDS',str(PARITY_CASE_SECONDS_DEFAULT)))
+    except ValueError:
+        return PARITY_CASE_SECONDS_DEFAULT
+    return value if 10<=value<=120 else PARITY_CASE_SECONDS_DEFAULT
+
+
+def value_parity_query(query, args, browse_index, *, market, verified):
+    """The R2 query a value-sorted page would use with this snapshot, else None.
+
+    Mirrors ``fetch``: the shortlist is used only with extended browse on, no
+    verified canonical links and a current market generation, and only for a
+    page shape ``indexed_value_sql`` accepts. Otherwise production answers that
+    page from the live database alone and the snapshot plays no part, so there
+    is nothing of the snapshot to compare (re-running the same database query
+    compared PostgreSQL with itself).
+    """
+    if not extended_browse_enabled() or verified or market is None:
+        return None
+    try:
+        return indexed_value_sql(query,args,browse_index,filter_system=True,market=market)
+    except ValueError:
+        return None
+
+
 async def verify(pool, actor, snapshot):
     """Read-only live query parity; no account rows leave this function."""
     from .catalogue_browser import GAMES_SQL, SETS_SQL, SOURCE_CTE, product_query
@@ -660,37 +696,58 @@ async def verify(pool, actor, snapshot):
                 ('owned',dict(owned='owned')),('value',dict(sort='value_desc'))):
             query,args=product_query(owner_id=owner,limit=9,**options)
             cases.append((name,query,args))
+        budget=parity_case_seconds()
         for name,query,args in cases:
+            value_query=None
+            if name=='value':
+                value_query=value_parity_query(query,args,browse_index,
+                                               market=market,verified=verified)
+                if value_query is None:
+                    # The live database serves this page whatever is published.
+                    results.append(dict(case=name,compared=False,equal=None,
+                        delivery='POSTGRES_DYNAMIC_VALUE',reason='R2_NOT_USED_FOR_THIS_PAGE'))
+                    log.warning('CATALOGUE_R2_LIVE_PARITY %s',json.dumps(results[-1],sort_keys=True))
+                    continue
             log.warning('CATALOGUE_R2_LIVE_PARITY_START case=%s',name)
             started=time.perf_counter()
-            # The legacy full-table baseline itself can exceed the request
-            # deadline. Give only this read-only offline comparison 30 seconds;
-            # R2 queries and live application request limits remain unchanged.
-            async with connection.transaction():
-                previous_timeout=await connection.fetchval("select current_setting('statement_timeout')")
-                await connection.execute("set local statement_timeout='30s'")
-                original=[dict(row) for row in await connection.fetch(query,*args,timeout=30)]
-                await connection.execute("select set_config('statement_timeout',$1,true)",previous_timeout)
-            db_ms=round((time.perf_counter()-started)*1000,2)
-            log.warning('CATALOGUE_R2_LIVE_PARITY_DATABASE case=%s rows=%s elapsed_ms=%s',name,len(original),db_ms)
-            started=time.perf_counter()
-            if name=='games':
-                cached=navigation.games()
-            elif name=='sets':
-                cached=navigation.sets(systems=['POKEMON_TCG'],limit=10,
-                                       owner=owner_nav)
-            elif name in ('browse','search','books','sealed','owned'):
-                indexed_query,indexed_args,mode=indexed_catalogue_query(
-                    query,args,browse_index,owned=owner_nav,market=market)
-                cached=[dict(row) for row in await connection.fetch(
-                    indexed_query,*indexed_args)]
-            else:
-                cached=[dict(row) for row in await fetch(connection,query,args,snapshot)]
+            try:
+                # The legacy full-table baseline itself can exceed the request
+                # deadline. Only this read-only offline comparison gets the
+                # parity budget; live application request limits are unchanged.
+                async with connection.transaction():
+                    previous_timeout=await connection.fetchval("select current_setting('statement_timeout')")
+                    await connection.execute(f"set local statement_timeout='{budget}s'")
+                    original=[dict(row) for row in await connection.fetch(query,*args,timeout=budget)]
+                    await connection.execute("select set_config('statement_timeout',$1,true)",previous_timeout)
+                db_ms=round((time.perf_counter()-started)*1000,2)
+                log.warning('CATALOGUE_R2_LIVE_PARITY_DATABASE case=%s rows=%s elapsed_ms=%s',name,len(original),db_ms)
+                started=time.perf_counter()
+                if name=='games':
+                    cached=navigation.games()
+                elif name=='sets':
+                    cached=navigation.sets(systems=['POKEMON_TCG'],limit=10,
+                                           owner=owner_nav)
+                elif name in ('browse','search','books','sealed','owned'):
+                    indexed_query,indexed_args,mode=indexed_catalogue_query(
+                        query,args,browse_index,owned=owner_nav,market=market)
+                    cached=[dict(row) for row in await connection.fetch(
+                        indexed_query,*indexed_args)]
+                else:
+                    async with connection.transaction():
+                        cached=[dict(row) for row in await connection.fetch(
+                            value_query[0],*value_query[1])]
+            except (TimeoutError,asyncpg.QueryCanceledError) as exc:
+                # Not a mismatch and not proof of a match: refuse to publish,
+                # name the case, and let the loop retry later (fail closed).
+                elapsed=round(time.perf_counter()-started,1)
+                log.warning('CATALOGUE_R2_LIVE_PARITY_TIMEOUT case=%s budget_seconds=%s '
+                            'elapsed_seconds=%s type=%s',name,budget,elapsed,type(exc).__name__)
+                return {'status':'PARITY_TIMEOUT','equal':None,'case':name,
+                        'budget_seconds':budget,'cases':results}
             r2_ms=round((time.perf_counter()-started)*1000,2)
             results.append(dict(case=name,rows=len(original),equal=original==cached,
-                                database_ms=db_ms,r2_ms=None if name=='value' else r2_ms,
-                                computed_ms=r2_ms,delivery='POSTGRES_DYNAMIC_VALUE' if name=='value' else 'R2'))
-            if market is not None and name in ('browse','search','books','sealed','owned'):
+                                database_ms=db_ms,r2_ms=r2_ms,computed_ms=r2_ms,delivery='R2'))
+            if market is not None and name in ('browse','search','books','sealed','owned','value'):
                 results[-1]['r2_market_generation']=market.generation
             log.warning('CATALOGUE_R2_LIVE_PARITY %s',json.dumps(results[-1],sort_keys=True))
             if original!=cached:

@@ -358,10 +358,15 @@ async def check(db):
         assert report['status']=='PUBLISHED',report
         assert report['counts']['reference_cards']>=70000
         assert len(report['query_parity']['cases'])==8
-        assert all(case['computed_ms']<15000 and case['equal'] for case in report['query_parity']['cases'])
+        compared=[case for case in report['query_parity']['cases'] if case.get('compared',True)]
+        assert len(compared)==7
+        assert all(case['computed_ms']<15000 and case['equal'] for case in compared)
         assert report['query_parity']['identity_entries']>=70000
-        assert report['query_parity']['cases'][-1]['delivery']=='POSTGRES_DYNAMIC_VALUE'
-        assert report['query_parity']['cases'][-1]['r2_ms'] is None
+        # The unfiltered value sort is answered by the live database whatever
+        # is published, so it is recorded, never "compared" with itself.
+        value=report['query_parity']['cases'][-1]
+        assert value=={'case':'value','compared':False,'equal':None,
+            'delivery':'POSTGRES_DYNAMIC_VALUE','reason':'R2_NOT_USED_FOR_THIS_PAGE'},value
         settings_sql="select current_setting('enable_nestloop') as nestloop,current_setting('enable_mergejoin') as mergejoin,current_setting('jit') as jit"
         before=await db.fetchrow(settings_sql)
         async with authorized(db):
