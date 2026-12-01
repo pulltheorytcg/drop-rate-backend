@@ -58,11 +58,17 @@ def test_candidate_query_binds_mode_and_exact_keys_without_interpolation(sql_dep
     key = worker.cursor_for(reference("quoted'identifier"))
     scope = worker.acquisition_scope(include_priced=include_priced, reference_keys=[key])
     class CandidateConnection(Connection):
+        async def execute(self, sql, *params):
+            self.events.append(sql)
         async def fetch(self, sql, *params):
+            self.events.append("candidates")
             self.query, self.params = sql, params
             return []
     connection = CandidateConnection()
     run_now(worker.SqlBackfillStore(connection, ACTOR).candidates(None, scope, 7))
+    # Planned with the run's own keys, not a generic plan (1 Dec 2026).
+    assert connection.events.index(worker.CUSTOM_PLAN_SQL) < connection.events.index("candidates")
+    assert "set local" in worker.CUSTOM_PLAN_SQL
     assert connection.params == ("", "", "", "", 7, None, None, include_priced, [key])
     assert "quoted'identifier" not in connection.query
     assert "$8::boolean and a.provider_id is null" in connection.query
