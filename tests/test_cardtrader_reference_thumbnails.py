@@ -37,7 +37,7 @@ async def test_exact_thumbnail_redirect_download_and_verified_r2_receipt(monkeyp
     images._clear_reference_image_hash_cache()
     storage_client = MemoryR2()
     store = S3ObjectStorage(ObjectStorageConfig(
-        'https://account.r2.cloudflarestorage.com', 'private-media', 'auto', 'key', 'secret'),
+        'https://projectref.storage.supabase.co/storage/v1/s3', 'private-media', 'auto', 'key', 'secret'),
         client=storage_client)
     monkeypatch.setattr(r2_reference_images, 'configured_object_storage', lambda: store)
     monkeypatch.setitem(PRINT, 'image_url', URL)

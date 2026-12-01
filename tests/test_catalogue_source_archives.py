@@ -50,7 +50,7 @@ class MemoryS3:
 @pytest.fixture
 def store():
     return S3ObjectStorage(ObjectStorageConfig(
-        endpoint="https://test.r2.cloudflarestorage.com", bucket="private-source-test",
+        endpoint="https://projectref.storage.supabase.co/storage/v1/s3", bucket="private-source-test",
         region="auto", access_key_id="fixture-only", secret_access_key="fixture-only"), client=MemoryS3())
 
 

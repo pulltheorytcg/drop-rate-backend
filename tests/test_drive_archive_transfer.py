@@ -25,6 +25,7 @@ class FakeS3:
         self.calls = []
         self.lock = threading.Lock()
         self.corrupt_writes = False
+        self.ignore_if_none_match = False  # Supabase S3 behaviour (plan 22 probe)
 
     def get_object(self, *, Bucket, Key):
         self.calls.append(('get',Key))
@@ -39,7 +40,7 @@ class FakeS3:
         data = Body.read()
         with self.lock:
             self.calls.append(('put',Key))
-            if Key in self.objects and IfNoneMatch == '*':
+            if Key in self.objects and IfNoneMatch == '*' and not self.ignore_if_none_match:
                 raise StorageFailure('PreconditionFailed')
             self.objects[Key] = data + b'corrupt' if self.corrupt_writes else data
 
@@ -90,7 +91,7 @@ def history_fixture(service, raw=b'{"synthetic":"history-one"}\n', change=None):
 
 @pytest.fixture
 def service():
-    config = ObjectStorageConfig('https://fixture.invalid','private-test','auto','synthetic-id','synthetic-secret')
+    config = ObjectStorageConfig('https://projectref.storage.supabase.co/storage/v1/s3','private-test','auto','synthetic-id','synthetic-secret')
     return transfer.ArchiveTransfer(config,FakeS3())
 
 
@@ -383,3 +384,54 @@ async def test_actual_reviewed_source_archiver_output_is_transport_compatible(se
         staged.cleanup()
     page = service.plan('OPENLIBRARY_REVIEWED')
     assert page['archives'][0]['manifest_sha256'] == bundle.manifest_sha256
+
+
+SUPABASE_ENDPOINT = 'https://projectref.storage.supabase.co/storage/v1/s3'
+OLD_R2_ORIGIN = 'https://account.eu.r2.cloudflarestorage.com'
+
+
+@pytest.fixture
+def supabase_service():
+    config = ObjectStorageConfig(SUPABASE_ENDPOINT,'private-test','eu-west-2','synthetic-id',
+        'synthetic-secret')
+    return transfer.ArchiveTransfer(config,FakeS3())
+
+
+def test_plan22_supabase_store_accepts_its_own_origin_receipts(supabase_service):
+    # New archives written after the move record the bare Supabase origin.
+    sha,_,_ = history_fixture(supabase_service,change={'storage_endpoint':supabase_service.config.origin})
+    assert supabase_service.load_archive('REFERENCE_HISTORY',sha).members
+
+
+def test_plan22_old_r2_archives_need_an_explicit_legacy_origin(supabase_service,monkeypatch):
+    sha,_,_ = history_fixture(supabase_service,change={'storage_endpoint':OLD_R2_ORIGIN})
+    monkeypatch.delenv('TCG_OBJECT_STORE_LEGACY_ORIGINS',raising=False)
+    with pytest.raises(transfer.ArchiveTransferError,match='HISTORY_STORAGE_MISMATCH'):
+        supabase_service.load_archive('REFERENCE_HISTORY',sha)
+    monkeypatch.setenv('TCG_OBJECT_STORE_LEGACY_ORIGINS','https://someone-else.example')
+    with pytest.raises(transfer.ArchiveTransferError,match='HISTORY_STORAGE_MISMATCH'):
+        supabase_service.load_archive('REFERENCE_HISTORY',sha)
+    monkeypatch.setenv('TCG_OBJECT_STORE_LEGACY_ORIGINS',OLD_R2_ORIGIN + '/')
+    assert supabase_service.load_archive('REFERENCE_HISTORY',sha).members
+    # A different bucket is still refused even when the origin is accepted.
+    other,_,_ = history_fixture(supabase_service,raw=b'{"synthetic":"history-two"}\n',
+        change={'storage_endpoint':OLD_R2_ORIGIN,'storage_bucket':'another-bucket'})
+    with pytest.raises(transfer.ArchiveTransferError):
+        supabase_service.load_archive('REFERENCE_HISTORY',other)
+
+
+def test_plan22_records_stay_create_once_when_storage_ignores_if_none_match(supabase_service):
+    # Supabase's S3 PutObject accepts If-None-Match but does not enforce it.
+    supabase_service.client.ignore_if_none_match = True
+    sha,_,_ = history_fixture(supabase_service,change={'storage_endpoint':supabase_service.config.origin})
+    bundle = supabase_service.load_archive('REFERENCE_HISTORY',sha)
+    member = bundle.members[0]
+    proposed = [f'drive_file_candidate_{index:02d}' for index in range(8)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda file_id:supabase_service.reserve(bundle,member,file_id),proposed))
+    assert all(result == results[0] for result in results)
+    reservation_keys = [key for key in supabase_service.client.objects if '/reservations/' in key]
+    assert len(reservation_keys) == 1
+    puts = [key for op,key in supabase_service.client.calls if op == 'put' and key == reservation_keys[0]]
+    assert len(puts) == 1, 'an existing control record must never be rewritten'
+    assert supabase_service.reserve(bundle,member,'drive_file_retry_late') == results[0]

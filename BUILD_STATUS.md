@@ -1,3 +1,11 @@
+## 1 December 2026 — Plan 22: Cloudflare R2 removed; private bucket moves to Supabase Storage only (copy running, not switched)
+
+- **Owner decision (1 Dec):** Cloudflare leaves the stack completely (no default or fallback). Everything in R2 moves to Supabase Storage, checked; Cloudflare stays paid until the switch is verified live.
+- **Inventory (1 Dec, copy tool):** R2 bucket `drop-rate-private` held 97,303 objects / 6.60 GB: `private-media` 66,845 (5.81 GB), `catalogue-reference-inputs` 30,074 (668 MB), `reference-history` 338, `exports` 46; largest 26.6 MB. DB names 66,788 distinct picture keys, each equal to its SHA-256. Only `drop-rate-api-live` held R2 keys. Cloudflare also holds 7 small D1 shadow databases and the `drop-rate-artwork-shadow` Worker (copies of Supabase data). DNS is not on Cloudflare.
+- **Change (PR #1194):** app storage reads only `TCG_SUPABASE_STORAGE_*` and accepts only the Supabase `/storage/v1/s3` endpoint; CSP uses its origin; signed links must stay under the S3 path; shared `s3_client_config()` (path-style, checksums only when required); history receipts record the origin; Drive transfer accepts pre-move manifests via `TCG_OBJECT_STORE_LEGACY_ORIGINS` and creates control records read-first (Supabase ignores If-None-Match). One-off `backend/scripts/copy_object_store_to_supabase.py` is the only code that reads R2 (probe, inventory, copy with read-back, full verify). Private bucket created by migration `20261201141304_plan22_private_storage_bucket` (200 MB objects, no storage policies, RLS on).
+- **Live probe on Supabase (1 Dec):** missing-object codes, puts with app headers, SHA-256 read-back, prefix/StartAfter listing and signed-link download all PASS; If-None-Match NOT enforced (handled as above).
+- **Not yet done:** full copy/verify, Railway variables, merge, delta copy, live checks, Cloudflare cancellation and clean-up PR; each production step needs the owner's yes. Runbook: [docs/ops/PLAN22_SUPABASE_STORAGE_MOVE.md](docs/ops/PLAN22_SUPABASE_STORAGE_MOVE.md).
+
 ## 30 November 2026 — Why founder and seller totals were low; two owner-approved fixes
 
 - **Owner report (30 Nov):** totals on both accounts are lower than they should be. Founder home: £86.15 over 282 of 550 copies; seller: no value for 9 items.

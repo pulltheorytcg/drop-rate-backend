@@ -434,7 +434,7 @@ async def test_existing_immutable_storage_implementation_is_compatible_without_c
             self.objects[kwargs["Key"]] = kwargs["Body"].read()
 
     client = Client()
-    config = ObjectStorageConfig("https://example.r2.cloudflarestorage.com", "private", "auto", "key", "secret")
+    config = ObjectStorageConfig("https://projectref.storage.supabase.co/storage/v1/s3", "private", "auto", "key", "secret")
     store = S3ObjectStorage(config, client=client)
     bundle = prepare([row("one"), row("two")])
     await catalogue.upload_and_verify(bundle, store)

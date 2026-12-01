@@ -50,7 +50,7 @@ class MemoryR2:
         self.objects[Key] = Body.read()
 
     def generate_presigned_url(self, operation, *, Params, ExpiresIn):
-        return 'https://account.r2.cloudflarestorage.com/private-object?X-Amz-Signature=redacted'
+        return 'https://projectref.storage.supabase.co/storage/v1/s3/private-object?X-Amz-Signature=redacted'
 
 
 class Connection:
@@ -129,7 +129,7 @@ def test_cache_allows_only_known_exact_print_relay(provider, system, url, accept
 @pytest.mark.asyncio
 async def test_cache_verifies_r2_bytes_and_current_identity_before_record(monkeypatch):
     client = MemoryR2()
-    store = S3ObjectStorage(ObjectStorageConfig('https://account.r2.cloudflarestorage.com',
+    store = S3ObjectStorage(ObjectStorageConfig('https://projectref.storage.supabase.co/storage/v1/s3',
                          'private-media', 'auto', 'key', 'secret'), client=client)
     monkeypatch.setattr(r2_reference_images, 'configured_object_storage', lambda: store)
 
@@ -186,7 +186,7 @@ def test_browser_selects_cache_only_for_current_source_and_keeps_live_prices():
 
 def test_reference_cache_signing_is_independent_and_private(monkeypatch):
     client = MemoryR2()
-    store = S3ObjectStorage(ObjectStorageConfig('https://account.r2.cloudflarestorage.com',
+    store = S3ObjectStorage(ObjectStorageConfig('https://projectref.storage.supabase.co/storage/v1/s3',
                          'private-media', 'auto', 'key', 'secret'), client=client)
     monkeypatch.setattr(r2_media, 'configured_object_storage', lambda: store)
     monkeypatch.delenv('TCG_R2_MEDIA_DELIVERY_ENABLED', raising=False)
@@ -199,7 +199,7 @@ def test_reference_cache_signing_is_independent_and_private(monkeypatch):
     assert 'r2_image_url' not in hidden
     monkeypatch.setenv('TCG_R2_REFERENCE_CACHE_DELIVERY_ENABLED', 'true')
     signed = r2_media.with_signed_mirror(row)
-    assert signed['r2_image_url'].startswith('https://account.r2.cloudflarestorage.com/private-object?')
+    assert signed['r2_image_url'].startswith('https://projectref.storage.supabase.co/storage/v1/s3/private-object?')
     assert signed['display_image_url'] == ART
 
 

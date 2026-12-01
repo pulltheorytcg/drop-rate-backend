@@ -39,9 +39,9 @@ def middleware():
     ("false","false",False),("true","false",True),("false","true",True),("true","true",True),
 ])
 async def test_r2_image_origin_follows_either_delivery_mode(monkeypatch,approved,reference,allowed):
-    config={"TCG_OBJECT_STORE_ENABLED":"true","TCG_OBJECT_STORE_ENDPOINT":"https://account.r2.cloudflarestorage.com",
-        "TCG_OBJECT_STORE_BUCKET":"private-test","TCG_OBJECT_STORE_REGION":"auto",
-        "TCG_OBJECT_STORE_ACCESS_KEY_ID":"test-key","TCG_OBJECT_STORE_SECRET_ACCESS_KEY":"test-secret",
+    config={"TCG_OBJECT_STORE_ENABLED":"true","TCG_SUPABASE_STORAGE_ENDPOINT":"https://projectref.storage.supabase.co/storage/v1/s3",
+        "TCG_OBJECT_STORE_BUCKET":"private-test","TCG_SUPABASE_STORAGE_REGION":"auto",
+        "TCG_SUPABASE_STORAGE_ACCESS_KEY_ID":"test-key","TCG_SUPABASE_STORAGE_SECRET_ACCESS_KEY":"test-secret",
         "TCG_R2_MEDIA_DELIVERY_ENABLED":approved,"TCG_R2_REFERENCE_CACHE_DELIVERY_ENABLED":reference}
     for key,value in config.items():monkeypatch.setenv(key,value)
     request=Request({"type":"http","method":"GET","path":"/owner","headers":[]})
@@ -49,7 +49,7 @@ async def test_r2_image_origin_follows_either_delivery_mode(monkeypatch,approved
     result=await middleware()(request,response)
     policy=result.headers["Content-Security-Policy"]
     directives={p.strip().split(" ",1)[0]:p.strip() for p in policy.split(";") if p.strip()}
-    origin=config["TCG_OBJECT_STORE_ENDPOINT"]
+    origin="https://projectref.storage.supabase.co"
     assert (origin in directives["img-src"]) is allowed
     assert origin not in directives["connect-src"]
     assert "test-secret" not in policy
@@ -58,9 +58,9 @@ async def test_r2_image_origin_follows_either_delivery_mode(monkeypatch,approved
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint",["http://insecure.example","https://example.test/path","https://user:password@example.test"])
 async def test_bad_storage_config_cannot_expand_csp(monkeypatch,endpoint):
-    for key,value in {"TCG_OBJECT_STORE_ENABLED":"true","TCG_OBJECT_STORE_ENDPOINT":endpoint,
-        "TCG_OBJECT_STORE_BUCKET":"private-test","TCG_OBJECT_STORE_REGION":"auto",
-        "TCG_OBJECT_STORE_ACCESS_KEY_ID":"key","TCG_OBJECT_STORE_SECRET_ACCESS_KEY":"secret",
+    for key,value in {"TCG_OBJECT_STORE_ENABLED":"true","TCG_SUPABASE_STORAGE_ENDPOINT":endpoint,
+        "TCG_OBJECT_STORE_BUCKET":"private-test","TCG_SUPABASE_STORAGE_REGION":"auto",
+        "TCG_SUPABASE_STORAGE_ACCESS_KEY_ID":"key","TCG_SUPABASE_STORAGE_SECRET_ACCESS_KEY":"secret",
         "TCG_R2_MEDIA_DELIVERY_ENABLED":"false","TCG_R2_REFERENCE_CACHE_DELIVERY_ENABLED":"true"}.items():
         monkeypatch.setenv(key,value)
     async def response(_):return Response("ok")

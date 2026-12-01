@@ -36,6 +36,40 @@ def _media_sign_cache_clock() -> float:
     return time.monotonic()
 
 
+# Plan 22 (Dec 2026): Drop Rate's private bucket lives in Supabase Storage,
+# reached through its S3-compatible endpoint. Cloudflare R2 is no longer part
+# of the stack. Bucket name, key prefix and every object key are unchanged
+# from the R2 era, so no database pointer changed in the move.
+SUPABASE_S3_PATH = "/storage/v1/s3"
+_ENV_NAMES = (
+    "TCG_SUPABASE_STORAGE_ENDPOINT",
+    "TCG_OBJECT_STORE_BUCKET",
+    "TCG_SUPABASE_STORAGE_REGION",
+    "TCG_SUPABASE_STORAGE_ACCESS_KEY_ID",
+    "TCG_SUPABASE_STORAGE_SECRET_ACCESS_KEY",
+)
+
+
+def s3_client_config(**overrides: Any):
+    """Shared botocore settings for the Supabase S3 endpoint.
+
+    Path-style addressing is what Supabase serves. Newer botocore adds
+    optional CRC checksum headers that Supabase Storage does not implement;
+    Drop Rate already verifies every object by reading back its SHA-256, so
+    send them only where an operation strictly requires one.
+    """
+    from botocore.config import Config
+
+    options: dict[str, Any] = {
+        "signature_version": "s3v4",
+        "s3": {"addressing_style": "path"},
+        "request_checksum_calculation": "when_required",
+        "response_checksum_validation": "when_required",
+    }
+    options.update(overrides)
+    return Config(**options)
+
+
 @dataclass(frozen=True, slots=True)
 class ObjectStorageConfig:
     endpoint: str
@@ -52,31 +86,61 @@ class ObjectStorageConfig:
             return None
         if enabled not in {"true", "1", "yes", "on"}:
             raise ObjectStorageError("TCG_OBJECT_STORE_ENABLED must be true or false")
-        names = (
-            "TCG_OBJECT_STORE_ENDPOINT",
-            "TCG_OBJECT_STORE_BUCKET",
-            "TCG_OBJECT_STORE_REGION",
-            "TCG_OBJECT_STORE_ACCESS_KEY_ID",
-            "TCG_OBJECT_STORE_SECRET_ACCESS_KEY",
-        )
-        values = [os.getenv(name, "").strip() for name in names]
+        values = [os.getenv(name, "").strip() for name in _ENV_NAMES]
         if not all(values):
-            missing = ", ".join(name for name, value in zip(names, values) if not value)
+            missing = ", ".join(name for name, value in zip(_ENV_NAMES, values) if not value)
             raise ObjectStorageError(f"Missing object storage configuration: {missing}")
         prefix = os.getenv("TCG_OBJECT_STORE_PREFIX", "drop-rate").strip("/")
         config = cls(*values, prefix=prefix)
         config.validate()
         return config
 
+    @property
+    def origin(self) -> str:
+        """Scheme and host only: for browser CSP and archive receipts."""
+        url = urlsplit(self.endpoint)
+        return f"{url.scheme}://{url.netloc}"
+
+    @property
+    def endpoint_path(self) -> str:
+        return urlsplit(self.endpoint).path.rstrip("/")
+
     def validate(self) -> None:
         url = urlsplit(self.endpoint)
+        # Only Supabase Storage's S3 endpoint for a project is accepted.
         if (url.scheme != "https" or not url.hostname or url.username or url.password
-                or url.query or url.fragment or url.path not in {"", "/"}):
-            raise ObjectStorageError("Object storage endpoint must be a bare HTTPS origin")
+                or url.port is not None or url.query or url.fragment
+                or url.path.rstrip("/") != SUPABASE_S3_PATH
+                or not url.hostname.endswith(".supabase.co")):
+            raise ObjectStorageError(
+                "Object storage endpoint must be the Supabase HTTPS S3 endpoint "
+                "(https://<project>.storage.supabase.co/storage/v1/s3)")
         if not self.bucket or any(character in self.bucket for character in "/\\ \r\n"):
             raise ObjectStorageError("Invalid object storage bucket name")
         if not self.prefix or not all(char.isalnum() or char in "-_" for char in self.prefix):
             raise ObjectStorageError("Invalid object storage key prefix")
+
+
+def legacy_storage_origins() -> frozenset[str]:
+    """Origins named by archive manifests written before plan 22.
+
+    Those manifests record the store that wrote them. Their bytes were copied
+    into Supabase with identical keys and SHA-256-verified, so a manifest that
+    names a listed origin is still accepted. This is a string match on old
+    records only: nothing connects to these origins.
+    """
+    raw = os.getenv("TCG_OBJECT_STORE_LEGACY_ORIGINS", "")
+    origins = set()
+    for item in raw.split(","):
+        item = item.strip().rstrip("/")
+        if not item:
+            continue
+        url = urlsplit(item)
+        if url.scheme != "https" or not url.hostname or url.path or url.query or url.fragment:
+            raise ObjectStorageError(
+                "TCG_OBJECT_STORE_LEGACY_ORIGINS must list bare HTTPS origins")
+        origins.add(f"{url.scheme}://{url.netloc}")
+    return frozenset(origins)
 
 
 def sha256_file(path: Path) -> tuple[str, int]:
@@ -99,7 +163,6 @@ class S3ObjectStorage:
         if client is None:
             # Import only for enabled storage, so existing deployments stay inert.
             import boto3
-            from botocore.config import Config
 
             client = boto3.client(
                 "s3",
@@ -107,9 +170,7 @@ class S3ObjectStorage:
                 region_name=config.region,
                 aws_access_key_id=config.access_key_id,
                 aws_secret_access_key=config.secret_access_key,
-                config=Config(
-                    signature_version="s3v4",
-                    s3={"addressing_style": "path"},
+                config=s3_client_config(
                     connect_timeout=5,
                     read_timeout=30,
                     retries={"max_attempts": 3, "mode": "standard"},
@@ -123,13 +184,11 @@ class S3ObjectStorage:
             return self.client
         if self._reference_read_client is None:
             import boto3
-            from botocore.config import Config
             self._reference_read_client = boto3.client(
                 's3', endpoint_url=self.config.endpoint, region_name=self.config.region,
                 aws_access_key_id=self.config.access_key_id,
                 aws_secret_access_key=self.config.secret_access_key,
-                config=Config(signature_version='s3v4',
-                    s3={'addressing_style': 'path'}, connect_timeout=1, read_timeout=2,
+                config=s3_client_config(connect_timeout=1, read_timeout=2,
                     retries={'total_max_attempts': 1, 'mode': 'standard'}))
         return self._reference_read_client
 
@@ -416,7 +475,8 @@ class S3ObjectStorage:
         )
         destination = urlsplit(url)
         allowed = urlsplit(self.config.endpoint)
-        if destination.scheme != "https" or destination.hostname != allowed.hostname:
+        if (destination.scheme != "https" or destination.hostname != allowed.hostname
+                or not destination.path.startswith(self.config.endpoint_path + "/")):
             raise ObjectStorageError("Storage client produced an untrusted signed URL")
         ttl = min(MEDIA_SIGN_CACHE_TTL_SECONDS, expires_seconds // 2)
         self._signed_media_cache[cache_key] = (now + ttl, url)
@@ -428,7 +488,7 @@ class S3ObjectStorage:
 
 @lru_cache(maxsize=1)
 def configured_object_storage() -> S3ObjectStorage | None:
-    """One SDK client per app process; R2 configuration changes restart Railway."""
+    """One SDK client per app process; storage configuration changes restart Railway."""
     config = ObjectStorageConfig.from_env()
     return S3ObjectStorage(config) if config else None
 
