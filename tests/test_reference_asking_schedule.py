@@ -70,15 +70,17 @@ def test_stock_is_never_crowded_out_by_the_validation_limit():
 def test_targets_are_stock_by_value_then_catalogue_and_fit_the_collector():
     held = {schedule._key(key(1)), schedule._key(key(2))}
     valid = [key(5, guide=90_000), key(1, guide=100), key(2, guide=4_000), key(6, guide=95_000)]
-    targets = schedule.target_keys(valid, held)
+    queues = schedule.claim_queues(valid, held)
+    targets = schedule.target_keys(queues, {"STOCK": 2, "POKEMON": 2})
     assert [target[3] for target in targets] == ["card-002", "card-001", "card-006", "card-005"]
-    many = [key(n, guide=n) for n in range(100)]
-    bounded = schedule.target_keys(many, set())
+    many = schedule.claim_queues([key(n, guide=n) for n in range(100)], set())
+    bounded = schedule.target_keys(many, {"POKEMON": 100})
     assert len(bounded) == schedule.TARGETS_PER_RUN
     # Whatever is chosen must be accepted by the collector's own validation.
     assert normalize_reference_keys(bounded) == sorted(bounded)
-    long = [dict(key(n, guide=n), provider_id="x" * 400 + str(n)) for n in range(25)]
-    assert len(json.dumps(schedule.target_keys(long, set())).encode()) <= 4000
+    long = schedule.claim_queues(
+        [dict(key(n, guide=n), provider_id="x" * 400 + str(n)) for n in range(25)], set())
+    assert len(json.dumps(schedule.target_keys(long, {"POKEMON": 25})).encode()) <= 4000
 
 
 def test_cheap_stock_is_only_a_current_cardmarket_guide_under_three_pounds():
@@ -202,8 +204,9 @@ def test_pass_asks_about_stock_first_with_the_collectors_write_and_scope_options
     assert call["observe"] is schedule.log_listing_outcomes
     assert [target[3] for target in call["reference_keys"]] == ["card-001", "card-002", "card-009"]
     assert result == {"status": "COMPLETE", "stop_reason": None, "run_id": "run", "targets": 3,
-                      "stock_targets": 2, "requests": 9, "searched": 3, "priced": 2, "written": 2,
-                      "rejections": {}}
+                      "stock_targets": 2, "slots": {"STOCK": 2, "POKEMON": 1},
+                      "requests": 9, "searched": 3, "priced": 2, "written": 2,
+                      "by_line": {}, "rejections": {}}
 
 
 def test_cheap_stock_is_not_asked_about_but_unpriced_and_valuable_stock_is(wired):
@@ -360,3 +363,217 @@ def test_selection_sql_reads_only_and_keeps_the_collectors_cursor_order():
     assert "(k->>0,k->>1,k->>2,k->>3)<=" in schedule.BUSY_SQL
     assert "expires_at>now()" in schedule.BUSY_SQL
     assert "release_date<=current_date" in schedule.VALID_SQL
+
+
+# The owner's sharing rule (plan 23 WP-B1): stock, asked-for, then the claims.
+
+OP, DBM, FW = "ONE_PIECE_CARD_GAME", "DRAGON_BALL_SUPER_MASTERS", "DRAGON_BALL_SUPER_FUSION_WORLD"
+# Today's own figures say one call a card, so pacing leaves all 25 slots open.
+OPEN = {"paced_requests": 100, "paced_targets": 100}
+
+
+def bandai(number, system=OP, guide=0):
+    return key(number, system=system, provider="Bandai Official", guide=guide)
+
+
+def previous_targets(stock, guide, busy, valid):
+    """The selection as it was before the sharing rule (main at c1ee956)."""
+    busy_keys = {schedule._key(row) for row in busy}
+    held = {schedule._key(row) for row in stock} - busy_keys
+    ordered, seen = sorted(held), set(held)
+    for row in sorted(guide, key=lambda row: (-row["guide_minor"], schedule._key(row))):
+        if schedule._key(row) not in busy_keys and schedule._key(row) not in seen:
+            seen.add(schedule._key(row))
+            ordered.append(schedule._key(row))
+    wanted = set(ordered[:max(schedule.VALIDATE_LIMIT, len(held))])
+    ranked = sorted((row for row in valid if schedule._key(row) in wanted),
+                    key=lambda row: (schedule._key(row) not in held, -row["guide_minor"], schedule._key(row)))
+    return [list(schedule._key(row)) for row in ranked], held
+
+
+def chosen(wired, connection, **options):
+    wired(connection)
+    calls = []
+    summary = run(schedule.scheduled_asking_pass("pool", ACTOR, settings(), now=connection.now, client="client",
+                                                 collect=collector(calls), **options))
+    return (calls[0] if calls else None), summary
+
+
+def test_every_scheduled_game_belongs_to_a_claim():
+    assert all(schedule.claim_of(system) for system in schedule.SYSTEMS)
+    assert schedule.TARGETS_PER_RUN == schedule.SLOTS_PER_RUN == 25
+
+
+def test_one_game_alone_is_chosen_exactly_as_before(wired):
+    stock = [key(n) for n in range(4)]
+    guide = [key(n, guide=10_000 - n) for n in range(4, 300)]
+    busy = [key(2), key(7)]
+    connection = Connection(stock=stock, guide=guide, busy=busy)
+    connection.state.update(OPEN)
+    call, _ = chosen(wired, connection)
+    before, _ = previous_targets(stock, guide, busy, stock + guide)
+    assert call["reference_keys"] == before[:schedule.TARGETS_PER_RUN]
+
+
+def test_four_games_match_the_previous_choice_apart_from_the_split_between_claims(wired):
+    stock = [key(1), bandai(2), bandai(3, system=FW)]
+    guide = ([key(n, guide=50_000 - 7 * n) for n in range(10, 150)]
+             + [bandai(n, guide=49_000 - 11 * n) for n in range(200, 260)]
+             + [bandai(n, system=DBM, guide=48_500 - 13 * n) for n in range(300, 340)]
+             + [bandai(n, system=FW, guide=48_800 - 17 * n) for n in range(400, 440)])
+    busy = [key(10), bandai(200), bandai(301, system=DBM)]
+    connection = Connection(stock=stock, guide=guide, busy=busy)
+    connection.state.update(OPEN)
+    call, summary = chosen(wired, connection)
+    targets = call["reference_keys"]
+    before, held = previous_targets(stock, guide, busy, stock + guide)
+    assert len(targets) == 25 and summary["stock_targets"] == 3
+
+    # Stock: the same cards in the same order, ahead of everything else.
+    assert targets[:3] == before[:3] and {tuple(target) for target in targets[:3]} == held
+    # Each claim takes the next cards of its own lines in the previous order.
+    rest = before[3:]
+    pokemon = [target for target in rest if target[1] == "POKEMON_TCG"]
+    others = [target for target in rest if target[1] in (OP, DBM, FW)]
+    slots = summary["slots"]
+    # 15% of 25 is 3.75 slots: three or four, by the run's place in the day (four at 09:15).
+    assert slots == {"STOCK": 3, "POKEMON": 18, "ONE_PIECE_DRAGON_BALL": 4}
+    assert targets[3:21] == pokemon[:18] and targets[21:] == others[:4]
+    # One Piece and Dragon Ball share one claim, highest guide first across all three.
+    assert {target[1] for target in targets[21:]} <= {OP, DBM, FW}
+    # Nothing new is chosen: every target was a candidate before, and no busy card is.
+    assert all(target in before for target in targets)
+    assert not {tuple(target) for target in targets} & {schedule._key(row) for row in busy}
+
+
+def test_a_line_keeps_its_share_when_another_line_holds_every_high_value(wired):
+    # Before the rule, 300 Pokemon cards above every One Piece card meant no One Piece at all.
+    guide = [key(n, guide=90_000 - n) for n in range(300)] + [bandai(n, guide=400 + n) for n in range(500, 540)]
+    connection = Connection(guide=guide)
+    connection.state.update(OPEN)
+    call, summary = chosen(wired, connection)
+    before, _ = previous_targets([], guide, [], guide)
+    assert all(target[1] == "POKEMON_TCG" for target in before[:25])
+    assert summary["slots"] == {"POKEMON": 21, "ONE_PIECE_DRAGON_BALL": 4}
+    assert [target[3] for target in call["reference_keys"][21:]] == [
+        "card-539", "card-538", "card-537", "card-536"]
+
+
+@pytest.mark.parametrize("held_count", [1, 12, 25, 60])
+def test_stock_is_never_displaced_by_asked_for_or_rotation_cards(wired, held_count):
+    stock = [key(n) for n in range(held_count)]
+    guide = [key(n, guide=99_000) for n in range(100, 400)] + [bandai(n, guide=99_000) for n in range(500, 800)]
+    asked = [key(n) for n in range(900, 930)]
+
+    async def asked_for(connection, now):
+        return asked, 0
+
+    connection = Connection(stock=stock, guide=guide, valid=stock + guide + asked)
+    call, summary = chosen(wired, connection, asked_for=asked_for)
+    targets = [tuple(target) for target in call["reference_keys"]]
+    expected = min(held_count, 25)
+    assert summary["stock_targets"] == summary["slots"]["STOCK"] == expected
+    assert targets[:expected] == [schedule._key(row) for row in stock[:expected]]
+    assert len(targets) <= 25
+    if held_count < 25:
+        # Asked-for cards follow stock, in the order their list gave.
+        after = targets[expected:expected + summary["slots"]["ASKED_FOR"]]
+        assert after == [schedule._key(row) for row in asked[:len(after)]] and after
+
+
+def test_stock_is_served_even_when_pacing_leaves_no_room_for_rotation(wired):
+    stock = [key(n) for n in range(20)]
+    connection = Connection(stock=stock, guide=[key(n, guide=9_000) for n in range(100, 200)])
+    connection.state.update(paced_requests=700, paced_targets=100)   # seven calls a card today
+    call, summary = chosen(wired, connection)
+    assert summary["slots"] == {"STOCK": 20} and len(call["reference_keys"]) == 20
+
+
+def test_calls_per_card_comes_from_todays_own_runs():
+    assert schedule.calls_per_slot(None, None) == schedule.DEFAULT_CALLS_PER_SLOT
+    assert schedule.calls_per_slot(0, 50) == schedule.calls_per_slot(90, 0) == schedule.DEFAULT_CALLS_PER_SLOT
+    assert schedule.calls_per_slot(300, 100) == 3
+    sql = " ".join(schedule.STATE_SQL.split())
+    assert "as paced_requests" in sql and "as paced_targets" in sql and "requests>0" in sql
+
+
+def test_pacing_takes_fewer_rotation_cards_when_cards_cost_more_calls(wired):
+    guide = [key(n, guide=9_000 - n) for n in range(100)]
+    cheap = Connection(guide=guide)
+    cheap.state.update(paced_requests=200, paced_targets=100)
+    dear = Connection(guide=guide)
+    dear.state.update(paced_requests=600, paced_targets=100)
+    few = chosen(wired, dear)[0]["reference_keys"]
+    schedule._pool_cache.update(read_at=None, rows=None)
+    many = chosen(wired, cheap)[0]["reference_keys"]
+    assert len(many) == 25 and 0 < len(few) < len(many) and few == many[:len(few)]
+
+
+BEFORE_RELEASE = NOW.replace(hour=19, minute=45)
+AFTER_RELEASE = NOW.replace(hour=20, minute=0)
+HELD_ONLY = MAX_DAILY - schedule.DAILY_HEADROOM - 900
+
+
+def test_the_held_back_calls_are_not_spent_on_stock_or_rotation_before_20_utc(wired):
+    connection = Connection(used_today=HELD_ONLY, stock=[key(1)], guide=[key(9, guide=5000)], now=BEFORE_RELEASE)
+    call, summary = chosen(wired, connection)
+    assert call is None and summary is None
+    # No slot was possible, so the selection reads were skipped too.
+    assert connection.queries == ["state"]
+
+
+def test_the_held_back_calls_serve_asked_for_cards_before_20_utc(wired):
+    asked = [key(40), key(41)]
+
+    async def asked_for(connection, now):
+        return asked, 0
+
+    connection = Connection(used_today=HELD_ONLY, stock=[key(1)], guide=[key(9, guide=5000)],
+                            valid=asked + [key(1), key(9, guide=5000)], now=BEFORE_RELEASE)
+    call, summary = chosen(wired, connection, asked_for=asked_for)
+    assert [target[3] for target in call["reference_keys"]] == ["card-040", "card-041"]
+    assert summary["slots"] == {"ASKED_FOR": 2} and summary["stock_targets"] == 0
+    assert call["max_queries"] == schedule.MAX_QUERIES_PER_RUN
+
+
+def test_the_held_back_calls_are_released_to_everyone_at_20_utc(wired):
+    connection = Connection(used_today=HELD_ONLY, stock=[key(1)], guide=[key(9, guide=5000)], now=AFTER_RELEASE)
+    call, summary = chosen(wired, connection)
+    assert [target[3] for target in call["reference_keys"]] == ["card-001", "card-009"]
+    assert summary["slots"] == {"STOCK": 1, "POKEMON": 1}
+
+
+def test_a_run_may_not_reserve_calls_it_is_not_allowed_to_spend(wired):
+    # 40 calls above the hold-back: stock and rotation cards may use those 40 only.
+    connection = Connection(used_today=HELD_ONLY - 40, stock=[key(n) for n in range(8)], now=BEFORE_RELEASE)
+    call, _ = chosen(wired, connection)
+    assert call["max_queries"] == 40
+    assert schedule.run_call_limit({"STOCK": 5}, 0, NOW) == schedule.MAX_QUERIES_PER_RUN
+    assert schedule.run_call_limit({"ASKED_FOR": 1}, HELD_ONLY, BEFORE_RELEASE) == schedule.MAX_QUERIES_PER_RUN
+    assert schedule.run_call_limit({"ASKED_FOR": 1}, HELD_ONLY + 890, BEFORE_RELEASE) == 10
+    assert schedule.run_call_limit({"STOCK": 1}, HELD_ONLY + 500, AFTER_RELEASE) == schedule.MAX_QUERIES_PER_RUN
+
+
+def test_asked_for_cards_that_are_busy_or_already_stock_are_not_asked_twice(wired):
+    asked = [key(1), key(40), key(41)]
+
+    async def asked_for(connection, now):
+        return asked, 0
+
+    connection = Connection(stock=[key(1)], busy=[key(41)], valid=asked)
+    call, summary = chosen(wired, connection, asked_for=asked_for)
+    assert [target[3] for target in call["reference_keys"]] == ["card-001", "card-040"]
+    assert summary["slots"] == {"STOCK": 1, "ASKED_FOR": 1}
+
+
+def test_the_asked_for_list_is_empty_until_a_later_package_fills_it():
+    assert run(schedule.no_asked_for(None, NOW)) == ([], 0)
+
+
+def test_the_summary_carries_the_receipt_per_line():
+    by_line = {"POKEMON_TCG": {"targets": 2, "requests": 7, "searched": 2, "priced": 1, "insufficient": 1}}
+    report = {"status": "COMPLETE", "run_id": "run", "session_requests": 7, "by_line": by_line,
+              "stats": {"collected": 2, "matched": 1, "written": 1}, "rejections": {"X": 1}}
+    summary = schedule.run_summary(report, 2, 1, {"STOCK": 1, "POKEMON": 1, "ASKED_FOR": 0})
+    assert summary["by_line"] == by_line and summary["slots"] == {"STOCK": 1, "POKEMON": 1}
+    assert schedule.run_summary({}, 0, 0)["by_line"] == {} and schedule.run_summary({}, 0, 0)["slots"] == {}
