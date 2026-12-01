@@ -37,6 +37,16 @@ one line a minute each, with generations and seconds only.
 **Turn off:** set `TCG_R2_LIVE_CATALOGUE_LAST_PUBLISHED_SECONDS=0`. No deploy,
 migration or data change is involved.
 
+## 1 December 2026 — Legacy SQL prices only the page it returns
+
+`SOURCE_CTE` now has `entry_identities` (no prices) and `entries` (the same
+price joins). Non-value pages pick their rows from `entry_identities` and price
+only those through `entries`; the R2 indexed reader supplies `entry_identities`
+for its shortlist and keeps its own price rules. Results are identical (frozen
+old-vs-new test `tests/catalogue_price_after_page_postgres.py`; production
+digests matched). Production, back to back: browse parity baseline 18.5 s →
+6.6 s, owned 19.8 s → 2.5 s. Parity budget and checks are unchanged.
+
 ## 31 October 2026 — Filtered browse incident and bounded-path repair
 
 The live 23:43–23:47 UTC mobile session reproduced long-loading catalogue

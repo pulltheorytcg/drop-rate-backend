@@ -191,6 +191,10 @@ def _compose_indexed_sql(query, params, rows, *, dynamic=False, market=None):
     prefix=f"""
 with static_page as (
   {transport}
+), entry_identities as (
+ -- product_query chooses its page from these identity facts, then prices
+ -- the chosen rows through `entries` below (the same rules as before).
+ select {public_columns} from static_page st
 ), entries as (
  select {public_columns},
  case when st.source_kind='REFERENCE' then

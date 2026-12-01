@@ -128,7 +128,8 @@ def test_original_postgres_quote_text_is_bound_without_float_reserialization():
     assert "jsonb_to_recordset" in query
     assert "from r2_cache_r r join r2_cache_s s" in query
     assert "from tcg.reference_sealed_products r join tcg.reference_sets s" in query
-    assert "left join tcg.reference_sealed_market_prices m" in query
+    # Sealed prices stay on the live table (alias sm beside the cached m).
+    assert "left join tcg.reference_sealed_market_prices sm" in query
     assert "m.pricing_updated_at>=now()-interval '7 days'" in query
     assert "m.expires_at<=now()" in query
     assert "m.match_status='VERIFIED'" in query and "m.rights_status='VERIFIED'" in query
