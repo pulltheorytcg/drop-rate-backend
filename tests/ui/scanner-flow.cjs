@@ -971,15 +971,21 @@ async function matched(scanner, quantity = 1) {
       normalized_provider:'PSA',normalized_certificate:'113437109',normalized_grade:'10',
       catalogue_search_seed:'078',catalogue_label:{card_name:'Eevee',card_number:'078',set_name:'SV5a Crimson Haze',language:'Japanese'},
       provider_error:'PROVIDER_NOT_CONFIGURED',conflicts:[]
-    } : url.includes('/collectibles/intake') ? {inventory:{inventory_code:'INV-SLAB'}} : {items:[]});
+    } : url.includes('/collectibles/intake') ? {inventory:{inventory_code:'INV-SLAB'}}
+      // Plan 23 WP-S: the game list comes from the server's one registry.
+      : url==='/api/v1/recognition/status' ? {manual_entry_games:['Pokemon','One Piece','Magic: The Gathering']} : {items:[]});
     f.scanner.setMode('GRADED');await f.scanner.recognise('photo');const item=f.scanner.items[0];
     assert.equal(f.scanner.ready(item),false);
     f.scanner.openDetails(item);
     const save=()=>f.scanner.details.querySelector('[data-details-save]');
     const press=text=>[...f.scanner.details.querySelectorAll('button')].find(b=>b.textContent===text).click();
     assert.ok(save().disabled);assert.match(f.scanner.details.textContent,/Not in the catalogue yet\?/);
+    for(let turn=0;turn<6;turn++)await tick();
+    assert.equal(f.calls.filter(call=>call.url==='/api/v1/recognition/status').length,1,'The game list is asked for once');
     press('Add from the slab label');
     const field=label=>f.scanner.details.querySelector(`.dr-scan-unlisted [aria-label="${label}"]`);
+    assert.deepEqual([...field('Game').options].map(option=>option.value),['','Pokemon','One Piece','Magic: The Gathering'],
+      'Only the games the server lists can be chosen');
     assert.equal(field('Card name').value,'Eevee');assert.equal(field('Set').value,'SV5a Crimson Haze');
     assert.equal(field('Card number').value,'078');assert.equal(field('Language').value,'Japanese');
     assert.equal(field('Game').value,'','The game is never guessed');
@@ -995,6 +1001,67 @@ async function matched(scanner, quantity = 1) {
       new_catalogue:{product_type:'CARD',game:'Pokemon',name:'Eevee',set_name:'SV5a Crimson Haze',card_number:'078',language:'Japanese'},
       grading_company:'PSA',grade:'10',certificate_number:'113437109',language:'Japanese'});
     assert.equal(item.status,'added');assert.ok(!f.calls.some(c=>c.url.includes('graded')&&c.url.includes('intake')));
+    f.finish();checks++;
+  }
+  // Plan 23 WP-S: until the server's game list arrives nothing can be chosen
+  // or saved, and a game the server does not list is never offered.
+  {
+    const f=fixture('seller',async url=>url.endsWith('/scan') ? {observation:{grader:'PSA',grade:'10',certificate_number:'113437109'},
+      normalized_provider:'PSA',normalized_certificate:'113437109',normalized_grade:'10',
+      catalogue_label:{card_name:'Eevee',card_number:'078',set_name:'SV5a',language:'Japanese'},conflicts:[]}
+      : url==='/api/v1/recognition/status' ? Promise.reject(new Error('offline')) : {items:[]});
+    f.scanner.setMode('GRADED');await f.scanner.recognise('photo');f.scanner.openDetails(f.scanner.items[0]);
+    for(let turn=0;turn<6;turn++)await tick();
+    [...f.scanner.details.querySelectorAll('button')].find(b=>b.textContent==='Add from the slab label').click();
+    const game=f.scanner.details.querySelector('.dr-scan-unlisted [aria-label="Game"]');
+    assert.deepEqual([...game.options].map(option=>[option.value,option.textContent]),[['','Loading games…']]);
+    assert.ok(f.scanner.details.querySelector('[data-details-save]').disabled);
+    assert.equal(f.calls.filter(call=>call.headers?.['Idempotency-Key']).length,0);
+    f.finish();checks++;
+  }
+  // Plan 23 WP-S: a storage-catalogue printing (Magic) suggested by a scan.
+  // The finish is asked from that printing's own list, never preselected, and
+  // exactly the chosen finish is linked through the catalogue route.
+  for (const role of ['seller','founder']) {
+    const keys={etched:'x:'+'a'.repeat(64),foil:'x:'+'b'.repeat(64),nonfoil:'x:'+'c'.repeat(64)};
+    const printing={id:'candidate-magic',catalogue_id:null,rank:1,source_kind:'PROVIDER',score:0.97,hard_rejected:false,
+      provider:'mtgjson',provider_id:'mtgjson:bolt-mh2',provider_language:'English',
+      candidate_snapshot:{source:'STORAGE_CATALOGUE',game:'Magic: The Gathering',name:'Lightning Bolt',set_name:'Modern Horizons 2',
+        set_id:'MH2',card_number:'401',language:'English',variant:null,reference_key:null,image_source:'SCRYFALL',
+        image_url:'https://cards.scryfall.io/normal/front/1/1/11111111-1111-4111-8111-111111111111.jpg',
+        finishes:['etched','foil','nonfoil'],needs_choice:['finish'],
+        choices:{finish:Object.entries(keys).map(([value,reference_key])=>({value,reference_key,catalogue_id:null}))}}};
+    const f=fixture(role,async url=>url.endsWith('/resolve')
+      ? {run:{id:'run-magic',decision:'NEEDS_REVIEW',top_catalogue_id:null,ai_observation:{language:'English'}},
+         candidates:[printing],needs_choice:['finish'],choices:printing.candidate_snapshot.choices}
+      : url==='/api/v1/catalogue-browser/select' ? {catalogue_id:'magic-foil-card'}
+      : url.endsWith('/feedback') ? {} : {inventory:{inventory_code:'INV-MAGIC'}});
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');const item=f.scanner.items[0];
+    assert.equal(item.status,'unresolved','A storage-catalogue match is never confirmed for the seller');
+    assert.equal(item.selected,null);assert.equal(f.scanner.ready(item),false);
+    f.scanner.openDetails(item);
+    if(!f.scanner.edit.selected){[...f.scanner.details.querySelectorAll('.dr-scan-alternative')][0].click();}
+    const save=()=>f.scanner.details.querySelector('[data-details-save]');
+    const finish=()=>f.scanner.details.querySelector('select[data-storage-finish]');
+    assert.ok(finish(),'The finish is asked');assert.equal(finish().value,'','No finish is preselected');
+    assert.deepEqual([...finish().options].map(option=>[option.value,option.textContent]),
+      [['','Choose finish'],[keys.etched,'etched'],[keys.foil,'foil'],[keys.nonfoil,'nonfoil']]);
+    assert.ok(save().disabled,'Nothing can be added before the finish is chosen');
+    assert.match(f.scanner.details.querySelector('.dr-scan-detail-message').textContent,/Choose the finish/);
+    assert.match(f.scanner.details.textContent,/Card image: Scryfall/);
+    await f.scanner.confirmDetails();
+    assert.equal(f.calls.filter(call=>call.method==='POST'&&!call.url.endsWith('/resolve')).length,0,'A disabled confirm writes nothing');
+    finish().value=keys.foil;finish().dispatchEvent(new f.w.Event('change'));
+    assert.equal(save().disabled,false);
+    await f.scanner.confirmDetails();
+    const link=f.calls.filter(call=>call.url==='/api/v1/catalogue-browser/select');
+    assert.equal(link.length,1);assert.deepEqual(JSON.parse(link[0].body),{key:keys.foil,confirmed:true});
+    assert.ok(!f.calls.some(call=>call.url.endsWith('/materialize')||call.url.endsWith('/references/select')));
+    const feedback=f.calls.find(call=>call.url.endsWith('/runs/run-magic/feedback'));
+    assert.deepEqual([JSON.parse(feedback.body).outcome,JSON.parse(feedback.body).selected_catalogue_id],['CORRECTED_BY_SEARCH','magic-foil-card']);
+    const saved=JSON.parse(f.calls.find(call=>call.headers?.['Idempotency-Key']).body);
+    assert.equal(role==='seller'?saved.selected_catalogue_id:saved.catalogue_id,'magic-foil-card');
+    assert.equal(item.status,'added');assert.equal(item.selected.candidate_snapshot.variant,'foil');
     f.finish();checks++;
   }
   // Cancelling the label form goes back to choosing from the catalogue.

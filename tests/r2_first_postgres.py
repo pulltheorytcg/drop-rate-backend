@@ -124,6 +124,25 @@ async def seed(admin):
             using(active and id=(select tcg.current_owner_id()));
         create table tcg.collectible_systems(code text primary key);
         insert into tcg.collectible_systems values ('YUGIOH'),('DISNEY_LORCANA'),('POKEMON_TCG');
+        -- Production-shape profile table with its admin-only insert rule
+        -- (20260927180056). Plan 23 WP-S adds one narrow seller rule later.
+        create table tcg.catalogue_product_profiles(
+            catalogue_id uuid primary key,
+            system_code text not null references tcg.collectible_systems(code),
+            collectible_type text not null,
+            identity_status text not null default 'LEGACY_UNREVIEWED',
+            set_code text,printing_code text,release_region text,release_date date,
+            attributes jsonb not null default '{}'::jsonb,
+            version integer not null default 1,
+            created_at timestamptz not null default now(),updated_at timestamptz not null default now());
+        alter table tcg.catalogue_product_profiles enable row level security;
+        alter table tcg.catalogue_product_profiles force row level security;
+        create policy api_read on tcg.catalogue_product_profiles for select to tcg_api
+            using(tcg.current_access_role() is not null);
+        create policy api_insert on tcg.catalogue_product_profiles for insert to tcg_api
+            with check(tcg.is_platform_admin());
+        create policy api_update on tcg.catalogue_product_profiles for update to tcg_api
+            using(tcg.is_platform_admin()) with check(tcg.is_platform_admin());
         create table tcg.catalogue_products(id uuid primary key default gen_random_uuid(),
             identity_key text unique not null,product_type text not null,game text not null,
             name text not null,set_name text not null,card_number text,variant text not null,
@@ -166,6 +185,7 @@ async def seed(admin):
         grant usage on schema tcg,tcg_private to tcg_api;
         grant select on tcg.owners,tcg.owner_memberships,tcg.founder_roster,tcg.collectible_systems to tcg_api;
         grant select,insert on tcg.catalogue_products,tcg.inventory_items to tcg_api;
+        grant select,insert,update on tcg.catalogue_product_profiles to tcg_api;
     """)
     await admin.executemany("insert into auth.users values($1)", [(actor,) for actor in (ADMIN, ADMIN_B, SELLER, OUTSIDER, UNROSTERED)])
     owners = [(ADMIN_OWNER, "Founder A", "FOUNDER", 1),
@@ -179,6 +199,63 @@ async def seed(admin):
     await admin.executemany("insert into tcg.founder_roster values($1,$2)", [(ADMIN, 1), (ADMIN_B, 2)])
     await admin.execute((ROOT / "database/migrations/20261103143718_catalogue_saved_references.sql").read_text())
     await admin.execute((ROOT / "database/migrations/20261103222018_r2_first_catalogue_registry.sql").read_text())
+    await admin.execute("alter table tcg.catalogue_product_profiles add foreign key(catalogue_id) references tcg.catalogue_products(id)")
+
+
+PROFILE_MIGRATION = ROOT / "database/migrations/20261201190000_plan23_storage_reference_profile.sql"
+PROFILE_INSERT = """insert into tcg.catalogue_product_profiles
+    (catalogue_id,system_code,collectible_type,identity_status,attributes)
+    values($1,$2,'CARD',$3,$4::jsonb)"""
+
+
+async def profile_checks(admin, pool, selected, row, first):
+    """Plan 23 WP-S: the seller profile rule, before and after its migration."""
+    import json
+    profiles = "select count(*) from tcg.catalogue_product_profiles"
+    attributes = lambda key=KEY, source="R2_FIRST_REFERENCE": json.dumps(
+        {"identity_source": source, "reference_key": key})
+    # BEFORE the migration: the seller's card and link were created, the
+    # profile was refused by the admin-only rule, and nothing failed.
+    assert await admin.fetchval(profiles) == 0
+    await expect_sql_error(pool, SELLER, PROFILE_INSERT, row["id"], SYSTEM, "NEEDS_REVIEW", attributes())
+    await admin.execute(PROFILE_MIGRATION.read_text())
+    # AFTER: only the exact, review-only shape is accepted from a seller.
+    for system, status, value in (
+            ("POKEMON_TCG", "NEEDS_REVIEW", attributes()),          # another game
+            (SYSTEM, "VERIFIED", attributes()),                      # self-approval
+            (SYSTEM, "STRUCTURED", attributes()),
+            (SYSTEM, "NEEDS_REVIEW", attributes(source="SELLER_ENTERED")),
+            (SYSTEM, "NEEDS_REVIEW", attributes(key=OTHER_KEY))):    # someone else's key
+        await expect_sql_error(pool, SELLER, PROFILE_INSERT, row["id"], system, status, value)
+    await expect_sql_error(pool, SELLER, PROFILE_INSERT.replace("identity_status,attributes)", "identity_status,attributes,set_code)")
+        .replace("$4::jsonb)", "$4::jsonb,'LOB')"), row["id"], SYSTEM, "NEEDS_REVIEW", attributes())
+    plain = await admin.fetchval("""insert into tcg.catalogue_products
+        (identity_key,product_type,game,name,set_name,card_number,variant,rarity,language)
+        values('manual:v1:not-a-storage-card','CARD','Yu-Gi-Oh!','Plain','Set','1','','Rare','English') returning id""")
+    await expect_sql_error(pool, SELLER, PROFILE_INSERT, plain, SYSTEM, "NEEDS_REVIEW", attributes())
+    # A signed-in user with no membership (wrong owner context) is refused.
+    await expect_sql_error(pool, OUTSIDER, PROFILE_INSERT, row["id"], SYSTEM, "NEEDS_REVIEW", attributes())
+    assert await admin.fetchval(profiles) == 0
+    # Confirming again (a retry) now writes exactly one review-only profile.
+    assert (await selected(SELLER))["id"] == row["id"]
+    assert (await selected(SELLER))["id"] == row["id"]
+    profile = await admin.fetchrow("select * from tcg.catalogue_product_profiles where catalogue_id=$1", row["id"])
+    assert await admin.fetchval(profiles) == 1
+    assert (profile["system_code"], profile["collectible_type"], profile["identity_status"]) == (SYSTEM, "CARD", "NEEDS_REVIEW")
+    assert profile["set_code"] is None and profile["version"] == 1
+    stored = json.loads(profile["attributes"]) if isinstance(profile["attributes"], str) else profile["attributes"]
+    assert stored["reference_key"] == KEY and stored["source_manifest_sha256"] == first.manifest_digest
+    # Sellers can never change or approve a profile afterwards.
+    async with user_connection(pool, SELLER, "r2-first-profile-no-update") as connection:
+        assert await connection.execute(
+            "update tcg.catalogue_product_profiles set identity_status='VERIFIED'") == "UPDATE 0"
+    await expect_sql_error(pool, SELLER, "delete from tcg.catalogue_product_profiles")
+    assert await admin.fetchval("select identity_status from tcg.catalogue_product_profiles") == "NEEDS_REVIEW"
+    # What recognition's catalogue lookup joins on now finds the card.
+    async with user_connection(pool, SELLER, "r2-first-profile-visible") as connection:
+        assert await connection.fetchval("""select count(*) from tcg.catalogue_products p
+            join tcg.catalogue_product_profiles pr on pr.catalogue_id=p.id
+            where pr.system_code=$1 and p.product_type='CARD'""", SYSTEM) == 1
 
 
 async def run_checks(admin, pool):
@@ -299,6 +376,7 @@ async def run_checks(admin, pool):
              source_manifest_sha256,created_by)
             values($1,$2,$3,$4,$5,'not-fixture-1',$6,$7)""",
             KEY, row["id"], *SCOPE, first.manifest_digest, SELLER, sqlstate="23514")
+        await profile_checks(admin, pool, selected, row, first)
         assert (await selected(ADMIN))["id"] == row["id"]
         assert await admin.fetchval("select count(*) from tcg.inventory_items") == 0
         async with user_connection(pool, SELLER, "r2-first-tampered-display") as connection:
@@ -320,7 +398,11 @@ async def run_checks(admin, pool):
         copies = await asyncio.gather(selected(SELLER, OTHER_KEY), selected(ADMIN, OTHER_KEY))
         assert copies[0]["id"] == copies[1]["id"]
         assert await admin.fetchval("select count(*) from tcg_private.r2_first_catalogue_links") == 2
-        assert await admin.fetchval("select count(*) from tcg.catalogue_products") == 2
+        assert await admin.fetchval("select count(*) from tcg.catalogue_products") == 3
+        # Both racing confirmations agree on one profile for the one card.
+        assert await admin.fetchval(
+            "select count(*) from tcg.catalogue_product_profiles where catalogue_id=$1", copies[0]["id"]) == 1
+        assert await admin.fetchval("select count(*) from tcg.catalogue_product_profiles") == 2
         await expect_sql_error(pool, ADMIN, "delete from tcg_private.r2_first_catalogue_links")
         await expect_sql_error(pool, ADMIN, "update tcg_private.r2_first_catalogue_links set created_by=$1", ADMIN)
 
