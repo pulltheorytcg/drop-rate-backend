@@ -175,10 +175,22 @@ multiset comparison precedes these page checks.
 | Owned | 5,620.45 | 124.23 | R2 + market generation 1 |
 | Value sort | 8,059.32 | 6,750.02 | POSTGRES_DYNAMIC_VALUE |
 
-The read-only offline baseline has a bounded 30-second deadline. Application
-request and R2 query limits remain unchanged; the value result reports no R2
-timing. Any mismatch, upload failure, corruption or concurrent source change
-prevents publication.
+Each read-only offline baseline has a bounded deadline
+(`TCG_R2_LIVE_PARITY_CASE_SECONDS`, default 60, 10–120; 30 s until 1 Dec 2026).
+A baseline that runs out stops the publication with `PARITY_TIMEOUT` naming the
+case, and the worker retries an hour later. The whole live publication has its
+own 420 s budget (the price publication keeps 180 s). Application request and
+R2 query limits remain unchanged. Any mismatch, timeout, upload failure,
+corruption or concurrent source change prevents publication.
+
+**Value case (1 Dec 2026).** The check compares a value-sorted page only when
+production would answer that page from the published set (the same gates as
+`fetch`: extended browse on, no verified canonical links, a current price
+generation and a shape `indexed_value_sql` accepts). The unfiltered value sort
+in the table above is always answered by live PostgreSQL, so earlier runs
+re-ran the same database query and compared it with itself. It is now recorded
+as `compared: false, reason: R2_NOT_USED_FOR_THIS_PAGE` without running that
+query (30 s+ on 1 Dec 2026).
 
 ## Artwork migration
 
