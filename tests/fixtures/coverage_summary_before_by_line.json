@@ -1,0 +1,239 @@
+{
+ "by_kind": {
+  "CARD": {
+   "total": 150,
+   "priced": 65,
+   "missing": 85
+  },
+  "SEALED": {
+   "total": 9,
+   "priced": 0,
+   "missing": 9
+  }
+ },
+ "physical_cards": {
+  "total": 143,
+  "priced": 65,
+  "missing": 78
+ },
+ "non_physical_cards": 7,
+ "provisional_model_estimates": {
+  "scope": "OTHERWISE_UNPRICED_PHYSICAL_REFERENCE_CARDS",
+  "count": 0,
+  "status": "DROP_RATE_CALCULATED_VALUE",
+  "source": "DROP_RATE_COMPUTED_MARKET_V1",
+  "verified_coverage_eligible": false,
+  "physical_valuation_eligible": false
+ },
+ "asking_based_market_values": {
+  "scope": "CANONICAL_PHYSICAL_REFERENCE_PRINTINGS_ONLY",
+  "count": 5,
+  "source": "EBAY_OFFICIAL_BROWSE",
+  "method_version": "DROP_RATE_UK_ASKING_MARKET_V1",
+  "basis": "CURRENT_UK_ACTIVE_ASKING_LISTINGS",
+  "verified_completed_sale_count": 0,
+  "physical_copy_price_published": false
+ },
+ "asking_price_estimates": {
+  "scope": "OTHERWISE_UNPRICED_PHYSICAL_REFERENCE_CARDS",
+  "count": 2,
+  "status": "ASKING_PRICE_ESTIMATE",
+  "source": "EBAY_OFFICIAL_BROWSE",
+  "physical_valuation_eligible": false
+ },
+ "combined_coverage_target": {
+  "scope": "GLOBAL_PHYSICAL_REFERENCE_CARDS_WITH_ASKING_ESTIMATES",
+  "target_percent": 89,
+  "eligible": 143,
+  "supported_reference_values": 65,
+  "asking_price_estimates": 2,
+  "covered": 67,
+  "missing": 76,
+  "minimum_covered": 128,
+  "additional_needed": 61,
+  "coverage_percent": 46.85,
+  "target_met": false,
+  "by_game_language": [
+   {
+    "system_code": "NARUTO_KAYOU",
+    "language": "Unknown",
+    "eligible": 8,
+    "supported_reference_values": 0,
+    "asking_price_estimates": 0,
+    "covered": 0,
+    "missing": 8,
+    "coverage_percent": 0.0,
+    "additional_needed": 8,
+    "target_met": false
+   },
+   {
+    "system_code": "ONE_PIECE_CARD_GAME",
+    "language": "English",
+    "eligible": 40,
+    "supported_reference_values": 0,
+    "asking_price_estimates": 0,
+    "covered": 0,
+    "missing": 40,
+    "coverage_percent": 0.0,
+    "additional_needed": 36,
+    "target_met": false
+   },
+   {
+    "system_code": "POKEMON_TCG",
+    "language": "English",
+    "eligible": 95,
+    "supported_reference_values": 65,
+    "asking_price_estimates": 2,
+    "covered": 67,
+    "missing": 28,
+    "coverage_percent": 70.53,
+    "additional_needed": 18,
+    "target_met": false
+   }
+  ],
+  "disclaimer": "Counts supported dated GBP references plus separately labelled current asking-price estimates. Asking prices are not completed sales or physical-copy valuations. Internal model estimates do not count as source-backed evidence. Digital Pocket records are excluded."
+ },
+ "coverage_target": {
+  "scope": "GLOBAL_PHYSICAL_REFERENCE_CARDS",
+  "target_percent": 89,
+  "eligible": 143,
+  "priced": 65,
+  "missing": 78,
+  "minimum_priced": 128,
+  "additional_needed": 63,
+  "coverage_percent": 45.45,
+  "target_met": false,
+  "priced_statuses": [
+   "ASKING_BASED_MARKET_VALUE",
+   "REFERENCE_AVAILABLE"
+  ],
+  "by_game_language": [
+   {
+    "system_code": "NARUTO_KAYOU",
+    "language": "Unknown",
+    "eligible": 8,
+    "priced": 0,
+    "missing": 8,
+    "coverage_percent": 0.0,
+    "additional_needed": 8,
+    "target_met": false
+   },
+   {
+    "system_code": "ONE_PIECE_CARD_GAME",
+    "language": "English",
+    "eligible": 40,
+    "priced": 0,
+    "missing": 40,
+    "coverage_percent": 0.0,
+    "additional_needed": 36,
+    "target_met": false
+   },
+   {
+    "system_code": "POKEMON_TCG",
+    "language": "English",
+    "eligible": 95,
+    "priced": 65,
+    "missing": 30,
+    "coverage_percent": 68.42,
+    "additional_needed": 20,
+    "target_met": false
+   }
+  ],
+  "disclaimer": "This counts dated GBP reference prices, including independent-seller asking-derived Market Values when the exact UK listing evidence is live. Asking prices and guides are not confirmed completed sales or grade-specific physical-copy valuations. Digital Pocket records are excluded."
+ },
+ "by_game": [
+  {
+   "kind": "CARD",
+   "system_code": "NARUTO_KAYOU",
+   "language": "Unknown",
+   "total": 8,
+   "priced": 0,
+   "missing": 8,
+   "status_counts": {
+    "SOURCE_ACCESS_REQUIRED": 8
+   }
+  },
+  {
+   "kind": "CARD",
+   "system_code": "ONE_PIECE_CARD_GAME",
+   "language": "English",
+   "total": 40,
+   "priced": 0,
+   "missing": 40,
+   "status_counts": {
+    "MIXED_LANGUAGE_GUIDE": 30,
+    "PROVIDER_MAPPING_REQUIRED": 10
+   }
+  },
+  {
+   "kind": "CARD",
+   "system_code": "POKEMON_TCG",
+   "language": "English",
+   "total": 102,
+   "priced": 65,
+   "missing": 37,
+   "status_counts": {
+    "REFERENCE_AVAILABLE": 60,
+    "ASKING_BASED_MARKET_VALUE": 5,
+    "MIXED_LANGUAGE_GUIDE": 20,
+    "EXACT_QUOTE_UNAVAILABLE": 10,
+    "NOT_APPLICABLE_DIGITAL": 7
+   }
+  },
+  {
+   "kind": "SEALED",
+   "system_code": "POKEMON_TCG",
+   "language": "Unknown",
+   "total": 9,
+   "priced": 0,
+   "missing": 9,
+   "status_counts": {
+    "MIXED_LANGUAGE_GUIDE": 9
+   }
+  }
+ ],
+ "by_status": {
+  "ASKING_BASED_MARKET_VALUE": 5,
+  "EXACT_QUOTE_UNAVAILABLE": 10,
+  "MIXED_LANGUAGE_GUIDE": 59,
+  "NOT_APPLICABLE_DIGITAL": 7,
+  "PROVIDER_MAPPING_REQUIRED": 10,
+  "REFERENCE_AVAILABLE": 60,
+  "SOURCE_ACCESS_REQUIRED": 8
+ },
+ "missing_by_reason": [
+  {
+   "status": "MIXED_LANGUAGE_GUIDE",
+   "count": 59,
+   "next_action": "Indicative or mixed-language guide only; obtain exact-print eligible GBP evidence, never promote RRP.",
+   "needs_external_data_access": false
+  },
+  {
+   "status": "EXACT_QUOTE_UNAVAILABLE",
+   "count": 10,
+   "next_action": "Collect eligible recent quotes for the exact printing and language.",
+   "needs_external_data_access": false
+  },
+  {
+   "status": "PROVIDER_MAPPING_REQUIRED",
+   "count": 10,
+   "next_action": "Resolve an exact provider product/printing mapping; do not infer parallels.",
+   "needs_external_data_access": false
+  },
+  {
+   "status": "SOURCE_ACCESS_REQUIRED",
+   "count": 8,
+   "next_action": "Obtain permitted exact-print GBP market data for this game and language.",
+   "needs_external_data_access": true
+  },
+  {
+   "status": "NOT_APPLICABLE_DIGITAL",
+   "count": 7,
+   "next_action": "Digital TCG Pocket reference; physical resale pricing does not apply.",
+   "needs_external_data_access": false
+  }
+ ],
+ "pricing_scope": "GLOBAL_REFERENCE_LIBRARY",
+ "valuation_currency": "GBP",
+ "note": "Guides are estimates; missing, stale, US-only and unmapped sources are not current exact GBP market values. Accounts share the same references."
+}

@@ -63,6 +63,16 @@ The first available value is shown:
 
 The internal Drop Rate model never supplies a displayed value.
 
+## Coverage tiers (owner decision A1 of 1 Dec 2026)
+
+The daily coverage receipt (`CATALOGUE_COVERAGE`, block `summary.by_line`) counts every product line and language in three tiers. A card is in exactly one.
+
+- **Exact.** A dated GBP price for the exact printing and language, or the UK asking-based Market Value (`REFERENCE_AVAILABLE`, `ASKING_BASED_MARKET_VALUE`). Only this tier counts towards the coverage target.
+- **Guide.** A fresh Cardmarket guide that covers all languages. Shown labelled "all languages" and counted separately, never as an exact price. This is every Cardmarket guide on Magic, Yu-Gi-Oh! and Lorcana, and the `MIXED_LANGUAGE_GUIDE` status elsewhere.
+- **None.** No current value, always with a reason. For Magic, Yu-Gi-Oh!, Lorcana, sports cards and figures: `NO_CARDMARKET_LINK` (no exact Cardmarket match), `FINISH_NOT_PRICED` (a Magic finish other than nonfoil or foil) or `NO_SOURCE` (no price source for the line). For the other lines the reason is the card's coverage status.
+
+A count that could not be measured is reported as not measured, never as zero. The tiers are a count only: they change no displayed price, Market Value, Store Price or total. Enforced in `backend/app/catalogue_coverage.py` (`coverage_by_line`) and `backend/app/catalogue_coverage_context.py`.
+
 ## Worth grading (owner decision of 29 Nov 2026)
 
 A marker on raw cards, not a price. It never changes Market Value, Store Price, totals or a listing.

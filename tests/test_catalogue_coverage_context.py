@@ -33,7 +33,11 @@ def test_expanded_catalogue_does_not_claim_prices_artwork_or_owned_copies():
         {'system_code': 'RIFTBOUND', 'game': 'Riftbound', 'status': 'NOT_PUBLISHED'}]
     assert result['global_market_value_coverage'] is None
     assert result['price_coverage_scope'] == 'SQL_PHYSICAL_REFERENCE_CARDS_ONLY'
-    assert all(source['market_value_coverage'] == 'NOT_MEASURED' for source in result['published_sources'])
+    # Without a guide count nothing is claimed: priced games are "not measured",
+    # lines with no price source say so.
+    assert {source['system_code']: source['market_value_coverage'] for source in result['published_sources']} == {
+        'YUGIOH': 'NOT_MEASURED', 'DISNEY_LORCANA': 'NOT_MEASURED', 'MAGIC_THE_GATHERING': 'NOT_MEASURED',
+        'SPORTS_CARDS': 'NONE', 'FIGURES': 'NONE'}
     assert 'PRIVATE/KEY' not in str(result)
 
 

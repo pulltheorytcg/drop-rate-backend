@@ -8,6 +8,15 @@
 - **Magic prices (checked, separate):** Magic pages are served by the R2-first catalogue, not this publication. 146,339 Magic Cardmarket guides were current and matched the active manifest on 1 Dec (Magic republished 15:25 UTC, guides re-matched 15:31 UTC). Needs its own look.
 - **Not done:** merge and deploy (owner's yes; check `tcg.catalogue_job_runs` for running jobs first), live verification of the first `PUBLISHED` run. The legacy browse/owned/value SQL themselves are still slow.
 
+## 1 December 2026 — Plan 23 WP-A: coverage scoreboard for every product line (PR open, not live)
+
+- **Problem:** the daily coverage receipt (`CATALOGUE_COVERAGE`) counted only the SQL reference cards. Magic, Yu-Gi-Oh! and Lorcana were reported as "pricing not imported, artwork not imported, not measured" although the daily Cardmarket guide job and Scryfall pictures have been live since 28 Nov; One Piece and Dragon Ball read as 0% because an all-language guide is not an exact price.
+- **Owner decision A1 (1 Dec):** an all-language Cardmarket guide is shown labelled "all languages" and counted separately from exact prices.
+- **Change:** `summary.by_line` lists every line and language with `stored`, `released`, `exact`, `guide`, `none`, `priced_at_100_minor_or_more` and `none_by_reason`: SQL reference lines, every active storage-file catalogue (Magic, Yu-Gi-Oh!, Lorcana, sports, figures) and registered games with no catalogue (Riftbound, all zero). Storage-file sources now report measured guide counts (one grouped read of `tcg.r2_first_cardmarket_guides`, same freshness rule as the catalogue page, matched to the current catalogue generation) and their picture source. The Magic "finish not priced" split is read from the catalogue file only when it is already in memory; otherwise it is reported as not measured. `COVERAGE_SQL` gains one output count (values of one pound or more). All earlier receipt blocks are unchanged. No migration, no schema change, no write.
+- **Measured (read-only, 1 Dec):** the guide count takes about 3 s cold. The existing coverage query averages about 19 s and has reached 44 s against its 45 s limit; this change adds no join or scan to it, but the headroom was already thin.
+- **Tests:** `tests/test_catalogue_coverage_by_line.py` (each tier and reason, earlier blocks compared with a capture from unchanged `main`, not-measured never zero, bad counts fail closed, reader off, finish-count failure, missing table), `tests/test_r2_first_catalogue.py` (finish counts), `tests/catalogue_maintenance_postgres.py` (real query: one-pound count, tiers add up).
+- **Not yet done:** merge, deploy, live receipt check. The founder dashboard sentence "pricing and artwork feeds pending" is still shown and is a follow-up. Rules: [docs/PRICING_RULES.md](docs/PRICING_RULES.md) "Coverage tiers".
+
 ## 1 December 2026 — Plan 22: Cloudflare R2 removed; private bucket moves to Supabase Storage only (copy running, not switched)
 
 - **Owner decision (1 Dec):** Cloudflare leaves the stack completely (no default or fallback). Everything in R2 moves to Supabase Storage, checked; Cloudflare stays paid until the switch is verified live.
