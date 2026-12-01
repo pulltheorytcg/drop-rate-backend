@@ -1,8 +1,10 @@
 DROP RATE — CATALOGUE SOURCE NOTICES
-Reviewed 4 November 2026
+Reviewed 4 November 2026; picture and price-guide facts updated 1 December 2026
 
 These references are metadata, not stock, seller ownership, authentication,
-condition verification, artwork permission or a market-value feed. All source
+condition verification, artwork permission or a market-value feed. Where a
+picture or a price guide is shown beside them, its own source is named below.
+All source
 names and third-party trademarks remain the property of their owners. Drop
 Rate is not endorsed by the game or figure manufacturers. Catalogue lookup is
 not a sale or sublicensing of a provider's dataset/API.
@@ -21,7 +23,14 @@ MTGJSON — MIT LICENSE
 Source: https://mtgjson.com/api/v5/AllPrintings.json.xz
 Licence: https://mtgjson.com/license/
 Drop Rate filters the source to English paper printing/finish metadata, omits
-back-face duplicate rows and excludes images, rules, flavour text and prices.
+back-face duplicate rows and takes no images, rules, flavour text or prices
+from MTGJSON. The Scryfall and Cardmarket identifiers MTGJSON lists for each
+printing are kept. Since 28 November 2026 they are used for catalogue display
+only: the picture of that exact printing is shown from Scryfall
+(https://scryfall.com), unmodified and credited, and never copied into stock
+photos or listings; a Cardmarket daily guide price (https://www.cardmarket.com)
+is shown for nonfoil and foil printings whose Cardmarket product matches by
+name. It is an all-language guide, not an exact price for one language.
 
 Copyright © 2018 – Present, Zach Halpern
 
@@ -42,6 +51,15 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+YGOPRODECK
+Factual English Yu-Gi-Oh! printing references are obtained through the
+documented YGOPRODeck API: https://ygoprodeck.com/api-guide/
+The data is fetched in bulk and cached locally, never per search or scan.
+No images or prices are taken from YGOPRODeck. Edition and finish are not
+established by this source and need physical review. A Cardmarket daily guide
+price is shown only where a card's name is unique in both its set and one
+matching Cardmarket expansion; it is an all-language guide.
 
 CARD COLLECTOR CAPITAL — CC BY 4.0
 Creator and source: Card Collector Capital, https://cardcollectorcapital.com/data
@@ -87,6 +105,7 @@ or delete them. Confirm the edition/variant against the physical item.
 
 NOT ENABLED
 Riftbound requires Drop Rate's app-specific Riot API approval or written
-permission. The unreviewed Riftcodex, Scryfall and LorcanaJSON downloaders are
-not enabled by this expansion. No restricted Funko marketplace feed or old
-HobbyDB-derived dump is used.
+permission. The unreviewed Riftcodex, Scryfall bulk-data and LorcanaJSON
+downloaders are not enabled; Scryfall is used only to show the picture of a
+Magic printing, as described under MTGJSON. No restricted Funko marketplace
+feed or old HobbyDB-derived dump is used.

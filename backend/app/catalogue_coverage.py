@@ -79,7 +79,7 @@ async def shared_price_coverage(pool, user_id, request_id):
             **context,
             'items': items,
             'total': sum(row['products'] for row in items),
-            'summary': coverage_summary(items),
+            'summary': coverage_summary(items, context['catalogue']),
         })
 
     return await _shared_coverage_cache.get(load)
@@ -97,7 +97,7 @@ ASKING_REFS_SQL = '''select r.* from tcg.reference_asking_prices cached
  join tcg.reference_cards r
    on (r.provider,r.system_code,r.language,r.provider_id)=
       (cached.provider,cached.system_code,cached.language,cached.provider_id)'''
-ASKING_CURRENT_SQL = f'''select r.provider,r.system_code,r.language,r.provider_id
+ASKING_CURRENT_SQL = f'''select r.provider,r.system_code,r.language,r.provider_id,a.estimate_minor
  from asking_refs r
  left join tcg.reference_sets s using(provider,system_code,language,set_id)
  {asking_cache_join()}
@@ -155,7 +155,8 @@ COVERAGE_SQL = f'''{ASKING_CURRENT_CTES}, coverage as (
    (nullif(btrim(r.provider_id),'') is not null and nullif(btrim(r.name),'') is not null
     and nullif(btrim(r.set_id),'') is not null and nullif(btrim(r.card_number),'') is not null
     and nullif(btrim(r.source_url),'') is not null) as reference_complete,
-   (nullif(btrim(r.image_url),'') is not null) as artwork_url_available
+   (nullif(btrim(r.image_url),'') is not null) as artwork_url_available,
+   p.market_value_minor as p_minor,b.market_value_minor as b_minor,ak.estimate_minor as ak_minor
  from tcg.reference_cards r left join tcg.reference_sets s using(provider,system_code,language,set_id)
  left join tcg.reference_market_prices p
  on (p.provider,p.system_code,p.language,p.provider_id)=(r.provider,r.system_code,r.language,r.provider_id)
@@ -180,13 +181,19 @@ COVERAGE_SQL = f'''{ASKING_CURRENT_CTES}, coverage as (
         when p.checked_at is null then 'AWAITING_DAILY_REFRESH' else 'EXACT_QUOTE_UNAVAILABLE' end,p.checked_at,false,
    (nullif(btrim(r.provider_id),'') is not null and nullif(btrim(r.name),'') is not null
     and nullif(btrim(r.set_id),'') is not null and nullif(btrim(r.source_url),'') is not null),
-   (nullif(btrim(r.image_url),'') is not null)
+   (nullif(btrim(r.image_url),'') is not null),
+   p.market_value_minor,null::bigint,null::bigint
  from tcg.reference_sealed_products r left join tcg.reference_sealed_market_prices p using(provider,system_code,language,provider_id)
 )
 select kind,system_code,language,status,count(*)::int as products,min(checked_at) as oldest_check,
  count(*) filter(where asking_estimate_available)::int as asking_estimates,
  count(*) filter(where artwork_url_available)::int as artwork_urls,
- count(*) filter(where not reference_complete)::int as incomplete_references
+ count(*) filter(where not reference_complete)::int as incomplete_references,
+ -- Scoreboard only: counted values of one pound or more. The value is the one
+ -- behind the status (a guide reached through b implies p has no value).
+ count(*) filter(where (status='REFERENCE_AVAILABLE' and p_minor>=100)
+   or (status='MIXED_LANGUAGE_GUIDE' and coalesce(nullif(p_minor,0),b_minor)>=100)
+   or (status='ASKING_BASED_MARKET_VALUE' and ak_minor>=100))::int as priced_at_100_minor_or_more
 from coverage group by kind,system_code,language,status order by kind,system_code,language,status'''
 
 # Availability is global by source/printing, not by owner or the cards anybody
@@ -197,6 +204,9 @@ from coverage group by kind,system_code,language,status order by kind,system_cod
 # REFERENCE_AVAILABLE means at least one qualifying quote, not all variants.
 PRICED_REFERENCE_STATUSES = frozenset({"REFERENCE_AVAILABLE", "ASKING_BASED_MARKET_VALUE"})
 PROVISIONAL_REFERENCE_STATUSES = frozenset({"DROP_RATE_CALCULATED_VALUE"})
+# Owner decision A1 (1 Dec 2026): an all-language guide is shown labelled
+# "all languages" and counted separately, never as an exact price.
+GUIDE_REFERENCE_STATUSES = frozenset({"MIXED_LANGUAGE_GUIDE"})
 PHYSICAL_CARD_COVERAGE_TARGET_BPS = 8900  # Current founder goal: 89%, exact integer threshold
 # Actions describe the needed evidence, not a guarantee that it can be bought
 # or that a source permits redistribution in a user-facing marketplace.
@@ -214,11 +224,67 @@ UNPRICED_REFERENCE_ACTIONS = {
 }
 
 
-def coverage_summary(rows):
+def coverage_by_line(by_game, at_100, catalogue=None):
+    """Three tiers per product line and language: exact, guide, none.
+
+    Additive scoreboard. SQL lines come from the grouped coverage rows;
+    storage-file lines and unpublished games from the catalogue context.
+    A count that was not measured is None, never zero.
+    """
+    lines = []
+    for (kind, system, language), stats in sorted(by_game.items()):
+        counts = stats["status_counts"]
+        stored = stats["total"] - counts.get("NOT_APPLICABLE_DIGITAL", 0)
+        if kind != "CARD" or stored <= 0:
+            continue
+        guide = sum(counts.get(status, 0) for status in GUIDE_REFERENCE_STATUSES)
+        lines.append({
+            "system_code": system, "language": language, "source": "REFERENCE_CARDS",
+            "status": "MEASURED", "stored": stored, "released": stored,
+            "exact": stats["priced"], "guide": guide, "none": stored - stats["priced"] - guide,
+            "priced_at_100_minor_or_more": at_100.get((system, language)),
+            "none_by_reason": {status: count for status, count in sorted(counts.items())
+                               if count > 0 and status != "NOT_APPLICABLE_DIGITAL"
+                               and status not in PRICED_REFERENCE_STATUSES
+                               and status not in GUIDE_REFERENCE_STATUSES},
+        })
+    if not catalogue or not catalogue.get("r2_reader_enabled"):
+        return lines
+    stored_lines = {}
+    for source in catalogue.get("published_sources", ()):
+        line = stored_lines.setdefault((source["system_code"], source["language"]), {
+            "system_code": source["system_code"], "language": source["language"],
+            "source": "STORAGE_FILE", "status": "MEASURED", "stored": 0, "released": 0,
+            "exact": 0, "guide": 0, "none": 0, "priced_at_100_minor_or_more": 0,
+            "none_by_reason": {"NO_CARDMARKET_LINK": 0, "FINISH_NOT_PRICED": 0, "NO_SOURCE": 0}})
+        line["stored"] += source["stored_references"]
+        line["released"] += source["released_references"]
+        if source["cardmarket_guides"] is None:
+            line["status"] = "NOT_MEASURED"
+        reasons = source["none_by_reason"] or {}
+        for name, target in (("guide", "cardmarket_guides"), ("none", "without_value"),
+                             ("priced_at_100_minor_or_more", "guides_at_100_minor_or_more")):
+            line[name] = None if line[name] is None or source[target] is None else line[name] + source[target]
+        for reason in line["none_by_reason"]:
+            value, total = reasons.get(reason, 0), line["none_by_reason"][reason]
+            line["none_by_reason"][reason] = (
+                None if source["cardmarket_guides"] is None or value is None or total is None else total + value)
+    lines.extend(line for _, line in sorted(stored_lines.items()))
+    lines.extend({
+        "system_code": game["system_code"], "language": None, "source": "NOT_PUBLISHED",
+        "status": "NOT_PUBLISHED", "stored": 0, "released": 0, "exact": 0, "guide": 0, "none": 0,
+        "priced_at_100_minor_or_more": 0, "none_by_reason": {},
+    } for game in catalogue.get("unpublished_tcg_games", ()))
+    return lines
+
+
+def coverage_summary(rows, catalogue=None):
     """Global, owner-independent evidence coverage and actionable missing reasons.
 
     All counts refer to global reference identities, never physical inventory
     copies. A reported market guide is not a sold-price/grade-specific valuation.
+    ``catalogue`` (the catalogue context) only adds storage-file lines to the
+    additive ``by_line`` block; every other block is computed from ``rows``.
     """
     groups = {kind: {"total": 0, "priced": 0, "missing": 0} for kind in ("CARD", "SEALED")}
     by_game = {}
@@ -227,6 +293,7 @@ def coverage_summary(rows):
     provisional_cards = 0
     asking_backed_cards = 0
     asking_by_game = {}
+    at_100 = {}
     for row in rows:
         kind = row["kind"]
         if kind not in groups:
@@ -242,6 +309,14 @@ def coverage_summary(rows):
         if kind == "CARD" and status == "ASKING_BASED_MARKET_VALUE":
             asking_backed_cards += count
         priced = count if status in PRICED_REFERENCE_STATUSES else 0
+        if kind == "CARD":
+            # Rows read before this count existed stay "not measured".
+            cohort = (row["system_code"], row["language"])
+            value = row.get("priced_at_100_minor_or_more")
+            if value is not None and (type(value) is not int or not 0 <= value <= count):
+                raise ValueError("Invalid one-pound coverage count")
+            at_100[cohort] = (None if value is None or at_100.get(cohort, 0) is None
+                              else at_100.get(cohort, 0) + value)
         asking_count = int(row.get("asking_estimates", 0))
         if asking_count < 0 or asking_count > count:
             raise ValueError("Invalid asking-estimate coverage count")
@@ -390,6 +465,9 @@ def coverage_summary(rows):
             for (kind, system, language), stats in sorted(by_game.items())
         ],
         "by_status": dict(sorted(by_status.items())),
+        # Owner decision A1 (1 Dec 2026): exact prices, all-language guides and
+        # no value are three separate counts for every product line.
+        "by_line": coverage_by_line(by_game, at_100, catalogue),
         "missing_by_reason": missing_reasons,
         "pricing_scope": "GLOBAL_REFERENCE_LIBRARY",
         "valuation_currency": "GBP",
@@ -414,7 +492,7 @@ async def record_coverage(pool,actor):
     items=[dict(row,oldest_check=row['oldest_check'].isoformat() if row['oldest_check'] else None) for row in rows]
     report={'scope':'SQL_REFERENCE_CARDS_AND_SEALED_PRODUCTS',**context,'items':items,
             'total':sum(row['products'] for row in items),'canonical_products':canonical,
-            'store_price_updates':0, 'summary': coverage_summary(items)}
+            'store_price_updates':0, 'summary': coverage_summary(items, context['catalogue'])}
     await receipt(pool,actor,'CATALOGUE_COVERAGE','COMPLETE',report)
     return report
 

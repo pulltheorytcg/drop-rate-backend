@@ -303,6 +303,20 @@ async def test_loaded_runtime_search_get_sets_pagination_and_future_gate():
 
 
 @pytest.mark.asyncio
+async def test_finish_counts_cover_released_rows_only_and_fold_case():
+    bundle = prepare([
+        row("a", finish="nonfoil"), row("b", finish="foil"), row("c", finish="Etched"),
+        row("d", finish="etched"), row("e"), row("f", finish="signed", release_date=None),
+        row("g", finish="etched", release_date="2099-01-01")])
+    store = Storage()
+    with await catalogue.load_catalogue(await catalogue.upload_and_verify(bundle, store), store) as snapshot:
+        counts = snapshot.finish_counts(today=date(2026, 12, 1))
+        assert counts == {"nonfoil": 1, "foil": 1, "etched": 2, "": 1, "signed": 1}
+        assert sum(counts.values()) == snapshot.search(today=date(2026, 12, 1))["total"] == 6
+        assert snapshot.record_count == 7
+
+
+@pytest.mark.asyncio
 async def test_unicode_and_punctuation_substrings_are_not_identity_normalization():
     rows = [row("jp-one", name="ミッキーマウス", card_number="ABC-101", details={"edition": 'First "A"'}),
             row("jp-two", name="ミッキーマウス", card_number="ABC-102")]
