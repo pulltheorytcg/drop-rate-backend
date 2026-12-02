@@ -159,7 +159,7 @@ RELEASED_SQL = """exists(select 1 from tcg.financial_ledger_entries le
 
 ADMIN_ORDERS_SQL = f"""
 select oi.id as order_item_id, oi.owner_id, w.display_name as seller_name, w.owner_type,
-       o.order_number, o.status as order_status, o.placed_at, oi.net_sale_minor,
+       o.order_number, o.status as order_status, o.placed_at, oi.net_sale_minor, o.source,
        i.inventory_code, p.name as card_name, p.set_name, p.card_number,
        coalesce(i.source_record->'quick_sell'->>'who_posts','SELF') as who_posts,
        f.posted_at, f.carrier, f.tracking_number, f.tracking_url, f.delivered_at, f.delivered_source,
@@ -169,7 +169,7 @@ select oi.id as order_item_id, oi.owner_id, w.display_name as seller_name, w.own
              where a.status='OPEN' and a.code = any($3::text[])
                and a.metadata->>'order_item_id' = oi.id::text) as problems
 from tcg.order_items oi
-join tcg.orders o on o.id=oi.order_id and o.source='SHOPIFY'
+join tcg.orders o on o.id=oi.order_id and o.source in ('SHOPIFY','EBAY')
 join tcg.owners w on w.id=oi.owner_id
 left join tcg.inventory_items i on i.id=oi.inventory_id
 left join tcg.catalogue_products p on p.id=i.catalogue_id
@@ -239,8 +239,13 @@ async def founder_orders(
         rows = await connection.fetch(ADMIN_ORDERS_SQL, limit, offset, list(PROBLEM_CODES), view,
                                       sorted(CARRIER_PROBLEM_STATUSES))
         events = await tracking_events(connection, [r["order_item_id"] for r in rows])
+        # eBay sales: the uploaded postage label (order_labels.py).
+        from .order_labels import label_view, labels_for_rows
+        labels_ready, labels = await labels_for_rows(connection, rows)
     now = datetime.now(timezone.utc)
     return jsonable_encoder({
         "view": view, "limit": limit, "offset": offset,
-        "items": [admin_order_row(dict(r), events.get(r["order_item_id"]), now) for r in rows],
+        "items": [{**admin_order_row(dict(r), events.get(r["order_item_id"]), now),
+                   **label_view(dict(r), labels.get(r["order_item_id"]), labels_ready=labels_ready, founder=True)}
+                  for r in rows],
     })
