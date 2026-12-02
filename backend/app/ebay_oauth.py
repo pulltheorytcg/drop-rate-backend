@@ -44,6 +44,17 @@ DROP_RATE_LOCATION_KEY = "drop-rate-london"
 DROP_RATE_LOCATION_NAME = "Drop Rate London"
 DROP_RATE_NOTIFICATION_DESTINATION_NAME = "Drop Rate Order Notifications"
 ORDER_CONFIRMATION_TOPIC = "ORDER_CONFIRMATION"
+SAVED_SELECTION_NOT_LISTED = "SAVED_SELECTION_NOT_LISTED_BY_EBAY"
+# Saved column, discovery label, eBay id field, Drop Rate's own name for it.
+SELLER_SELECTION_KINDS = (
+    ("payment_policy_id", "payment", "paymentPolicyId", DROP_RATE_PAYMENT_POLICY_NAME),
+    (
+        "fulfillment_policy_id", "fulfillment", "fulfillmentPolicyId",
+        DROP_RATE_FULFILLMENT_POLICY_NAME,
+    ),
+    ("return_policy_id", "return", "returnPolicyId", DROP_RATE_RETURN_POLICY_NAME),
+    ("merchant_location_key", "locations", "merchantLocationKey", None),
+)
 
 
 class SellerConfigSelection(BaseModel):
@@ -566,6 +577,59 @@ def _single_option(values: list[dict[str, Any]], key: str) -> str | None:
     return value or None
 
 
+def _reconnect_choice(
+    values: list[dict[str, Any]],
+    id_key: str,
+    saved_id: str | None,
+    drop_rate_name: str | None,
+) -> str | None:
+    """Pick one policy/location after a reconnect, without creating anything.
+
+    Order: the choice already saved, if eBay still lists it; else Drop Rate's
+    own (by name, or by key for the location); else the only one; else none.
+    """
+
+    listed = {str(row.get(id_key) or "").strip() for row in values}
+    if saved_id and saved_id in listed:
+        return saved_id
+    if drop_rate_name:
+        named = _named_option(values, id_key=id_key, name=drop_rate_name)
+    else:
+        named = DROP_RATE_LOCATION_KEY if DROP_RATE_LOCATION_KEY in listed else None
+    return named or _single_option(values, id_key)
+
+
+async def _order_notification_still_verified(
+    client: EbaySellClient,
+    saved: dict[str, Any],
+) -> bool:
+    """Read-only check that the saved order notification is still enabled."""
+
+    destination_id = str(saved.get("notification_destination_id") or "").strip()
+    subscription_id = str(saved.get("notification_subscription_id") or "").strip()
+    if not destination_id or not subscription_id:
+        return False
+    try:
+        subscription = await client.get_notification_subscription(subscription_id)
+        destinations = await client.get_notification_destinations()
+    except (EbaySellApiError, RuntimeError, ValueError):
+        return False
+    destination = next(
+        (
+            row for row in destinations
+            if str(row.get("destinationId") or "") == destination_id
+        ),
+        None,
+    )
+    return (
+        destination is not None
+        and str(destination.get("status") or "").upper() == "ENABLED"
+        and str(subscription.get("status") or "").upper() == "ENABLED"
+        and str(subscription.get("topicId") or "") == ORDER_CONFIRMATION_TOPIC
+        and str(subscription.get("destinationId") or "") == destination_id
+    )
+
+
 def _sanitise_policy(row: dict[str, Any], id_key: str) -> dict[str, Any]:
     return {
         "id": str(row.get(id_key) or ""),
@@ -600,50 +664,107 @@ async def _persist_seller_connection(
     return_policy_id: str | None = None,
     merchant_location_key: str | None = None,
     last_error_code: str | None = None,
-) -> None:
+    keep_saved_selection: bool = False,
+    unlisted_saved: frozenset[str] = frozenset(),
+) -> dict[str, Any] | None:
+    """Store the seller grant. Returns the row as it was, when asked to keep it.
+
+    ``keep_saved_selection`` writes the new grant over the stored policy and
+    location choices without touching them (the row is locked while it is read
+    and rewritten). ``unlisted_saved`` names saved choices eBay no longer lists:
+    they are erased in their own audited step that carries the reason.
+    """
+
+    saved: dict[str, Any] | None = None
     async with pool.acquire() as connection:
-        await connection.execute(
-            "select set_config('tcg.user_id',$1,true)",
-            str(attempt["user_id"]),
-        )
-        await connection.execute(
-            "select set_config('tcg.request_id',$1,true)",
-            f"ebay-oauth:{attempt['id']}",
-        )
-        await connection.execute(
-            """
-            insert into tcg.ebay_seller_connections(
-                owner_id,created_by_user_id,marketplace_id,
-                refresh_token_ciphertext,granted_scopes,status,
-                payment_policy_id,fulfillment_policy_id,return_policy_id,
-                merchant_location_key,last_verified_at,last_error_code
-            ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp(),$11)
-            on conflict (owner_id) do update
-            set refresh_token_ciphertext=excluded.refresh_token_ciphertext,
-                granted_scopes=excluded.granted_scopes,
-                status=excluded.status,
-                payment_policy_id=excluded.payment_policy_id,
-                fulfillment_policy_id=excluded.fulfillment_policy_id,
-                return_policy_id=excluded.return_policy_id,
-                merchant_location_key=excluded.merchant_location_key,
-                last_verified_at=clock_timestamp(),
-                last_error_code=excluded.last_error_code,
-                connected_at=clock_timestamp(),
-                version=tcg.ebay_seller_connections.version+1,
-                updated_at=clock_timestamp()
-            """,
-            attempt["owner_id"],
-            attempt["user_id"],
-            settings.ebay_marketplace_id,
-            encrypted_refresh_token,
-            scopes,
-            status,
-            payment_policy_id,
-            fulfillment_policy_id,
-            return_policy_id,
-            merchant_location_key,
-            last_error_code,
-        )
+        # One transaction, so the table's audit trigger records the user and
+        # the reconnect attempt against every change made here.
+        async with connection.transaction():
+            await connection.execute(
+                "select set_config('tcg.user_id',$1,true)",
+                str(attempt["user_id"]),
+            )
+            await connection.execute(
+                "select set_config('tcg.request_id',$1,true)",
+                f"ebay-oauth:{attempt['id']}",
+            )
+            if keep_saved_selection:
+                row = await connection.fetchrow(
+                    """
+                    select id,status,payment_policy_id,fulfillment_policy_id,
+                           return_policy_id,merchant_location_key,
+                           notification_destination_id,notification_subscription_id
+                    from tcg.ebay_seller_connections
+                    where owner_id=$1
+                    for update
+                    """,
+                    attempt["owner_id"],
+                )
+                if row is not None:
+                    saved = dict(row)
+                    payment_policy_id = saved["payment_policy_id"]
+                    fulfillment_policy_id = saved["fulfillment_policy_id"]
+                    return_policy_id = saved["return_policy_id"]
+                    merchant_location_key = saved["merchant_location_key"]
+            if unlisted_saved:
+                await connection.execute(
+                    """
+                    update tcg.ebay_seller_connections
+                    set payment_policy_id=
+                            case when $2::boolean then null else payment_policy_id end,
+                        fulfillment_policy_id=
+                            case when $3::boolean then null else fulfillment_policy_id end,
+                        return_policy_id=
+                            case when $4::boolean then null else return_policy_id end,
+                        merchant_location_key=
+                            case when $5::boolean then null else merchant_location_key end,
+                        last_error_code=$6,
+                        version=version+1,
+                        updated_at=clock_timestamp()
+                    where owner_id=$1
+                    """,
+                    attempt["owner_id"],
+                    "payment_policy_id" in unlisted_saved,
+                    "fulfillment_policy_id" in unlisted_saved,
+                    "return_policy_id" in unlisted_saved,
+                    "merchant_location_key" in unlisted_saved,
+                    SAVED_SELECTION_NOT_LISTED,
+                )
+            await connection.execute(
+                """
+                insert into tcg.ebay_seller_connections(
+                    owner_id,created_by_user_id,marketplace_id,
+                    refresh_token_ciphertext,granted_scopes,status,
+                    payment_policy_id,fulfillment_policy_id,return_policy_id,
+                    merchant_location_key,last_verified_at,last_error_code
+                ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp(),$11)
+                on conflict (owner_id) do update
+                set refresh_token_ciphertext=excluded.refresh_token_ciphertext,
+                    granted_scopes=excluded.granted_scopes,
+                    status=excluded.status,
+                    payment_policy_id=excluded.payment_policy_id,
+                    fulfillment_policy_id=excluded.fulfillment_policy_id,
+                    return_policy_id=excluded.return_policy_id,
+                    merchant_location_key=excluded.merchant_location_key,
+                    last_verified_at=clock_timestamp(),
+                    last_error_code=excluded.last_error_code,
+                    connected_at=clock_timestamp(),
+                    version=tcg.ebay_seller_connections.version+1,
+                    updated_at=clock_timestamp()
+                """,
+                attempt["owner_id"],
+                attempt["user_id"],
+                settings.ebay_marketplace_id,
+                encrypted_refresh_token,
+                scopes,
+                status,
+                payment_policy_id,
+                fulfillment_policy_id,
+                return_policy_id,
+                merchant_location_key,
+                last_error_code,
+            )
+    return saved
 
 
 @router.get("/status", dependencies=[Depends(require_platform_admin_request)])
@@ -813,29 +934,48 @@ async def ebay_oauth_callback(
 
     # Consent succeeded. Persist the encrypted long-lived grant before any
     # optional seller-account discovery so a downstream policy/location error
-    # never throws away a valid seller connection.
-    await _persist_seller_connection(
+    # never throws away a valid seller connection. The policies and location
+    # already chosen stay exactly as stored.
+    saved = await _persist_seller_connection(
         request.app.state.db_pool,
         attempt=attempt,
         settings=settings,
         encrypted_refresh_token=encrypted,
         scopes=scopes,
         status="CONNECTED",
-    )
+        keep_saved_selection=True,
+    ) or {}
 
     options = await _discover_seller_options(seller)
-    payment_id = _single_option(options["payment"], "paymentPolicyId")
-    fulfillment_id = _single_option(options["fulfillment"], "fulfillmentPolicyId")
-    return_id = _single_option(options["return"], "returnPolicyId")
-    location_key = _single_option(options["locations"], "merchantLocationKey")
     discovery_errors = dict(options.get("errors") or {})
-    ready_config = (
-        not discovery_errors
-        and all((payment_id, fulfillment_id, return_id, location_key))
-    )
+    policies_unreadable = "selling_policy_management" in discovery_errors
+    chosen: dict[str, str | None] = {}
+    unlisted_saved: set[str] = set()
+    for column, label, id_key, drop_rate_name in SELLER_SELECTION_KINDS:
+        saved_id = str(saved.get(column) or "").strip() or None
+        if label in discovery_errors or (policies_unreadable and label != "locations"):
+            # eBay did not answer for this kind. That is not eBay saying the
+            # saved choice is gone, so it stays (unconfirmed, not publishable).
+            chosen[column] = saved_id
+            continue
+        chosen[column] = _reconnect_choice(
+            options[label], id_key, saved_id, drop_rate_name
+        )
+        if saved_id and chosen[column] != saved_id:
+            unlisted_saved.add(column)
+
+    ready_config = not discovery_errors and all(chosen.values())
     if ready_config:
         status = "CONNECTED"
         last_error = None
+        # READY was earned by "Complete setup". It is kept only when nothing it
+        # verified has changed and eBay still confirms the order notification.
+        if (
+            saved.get("status") == "READY"
+            and all(chosen[column] == saved.get(column) for column in chosen)
+            and await _order_notification_still_verified(seller, saved)
+        ):
+            status = "READY"
     elif discovery_errors:
         status = "ACTION_REQUIRED"
         last_error = "SELLER_CONFIGURATION_DISCOVERY_INCOMPLETE"
@@ -850,17 +990,19 @@ async def ebay_oauth_callback(
         encrypted_refresh_token=encrypted,
         scopes=scopes,
         status=status,
-        payment_policy_id=payment_id,
-        fulfillment_policy_id=fulfillment_id,
-        return_policy_id=return_id,
-        merchant_location_key=location_key,
+        payment_policy_id=chosen["payment_policy_id"],
+        fulfillment_policy_id=chosen["fulfillment_policy_id"],
+        return_policy_id=chosen["return_policy_id"],
+        merchant_location_key=chosen["merchant_location_key"],
         last_error_code=last_error,
+        unlisted_saved=frozenset(unlisted_saved),
     )
 
     if ready_config:
         message = (
-            "Your seller account is connected. Drop Rate also found one compatible "
-            "payment, fulfilment and return policy plus one enabled inventory location."
+            "Your seller account is connected. Drop Rate is using your saved "
+            "payment, fulfilment and return policies and inventory location, or "
+            "the one compatible choice it found for each."
         )
     elif discovery_errors:
         message = (
@@ -889,7 +1031,8 @@ async def ebay_seller_options(
         owner = await _owner(connection)
     try:
         client, effective = await seller_client(
-            request.app.state.db_pool, settings, owner_id=owner["id"]
+            request.app.state.db_pool, settings, owner_id=owner["id"],
+            allow_action_required=True,
         )
         options = await _discover_seller_options(client)
     except (EbaySellApiError, RuntimeError, ValueError) as exc:
@@ -935,7 +1078,8 @@ async def complete_ebay_seller_setup(
 
     try:
         client, effective = await seller_client(
-            request.app.state.db_pool, settings, owner_id=owner["id"]
+            request.app.state.db_pool, settings, owner_id=owner["id"],
+            allow_action_required=True,
         )
         options = await _discover_seller_options(client)
         discovery_errors = dict(options.get("errors") or {})
@@ -1061,7 +1205,8 @@ async def save_ebay_seller_configuration(
         owner = await _owner(connection)
     try:
         client, _ = await seller_client(
-            request.app.state.db_pool, settings, owner_id=owner["id"]
+            request.app.state.db_pool, settings, owner_id=owner["id"],
+            allow_action_required=True,
         )
         options = await _discover_seller_options(client)
     except (EbaySellApiError, RuntimeError, ValueError) as exc:
