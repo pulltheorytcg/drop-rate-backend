@@ -1,0 +1,48 @@
+name: Price accuracy report
+on:
+  pull_request:
+    paths:
+      - 'backend/app/price_accuracy*.py'
+      - 'backend/scripts/price_accuracy_report.py'
+      - 'backend/app/catalogue_coverage.py'
+      - 'backend/app/reference_asking_display.py'
+      - 'backend/app/reference_applicability.py'
+      - 'backend/app/db.py'
+      - 'database/migrations/*reference_market_prices.sql'
+      - 'database/migrations/*database_wide_reference_guides.sql'
+      - 'database/migrations/*_reference_asking_prices.sql'
+      - 'database/migrations/*r2_first_cardmarket_guides.sql'
+      - 'tests/*price_accuracy*'
+      - 'docs/PRICE_ACCURACY_EXAMPLE.*'
+      - 'requirements.txt'
+      - '.github/workflows/price-accuracy.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: disposable-ci-only
+          POSTGRES_DB: price_accuracy_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --requirement requirements-dev.txt
+      - name: Every check on fixture rows
+        run: PYTHONPATH=backend python -m pytest tests/test_price_accuracy.py
+      - name: Real PostgreSQL, real command, read-only, nothing written
+        run: PYTHONPATH=backend:tests python tests/price_accuracy_postgres.py
+        env:
+          PRICE_ACCURACY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/price_accuracy_test

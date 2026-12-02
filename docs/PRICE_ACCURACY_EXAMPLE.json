@@ -1,0 +1,340 @@
+{
+  "coverage": {
+    "by_line": [
+      {
+        "exact": 0,
+        "guide": 2,
+        "language": "English",
+        "none": 2,
+        "priced": 2,
+        "priced_at_100_minor_or_more": 0,
+        "source": "REFERENCE_CARDS",
+        "status": "MEASURED",
+        "system_code": "DRAGON_BALL_SUPER_MASTERS",
+        "total": 4
+      },
+      {
+        "exact": 0,
+        "guide": 6,
+        "language": "English",
+        "none": 1,
+        "priced": 6,
+        "priced_at_100_minor_or_more": 6,
+        "source": "REFERENCE_CARDS",
+        "status": "MEASURED",
+        "system_code": "ONE_PIECE_CARD_GAME",
+        "total": 7
+      },
+      {
+        "exact": 0,
+        "guide": 2,
+        "language": "Japanese",
+        "none": 0,
+        "priced": 2,
+        "priced_at_100_minor_or_more": 2,
+        "source": "REFERENCE_CARDS",
+        "status": "MEASURED",
+        "system_code": "ONE_PIECE_CARD_GAME",
+        "total": 2
+      },
+      {
+        "exact": 7,
+        "guide": 0,
+        "language": "English",
+        "none": 2,
+        "priced": 7,
+        "priced_at_100_minor_or_more": 5,
+        "source": "REFERENCE_CARDS",
+        "status": "MEASURED",
+        "system_code": "POKEMON_TCG",
+        "total": 9
+      },
+      {
+        "exact": 1,
+        "guide": 0,
+        "language": "Japanese",
+        "none": 0,
+        "priced": 1,
+        "priced_at_100_minor_or_more": 1,
+        "source": "REFERENCE_CARDS",
+        "status": "MEASURED",
+        "system_code": "POKEMON_TCG",
+        "total": 1
+      },
+      {
+        "exact": 0,
+        "guide": 4,
+        "language": "English",
+        "none": 2,
+        "priced": 4,
+        "priced_at_100_minor_or_more": 4,
+        "source": "STORAGE_FILE",
+        "status": "MEASURED",
+        "system_code": "MAGIC_THE_GATHERING",
+        "total": 6
+      },
+      {
+        "exact": 0,
+        "guide": 1,
+        "language": "English",
+        "none": 2,
+        "priced": 1,
+        "priced_at_100_minor_or_more": 0,
+        "source": "STORAGE_FILE",
+        "status": "MEASURED",
+        "system_code": "YUGIOH",
+        "total": 3
+      },
+      {
+        "exact": 0,
+        "guide": 0,
+        "language": null,
+        "none": 0,
+        "priced": null,
+        "priced_at_100_minor_or_more": 0,
+        "source": "NOT_PUBLISHED",
+        "status": "NOT_PUBLISHED",
+        "system_code": "DISNEY_LORCANA",
+        "total": 0
+      }
+    ],
+    "receipt_started_at": "2026-12-02T03:00:00+00:00",
+    "source": "CATALOGUE_COVERAGE_RECEIPT",
+    "status": "MEASURED"
+  },
+  "data_source": "FIXTURE",
+  "ebay_vs_cardmarket_by_line": [
+    {
+      "both": 2,
+      "held_by_app_check": 0,
+      "language": "English",
+      "like_for_like": true,
+      "share_within_25": 50.0,
+      "share_within_50": 100.0,
+      "system_code": "ONE_PIECE_CARD_GAME",
+      "within_25": 1,
+      "within_50": 2
+    },
+    {
+      "both": 3,
+      "held_by_app_check": 1,
+      "language": "English",
+      "like_for_like": true,
+      "share_within_25": 66.7,
+      "share_within_50": 66.7,
+      "system_code": "POKEMON_TCG",
+      "within_25": 2,
+      "within_50": 2
+    }
+  ],
+  "freshness": [
+    {
+      "asking": 0,
+      "asking_current": 0,
+      "asking_expired": 0,
+      "expired": 0,
+      "guides": 2,
+      "guides_expired": 0,
+      "identity_changed": 1,
+      "language": "English",
+      "newest": "2026-12-01T09:00:00+00:00",
+      "oldest": "2026-12-01T09:00:00+00:00",
+      "system_code": "DRAGON_BALL_SUPER_MASTERS"
+    },
+    {
+      "asking": 0,
+      "asking_current": 0,
+      "asking_expired": 0,
+      "expired": 1,
+      "guides": 5,
+      "guides_expired": 1,
+      "identity_changed": 0,
+      "language": "All languages",
+      "newest": "2026-12-01T09:00:00+00:00",
+      "oldest": "2026-11-23T09:00:00+00:00",
+      "system_code": "MAGIC_THE_GATHERING"
+    },
+    {
+      "asking": 2,
+      "asking_current": 2,
+      "asking_expired": 0,
+      "expired": 0,
+      "guides": 6,
+      "guides_expired": 0,
+      "identity_changed": 1,
+      "language": "English",
+      "newest": "2026-12-02T03:00:00+00:00",
+      "oldest": "2026-12-01T09:00:00+00:00",
+      "system_code": "ONE_PIECE_CARD_GAME"
+    },
+    {
+      "asking": 0,
+      "asking_current": 0,
+      "asking_expired": 0,
+      "expired": 0,
+      "guides": 2,
+      "guides_expired": 0,
+      "identity_changed": 0,
+      "language": "Japanese",
+      "newest": "2026-12-01T09:00:00+00:00",
+      "oldest": "2026-12-01T09:00:00+00:00",
+      "system_code": "ONE_PIECE_CARD_GAME"
+    },
+    {
+      "asking": 5,
+      "asking_current": 4,
+      "asking_expired": 1,
+      "expired": 2,
+      "guides": 6,
+      "guides_expired": 1,
+      "identity_changed": 0,
+      "language": "English",
+      "newest": "2026-12-02T03:00:00+00:00",
+      "oldest": "2026-11-22T09:00:00+00:00",
+      "system_code": "POKEMON_TCG"
+    },
+    {
+      "asking": 0,
+      "asking_current": 0,
+      "asking_expired": 0,
+      "expired": 0,
+      "guides": 1,
+      "guides_expired": 0,
+      "identity_changed": 0,
+      "language": "Japanese",
+      "newest": "2026-12-01T09:00:00+00:00",
+      "oldest": "2026-12-01T09:00:00+00:00",
+      "system_code": "POKEMON_TCG"
+    },
+    {
+      "asking": 0,
+      "asking_current": 0,
+      "asking_expired": 0,
+      "expired": 0,
+      "guides": 1,
+      "guides_expired": 0,
+      "identity_changed": 0,
+      "language": "All languages",
+      "newest": "2026-12-01T09:00:00+00:00",
+      "oldest": "2026-12-01T09:00:00+00:00",
+      "system_code": "YUGIOH"
+    }
+  ],
+  "generated_at": "2026-12-02T09:00:00+00:00",
+  "hand_check_sample_rows": 22,
+  "headline": {
+    "cardmarket_products_on_different_printings": 4,
+    "cards_on_a_wrongly_shared_cardmarket_product": 8,
+    "coverage_priced": 23,
+    "coverage_priced_at_100_minor_or_more": 18,
+    "coverage_status": "MEASURED",
+    "coverage_total": 32,
+    "current_asking_averages": 6,
+    "ebay_and_cardmarket_both": 5,
+    "ebay_and_cardmarket_both_other_language_on_all_language_guide": 0,
+    "ebay_within_25_percent_of_cardmarket": 60.0,
+    "ebay_within_50_percent_of_cardmarket": 80.0,
+    "expired_prices": 3,
+    "prices_saved_for_a_changed_identity": 2,
+    "reference_cards_read": 24,
+    "set_mismatch_cards": 2,
+    "set_mismatch_cards_priced": 1,
+    "storage_file_guides_read": 6
+  },
+  "prices_changed": 0,
+  "schema_version": 1,
+  "seed": 20261202,
+  "set_mismatch_by_line": [
+    {
+      "checked": 3,
+      "language": "English",
+      "mismatched": 1,
+      "mismatched_priced": 0,
+      "not_checkable": 1,
+      "system_code": "DRAGON_BALL_SUPER_MASTERS"
+    },
+    {
+      "checked": 7,
+      "language": "English",
+      "mismatched": 1,
+      "mismatched_priced": 1,
+      "not_checkable": 0,
+      "system_code": "ONE_PIECE_CARD_GAME"
+    },
+    {
+      "checked": 2,
+      "language": "Japanese",
+      "mismatched": 0,
+      "mismatched_priced": 0,
+      "not_checkable": 0,
+      "system_code": "ONE_PIECE_CARD_GAME"
+    },
+    {
+      "checked": 0,
+      "language": "English",
+      "mismatched": 0,
+      "mismatched_priced": 0,
+      "not_checkable": 9,
+      "system_code": "POKEMON_TCG"
+    },
+    {
+      "checked": 0,
+      "language": "Japanese",
+      "mismatched": 0,
+      "mismatched_priced": 0,
+      "not_checkable": 1,
+      "system_code": "POKEMON_TCG"
+    }
+  ],
+  "shared_products_by_game": [
+    {
+      "cards_affected": 2,
+      "cards_affected_by_language": {
+        "English": 2
+      },
+      "different_printing_current": 1,
+      "different_printing_products": 1,
+      "finish_fields_products": 0,
+      "language_only_products": 0,
+      "shared_products": 1,
+      "system_code": "DRAGON_BALL_SUPER_MASTERS"
+    },
+    {
+      "cards_affected": 2,
+      "cards_affected_by_language": {
+        "All languages": 2
+      },
+      "different_printing_current": 1,
+      "different_printing_products": 1,
+      "finish_fields_products": 1,
+      "language_only_products": 0,
+      "shared_products": 2,
+      "system_code": "MAGIC_THE_GATHERING"
+    },
+    {
+      "cards_affected": 2,
+      "cards_affected_by_language": {
+        "English": 2
+      },
+      "different_printing_current": 1,
+      "different_printing_products": 1,
+      "finish_fields_products": 0,
+      "language_only_products": 1,
+      "shared_products": 2,
+      "system_code": "ONE_PIECE_CARD_GAME"
+    },
+    {
+      "cards_affected": 2,
+      "cards_affected_by_language": {
+        "English": 2
+      },
+      "different_printing_current": 1,
+      "different_printing_products": 1,
+      "finish_fields_products": 0,
+      "language_only_products": 0,
+      "shared_products": 1,
+      "system_code": "POKEMON_TCG"
+    }
+  ],
+  "store_price_updates": 0
+}
