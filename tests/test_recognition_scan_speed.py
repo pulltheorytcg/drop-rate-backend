@@ -307,6 +307,26 @@ def test_without_a_fast_model_the_main_model_reads_every_photo():
     assert main.calls == 1 and result.telemetry.settings == {"model": "main", "first_pass": None}
 
 
+def test_a_stand_in_telemetry_object_does_not_fail_the_scan():
+    """Other code paths and fixtures return plain telemetry objects (CI's
+    collection admission test did); the settings record must not crash them."""
+    plain = SimpleNamespace(to_dict=lambda: {"provider": "fixture"})
+
+    class PlainVision(FakeVision):
+        async def observe_with_telemetry(self, image):
+            self.calls += 1
+            return SimpleNamespace(observation=self.result, telemetry=plain)
+
+    main = PlainVision("main", observation())
+    result = asyncio.run(observe_with_first_pass("img", primary=main))
+    assert main.calls == 1 and result.telemetry is plain
+
+    unsure = PlainVision("fast", observation(name_confidence=0.1))
+    result = asyncio.run(observe_with_first_pass("img", primary=PlainVision("main", observation()),
+                                                 first_pass=unsure))
+    assert result.telemetry is plain
+
+
 def test_a_sure_first_pass_is_used_and_the_main_model_is_not_called():
     main, fast = FakeVision("main", observation()), FakeVision("fast", observation(name_guess="Fast"), ms=3000)
     result = asyncio.run(observe_with_first_pass("img", primary=main, first_pass=fast))

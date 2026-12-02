@@ -4,7 +4,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, is_dataclass, replace
 from threading import Lock
 from typing import Any, Literal, Mapping
 
@@ -860,6 +860,19 @@ def first_pass_unsure_reasons(observation: RecognitionObservation) -> list[str]:
     return reasons
 
 
+def _with_telemetry(telemetry: Any, **changes: Any) -> Any:
+    """Attach settings (and timing) to a reading's telemetry when it supports it.
+
+    Real readings carry ``RecognitionVisionTelemetry``. Stand-ins used by other
+    code paths and fixtures may be plain objects: those are returned unchanged
+    rather than failing the scan, because the settings record is bookkeeping,
+    never part of the decision.
+    """
+    if is_dataclass(telemetry) and not isinstance(telemetry, type):
+        return replace(telemetry, **changes)
+    return telemetry
+
+
 def _snapshot(client: Any) -> dict[str, Any]:
     reader = getattr(client, "settings_snapshot", None)
     if callable(reader):
@@ -886,7 +899,7 @@ async def observe_with_first_pass(
         result = await primary.observe_with_telemetry(image_data_url)
         return RecognitionVisionResult(
             observation=result.observation,
-            telemetry=replace(result.telemetry, settings={**_snapshot(primary), "first_pass": None}),
+            telemetry=_with_telemetry(result.telemetry, settings={**_snapshot(primary), "first_pass": None}),
         )
 
     first_info: dict[str, Any] = {**_snapshot(first_pass), "used": False}
@@ -896,26 +909,26 @@ async def observe_with_first_pass(
     except RecognitionVisionError as exc:
         first_info.update(unsure_reasons=["FIRST_PASS_ERROR"], http_status=exc.status_code)
     else:
-        first_ms = float(fast.telemetry.request_ms or 0.0)
+        first_ms = float(getattr(fast.telemetry, "request_ms", None) or 0.0)
         reasons = first_pass_unsure_reasons(fast.observation)
-        first_info.update(request_ms=first_ms, response_model=fast.telemetry.response_model,
+        first_info.update(request_ms=first_ms, response_model=getattr(fast.telemetry, "response_model", None),
                           unsure_reasons=reasons)
         if not reasons:
             first_info["used"] = True
             return RecognitionVisionResult(
                 observation=fast.observation,
-                telemetry=replace(fast.telemetry, settings={**_snapshot(first_pass), "first_pass": first_info}),
+                telemetry=_with_telemetry(fast.telemetry, settings={**_snapshot(first_pass), "first_pass": first_info}),
             )
 
     result = await primary.observe_with_telemetry(image_data_url)
     return RecognitionVisionResult(
         observation=result.observation,
-        telemetry=replace(
+        telemetry=_with_telemetry(
             result.telemetry,
             # What the seller waited for: both calls.
-            request_ms=round(first_ms + float(result.telemetry.request_ms or 0.0), 2),
+            request_ms=round(first_ms + float(getattr(result.telemetry, "request_ms", None) or 0.0), 2),
             settings={**_snapshot(primary), "first_pass": first_info,
-                      "main_model_request_ms": result.telemetry.request_ms},
+                      "main_model_request_ms": getattr(result.telemetry, "request_ms", None)},
         ),
     )
 
