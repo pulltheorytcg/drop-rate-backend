@@ -430,20 +430,25 @@ async def main():
                 "select coalesce(sum(amount_minor),0) from tcg.financial_ledger_entries "
                 "where order_item_id=$1 and entry_type='SHIPPING_REVENUE'", item))
 
-        # R10: refunds.py's one refund for card + postage, then eBay's full refund: no second postage refund.
+        # R10: the founder refunds the card with refunds.py, then eBay shows the full refund: only the
+        # postage is added, the card is not refunded twice. (A single refunds.py refund of card + postage
+        # is refused by the commission trigger, which caps REFUND rows at the card's sale price; that is
+        # main's behaviour and unchanged here.)
         own = await sell((founder, 1000))
         await ready_for_release(own, deliver=False)
         item = own.items[0]
         postage = await postage_of(item)
         assert postage == 290, postage
         await manual_refunds.create_refund(
-            item, manual_refunds.RefundCreate(reference="manual-card-and-postage", amount_minor=1000 + postage),
+            item, manual_refunds.RefundCreate(reference="manual-card", amount_minor=1000),
             request, SimpleNamespace(user_id=admin))
         own.ebay["orderPaymentStatus"] = "FULLY_REFUNDED"
-        before = await row_count(own.order)
         out = await sync(own)
-        assert out["status"] == "ALREADY_RECORDED" and out["full"], out
-        assert await ledger(item, "SHIPPING_REFUND") == []
+        assert out["status"] == "RECORDED" and out["full"], out
+        assert await refunded(item) == 1000
+        assert [r["amount_minor"] for r in await ledger(item, "SHIPPING_REFUND")] == [-postage]
+        before = await row_count(own.order)
+        assert (await sync(own))["status"] == "ALREADY_RECORDED"
         assert await row_count(own.order) == before
         # And the other way round: eBay's postage refund first, refunds.py cannot give it back again.
         other = await sell((founder, 800))
@@ -457,7 +462,8 @@ async def main():
             raise AssertionError("postage eBay already refunded was refunded again")
         except manual_refunds.HTTPException as exc:
             assert exc.status_code == 422, exc.detail
-        print("R10 refunds.py card + postage then eBay full refund: no second postage refund (and the reverse)")
+        print("R10 refunds.py card refund then eBay full refund: only postage added (and eBay's postage refund "
+              "cannot be given back again by refunds.py)")
 
         # R11: the founder put a refund on card A; eBay then names card B for it: nothing more, hold stays.
         twice = await sell((seller, 600), (founder, 300))
