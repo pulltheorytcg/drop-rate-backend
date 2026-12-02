@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 from pathlib import Path
 
 import pytest
@@ -132,7 +133,11 @@ def _approval_block(source: str) -> str:
 def test_payout_approval_rechecks_owner_active_state_under_lock() -> None:
     source = STRIPE_SOURCE.read_text()
     block = _approval_block(source)
-    assert "select active from tcg.owners where id=$1 for update" in block
+    # tcg_api may only SELECT tcg.owners, so no row lock there: the shared
+    # advisory lock (also taken by request_payout and auto payouts) serialises.
+    assert "lock_owner_payout_balance(connection, payout[\"owner_id\"])" in block
+    assert block.index("lock_owner_payout_balance(") < block.index("select active from tcg.owners where id=$1")
+    assert "from tcg.owners where id=$1 for update" not in block
     assert 'blockers.append("OWNER_INACTIVE")' in block
 
 
@@ -277,3 +282,27 @@ def test_owner_stripe_ui_does_not_collect_bank_or_identity_data_itself() -> None
 
     assert "Stripe handles identity verification and bank payout details." in html
 
+
+
+def test_every_payout_balance_check_takes_the_same_owner_lock() -> None:
+    # Request payout, approval and automatic payouts serialise per owner on one
+    # advisory key (a row lock on tcg.owners is refused in production).
+    import asyncio
+
+    from app.finance import lock_owner_payout_balance
+
+    calls = []
+
+    class Connection:
+        async def execute(self, sql, *args):
+            calls.append((sql, args))
+
+    owner = "11111111-1111-1111-1111-111111111111"
+    asyncio.run(lock_owner_payout_balance(Connection(), owner))
+    assert calls == [("select pg_advisory_xact_lock(hashtextextended($1,0))", (f"owner-payout-balance:{owner}",))]
+    for name in ("finance.py", "auto_payouts.py", "stripe_connect.py"):
+        source = (ROOT / "backend" / "app" / name).read_text(encoding="utf-8")
+        assert "lock_owner_payout_balance(connection," in source, name
+        assert "from tcg.owners where id" not in source.split("lock_owner_payout_balance(connection,")[0][-400:] \
+            or "for update" not in source, name
+        assert not re.search(r"from tcg\.owners where id\s*=\s*\$1\s+for update", source), name
