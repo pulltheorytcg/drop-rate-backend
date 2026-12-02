@@ -82,8 +82,10 @@ def seller_listing_check_enabled() -> bool:
 # Seller actions in tcg.recognition_feedback that mean "this is my card".
 SELLER_CONFIRMATION_OUTCOMES = {"CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH"}
 # Scanner flags meaning the card may be a different print of the same card
-# (alt art, parallel, unmapped competing printing): these always go to a person.
-PRINTING_AMBIGUITY_FLAGS = {"ART_TREATMENT_CONFLICT", "PROVIDER_PRINTING_AMBIGUITY", "UNMAPPED_PROVIDER_CHALLENGER"}
+# (alt art, parallel, unmapped competing printing, or two storage-catalogue
+# printings sharing a collector number): these always go to a person.
+PRINTING_AMBIGUITY_FLAGS = {"ART_TREATMENT_CONFLICT", "PROVIDER_PRINTING_AMBIGUITY", "UNMAPPED_PROVIDER_CHALLENGER",
+                            "STORAGE_REFERENCE_AMBIGUOUS_PRINTING"}
 PUBLISHABLE_RAW_CONDITION = "Near Mint"
 SELLER_DISPATCH_CODE = "SELLER-DISPATCH"
 LIVE_STATUSES = {"PUBLISHED", "PUBLISHED_TO_POOL", "ALREADY_LINKED"}
