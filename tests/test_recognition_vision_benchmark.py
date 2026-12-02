@@ -32,6 +32,19 @@ sys.modules[spec.name] = bench
 spec.loader.exec_module(bench)
 
 
+@pytest.fixture(autouse=True)
+def no_server_recognition_settings(monkeypatch):
+    """Railway's pre-deploy runs this suite with production variables set, and
+    the harness reads its defaults (model, detail, effort, fast model) from
+    them. The recorded answers are keyed by the fixture's model, so clear every
+    recognition and provider variable: these tests must behave the same on a
+    laptop, in CI and on Railway (2 Dec 2026: TCG_RECOGNITION_MODEL broke 3)."""
+    import os
+    for name in list(os.environ):
+        if name.startswith(("TCG_RECOGNITION_", "TCG_OPENAI_")):
+            monkeypatch.delenv(name, raising=False)
+
+
 def make_set(tmp_path: Path, *, wrong_number=False):
     photos = tmp_path / "photos"
     photos.mkdir()
