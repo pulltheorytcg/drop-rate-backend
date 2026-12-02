@@ -1,3 +1,13 @@
+## 2 December 2026 — eBay fees on every sale; cross-channel stock sync proved (PR open, not merged, nothing live)
+
+- **Owner requirement:** if a card sells on one channel it comes off the others, and we record where it sold and what the fees were.
+- **eBay fee:** new `backend/app/ebay_fees.py` reads `totalMarketplaceFee` from eBay's `getOrder` (already-granted `sell.fulfillment` scope) and writes one `PLATFORM_FEE` row per sold line against the sale's own owner, order and order item. Once only (source key `ebay-fee:<order>:<line>`, per-order lock, fees confirmation). Fee not known yet: left for the hourly pass. **Off by default** (`TCG_EBAY_FEE_RECORDING_ENABLED`). Dry-run report `GET /api/v1/finance/ebay/fees/backfill-report`; owner-approved `POST .../backfill-apply`.
+- **Not available without a new eBay consent:** the fee split (final value / per-order / regulatory) and separately billed fees (promoted listings, monthly listing fee): Sell Finances API, `sell.finances` scope, signed requests.
+- **Fixed, failed on `main`:** (1) a cancelled Shopify order did not put a fee-priced card back on eBay, silently (`tcg.ebay_restore_ready` compared the listed price with store price x markup); price check moved to `restore_ebay_after_shopify_release`, migration `20261202120000_ebay_restore_fee_cover_price.sql` **not applied**. (2) The fee-confirmation lock in `finance.py` passed a UUID where text is required (`DataError`), so Shopify fees and the founder's manual eBay fee could never be confirmed; no seller sale had reached it yet.
+- **Added:** founder alerts (category `CHANNEL`) when a sale could not be mirrored on the other channel or an eBay order arrives for a card already sold; closed when the re-sent webhook succeeds. Sale rows in the owner portal and founder finance say where the card sold and list postage, eBay fee, payment fee, commission and net.
+- **Tests:** `tests/ebay_fee_recording_postgres.py`, `tests/cross_channel_sync_postgres.py` (real PostgreSQL, fake eBay and Shopify, new workflow `ebay-channel.yml`), `tests/test_ebay_fee_recording.py`.
+- **Not done:** merge, migration, deploy, switching recording on, backfill of the existing eBay orders, live verification. Open owner decisions are listed in the PR. Details: [docs/EBAY_FEES_AND_CHANNEL_SYNC.md](docs/EBAY_FEES_AND_CHANNEL_SYNC.md).
+
 ## 2 December 2026 — Plan 22 clean-up: Cloudflare code removed (app has been Supabase Storage only since 1 Dec 16:30 UTC)
 
 - **Verified (1 Dec):** all 97,820 R2 objects (6.62 GB) are in Supabase Storage `drop-rate-private`, byte for byte, with no R2 writes after the switch. Pictures load through Supabase signed links on the owner's phone. Live Check has a read-only login for `private-media/` only (migration `20261201182902`).
