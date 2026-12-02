@@ -272,7 +272,7 @@ async def main():
             before = await to_ship(user_a)
             assert before[str(ebay_a)]["label"]["state"] == "WAITING"
             assert before[str(ebay_a)]["can_mark_posted"] is False
-            await db.execute((MIGRATIONS / "20261202153000_order_item_labels.sql").read_text(encoding="utf-8"))
+            await db.execute((MIGRATIONS / "20261202180000_order_item_labels.sql").read_text(encoding="utf-8"))
             print("before the migration: eBay line listed with 'Label on its way'; screens keep working")
 
         # --- database rules, as the API role ----------------------------------
