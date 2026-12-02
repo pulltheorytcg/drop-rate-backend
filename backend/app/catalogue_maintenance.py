@@ -205,7 +205,8 @@ def due(run,now,*,revision=None):
     # A full page is normal progress, not a provider failure. Continue at the
     # next worker tick; preserve the one-hour backoff for failures/interruption.
     if (run['status']=='INCOMPLETE' and report.get('more_due_at_start') is True
-            and report.get('provider_failures')==0 and not report.get('reason')
+            and (report.get('provider_failures')==0 or report.get('card_failures_within_tolerance') is True)
+            and not report.get('reason')
             and all(report.get(source,{}).get('provider_failures')==0
                     for source in ('pokemon_catalogue','one_piece','dragon_ball'))):
         return True
@@ -317,9 +318,29 @@ PRICE_WARM_QUEUE_SQL=f'''select 'r:'||md5(concat_ws(chr(31),r.provider,r.system_
     p.checked_at nulls first,s.release_date desc nulls last,r.provider_id limit $1'''
 
 
+# A few cards that still fail after reference_market's own retries must not
+# keep the whole REFERENCE_PRICES pipeline re-running every hour. The run
+# completes when card failures are under 1% of the cards checked and there was
+# no provider outage (a batch that failed entirely sets reason
+# PROVIDER_UNAVAILABLE). Failed cards keep their prior evidence, get a short
+# retry_after, are listed in failed_cards, and are asked for again on the next
+# run. More failures, or an outage, still make the run INCOMPLETE.
+CARD_FAILURE_TOLERANCE_PERCENT=1
+FAILED_CARDS_REPORTED=50
+
+
+def card_failures_tolerable(failed,checked,reason):
+    if reason:
+        return False
+    if not failed:
+        return True
+    return checked>0 and failed*100<checked*CARD_FAILURE_TOLERANCE_PERCENT
+
+
 async def warm_prices(pool,actor,limit,cardtrader_api_token=''):
     run_id=await receipt(pool,actor,'REFERENCE_PRICES','RUNNING',{})
     checked=priced=failed=us_only=0;status='INCOMPLETE';report={'importer_revision':REFERENCE_JOB_REVISION}
+    failed_cards=[]
     fx=EcbHistoricalFxProvider(timeout_seconds=6)
     try:
         if cardtrader_api_token:
@@ -353,12 +374,17 @@ async def warm_prices(pool,actor,limit,cardtrader_api_token=''):
             keys=[r['key'] for r in rows[start:min(start+40,limit)]]
             views=await refresh_reference_prices(pool,actor,str(uuid4()),keys,fx_provider=fx,force=True)
             checked+=len(views);priced+=sum(v['market_value_minor'] is not None for v in views)
-            failed+=sum(v.get('provider_refresh_failed',False) for v in views)
+            batch_failed=[v.get('key') for v in views if v.get('provider_refresh_failed')]
+            failed+=len(batch_failed)
+            if len(failed_cards)<FAILED_CARDS_REPORTED:
+                failed_cards.extend(batch_failed[:FAILED_CARDS_REPORTED-len(failed_cards)])
             us_only+=sum(v['market_value_minor'] is None and bool(v.get('market_quotes')) for v in views)
             if views and all(v.get('provider_refresh_failed') for v in views):
                 report['reason']='PROVIDER_UNAVAILABLE';break
             await asyncio.sleep(.5)
-        status='COMPLETE' if (len(rows)<=limit and not failed and not report['one_piece']['provider_failures']
+        tolerated=card_failures_tolerable(failed,checked,report.get('reason'))
+        report['card_failures_within_tolerance']=bool(failed) and tolerated
+        status='COMPLETE' if (len(rows)<=limit and tolerated and not report['one_piece']['provider_failures']
                               and not report['dragon_ball']['provider_failures']
                               and not report['pokemon_catalogue']['provider_failures']) else 'INCOMPLETE'
         report['more_due_at_start']=len(rows)>limit
@@ -368,6 +394,7 @@ async def warm_prices(pool,actor,limit,cardtrader_api_token=''):
         report['reason']=type(exc).__name__
     finally:
         report.update(checked=checked,priced=priced,us_context_only=us_only,provider_failures=failed,
+                      failed_cards=failed_cards,
                       scope='All English/Japanese Pokemon and One Piece, English Dragon Ball and batched Japanese Fusion World FB01-FB11 regional references; independent of inventory')
         await receipt(pool,actor,'REFERENCE_PRICES',status,report,run_id)
         log.warning('Weekly bulk reference prices status=%s checked=%s priced=%s',status,checked,priced)

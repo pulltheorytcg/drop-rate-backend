@@ -42,9 +42,14 @@ GENERATIONS_RADIANT = "Radiant Collection Generation"
 # outage (CardTraderApiError) on this release is still a failure, and any
 # other release failing validation still is. The reason seen on each run is
 # reported, so a change in why it fails is visible.
+RADIANT_EXPORT_INCOMPLETE = "Incomplete Radiant Collection identity export"
+# Only the exact expected failure is accepted (ValueError with exactly this
+# message). Any other error on the release, or a changed message, still
+# counts as a provider failure.
 KNOWN_INVALID_RELEASES = {
     'g1:rc': {
         'known_since': '2026-11-28',
+        'expected_failure': RADIANT_EXPORT_INCOMPLETE,
         'reason': ("CardTrader's Radiant Collection Generation export (expansion 1907) "
                    "does not pass the exact 32-card RC1/RC32-RC32/RC32 identity check"),
     },
@@ -281,7 +286,7 @@ async def cardtrader_matches(client, references, singles, base_matches):
                         exact=[b for b in blueprints if b.get("game_id")==5 and b.get("expansion_id")==1907
                                and b.get("category_id") in single_categories]
                         if len(exact)!=32 or {blueprint_number_key(b,expansion) for b in exact}!={("RC",n,"") for n in range(1,33)}:
-                            raise ValueError("Incomplete Radiant Collection identity export")
+                            raise ValueError(RADIANT_EXPORT_INCOMPLETE)
                     for index,b in enumerate(blueprints):
                         if (b.get("game_id")!=game_id or b.get("expansion_id")!=expansion["id"]
                                 or b.get("category_id") not in single_categories):
@@ -312,7 +317,8 @@ async def cardtrader_matches(client, references, singles, base_matches):
                 failed_sets.add(set_id)
                 outcomes[label] = 'invalid'
                 known = KNOWN_INVALID_RELEASES.get(label)
-                if known is not None:
+                if (known is not None and type(exc) is ValueError
+                        and str(exc) == known['expected_failure']):
                     report.setdefault('known_invalid_releases', []).append(
                         {'release': label, 'known_since': known['known_since'],
                          'reason': known['reason'], 'reason_seen': _invalid_reason(exc)})

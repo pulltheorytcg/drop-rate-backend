@@ -240,3 +240,22 @@ async def test_daily_run_with_known_invalid_radiant_keeps_g1_prices_untouched(en
     result=await pricing.refresh_pokemon_catalogue_prices(e.pool,e.actor,e.fx,cardtrader_client=e.client)
     assert result["cardtrader_bridge"]["provider_failures"]==0
     assert not e.writes and e.rows==old
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure",["empty","type_error"])
+async def test_other_radiant_failure_still_counts_as_provider_failure(environment,monkeypatch,failure):
+    """Only the exact 'Incomplete Radiant Collection identity export' check is known."""
+    e=environment
+    if failure=="empty":
+        e.rc=[]  # "Blueprint count invalid": a different reason
+    else:
+        original=bridge.blueprint_number_key
+        def broken(blueprint,expansion):
+            if expansion.get("id")==1907:raise TypeError("format changed")
+            return original(blueprint,expansion)
+        monkeypatch.setattr(bridge,"blueprint_number_key",broken)
+    matches,report,failed=await bridge.cardtrader_matches(e.client,e.rows,{},{})
+    assert report["provider_failures"]>=1 and report["status"]=="PARTIAL"
+    assert report["invalid_releases"]==["g1:rc"] and "known_invalid_releases" not in report
+    assert "g1" in failed and not any(key.startswith("g1-") for key in matches)
