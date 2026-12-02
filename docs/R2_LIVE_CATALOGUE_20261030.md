@@ -47,6 +47,14 @@ old-vs-new test `tests/catalogue_price_after_page_postgres.py`; production
 digests matched). Production, back to back: browse parity baseline 18.5 s →
 6.6 s, owned 19.8 s → 2.5 s. Parity budget and checks are unchanged.
 
+2 December 2026 follow-up (review): `entry_identities` is `not materialized`
+and the selected rows are priced directly with the same price joins as
+`entries` (`ENTRY_PRICE_JOINS`), not joined back on the computed key. Before
+this a one-set page built all ~77k identities first (~690 ms against ~50 ms on
+main). The R2 indexed reader rewrites the page to price through its own
+shortlist `entries` (`shortlist_tail`), so its rules are unchanged; a reference
+snapshot swaps the same price inputs for the page as for its source.
+
 ## 31 October 2026 — Filtered browse incident and bounded-path repair
 
 The live 23:43–23:47 UTC mobile session reproduced long-loading catalogue
