@@ -147,10 +147,11 @@ async def execute_payout(pool: Any, actor_user_id: UUID, request_id: str, payout
                returning id,status,version""",
             payout_request_id,
         )
+        # tcg_api may not insert into tcg.audit_events: a direct insert here would
+        # roll back the PAID/ledger record of a transfer Stripe already made.
         await connection.execute(
-            """insert into tcg.audit_events(actor,request_id,action,entity_type,entity_id,old_values,new_values)
-               values($1,$2,'STRIPE_PAYOUT_TRANSFERRED','PAYOUT_REQUEST',$3,$4::jsonb,$5::jsonb)""",
-            str(actor_user_id), str(request_id), payout_request_id,
+            "select tcg.record_stripe_payout_transferred_audit($1,$2,$3::jsonb,$4::jsonb)",
+            str(request_id), payout_request_id,
             json.dumps({"status": "APPROVED", "execution_state": row["state"]}),
             json.dumps({"status": "PAID", "stripe_transfer_id": transfer_id, "amount_minor": int(row["amount_minor"])}),
         )
