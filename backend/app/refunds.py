@@ -194,8 +194,8 @@ async def create_refund(
                 owner_id, order_id, order_item_id, entry_type,
                 amount_minor, currency, funds_status, source_key,
                 occurred_at, available_at, notes
-            ) values ($1, $2, $3, 'REFUND', $4, 'GBP', $5, $6, $7,
-                case when $5 = 'AVAILABLE' then $7 else null end, $8)
+            ) values ($1, $2, $3, 'REFUND', $4, 'GBP', $5::text, $6, $7::timestamptz,
+                case when $5::text = 'AVAILABLE' then $7::timestamptz else null end, $8)
             """,
             owner["id"],
             item["order_id"],
