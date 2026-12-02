@@ -497,3 +497,15 @@ def test_images_report_honours_the_time_budget_and_pages(images, monkeypatch):
     nxt = env.client.get(f"{IMAGES}/report", params={"after": body["resume_after"]}).json()
     assert nxt["product_ids_to_fix"][0] == ids[2]
     assert shop.calls == [] and shop.uploads == 0
+
+
+def test_images_report_pages_with_next_after_until_done(images):
+    env = images["env"]
+    ids = cards(images, 5)
+    first = env.client.get(f"{IMAGES}/report", params={"limit": 2}).json()
+    assert first["product_ids_to_fix"] == ids[:2] and first["next_after"] == ids[1]
+    second = env.client.get(f"{IMAGES}/report", params={"limit": 2, "after": first["next_after"]}).json()
+    assert second["product_ids_to_fix"] == ids[2:4] and second["next_after"] == ids[3]
+    last = env.client.get(f"{IMAGES}/report", params={"limit": 2, "after": second["next_after"]}).json()
+    assert last["product_ids_to_fix"] == ids[4:] and last["next_after"] is None
+    assert env.client.get(f"{IMAGES}/report", params={"limit": 1001}).status_code == 422

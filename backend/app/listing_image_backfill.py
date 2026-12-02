@@ -41,7 +41,10 @@ uploading a second copy.
 
 Founder routes (``shopify_one_off_jobs``) call ``run_backfill`` with optional
 extras the command-line script leaves unset: ``product_ids`` (only these
-products), ``after`` (report paging), ``deadline`` (no new product check,
+products, filtered in the database), ``after`` and ``limit`` (report paging:
+at most ``limit`` products after ``after``; the report's ``next_after`` is the
+next page's ``after``; the script leaves ``limit`` unset and gets every
+product, read from the database in keyset pages of ``ROW_PAGE`` rows), ``deadline`` (no new product check,
 upload or swap is started past it; one already started is finished and
 checked, never left half way) and ``audit`` (called per product after an
 apply attempt, inside its own short transaction).
@@ -63,7 +66,8 @@ log = logging.getLogger(__name__)
 
 HELD_MARKER = ":temporary-sale-reference"
 SAMPLE_LIMIT = 25
-MAX_PRODUCTS = 1000
+MAX_PRODUCTS = 1000  # most products one founder report page may cover
+ROW_PAGE = 1000  # rows per database read; reads repeat until every live row is seen
 
 LIVE_SQL = """select l.shopify_product_gid as product_id, l.id as link_id, l.owner_id, i.id as inventory_id, i.catalogue_id,
   i.language, i.grading_company, i.grade, p.product_type, p.game, p.name, p.set_name, p.card_number,
@@ -73,8 +77,14 @@ LIVE_SQL = """select l.shopify_product_gid as product_id, l.id as link_id, l.own
  join tcg.catalogue_products p on p.id=i.catalogue_id
  where l.sync_state='PUBLISHED' and not l.test_mode and l.sold_at is null
    and nullif(btrim(l.shopify_product_gid),'') is not null
- order by l.shopify_product_gid, i.id
- limit $1"""
+   and ($1::text is null or l.shopify_product_gid collate "C" > $1::text)
+   and ($2::text[] is null or l.shopify_product_gid = any($2::text[]))
+   and ($3::text is null or (l.shopify_product_gid collate "C", i.id) > ($3::text, $4::uuid))
+ order by l.shopify_product_gid collate "C", i.id
+ limit $5"""
+# $1 report paging (strictly after this product), $2 only these products,
+# $3/$4 keyset cursor (last row of the previous page), $5 rows per page.
+# "C" collation keeps the database order identical to Python's string order.
 
 # Read-only: live eBay listings for the copies on this product. eBay itself is
 # never called; its listing pictures were taken from the stock picture's
@@ -267,6 +277,30 @@ async def _swap_product(shopify, product_id: str, old_id: str, new_id: str) -> t
     raise ValueError("Shopify readback does not show the new main picture yet; re-run to finish")
 
 
+async def _live_products(connection, *, after: str | None, product_ids: Collection[str] | None,
+                         max_products: int | None, page_rows: int = ROW_PAGE
+                         ) -> tuple[dict[str, list[dict]], bool]:
+    """Live rows grouped by product, read page by page (keyset) so no product is ever cut off.
+
+    Returns the products (in order) and whether more products exist after the
+    last one returned (only possible when ``max_products`` is set).
+    """
+    ids = sorted(set(product_ids)) if product_ids is not None else None
+    products: dict[str, list[dict]] = defaultdict(list)
+    cursor: tuple[str | None, Any] = (None, None)
+    while True:
+        rows = await connection.fetch(LIVE_SQL, after, ids, cursor[0], cursor[1], page_rows)
+        for raw in rows:
+            row = dict(raw)
+            if (max_products is not None and row["product_id"] not in products
+                    and len(products) >= max_products):
+                return products, True
+            products[row["product_id"]].append(row)
+        if len(rows) < page_rows:
+            return products, False
+        cursor = (rows[-1]["product_id"], rows[-1]["inventory_id"])
+
+
 TIME_BUDGET = "TIME_BUDGET"
 Audit = Callable[[Any, dict, list[dict]], Awaitable[Any]]
 
@@ -285,7 +319,7 @@ async def _audit(connect, audit: Audit | None, outcome: dict, members: list[dict
 
 
 async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = None, apply: bool = False,
-                       include_held: bool = False, limit: int = MAX_PRODUCTS, fetch=None,
+                       include_held: bool = False, limit: int | None = None, fetch=None,
                        google_sync=None, product_ids: Collection[str] | None = None,
                        after: str | None = None, deadline: float | None = None,
                        clock: Callable[[], float] = time.monotonic,
@@ -298,23 +332,17 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
     """
     if apply and user_id is None:
         raise ValueError("apply needs the acting user's id")
-    if not 1 <= limit <= MAX_PRODUCTS:
+    if limit is not None and limit < 1:
         raise ValueError("limit out of range")
     if google_sync is None:
         from .shopify_google_channel import sync_google_channel as google_sync
     async with connect() as connection:
-        rows = [dict(r) for r in await connection.fetch(LIVE_SQL, limit)]
-    products: dict[str, list[dict]] = defaultdict(list)
-    for row in rows:
-        products[row["product_id"]].append(row)
+        products, more = await _live_products(connection, after=after, product_ids=product_ids,
+                                              max_products=limit)
     if product_ids is not None:
-        wanted = set(product_ids)
-        missing = wanted - set(products)
+        missing = set(product_ids) - set(products)
         if missing:
             raise ValueError("Not live Drop Rate listings: " + ", ".join(sorted(missing)))
-        products = defaultdict(list, {k: v for k, v in products.items() if k in wanted})
-    if after is not None:
-        products = defaultdict(list, {k: v for k, v in products.items() if k > after})
 
     def out_of_time() -> bool:
         return deadline is not None and clock() >= deadline
@@ -384,9 +412,14 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
     interesting = [o for o in outcomes if o["status"] not in {"ALREADY_OK", "SKIPPED_NO_PICTURE"}]
     ebay = [{"product_id": o["product_id"], "status": o["status"], "ebay_listing_ids": o["ebay"]["live_listings"]}
             for o in outcomes if (o.get("ebay") or {}).get("live_listings")]
+    if not_checked:
+        next_after = outcomes[-1]["product_id"] if outcomes else after
+    else:
+        next_after = outcomes[-1]["product_id"] if more and outcomes else None
     return {"mode": "APPLY" if apply else "DRY_RUN", "products_checked": len(outcomes),
             "products_not_checked": len(not_checked),
-            "resume_after": outcomes[-1]["product_id"] if not_checked and outcomes else (after if not_checked else None),
+            # Pass as ``after`` to carry on; None once every live product has been looked at.
+            "next_after": next_after, "resume_after": next_after, "more_products": bool(not_checked) or more,
             "time_budget_reached": bool(not_checked) or any(o.get("reason") == TIME_BUDGET for o in outcomes),
             "product_ids_to_fix": [o["product_id"] for o in outcomes if o["status"] in {"WOULD_FIX", "WOULD_SWAP"}],
             "product_ids_held": [o["product_id"] for o in outcomes if o["status"] == "HELD_FOR_CHECK"],

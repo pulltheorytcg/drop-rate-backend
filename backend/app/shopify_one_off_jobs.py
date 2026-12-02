@@ -48,7 +48,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from .access_control import require_platform_admin, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
-from .listing_image_backfill import run_backfill
+from .listing_image_backfill import MAX_PRODUCTS, run_backfill
 from .settings import get_settings
 from .shopify_client import ShopifyAdminClient
 from .shopify_seo_resync import CANDIDATES_SQL, group_products, resync_seo_text
@@ -65,6 +65,7 @@ SEO_CONFIRMATION = "RESYNC_SEO_TEXT"
 IMAGES_CONFIRMATION = "ENLARGE_SMALL_IMAGES"
 SEO_MAX_PER_CALL = 50
 IMAGES_MAX_PER_CALL = 10
+IMAGES_REPORT_PAGE = 200  # products per report page; follow next_after for the rest
 # No new product is started after this many seconds. One SEO product already
 # started takes a few seconds (retry waits never cross the budget); one picture
 # step already started (upload + Shopify processing wait, or swap + read-back)
@@ -242,6 +243,7 @@ async def small_images_report(
     user: Annotated[AuthenticatedUser, Depends(require_user)],
     include_held: bool = Query(default=False),
     after: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=IMAGES_REPORT_PAGE, ge=1, le=MAX_PRODUCTS),
 ) -> dict:
     """Dry run of the small-picture backfill, incl. eBay listings that probably show the old picture."""
 
@@ -251,7 +253,7 @@ async def small_images_report(
     async with shopify.session():
         report = await run_backfill(_connect(request, user, request_id), shopify, settings=settings,
                                     user_id=user.user_id, apply=False, include_held=include_held, after=after,
-                                    deadline=clock() + IMAGES_TIME_BUDGET_SECONDS, clock=clock)
+                                    limit=limit, deadline=clock() + IMAGES_TIME_BUDGET_SECONDS, clock=clock)
     report.pop("results", None)
     return jsonable_encoder(report)
 

@@ -77,6 +77,7 @@ class Database:
     def __init__(self):
         self.live, self.assets, self.own_photos, self.retired, self.inserted = [], [], set(), [], []
         self.stale = False
+        self.live_reads = []
         self.ebay = {}  # inventory_id -> live eBay listing id
 
     def listing(self, product, *, catalogue, language="English", graded=False, variant="Normal"):
@@ -107,7 +108,14 @@ class Database:
             return [{"inventory_id": i, "listing_id": self.ebay[i], "published_at": None}
                     for i in inventory_ids if i in self.ebay and owner == OWNER]
         if sql == backfill.LIVE_SQL:
-            return list(self.live)
+            # Emulates the SQL: filters, keyset cursor, order and per-page limit.
+            after, ids, cursor_gid, cursor_id, page = args
+            self.live_reads.append(args)
+            rows = sorted(self.live, key=lambda r: (r["product_id"], str(r["inventory_id"])))
+            rows = [r for r in rows if (after is None or r["product_id"] > after)
+                    and (ids is None or r["product_id"] in ids)
+                    and (cursor_gid is None or (r["product_id"], str(r["inventory_id"])) > (cursor_gid, str(cursor_id)))]
+            return rows[:page]
         if sql == backfill.EXISTING_SQL:
             catalogue, language, variant, owner = args
             rows = [a for a in self.assets if a["catalogue_id"] == catalogue and a["source_status"] == "ACTIVE"
@@ -419,3 +427,75 @@ async def test_upload_left_unrecorded_by_a_failed_run_is_reused_not_uploaded_aga
     assert report["counts"] == {"FIXED": 1}
     assert shop.uploads == 1  # the same file was reused
     assert shop.products["gid://shopify/Product/1"] == ["gid://shopify/MediaImage/101"]
+
+
+def many_products(world, count, *, rows_each=2):
+    """``count`` live products with a big (already fine) picture, each pooled over ``rows_each`` rows."""
+    ids = []
+    for index in range(count):
+        product = f"gid://shopify/Product/{index:05d}"
+        world["shop"].add(product, f"gid://shopify/MediaImage/big{index}", (600, 838))
+        catalogue = uuid4()
+        for _ in range(rows_each):
+            world["db"].listing(product, catalogue=catalogue)
+        ids.append(product)
+    return ids
+
+
+@pytest.mark.asyncio
+async def test_script_default_reads_every_row_past_one_thousand(world):
+    # Review of #1218: the read was capped at 1,000 rows, so later products were never seen.
+    ids = many_products(world, 700)  # 1,400 rows
+    report = await run(world)
+    assert report["products_checked"] == 700 and report["counts"] == {"ALREADY_OK": 700}
+    assert report["next_after"] is None and report["more_products"] is False
+    assert len(world["db"].live_reads) == 2  # keyset pages of ROW_PAGE rows
+    assert all(read[4] == backfill.ROW_PAGE for read in world["db"].live_reads)
+    assert world["db"].live_reads[1][2] == ids[499]  # second page starts after the first page's last row
+
+
+@pytest.mark.asyncio
+async def test_report_pages_reach_every_product_beyond_row_one_thousand(world):
+    ids = many_products(world, 700)
+    checked, cursors, after = 0, [], None
+    while True:
+        report = await run(world, limit=300, after=after)
+        checked += report["products_checked"]
+        after = report["next_after"]
+        if after is None:
+            break
+        cursors.append(after)
+    assert cursors == [ids[299], ids[599]] and checked == 700
+    assert report["more_products"] is False
+
+
+@pytest.mark.asyncio
+async def test_page_boundary_inside_a_pooled_product_keeps_all_its_rows(world, monkeypatch):
+    monkeypatch.setattr(backfill, "ROW_PAGE", 3)
+    many_products(world, 4, rows_each=2)  # 8 rows: pages end mid-product
+    async with world["db"].connect() as connection:
+        products, more = await backfill._live_products(connection, after=None, product_ids=None,
+                                                       max_products=None, page_rows=3)
+    assert more is False and [len(rows) for rows in products.values()] == [2, 2, 2, 2]
+
+
+@pytest.mark.asyncio
+async def test_apply_accepts_a_named_product_beyond_row_one_thousand(world):
+    many_products(world, 650)  # 1,300 rows before it
+    target = "gid://shopify/Product/99999"
+    small_card(world, product=target)
+    report = await run(world, apply=True, product_ids=[target])
+    assert report["counts"] == {"FIXED": 1} and report["results"][0]["product_id"] == target
+    # The named product is filtered in the database, not after a capped read.
+    assert world["db"].live_reads[-1][1] == [target]
+
+
+def test_script_default_still_covers_every_product():
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[1] / "backend" / "scripts" / "fix_small_listing_images.py"
+    spec = importlib.util.spec_from_file_location("fix_small_listing_images", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    args = module.build_parser().parse_args(["--actor-user-id", str(USER)])
+    assert args.limit is None and args.apply is False
