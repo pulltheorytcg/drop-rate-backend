@@ -84,3 +84,7 @@ Checked 4 October 2026: official OpenAI structured-output and GPT-4.1 mini docum
 ## Production migration checkpoint — 4 October 2026, 13:33 UTC
 
 The reviewed migration is now applied as `20261004133308_marketing_specialists_v1`. Read-back verifies forced RLS and narrow grants; both new tables are empty. Earlier unapplied statements above are historical. Runtime deployment and an actual authenticated backend/model probe are still pending. A connector SET ROLE test was refused before any test insertion; do not claim it passed or broaden role membership to bypass it.
+
+## Grant read-back — 2 December 2026
+
+Read-only production check: `tcg_api` has SELECT on every column of both tables, INSERT on exactly the columns the migration names (jobs: `id, revision, created_by, input, input_sha256`; runs: `job_id, revision, stage, created_by, input, input_sha256, prompt_version, prompt_sha256, model`), UPDATE on runs `state, output, output_sha256, usage, finished_at` only, and no UPDATE on jobs, no DELETE. `has_table_privilege(..., 'INSERT')` reports false for these column-level grants; that is expected, not a missing grant. The repository's writes stay within these columns (`tests/test_app_writes_match_grants.py`), and `tests/marketing_specialist_grants_postgres.py` runs the real store as `tcg_api` with these exact grants. Both tables were still empty and the feature flag still off.
