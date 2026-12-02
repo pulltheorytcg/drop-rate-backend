@@ -26,6 +26,12 @@ EBAY_ORDER_CONFLICT = "EBAY_ORDER_CONFLICT"
 EBAY_SALE_SHOPIFY_NOT_UPDATED = "EBAY_SALE_SHOPIFY_NOT_UPDATED"
 EBAY_ORDER_NOT_RECORDED = "EBAY_ORDER_NOT_RECORDED"
 SHOPIFY_SALE_EBAY_NOT_UPDATED = "SHOPIFY_SALE_EBAY_NOT_UPDATED"
+# eBay fee pass (ebay_fees.py).
+EBAY_FEE_NOT_RECORDED = "EBAY_FEE_NOT_RECORDED"
+EBAY_FEE_CHANGED_AFTER_RELEASE = "EBAY_FEE_CHANGED_AFTER_RELEASE"
+EBAY_FEE_REVERSED_IN_FULL = "EBAY_FEE_REVERSED_IN_FULL"
+EBAY_FEE_PARTIAL_REFUND = "EBAY_FEE_PARTIAL_REFUND"
+EBAY_REFUND_NOT_RECORDED = "EBAY_REFUND_NOT_RECORDED"
 
 _ALERTS: dict[str, tuple[str, str, str, str]] = {
     EBAY_ORDER_CONFLICT: (
@@ -54,6 +60,42 @@ _ALERTS: dict[str, tuple[str, str, str, str]] = {
         "The Shopify order is recorded, but the matching eBay listing could not be ended or put back. "
         "Until Shopify sends the update again the eBay listing may be wrong.",
         "Check the listing on eBay: end it if the card is sold or held, relist it if the order was cancelled.",
+    ),
+    EBAY_FEE_NOT_RECORDED: (
+        "HIGH",
+        "eBay order {reference}: the eBay fee could not be recorded",
+        "The hourly fee check tried this order several times and stopped. Until a fee is confirmed the "
+        "seller's money for it is not released.",
+        "Open the order on eBay. Enter the fee with the manual eBay fee route, or record the refund or "
+        "cancellation if there was one.",
+    ),
+    EBAY_FEE_CHANGED_AFTER_RELEASE: (
+        "HIGH",
+        "eBay order {reference}: eBay changed its fee after the money was released",
+        "eBay now shows a different fee for this order than Drop Rate recorded, and the seller's money for "
+        "it has already been released. Nothing was changed automatically.",
+        "Compare the fee on eBay with the recorded fee and decide whether to adjust the seller's balance.",
+    ),
+    EBAY_FEE_REVERSED_IN_FULL: (
+        "MEDIUM",
+        "eBay order {reference}: the eBay fee was given back to the card's owner in full",
+        "The sale was fully refunded or cancelled, so the recorded eBay fee was reversed. Drop Rate could not "
+        "see how much of the fee eBay kept (eBay usually keeps part of it).",
+        "Check the fee credit on eBay. If eBay kept part of the fee, decide whether to charge it to the owner.",
+    ),
+    EBAY_FEE_PARTIAL_REFUND: (
+        "MEDIUM",
+        "eBay order {reference}: part refund, eBay fee left unchanged",
+        "Part of this eBay sale was refunded. eBay gives back part of its fee on a part refund, but Drop Rate "
+        "does not guess how much; the recorded fee is unchanged.",
+        "Check the fee credit on eBay and adjust the card owner's balance if needed.",
+    ),
+    EBAY_REFUND_NOT_RECORDED: (
+        "CRITICAL",
+        "eBay order {reference}: refunded or cancelled on eBay but not in Drop Rate",
+        "eBay shows a refund or cancellation for this order, but Drop Rate still has it as a paid sale. "
+        "The seller's money for it could be released.",
+        "Record the refund in Drop Rate now.",
     ),
 }
 
