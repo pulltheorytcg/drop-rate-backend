@@ -980,6 +980,7 @@
 }
 .owner-portal-page .owner-scan-hero h2{margin:4px 0 8px;color:var(--op-ink)!important;font-size:1.6rem;letter-spacing:-.04em}
 .owner-portal-page .owner-scan-hero p{max-width:760px;margin:0;color:#718096;font-size:.75rem;line-height:1.6}
+.owner-portal-page .owner-scan-hero p.owner-scan-privacy,.owner-portal-page .dr-mobile-scan-entry p.owner-scan-privacy{margin-top:6px;font-size:.72rem}
 .owner-portal-page .owner-scan-guardrail{max-width:330px;display:grid;gap:4px;padding:14px 15px;border:1px solid #d7e6f4;border-radius:13px;background:#fff}
 .owner-portal-page .owner-scan-guardrail strong{color:#27527f!important;font-size:.7rem}
 .owner-portal-page .owner-scan-guardrail span{color:#8190a3;font-size:.62rem;line-height:1.45}
