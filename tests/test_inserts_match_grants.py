@@ -19,6 +19,7 @@ cannot see SQL assembled at run time from table names.
 from __future__ import annotations
 
 import ast
+import json
 import re
 from pathlib import Path
 
@@ -27,10 +28,19 @@ APP = ROOT / "backend" / "app"
 MIGRATIONS = ROOT / "database" / "migrations"
 WRITERS = MIGRATIONS / "20261202200000_app_audit_writers.sql"
 
-# Every tcg table where has_table_privilege('tcg_api', table, 'INSERT') is
-# false: production read-back on 2 Dec 2026 (22 of 119 tables). If a reviewed
+# Every tcg table where tcg_api has no INSERT at all, on the table or on any
+# column: production read-back on 2 Dec 2026 (20 of 119 tables; it matches
+# tests/fixtures/tcg_api_production_grants.json, checked below). If a reviewed
 # migration grants tcg_api INSERT on one of these, remove it here in the same
 # change; if a new table is created without the grant, add it.
+#
+# tcg.marketing_specialist_jobs / _runs are deliberately NOT here. A first
+# reading used has_table_privilege alone, which is false for them, but
+# 20261004133308_marketing_specialists_v1.sql grants INSERT on named columns and
+# production has exactly those grants (has_column_privilege, 2 Dec 2026). The
+# app's inserts name only granted columns: test_app_writes_match_grants.py
+# checks the column lists and tests/marketing_specialist_grants_postgres.py runs
+# them as tcg_api with production's grants.
 NO_INSERT_FOR_TCG_API = frozenset({
     "audit_events",
     "automation_component_heartbeats",
@@ -39,8 +49,6 @@ NO_INSERT_FOR_TCG_API = frozenset({
     "collectible_systems",
     "founder_app_accounts",
     "founder_invites",
-    "marketing_specialist_jobs",
-    "marketing_specialist_runs",
     "owner_invite_email_events",
     "owner_invites",
     "owner_login_failures",
@@ -56,15 +64,10 @@ NO_INSERT_FOR_TCG_API = frozenset({
     "taxonomy_values",
 })
 
-# Known offenders not fixed yet. Each entry must still exist (the test fails
-# once it is fixed, so the exception cannot outlive the bug).
-# marketing_specialist_api.py: tcg_api has SELECT only on both tables; the
-# feature is off (TCG_MARKETING_SPECIALISTS_ENABLED) and both tables held 0
-# rows on 2 Dec 2026. Separate fix.
-KNOWN_UNFIXED = frozenset({
-    ("backend/app/marketing_specialist_api.py", "marketing_specialist_jobs"),
-    ("backend/app/marketing_specialist_api.py", "marketing_specialist_runs"),
-})
+# Known offenders not fixed yet, as (path, table). Each entry must still exist
+# (the test fails once it is fixed, so the exception cannot outlive the bug).
+# Empty: the two marketing specialist entries were a false positive (see above).
+KNOWN_UNFIXED: frozenset[tuple[str, str]] = frozenset()
 
 INSERT = re.compile(r"\binsert\s+into\s+(?:tcg|\"tcg\")\s*\.\s*\"?([a-z_][a-z0-9_]*)\"?", re.IGNORECASE)
 
@@ -121,6 +124,15 @@ def test_known_unfixed_entries_are_still_real():
     still_there = {(path, table) for path, _line, table in _offenders()}
     fixed = sorted(KNOWN_UNFIXED - still_there)
     assert not fixed, f"These are fixed; remove them from KNOWN_UNFIXED: {fixed}"
+
+
+def test_no_insert_list_matches_the_production_grant_snapshot():
+    snapshot = json.loads((ROOT / "tests" / "fixtures" / "tcg_api_production_grants.json").read_text(encoding="utf-8"))
+    no_insert = {table.removeprefix("tcg.") for table, privs in snapshot.items()
+                 if table.startswith("tcg.") and not {"i", "icol"} & set(privs.split())}
+    assert no_insert == NO_INSERT_FOR_TCG_API
+    for table in ("marketing_specialist_jobs", "marketing_specialist_runs"):
+        assert "icol" in snapshot[f"tcg.{table}"].split(), table
 
 
 def test_no_migration_grants_tcg_api_insert_on_audit_events():

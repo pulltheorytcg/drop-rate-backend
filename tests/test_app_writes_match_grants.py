@@ -70,6 +70,16 @@ KNOWN_COLUMN_INSERTS = {
                                       "prompt_version", "prompt_sha256", "model"},
 }
 
+# UPDATE on named columns only (no table UPDATE): the app may set only these.
+# tcg.marketing_specialist_runs: the result columns; the immutability trigger
+# additionally refuses any change once a run is terminal.
+# test_column_level_updates_set_only_granted_columns keeps this true.
+KNOWN_COLUMN_UPDATES = {
+    "tcg.marketing_specialist_runs": {"state", "output", "output_sha256", "usage", "finished_at"},
+}
+# Tables where tcg_api has no UPDATE at all; any app UPDATE is refused.
+NO_UPDATE = {"tcg.marketing_specialist_jobs"}
+
 _NAME = r"[a-z_][a-z0-9_]*"
 WRITE = re.compile(rf"\b(insert\s+into|update|delete\s+from)\s+((?:tcg|tcg_private)\.{_NAME})", re.IGNORECASE)
 INSERT_COLUMNS = re.compile(rf"\binsert\s+into\s+((?:tcg|tcg_private)\.{_NAME})\s*\(([^)]*)\)", re.IGNORECASE)
@@ -82,7 +92,36 @@ TABLE = re.compile(rf"\b(?:from|join)\s+((?:tcg|tcg_private)\.({_NAME}))\b(?=(?:
 NOT_ALIASES = {"on", "where", "join", "left", "right", "inner", "outer", "cross", "full", "using", "order", "group",
                "limit", "for", "union", "returning", "set", "values", "and", "or", "lateral", "natural", "having",
                "offset", "window", "except", "intersect", "skip", "nowait"}
+UPDATE_SET = re.compile(rf"\bupdate\s+((?:tcg|tcg_private)\.{_NAME})(?:\s+(?:as\s+)?{_NAME})?\s+set\s+(.*?)"
+                        r"(?=\bwhere\b|\breturning\b|\bfrom\b|$)", re.IGNORECASE | re.DOTALL)
 DEFINES_FUNCTION = re.compile(r"\bcreate\s+(?:or\s+replace\s+)?function\b", re.IGNORECASE)
+
+
+def _set_columns(assignments: str) -> set[str]:
+    """Target columns of an UPDATE ... SET list (string literals and nested brackets ignored)."""
+    text = re.sub(r"'(?:[^']|'')*'", "''", assignments)
+    parts, depth, current = [], 0, ""
+    for char in text:
+        depth += char == "("
+        depth -= char == ")"
+        if char == "," and depth == 0:
+            parts.append(current)
+            current = ""
+        else:
+            current += char
+    parts.append(current)
+    columns = set()
+    for part in parts:
+        target = part.split("=", 1)[0].strip().lower()
+        if target.startswith("("):  # set (a, b) = (...)
+            columns |= {c.strip() for c in target.strip("()").split(",")}
+        elif target:
+            columns.add(target)
+    return columns
+
+
+def _updates(sql: str) -> list[tuple[str, set[str]]]:
+    return [(table.lower(), _set_columns(assignments)) for table, assignments in UPDATE_SET.findall(sql)]
 
 
 def _grants() -> dict[str, set[str]]:
@@ -211,3 +250,35 @@ def test_column_level_inserts_name_only_granted_columns():
             assert named <= KNOWN_COLUMN_INSERTS[table], f"{path}:{line} inserts ungranted columns into {table}"
     for table in KNOWN_COLUMN_INSERTS:
         assert "icol" in grants[table], f"{table} no longer has only column-level INSERT; update this test"
+
+
+def test_update_set_parser():
+    assert _updates("update tcg.a set x=1, y=coalesce(y, 'a,b=c') where id=$1") == [("tcg.a", {"x", "y"})]
+    assert _updates(
+        "update tcg.marketing_specialist_runs set state='UNKNOWN',output_sha256=$2,"
+        "output='{\"error_code\":\"W\"}'::jsonb,finished_at=now() where created_by=$1 returning *"
+    ) == [("tcg.marketing_specialist_runs", {"state", "output_sha256", "output", "finished_at"})]
+    assert _updates("update tcg.a t set (x, y) = (1, 2) from tcg.b where t.id=b.id") == [("tcg.a", {"x", "y"})]
+
+
+def test_column_level_updates_set_only_granted_columns():
+    grants = _grants()
+    migration = (ROOT / "database" / "migrations" / "20261004133308_marketing_specialists_v1.sql").read_text(
+        encoding="utf-8").lower()
+    for table, columns in KNOWN_COLUMN_UPDATES.items():
+        granted = re.search(rf"grant update\(([^)]*)\) on {re.escape(table)} to tcg_api", migration)
+        assert granted and {c.strip() for c in granted.group(1).split(",")} == columns, table
+        assert "ucol" in grants[table] and "u" not in grants[table], table
+    for table in NO_UPDATE:
+        assert not {"u", "ucol"} & grants[table], table
+        assert not re.search(rf"grant[^;]*\bupdate\b[^;]*\bon\s+(?:table\s+)?{re.escape(table)}\b", migration)
+    seen = set()
+    for path, line, sql in _sql_strings():
+        for table, columns in _updates(sql):
+            if table in NO_UPDATE:
+                raise AssertionError(f"{path}:{line} updates {table}; tcg_api has no UPDATE on it")
+            if table in KNOWN_COLUMN_UPDATES:
+                seen.add(table)
+                extra = columns - KNOWN_COLUMN_UPDATES[table]
+                assert columns and not extra, f"{path}:{line} sets ungranted columns {sorted(extra)} on {table}"
+    assert seen == set(KNOWN_COLUMN_UPDATES), "the app no longer updates these tables; drop the entries"
