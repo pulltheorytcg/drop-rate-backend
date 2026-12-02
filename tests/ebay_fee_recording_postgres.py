@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 
-from app import ebay_fees, ebay_sales, funds_release, sale_reconciliation
+from app import ebay_fees, ebay_refunds, ebay_sales, funds_release, sale_reconciliation
 from app.ebay_sell_client import EbaySellApiError
 from app.finance import allocate_minor
 
@@ -50,6 +50,7 @@ async def main():
                                    catalogue_maintenance_actor_user_id=str(admin))
         ebay_sales.get_settings = lambda: settings
         ebay_fees.get_settings = lambda: settings
+        ebay_refunds.get_settings = lambda: settings
         ebay = FakeEbay()
 
         async def sell(cards, *, fee=None, payment="PAID"):

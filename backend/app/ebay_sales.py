@@ -30,6 +30,7 @@ from .channel_alerts import (
 )
 from .db import user_connection
 from .ebay_fees import record_fee_after_notification
+from .ebay_refunds import record_refunds_after_notification
 from .ebay_sell_client import EbaySellApiError, EbaySellClient
 from .ebay_fulfillment import (
     build_shipping_fulfillment_payload,
@@ -2078,4 +2079,8 @@ async def ebay_order_notification(
     # best effort here (never fails the notification); the hourly pass in
     # ebay_fees fills in any fee eBay had not worked out yet.
     await record_fee_after_notification(request.app.state.db_pool, result, order)
+    # A replayed (or late) notification can show a refund or cancellation:
+    # record it for every card on the order (best effort; the daily re-read
+    # in ebay_fees does the same and alerts the founder if it cannot).
+    await record_refunds_after_notification(request.app.state.db_pool, result, order)
     return Response(status_code=204)
