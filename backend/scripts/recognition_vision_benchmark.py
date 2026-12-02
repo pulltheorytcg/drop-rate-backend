@@ -26,86 +26,41 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import base64
 import csv
 import hashlib
-import io
 import json
 import os
-import re
-import statistics
 import sys
 import time
-from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
-from PIL import Image, ImageOps
 
 from app.recognition_vision import (
     DEFAULT_IMAGE_DETAIL,
     DEFAULT_MAX_OUTPUT_TOKENS,
     REASONING_EFFORTS,
     IMAGE_DETAILS,
-    OpenAIRecognitionVisionClient,
-    RecognitionVisionError,
-    observe_with_first_pass,
-    vision_clients_from_settings,
+)
+# The profiles, scoring, summary and measuring loop are shared with the
+# founder-only route (app/recognition_benchmark.py); they live in the app.
+from app.recognition_vision_benchmark import (  # noqa: F401 - re-exported for callers and tests
+    PROFILES,
+    BenchmarkRefused,
+    Expected,
+    _compact,
+    _number_matches,
+    measure,
+    photo_data_url_from_bytes,
+    profile_settings,
+    score,
+    summarize,
 )
 
 PROVIDER_URL = "https://api.openai.com/v1/responses"
 CI_VARIABLES = ("CI", "GITHUB_ACTIONS", "RAILWAY_ENVIRONMENT")
 PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
-
-# Named settings sets. "today" is production on 2 Dec 2026.
-PROFILES: dict[str, dict[str, Any]] = {
-    "today": {"image_detail": "high", "max_output_tokens": 3000, "reasoning_effort": None},
-    "auto-detail": {"image_detail": "auto", "max_output_tokens": 3000, "reasoning_effort": None},
-    "low-detail": {"image_detail": "low", "max_output_tokens": 3000, "reasoning_effort": None},
-    "low-effort": {"image_detail": "high", "max_output_tokens": 3000, "reasoning_effort": "low"},
-    "minimal-effort": {"image_detail": "high", "max_output_tokens": 3000, "reasoning_effort": "minimal"},
-    "auto-low-effort": {"image_detail": "auto", "max_output_tokens": 2000, "reasoning_effort": "low"},
-}
-
-
-class BenchmarkRefused(RuntimeError):
-    pass
-
-
-@dataclass(frozen=True)
-class Expected:
-    file: str
-    game: str
-    card_number: str
-    name: str = ""
-    language: str = ""
-
-
-def _compact(value: Any) -> str:
-    return re.sub(r"[^0-9a-z]", "", str(value or "").casefold())
-
-
-def _number_matches(expected: str, observed: str) -> bool:
-    """Printed numbers match ignoring punctuation and leading zeros per part."""
-    def parts(value: str) -> list[str]:
-        return [part.lstrip("0") or "0" for part in re.findall(r"[0-9]+|[a-z]+", str(value or "").casefold())]
-    return bool(expected) and parts(expected) == parts(observed)
-
-
-def score(expected: Expected, observation: Any) -> dict[str, Any]:
-    checks: dict[str, bool | None] = {
-        "game": observation.game == expected.game,
-        "card_number": _number_matches(expected.card_number, observation.card_number),
-        "name": (
-            _compact(expected.name) in {_compact(observation.name_guess), _compact(observation.name_english_guess)}
-            or (bool(_compact(expected.name)) and _compact(expected.name) in _compact(observation.name_guess))
-        ) if expected.name else None,
-        "language": (observation.language == expected.language) if expected.language else None,
-    }
-    checked = [value for value in checks.values() if value is not None]
-    return {"checks": checks, "all_correct": all(checked)}
 
 
 def load_expected(path: Path) -> list[Expected]:
@@ -124,14 +79,7 @@ def load_expected(path: Path) -> list[Expected]:
 
 def photo_data_url(path: Path) -> str:
     """The photo as the scanner sends it: at most 1500 px, JPEG quality 88."""
-    with Image.open(path) as source:
-        image = ImageOps.exif_transpose(source).convert("RGB")
-    scale = min(1.0, 1500 / max(image.size))
-    if scale < 1.0:
-        image = image.resize((round(image.width * scale), round(image.height * scale)), Image.LANCZOS)
-    buffer = io.BytesIO()
-    image.save(buffer, format="JPEG", quality=88)
-    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+    return photo_data_url_from_bytes(path.read_bytes())
 
 
 def _image_key(body: dict[str, Any]) -> str:
@@ -183,17 +131,16 @@ class RecordingClient:
 
 
 def resolve_profile(args: argparse.Namespace) -> dict[str, Any]:
-    if args.profile not in PROFILES and args.profile != "custom":
-        raise BenchmarkRefused(f"Unknown profile {args.profile!r}; choose from {', '.join([*PROFILES, 'custom'])}")
-    profile = dict(PROFILES.get(args.profile, PROFILES["today"]))
+    overrides: dict[str, Any] = {}
     if args.detail:
-        profile["image_detail"] = args.detail
+        overrides["image_detail"] = args.detail
     if args.max_output_tokens:
-        profile["max_output_tokens"] = args.max_output_tokens
+        overrides["max_output_tokens"] = args.max_output_tokens
     if args.reasoning_effort:
-        profile["reasoning_effort"] = None if args.reasoning_effort == "unset" else args.reasoning_effort
-    profile["model"] = args.model
-    profile["fast_model"] = args.fast_model or None
+        overrides["reasoning_effort"] = args.reasoning_effort
+    profile = profile_settings(args.profile, model=args.model, fast_model=args.fast_model or None)
+    # CLI flags were never range-checked; keep them as given.
+    profile.update({key: (None if value == "unset" else value) for key, value in overrides.items()})
     return profile
 
 
@@ -210,34 +157,6 @@ def check_allowed(args: argparse.Namespace, environ: dict[str, str] | None = Non
         raise BenchmarkRefused("TCG_OPENAI_API_KEY is not set")
 
 
-def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    read = [row for row in rows if row.get("error") is None]
-    times = sorted(row["request_ms"] for row in read)
-
-    def rate(field: str) -> float | None:
-        values = [row["checks"][field] for row in read if row["checks"].get(field) is not None]
-        return round(sum(values) / len(values), 4) if values else None
-
-    def pct(fraction: float) -> float | None:
-        if not times:
-            return None
-        return round(times[min(len(times) - 1, int(round(fraction * (len(times) - 1))))], 1)
-
-    return {
-        "photos": len(rows),
-        "read": len(read),
-        "errors": len(rows) - len(read),
-        "all_correct_rate": round(sum(row["all_correct"] for row in read) / len(rows), 4) if rows else None,
-        "field_accuracy": {field: rate(field) for field in ("game", "card_number", "name", "language")},
-        "request_ms": {"mean": round(statistics.fmean(times), 1) if times else None,
-                       "p50": pct(0.5), "p90": pct(0.9), "max": times[-1] if times else None},
-        "wall_clock_ms": None,
-        "first_pass_used": sum(1 for row in read if row.get("first_pass_used")),
-        "output_tokens_mean": round(statistics.fmean([row["output_tokens"] for row in read if row.get("output_tokens") is not None]), 1)
-        if any(row.get("output_tokens") is not None for row in read) else None,
-    }
-
-
 async def run_benchmark(
     args: argparse.Namespace,
     *,
@@ -247,62 +166,22 @@ async def run_benchmark(
     profile = resolve_profile(args)
     expected = load_expected(Path(args.expected))
     photos = Path(args.photos)
-    settings = SimpleNamespace(
-        openai_api_key=api_key, recognition_model=profile["model"],
-        recognition_image_detail=profile["image_detail"],
-        recognition_max_output_tokens=profile["max_output_tokens"],
-        recognition_reasoning_effort=profile["reasoning_effort"],
-        recognition_fast_model=profile["fast_model"],
-        recognition_fast_model_timeout_seconds=args.fast_model_timeout,
-    )
-    slots = asyncio.Semaphore(max(1, args.concurrency))
 
-    async def one(item: Expected) -> dict[str, Any]:
+    async def load(item: Expected) -> str | None:
         path = photos / item.file
         if not path.is_file() or path.suffix.casefold() not in PHOTO_SUFFIXES:
-            return {"file": item.file, "error": "PHOTO_NOT_FOUND", "all_correct": False, "checks": {}}
-        image = photo_data_url(path)
-        primary, first_pass = vision_clients_from_settings(settings, OpenAIRecognitionVisionClient,
-                                                           http_client=http_client)
-        started = time.perf_counter()
-        async with slots:
-            started = time.perf_counter()
-            try:
-                result = await observe_with_first_pass(image, primary=primary, first_pass=first_pass)
-            except RecognitionVisionError as exc:
-                return {"file": item.file, "error": exc.detail, "http_status": exc.status_code,
-                        "all_correct": False, "checks": {},
-                        "elapsed_ms": round((time.perf_counter() - started) * 1000, 1)}
-        telemetry = result.telemetry
-        observed = result.observation
-        return {
-            "file": item.file,
-            "error": None,
-            **score(item, observed),
-            "observed": {"game": observed.game, "card_number": observed.card_number,
-                         "name": observed.name_guess, "language": observed.language,
-                         "card_number_confidence": observed.card_number_confidence},
-            "expected": {"game": item.game, "card_number": item.card_number,
-                         "name": item.name, "language": item.language},
-            "request_ms": telemetry.request_ms,
-            "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
-            "output_tokens": telemetry.output_tokens,
-            "reasoning_tokens": telemetry.reasoning_tokens,
-            "model": (telemetry.settings or {}).get("model"),
-            "first_pass_used": bool(((telemetry.settings or {}).get("first_pass") or {}).get("used")),
-        }
+            return None
+        return photo_data_url(path)
 
-    started = time.perf_counter()
-    rows = await asyncio.gather(*(one(item) for item in expected))
-    summary = summarize(list(rows))
-    summary["wall_clock_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    result = await measure(expected, load, profile, http_client=http_client, api_key=api_key,
+                           concurrency=args.concurrency, fast_model_timeout=args.fast_model_timeout)
     return {
         "profile": args.profile,
         "settings": {key: value for key, value in profile.items()},
         "concurrency": args.concurrency,
         "mode": "replay" if args.replay else "provider",
-        "summary": summary,
-        "photos": list(rows),
+        "summary": result["summary"],
+        "photos": result["photos"],
         "note": "Vision step only (the scan's AI reading). Database, matching and pictures are not included.",
     }
 
