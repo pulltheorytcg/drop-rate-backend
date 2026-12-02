@@ -645,3 +645,114 @@ def test_short_retrieval_keeps_wrong_set_rejection():
     assert result["status"] == "INSUFFICIENT_COMPARABLES"
     assert result["estimate_minor"] is None
 
+
+
+# Receipts per product line (plan 23 WP-B1).
+
+def line_reference(system, identifier):
+    return dict(reference(identifier), system_code=system,
+                provider="TCGdex" if system == "POKEMON_TCG" else "Bandai Official")
+
+
+class LineClient:
+    """One search per card, then one item detail for each listing it found."""
+
+    def __init__(self, store):
+        self.store, self.searches, self.details = store, 0, 0
+    async def search_items(self, **kwargs):
+        assert self.store.events[-1] == "reservation_commit"
+        self.searches += 1
+        return {"itemSummaries": [{"itemId": "v1|%d|0" % (1000 + self.searches)}]}
+    async def get_item(self, item_id):
+        assert self.store.events[-1] == "reservation_commit"
+        self.details += 1
+        return {"itemId": item_id, "title": "listing"}
+
+
+def priced_or_not(monkeypatch, priced_ids):
+    def estimate(card, rows, **kwargs):
+        ready = card["provider_id"] in priced_ids and bool(rows)
+        return {"status": "READY" if ready else "INSUFFICIENT_COMPARABLES",
+                "rejection_counts": {} if ready else {"LANGUAGE_NOT_STATED": len(rows)},
+                "estimate_minor": 1200, "selected_finish": "Normal", "confidence": "LOW", "sample_count": 3,
+                "comparables": [{"item_id": "v1|1|0", "title": "t", "price_gbp_minor": 1000,
+                                 "shipping_gbp_minor": 200}]}
+    monkeypatch.setattr(worker, "estimate_reference_asking_price", estimate)
+    monkeypatch.setattr(worker, "item_detail_candidates",
+                        lambda card, summaries, limit: [row["itemId"] for row in summaries])
+
+
+def test_receipt_counts_each_line_and_every_charged_call(monkeypatch):
+    refs = [line_reference("ONE_PIECE_CARD_GAME", "00101"), line_reference("ONE_PIECE_CARD_GAME", "00102"),
+            line_reference("POKEMON_TCG", "00201"), line_reference("POKEMON_TCG", "00202"),
+            line_reference("POKEMON_TCG", "00203")]
+    refs.sort(key=worker.cursor_for)
+    priced_or_not(monkeypatch, {"00101", "00202"})
+    store = MemoryStore(refs)
+    state = report(limit=9)
+    state["scope"]["reference_keys"] = [worker.cursor_for(ref) for ref in refs]
+    result = run_now(worker.execute_backfill(store, LineClient(store), state, quota_reader=quota_reader,
+                     clock=lambda: NOW, sleep=no_sleep, monotonic=lambda: 0))
+    # Nine calls: four cards in full (search + detail) and the fifth card's search.
+    assert result["stop_reason"] == "REQUEST_LIMIT" and result["requests"] == 9
+    assert result["by_line"] == {
+        "ONE_PIECE_CARD_GAME": {"targets": 2, "requests": 4, "searched": 2, "priced": 1, "insufficient": 1},
+        "POKEMON_TCG": {"targets": 3, "requests": 5, "searched": 3, "priced": 1, "insufficient": 2}}
+    lines = result["by_line"].values()
+    assert sum(line["requests"] for line in lines) == result["requests"]
+    assert sum(line["searched"] for line in lines) == result["stats"]["collected"]
+    assert sum(line["priced"] for line in lines) == result["stats"]["matched"]
+    assert all(line["searched"] == line["priced"] + line["insufficient"] for line in lines)
+    # The count is saved with each charge, before the call it pays for.
+    saved = store.receipts[result["run_id"]]["report"]["by_line"]
+    assert saved == result["by_line"]
+
+
+def test_a_failed_call_is_still_counted_for_its_line(monkeypatch):
+    store = MemoryStore([line_reference("POKEMON_TCG", "00201")])
+    result = run_now(worker.execute_backfill(
+        store, Client(store, error=EbayApiError("provider", status_code=500)), report(), quota_reader=quota_reader,
+        clock=lambda: NOW, sleep=no_sleep, monotonic=lambda: 0))
+    assert result["status"] == "STOPPED"
+    # No named cards in this run, so the card it asked about is the target.
+    assert result["by_line"] == {"POKEMON_TCG": {"targets": 1, "requests": 1, "searched": 0, "priced": 0,
+                                                 "insufficient": 0}}
+
+
+def test_a_resumed_run_keeps_its_line_counts():
+    state = report()
+    state["by_line"] = {"POKEMON_TCG": {"targets": 4, "requests": 9, "searched": 3, "priced": 1, "insufficient": 2}}
+    state["scope"]["reference_keys"] = [["TCGdex", "POKEMON_TCG", "English", "x"]]
+    worker.begin_line_receipts(state)
+    assert state["by_line"]["POKEMON_TCG"]["targets"] == 4
+
+
+def test_the_line_block_is_bounded_and_the_receipt_stays_inside_its_size_cap():
+    import json
+    state = report()
+    for number in range(40):
+        line = worker.line_receipt(state, "LONG_SYSTEM_CODE_FOR_A_NEW_PRODUCT_LINE_%02d" % number + "X" * 80)
+        for field in worker.LINE_FIELDS:
+            line[field] += worker.MAX_DAILY
+    assert len(state["by_line"]) == worker.MAX_RECEIPT_LINES + 1 and "OTHER" in state["by_line"]
+    assert state["by_line"]["OTHER"]["requests"] == (40 - worker.MAX_RECEIPT_LINES) * worker.MAX_DAILY
+    block = len(json.dumps(state["by_line"]).encode())
+    assert block <= 1600
+    # Review examples give up what the block uses: together never over 8,000 bytes.
+    card = reference()
+    ready = {"status": "READY", "estimate_minor": 1200, "selected_finish": "Normal", "confidence": "LOW",
+             "sample_count": 3, "comparables": [{"item_id": "v1|%d|0" % n, "title": "T" * 80,
+                                                 "price_gbp_minor": 1000, "shipping_gbp_minor": 200}
+                                                for n in range(3)]}
+    for number in range(40):
+        worker.add_review_examples(state, dict(card, name="N" * 400, set_name="S" * 400, provider_id="P" * 400),
+                                   [], ready, NOW)
+        state["preview"] = state.get("preview", [])[-2:] if number < 39 else state.get("preview", [])
+    examples = len(json.dumps({key: state.get(key, []) for key in ("preview", "rejection_examples")}).encode())
+    assert examples + block <= 8000
+    # The collector's own keys, every game it supports: a few hundred bytes.
+    real = report()
+    for system in worker.GAMES:
+        worker.line_receipt(real, system).update(dict.fromkeys(worker.LINE_FIELDS, worker.MAX_DAILY))
+    assert len(json.dumps(real["by_line"]).encode()) <= 800
+    assert len(json.dumps(real).encode()) < 15_500

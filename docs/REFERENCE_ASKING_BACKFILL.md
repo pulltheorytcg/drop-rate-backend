@@ -68,6 +68,88 @@ then verify the live release. Run a small collection batch, inspect acceptance
 and rejection evidence, apply only validated candidates, and read back both
 the persisted estimates and the complete coverage denominator.
 
+## Sharing the daily allowance (plan 23 WP-B1, owner decision A2, 1 December 2026)
+
+The allowance is unchanged: 4,500 Browse calls per UTC day, enforced by
+`MAX_DAILY` in the collector and by the `tcg.guard_reference_asking_run`
+trigger, with eBay's own 500-call headroom still checked. What changed is who
+may spend it and in what order. The arithmetic is in `backend/app/ebay_budget.py`
+(pure functions); the scheduler (`reference_asking_schedule.py`) applies it.
+
+**One ledger for every call.** Every eBay Browse request in the application is
+charged to `tcg.reference_asking_runs` before it is made:
+
+| Caller | How it charges | `report.job` |
+| --- | --- | --- |
+| Asking collector (scheduled and operator runs) | its own run row, `SqlBackfillStore.reserve` | none (has `scope`) |
+| Graded asking job | its own run row | `GRADED_ASKING_V1` |
+| Book listing context (off by default) | `ebay_call_ledger` | `BOOK_LISTING_CONTEXT_V1` |
+| Market adapter (active eBay listings) | `ebay_call_ledger` | `MARKET_ADAPTER_ACTIVE_V1` |
+| Provider probe (admin page) | `ebay_call_ledger` | `PROVIDER_PROBE_V1` |
+| UK/EU probe script | `ebay_call_ledger` | `UK_EU_MARKET_PROBE_V1` |
+
+`ebay_call_ledger` writes one finished run row per call (opened, charged and
+closed in one transaction that commits before the request). It runs as the
+maintenance actor. A caller that cannot charge (day spent, calls held back, no
+actor, database unavailable) makes no request. These callers may not use the
+held-back calls described below. The book feature keeps its own smaller daily
+limit as well. `tests/test_ebay_call_ledger.py` fails if a new Browse caller
+appears without a reservation.
+
+**Slots per run.** A run has up to 25 card slots, filled in this order. A
+claim with nothing waiting passes its slots to the next one.
+
+| # | Claim | Lines (system codes) | Share of the run |
+| --- | --- | --- | --- |
+| 1 | Stock | approved stock; a current Cardmarket guide under GBP 3 is still skipped | no cap |
+| 2 | Asked-for | products a seller scanned or opened today (list arrives in a later package; empty now) | what is left after stock |
+| 3 | No Cardmarket price | `NARUTO_KAYOU`, `NARUTO_BANDAI_LEGACY`, `SPORTS_CARDS`, `FIGURES` (Funko, LEGO) | 15% |
+| 4 | Pokémon | `POKEMON_TCG` | 30% |
+| 5 | One Piece and Dragon Ball | `ONE_PIECE_CARD_GAME`, `DRAGON_BALL_SUPER_MASTERS`, `DRAGON_BALL_SUPER_FUSION_WORLD` | 15% |
+| 6 | Other card games | `MAGIC_THE_GATHERING`, `YUGIOH`, `DISNEY_LORCANA`, `RIFTBOUND` | 15% |
+| 7 | Leftover | goes to claim 4; if Pokémon has nothing more waiting, to the other claims in order | |
+
+Stock is never displaced: it is served first and pacing does not slow it.
+Shares are of the run's size. Parts of a slot are carried from run to run
+(15% of 25 is 3.75: three slots in one run of four, four in the others), so
+the shares hold over the day. When stock and asked-for leave less room than
+the shares add up to, every share shrinks in the same proportion. Inside a
+claim the order is as before: highest Cardmarket guide first. Each claim
+brings its own candidates to validation, so one line's high values cannot
+push another line out.
+
+Only the four games in `SYSTEMS` have a candidate source today, so claims 3
+and 6 are empty and pass their slots on. Adding a line means adding its
+candidate source; the claim and its share already exist.
+
+**Hold-back.** 900 calls are kept for the asked-for claim until 20:00 UTC.
+Before then, stock, rotation and the callers in the table above may not
+reserve the last 900 calls (less what asked-for cards have already used); a
+run with no asked-for cards gets a call limit that stops short of them. At
+20:00 UTC what is left is open to everyone.
+
+**Pacing.** Each run plans to spend `remaining calls / remaining runs`, so
+the figure stays level and the allowance lasts to the last run of the day
+instead of running out mid-afternoon. Before 20:00 UTC the calls outside the
+hold-back are also spread over the runs up to 20:00. The call budget becomes
+card slots using today's own calls per chosen card (from the ledger; four
+until the first run of the day has finished, never more than seven). A run
+that spends more or less than planned changes the next run's budget, not the
+ceiling. Because a card costs three to four calls, a paced run usually holds
+fewer than 25 cards.
+
+**Receipts.** Each run row's `report.by_line` and the scheduler's log line
+(`EBAY_ASKING_SCHEDULE`) give, per system code: `targets`, `requests`,
+`searched`, `priced`, `insufficient` (searched but no price this time; the
+reasons stay in `rejections`). The log line also has `slots` per claim. The
+block is bounded (eight codes, then `OTHER`) and the review examples give up
+the bytes it uses, so a receipt cannot be larger than it could be before.
+
+**First live day: what to measure.** Per line: calls, cards searched and
+cards priced (`by_line`). Stock cards searched must not be lower than the
+day before. The allowance must not be exhausted before 20:00 UTC, and
+`requests` per run should be roughly level through the day.
+
 ## Reporting and limitations
 
 Existing coverage fields keep their original meaning. A separate combined

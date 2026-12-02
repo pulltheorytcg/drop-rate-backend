@@ -53,7 +53,9 @@ def selected(options, *, index=None, limit=40, offset=0, **kwargs):
     sql, args, mode = browse.indexed_catalogue_query(query, params, index or category_index(), **kwargs)
     # The complete original filters, ordering and account-scoped overlays
     # remain authoritative in PostgreSQL after static identity selection.
-    assert sql.endswith(query[len(SOURCE_CTE):])
+    # (Only the page's price join is the shortlist's own `entries`.)
+    assert sql.endswith(browse.shortlist_tail(query[len(SOURCE_CTE):]))
+    assert 'from selected_page selected join entries e on e.key=selected.key' in sql
     assert args[:len(params)] == params
     assert 'tcg.inventory_items' in sql and 'tcg.reference_market_prices' in sql
     rows = json.loads(args[-1])

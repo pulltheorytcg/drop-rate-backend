@@ -289,6 +289,35 @@ async def main():
         finally:
             await other.close()
 
+        # Callers outside the collector (book listings, market adapter, probes)
+        # charge one call as one finished run row of their own kind, in one
+        # transaction. Rolled back here so the budget counts below are unchanged.
+        from app.ebay_call_ledger import BOOK_JOB, CLOSE_SQL, OPEN_SQL, RESERVE_SQL, USED_TODAY_SQL
+        from app.reference_asking_schedule import STATE_SQL
+        side_call = db.transaction()
+        await side_call.start()
+        side = uuid4()
+        await db.execute(OPEN_SQL, side, ADMIN, {"version": 1, "job": BOOK_JOB, "requests": 1})
+        assert await db.fetchval(RESERVE_SQL, side) == 1
+        await db.execute(CLOSE_SQL, side)
+        closed = await db.fetchrow(
+            "select status,requests,finished_at,report->>'job' as job from tcg.reference_asking_runs where id=$1", side)
+        assert (closed["status"], closed["requests"], closed["job"]) == ("COMPLETE", 1, BOOK_JOB)
+        assert closed["finished_at"] is not None
+        assert await db.fetchval(USED_TODAY_SQL) == 2
+        await rejected(db, RESERVE_SQL, (side,), errors=(asyncpg.InsufficientPrivilegeError,))
+        # The scheduler's pacing figures count only its own runs that made calls.
+        paced = uuid4()
+        keys = [["TCGdex", "POKEMON_TCG", "English", "fixture-001"], ["TCGdex", "POKEMON_TCG", "English", "x"]]
+        await db.execute(OPEN_SQL, paced, ADMIN, {"scope": {"reference_keys": keys}})
+        await db.execute(OPEN_SQL, uuid4(), ADMIN, {"scope": {"reference_keys": keys}})
+        assert await db.fetchval(RESERVE_SQL, paced) == 1
+        state = await db.fetchrow(STATE_SQL, ADMIN)
+        assert (state["used_today"], state["paced_requests"], state["paced_targets"]) == (3, 1, 2)
+        assert state["last_started"] is not None
+        await side_call.rollback()
+        assert await db.fetchval(USED_TODAY_SQL) == 1
+
         first = evidence(run_id)
         async with db.transaction():
             await history(db, first)
@@ -484,6 +513,16 @@ async def main():
         await rejected(db, "select tcg.reserve_reference_asking_request($1)", (late_run,),
                        message="ASKING_DAILY_REQUEST_BUDGET_EXHAUSTED")
         assert await db.fetchval("select sum(requests) from tcg.reference_asking_runs") == 4500
+
+        # With the day spent, a side caller's reservation is refused by the
+        # same trigger, so its eBay call is never made.
+        refused = db.transaction()
+        await refused.start()
+        spent = uuid4()
+        await db.execute(OPEN_SQL, spent, ADMIN, {"version": 1, "job": BOOK_JOB, "requests": 1})
+        await rejected(db, RESERVE_SQL, (spent,), message="ASKING_DAILY_REQUEST_BUDGET_EXHAUSTED")
+        await refused.rollback()
+        assert await db.fetchval(USED_TODAY_SQL) == 4500
 
         # History is append-only even for its database owner, not merely an
         # application-role privilege convention.

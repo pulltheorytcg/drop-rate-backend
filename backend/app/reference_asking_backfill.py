@@ -484,6 +484,35 @@ def compact_evidence(estimate, reference, digest):
     return evidence
 
 
+LINE_FIELDS = ("targets", "requests", "searched", "priced", "insufficient")
+MAX_RECEIPT_LINES = 8
+
+
+def line_receipt(report, system_code):
+    """This run's counters for one product line (system code).
+
+    ``searched`` cards end as ``priced`` or ``insufficient`` (no price this
+    time; the reasons stay in ``rejections``). The block is bounded so it
+    cannot push the receipt past its size limit: after MAX_RECEIPT_LINES
+    codes the rest are counted together as OTHER, and the review examples
+    give up the bytes it uses (``add_review_examples``).
+    """
+    lines = report.setdefault("by_line", {})
+    name = str(system_code)[:64]
+    if name not in lines and len(lines) >= MAX_RECEIPT_LINES:
+        name = "OTHER"
+    return lines.setdefault(name, dict.fromkeys(LINE_FIELDS, 0))
+
+
+def begin_line_receipts(report):
+    """Start the per-line block; a resumed run keeps the counts it has."""
+    if "by_line" in report:
+        return
+    report["by_line"] = {}
+    for key in (report.get("scope") or {}).get("reference_keys") or []:
+        line_receipt(report, key[1])["targets"] += 1
+
+
 def _bump(report, key, count=1):
     report["rejections"][key] = report["rejections"].get(key, 0) + count
 
@@ -559,7 +588,10 @@ def add_review_examples(report, reference, summaries, estimate, observed):
                                    if key in aspects}}}
     proposed = deepcopy(report)
     proposed[field] = [*current, example]
-    if len(json.dumps({k: proposed.get(k, []) for k in ("preview", "rejection_examples")}, ensure_ascii=False).encode()) <= 8000:
+    # The per-line block shares the examples' 8,000 bytes, so the receipt's
+    # largest possible size is what it was before that block existed.
+    room = 8000 - len(json.dumps(report.get("by_line", {}), ensure_ascii=False).encode())
+    if len(json.dumps({k: proposed.get(k, []) for k in ("preview", "rejection_examples")}, ensure_ascii=False).encode()) <= room:
         report[field] = proposed[field]
 
 
@@ -744,6 +776,8 @@ async def execute_backfill(store, client, report, *, quota_reader=read_browse_qu
     scan_limit = 100_000 if one_call else MAX_SCAN
     detail_cache = {}
     begin_funnel(report)
+    begin_line_receipts(report)
+    named_targets = (report.get("scope") or {}).get("reference_keys") is not None
     for key in ("search_requests", "detail_requests", "details_observed", "detail_cache_hits"):
         report["stats"].setdefault(key, 0)
     if one_call:
@@ -778,8 +812,12 @@ async def execute_backfill(store, client, report, *, quota_reader=read_browse_qu
         # interrupted GET still consumes the slot and retains the card cursor.
         updated = deepcopy(report)
         updated["stats"][kind] += 1
+        line = line_receipt(updated, reference["system_code"])
+        line["requests"] += 1
         if kind == "search_requests" and first_search:
             updated["funnel"]["references_searched"] += 1
+            # A run without named cards counts each card it asks about.
+            line["targets"] += 0 if named_targets else 1
         report = await store.reserve(updated, reference)
         checkpoint(report)
         session_used += 1
@@ -831,6 +869,7 @@ async def execute_backfill(store, client, report, *, quota_reader=read_browse_qu
                     if not isinstance(summaries, list) or len(summaries) > 40:
                         raise BackfillStop("INVALID_BROWSE_SUMMARIES")
                     report["stats"]["collected"] += 1
+                    line_receipt(report, reference["system_code"])["searched"] += 1
                     report["stats"]["summaries_seen"] += len(summaries)
                     report["funnel"]["searches_returning_listings"] += bool(summaries)
                     report["funnel"]["candidates_discovered"] += len(summaries)
@@ -847,6 +886,8 @@ async def execute_backfill(store, client, report, *, quota_reader=read_browse_qu
                     outcomes[status] = outcomes.get(status, 0) + 1
                     report["funnel"]["summary_rows_evaluated"] = (
                         report["funnel"].get("summary_rows_evaluated", 0) + len(summaries))
+                    line_receipt(report, reference["system_code"])[
+                        "priced" if status == "READY" else "insufficient"] += 1
                     if status == "READY":
                         report["stats"]["matched"] += 1
                         report["stats"]["summary_only_ready"] += 1
@@ -940,6 +981,7 @@ async def execute_backfill(store, client, report, *, quota_reader=read_browse_qu
                     report["funnel"]["candidates_discovered"] += len(summaries)
                     detail_limit = MAX_ITEM_DETAILS_PER_CARD
                 report["stats"]["collected"] += 1
+                line_receipt(report, reference["system_code"])["searched"] += 1
                 # Search fields are discovery/diagnostics only. Missing item
                 # aspects are retrieved through getItem before any acceptance.
                 diagnostic = estimate_reference_asking_price(reference, summaries, observed_at=observed, now=observed)
@@ -987,6 +1029,8 @@ async def execute_backfill(store, client, report, *, quota_reader=read_browse_qu
                     # decided. It cannot change the estimate or the receipt.
                     observe(reference, tuple(details), estimate, observed)
                 record_estimate(report, estimate)
+                line_receipt(report, reference["system_code"])[
+                    "priced" if estimate["status"] == "READY" else "insufficient"] += 1
                 if estimate["status"] == "READY":
                     report["stats"]["matched"] += 1
                 else:

@@ -1082,7 +1082,7 @@ def test_vision_schema_extracts_gameplay_fingerprint_not_only_tiny_card_id() -> 
 
 def test_recognition_logic_change_bumps_idempotency_version() -> None:
     api = API.read_text()
-    assert 'ENGINE_VERSION = "v1.10.0"' in api
+    assert 'ENGINE_VERSION = "v1.11.0"' in api
     assert 'f"recognition:{ENGINE_VERSION}:{settings.recognition_model}:"' in api
 
 
@@ -1467,7 +1467,15 @@ def test_v14_parallel_evidence_work_and_stage_timing_are_wired_without_gate_chan
     api = API.read_text()
     engine = ENGINE.read_text()
 
-    assert "provider_result, learning_hints, library_items, provider_visual_hints = await asyncio.gather(" in api
+    # Plan 23 WP-S: the storage-file lookup is the fifth branch of the same gather.
+    assert """    (
+        provider_result,
+        learning_hints,
+        library_items,
+        provider_visual_hints,
+        (storage_printings, storage_linked_ids),
+    ) = await asyncio.gather(""" in api
+    assert '_timed("storage_reference", _load_storage_reference())' in api
     assert "candidates = await complete_visual_evidence(" in api
     assert '"provider_discovery"' in api
     assert '"learning_hints"' in api
