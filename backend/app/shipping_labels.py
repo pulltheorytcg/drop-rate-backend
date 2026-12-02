@@ -461,7 +461,7 @@ def plan_parcel(order: Any, order_gid: str, own_counts: Mapping[str, int]) -> di
                 valid = False
             elif quantity:
                 remaining[line_gid] += quantity
-        if not any(gid in remaining for gid in own_counts):
+        if not any((node.get("lineItem") or {}).get("id") in own_counts for node in nodes):
             continue
         if not valid:
             raise LabelRefused("SHARED_PARCEL")
