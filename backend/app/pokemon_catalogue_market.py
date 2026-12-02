@@ -263,6 +263,9 @@ async def refresh_pokemon_catalogue_prices(pool, actor, fx, *, cardtrader_client
                 matches.pop(key,None)
                 bridged.pop(key,None)
             bridge_report['cross_source_conflicts'] = len(conflicts)
+            if conflicts:
+                # Name the cards (catalogue IDs only) so a conflict can be checked.
+                bridge_report['cross_source_conflict_ids'] = sorted(conflicts)[:20]
             report['cardtrader_bridge'] = bridge_report
             report['provider_failures'] += bridge_report['provider_failures']
             for key,value in bridged.items():
@@ -275,7 +278,9 @@ async def refresh_pokemon_catalogue_prices(pool, actor, fx, *, cardtrader_client
             # This targeted fill requires the reviewed explicit-number bridge.
             scope_ids={r['provider_id'] for r in references}
             matches = {key: product for key, product in matches.items() if key in bridged and key in scope_ids}
-            if report['provider_failures']:
+            # A targeted fill needs every partition of its release, so a known
+            # invalid release still stops it.
+            if report['provider_failures'] or report.get('cardtrader_bridge',{}).get('known_invalid_releases'):
                 raise ValueError('Bounded pricing source did not complete')
             async with user_connection(pool,actor,str(uuid4())) as connection:
                 conflicts = await outside_scope_claims(connection, references, matches)

@@ -259,7 +259,26 @@ async def test_price_warm_uses_the_shared_queue_and_keeps_its_limit(monkeypatch)
     assert len(queue)==1
     limit,slot,revision=queue[0]
     assert limit==81 and revision==jobs.REVISION
-    assert slot==jobs.weekly_price_slot(slot) and slot.tzinfo is not None
+    # Daily, not weekly: each TCGdex quote expires 24 h after it is checked.
+    # The weekly slot hid every Japanese Pokemon price from 1 Dec 2026.
+    assert slot==jobs.daily_slot(datetime.now(timezone.utc)) and slot.tzinfo is not None
+
+
+def test_price_queue_slot_is_never_older_than_a_quote_lifetime():
+    """A card checked after the last slot must be due again before its quote expires."""
+    from app.reference_market import refresh_reference_prices
+    import inspect
+    # The quote lifetime the queue must keep up with (priced: 24 h).
+    assert 'timedelta(hours=6 if empty else 24)' in inspect.getsource(refresh_reference_prices)
+    # Mon 30 Nov 2026 10:00 UTC was the run that priced every Japanese card;
+    # on Wed 2 Dec the queue must already ask for them again.
+    checked=datetime(2026,11,30,10,tzinfo=timezone.utc)
+    later=datetime(2026,12,2,12,tzinfo=timezone.utc)
+    assert jobs.weekly_price_slot(later)<checked, 'the old weekly slot left them out'
+    assert checked<jobs.daily_slot(later), 'the daily slot requeues them'
+    for hour in range(0,24*8):
+        now=checked+timedelta(hours=hour)
+        assert now-jobs.daily_slot(now)<timedelta(hours=24)
 
 
 @pytest.mark.asyncio
@@ -490,3 +509,30 @@ def test_cardtrader_replays_failed_window_once_on_matching_revision_change():
                                           'dry_run':True},51,
                                          apply_enabled=True)=='BT7-00'
     assert jobs.cardtrader_resume_cursor({},51,apply_enabled=True) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bridge,expected",[
+    # The known-invalid Radiant Collection alone no longer fails the run.
+    ({'provider_failures':0,'status':'COMPLETE_WITH_KNOWN_INVALID',
+      'known_invalid_releases':[{'release':'g1:rc'}]},'COMPLETE'),
+    # A genuinely new provider failure still does.
+    ({'provider_failures':1,'status':'PARTIAL','invalid_releases':['sv11'],
+      'known_invalid_releases':[{'release':'g1:rc'}]},'INCOMPLETE'),
+])
+async def test_reference_run_status_follows_genuine_failures_only(monkeypatch,bridge,expected):
+    conn=Connection([]);pool=Pool(conn)
+    @asynccontextmanager
+    async def user_connection(*args):yield conn
+    receipts=[]
+    async def receipt(*args):receipts.append(args);return uuid4()
+    async def stage(*args,**kwargs):return {'checked':1,'priced':1,'provider_failures':0}
+    async def pokemon(*args,**kwargs):
+        return {'checked':1,'priced':1,'provider_failures':bridge['provider_failures'],
+                'cardtrader_bridge':bridge}
+    monkeypatch.setattr(jobs,'user_connection',user_connection);monkeypatch.setattr(jobs,'receipt',receipt)
+    monkeypatch.setattr(jobs,'refresh_one_piece_prices',stage)
+    monkeypatch.setattr(jobs,'refresh_dragon_ball_prices',stage)
+    monkeypatch.setattr(jobs,'refresh_pokemon_catalogue_prices',pokemon)
+    await jobs.warm_prices(pool,uuid4(),80)
+    assert receipts[-1][3]==expected
