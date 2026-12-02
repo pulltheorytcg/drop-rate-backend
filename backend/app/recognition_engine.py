@@ -1389,6 +1389,9 @@ async def load_catalogue_candidates(
     return [dict(row) for row in rows]
 
 
+TCGDEX_VARIANT_CONCURRENCY = 3
+
+
 def _pokemon_variant_from_observation(observation: RecognitionObservation) -> list[str]:
     finish = _alias(observation.finish_text)
     if finish == "reverse holofoil":
@@ -1418,15 +1421,26 @@ async def discover_provider_evidence(
     ):
         client = tcgdex or TcgDexClient()
         seen: set[tuple[str, str]] = set()
-        for variant in _pokemon_variant_from_observation(observation):
-            try:
-                result = await client.resolve_card(
-                    language=observation.language,
-                    set_name=observation.set_name_guess,
-                    card_number=observation.card_number,
-                    variant=variant,
-                )
-            except TcgDexApiError as exc:
+        # Task 17c: the finishes are looked up together (bounded), then read
+        # back in the same order as before, so the evidence is identical.
+        lookup_slots = asyncio.Semaphore(TCGDEX_VARIANT_CONCURRENCY)
+
+        async def _resolve_variant(variant: str):
+            async with lookup_slots:
+                try:
+                    return await client.resolve_card(
+                        language=observation.language,
+                        set_name=observation.set_name_guess,
+                        card_number=observation.card_number,
+                        variant=variant,
+                    ), None
+                except TcgDexApiError as exc:
+                    return None, exc
+
+        variants = _pokemon_variant_from_observation(observation)
+        outcomes = await asyncio.gather(*(_resolve_variant(variant) for variant in variants))
+        for variant, (result, exc) in zip(variants, outcomes):
+            if exc is not None:
                 errors.append(
                     {
                         "provider": "TCGdex",

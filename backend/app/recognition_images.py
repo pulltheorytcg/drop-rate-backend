@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import hashlib
 import io
 import re
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
 
@@ -405,6 +407,46 @@ async def _reference_image_hashes_uncached(
     return _fingerprints(image)
 
 
+class ReferenceDownloadBudget:
+    """How many reference pictures one scan may download (task 17c).
+
+    Only real downloads count: cache hits and joining a download another scan
+    already started are free. When the budget is spent the picture is treated
+    as unavailable, exactly like a picture host that did not answer.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self.limit = max(0, int(limit))
+        self.used = 0
+        self.refused = 0
+
+    def take(self) -> bool:
+        if self.used >= self.limit:
+            self.refused += 1
+            return False
+        self.used += 1
+        return True
+
+    def to_dict(self) -> dict[str, int]:
+        return {"limit": self.limit, "downloads": self.used, "refused": self.refused}
+
+
+_DOWNLOAD_BUDGET: contextvars.ContextVar[ReferenceDownloadBudget | None] = contextvars.ContextVar(
+    "reference_download_budget", default=None,
+)
+
+
+@contextmanager
+def reference_download_budget(limit: int):
+    """Give one scan (and the tasks it starts) a download budget."""
+    budget = ReferenceDownloadBudget(limit)
+    token = _DOWNLOAD_BUDGET.set(budget)
+    try:
+        yield budget
+    finally:
+        _DOWNLOAD_BUDGET.reset(token)
+
+
 async def reference_image_hashes(
     url: str,
     *,
@@ -426,6 +468,9 @@ async def reference_image_hashes(
 
     task = _REFERENCE_HASH_INFLIGHT.get(url)
     if task is None:
+        budget = _DOWNLOAD_BUDGET.get()
+        if budget is not None and not budget.take():
+            return None
         task = asyncio.create_task(
             _reference_image_hashes_uncached(
                 url,

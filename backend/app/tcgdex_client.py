@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import re
 import time
+from collections import OrderedDict
 from typing import Any, Mapping
 
 import httpx
@@ -15,6 +17,47 @@ TCGDEX_JP_SET_TRANSLATIONS_URL = (
     "https://raw.githubusercontent.com/tcgdex/cards-database/master/"
     "scripts/utils-data/jp_set_translations.ts"
 )
+
+
+# Task 17c: one scan asks TCGdex the same set search for every finish it
+# checks, and the next scan of the same card asks again. Successful answers
+# are kept in-process for an hour (bounded, least recently used dropped
+# first); errors, 404s and rate limits are never kept, so they are retried
+# on the next scan exactly as before. Requests already in flight are shared.
+TCGDEX_CACHE_TTL_SECONDS = 60 * 60
+TCGDEX_CACHE_MAX_ENTRIES = 256
+_TCGDEX_CACHE: OrderedDict[tuple, tuple[float, Any]] = OrderedDict()
+_TCGDEX_INFLIGHT: dict[tuple, asyncio.Task] = {}
+
+
+def reset_tcgdex_cache() -> None:
+    _TCGDEX_CACHE.clear()
+    _TCGDEX_INFLIGHT.clear()
+
+
+async def _cached_lookup(key: tuple, fetch) -> Any:
+    now = time.monotonic()
+    cached = _TCGDEX_CACHE.get(key)
+    if cached is not None:
+        expires_at, value = cached
+        if expires_at > now:
+            _TCGDEX_CACHE.move_to_end(key)
+            return copy.deepcopy(value)
+        _TCGDEX_CACHE.pop(key, None)
+    task = _TCGDEX_INFLIGHT.get(key)
+    if task is None:
+        task = asyncio.ensure_future(fetch())
+        _TCGDEX_INFLIGHT[key] = task
+    try:
+        value = await asyncio.shield(task)
+    finally:
+        if task.done() and _TCGDEX_INFLIGHT.get(key) is task:
+            _TCGDEX_INFLIGHT.pop(key, None)
+    _TCGDEX_CACHE[key] = (time.monotonic() + TCGDEX_CACHE_TTL_SECONDS, copy.deepcopy(value))
+    _TCGDEX_CACHE.move_to_end(key)
+    while len(_TCGDEX_CACHE) > TCGDEX_CACHE_MAX_ENTRIES:
+        _TCGDEX_CACHE.popitem(last=False)
+    return copy.deepcopy(value)
 
 
 class TcgDexApiError(RuntimeError):
@@ -426,6 +469,9 @@ class TcgDexClient:
             return aliases
 
     async def _get_text_url(self, url: str) -> str:
+        return await _cached_lookup(("text", url), lambda: self._fetch_text_url(url))
+
+    async def _fetch_text_url(self, url: str) -> str:
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 response = await client.get(url, headers={"Accept": "text/plain"})
@@ -460,6 +506,15 @@ class TcgDexClient:
         return response.text
 
     async def _get_json(
+        self,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+    ) -> Any:
+        key = ("json", self._base_url, path, tuple(sorted((params or {}).items())))
+        return await _cached_lookup(key, lambda: self._fetch_json(path, params=params))
+
+    async def _fetch_json(
         self,
         path: str,
         *,
