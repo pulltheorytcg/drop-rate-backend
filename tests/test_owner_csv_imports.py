@@ -35,6 +35,7 @@ def test_owner_api_is_allowlisted_and_founder_apis_remain_admin_only():
         (prefix, ("GET",)),
         (prefix + "/{batch_id}", ("GET",)),
         (prefix + "/{batch_id}/commit", ("POST",)),
+        (prefix + "/{batch_id}/cancel", ("POST",)),
         (prefix + "/{batch_id}/candidates/{candidate_id}/resolve", ("POST",)),
         (prefix + "/{batch_id}/candidates/{candidate_id}/skip", ("POST",)),
         (prefix + "/catalogue-search", ("GET",)),
@@ -300,3 +301,188 @@ def test_collectr_skipped_new_row_never_becomes_baseline_inventory(monkeypatch):
     assert baseline_id == batch
     by_name = {record["normalized_record"]["name"]:record["quantity"] for record in snapshots.values()}
     assert by_name == {"Previously owned":3,"Newly imported":2}
+
+
+# --- 2 Dec 2026: re-export identity (every row below is made up) -----------
+COLLECTR_HEADER = ["Portfolio Name", "Category", "Set", "Product Name", "Card Number", "Rarity",
+                   "Variance", "Grade", "Card Condition", "Average Cost Paid", "Quantity",
+                   "Market Price (As of 2026-11-29)", "Price Override", "Watchlist", "Date Added",
+                   "Notes", "Language"]
+
+
+def collectr_raw(name, number, rarity, *, grade="Ungraded", condition="Near Mint", quantity=1,
+                 variance="Holofoil", set_name="Imaginary Peaks", language="English"):
+    return dict(zip(COLLECTR_HEADER, ["Main", "Pokemon", set_name, name, number, rarity, variance,
+                                      grade, condition, "0", str(quantity), "1.00", "0", "false",
+                                      "2026-09-04", "", language]))
+
+
+SLAB_HELD_RAW = collectr_raw("Paper Dragon", "201/180", "Special Illustration Rare")
+SEALED_HELD_RAW = collectr_raw("Imaginary Peaks Elite Trainer Box", "", "", condition="", variance="Normal")
+PLAIN_HELD_RAW = collectr_raw("Cardboard Mouse", "025/180", "Common", variance="Normal")
+
+
+def _csv(rows):
+    import csv as _csv_module, io
+    out = io.StringIO()
+    writer = _csv_module.DictWriter(out, fieldnames=COLLECTR_HEADER)
+    writer.writeheader()
+    for row in rows:
+        writer.writerow(row)
+    return out.getvalue()
+
+
+def _stored_candidate(raw, *, overwrite=None, status="COMMITTED", catalogue_id=None, pre_october=True):
+    """A committed baseline row as the September import left it."""
+    normalized, _ = imports._normalized_row(raw, imports._field_map(list(raw)), None, adapter="COLLECTR")
+    quantity = int(raw["Quantity"])
+    normalized.update(snapshot_quantity=quantity, previous_quantity=0, delta_quantity=quantity)
+    if pre_october:
+        normalized.pop("_collectr_source_identity", None)  # field added 11 Oct
+        normalized["product_type"] = "CARD"  # the September parser never said SEALED
+    normalized.update(overwrite or {})
+    return {"raw_record": raw, "normalized_record": normalized,
+            "catalogue_id": catalogue_id or uuid4(), "status": status}
+
+
+def _preview(baseline_rows, export_rows, monkeypatch, *, known_catalogue=True):
+    owner = {"id": uuid4(), "role": "OWNER"}
+    baseline_batch = uuid4()
+
+    class Connection:
+        async def fetchrow(self, sql, *args):
+            assert "status = 'COMMITTED'" in sql and args == (owner["id"],)
+            return {"id": baseline_batch}
+
+        async def fetch(self, sql, *args):
+            assert args == (baseline_batch, owner["id"])
+            return baseline_rows
+
+    async def fake_match(connection, normalized):
+        return (uuid4(), []) if known_catalogue else (None, ["catalogue_not_found"])
+
+    monkeypatch.setattr(imports, "_catalogue_match", fake_match)
+    payload = imports.ImportPreviewRequest(filename="collectr.csv", content=_csv(export_rows), adapter="COLLECTR")
+    source = imports._parse_preview_source(payload)
+    return asyncio.run(imports._build_preview(Connection(), owner, payload, source))
+
+
+def _new_units(preview):
+    return sum(max(0, int(c["normalized_record"].get("delta_quantity", 0)))
+               for c in preview["candidates"] if c["status"] in {"READY", "REVIEW"})
+
+
+def test_slab_held_ungraded_and_exported_graded_is_zero_new_units(monkeypatch):
+    # Collectr itself wrote "Ungraded" in September; the founder later graded it.
+    baseline = [_stored_candidate(SLAB_HELD_RAW), _stored_candidate(PLAIN_HELD_RAW)]
+    export = [dict(SLAB_HELD_RAW, Grade="PSA 10.0 GEM - MT", **{"Card Condition": ""}), PLAIN_HELD_RAW]
+    preview = _preview(baseline, export, monkeypatch)
+    assert _new_units(preview) == 0 and preview["ready_units"] == 0 and preview["review_rows"] == 0
+    slab = next(c for c in preview["candidates"] if c["normalized_record"]["name"] == "Paper Dragon")
+    assert slab["status"] == "SKIPPED" and slab["quantity"] == 1
+    assert slab["normalized_record"]["delta_quantity"] == 0
+    assert slab["normalized_record"]["collectr_details_changed"] == [{
+        "units": 1, "held_as": {"grading_company": None, "grade": None, "condition": "Near Mint"},
+        "now": {"grading_company": "PSA", "grade": "10"},
+    }]
+    # Not reported as missing from the snapshot either.
+    assert not any("collectr_identity_missing_from_snapshot" in c["issues"] for c in preview["candidates"])
+    assert any("details changed" in warning for warning in preview["warnings"])
+
+
+def test_slab_whose_stored_record_the_catalogue_rewrote_is_zero_new_units(monkeypatch):
+    graded = dict(SLAB_HELD_RAW, Grade="PSA 10.0 GEM - MT")
+    baseline = [_stored_candidate(graded, overwrite={"name": "Paper Dragon ex", "rarity": "SIR",
+                                                      "variant": "Normal", "grading_company": None, "grade": None})]
+    preview = _preview(baseline, [graded], monkeypatch)
+    assert _new_units(preview) == 0 and preview["candidates"][0]["status"] == "SKIPPED"
+    assert len(preview["candidates"]) == 1
+
+
+def test_sealed_set_already_held_is_zero_new_units(monkeypatch):
+    # September: read as a CARD (no number), confirmed by hand, record rewritten.
+    baseline = [_stored_candidate(SEALED_HELD_RAW, overwrite={"name": "Elite Trainer Box: Imaginary Peaks"})]
+    preview = _preview(baseline, [SEALED_HELD_RAW], monkeypatch)
+    [row] = preview["candidates"]
+    assert row["normalized_record"]["product_type"] == "SEALED"
+    assert _new_units(preview) == 0 and row["status"] == "SKIPPED" and row["issues"] == []
+
+
+def test_genuinely_new_slab_is_one_new_unit(monkeypatch):
+    # Held ungraded copy is still in the export, so the slab is a second item.
+    baseline = [_stored_candidate(SLAB_HELD_RAW)]
+    export = [SLAB_HELD_RAW, dict(SLAB_HELD_RAW, Grade="PSA 9.0 MINT", **{"Card Condition": ""})]
+    preview = _preview(baseline, export, monkeypatch)
+    assert _new_units(preview) == 1 and preview["ready_units"] == 1
+    slab = next(c for c in preview["candidates"] if c["normalized_record"].get("grade") == "9")
+    assert slab["status"] == "READY" and slab["quantity"] == 1
+    assert "collectr_details_changed" not in slab["normalized_record"]
+
+
+def test_new_slab_of_a_different_finish_is_not_paired_with_a_held_card(monkeypatch):
+    baseline = [_stored_candidate(SLAB_HELD_RAW)]
+    export = [dict(SLAB_HELD_RAW, Variance="Reverse Holofoil", Grade="PSA 10.0 GEM - MT")]
+    preview = _preview(baseline, export, monkeypatch)
+    assert _new_units(preview) == 1
+    assert any("collectr_identity_missing_from_snapshot" in c["issues"] for c in preview["candidates"])
+
+
+def test_quantity_one_to_two_is_one_new_unit(monkeypatch):
+    baseline = [_stored_candidate(PLAIN_HELD_RAW)]
+    preview = _preview(baseline, [dict(PLAIN_HELD_RAW, Quantity="2")], monkeypatch)
+    [row] = preview["candidates"]
+    assert _new_units(preview) == 1 and row["quantity"] == 1 and row["status"] == "READY"
+
+
+def test_two_of_three_held_raw_copies_graded_keeps_the_rest_unchanged(monkeypatch):
+    baseline = [_stored_candidate(dict(PLAIN_HELD_RAW, Quantity="3"))]
+    export = [dict(PLAIN_HELD_RAW, Quantity="1"),
+              dict(PLAIN_HELD_RAW, Quantity="3", Grade="CGC 9.5 MINT+", **{"Card Condition": ""})]
+    preview = _preview(baseline, export, monkeypatch)
+    raw_row = next(c for c in preview["candidates"] if not c["normalized_record"].get("grade"))
+    slab = next(c for c in preview["candidates"] if c["normalized_record"].get("grade"))
+    assert raw_row["status"] == "SKIPPED" and raw_row["normalized_record"]["delta_quantity"] == 0
+    assert slab["normalized_record"]["collectr_details_changed"][0]["units"] == 2
+    assert slab["status"] == "READY" and slab["quantity"] == 1  # the third slab is new
+    assert _new_units(preview) == 1
+
+
+def test_new_sealed_product_is_never_auto_created_in_the_catalogue(monkeypatch):
+    owner = {"id": uuid4(), "role": "PLATFORM_ADMIN"}
+
+    class Connection:
+        async def fetchrow(self, sql, *args):
+            return None
+
+        async def fetch(self, sql, *args):
+            return []
+
+    async def fake_match(connection, normalized):
+        return None, ["catalogue_not_found"]
+
+    monkeypatch.setattr(imports, "_catalogue_match", fake_match)
+    payload = imports.ImportPreviewRequest(filename="c.csv", content=_csv([SEALED_HELD_RAW]), adapter="COLLECTR")
+    preview = asyncio.run(imports._build_preview(Connection(), owner, payload, imports._parse_preview_source(payload)))
+    [row] = preview["candidates"]
+    assert row["status"] == "REVIEW" and "catalogue_not_found" in row["issues"]
+    assert not row["normalized_record"].get("collectr_create_catalogue")
+
+
+def test_legacy_baseline_reads_every_batch_and_keeps_flagged_rows():
+    owner = uuid4()
+    seen = {}
+
+    class Connection:
+        async def fetchrow(self, sql, *args):
+            return None  # no committed Collectr batch yet
+
+        async def fetch(self, sql, *args):
+            seen["sql"] = sql
+            return [{"source_record": SEALED_HELD_RAW, "catalogue_id": uuid4()},
+                    {"source_record": SLAB_HELD_RAW, "catalogue_id": uuid4()}]
+
+    baseline_id, snapshot = asyncio.run(imports._collectr_previous_snapshot(Connection(), owner))
+    assert baseline_id is None and len(snapshot) == 2
+    sql = " ".join(seen["sql"].split())
+    assert "distinct on (i.import_batch_id, i.source_row)" in sql
+    assert "b.status = 'COMMITTED'" in sql and "b.adapter in ('COLLECTR', 'LEGACY')" in sql

@@ -206,3 +206,89 @@ def test_unsupported_english_rollback_is_evidence_scoped_and_fail_closed() -> No
     assert lowered.count("update tcg.inventory_items") == 1
     assert lowered.count("update tcg.catalogue_products") == 1
     assert "migration:20260924220735_revert_unsupported_english_language_backfill" in lowered
+
+
+# --- 2 Dec 2026: false "new" copies on re-export (all rows made up) ---------
+SNAPSHOT_FIELDS = ("product_type", "game", "set_name", "name", "card_number", "rarity",
+                   "variant", "grading_company", "grade", "condition", "language")
+
+
+def _parse(row):
+    return _normalized_row(row, _field_map(list(row)), None, adapter="COLLECTR")
+
+
+def _key_diff(left, right):
+    return {SNAPSHOT_FIELDS[i]: (left[i], right[i]) for i in range(11) if left[i] != right[i]}
+
+
+def made_up_slab(**overrides):
+    return collectr_row(**{"Category": "Pokemon", "Set": "Imaginary Peaks", "Product Name": "Paper Dragon",
+                           "Card Number": "201/180", "Rarity": "Special Illustration Rare",
+                           "Variance": "Holofoil", "Quantity": "1", **overrides})
+
+
+def made_up_sealed(**overrides):
+    return collectr_row(**{"Category": "Pokemon", "Set": "Imaginary Peaks",
+                           "Product Name": "Imaginary Peaks Elite Trainer Box", "Card Number": "",
+                           "Rarity": "", "Variance": "Normal", "Card Condition": "", "Quantity": "1",
+                           **overrides})
+
+
+def test_proof_slab_exported_ungraded_then_graded_differs_only_in_grading():
+    from app.collectr_snapshot import collectr_source_snapshot_key
+    september, _ = _parse(made_up_slab())
+    november, _ = _parse(made_up_slab(Grade="PSA 10.0 GEM - MT"))
+    assert _key_diff(collectr_source_snapshot_key(september), collectr_source_snapshot_key(november)) == {
+        "grading_company": ("", "psa"), "grade": ("", "10"),
+    }
+
+
+def test_proof_pre_october_record_rewritten_by_catalogue_differs_in_identity_fields():
+    """Before 11 Oct rows had no stored source identity; a confirmed catalogue
+    match rewrote name, rarity and finish, so the recomputed key differs from a
+    fresh export of the very same Collectr row."""
+    from app.collectr_snapshot import collectr_source_snapshot_key
+    stored, _ = _parse(made_up_slab(Grade="PSA 10.0 GEM - MT"))
+    stored.pop("_collectr_source_identity")
+    stored.update(name="Paper Dragon ex", rarity="SIR", variant="Normal")  # catalogue's spelling
+    fresh, _ = _parse(made_up_slab(Grade="PSA 10.0 GEM - MT"))
+    assert _key_diff(collectr_source_snapshot_key(stored), collectr_source_snapshot_key(fresh)) == {
+        "name": ("paper dragon ex", "paper dragon"), "rarity": ("sir", "special illustration rare"),
+        "variant": ("normal", "holofoil"),
+    }
+
+
+def test_proof_sealed_set_was_read_as_a_card_missing_its_number_before_this_fix():
+    # The old rule: CARD unless the name says "collection" / "tin pack set".
+    name = made_up_sealed()["Product Name"]
+    assert "collection" not in name.casefold() and "tin pack set" not in name.casefold()
+    normalized, issues = _parse(made_up_sealed())
+    assert normalized["product_type"] == "SEALED"
+    assert "missing_card_number" not in issues and "missing_language" not in issues
+
+
+def test_collectr_sealed_comes_only_from_collectr_columns():
+    assert collectr_product_type(name="Imaginary Peaks Booster Bundle", card_number="", rarity="", grade="Ungraded") == "SEALED"
+    assert collectr_product_type(name="Imaginary Peaks Booster Bundle", card_number=None, rarity=None) == "SEALED"
+    # A number, a rarity or a slab grade keeps it a card, whatever the name says.
+    assert collectr_product_type(name="Elite Trainer Box promo", card_number="SWSH250", rarity="") == "CARD"
+    assert collectr_product_type(name="Booster Box art card", card_number="", rarity="Promo") == "CARD"
+    assert collectr_product_type(name="Booster Box", card_number="", rarity="", grade="PSA 10.0 GEM - MT") == "CARD"
+    # Long-standing forms are unchanged.
+    assert collectr_product_type(name="Premium Card Collection", card_number="", rarity="") == "COLLECTION"
+    assert collectr_product_type(name="DON!! Card (Egghead)", card_number="", rarity="DON!!") == "CARD"
+
+
+def test_same_item_without_grading_ignores_only_grading_and_condition():
+    from app.collectr_snapshot import collectr_key_is_graded, collectr_same_item_without_grading
+    raw, _ = _parse(made_up_slab())
+    slab, _ = _parse(made_up_slab(Grade="PSA 10.0 GEM - MT", **{"Card Condition": ""}))
+    reverse, _ = _parse(made_up_slab(Variance="Reverse Holofoil", Grade="PSA 10.0 GEM - MT"))
+    japanese, _ = _parse(made_up_slab(Language="Japanese", Grade="PSA 10.0 GEM - MT"))
+    raw_key, slab_key = collectr_snapshot_key(raw), collectr_snapshot_key(slab)
+    assert not collectr_key_is_graded(raw_key) and collectr_key_is_graded(slab_key)
+    assert collectr_same_item_without_grading(raw_key) == collectr_same_item_without_grading(slab_key)
+    assert collectr_same_item_without_grading(collectr_snapshot_key(reverse)) != collectr_same_item_without_grading(raw_key)
+    assert collectr_same_item_without_grading(collectr_snapshot_key(japanese)) != collectr_same_item_without_grading(raw_key)
+    sealed, _ = _parse(made_up_sealed())
+    assert collectr_same_item_without_grading(collectr_snapshot_key(sealed)) is None
