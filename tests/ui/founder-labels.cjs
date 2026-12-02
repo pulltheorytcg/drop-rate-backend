@@ -71,7 +71,7 @@ const list=(items,extra={})=>({enabled:true,installed:true,items,waiting:[],
     assert.match(text,/Today: 1 of 10 labels, £5\.00 of £50\.00/);
     const rows=[...f.d.querySelectorAll("#founder-labels-body tr")];
     assert.equal(rows.length,3);
-    assert.match(rows[0].textContent,/#1009.*Seller A.*Royal Mail Tracked.*Bought.*AB123456789GB.*Not recorded.*up to £5\.00/s);
+    assert.match(rows[0].textContent,/#1009.*Seller A.*Royal Mail Tracked.*Bought.*AB123456789GB.*Not recorded.*estimate £5\.00/s);
     assert.match(rows[1].textContent,/Unclear - check Shopify/);
     assert.match(rows[2].textContent,/Voided.*Wrong size.*£3\.45.*reversed/s);
     assert.deepEqual([...rows[0].querySelectorAll("button")].map(b=>b.textContent),["Record cost","Record void"]);
@@ -108,6 +108,26 @@ const list=(items,extra={})=>({enabled:true,installed:true,items,waiting:[],
     await tick();
     assert.deepEqual(f.calls[3].body,{reason:"Seller printed the wrong size",confirm_not_in_shopify:true});
     assert.match(f.d.getElementById("founder-labels-message").textContent,/Void recorded and the cost reversed/);
+    f.w.close();checks++;
+  }
+
+  { // "Not bought": the app reads Shopify first; a label Shopify has is kept as bought.
+    const unclear=label({status:"UNKNOWN",can_void:false,can_record_cost:false,can_resolve:true,tracking_number:null});
+    const f=fixture([list([unclear]),{state:"PURCHASED",adopted_from_shopify:true},list([label()]),
+      list([unclear]),{state:"FAILED",adopted_from_shopify:false},list([])]);
+    await f.run("reloadDashboard()");
+    await tick();
+    f.prompts.push("Checked Shopify admin");
+    f.d.querySelector("#founder-labels-body button").click();
+    await tick();
+    assert.deepEqual(f.calls[1].body,{outcome:"NOT_BOUGHT",reason:"Checked Shopify admin"});
+    assert.match(f.d.getElementById("founder-labels-message").textContent,/kept as bought/);
+    await f.run("reloadDashboard()");
+    await tick();
+    f.prompts.push("Checked Shopify admin");
+    f.d.querySelector("#founder-labels-body button").click();
+    await tick();
+    assert.match(f.d.getElementById("founder-labels-message").textContent,/Shopify shows no label: marked as not bought/);
     f.w.close();checks++;
   }
 

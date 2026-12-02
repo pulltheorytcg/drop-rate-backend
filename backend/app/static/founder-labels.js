@@ -125,8 +125,22 @@ function labelsResolve(item, button) {
     "Open this order in Shopify admin and check whether a label was bought.\n"
     + "Only if NO label was bought, say what you checked. The seller can then try again:");
   if (reason === null || reason.trim().length < 3) return;
-  labelsPost(`/api/v1/fulfilment/admin/labels/${encodeURIComponent(item.id)}/resolve`,
-    {outcome: "NOT_BOUGHT", reason: reason.trim()}, button, "Marked as not bought.");
+  // The app reads Shopify first: if Shopify has the label it is kept as bought instead.
+  button.disabled = true;
+  labelsSay("Checking Shopify…");
+  apiRequest(`/api/v1/fulfilment/admin/labels/${encodeURIComponent(item.id)}/resolve`,
+    {method: "POST", body: JSON.stringify({outcome: "NOT_BOUGHT", reason: reason.trim()})})
+    .then(async (result) => {
+      await loadFounderLabels();
+      labelsSay(result?.adopted_from_shopify
+        ? "Shopify shows a label was bought, so it is kept as bought. The seller can print it."
+        : "Shopify shows no label: marked as not bought.");
+    })
+    .catch((error) => {
+      const detail = error?.detail;
+      labelsSay(typeof detail === "string" ? detail : (detail?.message || error?.message || "Could not save."));
+      button.disabled = false;
+    });
 }
 
 async function labelsGet(line, button) {
@@ -216,10 +230,10 @@ function renderFounderLabels(data) {
     if (item.cost_recorded) {
       cost.textContent = labelsMoney(item.charged_minor);
       if (item.status === "VOIDED") cost.append(labelsEl("div", "reversed", "muted"));
-      if (Number(item.charged_minor) > Number(item.price_ceiling_minor)) cost.append(labelsEl("div", "above ceiling", "orders-problem"));
+      if (Number(item.charged_minor) > Number(item.price_ceiling_minor)) cost.append(labelsEl("div", "above estimate", "orders-problem"));
     } else if (item.status === "PURCHASED" || item.status === "VOIDED") {
       cost.textContent = "Not recorded";
-      cost.append(labelsEl("div", `up to ${labelsMoney(item.price_ceiling_minor)}`, "muted"));
+      cost.append(labelsEl("div", `estimate ${labelsMoney(item.price_ceiling_minor)}`, "muted"));
     } else {
       cost.textContent = "—";
     }
