@@ -125,9 +125,16 @@ def plan_looks(root: Path, split: str):
 
 # ------------------------------------------------------------------ analyse (runs the model)
 
-def cache_path(work: Path, split: str) -> Path:
+FINDER_VERSION = None      # set from --finder-model (the trained finder's version); None = the rule finder
+
+
+def finder_version() -> str:
     from engine import finder
-    return work / f"seen_{split}_{finder.VERSION}.jsonl"
+    return FINDER_VERSION or finder.VERSION
+
+
+def cache_path(work: Path, split: str) -> Path:
+    return work / f"seen_{split}_{finder_version()}.jsonl"
 
 
 def load_cache(path: Path) -> dict[str, dict]:
@@ -143,7 +150,8 @@ def load_cache(path: Path) -> dict[str, dict]:
     return out
 
 
-def analyse(root: Path, split: str, library: Path, model: Path, work: Path, threads: int) -> Path:
+def analyse(root: Path, split: str, library: Path, model: Path, work: Path, threads: int,
+            finder_model: Path | None = None) -> Path:
     from engine.recognise import Recogniser, read_frame
     from index.build_index import OnnxEmbedder
 
@@ -154,7 +162,11 @@ def analyse(root: Path, split: str, library: Path, model: Path, work: Path, thre
     todo = sorted({p for _, looks in plan for _, p in looks} - set(have))
     print(f"{split}: {len(plan)} appearances, {sum(len(l) for _, l in plan)} looks, {len(todo)} frames to analyse")
     if todo:
-        rec = Recogniser(Library.load(library), OnnxEmbedder(model, threads))
+        trained = None
+        if finder_model:
+            from engine.finder_net_onnx import TrainedFinder
+            trained = TrainedFinder(finder_model, threads)
+        rec = Recogniser(Library.load(library), OnnxEmbedder(model, threads), trained=trained)
         with open(path, "a", encoding="utf-8") as fh:
             fh.write("\n")   # end any line a stopped run left half-written
             t0 = time.time()
@@ -180,7 +192,7 @@ def acceptable(app: dict) -> set[str]:
 
 def replay(plan, cache, lib: Library, t: Thresholds, t_twin: float, memo: dict | None = None):
     """Judge every appearance; returns per-appearance results (bench/score.py judge + extras)."""
-    from engine.recognise import Seen
+    from engine.recognise import Seen, look_from
     _, score = import_bench()
     results = []
     for app, looks in plan:
@@ -198,10 +210,8 @@ def replay(plan, cache, lib: Library, t: Thresholds, t_twin: float, memo: dict |
                 if memo is not None:
                     memo[key] = (seen, cands)
             b = seen.best
-            if b < 0:
-                look = Look(finder="none")
-            else:
-                look = Look(finder="card_front", candidates=cands)
+            look = look_from(seen, lib, t_twin, cands)
+            if b >= 0:
                 if ok:
                     best_group = {c.ref_key for c in cands if c.group_id == cands[0].group_id}
                     keys = [lib.cards[int(i)]["ref_key"] for i in seen.idx[b]]
@@ -387,18 +397,23 @@ def main(argv=None) -> int:
     ap.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     ap.add_argument("--work", type=Path, default=DEFAULT_WORK)
     ap.add_argument("--threads", type=int, default=0)
+    ap.add_argument("--finder-model", type=Path, help="trained finder (finder.onnx); default: the rule finder")
     ap.add_argument("--out", type=Path, help="write the report here as well")
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     common, _ = import_bench()
     root = (args.bench or common.bench_root()).resolve()
+    global FINDER_VERSION
+    if args.finder_model:
+        meta = args.finder_model.with_suffix(".json")
+        FINDER_VERSION = json.loads(meta.read_text())["version"] if meta.exists() else "trained"
 
     if args.step == "analyse":
         if args.split == "heldout":
             print("Refusing: the held-back split is analysed only by the 'final' step.", file=sys.stderr)
             return 2
-        analyse(root, args.split, args.library, args.model, args.work, args.threads)
+        analyse(root, args.split, args.library, args.model, args.work, args.threads, args.finder_model)
         return 0
 
     if args.step == "sweep":
@@ -417,6 +432,7 @@ def main(argv=None) -> int:
                    "split": "tuning", "library": lib.version, "rule": choose.__doc__.strip(),
                    "thresholds": {"accept": t.accept, "gap": t.gap, "reject": t.reject, "sure": t.sure,
                                   "reject_looks": t.reject_looks, "twin": best["twin"]},
+                   "finder": finder_version(),
                    "tuning_summary": summary(res)}
         (HERE / "thresholds.json").write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8")
         text = report("Tuning split", res, {"thresholds": payload["thresholds"], "speed": speed(cache),
@@ -431,8 +447,13 @@ def main(argv=None) -> int:
         print("Refusing: pass --final; the run is recorded in runs/ and cannot be taken back.", file=sys.stderr)
         return 2
     from engine.recognise import load_thresholds
+    chosen_for = json.loads((HERE / "thresholds.json").read_text(encoding="utf-8")).get("finder", "rules-2")
+    if chosen_for != finder_version():
+        print(f"Refusing: thresholds.json was chosen for finder {chosen_for}, not {finder_version()}; run sweep first.",
+              file=sys.stderr)
+        return 2
     t, twin = load_thresholds()
-    path = analyse(root, "heldout", args.library, args.model, args.work, args.threads)
+    path = analyse(root, "heldout", args.library, args.model, args.work, args.threads, args.finder_model)
     lib = Library.load(args.library)
     plan = plan_looks(root, "heldout")
     cache = load_cache(path)
@@ -442,7 +463,7 @@ def main(argv=None) -> int:
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
     record = runs / f"{stamp}_run{n:03d}_run_bench_final.json"
     with open(record, "x", encoding="utf-8") as fh:
-        json.dump({"engine": "dinov2s-rules-finder", "split": "heldout", "final_run_number": n,
+        json.dump({"engine": f"dinov2s-{finder_version()}-finder", "split": "heldout", "final_run_number": n,
                    "thresholds": json.loads((HERE / "thresholds.json").read_text())["thresholds"],
                    "summary": summary(res), "by_game": by_game(res), "speed": speed(cache), "results": res},
                   fh, indent=1, ensure_ascii=False, default=str)

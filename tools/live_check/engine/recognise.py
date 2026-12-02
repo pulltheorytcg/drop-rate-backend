@@ -41,6 +41,7 @@ class Seen:
     idx: np.ndarray            # (proposals, TOP_K) library rows, best first
     scores: np.ndarray         # (proposals, TOP_K)
     ms: dict = field(default_factory=dict)   # finder, embed, search, total
+    cls: str = "card_front"    # trained finder: the class of the kept crop, or card_back / none when no crop
 
     @property
     def best(self) -> int:
@@ -49,25 +50,36 @@ class Seen:
 
     def to_json(self) -> dict:
         return {"sources": self.sources, "corners": [[list(map(lambda v: round(v, 4), p)) for p in c] for c in self.corners],
-                "idx": self.idx.tolist(), "scores": np.round(self.scores, 5).tolist(), "ms": self.ms}
+                "idx": self.idx.tolist(), "scores": np.round(self.scores, 5).tolist(), "ms": self.ms, "cls": self.cls}
 
     @classmethod
     def from_json(cls, d: dict) -> "Seen":
         return cls(d["sources"], [tuple(map(tuple, c)) for c in d["corners"]],
                    np.array(d["idx"], dtype=np.int64).reshape(-1, TOP_K),
-                   np.array(d["scores"], dtype=np.float32).reshape(-1, TOP_K), d.get("ms", {}))
+                   np.array(d["scores"], dtype=np.float32).reshape(-1, TOP_K), d.get("ms", {}),
+                   d.get("cls", "card_front"))
 
 
 class Recogniser:
-    def __init__(self, library: Library, embed, max_edge: int = finder.MAX_EDGE, widths=finder.FIXED_WIDTHS):
+    def __init__(self, library: Library, embed, max_edge: int = finder.MAX_EDGE, widths=finder.FIXED_WIDTHS,
+                 trained=None):
+        """trained: an engine.finder_net_onnx.TrainedFinder; when given it replaces the rule finder and
+        only its best card_front / slab crop goes to the picture model (one model run per look)."""
         self.library = library
         self.embed = embed
+        self.trained = trained
         self.max_edge = max_edge
         self.widths = widths
 
     def analyse(self, rgb: np.ndarray) -> Seen:
         t0 = time.perf_counter()
-        props = finder.propose(rgb, self.max_edge, self.widths)
+        cls = "card_front"
+        if self.trained is not None:
+            dets = self.trained.detect(rgb)
+            props = self.trained.crops(rgb, dets)
+            cls = props[0].source.split(":")[1] if props else ("card_back" if dets and dets[0].cls == "card_back" else "none")
+        else:
+            props = finder.propose(rgb, self.max_edge, self.widths)
         t1 = time.perf_counter()
         if props:
             batch = np.stack([to_input(letterbox(p.crop)) for p in props])
@@ -82,14 +94,20 @@ class Recogniser:
         t3 = time.perf_counter()
         ms = {"finder": (t1 - t0) * 1000, "embed": (t2 - t1) * 1000, "search": (t3 - t2) * 1000,
               "total": (t3 - t0) * 1000, "proposals": len(props)}
-        return Seen([p.source for p in props], [p.corners for p in props], idx, scores, ms)
+        return Seen([p.source for p in props], [p.corners for p in props], idx, scores, ms, cls)
 
     def to_look(self, seen: Seen, t_twin: float) -> Look:
-        b = seen.best
-        if b < 0:
-            return Look(finder="none")
-        cands = self.library.candidates(seen.idx[b], seen.scores[b], t_twin)
-        return Look(finder="card_front", candidates=cands)
+        return look_from(seen, self.library, t_twin)
+
+
+def look_from(seen: Seen, library: Library, t_twin: float, cands=None) -> Look:
+    """decide.Look for a Seen: the class the finder gave (card_back / none when there is no crop)."""
+    b = seen.best
+    if b < 0:
+        return Look(finder="card_back" if seen.cls == "card_back" else "none")
+    if cands is None:
+        cands = library.candidates(seen.idx[b], seen.scores[b], t_twin)
+    return Look(finder=seen.cls if seen.cls in ("card_front", "slab") else "card_front", candidates=cands)
 
 
 def read_frame(path: Path) -> np.ndarray:
@@ -109,7 +127,7 @@ def load_thresholds(path: Path = THRESHOLDS_FILE) -> tuple[Thresholds, float]:
 
 class ScoreEngine:
     """The interface bench/score.py replays: reset() and look(frame_path, t_ms) -> answer or None."""
-    name = "dinov2s-rules-finder"
+    name = "dinov2s-finder"
     version = finder.VERSION
 
     def __init__(self, rec: Recogniser, thresholds: Thresholds, t_twin: float):
@@ -132,4 +150,8 @@ def make_engine():
     lib = Library.load(Path(os.environ["LIVE_CHECK_LIBRARY"]))
     embed = OnnxEmbedder(Path(os.environ["LIVE_CHECK_MODEL"]), int(os.environ.get("LIVE_CHECK_THREADS", "0")))
     t, twin = load_thresholds()
-    return ScoreEngine(Recogniser(lib, embed), t, twin)
+    trained = None
+    if os.environ.get("LIVE_CHECK_FINDER_MODEL"):
+        from engine.finder_net_onnx import TrainedFinder
+        trained = TrainedFinder(Path(os.environ["LIVE_CHECK_FINDER_MODEL"]), int(os.environ.get("LIVE_CHECK_THREADS", "0")))
+    return ScoreEngine(Recogniser(lib, embed, trained=trained), t, twin)

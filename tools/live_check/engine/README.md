@@ -22,7 +22,8 @@ It lives outside `backend/` and `tests/`, so it never redeploys the API. Run the
 
 | File | What it does |
 |---|---|
-| `finder.py` | 21b 6.2, first version: card-shaped outlines (edges) plus four fixed card-shaped windows; no trained detector yet |
+| `finder.py` | 21b 6.2, first version: card-shaped outlines (edges) plus four fixed card-shaped windows; the baseline the trained finder is measured against |
+| `finder_net_onnx.py` | 21b 6.2, trained finder at run time: onnxruntime + numpy decode (card_front / card_back / slab, four corners each); `Recogniser(..., trained=TrainedFinder(path))` sends only its best front/slab crop to the picture model |
 | `library.py` | 21b 7.1: loads the library, exact cosine top-k, and near-twin artwork groups (`T_twin`) so reprints and same-art printings are one answer |
 | `recognise.py` | one look end to end (finder, model, search, `decide.Look`); also a `bench/score.py` engine |
 | `run_bench.py` | scores the engine on the WP-A benchmark, sweeps the thresholds on the tuning split, and runs the held-back split once (`final --final`, recorded in `runs/`) |
@@ -51,3 +52,21 @@ to Google Drive. Cloudflare is not used (removed from the stack on 1 Dec 2026). 
 ```powershell
 & "C:\Users\daiya\Documents\Drop Rate\live-check-venv\Scripts\python.exe" -m unittest discover -s tools\live_check\index -p "test_*.py"
 ```
+
+## Training the finder (`tools/live_check/train/`, needs torch: CPU wheels in the Live Check environment)
+
+| File | What it does |
+|---|---|
+| `corners.py` | hand-checked card corners on tuning frames only: sample, contact sheets, answers, snap, check; label format in its docstring (`labels/corners.jsonl` beside the footage) |
+| `finder_net.py` | the network: torchvision MobileNetV3-Large (BSD-3-Clause, ImageNet weights) + a small centre-and-corners head (Drop Rate's own code). No Ultralytics/YOLO (AGPL) |
+| `train_finder.py` | trains on the hand-checked "train" frames plus made-up scenes, exports ONNX, checks the export against the original (corners within 2% of the diagonal) |
+| `gate_finder.py` | the 21b 6.2 gate on the hand-checked "gate" frames (never trained on), against the rule finder |
+
+```powershell
+& $py tools\live_check\train\train_finder.py --steps 3000 --cards 2000
+& $py tools\live_check\train\gate_finder.py --model "G:\My Drive\Drop Rate - Live Check\work\finder\model\finder.onnx"
+& $py tools\live_check\engine\run_bench.py analyse --split tuning --finder-model <finder.onnx>
+& $py tools\live_check\engine\run_bench.py sweep --finder-model <finder.onnx>
+& $py tools\live_check\engine\run_bench.py final --final --finder-model <finder.onnx>
+```
+Model weights and training frames stay on Google Drive (`Drop Rate - Live Check\work\finder`), never in the repo.
