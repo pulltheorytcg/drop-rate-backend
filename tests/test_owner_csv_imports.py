@@ -486,3 +486,27 @@ def test_legacy_baseline_reads_every_batch_and_keeps_flagged_rows():
     sql = " ".join(seen["sql"].split())
     assert "distinct on (i.import_batch_id, i.source_row)" in sql
     assert "b.status = 'COMMITTED'" in sql and "b.adapter in ('COLLECTR', 'LEGACY')" in sql
+
+
+def test_cancel_refuses_any_draft_that_moved_on():
+    from app.owner_auto_imports import _cancel_blockers
+    ids = [uuid4() for _ in range(6)]
+    drafts = [
+        {"id": ids[0], "inventory_code": "INV-A", "status": "DRAFT", "sale_intent": "PERSONAL_COLLECTION"},
+        {"id": ids[1], "inventory_code": "INV-B", "status": "WITHDRAWN", "sale_intent": "PERSONAL_COLLECTION"},
+        {"id": ids[2], "inventory_code": "INV-C", "status": "INSPECTION", "sale_intent": "PERSONAL_COLLECTION"},
+        {"id": ids[3], "inventory_code": "INV-D", "status": "APPROVED", "sale_intent": "FOR_SALE"},
+        {"id": ids[4], "inventory_code": "INV-E", "status": "DRAFT", "sale_intent": "FOR_SALE"},
+        {"id": ids[5], "inventory_code": "INV-F", "status": "SOLD", "sale_intent": "FOR_SALE"},
+    ]
+    assert [b["inventory_code"] for b in _cancel_blockers(drafts)] == ["INV-C", "INV-D", "INV-E", "INV-F"]
+    assert _cancel_blockers(drafts[:2]) == []
+
+
+def test_cancel_uses_the_withdraw_button_path_and_never_deletes():
+    from pathlib import Path
+    source = (Path(__file__).parents[1] / "backend" / "app" / "owner_auto_imports.py").read_text()
+    body = source[source.index("async def cancel_import"):]
+    assert "withdraw_copy(" in body
+    assert "delete" not in body.lower().replace("deleted", "")
+    assert "status='CANCELLED'" in body and "status='PREVIEW'" in body

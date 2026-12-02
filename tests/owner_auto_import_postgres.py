@@ -231,11 +231,130 @@ async def main():
         conflict_row=await db.fetchrow('select issues from tcg.import_candidates where batch_id=$1',UUID(second['batch_id']))
         assert 'language_conflict' in conflict_row['issues']
         assert await db.fetchval('select count(*) from tcg.inventory_items where owner_id=$1',conflict_owner)==1
-        print('PASS: original permission/owner-lock failures reproduced; narrow migration/replay; immediate partial Draft intake; manual language confirmation; source mapping persistence; repeated files; +1/decrease; concurrent apply; RLS/foreign/revoked/ambiguous isolation; late-failure atomic rollback; no canonical/Shopify/payment writes.')
+        await cancel_checks(db,pool,request,card_a,owner_b,b_id,b)
+        await reexport_identity_checks(db,pool,request)
+        print('PASS: original permission/owner-lock failures reproduced; narrow migration/replay; immediate partial Draft intake; manual language confirmation; source mapping persistence; repeated files; +1/decrease; concurrent apply; RLS/foreign/revoked/ambiguous isolation; late-failure atomic rollback; cancel (503 before migration, 404 other owner, 409 committed, drafts withdrawn not deleted, audited, idempotent, sold draft refused with list); re-export identity on real legacy rows; no canonical/Shopify/payment writes.')
     finally:
         if pool:
             await pool.close()
         await db.close()
+
+
+async def _owner_fixture(db,name):
+    owner,actor=uuid4(),uuid4()
+    await db.execute("insert into tcg.owners(id,display_name,owner_type,commission_bps) values($1,$2,'CONSIGNOR',1000)",owner,name)
+    await db.execute("insert into tcg.owner_memberships(user_id,owner_id,role) values($1,$2,'OWNER')",actor,owner)
+    return owner,SimpleNamespace(user_id=actor)
+
+
+async def cancel_checks(db,pool,request,card_a,owner_b,committed_batch,b):
+    """Cancel an unfinished import: drafts withdrawn through the Withdraw path."""
+    from app import owner_inventory
+    from app.import_review import ImportCandidateSkipRequest as Skip
+    # Production column grants the Withdraw path relies on (status/version
+    # from the original inventory grant, sale_intent from its migration).
+    await db.execute("""alter table tcg.inventory_items add column if not exists version int not null default 1,
+        add column if not exists updated_at timestamptz not null default now();
+        grant update(status,version,updated_at,sale_intent) on tcg.inventory_items to tcg_api""")
+    intent_calls=[]
+    async def channel_withdrawal_stub(inventory_id,payload,request,user):
+        # Channel withdrawal (eBay/Shopify) has its own tests; a PERSONAL_COLLECTION
+        # draft is on no channel. Keep the local lock and refusal it makes.
+        intent_calls.append(inventory_id)
+        async with user_connection(request.app.state.db_pool,user.user_id,request.state.request_id) as c:
+            row=await c.fetchrow('select status from tcg.inventory_items where id=$1 for update',inventory_id)
+            if row['status'] in {'SOLD','RESERVED'}:
+                raise HTTPException(409,'Sold inventory cannot move')
+        return {'changed':False}
+    original=owner_inventory.change_inventory_sale_intent
+    owner_inventory.change_inventory_sale_intent=channel_withdrawal_stub
+    try:
+        owner_c,c=await _owner_fixture(db,'Cancel fixture C')
+        owner_d,d=await _owner_fixture(db,'Cancel fixture D')
+        started=await api.upload_collection(payload(2),request,c)
+        batch_id=UUID(started['batch_id'])
+        assert started['status']=='PREVIEW' and started['created_count']==2
+        drafts_before=await db.fetch('select id,status from tcg.inventory_items where import_batch_id=$1 order by id',batch_id)
+        assert [r['status'] for r in drafts_before]==['DRAFT','DRAFT']
+        # Without the audit trigger, cancelling is refused and nothing changes.
+        await expected_error(api.cancel_import(batch_id,request,c),503)
+        assert await db.fetchval('select status from tcg.import_batches where id=$1',batch_id)=='PREVIEW'
+        migration=next((ROOT/'database/migrations').glob('*_import_batch_cancel_audit.sql')).read_text()
+        await db.execute(migration);await db.execute(migration)
+        await pool.expire_connections()
+        # Another owner cannot see it; a finished import cannot be cancelled.
+        await expected_error(api.cancel_import(batch_id,request,d),404)
+        await expected_error(api.cancel_import(committed_batch,request,b),409)
+        assert await db.fetchval('select status from tcg.import_batches where id=$1',committed_batch)=='COMMITTED'
+        audit_before=await db.fetchval("select count(*) from tcg.audit_events where action='IMPORT_BATCH_CANCELLED'")
+        result=await api.cancel_import(batch_id,request,c)
+        assert result['status']=='CANCELLED' and not result['replayed']
+        assert result['drafts_created']==2 and result['drafts_withdrawn']==2 and result['drafts_withdrawn_now']==2
+        assert len(intent_calls)==2,'Withdraw button path not used'
+        drafts=await db.fetch('select id,status,sale_intent,owner_id from tcg.inventory_items where import_batch_id=$1 order by id',batch_id)
+        assert [r['id'] for r in drafts]==[r['id'] for r in drafts_before],'A draft was deleted'
+        assert all(r['status']=='WITHDRAWN' and r['owner_id']==owner_c for r in drafts)
+        audit=await db.fetch("select * from tcg.audit_events where action='IMPORT_BATCH_CANCELLED' and entity_id=$1",batch_id)
+        assert len(audit)==1 and audit[0]['actor']==str(c.user_id)
+        assert audit[0]['old_values']['status']=='PREVIEW' and audit[0]['new_values']['status']=='CANCELLED'
+        # Cancel twice: same answer, nothing new written.
+        again=await api.cancel_import(batch_id,request,c)
+        assert again['replayed'] and again['status']=='CANCELLED' and again['drafts_created']==2 and again['drafts_withdrawn']==2
+        assert await db.fetchval("select count(*) from tcg.audit_events where action='IMPORT_BATCH_CANCELLED'")==audit_before+1
+        assert len(intent_calls)==2
+        # The cancelled import no longer blocks or edits; its review row stays.
+        review=await db.fetchrow("select id from tcg.import_candidates where batch_id=$1 and status='REVIEW'",batch_id)
+        await expected_error(api.skip_candidate(batch_id,review['id'],Skip(version=again['version']),request,c),409)
+        await expected_error(api.add_recognised(batch_id,imports.ImportCommitRequest(version=again['version']),request,c),409)
+        fresh=await api.upload_collection(payload(2,review=False,suffix='\n'),request,c)
+        assert fresh['created_count']==2,'Cancelled drafts were counted as held, or the old import still blocked'
+        # A draft that was sold: refused with the list; nothing withdrawn.
+        owner_e,e=await _owner_fixture(db,'Cancel fixture E')
+        started=await api.upload_collection(payload(2),request,e)
+        sold_batch=UUID(started['batch_id'])
+        sold=await db.fetchrow("update tcg.inventory_items set status='SOLD',sale_intent='FOR_SALE' where id=(select id from tcg.inventory_items where import_batch_id=$1 order by id limit 1) returning id,inventory_code",sold_batch)
+        calls_before=len(intent_calls)
+        try:
+            await api.cancel_import(sold_batch,request,e)
+            raise AssertionError('Cancel with a sold draft was not refused')
+        except HTTPException as exc:
+            assert exc.status_code==409 and exc.detail['drafts_created']==2
+            assert [x['inventory_code'] for x in exc.detail['blocking_copies']]==[sold['inventory_code']]
+            assert exc.detail['blocking_copies'][0]['status']=='SOLD'
+        assert len(intent_calls)==calls_before
+        assert await db.fetchval('select status from tcg.import_batches where id=$1',sold_batch)=='PREVIEW'
+        assert await db.fetchval("select count(*) from tcg.inventory_items where import_batch_id=$1 and status='DRAFT'",sold_batch)==1
+    finally:
+        owner_inventory.change_inventory_sale_intent=original
+
+
+async def reexport_identity_checks(db,pool,request):
+    """The baseline SQL against real rows written the way September left them."""
+    owner,user=await _owner_fixture(db,'Re-export fixture')
+    header='Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Language\n'
+    slab_raw='Main,Pokemon,Synthetic Set,Paper Dragon,201,SIR,Holofoil,Ungraded,Near Mint,0,1,English\n'
+    sealed_raw='Main,Pokemon,Synthetic Set,Synthetic Elite Trainer Box,,,Normal,Ungraded,,0,1,English\n'
+    slab_cat,sealed_cat=uuid4(),uuid4()
+    await db.executemany("""insert into tcg.catalogue_products(id,identity_key,product_type,game,name,set_name,card_number,variant,rarity,language)
+        values($1,$2,$3,'Pokemon',$4,'Synthetic Set',$5,$6,$7,'English')""",
+        [(slab_cat,f'synthetic:slab:{owner}','CARD','Paper Dragon','201','Holofoil','SIR'),
+         (sealed_cat,f'synthetic:sealed:{owner}','SEALED','Synthetic Elite Trainer Box',None,'Normal','')])
+    # Two legacy September batches whose source rows share numbers, as the
+    # original import left them: inventory copies with their Collectr rows.
+    import csv as _csv,io
+    for raw_line,catalogue in ((slab_raw,slab_cat),(sealed_raw,sealed_cat)):
+        record=next(_csv.DictReader(io.StringIO(header+raw_line)))
+        batch=await db.fetchval("""insert into tcg.import_batches(owner_id,source,source_sha256,source_rows,physical_units,status,adapter)
+            values($1,'collectr',$2,1,1,'COMMITTED','LEGACY') returning id""",owner,str(uuid4()))
+        await db.execute("""insert into tcg.inventory_items(id,inventory_code,catalogue_id,owner_id,status,import_batch_id,source_row,source_copy,source_record,sale_intent)
+            values($1,$2,$3,$4,'DRAFT',$5,2,1,$6::jsonb,'PERSONAL_COLLECTION')""",uuid4(),f'INV-{uuid4().hex}',catalogue,owner,batch,json.dumps(record))
+    export=header+slab_raw.replace('Ungraded,Near Mint','PSA 10.0 GEM - MT,')+sealed_raw+'Main,Pokemon,Synthetic Set,Paper Dragon,201,SIR,Holofoil,PSA 9.0 MINT,,0,1,English\n'
+    preview=await imports.preview_import(imports.ImportPreviewRequest(filename='reexport.csv',adapter='COLLECTR',content=export),request,user)
+    rows={(c['normalized_record']['name'],c['normalized_record'].get('grade')):c for c in preview['candidates']}
+    assert rows[('Paper Dragon','10')]['status']=='SKIPPED' and rows[('Paper Dragon','10')]['normalized_record']['collectr_details_changed']
+    assert rows[('Synthetic Elite Trainer Box',None)]['status']=='SKIPPED'
+    assert rows[('Paper Dragon','9')]['quantity']==1 and rows[('Paper Dragon','9')]['status']=='READY','The new slab is one new unit'
+    assert preview['ready_units']==1 and len(preview['candidates'])==3
 
 
 if __name__=='__main__':
