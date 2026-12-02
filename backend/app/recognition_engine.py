@@ -11,7 +11,7 @@ from .language import clean_language
 from .punk_records_client import PunkRecordsClient, PunkRecordsError
 from .recognition_images import hash_similarity, reference_image_hashes
 from .recognition_vision import RecognitionObservation
-from .recognition_games import SYSTEM_BY_GAME, collector_key
+from .recognition_games import SYSTEM_BY_GAME, collector_key, exact_allowed
 from .tcgdex_client import TcgDexApiError, TcgDexClient
 
 
@@ -1956,6 +1956,168 @@ def _strong_unmapped_provider_challenger(
             return candidate
     return None
 
+def _set_code_matches(observed: object, candidate_set_id: object) -> bool:
+    """Exact printed set code, or the code a longer printed ID starts with."""
+    wanted = _norm(observed)
+    have = _norm(candidate_set_id)
+    if not wanted or not have:
+        return False
+    return wanted == have or re.split(r"[^a-z0-9]+", wanted)[0] == have
+
+
+def _reference_printing_candidates(
+    observation: RecognitionObservation,
+    reference_candidates: list[Mapping[str, Any]],
+    provider_evidence: list[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Score storage-file printings with score_candidate and its hard rejects.
+
+    These are review-only candidates: no local catalogue record exists (or it
+    is represented here so its finish is asked, not guessed). The finish is
+    deliberately not matched from the photograph.
+    """
+
+    output: list[dict[str, Any]] = []
+    observed_set_code = str(getattr(observation, "set_code", "") or "").strip()
+    set_code_confidence = float(getattr(observation, "set_code_confidence", 0.0) or 0.0)
+    for printing in reference_candidates:
+        options = [dict(option) for option in printing.get("options") or []]
+        if not options:
+            continue
+        candidate_number = str(printing.get("card_number") or "")
+        set_code_match = _set_code_matches(observed_set_code, printing.get("set_id"))
+        changes: dict[str, Any] = {}
+        if "/" in observation.card_number and "/" not in candidate_number:
+            # "045/280": this source stores the collector number without the
+            # printed set total. Compare the collector number itself.
+            changes["card_number"] = observation.card_number.split("/", 1)[0].strip()
+        candidate_set = printing.get("set_name")
+        if observed_set_code:
+            # A printed set code is stronger set evidence than a set name the
+            # card may not print at all. It takes the existing "set" weight.
+            candidate_set = printing.get("set_id")
+            changes["set_name_guess"] = (
+                str(candidate_set or "") if set_code_match else observed_set_code
+            )
+            changes["set_name_confidence"] = set_code_confidence
+        scoring_observation = observation.model_copy(update=changes) if changes else observation
+        scored = score_candidate(
+            scoring_observation,
+            {
+                "system_code": printing.get("system_code"),
+                "name": printing.get("name"),
+                "set_name": candidate_set,
+                "card_number": candidate_number,
+                "rarity": printing.get("rarity"),
+                "language": printing.get("language"),
+                # No variant: a finish is asked of the person, never scored.
+            },
+            provider_evidence=provider_evidence,
+            visual_similarity=printing.get("visual_similarity"),
+        )
+        signals = scored["signals"]
+        rejection_reasons = list(scored["rejection_reasons"])
+        signals["set_code"] = {
+            "match": 1.0 if set_code_match else 0.0,
+            "available": bool(observed_set_code),
+            "confidence": set_code_confidence,
+            "observed": observed_set_code or None,
+            "candidate": printing.get("set_id"),
+            "source": "vision",
+        }
+        if observed_set_code and not set_code_match and set_code_confidence >= 0.85:
+            # Collector numbers and names repeat between sets (CLAUDE.md §9).
+            rejection_reasons.append("set code mismatch")
+
+        needs_choice = [kind for kind in printing.get("needs_choice") or []]
+        choices: dict[str, list[dict[str, Any]]] = {}
+        if "finish" in needs_choice:
+            choices["finish"] = [
+                {
+                    "value": option.get("finish"),
+                    "reference_key": option.get("reference_key"),
+                    "catalogue_id": option.get("catalogue_id"),
+                }
+                for option in options
+            ]
+        single = options[0] if len(options) == 1 else None
+        output.append(
+            {
+                "candidate_key": str(printing["candidate_key"]),
+                "source_kind": "PROVIDER",
+                "storage_reference": True,
+                "system_code": printing.get("system_code"),
+                "catalogue_id": single.get("catalogue_id") if single else None,
+                "provider": printing.get("provider"),
+                "provider_id": printing.get("provider_id"),
+                "provider_language": clean_language(printing.get("language")),
+                **scored,
+                "hard_rejected": bool(rejection_reasons),
+                "rejection_reasons": rejection_reasons,
+                "signals": signals,
+                "candidate_snapshot": {
+                    "source": "STORAGE_CATALOGUE",
+                    "game": printing.get("game"),
+                    "name": printing.get("name"),
+                    "set_name": printing.get("set_name"),
+                    "set_id": printing.get("set_id"),
+                    "card_number": candidate_number,
+                    "rarity": printing.get("rarity"),
+                    "language": printing.get("language"),
+                    "variant": single.get("finish") if single else None,
+                    "finishes": list(printing.get("finishes") or []),
+                    "needs_choice": needs_choice,
+                    "choices": choices,
+                    "reference_key": single.get("reference_key") if single else None,
+                    "source_manifest_sha256": printing.get("source_manifest_sha256"),
+                    "image_url": printing.get("image_url"),
+                    "image_source": printing.get("image_source"),
+                    "source_attribution": printing.get("source_attribution"),
+                    "identity_review_required": True,
+                },
+            }
+        )
+
+    output.sort(
+        key=lambda item: (
+            item["hard_rejected"],
+            -float(item["score"]),
+            -float(item["signals"]["set_code"]["match"]),
+            -float(item["signals"]["visual"].get("provisional_match") or 0.0),
+            str(item["candidate_key"]),
+        )
+    )
+    return output
+
+
+def _reference_review_flags(
+    observation: RecognitionObservation,
+    top: Mapping[str, Any],
+    viable: list[Mapping[str, Any]],
+) -> tuple[list[str], list[str]]:
+    risks = ["STORAGE_REFERENCE_CANDIDATE"]
+    reasons = [
+        "The strongest match is a reference printing that has not been confirmed into the Drop Rate catalogue. A person must confirm it."
+    ]
+    if not exact_allowed(observation.game):
+        risks.append("GAME_PRINTING_VALIDATION_REQUIRED")
+        reasons.append("This game's reference catalogue can suggest identities and sets; exact-printing acceptance requires a validated game-specific evaluation set.")
+    if top["candidate_snapshot"].get("needs_choice"):
+        risks.append("FINISH_CHOICE_REQUIRED")
+        reasons.append("This printing exists in more than one finish. A photograph cannot prove the finish, so it is asked, not guessed.")
+    top_number = collector_key(top["candidate_snapshot"].get("card_number"))
+    rivals = [
+        item for item in viable
+        if item is not top
+        and collector_key(item["candidate_snapshot"].get("card_number")) == top_number
+        and float(item["signals"]["set_code"]["match"]) >= float(top["signals"]["set_code"]["match"])
+    ]
+    if rivals:
+        risks.append("STORAGE_REFERENCE_AMBIGUOUS_PRINTING")
+        reasons.append("More than one reference printing shares this collector number and no printed set code separates them.")
+    return risks, reasons
+
+
 def resolve_candidates(
     observation: RecognitionObservation,
     catalogue_candidates: list[dict[str, Any]],
@@ -1965,8 +2127,15 @@ def resolve_candidates(
     min_margin: float,
     high_value_review_minor: int,
     inventory_context: Mapping[str, Any] | None = None,
+    reference_candidates: list[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     evidence = list(provider_evidence or [])
+    reference_ranked = _reference_printing_candidates(
+        observation,
+        list(reference_candidates or []),
+        evidence,
+    )
+    reference_viable = [item for item in reference_ranked if not item["hard_rejected"]]
     ranked: list[dict[str, Any]] = []
     for candidate in catalogue_candidates:
         scored = score_candidate(
@@ -2027,6 +2196,26 @@ def resolve_candidates(
         catalogue_candidates=catalogue_candidates,
     )
 
+    if not viable and reference_viable:
+        # Storage-file printings are review-only: never EXACT_CANDIDATE.
+        reference_top = reference_viable[0]
+        reference_runner = reference_viable[1] if len(reference_viable) > 1 else None
+        risks, reasons = _reference_review_flags(observation, reference_top, reference_viable)
+        return {
+            "decision": "NEEDS_REVIEW",
+            "top": dict(reference_top),
+            "runner_up": dict(reference_runner) if reference_runner is not None else None,
+            "margin": round(
+                float(reference_top["score"])
+                - float(reference_runner["score"] if reference_runner else 0.0),
+                5,
+            ),
+            "reasons": reasons,
+            "risk_flags": risks,
+            "needs_choice": list(reference_top["candidate_snapshot"].get("needs_choice") or []),
+            "candidates": ranked + reference_ranked + provider_only,
+        }
+
     if not viable:
         decision = "NO_MATCH" if not provider_only else "NEEDS_REVIEW"
         reasons = [
@@ -2056,7 +2245,8 @@ def resolve_candidates(
             "margin": provider_margin,
             "reasons": reasons,
             "risk_flags": risks,
-            "candidates": ranked + provider_only,
+            "needs_choice": [],
+            "candidates": ranked + reference_ranked + provider_only,
         }
 
     top = viable[0]
@@ -2069,7 +2259,7 @@ def resolve_candidates(
     reasons: list[str] = []
     risks: list[str] = []
     exact = True
-    if observation.game not in {"Pokemon", "One Piece"}:
+    if not exact_allowed(observation.game):
         exact = False
         risks.append("GAME_PRINTING_VALIDATION_REQUIRED")
         reasons.append("This game's reference catalogue can suggest identities and sets; exact-printing acceptance requires a validated game-specific evaluation set.")
@@ -2357,6 +2547,34 @@ def resolve_candidates(
             5,
         )
 
+    needs_choice: list[str] = []
+    if reference_viable:
+        reference_top = reference_viable[0]
+        display_score = float(display_top.get("score") or 0.0)
+        reference_score = float(reference_top.get("score") or 0.0)
+        # A credible unconfirmed reference printing within five points of the
+        # leader must prevent a silent catalogue selection.
+        if reference_score >= max(0.78, display_score - 0.05):
+            exact = False
+            risks.append("STORAGE_REFERENCE_CHALLENGER")
+            reasons.append(
+                "A reference printing that has not been confirmed into the Drop Rate catalogue competes with the top candidate. A person must choose."
+            )
+            if reference_score > display_score:
+                display_runner = display_top
+                display_top = reference_top
+                flags, notes = _reference_review_flags(observation, reference_top, reference_viable)
+                risks.extend(flags)
+                reasons.extend(notes)
+                needs_choice = list(reference_top["candidate_snapshot"].get("needs_choice") or [])
+            elif display_runner is None or reference_score > float(display_runner.get("score") or 0.0):
+                display_runner = reference_top
+            display_margin = round(
+                float(display_top.get("score") or 0.0)
+                - float(display_runner.get("score") or 0.0),
+                5,
+            )
+
     decision = "EXACT_CANDIDATE" if exact else "NEEDS_REVIEW"
     if exact:
         reasons.append(
@@ -2370,5 +2588,6 @@ def resolve_candidates(
         "margin": display_margin,
         "reasons": list(dict.fromkeys(reasons)),
         "risk_flags": list(dict.fromkeys(risks)),
-        "candidates": ranked + provider_only,
+        "needs_choice": needs_choice,
+        "candidates": ranked + reference_ranked + provider_only,
     }

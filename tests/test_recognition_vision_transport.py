@@ -201,7 +201,7 @@ def test_transport_change_does_not_change_recognition_engine_version_or_gates() 
     recognition = RECOGNITION.read_text()
     vision = VISION.read_text()
 
-    assert 'ENGINE_VERSION = "v1.10.0"' in recognition
+    assert 'ENGINE_VERSION = "v1.11.0"' in recognition
     assert '"detail": "high"' in vision
     assert OpenAIRecognitionVisionClient.max_output_tokens == 3000
     assert '"reasoning"' not in vision

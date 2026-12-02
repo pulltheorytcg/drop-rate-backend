@@ -9,7 +9,7 @@ from typing import Any, Literal, Mapping
 
 import httpx
 from pydantic import BaseModel, Field, model_validator
-from .recognition_games import SYSTEM_BY_GAME
+from .recognition_games import SYSTEM_BY_GAME, UNKNOWN_GAME, prompt_game_paragraph
 from .book_observation import BookObservation, BOOK_VISION_INSTRUCTIONS
 
 
@@ -126,6 +126,11 @@ class RecognitionVisionError(RuntimeError):
         self.retryable = retryable
 
 
+# Generated from the registry: never a second hand-written list.
+GAME_CHOICES = (*SYSTEM_BY_GAME, UNKNOWN_GAME)
+GameName = Literal[GAME_CHOICES]
+
+
 class RecognitionObservation(BaseModel):
     object_type: Literal["CARD", "GRADED_CARD", "SEALED_PRODUCT", "BOOK", "NONE", "UNKNOWN"] = "CARD"
     book: BookObservation | None = None
@@ -134,7 +139,7 @@ class RecognitionObservation(BaseModel):
     sealed_product_type_confidence: float = Field(default=0.0, ge=0, le=1)
     product_code: str = Field(default="", max_length=100)
     product_code_confidence: float = Field(default=0.0, ge=0, le=1)
-    game: Literal["Pokemon", "One Piece", "Dragon Ball Super Masters", "Dragon Ball Super Fusion World", "Naruto Kayou", "Naruto Bandai Legacy", "Naruto Bandai", "Yu-Gi-Oh!", "Riftbound", "Disney Lorcana", "Unknown"]
+    game: GameName
     game_confidence: float = Field(ge=0, le=1)
     language: Literal["English", "Japanese", "Chinese", "Korean", "French", "German", "Italian", "Spanish", "Portuguese", "Unknown"]
     language_confidence: float = Field(ge=0, le=1)
@@ -145,6 +150,10 @@ class RecognitionObservation(BaseModel):
     name_english_confidence: float = Field(default=0.0, ge=0, le=1)
     set_name_guess: str = Field(max_length=300)
     set_name_confidence: float = Field(ge=0, le=1)
+    # The short set/expansion code printed on the card itself (Magic "MH2").
+    # Transcribed, never derived from the set name or from memory.
+    set_code: str = Field(default="", max_length=40)
+    set_code_confidence: float = Field(default=0.0, ge=0, le=1)
     card_number: str = Field(max_length=100)
     card_number_confidence: float = Field(ge=0, le=1)
     cost: int | None = Field(default=None, ge=0, le=99)
@@ -180,6 +189,7 @@ class RecognitionObservation(BaseModel):
             "name_guess",
             "name_english_guess",
             "set_name_guess",
+            "set_code",
             "card_number",
             "effect_text",
             "rarity_text",
@@ -236,6 +246,7 @@ _CONFIDENCE_FIELDS = (
     "name_confidence",
     "name_english_confidence",
     "set_name_confidence",
+    "set_code_confidence",
     "card_number_confidence",
     "cost_confidence",
     "power_confidence",
@@ -254,6 +265,7 @@ _STRING_LIMITS = {
     "name_guess": 300,
     "name_english_guess": 300,
     "set_name_guess": 300,
+    "set_code": 40,
     "card_number": 100,
     "effect_text": 1600,
     "rarity_text": 120,
@@ -319,7 +331,7 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
         "sealed_product_type_confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "product_code": {"type": "string", "maxLength": 100},
         "product_code_confidence": {"type": "number", "minimum": 0, "maximum": 1},
-        "game": {"type": "string", "enum": [*SYSTEM_BY_GAME, "Unknown"]},
+        "game": {"type": "string", "enum": list(GAME_CHOICES)},
         "game_confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "language": {"type": "string", "enum": ["English", "Japanese", "Chinese", "Korean", "French", "German", "Italian", "Spanish", "Portuguese", "Unknown"]},
         "language_confidence": {"type": "number", "minimum": 0, "maximum": 1},
@@ -329,6 +341,8 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
         "name_english_confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "set_name_guess": {"type": "string", "maxLength": 300},
         "set_name_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "set_code": {"type": "string", "maxLength": 40},
+        "set_code_confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "card_number": {"type": "string", "maxLength": 100},
         "card_number_confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "cost": {"type": ["integer", "null"], "minimum": 0, "maximum": 99},
@@ -375,6 +389,8 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
         "name_english_confidence",
         "set_name_guess",
         "set_name_confidence",
+        "set_code",
+        "set_code_confidence",
         "card_number",
         "card_number_confidence",
         "cost",
@@ -451,11 +467,14 @@ low confidence while preserving independently visible collaboration/event marks 
 as ROUND1, tournament stamps, promo logos or anniversary marks. Do not infer metadata
 from that OCR guess.
 
-Supported game lines: Pokemon, One Piece, Dragon Ball Super Masters, Dragon Ball
-Super Fusion World, Naruto Kayou, Naruto Bandai Legacy, Naruto Bandai (new game),
-Yu-Gi-Oh!, Riftbound and Disney Lorcana. Distinguish game lines from visible logos
-and layout; never treat a franchise name as proof of a specific game. Use Unknown
-when the game line cannot be established. Do not invent unreleased cards or sets.
+{GAME_PARAGRAPH}
+set_code is the short set/expansion code printed on the card as its own token
+(for example Magic's three-to-five character code beside the collector number).
+Transcribe it only when it is printed and legible; never derive it from the set
+name, the artwork or memory. Otherwise return an empty string with confidence 0.
+For Magic: The Gathering, transcribe the printed collector number as card_number
+and the printed set code as set_code. Do not decide foil, non-foil or etched from
+a photograph: leave finish_text empty unless the finish is printed as text.
 For Yu-Gi-Oh!, transcribe the printed set code (e.g. LOB-EN001) as card_number,
 not the eight-digit gameplay passcode; preserve edition, region and rarity clues.
 For Riftbound preserve the complete printed set/card identifier and art markers.
@@ -482,7 +501,7 @@ layout or suspicious typography). Never state that a card is counterfeit from a
 photo alone.
 
 Return only the requested structured object.
-""".strip() + "\n\nWhen object_type=BOOK, follow these book evidence rules:\n" + BOOK_VISION_INSTRUCTIONS
+""".strip().replace("{GAME_PARAGRAPH}", prompt_game_paragraph()) + "\n\nWhen object_type=BOOK, follow these book evidence rules:\n" + BOOK_VISION_INSTRUCTIONS
 
 
 def _output_text(payload: Mapping[str, Any]) -> str:

@@ -13,6 +13,7 @@ from .access_control import require_platform_admin_request
 from .ownership import current_owner as _owner
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
+from .ebay_fees import alert_after_reversal, reverse_fee_after_refund
 
 
 router = APIRouter(prefix="/api/v1")
@@ -286,9 +287,21 @@ async def create_refund(
             item["order_id"], next_status,
         )
 
-        return jsonable_encoder({
+        # eBay sale: give the recorded eBay fee back once the card is fully
+        # refunded (once only, same bucket as this refund); a part refund is
+        # flagged for the founder, not guessed (ebay_fees.reverse_fee_after_refund).
+        ebay_fee = None
+        if order["source"] == "EBAY":
+            ebay_fee = await reverse_fee_after_refund(
+                connection, order_item_id=order_item_id, funds_status=funds_status)
+
+        response = jsonable_encoder({
             "refund": dict(refund),
             "order": dict(order),
             "inventory": dict(inventory) if inventory is not None else None,
             "remaining_refundable_minor": max(remaining - payload.amount_minor, 0),
+            "ebay_fee": ebay_fee,
         })
+    if ebay_fee is not None:
+        await alert_after_reversal(request.app.state.db_pool, ebay_fee)
+    return response

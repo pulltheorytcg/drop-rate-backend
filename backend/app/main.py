@@ -38,6 +38,7 @@ from .media_api import router as media_api_router
 from .expanded_artwork_coverage import router as expanded_artwork_coverage_router
 from .ebay_privacy import router as ebay_privacy_router
 from .ebay_sales import router as ebay_sales_router
+from .ebay_fees import router as ebay_fees_router
 from .ebay_oauth import router as ebay_oauth_router
 from .imports import router as imports_router
 from .import_enrichment import router as import_enrichment_router
@@ -58,6 +59,7 @@ from .condition_review import router as condition_review_router
 from .competitive_intelligence_api import router as competitive_intelligence_router
 from .competitive_intelligence_automation import router as competitive_intelligence_automation_router
 from .collectible_identity import router as collectible_identity_router
+from .ebay_call_ledger import use_pool as use_ebay_ledger_pool
 from .market_adapter_config import configure_market_adapters
 from .market_ingestion import router as market_ingestion_router
 from .market_discovery import router as market_discovery_router
@@ -125,13 +127,13 @@ def _dashboard_html() -> str:
     scripts = (
         '<script src="/assets/inventory-intake.js" defer></script>',
         '<script src="/assets/inventory-imports.js" defer></script>',
-        '<script src="/assets/founder-finance.js?v=orders-20261129" defer></script>',
+        '<script src="/assets/founder-finance.js?v=channel-fees-20261202" defer></script>',
         '<script src="/assets/founder-orders.js?v=orders-20261129" defer></script>',
         '<script src="/assets/dashboard-shell.js?v=orders-20261129" defer></script>',
         '<script src="/assets/seller-invites.js" defer></script>',
         '<script src="/assets/order-labels.js?v=1" defer></script>',
         '<script src="/assets/identity-review.js" defer></script>',
-        '<script src="/assets/scanner-flow.js?v=slab-label-20261130" defer></script>',
+        '<script src="/assets/scanner-flow.js?v=scan-foundation-20261201" defer></script>',
         '<script src="/assets/recognition-scanner.js?v=shared-value-v1" defer></script>',
         '<script src="/assets/reference-library.js?v=2" defer></script>',
         '<script src="/assets/shopify-settings.js?v=comic-photo-20261101" defer></script>',
@@ -238,6 +240,8 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.db_pool = await create_pool(settings)
+        # Request-time eBay callers charge the shared daily ledger through it.
+        use_ebay_ledger_pool(app.state.db_pool)
         # DR-OPS-1: every background task below receives this separate pool and
         # advisory-lock session. app.state.db_pool serves API requests only, so
         # refresh jobs can never again hold the connections routes need.
@@ -390,6 +394,7 @@ def create_app() -> FastAPI:
             await close_reference_http_client()
             await r2_first_service.close()
             await job_db.close()
+            use_ebay_ledger_pool(None)
             await app.state.db_pool.close()
 
     app = FastAPI(
@@ -584,6 +589,7 @@ def create_app() -> FastAPI:
     app.include_router(collectible_identity_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(ebay_privacy_router)
     app.include_router(ebay_sales_router)
+    app.include_router(ebay_fees_router)
     app.include_router(ebay_oauth_router)
     app.include_router(refunds_router)
     app.include_router(pricing_router, dependencies=[Depends(require_platform_admin_request)])

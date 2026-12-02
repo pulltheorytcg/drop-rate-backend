@@ -23,7 +23,8 @@ def test_founder_finance_javascript_has_valid_syntax() -> None:
 def test_finance_sales_ui_labels_pending_costs_and_provisional_profit() -> None:
     js = (STATIC / "founder-finance.js").read_text()
     css = (STATIC / "styles.css").read_text()
-    assert "Fees + postage" in js
+    # The costs line now names each cost (eBay fee, payment fee, postage and packing, commission).
+    assert "Postage and packing" in js and "Payment fee" in js and "Commission" in js
     assert '"Pending"' in js
     assert "Provisional" in js
     assert "shipping paid" in js

@@ -10,9 +10,12 @@ call, quota reservation, identity check, median and outlier rule stays in
 asking evidence for catalogue references only: never inventory rows, Store
 Prices, Shopify, ownership or sold observations.
 
-Priority each hour:
-  1. cards the business holds as approved stock;
-  2. the catalogue cards with the highest Cardmarket guide value.
+Priority each run (owner decision A2, 1 Dec 2026; the arithmetic is in
+``ebay_budget``):
+  1. cards the business holds as approved stock, never displaced;
+  2. asked-for products (the list arrives in a later package);
+  3. the rotation claims in the owner's order, each taking its share of the
+     run from its own lines' highest Cardmarket guide values.
 A card is skipped while it has a current asking price, and for three days
 after it was last asked about, so one card that eBay cannot price does not
 spend the allowance again every hour.
@@ -33,6 +36,9 @@ from uuid import uuid4
 
 from .access_control import require_platform_admin
 from .db import user_connection
+from .ebay_budget import (
+    ASKED_FOR, CLAIMS, DEFAULT_CALLS_PER_SLOT, SLOTS_PER_RUN, STOCK, claim_of, held_back, slots_for_run,
+)
 from .ebay_official_client import EbayOfficialClient
 from .reference_applicability import DIGITAL_REFERENCE_SQL
 from .reference_asking_backfill import (
@@ -78,7 +84,13 @@ STATE_SQL = """select
  max(started_at) filter (where actor_user_id=$1
    and jsonb_typeof(report#>'{scope,reference_keys}')='array') as last_started,
  coalesce(sum(requests) filter (
-   where budget_day=(clock_timestamp() at time zone 'UTC')::date),0)::integer as used_today
+   where budget_day=(clock_timestamp() at time zone 'UTC')::date),0)::integer as used_today,
+ coalesce(sum(requests) filter (where actor_user_id=$1 and requests>0
+   and budget_day=(clock_timestamp() at time zone 'UTC')::date
+   and jsonb_typeof(report#>'{scope,reference_keys}')='array'),0)::integer as paced_requests,
+ coalesce(sum(jsonb_array_length(case when jsonb_typeof(report#>'{scope,reference_keys}')='array'
+   then report#>'{scope,reference_keys}' else '[]'::jsonb end)) filter (where actor_user_id=$1 and requests>0
+   and budget_day=(clock_timestamp() at time zone 'UTC')::date),0)::integer as paced_targets
  from tcg.reference_asking_runs
  where started_at>=clock_timestamp()-interval '2 days'"""
 
@@ -202,41 +214,105 @@ def cheap_stock(guide_rows, *, floor=MIN_GUIDE_MINOR):
             if type(row.get("cardmarket_minor")) is int and 0 < row["cardmarket_minor"] < floor}
 
 
-def candidate_keys(stock_rows, guide_rows, busy_rows, *, limit=VALIDATE_LIMIT):
-    """Stock first, then the highest guide values; busy cards are left out.
+def candidate_keys(stock_rows, guide_rows, busy_rows, *, asked_rows=(), limit=VALIDATE_LIMIT):
+    """Stock first, asked-for next, then each claim's highest guide values.
 
     Returns ``(keys, held)``: an ordered, de-duplicated list and the set of
-    keys that are stock. A stock card is never crowded out by the catalogue.
+    keys that are stock. Busy cards are left out. A stock card is never
+    crowded out, and every rotation claim brings its own candidates, so one
+    line's high values cannot push another line out before validation.
     """
     busy = {_key(row) for row in busy_rows}
     held = {_key(row) for row in stock_rows} - busy
     ordered = sorted(held)
     seen = set(ordered)
-    for row in sorted(guide_rows, key=lambda row: (-row["guide_minor"], _key(row))):
+    for row in asked_rows:
         key = _key(row)
-        if key in busy or key in seen:
+        if key not in busy and key not in seen:
+            seen.add(key)
+            ordered.append(key)
+    per_claim = max(0, limit - len(ordered))
+    taken = {claim.name: [] for claim in CLAIMS}
+    for row in sorted(guide_rows, key=lambda row: (-row["guide_minor"], _key(row))):
+        key, claim = _key(row), claim_of(row["system_code"])
+        if key in busy or key in seen or claim is None or len(taken[claim]) >= per_claim:
             continue
         seen.add(key)
-        ordered.append(key)
-    return ordered[:max(limit, len(held))], held
+        taken[claim].append(key)
+    for claim in CLAIMS:
+        ordered.extend(taken[claim.name])
+    return ordered, held
 
 
-def target_keys(valid_rows, held):
-    """Exact reference keys for the collector, bounded by its own limits."""
-    ranked = sorted(valid_rows, key=lambda row: (_key(row) not in held, -row["guide_minor"], _key(row)))
-    keys = [list(_key(row)) for row in ranked][:TARGETS_PER_RUN]
+def claim_queues(valid_rows, held, asked=()):
+    """Validated cards waiting in each claim: ``{claim name: [key, ...]}``.
+
+    Stock and the rotation claims are ordered by guide value, highest first;
+    asked-for keeps the order its list gave. A card is in one queue only.
+    """
+    asked_order = {tuple(key): position for position, key in enumerate(asked)}
+    queues = {claim.name: [] for claim in CLAIMS}
+    for row in sorted(valid_rows, key=lambda row: (-row["guide_minor"], _key(row))):
+        key = _key(row)
+        claim = STOCK if key in held else ASKED_FOR if key in asked_order else claim_of(key[1])
+        if claim is not None:
+            queues[claim].append(list(key))
+    queues[ASKED_FOR].sort(key=lambda key: asked_order[tuple(key)])
+    return queues
+
+
+def target_keys(queues, slots):
+    """Exact reference keys for the collector, bounded by its own limits.
+
+    Each claim contributes the slots it was given, in the owner's order, so
+    if the size limit drops anything it drops the lowest claim's last card.
+    """
+    keys = [key for claim in CLAIMS for key in queues[claim.name][:slots.get(claim.name, 0)]]
+    keys = keys[:TARGETS_PER_RUN]
     while keys and len(json.dumps(keys, ensure_ascii=False).encode()) > 4000:
         keys.pop()
     return keys
 
 
-def run_summary(report, targets, held):
+def calls_per_slot(paced_requests, paced_targets):
+    """Today's own calls per chosen card, for turning calls into card slots."""
+    if not paced_targets or not paced_requests:
+        return DEFAULT_CALLS_PER_SLOT
+    return paced_requests / paced_targets
+
+
+def run_call_limit(slots, used_today, now, asked_used_today=0):
+    """The most Browse calls this run may reserve.
+
+    Stock and rotation cards may not spend the calls held back for asked-for
+    cards; a run that carries asked-for cards may use all that is left.
+    """
+    remaining = max(0, MAX_DAILY - DAILY_HEADROOM - used_today)
+    if not slots.get(ASKED_FOR):
+        remaining -= held_back(remaining, now, asked_used_today)
+    return max(1, min(MAX_QUERIES_PER_RUN, remaining))
+
+
+async def no_asked_for(connection, now):
+    """Asked-for list: products a seller scanned or opened today.
+
+    The interface a later package fills. It returns ``(rows, used_today)``:
+    reference rows with the ``KEYS`` columns in the order they should be
+    asked about, and how many of today's calls asked-for cards have already
+    used (that much of the hold-back is spent). Today the list is empty.
+    """
+    return [], 0
+
+
+def run_summary(report, targets, held, slots=None):
     stats = report.get("stats") or {}
     return {"status": report.get("status"), "stop_reason": report.get("stop_reason"),
             "run_id": report.get("run_id"), "targets": targets, "stock_targets": held,
+            "slots": {name: count for name, count in (slots or {}).items() if count},
             "requests": report.get("session_requests"),
             "searched": stats.get("collected"), "priced": stats.get("matched"),
-            "written": stats.get("written"), "rejections": report.get("rejections")}
+            "written": stats.get("written"), "by_line": report.get("by_line") or {},
+            "rejections": report.get("rejections")}
 
 
 LOGGED_ASPECTS = ("set", "language", "card number", "finish", "card condition", "features", "rarity")
@@ -281,7 +357,20 @@ async def catalogue_pool(connection, now):
     return rows
 
 
-async def choose_targets(connection, now):
+async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALLS_PER_SLOT,
+                         asked_for=no_asked_for):
+    """This run's cards: ``(targets, stock target count, plan)``.
+
+    ``plan`` holds the slots each claim was given and the run's call limit.
+    """
+    budget = MAX_DAILY - DAILY_HEADROOM
+    asked_rows, asked_used = await asked_for(connection, now)
+    # With every claim full, would this run get any slot at all? If not (the
+    # calls outside the hold-back are spent), skip the selection reads.
+    everything = {claim.name: SLOTS_PER_RUN for claim in CLAIMS if asked_rows or claim.name != ASKED_FOR}
+    if not any(slots_for_run(everything, used_today, now, budget, asked_used_today=asked_used,
+                             calls_per_slot=per_slot).values()):
+        return [], 0, {}
     # Background selection only: its reads may take longer than a request.
     await connection.execute(SELECTION_TIMEOUT_SQL)
     stock = await connection.fetch(STOCK_SQL, timeout=SELECTION_TIMEOUT_SECONDS)
@@ -293,17 +382,21 @@ async def choose_targets(connection, now):
         stock = [row for row in stock if _key(row) not in cheap]
     guide = await catalogue_pool(connection, now)
     busy = await connection.fetch(BUSY_SQL, now - ATTEMPT_MEMORY, timeout=SELECTION_TIMEOUT_SECONDS)
-    candidates, held = candidate_keys(stock, guide, busy)
+    candidates, held = candidate_keys(stock, guide, busy, asked_rows=asked_rows)
     if not candidates:
-        return [], 0
+        return [], 0, {}
     wanted = [dict(zip(KEYS, key)) for key in candidates]
     valid = await connection.fetch(VALID_SQL, json.dumps(wanted), LANGUAGES, timeout=SELECTION_TIMEOUT_SECONDS)
-    targets = target_keys(valid, held)
-    return targets, sum(1 for key in targets if tuple(key) in held)
+    queues = claim_queues(valid, held, [_key(row) for row in asked_rows])
+    slots = slots_for_run({name: len(queue) for name, queue in queues.items()}, used_today, now, budget,
+                          asked_used_today=asked_used, calls_per_slot=per_slot)
+    targets = target_keys(queues, slots)
+    plan = {"slots": slots, "max_queries": run_call_limit(slots, used_today, now, asked_used)}
+    return targets, sum(1 for key in targets if tuple(key) in held), plan
 
 
 async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
-                                collect=backfill_reference_asking):
+                                collect=backfill_reference_asking, asked_for=no_asked_for):
     """Ask eBay about the next priority cards. Returns a summary or None."""
     if not schedule_enabled(settings):
         return None
@@ -313,7 +406,10 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
         state = await connection.fetchrow(STATE_SQL, actor)
         if not schedule_due(state["last_started"], now, state["used_today"]):
             return None
-        targets, held = await choose_targets(connection, now)
+        used_today = state["used_today"]
+        targets, held, plan = await choose_targets(
+            connection, now, used_today=used_today, asked_for=asked_for,
+            per_slot=calls_per_slot(state.get("paced_requests"), state.get("paced_targets")))
     if not targets:
         return None
     if client is None:
@@ -323,7 +419,7 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
             buyer_country="GB", buyer_postal_code=settings.ebay_origin_postcode)
     try:
         report = await asyncio.wait_for(collect(
-            pool, actor, client, run=True, apply=True, max_queries=MAX_QUERIES_PER_RUN,
+            pool, actor, client, run=True, apply=True, max_queries=plan["max_queries"],
             include_priced=True, reference_keys=targets,
             postcode=settings.ebay_origin_postcode, observe=log_listing_outcomes),
             timeout=RUN_TIMEOUT_SECONDS)
@@ -334,6 +430,6 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
         log.error("EBAY_ASKING_SCHEDULE_STOPPED %s", getattr(exc, "code", type(exc).__name__))
         return {"status": "STOPPED", "stop_reason": getattr(exc, "code", type(exc).__name__),
                 "targets": len(targets), "stock_targets": held}
-    summary = run_summary(report, len(targets), held)
+    summary = run_summary(report, len(targets), held, plan["slots"])
     log.warning("EBAY_ASKING_SCHEDULE %s", json.dumps(summary, sort_keys=True, default=str))
     return summary
