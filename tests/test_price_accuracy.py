@@ -5,6 +5,7 @@ used here are exactly what the report's SQL returns.
 """
 import json
 import random
+import subprocess
 from datetime import timedelta
 from pathlib import Path
 
@@ -15,7 +16,8 @@ from app import price_accuracy as pa
 from app.price_accuracy_markdown import (
     PRODUCTION_WARNING, SAMPLE_COLUMNS, parse_sample, render_markdown)
 from app.price_accuracy_reader import STATEMENTS
-from scripts.price_accuracy_report import write_report
+from scripts import price_accuracy_report as report_script
+from scripts.price_accuracy_report import UnsafeOutputDir, check_out_path, write_report
 
 NOW = fixture.EXAMPLE_NOW
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,9 +136,11 @@ def test_a_price_saved_for_another_identity_is_counted_and_never_used():
 
 # ---------------------------------------------------------- shared products
 
-def test_parallel_promo_vintage_and_other_language_on_a_base_product_are_flagged():
+def test_parallel_promo_and_vintage_on_a_base_product_are_flagged_as_different_printings():
     shared = pa.shared_products(facts())
     worst = {item["cardmarket_product_id"]: item for item in shared["worst"]}
+    assert set(worst) == {"660001", "880001", "273699", "500003"}
+    assert {item["kind"] for item in shared["worst"]} == {pa.DIFFERENT_PRINTING}
     parallel = worst["660001"]
     assert parallel["same_price_field"] and parallel["cards"] == 2
     assert parallel["differs_by"] == ["card_number", "finish"]
@@ -145,25 +149,67 @@ def test_parallel_promo_vintage_and_other_language_on_a_base_product_are_flagged
     promo = worst["880001"]
     assert promo["same_price_field"] and "Son Goku (Judge Promo)" in [c["name"] for c in promo["examples"]]
     assert worst["273699"]["differs_by"] == ["rarity"]          # the 1st Edition on the unlimited product
-    assert worst["660120"]["differs_by"] == ["language"]        # the Japanese card on the English product
     games = {game["system_code"]: game for game in shared["by_game"]}
     assert games["ONE_PIECE_CARD_GAME"] == {
-        "system_code": "ONE_PIECE_CARD_GAME", "shared_products": 2, "shared_products_current": 2,
-        "same_price_field_products": 2, "cards_affected": 4,
-        "cards_affected_by_language": {"English": 3, "Japanese": 1}}
-    assert games["POKEMON_TCG"]["shared_products"] == 1 and games["DRAGON_BALL_SUPER_MASTERS"]["cards_affected"] == 2
+        "system_code": "ONE_PIECE_CARD_GAME", "shared_products": 2, "different_printing_products": 1,
+        "different_printing_current": 1, "language_only_products": 1, "finish_fields_products": 0,
+        "cards_affected": 2, "cards_affected_by_language": {"English": 2}}
+    assert games["POKEMON_TCG"]["different_printing_products"] == 1
+    assert games["DRAGON_BALL_SUPER_MASTERS"]["cards_affected"] == 2
 
 
-def test_two_finishes_of_one_product_are_counted_apart_from_the_same_figure():
+def _japanese_shanks(**changes):
+    """The fixture rows with the Japanese Shanks changed, its guide saved for the new identity."""
+    rows = fixture.reader_rows(NOW)
+    row = next(r for r in rows if r["provider_id"] == "OP01-120" and r["language"] == "Japanese")
+    row.update(changes)
+    row["p_quotes"] = [dict(row["p_quotes"][0], reference_identity={key: row[key] for key in pa.IDENTITY_KEYS})]
+    assert fact("OP01-120", language="Japanese", rows=rows)["guide"]["applies"]
+    return rows
+
+
+def test_one_printing_in_two_languages_on_one_guide_is_expected_not_a_problem():
     shared = pa.shared_products(facts())
+    assert [item["cardmarket_product_id"] for item in shared["language_only"]] == ["660120"]
+    item = shared["language_only"][0]
+    assert item["kind"] == pa.LANGUAGE_ONLY and item["differs_by"] == ["language"]
+    report = pa.build_report(facts(), fixture.coverage(NOW), now=NOW)
+    assert report["headline"]["cardmarket_products_on_different_printings"] == 4
+    assert report["headline"]["cards_on_a_wrongly_shared_cardmarket_product"] == 8
+    # A translated name or set name on the Japanese row is still one printing.
+    rows = _japanese_shanks(name="シャンクス", set_name="ロマンスドーン [OP-01]")
+    assert [i["cardmarket_product_id"] for i in pa.shared_products(facts(rows))["language_only"]] == ["660120"]
+
+
+@pytest.mark.parametrize("change", [{"rarity": "SP"}, {"finish": "Parallel"}, {"card_number": "OP01-120_p1"}])
+def test_another_printing_in_another_language_on_the_guide_is_a_problem(change):
+    rows = _japanese_shanks(**change)
+    shared = pa.shared_products(facts(rows))
+    assert "660120" in {item["cardmarket_product_id"] for item in shared["worst"]}
+    assert not shared["language_only"]
+
+
+def test_two_rows_of_one_language_on_one_figure_are_a_problem_even_when_nothing_tells_them_apart():
+    a = {"language": "English", "card_number": "1", "finish": "Normal", "rarity": "C"}
+    assert pa.sharing_kind({"trend": [a, dict(a)]}) == pa.DIFFERENT_PRINTING
+    assert pa.sharing_kind({"trend": [a, dict(a, language="Japanese")]}) == pa.LANGUAGE_ONLY
+    assert pa.sharing_kind({"trend": [a], "trend-foil": [dict(a, finish="Foil")]}) == pa.FINISH_FIELDS
+    # One wrong pair among expected ones makes the product a problem.
+    assert pa.sharing_kind({"trend": [a, dict(a, language="Japanese"), dict(a, finish="Parallel")]}) \
+        == pa.DIFFERENT_PRINTING
+
+
+def test_normal_and_foil_fields_of_one_product_stay_out_of_the_headline():
+    shared = pa.shared_products(facts())
+    assert [item["cardmarket_product_id"] for item in shared["finish_fields"]] == ["500001"]
+    assert shared["finish_fields"][0]["same_price_field"] is False     # Magic nonfoil and foil
     worst = {item["cardmarket_product_id"]: item for item in shared["worst"]}
-    assert worst["500001"]["same_price_field"] is False     # Magic nonfoil and foil: trend and trend-foil
-    assert worst["500003"]["same_price_field"] is True      # two cards on the same trend figure
+    assert worst["500003"]["same_price_field"] is True                 # two cards on the same trend figure
     magic = next(game for game in shared["by_game"] if game["system_code"] == "MAGIC_THE_GATHERING")
-    assert (magic["shared_products"], magic["same_price_field_products"], magic["cards_affected"]) == (2, 1, 4)
-    # Same-figure sharing is listed before finish sharing, most cards and highest value first.
-    assert [item["same_price_field"] for item in shared["worst"]] == [True] * 5 + [False]
-    assert shared["worst"][0]["cardmarket_product_id"] == "660120"
+    assert (magic["shared_products"], magic["different_printing_products"], magic["finish_fields_products"],
+            magic["cards_affected"]) == (2, 1, 1, 2)
+    # Most cards and highest value first.
+    assert shared["worst"][0]["cardmarket_product_id"] == "273699"
 
 
 def test_a_product_on_one_card_or_from_another_marketplace_is_not_shared():
@@ -188,7 +234,7 @@ def test_an_expired_shared_price_is_still_listed_but_not_as_current():
     rows = changed("base1-4-1st", p_updated=old, p_checked=old, p_expires=old + timedelta(days=2))
     shared = pa.shared_products(facts(rows))
     pokemon = next(game for game in shared["by_game"] if game["system_code"] == "POKEMON_TCG")
-    assert (pokemon["shared_products"], pokemon["shared_products_current"]) == (1, 0)
+    assert (pokemon["different_printing_products"], pokemon["different_printing_current"]) == (1, 0)
     item = next(i for i in shared["worst"] if i["cardmarket_product_id"] == "273699")
     assert [card["current"] for card in item["examples"]] == [True, False]
 
@@ -257,6 +303,28 @@ def test_ebay_against_cardmarket_shares_and_largest_disagreements():
     assert report["headline"]["ebay_and_cardmarket_both"] == 5
     assert report["headline"]["ebay_within_25_percent_of_cardmarket"] == 60.0
     assert report["headline"]["ebay_within_50_percent_of_cardmarket"] == 80.0
+
+
+def test_a_non_english_card_against_an_all_language_guide_is_flagged_and_kept_out_of_the_shares():
+    every = facts()
+    english = pa.ebay_vs_cardmarket(every, NOW)
+    assert all(line["like_for_like"] for line in english["by_line"])
+    assert all(row["like_for_like"] for row in english["largest_disagreements"])
+    # Pikachu (433% apart) as a Japanese row: listed and flagged, not in the headline shares.
+    pikachu = next(f for f in every if f["key"].endswith("|base1-58"))
+    pikachu["language"] = "Japanese"
+    result = pa.ebay_vs_cardmarket(every, NOW)
+    japanese = next(l for l in result["by_line"] if l["language"] == "Japanese")
+    assert (japanese["like_for_like"], japanese["both"]) == (False, 1)
+    row = next(r for r in result["largest_disagreements"] if r["name"] == "Pikachu")
+    assert row["like_for_like"] is False and row["language"] == "Japanese"
+    report = pa.build_report(every, fixture.coverage(NOW), now=NOW)
+    head = report["headline"]
+    assert head["ebay_and_cardmarket_both"] == 5
+    assert head["ebay_and_cardmarket_both_other_language_on_all_language_guide"] == 1
+    assert (head["ebay_within_25_percent_of_cardmarket"], head["ebay_within_50_percent_of_cardmarket"]) == (75.0, 100.0)
+    text = render_markdown(report)
+    assert "no: all-language guide" in text and "(not in the shares)" in text
 
 
 def test_comparison_needs_both_prices_current_and_ranks_cheaper_ebay_too():
@@ -481,8 +549,69 @@ def test_report_files_are_named_by_date_and_warn_before_a_public_commit(tmp_path
         assert heading in text
     assert " | ".join(SAMPLE_COLUMNS) in text
     # A real report is kept out of the public repository; the example is not ignored.
-    rules = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-    assert "docs/PRICE_ACCURACY_2*" in rules and not any(rule.startswith("docs/PRICE_ACCURACY_E") for rule in rules)
+    rules = [rule for rule in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+             if not rule.startswith("#")]
+    assert {"PRICE_ACCURACY_2*", "price-accuracy-reports/"} <= set(rules)
+    assert not any("PRICE_ACCURACY_E" in rule for rule in rules)
+
+
+def _git_repo(folder):
+    subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    (folder / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    return folder
+
+
+def test_a_live_report_is_refused_inside_a_git_work_tree_unless_ignored(tmp_path):
+    repo = _git_repo(tmp_path / "repo")
+    report = pa.build_report(facts(), fixture.coverage(NOW), now=NOW)
+    for folder in (repo, repo / "docs", repo / "docs" / "new"):
+        with pytest.raises(UnsafeOutputDir):
+            write_report(report, folder)
+    assert not (repo / "docs").exists()                     # refused before any folder or file is made
+    markdown, summary = write_report(report, repo / "ignored" / "reports")
+    assert markdown.exists() and summary.exists()
+    outside = tmp_path / "outside"
+    assert all(path.exists() for path in write_report(report, outside))
+    # This repository: docs/ is refused for any name git would commit, never for an ignored one.
+    with pytest.raises(UnsafeOutputDir):
+        check_out_path(ROOT / "docs" / "PRICE_ACCURACY_EXAMPLE.md")
+    check_out_path(ROOT / "docs" / "PRICE_ACCURACY_20261202.md")
+    check_out_path(ROOT / "price-accuracy-reports" / "report.md")
+    # The made-up fixture example is the one report that may be written to a tracked path.
+    write_report(fixture.fixture_report(), repo / "docs", "PRICE_ACCURACY_EXAMPLE")
+
+
+def test_a_git_that_cannot_answer_fails_closed(tmp_path, monkeypatch):
+    repo = _git_repo(tmp_path / "repo")
+
+    def broken(*args, **kwargs):
+        raise OSError("no git")
+    monkeypatch.setattr(report_script.subprocess, "run", broken)
+    with pytest.raises(UnsafeOutputDir):
+        check_out_path(repo / "ignored" / "x.md")
+    check_out_path(tmp_path / "outside" / "x.md")           # outside a work tree git is not asked
+
+
+def test_the_command_needs_an_output_folder_and_checks_it_before_reading(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("TCG_DATABASE_URL", "postgresql://never-used.invalid/db")
+    monkeypatch.delenv("PRICE_ACCURACY_OUT_DIR", raising=False)
+
+    reads = []
+
+    def no_database(*args, **kwargs):
+        reads.append(args)
+        raise RuntimeError("stands in for the database read")
+    monkeypatch.setattr(report_script, "build", no_database)
+    assert report_script.main([]) == 2
+    assert "--out-dir or PRICE_ACCURACY_OUT_DIR is required" in capsys.readouterr().err
+    repo = _git_repo(tmp_path / "repo")
+    assert report_script.main(["--out-dir", str(repo / "docs")]) == 2
+    assert "not git-ignored" in capsys.readouterr().err
+    monkeypatch.setenv("PRICE_ACCURACY_OUT_DIR", str(repo))
+    assert report_script.main([]) == 2 and reads == [] and not (repo / "docs").exists()
+    # A folder outside the repository passes the check and only then reads.
+    monkeypatch.setenv("PRICE_ACCURACY_OUT_DIR", str(tmp_path / "reports"))
+    assert report_script.main([]) == 1 and len(reads) == 1
 
 
 def test_json_holds_the_headline_numbers_and_no_card():
@@ -495,9 +624,10 @@ def test_json_holds_the_headline_numbers_and_no_card():
         "reference_cards_read": 24, "storage_file_guides_read": 6, "coverage_status": "MEASURED",
         "coverage_total": 32, "coverage_priced": 23, "coverage_priced_at_100_minor_or_more": 18,
         "current_asking_averages": 6, "expired_prices": 3, "prices_saved_for_a_changed_identity": 2,
-        "shared_cardmarket_products": 6, "shared_cardmarket_products_same_price_field": 5,
-        "cards_on_a_shared_cardmarket_product": 12, "set_mismatch_cards": 2, "set_mismatch_cards_priced": 1,
-        "ebay_and_cardmarket_both": 5, "ebay_within_25_percent_of_cardmarket": 60.0,
+        "cardmarket_products_on_different_printings": 4,
+        "cards_on_a_wrongly_shared_cardmarket_product": 8, "set_mismatch_cards": 2, "set_mismatch_cards_priced": 1,
+        "ebay_and_cardmarket_both": 5, "ebay_and_cardmarket_both_other_language_on_all_language_guide": 0,
+        "ebay_within_25_percent_of_cardmarket": 60.0,
         "ebay_within_50_percent_of_cardmarket": 80.0}
     assert summary["prices_changed"] == 0 and summary["store_price_updates"] == 0
     assert summary["hand_check_sample_rows"] == 22

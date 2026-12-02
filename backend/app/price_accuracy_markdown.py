@@ -41,6 +41,10 @@ def _card(row):
             " / ".join(str(v) for v in (row.get("finish"), row.get("rarity")) if v)]
 
 
+def _like(row):
+    return "yes" if row["like_for_like"] else "no: all-language guide"
+
+
 def _day(text):
     return text[:10] if text else "none"
 
@@ -67,14 +71,16 @@ def render_markdown(report):
         ["Current UK eBay asking averages", count(head["current_asking_averages"])],
         ["Expired stored prices", count(head["expired_prices"])],
         ["Prices saved for an identity the card no longer has", count(head["prices_saved_for_a_changed_identity"])],
-        ["Cardmarket products priced onto more than one card", count(head["shared_cardmarket_products"])],
-        ["of which the very same price figure", count(head["shared_cardmarket_products_same_price_field"])],
-        ["Cards on a shared Cardmarket product", count(head["cards_on_a_shared_cardmarket_product"])],
+        ["Cardmarket products priced onto different printings",
+         count(head["cardmarket_products_on_different_printings"])],
+        ["Cards on a wrongly shared Cardmarket product", count(head["cards_on_a_wrongly_shared_cardmarket_product"])],
         ["Cards whose number prefix is not their set code",
          f"{count(head['set_mismatch_cards'])} ({count(head['set_mismatch_cards_priced'])} priced)"],
         ["Cards with both an eBay average and a Cardmarket guide", count(head["ebay_and_cardmarket_both"])],
-        ["eBay within ±25% of Cardmarket", percent(head["ebay_within_25_percent_of_cardmarket"])],
-        ["eBay within ±50% of Cardmarket", percent(head["ebay_within_50_percent_of_cardmarket"])],
+        ["of which a non-English card against an all-language guide (not in the shares)",
+         count(head["ebay_and_cardmarket_both_other_language_on_all_language_guide"])],
+        ["eBay within ±25% of Cardmarket (English cards)", percent(head["ebay_within_25_percent_of_cardmarket"])],
+        ["eBay within ±50% of Cardmarket (English cards)", percent(head["ebay_within_50_percent_of_cardmarket"])],
     ])
 
     coverage = report["coverage"]
@@ -104,25 +110,37 @@ def render_markdown(report):
 
     shared = report["shared_products"]
     out += ["## 3. Shared Cardmarket products", "",
-            "One Cardmarket product id whose price is stored on more than one card. \"Same figure\" means "
-            "two cards take the identical Cardmarket price field: at most one of them can be right. Different "
-            "fields of one product (normal and foil) are how Cardmarket prices finishes.", ""]
-    out += table(["Game", "Shared products", "of which current on 2+ cards", "Same figure", "Cards affected",
-                  "Cards by language"],
-                 [[game["system_code"], count(game["shared_products"]), count(game["shared_products_current"]),
-                   count(game["same_price_field_products"]), count(game["cards_affected"]),
+            "One Cardmarket product id whose price is stored on more than one card, in three kinds. "
+            "**Different printings** (the problem): two cards take the very same price figure but are not one "
+            "printing in two languages, such as a parallel, promo, 1st Edition or alt art on the base card's "
+            "product, or two rows that tell nothing apart. **Languages only** (expected): one printing in "
+            "several languages on one figure; Cardmarket's guide covers all languages. **Finish fields** "
+            "(expected): each card reads its own field of the product (normal and foil). Only different "
+            "printings are counted as cards affected.", ""]
+    out += table(["Game", "Shared products", "Different printings", "of which current on 2+ cards",
+                  "Languages only", "Finish fields", "Cards affected", "Cards affected by language"],
+                 [[game["system_code"], count(game["shared_products"]), count(game["different_printing_products"]),
+                   count(game["different_printing_current"]), count(game["language_only_products"]),
+                   count(game["finish_fields_products"]), count(game["cards_affected"]),
                    ", ".join(f"{language} {number:,}" for language, number
                              in game["cards_affected_by_language"].items())] for game in shared["by_game"]])
-    out += ["### Worst examples", ""]
-    rows = []
-    for item in shared["worst"]:
-        cards = "; ".join(" · ".join(str(v) for v in (
-            card["language"], card["name"], card["card_number"], card["finish"], card["rarity"],
-            card["price_field"], money(card["value_minor"])) if v) for card in item["examples"])
-        rows.append([item["system_code"], item["cardmarket_product_id"], item["cards"],
-                     "yes" if item["same_price_field"] else "no", ", ".join(item["differs_by"]) or "nothing stored",
-                     cards])
-    out += table(["Game", "Cardmarket product", "Cards", "Same figure", "Cards differ by", "Cards"], rows)
+
+    def shared_rows(items):
+        rows = []
+        for item in items:
+            cards = "; ".join(" · ".join(str(v) for v in (
+                card["language"], card["name"], card["card_number"], card["finish"], card["rarity"],
+                card["price_field"], money(card["value_minor"])) if v) for card in item["examples"])
+            rows.append([item["system_code"], item["cardmarket_product_id"], item["cards"],
+                         ", ".join(item["differs_by"]) or "nothing stored", cards])
+        return rows
+    columns = ["Game", "Cardmarket product", "Cards", "Cards differ by", "Cards"]
+    out += ["### Different printings on one product (to fix)", ""]
+    out += table(columns, shared_rows(shared["worst"]))
+    out += ["### One printing in several languages (expected)", ""]
+    out += table(columns, shared_rows(shared["language_only"]))
+    out += ["### Normal and foil fields of one product (expected)", ""]
+    out += table(columns, shared_rows(shared["finish_fields"]))
 
     mismatch = report["set_mismatch"]
     out += ["## 4. Set mismatch", "",
@@ -144,17 +162,19 @@ def render_markdown(report):
     out += ["## 5. eBay against Cardmarket", "",
             "Cards with a current UK asking average and a current Cardmarket guide. The asking average includes "
             "postage and Cardmarket does not. \"Held\": the app's own check (more than double and more than £3 "
-            "apart) keeps the Cardmarket guide as the shown value.", ""]
-    out += table(["Game", "Language", "Both", "Within ±25%", "Within ±50%", "Held by the app"],
-                 [[line["system_code"], line["language"], count(line["both"]),
+            "apart) keeps the Cardmarket guide as the shown value. \"Like for like\": no for a non-English "
+            "card, whose language-specific eBay average is set against Cardmarket's all-language guide; "
+            "those lines are shown but left out of the headline shares.", ""]
+    out += table(["Game", "Language", "Like for like", "Both", "Within ±25%", "Within ±50%", "Held by the app"],
+                 [[line["system_code"], line["language"], _like(line), count(line["both"]),
                    f"{count(line['within_25'])} ({percent(line['share_within_25'])})",
                    f"{count(line['within_50'])} ({percent(line['share_within_50'])})",
                    count(line["held_by_app_check"])] for line in compare["by_line"]])
     out += ["### Largest disagreements", ""]
-    out += table(["Game", "Language", "Card", "Set", "Number", "Finish / rarity", "eBay average", "Sellers",
-                  "Cardmarket", "Difference", "Held"],
-                 [[row["system_code"], row["language"], *_card(row), money(row["ebay_minor"]), row["sellers"],
-                   money(row["cardmarket_minor"]), f"{row['difference_percent']:+.1f}%",
+    out += table(["Game", "Language", "Like for like", "Card", "Set", "Number", "Finish / rarity", "eBay average",
+                  "Sellers", "Cardmarket", "Difference", "Held"],
+                 [[row["system_code"], row["language"], _like(row), *_card(row), money(row["ebay_minor"]),
+                   row["sellers"], money(row["cardmarket_minor"]), f"{row['difference_percent']:+.1f}%",
                    "yes" if row["held_by_app_check"] else "no"] for row in compare["largest_disagreements"]])
 
     out += ["## 6. Highest prices to check", "",

@@ -108,6 +108,7 @@
       "both": 2,
       "held_by_app_check": 0,
       "language": "English",
+      "like_for_like": true,
       "share_within_25": 50.0,
       "share_within_50": 100.0,
       "system_code": "ONE_PIECE_CARD_GAME",
@@ -118,6 +119,7 @@
       "both": 3,
       "held_by_app_check": 1,
       "language": "English",
+      "like_for_like": true,
       "share_within_25": 66.7,
       "share_within_50": 66.7,
       "system_code": "POKEMON_TCG",
@@ -221,13 +223,15 @@
   "generated_at": "2026-12-02T09:00:00+00:00",
   "hand_check_sample_rows": 22,
   "headline": {
-    "cards_on_a_shared_cardmarket_product": 12,
+    "cardmarket_products_on_different_printings": 4,
+    "cards_on_a_wrongly_shared_cardmarket_product": 8,
     "coverage_priced": 23,
     "coverage_priced_at_100_minor_or_more": 18,
     "coverage_status": "MEASURED",
     "coverage_total": 32,
     "current_asking_averages": 6,
     "ebay_and_cardmarket_both": 5,
+    "ebay_and_cardmarket_both_other_language_on_all_language_guide": 0,
     "ebay_within_25_percent_of_cardmarket": 60.0,
     "ebay_within_50_percent_of_cardmarket": 80.0,
     "expired_prices": 3,
@@ -235,8 +239,6 @@
     "reference_cards_read": 24,
     "set_mismatch_cards": 2,
     "set_mismatch_cards_priced": 1,
-    "shared_cardmarket_products": 6,
-    "shared_cardmarket_products_same_price_field": 5,
     "storage_file_guides_read": 6
   },
   "prices_changed": 0,
@@ -290,30 +292,35 @@
       "cards_affected_by_language": {
         "English": 2
       },
-      "same_price_field_products": 1,
+      "different_printing_current": 1,
+      "different_printing_products": 1,
+      "finish_fields_products": 0,
+      "language_only_products": 0,
       "shared_products": 1,
-      "shared_products_current": 1,
       "system_code": "DRAGON_BALL_SUPER_MASTERS"
     },
     {
-      "cards_affected": 4,
+      "cards_affected": 2,
       "cards_affected_by_language": {
-        "All languages": 4
+        "All languages": 2
       },
-      "same_price_field_products": 1,
+      "different_printing_current": 1,
+      "different_printing_products": 1,
+      "finish_fields_products": 1,
+      "language_only_products": 0,
       "shared_products": 2,
-      "shared_products_current": 2,
       "system_code": "MAGIC_THE_GATHERING"
     },
     {
-      "cards_affected": 4,
+      "cards_affected": 2,
       "cards_affected_by_language": {
-        "English": 3,
-        "Japanese": 1
+        "English": 2
       },
-      "same_price_field_products": 2,
+      "different_printing_current": 1,
+      "different_printing_products": 1,
+      "finish_fields_products": 0,
+      "language_only_products": 1,
       "shared_products": 2,
-      "shared_products_current": 2,
       "system_code": "ONE_PIECE_CARD_GAME"
     },
     {
@@ -321,9 +328,11 @@
       "cards_affected_by_language": {
         "English": 2
       },
-      "same_price_field_products": 1,
+      "different_printing_current": 1,
+      "different_printing_products": 1,
+      "finish_fields_products": 0,
+      "language_only_products": 0,
       "shared_products": 1,
-      "shared_products_current": 1,
       "system_code": "POKEMON_TCG"
     }
   ],

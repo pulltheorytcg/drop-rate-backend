@@ -328,12 +328,46 @@ def freshness(facts, now):
         for (system, language), line in sorted(lines.items())]
 
 
-def shared_products(facts, *, top=TOP):
-    """Cardmarket product ids priced onto more than one card.
+# Fields that name a printing. A Japanese row may carry a translated name or
+# set name, so those two never make a cross-language pair a different printing.
+PRINTING_KEYS = ("card_number", "finish", "rarity")
+DIFFERENT_PRINTING = "DIFFERENT_PRINTING"
+LANGUAGE_ONLY = "LANGUAGE_ONLY"
+FINISH_FIELDS = "FINISH_FIELDS"
 
-    ``same_price_field`` is the plain error case: two cards take the very same
-    Cardmarket figure. Different fields of one product (normal and foil) are
-    counted apart because that is how Cardmarket prices finishes.
+
+def _same_printing_other_language(a, b):
+    """Two rows of one printing in two languages: one all-language guide fits both."""
+    return a["language"] != b["language"] and all(a[key] == b[key] for key in PRINTING_KEYS)
+
+
+def sharing_kind(cards_by_field):
+    """Why one Cardmarket product is stored on several cards.
+
+    - ``DIFFERENT_PRINTING`` (the problem): two cards take the very same price
+      figure and are not one printing in two languages: a parallel, promo,
+      1st Edition or alt art on the base card's product, or two rows of one
+      language with nothing told apart.
+    - ``LANGUAGE_ONLY``: the same figure on one printing in several languages.
+      Cardmarket's guide covers all languages (owner decision), so this is expected.
+    - ``FINISH_FIELDS``: every card reads its own field of the product (normal
+      and foil). That is how Cardmarket prices finishes.
+    """
+    kind = FINISH_FIELDS
+    for cards in cards_by_field.values():
+        for i, a in enumerate(cards):
+            for b in cards[i + 1:]:
+                if not _same_printing_other_language(a, b):
+                    return DIFFERENT_PRINTING
+                kind = LANGUAGE_ONLY
+    return kind
+
+
+def shared_products(facts, *, top=TOP):
+    """Cardmarket product ids priced onto more than one card, by ``sharing_kind``.
+
+    Only ``DIFFERENT_PRINTING`` products are counted as affected cards (and in
+    the headline); the expected kinds are counted and listed apart.
     """
     products = defaultdict(list)
     for fact in facts:
@@ -341,8 +375,8 @@ def shared_products(facts, *, top=TOP):
             continue
         for product, field, fresh in fact["products"]:
             products[(fact["system_code"], product)].append((fact, field, fresh))
-    games = defaultdict(lambda: {"shared_products": 0, "shared_products_current": 0,
-                                 "same_price_field_products": 0, "cards_affected": set(),
+    games = defaultdict(lambda: {"shared_products": 0, DIFFERENT_PRINTING: 0, "different_printing_current": 0,
+                                 LANGUAGE_ONLY: 0, FINISH_FIELDS: 0, "cards_affected": set(),
                                  "cards_by_language": defaultdict(set)})
     examples = []
     for (system, product), uses in products.items():
@@ -351,14 +385,17 @@ def shared_products(facts, *, top=TOP):
             continue
         game = games[system]
         game["shared_products"] += 1
-        game["shared_products_current"] += len({f["key"] for f, _, fresh in uses if fresh}) >= 2
-        by_field = defaultdict(set)
+        by_field = defaultdict(dict)
         for fact, field, _ in uses:
-            by_field[field].add(fact["key"])
-            game["cards_affected"].add(fact["key"])
-            game["cards_by_language"][fact["language"]].add(fact["key"])
-        same_field = any(len(cards) >= 2 for cards in by_field.values())
-        game["same_price_field_products"] += same_field
+            by_field[field][fact["key"]] = _label(fact) | {"language": fact["language"]}
+        kind = sharing_kind({field: list(cards.values()) for field, cards in by_field.items()})
+        same_field = kind != FINISH_FIELDS
+        game[kind] += 1
+        if kind == DIFFERENT_PRINTING:
+            game["different_printing_current"] += len({f["key"] for f, _, fresh in uses if fresh}) >= 2
+            for fact, _, _ in uses:
+                game["cards_affected"].add(fact["key"])
+                game["cards_by_language"][fact["language"]].add(fact["key"])
         seen, cards = set(), []
         for fact, field, fresh in sorted(uses, key=lambda use: (use[0]["key"], use[1])):
             if fact["key"] in seen:
@@ -369,19 +406,22 @@ def shared_products(facts, *, top=TOP):
         differs = sorted(key for key in ("language", "name", "set_name", "card_number", "finish", "rarity")
                          if len({card[key] for card in cards}) > 1)
         examples.append({"system_code": system, "cardmarket_product_id": product, "cards": len(keys),
-                         "same_price_field": same_field, "differs_by": differs,
+                         "kind": kind, "same_price_field": same_field, "differs_by": differs,
                          "highest_value_minor": max((c["value_minor"] or 0) for c in cards),
                          "examples": cards[:EXAMPLE_CARDS]})
-    examples.sort(key=lambda e: (not e["same_price_field"], -e["cards"], -e["highest_value_minor"],
-                                 e["system_code"], e["cardmarket_product_id"]))
+    examples.sort(key=lambda e: (-e["cards"], -e["highest_value_minor"], e["system_code"], e["cardmarket_product_id"]))
     return {"by_game": [{"system_code": system, "shared_products": game["shared_products"],
-                         "shared_products_current": game["shared_products_current"],
-                         "same_price_field_products": game["same_price_field_products"],
+                         "different_printing_products": game[DIFFERENT_PRINTING],
+                         "different_printing_current": game["different_printing_current"],
+                         "language_only_products": game[LANGUAGE_ONLY],
+                         "finish_fields_products": game[FINISH_FIELDS],
                          "cards_affected": len(game["cards_affected"]),
                          "cards_affected_by_language": {language: len(cards) for language, cards
                                                         in sorted(game["cards_by_language"].items())}}
                         for system, game in sorted(games.items())],
-            "worst": examples[:top]}
+            "worst": [e for e in examples if e["kind"] == DIFFERENT_PRINTING][:top],
+            "language_only": [e for e in examples if e["kind"] == LANGUAGE_ONLY][:top],
+            "finish_fields": [e for e in examples if e["kind"] == FINISH_FIELDS][:top]}
 
 
 def set_mismatch(facts, now, *, top=TOP):
@@ -418,6 +458,16 @@ def set_mismatch(facts, now, *, top=TOP):
             "worst": worst[:top]}
 
 
+def like_for_like(language):
+    """False when a non-English row's eBay average meets an all-language guide.
+
+    The Cardmarket guide stored on a card covers every language (owner
+    decision), so a Japanese row's UK asking average is compared with a price
+    that is mostly other-language copies: shown, but never in the headline share.
+    """
+    return language == "English"
+
+
 def ebay_vs_cardmarket(facts, now, *, top=TOP):
     """Cards with a current asking average and a current Cardmarket guide."""
     lines = defaultdict(lambda: {"both": 0, "within_25": 0, "within_50": 0, "held_by_app_check": 0})
@@ -438,13 +488,14 @@ def ebay_vs_cardmarket(facts, now, *, top=TOP):
                       "ebay_minor": ebay, "sellers": asking["sellers"], "cardmarket_minor": cardmarket,
                       "cardmarket_source": guide["source"],
                       "difference_percent": round((ebay - cardmarket) * 100 / cardmarket, 1),
-                      "held_by_app_check": held,
+                      "held_by_app_check": held, "like_for_like": like_for_like(fact["language"]),
                       "_rank": max(ebay, cardmarket) / min(ebay, cardmarket)})
     pairs.sort(key=lambda p: (-p["_rank"], -abs(p["ebay_minor"] - p["cardmarket_minor"]),
                               p["system_code"], p["reference"]))
     for pair in pairs:
         del pair["_rank"]
     return {"by_line": [{"system_code": system, "language": language, **line,
+                         "like_for_like": like_for_like(language),
                          "share_within_25": _share(line["within_25"], line["both"]),
                          "share_within_50": _share(line["within_50"], line["both"])}
                         for (system, language), line in sorted(lines.items())],
@@ -574,6 +625,7 @@ def build_report(facts, coverage, *, now, seed=DEFAULT_SEED, data_source="DATABA
     compare = ebay_vs_cardmarket(facts, now)
     fresh = freshness(facts, now)
     both = sum(line["both"] for line in compare["by_line"])
+    like = [line for line in compare["by_line"] if line["like_for_like"]]
     measured = [line for line in lines if line["priced"] is not None]
     headline = {
         "reference_cards_read": sum(fact["kind"] == "CARD" for fact in facts),
@@ -587,17 +639,21 @@ def build_report(facts, coverage, *, now, seed=DEFAULT_SEED, data_source="DATABA
         "current_asking_averages": sum(line["asking_current"] for line in fresh),
         "expired_prices": sum(line["expired"] for line in fresh),
         "prices_saved_for_a_changed_identity": sum(line["identity_changed"] for line in fresh),
-        "shared_cardmarket_products": sum(game["shared_products"] for game in shared["by_game"]),
-        "shared_cardmarket_products_same_price_field": sum(
-            game["same_price_field_products"] for game in shared["by_game"]),
-        "cards_on_a_shared_cardmarket_product": sum(game["cards_affected"] for game in shared["by_game"]),
+        # Only a product shared by different printings; one printing in several
+        # languages, or normal and foil fields, are expected and not counted here.
+        "cardmarket_products_on_different_printings": sum(
+            game["different_printing_products"] for game in shared["by_game"]),
+        "cards_on_a_wrongly_shared_cardmarket_product": sum(game["cards_affected"] for game in shared["by_game"]),
         "set_mismatch_cards": sum(line["mismatched"] for line in mismatch["by_line"]),
         "set_mismatch_cards_priced": sum(line["mismatched_priced"] for line in mismatch["by_line"]),
+        # The shares are like for like only: an English row against Cardmarket.
         "ebay_and_cardmarket_both": both,
+        "ebay_and_cardmarket_both_other_language_on_all_language_guide": sum(
+            line["both"] for line in compare["by_line"] if not line["like_for_like"]),
         "ebay_within_25_percent_of_cardmarket": _share(
-            sum(line["within_25"] for line in compare["by_line"]), both),
+            sum(line["within_25"] for line in like), sum(line["both"] for line in like)),
         "ebay_within_50_percent_of_cardmarket": _share(
-            sum(line["within_50"] for line in compare["by_line"]), both),
+            sum(line["within_50"] for line in like), sum(line["both"] for line in like)),
     }
     return {
         "schema_version": SCHEMA_VERSION, "generated_at": now.isoformat(), "data_source": data_source,

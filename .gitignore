@@ -15,4 +15,6 @@ node_modules/
 
 # A price accuracy report built from the live database holds production price
 # data; the repository is public. Only docs/PRICE_ACCURACY_EXAMPLE.* is committed.
-docs/PRICE_ACCURACY_2*
+# Second line of defence: the command already refuses a path git would commit.
+PRICE_ACCURACY_2*
+price-accuracy-reports/
