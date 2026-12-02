@@ -40,6 +40,8 @@ MAX_PART_BYTES = 4_000_000
 MAX_PARTS = 1024
 MAX_MANIFEST_BYTES = 1_000_000
 MAX_RESULT_ROWS = 100
+MAX_LOOKUP_ROWS = 50
+MAX_LOOKUP_NUMBERS = 6
 MAX_OWNED_KEYS = 10_000
 
 ROW_FIELDS = frozenset({
@@ -592,6 +594,66 @@ class Snapshot:
                                              [*params, limit, offset]).fetchall()
         return {"items": [_decode(row[0].encode("utf-8")) for row in found],
                 "total": total, "limit": limit, "offset": offset}
+
+    def lookup(self, *, numbers=(), set_id="", name="", limit=MAX_LOOKUP_ROWS, today=None) -> list[dict]:
+        """Exact printed identifiers only, for a scan: never a search.
+
+        Unlike search(), this never counts matches, never reads search_text and
+        never visits rows outside an index range. Every statement names the
+        index it must use (``indexed by``), so SQLite raises rather than fall
+        back to walking the whole partition. Rows come back at most ``limit``
+        (hard cap MAX_LOOKUP_ROWS), exact collector-number matches first.
+        Sibling finishes of one printing are adjacent in the result.
+        """
+        _require(type(numbers) in (list, tuple) and len(numbers) <= MAX_LOOKUP_NUMBERS,
+                 "Invalid or excessive lookup numbers")
+        wanted_numbers = []
+        for number in numbers:
+            folded = _text(number, "lookup card number", 128).casefold()
+            if folded not in wanted_numbers:
+                wanted_numbers.append(folded)
+        wanted_set = _text(set_id, "lookup set ID", 256, empty=True).casefold()
+        wanted_name = _text(name, "lookup name", 512, empty=True).casefold()
+        _require(bool(wanted_numbers) or bool(wanted_name), "A lookup needs a card number or an exact name")
+        _require(type(limit) is int and 1 <= limit <= MAX_LOOKUP_ROWS, "Invalid lookup limit")
+        released = "(r.release_date is null or r.release_date <= ?)"
+        day = _today(today)
+        statements = []
+        if wanted_numbers:
+            marks = ",".join("?" for _ in wanted_numbers)
+            if wanted_set:
+                statements.append((
+                    "select r.key, r.payload from records r indexed by records_number"
+                    f" where r.number_sort in ({marks}) and lower(r.set_id) = ? and {released}"
+                    " order by r.name_sort, r.key limit ?",
+                    [*wanted_numbers, wanted_set, day]))
+            statements.append((
+                "select r.key, r.payload from records r indexed by records_number"
+                f" where r.number_sort in ({marks}) and {released}"
+                " order by (r.name_sort = ?) desc, r.set_id, r.name_sort, r.key limit ?",
+                [*wanted_numbers, day, wanted_name]))
+        if wanted_name:
+            statements.append((
+                "select r.key, r.payload from records r indexed by records_name"
+                f" where r.name_sort = ? and {released}"
+                " order by (lower(r.set_id) = ?) desc, r.set_id, r.number_sort, r.key limit ?",
+                [wanted_name, day, wanted_set]))
+        found, seen = [], set()
+        with self._lock:
+            self._available()
+            for statement, params in statements:
+                remaining = limit - len(found)
+                if remaining <= 0:
+                    break
+                for key, payload in self._connection.execute(statement, [*params, remaining + len(seen)]):
+                    if key not in seen and len(found) < limit:
+                        seen.add(key)
+                        found.append(payload)
+                if found and wanted_set and wanted_numbers:
+                    # The printed set code and number named a printing. Other
+                    # sets' cards with that number or name are not alternatives.
+                    break
+        return [_decode(payload.encode("utf-8")) for payload in found]
 
     def finish_counts(self, *, today=None) -> dict:
         """Released records per finish (casefolded; '' when none). Read-only."""

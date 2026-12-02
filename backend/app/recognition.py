@@ -33,6 +33,16 @@ from .recognition_engine import (
     visual_work_short_circuit_reason,
 )
 from .recognition_pipeline import complete_visual_evidence
+from .recognition_games import MANUAL_ENTRY_GAMES
+from .recognition_r2_reference import (
+    NOT_AVAILABLE_REASON as STORAGE_NOT_AVAILABLE_REASON,
+    attach_catalogue_links,
+    attach_reference_visual_evidence,
+    not_available_notice as storage_not_available_notice,
+    profiles_writable as storage_profiles_writable,
+    r2_reference_candidates,
+    storage_reference_available,
+)
 from .recognition_images import (
     RecognitionImageError,
     decode_image_data_url,
@@ -79,7 +89,7 @@ from .book_research import public_result
 
 
 router = APIRouter(prefix="/api/v1/recognition", tags=["recognition"])
-ENGINE_VERSION = "v1.10.0"
+ENGINE_VERSION = "v1.11.0"
 TERMINAL_STATUSES = {"EXACT_CANDIDATE", "NEEDS_REVIEW", "NO_MATCH", "FAILED"}
 
 logger = logging.getLogger(__name__)
@@ -174,6 +184,10 @@ class RecognitionProviderReferenceIndexRebuildRequest(BaseModel):
 def _candidate_materialization_reason(candidate: dict[str, Any], *, exact_threshold: float) -> str | None:
     if candidate.get("catalogue_id") is not None:
         return "ALREADY_MAPPED"
+    if str(candidate.get("candidate_key") or "").startswith("r2:"):
+        # Storage-file printings are confirmed through the catalogue's own
+        # select/intake route, which re-reads the approved source file.
+        return "STORAGE_REFERENCE_USES_CATALOGUE_SELECT"
     if candidate.get("source_kind") != "PROVIDER":
         return "PROVIDER_CANDIDATE_REQUIRED"
     if bool(candidate.get("hard_rejected")):
@@ -230,6 +244,39 @@ def _candidate_review_payload(candidate: dict[str, Any]) -> dict[str, Any]:
         } else "AVAILABLE"
     )
     return candidate
+
+
+def _needs_choice(candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    """What the person must still choose for the first usable candidate.
+
+    Only that printing's own options are offered (for example the finishes one
+    Magic printing really exists in). Nothing is pre-selected.
+    """
+    for candidate in candidates:
+        if candidate.get("hard_rejected"):
+            continue
+        snapshot = candidate.get("candidate_snapshot") or {}
+        if isinstance(snapshot, str):
+            try:
+                snapshot = json.loads(snapshot)
+            except ValueError:
+                snapshot = {}
+        kinds = snapshot.get("needs_choice") if isinstance(snapshot, dict) else None
+        if not kinds:
+            break
+        choices = snapshot.get("choices") or {}
+        return {"needs_choice": list(kinds),
+                "choices": {kind: choices.get(kind, []) for kind in kinds}}
+    return {"needs_choice": [], "choices": {}}
+
+
+def _storage_catalogue_notice(evidence: Any) -> str | None:
+    """Plain reason shown when storage-catalogue suggestions were held back."""
+    errors = evidence.get("errors") if isinstance(evidence, dict) else None
+    for error in errors if isinstance(errors, list) else []:
+        if isinstance(error, dict) and error.get("reason") == STORAGE_NOT_AVAILABLE_REASON:
+            return str(error.get("message") or "")
+    return None
 
 
 async def _add_shared_candidate_prices(connection, candidates):
@@ -438,12 +485,15 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
         """,
         run_id,
     )
+    payload_candidates = [_candidate_review_payload(with_signed_mirror(row)) for row in candidates]
     return {
         "run": dict(run),
-        "candidates": [_candidate_review_payload(with_signed_mirror(row)) for row in candidates],
+        "candidates": payload_candidates,
         "feedback": [dict(row) for row in feedback],
         "engine_version": ENGINE_VERSION,
         "auto_applied": False,
+        **_needs_choice(payload_candidates),
+        "storage_catalogue_notice": _storage_catalogue_notice(evidence),
     }
 
 
@@ -458,6 +508,7 @@ async def recognition_status(
         "vision_provider": "OpenAI",
         "vision_model": settings.recognition_model,
         "supported_games": list(SYSTEM_BY_GAME),
+        "manual_entry_games": list(MANUAL_ENTRY_GAMES),
         "coverage_is_not_accuracy": True,
         "exact_threshold": settings.recognition_exact_threshold_bps / 10_000,
         "minimum_runner_up_margin": settings.recognition_min_margin_bps / 10_000,
@@ -990,7 +1041,7 @@ async def materialize_provider_candidate(
                 r.status,r.system_code,
                 c.catalogue_id,c.source_kind,c.system_code as candidate_system_code,
                 c.provider,c.provider_id,c.provider_language,c.score,
-                c.hard_rejected,c.signals
+                c.hard_rejected,c.signals,c.candidate_key
             from tcg.recognition_runs r
             join tcg.recognition_candidates c on c.run_id=r.id
             where r.id=$1 and c.id=$2 and r.owner_id=$3
@@ -1014,6 +1065,7 @@ async def materialize_provider_candidate(
 
         candidate = {
             "catalogue_id": row["catalogue_id"],
+            "candidate_key": row["candidate_key"],
             "source_kind": row["source_kind"],
             "hard_rejected": row["hard_rejected"],
             "provider": row["provider"],
@@ -1031,6 +1083,11 @@ async def materialize_provider_candidate(
             result["materialized_catalogue_id"] = row["catalogue_id"]
             result["materialization_replayed"] = True
             return jsonable_encoder(result)
+        if reason == "STORAGE_REFERENCE_USES_CATALOGUE_SELECT":
+            raise HTTPException(
+                status_code=422,
+                detail="Choose this card and its finish through the catalogue to confirm it.",
+            )
         if reason is not None:
             raise HTTPException(
                 status_code=422,
@@ -1474,7 +1531,62 @@ async def recognize_card(
                 language=observation.language,
             )
 
-    provider_result, learning_hints, library_items, provider_visual_hints = await asyncio.gather(
+    storage_errors: list[dict[str, Any]] = []
+
+    async def _load_storage_reference():
+        # Fifth evidence lookup: exact, one game, capped, in-memory index only.
+        # Any failure degrades to no storage-file candidates; the scan goes on.
+        if not storage_reference_available(system_code):
+            # Pokémon, One Piece and every game without a storage-file
+            # catalogue: no connection is opened and nothing is read.
+            return [], set()
+        try:
+            async with user_connection(
+                request.app.state.db_pool,
+                user.user_id,
+                request.state.request_id,
+            ) as connection:
+                if not await storage_profiles_writable(connection):
+                    # Migration 20261201190000 is not applied: confirming a
+                    # storage printing could not write its game profile, so
+                    # saving the scan would be refused. Offer nothing from
+                    # the storage catalogue (exactly as before WP-S) and say
+                    # why; search and hand entry work as they always did.
+                    storage_errors.append(storage_not_available_notice())
+                    return [], set()
+                printings = await r2_reference_candidates(
+                    connection,
+                    system_code=system_code,
+                    card_number=observation.card_number,
+                    set_code=observation.set_code,
+                    name=observation.name_guess,
+                    errors=storage_errors,
+                )
+                linked_ids: set = set()
+                if printings:
+                    try:
+                        # A savepoint: if the link read fails, the printings
+                        # found above are still offered for review.
+                        async with connection.transaction():
+                            linked_ids = await attach_catalogue_links(connection, printings)
+                    except asyncpg.PostgresError as exc:
+                        logger.warning("RECOGNITION_STORAGE_LINKS_UNAVAILABLE sqlstate=%s", exc.sqlstate)
+                return printings, linked_ids
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("RECOGNITION_STORAGE_REFERENCE_FAILED type=%s", type(exc).__name__)
+            storage_errors.append({"provider": "Storage catalogue",
+                                   "reason": "STORAGE_CATALOGUE_UNAVAILABLE", "retryable": True})
+            return [], set()
+
+    (
+        provider_result,
+        learning_hints,
+        library_items,
+        provider_visual_hints,
+        (storage_printings, storage_linked_ids),
+    ) = await asyncio.gather(
         _timed(
             "provider_discovery",
             discover_provider_evidence(observation, cardtrader=cardtrader),
@@ -1482,6 +1594,7 @@ async def recognize_card(
         _timed("learning_hints", _load_learning_hints()),
         _timed("reference_library", _load_library_candidates()),
         _timed("provider_reference_visual", _load_provider_reference_hints()),
+        _timed("storage_reference", _load_storage_reference()),
     )
     provider_items = [
         dict(item)
@@ -1571,9 +1684,18 @@ async def recognize_card(
     async def _enrich_provider():
         if visual_short_circuit:
             timings_ms["provider_visual"] = 0.0
+            timings_ms["storage_reference_visual"] = 0.0
         else:
-            await _timed(
-                "provider_visual", attach_provider_visual_evidence(image.hashes, provider_items),
+            await asyncio.gather(
+                _timed(
+                    "provider_visual", attach_provider_visual_evidence(image.hashes, provider_items),
+                ),
+                _timed(
+                    "storage_reference_visual",
+                    attach_reference_visual_evidence(
+                        image.hashes, storage_printings, errors=storage_errors,
+                    ),
+                ),
             )
 
     # Catalogue image checks start as soon as catalogue lookup completes, without
@@ -1585,6 +1707,15 @@ async def recognize_card(
         _enrich_provider,
     )
 
+    if storage_linked_ids:
+        # A confirmed storage-file card is offered once, through its printing,
+        # so its finish is asked rather than taken from whichever copy was
+        # confirmed first.
+        candidates = [
+            candidate for candidate in candidates
+            if candidate.get("catalogue_id") not in storage_linked_ids
+        ]
+
     resolve_started = time.perf_counter()
     resolved = resolve_candidates(
         observation,
@@ -1594,6 +1725,7 @@ async def recognize_card(
         min_margin=settings.recognition_min_margin_bps / 10_000,
         high_value_review_minor=settings.recognition_high_value_review_minor,
         inventory_context=inventory_context,
+        reference_candidates=storage_printings,
     )
     timings_ms["resolve"] = round((time.perf_counter() - resolve_started) * 1000, 2)
     timings_ms["pipeline_before_persist"] = round(
@@ -1601,11 +1733,20 @@ async def recognize_card(
         2,
     )
 
+    def _storage_tiebreak(item, signal, field):
+        # Only storage-file printings use these tiebreaks, so the stored order
+        # of every existing candidate kind is exactly as before.
+        if not item.get("storage_reference"):
+            return 0.0
+        return -float((item.get("signals") or {}).get(signal, {}).get(field) or 0.0)
+
     combined = list(resolved["candidates"])
     combined.sort(
         key=lambda item: (
             bool(item.get("hard_rejected")),
             -float(item.get("score") or 0),
+            _storage_tiebreak(item, "set_code", "match"),
+            _storage_tiebreak(item, "visual", "provisional_match"),
             str(item.get("candidate_key") or ""),
         )
     )
@@ -1666,7 +1807,8 @@ async def recognize_card(
                 json.dumps(
                     {
                         "items": provider_items,
-                        "errors": provider_result.get("errors", []),
+                        "errors": [*provider_result.get("errors", []), *storage_errors],
+                        "storage_reference_printings": len(storage_printings),
                         "reference_index_hints": reference_hints,
                         "vision_telemetry": vision_telemetry,
                         "timings_ms": timings_ms,
