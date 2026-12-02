@@ -24,6 +24,7 @@ import asyncio
 import hashlib
 import io
 import re
+from collections import OrderedDict
 from dataclasses import dataclass
 
 from .shopify_google_channel import GOOGLE_MIN_IMAGE_PX
@@ -33,7 +34,17 @@ MAX_ENLARGE = 2.0
 MAX_SOURCE_BYTES = 8_000_000
 MAX_SOURCE_PIXELS = 25_000_000
 TRANSFER_SECONDS = 45
+SOURCE_SECONDS = 15
 NOTE_MARKER = "ENLARGED_FOR_LISTING_V1"
+# Left on a stock-picture row when Sell had to use the small original instead
+# (timeout, upload failure, ...): the backfill reports it and fixes it later.
+PENDING_MARKER = "ENLARGE_PENDING_V1"
+# Header read: enough for PNG/JPEG/WebP dimensions in practice; a picture whose
+# size is not found in this many bytes is treated as "size unknown".
+PROBE_BYTES = 65_536
+KNOWN_SIZES_MAX = 4096
+_KNOWN_SIZES: OrderedDict[str, tuple[int, int]] = OrderedDict()
+_FORMATS = {"PNG", "JPEG", "WEBP"}
 
 
 @dataclass(frozen=True)
@@ -44,6 +55,7 @@ class Picture:
     height: int
     source_width: int
     source_height: int
+    source_sha256: str = ""
 
     @property
     def enlarged(self) -> bool:
@@ -100,9 +112,10 @@ def plan_listing_picture(data: bytes) -> Picture | Refusal:
     if image is None:
         return Refusal("UNREADABLE", "The stock picture could not be read.")
     width, height = image.width, image.height
+    source_sha = hashlib.sha256(data).hexdigest()
     if big_enough(width, height):
         mime = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}[image.format]
-        return Picture(bytes(data), mime, width, height, width, height)
+        return Picture(bytes(data), mime, width, height, width, height, source_sha)
     scale = MIN_PX / min(width, height)
     if scale > MAX_ENLARGE:
         return Refusal("TOO_SMALL_TO_ENLARGE",
@@ -121,7 +134,7 @@ def plan_listing_picture(data: bytes) -> Picture | Refusal:
     else:
         resized.save(out, format="JPEG", quality=92, optimize=True)
         mime = "image/jpeg"
-    return Picture(out.getvalue(), mime, new_size[0], new_size[1], width, height)
+    return Picture(out.getvalue(), mime, new_size[0], new_size[1], width, height, source_sha)
 
 
 def provenance_note(picture: Picture) -> str:
@@ -132,12 +145,108 @@ def provenance_note(picture: Picture) -> str:
             f"decision 2 Dec 2026); no crop, border, text or other change.")
 
 
-async def fetch_source(url: str) -> bytes | None:
+def enlargeable(width: int, height: int) -> bool:
+    """Whether a picture of this size can be brought to 500px within MAX_ENLARGE."""
+    return min(width, height) > 0 and MIN_PX / min(width, height) <= MAX_ENLARGE
+
+
+def remember_size(url: str, size: tuple[int, int]) -> None:
+    _KNOWN_SIZES[url] = size
+    _KNOWN_SIZES.move_to_end(url)
+    while len(_KNOWN_SIZES) > KNOWN_SIZES_MAX:
+        _KNOWN_SIZES.popitem(last=False)
+
+
+def known_size(url: str) -> tuple[int, int] | None:
+    """Size already known in this process, without any network call.
+
+    From an earlier probe or download, or from the reference-picture cache (the
+    seller's app usually loaded this exact picture moments before Sell).
+    """
+    size = _KNOWN_SIZES.get(url)
+    if size is not None:
+        return size
+    from . import recognition_images
+
+    cached = recognition_images._REFERENCE_IMAGE_BYTES_CACHE.get(url)
+    if cached is None:
+        return None
+    size = _header_size(cached[1].data)
+    if size is not None:
+        remember_size(url, size)
+    return size
+
+
+def _header_size(data: bytes) -> tuple[int, int] | None:
+    """Width and height from the start of a file; never decodes pixels."""
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format not in _FORMATS:
+                return None
+            return int(image.width), int(image.height)
+    except Exception:  # noqa: BLE001 - not enough bytes yet, or not a picture
+        return None
+
+
+async def probe_size(url: str, *, timeout_seconds: float) -> tuple[int, int] | None:
+    """Cheap size check: read at most PROBE_BYTES of a trusted picture.
+
+    Same host and redirect rules as reference pictures. Returns None when the
+    size could not be found in time; the caller then treats it as unknown.
+    """
+    import httpx
+
+    from .recognition_images import (REFERENCE_IMAGE_MAX_REDIRECTS, _reference_http_client,
+                                     _trusted_reference_redirect, _trusted_reference_url)
+
+    current = url
+    try:
+        async with asyncio.timeout(timeout_seconds):
+            client = _reference_http_client()
+            for _ in range(REFERENCE_IMAGE_MAX_REDIRECTS + 1):
+                if not _trusted_reference_url(current):
+                    return None
+                async with client.stream("GET", current, timeout=httpx.Timeout(timeout_seconds),
+                                         follow_redirects=False,
+                                         headers={"Range": f"bytes=0-{PROBE_BYTES - 1}",
+                                                  "Accept": "image/webp,image/png,image/jpeg"}) as response:
+                    if response.status_code in {301, 302, 303, 307, 308}:
+                        current = _trusted_reference_redirect(current, response.headers.get("location", ""))
+                        if current is None:
+                            return None
+                        continue
+                    if response.status_code not in {200, 206}:
+                        return None
+                    data = b""
+                    async for chunk in response.aiter_bytes():
+                        data += chunk
+                        size = _header_size(data[:PROBE_BYTES])
+                        if size is not None:
+                            remember_size(url, size)
+                            return size
+                        if len(data) >= PROBE_BYTES:
+                            return None
+                    return None
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - timeout or network: size unknown
+        return None
+    return None
+
+
+async def fetch_source(url: str, *, timeout_seconds: float = SOURCE_SECONDS) -> bytes | None:
     """Download a trusted stock picture (same host rules as reference images)."""
     from .recognition_images import reference_image_bytes
 
-    payload = await reference_image_bytes(url, max_bytes=MAX_SOURCE_BYTES, timeout_seconds=15)
-    return payload.data if payload is not None else None
+    payload = await reference_image_bytes(url, max_bytes=MAX_SOURCE_BYTES, timeout_seconds=timeout_seconds)
+    if payload is None:
+        return None
+    size = _header_size(payload.data)
+    if size is not None:
+        remember_size(url, size)
+    return payload.data
 
 
 def safe_filename(*parts: object) -> str:
@@ -145,7 +254,7 @@ def safe_filename(*parts: object) -> str:
     return (re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").lower() or "card")[:120]
 
 
-async def _transfer(target: dict, picture: Picture, filename: str) -> None:
+async def _transfer(target: dict, picture: Picture, filename: str, *, seconds: float = TRANSFER_SECONDS) -> None:
     import httpx
 
     from .comic_listing_preparation import _allowed_staged_url
@@ -165,8 +274,9 @@ async def _transfer(target: dict, picture: Picture, filename: str) -> None:
         parts.append((name, (None, value)))
     parts.append(("file", (filename, picture.data, picture.mime_type)))
     try:
-        async with asyncio.timeout(TRANSFER_SECONDS):
-            async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=10), follow_redirects=False) as http:
+        async with asyncio.timeout(seconds):
+            async with httpx.AsyncClient(timeout=httpx.Timeout(min(30, seconds), connect=min(10, seconds)),
+                                         follow_redirects=False) as http:
                 response = await http.post(target["url"], files=parts)
     except (httpx.HTTPError, TimeoutError) as exc:
         raise ShopifyApiError("Picture upload to Shopify did not finish") from exc
@@ -174,10 +284,64 @@ async def _transfer(target: dict, picture: Picture, filename: str) -> None:
         raise ShopifyApiError("Picture upload to Shopify was refused")
 
 
-async def upload_picture(client, picture: Picture, *, filename: str, alt_text: str) -> dict:
-    """Put prepared picture bytes into Shopify Files; returns Shopify's file row."""
-    name = f"{safe_filename(filename)}.{picture.extension}"
-    target = await client.create_staged_image_upload(filename=name, mime_type=picture.mime_type,
+def upload_tag(picture: Picture) -> str:
+    digest = picture.source_sha256 or picture.sha256
+    return f"dr{digest[:16]}-{picture.width}x{picture.height}"
+
+
+def upload_filename(picture: Picture, label: str) -> str:
+    """Shopify file name; ends in a tag from the *source* picture's hash and the new size.
+
+    The same source picture enlarged again gets the same name, so a retry can
+    find the file an earlier, interrupted attempt already uploaded.
+    """
+    return f"{safe_filename(label)[:80]}-{upload_tag(picture)}.{picture.extension}"
+
+
+async def find_uploaded(client, picture: Picture, filename: str) -> dict | None:
+    """A READY Shopify file already made from this same source picture at this size, if any.
+
+    Only trusted when Shopify's own answer shows the tag in the file's URL, the
+    exact size and READY; anything else means "upload again".
+    """
+    finder = getattr(client, "find_image_files", None)
+    if finder is None:
+        return None
+    tag = upload_tag(picture)
+    for row in await finder(filename=filename):
+        image = row.get("image") if isinstance(row, dict) and isinstance(row.get("image"), dict) else {}
+        url = str(image.get("url") or "")
+        if (str(row.get("fileStatus") or "").upper() == "READY" and isinstance(row.get("id"), str)
+                and re.fullmatch(r"gid://shopify/MediaImage/[0-9]+", row["id"])
+                and url.startswith("https://") and tag in url
+                and (image.get("width"), image.get("height")) == (picture.width, picture.height)):
+            return row
+    return None
+
+
+async def stage_picture(client, picture: Picture, filename: str, *,
+                        transfer_seconds: float = TRANSFER_SECONDS) -> str:
+    """Send the bytes to Shopify's staging area; returns the resource URL for fileCreate.
+
+    Nothing appears in Shopify Files until fileCreate, so stopping here leaves
+    no file behind.
+    """
+    target = await client.create_staged_image_upload(filename=filename, mime_type=picture.mime_type,
                                                      file_size=len(picture.data))
-    await _transfer(target, picture, name)
-    return await client.create_file_from_url(source_url=target["resourceUrl"], alt_text=alt_text)
+    await _transfer(target, picture, filename, seconds=transfer_seconds)
+    return target["resourceUrl"]
+
+
+async def upload_picture(client, picture: Picture, *, filename: str, alt_text: str,
+                         transfer_seconds: float = TRANSFER_SECONDS) -> dict:
+    """Put prepared picture bytes into Shopify Files; returns Shopify's file row.
+
+    Reuses a READY file from an earlier interrupted attempt for the same source
+    picture instead of uploading a second copy.
+    """
+    name = upload_filename(picture, filename)
+    existing = await find_uploaded(client, picture, name)
+    if existing is not None:
+        return existing
+    resource_url = await stage_picture(client, picture, name, transfer_seconds=transfer_seconds)
+    return await client.create_file_from_url(source_url=resource_url, alt_text=alt_text)

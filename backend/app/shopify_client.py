@@ -686,6 +686,30 @@ class ShopifyAdminClient:
             raise ShopifyApiError("Shopify file could not be found")
         return node
 
+    async def find_image_files(self, *, filename: str) -> list[dict[str, Any]]:
+        """Image files whose name matches (read-only, at most 5).
+
+        Used to reuse a picture an interrupted run already uploaded; callers
+        check the returned id, status, URL and size themselves.
+        """
+        if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,150}", filename or ""):
+            raise ValueError("unsupported file name")
+        data = await self.graphql(
+            query="""
+            query DropRateFindImageFiles($query: String!) {
+              files(first: 5, query: $query) {
+                nodes { id fileStatus alt ... on MediaImage { image { url width height } } }
+              }
+            }
+            """,
+            variables={"query": f"filename:{filename} media_type:IMAGE"},
+        )
+        files = data.get("files")
+        nodes = files.get("nodes") if isinstance(files, dict) else None
+        if not isinstance(nodes, list):
+            raise ShopifyApiError("Shopify file search returned an invalid response")
+        return [node for node in nodes if isinstance(node, dict) and isinstance(node.get("id"), str)]
+
     async def attach_file_to_product(
         self,
         *,

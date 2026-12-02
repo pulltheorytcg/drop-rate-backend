@@ -16,9 +16,15 @@ OWNER, OTHER_OWNER, USER, ITEM, CAT = (uuid4() for _ in range(5))
 URL = "https://www.onepiece-cardgame.com/images/cardlist/card/EB01-003_p2.png"
 
 
+STAGED = "https://shopify-staged-uploads.storage.googleapis.com/tmp/"
+
+
 class Shopify:
-    def __init__(self, states=("READY",), fail=None):
+    """Fake Shopify. Files made from a staged upload keep their name in the URL (as Shopify does)."""
+
+    def __init__(self, states=("READY",), fail=None, staged_state="READY", staged_fail=None):
         self.states, self.fail, self.created, self.polled = list(states), fail, [], 0
+        self.staged_state, self.staged_fail, self.named = staged_state, staged_fail, {}
 
     def _row(self):
         state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
@@ -26,10 +32,24 @@ class Shopify:
                 "image": {"url": "https://cdn.shopify.com/stock.png"} if state == "READY" else None}
 
     async def create_file_from_url(self, *, source_url, alt_text):
+        if source_url.startswith(STAGED):
+            if self.staged_fail:
+                raise self.staged_fail
+            name = source_url[len(STAGED):]
+            width, height = (int(v) for v in name.rsplit("-", 1)[1].split(".")[0].split("x"))
+            row = {"id": f"gid://shopify/MediaImage/{2 + len(self.named)}", "fileStatus": self.staged_state,
+                   "image": {"url": f"https://cdn.shopify.com/s/files/1/{name}?v=1", "width": width,
+                             "height": height}}
+            self.named[name] = row
+            self.created.append(("STAGED", name))
+            return row
         if self.fail:
             raise self.fail
         self.created.append((source_url, alt_text))
         return self._row()
+
+    async def find_image_files(self, *, filename):
+        return [dict(self.named[filename], fileStatus="READY")] if filename in self.named else []
 
     async def get_file(self, file_id):
         self.polled += 1
@@ -42,7 +62,8 @@ def db(monkeypatch):
                       "product_type": "CARD", "name": "Kid & Killer", "set_name": "Promotion card",
                       "card_number": "EB01-003", "variant": "EB01-003_p2", "catalogue_language": "English"},
              "assets": [], "url": URL, "inserts": [], "approvals": [], "files": [], "conflict": False,
-             "source_bytes": None, "enlarged": [], "uploads": []}
+             "source_bytes": None, "enlarged": [], "staged": [], "pending": [], "fetches": [], "probes": [],
+             "probe": (600, 838), "known": None, "file_sql_fail": 0}
 
     class Connection:
         async def fetchrow(self, sql, *args):
@@ -67,6 +88,9 @@ def db(monkeypatch):
                 state["approvals"].append(args[0])
                 return asset
             if sql == stock.FILE_SQL:
+                if state["file_sql_fail"]:
+                    state["file_sql_fail"] -= 1
+                    raise RuntimeError("database went away")
                 asset = next(a for a in state["assets"] if a["id"] == args[0])
                 assert args[1] == asset["owner_id"]
                 asset.update(shopify_file_status=args[2], shopify_file_gid=args[3], shopify_cdn_url=args[4])
@@ -77,6 +101,13 @@ def db(monkeypatch):
                 asset.update(content_sha256=args[2], source_status_note=(asset.get("source_status_note") or "")
                              + " · " + args[3])
                 state["enlarged"].append(args[2:4])
+                return asset
+            if sql == stock.PENDING_SQL:
+                asset = next(a for a in state["assets"] if a["id"] == args[0])
+                asset.update(source_status_note=(asset.get("source_status_note") or "") + " · " + args[2])
+                if args[3]:
+                    asset["content_sha256"] = None
+                state["pending"].append(args[2])
                 return asset
             raise AssertionError(sql)
 
@@ -90,17 +121,26 @@ def db(monkeypatch):
     async def no_wait(seconds):
         return None
 
-    async def fetch_source(url):
-        return state["source_bytes"]
+    async def fetch_source(url, *, timeout_seconds):
+        state["fetches"].append((url, timeout_seconds))
+        source = state["source_bytes"]
+        return await source() if callable(source) else source
 
-    async def upload_picture(client, picture, *, filename, alt_text):
-        state["uploads"].append((picture.width, picture.height, alt_text))
-        return {"id": "gid://shopify/MediaImage/2", "fileStatus": "READY",
-                "image": {"url": "https://cdn.shopify.com/enlarged.jpg"}}
+    async def probe_size(url, *, timeout_seconds):
+        state["probes"].append((url, timeout_seconds))
+        return state["probe"]
+
+    async def stage_picture(client, picture, filename, *, transfer_seconds):
+        if state.get("stage_fail"):
+            raise state["stage_fail"]
+        state["staged"].append((picture.width, picture.height, filename, transfer_seconds))
+        return STAGED + filename
 
     monkeypatch.setattr(stock, "_reference_url", reference)
     monkeypatch.setattr(stock.sizing, "fetch_source", fetch_source)
-    monkeypatch.setattr(stock.sizing, "upload_picture", upload_picture)
+    monkeypatch.setattr(stock.sizing, "probe_size", probe_size)
+    monkeypatch.setattr(stock.sizing, "known_size", lambda url: state["known"])
+    monkeypatch.setattr(stock.sizing, "stage_picture", stage_picture)
     monkeypatch.setattr(stock.asyncio, "sleep", no_wait)
     state["connection"] = Connection()
     return state
@@ -260,47 +300,154 @@ def _jpeg(width, height):
     return out.getvalue()
 
 
+def _small(db):
+    db["url"] = "https://cardtrader.com/uploads/blueprints/image/184828/android-20.jpg"
+    db["probe"] = (251, 350)
+    db["source_bytes"] = _jpeg(251, 350)
+
+
 @pytest.mark.asyncio
 async def test_new_listing_with_a_small_picture_gets_it_enlarged_to_500(db):
     """Owner decision 2 Dec 2026: new listings meet Google's 500px minimum automatically."""
-    db["url"] = "https://cardtrader.com/uploads/blueprints/image/184828/android-20.jpg"
-    db["source_bytes"] = _jpeg(251, 350)
+    _small(db)
     client = Shopify()
     assert (await _ensure(db, client))["state"] == "READY"
-    assert client.created == []  # the small original is not uploaded
-    assert db["uploads"] == [(500, 698, db["inserts"][0]["alt_text"])]
-    assert db["files"] == [("READY", "gid://shopify/MediaImage/2", "https://cdn.shopify.com/enlarged.jpg")]
+    (width, height, name, transfer_seconds), = db["staged"]
+    assert (width, height) == (500, 698) and transfer_seconds == stock.SELL_TRANSFER_SECONDS
+    assert client.created == [("STAGED", name)]  # the small original is not uploaded
+    assert db["fetches"] == [(db["url"], stock.SELL_SOURCE_SECONDS)]
+    assert db["files"][0][:2] == ("READY", "gid://shopify/MediaImage/2") and name in db["files"][0][2]
     sha, note = db["enlarged"][0]
     assert len(sha) == 64 and "251x350" in note and "500x698" in note
+    assert db["pending"] == []
     assert db["inserts"][0]["public_source_url"] == db["url"]  # provenance: the real source stays recorded
 
 
 @pytest.mark.asyncio
-async def test_big_enough_picture_is_uploaded_from_its_source_unchanged(db):
-    db["source_bytes"] = _jpeg(600, 838)
+@pytest.mark.parametrize("known,probe", [((600, 838), None), (None, (600, 838))])
+async def test_picture_already_known_to_be_500px_is_never_downloaded(db, known, probe):
+    # Review of #1203: Sell must not download a picture that is already big enough.
+    db["known"], db["probe"], db["source_bytes"] = known, probe, _jpeg(600, 838)
     client = Shopify()
     assert (await _ensure(db, client))["state"] == "READY"
-    assert client.created == [(URL, db["inserts"][0]["alt_text"])] and db["uploads"] == [] and not db["enlarged"]
+    assert db["fetches"] == [] and db["staged"] == [] and not db["enlarged"] and db["pending"] == []
+    assert db["probes"] == ([] if known else [(URL, stock.SELL_PROBE_SECONDS)])
+    assert client.created == [(URL, db["inserts"][0]["alt_text"])]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", [None, b"broken", "tiny"])
-async def test_unreadable_unavailable_or_tiny_source_still_lists_with_the_original(db, source):
-    # The sale never waits on the size fix; the #1162 rule keeps such a product off Google.
-    db["source_bytes"] = _jpeg(180, 251) if source == "tiny" else source
+async def test_picture_known_too_small_to_enlarge_is_not_downloaded_and_is_marked(db):
+    db["probe"] = (180, 251)
     client = Shopify()
     assert (await _ensure(db, client))["state"] == "READY"
-    assert client.created == [(URL, db["inserts"][0]["alt_text"])] and db["uploads"] == []
+    assert db["fetches"] == [] and client.created == [(URL, db["inserts"][0]["alt_text"])]
+    assert stock.sizing.PENDING_MARKER in db["pending"][0] and "TOO_SMALL_TO_ENLARGE" in db["pending"][0]
 
 
 @pytest.mark.asyncio
-async def test_failed_enlarged_upload_is_reported_and_retried_later(db, monkeypatch):
-    db["source_bytes"] = _jpeg(251, 350)
+@pytest.mark.parametrize("source,code", [(None, "SOURCE_UNAVAILABLE"), (b"broken", "UNREADABLE")])
+async def test_unknown_size_and_unusable_source_still_lists_with_the_original(db, source, code):
+    db["probe"], db["source_bytes"] = None, source
+    client = Shopify()
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert client.created == [(URL, db["inserts"][0]["alt_text"])]
+    assert db["files"] == [("READY", "gid://shopify/MediaImage/1", "https://cdn.shopify.com/stock.png")]
+    assert code in db["pending"][0]
 
-    async def broken(*args, **kwargs):
-        from app.shopify_client import ShopifyApiError
-        raise ShopifyApiError("upload refused")
 
-    monkeypatch.setattr(stock.sizing, "upload_picture", broken)
-    assert (await _ensure(db))["state"] == "FAILED"
-    assert db["inserts"][0]["shopify_file_status"] == "NOT_UPLOADED"  # next Sell tries again
+@pytest.mark.asyncio
+async def test_unknown_size_but_big_source_uses_the_original_url_without_a_marker(db):
+    db["probe"], db["source_bytes"] = None, _jpeg(600, 838)
+    client = Shopify()
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert client.created == [(URL, db["inserts"][0]["alt_text"])] and db["pending"] == []
+
+
+@pytest.mark.asyncio
+async def test_staged_upload_failure_falls_back_to_the_original_picture(db):
+    from app.shopify_client import ShopifyApiError
+    _small(db)
+    db["stage_fail"] = ShopifyApiError("Picture upload to Shopify did not finish")
+    client = Shopify()
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert client.created == [(db["url"], db["inserts"][0]["alt_text"])]
+    assert "ERROR_ShopifyApiError" in db["pending"][0] and not db["enlarged"]
+
+
+@pytest.mark.asyncio
+async def test_file_create_failure_for_the_enlarged_copy_falls_back_to_the_original(db):
+    from app.shopify_client import ShopifyApiError
+    _small(db)
+    client = Shopify(staged_fail=ShopifyApiError("Shopify rejected file creation"))
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert client.created == [(db["url"], db["inserts"][0]["alt_text"])]
+    assert db["files"] == [("READY", "gid://shopify/MediaImage/1", "https://cdn.shopify.com/stock.png")]
+    assert "UPLOAD_ShopifyApiError" in db["pending"][0] and not db["enlarged"]
+
+
+@pytest.mark.asyncio
+async def test_enlarged_copy_that_shopify_cannot_process_falls_back_to_the_original(db):
+    _small(db)
+    client = Shopify(staged_state="FAILED")
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert [c[0] for c in client.created] == ["STAGED", db["url"]]
+    assert db["files"] == [("READY", "gid://shopify/MediaImage/1", "https://cdn.shopify.com/stock.png")]
+    assert "SHOPIFY_COULD_NOT_PROCESS_ENLARGED_COPY" in db["pending"][0] and not db["enlarged"]
+
+
+@pytest.mark.asyncio
+async def test_enlarged_copy_failing_on_a_later_sell_falls_back_to_the_original(db):
+    # First Sell: Shopify still processing the enlarged copy; later it reports FAILED.
+    _small(db)
+    client = Shopify(staged_state="PROCESSING", states=("PROCESSING",))
+    assert (await _ensure(db, client))["state"] == "PREPARING"
+    asset = db["inserts"][0]
+    assert asset["shopify_file_status"] == "PROCESSING" and stock.sizing.NOTE_MARKER in asset["source_status_note"]
+    later = Shopify(states=("FAILED", "READY"))
+    assert (await _ensure(db, later))["state"] == "READY"
+    assert later.created == [(db["url"], asset["alt_text"])]
+    assert asset["shopify_file_status"] == "READY" and asset["content_sha256"] is None  # hash no longer true
+    assert "SHOPIFY_COULD_NOT_PROCESS_ENLARGED_COPY" in db["pending"][0]
+
+
+@pytest.mark.asyncio
+async def test_slow_source_falls_back_within_the_sell_budget(db, monkeypatch):
+    import asyncio
+    import time
+
+    _small(db)
+    db["probe"] = None
+
+    async def never():
+        await asyncio.Event().wait()
+
+    db["source_bytes"] = never
+    monkeypatch.setattr(stock, "SELL_BUDGET_SECONDS", 0.2)
+    client = Shopify()
+    started = time.monotonic()
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert time.monotonic() - started < 1.0
+    assert client.created == [(db["url"], db["inserts"][0]["alt_text"])]
+    assert "TIMEOUT" in db["pending"][0]
+
+
+def test_sell_budget_is_much_tighter_than_the_backfill():
+    assert stock.SELL_BUDGET_SECONDS <= 6
+    assert stock.SELL_PROBE_SECONDS + stock.SELL_SOURCE_SECONDS <= stock.SELL_BUDGET_SECONDS
+    assert stock.SELL_TRANSFER_SECONDS < stock.sizing.TRANSFER_SECONDS
+    assert stock.SELL_SOURCE_SECONDS < stock.sizing.SOURCE_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_retry_after_an_unrecorded_upload_reuses_the_file_instead_of_uploading_again(db):
+    # The upload reached Shopify Files, then the database save failed: the next
+    # Sell finds the same file (same source hash and size) and records it.
+    _small(db)
+    db["file_sql_fail"] = 1
+    client = Shopify()
+    assert (await _ensure(db, client))["state"] == "FAILED"
+    assert db["inserts"][0]["shopify_file_status"] == "NOT_UPLOADED"
+    assert len(client.named) == 1
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert len(client.named) == 1 and len(db["staged"]) == 1  # no second upload
+    assert db["files"][0][1] == "gid://shopify/MediaImage/2"
