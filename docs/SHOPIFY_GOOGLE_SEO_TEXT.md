@@ -1,8 +1,11 @@
 # Google Shopping text (Shopify SEO title and description)
 
-The Shopify **Google & YouTube** channel sends each product's **SEO title**
-and **SEO description** to Google Merchant Center (checked: the Merchant Center
-title equals `seo.title`). On 2 Dec 2026 Merchant Center's "Update descriptions
+The Shopify **Google & YouTube** channel is believed to send each product's
+**SEO title** and **SEO description** to Google Merchant Center. **This is not
+verified:** Shopify's developer docs (SEOInput) say nothing about the channel,
+so whether Merchant Center gets the SEO title or the product title must be
+checked in Merchant Center after the one-product canary below. Either way the
+SEO title is Shopify's page `<title>`, which Google search shows. On 2 Dec 2026 Merchant Center's "Update descriptions
 for Trading Cards" report flagged 1,104 of about 1,473 entries (491 products × 3
 country feeds) as missing **Game** and **Series**.
 
@@ -11,12 +14,18 @@ country feeds) as missing **Game** and **Series**.
 Built in `backend/app/shopify_completeness.py` (`seo_title`, `seo_description`)
 from the same database item as every other storefront field.
 
-- **Title** (up to 150 characters, Google's title length): card name, card
-  number, rarity, finish, set, short game name, language, condition or grade.
-  "| Drop Rate" is gone (Google already shows the shop name). "Normal" finish,
-  placeholders ("Unknown", "n/a", "-") and anything already in the card name
-  are left out. If the title is too long, whole parts are dropped (finish, then
-  rarity, then game, then set) before a word is ever cut.
+- **Title** (up to **70** characters: Shopify uses it as the page title,
+  Google search cuts titles at about 70, and Shopify's admin counts 70).
+  Card name and number always come first. Then, each only if the whole title
+  still fits, in this order of importance: short game name ("Pokémon TCG",
+  "One Piece TCG", "Dragon Ball Super TCG", "DBS Fusion World"), grade for
+  slabs ("PSA 10"), language, set, series, rarity, raw condition. A part that
+  does not fit is dropped whole; a word is cut only when the card name alone
+  is longer than 70 (the number is kept). Example: "Tyranitar ex 211/197 |
+  Obsidian Flames | Pokémon TCG | English" (62). "| Drop Rate" is gone
+  (Google already shows the shop name). "Normal" finish, placeholders
+  ("Unknown", "n/a", "-") and anything already in the card name are left out.
+  Finish is no longer in the title; it is in the description.
 - **Description** (up to 320 characters, Shopify's meta-description field;
   the same text is the website's meta description, and search results show
   about the first 160 characters, so the facts come first): one sentence with
@@ -24,7 +33,9 @@ from the same database item as every other storefront field.
   finish, set, **series** and full **game** name, then language and condition
   or grade, then "Individually tracked single card from Drop Rate." (dropped
   first if space runs out).
-- **Sealed:** name, set, game, language, "Sealed". **Comics/manga:** unchanged
+- **Sealed:** name always; then game, language, "Sealed", set, series as
+  space allows. The description says "sealed <game> product", set, series,
+  language and seal status. **Comics/manga:** unchanged
   wording, without "| Drop Rate" in the title.
 
 ## Series
@@ -71,16 +82,28 @@ listings keep the old text until the re-sync below is run.
   stock, status, publication, media, collections, title or body text, and it
   never writes to the database;
 - reads every product back. If the SEO text did not land exactly, or
-  anything else on the product changed, it stops at once. After three Shopify
-  errors in a row it also stops;
+  anything else on the product changed, it stops at once. The comparison
+  ignores only leading/trailing and repeated spaces; Shopify's docs describe
+  no other change to these fields, so nothing else is loosened;
+- pacing: waits `--pause` seconds between products (default 0.5). A Shopify
+  call that fails with a retryable error (HTTP 429 throttle, 5xx, timeout, as
+  `ShopifyApiError.retryable` reports) is retried up to `--max-retries` times
+  (default 3; waits 5, 10, 20 s for 429 and 2, 4, 8 s otherwise, capped at
+  30 s). Shopify GraphQL "THROTTLED" errors returned with HTTP 200 are not
+  marked retryable by `shopify_client.py`, so they count as errors.
+  A product whose calls still fail is one ERROR; three products in a row with
+  errors stop the run;
 - listings already showing the new text are left alone, so running it twice is safe.
 
 ### How to run it (after the PR is merged and deployed)
 
+**Each step below needs the owner's separate yes** (dry run, then one
+product, then all). A yes for one step is not a yes for the next.
+
 Run from a workstation already logged in to the Railway CLI. Use the same
 `drop-rate-api-live` service as the other one-off tools.
 
-1. **Dry run.** This only reads and changes nothing:
+1. **Dry run (owner's yes).** This only reads and changes nothing:
 
    ```sh
    railway ssh -p 9329767b-b092-495c-bf18-75cf69c28536 \
@@ -92,9 +115,8 @@ Run from a workstation already logged in to the Railway CLI. Use the same
    Expect `"mode": "DRY_RUN"` and `counts` such as `{"WOULD_UPDATE": 491}`,
    plus five before/after examples. Any `SKIPPED` rows list a reason.
 
-2. **One listing first (canary).** Shopify's admin counts only 70 characters
-   for the page title. Its API documents no limit, but that is not proven
-   live. Change one product and check it read back in full:
+2. **One listing first (canary, owner's yes).** Change one product and check
+   it read back exactly:
 
    ```sh
    railway ssh -p 9329767b-b092-495c-bf18-75cf69c28536 \
@@ -104,10 +126,11 @@ Run from a workstation already logged in to the Railway CLI. Use the same
    ```
 
    Expect `{"UPDATED": 1, "NOT_REACHED": ...}`. `READ_BACK_MISMATCH` means
-   Shopify did not keep the long title. Stop, and lower `SEO_TITLE_MAX`
-   in a follow-up PR (new publications would then also need it).
+   Shopify changed the text it stored. Stop and investigate before step 3.
+   Then check the product in Merchant Center (next day): does its title show
+   the new SEO title or the product title? Record the answer here.
 
-3. **Everything else.** Run the same command again without `--limit 1`.
+3. **Everything else (owner's yes).** Run the same command again without `--limit 1`.
    Repeat it until `counts` show only `UNCHANGED` (and any `SKIPPED` rows
    you have looked at).
 
