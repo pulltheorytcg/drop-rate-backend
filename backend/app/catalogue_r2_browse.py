@@ -163,6 +163,24 @@ def build_browse_index(shared, *, today=None, verified_mappings=None):
     return BrowseIndex(today,tuple(sorted(rows,key=_sort_key)))
 
 
+def shortlist_tail(tail):
+    """product_query's tail as the shortlist runs it.
+
+    A non-value page prices its chosen rows directly from the price tables
+    in product_query. Over a shortlist, the chosen rows are priced through
+    the shortlist's own `entries` (below) instead, exactly as before. Every
+    filter, ordering and account overlay of the tail is unchanged.
+    """
+    from .catalogue_browser import (PAGE_PRICED_HEAD, PAGE_PRICED_FROM,
+                                    PAGE_JOIN_BACK_HEAD, PAGE_JOIN_BACK_FROM)
+    if PAGE_PRICED_HEAD not in tail and PAGE_PRICED_FROM not in tail:
+        return tail
+    if tail.count(PAGE_PRICED_HEAD)!=1 or tail.count(PAGE_PRICED_FROM)!=1:
+        raise ValueError("R2 browse page shape changed")
+    return (tail.replace(PAGE_PRICED_HEAD,PAGE_JOIN_BACK_HEAD,1)
+                .replace(PAGE_PRICED_FROM,PAGE_JOIN_BACK_FROM,1))
+
+
 def _compose_indexed_sql(query, params, rows, *, dynamic=False, market=None):
     from .catalogue_browser import SOURCE_CTE
     if not query.startswith(SOURCE_CTE):
@@ -170,6 +188,7 @@ def _compose_indexed_sql(query, params, rows, *, dynamic=False, market=None):
     tail=query[len(SOURCE_CTE):]
     if not dynamic and "selected_page as materialized (" not in tail:
         raise ValueError("R2 browse requires a static-sort selected page")
+    tail=shortlist_tail(tail)
     if dynamic and market is None:
         # Keep the established full-population transport untouched for callers
         # without verified R2 market evidence. The proven bounded shortlist

@@ -48,7 +48,8 @@ from .catalogue_browse_groups import group_predicate, validate_browse_group
 from .r2_media import with_signed_mirror
 from . import catalogue_r2_live, r2_first_service
 from .catalogue_r2_cache import (
-    delivery_enabled, read_reference_snapshot, reference_scope, source_cte_with_snapshot,
+    delivery_enabled, price_joins_with_snapshot, read_reference_snapshot, reference_scope,
+    source_cte_with_snapshot,
 )
 
 router = APIRouter(prefix="/api/v1/catalogue-browser", tags=["catalogue-browser"])
@@ -181,6 +182,76 @@ GAME_CASE = "case r.system_code " + " ".join(
     for system, game in GAME_BY_SYSTEM.items()
 ) + " else r.system_code end"
 
+# Shared reference prices for rows that carry the identity columns of
+# `entry_identities` (alias `e`). `entries` applies them to every identity; a
+# non-value page applies the same text to the rows it selected. Each price
+# table has a primary key on (provider,system_code,language,provider_id), so
+# every row keeps exactly one row; catalogue rows match none.
+ENTRY_PRICE_COLUMNS = """case when e.source_kind='REFERENCE' then
+          coalesce(case when (m.pricing_updated_at>=now()-interval '7 days' and m.expires_at>now()) then m.market_value_minor end,b.market_value_minor)
+        when e.source_kind='SEALED_REFERENCE' then
+          case when (sm.pricing_updated_at>=now()-interval '7 days' and sm.expires_at>now()) then sm.market_value_minor end
+        end as reference_value_minor,
+        case when e.source_kind='REFERENCE' then
+          case when (m.pricing_updated_at>=now()-interval '7 days' and m.expires_at>now()) and m.market_value_minor is not null
+            then m.market_value_high_minor else b.market_value_high_minor end
+        when e.source_kind='SEALED_REFERENCE' then
+          case when (sm.pricing_updated_at>=now()-interval '7 days' and sm.expires_at>now()) then sm.market_value_high_minor end
+        end as reference_value_high_minor,
+        case when e.source_kind='REFERENCE' then
+          case when (m.pricing_updated_at>=now()-interval '7 days' and m.expires_at>now()) and m.market_value_minor is not null
+            then m.pricing_updated_at else coalesce(b.pricing_updated_at,m.pricing_updated_at) end
+        when e.source_kind='SEALED_REFERENCE' then sm.pricing_updated_at
+        end as reference_pricing_updated_at,
+        case when e.source_kind='REFERENCE' then
+          case when (m.pricing_updated_at>=now()-interval '7 days' and m.expires_at>now()) and m.market_value_minor is not null then m.quotes
+            else coalesce(b.quotes,'[]'::jsonb)||case when (m.pricing_updated_at>=now()-interval '7 days' and m.expires_at>now()) then m.quotes else '[]'::jsonb end end
+        when e.source_kind='SEALED_REFERENCE' then
+          case when (sm.pricing_updated_at>=now()-interval '7 days' and sm.expires_at>now()) then sm.quotes else '[]'::jsonb end
+        else '[]'::jsonb end as market_quotes,
+        case when e.source_kind='REFERENCE' then
+          (e.provider='TCGdex' and e.system_code='POKEMON_TCG' and e.language in ('English','Japanese')
+            and b.market_value_minor is null
+            and (m.expires_at is null or m.expires_at<=now() or m.refresh_revision<3))
+        else false end as market_refresh_needed"""
+ENTRY_PRICE_JOINS = """
+ left join tcg.reference_market_prices m
+ on e.source_kind='REFERENCE'
+ and (m.provider,m.system_code,m.language,m.provider_id)=(e.provider,e.system_code,e.language,e.provider_id)
+ and (coalesce(m.quotes->0->>'match_basis','')<>'CARDTRADER_MASTERS_NUMBER_RARITY_SINGLETON_CARDMARKET_ID'
+      or e.rarity is not distinct from m.quotes->0->>'reference_rarity')
+ and (coalesce(m.quotes->0->>'source','')<>'CARDMARKET_BULK_SINGLES'
+      or m.quotes->0->'reference_identity'=jsonb_build_object(
+        'name',e.name,'set_id',e.set_id,'card_number',e.card_number,'set_name',e.set_name))
+ left join tcg.reference_catalogue_prices b
+ on e.source_kind='REFERENCE'
+ and (b.provider,b.system_code,b.language,b.provider_id)=(e.provider,e.system_code,e.language,e.provider_id)
+ and b.pricing_updated_at>=now()-interval '7 days' and b.expires_at>now()
+ -- Derived models and asking-only figures are not sourced market values.
+ -- Retain their historical records, not their catalogue value display.
+ and b.quotes->0->>'source' not in (
+   'DROP_RATE_COMPUTED_MARKET_V1','CARDTRADER_EXPANSION_ASKING',
+   'TCGCSV_TCGPLAYER_CATALOGUE')
+ and b.quotes->0->'reference_identity'=jsonb_build_object(
+   'name',e.name,'set_id',e.set_id,'card_number',e.card_number,'set_name',e.set_name)
+ left join tcg.reference_sealed_market_prices sm
+ on e.source_kind='SEALED_REFERENCE'
+ and (sm.provider,sm.system_code,sm.language,sm.provider_id)=(e.provider,e.system_code,e.language,e.provider_id)"""
+# The identity columns of `entry_identities`, in order.
+ENTRY_IDENTITY_COLUMNS = ("key,catalogue_id,product_type,system_code,game,name,set_name,set_id,card_number,"
+                          "variant,rarity,language,image_url,release_date,provider,provider_id,source_url,source_kind")
+# A non-value page: identities, then prices, owner count and ordinal (the
+# column order of `entries` plus owned_quantity). product_query fills in the
+# sort order and offset between the two halves.
+PAGE_PRICED_HEAD = (" select " + ",".join("e." + column for column in ENTRY_IDENTITY_COLUMNS.split(","))
+                    + ",\n        " + ENTRY_PRICE_COLUMNS
+                    + ",\n        e.owned_quantity,row_number() over(order by ")
+PAGE_PRICED_FROM = "\n from selected_page e" + ENTRY_PRICE_JOINS
+# The R2 indexed reader supplies its own `entries` for its static shortlist;
+# it prices the chosen rows by joining back to that relation instead.
+PAGE_JOIN_BACK_HEAD = " select e.*,selected.owned_quantity,row_number() over(order by "
+PAGE_JOIN_BACK_FROM = "\n from selected_page selected join entries e on e.key=selected.key"
+
 # Exact provider links or a previously human-selected provider printing can share
 # an owned count. Card number/name alone never merges parallels or languages.
 SOURCE_CTE = f"""
@@ -209,10 +280,12 @@ with reference_base as not materialized (
 ), exact_links as (
  select provider,system_code,language,provider_id,(array_agg(catalogue_id))[1] as catalogue_id
  from links group by provider,system_code,language,provider_id having count(distinct catalogue_id)=1
-), entry_identities as (
+), entry_identities as not materialized (
  -- Identity, display and sort facts only. Shared prices join in `entries`
  -- below, so a page can be chosen first and priced afterwards (1 Dec 2026:
  -- pricing all ~77k entries before sorting took 18-36 s for a 10-row page).
+ -- Not materialized: a page's filters must reach these scans (a one-set
+ -- page reads that set, not all ~77k identities; 2 Dec 2026).
  select 'r:'||md5(concat_ws(chr(31),r.provider,r.system_code,r.language,r.provider_id)) as key,
         l.catalogue_id,'CARD'::text as product_type,r.system_code,r.game,r.name,r.set_name,
         r.set_id,r.card_number,r.provider_id as variant,r.rarity,r.language,r.image_url,
@@ -238,60 +311,10 @@ with reference_base as not materialized (
    and p.variant not in {UNLINKED_VARIANTS_SQL}
    and not exists(select 1 from exact_links l where l.catalogue_id=p.id)
 ), entries as (
- -- Each price table has a primary key on (provider,system_code,language,
- -- provider_id), so every entry keeps exactly one row. The conditions are
- -- the ones each union branch applied before; catalogue rows match none.
+ -- The conditions are the ones each union branch applied before.
  select e.*,
-        case when e.source_kind='REFERENCE' then
-          coalesce(case when (m.pricing_updated_at>=now()-interval '7 days' and m.expires_at>now()) then m.market_value_minor end,b.market_value_minor)
-        when e.source_kind='SEALED_REFERENCE' then
-          case when (sm.pricing_updated_at>=now()-interval '7 days' and sm.expires_at>now()) then sm.market_value_minor end
-        end as reference_value_minor,
-        case when e.source_kind='REFERENCE' then
-          case when (m.pricing_updated_at>=now()-interval '7 days' and m.expires_at>now()) and m.market_value_minor is not null
-            then m.market_value_high_minor else b.market_value_high_minor end
-        when e.source_kind='SEALED_REFERENCE' then
-          case when (sm.pricing_updated_at>=now()-interval '7 days' and sm.expires_at>now()) then sm.market_value_high_minor end
-        end as reference_value_high_minor,
-        case when e.source_kind='REFERENCE' then
-          case when (m.pricing_updated_at>=now()-interval '7 days' and m.expires_at>now()) and m.market_value_minor is not null
-            then m.pricing_updated_at else coalesce(b.pricing_updated_at,m.pricing_updated_at) end
-        when e.source_kind='SEALED_REFERENCE' then sm.pricing_updated_at
-        end as reference_pricing_updated_at,
-        case when e.source_kind='REFERENCE' then
-          case when (m.pricing_updated_at>=now()-interval '7 days' and m.expires_at>now()) and m.market_value_minor is not null then m.quotes
-            else coalesce(b.quotes,'[]'::jsonb)||case when (m.pricing_updated_at>=now()-interval '7 days' and m.expires_at>now()) then m.quotes else '[]'::jsonb end end
-        when e.source_kind='SEALED_REFERENCE' then
-          case when (sm.pricing_updated_at>=now()-interval '7 days' and sm.expires_at>now()) then sm.quotes else '[]'::jsonb end
-        else '[]'::jsonb end as market_quotes,
-        case when e.source_kind='REFERENCE' then
-          (e.provider='TCGdex' and e.system_code='POKEMON_TCG' and e.language in ('English','Japanese')
-            and b.market_value_minor is null
-            and (m.expires_at is null or m.expires_at<=now() or m.refresh_revision<3))
-        else false end as market_refresh_needed
- from entry_identities e
- left join tcg.reference_market_prices m
- on e.source_kind='REFERENCE'
- and (m.provider,m.system_code,m.language,m.provider_id)=(e.provider,e.system_code,e.language,e.provider_id)
- and (coalesce(m.quotes->0->>'match_basis','')<>'CARDTRADER_MASTERS_NUMBER_RARITY_SINGLETON_CARDMARKET_ID'
-      or e.rarity is not distinct from m.quotes->0->>'reference_rarity')
- and (coalesce(m.quotes->0->>'source','')<>'CARDMARKET_BULK_SINGLES'
-      or m.quotes->0->'reference_identity'=jsonb_build_object(
-        'name',e.name,'set_id',e.set_id,'card_number',e.card_number,'set_name',e.set_name))
- left join tcg.reference_catalogue_prices b
- on e.source_kind='REFERENCE'
- and (b.provider,b.system_code,b.language,b.provider_id)=(e.provider,e.system_code,e.language,e.provider_id)
- and b.pricing_updated_at>=now()-interval '7 days' and b.expires_at>now()
- -- Derived models and asking-only figures are not sourced market values.
- -- Retain their historical records, not their catalogue value display.
- and b.quotes->0->>'source' not in (
-   'DROP_RATE_COMPUTED_MARKET_V1','CARDTRADER_EXPANSION_ASKING',
-   'TCGCSV_TCGPLAYER_CATALOGUE')
- and b.quotes->0->'reference_identity'=jsonb_build_object(
-   'name',e.name,'set_id',e.set_id,'card_number',e.card_number,'set_name',e.set_name)
- left join tcg.reference_sealed_market_prices sm
- on e.source_kind='SEALED_REFERENCE'
- and (sm.provider,sm.system_code,sm.language,sm.provider_id)=(e.provider,e.system_code,e.language,e.provider_id)
+        {ENTRY_PRICE_COLUMNS}
+ from entry_identities e{ENTRY_PRICE_JOINS}
 ), owned as (
  select i.catalogue_id,count(*)::int as quantity,sum(i.market_value_minor) as owned_value_minor,
         count(*) filter(where i.market_value_minor is null)::int as unknown_values
@@ -891,16 +914,20 @@ def product_query(*, owner_id, q="", system_code="", language="", set_id="", pro
         """
     else:
         # The page is chosen from identity facts (no sort or filter here reads
-        # a price), then only its rows are priced through `entries`. Keys are
-        # unique, so this returns the same rows as pricing every entry first.
-        # The R2 indexed reader supplies both relations for its shortlist.
+        # a price), then only its rows are priced, with the same price joins
+        # `entries` applies to every identity. Pricing the selected rows
+        # directly (not joining back to `entries` on its computed key) keeps
+        # a filtered page from rebuilding all ~77k identities (2 Dec 2026).
+        # A reference snapshot swaps the same price inputs as its source.
+        price_from = PAGE_PRICED_FROM
+        if reference_snapshot is not None:
+            price_from = price_joins_with_snapshot(price_from)
         query = source_cte + f""", selected_page as materialized (
           select e.*,coalesce(o.quantity,0) as owned_quantity
           from entry_identities e left join owned o on o.catalogue_id=e.catalogue_id
           where {clause} order by {order} limit {page_limit} offset {page_offset}
         ), page as (
-          select e.*,selected.owned_quantity,row_number() over(order by {order})+{page_offset} as ordinal
-          from selected_page selected join entries e on e.key=selected.key
+        {PAGE_PRICED_HEAD}{order})+{page_offset} as ordinal{price_from}
         ) select page.*,{price_columns('page')},
                  coalesce(nullif(btrim(page.image_url),''),media.url) as display_image_url,
                  media.url as fallback_image_url,media.r2_object_key,

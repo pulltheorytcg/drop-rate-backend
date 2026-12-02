@@ -213,14 +213,29 @@ def parse_reference_snapshot(payload, scope, expected_sha256, expected_size, *, 
     return ReferenceSnapshot(scope, text, expected_sha256, len(value["r"]), origin)
 
 
+SNAPSHOT_PRICE_REPLACEMENTS = (
+    ("left join tcg.reference_market_prices m\n", "left join r2_cache_m m\n"),
+    ("left join tcg.reference_catalogue_prices b\n", "left join r2_cache_b b\n"),
+)
+
+
+def price_joins_with_snapshot(price_joins):
+    """The same price inputs for a page priced after selection."""
+    updated = price_joins
+    for before, after in SNAPSHOT_PRICE_REPLACEMENTS:
+        if updated.count(before) != 1:
+            raise ValueError("Reference price join shape changed; cache substitution refused")
+        updated = updated.replace(before, after, 1)
+    return updated
+
+
 def source_cte_with_snapshot(source_cte, parameter):
     """Replace only raw card inputs; every eligibility predicate stays unchanged."""
     if not re.fullmatch(r"\$[1-9][0-9]*", parameter):
         raise ValueError("A bound snapshot parameter is required")
     replacements = (
         ("from tcg.reference_cards r join tcg.reference_sets s", "from r2_cache_r r join r2_cache_s s"),
-        ("left join tcg.reference_market_prices m\n", "left join r2_cache_m m\n"),
-        ("left join tcg.reference_catalogue_prices b\n", "left join r2_cache_b b\n"),
+        *SNAPSHOT_PRICE_REPLACEMENTS,
     )
     updated = source_cte
     for before, after in replacements:

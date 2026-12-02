@@ -129,8 +129,8 @@ LEGACY_SOURCE_CTE = r"""with reference_base as not materialized (
 NEW_SELECTED = "from entry_identities e left join owned o on o.catalogue_id=e.catalogue_id"
 OLD_SELECTED = "from entries e left join owned o on o.catalogue_id=e.catalogue_id"
 NEW_PAGE = re.compile(
-    r"select e\.\*,selected\.owned_quantity,row_number\(\) over\(order by (?P<order>.+?)\)\+(?P<offset>\$\d+) as ordinal\n"
-    r"\s*from selected_page selected join entries e on e\.key=selected\.key", re.S)
+    re.escape(browser.PAGE_PRICED_HEAD) + r"(?P<order>.+?)\)\+(?P<offset>\$\d+) as ordinal"
+    + re.escape(browser.PAGE_PRICED_FROM), re.S)
 
 
 def legacy(query: str) -> str:
@@ -337,6 +337,20 @@ async def main():
             return found
         price_rows = scans(plan[0]['Plan'], [])
         assert price_rows and max(price_rows) <= 10, ('newest page priced more than its rows', price_rows)
+        # A one-set page must let its filter reach the identity scans (2 Dec
+        # 2026: a materialized identity list built every entry first, 14x
+        # slower than before for one set). The list is never a CTE scan.
+        query, args = product_query(owner_id=OWNER_A, system_code='POKEMON_TCG', set_id='edge-3', limit=9)
+        async with authorized(db, ACTOR_A):
+            plan = await db.fetchval('explain (format json) ' + query, *args)
+        plan = json.loads(plan) if isinstance(plan, str) else plan
+        def ctes(node, found):
+            if node.get('CTE Name'):
+                found.add(node['CTE Name'])
+            for child in node.get('Plans', []):
+                ctes(child, found)
+            return found
+        assert 'entry_identities' not in ctes(plan[0]['Plan'], set()), 'identity list was materialized'
     finally:
         await db.close()
     print('PASS: previous and split catalogue SQL agree on every entry, games, sets and page shape for two owners; '
