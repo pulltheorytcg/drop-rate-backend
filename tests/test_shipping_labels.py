@@ -311,7 +311,8 @@ def test_switch_off_the_to_ship_list_is_unchanged():
     source = (ROOT / "backend/app/owner_fulfillment.py").read_text(encoding="utf-8")
     # Label states are read only when the switch is on, and only then added to a row.
     assert "if labels_enabled() else None" in source
-    assert 'if label_states is not None and record["order_item_id"] in label_states:' in source
+    assert 'if (label_states is not None and record["order_item_id"] in label_states' in source
+    assert 'items[-1]["shopify_label"] = label_states[record["order_item_id"]]' in source
     # The capability contract the Seller Hub checks is untouched.
     assert owner_fulfillment.CAPABILITIES == {
         "shopify_order_allocation": True, "carrier_label_purchase": False, "dispatch_confirmation": False,
@@ -372,7 +373,7 @@ def test_no_buyer_fields_are_requested_and_nothing_sensitive_is_logged():
 
 
 def test_migration_is_additive_owner_scoped_and_guarded():
-    sql = (ROOT / "database/migrations/20261202120000_shipping_label_purchases.sql").read_text(encoding="utf-8")
+    sql = (ROOT / "database/migrations/20261202190000_shipping_label_purchases.sql").read_text(encoding="utf-8")
     assert sql.strip().startswith("--") and "begin;" in sql and sql.strip().endswith("commit;")
     for forbidden in ("drop table", "alter table tcg.financial", "truncate", "delete from", "disable row level"):
         assert forbidden not in sql.split("begin;", 1)[1].lower(), forbidden

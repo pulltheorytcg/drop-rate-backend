@@ -21,7 +21,15 @@ from pydantic import BaseModel, Field
 
 from .access_control import require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
+from .channel_alerts import (
+    EBAY_ORDER_CONFLICT,
+    EBAY_ORDER_NOT_RECORDED,
+    EBAY_SALE_SHOPIFY_NOT_UPDATED,
+    clear_channel_alert,
+    raise_channel_alert,
+)
 from .db import user_connection
+from .ebay_fees import record_fee_after_notification
 from .ebay_sell_client import EbaySellApiError, EbaySellClient
 from .ebay_fulfillment import (
     build_shipping_fulfillment_payload,
@@ -1307,7 +1315,24 @@ async def restore_ebay_after_shopify_release(pool: Any, inventory_ids: list[str]
             ) from exc
         async with pool.acquire() as connection:
             ready = await connection.fetchval('select tcg.ebay_restore_ready($1)', link['id'])
+            item = await connection.fetchrow(
+                "select status, sale_intent, store_price_minor from tcg.inventory_items where id=$1",
+                link["inventory_id"])
+        back_on_sale = bool(item and item["status"] == "APPROVED" and item["sale_intent"] == "FOR_SALE")
         if not ready:
+            # Not for sale any more: nothing to restore. Back on sale on Shopify
+            # but not allowed back on eBay: say so on the link, never silently.
+            if back_on_sale:
+                await _mark_link_error(pool, link["id"], "RESTORE_NOT_READY")
+            continue
+        # The eBay price rule (fee cover) lives in settings, so the price is
+        # checked here: never re-publish a price the store price has moved away from.
+        try:
+            target_price = _ebay_listing_price(int(item["store_price_minor"]), settings)
+        except (TypeError, ValueError):
+            target_price = None
+        if target_price != int(link["listed_price_minor"]):
+            await _mark_link_error(pool, link["id"], "RESTORE_PRICE_CHANGED")
             continue
         try:
             listing_id = await client.publish_offer(str(link["offer_id"]))
@@ -2006,6 +2031,10 @@ async def ebay_order_notification(
                 """,
                 notification_id,
             )
+        # The buyer has paid on eBay for a card that is gone: a person must act.
+        await raise_channel_alert(
+            request.app.state.db_pool, EBAY_ORDER_CONFLICT, order_id,
+            metadata={"state": str(exc.status)[:60]})
         raise HTTPException(
             status_code=409,
             detail="eBay order conflicts with an already reserved or sold physical item; Action Required",
@@ -2020,6 +2049,13 @@ async def ebay_order_notification(
                 """,
                 notification_id, exc.__class__.__name__[:120],
             )
+        # eBay sends the notification again after a non-2xx answer and the
+        # replay finishes the same idempotent steps. Tell the founder too, so
+        # a card is never left for sale on Shopify without anyone knowing.
+        if isinstance(exc, ShopifyApiError):
+            await raise_channel_alert(request.app.state.db_pool, EBAY_SALE_SHOPIFY_NOT_UPDATED, order_id)
+        elif isinstance(exc, ValueError):
+            await raise_channel_alert(request.app.state.db_pool, EBAY_ORDER_NOT_RECORDED, order_id)
         raise HTTPException(
             status_code=502 if getattr(exc, "retryable", False) else 409,
             detail=str(getattr(exc, "detail", str(exc))),
@@ -2034,4 +2070,12 @@ async def ebay_order_notification(
             """,
             notification_id,
         )
+    if existing:
+        # This notification failed before and has now gone through.
+        for code in (EBAY_SALE_SHOPIFY_NOT_UPDATED, EBAY_ORDER_NOT_RECORDED):
+            await clear_channel_alert(request.app.state.db_pool, code, order_id)
+    # The sale and both channels' stock are settled. Recording eBay's fee is
+    # best effort here (never fails the notification); the hourly pass in
+    # ebay_fees fills in any fee eBay had not worked out yet.
+    await record_fee_after_notification(request.app.state.db_pool, result, order)
     return Response(status_code=204)

@@ -1,0 +1,24 @@
+/* Postage labels for cards sold on eBay (order-labels.js). */
+.order-label-panel{margin:8px 0;padding:12px;border:1px solid var(--line,#2a3140);border-radius:12px}
+.order-label-state{margin:0 0 4px;font-weight:700;font-size:1rem}
+.order-label-panel.is-ready .order-label-state{color:var(--success,#38c172)}
+.order-label-panel.is-waiting .order-label-state{color:var(--muted,#9aa3b2)}
+.order-label-deadline{margin:0 0 4px;font-weight:600}
+.order-label-deadline.is-overdue,.order-label-warning{color:var(--danger,#e5534b);font-weight:700}
+.order-label-help,.order-label-message{margin:4px 0;font-size:.85rem;color:var(--muted,#9aa3b2)}
+.order-label-print{margin:8px 0}
+.order-label-print-button{min-height:44px;padding:10px 18px;font:inherit;font-weight:700;border-radius:10px;cursor:pointer}
+.order-label-links{display:flex;flex-wrap:wrap;gap:14px}
+.order-label-link{display:inline-block;min-height:44px;line-height:44px;font-weight:700;text-decoration:underline}
+.order-label-status{font-size:.74rem;font-weight:700}
+.order-label-status.is-waiting{color:var(--muted,#9aa3b2)}
+.order-label-warning{font-size:.74rem}
+.order-label-dialog{width:min(92vw,460px);padding:18px;border:1px solid var(--line,#2a3140);border-radius:14px;background:var(--panel,#12161f);color:var(--text,#f2f4f8)}
+.order-label-dialog::backdrop{background:rgba(0,0,0,.6)}
+.order-label-form h3{margin:0 0 8px}
+.order-label-field{display:block;margin:12px 0}
+.order-label-field[hidden]{display:none}
+.order-label-field span{display:block;margin-bottom:6px;font-size:.85rem}
+.order-label-field input,.order-label-field select{width:100%;min-height:44px;box-sizing:border-box;font:inherit}
+.order-label-actions{display:flex;gap:10px;margin-top:14px}
+.order-label-actions button{min-height:44px;padding:10px 18px;font:inherit;font-weight:700;border-radius:10px;cursor:pointer}

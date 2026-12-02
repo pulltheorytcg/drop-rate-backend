@@ -215,7 +215,7 @@ async def main():  # noqa: C901, PLR0915 - one linear journey
     for table, migration in (
         ("tcg.shopify_shipping_profiles", "20260925162748_shopify_shipping_profiles.sql"),
         ("tcg.order_item_fulfilments", "20261129100000_order_item_fulfilments.sql"),
-        ("tcg.shipping_label_purchases", "20261202120000_shipping_label_purchases.sql"),
+        ("tcg.shipping_label_purchases", "20261202190000_shipping_label_purchases.sql"),
     ):
         if await db.fetchval("select to_regclass($1) is null", table):
             await db.execute((MIGRATIONS / migration).read_text(encoding="utf-8"))

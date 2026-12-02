@@ -14,6 +14,11 @@ On a sold card they post themselves (Seller Hub, Sales, To prepare), one state a
 | **Print label** | Opens the label. Printing again never buys again. |
 | **Problem** | A plain reason and what to do next. "Mark as posted" still works. |
 
+In the "to ship" API this state is the `shopify_label` key, sent only for Shopify lines and only while the
+switch is on. The `label` key on the same item belongs to eBay uploaded labels (`order_labels.py`, table
+`tcg.order_item_labels`): `null` for Shopify lines, the uploaded label for eBay lines. With the switch off the
+response is exactly `main`'s (pinned in `tests/test_to_ship_label_coexistence.py`).
+
 The first time, the seller is asked once for the address they post from (UK only). It is printed on the label
 as the return address. Only that seller and Drop Rate can read it, and it is never written to logs or audit rows.
 
@@ -38,7 +43,7 @@ bought and its cost.
 
 ## How a second purchase is made impossible
 
-`tcg.shipping_label_purchases` (migration `20261202120000_shipping_label_purchases.sql`) holds one row per attempt:
+`tcg.shipping_label_purchases` (migration `20261202190000_shipping_label_purchases.sql`) holds one row per attempt:
 `RESERVED → SUBMITTED → PURCHASED`, or `FAILED`, `UNKNOWN`, `VOIDED`. The row is committed as RESERVED before
 Shopify is asked. The database allows one live row per Shopify fulfilment order and one per order + owner + who
 posts, so a second tap, a retry or a second server finds the first row. A timeout or unclear answer becomes

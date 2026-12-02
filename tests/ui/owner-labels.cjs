@@ -16,8 +16,15 @@ const sold=(label)=>({
   blockers:["PHYSICAL_SHIPPER_UNVERIFIED","CARRIER_AND_SHOPIFY_FULFILMENT_NOT_CONNECTED"],
   can_buy_label:false,can_confirm_dispatched:false,who_posts:"SELF",can_mark_posted:true,posting:{},
   postage_service_label:"Royal Mail Tracked",
-  ...(label?{label}:{}),
+  // main's live shape: Shopify lines carry channel SHOPIFY and label null
+  // (order_labels.py). The Shopify-bought label has its own key.
+  channel:"SHOPIFY",label:null,
+  ...(label?{shopify_label:label}:{}),
 });
+// An eBay line as main sends it: its uploaded label in `label` (order_labels.py).
+const ebaySold=(extra={})=>({...sold(),channel:"EBAY",order_number:"12-34567-89012",blockers:[],
+  label:{state:"READY",text:"Label ready",tracking_number:"AB123456789GB",carrier:"Royal Mail",
+    service:"TRACKED_48",can_print:true},can_mark_posted:true,...extra});
 const GET={state:"GET_LABEL",can_get:true,can_print:false};
 const PRINT={state:"PRINT",can_get:false,can_print:true,service:"ROYAL_MAIL_TRACKED",
   service_label:"Royal Mail Tracked",carrier:"Royal Mail",tracking_number:"AB123456789GB"};
@@ -66,7 +73,7 @@ function fixture(item,api={}){
     throw new Error("Unexpected API call "+url);
   };
   run("apiRequest=window.__api;");
-  for(const script of ["owner-fulfillment.js","owner-fulfill-wizard.js","owner-labels.js"])
+  for(const script of ["order-labels.js","owner-fulfillment.js","owner-fulfill-wizard.js","owner-labels.js"])
     run(fs.readFileSync(path.join(root,script),"utf8"));
   run(`state.session={access_token:"test-owner-token",user:{id:"owner-a"}};
     document.getElementById("owner-portal-view").classList.remove("hidden");
@@ -99,6 +106,26 @@ function fixture(item,api={}){
     assert.equal(wizard.textContent,"Print Shopify shipping label");
     assert.match(f.d.getElementById("owner-fulfill-label-note").textContent,/not available to purchase or print here yet/);
     assert.match(f.d.getElementById("owner-fulfill-status").textContent,/Shipping labels and dispatch confirmation are not available here yet/);
+    f.finish();checks++;
+  }
+
+  { // An eBay line keeps its uploaded label (order-labels.js); the Shopify label box never draws.
+    // Even a stray shopify_label on an eBay line is ignored.
+    for(const item of [ebaySold(),ebaySold({shopify_label:GET})]){
+      const f=fixture(item);
+      await tick();
+      assert.equal(f.box(),null,"no Shopify label box on an eBay line");
+      assert.equal(f.d.querySelector(".order-label-state").textContent,"Label ready");
+      assert.equal(f.calls.filter(c=>c.url.endsWith("/label")).length,0);
+      f.finish();checks++;
+    }
+  }
+
+  { // Labels on, Shopify line: label stays null and shopify_label drives the box.
+    const f=fixture(sold(GET));
+    await tick();
+    assert.equal(f.button().textContent,"Get label");
+    assert.equal(f.d.querySelector(".order-label-state"),null,"no eBay label panel on a Shopify line");
     f.finish();checks++;
   }
 

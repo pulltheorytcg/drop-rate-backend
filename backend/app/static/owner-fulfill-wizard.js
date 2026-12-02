@@ -169,7 +169,7 @@
       printPacking.disabled = !eligible;
       text("owner-fulfill-status",
         eligible
-          ? (item.label
+          ? (item.shopify_label
             ? "Order verified. Your packing slip is ready to print."
             : "Order verified. Your packing slip is ready to print. Shipping labels and dispatch confirmation are not available here yet.")
           : "This order needs verification before anything can be printed or dispatched."

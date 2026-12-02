@@ -24,6 +24,9 @@ on:
       - 'backend/app/auto_payouts.py'
       - 'backend/app/sale_reconciliation.py'
       - 'tests/auto_payouts_postgres.py'
+      - 'backend/app/order_labels.py'
+      - 'backend/app/object_storage.py'
+      - 'tests/order_labels_postgres.py'
       - 'tests/seller_check_marker_postgres.py'
       - 'database/migrations/**'
       - 'tests/fixtures/shopify_order_schema.sql'
@@ -82,5 +85,9 @@ jobs:
           SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test
       - name: Sellers are paid automatically after release (fake Stripe)
         run: PYTHONPATH=backend python tests/auto_payouts_postgres.py
+        env:
+          SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test
+      - name: Uploaded eBay postage labels are founder-written, owner-read and reach posted, delivered and release
+        run: PYTHONPATH=backend python tests/order_labels_postgres.py
         env:
           SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test

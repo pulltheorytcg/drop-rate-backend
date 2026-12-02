@@ -2,8 +2,9 @@
 
 /* Seller Hub postage labels (default OFF on the server).
 
-   The "to ship" list sends a `label` state for a sold card only while labels
-   are switched on. Without it this script does nothing at all, so the page is
+   The "to ship" list sends a `shopify_label` state for a sold Shopify card
+   only while labels are switched on. (`label` on the same item is the eBay
+   uploaded label from order-labels.js and is never read here.) Without it this script does nothing at all, so the page is
    exactly what it was. With it, each card gets one clear state:
 
      Get label  ->  Getting label…  ->  Print label        (or: Problem + what to do)
@@ -54,8 +55,8 @@
 
   async function getLabel(item) {
     // A double tap lands here twice before the page redraws: ask the server once.
-    if (item.label?.state === "GETTING") return;
-    apply(item, {...(item.label || {}), state: "GETTING", can_get: false, can_print: false});
+    if (item.shopify_label?.state === "GETTING") return;
+    apply(item, {...(item.shopify_label || {}), state: "GETTING", can_get: false, can_print: false});
     try {
       const data = await apiRequest(labelPath(item), {method: "POST"});
       apply(item, data.label);
@@ -166,7 +167,7 @@
   }
 
   function draw(item, box) {
-    const label = item.label || {};
+    const label = item.shopify_label || {};
     box.replaceChildren();
     box.dataset.state = String(label.state || "");
     const service = label.service_label ? `${label.service_label} · ` : "";
@@ -224,15 +225,15 @@
 
   function poll(item, box, count) {
     if (count >= POLL_LIMIT) {
-      apply(item, {...item.label, state: "PROBLEM", check_again: true,
+      apply(item, {...item.shopify_label, state: "PROBLEM", check_again: true,
         reason: {code: "SLOW", message: "The label is taking longer than usual.",
           next_step: "Tap Check again in a minute. A label is never bought twice."}});
       return;
     }
     setTimeout(async () => {
-      if (!box.isConnected || item.label?.state !== "GETTING") return;
+      if (!box.isConnected || item.shopify_label?.state !== "GETTING") return;
       const next = await readState(item);
-      if (!box.isConnected || item.label?.state !== "GETTING") return;
+      if (!box.isConnected || item.shopify_label?.state !== "GETTING") return;
       if (next.state === "GETTING") poll(item, box, count + 1);
       else if (next.check_again) poll(item, box, count + 1);   // a blip: keep waiting quietly
       else apply(item, next);
@@ -240,7 +241,7 @@
   }
 
   function apply(item, label) {
-    item.label = label;
+    item.shopify_label = label;
     const box = boxes.get(item.order_item_id);
     if (box?.isConnected) draw(item, box);
     if (wizardItem === item) drawWizard(item);
@@ -249,7 +250,7 @@
   document.addEventListener("seller-dispatch-item-rendered", (event) => {
     const item = event.detail?.item;
     const card = event.detail?.card;
-    if (!item?.label || !card || !VALID_ID.test(String(item.order_item_id || ""))) return;
+    if (!item?.shopify_label || item.channel === "EBAY" || !card || !VALID_ID.test(String(item.order_item_id || ""))) return;
     const box = node("div", "owner-label-box");
     boxes.set(item.order_item_id, box);
     // The manual route stays underneath for a label Drop Rate sent by hand.
@@ -265,7 +266,7 @@
     const button = document.getElementById("owner-fulfill-print-label");
     const note = document.getElementById("owner-fulfill-label-note");
     if (!button || !note) return;
-    const label = item.label || {};
+    const label = item.shopify_label || {};
     const copy = {GET_LABEL: "Get label", GETTING: "Getting label…", PRINT: "Print label", PROBLEM: "Label problem"};
     button.textContent = copy[label.state] || "Print label";
     button.disabled = !(label.state === "GET_LABEL" || (label.state === "PRINT" && label.can_print)
@@ -283,16 +284,16 @@
       button.dataset.labelsBound = "1";
       button.addEventListener("click", () => {
         const current = wizardItem;
-        if (!current?.label) return;
-        if (current.label.state === "PRINT") printLabel(current, button, note);
-        else if (current.label.state === "GET_LABEL" || current.label.can_get) getLabel(current);
+        if (!current?.shopify_label) return;
+        if (current.shopify_label.state === "PRINT") printLabel(current, button, note);
+        else if (current.shopify_label.state === "GET_LABEL" || current.shopify_label.can_get) getLabel(current);
       });
     }
   }
 
   document.addEventListener("seller-fulfillment-open", (event) => {
     const item = event.detail?.item;
-    wizardItem = item?.label ? item : null;
+    wizardItem = item?.shopify_label ? item : null;
     // The dialog is created by owner-fulfill-wizard.js in this same event.
     if (wizardItem) Promise.resolve().then(() => { if (wizardItem === item) drawWizard(item); });
   });

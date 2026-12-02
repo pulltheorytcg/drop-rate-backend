@@ -55,6 +55,12 @@ jobs:
   browser:
     runs-on: ubuntu-24.04  # Playwright browsers do not support ubuntu-latest (26.04) yet
     timeout-minutes: 8
+    # Browsers and their system libraries come preinstalled in the image that
+    # matches the pinned Playwright version. `playwright install --with-deps`
+    # ran apt-get on every job and hung past the job limit (PR #1206, webkit).
+    container:
+      image: mcr.microsoft.com/playwright:v1.55.1-noble
+      options: --ipc=host
     strategy:
       matrix:
         browser: [chromium, webkit]
@@ -64,7 +70,6 @@ jobs:
         with:
           node-version: '24'
       - run: npm install --prefix /tmp/inventory-browser --no-save playwright@1.55.1
-      - run: node /tmp/inventory-browser/node_modules/playwright/cli.js install --with-deps ${{ matrix.browser }}
       - run: NODE_PATH=/tmp/inventory-browser/node_modules INVENTORY_BROWSER=${{ matrix.browser }} node tests/ui/owner-inventory-browser.cjs
       - run: NODE_PATH=/tmp/inventory-browser/node_modules INVENTORY_BROWSER=${{ matrix.browser }} node tests/ui/owner-collection-browser.cjs
       - uses: actions/upload-artifact@v4

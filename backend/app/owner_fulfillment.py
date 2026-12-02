@@ -16,6 +16,7 @@ from fastapi.encoders import jsonable_encoder
 from datetime import datetime, timezone
 
 from .access_control import current_access_context
+from .order_labels import label_view, labels_for_rows
 from .order_status import card_status, tracking_events
 from .posting_rules import SERVICE_LABELS, post_by, required_service
 from .auth import AuthenticatedUser, require_user
@@ -61,7 +62,12 @@ def evaluate_dispatch_review(row: Mapping[str, Any]) -> dict[str, Any]:
         blockers.append("ORDER_REFUND_REVIEW_REQUIRED")
     if str(row.get("physical_status") or "").upper() != "SOLD":
         blockers.append("PHYSICAL_INVENTORY_STATE_MISMATCH")
-    if (
+    if str(row.get("source") or "").upper() == "EBAY":
+        # eBay sales are tied to their eBay order line, not a Shopify one.
+        if (not row.get("ebay_order_id")
+                or str(row.get("ebay_order_id")) != str(row.get("source_reference") or "")):
+            blockers.append("EBAY_ALLOCATION_INCOMPLETE")
+    elif (
         not row.get("shopify_line_item_id")
         or not row.get("shopify_variant_gid")
         or str(row.get("shopify_order_id") or "") != str(row.get("source_reference") or "")
@@ -91,11 +97,17 @@ def posting_state(row: Mapping[str, Any]) -> dict[str, Any]:
     """
     who_posts = "DROP_RATE" if row.get("who_posts") == "DROP_RATE" else "SELF"
     posted = row.get("posted_at") is not None
+    if str(row.get("source") or "").upper() == "EBAY":
+        # eBay sales: the same test against the eBay order link (order_labels.py).
+        linked = bool(row.get("ebay_order_id")) \
+            and str(row.get("ebay_order_id")) == str(row.get("source_reference") or "")
+    else:
+        linked = bool(row.get("shopify_line_item_id")) \
+            and str(row.get("shopify_order_id") or "") == str(row.get("source_reference") or "")
     sold_line = (
         str(row.get("order_status") or "").upper() == "PAID"
         and str(row.get("physical_status") or "").upper() == "SOLD"
-        and bool(row.get("shopify_line_item_id"))
-        and str(row.get("shopify_order_id") or "") == str(row.get("source_reference") or "")
+        and linked
     )
     placed_at = row.get("placed_at")
     deadline = post_by(placed_at) if isinstance(placed_at, datetime) else None
@@ -144,7 +156,7 @@ async def owner_to_ship(
             join tcg.inventory_items i
               on i.id=oi.inventory_id and i.owner_id=$1
             where oi.owner_id=$1
-              and o.source='SHOPIFY'
+              and o.source in ('SHOPIFY','EBAY')
               and o.status in ('PAID','PARTIALLY_REFUNDED')
             """,
             owner_id,
@@ -154,7 +166,7 @@ async def owner_to_ship(
             select
               oi.id as order_item_id,
               o.order_number, o.source_reference, o.status as order_status,
-              o.placed_at,
+              o.placed_at, o.source, eol.ebay_order_id,
               i.inventory_code, i.status as physical_status,
               p.name as card_name, p.game, p.set_name, p.card_number,
               oi.net_sale_minor,
@@ -174,10 +186,12 @@ async def owner_to_ship(
             join tcg.catalogue_products p on p.id=i.catalogue_id
             left join tcg.shopify_order_item_links sol
               on sol.order_item_id=oi.id and sol.owner_id=$1
+            left join tcg.ebay_order_item_links eol
+              on eol.order_item_id=oi.id and eol.owner_id=$1
             left join tcg.order_item_fulfilments f
               on f.order_item_id=oi.id and f.owner_id=$1
             where oi.owner_id=$1
-              and o.source='SHOPIFY'
+              and o.source in ('SHOPIFY','EBAY')
               and o.status in ('PAID','PARTIALLY_REFUNDED')
             order by o.placed_at desc,oi.id
             limit $2 offset $3
@@ -185,10 +199,14 @@ async def owner_to_ship(
             owner_id, limit, offset,
         )
         events = await tracking_events(connection, [row["order_item_id"] for row in rows])
+        labels_ready, labels = await labels_for_rows(connection, rows)
         # In-app labels (default OFF). While off, nothing is read and the
         # response below is exactly what it was before labels existed.
         label_states = (
-            await to_ship_label_states(connection, access, [row["order_item_id"] for row in rows])
+            await to_ship_label_states(connection, access, [
+                row["order_item_id"] for row in rows
+                if str(row.get("source") or "").upper() != "EBAY"  # eBay lines use order_labels.py
+            ])
             if labels_enabled() else None
         )
 
@@ -196,6 +214,7 @@ async def owner_to_ship(
     for row in rows:
         record = dict(row)
         review = evaluate_dispatch_review(record)
+        posting = posting_state(record)
         items.append({
             "order_item_id": record["order_item_id"],
             "order_number": record["order_number"],
@@ -208,13 +227,19 @@ async def owner_to_ship(
             "card_number": record["card_number"],
             "net_sale_minor": record["net_sale_minor"],
             **review,
-            **posting_state(record),
+            **posting,
+            # eBay sales: "Label ready" / "Label on its way" (order_labels.py).
+            **label_view(record, labels.get(record["order_item_id"]), labels_ready=labels_ready,
+                         founder=False, base=posting),
             # Plan 16 automation: one plain stage for delivery and money, plus
             # the carrier's scans (status and time only, never addresses).
             **card_status(record, events.get(record["order_item_id"])),
         })
-        if label_states is not None and record["order_item_id"] in label_states:
-            items[-1]["label"] = label_states[record["order_item_id"]]
+        if (label_states is not None and record["order_item_id"] in label_states
+                and items[-1]["channel"] != "EBAY"):
+            # A Shopify-bought label has its own key. ``label`` stays what
+            # order_labels.py says (None for Shopify, the uploaded label for eBay).
+            items[-1]["shopify_label"] = label_states[record["order_item_id"]]
     return jsonable_encoder({
         "total": int(total or 0),
         "limit": limit,
