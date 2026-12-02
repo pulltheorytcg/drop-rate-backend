@@ -1,4 +1,4 @@
-name: eBay channel: fees and cross-channel stock (PostgreSQL)
+name: "eBay channel: fees and cross-channel stock (PostgreSQL)"
 on:
   pull_request:
     paths:
