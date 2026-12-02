@@ -132,7 +132,11 @@ def _approval_block(source: str) -> str:
 def test_payout_approval_rechecks_owner_active_state_under_lock() -> None:
     source = STRIPE_SOURCE.read_text()
     block = _approval_block(source)
-    assert "select active from tcg.owners where id=$1 for update" in block
+    # tcg_api may only SELECT tcg.owners, so no row lock there: the shared
+    # advisory lock (also taken by request_payout and auto payouts) serialises.
+    assert "lock_owner_payout_balance(connection, payout[\"owner_id\"])" in block
+    assert block.index("lock_owner_payout_balance(") < block.index("select active from tcg.owners where id=$1")
+    assert "from tcg.owners where id=$1 for update" not in block
     assert 'blockers.append("OWNER_INACTIVE")' in block
 
 
@@ -277,3 +281,171 @@ def test_owner_stripe_ui_does_not_collect_bank_or_identity_data_itself() -> None
 
     assert "Stripe handles identity verification and bank payout details." in html
 
+
+
+# --- Payout audit rows go to tcg.marketplace_audit_events (2 Dec 2026) -------
+# tcg_api has no privilege on tcg.audit_events, so the old direct inserts would
+# have been refused in production and rolled back approval, rejection and
+# sending. These drive the real functions with a recording connection.
+
+import json as _json
+from contextlib import asynccontextmanager as _acm
+from types import SimpleNamespace as _NS
+from uuid import uuid4 as _uuid4
+
+from app import payout_execution as _payout_execution
+from app import stripe_connect as _stripe_connect
+
+_SELLER, _FOUNDER_OWNER, _FOUNDER_USER, _PAYOUT = _uuid4(), _uuid4(), _uuid4(), _uuid4()
+
+
+class _RecordingConnection:
+    def __init__(self, payout_status="REQUESTED"):
+        self.payout = {"id": _PAYOUT, "owner_id": _SELLER, "status": payout_status, "version": 3,
+                       "amount_minor": 500, "currency": "GBP", "payout_code": "PAY-T-1"}
+        self.executed: list[tuple[str, tuple]] = []
+
+    def audits(self):
+        return [(sql, args) for sql, args in self.executed if "marketplace_audit_events" in sql]
+
+    async def fetchrow(self, sql, *args):
+        self.executed.append((sql, args))
+        if "from tcg.payout_requests where id=$1 for update" in sql:
+            return self.payout
+        if "from tcg.owners where id=$1" in sql:
+            return {"active": True}
+        if "from tcg.stripe_connected_accounts" in sql:
+            return {"id": _uuid4(), "status": "READY", "transfers_capability_status": "ACTIVE",
+                    "payouts_enabled": True, "requirements_currently_due": [], "requirements_past_due": []}
+        if "insert into tcg.stripe_payout_executions" in sql:
+            return {"state": "PREPARED", "payout_request_id": _PAYOUT}
+        if "update tcg.payout_requests" in sql:
+            status = "APPROVED" if "APPROVED" in sql.split("where")[0] else (
+                "REJECTED" if "REJECTED" in sql else "PAID")
+            return {**self.payout, "status": status, "version": 4}
+        raise AssertionError(sql)
+
+    async def fetchval(self, sql, *args):
+        self.executed.append((sql, args))
+        if "financial_ledger_entries" in sql:
+            return 500  # available
+        return 0  # reserved by other requests / unreconciled sales
+
+    async def execute(self, sql, *args):
+        assert "insert into tcg.audit_events" not in sql, "tcg_api may not write tcg.audit_events"
+        self.executed.append((sql, args))
+        return "OK"
+
+    def transaction(self):
+        @_acm
+        async def tx():
+            yield
+        return tx()
+
+
+def _assert_payout_audit(audit, *, action, actor, old, new_subset):
+    sql, (owner_id, actor_user_id, entity_id, old_json, new_json, notes) = audit
+    assert f"'{action}'" in sql and "'PAYOUT_REQUEST'" in sql
+    assert owner_id == _SELLER and actor_user_id == actor and entity_id == _PAYOUT
+    assert _json.loads(old_json) == old
+    assert new_subset.items() <= _json.loads(new_json).items()
+    assert isinstance(notes, str) and notes
+
+
+@pytest.mark.asyncio
+async def test_approval_writes_its_audit_row_to_marketplace_audit_events() -> None:
+    connection = _RecordingConnection()
+    result = await _stripe_connect.approve_payout_request(
+        connection, payout_id=_PAYOUT, version=3, approver_user_id=_FOUNDER_USER,
+        approver_owner_id=_FOUNDER_OWNER, request_id="req-approve")
+    assert result["idempotent"] is False and result["payout"]["status"] == "APPROVED"
+    (audit,) = connection.audits()
+    _assert_payout_audit(audit, action="STRIPE_PAYOUT_APPROVED", actor=_FOUNDER_USER,
+                         old={"status": "REQUESTED", "version": 3},
+                         new_subset={"status": "APPROVED", "approved_by_owner_id": str(_FOUNDER_OWNER),
+                                     "execution_state": "PREPARED", "request_id": "req-approve"})
+    sqls = [sql for sql, _ in connection.executed]
+    lock = next(i for i, sql in enumerate(sqls) if "pg_advisory_xact_lock" in sql)
+    assert lock < next(i for i, sql in enumerate(sqls) if "from tcg.owners where id=$1" in sql)
+    assert connection.executed[lock][1] == (f"owner-payout-balance:{_SELLER}",)
+
+
+@pytest.mark.asyncio
+async def test_rejection_writes_its_audit_row_to_marketplace_audit_events(monkeypatch) -> None:
+    connection = _RecordingConnection()
+
+    @_acm
+    async def user_connection(pool, user_id, request_id):
+        assert user_id == _FOUNDER_USER
+        yield connection
+
+    async def operator(request, user):
+        return {"id": _FOUNDER_OWNER}
+
+    async def admin(conn):
+        return None
+
+    monkeypatch.setattr(_stripe_connect, "user_connection", user_connection)
+    monkeypatch.setattr(_stripe_connect, "_require_founder_operator", operator)
+    monkeypatch.setattr(_stripe_connect, "require_platform_admin", admin)
+    request = _NS(app=_NS(state=_NS(db_pool=object())), state=_NS(request_id="req-reject"))
+    result = await _stripe_connect.reject_stripe_payout(
+        _PAYOUT, _stripe_connect.PayoutReview(version=3, reason="Duplicate request"), request,
+        _NS(user_id=_FOUNDER_USER))
+    assert result["payout"]["status"] == "REJECTED"
+    (audit,) = connection.audits()
+    _assert_payout_audit(audit, action="STRIPE_PAYOUT_REJECTED", actor=_FOUNDER_USER,
+                         old={"status": "REQUESTED", "version": 3},
+                         new_subset={"status": "REJECTED", "reason": "Duplicate request",
+                                     "rejected_by_owner_id": str(_FOUNDER_OWNER), "request_id": "req-reject"})
+
+
+@pytest.mark.asyncio
+async def test_sent_payout_writes_its_audit_row_in_the_recording_transaction(monkeypatch) -> None:
+    connection = _RecordingConnection(payout_status="APPROVED")
+    claim = {"id": _uuid4(), "state": "PREPARED", "idempotency_key": f"drop-rate:payout:{_PAYOUT}",
+             "amount_minor": 500, "currency": "GBP", "transfer_group": "PAY-T-1", "stripe_transfer_id": None,
+             "owner_id": _SELLER, "payout_request_id": _PAYOUT, "attempt_count": 0, "stale_attempt": False,
+             "request_status": "APPROVED", "stripe_account_id": "acct_T", "account_livemode": False}
+    original_fetchrow = connection.fetchrow
+
+    async def fetchrow(sql, *args):
+        if "from tcg.stripe_payout_executions e" in sql:
+            connection.executed.append((sql, args))
+            return claim
+        return await original_fetchrow(sql, *args)
+
+    connection.fetchrow = fetchrow
+    transactions: list[list[str]] = []
+
+    @_acm
+    async def user_connection(pool, user_id, request_id):
+        assert user_id == _FOUNDER_USER
+        start = len(connection.executed)
+        yield connection
+        transactions.append([sql for sql, _ in connection.executed[start:]])
+
+    async def admin(conn):
+        return None
+
+    class Stripe:
+        key_livemode = False
+
+        async def create_transfer(self, **kwargs):
+            return {"id": "tr_000001"}
+
+    monkeypatch.setattr(_payout_execution, "user_connection", user_connection)
+    monkeypatch.setattr(_payout_execution, "require_platform_admin", admin)
+    monkeypatch.setattr(_payout_execution, "get_settings", lambda: _NS(stripe_payout_execution_enabled=True))
+    sent = await _payout_execution.execute_payout(object(), _FOUNDER_USER, "req-send", _PAYOUT, client=Stripe())
+    assert sent["state"] == "TRANSFERRED" and sent["stripe_transfer_id"] == "tr_000001"
+    (audit,) = connection.audits()
+    _assert_payout_audit(audit, action="STRIPE_PAYOUT_TRANSFERRED", actor=_FOUNDER_USER,
+                         old={"status": "APPROVED", "execution_state": "PREPARED"},
+                         new_subset={"status": "PAID", "stripe_transfer_id": "tr_000001", "amount_minor": 500,
+                                     "request_id": "req-send"})
+    # Same transaction as the ledger debit and the PAID status.
+    recording = transactions[-1]
+    assert any("insert into tcg.financial_ledger_entries" in sql for sql in recording)
+    assert any("set status='PAID'" in sql for sql in recording)
+    assert "marketplace_audit_events" in recording[-1]

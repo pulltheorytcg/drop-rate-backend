@@ -279,13 +279,16 @@ async def _discard_one_orphan_draft(
     async with user_connection(pool, actor_user_id, request_id) as connection:
         await connection.execute(
             """
-            insert into tcg.audit_events(actor,request_id,action,entity_type,entity_id,old_values,new_values)
-            values ($1,$2,'SHOPIFY_ORPHAN_DRAFT_DELETED','INVENTORY_ITEM',$3,$4::jsonb,null)
+            insert into tcg.marketplace_audit_events(
+              owner_id,actor_user_id,action,entity_type,entity_id,old_values,new_values,notes
+            ) values ($1,$2,'SHOPIFY_ORPHAN_DRAFT_DELETED','INVENTORY_ITEM',$3,$4::jsonb,$5::jsonb,$6)
             """,
-            str(actor_user_id),
-            str(request_id),
+            owner_id,
+            actor_user_id,
             inventory_id,
             json.dumps({"shopify_product_gid": product_id, "handle": handle, "status": "DRAFT"}),
+            json.dumps({"request_id": str(request_id)}),
+            "Shopify draft left by a failed publish deleted on stop selling.",
         )
     logger.info("SHOPIFY_ORPHAN_DRAFT_DELETED inventory_id=%s product=%s", inventory_id, product_id)
     return {"inventory_id": str(inventory_id), "status": "ORPHAN_DRAFT_DELETED", "retryable": False}
@@ -4169,8 +4172,7 @@ async def _process_refund(
             select customer_shipping_paid_minor
             from tcg.shopify_delivery_accounts
             where order_id=$1
-            for update
-            """,
+            """,  # no row lock: tcg_api may not lock this insert-only table; the order row locked above serialises refunds
             order["id"],
         )
         if platform_delivery is not None:

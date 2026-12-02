@@ -76,7 +76,9 @@ def world(monkeypatch):
             raise AssertionError(sql)
 
         async def execute(self, sql, *args):
-            assert "insert into tcg.audit_events" in sql
+            # tcg_api may not write tcg.audit_events; the app's own audit table.
+            assert "insert into tcg.marketplace_audit_events(" in sql
+            assert "'SHOPIFY_ORPHAN_DRAFT_DELETED','INVENTORY_ITEM'" in sql
             state.audit.append(args)
             return "INSERT 0 1"
 
@@ -109,9 +111,11 @@ async def test_orphan_draft_is_deleted_verified_and_audited(world, monkeypatch):
     assert results == [{"inventory_id": str(ITEM), "status": "ORPHAN_DRAFT_DELETED", "retryable": False}]
     assert shopify.deleted == [PRODUCT]
     assert world.locks == ["lock", "unlock"]
-    (actor, request_id, entity, old), = world.audit
-    assert actor == str(USER) and entity == ITEM
+    (owner, actor, entity, old, new, notes), = world.audit
+    assert owner == OWNER and actor == USER and entity == ITEM
     assert json.loads(old) == {"shopify_product_gid": PRODUCT, "handle": HANDLE, "status": "DRAFT"}
+    assert json.loads(new) == {"request_id": "req-1"}
+    assert isinstance(notes, str) and notes
 
 
 @pytest.mark.asyncio

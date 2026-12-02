@@ -24,6 +24,7 @@ from fastapi import HTTPException
 
 from app import auto_payouts, payout_execution
 from app.db import _init_connection
+from marketplace_audit_schema import ensure_marketplace_audit_events
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / "tests" / "fixtures" / "shopify_order_schema.sql"
@@ -71,6 +72,7 @@ async def main():
         if not await db.fetchval("select to_regclass('tcg.stripe_payout_executions') is not null"):
             for path in STRIPE_MIGRATIONS:
                 await db.execute(path.read_text(encoding="utf-8"))
+        await ensure_marketplace_audit_events(db)
 
         existing = await db.fetchrow("select user_id,owner_id from tcg.founder_app_accounts order by founder_slot limit 1")
         if existing:
@@ -143,6 +145,9 @@ async def main():
         assert await requests(ready) == [{"status": "PAID", "amount_minor": 1500, "request_origin": "SCHEDULED",
                                           "state": "TRANSFERRED", "debits": 1}], await requests(ready)
         assert len([c for c in stripe.calls if c["amount_minor"] == 1500]) == 1
+        assert [r["action"] for r in await db.fetch(
+            "select action from tcg.marketplace_audit_events where owner_id=$1 and entity_type='PAYOUT_REQUEST' "
+            "order by created_at", ready)] == ["STRIPE_PAYOUT_APPROVED", "STRIPE_PAYOUT_TRANSFERRED"]
         print("ready seller: £15.00 created, approved, sent and recorded once")
 
         assert await requests(no_stripe) == [] and await alert(no_stripe, "PAYOUT_NOT_READY") == "OPEN"

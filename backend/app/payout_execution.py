@@ -147,11 +147,17 @@ async def execute_payout(pool: Any, actor_user_id: UUID, request_id: str, payout
                returning id,status,version""",
             payout_request_id,
         )
+        # tcg_api may not write tcg.audit_events (its trigger already records the
+        # payout_requests and ledger rows above); the named event goes to the
+        # app's own audit table, in this same transaction.
         await connection.execute(
-            """insert into tcg.audit_events(actor,request_id,action,entity_type,entity_id,old_values,new_values)
-               values($1,$2,'STRIPE_PAYOUT_TRANSFERRED','PAYOUT_REQUEST',$3,$4::jsonb,$5::jsonb)""",
-            str(actor_user_id), str(request_id), payout_request_id,
+            """insert into tcg.marketplace_audit_events(owner_id,actor_user_id,action,entity_type,entity_id,
+                 old_values,new_values,notes)
+               values($1,$2,'STRIPE_PAYOUT_TRANSFERRED','PAYOUT_REQUEST',$3,$4::jsonb,$5::jsonb,$6)""",
+            row["owner_id"], actor_user_id, payout_request_id,
             json.dumps({"status": "APPROVED", "execution_state": row["state"]}),
-            json.dumps({"status": "PAID", "stripe_transfer_id": transfer_id, "amount_minor": int(row["amount_minor"])}),
+            json.dumps({"status": "PAID", "stripe_transfer_id": transfer_id, "amount_minor": int(row["amount_minor"]),
+                        "request_id": str(request_id)}),
+            f"Payout sent to the seller's Stripe account ({transfer_id}).",
         )
     return {"state": "TRANSFERRED", "stripe_transfer_id": transfer_id, "payout": dict(updated) if updated else None}

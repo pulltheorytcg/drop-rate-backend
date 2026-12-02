@@ -23,6 +23,7 @@ from fastapi import HTTPException
 
 from app import payout_execution, stripe_connect
 from app.db import _init_connection
+from marketplace_audit_schema import ensure_marketplace_audit_events
 from app.stripe_connect_client import StripeApiError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,6 +78,7 @@ async def main():
         if not await db.fetchval("select to_regclass('tcg.stripe_payout_executions') is not null"):
             for path in STRIPE_MIGRATIONS:
                 await db.execute(path.read_text(encoding="utf-8"))
+        await ensure_marketplace_audit_events(db)
 
         existing = await db.fetchrow("select user_id,owner_id from tcg.founder_app_accounts order by founder_slot limit 1")
         if existing:
@@ -160,6 +162,13 @@ async def main():
         calls = len(stripe.calls)
         again = await payout_execution.execute_payout(pool, admin, "req", first, client=stripe)
         assert again["idempotent"] is True and len(stripe.calls) == calls and (await state(first))["debits"] == 1
+        audits = await db.fetch(
+            "select owner_id,actor_user_id,action,entity_type,new_values->>'stripe_transfer_id' as transfer,notes "
+            "from tcg.marketplace_audit_events where entity_id=$1", first)
+        assert [dict(r) for r in audits] == [{
+            "owner_id": seller, "actor_user_id": admin, "action": "STRIPE_PAYOUT_TRANSFERRED",
+            "entity_type": "PAYOUT_REQUEST", "transfer": sent["stripe_transfer_id"],
+            "notes": f"Payout sent to the seller's Stripe account ({sent['stripe_transfer_id']})."}], audits
         print("send: off -> nothing; failure -> FAILED, money kept; retry -> one transfer, one debit, request PAID")
 
         # Two sends at once: one transfer, one debit.

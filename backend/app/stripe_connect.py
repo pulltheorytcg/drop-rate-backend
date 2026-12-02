@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from .access_control import require_platform_admin
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
+from .finance import lock_owner_payout_balance
 from .payout_execution import execute_payout
 from .ownership import current_owner as _owner
 from .settings import Settings, get_settings
@@ -618,8 +619,11 @@ async def approve_payout_request(
             detail=f"Payout is {payout['status']} and cannot be approved",
         )
 
+    # tcg_api may not row-lock tcg.owners (SELECT only); the shared advisory
+    # lock serialises this with the owner's other payout requests/approvals.
+    await lock_owner_payout_balance(connection, payout["owner_id"])
     payee = await connection.fetchrow(
-        "select active from tcg.owners where id=$1 for update",
+        "select active from tcg.owners where id=$1",
         payout["owner_id"],
     )
     if payee is None:
@@ -691,12 +695,12 @@ async def approve_payout_request(
     )
     await connection.execute(
         """
-        insert into tcg.audit_events(
-            actor,request_id,action,entity_type,entity_id,old_values,new_values
-        ) values ($1,$2,'STRIPE_PAYOUT_APPROVED','PAYOUT_REQUEST',$3,$4::jsonb,$5::jsonb)
+        insert into tcg.marketplace_audit_events(
+            owner_id,actor_user_id,action,entity_type,entity_id,old_values,new_values,notes
+        ) values ($1,$2,'STRIPE_PAYOUT_APPROVED','PAYOUT_REQUEST',$3,$4::jsonb,$5::jsonb,$6)
         """,
-        str(approver_user_id),
-        str(request_id),
+        payout["owner_id"],
+        approver_user_id,
         payout_id,
         json.dumps({"status": payout["status"], "version": payout["version"]}),
         json.dumps({
@@ -704,7 +708,9 @@ async def approve_payout_request(
             "version": updated["version"],
             "approved_by_owner_id": str(approver_owner_id),
             "execution_state": execution["state"],
+            "request_id": str(request_id),
         }),
+        "Payout approved by Drop Rate.",
     )
     return {"payout": dict(updated), "execution": dict(execution), "idempotent": False}
 
@@ -794,12 +800,12 @@ async def reject_stripe_payout(
             )
             await connection.execute(
                 """
-                insert into tcg.audit_events(
-                    actor,request_id,action,entity_type,entity_id,old_values,new_values
-                ) values ($1,$2,'STRIPE_PAYOUT_REJECTED','PAYOUT_REQUEST',$3,$4::jsonb,$5::jsonb)
+                insert into tcg.marketplace_audit_events(
+                    owner_id,actor_user_id,action,entity_type,entity_id,old_values,new_values,notes
+                ) values ($1,$2,'STRIPE_PAYOUT_REJECTED','PAYOUT_REQUEST',$3,$4::jsonb,$5::jsonb,$6)
                 """,
-                str(user.user_id),
-                str(request.state.request_id),
+                payout["owner_id"],
+                user.user_id,
                 payout_id,
                 json.dumps({"status": payout["status"], "version": payout["version"]}),
                 json.dumps({
@@ -807,7 +813,9 @@ async def reject_stripe_payout(
                     "version": updated["version"],
                     "reason": reason,
                     "rejected_by_owner_id": str(operator["id"]),
+                    "request_id": str(request.state.request_id),
                 }),
+                "Payout rejected by Drop Rate.",
             )
     return jsonable_encoder({"payout": dict(updated)})
 
