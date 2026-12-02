@@ -146,4 +146,4 @@
 }
 .owner-import-history-row.is-unfinished{border-left:3px solid #c98a1b;padding-left:9px}
 .owner-import-history-row.is-unfinished small{display:block;margin-top:2px}
-.owner-import-history-row .owner-import-row-actions{margin-top:0;align-self:center}
+.owner-import-history-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:7px;align-self:center}
