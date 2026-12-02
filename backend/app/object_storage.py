@@ -32,6 +32,12 @@ MEDIA_SIGN_CACHE_TTL_SECONDS = 300
 MEDIA_SIGN_CACHE_MAX_ENTRIES = 2048
 
 
+# Postage labels attached to sold order lines (order_labels.py). They show the
+# buyer's name and address, so they are stored privately and never signed.
+ORDER_LABEL_MAX_BYTES = 5_000_000
+ORDER_LABEL_TYPES = {"pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg"}
+
+
 def _media_sign_cache_clock() -> float:
     return time.monotonic()
 
@@ -446,6 +452,74 @@ class S3ObjectStorage:
             raise
         except Exception as exc:
             raise ObjectStorageError("Mirrored media unavailable or invalid") from exc
+
+    def _order_label_key(self, digest: str, extension: str) -> str:
+        if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or extension not in ORDER_LABEL_TYPES):
+            raise ObjectStorageError("Invalid order label object identity")
+        return f"{self.config.prefix}/order-labels/{digest}.{extension}"
+
+    def put_order_label(self, data: bytes, *, extension: str) -> dict[str, str | int | bool]:
+        """Store one postage label privately at its content hash; never delete.
+
+        A label shows the buyer's name and address. The caller has already
+        checked the file type by content and the uploader's permission. No
+        signed or public link is ever produced for this prefix: the bytes are
+        only served back through ``read_order_label`` behind an owner check.
+        """
+        if not isinstance(data, bytes) or not 0 < len(data) <= ORDER_LABEL_MAX_BYTES:
+            raise ObjectStorageError("Label bytes must be nonempty and within the size limit")
+        digest = hashlib.sha256(data).hexdigest()
+        key = self._order_label_key(digest, extension)
+        try:
+            self._verify_remote_file(key, digest, len(data))
+        except ObjectStorageError:
+            raise
+        except Exception as exc:
+            response = getattr(exc, "response", {})
+            code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+            if str(code) not in {"NoSuchKey", "404", "NotFound"}:
+                raise ObjectStorageError("Unable to establish order label object state") from exc
+            self.client.put_object(
+                Bucket=self.config.bucket,
+                Key=key,
+                Body=io.BytesIO(data),
+                ContentType=ORDER_LABEL_TYPES[extension],
+                CacheControl="no-store",
+                Metadata={"sha256": digest},
+            )
+            self._verify_remote_file(key, digest, len(data))
+        return {"key": key, "size_bytes": len(data), "sha256": digest, "verified": True}
+
+    def read_order_label(self, key: str, *, expected_sha256: str, expected_size: int) -> bytes:
+        """Read one database-selected label; the caller checks who may see it first."""
+        extension = key.rsplit(".", 1)[-1] if isinstance(key, str) else ""
+        if (extension not in ORDER_LABEL_TYPES
+                or key != self._order_label_key(expected_sha256, extension)):
+            raise ObjectStorageError("Invalid order label object identity")
+        if type(expected_size) is not int or not 0 < expected_size <= ORDER_LABEL_MAX_BYTES:
+            raise ObjectStorageError("Invalid bounded label size")
+        try:
+            response = self.client.get_object(Bucket=self.config.bucket, Key=key)
+            body = response["Body"]
+            data = bytearray()
+            try:
+                while True:
+                    chunk = body.read(min(65536, expected_size + 1 - len(data)))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    if len(data) > expected_size:
+                        raise ObjectStorageError("Stored label exceeds its recorded size")
+            finally:
+                body.close()
+            if len(data) != expected_size or hashlib.sha256(data).hexdigest() != expected_sha256:
+                raise ObjectStorageError("Stored label failed byte-for-byte verification")
+            return bytes(data)
+        except ObjectStorageError:
+            raise
+        except Exception as exc:
+            raise ObjectStorageError("Stored label unavailable") from exc
 
     def signed_media_url(self, key: str, *, expires_seconds: int = 3600) -> str:
         """Temporary GET for one content-addressed media object, never a bucket.

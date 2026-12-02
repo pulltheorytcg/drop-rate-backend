@@ -69,12 +69,13 @@ SOLD_LINE_SQL = """
 select oi.id as order_item_id, oi.owner_id, o.source, o.status as order_status,
        o.source_reference, o.placed_at, i.status as physical_status,
        coalesce(i.source_record->'quick_sell'->>'who_posts','SELF') as who_posts,
-       sol.shopify_order_id, sol.shopify_line_item_id,
+       sol.shopify_order_id, sol.shopify_line_item_id, eol.ebay_order_id,
        f.order_item_id is not null as already_posted
 from tcg.order_items oi
 join tcg.orders o on o.id=oi.order_id
 join tcg.inventory_items i on i.id=oi.inventory_id and i.owner_id=oi.owner_id
 left join tcg.shopify_order_item_links sol on sol.order_item_id=oi.id and sol.owner_id=oi.owner_id
+left join tcg.ebay_order_item_links eol on eol.order_item_id=oi.id and eol.owner_id=oi.owner_id
 left join tcg.order_item_fulfilments f on f.order_item_id=oi.id
 where oi.id=$1 and ($2::uuid is null or oi.owner_id=$2)
 """
@@ -219,6 +220,15 @@ def _posted_at(posted_on: date | None, placed_at: datetime) -> datetime:
 def _check_sold_line(row: Any) -> None:
     if row is None:
         raise HTTPException(404, "Sold card not found")
+    if row["source"] == "EBAY":
+        # eBay sales (order_labels.py): same checks, against the eBay order link.
+        if row["order_status"] != "PAID":
+            raise HTTPException(409, "This order is cancelled, refunded or under review, so it should not be posted.")
+        if row["physical_status"] != "SOLD":
+            raise HTTPException(409, "This card is not recorded as sold.")
+        if not row["ebay_order_id"] or str(row["ebay_order_id"]) != str(row["source_reference"]):
+            raise HTTPException(409, "This sale is not linked to its eBay order yet. Drop Rate will check it.")
+        return
     if row["source"] != "SHOPIFY" or row["order_status"] != "PAID":
         raise HTTPException(409, "This order is cancelled, refunded or under review, so it should not be posted.")
     if row["physical_status"] != "SOLD":
@@ -241,13 +251,20 @@ async def record_posted(pool: Any, user_id: UUID, request_id: str, order_item_id
             raise HTTPException(409, "Drop Rate posts this card for you, so there is nothing to do here.")
         posted_at = _posted_at(payload.posted_on, row["placed_at"])
         order_reference, line_reference = row["shopify_order_id"], row["shopify_line_item_id"]
+        ebay, remote = row["source"] == "EBAY", None
+        if ebay:
+            # The uploaded eBay label carries the tracking number; no Shopify read.
+            from .order_labels import posting_label
+            remote = await posting_label(connection, order_item_id, payload.tracking_number, founder=founder)
+            if remote is not None:
+                payload = payload.model_copy(update={"tracking_number": None})
 
     # Read Shopify outside any database transaction.
-    remote = None
-    if payload.tracking_number is None:
+    if payload.tracking_number is None and not ebay:
         remote = await shopify_line_fulfilment(order_reference, line_reference, client)
     tracking = payload.tracking_number or (remote or {}).get("tracking_number")
-    source = None if tracking is None else ("SHOPIFY" if payload.tracking_number is None
+    source = None if tracking is None else ((remote or {}).get("tracking_source", "SHOPIFY")
+                                            if payload.tracking_number is None
                                             else "FOUNDER" if founder else "SELLER")
     carrier = payload.carrier or ((remote or {}).get("carrier") if payload.tracking_number is None else None)
     url = (remote or {}).get("tracking_url") if payload.tracking_number is None else None
@@ -444,7 +461,13 @@ async def founder_refresh_deliveries(request: Request,
                                      user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
     """Check Shopify now for delivered cards (the founder can run this any time)."""
 
-    return await refresh_carrier_deliveries(request.app.state.db_pool, user.user_id, request.state.request_id)
+    counts = await refresh_carrier_deliveries(request.app.state.db_pool, user.user_id, request.state.request_id)
+    # eBay cards have no carrier feed: the 5-day rule only (order_labels.py).
+    from .order_labels import refresh_ebay_deliveries
+    ebay = await refresh_ebay_deliveries(request.app.state.db_pool, user.user_id, request.state.request_id)
+    counts["checked"] += ebay["checked"]
+    counts["assumed"] += ebay["assumed"]
+    return counts
 
 
 AWAITING_POSTING_SQL = """
@@ -546,4 +569,13 @@ async def run_delivery_refresh_loop(pool: Any, actor_user_id: str) -> None:
             raise
         except Exception as exc:  # noqa: BLE001 - background loop must keep running
             log.error("DELIVERY_REFRESH_FAILED type=%s", type(exc).__name__)
+        try:
+            from .order_labels import refresh_ebay_deliveries
+            ebay = await refresh_ebay_deliveries(pool, UUID(str(actor_user_id)), f"ebay-delivery:{uuid4()}")
+            if ebay["assumed"]:
+                log.info("EBAY_DELIVERY_REFRESH checked=%s assumed=%s", ebay["checked"], ebay["assumed"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - background loop must keep running
+            log.error("EBAY_DELIVERY_REFRESH_FAILED type=%s", type(exc).__name__)
         await asyncio.sleep(DELIVERY_REFRESH_SECONDS)
