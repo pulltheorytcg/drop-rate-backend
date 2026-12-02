@@ -303,6 +303,13 @@
         card.append(actionRow, remote);
       }
       list.append(card);
+      // In-app labels (owner-labels.js) add their own box, only when the
+      // server sent a label state for this row (labels switched on).
+      if (entry.label) {
+        document.dispatchEvent(new CustomEvent("seller-dispatch-item-rendered", {
+          detail: {item: entry, card},
+        }));
+      }
     }
     renderPagination();
   }

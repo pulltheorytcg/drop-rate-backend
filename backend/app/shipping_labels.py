@@ -1226,6 +1226,21 @@ class ResolveRequest(BaseModel):
         return value
 
 
+# Sold cards Drop Rate posts itself and has not posted yet: the founder gets these labels.
+ADMIN_WAITING_SQL = """
+select oi.id as order_item_id,o.order_number,o.placed_at,own.display_name as seller,p.name as card_name
+from tcg.order_items oi
+join tcg.orders o on o.id=oi.order_id and o.source='SHOPIFY' and o.status='PAID'
+join tcg.inventory_items i on i.id=oi.inventory_id and i.owner_id=oi.owner_id and i.status='SOLD'
+join tcg.catalogue_products p on p.id=i.catalogue_id
+join tcg.owners own on own.id=oi.owner_id
+left join tcg.order_item_fulfilments f on f.order_item_id=oi.id
+where f.order_item_id is null and i.source_record->'quick_sell'->>'who_posts'='DROP_RATE'
+  and o.placed_at > now() - interval '60 days'
+order by o.placed_at, oi.id
+limit 50
+"""
+
 ADMIN_LIST_SQL = f"""
 select p.id,p.status,p.who_posts,p.required_service,p.attempt_no,p.carrier,p.tracking_number,
        p.price_ceiling_minor,p.charged_minor,p.cost_source,p.failure_code,p.reserved_at,p.purchased_at,
@@ -1259,11 +1274,18 @@ async def list_labels(request: Request, user: Annotated[AuthenticatedUser, Depen
                       limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)) -> dict:
     """Every label attempt with its cost. Works with the switch off (history stays visible)."""
 
+    waiting: list[dict[str, Any]] = []
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         await require_platform_admin(connection)
         try:
             async with connection.transaction():
                 rows = await connection.fetch(ADMIN_LIST_SQL, limit, offset)
+                if labels_enabled():
+                    access = await current_access_context(connection)
+                    lines = await connection.fetch(ADMIN_WAITING_SQL)
+                    states = await to_ship_label_states(connection, access, [r["order_item_id"] for r in lines])
+                    waiting = [{**dict(r), "label": states[r["order_item_id"]]} for r in lines
+                               if r["order_item_id"] in states]
                 totals = await connection.fetchrow(
                     """select count(*) filter (where status in ('PURCHASED','VOIDED'))::int as bought,
                               count(*) filter (where status='UNKNOWN')::int as unclear,
@@ -1275,11 +1297,13 @@ async def list_labels(request: Request, user: Annotated[AuthenticatedUser, Depen
                     "select labels,spend_minor from tcg.shipping_label_daily_usage($1)", _today_start())
         except asyncpg.UndefinedTableError:
             # The migration has not been applied yet: nothing has been bought.
-            return {"enabled": labels_enabled(), "installed": False, "items": [], "totals": None, "today": None}
+            return {"enabled": labels_enabled(), "installed": False, "items": [], "waiting": [],
+                    "totals": None, "today": None}
     settings = label_settings()
     return jsonable_encoder({
         "enabled": labels_enabled(), "installed": True,
         "items": [_admin_row(row) for row in rows],
+        "waiting": waiting,
         "totals": dict(totals),
         "today": {"labels": today["labels"], "spend_minor": today["spend_minor"],
                   "max_labels": settings.daily_max_labels, "max_spend_minor": settings.daily_max_spend_minor},

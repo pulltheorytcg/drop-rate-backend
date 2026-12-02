@@ -169,7 +169,9 @@
       printPacking.disabled = !eligible;
       text("owner-fulfill-status",
         eligible
-          ? "Order verified. Your packing slip is ready to print. Shipping labels and dispatch confirmation are not available here yet."
+          ? (item.label
+            ? "Order verified. Your packing slip is ready to print."
+            : "Order verified. Your packing slip is ready to print. Shipping labels and dispatch confirmation are not available here yet.")
           : "This order needs verification before anything can be printed or dispatched."
       );
       if (!eligible) {

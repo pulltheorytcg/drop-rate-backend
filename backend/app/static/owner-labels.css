@@ -1,0 +1,14 @@
+/* Seller Hub postage labels. Only rendered while labels are switched on. */
+.owner-label-box{margin:12px 0 4px;padding:12px 14px;border:1px solid #d7e1ed;border-radius:12px;background:#f7faff}
+.owner-label-button{min-height:44px;padding:10px 18px;border:0;border-radius:10px;background:#103e80;color:#fff;font:inherit;font-weight:700;cursor:pointer}
+.owner-label-button:disabled{opacity:.6;cursor:default}
+.owner-label-link{display:block;margin-top:8px;padding:0;border:0;background:none;color:#31547e;font:inherit;font-size:.85rem;text-decoration:underline;cursor:pointer}
+.owner-label-note{margin:8px 0 0;color:#4f627c;font-size:.88rem}
+.owner-label-state{margin:0;font-weight:700;color:#13294a}
+.owner-label-state.is-problem{color:#a3261d}
+.owner-label-address{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.owner-label-address label{display:grid;gap:4px;font-size:.82rem;color:#31547e}
+.owner-label-address input{min-height:42px;padding:8px 10px;border:1px solid #c5d2e3;border-radius:8px;font:inherit}
+.owner-label-address .owner-label-note,.owner-label-address .owner-label-message,.owner-label-address button{grid-column:1/-1}
+.owner-label-message{margin:0;font-size:.85rem;color:#a3261d}
+@media(max-width:750px){.owner-label-address{grid-template-columns:1fr}.owner-label-button{width:100%}}
