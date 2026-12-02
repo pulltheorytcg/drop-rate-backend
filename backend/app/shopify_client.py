@@ -674,7 +674,7 @@ class ShopifyAdminClient:
                   id
                   fileStatus
                   alt
-                  image { url }
+                  image { url width height }
                 }
               }
             }
@@ -767,6 +767,83 @@ class ShopifyAdminClient:
                     "Shopify rejected file association",
                 )
 
+
+    async def product_media_images(self, product_id: str) -> list[dict[str, Any]]:
+        """The product's media in display order: [{id, width, height}] (first = main picture).
+
+        Width/height are None when Shopify does not report them (not an image,
+        or still processing). Read-only.
+        """
+        data = await self.graphql(
+            query="""
+            query DropRateProductMediaImages($id: ID!) {
+              product(id: $id) {
+                id
+                media(first: 20) {
+                  nodes { id ... on MediaImage { image { width height } } }
+                  pageInfo { hasNextPage }
+                }
+              }
+            }
+            """,
+            variables={"id": product_id},
+        )
+        product = data.get("product")
+        media = product.get("media") if isinstance(product, dict) else None
+        if (not isinstance(product, dict) or product.get("id") != product_id or not isinstance(media, dict)
+                or not isinstance(media.get("nodes"), list) or not isinstance(media.get("pageInfo"), dict)):
+            raise ShopifyApiError("Shopify product media readback is invalid")
+        if media["pageInfo"].get("hasNextPage"):
+            raise ShopifyApiError("Shopify product has more media than expected")
+        result = []
+        for node in media["nodes"]:
+            if not isinstance(node, dict) or not isinstance(node.get("id"), str):
+                raise ShopifyApiError("Shopify product media readback is invalid")
+            image = node.get("image") if isinstance(node.get("image"), dict) else {}
+            width, height = image.get("width"), image.get("height")
+            valid = all(isinstance(v, int) and not isinstance(v, bool) for v in (width, height))
+            result.append({"id": node["id"], "width": width if valid else None, "height": height if valid else None})
+        return result
+
+    async def move_product_media_first(self, *, product_id: str, media_id: str) -> None:
+        """Ask Shopify to make this media the product's main picture (asynchronous job)."""
+        data = await self.graphql(
+            query="""
+            mutation DropRateReorderMedia($id: ID!, $moves: [MoveInput!]!) {
+              productReorderMedia(id: $id, moves: $moves) {
+                job { id done }
+                mediaUserErrors { field message }
+              }
+            }
+            """,
+            variables={"id": product_id, "moves": [{"id": media_id, "newPosition": "0"}]},
+        )
+        payload = data.get("productReorderMedia")
+        if not isinstance(payload, dict):
+            raise ShopifyApiError("Shopify media reorder returned an invalid response")
+        errors = payload.get("mediaUserErrors")
+        if isinstance(errors, list) and errors:
+            raise ShopifyApiError("Shopify rejected media reorder")
+
+    async def detach_file_from_product(self, *, file_id: str, product_id: str) -> None:
+        """Remove one file from one product only. The file itself is kept in Shopify Files."""
+        if "write_files" not in await self.access_scopes():
+            raise ShopifyMediaScopeRequired()
+        data = await self.graphql(
+            query="""
+            mutation DropRateFileDetach($files: [FileUpdateInput!]!) {
+              fileUpdate(files: $files) {
+                files { id }
+                userErrors { field message }
+              }
+            }
+            """,
+            variables={"files": [{"id": file_id, "referencesToRemove": [product_id]}]},
+        )
+        payload = data.get("fileUpdate")
+        if not isinstance(payload, dict):
+            raise ShopifyApiError("Shopify file detach returned an invalid response")
+        self._raise_user_errors(payload, "Shopify rejected file detach")
 
     async def access_scopes(self) -> set[str]:
         data = await self.graphql(

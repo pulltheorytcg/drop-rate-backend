@@ -1,0 +1,305 @@
+"""Fix live listings whose main picture is under Google's 500x500 minimum.
+
+Owner decision, 2 Dec 2026: fix every small stock picture (25 live Dragon Ball
+Super listings at the time: BT13 251x350, BT18 313x437, BT20/23/24 ~470x656 and
+six pre-release cards at 260x364). Google enforces the minimum from 31 Jan 2027.
+
+Dry run first. For each live Shopify product the dry run reads (never writes)
+the product's media and the card's stock picture, and reports what it would do.
+``apply`` then, per exact printing:
+
+1. takes the *same* exact-printing stock picture (the catalogue row's own source
+   URL) and enlarges it to 500px on the short side, at most 2x
+   (``listing_image_size``); a picture that would need more is left alone;
+2. uploads it to Shopify Files and waits until Shopify reports it READY at
+   500px or more;
+3. in one database transaction, retires the old stock-picture row (kept, marked
+   REJECTED/REVOKED with the reason, never deleted: §2 audit history) and
+   records the new one with truthful provenance (source URL unchanged, original
+   and new size, content hash);
+4. for each live product showing that printing: adds the new picture, makes it
+   the main picture, removes only the old stock picture from that product,
+   then reads the product back and checks the main picture is the new one at
+   500px or more;
+5. re-runs the #1162 Google channel rule for that product, so a fixed product
+   is offered to Google again.
+
+Never touched: price, stock, title, description, Online Store publication,
+graded slabs (PSA/ACE products keep their own photos), first-party photos, and
+products with more than one picture. Re-running is safe: a product whose main
+picture is already 500px+ is skipped, and a printing whose new picture already
+exists is reused, so a run that stopped half way simply carries on.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import defaultdict
+from typing import Any
+from uuid import UUID
+
+from . import listing_image_size as sizing
+from .language import clean_language
+from .stock_listing_image import EXISTING_SQL, POLL_ATTEMPTS, POLL_SECONDS
+
+log = logging.getLogger(__name__)
+
+HELD_MARKER = ":temporary-sale-reference"
+SAMPLE_LIMIT = 25
+MAX_PRODUCTS = 1000
+
+LIVE_SQL = """select l.shopify_product_gid as product_id, l.owner_id, i.id as inventory_id, i.catalogue_id,
+  i.language, i.grading_company, i.grade, p.product_type, p.game, p.name, p.set_name, p.card_number,
+  p.variant, p.language as catalogue_language
+ from tcg.shopify_inventory_links l
+ join tcg.inventory_items i on i.id=l.inventory_id and i.owner_id=l.owner_id
+ join tcg.catalogue_products p on p.id=i.catalogue_id
+ where l.sync_state='PUBLISHED' and not l.test_mode and l.sold_at is null
+   and nullif(btrim(l.shopify_product_gid),'') is not null
+ order by l.shopify_product_gid, i.id
+ limit $1"""
+
+# A first-party photo or slab photo is never replaced.
+OWN_PHOTO_SQL = """select exists(select 1 from tcg.media_assets
+ where shopify_file_gid=$1 and (scope='INVENTORY_ITEM' or rights_tier='FIRST_PARTY_CAPTURE'))"""
+
+RETIRE_SQL = """update tcg.media_assets set approval_status='REJECTED',source_status='REVOKED',
+   revoked_at=clock_timestamp(),revoked_by_user_id=$3,revocation_reason=$4,
+   version=version+1,updated_at=clock_timestamp()
+ where id=$1 and owner_id=$2 and version=$5 and scope='CANONICAL_CARD' and side='FRONT'
+   and source_status='ACTIVE' and revoked_at is null
+ returning id"""
+
+REPLACE_SQL = """insert into tcg.media_assets(
+   owner_id,catalogue_id,scope,side,source_type,rights_tier,source_provider,provider_asset_id,
+   source_reference,public_source_url,permission_evidence_url,media_language,media_variant,
+   rights_status,rights_basis,approval_status,approved_by_user_id,approved_at,alt_text,content_sha256,
+   created_by_user_id,rights_verified_at,source_status,source_status_note,source_checked_at,
+   shopify_file_status,shopify_file_gid,shopify_cdn_url)
+ select owner_id,catalogue_id,'CANONICAL_CARD','FRONT',source_type,rights_tier,source_provider,provider_asset_id,
+   source_reference,public_source_url,permission_evidence_url,media_language,media_variant,
+   'VERIFIED',rights_basis,'APPROVED',$3,clock_timestamp(),alt_text,$4,
+   $3,clock_timestamp(),'ACTIVE',left(coalesce(source_status_note,'') || ' · ' || $5,1000),clock_timestamp(),
+   'READY',$6,$7
+ from tcg.media_assets where id=$1 and owner_id=$2
+ returning *"""
+
+
+def _text(value: object) -> str:
+    return " ".join(str(value or "").strip().split())
+
+
+def _graded(row: dict) -> bool:
+    return bool(_text(row.get("grading_company")) or _text(row.get("grade")))
+
+
+def _outcome(product_id: str, code: str, reason: str, **extra) -> dict[str, Any]:
+    return {"product_id": product_id, "status": code, "reason": reason, **extra}
+
+
+async def _stock_picture(connection, row: dict) -> dict | None:
+    language = clean_language(row.get("language")) or clean_language(row.get("catalogue_language"))
+    catalogue_language = clean_language(row.get("catalogue_language"))
+    if not language or (catalogue_language and catalogue_language != language):
+        return None
+    rows = [dict(r) for r in await connection.fetch(
+        EXISTING_SQL, row["catalogue_id"], language, _text(row.get("variant")), row["owner_id"])]
+    # Exact printing and language only (§9): EXISTING_SQL already requires them.
+    return next((a for a in rows if a["approval_status"] == "APPROVED" and a["rights_status"] == "VERIFIED"
+                 and a["owner_id"] == row["owner_id"]), None)
+
+
+async def _file_size(shopify, file_id: str) -> tuple[str, tuple[int, int] | None]:
+    row = await shopify.get_file(file_id)
+    image = row.get("image") if isinstance(row.get("image"), dict) else {}
+    width, height = image.get("width"), image.get("height")
+    state = _text(row.get("fileStatus")).upper()
+    known = all(isinstance(v, int) and not isinstance(v, bool) for v in (width, height))
+    return state, ((width, height) if known else None)
+
+
+async def plan_product(connection, shopify, product_id: str, members: list[dict], *,
+                       include_held: bool = False, fetch=None) -> dict[str, Any]:
+    """What would happen to one product. Reads only; never writes anywhere."""
+    fetch = fetch or sizing.fetch_source
+    if any(_graded(m) for m in members):
+        return _outcome(product_id, "SKIPPED_GRADED", "Graded slab: it keeps its own photos.")
+    if any(m.get("product_type") != "CARD" for m in members):
+        return _outcome(product_id, "SKIPPED_NOT_A_CARD", "Not a single card.")
+    if len({(m["catalogue_id"], m["owner_id"], clean_language(m.get("language"))) for m in members}) != 1:
+        return _outcome(product_id, "SKIPPED_MIXED", "Copies on this product are not one printing and owner.")
+    member = members[0]
+    media = await shopify.product_media_images(product_id)
+    if not media:
+        return _outcome(product_id, "SKIPPED_NO_PICTURE", "The product has no picture.")
+    main = media[0]
+    if sizing.big_enough(main["width"], main["height"]):
+        return _outcome(product_id, "ALREADY_OK", "Main picture is already 500px or more.",
+                        size=[main["width"], main["height"]])
+    label = " · ".join(_text(member.get(k)) for k in ("name", "card_number", "set_name") if member.get(k))
+    common = {"card": label, "size": [main["width"], main["height"]], "old_media_id": main["id"]}
+    if len(media) != 1:
+        return _outcome(product_id, "SKIPPED_SEVERAL_PICTURES",
+                        "The product has more than one picture; left for a person.", **common)
+    if await connection.fetchval(OWN_PHOTO_SQL, main["id"]):
+        return _outcome(product_id, "SKIPPED_OWN_PHOTO", "The main picture is a real photo, not a stock picture.",
+                        **common)
+    asset = await _stock_picture(connection, member)
+    if asset is None:
+        return _outcome(product_id, "NO_STOCK_PICTURE",
+                        "No approved stock picture for this exact printing and language.", **common)
+    common["asset_id"] = str(asset["id"])
+    if HELD_MARKER in _text(asset.get("provider_asset_id")) and not include_held:
+        return _outcome(product_id, "HELD_FOR_CHECK",
+                        "Temporary picture (pre-release card): a person must confirm it shows this exact "
+                        "printing before it is enlarged. Re-run with --include-held after checking.", **common)
+    # A previous run may already have made the new picture (partial failure): reuse it.
+    gid = _text(asset.get("shopify_file_gid"))
+    if asset.get("shopify_file_status") == "READY" and gid and gid != main["id"]:
+        state, size = await _file_size(shopify, gid)
+        if state == "READY" and size and sizing.big_enough(*size):
+            return _outcome(product_id, "WOULD_SWAP", "A 500px+ picture for this printing already exists.",
+                            new_size=list(size), new_media_id=gid, **common)
+    data = await fetch(asset["public_source_url"])
+    if not data:
+        return _outcome(product_id, "SOURCE_UNAVAILABLE",
+                        "The stock picture's source could not be downloaded just now.", **common)
+    plan = sizing.plan_listing_picture(data)
+    if isinstance(plan, sizing.Refusal):
+        return _outcome(product_id, plan.code, plan.reason, **common)
+    return _outcome(product_id, "WOULD_FIX", "Same picture, enlarged." if plan.enlarged else
+                    "Same picture at its full source size.",
+                    source_size=[plan.source_width, plan.source_height], new_size=[plan.width, plan.height],
+                    picture=plan, **common)
+
+
+async def _wait_ready(shopify, row: dict) -> tuple[str, tuple[int, int] | None]:
+    file_id = _text(row.get("id"))
+    if not file_id:
+        raise ValueError("Shopify did not return a file id")
+    for attempt in range(POLL_ATTEMPTS * 3 + 1):
+        state, size = await _file_size(shopify, file_id)
+        if state in {"READY", "FAILED"}:
+            return state, size
+        if attempt < POLL_ATTEMPTS * 3:
+            await asyncio.sleep(POLL_SECONDS)
+    return state, size
+
+
+async def _new_picture(connect, shopify, asset: dict, plan: sizing.Picture, user_id: UUID) -> dict:
+    """Upload the prepared picture, check it, then swap the stock-picture rows atomically."""
+    alt = _text(asset.get("alt_text")) or "Card front"
+    if plan.enlarged:
+        row = await sizing.upload_picture(shopify, plan, filename=alt, alt_text=alt)
+    else:
+        row = await shopify.create_file_from_url(source_url=asset["public_source_url"], alt_text=alt)
+    state, size = await _wait_ready(shopify, row)
+    if state != "READY" or not size or not sizing.big_enough(*size):
+        raise ValueError(f"Shopify file is {state} at {size}; not used")
+    file_row = await shopify.get_file(row["id"])
+    image = file_row.get("image") if isinstance(file_row.get("image"), dict) else {}
+    cdn = _text(image.get("url"))
+    async with connect() as connection:
+        retired = await connection.fetchval(
+            RETIRE_SQL, asset["id"], asset["owner_id"], user_id,
+            f"Replaced by the same picture at {size[0]}x{size[1]} (Google 500px minimum, owner decision "
+            f"2 Dec 2026). Kept for history.", asset["version"])
+        if retired is None:
+            raise ValueError("The stock picture changed while this ran; re-run to pick up the new state")
+        new = await connection.fetchrow(
+            REPLACE_SQL, asset["id"], asset["owner_id"], user_id, plan.sha256,
+            sizing.provenance_note(plan), row["id"], cdn if cdn.startswith("https://") else None)
+        if new is None:
+            raise ValueError("The replacement stock picture could not be recorded")
+    return dict(new)
+
+
+async def _swap_product(shopify, product_id: str, old_id: str, new_id: str) -> tuple[int, int]:
+    await shopify.attach_file_to_product(file_id=new_id, product_id=product_id)
+    await shopify.move_product_media_first(product_id=product_id, media_id=new_id)
+    if old_id != new_id:
+        await shopify.detach_file_from_product(file_id=old_id, product_id=product_id)
+    for attempt in range(POLL_ATTEMPTS * 3 + 1):
+        media = await shopify.product_media_images(product_id)
+        ids = [m["id"] for m in media]
+        if (ids and ids[0] == new_id and (old_id == new_id or old_id not in ids)
+                and sizing.big_enough(media[0]["width"], media[0]["height"])):
+            return media[0]["width"], media[0]["height"]
+        if attempt < POLL_ATTEMPTS * 3:
+            await asyncio.sleep(POLL_SECONDS)
+    raise ValueError("Shopify readback does not show the new main picture yet; re-run to finish")
+
+
+async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = None, apply: bool = False,
+                       include_held: bool = False, limit: int = MAX_PRODUCTS, fetch=None,
+                       google_sync=None) -> dict[str, Any]:
+    """Dry run unless ``apply``. Returns a plain report; one product's failure never stops the rest.
+
+    ``connect()`` returns an async context manager yielding a database
+    connection inside its own short transaction (``user_connection``), so each
+    printing's row swap commits on its own and never waits on Shopify calls.
+    """
+    if apply and user_id is None:
+        raise ValueError("apply needs the acting user's id")
+    if not 1 <= limit <= MAX_PRODUCTS:
+        raise ValueError("limit out of range")
+    if google_sync is None:
+        from .shopify_google_channel import sync_google_channel as google_sync
+    async with connect() as connection:
+        rows = [dict(r) for r in await connection.fetch(LIVE_SQL, limit)]
+    products: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        products[row["product_id"]].append(row)
+
+    outcomes = []
+    for product_id, members in products.items():
+        try:
+            async with connect() as connection:
+                outcomes.append(await plan_product(connection, shopify, product_id, members,
+                                                   include_held=include_held, fetch=fetch))
+        except Exception as exc:  # noqa: BLE001 - report per product, carry on
+            log.warning("LISTING_IMAGE_PLAN_FAILED product=%s type=%s", product_id, type(exc).__name__)
+            outcomes.append(_outcome(product_id, "FAILED", f"Could not check this product ({type(exc).__name__})."))
+
+    if apply:
+        by_asset: dict[str, list[dict]] = defaultdict(list)
+        for outcome in outcomes:
+            if outcome["status"] in {"WOULD_FIX", "WOULD_SWAP"}:
+                by_asset[outcome["asset_id"]].append(outcome)
+        for asset_id, group in by_asset.items():
+            new_id = group[0].get("new_media_id")
+            if group[0]["status"] == "WOULD_FIX":
+                try:
+                    member = products[group[0]["product_id"]][0]
+                    async with connect() as connection:
+                        asset = await _stock_picture(connection, member)
+                    if asset is None or str(asset["id"]) != asset_id:
+                        raise ValueError("The stock picture changed while this ran")
+                    new_id = (await _new_picture(connect, shopify, asset, group[0]["picture"], user_id))[
+                        "shopify_file_gid"]
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("LISTING_IMAGE_UPLOAD_FAILED asset=%s type=%s", asset_id, type(exc).__name__)
+                    for outcome in group:
+                        outcome.update(status="FAILED", reason=f"New picture not made: {exc}"[:300])
+                    continue
+            for outcome in group:
+                try:
+                    size = await _swap_product(shopify, outcome["product_id"], outcome["old_media_id"], new_id)
+                    google = await google_sync(shopify, settings=settings, product_id=outcome["product_id"])
+                    outcome.update(status="FIXED", reason="Main picture replaced and checked.",
+                                   new_size=list(size), new_media_id=new_id, google_channel=google.get("status"))
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("LISTING_IMAGE_SWAP_FAILED product=%s type=%s", outcome["product_id"],
+                                type(exc).__name__)
+                    outcome.update(status="FAILED", reason=f"Picture swap not finished: {exc}"[:300])
+
+    counts: dict[str, int] = defaultdict(int)
+    for outcome in outcomes:
+        outcome.pop("picture", None)
+        counts[outcome["status"]] += 1
+    interesting = [o for o in outcomes if o["status"] not in {"ALREADY_OK", "SKIPPED_NO_PICTURE"}]
+    return {"mode": "APPLY" if apply else "DRY_RUN", "products_checked": len(outcomes),
+            "counts": dict(sorted(counts.items())), "sample": interesting[:SAMPLE_LIMIT],
+            "needs_attention": [o for o in outcomes if o["status"] not in
+                                {"ALREADY_OK", "WOULD_FIX", "WOULD_SWAP", "FIXED", "SKIPPED_GRADED",
+                                 "SKIPPED_NO_PICTURE", "SKIPPED_NOT_A_CARD"}]}

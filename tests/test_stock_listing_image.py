@@ -41,7 +41,8 @@ def db(monkeypatch):
     state = {"item": {"id": ITEM, "catalogue_id": CAT, "language": "English", "grading_company": None, "grade": None,
                       "product_type": "CARD", "name": "Kid & Killer", "set_name": "Promotion card",
                       "card_number": "EB01-003", "variant": "EB01-003_p2", "catalogue_language": "English"},
-             "assets": [], "url": URL, "inserts": [], "approvals": [], "files": [], "conflict": False}
+             "assets": [], "url": URL, "inserts": [], "approvals": [], "files": [], "conflict": False,
+             "source_bytes": None, "enlarged": [], "uploads": []}
 
     class Connection:
         async def fetchrow(self, sql, *args):
@@ -71,6 +72,12 @@ def db(monkeypatch):
                 asset.update(shopify_file_status=args[2], shopify_file_gid=args[3], shopify_cdn_url=args[4])
                 state["files"].append(args[2:5])
                 return asset
+            if sql == stock.ENLARGED_SQL:
+                asset = next(a for a in state["assets"] if a["id"] == args[0])
+                asset.update(content_sha256=args[2], source_status_note=(asset.get("source_status_note") or "")
+                             + " · " + args[3])
+                state["enlarged"].append(args[2:4])
+                return asset
             raise AssertionError(sql)
 
         async def fetch(self, sql, *args):
@@ -83,7 +90,17 @@ def db(monkeypatch):
     async def no_wait(seconds):
         return None
 
+    async def fetch_source(url):
+        return state["source_bytes"]
+
+    async def upload_picture(client, picture, *, filename, alt_text):
+        state["uploads"].append((picture.width, picture.height, alt_text))
+        return {"id": "gid://shopify/MediaImage/2", "fileStatus": "READY",
+                "image": {"url": "https://cdn.shopify.com/enlarged.jpg"}}
+
     monkeypatch.setattr(stock, "_reference_url", reference)
+    monkeypatch.setattr(stock.sizing, "fetch_source", fetch_source)
+    monkeypatch.setattr(stock.sizing, "upload_picture", upload_picture)
     monkeypatch.setattr(stock.asyncio, "sleep", no_wait)
     state["connection"] = Connection()
     return state
@@ -232,3 +249,58 @@ def test_slabs_worn_and_unconfirmed_cards_still_need_their_own_photos(monkeypatc
     monkeypatch.delenv("TCG_LISTING_STOCK_IMAGES_ONLY", raising=False)
     policy = physical_photo_policy({**CARD, **change})
     assert policy["physicalPhotosRequired"] is True and reason in policy["reasons"]
+
+
+def _jpeg(width, height):
+    import io
+
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), (9, 9, 9)).save(out, format="JPEG")
+    return out.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_new_listing_with_a_small_picture_gets_it_enlarged_to_500(db):
+    """Owner decision 2 Dec 2026: new listings meet Google's 500px minimum automatically."""
+    db["url"] = "https://cardtrader.com/uploads/blueprints/image/184828/android-20.jpg"
+    db["source_bytes"] = _jpeg(251, 350)
+    client = Shopify()
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert client.created == []  # the small original is not uploaded
+    assert db["uploads"] == [(500, 698, db["inserts"][0]["alt_text"])]
+    assert db["files"] == [("READY", "gid://shopify/MediaImage/2", "https://cdn.shopify.com/enlarged.jpg")]
+    sha, note = db["enlarged"][0]
+    assert len(sha) == 64 and "251x350" in note and "500x698" in note
+    assert db["inserts"][0]["public_source_url"] == db["url"]  # provenance: the real source stays recorded
+
+
+@pytest.mark.asyncio
+async def test_big_enough_picture_is_uploaded_from_its_source_unchanged(db):
+    db["source_bytes"] = _jpeg(600, 838)
+    client = Shopify()
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert client.created == [(URL, db["inserts"][0]["alt_text"])] and db["uploads"] == [] and not db["enlarged"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", [None, b"broken", "tiny"])
+async def test_unreadable_unavailable_or_tiny_source_still_lists_with_the_original(db, source):
+    # The sale never waits on the size fix; the #1162 rule keeps such a product off Google.
+    db["source_bytes"] = _jpeg(180, 251) if source == "tiny" else source
+    client = Shopify()
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert client.created == [(URL, db["inserts"][0]["alt_text"])] and db["uploads"] == []
+
+
+@pytest.mark.asyncio
+async def test_failed_enlarged_upload_is_reported_and_retried_later(db, monkeypatch):
+    db["source_bytes"] = _jpeg(251, 350)
+
+    async def broken(*args, **kwargs):
+        from app.shopify_client import ShopifyApiError
+        raise ShopifyApiError("upload refused")
+
+    monkeypatch.setattr(stock.sizing, "upload_picture", broken)
+    assert (await _ensure(db))["state"] == "FAILED"
+    assert db["inserts"][0]["shopify_file_status"] == "NOT_UPLOADED"  # next Sell tries again

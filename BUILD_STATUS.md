@@ -1,3 +1,11 @@
+## 2 December 2026 — Listing pictures under 500x500 enlarged for Google (PR open, not live)
+
+- **Problem:** Google rejects product images under 500x500 from 31 Jan 2027. 25 live Dragon Ball Super listings were smaller (Shopify readback): BT13 251x350, BT18 313x437, BT20/23/24 ~470x656 (CardTrader's own originals), six pre-release cards 260x364 (Bandai). No free source we use has them at 500px.
+- **Owner decision (2 Dec):** fix them all. One Piece "SAMPLE" watermark left for later (findings in the doc: Bandai and CardTrader One Piece pictures are both stamped).
+- **Change:** `listing_image_size.py` enlarges the same exact-printing picture to 500px on the short side (at most 2x, no other change; provenance note and hash recorded). Sell-time `stock_listing_image` does this before upload, falling back to the original as before. Dry-run-first backfill `backend/scripts/fix_small_listing_images.py` swaps only the small main stock picture on live products, verifies the readback, keeps the old row (REJECTED/REVOKED with reason) and re-runs the #1162 Google rule. Slabs, real photos, multi-picture products, price, stock, title and publication untouched. Pre-release pictures held until a person checks them (`--include-held`).
+- **Tests:** `test_listing_image_size.py`, `test_listing_image_backfill.py` (happy path, dry run, source unavailable, too small, wrong printing/language/owner, slab, own photo, held, idempotent, partial failure + resume, small Shopify file, stale row, shared printing), `test_stock_listing_image.py`.
+- **Not done:** merge, deploy, dry run then apply on production (owner's yes). Runbook: [docs/SMALL_LISTING_IMAGES_20261202.md](docs/SMALL_LISTING_IMAGES_20261202.md).
+
 ## 1 December 2026 — Live catalogue publication stuck since 29 Nov: parity check out of time (branch, not merged)
 
 - **Symptom:** every hourly run logged `CATALOGUE_R2_LIVE_PUBLICATION_TIMEOUT timeout_seconds=180`; the last publication was 29 Nov 23:09 UTC (generation 141831); from 30 Nov browse pages fell back to slow SQL (`r2_ready=False`) and Pokémon pages hit the 12 s request deadline (504).

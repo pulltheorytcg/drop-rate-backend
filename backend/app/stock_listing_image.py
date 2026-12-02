@@ -17,6 +17,10 @@ screen let anyone fix that. This module makes the picture ready at Sell time:
 * a picture a person rejected stays rejected;
 * graded slabs are left alone: their own photos are the customer-facing
   evidence (CLAUDE.md §10) and the owner has not asked to change that;
+* a picture under Google's 500x500 minimum is enlarged (same picture, at most
+  2x, see ``listing_image_size``) before it goes to Shopify, so new listings
+  can be offered to Google (owner decision 2 Dec 2026); if it cannot be, the
+  original is used and the #1162 rule keeps that product off Google;
 * provenance is recorded truthfully on the row.
 
 It never raises: a listing that cannot get a picture stays approved and
@@ -30,6 +34,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from . import listing_image_size as sizing
 from .language import clean_language
 
 log = logging.getLogger(__name__)
@@ -85,6 +90,13 @@ FILE_SQL = """update tcg.media_assets set shopify_file_status=$3,shopify_file_gi
  where id=$1 and owner_id=$2 returning *"""
 
 
+# Only used when the picture was enlarged: the stored bytes are no longer the
+# source's own, so record their hash and what was done (provenance, §10).
+ENLARGED_SQL = """update tcg.media_assets set content_sha256=$3,version=version+1,updated_at=clock_timestamp(),
+   source_status_note=left(coalesce(source_status_note,'') || ' · ' || $4,1000)
+ where id=$1 and owner_id=$2 returning *"""
+
+
 def _text(value: object) -> str:
     return " ".join(str(value or "").strip().split())
 
@@ -110,8 +122,9 @@ async def _stage(connection, asset: dict, client) -> dict:
         return asset
     if status == "FAILED":
         return asset
+    enlarged = None
     if status == "NOT_UPLOADED" or not file_id:
-        row = await client.create_file_from_url(source_url=asset["public_source_url"], alt_text=_text(asset.get("alt_text")))
+        row, enlarged = await _create_file(asset, client)
     else:
         row = await client.get_file(file_id)
     for attempt in range(POLL_ATTEMPTS + 1):
@@ -126,7 +139,32 @@ async def _stage(connection, asset: dict, client) -> dict:
     cdn = _text(image.get("url")) if isinstance(image, dict) else ""
     updated = await connection.fetchrow(FILE_SQL, asset["id"], asset["owner_id"], state, file_id,
                                         cdn if cdn.startswith("https://") else None)
+    if enlarged is not None and updated is not None:
+        updated = await connection.fetchrow(ENLARGED_SQL, asset["id"], asset["owner_id"], enlarged.sha256,
+                                            sizing.provenance_note(enlarged)) or updated
     return dict(updated) if updated else {**asset, "shopify_file_status": state, "shopify_file_gid": file_id}
+
+
+async def _create_file(asset: dict, client) -> tuple[dict, sizing.Picture | None]:
+    """Create the Shopify file, enlarging a picture under 500px when allowed.
+
+    Falls back to the source URL as before when the picture cannot be read,
+    is already big enough, or is too small to enlarge: a sale never waits on it.
+    """
+    url, alt = asset["public_source_url"], _text(asset.get("alt_text"))
+    try:
+        data = await sizing.fetch_source(url)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - measuring is best effort; upload from the URL as before
+        data = None
+    plan =sizing.plan_listing_picture(data) if data else None
+    if isinstance(plan, sizing.Picture) and plan.enlarged:
+        row = await sizing.upload_picture(client, plan, filename=alt or "card", alt_text=alt)
+        return row, plan
+    if isinstance(plan, sizing.Refusal):
+        log.warning("STOCK_IMAGE_KEPT_SMALL asset_id=%s code=%s", asset.get("id"), plan.code)
+    return await client.create_file_from_url(source_url=url, alt_text=alt), None
 
 
 async def ensure_stock_image(connection, *, inventory_id: UUID, owner_id: UUID, user_id: UUID,
