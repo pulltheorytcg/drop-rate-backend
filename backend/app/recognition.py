@@ -11,7 +11,7 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError
@@ -99,6 +99,7 @@ from .recognition_vision import (
     vision_clients_from_settings,
 )
 from .settings import get_settings
+from .recognition_scan_photos import schedule_keep as schedule_scan_photo_keep
 from .book_observation import book_route
 from .book_recognition import finish_automatic_book_scan
 from .book_research import public_result
@@ -1293,16 +1294,22 @@ async def recognize_card(
     payload: RecognitionRequest,
     request: Request,
     user: Annotated[AuthenticatedUser, Depends(require_user)],
+    background_tasks: BackgroundTasks = None,
 ) -> dict:
     settings = get_settings()
     capacity = scan_capacity(settings)
+    # Filled in once this request creates a new scan row; the photo is kept
+    # privately after the answer is sent (recognition_scan_photos.py), never
+    # before, and a failure there never touches the scan.
+    kept: dict[str, Any] = {}
     try:
         async with user_scan_slot(user.user_id, capacity["per_user_max_in_flight"]):
             with reference_download_budget(
                 getattr(settings, "recognition_reference_downloads_per_scan", 24)
             ) as downloads:
                 async with AsyncExitStack() as stack:
-                    return await _recognize_card(payload, request, user, downloads, capacity, stack)
+                    result = await _recognize_card(payload, request, user, downloads, capacity, stack,
+                                                   kept=kept)
     except ScanSlotsFull as exc:
         # Nothing was read, stored or charged: the scanner waits and sends
         # this photo again (it keeps its place in the queue).
@@ -1311,6 +1318,8 @@ async def recognize_card(
             detail="Too many scans are being read at once. This one will start in a moment.",
             headers={"Retry-After": "2"},
         ) from exc
+    schedule_scan_photo_keep(background_tasks, request, user, kept, result)
+    return result
 
 
 async def _recognize_card(
@@ -1320,6 +1329,8 @@ async def _recognize_card(
     downloads: Any,
     capacity: dict[str, int] | None = None,
     stack: AsyncExitStack | None = None,
+    *,
+    kept: dict[str, Any] | None = None,
 ) -> dict:
     pipeline_started = time.perf_counter()
     timings_ms: dict[str, float] = {}
@@ -1453,6 +1464,8 @@ async def _recognize_card(
             user.user_id,
         )
         run_id = run["id"]
+        if kept is not None:
+            kept.update(owner_id=owner_id, run_id=run_id, image=image)
 
     async def _read_reference_hints():
         async with _db() as connection:

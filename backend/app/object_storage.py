@@ -2,7 +2,9 @@
 
 This module never stores login details or inventory ownership. Current prices
 remain authoritative in Postgres; bounded reference-input copies can support
-verified catalogue delivery. It never deletes an object or a database row. All uploads are private by default;
+verified catalogue delivery. It never deletes an object or a database row,
+except kept scan photos under ``scan-photos/`` (``delete_scan_photo``, retention
+cleanup only). All uploads are private by default;
 public image delivery needs a separate rights and CDN approval workflow.
 """
 from __future__ import annotations
@@ -36,6 +38,15 @@ MEDIA_SIGN_CACHE_MAX_ENTRIES = 2048
 # buyer's name and address, so they are stored privately and never signed.
 ORDER_LABEL_MAX_BYTES = 5_000_000
 ORDER_LABEL_TYPES = {"pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg"}
+
+
+# Scan photos kept to measure and tune scanning (owner decision 2 Dec 2026,
+# recognition_scan_photos.py). Private like order labels: never signed, never
+# public, read back only as bytes by the founder benchmark. This is the one
+# prefix the app may delete from (retention cleanup).
+SCAN_PHOTO_MAX_BYTES = 12_000_000
+SCAN_PHOTO_TYPES = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 
 
 def _media_sign_cache_clock() -> float:
@@ -520,6 +531,93 @@ class S3ObjectStorage:
             raise
         except Exception as exc:
             raise ObjectStorageError("Stored label unavailable") from exc
+
+    def scan_photo_key(self, *, owner_id: Any, run_id: Any, content_type: str) -> str:
+        extension = SCAN_PHOTO_TYPES.get(content_type)
+        owner, run = str(owner_id).lower(), str(run_id).lower()
+        if extension is None or not re.fullmatch(_UUID, owner) or not re.fullmatch(_UUID, run):
+            raise ObjectStorageError("Invalid scan photo object identity")
+        return f"{self.config.prefix}/scan-photos/{owner}/{run}.{extension}"
+
+    def _check_scan_photo_key(self, key: Any) -> str:
+        pattern = (re.escape(f"{self.config.prefix}/scan-photos/") + _UUID + "/" + _UUID
+                   + r"\.(?:jpg|png|webp)")
+        if not isinstance(key, str) or not re.fullmatch(pattern, key):
+            raise ObjectStorageError("Invalid scan photo object identity")
+        return key
+
+    def put_scan_photo(self, data: bytes, *, owner_id: Any, run_id: Any,
+                       content_type: str) -> dict[str, str | int | bool]:
+        """Keep one scan photo privately, keyed by owner and scan; read back and verify.
+
+        Retrying the same scan is idempotent. Different bytes already at the key
+        are never overwritten. No signed or public link is ever produced for
+        this prefix (``signed_media_url`` refuses it).
+        """
+        if not isinstance(data, bytes) or not 0 < len(data) <= SCAN_PHOTO_MAX_BYTES:
+            raise ObjectStorageError("Scan photo bytes must be nonempty and within the size limit")
+        key = self.scan_photo_key(owner_id=owner_id, run_id=run_id, content_type=content_type)
+        digest = hashlib.sha256(data).hexdigest()
+        try:
+            self._verify_remote_file(key, digest, len(data))
+        except ObjectStorageError:
+            raise
+        except Exception as exc:
+            response = getattr(exc, "response", {})
+            code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+            if str(code) not in {"NoSuchKey", "404", "NotFound"}:
+                raise ObjectStorageError("Unable to establish scan photo object state") from exc
+            self.client.put_object(
+                Bucket=self.config.bucket,
+                Key=key,
+                Body=io.BytesIO(data),
+                ContentType=content_type,
+                CacheControl="no-store",
+                Metadata={"sha256": digest},
+            )
+            self._verify_remote_file(key, digest, len(data))
+        return {"key": key, "size_bytes": len(data), "sha256": digest, "verified": True}
+
+    def read_scan_photo(self, key: str, *, expected_sha256: str, expected_size: int) -> bytes:
+        """Read one database-selected kept scan photo as bytes (founder benchmark only)."""
+        self._check_scan_photo_key(key)
+        if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+            raise ObjectStorageError("Invalid scan photo hash")
+        if type(expected_size) is not int or not 0 < expected_size <= SCAN_PHOTO_MAX_BYTES:
+            raise ObjectStorageError("Invalid bounded scan photo size")
+        try:
+            response = self._bounded_reference_client().get_object(Bucket=self.config.bucket, Key=key)
+            body = response["Body"]
+            data = bytearray()
+            try:
+                while True:
+                    chunk = body.read(min(65536, expected_size + 1 - len(data)))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    if len(data) > expected_size:
+                        raise ObjectStorageError("Stored scan photo exceeds its recorded size")
+            finally:
+                body.close()
+            if len(data) != expected_size or hashlib.sha256(data).hexdigest() != expected_sha256:
+                raise ObjectStorageError("Stored scan photo failed byte-for-byte verification")
+            return bytes(data)
+        except ObjectStorageError:
+            raise
+        except Exception as exc:
+            raise ObjectStorageError("Stored scan photo unavailable") from exc
+
+    def delete_scan_photo(self, key: str) -> None:
+        """Remove one kept scan photo (retention). Deleting a missing object succeeds."""
+        self._check_scan_photo_key(key)
+        try:
+            self.client.delete_object(Bucket=self.config.bucket, Key=key)
+        except Exception as exc:
+            response = getattr(exc, "response", {})
+            code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+            if str(code) in {"NoSuchKey", "404", "NotFound"}:
+                return
+            raise ObjectStorageError("Unable to delete scan photo object") from exc
 
     def signed_media_url(self, key: str, *, expires_seconds: int = 3600) -> str:
         """Temporary GET for one content-addressed media object, never a bucket.

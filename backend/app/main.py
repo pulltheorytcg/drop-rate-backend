@@ -307,6 +307,12 @@ def create_app() -> FastAPI:
             from .funds_release import run_funds_release_loop
             maintenance_tasks.append(asyncio.create_task(run_funds_release_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
+        # Kept scan photos: hourly retention cleanup (TCG_SCAN_PHOTO_CLEANUP_ENABLED, default on).
+        from .recognition_scan_photos import cleanup_enabled as scan_photo_cleanup_enabled
+        if settings.catalogue_maintenance_actor_user_id and scan_photo_cleanup_enabled():
+            from .recognition_scan_photos import run_scan_photo_cleanup_loop
+            maintenance_tasks.append(asyncio.create_task(run_scan_photo_cleanup_loop(
+                job_db, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
         for enabled,shopify in ((settings.catalogue_daily_refresh_enabled,False),(settings.shopify_auto_sync_enabled,True)):

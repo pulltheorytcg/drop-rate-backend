@@ -15,12 +15,20 @@ Ground truth: the seller's latest label on a scan is a confirmation
 quick-sell flow trusts) and names a CARD catalogue product with a printed
 number and a game the scanner knows.
 
-Where the photo comes from: card scans do not store the photo itself, only its
-SHA-256 (``recognition_runs.source_image_sha256``). When the seller saves the
-scan as the item's physical photo, the scanner uploads the exact same bytes,
-which are kept as an ``INVENTORY_ITEM`` media asset in Shopify Files with
-``content_sha256`` equal to that hash. Only scans with such a photo (active,
-not rejected, file READY on cdn.shopify.com) are candidates.
+Where the photo comes from (either is enough):
+
+* a **kept scan photo** (``tcg.recognition_scan_photos``, owner decision 2 Dec
+  2026): the scan's own bytes in the private object store, not marked deleted.
+  The server reads the bytes directly with its storage credentials
+  (``S3ObjectStorage.read_scan_photo``, size and SHA-256 verified); no link is
+  made, signed or returned;
+* a **saved inventory photo**: when the seller saves the scan as the item's
+  physical photo, the scanner uploads the exact same bytes, kept as an
+  ``INVENTORY_ITEM`` media asset in Shopify Files with ``content_sha256`` equal
+  to ``recognition_runs.source_image_sha256`` (active, not rejected, file READY
+  on cdn.shopify.com).
+
+The kept photo is preferred when both exist.
 
 Safety: platform admins only; the run needs the confirm word; at most 20
 photos and about 90 seconds (fewer photos are read, and the answer says so);
@@ -52,6 +60,7 @@ from .auth import AuthenticatedUser, require_user
 from .comic_listing_preparation import _photo_preview_url
 from .db import user_connection
 from .language import clean_language
+from .object_storage import ObjectStorageError, configured_object_storage
 from .ownership import current_owner
 from .quick_sell import SELLER_CONFIRMATION_OUTCOMES
 from .recognition_games import SYSTEM_BY_GAME
@@ -107,7 +116,8 @@ class PhotoUnavailable(RuntimeError):
 
 
 # Latest label per scan; a later label supersedes an earlier one. The photo is
-# the seller's saved physical photo with exactly the scanned bytes.
+# the privately kept scan photo, or the seller's saved physical photo with
+# exactly the scanned bytes.
 CANDIDATES_SQL = """
 with latest as (
     select distinct on (f.run_id) f.run_id,f.outcome,f.selected_catalogue_id,f.created_at
@@ -117,12 +127,18 @@ with latest as (
     select distinct on (r.source_image_sha256)
         r.id as run_id,r.created_at as scanned_at,l.outcome,l.created_at as confirmed_at,
         cp.id as catalogue_id,cp.name,cp.card_number,cp.language,pr.system_code,
-        photo.id as photo_asset_id,photo.shopify_cdn_url
+        photo.id as photo_asset_id,photo.shopify_cdn_url,
+        kept.object_key as kept_object_key,kept.sha256 as kept_sha256,kept.size_bytes as kept_size_bytes
     from latest l
     join tcg.recognition_runs r on r.id=l.run_id
     join tcg.catalogue_products cp on cp.id=l.selected_catalogue_id
     join tcg.catalogue_product_profiles pr on pr.catalogue_id=cp.id
-    join lateral (
+    left join tcg.recognition_scan_photos kept
+      on kept.run_id=r.id
+     and kept.owner_id=r.owner_id
+     and kept.sha256=r.source_image_sha256
+     and kept.deleted_at is null
+    left join lateral (
         select m.id,m.shopify_cdn_url
         from tcg.media_assets m
         where m.owner_id=r.owner_id
@@ -137,6 +153,7 @@ with latest as (
         limit 1
     ) photo on true
     where l.outcome=any($1::text[])
+      and (kept.run_id is not null or photo.id is not null)
       and l.selected_catalogue_id is not null
       and r.source_image_sha256 ~ '^[0-9a-f]{64}$'
       and cp.product_type='CARD'
@@ -216,6 +233,42 @@ async def fetch_photo_bytes(url: str) -> bytes:
     if not body:
         raise PhotoUnavailable("PHOTO_EMPTY")
     return bytes(body)
+
+
+def scan_photo_storage() -> Any | None:
+    """The private object store holding kept scan photos. Tests replace this."""
+    try:
+        return configured_object_storage()
+    except ObjectStorageError:
+        return None
+
+
+async def read_kept_photo_bytes(key: str, sha256: str, size_bytes: int) -> bytes:
+    """A kept scan photo, read server-side from private storage as bytes (no link is made)."""
+    storage = scan_photo_storage()
+    if storage is None:
+        raise PhotoUnavailable("KEPT_PHOTO_STORAGE_OFF")
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(
+            storage.read_scan_photo, key, expected_sha256=sha256, expected_size=int(size_bytes)),
+            PHOTO_FETCH_TIMEOUT_SECONDS)
+    except ObjectStorageError as exc:
+        raise PhotoUnavailable("KEPT_PHOTO_UNAVAILABLE") from exc
+    except asyncio.TimeoutError as exc:
+        raise PhotoUnavailable("KEPT_PHOTO_TIMEOUT") from exc
+
+
+async def candidate_photo_bytes(row: Any) -> bytes:
+    """Kept scan photo first; the saved inventory photo if there is no kept one."""
+    if row.get("kept_object_key"):
+        try:
+            return await read_kept_photo_bytes(row["kept_object_key"], row["kept_sha256"], row["kept_size_bytes"])
+        except PhotoUnavailable:
+            if not row.get("shopify_cdn_url"):
+                raise
+    if not row.get("shopify_cdn_url"):
+        raise PhotoUnavailable("PHOTO_NOT_STORED")
+    return await fetch_photo_bytes(row["shopify_cdn_url"])
 
 
 def _live_settings(settings: Any) -> dict[str, Any]:
@@ -358,7 +411,7 @@ async def _run(request: Request, user: AuthenticatedUser, payload: BenchmarkRun,
     expected = {str(row["run_id"]): Expected(file=str(row["run_id"]), **{
         key: value for key, value in _candidate(row).items() if key in {"game", "card_number", "name", "language"}})
         for row in chosen}
-    urls = {str(row["run_id"]): row["shopify_cdn_url"] for row in chosen}
+    photo_rows = {str(row["run_id"]): row for row in chosen}
     vision = vision_settings(profile, api_key=api_key, fast_model_timeout=FAST_MODEL_TIMEOUT_SECONDS)
     slots = asyncio.Semaphore(payload.concurrency)
     http_client = provider_http_client()
@@ -371,7 +424,7 @@ async def _run(request: Request, user: AuthenticatedUser, payload: BenchmarkRun,
     async def one(run_id: str) -> dict[str, Any]:
         item = expected[run_id]
         try:
-            data = await fetch_photo_bytes(urls[run_id])
+            data = await candidate_photo_bytes(photo_rows[run_id])
             image = await asyncio.to_thread(photo_data_url_from_bytes, data)
         except PhotoUnavailable as exc:
             return {"file": run_id, "error": str(exc), "all_correct": False, "checks": {}}

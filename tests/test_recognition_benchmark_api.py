@@ -402,3 +402,82 @@ async def test_profiles_list_every_harness_profile_with_what_it_changes(monkeypa
     assert all(profile["changes"] for profile in body["profiles"])
     assert body["live_settings"]["model"] == "gpt-5.6-sol" and "sk-" not in response.text
     assert body["max_photos"] == 20
+
+
+# --- kept scan photos (owner decision 2 Dec 2026, recognition_scan_photos.py) ---
+
+def kept_row(index: int, *, saved_photo: bool = False):
+    row = candidate_row(index)
+    data = jpeg_bytes()
+    import hashlib
+    row.update(kept_object_key=f"drop-rate/scan-photos/{uuid4()}/{row['run_id']}.jpg",
+               kept_sha256=hashlib.sha256(data).hexdigest(), kept_size_bytes=len(data))
+    if not saved_photo:
+        row.update(photo_asset_id=None, shopify_cdn_url=None)
+    return row
+
+
+class FakeScanPhotoStore:
+    def __init__(self, *, fail=False):
+        self.reads: list = []
+        self.fail = fail
+
+    def read_scan_photo(self, key, *, expected_sha256, expected_size):
+        self.reads.append((key, expected_sha256, expected_size))
+        if self.fail:
+            raise bench_api.ObjectStorageError("Stored scan photo unavailable")
+        return jpeg_bytes()
+
+
+@pytest.mark.asyncio
+async def test_kept_scan_photo_is_read_server_side_from_private_storage(monkeypatch):
+    rows = [kept_row(0), kept_row(1, saved_photo=True)]
+    world = World(monkeypatch, rows=rows)
+    store = FakeScanPhotoStore()
+    monkeypatch.setattr(bench_api, "scan_photo_storage", lambda: store)
+    async with world.client() as client:
+        response = await client.post(f"{BASE}/run", json={**CONFIRM, "limit": 2})
+        listed = await client.get(f"{BASE}/candidates", params={"limit": 5})
+    report = response.json()
+    assert response.status_code == 200 and report["photos_read"] == 2
+    assert [read[0] for read in store.reads] == [rows[0]["kept_object_key"], rows[1]["kept_object_key"]]
+    assert world.photo_fetches == []  # the kept photo is preferred; no CDN request
+    assert all(photo.get("error") is None for photo in report["photos"])
+    # neither the answer nor the audit rows carry the private key, hash or any link
+    for text in (response.text, listed.text, json.dumps(world.audits, default=str)):
+        assert "scan-photos" not in text and rows[0]["kept_sha256"] not in text and "https://" not in text
+    # every existing rule still holds: read-only snapshot for the candidate read, two audit rows
+    assert {"readonly_snapshot": True} in world.connections
+    assert [audit["action"] for audit in world.audits] == [bench_api.AUDIT_STARTED, bench_api.AUDIT_FINISHED]
+
+
+@pytest.mark.asyncio
+async def test_kept_photo_unavailable_falls_back_to_saved_photo_or_is_an_error_row(monkeypatch):
+    rows = [kept_row(0, saved_photo=True), kept_row(1)]
+    world = World(monkeypatch, rows=rows)
+    monkeypatch.setattr(bench_api, "scan_photo_storage", lambda: FakeScanPhotoStore(fail=True))
+    async with world.client() as client:
+        report = (await client.post(f"{BASE}/run", json={**CONFIRM, "limit": 2})).json()
+    by_id = {photo["run_id"]: photo for photo in report["photos"]}
+    assert by_id[str(rows[0]["run_id"])].get("error") is None
+    assert world.photo_fetches == [rows[0]["shopify_cdn_url"]]
+    assert by_id[str(rows[1]["run_id"])]["error"] == "KEPT_PHOTO_UNAVAILABLE"
+    assert len(world.provider_calls) == 1  # no paid call for a photo that could not be read
+
+
+@pytest.mark.asyncio
+async def test_kept_photo_with_storage_switched_off_is_an_error_row(monkeypatch):
+    world = World(monkeypatch, rows=[kept_row(0)])
+    monkeypatch.setattr(bench_api, "scan_photo_storage", lambda: None)
+    async with world.client() as client:
+        report = (await client.post(f"{BASE}/run", json={**CONFIRM, "limit": 1})).json()
+    assert report["photos"][0]["error"] == "KEPT_PHOTO_STORAGE_OFF" and world.provider_calls == []
+
+
+def test_candidate_query_accepts_a_kept_photo_that_is_not_deleted():
+    sql = " ".join(bench_api.CANDIDATES_SQL.split())
+    assert "left join tcg.recognition_scan_photos kept on kept.run_id=r.id" in sql
+    for condition in ("kept.owner_id=r.owner_id", "kept.sha256=r.source_image_sha256", "kept.deleted_at is null"):
+        assert condition in sql
+    assert "left join lateral" in sql
+    assert "and (kept.run_id is not null or photo.id is not null)" in sql
