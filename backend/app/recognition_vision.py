@@ -521,6 +521,11 @@ DEFAULT_MAX_OUTPUT_TOKENS = 3000
 _REASONING_MODEL = re.compile(r"^(o[1-9]|gpt-([5-9]|[1-9][0-9]))([.-]|$)", re.IGNORECASE)
 
 
+# (model, effort) pairs the provider refused in this process: not sent again
+# until restart, so a wrong setting costs one refused request, not one per scan.
+_REFUSED_REASONING: set[tuple[str, str]] = set()
+
+
 def model_accepts_reasoning_effort(model: str) -> bool:
     name = str(model or "").strip()
     return bool(_REASONING_MODEL.match(name)) and "chat" not in name.casefold()
@@ -595,7 +600,9 @@ class OpenAIRecognitionVisionClient:
         self._reasoning_requested = effort
         # Sent only when set AND the model is one that takes the parameter.
         self._reasoning_effort = effort if effort and model_accepts_reasoning_effort(self._model) else None
-        self._reasoning_rejected = False
+        self._reasoning_rejected = bool(
+            self._reasoning_effort and (self._model, self._reasoning_effort) in _REFUSED_REASONING
+        )
 
     @property
     def model(self) -> str:
@@ -662,6 +669,7 @@ class OpenAIRecognitionVisionClient:
                     self._reasoning_effort,
                 )
                 self._reasoning_rejected = True
+                _REFUSED_REASONING.add((self._model, str(self._reasoning_effort)))
                 body.pop("reasoning", None)
                 request_started = time.perf_counter()
                 response = await self._post(body)

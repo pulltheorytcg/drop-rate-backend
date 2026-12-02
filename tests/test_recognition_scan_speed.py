@@ -18,6 +18,7 @@ from fastapi import HTTPException
 
 from app import recognition, recognition_images, recognition_speed
 from app import tcgdex_client
+from app import recognition_vision as vision_module
 from app.recognition_engine import discover_provider_evidence
 from app.recognition_vision import (
     OpenAIRecognitionVisionClient,
@@ -51,6 +52,7 @@ def clean_state(monkeypatch):
     recognition_speed.reset_shared_hints()
     recognition_speed._IN_FLIGHT.clear()
     tcgdex_client.reset_tcgdex_cache()
+    vision_module._REFUSED_REASONING.clear()
     yield
     recognition_speed.reset_shared_hints()
     recognition_speed._IN_FLIGHT.clear()
@@ -175,6 +177,11 @@ def test_a_refused_reasoning_setting_falls_back_to_todays_request_once():
     assert result.observation.card_number == "OP01-016"
     settings = result.telemetry.settings
     assert settings["reasoning_effort_rejected"] is True and settings["reasoning_effort_sent"] is None
+    # The next scan in this process does not send the refused setting again.
+    again = []
+    later = _read(again, model="gpt-5.6-sol", reasoning_effort="minimal", refuse=True)
+    assert len(again) == 1 and "reasoning" not in again[0]
+    assert later.telemetry.settings["reasoning_effort_rejected"] is True
 
 
 def test_other_rejections_are_not_retried():
