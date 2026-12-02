@@ -421,8 +421,10 @@ declare
     v_label record;
     v_cost bigint;
 begin
-    if new.recorded_by_user_id is distinct from tcg.current_user_id() then
-        raise exception 'A label cost is recorded by the signed-in user' using errcode = '42501';
+    if not tcg.is_platform_admin()
+       or new.recorded_by_user_id is distinct from tcg.current_user_id() then
+        raise exception 'Only Drop Rate records label costs, as the signed-in user'
+            using errcode = '42501';
     end if;
     select status, charged_minor into v_label
     from tcg.shipping_label_purchases where id = new.label_purchase_id for update;
