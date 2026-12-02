@@ -30,7 +30,7 @@ The safety rules from that entry still apply:
 - Labels such as `TCG_R2_*` flags and `r2_*` module names are now only names. Nothing in the app talks to
   Cloudflare. Renaming them is part of the clean-up.
 
-## One-off copy tool
+## One-off copy tool (removed in the clean-up, 2 Dec 2026)
 
 `backend/scripts/copy_object_store_to_supabase.py --mode probe,inventory|copy,verify`
 
@@ -92,3 +92,22 @@ The largest object is 26.6 MB. The database names 66,788 distinct picture keys; 
 
 **If something is wrong before Cloudflare is cancelled:** revert the merge. Old code plus the untouched R2 variables put the
 app back on R2. Run the copy tool in reverse (a small change) for anything written only to Supabase in between.
+
+## Outcome (1–2 Dec 2026)
+
+- **Switch:** 1 Dec, 16:28–16:30 UTC (PR #1194).
+- **Copy and verification:** all 97,820 R2 objects (6.62 GB) were copied and verified byte for byte, and every name fingerprint matched. Nothing was written to R2 after the switch.
+- **Real-world check:** the owner's phone loaded card pictures through Supabase signed links.
+- **Live Check:** a read-only login reads `private-media/` only (migration `20261201182902_plan22_live_check_read_card_pictures`).
+- **Clean-up (2 Dec):** removed:
+  - the copy tool and its temporary Railway service;
+  - the Cloudflare D1 schemas, Workers and wrangler tools;
+  - the `/api/v1/internal/d1-shadow/*` export routes;
+  - the inactive D1 finance, authorisation and OIDC shadows;
+  - the 18 `d1-*` and Worker workflows (already disabled on GitHub);
+  - the Cloudflare exit scripts and the Cloudflare/D1 docs.
+- **Still on the owner's side:**
+  - cancel the Cloudflare account;
+  - delete the old `TCG_OBJECT_STORE_ENDPOINT/REGION/ACCESS_KEY_ID/SECRET_ACCESS_KEY` Railway variables;
+  - delete the GitHub secrets `CLOUDFARE_D1_PILOT_TOKEN`, `CLOUDFLARE_ARTWORK_WORKER_TOKEN` and `ARTWORK_COMMAND_SECRET`, and the `production-artwork-shadow` environment.
+- **Receipt:** owner documents folder, `Plans/22-receipt-cloudflare-to-supabase-20261201.md`.
