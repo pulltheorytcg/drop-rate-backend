@@ -621,20 +621,33 @@ function renderFinanceSales(items) {
     code.title = sale.inventory_code;
 
     row.cells[1].textContent = sale.order_number || sale.source_reference || "—";
+    const channel = {EBAY: "eBay", SHOPIFY: "Shopify", MANUAL: "In person"}[sale.source] || sale.source || "";
+    if (channel) {
+      const soldOn = document.createElement("small");
+      soldOn.style.display = "block";
+      soldOn.textContent = `Sold on ${channel}`;
+      row.cells[1].append(soldOn);
+    }
 
     const revenueCell = row.cells[2];
     revenueCell.querySelector("strong").textContent = formatFinanceMoney(sale.net_sale_minor);
     revenueCell.querySelector("small").textContent = shippingPaid
-      ? `+ ${formatFinanceMoney(shippingPaid)} shipping paid`
-      : "No shipping charged";
+      ? `+ ${formatFinanceMoney(shippingPaid)} shipping paid by buyer`
+      : "No postage credited";
 
     row.cells[3].textContent = formatFinanceMoney(sale.cost_basis_minor);
 
     const costsCell = row.cells[4];
     if (costsComplete) {
       costsCell.querySelector("strong").textContent = formatFinanceMoney(feesPostage);
-      costsCell.querySelector("small").textContent =
-        `Fees + postage + materials + ${formatFinanceMoney(sale.commission_minor || 0)} commission`;
+      const marketplaceFeeLabel = sale.source === "EBAY" ? "eBay fee" : "Marketplace fee";
+      costsCell.querySelector("small").textContent = [
+        `${marketplaceFeeLabel} ${formatFinanceMoney(sale.platform_fee_minor || 0)}`,
+        `Payment fee ${formatFinanceMoney(sale.payment_fee_minor || 0)}`,
+        `Postage and packing ${formatFinanceMoney(
+          (sale.shipping_cost_minor || 0) + (sale.fulfilment_material_cost_minor || 0))}`,
+        `Commission ${formatFinanceMoney(sale.commission_minor || 0)}`,
+      ].join(" · ");
     } else {
       costsCell.querySelector("strong").textContent = "Pending";
       const pending = [];
