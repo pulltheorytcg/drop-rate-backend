@@ -26,6 +26,9 @@ test = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Repo root on sys.path for tests importing `tools.*` / `backend.*`. Removed
+# Cloudflare D1 tests used to add it as a side effect (plan 22 clean-up).
+pythonpath = ["."]
 addopts = "-q -rs"
 asyncio_default_fixture_loop_scope = "function"
 

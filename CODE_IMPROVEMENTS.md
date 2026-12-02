@@ -12,7 +12,7 @@ Written 28 November 2026 from the repository at `main` (`1c7ce23`), the live Rai
 | Mobile | **Expo / React Native** (React 19, Expo Router) in `mobile/`. In the repository; store publication not verified. |
 | Automation | **n8n** as its own Railway service. Schedules and triggers only; business rules stay in the API. |
 | Database | **Supabase PostgreSQL 17.6**, project `pull-theory-dev`, region **eu-west-2 (London)**. Supabase Auth for sign-in. 117 tables, 168 migrations, row-level security throughout. 769 MB on the Pro plan (8 GB included). |
-| Object storage | **Cloudflare R2**: R2-first catalogues (Magic, Yu-Gi-Oh!, Lorcana, sports, figures), about 66,000 mirrored card images, price snapshots, history archives. Experimental Cloudflare Workers / D1 shadow copies in `cloudflare/`. |
+| Object storage | **Supabase Storage** (private bucket `drop-rate-private`, S3 protocol; moved from Cloudflare R2 on 1 Dec 2026, plan 22): storage-file catalogues (Magic, Yu-Gi-Oh!, Lorcana, sports, figures), about 66,800 mirrored card images, price snapshots, history archives. Code names with "r2" are legacy labels for this store. Cloudflare is no longer used. |
 | Payments | **Stripe Connect** for seller payouts; sandbox self-tests run before every deploy, live payouts behind a setting. |
 | Data sources | eBay (Browse and seller account), Cardmarket daily files, CardTrader, PokéWallet, TCGdex, MTGJSON, YGOPRODeck, Lorcast, Scryfall images, Bandai and Punk Records checklists, PSA, OpenAI (recognition). |
 

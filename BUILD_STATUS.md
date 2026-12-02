@@ -6,6 +6,13 @@
 - **Tests:** `test_listing_image_size.py`, `test_listing_image_backfill.py` (happy path, dry run, source unavailable, too small, wrong printing/language/owner, slab, own photo, held, idempotent, partial failure + resume, small Shopify file, stale row, shared printing), `test_stock_listing_image.py`.
 - **Not done:** merge, deploy, dry run then apply on production (owner's yes). Runbook: [docs/SMALL_LISTING_IMAGES_20261202.md](docs/SMALL_LISTING_IMAGES_20261202.md).
 
+## 2 December 2026 — Plan 22 clean-up: Cloudflare code removed (app has been Supabase Storage only since 1 Dec 16:30 UTC)
+
+- **Verified (1 Dec):** all 97,820 R2 objects (6.62 GB) are in Supabase Storage `drop-rate-private`, byte for byte, with no R2 writes after the switch. Pictures load through Supabase signed links on the owner's phone. Live Check has a read-only login for `private-media/` only (migration `20261201182902`).
+- **Removed in this PR:** Cloudflare D1 schemas (`database/cloudflare_d1/`), Workers (`cloudflare/`), wrangler and D1 tools (`tools/d1_*`, `tools/artwork_shadow_worker_deploy.py`, `tools/cloudflare_full_exit_preflight.py`), the GitHub-OIDC `/api/v1/internal/d1-shadow/*` export routes, the inactive D1 finance, authorisation and OIDC shadow modules, the Cloudflare exit scripts, the plan 22 copy tool, 18 `d1-*`/Worker workflows (all already disabled on GitHub) and the Cloudflare/D1 docs. No migration, no data change; nothing live used these.
+- **Kept:** `r2_*` module names and `TCG_R2_*` flags are legacy labels for the Supabase store. `tools/history-archive-verify/` (PGlite for CI) is unrelated and kept.
+- **Owner to do:** cancel Cloudflare; remove the old `TCG_OBJECT_STORE_ENDPOINT/REGION/ACCESS_KEY_ID/SECRET_ACCESS_KEY` Railway variables and the Cloudflare GitHub secrets. Runbook: [docs/ops/PLAN22_SUPABASE_STORAGE_MOVE.md](docs/ops/PLAN22_SUPABASE_STORAGE_MOVE.md).
+
 ## 1 December 2026 — Live catalogue publication stuck since 29 Nov: parity check out of time (branch, not merged)
 
 - **Symptom:** every hourly run logged `CATALOGUE_R2_LIVE_PUBLICATION_TIMEOUT timeout_seconds=180`; the last publication was 29 Nov 23:09 UTC (generation 141831); from 30 Nov browse pages fell back to slow SQL (`r2_ready=False`) and Pokémon pages hit the 12 s request deadline (504).
