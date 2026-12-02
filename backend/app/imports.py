@@ -28,7 +28,9 @@ from .collectr_snapshot import (
     collectr_catalogue_identity_key,
     collectr_cost_minor,
     collectr_grade,
+    collectr_key_is_graded,
     collectr_product_type,
+    collectr_same_item_without_grading,
     collectr_source_snapshot_key as collectr_snapshot_key,
 )
 
@@ -252,7 +254,10 @@ def _normalized_row(
     rarity = _cell(row, mapping, "rarity") or ""
 
     if adapter == "COLLECTR":
-        product_type = collectr_product_type(name=name, card_number=card_number, rarity=rarity)
+        product_type = collectr_product_type(
+            name=name, card_number=card_number, rarity=rarity,
+            grade=_cell(row, mapping, "grade"),
+        )
     else:
         product_type = _product_type(_cell(row, mapping, "product_type"), seal)
 
@@ -366,6 +371,23 @@ async def _catalogue_match(connection: asyncpg.Connection, normalized: dict) -> 
     return None, ["catalogue_not_found"]
 
 
+def _collectr_baseline_key(raw: dict, normalized: dict) -> tuple[str, ...]:
+    """Identity of a held row from the Collectr row as Collectr wrote it.
+
+    normalized_record is not used when the source row is available: older
+    rows carried no _collectr_source_identity, and a confirmed
+    catalogue match, a corrected condition or an older parser rewrote their
+    name, rarity, finish, grade or condition. Re-reading the stored source row
+    with today's parser gives the same key a fresh export of the same row
+    gets. Read-only: no stored row is changed.
+    """
+    if isinstance(raw, dict) and raw:
+        parsed, _issues = _normalized_row(raw, _field_map(list(raw)), None, None, adapter="COLLECTR")
+        if parsed.get("name"):
+            return collectr_snapshot_key(parsed)
+    return collectr_snapshot_key(normalized)
+
+
 async def _collectr_previous_snapshot(
     connection: asyncpg.Connection,
     owner_id: UUID,
@@ -414,7 +436,7 @@ async def _collectr_previous_snapshot(
                 quantity = previous_quantity
                 if quantity <= 0:
                     continue
-            key = collectr_snapshot_key(normalized)
+            key = _collectr_baseline_key(raw, normalized)
             existing = result.get(key)
             if existing is None:
                 result[key] = {
@@ -428,23 +450,32 @@ async def _collectr_previous_snapshot(
         return batch["id"], result
 
     # Legacy fallback for the first snapshot after the original 2026-09 import.
+    # One source row per (batch, row): source_row numbers restart in every
+    # file, so keying on source_row alone kept one batch's row and dropped the
+    # others. Only copies from finished Collectr/legacy imports count: drafts
+    # of an unfinished (PREVIEW) or cancelled import are not a held baseline,
+    # and other file formats are not Collectr rows. A row is kept even when
+    # today's parser flags it (a sealed set without a card number, a grade it
+    # cannot read): it was imported and is held, and its key is deterministic.
     rows = await connection.fetch(
         """
-        select distinct on (source_row)
-            source_record, catalogue_id
-        from tcg.inventory_items
-        where owner_id = $1
-          and import_batch_id is not null
-          and source_record is not null
-        order by source_row, source_copy
+        select distinct on (i.import_batch_id, i.source_row)
+            i.source_record, i.catalogue_id
+        from tcg.inventory_items i
+        join tcg.import_batches b on b.id = i.import_batch_id and b.owner_id = i.owner_id
+        where i.owner_id = $1
+          and i.source_record is not null
+          and b.status = 'COMMITTED'
+          and b.adapter in ('COLLECTR', 'LEGACY')
+        order by i.import_batch_id, i.source_row, i.source_copy
         """,
         owner_id,
     )
     for row in rows:
         raw = _json_value(row["source_record"], expected_type=dict, fallback={})
         mapping = _field_map(list(raw))
-        normalized, issues = _normalized_row(raw, mapping, None, None, adapter="COLLECTR")
-        if issues:
+        normalized, _issues = _normalized_row(raw, mapping, None, None, adapter="COLLECTR")
+        if not normalized.get("name"):
             continue
         quantity = int(raw.get("Quantity") or 1)
         normalized["snapshot_quantity"] = quantity
@@ -551,6 +582,52 @@ async def _ensure_collectr_catalogue(
     return catalogue_id
 
 
+def _collectr_grading_transfers(
+    prepared: list[tuple[int, dict[str, str], dict[str, Any], list[str]]],
+    baseline: dict[tuple[str, ...], dict[str, Any]],
+) -> tuple[dict[tuple[str, ...], dict[tuple[str, ...], int]], dict[tuple[str, ...], dict[tuple[str, ...], int]]]:
+    """Pair held ungraded cards with export rows that now carry a grade.
+
+    Only units that left the ungraded row (held quantity above its current
+    quantity, or the row is gone) can move, and only to a graded row of the
+    same card, set, number, name, rarity, finish and language whose quantity
+    rose. Deterministic: export rows in file order, held rows in key order,
+    so when two graded rows (say PSA 9 and PSA 10) could take the same freed
+    unit, the earlier row in the file takes it and the other is a new copy.
+    Returns (moved out of each held key, moved into each export key).
+    """
+    current_quantity: dict[tuple[str, ...], int] = {}
+    for _row, _raw, normalized, _issues in prepared:
+        current_quantity[collectr_snapshot_key(normalized)] = int(normalized["quantity"])
+    freed: dict[tuple[str, ...], dict[tuple[str, ...], int]] = {}
+    for key, held in sorted(baseline.items()):
+        if collectr_key_is_graded(key):
+            continue
+        same_item = collectr_same_item_without_grading(key)
+        units = int(held["quantity"]) - current_quantity.get(key, 0)
+        if same_item is not None and units > 0:
+            freed.setdefault(same_item, {})[key] = units
+    moved_out: dict[tuple[str, ...], dict[tuple[str, ...], int]] = {}
+    moved_in: dict[tuple[str, ...], dict[tuple[str, ...], int]] = {}
+    for _row, _raw, normalized, _issues in prepared:
+        key = collectr_snapshot_key(normalized)
+        same_item = collectr_same_item_without_grading(key)
+        if same_item is None or not collectr_key_is_graded(key) or same_item not in freed:
+            continue
+        wanted = current_quantity[key] - int(baseline.get(key, {}).get("quantity", 0))
+        for held_key, units in freed[same_item].items():
+            if wanted <= 0:
+                break
+            take = min(units, wanted)
+            if take <= 0:
+                continue
+            freed[same_item][held_key] -= take
+            wanted -= take
+            moved_out.setdefault(held_key, {})[key] = take
+            moved_in.setdefault(key, {})[held_key] = moved_in.get(key, {}).get(held_key, 0) + take
+    return moved_out, moved_in
+
+
 @dataclass(frozen=True, slots=True)
 class _PreviewSource:
     source_sha256: str
@@ -639,7 +716,19 @@ async def _build_preview(connection: asyncpg.Connection, owner: Any,
             owner["id"],
         )
 
+    # A card held ungraded that Collectr now reports graded is probably the
+    # same physical item with new details (an old import often recorded the
+    # slab as ungraded). Pair them before the main pass so the ungraded row's
+    # drop and the graded row's rise cancel. The numbers also fit "sold an
+    # ungraded copy, bought a slab", so the row is labelled as a probable match
+    # and the owner can treat it as a new copy instead
+    # (owner_auto_imports.treat_as_new_copy).
+    details_from, details_to = (
+        _collectr_grading_transfers(prepared, collectr_baseline) if adapter == "COLLECTR" else ({}, {})
+    )
+
     current_collectr_keys: set[tuple[str, ...]] = set()
+    collectr_details_changed_units = 0
     collectr_new_identities = 0
     collectr_increased_identities = 0
     collectr_unchanged_identities = 0
@@ -661,6 +750,32 @@ async def _build_preview(connection: asyncpg.Connection, owner: Any,
             current_collectr_keys.add(identity)
             previous = collectr_baseline.get(identity)
             previous_quantity = int(previous["quantity"]) if previous else 0
+            # Units of this row's held quantity now reported graded under
+            # another row, and units this graded row takes over from held
+            # ungraded rows. Both are the same physical items.
+            moved_out = sum(details_from.get(identity, {}).values())
+            moved_in = details_to.get(identity, {})
+            previous_quantity += sum(moved_in.values()) - moved_out
+            if moved_in:
+                transfers = []
+                for source_key, units in moved_in.items():
+                    source = collectr_baseline[source_key]
+                    transfers.append({
+                        "units": units,
+                        "held_as": {
+                            "grading_company": source["normalized_record"].get("grading_company"),
+                            "grade": source["normalized_record"].get("grade"),
+                            "condition": source["normalized_record"].get("condition"),
+                        },
+                        "now": {
+                            "grading_company": normalized.get("grading_company"),
+                            "grade": normalized.get("grade"),
+                        },
+                    })
+                    if previous is None:
+                        previous = source
+                normalized["collectr_details_changed"] = transfers
+                collectr_details_changed_units += sum(moved_in.values())
             delta_quantity = snapshot_quantity - previous_quantity
             normalized["collectr_baseline_batch_id"] = (
                 str(collectr_baseline_id) if collectr_baseline_id else None
@@ -708,7 +823,7 @@ async def _build_preview(connection: asyncpg.Connection, owner: Any,
                     collectr_increased_identities += 1
                 else:
                     collectr_new_identities += 1
-                if "catalogue_not_found" in issues:
+                if "catalogue_not_found" in issues and normalized.get("product_type") != "SEALED":
                     issues = [issue for issue in issues if issue != "catalogue_not_found"]
                     normalized["collectr_create_catalogue"] = True
 
@@ -755,7 +870,10 @@ async def _build_preview(connection: asyncpg.Connection, owner: Any,
             if identity in current_collectr_keys:
                 continue
             normalized = dict(previous["normalized_record"])
-            previous_quantity = int(previous["quantity"])
+            # Units now reported graded under another row are not missing.
+            previous_quantity = int(previous["quantity"]) - sum(details_from.get(identity, {}).values())
+            if previous_quantity <= 0:
+                continue
             normalized["collectr_baseline_batch_id"] = (
                 str(collectr_baseline_id) if collectr_baseline_id else None
             )
@@ -789,6 +907,14 @@ async def _build_preview(connection: asyncpg.Connection, owner: Any,
             f"{collectr_increased_identities} increased; "
             f"{collectr_new_identities} new."
         )
+        if collectr_details_changed_units:
+            warnings.append(
+                f"{collectr_details_changed_units} held ungraded "
+                f"{'card is' if collectr_details_changed_units == 1 else 'cards are'} probably the same "
+                f"{'card' if collectr_details_changed_units == 1 else 'cards'}, now graded in Collectr, "
+                "so not counted as new. If you sold an ungraded copy and bought a slab of the same card "
+                "instead, choose 'Treat as a new copy' on that row."
+            )
     if adapter == "HOLODEX":
         warnings.append("HoloDex export format is not publicly documented; verify mapped fields carefully before commit.")
     if "game" not in mapping and not payload.default_game:

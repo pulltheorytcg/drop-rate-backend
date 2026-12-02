@@ -30,7 +30,22 @@ def collectr_adapter_headers(headers: list[str]) -> bool:
     )
 
 
-def collectr_product_type(*, name: str | None, card_number: str | None, rarity: str | None) -> str:
+def collectr_product_type(
+    *,
+    name: str | None,
+    card_number: str | None,
+    rarity: str | None,
+    grade: str | None = None,
+) -> str:
+    """Product type from Collectr's own columns, never from a guessed name.
+
+    Collectr writes a Card Number and a Rarity for every single card it
+    tracks (DON!! cards excepted) and leaves both blank for sealed products.
+    A row with neither, and no slab grade, is therefore a sealed product.
+    The two long-standing collection name forms keep their own type. Any
+    row with a number, a rarity or a grade stays a CARD (fail closed: a
+    sealed row is never matched to, or created as, a card).
+    """
     if clean_text(card_number):
         return "CARD"
     clean_name = normalise_text(name)
@@ -39,6 +54,9 @@ def collectr_product_type(*, name: str | None, card_number: str | None, rarity: 
         return "CARD"
     if "collection" in clean_name or "tin pack set" in clean_name:
         return "COLLECTION"
+    clean_grade = normalise_text(grade)
+    if not clean_rarity and clean_grade in {"", "ungraded"}:
+        return "SEALED"
     return "CARD"
 
 
@@ -107,6 +125,28 @@ def collectr_source_snapshot_key(normalized: dict[str, Any]) -> tuple[str, ...]:
     if isinstance(source_identity, list) and len(source_identity) == 11 and all(isinstance(part, str) for part in source_identity):
         return tuple(source_identity)
     return collectr_snapshot_key(normalized)
+
+
+# Positions in the 11-part snapshot key (see collectr_snapshot_key).
+_KEY_PRODUCT_TYPE, _KEY_GRADING_COMPANY, _KEY_GRADE, _KEY_CONDITION = 0, 7, 8, 9
+_GRADING_DETAIL_POSITIONS = (_KEY_GRADING_COMPANY, _KEY_GRADE, _KEY_CONDITION)
+
+
+def collectr_key_is_graded(key: tuple[str, ...]) -> bool:
+    return bool(key[_KEY_GRADING_COMPANY] and key[_KEY_GRADE])
+
+
+def collectr_same_item_without_grading(key: tuple[str, ...]) -> tuple[str, ...] | None:
+    """The key with grading details removed, for cards only.
+
+    Two keys with the same result are the same card, set, number, name,
+    rarity, finish and language; they differ at most in grading company,
+    grade and raw condition (a slab has no raw condition). Used only to
+    recognise a card held ungraded that Collectr now reports graded.
+    """
+    if len(key) != 11 or key[_KEY_PRODUCT_TYPE] != "card":
+        return None
+    return tuple("" if index in _GRADING_DETAIL_POSITIONS else part for index, part in enumerate(key))
 
 
 def collectr_catalogue_identity_key(normalized: dict[str, Any]) -> str:
