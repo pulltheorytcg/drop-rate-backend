@@ -123,6 +123,63 @@ workstation; never copy production credentials elsewhere). `<founder uuid>` is t
 
 Exit code 1 means at least one product reported `FAILED`.
 
+## From the signed-in app (founder routes, no Railway SSH)
+
+The same backfill runs inside the API with the server's own Shopify credentials
+(`backend/app/shopify_one_off_jobs.py`). Platform admin only; the change is recorded as the signed-in
+founder (no `--actor-user-id`). Each step is a separate call and still needs **its own yes from the
+owner**. Nothing runs on its own or on a schedule. A call stops starting new products (or upload/swap
+steps) after about 35 s and says what is left, so call again rather than waiting.
+
+1. **Set up the console helper.**
+
+   Open the signed-in Drop Rate app as the founder, open the browser's developer console, and paste this
+   once (it uses the app's own sign-in; nothing else is needed and no key is copied anywhere):
+
+   ```js
+   const call = (path, body) => fetch(path, {
+     method: body ? "POST" : "GET",
+     headers: {"Content-Type": "application/json",
+               Authorization: `Bearer ${window.PullTheoryHubSession.read().access_token}`},
+     body: body && JSON.stringify(body),
+   }).then(async r => ({status: r.status, body: await r.json()}));
+   ```
+
+2. **Dry run** (owner yes 1), changes nothing anywhere:
+
+   ```js
+   await call("/api/v1/shopify/small-images/report")
+   ```
+
+   Same report as the script (`counts`, `sample`, `needs_attention`,
+   `ebay_listings_probably_showing_old_picture`), plus `product_ids_to_fix` and `product_ids_held`.
+   If `resume_after` is set, more products are left to check: call again with
+   `?after=<resume_after>` until `products_not_checked` is 0, and collect the ids from each page.
+
+3. **First apply, a small batch** (owner yes 2, after reading the dry run), e.g. one or two ids from
+   `product_ids_to_fix`:
+
+   ```js
+   await call("/api/v1/shopify/small-images/apply",
+     {confirm: "ENLARGE_SMALL_IMAGES", product_ids: ["gid://shopify/Product/..."], include_held: false})
+   ```
+
+   Expect each in `results` as `FIXED` with `google_channel: OFFERED_TO_GOOGLE` and
+   `audit_recorded: true`. Check the product page in Shopify.
+
+4. **The rest** (same yes or a further one, as the owner says): up to 10 ids per call. Send
+   `remaining_product_ids` again if the time budget left any. A second apply to fixed products reports
+   `ALREADY_OK` and changes nothing.
+
+5. **Pre-release cards** (owner yes 3, only after a person has checked the six held pictures): the same
+   call with the ids from `product_ids_held` and `include_held: true`.
+
+Refused without changing anything: anyone not a platform admin (403), a missing or different
+confirmation word, more than 10 ids, or any id that is not a live Drop Rate listing (422). Each product
+the apply step changed or tried to change gets one `tcg.marketplace_audit_events` row per linked
+inventory item (`SHOPIFY_LISTING_IMAGE_ENLARGED` or `SHOPIFY_LISTING_IMAGE_ENLARGE_FAILED`), recorded as
+the founder; the stock-picture rows are audited by their own table trigger as before.
+
 ## One Piece SAMPLE findings (not fixed, for later)
 
 - Bandai's English and Japanese card lists stamp "SAMPLE" across every card (600x838).

@@ -33,6 +33,13 @@ the wait is the one Shopify's ``throttleStatus`` implies (1 s to 30 s) when
 it is given. A product whose calls still fail counts as one ERROR; three products
 in a row with errors stop the run. Every call it retries is a read or the
 same SEO-only write, so repeating one is safe.
+
+Founder routes (``shopify_one_off_jobs``) call the same function with three
+optional extras that the command-line script leaves unset: ``only_product_gids``
+(apply to exactly these products), ``deadline`` (no new product is started, and
+no retry wait is begun, past it; a product already written is still reported,
+never silently dropped) and ``on_written`` (called after each product whose
+SEO text was sent, so the route can write its audit row straight away).
 """
 from __future__ import annotations
 
@@ -40,7 +47,8 @@ import asyncio
 import json
 import logging
 import math
-from typing import Any, Awaitable, Callable, Iterable, Mapping
+import time
+from typing import Any, Awaitable, Callable, Collection, Iterable, Mapping
 
 from .shopify_client import ShopifyApiError
 from .shopify_completeness import seo_description, seo_title
@@ -53,6 +61,8 @@ logger = logging.getLogger(__name__)
 CANDIDATES_SQL = """
 select
     sil.shopify_product_gid,
+    sil.id as link_id,
+    sil.owner_id as link_owner_id,
     sil.sku as link_sku,
     sil.listing_key,
     to_jsonb(i) || jsonb_build_object(
@@ -85,6 +95,18 @@ THROTTLE_MIN_SECONDS = 1.0
 RETRY_MAX_SECONDS = 30.0
 
 Sleep = Callable[[float], Awaitable[Any]]
+Clock = Callable[[], float]
+OnWritten = Callable[[Mapping[str, Any], Mapping[str, Any]], Awaitable[Any]]
+
+TIME_BUDGET = "TIME_BUDGET"
+
+
+class TimeBudgetReached(Exception):
+    """A retry wait would run past the caller's deadline; the wait was not begun."""
+
+    def __init__(self, error: ShopifyApiError):
+        super().__init__(str(error))
+        self.error = error
 
 
 def _text(value: object) -> str:
@@ -123,6 +145,14 @@ def group_products(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
             "product_gid": product_gid,
             "inventory_codes": [_text(item.get("inventory_code")) for item in items],
             "copies": len(members),
+            "links": [
+                {
+                    "link_id": member.get("link_id"),
+                    "owner_id": member.get("link_owner_id") or item.get("owner_id"),
+                    "inventory_id": item.get("id"),
+                }
+                for member, item in zip(members, items)
+            ],
             "pooled": any(
                 _text(member.get("listing_key")).startswith("shopify-pool:")
                 for member in members
@@ -230,6 +260,8 @@ async def _call(
     sleep: Sleep,
     product_gid: str,
     max_retries: int,
+    deadline: float | None = None,
+    clock: Clock = time.monotonic,
 ) -> Any:
     """Run one Shopify call, retrying only errors Shopify marks retryable."""
 
@@ -241,6 +273,8 @@ async def _call(
             if not exc.retryable or attempt >= max_retries:
                 raise
             wait = _retry_wait(exc, attempt)
+            if deadline is not None and clock() + wait > deadline:
+                raise TimeBudgetReached(exc) from exc
             logger.warning(
                 "SHOPIFY_SEO_RESYNC_RETRY product=%s status=%s code=%s attempt=%s wait=%.1fs",
                 product_gid, exc.status_code, getattr(exc, "code", None), attempt + 1, wait,
@@ -259,6 +293,10 @@ async def resync_seo_text(
     pause_seconds: float = DEFAULT_PAUSE_SECONDS,
     max_retries: int = MAX_RETRIES,
     sleep: Sleep = asyncio.sleep,
+    only_product_gids: Collection[str] | None = None,
+    deadline: float | None = None,
+    clock: Clock = time.monotonic,
+    on_written: OnWritten | None = None,
 ) -> dict[str, Any]:
     """Compare (and with ``apply`` rewrite) live SEO text, product by product."""
 
@@ -274,12 +312,21 @@ async def resync_seo_text(
     ]
     if only_product_gid and not selected:
         raise ValueError("That Shopify product is not a published Drop Rate listing")
+    if only_product_gids is not None:
+        wanted_gids = set(only_product_gids)
+        selected = [product for product in selected if product["product_gid"] in wanted_gids]
+        missing = wanted_gids - {product["product_gid"] for product in selected}
+        if missing:
+            raise ValueError(
+                "Not published Drop Rate listings: " + ", ".join(sorted(missing))
+            )
 
     results: list[dict[str, Any]] = []
     writes = 0
     consecutive_errors = 0
     stopped: str | None = None
     contacted = False
+    out_of_time = False
     for product in selected:
         base = {
             "product_gid": product["product_gid"],
@@ -292,14 +339,20 @@ async def resync_seo_text(
         if limit is not None and writes >= limit:
             results.append({**base, "status": "NOT_REACHED"})
             continue
+        if out_of_time or (deadline is not None and clock() >= deadline):
+            out_of_time = True
+            results.append({**base, "status": "NOT_REACHED", "reason": TIME_BUDGET})
+            continue
         gid = product["product_gid"]
 
         async def call(make_call: Callable[[], Awaitable[Any]]) -> Any:
-            return await _call(make_call, sleep=sleep, product_gid=gid, max_retries=max_retries)
+            return await _call(make_call, sleep=sleep, product_gid=gid, max_retries=max_retries,
+                               deadline=deadline, clock=clock)
 
         if contacted and pause_seconds:
             await sleep(pause_seconds)
         contacted = True
+        sent = False
         try:
             before = await call(lambda: client.get_product_snapshot(gid))
             problem = remote_identity_problem(
@@ -322,21 +375,41 @@ async def resync_seo_text(
                 consecutive_errors = 0
                 continue
 
+            sent = True
             await call(lambda: client.update_product(
                 product_id=gid, product={"seo": dict(product["seo"])},
             ))
             writes += 1
             after = await call(lambda: client.get_product_snapshot(gid))
+        except TimeBudgetReached as exc:
+            out_of_time = True
+            if not sent:
+                results.append({**base, "status": "NOT_REACHED", "reason": TIME_BUDGET})
+                continue
+            # The write may have landed but was not read back: stop, as for a
+            # mismatch, and let a fresh report show the product's real state.
+            result = {**change, "status": "ERROR", "reason": "TIME_BUDGET_BEFORE_READ_BACK",
+                      "retryable": True, "status_code": exc.error.status_code}
+            results.append(result)
+            if on_written is not None:
+                await on_written(product, result)
+            stopped = "TIME_BUDGET_BEFORE_READ_BACK"
+            break
         except ShopifyApiError as exc:
             consecutive_errors += 1
             logger.warning(
                 "SHOPIFY_SEO_RESYNC_ERROR product=%s retryable=%s",
                 product["product_gid"], exc.retryable,
             )
-            results.append({
+            result = {
                 **base, "status": "ERROR", "retryable": bool(exc.retryable),
                 "status_code": exc.status_code,
-            })
+            }
+            if sent:
+                result.update(before=change["before"], after=change["after"], write_sent=True)
+            results.append(result)
+            if sent and on_written is not None:
+                await on_written(product, result)
             if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
                 stopped = "SHOPIFY_ERRORS_IN_A_ROW"
                 break
@@ -351,13 +424,19 @@ async def resync_seo_text(
             key for key in before_fields if before_fields[key] != after_fields[key]
         )
         if mismatched:
-            results.append({
+            result = {
                 **change, "status": "MISMATCH", "fields": mismatched,
                 "read_back": remote_seo(after),
-            })
+            }
+            results.append(result)
+            if on_written is not None:
+                await on_written(product, result)
             stopped = "READ_BACK_MISMATCH"
             break
-        results.append({**change, "status": "UPDATED"})
+        result = {**change, "status": "UPDATED"}
+        results.append(result)
+        if on_written is not None:
+            await on_written(product, result)
 
     counts: dict[str, int] = {}
     for result in results:
@@ -367,5 +446,6 @@ async def resync_seo_text(
         "products_considered": len(selected),
         "counts": counts,
         "stopped": stopped,
+        "time_budget_reached": out_of_time,
         "results": results,
     }

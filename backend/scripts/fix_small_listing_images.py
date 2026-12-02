@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 
 from app.access_control import require_platform_admin
 from app.db import create_pool, user_connection
-from app.listing_image_backfill import MAX_PRODUCTS, run_backfill
+from app.listing_image_backfill import run_backfill
 from app.settings import get_settings
 from app.shopify_client import ShopifyAdminClient
 
@@ -31,7 +31,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apply", action="store_true", help="Make the changes (default: dry run)")
     parser.add_argument("--include-held", action="store_true",
                         help="Also fix pictures held for a person's check (pre-release cards)")
-    parser.add_argument("--limit", type=int, default=MAX_PRODUCTS)
+    parser.add_argument("--limit", type=int, default=None,
+                        help="Check at most this many products (default: every live product)")
     return parser
 
 

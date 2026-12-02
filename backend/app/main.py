@@ -104,6 +104,7 @@ from .comic_photo_review import router as comic_photo_review_router
 from .shopify_pooling import router as shopify_pooling_router
 from .shopify_published_pooling import router as shopify_published_pooling_router
 from .shopify_readiness import router as shopify_readiness_router
+from .shopify_one_off_jobs import router as shopify_one_off_jobs_router
 from .storage_locations import router as storage_locations_router
 from .object_storage_api import router as object_storage_router
 from .object_storage import ObjectStorageConfig, ObjectStorageError
@@ -647,6 +648,7 @@ def create_app() -> FastAPI:
     app.include_router(shopify_pooling_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(shopify_published_pooling_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(shopify_readiness_router, dependencies=[Depends(require_platform_admin_request)])
+    app.include_router(shopify_one_off_jobs_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(purchase_lots_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(storage_locations_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(seller_checks_router, dependencies=[Depends(require_platform_admin_request)])
