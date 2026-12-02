@@ -155,7 +155,7 @@ def main():
               };
               window.openImporter=()=>{document.getElementById('owner-import-trigger').click();document.querySelector('[data-owner-import-adapter="COLLECTR"]').click();};openImporter();
             }''')
-            page.wait_for_selector('.owner-import-history-row button');page.locator('.owner-import-history-row button').click()
+            page.wait_for_selector('.owner-import-history-row button');page.locator('.owner-import-history-row button',has_text='Finish import').click()
             page.wait_for_selector('.owner-import-row-actions button');page.locator('.owner-import-row-actions button').first.click()
             page.wait_for_function("Object.keys(searchReleases).length===1")
             search=page.locator('.owner-import-resolver input');search.fill('NEW');search.press('Enter')
@@ -175,7 +175,7 @@ def main():
             actual=page.evaluate("({disabled:document.getElementById('owner-import-preview').disabled,message:document.getElementById('owner-import-message').textContent})")
             check(engine,'seller','old-commit-error-cannot-unlock-new-upload',actual['disabled'] and 'could not finish' not in actual['message'],actual)
             page.evaluate("document.getElementById('owner-import-close').click();pendingMutations['/api/v1/owner/imports/upload'].reject(Error('Closed upload'));openImporter();mode='resume-delay';")
-            page.wait_for_selector('.owner-import-history-row button');page.locator('.owner-import-history-row button').click()
+            page.wait_for_selector('.owner-import-history-row button');page.locator('.owner-import-history-row button',has_text='Finish import').click()
             page.wait_for_function("typeof resumeRelease==='function'")
             page.evaluate("document.getElementById('owner-import-close').click();mode='normal';openImporter();resumeRelease(structuredClone(batch));");page.wait_for_timeout(30)
             actual=page.evaluate("({previewHidden:document.getElementById('owner-import-preview-section').hidden,disabled:document.getElementById('owner-import-preview').disabled})")

@@ -867,7 +867,7 @@
             }
           });
           const actions = document.createElement("div");
-          actions.className = "owner-import-row-actions";
+          actions.className = "owner-import-history-actions";
           actions.append(resume, cancel);
           row.append(copy, actions);
         } else {
