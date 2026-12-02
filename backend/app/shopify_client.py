@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import time
 from collections.abc import AsyncIterator
@@ -18,11 +19,53 @@ class ShopifyApiError(RuntimeError):
         *,
         status_code: int | None = None,
         retryable: bool = False,
+        code: str | None = None,
+        retry_after_seconds: float | None = None,
     ) -> None:
         super().__init__(detail)
         self.detail = detail
         self.status_code = status_code
         self.retryable = retryable
+        # Set only for a GraphQL throttle (HTTP 200, code THROTTLED).
+        self.code = code
+        self.retry_after_seconds = retry_after_seconds
+
+
+def _graphql_throttle_wait(payload: dict[str, Any]) -> tuple[bool, float | None]:
+    """Whether a GraphQL error reply is a throttle, and how long to wait.
+
+    Shopify answers a throttled GraphQL Admin request with HTTP 200 and
+    ``errors[n].extensions.code == "THROTTLED"``; the request did not run.
+    The top-level ``extensions.cost`` reports ``requestedQueryCost`` and
+    ``throttleStatus`` (``currentlyAvailable``, ``restoreRate`` in points per
+    second), from which the time until the request fits follows. Only a reply
+    whose errors are all THROTTLED counts; anything else stays not retryable.
+    """
+
+    errors = payload.get("errors")
+    if not isinstance(errors, list) or not errors:
+        return False, None
+    for error in errors:
+        extensions = error.get("extensions") if isinstance(error, dict) else None
+        if not isinstance(extensions, dict) or extensions.get("code") != "THROTTLED":
+            return False, None
+
+    def number(value: object) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value) if math.isfinite(value) else None
+
+    extensions = payload.get("extensions")
+    cost = extensions.get("cost") if isinstance(extensions, dict) else None
+    status = cost.get("throttleStatus") if isinstance(cost, dict) else None
+    if not isinstance(status, dict):
+        return True, None
+    requested = number(cost.get("requestedQueryCost"))
+    available = number(status.get("currentlyAvailable"))
+    rate = number(status.get("restoreRate"))
+    if requested is None or available is None or rate is None or rate <= 0:
+        return True, None
+    return True, max(0.0, requested - available) / rate
 
 
 class ShopifyMediaScopeRequired(ShopifyApiError):
@@ -228,6 +271,14 @@ class ShopifyAdminClient:
         if not isinstance(payload, dict):
             raise ShopifyApiError("Shopify Admin API returned an invalid response shape")
         if payload.get("errors"):
+            throttled, wait = _graphql_throttle_wait(payload)
+            if throttled:
+                raise ShopifyApiError(
+                    "Shopify Admin API returned GraphQL errors",
+                    retryable=True,
+                    code="THROTTLED",
+                    retry_after_seconds=wait,
+                )
             raise ShopifyApiError("Shopify Admin API returned GraphQL errors")
         data = payload.get("data")
         if not isinstance(data, dict):
