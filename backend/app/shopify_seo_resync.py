@@ -24,12 +24,20 @@ already matches is left alone, so running it twice changes nothing the
 second time. The run stops at the first product whose read-back does not
 match (for example if Shopify shortened a title), so one bad write cannot
 repeat across the catalogue.
+
+Pacing: a short pause between products (``pause_seconds``), and each Shopify
+call that fails with a retryable error (HTTP 429 throttle, 5xx, timeout, as
+``ShopifyApiError.retryable`` reports) is retried a few times with growing
+waits. A product whose calls still fail counts as one ERROR; three products
+in a row with errors stop the run. Every call it retries is a read or the
+same SEO-only write, so repeating one is safe.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from typing import Any, Iterable, Mapping
+from typing import Any, Awaitable, Callable, Iterable, Mapping
 
 from .shopify_client import ShopifyApiError
 from .shopify_completeness import seo_description, seo_title
@@ -64,6 +72,15 @@ order by sil.shopify_product_gid, i.inventory_code
 """
 
 MAX_CONSECUTIVE_ERRORS = 3
+# Shopify's GraphQL Admin API refills its cost bucket continuously; a short
+# pause between products keeps a ~500-product run well under it.
+DEFAULT_PAUSE_SECONDS = 0.5
+MAX_RETRIES = 3
+RETRY_BASE_SECONDS = 2.0
+THROTTLE_BASE_SECONDS = 5.0
+RETRY_MAX_SECONDS = 30.0
+
+Sleep = Callable[[float], Awaitable[Any]]
 
 
 def _text(value: object) -> str:
@@ -184,6 +201,36 @@ def guarded_fields(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _retry_wait(exc: ShopifyApiError, attempt: int) -> float:
+    base = THROTTLE_BASE_SECONDS if exc.status_code == 429 else RETRY_BASE_SECONDS
+    return min(RETRY_MAX_SECONDS, base * (2 ** attempt))
+
+
+async def _call(
+    make_call: Callable[[], Awaitable[Any]],
+    *,
+    sleep: Sleep,
+    product_gid: str,
+    max_retries: int,
+) -> Any:
+    """Run one Shopify call, retrying only errors Shopify marks retryable."""
+
+    attempt = 0
+    while True:
+        try:
+            return await make_call()
+        except ShopifyApiError as exc:
+            if not exc.retryable or attempt >= max_retries:
+                raise
+            wait = _retry_wait(exc, attempt)
+            logger.warning(
+                "SHOPIFY_SEO_RESYNC_RETRY product=%s status=%s attempt=%s wait=%.1fs",
+                product_gid, exc.status_code, attempt + 1, wait,
+            )
+            attempt += 1
+            await sleep(wait)
+
+
 async def resync_seo_text(
     products: list[dict[str, Any]],
     *,
@@ -191,11 +238,18 @@ async def resync_seo_text(
     apply: bool,
     limit: int | None = None,
     only_product_gid: str | None = None,
+    pause_seconds: float = DEFAULT_PAUSE_SECONDS,
+    max_retries: int = MAX_RETRIES,
+    sleep: Sleep = asyncio.sleep,
 ) -> dict[str, Any]:
     """Compare (and with ``apply`` rewrite) live SEO text, product by product."""
 
     if limit is not None and limit < 1:
         raise ValueError("limit must be at least 1")
+    if pause_seconds < 0 or pause_seconds > 60:
+        raise ValueError("pause_seconds must be between 0 and 60")
+    if max_retries < 0 or max_retries > 5:
+        raise ValueError("max_retries must be between 0 and 5")
     selected = [
         product for product in products
         if not only_product_gid or product["product_gid"] == only_product_gid
@@ -207,6 +261,7 @@ async def resync_seo_text(
     writes = 0
     consecutive_errors = 0
     stopped: str | None = None
+    contacted = False
     for product in selected:
         base = {
             "product_gid": product["product_gid"],
@@ -219,8 +274,16 @@ async def resync_seo_text(
         if limit is not None and writes >= limit:
             results.append({**base, "status": "NOT_REACHED"})
             continue
+        gid = product["product_gid"]
+
+        async def call(make_call: Callable[[], Awaitable[Any]]) -> Any:
+            return await _call(make_call, sleep=sleep, product_gid=gid, max_retries=max_retries)
+
+        if contacted and pause_seconds:
+            await sleep(pause_seconds)
+        contacted = True
         try:
-            before = await client.get_product_snapshot(product["product_gid"])
+            before = await call(lambda: client.get_product_snapshot(gid))
             problem = remote_identity_problem(
                 before, product_gid=product["product_gid"], sku=product["sku"]
             )
@@ -241,12 +304,11 @@ async def resync_seo_text(
                 consecutive_errors = 0
                 continue
 
-            await client.update_product(
-                product_id=product["product_gid"],
-                product={"seo": dict(product["seo"])},
-            )
+            await call(lambda: client.update_product(
+                product_id=gid, product={"seo": dict(product["seo"])},
+            ))
             writes += 1
-            after = await client.get_product_snapshot(product["product_gid"])
+            after = await call(lambda: client.get_product_snapshot(gid))
         except ShopifyApiError as exc:
             consecutive_errors += 1
             logger.warning(
@@ -255,6 +317,7 @@ async def resync_seo_text(
             )
             results.append({
                 **base, "status": "ERROR", "retryable": bool(exc.retryable),
+                "status_code": exc.status_code,
             })
             if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
                 stopped = "SHOPIFY_ERRORS_IN_A_ROW"

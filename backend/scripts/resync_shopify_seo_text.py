@@ -22,7 +22,13 @@ import asyncpg
 
 from app.db import retry_database_connection
 from app.shopify_client import ShopifyAdminClient
-from app.shopify_seo_resync import CANDIDATES_SQL, group_products, resync_seo_text
+from app.shopify_seo_resync import (
+    CANDIDATES_SQL,
+    DEFAULT_PAUSE_SECONDS,
+    MAX_RETRIES,
+    group_products,
+    resync_seo_text,
+)
 
 
 def _required(name: str) -> str:
@@ -40,6 +46,10 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="stop after this many products would change / were changed")
     parser.add_argument("--product", default=None,
                         help="only this Shopify product GID (gid://shopify/Product/...)")
+    parser.add_argument("--pause", type=float, default=DEFAULT_PAUSE_SECONDS,
+                        help=f"seconds to wait between products (default {DEFAULT_PAUSE_SECONDS})")
+    parser.add_argument("--max-retries", type=int, default=MAX_RETRIES,
+                        help=f"retries per Shopify call on throttle/5xx/timeout (default {MAX_RETRIES})")
     parser.add_argument("--show", type=int, default=5,
                         help="how many before/after examples to print (default 5)")
     return parser.parse_args(argv)
@@ -105,6 +115,8 @@ async def _run(args: argparse.Namespace) -> int:
             apply=args.apply,
             limit=args.limit,
             only_product_gid=args.product,
+            pause_seconds=args.pause,
+            max_retries=args.max_retries,
         )
     print(json.dumps(_summary(report, args.show), ensure_ascii=False, indent=2, sort_keys=True), flush=True)
     failed = report["stopped"] or report["counts"].get("ERROR") or report["counts"].get("MISMATCH")
