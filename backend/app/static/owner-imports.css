@@ -144,3 +144,6 @@
  .owner-import-resolver-result {align-items:stretch;flex-direction:column;}
  .owner-import-resolver-result button {width:100%;max-width:100%;}
 }
+.owner-import-history-row.is-unfinished{border-left:3px solid #c98a1b;padding-left:9px}
+.owner-import-history-row.is-unfinished small{display:block;margin-top:2px}
+.owner-import-history-row .owner-import-row-actions{margin-top:0;align-self:center}

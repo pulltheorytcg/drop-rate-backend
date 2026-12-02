@@ -431,11 +431,20 @@
         normalized.language, delta,
       ].filter(Boolean).join(" · ")));
       const side = document.createElement("div");
+      const detailsChanged = Array.isArray(normalized.collectr_details_changed)
+        ? normalized.collectr_details_changed : [];
       side.append(node("strong",
+        candidate.status === "SKIPPED" && detailsChanged.length ? "Details changed" :
         candidate.status === "READY" ? "Ready" :
         candidate.status === "SKIPPED" ? "Skipped" :
         candidate.status === "COMMITTED" ? "Imported" : "Needs review",
         "owner-import-status"));
+      for (const change of detailsChanged) {
+        const now = [change?.now?.grading_company, change?.now?.grade].filter(Boolean).join(" ");
+        const units = Number(change?.units || 0);
+        side.append(node("small",
+          `${units} held ${units === 1 ? "copy" : "copies"} now graded ${now} in Collectr · not a new copy`));
+      }
       if (Array.isArray(candidate.issues) && candidate.issues.length) {
         side.append(node("small", candidate.issues.join(" · ").replace(/_/g, " ")));
       }
@@ -722,6 +731,48 @@
     }
   }
 
+  function importAge(createdAt) {
+    const started = Date.parse(createdAt || "");
+    if (!Number.isFinite(started)) return "earlier";
+    const days = Math.floor(Math.max(0, Date.now() - started) / 86_400_000);
+    if (days === 0) return "today";
+    if (days === 1) return "1 day ago";
+    if (days < 14) return `${days} days ago`;
+    return `${Math.floor(days / 7)} weeks ago`;
+  }
+
+  async function cancelImport(entry, button) {
+    if (state.busy || !window.confirm(
+      `Cancel the import "${entry.filename || "CSV import"}"? Copies it added are withdrawn from your inventory (their history is kept). This cannot be undone.`
+    )) return;
+    const generation = state.generation;
+    button.disabled = true;
+    setBusy(true);
+    try {
+      const result = await apiRequest(
+        `/api/v1/owner/imports/${encodeURIComponent(entry.id)}/cancel`, {method: "POST", body: "{}"}
+      );
+      if (!current(generation)) return;
+      if (state.batch?.id === String(entry.id)) resetPreview();
+      message(String(result?.message || "Import cancelled."), "success");
+      await refreshInventory();
+      await loadHistory();
+    } catch (error) {
+      if (!current(generation)) return;
+      const blocking = Array.isArray(error?.detail?.blocking_copies) ? error.detail.blocking_copies : [];
+      if (blocking.length) {
+        message(`This import cannot be cancelled. These copies have moved on: ${blocking.slice(0, 20)
+          .map(item => `${item.inventory_code} (${String(item.status || "").toLowerCase()})`).join(", ")}. Nothing was changed.`, "error");
+      } else if (error?.status === 503) {
+        message("Cancelling an import is not available yet. Finish it instead, or ask Drop Rate.", "error");
+      } else {
+        message("This import could not be cancelled. Refresh and try again.", "error");
+      }
+    } finally {
+      if (current(generation)) { setBusy(false); button.disabled = false; }
+    }
+  }
+
   async function loadHistory() {
     if (!state.dialog?.open) return;
     const generation = state.generation, revision = ++state.historyRevision;
@@ -743,10 +794,17 @@
         copy.append(node("strong", entry.filename || "CSV import"));
         copy.append(node("small", [
           entry.adapter, entry.source_rows ? `${entry.source_rows} source rows` : "",
-          entry.status === "PREVIEW" ? "Review remaining" : entry.status,
+          entry.status === "PREVIEW" ? `Unfinished · started ${importAge(entry.created_at)}` :
+          entry.status === "CANCELLED" ? "Cancelled" : entry.status,
         ].filter(Boolean).join(" · ")));
         if (entry.status === "PREVIEW") {
-          const resume = node("button", "Resume review");
+          row.classList.add("is-unfinished");
+          copy.append(node("small",
+            "Finish it to review the remaining rows, or cancel it: copies it added are withdrawn (their history is kept) and your next export can be imported."));
+          const cancel = node("button", "Cancel import");
+          cancel.type = "button";
+          cancel.addEventListener("click", () => cancelImport(entry, cancel));
+          const resume = node("button", "Finish import");
           resume.type = "button";
           resume.addEventListener("click", async () => {
             if (state.busy) return;
@@ -766,9 +824,12 @@
               if (current(generation)) { setBusy(false); resume.disabled = false; }
             }
           });
-          row.append(copy, resume);
+          const actions = document.createElement("div");
+          actions.className = "owner-import-row-actions";
+          actions.append(resume, cancel);
+          row.append(copy, actions);
         } else {
-          row.append(copy, node("small", "Completed"));
+          row.append(copy, node("small", entry.status === "CANCELLED" ? "Cancelled" : "Completed"));
         }
         list.append(row);
       }
