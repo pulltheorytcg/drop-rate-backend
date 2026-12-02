@@ -37,12 +37,52 @@ original and new size and the new content hash.
 
 - `backend/app/listing_image_size.py`: measure, enlarge (at most 2x), upload bytes to Shopify Files.
 - `backend/app/stock_listing_image.py` (Sell time): a stock picture under 500px is enlarged before upload,
-  so new listings can be offered to Google. If it cannot be read or would need more than 2x, the original is
-  used as before and the #1162 rule keeps that product off Google. A sale never waits on this.
+  so new listings can be offered to Google. See "Sell-time safety" below.
 - `backend/app/listing_image_backfill.py` + `backend/scripts/fix_small_listing_images.py`: dry-run-first
   backfill for live listings (below).
 - `backend/app/shopify_client.py`: read a product's pictures with sizes, make a picture the main one,
-  remove one picture from one product; `get_file` now returns width and height.
+  remove one picture from one product, find an image file by name (read-only); `get_file` now returns width
+  and height.
+
+## Sell-time safety (review of this PR, 2 Dec 2026)
+
+The picture is prepared inside the Sell request, which holds a database connection from a small pool. It
+cannot be released for this step: the stock-picture row is created and approved in the same, still
+uncommitted transaction as the publish that needs it. So the step is kept short instead:
+
+- Only once per printing: a picture already READY in Shopify returns straight away, as before.
+- **No download when the size is already known to be 500px or more**: from an earlier check in this
+  process, from the reference-picture cache (the app usually showed the seller this picture moments
+  before), or by reading only the first 64 KB of the file (2 s limit). `media_assets` has no stored
+  width/height column, so there is nothing to read from the row. A picture known to need more than 2x is
+  not downloaded either.
+- Small or unknown size only: download (3 s), enlarge, staged upload (4 s). The whole attempt stops after
+  **6 s** (`SELL_BUDGET_SECONDS`); before this review it could take 15 s + 45 s. Only Shopify's final
+  "create file" call runs outside that limit, so a file Shopify created is never lost track of.
+- **Fallback, always**: if anything goes wrong (time limit, download, unreadable, upload refused,
+  Shopify cannot process the enlarged copy, even on a later Sell), the original picture is used exactly as
+  before, so a listing never ends up without a picture because of this change. The row's
+  `source_status_note` gets `ENLARGE_PENDING_V1: <reason>`, the log says `STOCK_IMAGE_KEPT_SMALL`, the
+  #1162 rule keeps that product off Google, and the backfill reports it (`sell_time_fallback: true`).
+- **No duplicate files**: the uploaded file's name ends in the source picture's hash and the new size. A
+  retry (next Sell, or a backfill re-run) first looks for a READY file with that name, that size and that
+  tag in its URL, and reuses it. This covers an upload that reached Shopify Files but was never recorded
+  (Shopify slow to finish, or the database save failed). Nothing is deleted from Shopify Files.
+
+## eBay (not changed by this PR)
+
+eBay is never called by this code. An eBay listing's pictures were taken from the stock picture's Shopify
+link when it was published, and eBay keeps its own copy, so **a live eBay listing for a fixed product will
+most likely keep showing the old small picture**. The old Shopify file is only removed from the product,
+not deleted, so nothing on eBay breaks.
+
+The dry run lists, per product, `ebay.live_listings` and `ebay.old_picture` (`PROBABLY` or
+`NO_LIVE_EBAY_LISTING`), read-only from `tcg.ebay_inventory_links`, plus a summary
+`ebay_listings_probably_showing_old_picture`. Refreshing them would be a separate step, needing its own
+owner yes: for each listed eBay listing, re-send the inventory item with the new Shopify picture link
+(`ebay_sales` builds `imageUrls` from the approved stock picture, which after `--apply` is the new one)
+and read the listing back. It changes live eBay listings, so it is not part of this PR and was not
+built. Not checked: what eBay currently shows for these listings (that needs an eBay read).
 
 Never touched: price, stock, title, description, Online Store publication, graded slabs (PSA/ACE keep their
 own photos), real photos, products with more than one picture. The old stock-picture row is kept, marked
@@ -50,10 +90,13 @@ REJECTED/REVOKED with the reason; nothing is deleted.
 
 ## How to run it (after the PR is merged and deployed)
 
+Each of steps 1, 2 and 3 needs **its own yes from the owner**; a yes for one is not a yes for the next.
+The eBay refresh (above) is a fourth, separate decision and is not built.
+
 Run inside the live API service, the same way as other one-off scripts (Railway SSH from an authenticated
 workstation; never copy production credentials elsewhere). `<founder uuid>` is the founder's own user id.
 
-1. Dry run, which changes nothing:
+1. **Dry run** (owner yes 1), which changes nothing anywhere:
 
    ```sh
    railway ssh -p 9329767b-b092-495c-bf18-75cf69c28536 \
@@ -64,13 +107,16 @@ workstation; never copy production credentials elsewhere). `<founder uuid>` is t
 
    Expected: `WOULD_FIX` 19, `HELD_FOR_CHECK` 6, everything else `ALREADY_OK` or `SKIPPED_GRADED`.
    `needs_attention` lists anything that will not be fixed, with a plain reason.
+   `ebay_listings_probably_showing_old_picture` lists live eBay listings for these products (eBay is
+   not changed by any step here). The owner reads this report before step 2.
 
-2. Apply, only if the dry run looks right: the same command with `--apply` added at the end.
-   Expected: `FIXED` 19, each with `google_channel: OFFERED_TO_GOOGLE`.
+2. **Apply** (owner yes 2, given after reading the dry run): the same command with `--apply` added at
+   the end. Expected: `FIXED` 19, each with `google_channel: OFFERED_TO_GOOGLE`. The six held
+   pre-release cards stay `HELD_FOR_CHECK`.
 
-3. Pre-release cards: someone checks the six pictures against the real cards. If each one shows the exact
-   pre-release printing, run step 2 again with `--include-held`. If not, leave them; they stay on the
-   shop and off Google.
+3. **Pre-release cards** (owner yes 3, only after a person has checked the six held pictures against
+   the real cards and confirmed each shows the exact pre-release printing): run step 2 again with
+   `--include-held`. If any does not match, do not run it; they stay on the shop and off Google.
 
 4. Running it again is safe: fixed products report `ALREADY_OK`. If a run stops half way (`FAILED`
    entries), just run it again; it reuses any picture it already made.
