@@ -27,7 +27,7 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 
-from app import channel_alerts, ebay_fees, ebay_sales, funds_release, order_posting, refunds, sale_reconciliation
+from app import channel_alerts, ebay_fees, ebay_refunds, ebay_sales, funds_release, order_posting, refunds, sale_reconciliation
 from app.db import user_connection
 from app.ebay_sell_client import EbaySellApiError
 from app.finance import allocate_minor
@@ -53,7 +53,7 @@ async def main():
         admin, seller, founder = world.admin, world.seller, world.founder
         settings = SimpleNamespace(ebay_shared_store_owner_id=str(founder), ebay_fee_recording_enabled=True,
                                    catalogue_maintenance_actor_user_id=str(admin))
-        for module in (ebay_sales, ebay_fees, channel_alerts):
+        for module in (ebay_sales, ebay_fees, ebay_refunds, channel_alerts):
             module.get_settings = lambda: settings
         ebay = FakeEbay()
 
@@ -277,14 +277,14 @@ async def main():
         await funds_release.release_due_funds(pool, admin)
         assert await released(late.item)
         before_release_rows = await db.fetchval("select count(*) from tcg.financial_ledger_entries "
-                                                "where source_key like 'release:' || $1::text || ':%'", late.item)
+                                                "where source_key like 'release:' || $1::text || ':%'", str(late.item))
         outcome = (await founder_refund(late, 600, "R-LATE"))["ebay_fee"]
         assert outcome["status"] == "REVERSED" and outcome["released"] is True
         refund_bucket = await db.fetchval("select funds_status from tcg.financial_ledger_entries "
                                           "where order_item_id=$1 and entry_type='REFUND'", late.item)
         assert outcome["funds_status"] == refund_bucket  # the refund screen's existing bucket rule, unchanged
         assert await db.fetchval("select count(*) from tcg.financial_ledger_entries "
-                                 "where source_key like 'release:' || $1::text || ':%'", late.item) \
+                                 "where source_key like 'release:' || $1::text || ':%'", str(late.item)) \
             == before_release_rows
         print("C4 refund after release: fee reversed once in the refund's own bucket; release untouched")
 
@@ -306,17 +306,23 @@ async def main():
                                  "where order_id=$1", released_sale.order)
         print("C5 after release, eBay kept 0.30: 1.10 given back to the AVAILABLE balance, no alert")
 
-        # eBay shows a refund Drop Rate has not recorded: critical alert, nothing written.
+        # eBay shows a cancellation Drop Rate has not recorded (a seller's card, never posted): the daily
+        # re-read now records it (ebay_refunds.py) instead of only alerting. Full detail in ebay_refunds_postgres.py.
         unrecorded = await sell(seller, price=450, fee="0.90")
         await run(order_ids=[unrecorded.order])
         unrecorded.ebay["cancelStatus"] = {"cancelState": "CANCELED"}
         await db.execute("update tcg.order_item_reconciliations set fees_reconciled_at=now()-interval '2 days' "
                          "where order_id=$1", unrecorded.order)
         await ebay_fees.recheck_recorded_fees(pool, admin, client=ebay, limit=500)
-        assert any(a["metadata"]["order_id"] == str(unrecorded.order) and a["severity"] == "CRITICAL"
-                   for a in await alerts(channel_alerts.EBAY_REFUND_NOT_RECORDED))
-        assert await fee_total(unrecorded.item) == -90
-        print("C6 cancelled on eBay but not in Drop Rate: critical founder alert, fee left as is")
+        assert not any(a["metadata"]["order_id"] == str(unrecorded.order)
+                       for a in await alerts(channel_alerts.EBAY_REFUND_NOT_RECORDED))
+        assert await db.fetchval("select status from tcg.orders where id=$1", unrecorded.order) == "REFUNDED"
+        assert await db.fetchval("select coalesce(sum(amount_minor),0) from tcg.refund_events "
+                                 "where order_item_id=$1", unrecorded.item) == 450
+        assert await fee_total(unrecorded.item) == 0
+        assert await db.fetchval("select status from tcg.inventory_items where id=$1",
+                                 unrecorded.card["item"]) == "INSPECTION"
+        print("C6 cancelled on eBay, seller's card never posted: refund recorded, fee given back, card to inspection")
 
         # ---------------- D: eBay changes its figure ----------------------------------------------------
         changed = await sell(seller, price=420, fee="1.10")

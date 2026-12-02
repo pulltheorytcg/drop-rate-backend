@@ -32,6 +32,7 @@ STRIPE_MIGRATIONS = [ROOT / "database" / "migrations" / name for name in (
     "20260926180715_index_stripe_payout_connected_account.sql",
     "20260926181040_harden_stripe_payout_control.sql",
 )]
+AUDIT_WRITERS = ROOT / "database" / "migrations" / "20261202200000_app_audit_writers.sql"
 ROLES = """
 do $$ begin
   if not exists(select 1 from pg_roles where rolname='tcg_api') then create role tcg_api nologin nobypassrls; end if;
@@ -71,6 +72,8 @@ async def main():
         if not await db.fetchval("select to_regclass('tcg.stripe_payout_executions') is not null"):
             for path in STRIPE_MIGRATIONS:
                 await db.execute(path.read_text(encoding="utf-8"))
+        # Audit writers (tcg_api has no INSERT on tcg.audit_events in production). Replay-safe.
+        await db.execute(AUDIT_WRITERS.read_text(encoding="utf-8"))
 
         existing = await db.fetchrow("select user_id,owner_id from tcg.founder_app_accounts order by founder_slot limit 1")
         if existing:

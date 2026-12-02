@@ -93,6 +93,16 @@ A payout cannot be approved while:
 Drop Rate stores Stripe account IDs, capability/readiness flags, requirement field
 names, transfer/payout IDs, and audit state.
 
+Payout approval, rejection and confirmed transfers are written to `tcg.audit_events`
+through SECURITY DEFINER writers (`tcg.record_stripe_payout_approved_audit`,
+`..._rejected_audit`, `..._transferred_audit`; migration
+`20261202200000_app_audit_writers.sql`). The app role `tcg_api` has no INSERT on
+that table, so a direct insert is refused in production and rolls back its
+transaction. Each writer has one fixed action, takes the actor from
+`tcg.current_user_id()`, and requires the platform administrator. The transferred
+writer does not check the request status, because it runs after Stripe has moved
+the money and must not roll back the ledger record.
+
 Drop Rate does **not** store seller bank-account numbers, identity documents, card
 details, or Stripe secret keys in PostgreSQL.
 
