@@ -298,6 +298,61 @@ async def test_separated_invalid_releases_do_not_stop_the_run():
     assert report['provider_failures'] == 5
 
 
+KNOWN_FIXTURE = {'release': 's1', 'known_since': '2026-11-28', 'reason': 'fixture known reason'}
+
+
+@pytest.mark.asyncio
+async def test_known_invalid_release_is_recorded_not_counted_as_a_failure(monkeypatch):
+    # 2 Dec 2026: g1:rc failed validation on every run, so every
+    # REFERENCE_PRICES run ended INCOMPLETE.
+    from app import pokemon_cardtrader_market as bridge
+    monkeypatch.setattr(bridge, 'KNOWN_INVALID_RELEASES',
+                        {'s1': {k: KNOWN_FIXTURE[k] for k in ('known_since', 'reason')}})
+    refs, expansions, blueprints, singles = many_releases(8)
+    client = ManyClient(expansions, blueprints, invalid={1})
+    matches, report, failed = await cardtrader_matches(client, refs, singles, {})
+    # Still requested, still keeps its prior evidence, never bridged.
+    assert sorted(client.requested) == list(range(8)) and failed == {'s1'}
+    assert 's1-XY01' not in matches and len(matches) == 7
+    assert report['provider_failures'] == 0 and report['status'] == 'COMPLETE_WITH_KNOWN_INVALID'
+    assert 'invalid_releases' not in report
+    assert report['known_invalid_releases'] == [dict(KNOWN_FIXTURE, reason_seen='Blueprint count invalid')]
+
+
+@pytest.mark.asyncio
+async def test_new_invalid_release_still_fails_beside_a_known_one(monkeypatch):
+    from app import pokemon_cardtrader_market as bridge
+    monkeypatch.setattr(bridge, 'KNOWN_INVALID_RELEASES',
+                        {'s1': {k: KNOWN_FIXTURE[k] for k in ('known_since', 'reason')}})
+    refs, expansions, blueprints, singles = many_releases(8)
+    client = ManyClient(expansions, blueprints, invalid={1, 5})
+    matches, report, failed = await cardtrader_matches(client, refs, singles, {})
+    assert failed == {'s1', 's5'}
+    assert report['provider_failures'] == 1 and report['status'] == 'PARTIAL'
+    assert report['invalid_releases'] == ['s5']
+    assert report['invalid_release_reasons'] == {'s5': 'Blueprint count invalid'}
+    assert [r['release'] for r in report['known_invalid_releases']] == ['s1']
+
+
+@pytest.mark.asyncio
+async def test_provider_outage_on_a_known_invalid_release_is_still_a_failure(monkeypatch):
+    from app import pokemon_cardtrader_market as bridge
+    monkeypatch.setattr(bridge, 'KNOWN_INVALID_RELEASES',
+                        {'s1': {k: KNOWN_FIXTURE[k] for k in ('known_since', 'reason')}})
+    refs, expansions, blueprints, singles = many_releases(8)
+    client = ManyClient(expansions, blueprints, outage={1})
+    matches, report, failed = await cardtrader_matches(client, refs, singles, {})
+    assert report['provider_failures'] == 1 and report['status'] == 'PARTIAL'
+    assert report['stopped_early'] is True and 'known_invalid_releases' not in report
+
+
+def test_only_generations_radiant_collection_is_known_invalid():
+    from app import pokemon_cardtrader_market as bridge
+    assert set(bridge.KNOWN_INVALID_RELEASES) == {'g1:rc'}
+    entry = bridge.KNOWN_INVALID_RELEASES['g1:rc']
+    assert entry['known_since'] == '2026-11-28' and entry['reason']
+
+
 def hidden_fates_fixture():
     refs = [dict(provider='TCGdex', system_code='POKEMON_TCG', language='English',
                  provider_id='sma-SV49', set_id='sma', set_name='Hidden Fates Shiny Vault',

@@ -290,7 +290,7 @@ async def sync_source(pool,actor,source,settings):
     return {'status':status,'sets':sets,'records':cards}
 
 
-# The per-card Pokemon price queue ($1 limit, $2 weekly slot, $3 revision).
+# The per-card Pokemon price queue ($1 limit, $2 daily slot, $3 revision).
 #
 # Until 28 Nov 2026 it was ordered by checked_at alone and ignored retry_after.
 # A card with no quote at the source, or whose request failed, keeps its old
@@ -339,8 +339,16 @@ async def warm_prices(pool,actor,limit,cardtrader_api_token=''):
         else:
             report['dragon_ball']=await refresh_dragon_ball_prices(pool,actor,fx)
         async with user_connection(pool,actor,str(uuid4())) as connection:
+            # $2 is the daily 03:00 UK slot. Each TCGdex quote expires 24 h
+            # after it is checked (reference_market.refresh_reference_prices),
+            # but until 2 Dec 2026 this was the weekly Monday slot, left over
+            # from before #1130 made this job daily: a card checked on Monday
+            # was not asked for again until the next Monday, so its price was
+            # hidden for six days. Japanese Pokemon has no other daily guide,
+            # so all 9,636 Japanese prices checked on Mon 30 Nov expired on
+            # 1 Dec and none came back.
             rows=await connection.fetch(PRICE_WARM_QUEUE_SQL,
-              limit+1,weekly_price_slot(datetime.now(timezone.utc)),REVISION)
+              limit+1,daily_slot(datetime.now(timezone.utc)),REVISION)
         for start in range(0,min(len(rows),limit),40):
             keys=[r['key'] for r in rows[start:min(start+40,limit)]]
             views=await refresh_reference_prices(pool,actor,str(uuid4()),keys,fx_provider=fx,force=True)

@@ -202,3 +202,41 @@ async def test_daily_failed_partition_cannot_overwrite_with_name_only_prices(env
     result=await pricing.refresh_pokemon_catalogue_prices(e.pool,e.actor,e.fx,cardtrader_client=e.client)
     assert result["provider_failures"] and not e.writes
     assert e.rows==old
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure",["missing_rc","duplicate_rc"])
+async def test_known_invalid_radiant_export_is_recorded_not_a_run_failure(environment,failure):
+    """2 Dec 2026: g1:rc failed on every run and kept REFERENCE_PRICES INCOMPLETE."""
+    e=environment
+    if failure=="missing_rc":e.rc.pop()
+    else:e.rc.append(deepcopy(e.rc[0]))
+    matches,report,failed=await bridge.cardtrader_matches(e.client,e.rows,{},{})
+    assert report["provider_failures"]==0 and report["status"]=="COMPLETE_WITH_KNOWN_INVALID"
+    known=report["known_invalid_releases"]
+    assert [k["release"] for k in known]==["g1:rc"]
+    assert known[0]["reason_seen"]=="Incomplete Radiant Collection identity export"
+    # Every Generations safety rule still applies: no g1 match is used and
+    # the whole release keeps its prior evidence.
+    assert "g1" in failed and not any(key.startswith("g1-") for key in matches)
+
+
+@pytest.mark.asyncio
+async def test_radiant_provider_outage_still_marks_the_bridge_partial(environment):
+    e=environment
+    class Outage(type(e.client)):
+        async def list_blueprints(self,*,expansion_id):
+            if expansion_id==1907:raise CardTraderApiError("private provider detail")
+            return await super().list_blueprints(expansion_id=expansion_id)
+    matches,report,failed=await bridge.cardtrader_matches(Outage(),e.rows,{},{})
+    assert report["provider_failures"]>=1 and report["status"]=="PARTIAL"
+    assert "known_invalid_releases" not in report and "private provider detail" not in str(report)
+
+
+@pytest.mark.asyncio
+async def test_daily_run_with_known_invalid_radiant_keeps_g1_prices_untouched(environment):
+    e=environment;e.rc.pop()
+    old=deepcopy(e.rows)
+    result=await pricing.refresh_pokemon_catalogue_prices(e.pool,e.actor,e.fx,cardtrader_client=e.client)
+    assert result["cardtrader_bridge"]["provider_failures"]==0
+    assert not e.writes and e.rows==old

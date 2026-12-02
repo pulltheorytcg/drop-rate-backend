@@ -30,6 +30,35 @@ GENERATIONS = ("g1","Generations")
 GENERATIONS_RADIANT = "Radiant Collection Generation"
 
 
+# Releases whose CardTrader export is known to fail its identity checks on
+# every run, recorded once here with the reason instead of being counted as a
+# new provider failure each hour.
+#
+# g1:rc failed on every REFERENCE_PRICES run from 28 Nov 2026 (invalid_releases
+# ["g1:rc"], provider_failures 1). Counted as a failure, it made every run
+# INCOMPLETE. The release still keeps every safety rule: Generations stays in
+# the failed sets, so no g1 bridge match is used and no g1 price is cleared or
+# replaced by a weaker match. Only the run's failure count changes. A provider
+# outage (CardTraderApiError) on this release is still a failure, and any
+# other release failing validation still is. The reason seen on each run is
+# reported, so a change in why it fails is visible.
+KNOWN_INVALID_RELEASES = {
+    'g1:rc': {
+        'known_since': '2026-11-28',
+        'reason': ("CardTrader's Radiant Collection Generation export (expansion 1907) "
+                   "does not pass the exact 32-card RC1/RC32-RC32/RC32 identity check"),
+    },
+}
+
+
+def _invalid_reason(exc):
+    # Messages of ValueError are this module's own fixed texts; other types
+    # may echo provider data, so only their type name is kept.
+    if isinstance(exc, ValueError):
+        return str(exc)[:120]
+    return type(exc).__name__
+
+
 def blueprint_number_key(blueprint, expansion):
     raw=_collector_number(blueprint)
     if (expansion.get("id"),expansion.get("game_id"),expansion.get("name")) == (1907,5,GENERATIONS_RADIANT):
@@ -278,13 +307,21 @@ async def cardtrader_matches(client, references, singles, base_matches):
                 report['provider_failures'] += 1
                 outcomes[label] = 'provider'
                 return {}
-            except (ValueError,TypeError,KeyError):
+            except (ValueError,TypeError,KeyError) as exc:
+                # The release keeps its prior evidence whether known or not.
                 failed_sets.add(set_id)
-                report['provider_failures'] += 1
                 outcomes[label] = 'invalid'
+                known = KNOWN_INVALID_RELEASES.get(label)
+                if known is not None:
+                    report.setdefault('known_invalid_releases', []).append(
+                        {'release': label, 'known_since': known['known_since'],
+                         'reason': known['reason'], 'reason_seen': _invalid_reason(exc)})
+                    return {}
+                report['provider_failures'] += 1
                 invalid = report.setdefault('invalid_releases', [])
                 if len(invalid) < 20:
                     invalid.append(label)
+                    report.setdefault('invalid_release_reasons', {})[label] = _invalid_reason(exc)
                 return {}
 
         # Three concurrent reads stay well below the existing API rate limit.
@@ -324,7 +361,12 @@ async def cardtrader_matches(client, references, singles, base_matches):
             claims[match['product']['idProduct']].append(key)
         conflicting = {key for keys in claims.values() if len(keys)>1 for key in keys}
         result = {key:match for key,match in result.items() if key not in conflicting}
-        report.update(status='PARTIAL' if failed_sets else 'COMPLETE',exact_candidates=len(result),
+        # Every genuine failure path above counts in provider_failures. Sets
+        # failed only by a known-invalid release keep their evidence, but the
+        # bridge itself completed.
+        status = ('PARTIAL' if report['provider_failures'] else
+                  'COMPLETE_WITH_KNOWN_INVALID' if failed_sets else 'COMPLETE')
+        report.update(status=status,exact_candidates=len(result),
                       cross_release_conflicts=len(conflicting))
     except (CardTraderApiError,ValueError,TypeError,KeyError) as exc:
         report.update(status='UNAVAILABLE',provider_failures=1,reason=type(exc).__name__)
