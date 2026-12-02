@@ -365,18 +365,67 @@ async def read_cached_reference_prices(pool, user_id, request_id, keys: list[str
     return [by_key[key] for key in dict.fromkeys(keys) if key in by_key]
 
 
+# TCGdex rate limits and server errors (429, 5xx): up to three attempts per
+# card. The wait honours Retry-After (seconds or an HTTP date); without it,
+# 1 s then 2 s. A Retry-After longer than the cap is respected by not
+# retrying: the card fails for this run and keeps its prior evidence.
+TCGDEX_ATTEMPTS = 3
+TCGDEX_RETRY_BASE_SECONDS = 1.0
+TCGDEX_RETRY_MAX_WAIT_SECONDS = 8.0
+# Per-card budget: three 6 s requests plus two capped waits fit inside it.
+TCGDEX_CARD_TIMEOUT_SECONDS = 45
+_sleep = asyncio.sleep
+
+
+def _retryable(status_code: int) -> bool:
+    return status_code == 429 or 500 <= status_code <= 599
+
+
+def retry_wait(header, attempt: int, *, now: datetime):
+    """Seconds to wait before the next attempt, or None not to retry."""
+    wait = TCGDEX_RETRY_BASE_SECONDS * (2 ** (attempt - 1))
+    if header is not None:
+        text = str(header).strip()
+        try:
+            if text.isdigit():
+                wait = float(int(text))
+            else:
+                from email.utils import parsedate_to_datetime
+                when = parsedate_to_datetime(text)
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=timezone.utc)
+                wait = max(0.0, (when - now).total_seconds())
+        except (TypeError, ValueError, IndexError, OverflowError):
+            pass  # unreadable header: fall back to the bounded backoff
+    if wait > TCGDEX_RETRY_MAX_WAIT_SECONDS:
+        return None
+    return wait
+
+
 async def fetch_quotes(client, reference, fx, *, now):
     # Never fetch a caller-supplied URL. Exact IDs come from the master catalogue.
     locale = LOCALES[reference["language"]]
     url = "https://api.tcgdex.net/v2/" + locale + "/cards/" + quote(reference["provider_id"], safe="")
-    async with _requests:
-        async with client.stream("GET", url) as response:
-            response.raise_for_status()
-            body = bytearray()
-            async for part in response.aiter_bytes():
-                body.extend(part)
-                if len(body) > 1_000_000:
-                    raise ValueError("Provider response too large")
+    for attempt in range(1, TCGDEX_ATTEMPTS + 1):
+        wait = None
+        async with _requests:
+            async with client.stream("GET", url) as response:
+                if _retryable(response.status_code):
+                    wait = retry_wait(response.headers.get("retry-after"), attempt, now=datetime.now(timezone.utc))
+                    if attempt == TCGDEX_ATTEMPTS or wait is None:
+                        response.raise_for_status()
+                else:
+                    response.raise_for_status()
+                    body = bytearray()
+                    async for part in response.aiter_bytes():
+                        body.extend(part)
+                        if len(body) > 1_000_000:
+                            raise ValueError("Provider response too large")
+        if wait is None:
+            break
+        # Wait outside the semaphore: the other five request slots keep
+        # their pacing, and concurrency never rises above six.
+        await _sleep(wait)
     import json
     payload = json.loads(body)
     if not isinstance(payload, dict):
@@ -424,7 +473,7 @@ async def refresh_reference_prices(pool, user_id, request_id, keys: list[str], *
             if not force and (retry_backoff or (current_revision and _cache_is_current(expires,now))):
                 return reference,current_cached_price_view(reference,now=now),None
             try:
-                quotes = await asyncio.wait_for(fetch_quotes(client, reference, fx, now=now), timeout=15)
+                quotes = await asyncio.wait_for(fetch_quotes(client, reference, fx, now=now), timeout=TCGDEX_CARD_TIMEOUT_SECONDS)
                 empty = not quotes
                 expires = now + timedelta(hours=6 if empty else 24)
                 if empty:
