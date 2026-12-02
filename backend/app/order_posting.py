@@ -560,6 +560,15 @@ async def run_delivery_refresh_loop(pool: Any, actor_user_id: str) -> None:
         except Exception as exc:  # noqa: BLE001 - background loop must keep running
             log.error("POSTING_DETECT_FAILED type=%s", type(exc).__name__)
         try:
+            # In-app labels (default OFF): finish purchases nobody is watching. Reads only.
+            from .shipping_labels import labels_enabled, resolve_open_labels
+            if labels_enabled():
+                await resolve_open_labels(pool, UUID(str(actor_user_id)), f"label-resolve:{uuid4()}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - background loop must keep running
+            log.error("LABEL_RESOLVE_FAILED type=%s", type(exc).__name__)
+        try:
             counts = await refresh_carrier_deliveries(pool, UUID(str(actor_user_id)), f"delivery-refresh:{uuid4()}")
             if counts["checked"]:
                 log.info("DELIVERY_REFRESH checked=%s status_updates=%s delivered=%s assumed=%s unavailable=%s",

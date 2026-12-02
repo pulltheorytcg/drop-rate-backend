@@ -5,9 +5,14 @@ ShopifyAdminClient uses the merchant app's 2026-07+ token. This module never
 uses the chat connector or attempts a carrier login.
 
 Read-only Order/FulfillmentOrder preflight is available to authenticated
-physical owners. Label purchase and result polling are *internal-only* until a
-durable purchase journal, shipper verification, real quote, and confirmed
-proceeds policy exist; no public route invokes the purchase mutation.
+physical owners. The purchase mutation is called only by ``shipping_labels.py``,
+after its purchase journal has reserved the attempt in the database and while
+``TCG_SHOPIFY_LABELS_ENABLED`` is on (default off).
+
+Checked against Shopify's Admin schema on 2 Dec 2026: ``shippingLabelPurchase``
+is the only label mutation. There is no query for rates or prices, the
+``ShippingLabel`` object carries no cost, and there is no mutation to void a
+label (``cancellable`` is read-only; voiding is done in Shopify admin).
 """
 from __future__ import annotations
 
@@ -77,6 +82,8 @@ _FO_ID_RE = re.compile(r"^gid://shopify/FulfillmentOrder/\d{1,24}$")
 _RESULT_ID_RE = re.compile(r"^gid://shopify/ShippingLabelPurchaseResult/\d{1,24}$")
 _RATE_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _COUNTRY_CODE_RE = re.compile(r"^[A-Z]{2}$")
+_ERROR_CODE_RE = re.compile(r"^[A-Z0-9_]{2,60}$")
+_LABEL_ID_RE = re.compile(r"^gid://shopify/ShippingLabel/\d{1,24}$")
 
 
 def ensure_label_api_version(version: str) -> None:
@@ -223,12 +230,28 @@ def evaluate_remote_shipping(
     }
 
 
+class LabelPurchaseRefused(ShopifyApiError):
+    """Shopify answered and refused the purchase: nothing was bought.
+
+    ``codes`` are Shopify's own error codes. Messages are never kept: they can
+    contain addresses.
+    """
+
+    def __init__(self, codes: list[str]) -> None:
+        super().__init__("Shopify rejected the shipping label purchase request")
+        self.codes = codes
+
+
 @dataclass(frozen=True, slots=True)
 class ConfirmedShipment:
-    """Internal-only input, supplied by future atomic purchase-journal service.
+    """Internal-only input, supplied by the purchase journal (shipping_labels.py).
 
     Cannot be constructed from browser-provided IDs without full owner,
-    custody, Shopify, signed fee and idempotency validation.
+    custody, Shopify and idempotency validation. ``origin_address`` is the
+    seller's saved posting address, or ``None`` when Drop Rate posts the card
+    from the Shopify location the order is assigned to.
+    ``confirmed_charge_minor`` is the most Drop Rate accepts for the service:
+    Shopify gives no quote before purchase.
     """
     fulfillment_order_gid: str
     shipping_datetime: datetime
@@ -237,7 +260,7 @@ class ConfirmedShipment:
     width_cm: float
     height_cm: float
     package_empty_weight_grams: float
-    origin_address: dict[str, str]
+    origin_address: dict[str, str] | None
     carrier_code: str
     service_code: str
     confirmed_charge_minor: int
@@ -268,19 +291,20 @@ def build_confirmed_label_input(shipment: ConfirmedShipment) -> dict[str, Any]:
         raise ValueError("Total packed weight must exceed empty packaging weight")
     if shipment.package_type not in {"BOX", "ENVELOPE", "FLAT_RATE", "SOFT_PACK"}:
         raise ValueError("Invalid verified carrier package type")
-    origin = dict(shipment.origin_address)
-    for field in ("address1", "city", "zip", "countryCode", "firstName", "lastName"):
-        if not isinstance(origin.get(field), str) or not origin[field].strip():
-            raise ValueError("Verified seller ship-from address incomplete")
-    if not _COUNTRY_CODE_RE.fullmatch(origin.get("countryCode", "")):
-        raise ValueError("Invalid seller ship-from country code")
+    origin = None if shipment.origin_address is None else dict(shipment.origin_address)
+    if origin is not None:
+        for field in ("address1", "city", "zip", "countryCode", "firstName", "lastName"):
+            if not isinstance(origin.get(field), str) or not origin[field].strip():
+                raise ValueError("Verified seller ship-from address incomplete")
+        if not _COUNTRY_CODE_RE.fullmatch(origin.get("countryCode", "")):
+            raise ValueError("Invalid seller ship-from country code")
     if not _RATE_CODE_RE.fullmatch(shipment.carrier_code) or not _RATE_CODE_RE.fullmatch(shipment.service_code):
         raise ValueError("Verified carrier and service codes required")
     allow = {
         "address1", "address2", "city", "company", "countryCode",
         "firstName", "lastName", "phone", "provinceCode", "zip",
     }
-    return {
+    payload: dict[str, Any] = {
         "fulfillmentOrderId": shipment.fulfillment_order_gid,
         "shippingDatetime": dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
         "totalWeight": {"value": float(shipment.total_packed_weight_grams), "unit": "GRAMS"},
@@ -292,7 +316,6 @@ def build_confirmed_label_input(shipment: ConfirmedShipment) -> dict[str, Any]:
             },
             "type": shipment.package_type,
         }},
-        "originAddress": {k: v.strip() for k, v in origin.items() if k in allow and v},
         "preferredRateSelection": {
             "carrierCode": shipment.carrier_code,
             "serviceCode": shipment.service_code,
@@ -300,15 +323,19 @@ def build_confirmed_label_input(shipment: ConfirmedShipment) -> dict[str, Any]:
         # Dispatch confirmation and customer notification happen separately.
         "notifyCustomer": False,
     }
+    if origin is not None:
+        payload["originAddress"] = {k: v.strip() for k, v in origin.items() if k in allow and v}
+    return payload
 
 
 async def purchase_confirmed_shopify_label(
     client: ShopifyAdminClient, shipment: ConfirmedShipment,
 ) -> str:
-    """For a future tested journalled service ONLY. This CHARGES the store.
+    """For the journalled service in shipping_labels.py ONLY. This CHARGES the store.
 
-    No public endpoint in this release invokes it. On Shopify timeouts a caller
-    MUST retain an UNKNOWN journal state and never blindly purchase again.
+    Raises LabelPurchaseRefused when Shopify answers with user errors (nothing
+    bought). On a timeout or any other error the caller MUST keep an UNKNOWN
+    journal state and never blindly purchase again.
     """
     ensure_label_api_version(client.api_version)
     variables = {"shippingLabelPurchase": build_confirmed_label_input(shipment)}
@@ -317,7 +344,11 @@ async def purchase_confirmed_shopify_label(
     errors = result.get("userErrors") or []
     if errors:
         # Error messages may embed addresses: never place them in client errors.
-        raise ShopifyApiError("Shopify rejected the shipping label purchase request")
+        raise LabelPurchaseRefused([
+            code if _ERROR_CODE_RE.fullmatch(code) else "UNKNOWN"
+            for code in (str((e or {}).get("code") or "UNKNOWN") if isinstance(e, dict) else "UNKNOWN"
+                         for e in errors)
+        ])
     job = result.get("shippingLabelPurchaseResult") or {}
     gid = job.get("id")
     if not isinstance(gid, str) or not _RESULT_ID_RE.fullmatch(gid):
@@ -358,9 +389,42 @@ async def poll_shopify_label_result(
             for l in labels if isinstance(l, dict)
         ] if status == "PURCHASED" else [],
         "error_codes": [
-            str(error.get("code") or "UNKNOWN")
-            for error in result.get("errors") or []
-            if isinstance(error, dict)
+            code if _ERROR_CODE_RE.fullmatch(code) else "UNKNOWN"
+            for code in (str(error.get("code") or "UNKNOWN")
+                         for error in result.get("errors") or [] if isinstance(error, dict))
         ],
+        "cancellable": [bool(l.get("cancellable")) for l in labels if isinstance(l, dict)],
         "verified_cost_minor": None,  # Shopify's label object exposes no cost.
     }
+
+
+LABEL_DOCUMENT_QUERY = """
+query DropRateShopifyShippingLabelDocuments($id: ID!) {
+  shippingLabel(id: $id) {
+    id cancellable
+    shippingDocuments { documentType format url }
+  }
+}
+"""
+
+
+async def read_shopify_label(client: ShopifyAdminClient, label_gid: str) -> dict[str, Any] | None:
+    """One bought label's printable documents, read fresh each time; never buys.
+
+    Returns None when Shopify no longer has the label. Document links are for
+    the server to fetch and must not be logged, stored or sent to a browser.
+    """
+    ensure_label_api_version(client.api_version)
+    if not _LABEL_ID_RE.fullmatch(str(label_gid or "")):
+        raise ValueError("Invalid shipping label ID")
+    data = await client.graphql(query=LABEL_DOCUMENT_QUERY, variables={"id": label_gid})
+    label = data.get("shippingLabel")
+    if not isinstance(label, dict) or label.get("id") != label_gid:
+        return None
+    documents = [
+        {"type": str(d.get("documentType") or ""), "format": str(d.get("format") or ""),
+         "url": str(d.get("url") or "")}
+        for d in label.get("shippingDocuments") or []
+        if isinstance(d, dict) and str(d.get("url") or "").startswith("https://")
+    ]
+    return {"cancellable": bool(label.get("cancellable")), "documents": documents}

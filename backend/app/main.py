@@ -76,6 +76,7 @@ from .owner_portal_api import router as owner_portal_api_router
 from .owner_portal_finance import router as owner_portal_finance_router
 from .owner_fulfillment import router as owner_fulfillment_router
 from .order_posting import admin_router as order_posting_admin_router, router as order_posting_router
+from .shipping_labels import admin_router as shipping_labels_admin_router, router as shipping_labels_router
 from .order_status import admin_router as order_status_admin_router
 from .order_labels import admin_router as order_labels_admin_router, router as order_labels_router
 from .owner_onboarding import router as owner_onboarding_router
@@ -129,6 +130,7 @@ def _dashboard_html() -> str:
         '<script src="/assets/inventory-imports.js" defer></script>',
         '<script src="/assets/founder-finance.js?v=channel-fees-20261202" defer></script>',
         '<script src="/assets/founder-orders.js?v=orders-20261129" defer></script>',
+        '<script src="/assets/founder-labels.js?v=1" defer></script>',
         '<script src="/assets/dashboard-shell.js?v=orders-20261129" defer></script>',
         '<script src="/assets/seller-invites.js" defer></script>',
         '<script src="/assets/order-labels.js?v=1" defer></script>',
@@ -601,6 +603,8 @@ def create_app() -> FastAPI:
     app.include_router(owner_fulfillment_router)
     app.include_router(order_posting_router)
     app.include_router(order_posting_admin_router, dependencies=[Depends(require_platform_admin_request)])
+    app.include_router(shipping_labels_router)
+    app.include_router(shipping_labels_admin_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(order_status_admin_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(order_labels_router)
     app.include_router(order_labels_admin_router, dependencies=[Depends(require_platform_admin_request)])

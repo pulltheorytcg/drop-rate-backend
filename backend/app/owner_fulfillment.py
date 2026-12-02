@@ -29,6 +29,7 @@ from .seller_shipping_charges import (
 )
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
 from .shopify_packing_slip import PackingSlipNotReady, build_shopify_owner_packing_slip
+from .shipping_labels import labels_enabled, to_ship_label_states
 from .shopify_shipping_labels import (
     ORDER_SHIPPING_QUERY, canonical_shopify_order_gid,
     canonical_shopify_line_gid, ensure_label_api_version,
@@ -199,6 +200,15 @@ async def owner_to_ship(
         )
         events = await tracking_events(connection, [row["order_item_id"] for row in rows])
         labels_ready, labels = await labels_for_rows(connection, rows)
+        # In-app labels (default OFF). While off, nothing is read and the
+        # response below is exactly what it was before labels existed.
+        label_states = (
+            await to_ship_label_states(connection, access, [
+                row["order_item_id"] for row in rows
+                if str(row.get("source") or "").upper() != "EBAY"  # eBay lines use order_labels.py
+            ])
+            if labels_enabled() else None
+        )
 
     items: list[dict[str, Any]] = []
     for row in rows:
@@ -225,6 +235,11 @@ async def owner_to_ship(
             # the carrier's scans (status and time only, never addresses).
             **card_status(record, events.get(record["order_item_id"])),
         })
+        if (label_states is not None and record["order_item_id"] in label_states
+                and items[-1]["channel"] != "EBAY"):
+            # A Shopify-bought label has its own key. ``label`` stays what
+            # order_labels.py says (None for Shopify, the uploaded label for eBay).
+            items[-1]["shopify_label"] = label_states[record["order_item_id"]]
     return jsonable_encoder({
         "total": int(total or 0),
         "limit": limit,
