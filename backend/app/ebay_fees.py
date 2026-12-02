@@ -251,7 +251,10 @@ async def apply_order_fee(
         left join tcg.order_item_reconciliations rec on rec.order_item_id=oi.id
         where o.id=$1
         order by oi.id
-        for update of oi
+        -- The app may not update order_items (finance foundation migration), and a
+        -- row lock needs that right; lock the order row instead. Every fee writer
+        -- also holds the per-order advisory lock taken above.
+        for update of o
         """,
         order_id,
     )
