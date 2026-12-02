@@ -20,13 +20,22 @@ admin), never by buying again.
 What Shopify's API does not offer (schema checked 2 Dec 2026)
 -------------------------------------------------------------
 * No list of rates or prices before purchase, and no price on the bought
-  label. So the per-service "ceiling" here is the amount counted against the
-  daily spend cap, and the real charge is typed in by the founder from the
-  Shopify bill (``record_label_cost``). Shopify itself refuses
-  (``RATES_NOT_FOUND``) when the exact carrier and service asked for is not
-  offered; nothing else is ever bought instead.
+  label (``ShippingLabel`` has no cost field; ``ShippingLabelPurchaseResult``
+  has none either). So no price limit can be enforced before buying. The
+  per-service amount here is an **estimate** (``*_ESTIMATE_MINOR``): it is
+  counted against the daily spend cap until the real charge is recorded, and
+  a recorded charge above it raises a founder alert. The **hard** limits are
+  the daily label count and the daily spend cap, both checked under a lock
+  before anything is bought. The real charge is typed in by the founder from
+  the Shopify bill (``record_label_cost``) because no API field returns it.
+  Shopify itself refuses (``RATES_NOT_FOUND``) when the exact carrier and
+  service asked for is not offered; nothing else is ever bought instead.
 * No mutation to void a label. The founder voids in Shopify admin, then
-  records it here; the app confirms against Shopify before reversing the cost.
+  records it here; the app reverses the cost only when Shopify shows the
+  label itself voided (fulfilment ``displayStatus`` ``LABEL_VOIDED``). A
+  cancelled fulfilment whose label was not voided is still a paid label.
+* "Not bought" on an unclear purchase reads Shopify first (the purchase
+  result, then the order's fulfilments) and adopts a label Shopify has.
 
 Tracking and "posted" are not written here: buying a label creates Shopify's
 fulfilment, which ``order_posting.detect_posted_from_shopify`` already reads.
@@ -88,7 +97,16 @@ SUBMITTED_UNKNOWN_AFTER = timedelta(minutes=10)
 SHIP_IN = timedelta(hours=2)
 MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
 DOCUMENT_TYPES = {"PDF": "application/pdf", "PNG": "image/png", "ZPL": "text/plain"}
-CANCELLED_FULFILMENT = {"CANCELED", "CANCELLED", "LABEL_VOIDED", "FAILURE"}
+# Shopify's FulfillmentDisplayStatus for a label that was voided. Only this
+# counts as a void: a fulfilment can be cancelled while its label stays live.
+LABEL_VOIDED = "LABEL_VOIDED"
+CANCELLED_FULFILMENT = {"CANCELED", "CANCELLED", "FAILURE", LABEL_VOIDED}
+# Shopify's package type for the label (CustomPackage ``type``). The shipping
+# profile (tcg.shopify_shipping_profiles) stores weight and size but has no
+# package-type column, so every labelled parcel is sent as a large-letter
+# style ENVELOPE (a card mailer or a slab in a padded envelope). The owner
+# confirms this on the first real label (runbook step 4).
+PACKAGE_TYPE = "ENVELOPE"
 
 
 # ---------------------------------------------------------------------------
@@ -131,7 +149,8 @@ class LabelSettings:
     carrier_code: str
     carrier_name: str
     service_codes: Mapping[str, str]
-    price_ceilings_minor: Mapping[str, int]
+    # An ESTIMATE per service, not a limit Shopify enforces (no price before purchase).
+    cost_estimates_minor: Mapping[str, int]
     daily_max_labels: int
     daily_max_spend_minor: int
     max_raw_cards_per_parcel: int
@@ -149,9 +168,12 @@ def label_settings() -> LabelSettings:
             TRACKED: _code("TCG_SHOPIFY_LABEL_TRACKED_SERVICE_CODE"),
             SPECIAL_DELIVERY: _code("TCG_SHOPIFY_LABEL_SPECIAL_DELIVERY_SERVICE_CODE"),
         },
-        price_ceilings_minor={
-            TRACKED: _number("TCG_SHOPIFY_LABEL_TRACKED_MAX_MINOR", 500, minimum=1, maximum=5_000),
-            SPECIAL_DELIVERY: _number("TCG_SHOPIFY_LABEL_SPECIAL_DELIVERY_MAX_MINOR", 1_200,
+        # Counted against the daily spend cap until the real charge is recorded;
+        # a recorded charge above it alerts the founder. It cannot stop a dearer
+        # purchase: Shopify gives no price before buying.
+        cost_estimates_minor={
+            TRACKED: _number("TCG_SHOPIFY_LABEL_TRACKED_ESTIMATE_MINOR", 500, minimum=1, maximum=5_000),
+            SPECIAL_DELIVERY: _number("TCG_SHOPIFY_LABEL_SPECIAL_DELIVERY_ESTIMATE_MINOR", 1_200,
                                       minimum=1, maximum=10_000),
         },
         daily_max_labels=_number("TCG_SHOPIFY_LABEL_DAILY_MAX_LABELS", 10, minimum=0, maximum=500),
@@ -172,6 +194,9 @@ def label_settings() -> LabelSettings:
 MANUAL_NEXT = "Drop Rate will send you the label. Post the card, then tap Mark as posted."
 REASONS: dict[str, tuple[str, str]] = {
     "LABELS_OFF": ("Labels in the app are switched off.", MANUAL_NEXT),
+    "LABELS_NOT_INSTALLED": ("Labels in the app are not set up yet.", MANUAL_NEXT),
+    "LABEL_HOSTS_NOT_SET": ("This label can only be printed from Shopify admin until Drop Rate finishes "
+                            "setting up printing in the app.", "Drop Rate will send you the label."),
     "EBAY_ORDER": ("This card sold on eBay. Labels in the app only work for Shopify orders.", MANUAL_NEXT),
     "ORDER_NOT_PAID": ("This order was refunded, cancelled or is under review, so it should not be posted.",
                        "Do not post it. Contact Drop Rate if you think this is wrong."),
@@ -289,35 +314,56 @@ def origin_address(row: Mapping[str, Any] | None) -> dict[str, str] | None:
 @router.get("/posting-address")
 async def get_posting_address(request: Request,
                               user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
-    """The signed-in owner's own posting address (never anyone else's)."""
+    """The signed-in owner's own posting address (never anyone else's).
 
-    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
-        access = await current_access_context(connection)
-        row = await connection.fetchrow(
-            f"select {ADDRESS_COLUMNS} from tcg.owner_posting_addresses where owner_id=$1", access["owner_id"])
+    Behind the master switch, and a clean refusal (not a 500) before the
+    migration exists.
+    """
+
+    if not labels_enabled():
+        raise _refuse("LABELS_OFF")
+    try:
+        async with user_connection(request.app.state.db_pool, user.user_id,
+                                   request.state.request_id) as connection:
+            access = await current_access_context(connection)
+            row = await connection.fetchrow(
+                f"select {ADDRESS_COLUMNS} from tcg.owner_posting_addresses where owner_id=$1", access["owner_id"])
+    except asyncpg.UndefinedTableError as exc:
+        raise _refuse("LABELS_NOT_INSTALLED", 503) from exc
     return {"address": dict(row) if row else None}
 
 
 @router.put("/posting-address")
 async def save_posting_address(payload: PostingAddress, request: Request,
                                user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
-    """Save the signed-in owner's own posting address."""
+    """Save the signed-in owner's own posting address (switch on and migration applied only)."""
 
-    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
-        access = await current_access_context(connection)
-        row = await connection.fetchrow(
-            f"""insert into tcg.owner_posting_addresses(
-                  owner_id,first_name,last_name,address1,address2,city,postcode,country_code,updated_by_user_id)
-                values($1,$2,$3,$4,$5,$6,$7,'GB',$8)
-                on conflict (owner_id) do update set
-                  first_name=excluded.first_name,last_name=excluded.last_name,address1=excluded.address1,
-                  address2=excluded.address2,city=excluded.city,postcode=excluded.postcode,
-                  updated_by_user_id=excluded.updated_by_user_id,
-                  version=tcg.owner_posting_addresses.version+1,updated_at=now()
-                returning {ADDRESS_COLUMNS}""",
-            access["owner_id"], payload.first_name, payload.last_name, payload.address1, payload.address2,
-            payload.city, payload.postcode, user.user_id)
+    if not labels_enabled():
+        raise _refuse("LABELS_OFF")
+    try:
+        async with user_connection(request.app.state.db_pool, user.user_id,
+                                   request.state.request_id) as connection:
+            access = await current_access_context(connection)
+            row = await _save_address(connection, access, payload, user.user_id)
+    except asyncpg.UndefinedTableError as exc:
+        raise _refuse("LABELS_NOT_INSTALLED", 503) from exc
     return {"address": dict(row)}
+
+
+async def _save_address(connection: asyncpg.Connection, access: Mapping[str, Any], payload: PostingAddress,
+                        user_id: UUID) -> Any:
+    return await connection.fetchrow(
+        f"""insert into tcg.owner_posting_addresses(
+              owner_id,first_name,last_name,address1,address2,city,postcode,country_code,updated_by_user_id)
+            values($1,$2,$3,$4,$5,$6,$7,'GB',$8)
+            on conflict (owner_id) do update set
+              first_name=excluded.first_name,last_name=excluded.last_name,address1=excluded.address1,
+              address2=excluded.address2,city=excluded.city,postcode=excluded.postcode,
+              updated_by_user_id=excluded.updated_by_user_id,
+              version=tcg.owner_posting_addresses.version+1,updated_at=now()
+            returning {ADDRESS_COLUMNS}""",
+        access["owner_id"], payload.first_name, payload.last_name, payload.address1, payload.address2,
+        payload.city, payload.postcode, user_id)
 
 
 # ---------------------------------------------------------------------------
@@ -333,11 +379,11 @@ def service_selection(service: str, settings: LabelSettings) -> dict[str, Any]:
     """Shopify's carrier and service code for a posting rule; refuses if not set up."""
 
     code = settings.service_codes.get(service) or ""
-    ceiling = int(settings.price_ceilings_minor.get(service) or 0)
-    if not settings.carrier_code or not code or ceiling <= 0:
+    estimate = int(settings.cost_estimates_minor.get(service) or 0)
+    if not settings.carrier_code or not code or estimate <= 0:
         raise LabelRefused("SERVICE_NOT_SET_UP")
     return {"service": service, "carrier_code": settings.carrier_code, "service_code": code,
-            "price_ceiling_minor": ceiling}
+            "cost_estimate_minor": estimate}
 
 
 def _is_graded(item: Mapping[str, Any]) -> bool:
@@ -499,13 +545,32 @@ def label_from_fulfilments(order: Any, line_gids: set[str], *, label_gid: str | 
                            since: datetime | None = None) -> dict[str, Any] | None:
     """The Shopify fulfilment that carries a label for these lines (or one exact label).
 
-    Used only to resolve an unclear purchase and to confirm a void. Returns the
-    label id, tracking and whether Shopify shows it cancelled.
+    Used to resolve an unclear purchase and to confirm a void. Returns the
+    label id, tracking, whether the label itself is voided (``voided``: only
+    ``LABEL_VOIDED``) and whether its fulfilment is cancelled (``cancelled``,
+    which alone does NOT mean the label was voided or refunded).
+    A label whose fulfilment was cancelled but which was not voided is still a
+    bought, paid label, so it is kept when looking for this parcel's label.
     """
 
-    if not isinstance(order, dict):
-        return None
     found: list[dict[str, Any]] = []
+    for entry in _shopify_labels(order):
+        if label_gid is not None:
+            if entry["label_gid"] != label_gid:
+                continue
+        elif (entry["voided"] or entry["lines"] != line_gids
+              or (since is not None and (entry["created_at"] is None or entry["created_at"] < since))):
+            continue
+        found.append(entry)
+    return found[0] if len(found) == 1 else None
+
+
+def _shopify_labels(order: Any) -> list[dict[str, Any]]:
+    """Every fulfilment on a Shopify order that carries a Shopify label."""
+
+    if not isinstance(order, dict):
+        return []
+    entries: list[dict[str, Any]] = []
     for fulfilment in order.get("fulfillments") or []:
         if not isinstance(fulfilment, dict):
             continue
@@ -514,25 +579,52 @@ def label_from_fulfilments(order: Any, line_gids: set[str], *, label_gid: str | 
             continue
         lines = {(n.get("lineItem") or {}).get("id")
                  for n in ((fulfilment.get("fulfillmentLineItems") or {}).get("nodes") or []) if isinstance(n, dict)}
-        created = _parse_time(fulfilment.get("createdAt"))
-        if label_gid is not None:
-            if gid != label_gid:
-                continue
-        elif lines != line_gids or (since is not None and (created is None or created < since)):
-            continue
         tracking = next((t for t in fulfilment.get("trackingInfo") or [] if isinstance(t, dict)), {})
-        found.append({
+        entries.append({
             "label_gid": gid,
+            "lines": lines,
+            "voided": fulfilment.get("displayStatus") == LABEL_VOIDED,
             "cancelled": (fulfilment.get("displayStatus") in CANCELLED_FULFILMENT
                           or fulfilment.get("status") in CANCELLED_FULFILMENT),
             "carrier": str(tracking.get("company") or "").strip() or None,
             "tracking_number": str(tracking.get("number") or "").strip() or None,
             "tracking_url": str(tracking.get("url") or "").strip() or None,
-            "created_at": created,
+            "created_at": _parse_time(fulfilment.get("createdAt")),
         })
-    if label_gid is None:
-        found = [f for f in found if not f["cancelled"]]
-    return found[0] if len(found) == 1 else None
+    return entries
+
+
+def not_bought_decision(poll: Mapping[str, Any] | None, order: Any, line_gids: set[str], *,
+                        since: datetime) -> tuple[str, dict[str, Any] | None]:
+    """What Shopify says about an unclear purchase the founder wants to call "not bought".
+
+    ``poll`` is the purchase result read by id (None when the app never got an
+    id). ``order`` is the order with its fulfilments. Returns one of:
+
+    * ``ADOPT`` with the label: Shopify has this parcel's label, so it is
+      recorded as bought and Get label stays locked;
+    * ``WAIT``: Shopify is still making the label;
+    * ``CHECK_BY_HAND``: Shopify shows a live label on these cards the app
+      cannot tie to this attempt (never guessed);
+    * ``NOT_BOUGHT``: Shopify shows no live label for any of these cards.
+    """
+
+    if not isinstance(order, dict) or not line_gids:
+        raise LabelRefused("SHOPIFY_UNAVAILABLE", 503)
+    if poll is not None:
+        if poll.get("status") == "PURCHASED":
+            tracking = (poll.get("tracking") or [{}])[0] or {}
+            return "ADOPT", {"label_gid": (poll.get("label_ids") or [None])[0],
+                             "carrier": tracking.get("company"), "tracking_number": tracking.get("number")}
+        if poll.get("status") != "PURCHASE_FAILED":
+            return "WAIT", None
+    live = [entry for entry in _shopify_labels(order) if not entry["voided"] and entry["lines"] & line_gids]
+    if not live:
+        return "NOT_BOUGHT", None
+    exact = label_from_fulfilments(order, line_gids, since=since)
+    if exact is not None and len(live) == 1:
+        return "ADOPT", exact
+    return "CHECK_BY_HAND", None
 
 
 def _parse_time(value: Any) -> datetime | None:
@@ -708,12 +800,12 @@ def _today_start(now: datetime | None = None) -> datetime:
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-async def _check_caps(connection: asyncpg.Connection, settings: LabelSettings, ceiling_minor: int) -> None:
+async def _check_caps(connection: asyncpg.Connection, settings: LabelSettings, estimate_minor: int) -> None:
     usage = await connection.fetchrow("select labels,spend_minor from tcg.shipping_label_daily_usage($1)",
                                       _today_start())
     if int(usage["labels"]) + 1 > settings.daily_max_labels:
         raise LabelRefused("DAILY_LABEL_LIMIT")
-    if int(usage["spend_minor"]) + ceiling_minor > settings.daily_max_spend_minor:
+    if int(usage["spend_minor"]) + estimate_minor > settings.daily_max_spend_minor:
         raise LabelRefused("DAILY_SPEND_LIMIT")
 
 
@@ -724,7 +816,7 @@ async def _reserve(connection: asyncpg.Connection, settings: LabelSettings, parc
     line = parcel["line"]
     # One reservation at a time, so the daily caps cannot be passed by a race.
     await connection.execute("select pg_advisory_xact_lock(hashtext('tcg.shipping-label-reserve'))")
-    await _check_caps(connection, settings, int(selection["price_ceiling_minor"]))
+    await _check_caps(connection, settings, int(selection["cost_estimate_minor"]))
     try:
         async with connection.transaction():
             row = await connection.fetchrow(
@@ -740,7 +832,7 @@ async def _reserve(connection: asyncpg.Connection, settings: LabelSettings, parc
                 line["order_id"], line["owner_id"], parcel["who_posts"],
                 [item["order_item_id"] for item in parcel["items"]], str(line["source_reference"]),
                 fulfilment_order_gid, selection["service"], selection["carrier_code"],
-                selection["service_code"], int(selection["price_ceiling_minor"]), user_id)
+                selection["service_code"], int(selection["cost_estimate_minor"]), user_id)
     except asyncpg.UniqueViolationError:
         return None
     return dict(row)
@@ -788,16 +880,18 @@ ALERT_TEXT = {
     "LABEL_UNKNOWN": ("Label purchase unclear",
                       "The app could not confirm whether Shopify bought a label. It will not buy again by itself.",
                       "Open the order in Shopify admin. If no label was bought, mark it Not bought in Labels "
-                      "bought; if one was, the app picks it up on the next check."),
+                      "bought (the app checks Shopify first and keeps any label it finds); if one was, the app "
+                      "picks it up on the next check."),
     "LABEL_REFUSED": ("Label refused before purchase",
                       "The app refused to buy a label because the required service is not set up or not offered.",
                       "Send the seller a label by hand and check the label service settings."),
     "LABEL_CARRIER_UNEXPECTED": ("Label carrier is not the one asked for",
                                  "Shopify bought a label whose carrier name is not the expected one.",
                                  "Check the label in Shopify admin and void it there if it is wrong."),
-    "LABEL_COST_ABOVE_CEILING": ("Label cost more than its ceiling",
-                                 "A label's recorded cost is above the ceiling set for its service.",
-                                 "Check the service codes and package sizes, or raise the ceiling."),
+    "LABEL_COST_ABOVE_CEILING": ("Label cost more than its estimate",
+                                 "A label's recorded cost is above the estimate set for its service. Shopify "
+                                 "gives no price before buying, so this can only be seen afterwards.",
+                                 "Check the service codes and package sizes, or raise the estimate."),
 }
 
 
@@ -939,18 +1033,27 @@ async def _advance(pool: Any, user_id: UUID, admin: bool, request_id: str, row: 
     except (ValueError, ShopifyApiError) as exc:
         log.warning("SHIPPING_LABEL_RESOLVE_READ_FAILED type=%s", type(exc).__name__)
         return row
-    async with user_connection(pool, user_id, request_id) as connection:
-        line_refs = await connection.fetch(
-            """select shopify_line_item_id from tcg.shopify_order_item_links
-               where order_item_id=any($1::uuid[]) and owner_id=$2""", row["order_item_ids"], row["owner_id"])
     try:
-        line_gids = {canonical_shopify_line_gid(r["shopify_line_item_id"]) for r in line_refs}
+        line_gids = await _line_gids(pool, user_id, request_id, row)
     except ValueError:
         return row
     found = label_from_fulfilments(data.get("order"), line_gids, since=row["reserved_at"] - timedelta(seconds=30))
     if found is None:
         return row
     return await _record_purchased(pool, user_id, admin, request_id, row, found)
+
+
+async def _line_gids(pool: Any, user_id: UUID, request_id: str, row: Mapping[str, Any]) -> set[str]:
+    """The Shopify line ids of the cards in a label attempt. Raises ValueError if any is missing."""
+
+    async with user_connection(pool, user_id, request_id) as connection:
+        line_refs = await connection.fetch(
+            """select shopify_line_item_id from tcg.shopify_order_item_links
+               where order_item_id=any($1::uuid[]) and owner_id=$2""", row["order_item_ids"], row["owner_id"])
+    line_gids = {canonical_shopify_line_gid(r["shopify_line_item_id"]) for r in line_refs}
+    if not line_gids or len(line_refs) < len(row["order_item_ids"]):
+        raise ValueError("Every card in the parcel must be linked to its Shopify line")
+    return line_gids
 
 
 async def _record_purchased(pool: Any, user_id: UUID, admin: bool, request_id: str, row: dict[str, Any],
@@ -999,7 +1102,7 @@ async def get_label(pool: Any, user_id: UUID, request_id: str, order_item_id: UU
                 if parcel["who_posts"] == "DROP_RATE":
                     owners.insert(0, access["owner_id"])
                 package = parcel_package(parcel["items"], await _profiles(connection, owners), settings)
-                await _check_caps(connection, settings, int(selection["price_ceiling_minor"]))
+                await _check_caps(connection, settings, int(selection["cost_estimate_minor"]))
         if latest is not None and latest["status"] in LIVE_STATUSES:
             # Already reserved, bought or unresolved: report it, read Shopify, never buy.
             return {"label": label_view(await _advance(pool, user_id, admin, request_id, latest, client,
@@ -1017,9 +1120,10 @@ async def get_label(pool: Any, user_id: UUID, request_id: str, order_item_id: UU
             package_empty_weight_grams=package["empty_weight_grams"],
             origin_address=parcel["origin"],
             carrier_code=selection["carrier_code"], service_code=selection["service_code"],
-            confirmed_charge_minor=int(selection["price_ceiling_minor"]),
+            # Shopify gives no quote, so this is the configured estimate (must be > 0).
+            confirmed_charge_minor=int(selection["cost_estimate_minor"]),
             purchase_journal_reserved=True, physical_custody_verified=True,
-            package_type="ENVELOPE",
+            package_type=PACKAGE_TYPE,
         )
         try:
             build_confirmed_label_input(shipment)  # validate before anything is reserved
@@ -1074,10 +1178,37 @@ async def get_label(pool: Any, user_id: UUID, request_id: str, order_item_id: UU
                             code="LABEL_FAILED" if definite else "LABEL_UNKNOWN",
                             order_reference=order_reference, label_id=row["id"])
         return {"label": label_view(row)}
-    row = await _move(pool, user_id, request_id, row["id"], ("RESERVED",), "SUBMITTED",
-                      shopify_result_gid=result_gid) or row
-    row = await _advance(pool, user_id, admin, request_id, row, client, polls=POLL_ATTEMPTS)
+    moved = await _move(pool, user_id, request_id, row["id"], ("RESERVED",), "SUBMITTED",
+                        shopify_result_gid=result_gid)
+    if moved is None:
+        # The row left RESERVED while Shopify was answering (e.g. the background
+        # check marked it UNKNOWN). Keep Shopify's purchase id whatever the state,
+        # so the purchase is resolved by its id and never by guessing.
+        moved = await _keep_result_gid(pool, user_id, admin, request_id, row["id"], result_gid)
+    row = await _advance(pool, user_id, admin, request_id, moved, client, polls=POLL_ATTEMPTS)
     return {"label": label_view(row)}
+
+
+async def _keep_result_gid(pool: Any, user_id: UUID, admin: bool, request_id: str, label_id: UUID,
+                           result_gid: str) -> dict[str, Any]:
+    """Store Shopify's purchase id on the row in any state (written once; never overwritten)."""
+
+    async with user_connection(pool, user_id, request_id) as connection:
+        row = await connection.fetchrow(
+            f"""update tcg.shipping_label_purchases
+                set shopify_result_gid=coalesce(shopify_result_gid,$2),version=version+1,updated_at=now()
+                where id=$1 returning {LABEL_COLUMNS}""", label_id, result_gid)
+    if row is None:  # pragma: no cover - hidden by RLS
+        return await _reload(pool, user_id, request_id, label_id)
+    row = dict(row)
+    log.warning("SHIPPING_LABEL_RESULT_ID_KEPT label_id=%s status=%s", row["id"], row["status"])
+    if row["status"] not in LIVE_STATUSES:
+        # Shopify was asked to buy for an attempt already closed: a label may
+        # exist that nothing here locks. The founder must check now.
+        await alert_founder(pool, user_id, admin, request_id, code="LABEL_UNKNOWN",
+                            order_reference=row["shopify_order_id"], label_id=row["id"],
+                            detail_code="RESULT_AFTER_CLOSE")
+    return row
 
 
 async def label_status(pool: Any, user_id: UUID, request_id: str, order_item_id: UUID, *,
@@ -1097,11 +1228,13 @@ async def label_status(pool: Any, user_id: UUID, request_id: str, order_item_id:
 
 
 def _document_host_allowed(url: str, hosts: tuple[str, ...]) -> bool:
+    """Only https links on a configured host. No hosts configured = nothing is fetched."""
+
     parts = urlsplit(url)
     host = (parts.hostname or "").casefold()
-    if parts.scheme != "https" or not host:
+    if parts.scheme != "https" or not host or not hosts:
         return False
-    return not hosts or any(host == allowed or host.endswith("." + allowed) for allowed in hosts)
+    return any(host == allowed or host.endswith("." + allowed) for allowed in hosts)
 
 
 async def fetch_document(url: str) -> tuple[bytes, str]:
@@ -1131,6 +1264,14 @@ async def label_document(pool: Any, user_id: UUID, request_id: str, order_item_i
     settings = label_settings()
     try:
         label = await read_shopify_label(client or _client(), row["shopify_label_gid"])
+        if not settings.document_hosts:
+            # Fail closed: with no allowed hosts the server fetches nothing. Log
+            # only the host names Shopify used (never a full link) so the owner
+            # can set TCG_SHOPIFY_LABEL_DOCUMENT_HOSTS.
+            seen = sorted({urlsplit(d["url"]).hostname or "" for d in (label or {}).get("documents", [])})
+            log.warning("SHIPPING_LABEL_DOCUMENT_HOSTS_NOT_SET label_id=%s seen_hosts=%s",
+                        row["id"], ",".join(seen)[:200])
+            raise LabelRefused("LABEL_HOSTS_NOT_SET", 503)
         documents = [d for d in (label or {}).get("documents", [])
                      if d["type"] == "LABEL" and d["format"] in DOCUMENT_TYPES
                      and _document_host_allowed(d["url"], settings.document_hosts)]
@@ -1375,7 +1516,13 @@ async def void_label(pool: Any, user_id: UUID, request_id: str, label_id: UUID, 
     """Record a void made in Shopify admin and reverse the label's cost.
 
     Shopify has no API to void a label, so this checks Shopify shows the label
-    cancelled before anything is reversed. A label Shopify still shows live is refused.
+    itself voided (``LABEL_VOIDED``) before anything is reversed. A label
+    Shopify still shows live is refused, and so is one whose fulfilment was
+    only cancelled: a cancelled fulfilment does not refund the label, so
+    reversing its cost or unlocking a new purchase would pay twice. When the
+    app holds Shopify's label id and Shopify does not list it, the void cannot
+    be confirmed and is refused. Only a label bought with no Shopify label id
+    (the founder marked it bought by hand) can be voided on the founder's word.
     """
 
     async with user_connection(pool, user_id, request_id) as connection:
@@ -1395,7 +1542,14 @@ async def void_label(pool: Any, user_id: UUID, request_id: str, label_id: UUID, 
         if not isinstance(data.get("order"), dict):
             raise HTTPException(503, "Shopify could not be checked. Nothing was changed.")
         remote = label_from_fulfilments(data.get("order"), set(), label_gid=row["shopify_label_gid"])
-    if remote is not None and not remote["cancelled"]:
+        if remote is None:
+            raise HTTPException(409, "Shopify's order does not show this label, so the void cannot be confirmed. "
+                                     "Nothing was changed. Check the order in Shopify admin.")
+    if remote is not None and not remote["voided"]:
+        if remote["cancelled"]:
+            raise HTTPException(409, "Shopify shows this parcel's fulfilment cancelled, but the label itself is "
+                                     "not voided, so it is still paid for. Void the label in Shopify admin "
+                                     "(open the order, then Void label), then record it here.")
         raise HTTPException(409, "Shopify still shows this label as live. Void it in Shopify admin first "
                                  "(open the order, then Void label), then record it here.")
     if remote is None and not payload.confirm_not_in_shopify:
@@ -1421,26 +1575,63 @@ async def void_label(pool: Any, user_id: UUID, request_id: str, label_id: UUID, 
 
 
 async def resolve_unknown(pool: Any, user_id: UUID, request_id: str, label_id: UUID,
-                          payload: ResolveRequest) -> dict[str, Any]:
-    """The founder closes an unclear purchase after checking Shopify admin."""
+                          payload: ResolveRequest, *, client: ShopifyAdminClient | None = None) -> dict[str, Any]:
+    """The founder closes an unclear purchase after checking Shopify admin.
+
+    "Not bought" unlocks Get label, so it is only accepted when Shopify itself
+    shows no label: the purchase result is read by id (if the app has one) and
+    the order's fulfilments are read for any live label on these cards. If
+    Shopify has this parcel's label it is adopted as bought instead.
+    """
 
     async with user_connection(pool, user_id, request_id) as connection:
         row = await _admin_label(connection, label_id)
-        if row["status"] != "UNKNOWN":
-            raise HTTPException(409, "Only an unclear label purchase can be resolved here.")
-        if payload.outcome == "NOT_BOUGHT":
-            await connection.execute(
-                """update tcg.shipping_label_purchases
-                   set status='FAILED',failed_at=clock_timestamp(),failure_code='FOUNDER_CONFIRMED_NOT_BOUGHT',
-                       version=version+1,updated_at=now() where id=$1 and status='UNKNOWN'""", label_id)
-        else:
+    if row["status"] != "UNKNOWN":
+        raise HTTPException(409, "Only an unclear label purchase can be resolved here.")
+    if payload.outcome == "BOUGHT":
+        async with user_connection(pool, user_id, request_id) as connection:
+            row = await _admin_label(connection, label_id)
+            if row["status"] != "UNKNOWN":
+                raise HTTPException(409, "Only an unclear label purchase can be resolved here.")
             await connection.execute(
                 """update tcg.shipping_label_purchases
                    set status='PURCHASED',purchased_at=clock_timestamp(),
                        tracking_number=coalesce(tracking_number,$2),version=version+1,updated_at=now()
                    where id=$1 and status='UNKNOWN'""", label_id, payload.tracking_number)
-    log.info("SHIPPING_LABEL_RESOLVED label_id=%s outcome=%s", label_id, payload.outcome)
-    return {"state": "FAILED" if payload.outcome == "NOT_BOUGHT" else "PURCHASED"}
+        log.info("SHIPPING_LABEL_RESOLVED label_id=%s outcome=BOUGHT", label_id)
+        return {"state": "PURCHASED"}
+
+    try:
+        client = client or _client()
+        line_gids = await _line_gids(pool, user_id, request_id, row)
+        poll = (await poll_shopify_label_result(client, row["shopify_result_gid"])
+                if row["shopify_result_gid"] else None)
+        data = await client.graphql(query=LABEL_FULFILMENTS_QUERY,
+                                    variables={"id": canonical_shopify_order_gid(row["shopify_order_id"])})
+        decision, found = not_bought_decision(poll, data.get("order"), line_gids,
+                                              since=row["reserved_at"] - timedelta(seconds=30))
+    except (LabelRefused, ShopifyApiError, ValueError) as exc:
+        log.warning("SHIPPING_LABEL_NOT_BOUGHT_CHECK_FAILED label_id=%s type=%s", label_id, type(exc).__name__)
+        raise HTTPException(503, "Shopify could not be checked, so nothing was changed. Try again shortly.") from exc
+    log.info("SHIPPING_LABEL_NOT_BOUGHT_CHECK label_id=%s decision=%s", label_id, decision)
+    if decision == "ADOPT":
+        after = await _record_purchased(pool, user_id, True, request_id, row, found or {})
+        return {"state": after["status"], "adopted_from_shopify": True}
+    if decision == "WAIT":
+        raise HTTPException(409, "Shopify is still making this label. Nothing was changed. Check again shortly.")
+    if decision == "CHECK_BY_HAND":
+        raise HTTPException(409, "Shopify shows a live label on these cards that the app cannot match to this "
+                                 "purchase. Nothing was changed. Check the order in Shopify admin.")
+    async with user_connection(pool, user_id, request_id) as connection:
+        row = await _admin_label(connection, label_id)
+        if row["status"] != "UNKNOWN":
+            raise HTTPException(409, "Only an unclear label purchase can be resolved here.")
+        await connection.execute(
+            """update tcg.shipping_label_purchases
+               set status='FAILED',failed_at=clock_timestamp(),failure_code='FOUNDER_CONFIRMED_NOT_BOUGHT',
+                   version=version+1,updated_at=now() where id=$1 and status='UNKNOWN'""", label_id)
+    log.info("SHIPPING_LABEL_RESOLVED label_id=%s outcome=NOT_BOUGHT", label_id)
+    return {"state": "FAILED", "adopted_from_shopify": False}
 
 
 @admin_router.post("/{label_id}/cost")

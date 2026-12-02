@@ -70,7 +70,7 @@ def test_everything_is_off_and_unconfigured_by_default():
     assert labels.labels_enabled() is False
     assert settings.split_enabled is False
     assert settings.carrier_code == "" and set(settings.service_codes.values()) == {""}
-    assert settings.price_ceilings_minor == {TRACKED: 500, SPECIAL_DELIVERY: 1200}
+    assert settings.cost_estimates_minor == {TRACKED: 500, SPECIAL_DELIVERY: 1200}
     assert (settings.daily_max_labels, settings.daily_max_spend_minor) == (10, 5000)
     assert settings.max_raw_cards_per_parcel == 4 and settings.document_hosts == ()
 
@@ -87,7 +87,7 @@ def test_master_switch_needs_the_word_true(monkeypatch, value):
 @pytest.mark.parametrize("bad", ["abc", "-1", "99999999", "1.5"])
 def test_an_unreadable_cap_or_ceiling_refuses_rather_than_allowing(monkeypatch, bad):
     settings = _configured(monkeypatch, TCG_SHOPIFY_LABEL_DAILY_MAX_LABELS=bad,
-                           TCG_SHOPIFY_LABEL_DAILY_MAX_SPEND_MINOR=bad, TCG_SHOPIFY_LABEL_TRACKED_MAX_MINOR=bad)
+                           TCG_SHOPIFY_LABEL_DAILY_MAX_SPEND_MINOR=bad, TCG_SHOPIFY_LABEL_TRACKED_ESTIMATE_MINOR=bad)
     assert settings.daily_max_labels == 0 and settings.daily_max_spend_minor == 0
     assert _refusal(labels.service_selection, TRACKED, settings) == "SERVICE_NOT_SET_UP"
 
@@ -97,7 +97,7 @@ def test_service_comes_only_from_the_posting_rule(monkeypatch):
     assert labels.parcel_service([450, 7500]) == TRACKED          # exactly GBP 75 is still Tracked
     assert labels.parcel_service([450, 7501]) == SPECIAL_DELIVERY  # any card over GBP 75
     assert labels.service_selection(TRACKED, settings) == {
-        "service": TRACKED, "carrier_code": "royal_mail", "service_code": "tracked_48", "price_ceiling_minor": 500}
+        "service": TRACKED, "carrier_code": "royal_mail", "service_code": "tracked_48", "cost_estimate_minor": 500}
     assert labels.service_selection(SPECIAL_DELIVERY, settings)["service_code"] == "special_1pm"
 
 
@@ -283,11 +283,12 @@ def test_an_incomplete_saved_address_is_no_address():
 
 # --- Label document ------------------------------------------------------------------------
 def test_label_documents_are_fetched_over_https_from_allowed_hosts_only():
-    assert labels._document_host_allowed("https://cdn.shopify.com/x.pdf", ()) is True
-    assert labels._document_host_allowed("http://cdn.shopify.com/x.pdf", ()) is False
+    # No hosts configured: nothing is fetched at all (fail closed).
+    assert labels._document_host_allowed("https://cdn.shopify.com/x.pdf", ()) is False
+    assert labels._document_host_allowed("http://cdn.shopify.com/x.pdf", ("shopify.com",)) is False
     assert labels._document_host_allowed("https://cdn.shopify.com/x.pdf", ("shopify.com",)) is True
     assert labels._document_host_allowed("https://evilshopify.com/x.pdf", ("shopify.com",)) is False
-    assert labels._document_host_allowed("file:///etc/passwd", ()) is False
+    assert labels._document_host_allowed("file:///etc/passwd", ("shopify.com",)) is False
 
 
 # --- Switch off = today's behaviour ----------------------------------------------------------
@@ -388,3 +389,319 @@ def test_time_windows_keep_a_stuck_purchase_from_being_bought_again():
     assert labels.RESERVED_STALE_AFTER >= timedelta(minutes=1)
     assert labels.SUBMITTED_UNKNOWN_AFTER >= timedelta(minutes=1)
     assert set(labels.LIVE_STATUSES) == {"RESERVED", "SUBMITTED", "PURCHASED", "UNKNOWN"}
+
+
+# --- Review fixes (PR #1205): Shopify is read before anything unlocks a second purchase -----------
+from contextlib import asynccontextmanager  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+import asyncpg  # noqa: E402
+
+from app.shopify_client import ShopifyApiError  # noqa: E402
+
+RESERVED_AT = datetime(2026, 12, 2, 9, 0, tzinfo=timezone.utc)
+RESULT = "gid://shopify/ShippingLabelPurchaseResult/55"
+
+
+class FakeShopify:
+    """Answers reads only. Any purchase attempt fails the test."""
+
+    api_version = "2026-07"
+
+    def __init__(self, fulfilments=(), *, result=None, documents=None, down=False):
+        self.fulfilments, self.result, self.documents, self.down = list(fulfilments), result, documents, down
+        self.queries: list[str] = []
+
+    async def graphql(self, *, query, variables=None):
+        if "shippingLabelPurchase(" in query:
+            raise AssertionError("Shopify must never be asked to buy here")
+        if self.down:
+            raise ShopifyApiError("Shopify Admin API request timed out", retryable=True)
+        if "DropRateShopifyShippingLabelStatus" in query:
+            self.queries.append("poll")
+            return {"node": self.result}
+        if "DropRateLabelFulfilments" in query:
+            self.queries.append("fulfilments")
+            return {"order": {"id": variables["id"], "fulfillments": self.fulfilments}}
+        if "DropRateShopifyShippingLabelDocuments" in query:
+            self.queries.append("documents")
+            return {"shippingLabel": {"id": variables["id"], "cancellable": True,
+                                      "shippingDocuments": self.documents or []}}
+        raise AssertionError(f"unexpected Shopify call: {query[:60]}")
+
+
+def _poll(status, label=None):
+    return {"id": RESULT, "status": status, "done": status != "PENDING_PURCHASE", "errors": [],
+            "shippingLabels": [{"id": label, "cancellable": True, "printed": False,
+                                "trackingInfo": {"number": "EF123456789GB", "company": "Royal Mail", "url": None},
+                                "shippingDocuments": []}] if label else []}
+
+
+def _journal(status, **extra):
+    return {"id": uuid4(), "status": status, "shopify_result_gid": None, "shopify_order_id": "5001",
+            "reserved_at": RESERVED_AT, "order_item_ids": [uuid4()], "owner_id": uuid4(),
+            "required_service": TRACKED, "shopify_label_gid": None, "carrier": None, "tracking_number": None,
+            "tracking_url": None, "failure_code": None, "charged_minor": None, "price_ceiling_minor": 500,
+            "submitted_at": None, **extra}
+
+
+class FakeConnection:
+    def __init__(self, store):
+        self.store = store
+
+    async def execute(self, sql, *args):
+        if self.store.missing_tables:
+            raise asyncpg.UndefinedTableError("relation does not exist")
+        self.store.executed.append(" ".join(sql.split()))
+        return "UPDATE 1"
+
+    async def fetchrow(self, sql, *args):
+        if self.store.missing_tables:
+            raise asyncpg.UndefinedTableError("relation does not exist")
+        flat = " ".join(sql.split())
+        self.store.executed.append(flat)
+        if "set shopify_result_gid=coalesce(shopify_result_gid,$2)" in flat:
+            if self.store.row.get("shopify_result_gid") is None:
+                self.store.row["shopify_result_gid"] = args[1]
+            return dict(self.store.row)
+        return None
+
+    async def fetch(self, sql, *args):
+        return []
+
+
+def _fake_database(monkeypatch, row, *, missing_tables=False):
+    store = SimpleNamespace(row=dict(row), executed=[], moves=[], alerts=[], missing_tables=missing_tables)
+
+    @asynccontextmanager
+    async def connection(pool, user_id, request_id):
+        yield FakeConnection(store)
+
+    async def admin_label(connection, label_id):
+        return dict(store.row)
+
+    async def line_gids(pool, user_id, request_id, journal_row):
+        return {LINE_A}
+
+    async def move(pool, user_id, request_id, label_id, expected, status, **fields):
+        if store.row["status"] not in expected:
+            return None
+        store.moves.append(status)
+        store.row["status"] = status
+        for column, value in fields.items():
+            if value is not None and store.row.get(column) is None:
+                store.row[column] = value
+        return dict(store.row)
+
+    async def reload(pool, user_id, request_id, label_id):
+        return dict(store.row)
+
+    async def alert(*args, **kwargs):
+        store.alerts.append(kwargs.get("code"))
+
+    async def access(connection):
+        return {"owner_id": store.row["owner_id"], "access_role": "OWNER"}
+
+    monkeypatch.setattr(labels, "user_connection", connection)
+    monkeypatch.setattr(labels, "_admin_label", admin_label)
+    monkeypatch.setattr(labels, "_line_gids", line_gids)
+    monkeypatch.setattr(labels, "_move", move)
+    monkeypatch.setattr(labels, "_reload", reload)
+    monkeypatch.setattr(labels, "alert_founder", alert)
+    monkeypatch.setattr(labels, "current_access_context", access)
+    return store
+
+
+NOT_BOUGHT = labels.ResolveRequest(outcome="NOT_BOUGHT", reason="Checked Shopify admin")
+
+
+def _resolve(store, shopify):
+    return asyncio.run(labels.resolve_unknown(object(), uuid4(), "req", store.row["id"], NOT_BOUGHT, client=shopify))
+
+
+def _http_error(call):
+    with pytest.raises(HTTPException) as raised:
+        call()
+    return raised.value
+
+
+def test_not_bought_adopts_a_label_shopify_has_and_get_label_stays_locked(monkeypatch):
+    store = _fake_database(monkeypatch, _journal("UNKNOWN", failure_code="NO_CLEAR_ANSWER"))
+    shopify = FakeShopify([_fulfilment(9, [LINE_A])])
+    assert _resolve(store, shopify) == {"state": "PURCHASED", "adopted_from_shopify": True}
+    assert store.row["status"] == "PURCHASED" and store.row["shopify_label_gid"].endswith("/9")
+    assert not any("FOUNDER_CONFIRMED_NOT_BOUGHT" in sql for sql in store.executed)
+    view = labels.label_view(store.row)
+    assert view["can_get"] is False and view["state"] == "PRINT"
+
+
+def test_not_bought_reads_the_purchase_by_its_id_first(monkeypatch):
+    store = _fake_database(monkeypatch, _journal("UNKNOWN", shopify_result_gid=RESULT))
+    shopify = FakeShopify([], result=_poll("PURCHASED", "gid://shopify/ShippingLabel/31"))
+    assert _resolve(store, shopify)["adopted_from_shopify"] is True
+    assert shopify.queries[0] == "poll" and store.row["tracking_number"] == "EF123456789GB"
+    # Still being made in Shopify: refused, nothing changed.
+    store = _fake_database(monkeypatch, _journal("UNKNOWN", shopify_result_gid=RESULT))
+    error = _http_error(lambda: _resolve(store, FakeShopify([], result=_poll("PENDING_PURCHASE"))))
+    assert error.status_code == 409 and store.row["status"] == "UNKNOWN" and not store.moves
+
+
+def test_not_bought_only_when_shopify_shows_no_live_label(monkeypatch):
+    store = _fake_database(monkeypatch, _journal("UNKNOWN"))
+    # A voided label and an unrelated card's label do not count.
+    shopify = FakeShopify([_fulfilment(9, [LINE_A], display="LABEL_VOIDED"), _fulfilment(8, [LINE_B])])
+    assert _resolve(store, shopify) == {"state": "FAILED", "adopted_from_shopify": False}
+    assert any("FOUNDER_CONFIRMED_NOT_BOUGHT" in sql and "status='UNKNOWN'" in sql for sql in store.executed)
+
+
+@pytest.mark.parametrize("fulfilments", [
+    [_fulfilment(9, [LINE_A, LINE_B])],                                  # a label that also covers another card
+    [_fulfilment(9, [LINE_A], created="2026-12-01T10:00:00Z")],          # an older live label on this card
+    [_fulfilment(9, [LINE_A]), _fulfilment(8, [LINE_A])],                # two live labels
+])
+def test_not_bought_is_refused_when_shopify_shows_a_label_it_cannot_match(monkeypatch, fulfilments):
+    store = _fake_database(monkeypatch, _journal("UNKNOWN"))
+    error = _http_error(lambda: _resolve(store, FakeShopify(fulfilments)))
+    assert error.status_code == 409 and store.row["status"] == "UNKNOWN" and not store.executed
+
+
+def test_not_bought_is_refused_when_shopify_cannot_be_read(monkeypatch):
+    store = _fake_database(monkeypatch, _journal("UNKNOWN"))
+    error = _http_error(lambda: _resolve(store, FakeShopify(down=True)))
+    assert error.status_code == 503 and store.row["status"] == "UNKNOWN" and not store.executed
+
+
+def test_a_cancelled_fulfilment_whose_label_is_not_voided_still_counts_as_bought():
+    cancelled = {**_fulfilment(9, [LINE_A], display="CANCELED"), "status": "CANCELLED"}
+    order = {"fulfillments": [cancelled]}
+    decision, found = labels.not_bought_decision(None, order, {LINE_A}, since=RESERVED_AT)
+    assert decision == "ADOPT" and found["cancelled"] is True and found["voided"] is False
+    assert labels.label_from_fulfilments(order, {LINE_A}, since=RESERVED_AT)["label_gid"].endswith("/9")
+
+
+def _void(store, shopify, **request):
+    payload = labels.VoidRequest(reason="Seller printed the wrong size", **request)
+    return asyncio.run(labels.void_label(object(), uuid4(), "req", store.row["id"], payload, client=shopify))
+
+
+def test_void_counts_only_when_shopify_shows_the_label_itself_voided(monkeypatch):
+    bought = _journal("PURCHASED", shopify_label_gid="gid://shopify/ShippingLabel/9", charged_minor=345)
+    store = _fake_database(monkeypatch, bought)
+    cancelled = {**_fulfilment(9, [LINE_A], display="CANCELED"), "status": "CANCELLED"}
+    error = _http_error(lambda: _void(store, FakeShopify([cancelled])))
+    assert error.status_code == 409 and "not voided" in error.detail
+    assert not store.executed, "a cancelled fulfilment must not reverse the cost or unlock a new label"
+    error = _http_error(lambda: _void(store, FakeShopify([_fulfilment(9, [LINE_A])])))
+    assert error.status_code == 409 and not store.executed
+    assert _void(store, FakeShopify([_fulfilment(9, [LINE_A], display="LABEL_VOIDED")])) == {
+        "state": "VOIDED", "reversed_minor": 345, "confirmed_by": "SHOPIFY"}
+    assert any("status='VOIDED'" in sql for sql in store.executed)
+    assert any("shipping_label_cost_entries" in sql for sql in store.executed)
+
+
+def test_a_label_shopify_does_not_list_cannot_be_voided_on_the_founders_word(monkeypatch):
+    store = _fake_database(monkeypatch, _journal("PURCHASED", shopify_label_gid="gid://shopify/ShippingLabel/9"))
+    error = _http_error(lambda: _void(store, FakeShopify([]), confirm_not_in_shopify=True))
+    assert error.status_code == 409 and not store.executed
+    # A label the founder marked bought by hand has no Shopify id to check: their word is recorded.
+    store = _fake_database(monkeypatch, _journal("PURCHASED"))
+    assert _http_error(lambda: _void(store, FakeShopify([]))).status_code == 409
+    assert _void(store, FakeShopify([]), confirm_not_in_shopify=True)["confirmed_by"] == "FOUNDER"
+
+
+def test_shopifys_purchase_id_is_kept_whatever_state_the_row_is_in(monkeypatch):
+    for status in ("UNKNOWN", "FAILED"):
+        store = _fake_database(monkeypatch, _journal(status))
+        row = asyncio.run(labels._keep_result_gid(object(), uuid4(), True, "req", store.row["id"], RESULT))
+        assert row["shopify_result_gid"] == RESULT and row["status"] == status
+        sql = next(s for s in store.executed if "shopify_result_gid=coalesce" in s)
+        assert sql.split("where", 1)[1].split("returning", 1)[0].strip() == "id=$1", "stored in any state"
+        assert store.alerts == ([] if status == "UNKNOWN" else ["LABEL_UNKNOWN"])
+    # An UNKNOWN row holding the id is then resolved by polling it, not by matching fulfilments.
+    store = _fake_database(monkeypatch, _journal("UNKNOWN", shopify_result_gid=RESULT))
+    shopify = FakeShopify([], result=_poll("PURCHASED", "gid://shopify/ShippingLabel/31"))
+    after = asyncio.run(labels._advance(object(), uuid4(), True, "req", dict(store.row), shopify))
+    assert after["status"] == "PURCHASED" and shopify.queries == ["poll"]
+
+
+def test_a_stuck_reserved_row_after_a_restart_is_resolved_by_reading_shopify_never_by_buying(monkeypatch):
+    stuck = _journal("RESERVED", reserved_at=datetime.now(timezone.utc) - timedelta(minutes=5))
+    store = _fake_database(monkeypatch, stuck)
+    # Shopify did buy it before the restart: the label on the order is adopted.
+    created = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
+    shopify = FakeShopify([_fulfilment(9, [LINE_A], created=created)])
+    after = asyncio.run(labels._advance(object(), uuid4(), True, "req", dict(store.row), shopify))
+    assert store.moves == ["UNKNOWN", "PURCHASED"] and after["shopify_label_gid"].endswith("/9")
+    assert store.alerts == ["LABEL_UNKNOWN"]
+    # Shopify shows nothing: it stays unclear (locked) and the founder is told. Nothing is bought.
+    store = _fake_database(monkeypatch, stuck)
+    after = asyncio.run(labels._advance(object(), uuid4(), True, "req", dict(store.row), FakeShopify([])))
+    assert after["status"] == "UNKNOWN" and labels.label_view(after)["can_get"] is False
+    # A fresh reservation (a purchase still in flight) is left alone.
+    store = _fake_database(monkeypatch, _journal("RESERVED", reserved_at=datetime.now(timezone.utc)))
+    shopify = FakeShopify([])
+    assert asyncio.run(labels._advance(object(), uuid4(), True, "req", dict(store.row), shopify))["status"] == "RESERVED"
+    assert shopify.queries == []
+
+
+def _route_request():
+    return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=object())),
+                           state=SimpleNamespace(request_id="req"))
+
+
+ADDRESS = labels.PostingAddress(first_name="Sam", last_name="Seller", address1="1 Seller Road", city="Leeds",
+                                postcode="LS1 1AA")
+
+
+def test_posting_address_routes_are_behind_the_master_switch(monkeypatch):
+    store = _fake_database(monkeypatch, _journal("RESERVED"))
+    user = SimpleNamespace(user_id=uuid4())
+    for call in (lambda: labels.get_posting_address(_route_request(), user),
+                 lambda: labels.save_posting_address(ADDRESS, _route_request(), user)):
+        error = _http_error(lambda: asyncio.run(call()))
+        assert error.status_code == 409 and error.detail["code"] == "LABELS_OFF"
+    assert not store.executed
+
+
+def test_posting_address_routes_answer_cleanly_before_the_migration_exists(monkeypatch):
+    _configured(monkeypatch)
+    _fake_database(monkeypatch, _journal("RESERVED"), missing_tables=True)
+    user = SimpleNamespace(user_id=uuid4())
+    for call in (lambda: labels.get_posting_address(_route_request(), user),
+                 lambda: labels.save_posting_address(ADDRESS, _route_request(), user)):
+        error = _http_error(lambda: asyncio.run(call()))
+        assert error.status_code == 503 and error.detail["code"] == "LABELS_NOT_INSTALLED"
+
+
+def test_with_no_document_hosts_set_the_label_document_is_never_fetched(monkeypatch, caplog):
+    _configured(monkeypatch)
+    bought = _journal("PURCHASED", shopify_label_gid="gid://shopify/ShippingLabel/9")
+    store = _fake_database(monkeypatch, bought)
+
+    async def parcel(connection, access, order_item_id):
+        return {"latest": dict(store.row), "problem": None}
+
+    fetched: list[str] = []
+
+    async def fetch(link):
+        fetched.append(link)
+        return b"%PDF", "application/pdf"
+
+    monkeypatch.setattr(labels, "_load_parcel", parcel)
+    monkeypatch.setattr(labels, "fetch_document", fetch)
+    shopify = FakeShopify(documents=[{"documentType": "LABEL", "format": "PDF",
+                                      "url": "https://labels.shopifycdn.example/BUYER-NAME.pdf"}])
+    with caplog.at_level("WARNING"):
+        error = _http_error(lambda: asyncio.run(labels.label_document(object(), uuid4(), "req", uuid4(),
+                                                                      client=shopify)))
+    assert error.status_code == 503 and error.detail["code"] == "LABEL_HOSTS_NOT_SET" and not fetched
+    assert "labels.shopifycdn.example" in caplog.text and "BUYER-NAME" not in caplog.text
+    monkeypatch.setenv("TCG_SHOPIFY_LABEL_DOCUMENT_HOSTS", "shopifycdn.example")
+    response = asyncio.run(labels.label_document(object(), uuid4(), "req", uuid4(), client=shopify))
+    assert response.body == b"%PDF" and len(fetched) == 1
+
+
+def test_package_type_is_a_documented_assumption():
+    assert labels.PACKAGE_TYPE == "ENVELOPE"
+    source = (ROOT / "backend/app/shipping_labels.py").read_text(encoding="utf-8")
+    assert "package_type=PACKAGE_TYPE" in source

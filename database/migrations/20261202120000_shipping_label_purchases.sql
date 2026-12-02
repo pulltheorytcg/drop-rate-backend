@@ -133,8 +133,9 @@ create table tcg.shipping_label_purchases (
         check (required_service in ('ROYAL_MAIL_TRACKED','ROYAL_MAIL_SPECIAL_DELIVERY')),
     carrier_code text not null check (carrier_code ~ '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'),
     service_code text not null check (service_code ~ '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'),
-    -- The most Drop Rate accepts for this service; counted against the daily
-    -- spend cap until the real charge is recorded.
+    -- The configured ESTIMATE for this service (Shopify gives no price before
+    -- purchase, so it is not a limit): counted against the daily spend cap
+    -- until the real charge is recorded; a recorded charge above it alerts.
     price_ceiling_minor bigint not null check (price_ceiling_minor > 0),
     shopify_result_gid text
         check (shopify_result_gid is null
