@@ -89,8 +89,10 @@ listings keep the old text until the re-sync below is run.
   call that fails with a retryable error (HTTP 429 throttle, 5xx, timeout, as
   `ShopifyApiError.retryable` reports) is retried up to `--max-retries` times
   (default 3; waits 5, 10, 20 s for 429 and 2, 4, 8 s otherwise, capped at
-  30 s). Shopify GraphQL "THROTTLED" errors returned with HTTP 200 are not
-  marked retryable by `shopify_client.py`, so they count as errors.
+  30 s). A Shopify GraphQL "THROTTLED" error returned with HTTP 200 is
+  retried the same way; the wait is (requested cost − currently available) ÷
+  restore rate from Shopify's `throttleStatus`, kept between 1 s and 30 s
+  (5, 10, 20 s if Shopify gives no figures). Other GraphQL errors are not retried.
   A product whose calls still fail is one ERROR; three products in a row with
   errors stop the run;
 - listings already showing the new text are left alone, so running it twice is safe.
