@@ -476,11 +476,24 @@ async def main():  # noqa: C901, PLR0915 - one linear journey
         assert voided == {"state": "VOIDED", "reversed_minor": 345, "confirmed_by": "SHOPIFY"}
         assert (await labels.void_label(pool, admin, "req-void", row["id"], void, client=shopify))["state"] == "ALREADY_VOIDED"
         assert tuple(await db.fetchrow(entries, row["id"])) == (0, 2)
+        # The posting job recorded the card as posted from the first label. Voiding that label
+        # must not leave the seller stuck: the card still needs a label.
+        await db.execute(
+            "insert into tcg.order_item_fulfilments(order_item_id,owner_id,who_posted,tracking_number,tracking_source,"
+            "posted_at,created_by_user_id) values($1,$2,'SELF','AB123456789GB','SHOPIFY',now(),$3)",
+            item_a, seller_a, admin)
         # After a void the seller can get a fresh label: a new attempt, one new purchase.
         assert (await get(user_a, item_a))["state"] == "PRINT"
         assert len(shopify.purchases) == 2
         assert await db.fetchval(
             "select max(attempt_no) from tcg.shipping_label_purchases where order_id=$1", row["order_id"]) == 2
+
+        # A card posted with any other tracking number is simply posted: no label.
+        (posted,), _ = await sale([seller_a])
+        await db.execute(
+            "insert into tcg.order_item_fulfilments(order_item_id,owner_id,who_posted,posted_at,created_by_user_id) "
+            "values($1,$2,'SELF',now(),$3)", posted, seller_a, user_a)
+        await refused(user_a, posted, "ALREADY_POSTED")
 
         # --- Timeout: UNKNOWN, a retry does not buy, resolved by reading Shopify ----
         (unclear,), unclear_reference = await sale([seller_a])

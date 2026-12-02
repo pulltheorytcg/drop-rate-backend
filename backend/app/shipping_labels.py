@@ -599,10 +599,11 @@ PARCEL_SQL = """
 select oi.id as order_item_id, oi.net_sale_minor, i.status as physical_status,
        p.product_type, i.grading_company, i.grade,
        sol.shopify_order_id, sol.shopify_line_item_id,
-       exists(select 1 from tcg.order_item_fulfilments f where f.order_item_id=oi.id) as already_posted
+       f.order_item_id is not null as already_posted, f.tracking_number as posted_tracking
 from tcg.order_items oi
 join tcg.inventory_items i on i.id=oi.inventory_id and i.owner_id=oi.owner_id
 join tcg.catalogue_products p on p.id=i.catalogue_id
+left join tcg.order_item_fulfilments f on f.order_item_id=oi.id
 left join tcg.shopify_order_item_links sol on sol.order_item_id=oi.id and sol.owner_id=oi.owner_id
 where oi.order_id=$1 and oi.owner_id=$2
   and coalesce(i.source_record->'quick_sell'->>'who_posts','SELF')=$3
@@ -619,6 +620,17 @@ select {LABEL_COLUMNS} from tcg.shipping_label_purchases
 where order_id=$1 and owner_id=$2 and who_posts=$3
 order by attempt_no desc limit 1
 """
+
+
+def _posted_by_voided_label(item: Mapping[str, Any], latest: Mapping[str, Any] | None) -> bool:
+    """True when the only "posted" record is the one a since-voided label created.
+
+    Buying a label makes Shopify's fulfilment, which the posting job records as
+    posted. If that label is then voided, the card still needs a label.
+    """
+
+    return bool(latest is not None and latest["status"] == "VOIDED" and latest["tracking_number"]
+                and item["posted_tracking"] == latest["tracking_number"])
 
 
 def _is_admin(access: Mapping[str, Any]) -> bool:
@@ -661,7 +673,7 @@ async def _load_parcel(connection: asyncpg.Connection, access: Mapping[str, Any]
     elif any(not item["shopify_order_id"] or not item["shopify_line_item_id"]
              or str(item["shopify_order_id"]) != str(line["source_reference"]) for item in items):
         parcel["problem"] = "ORDER_NOT_LINKED"
-    elif any(item["already_posted"] for item in items):
+    elif any(item["already_posted"] and not _posted_by_voided_label(item, latest) for item in items):
         parcel["problem"] = "ALREADY_POSTED"
     if parcel["problem"]:
         return parcel
