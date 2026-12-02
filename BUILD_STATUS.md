@@ -1,3 +1,10 @@
+## 2 December 2026 — Plan 22 clean-up: Cloudflare code removed (app has been Supabase Storage only since 1 Dec 16:30 UTC)
+
+- **Verified (1 Dec):** all 97,820 R2 objects (6.62 GB) are in Supabase Storage `drop-rate-private`, byte for byte, with no R2 writes after the switch. Pictures load through Supabase signed links on the owner's phone. Live Check has a read-only login for `private-media/` only (migration `20261201182902`).
+- **Removed in this PR:** Cloudflare D1 schemas (`database/cloudflare_d1/`), Workers (`cloudflare/`), wrangler and D1 tools (`tools/d1_*`, `tools/artwork_shadow_worker_deploy.py`, `tools/cloudflare_full_exit_preflight.py`), the GitHub-OIDC `/api/v1/internal/d1-shadow/*` export routes, the inactive D1 finance, authorisation and OIDC shadow modules, the Cloudflare exit scripts, the plan 22 copy tool, 18 `d1-*`/Worker workflows (all already disabled on GitHub) and the Cloudflare/D1 docs. No migration, no data change; nothing live used these.
+- **Kept:** `r2_*` module names and `TCG_R2_*` flags are legacy labels for the Supabase store. `tools/history-archive-verify/` (PGlite for CI) is unrelated and kept.
+- **Owner to do:** cancel Cloudflare; remove the old `TCG_OBJECT_STORE_ENDPOINT/REGION/ACCESS_KEY_ID/SECRET_ACCESS_KEY` Railway variables and the Cloudflare GitHub secrets. Runbook: [docs/ops/PLAN22_SUPABASE_STORAGE_MOVE.md](docs/ops/PLAN22_SUPABASE_STORAGE_MOVE.md).
+
 ## 1 December 2026 — Browse and owned SQL price only the page they return (branch, not merged)
 
 - **Problem:** the live catalogue parity baselines took browse 36.8 s and owned 29.6 s at 20:03 UTC (12 s and 9 s on 29 Nov) against a 60 s case budget; the same SQL is the customer fallback under the 12 s request deadline.
