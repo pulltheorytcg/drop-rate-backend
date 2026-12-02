@@ -42,6 +42,29 @@ def _bounded_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
     return value
 
 
+RECOGNITION_IMAGE_DETAILS = ("high", "auto", "low")
+# Values the OpenAI Responses API documents for reasoning.effort. Whether the
+# configured model takes the parameter at all is checked where the request is
+# built (recognition_vision.model_accepts_reasoning_effort).
+RECOGNITION_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
+
+
+def _choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
+    value = os.getenv(name, "").strip().casefold() or default
+    if value not in allowed:
+        raise RuntimeError(f"{name} must be one of: {', '.join(allowed)}")
+    return value
+
+
+def _optional_choice(name: str, allowed: tuple[str, ...]) -> str | None:
+    value = os.getenv(name, "").strip().casefold()
+    if not value:
+        return None
+    if value not in allowed:
+        raise RuntimeError(f"{name} must be empty or one of: {', '.join(allowed)}")
+    return value
+
+
 _SHOPIFY_DOMAIN_RE = re.compile(r"^[a-z0-9][a-z0-9-]*\.myshopify\.com$", re.IGNORECASE)
 _SHOPIFY_API_VERSION_RE = re.compile(r"^\d{4}-(?:01|04|07|10)$")
 
@@ -243,6 +266,18 @@ class Settings:
     recognition_min_margin_bps: int = 1000
     recognition_high_value_review_minor: int = 50_000
     recognition_max_image_bytes: int = 8_000_000
+    # Scan-speed settings (task 17c). Each default is exactly the behaviour
+    # before the setting existed; docs/RECOGNITION_SCAN_SPEED.md lists them.
+    recognition_image_detail: str = "high"
+    recognition_max_output_tokens: int = 3000
+    recognition_reasoning_effort: str | None = None
+    recognition_fast_model: str | None = None
+    recognition_fast_model_timeout_seconds: int = 20
+    recognition_client_concurrency: int = 2
+    recognition_per_user_max_in_flight: int = 4
+    recognition_db_connections_per_scan: int = 2
+    recognition_reference_downloads_per_scan: int = 24
+    recognition_quick_match_enabled: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -496,6 +531,52 @@ class Settings:
                 8_000_000,
                 minimum=100_000,
                 maximum=20_000_000,
+            ),
+            recognition_image_detail=_choice(
+                "TCG_RECOGNITION_IMAGE_DETAIL", "high", RECOGNITION_IMAGE_DETAILS,
+            ),
+            recognition_max_output_tokens=_bounded_int(
+                "TCG_RECOGNITION_MAX_OUTPUT_TOKENS",
+                3000,
+                minimum=800,
+                maximum=16_000,
+            ),
+            recognition_reasoning_effort=_optional_choice(
+                "TCG_RECOGNITION_REASONING_EFFORT", RECOGNITION_REASONING_EFFORTS,
+            ),
+            recognition_fast_model=_optional("TCG_RECOGNITION_FAST_MODEL"),
+            recognition_fast_model_timeout_seconds=_bounded_int(
+                "TCG_RECOGNITION_FAST_MODEL_TIMEOUT_SECONDS",
+                20,
+                minimum=5,
+                maximum=45,
+            ),
+            recognition_client_concurrency=_bounded_int(
+                "TCG_RECOGNITION_CLIENT_CONCURRENCY",
+                2,
+                minimum=1,
+                maximum=6,
+            ),
+            recognition_per_user_max_in_flight=_bounded_int(
+                "TCG_RECOGNITION_PER_USER_MAX_IN_FLIGHT",
+                4,
+                minimum=1,
+                maximum=12,
+            ),
+            recognition_db_connections_per_scan=_bounded_int(
+                "TCG_RECOGNITION_DB_CONNECTIONS_PER_SCAN",
+                2,
+                minimum=1,
+                maximum=5,
+            ),
+            recognition_reference_downloads_per_scan=_bounded_int(
+                "TCG_RECOGNITION_REFERENCE_DOWNLOADS_PER_SCAN",
+                24,
+                minimum=0,
+                maximum=48,
+            ),
+            recognition_quick_match_enabled=_boolean(
+                "TCG_RECOGNITION_QUICK_MATCH_ENABLED", True
             ),
         )
 

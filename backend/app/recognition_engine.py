@@ -9,7 +9,7 @@ from .cardtrader_client import CardTraderApiError, CardTraderClient
 from .cardtrader_recognition import discover_one_piece_cardtrader_candidates
 from .language import clean_language
 from .punk_records_client import PunkRecordsClient, PunkRecordsError
-from .recognition_images import hash_similarity, reference_image_hashes
+from .recognition_images import hash_similarity, reference_download_label, reference_image_hashes
 from .recognition_vision import RecognitionObservation
 from .recognition_games import SYSTEM_BY_GAME, collector_key, exact_allowed
 from .tcgdex_client import TcgDexApiError, TcgDexClient
@@ -1389,6 +1389,9 @@ async def load_catalogue_candidates(
     return [dict(row) for row in rows]
 
 
+TCGDEX_VARIANT_CONCURRENCY = 3
+
+
 def _pokemon_variant_from_observation(observation: RecognitionObservation) -> list[str]:
     finish = _alias(observation.finish_text)
     if finish == "reverse holofoil":
@@ -1418,15 +1421,26 @@ async def discover_provider_evidence(
     ):
         client = tcgdex or TcgDexClient()
         seen: set[tuple[str, str]] = set()
-        for variant in _pokemon_variant_from_observation(observation):
-            try:
-                result = await client.resolve_card(
-                    language=observation.language,
-                    set_name=observation.set_name_guess,
-                    card_number=observation.card_number,
-                    variant=variant,
-                )
-            except TcgDexApiError as exc:
+        # Task 17c: the finishes are looked up together (bounded), then read
+        # back in the same order as before, so the evidence is identical.
+        lookup_slots = asyncio.Semaphore(TCGDEX_VARIANT_CONCURRENCY)
+
+        async def _resolve_variant(variant: str):
+            async with lookup_slots:
+                try:
+                    return await client.resolve_card(
+                        language=observation.language,
+                        set_name=observation.set_name_guess,
+                        card_number=observation.card_number,
+                        variant=variant,
+                    ), None
+                except TcgDexApiError as exc:
+                    return None, exc
+
+        variants = _pokemon_variant_from_observation(observation)
+        outcomes = await asyncio.gather(*(_resolve_variant(variant) for variant in variants))
+        for variant, (result, exc) in zip(variants, outcomes):
+            if exc is not None:
                 errors.append(
                     {
                         "provider": "TCGdex",
@@ -1547,6 +1561,11 @@ async def discover_provider_evidence(
     return {"items": items, "errors": errors}
 
 
+def _likeliest_first(items: list[dict[str, Any]], score_key: str) -> list[dict[str, Any]]:
+    """Order items by their current score, best first (stable for ties)."""
+    return sorted(items, key=lambda item: -float(item.get(score_key) or 0.0))
+
+
 async def attach_visual_evidence(
     source_hashes: tuple[int, ...],
     candidates: list[dict[str, Any]],
@@ -1578,13 +1597,19 @@ async def attach_visual_evidence(
             candidate["visual_similarity_source"] = None
             return
         async with semaphore:
-            reference = await reference_image_hashes(url)
+            with reference_download_label(f"catalogue:{candidate.get('catalogue_id')}"):
+                reference = await reference_image_hashes(url)
         candidate["visual_similarity"] = (
             hash_similarity(source_hashes, reference) if reference else None
         )
         candidate["visual_similarity_source"] = "remote_reference_image"
 
-    await asyncio.gather(*[one(candidate) for candidate in remote_candidates[:max_candidates]])
+    # The same candidates as before; the likeliest are downloaded first, so a
+    # scan's download budget (recognition_images.ReferenceDownloadBudget)
+    # skips the least likely ones, never the best.
+    await asyncio.gather(*[one(candidate) for candidate in _likeliest_first(
+        remote_candidates[:max_candidates], "retrieval_score",
+    )])
     for candidate in remote_candidates[max_candidates:]:
         candidate["visual_similarity"] = None
         candidate["visual_similarity_source"] = None
@@ -1645,7 +1670,8 @@ async def attach_provider_visual_evidence(
             item["visual_similarity_source"] = None
             return
         async with semaphore:
-            reference = await reference_image_hashes(url)
+            with reference_download_label(f"provider:{item.get('provider')}:{item.get('provider_id')}"):
+                reference = await reference_image_hashes(url)
         item["visual_similarity"] = (
             hash_similarity(source_hashes, reference) if reference else None
         )
@@ -1653,7 +1679,7 @@ async def attach_provider_visual_evidence(
             "remote_provider_image" if item["visual_similarity"] is not None else None
         )
 
-    await asyncio.gather(*[one(item) for item in selected])
+    await asyncio.gather(*[one(item) for item in _likeliest_first(selected, "identity_score")])
     for item in provider_evidence:
         if (
             id(item) not in selected_ids

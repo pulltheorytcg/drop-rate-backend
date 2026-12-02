@@ -285,6 +285,8 @@ function founderSharedScanner() {
       window.dropRateScanner = new window.DropRateScanner.Scanner({
         role: "founder", session: () => state.session,
         request: (path, options) => apiRequest(path, options, false),
+        // Task 17c: how many photos to read at once, and whether to show a quick match.
+        scanSettings: () => apiRequest("/api/v1/recognition/status", {}, false),
         refreshSession: token => authRequest("/token?grant_type=refresh_token", {
           method: "POST", body: JSON.stringify({refresh_token: token}),
         }),

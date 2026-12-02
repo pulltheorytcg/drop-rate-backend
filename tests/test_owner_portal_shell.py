@@ -18,7 +18,7 @@ def test_owner_portal_is_served_separately_from_founder_hq() -> None:
     assert '@app.get("/owner", include_in_schema=False)' in main
     assert 'STATIC_DIR / "owner.html"' in main
     assert '<script src="/assets/owner-portal.js?v=channel-fees-20261202" defer></script>' in html
-    assert '<script src="/assets/owner-recognition.js?v=one-refresh-20261129" defer></script>' in html
+    assert '<script src="/assets/owner-recognition.js?v=scan-speed-20261202" defer></script>' in html
 
     for founder_script in (
         "dashboard-shell.js",
@@ -292,7 +292,8 @@ def test_mobile_batch_scanner_is_camera_first_and_locally_gated() -> None:
     assert "MediaRecorder" not in js
     assert "RTCPeerConnection" not in js
     assert "getUserMedia" in js
-    assert "force_refresh: true" in js
+    # Task 17c: a capture never forces a second paid reading of the same photo.
+    assert "force_refresh: true" not in js
 
     assert ".owner-portal-page .owner-batch-sheet" in css
     assert ".owner-portal-page.owner-batch-camera-open" in css
@@ -320,8 +321,8 @@ def test_scanner_autocapture_rejects_texture_only_card_presence() -> None:
     assert "present: detected?.present === true" in legacy
     assert "batch.absenceFrames >= 3" in legacy
     assert "|| deviation >= 0.18" not in legacy
-    assert 'src="/assets/scanner-flow.js?v=scan-foundation-20261201"' in html
-    assert 'src="/assets/owner-recognition.js?v=one-refresh-20261129"' in html
+    assert 'src="/assets/scanner-flow.js?v=scan-speed-20261202"' in html
+    assert 'src="/assets/owner-recognition.js?v=scan-speed-20261202"' in html
 
 
 def test_mobile_batch_scanner_keeps_unresolved_cards_and_supports_search_correction() -> None:

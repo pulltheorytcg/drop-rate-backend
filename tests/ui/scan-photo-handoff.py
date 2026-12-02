@@ -64,7 +64,8 @@ def fixture_server():
                 if target.path == "/api/v1/recognition/resolve":
                     assert self.headers.get("Content-Type") == "application/json"
                     payload = json.loads(body)
-                    assert payload["force_refresh"] is True
+                    # Task 17c: a new photo never forces a second paid reading.
+                    assert "force_refresh" not in payload
                     prefix, encoded = payload["image_data_url"].split(",", 1)
                     assert prefix == "data:image/jpeg;base64"
                     state["captured"] = base64.b64decode(encoded, validate=True)

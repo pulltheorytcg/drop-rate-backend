@@ -151,7 +151,9 @@ def test_default_vision_transport_reuses_one_keepalive_client() -> None:
 
 def test_recognition_pipeline_persists_transport_and_usage_telemetry() -> None:
     source = RECOGNITION.read_text()
-    assert "vision.observe_with_telemetry(payload.image_data_url)" in source
+    # Task 17c: the call goes through observe_with_first_pass, which is
+    # exactly vision.observe_with_telemetry when no fast model is set.
+    assert "observe_with_first_pass(\n                payload.image_data_url, primary=vision, first_pass=first_pass_vision," in source
     assert 'timings_ms["vision_provider_http"]' in source
     assert '"vision_telemetry": vision_telemetry' in source
 
@@ -202,9 +204,12 @@ def test_transport_change_does_not_change_recognition_engine_version_or_gates() 
     vision = VISION.read_text()
 
     assert 'ENGINE_VERSION = "v1.11.0"' in recognition
-    assert '"detail": "high"' in vision
+    # Task 17c made detail/tokens/reasoning settings; the defaults are still
+    # high detail, 3000 tokens and no reasoning parameter (the request body
+    # itself is checked in test_vision_request_contract_remains_high_detail...).
+    assert 'DEFAULT_IMAGE_DETAIL = "high"' in vision
     assert OpenAIRecognitionVisionClient.max_output_tokens == 3000
-    assert '"reasoning"' not in vision
+    assert 'DEFAULT_MAX_OUTPUT_TOKENS = 3000' in vision
 
 
 def test_vision_repairs_provider_values_that_exceed_local_bounds() -> None:
