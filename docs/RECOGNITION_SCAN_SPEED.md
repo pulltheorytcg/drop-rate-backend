@@ -131,6 +131,10 @@ without `--call-provider` (it costs money) and always refuses when `CI`,
 `GITHUB_ACTIONS` or `RAILWAY_ENVIRONMENT` is set. `--replay answers.json` re-scores a
 recording with no network (what the tests do).
 
+The same measurement can run inside the live service on seller-confirmed scans,
+without copying photos or the key: see
+[RECOGNITION_VISION_BENCHMARK_ROUTE.md](RECOGNITION_VISION_BENCHMARK_ROUTE.md).
+
 ## Production steps left for the owner's session (in order, each needs the owner's yes)
 
 1. Merge and deploy this change (check no catalogue or price job is RUNNING first).
