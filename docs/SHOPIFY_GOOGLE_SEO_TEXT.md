@@ -139,6 +139,64 @@ Run from a workstation already logged in to the Railway CLI. Use the same
 4. **Check Google.** Merchant Center re-reads the feed within about a day.
    The "Update descriptions for Trading Cards" count should fall.
 
+### From the signed-in app (founder routes, no Railway SSH)
+
+The same job runs inside the API with the server's own Shopify credentials
+(`backend/app/shopify_one_off_jobs.py`). Platform admin only. Each step is a
+separate call and still needs **the owner's separate yes**. Nothing runs on
+its own or on a schedule. A call stops starting new products after about 45 s
+and says what it did not reach, so call again rather than waiting.
+
+1. **Set up the console helper.**
+
+   Open the signed-in Drop Rate app as the founder, open the browser's developer console, and paste this
+   once (it uses the app's own sign-in; nothing else is needed and no key is copied anywhere):
+
+   ```js
+   const call = (path, body) => fetch(path, {
+     method: body ? "POST" : "GET",
+     headers: {"Content-Type": "application/json",
+               Authorization: `Bearer ${window.PullTheoryHubSession.read().access_token}`},
+     body: body && JSON.stringify(body),
+   }).then(async r => ({status: r.status, body: await r.json()}));
+   ```
+
+2. **Dry run (owner's yes).** Reads only:
+
+   ```js
+   await call("/api/v1/shopify/seo-resync/report?limit=50")
+   ```
+
+   `would_change` lists each product's `before` and `after` SEO title and
+   description; `product_ids_to_apply` lists them; `problems` lists `SKIPPED`
+   rows with a reason. If `resume_after` is set, more products are left to
+   check: call again with `&after=<resume_after>` until it is `null`.
+
+3. **One listing first (canary, owner's yes).** Apply to one product id from
+   the report:
+
+   ```js
+   await call("/api/v1/shopify/seo-resync/apply",
+     {confirm: "RESYNC_SEO_TEXT", product_ids: ["gid://shopify/Product/..."]})
+   ```
+
+   Expect `products[0].status` `UPDATED` with what was written (`after`) and
+   `audit_recorded: true`. `stopped: "READ_BACK_MISMATCH"` means Shopify
+   stored different text: stop and investigate. Check Merchant Center as in
+   step 2 above.
+
+4. **The rest (owner's yes).** Same call with up to 50 ids from the report at
+   a time. If `remaining_product_ids` is not empty (time budget), send those
+   again. Repeat report → apply until the report shows only `UNCHANGED`. A
+   second apply to the same products changes nothing.
+
+Refused without changing anything: anyone not a platform admin (403), a
+missing or different confirmation word, more than 50 ids, or any id that is
+not a published Drop Rate listing (422). Each product written gets one
+`tcg.marketplace_audit_events` row per linked inventory item
+(`SHOPIFY_SEO_TEXT_RESYNCED`, or `SHOPIFY_SEO_TEXT_RESYNC_UNVERIFIED` when the
+read-back did not match or did not finish), recorded as the founder.
+
 `--product gid://shopify/Product/<id>` limits a run to one product.
 
 Undo: there is no automatic undo. The old text came from the previous code,
