@@ -10,6 +10,10 @@ from .ebay_sell_client import EbaySellClient
 from .settings import Settings
 
 
+USABLE_STATUSES = frozenset({"CONNECTED", "READY"})
+SETUP_STATUSES = USABLE_STATUSES | {"ACTION_REQUIRED"}
+
+
 @dataclass(frozen=True, slots=True)
 class EbayEffectiveSellerConfig:
     refresh_token: str | None
@@ -101,13 +105,19 @@ async def load_effective_seller_config(
     settings: Settings,
     *,
     owner_id: UUID | None = None,
+    allow_action_required: bool = False,
 ) -> EbayEffectiveSellerConfig:
     # Store authorization is independent of the inventory's beneficial owner.
     # An explicit binding preserves legacy deployments and avoids guessing between accounts.
     shared_owner = getattr(settings, "ebay_shared_store_owner_id", None)
     connection_owner = UUID(shared_owner) if shared_owner else owner_id
     row = await _load_connection_row(pool, owner_id=connection_owner)
-    if shared_owner and (not row or row["status"] not in {"CONNECTED", "READY"}):
+    # ``allow_action_required`` is for the seller setup screens only: they are
+    # how an ACTION_REQUIRED connection gets repaired, so they must be able to
+    # read it. Anything that lists, ends, reprices or reconciles a listing, or
+    # handles an order, keeps the default and still needs CONNECTED or READY.
+    usable = SETUP_STATUSES if allow_action_required else USABLE_STATUSES
+    if shared_owner and (not row or row["status"] not in usable):
         raise RuntimeError("Drop Rate's shared eBay store is not connected")
 
     refresh_token = None if shared_owner else settings.ebay_user_refresh_token
@@ -180,8 +190,10 @@ async def seller_client(
     settings: Settings,
     *,
     owner_id: UUID | None = None,
+    allow_action_required: bool = False,
 ) -> tuple[EbaySellClient, EbayEffectiveSellerConfig]:
     effective = await load_effective_seller_config(
-        pool, settings, owner_id=owner_id
+        pool, settings, owner_id=owner_id,
+        allow_action_required=allow_action_required,
     )
     return client_from_effective_config(settings, effective), effective

@@ -65,7 +65,12 @@ class FakeClient:
         return copy.deepcopy(row)
 
 
+async def reserved():
+    """Stands for a successful charge on the shared daily eBay ledger."""
+
+
 def service(client=None, **kwargs):
+    kwargs.setdefault("ledger", reserved)
     return context.BookListingContextService(client or FakeClient(), utcnow=lambda: NOW, **kwargs)
 
 
@@ -485,7 +490,7 @@ async def test_actual_provider_timeout_still_stops_following_requests():
 @pytest.mark.asyncio
 async def test_daily_budget_resets_only_on_a_new_utc_day():
     wall = [NOW]
-    svc = context.BookListingContextService(FakeClient(), daily_call_limit=1, utcnow=lambda: wall[0])
+    svc = context.BookListingContextService(FakeClient(), daily_call_limit=1, utcnow=lambda: wall[0], ledger=reserved)
     await svc.reserve_call()
     with pytest.raises(context.ContextUnavailable):
         await svc.reserve_call()
@@ -509,7 +514,7 @@ async def test_earliest_listing_end_caps_response_expiry_and_monotonic_cache():
     wall, mono = [NOW], [100.0]
     ends = (NOW + timedelta(seconds=25)).isoformat()
     client = FakeClient(details=[{**detail(), "itemEndDate": ends}])
-    svc = context.BookListingContextService(client, utcnow=lambda: wall[0], monotonic=lambda: mono[0])
+    svc = context.BookListingContextService(client, utcnow=lambda: wall[0], monotonic=lambda: mono[0], ledger=reserved)
     target = context.edition_target(ROW)
     result = await svc.get(target)
     assert result["expires_at"] == ends
@@ -531,7 +536,7 @@ async def test_item_that_ends_during_other_detail_reads_is_not_returned():
                 wall[0] += timedelta(seconds=30)
             return result
     rows = [{**detail(1), "itemEndDate": (NOW + timedelta(seconds=20)).isoformat()}, detail(2)]
-    svc = context.BookListingContextService(AdvancingClient(details=rows), utcnow=lambda: wall[0])
+    svc = context.BookListingContextService(AdvancingClient(details=rows), utcnow=lambda: wall[0], ledger=reserved)
     result = await svc.get(context.edition_target(ROW))
     assert result["item_count"] == 1
     assert result["items"][0]["item_id"] == detail(2)["itemId"]
@@ -585,7 +590,7 @@ async def test_three_targets_admission_timeout_does_not_back_off_healthy_provide
                 "product": {"gtins": [target.isbn]}} for i, target in enumerate(targets, start=1)]
     client = GatedClient(details=details)
     wall, mono = [NOW], [100.0]
-    svc = context.BookListingContextService(client, utcnow=lambda: wall[0], monotonic=lambda: mono[0])
+    svc = context.BookListingContextService(client, utcnow=lambda: wall[0], monotonic=lambda: mono[0], ledger=reserved)
     active = [asyncio.create_task(svc.get(target)) for target in targets[:2]]
     try:
         await asyncio.wait_for(both_started.wait(), timeout=1)

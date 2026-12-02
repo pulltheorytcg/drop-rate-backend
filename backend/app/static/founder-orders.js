@@ -141,6 +141,7 @@ function renderFounderOrders(items) {
       ));
     }
     if (item.who_posts === "DROP_RATE") sold.append(ordersLine("Drop Rate posts this card", "muted"));
+    if (item.channel === "EBAY") sold.append(ordersLine("Sold on eBay", "muted"));
     row.append(sold);
 
     row.append(ordersDeliveryCell(item));
@@ -163,6 +164,11 @@ function renderFounderOrders(items) {
     if (item.can_mark_posted) group.append(ordersActionButton("Mark posted", (b) => founderMarkPosted(item, b)));
     if (item.can_add_tracking) group.append(ordersActionButton("Add tracking", (b) => founderAddTracking(item, b)));
     if (item.can_mark_delivered) group.append(ordersActionButton("Mark delivered", (b) => founderMarkDelivered(item, b)));
+    // Sold on eBay: add / print / replace the postage label (order-labels.js).
+    if (window.DropRateOrderLabels) {
+      group.append(...window.DropRateOrderLabels.founderControls(item, loadFounderOrders,
+        (text, kind) => showMessage("founder-orders-message", text, kind)));
+    }
     actions.append(group);
     row.append(actions);
 
@@ -201,9 +207,11 @@ async function founderOrdersPost(path, body, button, done) {
   }
 }
 
-function askTracking(optional) {
+function askTracking(optional, item) {
   const value = window.prompt(optional
-    ? "Tracking number (leave blank to look it up from the Shopify label):"
+    ? (item?.channel === "EBAY"
+      ? "Tracking number (leave blank to use the number on the label you added):"
+      : "Tracking number (leave blank to look it up from the Shopify label):")
     : "Tracking number:");
   if (value === null) return null;
   const tracking = value.trim();
@@ -212,7 +220,7 @@ function askTracking(optional) {
 }
 
 function founderMarkPosted(item, button) {
-  const tracking = askTracking(true);
+  const tracking = askTracking(true, item);
   if (tracking === null) return;
   founderOrdersPost(`/api/v1/fulfilment/admin/${item.order_item_id}/posted`,
     tracking ? {tracking_number: tracking} : {}, button, `${item.inventory_code || "Card"} marked as posted.`);

@@ -1481,6 +1481,34 @@ function otherDeductions(item) {
     - Number(item.adjustment_minor || item.adjustments_minor || 0);
 }
 
+// Plain words for where a card sold and what came off the sale.
+function saleChannelName(source) {
+  return {EBAY: "eBay", SHOPIFY: "Shopify", MANUAL: "In person"}[String(source || "").toUpperCase()]
+    || safeText(source);
+}
+
+function saleFeeNotes(item) {
+  const channel = String(item.source || "").toUpperCase();
+  const marketplaceFee = Number(item.platform_fee_minor || 0);
+  const paymentFee = Number(item.payment_fee_minor || 0);
+  const notes = [];
+  if (marketplaceFee) {
+    notes.push(`${channel === "EBAY" ? "eBay fee" : "Marketplace fee"} ${formatMoney(marketplaceFee)}`);
+  } else if (channel === "EBAY") {
+    notes.push(item.fees_reconciled ? "eBay fee £0.00" : "eBay fee not confirmed yet");
+  }
+  if (paymentFee) {
+    notes.push(`Payment fee ${formatMoney(paymentFee)}`);
+  } else if (channel === "SHOPIFY" && !item.fees_reconciled) {
+    notes.push("Payment fee not confirmed yet");
+  }
+  const refunds = Number(item.refund_minor || 0) + Number(item.shipping_refund_minor || 0);
+  if (refunds) notes.push(`Refunded ${formatMoney(refunds)}`);
+  const postageCost = Number(item.shipping_cost_minor || 0) + Number(item.fulfilment_material_cost_minor || 0);
+  if (postageCost) notes.push(`Postage and packing ${formatMoney(postageCost)}`);
+  return notes;
+}
+
 function renderSales(items) {
   const body = byId("owner-sales-body");
   body.replaceChildren();
@@ -1496,18 +1524,30 @@ function renderSales(items) {
     const values = [
       formatDate(item.sold_at),
       `${safeText(item.name)}${cardNumber}${variant}`,
-      `${safeText(item.source)} · ${safeText(item.order_number)}`,
+      `Sold on ${saleChannelName(item.source)} · ${safeText(item.order_number)}`,
       formatMoney(item.net_sale_minor),
       formatMoney(item.commission_minor),
       formatMoney(otherDeductions(item)),
       formatMoney(item.owner_proceeds_minor),
       item.financials_complete ? "Complete" : "Reconciling",
     ];
-    for (const value of values) {
+    const postagePaid = Number(item.shipping_revenue_minor || 0);
+    const notes = {
+      3: postagePaid ? [`+ ${formatMoney(postagePaid)} postage paid by buyer`] : [],
+      5: saleFeeNotes(item),
+    };
+    values.forEach((value, index) => {
       const cell = document.createElement("td");
       cell.textContent = value;
+      for (const note of notes[index] || []) {
+        const small = document.createElement("small");
+        small.className = "muted";
+        small.style.display = "block";
+        small.textContent = note;
+        cell.append(small);
+      }
       row.append(cell);
-    }
+    });
     body.append(row);
   }
 }
