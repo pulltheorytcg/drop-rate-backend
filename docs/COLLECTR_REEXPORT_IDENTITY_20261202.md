@@ -102,7 +102,7 @@ from tcg.import_candidates where batch_id = '<latest committed batch id>';
    answer lists the copies still open; asking again on a cancelled import
    finishes them (a copy that moved on in the meantime is reported, never
    withdrawn). The status change is audited by the trigger in migration
-   `20261202200000_import_batch_cancel_audit.sql` (the app role cannot write
+   `20261202210000_import_batch_cancel_audit.sql` (the app role cannot write
    audit rows); until it is applied, cancelling answers 503 "not set up yet".
 6. **Imports screen.** Recent imports shows an unfinished import's age and two
    buttons: Finish import and Cancel import.
@@ -115,7 +115,7 @@ is the way out of a stale one.
 
 ## After merge (owner's yes for each)
 
-1. Apply migration `20261202200000_import_batch_cancel_audit.sql` (additive:
+1. Apply migration `20261202210000_import_batch_cancel_audit.sql` (additive:
    one trigger function and one trigger). Rollback lines are at its foot.
 2. Run the read-only check above if you want to know which of A–D applied.
 3. Preview the next Collectr export: slabs held as ungraded should read
