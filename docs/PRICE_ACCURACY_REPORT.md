@@ -7,15 +7,15 @@ Added 2 Dec 2026. The repository had no `price-check` skill or tool to extend, s
 ## Run it
 
 ```bash
-PYTHONPATH=backend python backend/scripts/price_accuracy_report.py
+PYTHONPATH=backend python backend/scripts/price_accuracy_report.py --out-dir /path/outside/the/repository
 ```
 
-It writes two files into `docs/` (change with `--out-dir`):
+It writes two files into the folder given by `--out-dir` (or the `PRICE_ACCURACY_OUT_DIR` setting). There is no default: choose a folder outside this repository, such as a private documents folder.
 
 - `PRICE_ACCURACY_<yyyymmdd>.md`: the report, with the worst examples and the hand-check sample.
 - `PRICE_ACCURACY_<yyyymmdd>.json`: the headline numbers only, no card.
 
-**Do not commit a report built from the live database.** The repository is public. `.gitignore` excludes `docs/PRICE_ACCURACY_2*`; the report says so at its top. The committed format example, [PRICE_ACCURACY_EXAMPLE.md](PRICE_ACCURACY_EXAMPLE.md) and [PRICE_ACCURACY_EXAMPLE.json](PRICE_ACCURACY_EXAMPLE.json), is built from made-up fixture cards.
+**Do not commit a report built from the live database.** The repository is public. Before it reads anything, the command refuses a folder inside a git work tree unless git ignores the report files there (and stops if git cannot answer). As a second line of defence `.gitignore` excludes `PRICE_ACCURACY_2*` in any folder and `price-accuracy-reports/`; the report also says so at its top. The committed format example, [PRICE_ACCURACY_EXAMPLE.md](PRICE_ACCURACY_EXAMPLE.md) and [PRICE_ACCURACY_EXAMPLE.json](PRICE_ACCURACY_EXAMPLE.json), is built from made-up fixture cards.
 
 ### What it needs
 
@@ -26,7 +26,7 @@ It writes two files into `docs/` (change with `--out-dir`):
 
 Python 3.12 or later with `requirements.txt` installed. No other secret, no provider, no network call apart from the database.
 
-Options: `--out-dir DIR`, `--seed N` (hand-check sample seed, default 20261202), `--batch-size N` (rows per read, default 2,000 cards and 5,000 storage guides, at most 5,000).
+Options: `--out-dir DIR` (required unless `PRICE_ACCURACY_OUT_DIR` is set), `--seed N` (hand-check sample seed, default 20261202), `--batch-size N` (rows per read, default 2,000 cards and 5,000 storage guides, at most 5,000).
 
 If the role cannot see the cards or the price tables, the command stops with `NothingVisible` and writes no file. It never reports hidden prices as "no prices".
 
@@ -44,9 +44,12 @@ Everything is counted per game (`system_code`) and language. Magic, Yu-Gi-Oh! an
 
 1. **Coverage.** Cards, priced (exact + guide), priced at £1 or more, and the three tiers exact / guide / none of [PRICING_RULES.md](PRICING_RULES.md) "Coverage tiers", from the coverage receipt.
 2. **Freshness.** Oldest and newest check, and expired prices under the app's rules: a guide is current for 7 days and until it expires (rule 4); a UK asking average for 3 days. "Identity changed" counts stored prices saved for a name, set, number or rarity the card no longer has; the app does not show them and nor does this report. Note: the coverage receipt counts a Pokémon quote as exact for 14 days, so a card can be "exact" in section 1 and "expired" in section 2.
-3. **Shared Cardmarket products.** A Cardmarket product id whose price is stored on more than one card. "Same figure" means two cards take the identical price field (the error case: a parallel, promo, 1st Edition or other-language card priced as its base card). Different fields of one product (Magic non-foil and foil) are counted apart. Worst examples list what the cards differ by.
+3. **Shared Cardmarket products.** A Cardmarket product id whose price is stored on more than one card, in three kinds, each listed apart with what the cards differ by:
+   - **Different printings** (the problem, the only kind in the headline and in "cards affected"): two cards take the very same price field and are not one printing in two languages. A parallel, promo, 1st Edition or alt art priced as its base card, or two rows of one language that nothing tells apart.
+   - **Languages only** (expected): the same figure on one printing (same number, finish and rarity) in several languages. The Cardmarket guide covers all languages by owner decision, so one figure fits every language row. A translated name or set name does not make it another printing.
+   - **Finish fields** (expected): each card reads its own field of the product (Magic non-foil `trend` and foil `trend-foil`). That is how Cardmarket prices finishes.
 4. **Set mismatch.** Cards whose number starts with one set code (`OP02-013`) while their set prints another (`[OP-01]`, or a set id such as `BT1`). Reprints are genuine, so this is a list to check. Cards whose number or set prints no code are "not checkable" (all Pokémon), never "no mismatch".
-5. **eBay against Cardmarket.** Cards with a current UK asking average and a current Cardmarket guide: share within ±25% and ±50%, the 20 largest disagreements, and how many the app's own check holds (more than double and more than £3 apart). The asking average is current under the app's full rule (three or more sellers, identity, matching evidence, number-group count, 3 days).
+5. **eBay against Cardmarket.** Cards with a current UK asking average and a current Cardmarket guide: share within ±25% and ±50%, the 20 largest disagreements, and how many the app's own check holds (more than double and more than £3 apart). The asking average is current under the app's full rule (three or more sellers, identity, matching evidence, number-group count, 3 days). Only English cards are like for like: a non-English card's eBay average is set against Cardmarket's all-language guide, so its line and rows are marked "no: all-language guide", counted apart in the headline, and left out of the headline ±25% and ±50% shares.
 6. **Highest prices to check.** The 20 highest current values per game. A card's current value is the asking average unless the app's check holds it, otherwise a current guide. The internal model and US prices are never a value.
 
 ## Hand-check sample
@@ -56,7 +59,7 @@ The report ends with up to 20 cards per game, 5 from each value band (under £3,
 Each row shows the stored value, its source and date. Fill in "Real Cardmarket price" and "Real eBay UK price" in pounds for the exact version in Near Mint (leave a cell empty, or write "none", when there is no such price). Then:
 
 ```bash
-PYTHONPATH=backend python backend/scripts/price_accuracy_report.py --score docs/PRICE_ACCURACY_<yyyymmdd>.md
+PYTHONPATH=backend python backend/scripts/price_accuracy_report.py --score /path/outside/the/repository/PRICE_ACCURACY_<yyyymmdd>.md
 ```
 
 This needs no database. It prints the share of checked rows whose stored value is within ±25% of the real price, overall, per game and per band. A row is judged against the real eBay UK price when that was filled in, otherwise against Cardmarket (the owner's order of evidence); both comparisons are also reported separately. Rows left empty are "not checked" and never count as right.
