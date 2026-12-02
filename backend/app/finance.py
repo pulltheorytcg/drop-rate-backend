@@ -308,6 +308,20 @@ def _settlement_amounts(
     }
 
 
+async def lock_owner_payout_balance(connection: asyncpg.Connection, owner_id: UUID) -> None:
+    """Serialise payout requests and approvals for one owner until the transaction ends.
+
+    These used ``select ... from tcg.owners ... for update``, which production
+    refuses: a row lock needs UPDATE privilege and tcg_api may only SELECT owners
+    (see tests/test_app_writes_match_grants.py). A transaction-scoped advisory
+    lock on the same key gives the same one-at-a-time balance check and is
+    released on commit or rollback. Every caller must use this key.
+    """
+
+    await connection.execute(
+        "select pg_advisory_xact_lock(hashtextextended($1,0))", f"owner-payout-balance:{owner_id}")
+
+
 async def _balance_components(connection: asyncpg.Connection, owner_id: UUID) -> dict:
     ledger = await connection.fetchrow(
         """
@@ -1978,7 +1992,7 @@ async def request_payout(
         request.app.state.db_pool, user.user_id, request.state.request_id
     ) as connection:
         owner = await _owner(connection)
-        await connection.fetchrow("select id from tcg.owners where id = $1 for update", owner["id"])
+        await lock_owner_payout_balance(connection, owner["id"])
         balances = await _balance_components(connection, owner["id"])
         available = balances["available_to_withdraw_minor"]
         if payload.amount_minor > available:

@@ -49,7 +49,6 @@ def test_a_fee_ebay_has_not_worked_out_yet_waits(changes):
 
 @pytest.mark.parametrize("changes", [
     {"orderPaymentStatus": "FULLY_REFUNDED"},
-    {"orderPaymentStatus": "PARTIALLY_REFUNDED"},
     {"orderPaymentStatus": "FAILED"},
     {"cancelStatus": {"cancelState": "CANCELED"}},
     {"cancelStatus": {"cancelState": "IN_PROGRESS"}},
@@ -62,6 +61,13 @@ def test_a_fee_ebay_has_not_worked_out_yet_waits(changes):
 def test_anything_unusual_is_left_for_a_person(changes):
     fee = read_order_fee(order(**changes))
     assert (fee.status, fee.amount_minor) == ("REVIEW", None)
+
+
+def test_a_part_refunded_order_still_gets_the_fee_ebay_reports():
+    # PR #1216 review: a part refund before the fee was recorded must not leave
+    # the fee unrecorded forever (the line could then never be released).
+    fee = read_order_fee(order(orderPaymentStatus="PARTIALLY_REFUNDED"))
+    assert fee.status == "KNOWN" and fee.amount_minor
 
 
 def test_non_object_responses_fail_closed():
