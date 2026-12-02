@@ -9,6 +9,9 @@ This change makes the slow parts tunable and measurable. **With every setting at
 its default, a scan sends the same vision request and reaches the same decision as
 before.** Nothing here can mark a match exact or select a card for the seller.
 
+To measure profiles on confirmed past scans in production (server's own key and
+stored photos), see [RECOGNITION_VISION_BENCHMARK_RUNBOOK.md](RECOGNITION_VISION_BENCHMARK_RUNBOOK.md).
+
 ## What changed
 
 | Area | Change | Files |
