@@ -1,0 +1,55 @@
+{
+ "chosen_at": "2026-12-02T18:36:23+00:00",
+ "split": "tuning",
+ "library": "v20261201",
+ "rule": "Most right answers with errors within 1 in 100 of the gate cards; ties: fewer errors, then the\n    stricter setting (higher accept and gap), then smaller answers, then more correct rejects.",
+ "thresholds": {
+  "accept": 0.88,
+  "gap": 0.06,
+  "reject": 0.7,
+  "sure": 0.941,
+  "reject_looks": 3,
+  "twin": 0.95
+ },
+ "tuning_summary": {
+  "appearances": 194,
+  "by_outcome": {
+   "not_sure": 70,
+   "quiet": 105,
+   "correct_reject": 5,
+   "right": 5,
+   "unscored": 9
+  },
+  "known": {
+   "not_sure": 47,
+   "right": 5,
+   "n": 52
+  },
+  "cannot_tell": {
+   "not_sure": 18,
+   "n": 18
+  },
+  "not_in_drop_rate": {
+   "not_sure": 5,
+   "correct_reject": 5,
+   "n": 10
+  },
+  "negative": {
+   "quiet": 105,
+   "n": 105
+  },
+  "gate_cards": 64,
+  "gate_right": 5,
+  "gate_wrong": 0,
+  "confident_appearances": 5,
+  "confident_errors": 0,
+  "match_precision": 1.0,
+  "looks_scored": 1000,
+  "top1": 0.325,
+  "top5": 0.518,
+  "finder_hit": 0.712,
+  "group_top1": 0.349,
+  "answer_size_mean": 1.1568627450980393,
+  "time_to_right_p50_ms": 1794.8812000686303
+ }
+}

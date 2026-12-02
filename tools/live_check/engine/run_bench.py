@@ -135,7 +135,10 @@ def load_cache(path: Path) -> dict[str, dict]:
     if path.exists():
         for line in path.read_text(encoding="utf-8").splitlines():
             if line.strip():
-                d = json.loads(line)
+                try:
+                    d = json.loads(line)
+                except json.JSONDecodeError:   # a line cut off when the run (or Google Drive) stopped
+                    continue
                 out[d["frame"]] = d
     return out
 
@@ -153,6 +156,7 @@ def analyse(root: Path, split: str, library: Path, model: Path, work: Path, thre
     if todo:
         rec = Recogniser(Library.load(library), OnnxEmbedder(model, threads))
         with open(path, "a", encoding="utf-8") as fh:
+            fh.write("\n")   # end any line a stopped run left half-written
             t0 = time.time()
             for n, rel in enumerate(todo, 1):
                 seen = rec.analyse(read_frame(root / rel))
@@ -273,10 +277,10 @@ def by_game(results) -> dict:
 # ------------------------------------------------------------------ sweep (tuning only)
 
 GRID = {
-    "twin": (0.95, 0.97, 0.98, 0.99),
-    "reject": (0.30, 0.40, 0.45, 0.50),
-    "accept": (0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80),
-    "gap": (0.0, 0.02, 0.04, 0.06, 0.08, 0.10),
+    "twin": (0.95, 0.97, 0.99),
+    "reject": (0.45, 0.55, 0.60, 0.65, 0.70),
+    "accept": (0.70, 0.75, 0.80, 0.84, 0.86, 0.88, 0.90, 0.92, 0.94),
+    "gap": (0.0, 0.02, 0.04, 0.06, 0.08, 0.10, 0.13, 0.16),
 }
 
 
