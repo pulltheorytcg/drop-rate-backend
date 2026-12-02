@@ -103,6 +103,9 @@ def test_seller_confirmation_counts_under_50_whatever_the_scanner_said(run, feed
     (_item(), {**RUN, "risk_flags": ["ART_TREATMENT_CONFLICT"]}, FEEDBACK, 150, "alternate art"),
     (_item(), {**RUN, "risk_flags": '["PROVIDER_PRINTING_AMBIGUITY"]'}, FEEDBACK, 150, "alternate art"),
     (_item(), {**RUN, "risk_flags": ["UNMAPPED_PROVIDER_CHALLENGER"]}, FEEDBACK, 150, "alternate art"),
+    # Plan 23 WP-S: two storage-catalogue printings share the collector number.
+    (_item(), {**RUN, "risk_flags": ["STORAGE_REFERENCE_CANDIDATE", "STORAGE_REFERENCE_AMBIGUOUS_PRINTING"]},
+     {**FEEDBACK, "outcome": "CORRECTED_BY_SEARCH"}, 150, "alternate art"),
     (_item(), RUN, {**FEEDBACK, "outcome": "REJECTED_ALL"}, 150, "confirm the exact version"),
     (_item(), RUN, {**FEEDBACK, "selected_catalogue_id": str(uuid4())}, 150, "confirm the exact version"),
     (_item(), RUN, None, 150, "confirm the exact version"),

@@ -513,6 +513,7 @@ class CanonicalConnection:
     def __init__(self, digest, existing=None, insert_conflict=False):
         self.digest, self.existing, self.insert_conflict = digest, existing, insert_conflict
         self.calls = []
+        self.profile_error = None
         self.catalogue = {"id": CATALOGUE_ID, "name": "Authoritative Card"}
 
     async def fetchval(self, sql, *args):
@@ -521,9 +522,19 @@ class CanonicalConnection:
         assert any("pg_advisory_xact_lock_shared" in statement for statement, _ in self.calls)
         return self.digest
 
+    def transaction(self):
+        @asynccontextmanager
+        async def savepoint():
+            self.calls.append(("savepoint", ()))
+            yield
+        return savepoint()
+
     async def execute(self, sql, *args):
         self.calls.append((sql, args))
-        assert "pg_advisory_xact_lock" in sql or "insert into tcg_private.r2_first_catalogue_links" in sql
+        if "insert into tcg.catalogue_product_profiles" in sql and self.profile_error:
+            raise self.profile_error
+        assert ("pg_advisory_xact_lock" in sql or "insert into tcg_private.r2_first_catalogue_links" in sql
+                or "insert into tcg.catalogue_product_profiles" in sql)
 
     async def fetchrow(self, sql, *args):
         self.calls.append((sql, args))
@@ -574,7 +585,10 @@ async def test_repeated_materialization_reuses_exact_canonical_identity(authorit
     existing = {"id": CATALOGUE_ID, "name": "Existing Card"}
     connection = CanonicalConnection(current["source_manifest_sha256"], existing=existing)
     assert await service.materialize(connection, current) == existing
-    assert not any("insert into" in sql for sql, _ in connection.calls)
+    # Plan 23 WP-S: a replay only makes sure the game profile exists.
+    inserts = [sql for sql, _ in connection.calls if "insert into" in sql]
+    assert len(inserts) == 1 and "insert into tcg.catalogue_product_profiles" in inserts[0]
+    assert "on conflict(catalogue_id) do nothing" in inserts[0]
 
 
 @pytest.mark.asyncio
@@ -626,3 +640,38 @@ async def test_match_counts_use_only_loaded_indexes_and_never_raise(snapshots):
     # A cold or mismatched catalogue is simply left out (no load, no 503).
     assert await service.cached_match_counts([{**pub, "manifest_sha256": "f" * 64}], "Ash") == {}
     assert await service.cached_match_counts([{**pub, "record_count": 999}], "Ash") == {}
+
+
+@pytest.mark.asyncio
+async def test_materialization_adds_a_needs_review_game_profile_after_the_link(authoritative):
+    """Plan 23 WP-S: a confirmed storage-file card becomes visible to scans."""
+    current, _ = authoritative
+    connection = CanonicalConnection(current["source_manifest_sha256"])
+    await service.materialize(connection, current)
+    order = [sql for sql, _ in connection.calls]
+    link = next(i for i, sql in enumerate(order) if "insert into tcg_private.r2_first_catalogue_links" in sql)
+    profile = next(i for i, sql in enumerate(order) if "insert into tcg.catalogue_product_profiles" in sql)
+    assert link < profile and order[profile - 1] == "savepoint"
+    sql, args = connection.calls[profile]
+    assert "'CARD','NEEDS_REVIEW'" in sql and "on conflict(catalogue_id) do nothing" in sql
+    assert "VERIFIED" not in sql and "update" not in sql.lower()
+    assert args[0] == CATALOGUE_ID and args[1] == "YUGIOH"
+    attributes = json.loads(args[2])
+    assert attributes == {"identity_source": "R2_FIRST_REFERENCE", "reference_key": current["key"],
+        "provider": "ygoprodeck", "provider_id": "one", "set_id": "ABC",
+        "source_manifest_sha256": current["source_manifest_sha256"]}
+
+
+@pytest.mark.asyncio
+async def test_profile_refused_by_the_database_never_blocks_adding_the_card(authoritative):
+    """Before the migration is applied the seller insert is refused: fail safe."""
+    import asyncpg
+    current, _ = authoritative
+    connection = CanonicalConnection(current["source_manifest_sha256"])
+    connection.profile_error = asyncpg.InsufficientPrivilegeError("new row violates row-level security policy")
+    assert (await service.materialize(connection, current))["id"] == CATALOGUE_ID
+    # Any other database error is a real fault and must surface.
+    connection = CanonicalConnection(current["source_manifest_sha256"])
+    connection.profile_error = asyncpg.ForeignKeyViolationError("Collectible system not found")
+    with pytest.raises(asyncpg.ForeignKeyViolationError):
+        await service.materialize(connection, current)

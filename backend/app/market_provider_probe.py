@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
 
 from .auth import AuthenticatedUser, require_user
+from .ebay_call_ledger import PROVIDER_PROBE_JOB, LedgerRefused, ledger_hook
 from .ebay_official_client import EbayApiError, EbayOfficialClient
 from .parse_client import ParseApiError, ParseHttpClient
 from .settings import get_settings
@@ -120,6 +121,9 @@ async def provider_probe(
             client_secret=settings.ebay_client_secret,
             marketplace_id=settings.ebay_marketplace_id,
             timeout_seconds=20.0,
+            # Charged to the shared daily ledger before the request is made.
+            before_browse_request=ledger_hook(
+                PROVIDER_PROBE_JOB, getattr(settings, "catalogue_maintenance_actor_user_id", None)),
         )
         try:
             data = await ebay.search_items(
@@ -154,6 +158,21 @@ async def provider_probe(
                         "provider_status_code": exc.status_code,
                         "retryable": exc.retryable,
                     },
+                }
+            )
+        except LedgerRefused as exc:
+            # No call was made: the day's shared allowance could not be charged.
+            results.append(
+                {
+                    "source": "EBAY",
+                    "label": "eBay UK active · official Browse",
+                    "endpoint": "GET /buy/browse/v1/item_summary/search",
+                    "status": "NOT_CALLED",
+                    "result_count": 0,
+                    "keys": [],
+                    "list_counts": {},
+                    "samples": [],
+                    "error": {"detail": "eBay call not reserved on the daily ledger: " + exc.code},
                 }
             )
         except Exception:

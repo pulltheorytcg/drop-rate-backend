@@ -10,6 +10,10 @@ import pytest
 from app.book_ebay_context import BookListingContextService
 
 
+async def reserved():
+    """Stands for a successful charge on the shared daily eBay ledger."""
+
+
 PATH = Path(__file__).resolve().parents[1] / "backend/scripts/book_ebay_context_probe.py"
 spec = importlib.util.spec_from_file_location("book_context_probe_for_tests", PATH)
 probe = importlib.util.module_from_spec(spec)
@@ -133,7 +137,7 @@ async def test_each_selected_pilot_is_one_bounded_lookup_without_fallback_to_oth
             details.append(item_id)
             return {}
 
-    service = BookListingContextService(Client())
+    service = BookListingContextService(Client(), ledger=reserved)
     monkeypatch.setattr(probe, "service_from_settings", lambda _: service)
     result = await probe.run_probe(args(isbn=isbn), settings=object())
     expected_query = {"9781427800022": "(9781427800022,1427800022)",
@@ -195,7 +199,7 @@ async def test_each_pinned_naruto_listing_uses_shared_validation_with_at_most_tw
             calls.append((requested, fieldgroups))
             return product if fieldgroups == "PRODUCT" else compact
 
-    service = BookListingContextService(Client())
+    service = BookListingContextService(Client(), ledger=reserved)
     monkeypatch.setattr(probe, "service_from_settings", lambda _: service)
     result = await probe.run_probe(args(isbn="9781569319000", listing_id=listing_id), settings=object())
     assert result["status"] == "AVAILABLE" and result["browse_calls"] == 2
