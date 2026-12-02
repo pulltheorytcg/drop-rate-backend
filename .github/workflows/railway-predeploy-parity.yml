@@ -1,0 +1,65 @@
+name: Railway pre-deploy parity
+# Railway's pre-deploy runs `python -m compileall -q backend && PYTHONPATH=backend
+# pytest` inside the production service before every deploy; if it fails or runs
+# past 300 seconds the deploy is FAILED and the old version keeps serving. That
+# happened 20 times between 25 Oct and 2 Dec 2026 while every GitHub check was
+# green, because Railway differs from the other jobs here:
+#   - only requirements.txt is installed (not requirements-dev.txt);
+#   - there is no git;
+#   - about 140 production variables are set (tests/conftest.py now removes them);
+#   - the whole step has 300 seconds.
+# This job runs the same command under those conditions, with harmless stand-ins
+# for the production variables, so a merge that would fail on Railway fails here.
+on:
+  pull_request:
+    paths:
+      - 'backend/**'
+      - 'tests/**'
+      - 'requirements.txt'
+      - 'pyproject.toml'
+      - '.python-version'
+      - '.github/workflows/railway-predeploy-parity.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'tests/**'
+      - 'requirements.txt'
+      - 'pyproject.toml'
+      - '.python-version'
+permissions:
+  contents: read
+jobs:
+  predeploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: '.python-version'
+      - name: Install exactly what Railway installs
+        run: python -m pip install --quiet -r requirements.txt
+      - name: Remove git, as on Railway
+        run: |
+          while g="$(command -v git)"; do sudo mv "$g" "$g.hidden-for-parity"; hash -r; done
+          if command -v git; then exit 1; fi
+          rm -rf .git
+      - name: Railway's pre-deploy test command, production-like variables, 300 s limit
+        env:
+          RAILWAY_ENVIRONMENT: production
+          RAILWAY_SERVICE_NAME: drop-rate-api-live
+          TCG_ENVIRONMENT: production
+          TCG_DATABASE_URL: postgresql://parity:parity@unreachable.invalid:5432/parity
+          TCG_RECOGNITION_MODEL: parity-production-model
+          TCG_OPENAI_API_KEY: sk-parity-not-a-key
+          TCG_SHOPIFY_SHOP_DOMAIN: parity.invalid
+          TCG_STRIPE_SECRET_KEY: sk_test_parity_not_a_key
+          TCG_EBAY_PUBLISH_ENABLED: 'true'
+          TCG_R2_FIRST_CATALOGUE_ENABLED: 'true'
+          TCG_STRIPE_PAYOUT_EXECUTION_ENABLED: 'true'
+          DROP_RATE_SUPABASE_PLAN: pro
+          DROP_RATE_CATALOGUE_BULK_HOLD: 'true'
+          BASE44_MARKET_API_URL: https://unreachable.invalid
+          MARKET_API_KEY: parity-not-a-key
+        run: timeout 300 bash -c 'python -m compileall -q backend && PYTHONPATH=backend pytest'

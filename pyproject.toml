@@ -31,6 +31,9 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q -rs"
 asyncio_default_fixture_loop_scope = "function"
+# A test stuck for 2 minutes prints every thread's stack, so a hang in
+# Railway's pre-deploy (300 s limit) shows where it is stuck.
+faulthandler_timeout = 120
 
 [tool.setuptools.packages.find]
 where = ["backend"]
