@@ -6,6 +6,12 @@ from typing import Any, Mapping
 
 from .brands import brand_for_game
 from .language import clean_language, display_title, language_code
+from .tcg_series import (
+    card_series,
+    game_full_name,
+    game_short_name,
+    rarity_long_name,
+)
 from .media_resolver import (
     DEFAULT_PHYSICAL_PHOTO_THRESHOLD_MINOR,
     FIRST_PARTY_CAPTURE,
@@ -24,7 +30,12 @@ SEALED_COLLECTION = "Sealed"
 COMIC_COLLECTION = "Comics"
 MANGA_COLLECTION = "Manga"
 SEALED_PRODUCT_TYPE = "Sealed TCG Product"
+# Shopify uses the SEO title as the page <title>; search results show about
+# 70 characters and Shopify's admin counts 70. Publishing reads the title back
+# and requires an exact match, so the title is kept within 70 and the fuller
+# wording (game, series, rarity, condition) goes in the SEO description.
 SEO_TITLE_MAX = 70
+# Shopify Help Center: the meta description field takes up to 320 characters.
 SEO_DESCRIPTION_MAX = 320
 PRODUCT_TITLE_MAX = 255
 
@@ -232,24 +243,172 @@ def product_description_html(item: Mapping[str, Any]) -> str:
     )
 
 
-def seo_title(item: Mapping[str, Any]) -> str:
+def _seo_condition(item: Mapping[str, Any]) -> str:
+    """Grade for slabs ("PSA 10"), else the known raw condition."""
+
+    grading_company = _known(item.get("grading_company"))
+    grade = _known(item.get("grade"))
+    if grading_company and grade:
+        return f"{grading_company} {grade}"
+    return _known(item.get("condition"))
+
+
+def _seo_finish(item: Mapping[str, Any]) -> str:
+    # "Normal" only says "not foil"; shoppers never search for it.
+    finish = _known(item.get("variant"))
+    return "" if finish.casefold() == "normal" else finish
+
+
+def _not_in(value: str, text: str) -> str:
+    return "" if not value or value.casefold() in text.casefold() else value
+
+
+def _card_facts(item: Mapping[str, Any]) -> dict[str, str]:
+    name = _known(item.get("name"))
+    game = _text(item.get("game"))
     language = _language(item)
-    lang = language_code(language) or language
+    set_name = _known(item.get("set_name"))
+    return {
+        "name": name,
+        "number": _not_in(_known(item.get("card_number")), name),
+        "rarity": _not_in(_known(item.get("rarity")), name),
+        "finish": _not_in(_seo_finish(item), name),
+        "set": set_name,
+        "series": _not_in(card_series(game, language, set_name), set_name),
+        "game_short": game_short_name(game) if game else "",
+        "game_full": game_full_name(game) if game else "",
+        "language": language,
+        "condition": _seo_condition(item),
+    }
+
+
+def _trim_words(value: str, limit: int) -> str:
+    """Cut at a word boundary (only when one required part is itself too long)."""
+
+    text = " ".join(value.split())
+    if len(text) <= limit:
+        return text
+    room = max(1, limit - 1)
+    cut = text[:room]
+    if " " in cut and text[room:room + 1] != " ":
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,.;:-|") + "…"
+
+
+def _fit_title(slots: list[tuple[int, str, str]], limit: int) -> str:
+    """Fit a title from ``(priority, separator, text)`` slots in display order.
+
+    Priority 0 is required. Optional slots are added in priority order (1 is
+    most useful) only while the whole title still fits; a part that does not
+    fit is dropped whole, never cut mid-word.
+    """
+
+    present = [index for index, (_, _, text) in enumerate(slots) if text]
+
+    def render(chosen: set[int]) -> str:
+        out = ""
+        for index in sorted(chosen):
+            _, separator, text = slots[index]
+            out = f"{out}{separator}{text}" if out else text
+        return out
+
+    chosen = {index for index in present if slots[index][0] == 0}
+    required = render(chosen)
+    if len(required) > limit:
+        return _trim_words(required, limit)
+    for index in sorted(
+        (index for index in present if slots[index][0] > 0),
+        key=lambda index: slots[index][0],
+    ):
+        if len(render(chosen | {index})) <= limit:
+            chosen.add(index)
+    return render(chosen)
+
+
+def _words(*values: str) -> str:
+    return " ".join(value for value in values if value)
+
+
+SEP = " | "
+
+
+def seo_title(item: Mapping[str, Any]) -> str:
+    """Page title and (if the Google channel uses it) Google Shopping title.
+
+    Within ``SEO_TITLE_MAX``: card name and number always; then game, grade
+    (slabs), language, set, series, rarity and raw condition, each added only
+    if it still fits. Google already shows the shop name, so it is not
+    repeated. Fuller wording is in ``seo_description``.
+    """
+
+    language = _language(item)
     if _is_comic(item):
-        return _trim(" | ".join(part for part in (
-            _text(item.get("name")), _text(item.get("variant")), lang, "Drop Rate",
-        ) if part), SEO_TITLE_MAX)
-    parts = [
-        _text(item.get("name")),
-        _text(item.get("card_number")),
-        _text(item.get("set_name")),
-        lang,
-        "Drop Rate",
-    ]
-    return _trim(" | ".join(part for part in parts if part), SEO_TITLE_MAX)
+        return _fit_title([
+            (0, "", _known(item.get("name"))),
+            (1, SEP, _known(item.get("variant"))),
+            (2, SEP, language),
+            (3, SEP, _seo_condition(item)),
+        ], SEO_TITLE_MAX)
+    facts = _card_facts(item)
+    if _is_sealed_product(item):
+        sealed = "Sealed" if _text(item.get("seal_status")).upper() == "SEALED" else ""
+        return _fit_title([
+            (0, "", facts["name"]),
+            (4, SEP, _not_in(facts["set"], facts["name"])),
+            (5, SEP, facts["series"]),
+            (1, SEP, _not_in(facts["game_short"], facts["name"])),
+            (2, SEP, language),
+            (3, SEP, sealed),
+        ], SEO_TITLE_MAX)
+    graded = bool(_known(item.get("grading_company")) and _known(item.get("grade")))
+    name, number = facts["name"], facts["number"]
+    if number and len(_words(name, number)) > SEO_TITLE_MAX:
+        # Only a very long name is ever cut, at a word, so the number stays.
+        name = _trim_words(name, max(1, SEO_TITLE_MAX - len(number) - 1))
+    return _fit_title([
+        (0, "", _words(name, number)),
+        (6, " ", facts["rarity"]),
+        (4, SEP, facts["set"]),
+        (5, SEP, facts["series"]),
+        (1, SEP, _not_in(facts["game_short"], facts["name"])),
+        (3, SEP, language),
+        (2 if graded else 7, SEP, facts["condition"]),
+    ], SEO_TITLE_MAX)
+
+
+def _article(text: str) -> str:
+    return "an" if text[:1].casefold() in {"a", "e", "i", "o", "u"} else "a"
+
+
+def _origin_phrase(facts: Mapping[str, str]) -> str:
+    """"from the X set in the Y series of the Z" with unknown parts left out."""
+
+    parts: list[str] = []
+    if facts["set"]:
+        parts.append(f"from the {facts['set']} set")
+    if facts["series"]:
+        parts.append(f"in the {facts['series']} series")
+    if facts["game_full"]:
+        parts.append(f"of the {facts['game_full']}" if parts else f"for the {facts['game_full']}")
+    return " ".join(parts)
+
+
+def _fit_description(sentences: list[str], trailer: str) -> str:
+    body = " ".join(sentence for sentence in sentences if sentence)
+    with_trailer = f"{body} {trailer}".strip()
+    if len(with_trailer) <= SEO_DESCRIPTION_MAX:
+        return with_trailer
+    return _trim(body, SEO_DESCRIPTION_MAX)
 
 
 def seo_description(item: Mapping[str, Any]) -> str:
+    """Google Shopping / meta description in plain sentences.
+
+    States game, series, set, number, rarity, finish, language and
+    condition or grade, so Merchant Center can read "Game" and "Series".
+    Facts come first because search engines show about 160 characters.
+    """
+
     condition = _condition_label(item)
     language = _language(item)
     if _is_comic(item):
@@ -258,23 +417,39 @@ def seo_description(item: Mapping[str, Any]) -> str:
             condition, language,
         ) if part)
         return _trim(f"{details}. Individually tracked {_book_label(item)} from Drop Rate.", SEO_DESCRIPTION_MAX)
-    bits = [
-        _text(item.get("name")),
-        _text(item.get("card_number")),
-        f"from {_text(item.get('set_name'))}" if _text(item.get("set_name")) else "",
-        condition,
-        language,
-    ]
-    sentence = ", ".join(bit for bit in bits if bit)
-    item_label = (
-        "sealed TCG product"
-        if _is_sealed_product(item)
-        else "physical trading card"
+    facts = _card_facts(item)
+    origin = _origin_phrase(facts)
+    if _is_sealed_product(item):
+        kind = f"sealed {facts['game_full']} product" if facts["game_full"] else "sealed product"
+        lead = f"{facts['name']} is a {kind}"
+        origin = " ".join(
+            part for part in (
+                f"from the {facts['set']} set" if _not_in(facts["set"], facts["name"]) else "",
+                f"in the {facts['series']} series" if facts["series"] else "",
+            ) if part
+        )
+        seal = _known(item.get("seal_status"))
+        return _fit_description([
+            f"{_words(lead, origin)}.",
+            f"{language} language." if language else "",
+            f"Seal status: {seal.capitalize()}." if seal else "",
+        ], "Individually tracked sealed TCG product from Drop Rate.")
+    rarity = rarity_long_name(item.get("game"), facts["rarity"]) if facts["rarity"] else ""
+    kind = _words(rarity, facts["finish"])
+    lead = _words(facts["name"], facts["number"])
+    card = f"is {_article(kind)} {kind} card" if kind else "is a trading card"
+    graded = _known(item.get("grading_company")) and _known(item.get("grade"))
+    condition_text = (
+        f"graded {facts['condition']}" if graded and facts["condition"]
+        else f"{facts['condition']} condition" if facts["condition"] else ""
     )
-    return _trim(
-        f"{sentence}. Individually tracked {item_label} from Drop Rate.",
-        SEO_DESCRIPTION_MAX,
-    )
+    details = ", ".join(part for part in (
+        f"{language} language" if language else "", condition_text,
+    ) if part)
+    return _fit_description([
+        f"{_words(lead, card, origin)}.",
+        f"{details[:1].upper()}{details[1:]}." if details else "",
+    ], "Individually tracked single card from Drop Rate.")
 
 
 def product_tags(item: Mapping[str, Any]) -> list[str]:
