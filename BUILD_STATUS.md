@@ -1,3 +1,13 @@
+## 2 December 2026 — Google Shopping text: richer SEO title/description, set → series, SEO-only re-sync (PR open, not live)
+
+- **Problem:** Google approved the Merchant Center account (2 Dec) but cards do not rank; the "Update descriptions for Trading Cards" report flags 1,104 of ~1,473 entries (491 products × 3 feeds) as missing Game and Series. The Google & YouTube channel sends the Shopify SEO title/description, which were short ("Tyranitar ex | 211/197 | Obsidian Flames | EN | Drop Rate").
+- **Change:** `seo_title` (now up to 150 characters, Google's title length) leads with name, number, rarity, finish, set, short game name, language, condition or grade, and drops "| Drop Rate"; whole parts are dropped before a word is cut. `seo_description` (still 320, Shopify's meta description limit) states game, series, set, number, rarity, finish, language and condition/grade in sentences. Placeholders and "Normal" finish are omitted. Product title, body HTML, tags and metafields are unchanged.
+- **Series:** new `backend/app/tcg_series.py`, fixed tables checked against `tcg.reference_sets` (TCGdex Pokémon ids, Bandai One Piece codes) and the game for Dragon Ball (Masters / Fusion World). Unmapped sets (promos, events, sealed tins) get no series; nothing is guessed.
+- **Not added:** Google GTIN/MPN metafields; Shopify's docs could not confirm them (only third-party sources, which disagree).
+- **Live listings:** `backend/scripts/resync_shopify_seo_text.py` (dry run by default, read-only database session) changes only `seo` on PUBLISHED non-test products, checks the live product first, reads back and stops on any mismatch; pooled offers get one write; running it twice changes nothing. Runbook: [docs/SHOPIFY_GOOGLE_SEO_TEXT.md](docs/SHOPIFY_GOOGLE_SEO_TEXT.md).
+- **Tests:** `tests/test_shopify_google_seo_text.py` (five real examples, placeholders, sealed/comic/graded, length limits, series mapped and refused, verify accepts new text, dry run, SEO-only writes, idempotency, pools, wrong/stale remote, provider errors, truncated read-back stops the run); `tests/test_shopify_completeness.py` updated for the new title.
+- **Not done:** merge and deploy (owner's yes); dry run, one-product canary (the admin counts 70 for page titles; the API's limit is not proven live), full re-sync, Merchant Center check.
+
 ## 1 December 2026 — Live catalogue publication stuck since 29 Nov: parity check out of time (branch, not merged)
 
 - **Symptom:** every hourly run logged `CATALOGUE_R2_LIVE_PUBLICATION_TIMEOUT timeout_seconds=180`; the last publication was 29 Nov 23:09 UTC (generation 141831); from 30 Nov browse pages fell back to slow SQL (`r2_ready=False`) and Pokémon pages hit the 12 s request deadline (504).

@@ -43,7 +43,10 @@ def test_card_product_plan_fills_customer_and_merchant_fields() -> None:
     assert plan["productType"] == "Trading Card"
     assert plan["seo"]["title"]
     assert plan["seo"]["description"]
-    assert len(plan["seo"]["title"]) <= 70
+    assert plan["seo"]["title"] == (
+        "Seel 021/094 Common | Phantasmal Flames | Pokémon TCG | English | Near Mint"
+    )
+    assert len(plan["seo"]["title"]) <= 150
     assert len(plan["seo"]["description"]) <= 320
     assert plan["template"] == "default"
     assert plan["requiresShipping"] is True
