@@ -254,7 +254,7 @@ def test_founder_list_and_seller_list_include_ebay_sales_without_buyer_details()
 
 
 def test_migration_is_additive_private_and_founder_written():
-    sql = (ROOT / "database" / "migrations" / "20261202153000_order_item_labels.sql").read_text(encoding="utf-8").lower()
+    sql = (ROOT / "database" / "migrations" / "20261202180000_order_item_labels.sql").read_text(encoding="utf-8").lower()
     assert "create table tcg.order_item_labels" in sql and "enable row level security" in sql
     assert "with check (tcg.is_platform_admin())" in sql and "using (owner_id in (select id from tcg.owners))" in sql
     assert "revoke delete on tcg.order_item_labels from tcg_api" in sql
