@@ -40,6 +40,7 @@ import asyncio
 import json
 import logging
 import math
+import time
 from typing import Any, Awaitable, Callable, Iterable, Mapping
 
 from .shopify_client import ShopifyApiError
@@ -85,6 +86,7 @@ THROTTLE_MIN_SECONDS = 1.0
 RETRY_MAX_SECONDS = 30.0
 
 Sleep = Callable[[float], Awaitable[Any]]
+Clock = Callable[[], float]
 
 
 def _text(value: object) -> str:
@@ -230,8 +232,15 @@ async def _call(
     sleep: Sleep,
     product_gid: str,
     max_retries: int,
+    deadline: float | None = None,
+    clock: Clock = time.monotonic,
 ) -> Any:
-    """Run one Shopify call, retrying only errors Shopify marks retryable."""
+    """Run one Shopify call, retrying only errors Shopify marks retryable.
+
+    With a ``deadline`` (a ``clock()`` value) a retry whose wait would end
+    after it is not attempted: the error is raised and the product counts as
+    one retryable ERROR, so a web request stays inside its time budget.
+    """
 
     attempt = 0
     while True:
@@ -241,6 +250,8 @@ async def _call(
             if not exc.retryable or attempt >= max_retries:
                 raise
             wait = _retry_wait(exc, attempt)
+            if deadline is not None and clock() + wait > deadline:
+                raise
             logger.warning(
                 "SHOPIFY_SEO_RESYNC_RETRY product=%s status=%s code=%s attempt=%s wait=%.1fs",
                 product_gid, exc.status_code, getattr(exc, "code", None), attempt + 1, wait,
@@ -259,8 +270,16 @@ async def resync_seo_text(
     pause_seconds: float = DEFAULT_PAUSE_SECONDS,
     max_retries: int = MAX_RETRIES,
     sleep: Sleep = asyncio.sleep,
+    deadline: float | None = None,
+    clock: Clock = time.monotonic,
 ) -> dict[str, Any]:
-    """Compare (and with ``apply`` rewrite) live SEO text, product by product."""
+    """Compare (and with ``apply`` rewrite) live SEO text, product by product.
+
+    ``deadline`` (optional, a ``clock()`` value; the command-line script never
+    sets it) bounds a web request: once it has passed, no further product is
+    started and the rest are reported NOT_REACHED with reason TIME_BUDGET.
+    A product already started is always finished and read back.
+    """
 
     if limit is not None and limit < 1:
         raise ValueError("limit must be at least 1")
@@ -280,6 +299,7 @@ async def resync_seo_text(
     consecutive_errors = 0
     stopped: str | None = None
     contacted = False
+    time_budget_reached = False
     for product in selected:
         base = {
             "product_gid": product["product_gid"],
@@ -292,10 +312,17 @@ async def resync_seo_text(
         if limit is not None and writes >= limit:
             results.append({**base, "status": "NOT_REACHED"})
             continue
+        if deadline is not None and (
+            clock() >= deadline or (contacted and clock() + pause_seconds >= deadline)
+        ):
+            results.append({**base, "status": "NOT_REACHED", "reason": "TIME_BUDGET"})
+            time_budget_reached = True
+            continue
         gid = product["product_gid"]
 
         async def call(make_call: Callable[[], Awaitable[Any]]) -> Any:
-            return await _call(make_call, sleep=sleep, product_gid=gid, max_retries=max_retries)
+            return await _call(make_call, sleep=sleep, product_gid=gid, max_retries=max_retries,
+                               deadline=deadline, clock=clock)
 
         if contacted and pause_seconds:
             await sleep(pause_seconds)
@@ -367,5 +394,6 @@ async def resync_seo_text(
         "products_considered": len(selected),
         "counts": counts,
         "stopped": stopped,
+        "time_budget_reached": time_budget_reached,
         "results": results,
     }

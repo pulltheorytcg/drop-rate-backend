@@ -43,8 +43,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import defaultdict
-from typing import Any
+from typing import Any, Callable, Collection
 from uuid import UUID
 
 from . import listing_image_size as sizing
@@ -259,19 +260,37 @@ async def _swap_product(shopify, product_id: str, old_id: str, new_id: str) -> t
     raise ValueError("Shopify readback does not show the new main picture yet; re-run to finish")
 
 
+NOT_REACHED = "NOT_REACHED"
+TIME_BUDGET_REASON = "Time budget for this request used up; run again to carry on."
+
+
 async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = None, apply: bool = False,
                        include_held: bool = False, limit: int = MAX_PRODUCTS, fetch=None,
-                       google_sync=None) -> dict[str, Any]:
+                       google_sync=None, product_ids: Collection[str] | None = None,
+                       after: str | None = None, deadline: float | None = None,
+                       clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
     """Dry run unless ``apply``. Returns a plain report; one product's failure never stops the rest.
 
     ``connect()`` returns an async context manager yielding a database
     connection inside its own short transaction (``user_connection``), so each
     printing's row swap commits on its own and never waits on Shopify calls.
+
+    Optional bounds for the web routes (the command-line script sets none):
+    ``product_ids`` only checks/changes those Shopify products; ``after`` skips
+    products whose id sorts at or before it (paging a long dry run);
+    ``deadline`` (a ``clock()`` value) stops starting new products or new
+    pictures once passed and reports the rest NOT_REACHED. Work already started
+    on a picture is always finished and read back.
     """
     if apply and user_id is None:
         raise ValueError("apply needs the acting user's id")
     if not 1 <= limit <= MAX_PRODUCTS:
         raise ValueError("limit out of range")
+    wanted = None if product_ids is None else {str(p) for p in product_ids}
+
+    def out_of_time() -> bool:
+        return deadline is not None and clock() >= deadline
+
     if google_sync is None:
         from .shopify_google_channel import sync_google_channel as google_sync
     async with connect() as connection:
@@ -281,7 +300,15 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
         products[row["product_id"]].append(row)
 
     outcomes = []
-    for product_id, members in products.items():
+    for product_id in sorted(products):
+        members = products[product_id]
+        if wanted is not None and product_id not in wanted:
+            continue
+        if after is not None and product_id <= after:
+            continue
+        if out_of_time():
+            outcomes.append(_outcome(product_id, NOT_REACHED, TIME_BUDGET_REASON))
+            continue
         try:
             async with connect() as connection:
                 outcomes.append(await plan_product(connection, shopify, product_id, members,
@@ -296,6 +323,10 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
             if outcome["status"] in {"WOULD_FIX", "WOULD_SWAP"}:
                 by_asset[outcome["asset_id"]].append(outcome)
         for asset_id, group in by_asset.items():
+            if out_of_time():
+                for outcome in group:
+                    outcome.update(status=NOT_REACHED, reason=TIME_BUDGET_REASON)
+                continue
             new_id = group[0].get("new_media_id")
             if group[0]["status"] == "WOULD_FIX":
                 try:
@@ -326,12 +357,25 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
     for outcome in outcomes:
         outcome.pop("picture", None)
         counts[outcome["status"]] += 1
-    interesting = [o for o in outcomes if o["status"] not in {"ALREADY_OK", "SKIPPED_NO_PICTURE"}]
+    interesting = [o for o in outcomes if o["status"] not in {"ALREADY_OK", "SKIPPED_NO_PICTURE", NOT_REACHED}]
     ebay = [{"product_id": o["product_id"], "status": o["status"], "ebay_listing_ids": o["ebay"]["live_listings"]}
             for o in outcomes if (o.get("ebay") or {}).get("live_listings")]
-    return {"mode": "APPLY" if apply else "DRY_RUN", "products_checked": len(outcomes),
-            "counts": dict(sorted(counts.items())), "sample": interesting[:SAMPLE_LIMIT],
-            "ebay_listings_probably_showing_old_picture": ebay,
-            "needs_attention": [o for o in outcomes if o["status"] not in
-                                {"ALREADY_OK", "WOULD_FIX", "WOULD_SWAP", "FIXED", "SKIPPED_GRADED",
-                                 "SKIPPED_NO_PICTURE", "SKIPPED_NOT_A_CARD"}]}
+    not_reached = [o["product_id"] for o in outcomes if o["status"] == NOT_REACHED]
+    report = {"mode": "APPLY" if apply else "DRY_RUN", "products_checked": len(outcomes) - len(not_reached),
+              "counts": dict(sorted(counts.items())), "sample": interesting[:SAMPLE_LIMIT],
+              "ebay_listings_probably_showing_old_picture": ebay,
+              "needs_attention": [o for o in outcomes if o["status"] not in
+                                  {"ALREADY_OK", "WOULD_FIX", "WOULD_SWAP", "FIXED", "SKIPPED_GRADED",
+                                   "SKIPPED_NO_PICTURE", "SKIPPED_NOT_A_CARD", NOT_REACHED}]}
+    if wanted is not None or after is not None or deadline is not None:
+        # Only the bounded (web) runs add these, so the script's report is unchanged.
+        report.update(
+            would_change_product_ids=[o["product_id"] for o in outcomes if o["status"] in {"WOULD_FIX", "WOULD_SWAP"}],
+            changed_product_ids=[o["product_id"] for o in outcomes if o["status"] == "FIXED"],
+            not_reached_product_ids=not_reached,
+            time_budget_reached=bool(not_reached),
+            # Dry-run paging: pass as ``after`` to carry on (products are checked in id order).
+            next_after=next((o["product_id"] for o in reversed(outcomes) if o["status"] != NOT_REACHED), after)
+            if not_reached else None,
+        )
+    return report
