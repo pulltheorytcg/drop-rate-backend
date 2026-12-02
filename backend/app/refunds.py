@@ -89,7 +89,7 @@ async def create_refund(
             join tcg.orders o on o.id = oi.order_id
             join tcg.inventory_items i on i.id = oi.inventory_id
             where oi.id = $1 and oi.owner_id = $2
-            for update of oi, o, i
+            for update of o, i  -- not oi: the app may not update order_items, so it cannot lock them
             """,
             order_item_id, owner["id"],
         )

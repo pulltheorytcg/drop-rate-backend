@@ -1479,7 +1479,7 @@ async def reconcile_ebay_fees(
               on rec.order_item_id=oi.id
             where o.id=$1 and oi.owner_id=$2
             order by oi.id
-            for update of oi
+            for update of o  -- not oi: the app may not update order_items, so it cannot lock them
             """,
             order_id, owner["id"],
         )
