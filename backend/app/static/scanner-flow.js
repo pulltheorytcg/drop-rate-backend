@@ -972,12 +972,25 @@ window.DropRateScanner = (() => {
       this.status("Identifying your items · keep scanning"); this.render();
       const controller = new AbortController(); this.controllers.add(controller);
       item.recognitionController = controller;
-      const timeout = setTimeout(() => controller.abort(), 70000);
+      // 70 s for the reading itself. Time spent waiting for a free reading
+      // slot (429) is not counted: the clock stops while the photo waits.
+      const clock = {left: 70000, started: 0, timer: null,
+        start() { this.started = Date.now(); this.timer = setTimeout(() => controller.abort(), this.left); },
+        stop() { clearTimeout(this.timer); this.timer = null; this.left = Math.max(0, this.left - (Date.now() - this.started)); }};
+      clock.start();
       if (this.quickMatch) this.quickLook(photo, item, controller, epoch);
       try {
         // A new photo is a new reading anyway; force_refresh (which pays for
         // a second AI reading of the same photo) is only for "Retry this photo".
-        const data = await this.resolveWithWait(photo, item, controller, force, epoch);
+        let data = await this.resolveWithWait(photo, item, controller, force, epoch, clock);
+        // The same photo sent again returns its earlier run. If that run
+        // FAILED, read it again once (a failed run gave no answer, so this
+        // never pays twice for a successful reading); a second failure is
+        // shown with "Retry this photo".
+        if (!force && (data?.run?.decision || data?.run?.status) === "FAILED" && this.active(epoch)
+          && this.items.includes(item) && !controller.signal.aborted) {
+          data = await this.resolveWithWait(photo, item, controller, true, epoch, clock);
+        }
         if (!this.active(epoch) || !this.items.includes(item)) return;
         item.run = data.run || {};
         // Plan 23 WP-S: the server says when storage-catalogue suggestions
@@ -1033,7 +1046,7 @@ window.DropRateScanner = (() => {
         item.error = error.name === "AbortError" ? "Recognition timed out. Retry this photo." : error.message;
         this.status("Couldn’t recognise this item · tap its thumbnail to retry");
       } finally {
-        clearTimeout(timeout); this.controllers.delete(controller);
+        clock.stop(); this.controllers.delete(controller); item.waitingForSlot = false;
         this.releaseRecognition(item, controller);
         this.settle(item, "Recognition failed");
         if (this.active(epoch)) this.render();
@@ -1042,30 +1055,36 @@ window.DropRateScanner = (() => {
 
     /* Sends the photo; if the server says too many of this seller's scans are
        being read, waits and tries again (nothing was read or charged). */
-    async resolveWithWait(photo, item, controller, force, epoch) {
+    async resolveWithWait(photo, item, controller, force, epoch, clock = null) {
       for (let attempt = 0; ; attempt++) {
         try {
           return await this.request("/api/v1/recognition/resolve", {method: "POST", signal: controller.signal,
             body: JSON.stringify(force ? {image_data_url: photo, force_refresh: true} : {image_data_url: photo})});
         } catch (error) {
           if (error?.status !== 429 || attempt >= 10 || controller.signal.aborted || !this.active(epoch)) throw error;
+          clock?.stop();
+          item.waitingForSlot = true;
           if (!item.quick) item.guess = "Waiting for a free reading slot…";
           this.render();
           await new Promise(resolve => setTimeout(resolve, 2000));
+          item.waitingForSlot = false;
           if (controller.signal.aborted) throw error;
+          clock?.start();
         }
       }
     }
 
-    /* Quick match: a reference-picture suggestion shown while the full
-       reading runs. It never selects a card and nothing can be added from it. */
+    /* Quick guess: a reference-picture suggestion shown while the full
+       reading runs. It is not a certain match (the server can only compare a
+       window of reference pictures), never selects a card and nothing can be
+       added from it. */
     quickLook(photo, item, controller, epoch) {
       this.request("/api/v1/recognition/quick-match", {method: "POST", signal: controller.signal,
         body: JSON.stringify({image_data_url: photo})}).then(data => {
         const quick = data?.quick_match;
         if (!quick?.catalogue_id || !this.active(epoch) || !this.items.includes(item) || item.status !== "processing") return;
         item.quick = quick;
-        item.guess = "Quick match: " + quickName(quick) + " · checking…";
+        item.guess = "Quick guess: " + quickName(quick) + " · checking…";
         this.render();
       }).catch(() => { /* The full reading carries on without it. */ });
     }
@@ -1078,7 +1097,7 @@ window.DropRateScanner = (() => {
         return;
       }
       item.quickOutcome = "corrected";
-      item.quickNote = "The quick match (" + quickName(quick) + ") was wrong. The full check found "
+      item.quickNote = "The quick guess (" + quickName(quick) + ") was not right. The full check found "
         + (top ? name({selected: top}) : "no match") + " instead. Check it before adding.";
     }
 
@@ -1268,11 +1287,16 @@ window.DropRateScanner = (() => {
        that still need a person to check them. */
     progress() {
       const waiting = item => ["processing", "queued"].includes(item.status);
-      const reading = this.items.filter(waiting).length;
+      // Queued photos (and photos waiting for a free reading slot) are
+      // counted apart from the ones being read now.
+      const queued = this.items.filter(item => item.status === "queued"
+        || (item.status === "processing" && item.waitingForSlot)).length;
       const added = this.items.filter(item => item.status === "added").length;
       const ready = this.items.filter(item => !waiting(item) && item.status !== "added" && this.ready(item)).length;
-      const toCheck = this.items.length - reading - added - ready;
-      return reading + " reading · " + toCheck + " to check · " + ready + " ready" + (added ? " · " + added + " added" : "");
+      const reading = this.items.filter(waiting).length - queued;
+      const toCheck = this.items.length - reading - queued - added - ready;
+      return reading + " reading" + (queued ? " · " + queued + " waiting" : "") + " · " + toCheck + " to check · "
+        + ready + " ready" + (added ? " · " + added + " added" : "");
     }
 
     totals() {
