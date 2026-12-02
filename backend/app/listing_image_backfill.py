@@ -392,8 +392,7 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
             "product_ids_held": [o["product_id"] for o in outcomes if o["status"] == "HELD_FOR_CHECK"],
             "counts": dict(sorted(counts.items())), "sample": interesting[:SAMPLE_LIMIT],
             "ebay_listings_probably_showing_old_picture": ebay,
-            "results": [o for o in outcomes if o["status"] not in {"ALREADY_OK", "SKIPPED_NO_PICTURE"}]
-            if product_ids is not None else None,
+            "results": outcomes if product_ids is not None else None,
             "needs_attention": [o for o in outcomes if o["status"] not in
                                 {"ALREADY_OK", "WOULD_FIX", "WOULD_SWAP", "FIXED", "SKIPPED_GRADED",
                                  "SKIPPED_NO_PICTURE", "SKIPPED_NOT_A_CARD"}]}
