@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from threading import Lock
 from typing import Any, Literal, Mapping
 
@@ -61,9 +62,12 @@ class RecognitionVisionTelemetry:
     total_tokens: int | None
     cached_input_tokens: int | None
     reasoning_tokens: int | None
+    # Which vision settings and model produced this reading (task 17c), so
+    # runs made with different settings can be compared from the database.
+    settings: dict[str, Any] | None = field(default=None)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "request_ms": self.request_ms,
             "response_id": self.response_id,
             "response_model": self.response_model,
@@ -73,6 +77,9 @@ class RecognitionVisionTelemetry:
             "cached_input_tokens": self.cached_input_tokens,
             "reasoning_tokens": self.reasoning_tokens,
         }
+        if self.settings is not None:
+            data["settings"] = dict(self.settings)
+        return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -504,6 +511,21 @@ Return only the requested structured object.
 """.strip().replace("{GAME_PARAGRAPH}", prompt_game_paragraph()) + "\n\nWhen object_type=BOOK, follow these book evidence rules:\n" + BOOK_VISION_INSTRUCTIONS
 
 
+IMAGE_DETAILS = ("high", "auto", "low")
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
+DEFAULT_IMAGE_DETAIL = "high"
+DEFAULT_MAX_OUTPUT_TOKENS = 3000
+# OpenAI reasoning models (o-series and GPT-5 onwards) take reasoning.effort;
+# GPT-4o/4.1 and "-chat" models reject the parameter. Any other model gets no
+# reasoning parameter at all, so the setting cannot break today's model.
+_REASONING_MODEL = re.compile(r"^(o[1-9]|gpt-([5-9]|[1-9][0-9]))([.-]|$)", re.IGNORECASE)
+
+
+def model_accepts_reasoning_effort(model: str) -> bool:
+    name = str(model or "").strip()
+    return bool(_REASONING_MODEL.match(name)) and "chat" not in name.casefold()
+
+
 def _output_text(payload: Mapping[str, Any]) -> str:
     direct = payload.get("output_text")
     if isinstance(direct, str) and direct.strip():
@@ -545,20 +567,51 @@ class OpenAIRecognitionVisionClient:
         timeout_seconds: float = 45.0,
         base_url: str = "https://api.openai.com/v1",
         http_client: httpx.AsyncClient | None = None,
+        image_detail: str = DEFAULT_IMAGE_DETAIL,
+        max_output_tokens: int | None = None,
+        reasoning_effort: str | None = None,
     ) -> None:
         if not api_key.strip():
             raise ValueError("OpenAI API key is required")
         if not model.strip():
             raise ValueError("Recognition model is required")
+        detail = str(image_detail or DEFAULT_IMAGE_DETAIL).strip().casefold()
+        if detail not in IMAGE_DETAILS:
+            raise ValueError(f"image_detail must be one of {IMAGE_DETAILS}")
+        effort = str(reasoning_effort or "").strip().casefold() or None
+        if effort is not None and effort not in REASONING_EFFORTS:
+            raise ValueError(f"reasoning_effort must be one of {REASONING_EFFORTS}")
+        tokens = self.max_output_tokens if max_output_tokens is None else int(max_output_tokens)
+        if tokens < 1:
+            raise ValueError("max_output_tokens must be positive")
         self._api_key = api_key.strip()
         self._model = model.strip()
         self._base_url = base_url.rstrip("/")
+        self._timeout_seconds = float(timeout_seconds)
         self._timeout = httpx.Timeout(timeout_seconds)
         self._http_client = http_client
+        self._image_detail = detail
+        self._max_output_tokens = tokens
+        self._reasoning_requested = effort
+        # Sent only when set AND the model is one that takes the parameter.
+        self._reasoning_effort = effort if effort and model_accepts_reasoning_effort(self._model) else None
+        self._reasoning_rejected = False
 
     @property
     def model(self) -> str:
         return self._model
+
+    def settings_snapshot(self) -> dict[str, Any]:
+        """The request settings, recorded with each reading (no secrets)."""
+        return {
+            "model": self._model,
+            "image_detail": self._image_detail,
+            "max_output_tokens": self._max_output_tokens,
+            "reasoning_effort_requested": self._reasoning_requested,
+            "reasoning_effort_sent": None if self._reasoning_rejected else self._reasoning_effort,
+            "reasoning_effort_rejected": self._reasoning_rejected,
+            "timeout_seconds": self._timeout_seconds,
+        }
 
     async def observe(self, image_data_url: str) -> RecognitionObservation:
         result = await self.observe_with_telemetry(image_data_url)
@@ -579,7 +632,7 @@ class OpenAIRecognitionVisionClient:
                         *[{
                             "type": "input_image",
                             "image_url": url,
-                            "detail": "high",
+                            "detail": self._image_detail,
                         } for url in (image_data_url if isinstance(image_data_url, list) else [image_data_url])],
                     ],
                 }
@@ -592,20 +645,26 @@ class OpenAIRecognitionVisionClient:
                     "schema": self.observation_schema,
                 }
             },
-            "max_output_tokens": self.max_output_tokens,
+            "max_output_tokens": self._max_output_tokens,
         }
+        if self._reasoning_effort and not self._reasoning_rejected:
+            body["reasoning"] = {"effort": self._reasoning_effort}
         request_started = time.perf_counter()
         try:
-            client = self._http_client or _shared_http_client()
-            response = await client.post(
-                f"{self._base_url}/responses",
-                json=body,
-                headers={
-                    "Authorization": f"Bearer {self._api_key}",
-                    "Content-Type": "application/json",
-                },
-                timeout=self._timeout,
-            )
+            response = await self._post(body)
+            if response.status_code == 400 and "reasoning" in body:
+                # The model refused the reasoning setting (a refused request
+                # is not a reading). Send the same request once without it,
+                # exactly as before the setting existed, and record that.
+                logger.warning(
+                    "RECOGNITION_REASONING_EFFORT_REJECTED model=%s effort=%s",
+                    self._model,
+                    self._reasoning_effort,
+                )
+                self._reasoning_rejected = True
+                body.pop("reasoning", None)
+                request_started = time.perf_counter()
+                response = await self._post(body)
         except httpx.TimeoutException as exc:
             raise RecognitionVisionError(
                 "Recognition vision request timed out",
@@ -658,6 +717,7 @@ class OpenAIRecognitionVisionClient:
         if not text:
             raise RecognitionVisionError("Recognition vision returned no structured observation")
 
+        telemetry = replace(telemetry, settings=self.settings_snapshot())
         try:
             parsed = json.loads(text)
             if not isinstance(parsed, Mapping):
@@ -675,3 +735,139 @@ class OpenAIRecognitionVisionClient:
             raise RecognitionVisionError(
                 "Recognition vision response failed schema validation"
             ) from exc
+
+    async def _post(self, body: dict[str, Any]) -> httpx.Response:
+        client = self._http_client or _shared_http_client()
+        return await client.post(
+            f"{self._base_url}/responses",
+            json=body,
+            headers={
+                "Authorization": f"Bearer {self._api_key}",
+                "Content-Type": "application/json",
+            },
+            timeout=self._timeout,
+        )
+
+
+# --- Optional faster first pass (task 17c; off unless a fast model is set) ---
+
+FIRST_PASS_SUPPORTED_OBJECTS = ("CARD", "GRADED_CARD")
+
+
+def first_pass_unsure_reasons(observation: RecognitionObservation) -> list[str]:
+    """Why a first-pass reading is not good enough to skip the main model.
+
+    Built only from fields the schema already returns, with cut-offs the
+    scanner and the decision rules already use (object routing 0.90, game
+    0.90, language 0.85, printed number 0.85). An empty list means "sure".
+    Sealed products, books, empty or unknown photos always go to the main model.
+    """
+    reasons: list[str] = []
+    if observation.object_type not in FIRST_PASS_SUPPORTED_OBJECTS:
+        reasons.append("OBJECT_NOT_A_CARD")
+    if observation.object_type_confidence < 0.90:
+        reasons.append("OBJECT_TYPE_UNSURE")
+    if observation.game not in SYSTEM_BY_GAME or observation.game_confidence < 0.90:
+        reasons.append("GAME_UNSURE")
+    if observation.language == "Unknown" or observation.language_confidence < 0.85:
+        reasons.append("LANGUAGE_UNSURE")
+    if not observation.name_guess or observation.name_confidence < 0.85:
+        reasons.append("NAME_UNSURE")
+    if not observation.card_number or observation.card_number_confidence < 0.85:
+        reasons.append("CARD_NUMBER_UNSURE")
+    if observation.image_quality == "POOR":
+        reasons.append("POOR_IMAGE")
+    if observation.counterfeit_concerns:
+        reasons.append("COUNTERFEIT_CONCERNS_NOTED")
+    return reasons
+
+
+def _snapshot(client: Any) -> dict[str, Any]:
+    reader = getattr(client, "settings_snapshot", None)
+    if callable(reader):
+        return dict(reader())
+    return {"model": getattr(client, "model", None)}
+
+
+async def observe_with_first_pass(
+    image_data_url: Any,
+    *,
+    primary: Any,
+    first_pass: Any | None = None,
+) -> RecognitionVisionResult:
+    """Read the photo, optionally trying a faster model first.
+
+    Without a first-pass client this is exactly ``primary.observe_with_telemetry``
+    plus a record of the settings used. With one, the fast reading is used
+    only when ``first_pass_unsure_reasons`` is empty; otherwise (or on any
+    first-pass error) the main model reads the photo exactly as today. The
+    reading stays evidence for the same decision rules; nothing here can mark
+    a match exact.
+    """
+    if first_pass is None:
+        result = await primary.observe_with_telemetry(image_data_url)
+        return RecognitionVisionResult(
+            observation=result.observation,
+            telemetry=replace(result.telemetry, settings={**_snapshot(primary), "first_pass": None}),
+        )
+
+    first_info: dict[str, Any] = {**_snapshot(first_pass), "used": False}
+    first_ms = 0.0
+    try:
+        fast = await first_pass.observe_with_telemetry(image_data_url)
+    except RecognitionVisionError as exc:
+        first_info.update(unsure_reasons=["FIRST_PASS_ERROR"], http_status=exc.status_code)
+    else:
+        first_ms = float(fast.telemetry.request_ms or 0.0)
+        reasons = first_pass_unsure_reasons(fast.observation)
+        first_info.update(request_ms=first_ms, response_model=fast.telemetry.response_model,
+                          unsure_reasons=reasons)
+        if not reasons:
+            first_info["used"] = True
+            return RecognitionVisionResult(
+                observation=fast.observation,
+                telemetry=replace(fast.telemetry, settings={**_snapshot(first_pass), "first_pass": first_info}),
+            )
+
+    result = await primary.observe_with_telemetry(image_data_url)
+    return RecognitionVisionResult(
+        observation=result.observation,
+        telemetry=replace(
+            result.telemetry,
+            # What the seller waited for: both calls.
+            request_ms=round(first_ms + float(result.telemetry.request_ms or 0.0), 2),
+            settings={**_snapshot(primary), "first_pass": first_info,
+                      "main_model_request_ms": result.telemetry.request_ms},
+        ),
+    )
+
+
+def vision_clients_from_settings(
+    settings: Any,
+    client_factory: Any,
+    *,
+    http_client: Any | None = None,
+) -> tuple[Any, Any | None]:
+    """Build the main (and optional fast first-pass) vision clients.
+
+    ``settings`` may lack the task-17c fields (older test doubles); each missing
+    field takes today's value. A fast model equal to the main model is ignored.
+    """
+    common: dict[str, Any] = {
+        "api_key": settings.openai_api_key,
+        "image_detail": getattr(settings, "recognition_image_detail", DEFAULT_IMAGE_DETAIL),
+        "max_output_tokens": getattr(settings, "recognition_max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
+        "reasoning_effort": getattr(settings, "recognition_reasoning_effort", None),
+    }
+    if http_client is not None:
+        common["http_client"] = http_client
+    primary = client_factory(model=settings.recognition_model, **common)
+    fast_model = str(getattr(settings, "recognition_fast_model", None) or "").strip()
+    if not fast_model or fast_model == settings.recognition_model:
+        return primary, None
+    first_pass = client_factory(
+        model=fast_model,
+        timeout_seconds=float(getattr(settings, "recognition_fast_model_timeout_seconds", 20)),
+        **common,
+    )
+    return primary, first_pass
