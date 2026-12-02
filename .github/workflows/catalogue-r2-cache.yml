@@ -19,6 +19,7 @@ on:
       - 'tests/*catalogue_r2_live*'
       - 'tests/test_reference_library_r2.py'
       - 'tests/*catalogue_r2_market*'
+      - 'tests/catalogue_price_after_page_postgres.py'
       - 'tests/shared_reference_fixture.py'
       - '.github/workflows/catalogue-r2-cache.yml'
 permissions:
@@ -51,5 +52,13 @@ jobs:
         env:
           CATALOGUE_R2_CACHE_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/catalogue_r2_cache_test
       - run: PYTHONPATH=backend python tests/catalogue_r2_market_postgres.py
+        env:
+          CATALOGUE_R2_CACHE_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/catalogue_r2_cache_test
+      # Needs an empty database: the steps above leave theirs populated.
+      - run: >-
+          psql postgresql://postgres:disposable-ci-only@127.0.0.1:5432/postgres
+          -c 'drop database catalogue_r2_cache_test with (force)' -c 'drop role tcg_api'
+          -c 'create database catalogue_r2_cache_test'
+      - run: PYTHONPATH=backend:tests python tests/catalogue_price_after_page_postgres.py
         env:
           CATALOGUE_R2_CACHE_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/catalogue_r2_cache_test

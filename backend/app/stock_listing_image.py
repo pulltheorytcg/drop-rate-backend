@@ -17,6 +17,16 @@ screen let anyone fix that. This module makes the picture ready at Sell time:
 * a picture a person rejected stays rejected;
 * graded slabs are left alone: their own photos are the customer-facing
   evidence (CLAUDE.md §10) and the owner has not asked to change that;
+* a picture under Google's 500x500 minimum is enlarged (same picture, at most
+  2x, see ``listing_image_size``) before it goes to Shopify, so new listings
+  can be offered to Google (owner decision 2 Dec 2026); if it cannot be, for
+  any reason, the original is used exactly as before, the reason is noted on
+  the row (``ENLARGE_PENDING_V1``) for the backfill, and the #1162 rule keeps
+  that product off Google. A listing never ends up without a picture because
+  of the enlargement;
+* the Sell request holds a database connection while this runs, so a picture
+  already known to be 500px+ is never downloaded and the whole enlargement
+  attempt has a tight time budget (``SELL_BUDGET_SECONDS``);
 * provenance is recorded truthfully on the row.
 
 It never raises: a listing that cannot get a picture stays approved and
@@ -30,6 +40,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from . import listing_image_size as sizing
 from .language import clean_language
 
 log = logging.getLogger(__name__)
@@ -50,6 +61,16 @@ REASONS = {
     FAILED: "The stock picture could not be prepared just now. It will be tried again.",
 }
 POLL_ATTEMPTS, POLL_SECONDS = 4, 1.5
+# Sell-time bounds for enlarging a small picture. The Sell request holds a
+# pooled database connection (and an open transaction with the uncommitted
+# stock-picture row the publish needs), so it cannot be released here; instead
+# the whole attempt (size check, download, staged upload) stops after
+# SELL_BUDGET_SECONDS and the original is used. Only the final fileCreate call
+# runs outside the budget so a file Shopify created is never lost track of.
+SELL_PROBE_SECONDS = 2.0
+SELL_SOURCE_SECONDS = 3.0
+SELL_TRANSFER_SECONDS = 4.0
+SELL_BUDGET_SECONDS = 6.0
 
 ITEM_SQL = """select i.id,i.catalogue_id,i.language,i.grading_company,i.grade,
  p.product_type,p.name,p.set_name,p.card_number,p.variant,p.language as catalogue_language
@@ -85,6 +106,21 @@ FILE_SQL = """update tcg.media_assets set shopify_file_status=$3,shopify_file_gi
  where id=$1 and owner_id=$2 returning *"""
 
 
+# Only used when the picture was enlarged: the stored bytes are no longer the
+# source's own, so record their hash and what was done (provenance, §10).
+ENLARGED_SQL = """update tcg.media_assets set content_sha256=$3,version=version+1,updated_at=clock_timestamp(),
+   source_status_note=left(coalesce(source_status_note,'') || ' · ' || $4,1000)
+ where id=$1 and owner_id=$2 returning *"""
+
+# Sell had to list the original small picture: say why, so the backfill can
+# report and fix it later ($4 clears a hash left by an enlarged copy that
+# Shopify then failed to process).
+PENDING_SQL = """update tcg.media_assets set version=version+1,updated_at=clock_timestamp(),
+   content_sha256=case when $4 then null else content_sha256 end,
+   source_status_note=left(coalesce(source_status_note,'') || ' · ' || $3,1000)
+ where id=$1 and owner_id=$2 returning *"""
+
+
 def _text(value: object) -> str:
     return " ".join(str(value or "").strip().split())
 
@@ -110,23 +146,106 @@ async def _stage(connection, asset: dict, client) -> dict:
         return asset
     if status == "FAILED":
         return asset
+    enlarged, pending, was_enlarged = None, None, sizing.NOTE_MARKER in _text(asset.get("source_status_note"))
     if status == "NOT_UPLOADED" or not file_id:
-        row = await client.create_file_from_url(source_url=asset["public_source_url"], alt_text=_text(asset.get("alt_text")))
+        row, enlarged, pending = await _create_file(asset, client)
     else:
         row = await client.get_file(file_id)
+    row, file_id, state = await _poll(client, row)
+    if state == "FAILED" and (enlarged is not None or was_enlarged):
+        # Shopify could not process the enlarged copy: list the original instead,
+        # exactly as before this change, rather than leave the listing without one.
+        log.warning("STOCK_IMAGE_ENLARGED_FILE_FAILED asset_id=%s", asset.get("id"))
+        row = await client.create_file_from_url(source_url=asset["public_source_url"],
+                                                alt_text=_text(asset.get("alt_text")))
+        row, file_id, state = await _poll(client, row)
+        enlarged, pending, was_enlarged = None, "SHOPIFY_COULD_NOT_PROCESS_ENLARGED_COPY", True
+    image = row.get("image")
+    cdn = _text(image.get("url")) if isinstance(image, dict) else ""
+    updated = await connection.fetchrow(FILE_SQL, asset["id"], asset["owner_id"], state, file_id,
+                                        cdn if cdn.startswith("https://") else None)
+    if enlarged is not None and updated is not None:
+        updated = await connection.fetchrow(ENLARGED_SQL, asset["id"], asset["owner_id"], enlarged.sha256,
+                                            sizing.provenance_note(enlarged)) or updated
+    if pending and updated is not None:
+        note = (f"{sizing.PENDING_MARKER}: {pending}; listed with the original picture as published by its "
+                f"source. Run the small-picture backfill to enlarge it.")
+        updated = await connection.fetchrow(PENDING_SQL, asset["id"], asset["owner_id"], note,
+                                            was_enlarged) or updated
+    return dict(updated) if updated else {**asset, "shopify_file_status": state, "shopify_file_gid": file_id}
+
+
+async def _poll(client, row: dict) -> tuple[dict, str, str]:
+    """Wait briefly (POLL_ATTEMPTS x POLL_SECONDS) for Shopify to finish the file."""
     for attempt in range(POLL_ATTEMPTS + 1):
         file_id, state = _text(row.get("id")), _text(row.get("fileStatus")).upper()
         if not file_id or state not in {"UPLOADED", "PROCESSING", "READY", "FAILED"}:
             raise ValueError("unexpected Shopify file answer")
         if state in {"READY", "FAILED"} or attempt == POLL_ATTEMPTS:
-            break
+            return row, file_id, state
         await asyncio.sleep(POLL_SECONDS)
         row = await client.get_file(file_id)
-    image = row.get("image")
-    cdn = _text(image.get("url")) if isinstance(image, dict) else ""
-    updated = await connection.fetchrow(FILE_SQL, asset["id"], asset["owner_id"], state, file_id,
-                                        cdn if cdn.startswith("https://") else None)
-    return dict(updated) if updated else {**asset, "shopify_file_status": state, "shopify_file_gid": file_id}
+    raise AssertionError("unreachable")
+
+
+async def _prepare_enlarged(url: str, alt: str, client):
+    """(picture, reused file row, staged resource URL, reason the original is used).
+
+    No download when the size is already known to be 500px+ (or known too
+    small to enlarge). Nothing is created in Shopify Files here.
+    """
+    size = sizing.known_size(url) or await sizing.probe_size(url, timeout_seconds=SELL_PROBE_SECONDS)
+    if size is not None and sizing.big_enough(*size):
+        return None, None, None, None
+    if size is not None and not sizing.enlargeable(*size):
+        return None, None, None, "TOO_SMALL_TO_ENLARGE"
+    data = await sizing.fetch_source(url, timeout_seconds=SELL_SOURCE_SECONDS)
+    if not data:
+        return None, None, None, "SOURCE_UNAVAILABLE"
+    plan = sizing.plan_listing_picture(data)
+    if isinstance(plan, sizing.Refusal):
+        return None, None, None, plan.code
+    if not plan.enlarged:
+        return None, None, None, None
+    name = sizing.upload_filename(plan, alt or "card")
+    reused = await sizing.find_uploaded(client, plan, name)
+    if reused is not None:
+        return plan, reused, None, None
+    resource_url = await sizing.stage_picture(client, plan, name, transfer_seconds=SELL_TRANSFER_SECONDS)
+    return plan, None, resource_url, None
+
+
+async def _create_file(asset: dict, client) -> tuple[dict, sizing.Picture | None, str | None]:
+    """Create the Shopify file, enlarging a picture under 500px when allowed.
+
+    Returns (Shopify file row, enlarged picture or None, reason the original
+    was used or None). Any problem with the enlargement (timeout, download,
+    upload, Shopify refusal) falls back to the original source URL as before:
+    a sale never waits long on it and a listing never loses its picture.
+    """
+    url, alt = asset["public_source_url"], _text(asset.get("alt_text"))
+    picture = row = resource_url = reason = None
+    try:
+        async with asyncio.timeout(SELL_BUDGET_SECONDS):
+            picture, row, resource_url, reason = await _prepare_enlarged(url, alt, client)
+    except asyncio.CancelledError:
+        raise
+    except TimeoutError:
+        picture, row, reason = None, None, "TIMEOUT"
+    except Exception as exc:  # noqa: BLE001 - enlarging is best effort; the original is used
+        picture, row, reason = None, None, f"ERROR_{type(exc).__name__}"
+    if picture is not None and row is None:
+        try:
+            row = await client.create_file_from_url(source_url=resource_url, alt_text=alt)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            picture, row, reason = None, None, f"UPLOAD_{type(exc).__name__}"
+    if picture is not None:
+        return row, picture, None
+    if reason:
+        log.warning("STOCK_IMAGE_KEPT_SMALL asset_id=%s code=%s", asset.get("id"), reason)
+    return await client.create_file_from_url(source_url=url, alt_text=alt), None, reason
 
 
 async def ensure_stock_image(connection, *, inventory_id: UUID, owner_id: UUID, user_id: UUID,

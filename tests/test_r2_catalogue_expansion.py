@@ -64,10 +64,15 @@ def test_figure_view_does_not_invent_edition_or_physical_language():
     assert row["language"] == "Not applicable"
 
 
-def test_magic_browse_mapping_does_not_enable_new_recognition_game():
-    from app.recognition_games import SYSTEM_BY_GAME
+def test_magic_is_a_recognition_game_only_with_exact_matches_off():
+    # Until plan 23 WP-S (owner instruction, 1 Dec 2026) this test kept Magic
+    # out of recognition altogether. Magic may now be scanned, but a scan can
+    # only ever suggest a printing for a person to confirm.
+    from app.recognition_games import EXACT_ALLOWED, SYSTEM_BY_GAME, exact_allowed
     assert browser.GAME_BY_SYSTEM["MAGIC_THE_GATHERING"] == "Magic: The Gathering"
-    assert "Magic: The Gathering" not in SYSTEM_BY_GAME
+    assert SYSTEM_BY_GAME["Magic: The Gathering"] == "MAGIC_THE_GATHERING"
+    assert EXACT_ALLOWED["Magic: The Gathering"] is False
+    assert exact_allowed("Magic: The Gathering") is False
 
 
 @pytest.mark.asyncio

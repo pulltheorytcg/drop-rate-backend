@@ -17,6 +17,7 @@ import os
 import re
 import time
 
+import asyncpg
 from fastapi import HTTPException
 
 from . import r2_first_catalogue as codec
@@ -307,6 +308,59 @@ async def resolve(connection, key):
     return None
 
 
+REFERENCE_LOOKUP_LIMIT = codec.MAX_LOOKUP_ROWS
+
+
+def lookup_numbers(card_number) -> list[str]:
+    """The few exact spellings a printed collector number can be stored under.
+
+    "045/280" is stored as "45" by sources that omit the set total and zero
+    padding. Only whole-token rewrites: never a prefix, fuzzy or partial match.
+    """
+    text = "".join(str(card_number or "").split())[:128]
+    if not text:
+        return []
+    head = text.split("/", 1)[0] or text
+    forms = [text, head, re.sub(r"^0+(?=[0-9])", "", head)]
+    return list(dict.fromkeys(form.casefold() for form in forms))[:codec.MAX_LOOKUP_NUMBERS]
+
+
+async def reference_lookup(connection, *, system_code, card_number="", set_code="", name="",
+                           limit=REFERENCE_LOOKUP_LIMIT):
+    """Exact scan lookup in ONE game's loaded catalogue: bounded, never a search.
+
+    Always filtered to ``system_code`` and capped at REFERENCE_LOOKUP_LIMIT rows
+    in total. Reads only indexes already in memory: a cold catalogue raises 503
+    (and warms in the background) exactly like browsing; the caller decides how
+    to degrade. No object-storage read and no catalogue SQL happens here.
+    """
+    if system_code not in TCG_GAMES:
+        raise ValueError("A scan lookup needs one card game")
+    if type(limit) is not int or not 1 <= limit <= REFERENCE_LOOKUP_LIMIT:
+        raise ValueError("Invalid scan lookup limit")
+    numbers = lookup_numbers(card_number)
+    exact_name = " ".join(str(name or "").split())[:512]
+    exact_set = "".join(str(set_code or "").split())[:256]
+    if not numbers and not exact_name:
+        return []
+    snapshots = await read(connection, system_code=system_code)
+    if any(snapshot.system_code != system_code for snapshot in snapshots):
+        raise codec.R2FirstCatalogueError("Scan lookup crossed a game boundary")
+
+    def run():
+        rows = []
+        for snapshot in snapshots:
+            remaining = limit - len(rows)
+            if remaining <= 0:
+                break
+            rows.extend(_view(row, snapshot.manifest_digest) for row in snapshot.lookup(
+                numbers=numbers, set_id=exact_set, name=exact_name, limit=remaining)
+                if row["product_type"] == "CARD")
+        return rows[:limit]
+    with _borrow(snapshots):
+        return await asyncio.to_thread(run)
+
+
 async def cached_match_counts(publications, q, *, product_type=""):
     """{system_code: matches} for a search, from already-loaded indexes only.
 
@@ -595,6 +649,7 @@ async def materialize(connection, item):
         join tcg.catalogue_products c on c.id=l.catalogue_id where l.reference_key=$1
         """, key)
     if existing is not None:
+        await _ensure_profile(connection, existing["id"], current)
         return existing
     identity = "r2:v1:" + key[2:]
     row = await connection.fetchrow("""
@@ -612,4 +667,39 @@ async def materialize(connection, item):
         values($1,$2,$3,$4,$5,$6,$7,$8)
         """, key, row["id"], current["provider"], current["system_code"], current["language"],
         current["provider_id"], current["source_manifest_sha256"], access["user_id"])
+    await _ensure_profile(connection, row["id"], current)
     return row
+
+
+async def _ensure_profile(connection, catalogue_id, current):
+    """Give the confirmed reference its game profile so later scans can see it.
+
+    load_catalogue_candidates joins catalogue_product_profiles on system_code;
+    without this row a confirmed Magic/Yu-Gi-Oh!/Lorcana card stays invisible
+    to recognition. The row is NEEDS_REVIEW: it records which game the card
+    belongs to, never that the physical printing was approved. Idempotent, and
+    an existing profile (any status) is never changed. Runs after the link
+    insert in the caller's transaction, so both commit or both roll back.
+    """
+    attributes = json.dumps(
+        {"identity_source": "R2_FIRST_REFERENCE", "reference_key": current["key"],
+         "provider": current["provider"], "provider_id": current["provider_id"],
+         "set_id": current.get("set_id") or "",
+         "source_manifest_sha256": current["source_manifest_sha256"]},
+        separators=(",", ":"), sort_keys=True)
+    try:
+        # A savepoint: a refused profile must not undo the card and its link.
+        async with connection.transaction():
+            await connection.execute("""
+                insert into tcg.catalogue_product_profiles
+                (catalogue_id,system_code,collectible_type,identity_status,attributes)
+                values($1,$2,'CARD','NEEDS_REVIEW',$3::jsonb)
+                on conflict(catalogue_id) do nothing
+                """, catalogue_id, current["system_code"], attributes)
+            # set_code stays empty on purpose: catalogue pages group a product
+            # by it, and this row must not move an already-listed product.
+    except asyncpg.InsufficientPrivilegeError:
+        # The seller insert rule (migration 20261201190000) is not applied yet.
+        # Nothing is bypassed: the card is added exactly as before this change
+        # and simply stays invisible to scans until the rule exists.
+        log.warning("R2_FIRST_PROFILE_NOT_PERMITTED system=%s", current["system_code"])

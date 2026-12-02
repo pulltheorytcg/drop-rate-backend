@@ -25,6 +25,9 @@ TRUSTED_REFERENCE_HOSTS = {
     "cardtrader.com",
     "www.dbs-cardgame.com",
     "narutocardgame.gg",
+    # Scryfall's card-image host, for Magic only (owner decision 28 Nov 2026).
+    # No other Scryfall host, and no Yu-Gi-Oh! or Lorcana picture source.
+    "cards.scryfall.io",
 }
 
 REFERENCE_HASH_CACHE_TTL_SECONDS = 6 * 60 * 60

@@ -108,3 +108,75 @@ async def test_delete_product_requires_shopify_to_confirm_this_product(monkeypat
             await client.delete_product(product_id="gid://shopify/Product/9")
     assert "productDelete(input: $input)" in seen["query"]
     assert seen["variables"] == {"input": {"id": "gid://shopify/Product/9"}}
+
+
+# --- GraphQL throttle: HTTP 200 with errors[].extensions.code THROTTLED ------
+
+def _throttled(cost=None, code="THROTTLED"):
+    payload = {"errors": [{"message": "Throttled", "extensions": {"code": code}}]}
+    if cost is not None:
+        payload["extensions"] = {"cost": cost}
+    return payload
+
+
+def _cost(requested=120, available=20, rate=50.0):
+    return {"requestedQueryCost": requested, "actualQueryCost": None,
+            "throttleStatus": {"maximumAvailable": 2000.0,
+                               "currentlyAvailable": available, "restoreRate": rate}}
+
+
+async def _graphql_error(monkeypatch, client, payload):
+    async def post(self, url, **kwargs):
+        return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(FakeHttp, "post", post)
+    with pytest.raises(sc.ShopifyApiError) as caught:
+        await client.graphql(query="{ shop { id } }")
+    return caught.value
+
+
+@pytest.mark.asyncio
+async def test_throttled_graphql_reply_is_retryable_with_the_wait_shopify_implies(monkeypatch, client):
+    exc = await _graphql_error(monkeypatch, client, _throttled(_cost()))
+    assert exc.retryable is True and exc.code == "THROTTLED"
+    assert exc.retry_after_seconds == pytest.approx(2.0)  # (120 - 20) / 50
+    assert exc.status_code is None
+    assert exc.detail == "Shopify Admin API returned GraphQL errors"  # unchanged
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cost", [
+    None,
+    {"requestedQueryCost": 120},
+    _cost(rate=0),
+    _cost(rate="fast"),
+    _cost(requested=None),
+    _cost(available=True),
+], ids=["no-cost", "no-status", "zero-rate", "text-rate", "no-requested", "bool-available"])
+async def test_throttled_reply_without_usable_figures_is_retryable_with_no_wait(monkeypatch, client, cost):
+    exc = await _graphql_error(monkeypatch, client, _throttled(cost))
+    assert exc.retryable is True and exc.code == "THROTTLED"
+    assert exc.retry_after_seconds is None
+
+
+@pytest.mark.asyncio
+async def test_throttle_wait_is_never_negative(monkeypatch, client):
+    exc = await _graphql_error(monkeypatch, client, _throttled(_cost(requested=10, available=500)))
+    assert exc.retry_after_seconds == 0.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [
+    _throttled(_cost(), code="ACCESS_DENIED"),
+    _throttled(_cost(), code="MAX_COST_EXCEEDED"),
+    {"errors": [{"message": "Field 'x' doesn't exist"}], "extensions": {"cost": _cost()}},
+    {"errors": ["Throttled"], "extensions": {"cost": _cost()}},
+    {"errors": [{"message": "Throttled", "extensions": {"code": "THROTTLED"}},
+                {"message": "Denied", "extensions": {"code": "ACCESS_DENIED"}}]},
+    {"errors": "THROTTLED"},
+], ids=["access-denied", "max-cost", "no-code", "text-error", "mixed", "not-a-list"])
+async def test_other_graphql_errors_stay_not_retryable(monkeypatch, client, payload):
+    exc = await _graphql_error(monkeypatch, client, payload)
+    assert exc.retryable is False
+    assert exc.code is None and exc.retry_after_seconds is None
+    assert exc.detail == "Shopify Admin API returned GraphQL errors"
