@@ -10,6 +10,7 @@ import time
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -415,25 +416,48 @@ class ReferenceDownloadBudget:
     as unavailable, exactly like a picture host that did not answer.
     """
 
+    # Skipped pictures recorded by name in the scan telemetry (bounded).
+    MAX_SKIPPED_RECORDED = 24
+
     def __init__(self, limit: int) -> None:
         self.limit = max(0, int(limit))
         self.used = 0
         self.refused = 0
+        self.skipped: list[dict[str, str | None]] = []
 
-    def take(self) -> bool:
+    def take(self, url: str = "", label: str | None = None) -> bool:
         if self.used >= self.limit:
             self.refused += 1
+            if len(self.skipped) < self.MAX_SKIPPED_RECORDED:
+                self.skipped.append({"candidate": label, "url": str(url)[:300]})
             return False
         self.used += 1
         return True
 
-    def to_dict(self) -> dict[str, int]:
-        return {"limit": self.limit, "downloads": self.used, "refused": self.refused}
+    def to_dict(self) -> dict[str, Any]:
+        return {"limit": self.limit, "downloads": self.used, "refused": self.refused,
+                "skipped": [dict(item) for item in self.skipped]}
 
 
 _DOWNLOAD_BUDGET: contextvars.ContextVar[ReferenceDownloadBudget | None] = contextvars.ContextVar(
     "reference_download_budget", default=None,
 )
+
+
+# Which candidate the current download is for (set per evidence task), so a
+# skipped picture is recorded by candidate, not only counted.
+_DOWNLOAD_LABEL: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "reference_download_label", default=None,
+)
+
+
+@contextmanager
+def reference_download_label(label: str | None):
+    token = _DOWNLOAD_LABEL.set(label)
+    try:
+        yield
+    finally:
+        _DOWNLOAD_LABEL.reset(token)
 
 
 @contextmanager
@@ -469,7 +493,7 @@ async def reference_image_hashes(
     task = _REFERENCE_HASH_INFLIGHT.get(url)
     if task is None:
         budget = _DOWNLOAD_BUDGET.get()
-        if budget is not None and not budget.take():
+        if budget is not None and not budget.take(url, _DOWNLOAD_LABEL.get()):
             return None
         task = asyncio.create_task(
             _reference_image_hashes_uncached(

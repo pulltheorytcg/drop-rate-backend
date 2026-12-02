@@ -8,6 +8,7 @@ selects a card for the seller and is replaced by the full result.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -28,6 +29,14 @@ QUICK_MATCH_MIN_SIMILARITY = 0.94
 # artwork land within it, so they never get a quick match.
 QUICK_MATCH_MIN_MARGIN = 0.10
 QUICK_MATCH_TRUST = "VERIFIED"
+# The runner-up check can only see the fingerprints the hint lookup reads: the
+# most recently updated reference rows (MAX_REFERENCE_ROWS, 10,000), every
+# game, because the game is not known before the AI reading. A parallel or
+# alt art outside that window cannot count as a runner-up, so "unique" is not
+# a guarantee. The quick match is therefore labelled a quick guess everywhere
+# (API and scanner), is never selectable, and the full scan replaces it.
+QUICK_MATCH_CERTAINTY = "QUICK_GUESS"
+QUICK_MATCH_RUNNER_UP_SCOPE = "RECENT_REFERENCE_WINDOW_ALL_GAMES"
 
 
 def quick_match_from_hints(hints: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -58,6 +67,8 @@ def quick_match_from_hints(hints: Sequence[Mapping[str, Any]]) -> dict[str, Any]
             "runner_up_similarity": round(runner_similarity, 5) if runner else None,
             "trust_level": QUICK_MATCH_TRUST,
             "system_code": top.get("system_code"),
+            "certainty": QUICK_MATCH_CERTAINTY,
+            "runner_up_scope": QUICK_MATCH_RUNNER_UP_SCOPE,
         },
         "reason": "STRONG_UNIQUE_REFERENCE_MATCH",
     }
@@ -108,10 +119,66 @@ async def shared_reference_hints(
     return [dict(hint) for hint in hints]
 
 
+# --- Database pool budget for scans (review fix, PR #1209) -------------------
+# The API request pool is TCG_DB_POOL_MAX connections per process (5 today).
+# Scans must never be able to take all of it, so the rest of the app (sign-in,
+# pages, saving a sale) always has a reserve. The formula:
+#
+#   reserve          R = max(2, ceil(P / 4))
+#   scan budget      S = max(1, P - R)      all scans together, process-wide
+#   per scan         C = min(TCG_RECOGNITION_DB_CONNECTIONS_PER_SCAN, S)
+#   per seller       U = min(TCG_RECOGNITION_PER_USER_MAX_IN_FLIGHT, max(2, S // C))
+#
+#   P = 5  -> R = 2, S = 3, C = 2, U = 2  (main: two photos at a time, no cap)
+#   P = 12 -> R = 3, S = 9, C = 2, U = 4
+#
+# S is a hard limit: every connection a scan or a quick match opens passes a
+# process-wide gate of S slots, so any number of scans (from any number of
+# sellers) hold at most S connections between them. U and C only share that
+# budget out fairly. All of this is per API process; each process has its own
+# pool of P, so the guarantee holds per process. Production runs one uvicorn
+# process on one replica (CODE_IMPROVEMENTS.md, I2), so U is also the real
+# per-seller limit; with more processes a seller could have U per process.
+POOL_RESERVE_MIN = 2
+
+
+def scan_capacity(settings: Any) -> dict[str, int]:
+    pool = max(1, int(getattr(settings, "db_pool_max", 5) or 5))
+    reserve = max(POOL_RESERVE_MIN, math.ceil(pool / 4))
+    budget = max(1, pool - reserve)
+    per_scan = max(1, min(int(getattr(settings, "recognition_db_connections_per_scan", 2)), budget))
+    configured_cap = max(1, int(getattr(settings, "recognition_per_user_max_in_flight", 4)))
+    per_user = max(1, min(configured_cap, max(2, budget // per_scan)))
+    return {
+        "pool": pool,
+        "reserve": reserve,
+        "scan_connection_budget": budget,
+        "connections_per_scan": per_scan,
+        "per_user_max_in_flight": per_user,
+    }
+
+
+_POOL_GATES: dict[tuple[int, int], asyncio.Semaphore] = {}
+
+
+def _pool_gate(budget: int) -> asyncio.Semaphore:
+    # One semaphore per event loop (tests run several loops in one process).
+    key = (id(asyncio.get_running_loop()), max(1, int(budget)))
+    gate = _POOL_GATES.get(key)
+    if gate is None:
+        gate = _POOL_GATES[key] = asyncio.Semaphore(key[1])
+    return gate
+
+
+def scan_connections_in_use(budget: int) -> int:
+    gate = _POOL_GATES.get((id(asyncio.get_running_loop()), max(1, int(budget))))
+    return 0 if gate is None else max(1, int(budget)) - gate._value
+
+
 # --- Per-user cap on scans being read at once -------------------------------
 # The client limit comes from the server (TCG_RECOGNITION_CLIENT_CONCURRENCY);
-# this cap protects the database pool from a second tab or an old client.
-# Counted per API process (each Railway replica has its own pool).
+# this cap keeps one seller from filling the shared scan budget. Counted per
+# API process. Quick matches have their own counter (key ("quick", user)).
 _IN_FLIGHT: dict[Any, int] = {}
 
 
@@ -128,6 +195,7 @@ async def user_scan_slot(user_id: Any, cap: int):
     try:
         yield
     finally:
+        # Also runs on errors and on cancellation (client gone, deadline).
         remaining = _IN_FLIGHT.get(user_id, 1) - 1
         if remaining > 0:
             _IN_FLIGHT[user_id] = remaining
@@ -141,7 +209,7 @@ def scans_in_flight(user_id: Any) -> int:
 
 def client_scan_settings(settings: Any) -> dict[str, Any]:
     """What the scanner page is told (no secrets, no model names)."""
-    cap = int(getattr(settings, "recognition_per_user_max_in_flight", 4))
+    cap = scan_capacity(settings)["per_user_max_in_flight"]
     wanted = int(getattr(settings, "recognition_client_concurrency", 2))
     return {
         "max_concurrent_scans": max(1, min(wanted, cap)),
@@ -150,20 +218,51 @@ def client_scan_settings(settings: Any) -> dict[str, Any]:
     }
 
 
-# --- Database connections held by one scan -----------------------------------
-def limited_connections(factory: Callable[[], Any], limit: int):
-    """Wrap a connection factory so one scan holds at most ``limit`` at once.
+# --- Database connections held by one photo ----------------------------------
+# A photo's quick match and its full scan share one per-photo limit, so the
+# two together never hold more than C connections (keyed by user and photo).
+_PHOTO_LIMITS: dict[tuple, list] = {}
 
-    The evidence lookups of a scan used to take up to four pooled connections
-    together. They never open one connection inside another, so a smaller
-    per-scan limit only queues them; it cannot deadlock.
+
+@asynccontextmanager
+async def photo_connection_slots(key: tuple, limit: int):
+    entry = _PHOTO_LIMITS.get(key)
+    if entry is None:
+        entry = _PHOTO_LIMITS[key] = [asyncio.Semaphore(max(1, int(limit))), 0]
+    entry[1] += 1
+    try:
+        yield entry[0]
+    finally:
+        entry[1] -= 1
+        if entry[1] <= 0 and _PHOTO_LIMITS.get(key) is entry:
+            _PHOTO_LIMITS.pop(key, None)
+
+
+def limited_connections(
+    factory: Callable[[], Any],
+    limit: int,
+    *,
+    slots: asyncio.Semaphore | None = None,
+    pool_budget: int | None = None,
+):
+    """Wrap a connection factory so one photo holds at most ``limit`` at once.
+
+    ``slots`` shares the per-photo limit with the photo's quick match;
+    ``pool_budget`` adds the process-wide scan gate (``scan_capacity``). The
+    evidence lookups of a scan never open one connection inside another, so
+    both limits only queue them; they cannot deadlock.
     """
-    slots = asyncio.Semaphore(max(1, int(limit)))
+    per_photo = slots or asyncio.Semaphore(max(1, int(limit)))
 
     @asynccontextmanager
     async def connection():
-        async with slots:
-            async with factory() as conn:
-                yield conn
+        async with per_photo:
+            if pool_budget is None:
+                async with factory() as conn:
+                    yield conn
+            else:
+                async with _pool_gate(pool_budget):
+                    async with factory() as conn:
+                        yield conn
 
     return connection

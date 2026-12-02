@@ -140,6 +140,10 @@ def test_a_fast_first_pass_profile_is_measured_with_its_fallbacks(tmp_path):
         observation = json.loads(entry["response"]["output_text"])
         if observation["name_guess"] == "Nami":
             observation["card_number_confidence"] = 0.4
+        else:
+            # Sure about the printing too (set, rarity, art treatment, finish).
+            observation.update(set_name_confidence=0.9, rarity_confidence=0.9,
+                               art_treatment_confidence=0.9, finish_confidence=0.9)
         fast = json.loads(json.dumps(entry))
         fast["response"]["model"] = "fast-model"
         fast["response"]["output_text"] = json.dumps(observation)

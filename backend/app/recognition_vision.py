@@ -526,6 +526,36 @@ _REASONING_MODEL = re.compile(r"^(o[1-9]|gpt-([5-9]|[1-9][0-9]))([.-]|$)", re.IG
 _REFUSED_REASONING: set[tuple[str, str]] = set()
 
 
+_REASONING_REFUSAL_CODES = {"unsupported_parameter", "unsupported_value"}
+_REASONING_IN_MESSAGE = re.compile(r"unsupported (?:parameter|value)\W+(?:'|\")?reasoning\b", re.IGNORECASE)
+
+
+def refuses_reasoning_parameter(response: Any) -> bool:
+    """True only when a 400 error body names the reasoning parameter.
+
+    OpenAI errors look like {"error": {"message", "type", "param", "code"}}.
+    Matched conservatively: ``param`` is ``reasoning`` / ``reasoning.effort``,
+    or the code says unsupported parameter/value and the message names
+    reasoning. Anything else (no body, another parameter, an image problem)
+    is not a reasoning refusal.
+    """
+    try:
+        payload = response.json()
+    except (ValueError, AttributeError):
+        return False
+    error = payload.get("error") if isinstance(payload, Mapping) else None
+    if not isinstance(error, Mapping):
+        return False
+    param = str(error.get("param") or "").strip().casefold()
+    code = str(error.get("code") or "").strip().casefold()
+    message = str(error.get("message") or "")
+    if param:
+        return param == "reasoning" or param.startswith("reasoning.")
+    if code in _REASONING_REFUSAL_CODES and "reasoning" in message.casefold():
+        return True
+    return bool(_REASONING_IN_MESSAGE.search(message))
+
+
 def model_accepts_reasoning_effort(model: str) -> bool:
     name = str(model or "").strip()
     return bool(_REASONING_MODEL.match(name)) and "chat" not in name.casefold()
@@ -659,10 +689,12 @@ class OpenAIRecognitionVisionClient:
         request_started = time.perf_counter()
         try:
             response = await self._post(body)
-            if response.status_code == 400 and "reasoning" in body:
-                # The model refused the reasoning setting (a refused request
-                # is not a reading). Send the same request once without it,
-                # exactly as before the setting existed, and record that.
+            if response.status_code == 400 and "reasoning" in body and refuses_reasoning_parameter(response):
+                # The provider said, by name, that it refuses the reasoning
+                # setting (a refused request is not a reading). Send the same
+                # request once without it, exactly as before the setting
+                # existed, and record that. Any other 400 (a bad photo, a
+                # schema problem) is reported as before and changes nothing.
                 logger.warning(
                     "RECOGNITION_REASONING_EFFORT_REJECTED model=%s effort=%s",
                     self._model,
@@ -759,7 +791,21 @@ class OpenAIRecognitionVisionClient:
 
 # --- Optional faster first pass (task 17c; off unless a fast model is set) ---
 
-FIRST_PASS_SUPPORTED_OBJECTS = ("CARD", "GRADED_CARD")
+# Graded slabs always go to the main model (label, certificate and grade).
+FIRST_PASS_SUPPORTED_OBJECTS = ("CARD",)
+FIRST_PASS_FIELD_CONFIDENCE = 0.85
+# Art treatments that mean "the ordinary printing".
+_STANDARD_ART_TREATMENTS = {"", "base", "standard", "regular", "normal", "none", "non-foil art", "base art"}
+# Words that can mean a different printing with the same number (parallel,
+# alternate art, promo, special rarity...). Any of them in the art treatment,
+# rarity, finish, visible markers or notes sends the photo to the main model.
+_SPECIAL_PRINTING = re.compile(
+    r"\b(?:alt|alternate|alternative|parallel|promo|promotional|manga|sp|sec|special|full[- ]?art|"
+    r"secret|illustration|textured|serial(?:ized|ised)?|stamp(?:ed)?|pre-?release|extended|borderless|"
+    r"showcase|anniversary|reprint|gold|treasure|winner|judge|championship|tournament|event|"
+    r"etched|retro|signature|signed|misprint|error)\b",
+    re.IGNORECASE,
+)
 
 
 def first_pass_unsure_reasons(observation: RecognitionObservation) -> list[str]:
@@ -767,8 +813,10 @@ def first_pass_unsure_reasons(observation: RecognitionObservation) -> list[str]:
 
     Built only from fields the schema already returns, with cut-offs the
     scanner and the decision rules already use (object routing 0.90, game
-    0.90, language 0.85, printed number 0.85). An empty list means "sure".
-    Sealed products, books, empty or unknown photos always go to the main model.
+    0.90, language 0.85, printed number 0.85; set, rarity, art treatment and
+    finish 0.85). An empty list means "sure". Sealed products, books, graded
+    slabs, empty or unknown photos, non-English cards and anything that may be
+    a parallel, alternate art or promo always go to the main model.
     """
     reasons: list[str] = []
     if observation.object_type not in FIRST_PASS_SUPPORTED_OBJECTS:
@@ -787,6 +835,28 @@ def first_pass_unsure_reasons(observation: RecognitionObservation) -> list[str]:
         reasons.append("POOR_IMAGE")
     if observation.counterfeit_concerns:
         reasons.append("COUNTERFEIT_CONCERNS_NOTED")
+    # Review fix (PR #1209): the printing, not only the card, must be sure.
+    if observation.object_type == "GRADED_CARD":
+        reasons.append("GRADED_SLAB")
+    if observation.language != "English":
+        reasons.append("NOT_ENGLISH")
+    set_sure = (
+        (observation.set_name_guess and observation.set_name_confidence >= FIRST_PASS_FIELD_CONFIDENCE)
+        or (observation.set_code and observation.set_code_confidence >= FIRST_PASS_FIELD_CONFIDENCE)
+    )
+    if not set_sure:
+        reasons.append("SET_UNSURE")
+    if observation.rarity_confidence < FIRST_PASS_FIELD_CONFIDENCE:
+        reasons.append("RARITY_UNSURE")
+    if observation.art_treatment_confidence < FIRST_PASS_FIELD_CONFIDENCE:
+        reasons.append("ART_TREATMENT_UNSURE")
+    if observation.finish_confidence < FIRST_PASS_FIELD_CONFIDENCE:
+        reasons.append("FINISH_UNSURE")
+    treatment = observation.art_treatment_text.strip().casefold()
+    texts = [observation.art_treatment_text, observation.rarity_text, observation.finish_text,
+             *observation.visible_markers, *observation.notes]
+    if treatment not in _STANDARD_ART_TREATMENTS or any(_SPECIAL_PRINTING.search(text or "") for text in texts):
+        reasons.append("POSSIBLE_SPECIAL_PRINTING")
     return reasons
 
 

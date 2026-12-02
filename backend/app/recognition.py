@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import AsyncExitStack
 import logging
 import time
 
@@ -13,7 +14,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from .access_control import require_platform_admin_request
 from .cardtrader_client import CardTraderApiError, CardTraderClient
@@ -53,7 +54,9 @@ from .recognition_speed import (
     ScanSlotsFull,
     client_scan_settings,
     limited_connections,
+    photo_connection_slots,
     quick_match_from_hints,
+    scan_capacity,
     shared_reference_hints,
     user_scan_slot,
 )
@@ -1164,22 +1167,83 @@ async def materialize_provider_candidate(
         return jsonable_encoder(result)
 
 
+# The JSON body around the image (key, quotes, braces) is a few bytes; the
+# image itself has the same limit as /resolve (RecognitionRequest).
+QUICK_MATCH_MAX_BODY_BYTES = 12_000_000 + 1024
+
+
+async def _read_limited_body(request: Request, limit: int) -> bytes:
+    """Read the request body, refusing it (413) before it grows past ``limit``."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            size = int(declared)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length") from None
+        if size > limit:
+            raise HTTPException(status_code=413, detail="The photo is too large.")
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > limit:
+            raise HTTPException(status_code=413, detail="The photo is too large.")
+    return bytes(body)
+
+
 @router.post("/quick-match")
 async def recognition_quick_match(
-    payload: RecognitionQuickMatchRequest,
     request: Request,
     user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> dict:
-    """A suggestion from the reference pictures alone, before the AI reading.
+    """A quick guess from the reference pictures alone, before the AI reading.
 
-    Only a strong, unique match against approved artwork is offered
+    Only a strong match against approved artwork that is well ahead of every
+    other printing the lookup can see is offered
     (recognition_speed.quick_match_from_hints). It is never a decision: the
-    scanner shows it as "quick match, checking", nothing can be added from it,
+    scanner shows it as "quick guess, checking", nothing can be added from it,
     and the full scan (/resolve) replaces it with the normal result.
+
+    Order matters (review of PR #1209): the caller is signed in (dependency),
+    then the body size is checked from its header, then a per-seller slot is
+    taken, then the seller account is resolved, and only then is the photo
+    read, decoded and scored. Every connection goes through the same per-photo
+    and process-wide limits as a scan.
     """
     settings = get_settings()
     if not getattr(settings, "recognition_quick_match_enabled", True):
         return {"quick_match": None, "reason": "QUICK_MATCH_OFF", "final": False}
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > QUICK_MATCH_MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="The photo is too large.")
+    capacity = scan_capacity(settings)
+    quick_cap = client_scan_settings(settings)["max_concurrent_scans"]
+    try:
+        async with user_scan_slot(("quick", user.user_id), quick_cap):
+            return await _quick_match(request, user, settings, capacity)
+    except ScanSlotsFull:
+        # A quick guess is optional: the full scan carries on without it.
+        return {"quick_match": None, "reason": "BUSY", "final": False}
+
+
+async def _quick_match(request: Request, user: AuthenticatedUser, settings: Any,
+                       capacity: dict[str, int]) -> dict:
+    def _gated(slots):
+        return limited_connections(
+            lambda: user_connection(request.app.state.db_pool, user.user_id, request.state.request_id),
+            capacity["connections_per_scan"],
+            slots=slots,
+            pool_budget=capacity["scan_connection_budget"],
+        )
+
+    # The same access rule as a full scan, before any photo work.
+    async with _gated(None)() as connection:
+        await _owner(connection)
+
+    body = await _read_limited_body(request, QUICK_MATCH_MAX_BODY_BYTES)
+    try:
+        payload = RecognitionQuickMatchRequest.model_validate_json(body)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Send one photo as image_data_url.") from exc
     try:
         image = decode_image_data_url(
             payload.image_data_url,
@@ -1188,30 +1252,28 @@ async def recognition_quick_match(
     except RecognitionImageError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    async def _read_hints():
-        async with user_connection(
-            request.app.state.db_pool, user.user_id, request.state.request_id,
-        ) as connection:
-            return await discover_reference_candidate_hints(connection, image.hashes)
+    photo_key = (user.user_id, image.sha256)
+    async with photo_connection_slots(photo_key, capacity["connections_per_scan"]) as slots:
+        _db = _gated(slots)
 
-    hints = await shared_reference_hints((user.user_id, image.sha256), _read_hints)
-    decision = quick_match_from_hints(hints)
-    match = decision["match"]
-    async with user_connection(
-        request.app.state.db_pool, user.user_id, request.state.request_id,
-    ) as connection:
-        # The same access rule as a full scan.
-        await _owner(connection)
+        async def _read_hints():
+            async with _db() as connection:
+                return await discover_reference_candidate_hints(connection, image.hashes)
+
+        hints = await shared_reference_hints(photo_key, _read_hints)
+        decision = quick_match_from_hints(hints)
+        match = decision["match"]
         if match is None:
             return {"quick_match": None, "reason": decision["reason"], "final": False}
-        row = await connection.fetchrow(
-            """
-            select p.game,p.name,p.set_name,p.card_number,p.variant,p.rarity,p.language
-            from tcg.catalogue_products p
-            where p.id=$1
-            """,
-            match["catalogue_id"],
-        )
+        async with _db() as connection:
+            row = await connection.fetchrow(
+                """
+                select p.game,p.name,p.set_name,p.card_number,p.variant,p.rarity,p.language
+                from tcg.catalogue_products p
+                where p.id=$1
+                """,
+                match["catalogue_id"],
+            )
     if row is None:
         return {"quick_match": None, "reason": "CATALOGUE_ROW_UNAVAILABLE", "final": False}
     return jsonable_encoder({
@@ -1233,13 +1295,14 @@ async def recognize_card(
     user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> dict:
     settings = get_settings()
-    cap = int(getattr(settings, "recognition_per_user_max_in_flight", 4))
+    capacity = scan_capacity(settings)
     try:
-        async with user_scan_slot(user.user_id, cap):
+        async with user_scan_slot(user.user_id, capacity["per_user_max_in_flight"]):
             with reference_download_budget(
                 getattr(settings, "recognition_reference_downloads_per_scan", 24)
             ) as downloads:
-                return await _recognize_card(payload, request, user, downloads)
+                async with AsyncExitStack() as stack:
+                    return await _recognize_card(payload, request, user, downloads, capacity, stack)
     except ScanSlotsFull as exc:
         # Nothing was read, stored or charged: the scanner waits and sends
         # this photo again (it keeps its place in the queue).
@@ -1255,6 +1318,8 @@ async def _recognize_card(
     request: Request,
     user: AuthenticatedUser,
     downloads: Any,
+    capacity: dict[str, int] | None = None,
+    stack: AsyncExitStack | None = None,
 ) -> dict:
     pipeline_started = time.perf_counter()
     timings_ms: dict[str, float] = {}
@@ -1272,13 +1337,8 @@ async def _recognize_card(
             status_code=409,
             detail="Recognition vision is not configured yet",
         )
-    # One scan holds at most this many pooled connections at once (its
-    # evidence lookups queue for them; none opens one inside another).
-    db_connections = int(getattr(settings, "recognition_db_connections_per_scan", 2))
-    _db = limited_connections(
-        lambda: user_connection(request.app.state.db_pool, user.user_id, request.state.request_id),
-        db_connections,
-    )
+    capacity = capacity or scan_capacity(settings)
+    db_connections = capacity["connections_per_scan"]
 
     decode_started = time.perf_counter()
     try:
@@ -1289,6 +1349,22 @@ async def _recognize_card(
     except RecognitionImageError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     timings_ms["decode_image"] = round((time.perf_counter() - decode_started) * 1000, 2)
+
+    # This photo (the scan plus its quick match) holds at most C pooled
+    # connections at once, and all scans together at most the scan budget
+    # (recognition_speed.scan_capacity). The evidence lookups queue for them;
+    # none opens one inside another.
+    photo_slots = None
+    if stack is not None:
+        photo_slots = await stack.enter_async_context(
+            photo_connection_slots((user.user_id, image.sha256), db_connections)
+        )
+    _db = limited_connections(
+        lambda: user_connection(request.app.state.db_pool, user.user_id, request.state.request_id),
+        db_connections,
+        slots=photo_slots,
+        pool_budget=capacity["scan_connection_budget"],
+    )
 
     inventory_context: dict[str, Any] | None = None
     async with _db() as connection:
@@ -1887,6 +1963,7 @@ async def _recognize_card(
                         "reference_fingerprint_cache": "TTL_LRU_POSITIVE_ONLY",
                         "reference_downloads": downloads.to_dict(),
                         "db_connections_per_scan": db_connections,
+                        "scan_capacity": capacity,
                     },
                     default=str,
                 ),

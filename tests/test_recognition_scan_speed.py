@@ -109,14 +109,39 @@ def test_scan_speed_settings_read_their_variables(monkeypatch):
     settings = Settings.from_env()
     assert (settings.recognition_image_detail, settings.recognition_max_output_tokens,
             settings.recognition_reasoning_effort, settings.recognition_fast_model) == ("low", 1500, "low", "fast-model")
+    # Pool of 5 (today): the pool, not the setting, limits a seller to two.
     assert recognition_speed.client_scan_settings(settings) == {
-        "max_concurrent_scans": 4, "per_user_max_in_flight": 4, "quick_match": False}
+        "max_concurrent_scans": 2, "per_user_max_in_flight": 2, "quick_match": False}
     assert recognition._vision_settings_tag(settings) == ":vlow-1500-low-fast-model"
+    monkeypatch.setenv("TCG_DB_POOL_MAX", "12")
+    assert recognition_speed.client_scan_settings(Settings.from_env()) == {
+        "max_concurrent_scans": 4, "per_user_max_in_flight": 4, "quick_match": False}
 
 
 def test_client_is_never_told_more_than_the_per_user_cap():
-    settings = SimpleNamespace(recognition_client_concurrency=6, recognition_per_user_max_in_flight=3)
+    settings = SimpleNamespace(recognition_client_concurrency=6, recognition_per_user_max_in_flight=3,
+                               db_pool_max=12)
     assert recognition_speed.client_scan_settings(settings)["max_concurrent_scans"] == 3
+
+
+@pytest.mark.parametrize("pool,expected", [
+    # pool: reserve R = max(2, ceil(P/4)), scan budget S = P - R, per scan C, per seller U
+    (1, {"reserve": 2, "scan_connection_budget": 1, "connections_per_scan": 1, "per_user_max_in_flight": 2}),
+    (3, {"reserve": 2, "scan_connection_budget": 1, "connections_per_scan": 1, "per_user_max_in_flight": 2}),
+    (5, {"reserve": 2, "scan_connection_budget": 3, "connections_per_scan": 2, "per_user_max_in_flight": 2}),
+    (8, {"reserve": 2, "scan_connection_budget": 6, "connections_per_scan": 2, "per_user_max_in_flight": 3}),
+    (12, {"reserve": 3, "scan_connection_budget": 9, "connections_per_scan": 2, "per_user_max_in_flight": 4}),
+    (40, {"reserve": 10, "scan_connection_budget": 30, "connections_per_scan": 2, "per_user_max_in_flight": 4}),
+])
+def test_scan_capacity_is_derived_from_the_pool(pool, expected):
+    settings = SimpleNamespace(db_pool_max=pool, recognition_db_connections_per_scan=2,
+                               recognition_per_user_max_in_flight=4)
+    capacity = recognition_speed.scan_capacity(settings)
+    assert capacity == {"pool": pool, **expected}
+    assert capacity["scan_connection_budget"] < pool or pool == 1
+    assert capacity["scan_connection_budget"] + capacity["reserve"] >= pool
+    # Without the field (older test doubles) the pool is today's 5.
+    assert recognition_speed.scan_capacity(SimpleNamespace())["scan_connection_budget"] == 3
 
 
 # --- 2. The vision request ---------------------------------------------------
@@ -126,7 +151,9 @@ def _provider(captured: list, *, refuse_reasoning=False):
         body = json.loads(request.content)
         captured.append(body)
         if refuse_reasoning and "reasoning" in body:
-            return httpx.Response(400, json={"error": {"message": "Unsupported parameter: reasoning"}})
+            return httpx.Response(400, json={"error": {
+                "message": "Unsupported parameter: 'reasoning.effort' is not supported with this model.",
+                "type": "invalid_request_error", "param": "reasoning.effort", "code": "unsupported_parameter"}})
         return httpx.Response(200, json={"id": "resp", "model": body["model"], "usage": {},
                                          "output_text": json.dumps(observation_payload())})
     return httpx.MockTransport(handler)
@@ -196,6 +223,54 @@ def test_other_rejections_are_not_retried():
         asyncio.run(run())
 
 
+@pytest.mark.parametrize("error", [
+    {},
+    {"error": {"message": "Invalid image: the image data is not valid.", "type": "invalid_request_error",
+               "param": "input[0].content[1].image_url", "code": "invalid_image"}},
+    {"error": {"message": "Unsupported parameter: 'temperature'.", "param": "temperature",
+               "code": "unsupported_parameter"}},
+    {"error": {"message": "The reasoning summary was too long.", "code": "context_length_exceeded"}},
+    "not json",
+])
+def test_an_unrelated_400_with_reasoning_set_is_not_retried_and_changes_nothing(error):
+    captured = []
+
+    def handler(request):
+        captured.append(json.loads(request.content))
+        if isinstance(error, str):
+            return httpx.Response(400, text=error)
+        return httpx.Response(400, json=error)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            client = OpenAIRecognitionVisionClient(api_key="k", model="gpt-5.6-sol", http_client=http,
+                                                   reasoning_effort="low")
+            await client.observe_with_telemetry("data:image/jpeg;base64,ZmFrZQ==")
+    with pytest.raises(RecognitionVisionError, match="rejected"):
+        asyncio.run(run())
+    assert len(captured) == 1 and captured[0]["reasoning"] == {"effort": "low"}
+    assert vision_module._REFUSED_REASONING == set(), "the switch is not flipped"
+    # The next scan still sends the setting.
+    again = []
+    _read(again, model="gpt-5.6-sol", reasoning_effort="low")
+    assert again[0]["reasoning"] == {"effort": "low"}
+
+
+@pytest.mark.parametrize("error,named", [
+    ({"error": {"param": "reasoning.effort", "code": "unsupported_parameter", "message": "x"}}, True),
+    ({"error": {"param": "reasoning", "code": "unsupported_value", "message": "x"}}, True),
+    ({"error": {"code": "unsupported_parameter", "message": "Unsupported parameter: 'reasoning.effort'."}}, True),
+    ({"error": {"message": "Unsupported value: 'reasoning.effort' does not support 'minimal'."}}, True),
+    ({"error": {"param": "reasoning_summary_x", "message": "reasoning"}}, False),
+    ({"error": {"param": "max_output_tokens", "message": "reasoning tokens exceed max_output_tokens"}}, False),
+    ({"error": {"message": "Something about reasoning went wrong"}}, False),
+    ({"error": "reasoning"}, False),
+    ([], False),
+])
+def test_only_an_error_that_names_the_reasoning_parameter_counts_as_a_refusal(error, named):
+    assert vision_module.refuses_reasoning_parameter(httpx.Response(400, json=error)) is named
+
+
 def test_invalid_vision_settings_are_refused_at_construction():
     for options in ({"image_detail": "ultra"}, {"reasoning_effort": "max"}, {"max_output_tokens": 0}):
         with pytest.raises(ValueError):
@@ -206,7 +281,8 @@ def test_invalid_vision_settings_are_refused_at_construction():
 
 def observation(**changes):
     return RecognitionObservation(**{**observation_payload(), "object_type": "CARD",
-                                     "object_type_confidence": 0.99, **changes})
+                                     "object_type_confidence": 0.99, "art_treatment_confidence": 0.90,
+                                     **changes})
 
 
 class FakeVision:
@@ -251,6 +327,23 @@ def test_a_sure_first_pass_is_used_and_the_main_model_is_not_called():
     ({"object_type_confidence": 0.8}, "OBJECT_TYPE_UNSURE"),
     ({"image_quality": "POOR"}, "POOR_IMAGE"),
     ({"counterfeit_concerns": ["odd font"]}, "COUNTERFEIT_CONCERNS_NOTED"),
+    # Review fix: the printing must be sure too, not only the card.
+    ({"object_type": "GRADED_CARD"}, "GRADED_SLAB"),
+    ({"language": "Japanese"}, "NOT_ENGLISH"),
+    ({"set_name_confidence": 0.6}, "SET_UNSURE"),
+    ({"set_name_guess": "", "set_code": "", "set_code_confidence": 0.0}, "SET_UNSURE"),
+    ({"rarity_confidence": 0.7}, "RARITY_UNSURE"),
+    ({"art_treatment_confidence": 0.8}, "ART_TREATMENT_UNSURE"),
+    ({"finish_confidence": 0.5}, "FINISH_UNSURE"),
+    ({"art_treatment_text": "Alternate Art"}, "POSSIBLE_SPECIAL_PRINTING"),
+    ({"art_treatment_text": "Manga"}, "POSSIBLE_SPECIAL_PRINTING"),
+    ({"art_treatment_text": "Wanted poster"}, "POSSIBLE_SPECIAL_PRINTING"),
+    ({"rarity_text": "SP"}, "POSSIBLE_SPECIAL_PRINTING"),
+    ({"rarity_text": "SEC"}, "POSSIBLE_SPECIAL_PRINTING"),
+    ({"rarity_text": "Special Illustration Rare"}, "POSSIBLE_SPECIAL_PRINTING"),
+    ({"visible_markers": ["PROMO stamp"]}, "POSSIBLE_SPECIAL_PRINTING"),
+    ({"notes": ["looks like the parallel version"]}, "POSSIBLE_SPECIAL_PRINTING"),
+    ({"finish_text": "Gold foil signature"}, "POSSIBLE_SPECIAL_PRINTING"),
 ])
 def test_an_unsure_first_pass_falls_back_to_the_main_model(changes, reason):
     assert reason in first_pass_unsure_reasons(observation(**changes))
@@ -262,6 +355,19 @@ def test_an_unsure_first_pass_falls_back_to_the_main_model(changes, reason):
     assert settings["model"] == "main" and settings["first_pass"]["used"] is False
     assert reason in settings["first_pass"]["unsure_reasons"]
     assert result.telemetry.request_ms == 18000, "the seller waited for both calls"
+
+
+def test_ordinary_words_are_not_read_as_a_special_printing():
+    for changes in ({"rarity_text": "Rare"}, {"art_treatment_text": "Standard"}, {"finish_text": "Spades holo"},
+                    {"notes": ["second copy in sleeve"]}, {"set_code": "OP01", "set_code_confidence": 0.9,
+                                                          "set_name_guess": "", "set_name_confidence": 0.0}):
+        assert first_pass_unsure_reasons(observation(**changes)) == [], changes
+
+
+def test_the_fast_first_pass_stays_off_by_default():
+    settings = SimpleNamespace(openai_api_key="k", recognition_model="main")
+    primary, first = vision_clients_from_settings(settings, lambda **kw: SimpleNamespace(**kw))
+    assert first is None and primary.model == "main"
 
 
 def test_a_failed_first_pass_falls_back_and_a_failed_main_model_still_fails():
@@ -410,11 +516,44 @@ def test_reference_downloads_per_scan_are_capped_and_cache_hits_are_free(monkeyp
             cached_again = await recognition_images.reference_image_hashes(urls[0])
         assert results == [(1, 2, 3), (1, 2, 3), None, None]
         assert cached_again == (1, 2, 3)
-        assert budget.to_dict() == {"limit": 2, "downloads": 2, "refused": 2}
+        assert budget.to_dict() == {"limit": 2, "downloads": 2, "refused": 2, "skipped": [
+            {"candidate": None, "url": urls[2]}, {"candidate": None, "url": urls[3]}]}
         # Outside a scan (other jobs) there is no budget at all.
         assert await recognition_images.reference_image_hashes(urls[3]) == (1, 2, 3)
     asyncio.run(run())
     assert len(downloads) == 3
+    recognition_images._REFERENCE_HASH_CACHE.clear()
+
+
+def test_the_download_budget_skips_the_least_likely_candidates_and_names_them(monkeypatch):
+    from app import recognition_engine
+    downloads = []
+
+    async def fake_download(url, **_):
+        downloads.append(url)
+        return (1, 2, 3)
+
+    monkeypatch.setattr(recognition_images, "_reference_image_hashes_uncached", fake_download)
+    recognition_images._REFERENCE_HASH_CACHE.clear()
+    url = "https://assets.tcgdex.net/en/x/{}/high.webp".format
+    # Catalogue order (as loaded) is not score order.
+    candidates = [{"catalogue_id": f"c{i}", "retrieval_score": score, "reference_image_url": url(i)}
+                  for i, score in enumerate([0.2, 0.9, 0.1, 0.7, 0.5])]
+    providers = [{"provider": "TCGdex", "provider_id": f"p{i}", "identity_score": score, "image_url": url(10 + i)}
+                 for i, score in enumerate([0.81, 0.99, 0.85])]
+
+    async def run():
+        with recognition_images.reference_download_budget(4) as budget:
+            await recognition_engine.attach_visual_evidence((1, 2, 3), candidates)
+            await recognition_engine.attach_provider_visual_evidence((1, 2, 3), providers)
+        return budget.to_dict()
+    report = asyncio.run(run())
+    checked = {c["catalogue_id"] for c in candidates if c["visual_similarity"] is not None}
+    assert checked == {"c1", "c3", "c4", "c0"}, "the best four by score were downloaded"
+    assert report["downloads"] == 4 and report["refused"] == 4
+    assert [item["candidate"] for item in report["skipped"]] == [
+        "catalogue:c2", "provider:TCGdex:p1", "provider:TCGdex:p2", "provider:TCGdex:p0"]
+    assert all(item["url"].startswith("https://assets.tcgdex.net/") for item in report["skipped"])
     recognition_images._REFERENCE_HASH_CACHE.clear()
 
 
@@ -486,6 +625,31 @@ def test_tcgdex_answers_are_kept_an_hour_and_errors_are_not_kept(monkeypatch):
     asyncio.run(run())
 
 
+def test_tcgdex_empty_answers_are_kept_only_a_few_minutes(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(tcgdex_client.time, "monotonic", lambda: clock[0])
+
+    class Empty(CountingTcgDex):
+        async def _fetch_json(self, path, *, params=None):
+            self.requests.append(path)
+            return [] if path == "/en/sets" else {"id": "x"}
+
+    async def run():
+        client = Empty()
+        await client._get_json("/en/sets", params={"name": "New set"})
+        await client._get_json("/en/sets", params={"name": "New set"})
+        assert len(client.requests) == 1, "an empty answer is still shared for a moment"
+        clock[0] += tcgdex_client.TCGDEX_EMPTY_CACHE_TTL_SECONDS + 1
+        await client._get_json("/en/sets", params={"name": "New set"})
+        assert len(client.requests) == 2, "an empty answer is asked again after a few minutes"
+        await client._get_json("/en/cards/x")
+        clock[0] += tcgdex_client.TCGDEX_EMPTY_CACHE_TTL_SECONDS + 1
+        await client._get_json("/en/cards/x")
+        assert len(client.requests) == 3, "a real answer is still kept for the hour"
+    assert tcgdex_client.TCGDEX_EMPTY_CACHE_TTL_SECONDS <= 5 * 60
+    asyncio.run(run())
+
+
 def test_tcgdex_cache_is_bounded(monkeypatch):
     monkeypatch.setattr(tcgdex_client, "TCGDEX_CACHE_MAX_ENTRIES", 3)
 
@@ -512,6 +676,22 @@ def test_tcgdex_errors_for_one_finish_are_reported_as_before(monkeypatch):
 def _request(store):
     return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=object())),
                            state=SimpleNamespace(request_id="request-" + str(len(store.sql))))
+
+
+def _quick_request(store, image=None, *, raw=None, headers=None):
+    body = raw if raw is not None else json.dumps({"image_data_url": image}).encode()
+    reads = []
+
+    async def stream():
+        reads.append(1)
+        for start in range(0, len(body), 65536):
+            yield body[start:start + 65536]
+
+    request = _request(store)
+    request.headers = {"content-length": str(len(body))} if headers is None else headers
+    request.stream = stream
+    request.reads = reads
+    return request
 
 
 @pytest.mark.asyncio
@@ -614,7 +794,7 @@ async def test_quick_match_endpoint_offers_a_strong_unique_match_as_checking_onl
                          {"game": "Pokemon", "name": "Pikachu", "set_name": "Base", "card_number": "58/102",
                           "variant": None, "rarity": "Common", "language": "English"})
     data = await recognition.recognition_quick_match(
-        recognition.RecognitionQuickMatchRequest(image_data_url=photo()), _request(scanner.store), scanner_user())
+        _quick_request(scanner.store, photo()), scanner_user())
     quick = data["quick_match"]
     assert quick["catalogue_id"] == str(card) and quick["state"] == "QUICK_MATCH_CHECKING"
     assert quick["confirmed"] is False and data["final"] is False
@@ -627,14 +807,14 @@ async def test_quick_match_endpoint_offers_nothing_for_a_weak_or_shared_match_or
     from test_recognition_magic_scan_end_to_end import photo
     calls = _quick_store(monkeypatch, [hint(UUID(int=1), 0.97), hint(UUID(int=2), 0.95)], None)
     data = await recognition.recognition_quick_match(
-        recognition.RecognitionQuickMatchRequest(image_data_url=photo()), _request(scanner.store), scanner_user())
+        _quick_request(scanner.store, photo()), scanner_user())
     assert data == {"quick_match": None, "reason": "NOT_UNIQUE", "final": False}
     assert calls["rows"] == [] and calls["owner"] == 1
     defaults = recognition.get_settings()
     monkeypatch.setattr(recognition, "get_settings", lambda: SimpleNamespace(
         **vars(defaults), recognition_quick_match_enabled=False))
     off = await recognition.recognition_quick_match(
-        recognition.RecognitionQuickMatchRequest(image_data_url=photo(shade=10)), _request(scanner.store), scanner_user())
+        _quick_request(scanner.store, photo(shade=10)), scanner_user())
     assert off == {"quick_match": None, "reason": "QUICK_MATCH_OFF", "final": False}
     assert calls["hints"] == 1
 
@@ -669,7 +849,7 @@ async def test_a_quick_match_never_changes_the_full_scan_decision(scanner, monke
 
     monkeypatch.setattr(recognition, "user_connection", connection)
     quick = await recognition.recognition_quick_match(
-        recognition.RecognitionQuickMatchRequest(image_data_url=image), _request(scanner.store), scanner_user())
+        _quick_request(scanner.store, image), scanner_user())
     assert quick["quick_match"]["catalogue_id"] == str(UUID(int=999))
     full = await scanner.run(image)
     full_run = {k: v for k, v in full["run"].items() if k not in {"id", "idempotency_key", "provider_evidence"}}
@@ -680,3 +860,190 @@ async def test_a_quick_match_never_changes_the_full_scan_decision(scanner, monke
 
 def scanner_user():
     return SimpleNamespace(user_id=UUID(int=11))
+
+
+# --- 8. Review fixes (PR #1209): quick match order, limits, pool budget ------
+
+@pytest.mark.asyncio
+async def test_quick_match_resolves_the_seller_before_reading_or_scoring_the_photo(scanner, monkeypatch):  # noqa: F811
+    from test_recognition_magic_scan_end_to_end import photo
+    calls = _quick_store(monkeypatch, [hint(UUID(int=1), 0.99)], None)
+
+    async def no_owner(connection):
+        calls["owner"] += 1
+        raise HTTPException(status_code=403, detail="No seller account")
+
+    monkeypatch.setattr(recognition, "_owner", no_owner)
+    decoded = []
+
+    def decode(*args, **kwargs):
+        decoded.append(1)
+        raise AssertionError("decoded without an owner")
+
+    monkeypatch.setattr(recognition, "decode_image_data_url", decode)
+    request = _quick_request(scanner.store, photo())
+    with pytest.raises(HTTPException) as refused:
+        await recognition.recognition_quick_match(request, scanner_user())
+    assert refused.value.status_code == 403
+    assert calls["owner"] == 1 and calls["hints"] == 0 and decoded == []
+    assert request.reads == [], "the body was never read"
+    assert recognition_speed.scans_in_flight(("quick", UUID(int=11))) == 0
+
+
+@pytest.mark.asyncio
+async def test_quick_match_refuses_an_oversize_body_before_reading_it(scanner, monkeypatch):  # noqa: F811
+    calls = _quick_store(monkeypatch, [], None)
+    too_big = str(recognition.QUICK_MATCH_MAX_BODY_BYTES + 1)
+    request = _quick_request(scanner.store, raw=b"{}", headers={"content-length": too_big})
+    with pytest.raises(HTTPException) as refused:
+        await recognition.recognition_quick_match(request, scanner_user())
+    assert refused.value.status_code == 413
+    assert request.reads == [] and calls["owner"] == 0 and calls["hints"] == 0
+    # A body that omits its length is cut off while streaming.
+    big = b'{"image_data_url": "' + b"a" * (recognition.QUICK_MATCH_MAX_BODY_BYTES + 10) + b'"}'
+    unannounced = _quick_request(scanner.store, raw=big, headers={})
+    with pytest.raises(HTTPException) as cut:
+        await recognition.recognition_quick_match(unannounced, scanner_user())
+    assert cut.value.status_code == 413 and calls["hints"] == 0
+    # The same image validation as /resolve: a bad body is a 422, never scored.
+    bad_bodies = (b'{"image_data_url": "short"}', b"not json",
+                  b'{"image_data_url": "data:image/jpeg;base64,' + b"A" * 200 + b'"}')
+    for raw in bad_bodies:
+        with pytest.raises(HTTPException) as bad:
+            await recognition.recognition_quick_match(_quick_request(scanner.store, raw=raw), scanner_user())
+        assert bad.value.status_code == 422
+    assert calls["hints"] == 0
+
+
+@pytest.mark.asyncio
+async def test_quick_matches_per_seller_are_capped_and_the_slot_is_freed(scanner, monkeypatch):  # noqa: F811
+    from test_recognition_magic_scan_end_to_end import photo
+    calls = _quick_store(monkeypatch, [hint(UUID(int=1), 0.97), hint(UUID(int=2), 0.95)], None)
+    user = scanner_user()
+    async with recognition_speed.user_scan_slot(("quick", user.user_id), 2):
+        async with recognition_speed.user_scan_slot(("quick", user.user_id), 2):
+            busy = await recognition.recognition_quick_match(_quick_request(scanner.store, photo()), user)
+    assert busy == {"quick_match": None, "reason": "BUSY", "final": False}
+    assert calls["owner"] == 0 and calls["hints"] == 0
+    done = await recognition.recognition_quick_match(_quick_request(scanner.store, photo()), user)
+    assert done["reason"] == "NOT_UNIQUE"
+    assert recognition_speed.scans_in_flight(("quick", user.user_id)) == 0
+    # Scans keep their own counter: a quick match never takes a scan slot.
+    assert recognition_speed.scans_in_flight(user.user_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_quick_match_is_labelled_a_quick_guess(scanner, monkeypatch):  # noqa: F811
+    from test_recognition_magic_scan_end_to_end import photo
+    _quick_store(monkeypatch, [hint(UUID(int=7), 0.99)], {"game": "Pokemon", "name": "Mew", "set_name": "x",
+                 "card_number": "1", "variant": None, "rarity": None, "language": "English"})
+    data = await recognition.recognition_quick_match(_quick_request(scanner.store, photo()), scanner_user())
+    assert data["quick_match"]["certainty"] == "QUICK_GUESS"
+    assert data["quick_match"]["runner_up_scope"] == "RECENT_REFERENCE_WINDOW_ALL_GAMES"
+    assert data["quick_match"]["confirmed"] is False
+
+
+def test_all_scans_together_never_hold_more_than_the_scan_budget():
+    async def run():
+        state = {"open": 0, "peak": 0}
+
+        @asynccontextmanager
+        async def factory():
+            state["open"] += 1
+            state["peak"] = max(state["peak"], state["open"])
+            try:
+                await asyncio.sleep(0.005)
+                yield object()
+            finally:
+                state["open"] -= 1
+
+        # Pool 5: budget 3, two per photo. Six photos (scans and quick
+        # matches from several sellers) each fire four lookups at once.
+        capacity = recognition_speed.scan_capacity(SimpleNamespace(db_pool_max=5))
+        assert capacity["scan_connection_budget"] == 3
+
+        async def one_photo(n):
+            async with recognition_speed.photo_connection_slots(("u", n), capacity["connections_per_scan"]) as slots:
+                db = recognition_speed.limited_connections(
+                    factory, capacity["connections_per_scan"], slots=slots,
+                    pool_budget=capacity["scan_connection_budget"])
+
+                async def lookup():
+                    async with db():
+                        await asyncio.sleep(0.01)
+                await asyncio.gather(*(lookup() for _ in range(4)))
+        await asyncio.gather(*(one_photo(n) for n in range(6)))
+        assert state == {"open": 0, "peak": 3}
+        assert recognition_speed.scan_connections_in_use(3) == 0
+    asyncio.run(run())
+
+
+def test_a_photo_and_its_quick_match_share_one_connection_limit():
+    async def run():
+        state = {"open": 0, "peak": 0}
+
+        @asynccontextmanager
+        async def factory():
+            state["open"] += 1
+            state["peak"] = max(state["peak"], state["open"])
+            try:
+                yield object()
+            finally:
+                state["open"] -= 1
+
+        async def side():
+            async with recognition_speed.photo_connection_slots(("u", "sha"), 2) as slots:
+                db = recognition_speed.limited_connections(factory, 2, slots=slots, pool_budget=9)
+
+                async def lookup():
+                    async with db():
+                        await asyncio.sleep(0.01)
+                await asyncio.gather(*(lookup() for _ in range(3)))
+        await asyncio.gather(side(), side())  # the scan and the quick match
+        assert state["peak"] == 2
+        assert recognition_speed._PHOTO_LIMITS == {}
+    asyncio.run(run())
+
+
+def test_slots_and_connections_are_released_on_error_and_cancellation():
+    async def run():
+        @asynccontextmanager
+        async def factory():
+            yield object()
+
+        db = recognition_speed.limited_connections(factory, 2, pool_budget=3)
+        started = asyncio.Event()
+
+        async def scan():
+            async with recognition_speed.user_scan_slot("u", 2):
+                async with recognition_speed.photo_connection_slots(("u", "p"), 2):
+                    async with db():
+                        started.set()
+                        await asyncio.sleep(10)
+
+        task = asyncio.ensure_future(scan())
+        await started.wait()
+        assert recognition_speed.scans_in_flight("u") == 1
+        assert recognition_speed.scan_connections_in_use(3) == 1
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert recognition_speed.scans_in_flight("u") == 0
+        assert recognition_speed.scan_connections_in_use(3) == 0
+        assert recognition_speed._PHOTO_LIMITS == {}
+
+        with pytest.raises(RuntimeError):
+            async with recognition_speed.user_scan_slot("u", 2):
+                async with db():
+                    raise RuntimeError("lookup failed")
+        assert recognition_speed.scans_in_flight("u") == 0
+        assert recognition_speed.scan_connections_in_use(3) == 0
+    asyncio.run(run())
+
+
+@pytest.mark.asyncio
+async def test_a_scan_records_the_pool_derived_capacity(scanner):  # noqa: F811
+    result = await scanner.run()
+    capacity = result["run"]["provider_evidence"]["scan_capacity"]
+    assert capacity == {"pool": 5, "reserve": 2, "scan_connection_budget": 3,
+                        "connections_per_scan": 2, "per_user_max_in_flight": 2}
