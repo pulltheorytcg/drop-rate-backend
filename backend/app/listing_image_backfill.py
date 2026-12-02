@@ -38,13 +38,21 @@ includes an upload that reached Shopify Files but was never recorded (Shopify
 slow to finish, or the database save failed): the file name carries the source
 picture's hash and size, and a READY file with that name is reused instead of
 uploading a second copy.
+
+Founder routes (``shopify_one_off_jobs``) call ``run_backfill`` with optional
+extras the command-line script leaves unset: ``product_ids`` (only these
+products), ``after`` (report paging), ``deadline`` (no new product check,
+upload or swap is started past it; one already started is finished and
+checked, never left half way) and ``audit`` (called per product after an
+apply attempt, inside its own short transaction).
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import defaultdict
-from typing import Any
+from typing import Any, Awaitable, Callable, Collection
 from uuid import UUID
 
 from . import listing_image_size as sizing
@@ -57,7 +65,7 @@ HELD_MARKER = ":temporary-sale-reference"
 SAMPLE_LIMIT = 25
 MAX_PRODUCTS = 1000
 
-LIVE_SQL = """select l.shopify_product_gid as product_id, l.owner_id, i.id as inventory_id, i.catalogue_id,
+LIVE_SQL = """select l.shopify_product_gid as product_id, l.id as link_id, l.owner_id, i.id as inventory_id, i.catalogue_id,
   i.language, i.grading_company, i.grade, p.product_type, p.game, p.name, p.set_name, p.card_number,
   p.variant, p.language as catalogue_language
  from tcg.shopify_inventory_links l
@@ -259,9 +267,29 @@ async def _swap_product(shopify, product_id: str, old_id: str, new_id: str) -> t
     raise ValueError("Shopify readback does not show the new main picture yet; re-run to finish")
 
 
+TIME_BUDGET = "TIME_BUDGET"
+Audit = Callable[[Any, dict, list[dict]], Awaitable[Any]]
+
+
+async def _audit(connect, audit: Audit | None, outcome: dict, members: list[dict]) -> None:
+    """Record one apply attempt. An audit failure is reported on the outcome, never hidden."""
+    if audit is None:
+        return
+    try:
+        async with connect() as connection:
+            await audit(connection, outcome, members)
+        outcome["audit_recorded"] = True
+    except Exception as exc:  # noqa: BLE001 - the Shopify change already happened; say so
+        log.error("LISTING_IMAGE_AUDIT_FAILED product=%s type=%s", outcome["product_id"], type(exc).__name__)
+        outcome["audit_recorded"] = False
+
+
 async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = None, apply: bool = False,
                        include_held: bool = False, limit: int = MAX_PRODUCTS, fetch=None,
-                       google_sync=None) -> dict[str, Any]:
+                       google_sync=None, product_ids: Collection[str] | None = None,
+                       after: str | None = None, deadline: float | None = None,
+                       clock: Callable[[], float] = time.monotonic,
+                       audit: Audit | None = None) -> dict[str, Any]:
     """Dry run unless ``apply``. Returns a plain report; one product's failure never stops the rest.
 
     ``connect()`` returns an async context manager yielding a database
@@ -279,9 +307,24 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
     products: dict[str, list[dict]] = defaultdict(list)
     for row in rows:
         products[row["product_id"]].append(row)
+    if product_ids is not None:
+        wanted = set(product_ids)
+        missing = wanted - set(products)
+        if missing:
+            raise ValueError("Not live Drop Rate listings: " + ", ".join(sorted(missing)))
+        products = defaultdict(list, {k: v for k, v in products.items() if k in wanted})
+    if after is not None:
+        products = defaultdict(list, {k: v for k, v in products.items() if k > after})
+
+    def out_of_time() -> bool:
+        return deadline is not None and clock() >= deadline
 
     outcomes = []
-    for product_id, members in products.items():
+    not_checked: list[str] = []
+    for product_id, members in sorted(products.items()):
+        if not_checked or out_of_time():
+            not_checked.append(product_id)
+            continue
         try:
             async with connect() as connection:
                 outcomes.append(await plan_product(connection, shopify, product_id, members,
@@ -296,6 +339,10 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
             if outcome["status"] in {"WOULD_FIX", "WOULD_SWAP"}:
                 by_asset[outcome["asset_id"]].append(outcome)
         for asset_id, group in by_asset.items():
+            if out_of_time():
+                for outcome in group:
+                    outcome.update(status="NOT_REACHED", reason=TIME_BUDGET)
+                continue
             new_id = group[0].get("new_media_id")
             if group[0]["status"] == "WOULD_FIX":
                 try:
@@ -309,9 +356,16 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
                 except Exception as exc:  # noqa: BLE001
                     log.warning("LISTING_IMAGE_UPLOAD_FAILED asset=%s type=%s", asset_id, type(exc).__name__)
                     for outcome in group:
-                        outcome.update(status="FAILED", reason=f"New picture not made: {exc}"[:300])
+                        outcome.update(status="FAILED", reason=f"New picture not made: {exc}"[:300],
+                                       applied=True)
+                        await _audit(connect, audit, outcome, products[outcome["product_id"]])
                     continue
             for outcome in group:
+                if out_of_time():
+                    # Rows already swapped; a later run reuses the new picture (WOULD_SWAP).
+                    outcome.update(status="NOT_REACHED", reason=TIME_BUDGET, new_media_id=new_id)
+                    continue
+                outcome["applied"] = True
                 try:
                     size = await _swap_product(shopify, outcome["product_id"], outcome["old_media_id"], new_id)
                     google = await google_sync(shopify, settings=settings, product_id=outcome["product_id"])
@@ -321,6 +375,7 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
                     log.warning("LISTING_IMAGE_SWAP_FAILED product=%s type=%s", outcome["product_id"],
                                 type(exc).__name__)
                     outcome.update(status="FAILED", reason=f"Picture swap not finished: {exc}"[:300])
+                await _audit(connect, audit, outcome, products[outcome["product_id"]])
 
     counts: dict[str, int] = defaultdict(int)
     for outcome in outcomes:
@@ -330,8 +385,15 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
     ebay = [{"product_id": o["product_id"], "status": o["status"], "ebay_listing_ids": o["ebay"]["live_listings"]}
             for o in outcomes if (o.get("ebay") or {}).get("live_listings")]
     return {"mode": "APPLY" if apply else "DRY_RUN", "products_checked": len(outcomes),
+            "products_not_checked": len(not_checked),
+            "resume_after": outcomes[-1]["product_id"] if not_checked and outcomes else (after if not_checked else None),
+            "time_budget_reached": bool(not_checked) or any(o.get("reason") == TIME_BUDGET for o in outcomes),
+            "product_ids_to_fix": [o["product_id"] for o in outcomes if o["status"] in {"WOULD_FIX", "WOULD_SWAP"}],
+            "product_ids_held": [o["product_id"] for o in outcomes if o["status"] == "HELD_FOR_CHECK"],
             "counts": dict(sorted(counts.items())), "sample": interesting[:SAMPLE_LIMIT],
             "ebay_listings_probably_showing_old_picture": ebay,
+            "results": [o for o in outcomes if o["status"] not in {"ALREADY_OK", "SKIPPED_NO_PICTURE"}]
+            if product_ids is not None else None,
             "needs_attention": [o for o in outcomes if o["status"] not in
                                 {"ALREADY_OK", "WOULD_FIX", "WOULD_SWAP", "FIXED", "SKIPPED_GRADED",
                                  "SKIPPED_NO_PICTURE", "SKIPPED_NOT_A_CARD"}]}
