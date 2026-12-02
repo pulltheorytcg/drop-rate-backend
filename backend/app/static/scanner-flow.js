@@ -112,6 +112,7 @@ window.DropRateScanner = (() => {
     return observed.name_english_guess.trim();
   };
   const name = item => englishScanName(item) || snapshot(selected(item)).name || item.unlisted?.name || item.guess || "Check this match";
+  const quickName = quick => [snapshot(quick).name, snapshot(quick).card_number].filter(Boolean).join(" · ") || "a catalogue card";
   const meta = item => {
     if (book(item)) {
       const fields = item.bookResult?.fields || {};
@@ -332,6 +333,12 @@ window.DropRateScanner = (() => {
       this.owner = sessionId(options.session());
       this.items = [];
       this.inFlight = 0;
+      // Task 17c: how many photos are read at once and whether a quick
+      // reference-picture match is shown first. The page passes the server's
+      // values (GET /recognition/status → scan_settings); without them the
+      // scanner behaves as before: two at a time, no quick match.
+      this.scanLimit = 2;
+      this.quickMatch = false;
       this.recognitionQueue = [];
       this.bookResearchQueue = [];
       this.researchInFlight = 0;
@@ -351,12 +358,24 @@ window.DropRateScanner = (() => {
       this.objectUrls = new Set();
       this.build();
       this.setMode(this.mode);
+      this.loadScanSettings();
       this.onVisibility = () => {
         if (document.visibilityState === "hidden") this.stopCamera();
       };
       this.onPageHide = () => this.destroy();
       document.addEventListener("visibilitychange", this.onVisibility);
       window.addEventListener("pagehide", this.onPageHide);
+    }
+
+    loadScanSettings() {
+      if (typeof this.options.scanSettings !== "function") return;
+      Promise.resolve().then(() => this.options.scanSettings()).then(data => {
+        const settings = data?.scan_settings || data || {};
+        const limit = Math.round(Number(settings.max_concurrent_scans));
+        if (Number.isFinite(limit)) this.scanLimit = Math.min(6, Math.max(1, limit));
+        this.quickMatch = settings.quick_match === true;
+        if (!this.destroyed) this.drainRecognition();
+      }).catch(() => { /* Keep the safe defaults: two at a time, no quick match. */ });
     }
 
     active(epoch = this.epoch) {
@@ -918,7 +937,7 @@ window.DropRateScanner = (() => {
       }
     }
 
-    async recognise(photo, retryItem = null) {
+    async recognise(photo, retryItem = null, {force = false} = {}) {
       if (this.atCapacity() || !this.active() || ["processing", "queued"].includes(retryItem?.status) || retryItem?.requests || this.saving) return;
       const item = retryItem || {id: crypto.randomUUID(), photo, mode: this.mode, quantity: 1, condition: "Near Mint", selected: null};
       if (!retryItem) this.items.push(item);
@@ -927,7 +946,7 @@ window.DropRateScanner = (() => {
       this.bookResearchQueue = this.bookResearchQueue.filter(job => job.item !== item);
       item.run = null; item.bookResult = null; item.selected = null; item.suggested = null; item.candidates = [];
       return new Promise(resolve => {
-        this.recognitionQueue.push({item, photo, resolve, epoch:this.epoch});
+        this.recognitionQueue.push({item, photo, resolve, epoch:this.epoch, force});
         this.drainRecognition(); this.render();
         if (item.status === "queued") this.status("Photo queued · keep scanning while we identify your items");
       });
@@ -935,27 +954,30 @@ window.DropRateScanner = (() => {
 
     drainRecognition() {
       if (!this.active()) return;
-      while (this.inFlight < 2 && this.recognitionQueue.length) {
+      while (this.inFlight < this.scanLimit && this.recognitionQueue.length) {
         const job = this.recognitionQueue.shift();
         if (!this.active(job.epoch) || !this.items.includes(job.item)) { job.resolve(); continue; }
-        this.runRecognition(job.photo, job.item).finally(() => { job.resolve(); this.drainRecognition(); });
+        this.runRecognition(job.photo, job.item, job.force === true).finally(() => { job.resolve(); this.drainRecognition(); });
       }
     }
 
-    async runRecognition(photo, item) {
+    async runRecognition(photo, item, force = false) {
       const epoch = this.epoch;
       if (book(item)) { await this.recogniseBook(photo, item, false); return; }
       if (graded(item)) { await this.recogniseSlab(photo, item, false); return; }
       item.run = null; item.selected = null; item.suggested = null; item.candidates = []; item.storageNotice = null;
+      item.quick = null; item.quickOutcome = null; item.quickNote = null;
       item.status = "processing"; item.error = null; item.failed = false; item.guess = "Photo captured · identifying…";
       this.inFlight += 1;
       this.status("Identifying your items · keep scanning"); this.render();
       const controller = new AbortController(); this.controllers.add(controller);
       item.recognitionController = controller;
       const timeout = setTimeout(() => controller.abort(), 70000);
+      if (this.quickMatch) this.quickLook(photo, item, controller, epoch);
       try {
-        const data = await this.request("/api/v1/recognition/resolve", {method: "POST", signal: controller.signal,
-          body: JSON.stringify({image_data_url: photo, force_refresh: true})});
+        // A new photo is a new reading anyway; force_refresh (which pays for
+        // a second AI reading of the same photo) is only for "Retry this photo".
+        const data = await this.resolveWithWait(photo, item, controller, force, epoch);
         if (!this.active(epoch) || !this.items.includes(item)) return;
         item.run = data.run || {};
         // Plan 23 WP-S: the server says when storage-catalogue suggestions
@@ -997,6 +1019,7 @@ window.DropRateScanner = (() => {
           && top?.catalogue_id ? top : null;
         item.status = item.selected ? "matched" : "unresolved";
         item.guess = englishScanName(item) || observed.name_guess || "No match found";
+        this.settleQuickMatch(item, top);
         if (!top && data.candidates?.length) item.error = item.mode === "SEALED"
           ? "We don't have this sealed product in the catalogue yet. If it is not sealed, choose the correct scan type and scan it again."
           : "This item does not match " + item.mode + ". Choose the correct scan type and scan it again.";
@@ -1015,6 +1038,48 @@ window.DropRateScanner = (() => {
         this.settle(item, "Recognition failed");
         if (this.active(epoch)) this.render();
       }
+    }
+
+    /* Sends the photo; if the server says too many of this seller's scans are
+       being read, waits and tries again (nothing was read or charged). */
+    async resolveWithWait(photo, item, controller, force, epoch) {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await this.request("/api/v1/recognition/resolve", {method: "POST", signal: controller.signal,
+            body: JSON.stringify(force ? {image_data_url: photo, force_refresh: true} : {image_data_url: photo})});
+        } catch (error) {
+          if (error?.status !== 429 || attempt >= 10 || controller.signal.aborted || !this.active(epoch)) throw error;
+          if (!item.quick) item.guess = "Waiting for a free reading slot…";
+          this.render();
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          if (controller.signal.aborted) throw error;
+        }
+      }
+    }
+
+    /* Quick match: a reference-picture suggestion shown while the full
+       reading runs. It never selects a card and nothing can be added from it. */
+    quickLook(photo, item, controller, epoch) {
+      this.request("/api/v1/recognition/quick-match", {method: "POST", signal: controller.signal,
+        body: JSON.stringify({image_data_url: photo})}).then(data => {
+        const quick = data?.quick_match;
+        if (!quick?.catalogue_id || !this.active(epoch) || !this.items.includes(item) || item.status !== "processing") return;
+        item.quick = quick;
+        item.guess = "Quick match: " + quickName(quick) + " · checking…";
+        this.render();
+      }).catch(() => { /* The full reading carries on without it. */ });
+    }
+
+    settleQuickMatch(item, top) {
+      const quick = item.quick;
+      if (!quick) return;
+      if (top?.catalogue_id && top.catalogue_id === quick.catalogue_id) {
+        item.quickOutcome = "confirmed";
+        return;
+      }
+      item.quickOutcome = "corrected";
+      item.quickNote = "The quick match (" + quickName(quick) + ") was wrong. The full check found "
+        + (top ? name({selected: top}) : "no match") + " instead. Check it before adding.";
     }
 
     async recogniseBook(photo, item, addItem) {
@@ -1203,10 +1268,11 @@ window.DropRateScanner = (() => {
        that still need a person to check them. */
     progress() {
       const waiting = item => ["processing", "queued"].includes(item.status);
-      const toCheck = this.items.filter(item => !waiting(item) && item.status !== "added" && !this.ready(item)).length;
-      return [this.inFlight ? this.inFlight + " reading" : "",
-        this.recognitionQueue.length ? this.recognitionQueue.length + " queued" : "",
-        toCheck ? toCheck + " to check" : ""].filter(Boolean).join(" · ");
+      const reading = this.items.filter(waiting).length;
+      const added = this.items.filter(item => item.status === "added").length;
+      const ready = this.items.filter(item => !waiting(item) && item.status !== "added" && this.ready(item)).length;
+      const toCheck = this.items.length - reading - added - ready;
+      return reading + " reading · " + toCheck + " to check · " + ready + " ready" + (added ? " · " + added + " added" : "");
     }
 
     totals() {
@@ -1300,17 +1366,15 @@ window.DropRateScanner = (() => {
         if (!["processing", "queued"].includes(item.status)) copy.append(node("span", "", card.card_number || card.product_code || ""),
           node("span", "", book(item) ? (item.status === "added" ? "Added to collection" : researching(item.bookResult) ? "Finding publisher cover…" : item.failed ? "Tap to retry" : bookCoverVerified(item) ? "Review and add" : "Review publisher cover")
             : item.status === "unresolved" ? (item.failed ? (graded(item) ? "Tap to enter certificate" : "Tap to retry") : "Check match") : priceText(item)));
+        if (item.quickOutcome === "corrected" && item.status !== "processing") copy.append(node("span", "dr-scan-quick-corrected", "Corrected after full check"));
         tile.append(copy);
         const queued = node("div", "dr-scan-queued"), remove = this.removeControl(item, "dr-scan-remove-queued");
         remove.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>';
         queued.append(tile, remove); strip.append(queued);
       }
-      this.find(".dr-scan-total").textContent = this.mode === "COMIC"
-        ? this.items.length + (this.items.length === 1 ? " scan" : " scans")
-          + (this.inFlight ? " · " + this.inFlight + " reading" : "")
-          + (this.recognitionQueue.length ? " · " + this.recognitionQueue.length + " queued" : "")
-          + (this.researchInFlight ? " · finding covers" : "")
-        : "Total: " + money(totals.value) + (this.progress() ? " · " + this.progress() : "");
+      this.find(".dr-scan-total").textContent = this.progress()
+        + (this.mode === "COMIC" && this.researchInFlight ? " · finding covers" : "")
+        + (this.mode !== "COMIC" && totals.value != null ? " · " + money(totals.value) : "");
       this.find('[data-action="next"]').disabled = !this.items.length;
       this.find('[data-action="capture"]').disabled = this.atCapacity() || !this.stream;
       this.find('[data-action="gallery"]').disabled = mobileScannerOnly() || this.atCapacity();
@@ -1529,9 +1593,11 @@ window.DropRateScanner = (() => {
       if (snapshot(edit.selected).image_source === "SCRYFALL") content.append(node("p", "dr-scan-review-note",
         "Card image: Scryfall (scryfall.com). Reference picture only, not a photo of your card."));
       if (item.storageNotice) content.append(node("p", "dr-scan-review-note dr-scan-storage-notice", item.storageNotice));
+      if (item.quickNote) content.append(node("p", "dr-scan-item-error dr-scan-quick-note", item.quickNote));
       if (item.error) content.append(node("p", "dr-scan-item-error", item.error));
       if (!usableRun(item) && !isGraded) {
-        const retry = button("Retry this photo", () => { this.closeDetails(); this.recognise(item.photo, item); });
+        // The one place a second AI reading of the same photo is paid for.
+        const retry = button("Retry this photo", () => { this.closeDetails(); this.recognise(item.photo, item, {force: true}); });
         retry.disabled = this.atCapacity(); content.append(retry);
       }
       const isSealed = sealed(candidateItem);
