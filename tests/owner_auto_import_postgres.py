@@ -233,7 +233,7 @@ async def main():
         assert await db.fetchval('select count(*) from tcg.inventory_items where owner_id=$1',conflict_owner)==1
         await cancel_checks(db,pool,request,card_a,owner_b,b_id,b)
         await reexport_identity_checks(db,pool,request)
-        print('PASS: original permission/owner-lock failures reproduced; narrow migration/replay; immediate partial Draft intake; manual language confirmation; source mapping persistence; repeated files; +1/decrease; concurrent apply; RLS/foreign/revoked/ambiguous isolation; late-failure atomic rollback; cancel (503 before migration, 404 other owner, 409 committed, drafts withdrawn not deleted, audited, idempotent, sold draft refused with list); re-export identity on real legacy rows; no canonical/Shopify/payment writes.')
+        print('PASS: original permission/owner-lock failures reproduced; narrow migration/replay; immediate partial Draft intake; manual language confirmation; source mapping persistence; repeated files; +1/decrease; concurrent apply; RLS/foreign/revoked/ambiguous isolation; late-failure atomic rollback; cancel (503 before migration, 404 other owner, 409 committed, drafts withdrawn not deleted, audited, idempotent, sold draft refused with list, cancel racing skip, interrupted cancel resumed); re-export identity on real legacy rows; probable match treated as a new copy; no canonical/Shopify/payment writes.')
     finally:
         if pool:
             await pool.close()
@@ -324,12 +324,43 @@ async def cancel_checks(db,pool,request,card_a,owner_b,committed_batch,b):
         assert len(intent_calls)==calls_before
         assert await db.fetchval('select status from tcg.import_batches where id=$1',sold_batch)=='PREVIEW'
         assert await db.fetchval("select count(*) from tcg.inventory_items where import_batch_id=$1 and status='DRAFT'",sold_batch)==1
+        # Cancel racing a skip that would finish the import: the import lock
+        # orders them. Either the skip finished it (cancel refused, nothing
+        # withdrawn) or cancel closed it first (skip refused, all withdrawn).
+        # Never a finished import with withdrawn copies.
+        for attempt in range(4):
+            owner_f,f=await _owner_fixture(db,f'Cancel race fixture {attempt}')
+            started=await api.upload_collection(payload(2),request,f)
+            race_batch=UUID(started['batch_id'])
+            review=await db.fetchrow("select id from tcg.import_candidates where batch_id=$1 and status='REVIEW'",race_batch)
+            calls=[api.cancel_import(race_batch,request,f),
+                   api.skip_candidate(race_batch,review['id'],Skip(version=started['version']),request,f)]
+            if attempt%2:
+                calls.reverse()
+            outcomes=await asyncio.gather(*calls,return_exceptions=True)
+            assert sum(isinstance(o,HTTPException) and o.status_code==409 for o in outcomes)==1,outcomes
+            status=await db.fetchval('select status from tcg.import_batches where id=$1',race_batch)
+            states=[r['status'] for r in await db.fetch('select status from tcg.inventory_items where import_batch_id=$1',race_batch)]
+            if status=='COMMITTED':
+                assert states==['DRAFT','DRAFT'],'A finished import lost copies to a cancel'
+            else:
+                assert status=='CANCELLED' and states==['WITHDRAWN','WITHDRAWN']
+        # An interrupted cancel (batch closed, drafts still open) is finished
+        # by asking again; nothing is reopened.
+        owner_g,g=await _owner_fixture(db,'Cancel resume fixture')
+        started=await api.upload_collection(payload(2),request,g)
+        resume_batch=UUID(started['batch_id'])
+        await db.execute("update tcg.import_batches set status='CANCELLED',version=version+1 where id=$1",resume_batch)
+        resumed=await api.cancel_import(resume_batch,request,g)
+        assert resumed['replayed'] and resumed['drafts_withdrawn_now']==2 and resumed['still_open_copies']==[]
+        assert await db.fetchval("select count(*) from tcg.inventory_items where import_batch_id=$1 and status='WITHDRAWN'",resume_batch)==2
+        assert await db.fetchval('select status from tcg.import_batches where id=$1',resume_batch)=='CANCELLED'
     finally:
         owner_inventory.change_inventory_sale_intent=original
 
 
 async def reexport_identity_checks(db,pool,request):
-    """The baseline SQL against real rows written the way September left them."""
+    """The baseline SQL against real rows written the way an older import left them."""
     owner,user=await _owner_fixture(db,'Re-export fixture')
     header='Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Language\n'
     slab_raw='Main,Pokemon,Synthetic Set,Paper Dragon,201,SIR,Holofoil,Ungraded,Near Mint,0,1,English\n'
@@ -339,8 +370,8 @@ async def reexport_identity_checks(db,pool,request):
         values($1,$2,$3,'Pokemon',$4,'Synthetic Set',$5,$6,$7,'English')""",
         [(slab_cat,f'synthetic:slab:{owner}','CARD','Paper Dragon','201','Holofoil','SIR'),
          (sealed_cat,f'synthetic:sealed:{owner}','SEALED','Synthetic Elite Trainer Box',None,'Normal','')])
-    # Two legacy September batches whose source rows share numbers, as the
-    # original import left them: inventory copies with their Collectr rows.
+    # Two legacy batches whose source rows share numbers, as an older import
+    # left them: inventory copies with their Collectr rows.
     import csv as _csv,io
     for raw_line,catalogue in ((slab_raw,slab_cat),(sealed_raw,sealed_cat)):
         record=next(_csv.DictReader(io.StringIO(header+raw_line)))
@@ -355,6 +386,22 @@ async def reexport_identity_checks(db,pool,request):
     assert rows[('Synthetic Elite Trainer Box',None)]['status']=='SKIPPED'
     assert rows[('Paper Dragon','9')]['quantity']==1 and rows[('Paper Dragon','9')]['status']=='READY','The new slab is one new unit'
     assert preview['ready_units']==1 and len(preview['candidates'])==3
+    # The owner says the PSA 10 is a new copy (sold the raw one, bought a slab):
+    # adding the import then creates exactly one more copy for that row.
+    psa10=rows[('Paper Dragon','10')]
+    batch_id=UUID(str(preview['batch_id']))
+    candidate_id=await db.fetchval("select id from tcg.import_candidates where batch_id=$1 and source_row=$2",batch_id,psa10['source_row'])
+    chosen=await api.treat_as_new_copy(batch_id,candidate_id,api.TreatAsNewCopyRequest(version=preview['version']),request,user)
+    again=await api.treat_as_new_copy(batch_id,candidate_id,api.TreatAsNewCopyRequest(version=chosen['version']),request,user)
+    assert again['replayed']
+    record=await db.fetchrow('select status,quantity,normalized_record from tcg.import_candidates where id=$1',candidate_id)
+    stored=json.loads(record['normalized_record']) if isinstance(record['normalized_record'],str) else record['normalized_record']
+    assert record['status']=='READY' and record['quantity']==1
+    assert stored['delta_quantity']==1 and stored['collectr_details_choice']['choice']=='NEW_COPY'
+    committed=await api.add_recognised(batch_id,imports.ImportCommitRequest(version=chosen['version']),request,user)
+    assert committed['created_count']==2,'PSA 9 and the PSA 10 chosen as a new copy'
+    grades=sorted(r['grade'] for r in await db.fetch('select grade from tcg.inventory_items where import_batch_id=$1',batch_id))
+    assert grades==['10','9']
 
 
 if __name__=='__main__':

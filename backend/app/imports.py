@@ -374,8 +374,8 @@ async def _catalogue_match(connection: asyncpg.Connection, normalized: dict) -> 
 def _collectr_baseline_key(raw: dict, normalized: dict) -> tuple[str, ...]:
     """Identity of a held row from the Collectr row as Collectr wrote it.
 
-    normalized_record is not used when the source row is available: before
-    11 Oct 2026 rows carried no _collectr_source_identity, and a confirmed
+    normalized_record is not used when the source row is available: older
+    rows carried no _collectr_source_identity, and a confirmed
     catalogue match, a corrected condition or an older parser rewrote their
     name, rarity, finish, grade or condition. Re-reading the stored source row
     with today's parser gives the same key a fresh export of the same row
@@ -591,7 +591,9 @@ def _collectr_grading_transfers(
     Only units that left the ungraded row (held quantity above its current
     quantity, or the row is gone) can move, and only to a graded row of the
     same card, set, number, name, rarity, finish and language whose quantity
-    rose. Deterministic: export rows in file order, held rows in key order.
+    rose. Deterministic: export rows in file order, held rows in key order,
+    so when two graded rows (say PSA 9 and PSA 10) could take the same freed
+    unit, the earlier row in the file takes it and the other is a new copy.
     Returns (moved out of each held key, moved into each export key).
     """
     current_quantity: dict[tuple[str, ...], int] = {}
@@ -714,9 +716,13 @@ async def _build_preview(connection: asyncpg.Connection, owner: Any,
             owner["id"],
         )
 
-    # A card held ungraded that Collectr now reports graded is the same
-    # physical item with new details, not a new copy. Pair them before the
-    # main pass so the ungraded row's drop and the graded row's rise cancel.
+    # A card held ungraded that Collectr now reports graded is probably the
+    # same physical item with new details (an old import often recorded the
+    # slab as ungraded). Pair them before the main pass so the ungraded row's
+    # drop and the graded row's rise cancel. The numbers also fit "sold an
+    # ungraded copy, bought a slab", so the row is labelled as a probable match
+    # and the owner can treat it as a new copy instead
+    # (owner_auto_imports.treat_as_new_copy).
     details_from, details_to = (
         _collectr_grading_transfers(prepared, collectr_baseline) if adapter == "COLLECTR" else ({}, {})
     )
@@ -903,8 +909,11 @@ async def _build_preview(connection: asyncpg.Connection, owner: Any,
         )
         if collectr_details_changed_units:
             warnings.append(
-                f"{collectr_details_changed_units} held cards now have grading details in Collectr "
-                "(details changed, not new copies; the held copy is not changed)."
+                f"{collectr_details_changed_units} held ungraded "
+                f"{'card is' if collectr_details_changed_units == 1 else 'cards are'} probably the same "
+                f"{'card' if collectr_details_changed_units == 1 else 'cards'}, now graded in Collectr, "
+                "so not counted as new. If you sold an ungraded copy and bought a slab of the same card "
+                "instead, choose 'Treat as a new copy' on that row."
             )
     if adapter == "HOLODEX":
         warnings.append("HoloDex export format is not publicly documented; verify mapped fields carefully before commit.")

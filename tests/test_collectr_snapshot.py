@@ -236,15 +236,15 @@ def made_up_sealed(**overrides):
 
 def test_proof_slab_exported_ungraded_then_graded_differs_only_in_grading():
     from app.collectr_snapshot import collectr_source_snapshot_key
-    september, _ = _parse(made_up_slab())
-    november, _ = _parse(made_up_slab(Grade="PSA 10.0 GEM - MT"))
-    assert _key_diff(collectr_source_snapshot_key(september), collectr_source_snapshot_key(november)) == {
+    earlier, _ = _parse(made_up_slab())
+    later, _ = _parse(made_up_slab(Grade="PSA 10.0 GEM - MT"))
+    assert _key_diff(collectr_source_snapshot_key(earlier), collectr_source_snapshot_key(later)) == {
         "grading_company": ("", "psa"), "grade": ("", "10"),
     }
 
 
 def test_proof_pre_october_record_rewritten_by_catalogue_differs_in_identity_fields():
-    """Before 11 Oct rows had no stored source identity; a confirmed catalogue
+    """Older rows had no stored source identity; a confirmed catalogue
     match rewrote name, rarity and finish, so the recomputed key differs from a
     fresh export of the very same Collectr row."""
     from app.collectr_snapshot import collectr_source_snapshot_key

@@ -433,8 +433,10 @@
       const side = document.createElement("div");
       const detailsChanged = Array.isArray(normalized.collectr_details_changed)
         ? normalized.collectr_details_changed : [];
+      const choseNewCopy = normalized.collectr_details_choice?.choice === "NEW_COPY";
+      const probableMatch = detailsChanged.length && !choseNewCopy;
       side.append(node("strong",
-        candidate.status === "SKIPPED" && detailsChanged.length ? "Details changed" :
+        probableMatch ? "Probably the same card, now graded" :
         candidate.status === "READY" ? "Ready" :
         candidate.status === "SKIPPED" ? "Skipped" :
         candidate.status === "COMMITTED" ? "Imported" : "Needs review",
@@ -442,8 +444,24 @@
       for (const change of detailsChanged) {
         const now = [change?.now?.grading_company, change?.now?.grade].filter(Boolean).join(" ");
         const units = Number(change?.units || 0);
-        side.append(node("small",
-          `${units} held ${units === 1 ? "copy" : "copies"} now graded ${now} in Collectr · not a new copy`));
+        const copies = units === 1 ? "copy" : "copies";
+        side.append(node("small", choseNewCopy
+          ? `Treated as a new copy. ${units} held ungraded ${copies} of this card ${units === 1 ? "is" : "are"} no longer in Collectr: if you sold ${units === 1 ? "it" : "them"}, withdraw ${units === 1 ? "it" : "them"} from your inventory.`
+          : `${units} held ungraded ${copies} of this card ${units === 1 ? "is" : "are"} gone from Collectr and this ${now} slab appeared, so it is counted as the same card, now graded (not a new copy). If instead you sold the ungraded ${copies} and bought this slab, treat it as a new copy.`));
+      }
+      if (probableMatch && ["PREVIEW", "COMMITTED"].includes(state.batch.status)) {
+        const choice = document.createElement("div");
+        choice.className = "owner-import-row-actions";
+        const keep = node("button", "Same card, now graded");
+        keep.type = "button";
+        keep.disabled = true;
+        keep.setAttribute("aria-pressed", "true");
+        const newCopy = node("button", "Treat as a new copy");
+        newCopy.type = "button";
+        newCopy.setAttribute("aria-pressed", "false");
+        newCopy.addEventListener("click", () => treatAsNewCopy(candidate, newCopy));
+        choice.append(keep, newCopy);
+        side.append(choice);
       }
       if (Array.isArray(candidate.issues) && candidate.issues.length) {
         side.append(node("small", candidate.issues.join(" · ").replace(/_/g, " ")));
@@ -496,6 +514,30 @@
     } catch (_error) {
       if (!current(generation, batchId)) return;
       message("This row could not be skipped. Refresh the import preview and retry.", "error");
+    } finally {
+      if (current(generation, batchId)) { setBusy(false); button.disabled = false; }
+    }
+  }
+
+  async function treatAsNewCopy(candidate, button) {
+    const units = (candidate.normalized_record?.collectr_details_changed || [])
+      .reduce((sum, change) => sum + Number(change?.units || 0), 0);
+    if (state.busy || !state.batch || !window.confirm(
+      `Treat source row ${candidate.source_row} as a new copy? ${units} new ${units === 1 ? "copy is" : "copies are"} added as ${units === 1 ? "a draft" : "drafts"}. The held ungraded ${units === 1 ? "copy stays" : "copies stay"} in your inventory until you withdraw ${units === 1 ? "it" : "them"}.`
+    )) return;
+    const batchId = state.batch.id, generation = state.generation;
+    button.disabled = true;
+    setBusy(true);
+    try {
+      const result = await apiRequest(
+        `/api/v1/owner/imports/${encodeURIComponent(batchId)}/candidates/${encodeURIComponent(candidate.id)}/new-copy`,
+        {method: "POST", body: JSON.stringify({version: state.batch.version})}
+      );
+      if (!current(generation, batchId) || !await updateCandidate(result, generation)) return;
+      message(`Source row ${candidate.source_row} is treated as a new copy.`, "success");
+    } catch (_error) {
+      if (!current(generation, batchId)) return;
+      message("This row could not be changed. Refresh the import preview and retry.", "error");
     } finally {
       if (current(generation, batchId)) { setBusy(false); button.disabled = false; }
     }
