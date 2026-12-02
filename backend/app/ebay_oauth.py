@@ -889,7 +889,8 @@ async def ebay_seller_options(
         owner = await _owner(connection)
     try:
         client, effective = await seller_client(
-            request.app.state.db_pool, settings, owner_id=owner["id"]
+            request.app.state.db_pool, settings, owner_id=owner["id"],
+            allow_action_required=True,
         )
         options = await _discover_seller_options(client)
     except (EbaySellApiError, RuntimeError, ValueError) as exc:
@@ -935,7 +936,8 @@ async def complete_ebay_seller_setup(
 
     try:
         client, effective = await seller_client(
-            request.app.state.db_pool, settings, owner_id=owner["id"]
+            request.app.state.db_pool, settings, owner_id=owner["id"],
+            allow_action_required=True,
         )
         options = await _discover_seller_options(client)
         discovery_errors = dict(options.get("errors") or {})
@@ -1061,7 +1063,8 @@ async def save_ebay_seller_configuration(
         owner = await _owner(connection)
     try:
         client, _ = await seller_client(
-            request.app.state.db_pool, settings, owner_id=owner["id"]
+            request.app.state.db_pool, settings, owner_id=owner["id"],
+            allow_action_required=True,
         )
         options = await _discover_seller_options(client)
     except (EbaySellApiError, RuntimeError, ValueError) as exc:
