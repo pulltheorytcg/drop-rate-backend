@@ -26,6 +26,7 @@ from .access_control import current_access_context
 from .auth import AuthenticatedUser, require_user
 from .book_openlibrary import canonical_isbn
 from .db import user_connection
+from .ebay_call_ledger import BOOK_JOB, LedgerRefused, ledger_hook
 from .ebay_official_client import EbayApiError, EbayOfficialClient
 
 
@@ -679,8 +680,11 @@ class BookListingContextService:
 
     def __init__(self, client: EbayOfficialClient | None, *, daily_call_limit: int = 500,
                  cache_size: int = 256, max_concurrent: int = 2, max_inflight: int = 32,
-                 monotonic=time.monotonic, utcnow=None):
+                 monotonic=time.monotonic, utcnow=None, ledger=None):
         self.client = client
+        # Reserves one call on the shared daily eBay ledger; without it no
+        # Browse request is made (``reserve_call`` refuses).
+        self.ledger = ledger
         self.daily_call_limit = max(0, min(int(daily_call_limit), 4000))
         self.cache_size = min(max(1, cache_size), 512)
         self.max_inflight = max_inflight
@@ -698,6 +702,8 @@ class BookListingContextService:
             client._before_browse_request = self.reserve_call
 
     async def reserve_call(self):
+        if self.ledger is None:
+            raise ContextUnavailable("CALL_LEDGER_REQUIRED")
         async with self.lock:
             if self.monotonic() < self.blocked_until:
                 raise ContextUnavailable(self.block_reason)
@@ -707,6 +713,14 @@ class BookListingContextService:
             if self.calls_used >= self.daily_call_limit:
                 raise ContextUnavailable("DAILY_CALL_LIMIT")
             self.calls_used += 1
+        # This feature's own limit above is kept; the call must also fit the
+        # day's shared eBay allowance, charged before the request is made.
+        try:
+            await self.ledger()
+        except LedgerRefused as exc:
+            raise ContextUnavailable(
+                "DAILY_CALL_LIMIT" if exc.code in ("DAILY_BROWSE_BUDGET_EXHAUSTED", "HELD_FOR_ASKED_FOR")
+                else "CALL_LEDGER_UNAVAILABLE") from None
 
     async def _provider_failure(self, error: EbayApiError):
         status = error.status_code
@@ -967,8 +981,10 @@ def _compact_diagnostic(detail: dict, compact: dict, reason: str) -> dict:
     return safe
 
 
-def service_from_settings(settings) -> BookListingContextService:
-    service = BookListingContextService(None, daily_call_limit=getattr(settings, "book_ebay_context_daily_call_limit", 500))
+def service_from_settings(settings, pool=None) -> BookListingContextService:
+    service = BookListingContextService(
+        None, daily_call_limit=getattr(settings, "book_ebay_context_daily_call_limit", 500),
+        ledger=ledger_hook(BOOK_JOB, getattr(settings, "catalogue_maintenance_actor_user_id", None), pool=pool))
     if settings.ebay_client_id and settings.ebay_client_secret and settings.ebay_marketplace_id == "EBAY_GB":
         service.client = EbayOfficialClient(client_id=settings.ebay_client_id,
             client_secret=settings.ebay_client_secret, marketplace_id="EBAY_GB", timeout_seconds=8,
@@ -1006,7 +1022,7 @@ async def book_listing_context(catalogue_id: UUID, request: Request,
     else:
         service = getattr(request.app.state, "book_ebay_context_service", None)
         if service is None:
-            service = service_from_settings(settings)
+            service = service_from_settings(settings, request.app.state.db_pool)
             request.app.state.book_ebay_context_service = service
         result = await service.get(target)
         # Identity/access can change while provider I/O runs. Recheck in a new
