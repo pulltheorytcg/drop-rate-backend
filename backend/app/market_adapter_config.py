@@ -5,6 +5,7 @@ from .cardtrader_client import CardTraderClient
 from .cardtrader_market_adapter import CardTraderMarketAdapter
 from .collectr_parse_adapter import CollectrParseAdapter
 from .ebay_official_adapter import EbayOfficialBrowseAdapter
+from .ebay_call_ledger import MARKET_ADAPTER_JOB, ledger_hook
 from .ebay_official_client import EbayOfficialClient
 from .ebay_uk_parse_adapter import EbayUkParseAdapter
 from .fx import EcbHistoricalFxProvider, FxRateProvider
@@ -41,6 +42,10 @@ def configure_market_adapters(
                     client_id=settings.ebay_client_id,
                     client_secret=settings.ebay_client_secret,
                     marketplace_id=settings.ebay_marketplace_id,
+                    # Every Browse call is charged to the shared daily ledger
+                    # first; with no ledger the client makes no request.
+                    before_browse_request=ledger_hook(
+                        MARKET_ADAPTER_JOB, getattr(settings, "catalogue_maintenance_actor_user_id", None)),
                 )
             )
         )

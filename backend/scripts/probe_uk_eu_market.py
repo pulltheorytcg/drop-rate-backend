@@ -1,4 +1,7 @@
-"""Bounded, transient Browse/Cardmarket probe. No database price or run writes.
+"""Bounded, transient Browse/Cardmarket probe. No database price writes.
+
+Each Browse GET is first charged to the shared daily eBay ledger as its own
+finished run row (``report.job``); a call that cannot be charged is not made.
 
 The default is a zero-I/O plan. --run reads exact references under founder
 authorization, takes the shared acquisition lock, and consumes at most 25
@@ -20,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.access_control import require_platform_admin
 from app.db import create_pool, user_connection
+from app.ebay_call_ledger import UK_EU_PROBE_JOB, LedgerRefused, ledger_hook
 from app.ebay_official_client import EbayApiError, EbayOfficialClient
 from app.reference_asking_backfill import (
     BackfillStop, GROUP_COUNT, LOCK_NAME, allow_quota_request,
@@ -154,7 +158,7 @@ async def probe_references(references, client, *, max_requests=25, max_details_p
                         "estimate_high_minor", "confidence", "observed_at", "expires_at",
                         "shipping_basis", "physical_valuation_eligible") if k in combined}
         report["status"] = "COMPLETE"
-    except BackfillStop as exc:
+    except (BackfillStop, LedgerRefused) as exc:
         report.update(status="STOPPED", stop_reason=exc.code)
     except EbayApiError as exc:
         report.update(status="STOPPED", stop_reason="EBAY_PROVIDER_ERROR",
@@ -173,9 +177,18 @@ async def run_probe(settings, keys, *, max_requests, max_details_per_reference=6
     actor = UUID(settings.catalogue_maintenance_actor_user_id or "")
     if settings.ebay_marketplace_id != "EBAY_GB":
         raise ValueError("The UK probe requires EBAY_GB")
+    ledger = {}
+
+    async def reserve():
+        # No Browse request without a reservation on the shared daily ledger.
+        if "reserve" not in ledger:
+            raise LedgerRefused("LEDGER_NOT_CONFIGURED")
+        await ledger["reserve"]()
+
     client = EbayOfficialClient(client_id=settings.ebay_client_id or "",
         client_secret=settings.ebay_client_secret or "", marketplace_id="EBAY_GB",
-        buyer_country="GB", buyer_postal_code=settings.ebay_origin_postcode)
+        buyer_country="GB", buyer_postal_code=settings.ebay_origin_postcode,
+        before_browse_request=reserve)
     pool = await create_pool(settings)
     try:
         # Complete the actor-scoped read before HTTP, avoiding a long idle
@@ -195,6 +208,9 @@ async def run_probe(settings, keys, *, max_requests, max_details_per_reference=6
                                         max_details_per_reference=max_details_per_reference), status="STOPPED",
                             stop_reason="BACKFILL_ALREADY_RUNNING")
             try:
+                # Charge each call on the connection that holds the lock, so
+                # a one-connection pool still works.
+                ledger["reserve"] = ledger_hook(UK_EU_PROBE_JOB, actor, connection=connection)
                 return await probe_references([by_key[tuple(k)] for k in keys], client,
                                               max_requests=max_requests,
                                               max_details_per_reference=max_details_per_reference)
