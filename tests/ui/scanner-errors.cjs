@@ -120,8 +120,9 @@ const card = (overrides = {}) => ({run:{id:'run-1',decision:'EXACT_CANDIDATE',to
     const s = f.scanner;
     await s.recognise(PHOTO); await tick();
     s.items[0].condition = 'Near Mint'; s.render();
-    assert.doesNotMatch(f.total(), /to check|pending|reading/);
-    assert.match(f.total(), /£15.00/);
+    // Task 17c: the counter always says all three numbers from the queue.
+    assert.equal(f.total(), '0 reading · 0 to check · 1 ready · £15.00');
+    assert.doesNotMatch(f.total(), /pending|Total/);
     f.finish(); checks++;
   }
   // The owner's own photo is never presented as a reference picture.

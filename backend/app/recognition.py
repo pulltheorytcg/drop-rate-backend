@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import AsyncExitStack
 import logging
 import time
 
@@ -13,7 +14,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from .access_control import require_platform_admin_request
 from .cardtrader_client import CardTraderApiError, CardTraderClient
@@ -46,7 +47,18 @@ from .recognition_r2_reference import (
 from .recognition_images import (
     RecognitionImageError,
     decode_image_data_url,
+    reference_download_budget,
     reference_image_bytes,
+)
+from .recognition_speed import (
+    ScanSlotsFull,
+    client_scan_settings,
+    limited_connections,
+    photo_connection_slots,
+    quick_match_from_hints,
+    scan_capacity,
+    shared_reference_hints,
+    user_scan_slot,
 )
 from .r2_media import with_signed_mirror
 from .catalogue_display_prices import read_shared_prices
@@ -79,8 +91,12 @@ from .recognition_provider_reference_index import (
 )
 from .recognition_sealed import load_sealed_candidates, persist_sealed_resolution, resolve_sealed_candidates
 from .recognition_vision import (
+    DEFAULT_IMAGE_DETAIL,
+    DEFAULT_MAX_OUTPUT_TOKENS,
     OpenAIRecognitionVisionClient,
     RecognitionVisionError,
+    observe_with_first_pass,
+    vision_clients_from_settings,
 )
 from .settings import get_settings
 from .book_observation import book_route
@@ -155,6 +171,25 @@ class RecognitionRequest(BaseModel):
     image_data_url: str = Field(min_length=100, max_length=12_000_000)
     inventory_id: UUID | None = None
     force_refresh: bool = False
+
+
+class RecognitionQuickMatchRequest(BaseModel):
+    image_data_url: str = Field(min_length=100, max_length=12_000_000)
+
+
+def _vision_settings_tag(settings: Any) -> str:
+    """Idempotency-key suffix for non-default vision settings.
+
+    Empty with today's settings, so existing keys (and replays) are unchanged;
+    a reading made with other settings is never replayed as if it were today's.
+    """
+    detail = getattr(settings, "recognition_image_detail", DEFAULT_IMAGE_DETAIL)
+    tokens = getattr(settings, "recognition_max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS)
+    effort = getattr(settings, "recognition_reasoning_effort", None)
+    fast = getattr(settings, "recognition_fast_model", None)
+    if (detail, tokens, effort, fast) == (DEFAULT_IMAGE_DETAIL, DEFAULT_MAX_OUTPUT_TOKENS, None, None):
+        return ""
+    return f":v{detail}-{tokens}-{effort or 'x'}-{fast or 'x'}"
 
 
 class RecognitionFeedbackRequest(BaseModel):
@@ -514,6 +549,8 @@ async def recognition_status(
         "minimum_runner_up_margin": settings.recognition_min_margin_bps / 10_000,
         "high_value_review_minor": settings.recognition_high_value_review_minor,
         "max_image_bytes": settings.recognition_max_image_bytes,
+        # Task 17c: what the scanner page uses to pace itself.
+        "scan_settings": client_scan_settings(settings),
         "stores_source_image": False,
         "verified_learning_enabled": True,
         "persistent_reference_index_enabled": True,
@@ -1130,11 +1167,159 @@ async def materialize_provider_candidate(
         return jsonable_encoder(result)
 
 
+# The JSON body around the image (key, quotes, braces) is a few bytes; the
+# image itself has the same limit as /resolve (RecognitionRequest).
+QUICK_MATCH_MAX_BODY_BYTES = 12_000_000 + 1024
+
+
+async def _read_limited_body(request: Request, limit: int) -> bytes:
+    """Read the request body, refusing it (413) before it grows past ``limit``."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            size = int(declared)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length") from None
+        if size > limit:
+            raise HTTPException(status_code=413, detail="The photo is too large.")
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > limit:
+            raise HTTPException(status_code=413, detail="The photo is too large.")
+    return bytes(body)
+
+
+@router.post("/quick-match")
+async def recognition_quick_match(
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict:
+    """A quick guess from the reference pictures alone, before the AI reading.
+
+    Only a strong match against approved artwork that is well ahead of every
+    other printing the lookup can see is offered
+    (recognition_speed.quick_match_from_hints). It is never a decision: the
+    scanner shows it as "quick guess, checking", nothing can be added from it,
+    and the full scan (/resolve) replaces it with the normal result.
+
+    Order matters (review of PR #1209): the caller is signed in (dependency),
+    then the body size is checked from its header, then a per-seller slot is
+    taken, then the seller account is resolved, and only then is the photo
+    read, decoded and scored. Every connection goes through the same per-photo
+    and process-wide limits as a scan.
+    """
+    settings = get_settings()
+    if not getattr(settings, "recognition_quick_match_enabled", True):
+        return {"quick_match": None, "reason": "QUICK_MATCH_OFF", "final": False}
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > QUICK_MATCH_MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="The photo is too large.")
+    capacity = scan_capacity(settings)
+    quick_cap = client_scan_settings(settings)["max_concurrent_scans"]
+    try:
+        async with user_scan_slot(("quick", user.user_id), quick_cap):
+            return await _quick_match(request, user, settings, capacity)
+    except ScanSlotsFull:
+        # A quick guess is optional: the full scan carries on without it.
+        return {"quick_match": None, "reason": "BUSY", "final": False}
+
+
+async def _quick_match(request: Request, user: AuthenticatedUser, settings: Any,
+                       capacity: dict[str, int]) -> dict:
+    def _gated(slots):
+        return limited_connections(
+            lambda: user_connection(request.app.state.db_pool, user.user_id, request.state.request_id),
+            capacity["connections_per_scan"],
+            slots=slots,
+            pool_budget=capacity["scan_connection_budget"],
+        )
+
+    # The same access rule as a full scan, before any photo work.
+    async with _gated(None)() as connection:
+        await _owner(connection)
+
+    body = await _read_limited_body(request, QUICK_MATCH_MAX_BODY_BYTES)
+    try:
+        payload = RecognitionQuickMatchRequest.model_validate_json(body)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Send one photo as image_data_url.") from exc
+    try:
+        image = decode_image_data_url(
+            payload.image_data_url,
+            max_bytes=settings.recognition_max_image_bytes,
+        )
+    except RecognitionImageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    photo_key = (user.user_id, image.sha256)
+    async with photo_connection_slots(photo_key, capacity["connections_per_scan"]) as slots:
+        _db = _gated(slots)
+
+        async def _read_hints():
+            async with _db() as connection:
+                return await discover_reference_candidate_hints(connection, image.hashes)
+
+        hints = await shared_reference_hints(photo_key, _read_hints)
+        decision = quick_match_from_hints(hints)
+        match = decision["match"]
+        if match is None:
+            return {"quick_match": None, "reason": decision["reason"], "final": False}
+        async with _db() as connection:
+            row = await connection.fetchrow(
+                """
+                select p.game,p.name,p.set_name,p.card_number,p.variant,p.rarity,p.language
+                from tcg.catalogue_products p
+                where p.id=$1
+                """,
+                match["catalogue_id"],
+            )
+    if row is None:
+        return {"quick_match": None, "reason": "CATALOGUE_ROW_UNAVAILABLE", "final": False}
+    return jsonable_encoder({
+        "quick_match": {
+            **match,
+            "state": "QUICK_MATCH_CHECKING",
+            "confirmed": False,
+            "candidate_snapshot": {**dict(row), "product_type": "CARD"},
+        },
+        "reason": decision["reason"],
+        "final": False,
+    })
+
+
 @router.post("/resolve")
 async def recognize_card(
     payload: RecognitionRequest,
     request: Request,
     user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict:
+    settings = get_settings()
+    capacity = scan_capacity(settings)
+    try:
+        async with user_scan_slot(user.user_id, capacity["per_user_max_in_flight"]):
+            with reference_download_budget(
+                getattr(settings, "recognition_reference_downloads_per_scan", 24)
+            ) as downloads:
+                async with AsyncExitStack() as stack:
+                    return await _recognize_card(payload, request, user, downloads, capacity, stack)
+    except ScanSlotsFull as exc:
+        # Nothing was read, stored or charged: the scanner waits and sends
+        # this photo again (it keeps its place in the queue).
+        raise HTTPException(
+            status_code=429,
+            detail="Too many scans are being read at once. This one will start in a moment.",
+            headers={"Retry-After": "2"},
+        ) from exc
+
+
+async def _recognize_card(
+    payload: RecognitionRequest,
+    request: Request,
+    user: AuthenticatedUser,
+    downloads: Any,
+    capacity: dict[str, int] | None = None,
+    stack: AsyncExitStack | None = None,
 ) -> dict:
     pipeline_started = time.perf_counter()
     timings_ms: dict[str, float] = {}
@@ -1152,6 +1337,8 @@ async def recognize_card(
             status_code=409,
             detail="Recognition vision is not configured yet",
         )
+    capacity = capacity or scan_capacity(settings)
+    db_connections = capacity["connections_per_scan"]
 
     decode_started = time.perf_counter()
     try:
@@ -1163,12 +1350,24 @@ async def recognize_card(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     timings_ms["decode_image"] = round((time.perf_counter() - decode_started) * 1000, 2)
 
+    # This photo (the scan plus its quick match) holds at most C pooled
+    # connections at once, and all scans together at most the scan budget
+    # (recognition_speed.scan_capacity). The evidence lookups queue for them;
+    # none opens one inside another.
+    photo_slots = None
+    if stack is not None:
+        photo_slots = await stack.enter_async_context(
+            photo_connection_slots((user.user_id, image.sha256), db_connections)
+        )
+    _db = limited_connections(
+        lambda: user_connection(request.app.state.db_pool, user.user_id, request.state.request_id),
+        db_connections,
+        slots=photo_slots,
+        pool_budget=capacity["scan_connection_budget"],
+    )
+
     inventory_context: dict[str, Any] | None = None
-    async with user_connection(
-        request.app.state.db_pool,
-        user.user_id,
-        request.state.request_id,
-    ) as connection:
+    async with _db() as connection:
         owner = await _owner(connection)
         owner_id = owner["id"]
 
@@ -1193,6 +1392,7 @@ async def recognize_card(
         idempotency_key = (
             f"recognition:{ENGINE_VERSION}:{settings.recognition_model}:"
             f"{payload.inventory_id or 'unassigned'}:{image.sha256}"
+            f"{_vision_settings_tag(settings)}"
         )
         if payload.force_refresh:
             idempotency_key = f"{idempotency_key}:{request.state.request_id}"
@@ -1254,24 +1454,23 @@ async def recognize_card(
         )
         run_id = run["id"]
 
-    async def _load_reference_hints():
-        async with user_connection(
-            request.app.state.db_pool,
-            user.user_id,
-            request.state.request_id,
-        ) as connection:
+    async def _read_reference_hints():
+        async with _db() as connection:
             return await discover_reference_candidate_hints(
                 connection,
                 image.hashes,
             )
 
-    vision = OpenAIRecognitionVisionClient(
-        api_key=settings.openai_api_key,
-        model=settings.recognition_model,
-    )
+    async def _load_reference_hints():
+        # Shared with this photo's quick-match request: one lookup, not two.
+        return await shared_reference_hints((user.user_id, image.sha256), _read_reference_hints)
+
+    vision, first_pass_vision = vision_clients_from_settings(settings, OpenAIRecognitionVisionClient)
     try:
         vision_result, reference_hints = await asyncio.gather(
-            _timed("vision", vision.observe_with_telemetry(payload.image_data_url)),
+            _timed("vision", observe_with_first_pass(
+                payload.image_data_url, primary=vision, first_pass=first_pass_vision,
+            )),
             _timed("reference_retrieval", _load_reference_hints()),
         )
         observation = vision_result.observation
@@ -1283,11 +1482,7 @@ async def recognize_card(
             pipeline_started=pipeline_started,
             vision_error=exc,
         )
-        async with user_connection(
-            request.app.state.db_pool,
-            user.user_id,
-            request.state.request_id,
-        ) as connection:
+        async with _db() as connection:
             await connection.execute(
                 """
                 update tcg.recognition_runs
@@ -1311,7 +1506,7 @@ async def recognize_card(
     if book_route(observation):
         await finish_automatic_book_scan(request, user, owner_id, run_id, observation, image,
                                          payload.image_data_url, vision_telemetry)
-        async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        async with _db() as connection:
             return jsonable_encoder(await _run_payload(connection, run_id))
 
     terminal_evidence = json.dumps(_vision_terminal_evidence(
@@ -1322,11 +1517,7 @@ async def recognize_card(
     ))
 
     if observation.object_type == "NONE" and observation.object_type_confidence >= 0.80:
-        async with user_connection(
-            request.app.state.db_pool,
-            user.user_id,
-            request.state.request_id,
-        ) as connection:
+        async with _db() as connection:
             await connection.execute(
                 """
                 update tcg.recognition_runs
@@ -1348,11 +1539,7 @@ async def recognize_card(
             return jsonable_encoder(await _run_payload(connection, run_id))
 
     if observation.object_type == "UNKNOWN" and observation.object_type_confidence >= 0.70:
-        async with user_connection(
-            request.app.state.db_pool,
-            user.user_id,
-            request.state.request_id,
-        ) as connection:
+        async with _db() as connection:
             await connection.execute(
                 """
                 update tcg.recognition_runs
@@ -1375,11 +1562,7 @@ async def recognize_card(
 
     system_code = SYSTEM_BY_GAME.get(observation.game)
     if system_code is None:
-        async with user_connection(
-            request.app.state.db_pool,
-            user.user_id,
-            request.state.request_id,
-        ) as connection:
+        async with _db() as connection:
             await connection.execute(
                 """
                 update tcg.recognition_runs
@@ -1407,11 +1590,7 @@ async def recognize_card(
         if str(item.get("system_code") or "") == system_code
     ]
 
-    async with user_connection(
-        request.app.state.db_pool,
-        user.user_id,
-        request.state.request_id,
-    ) as connection:
+    async with _db() as connection:
         await connection.execute(
             """
             update tcg.recognition_runs
@@ -1434,11 +1613,7 @@ async def recognize_card(
 
     if observation.object_type == "SEALED_PRODUCT":
         async def _load_sealed_catalogue_candidates():
-            async with user_connection(
-                request.app.state.db_pool,
-                user.user_id,
-                request.state.request_id,
-            ) as connection:
+            async with _db() as connection:
                 return await load_sealed_candidates(connection, observation)
 
         sealed_provider_errors: list[dict[str, Any]] = []
@@ -1484,11 +1659,7 @@ async def recognize_card(
             (time.perf_counter() - pipeline_started) * 1000,
             2,
         )
-        async with user_connection(
-            request.app.state.db_pool,
-            user.user_id,
-            request.state.request_id,
-        ) as connection:
+        async with _db() as connection:
             await persist_sealed_resolution(
                 connection,
                 run_id=run_id,
@@ -1503,11 +1674,7 @@ async def recognize_card(
     # v1.4 latency path: provider discovery and verified-learning hint lookup are
     # independent after vision, so run them concurrently.
     async def _load_learning_hints():
-        async with user_connection(
-            request.app.state.db_pool,
-            user.user_id,
-            request.state.request_id,
-        ) as connection:
+        async with _db() as connection:
             return await discover_learning_candidate_hints(
                 connection,
                 image.hashes,
@@ -1515,15 +1682,11 @@ async def recognize_card(
             )
 
     async def _load_library_candidates():
-        async with user_connection(request.app.state.db_pool,user.user_id,request.state.request_id) as connection:
+        async with _db() as connection:
             return await reference_candidates(connection,observation)
 
     async def _load_provider_reference_hints():
-        async with user_connection(
-            request.app.state.db_pool,
-            user.user_id,
-            request.state.request_id,
-        ) as connection:
+        async with _db() as connection:
             return await discover_provider_reference_visual_hints(
                 connection,
                 image.hashes,
@@ -1541,11 +1704,7 @@ async def recognize_card(
             # catalogue: no connection is opened and nothing is read.
             return [], set()
         try:
-            async with user_connection(
-                request.app.state.db_pool,
-                user.user_id,
-                request.state.request_id,
-            ) as connection:
+            async with _db() as connection:
                 if not await storage_profiles_writable(connection):
                     # Migration 20261201190000 is not applied: confirming a
                     # storage printing could not write its game profile, so
@@ -1642,11 +1801,7 @@ async def recognize_card(
     )
 
     async def _load_candidates():
-        async with user_connection(
-            request.app.state.db_pool,
-            user.user_id,
-            request.state.request_id,
-        ) as connection:
+        async with _db() as connection:
             return await load_catalogue_candidates(
                 connection,
                 observation,
@@ -1663,11 +1818,7 @@ async def recognize_card(
         attach_reference_candidate_hints(candidates, reference_hints)
 
         async def _attach_learning_visual():
-            async with user_connection(
-                request.app.state.db_pool,
-                user.user_id,
-                request.state.request_id,
-            ) as connection:
+            async with _db() as connection:
                 await attach_learning_visual_evidence(
                     connection, image.hashes, candidates,
                 )
@@ -1753,11 +1904,7 @@ async def recognize_card(
     top = resolved.get("top")
     runner = resolved.get("runner_up")
 
-    async with user_connection(
-        request.app.state.db_pool,
-        user.user_id,
-        request.state.request_id,
-    ) as connection:
+    async with _db() as connection:
         current_owner = await _owner(connection)
         if current_owner["id"] != owner_id:
             raise HTTPException(
@@ -1814,6 +1961,9 @@ async def recognize_card(
                         "timings_ms": timings_ms,
                         "visual_short_circuit_reason": visual_short_circuit,
                         "reference_fingerprint_cache": "TTL_LRU_POSITIVE_ONLY",
+                        "reference_downloads": downloads.to_dict(),
+                        "db_connections_per_scan": db_connections,
+                        "scan_capacity": capacity,
                     },
                     default=str,
                 ),

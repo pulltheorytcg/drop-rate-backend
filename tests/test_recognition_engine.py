@@ -578,7 +578,9 @@ def test_recognition_api_never_auto_applies_identity() -> None:
 def test_vision_adapter_is_observation_only_and_uses_structured_schema() -> None:
     source = VISION.read_text()
     assert "input_image" in source
-    assert '"detail": "high"' in source
+    # Detail is a setting since task 17c; its default stays "high".
+    assert '"detail": self._image_detail' in source
+    assert 'DEFAULT_IMAGE_DETAIL = "high"' in source
     assert '"type": "json_schema"' in source
     assert '"strict": True' in source
     assert "Do not decide whether" in source

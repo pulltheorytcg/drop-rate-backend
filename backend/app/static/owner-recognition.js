@@ -592,6 +592,8 @@ function ownerSharedScanner() {
         role: "seller", session: () => state.session,
         // Scanner owns account-bound refresh; do not retry a stale request using a new login.
         request: (path, options) => apiRequest(path, options, false),
+        // Task 17c: how many photos to read at once, and whether to show a quick match.
+        scanSettings: () => apiRequest("/api/v1/recognition/status", {}, false),
         // Plan 17 WP-E: one refresh at a time for the whole page. A second
         // refresh of the same token (scanner + portal) revokes the session.
         refreshSession: async token => {
@@ -1752,7 +1754,8 @@ async function ownerBatchRecognise(dataUrl) {
       data = await apiRequest("/api/v1/recognition/resolve", {
         method: "POST",
         signal: controller.signal,
-        body: JSON.stringify({image_data_url: dataUrl, force_refresh: true}),
+        // A new capture is a new reading; never pay twice for one photo (task 17c).
+        body: JSON.stringify({image_data_url: dataUrl}),
       });
     } finally {
       window.clearTimeout(timeout);

@@ -18,7 +18,7 @@ import time
 from typing import Any
 
 from . import r2_first_service
-from .recognition_images import hash_similarity, reference_image_hashes
+from .recognition_images import hash_similarity, reference_download_label, reference_image_hashes
 
 log = logging.getLogger(__name__)
 
@@ -210,7 +210,8 @@ async def attach_reference_visual_evidence(source_hashes, printings, *, max_cand
         nonlocal failed
         try:
             async with semaphore:
-                reference = await reference_image_hashes(str(printing["image_url"]))
+                with reference_download_label(f"storage:{printing.get('candidate_key')}"):
+                    reference = await reference_image_hashes(str(printing["image_url"]))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
