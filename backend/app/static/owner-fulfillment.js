@@ -98,6 +98,9 @@
       renderDelivery(entry, box);
     } else if (entry.who_posts === "DROP_RATE") {
       box.append(tag("p", "owner-dispatch-posted", "Drop Rate posts this card for you."));
+    } else if (entry.channel === "EBAY" && window.DropRateOrderLabels) {
+      // Sold on eBay: "Label ready / Print label" or "Label on its way" (order-labels.js).
+      box.append(window.DropRateOrderLabels.sellerPanel(entry));
     } else if (entry.can_mark_posted) {
       // Owner rules 29 Nov 2026: post within 2 working days; tracked always;
       // Special Delivery over £75 (both decided server side).
@@ -122,6 +125,8 @@
       input.maxLength = 40;
       input.placeholder = "Tracking number (optional)";
       input.setAttribute("aria-label", "Tracking number");
+      // An eBay label already carries its tracking number.
+      if (entry.channel === "EBAY" && entry.label?.state === "READY") input.hidden = true;
       const submit = tag("button", "owner-dispatch-mark-posted",
         entry.can_mark_posted ? "Mark as posted" : "Add tracking");
       submit.type = "submit";
@@ -238,28 +243,30 @@
       card.className = "owner-dispatch-item";
       const head = document.createElement("div");
       head.className = "owner-dispatch-item-head";
+      const ebay = entry.channel === "EBAY";
       head.append(
-        tag("strong", "", entry.order_number || "Shopify order"),
-        tag("span", "owner-dispatch-pill", "Requires review")
+        tag("strong", "", ebay ? `eBay order ${entry.order_number || ""}`.trim() : (entry.order_number || "Shopify order")),
+        tag("span", "owner-dispatch-pill", ebay ? "Sold on eBay" : "Requires review")
       );
       card.append(head);
       card.append(tag("div", "owner-dispatch-product", heading(entry)));
       card.append(tag("div", "owner-dispatch-meta",
         [entry.inventory_code, entry.set_name, currency(entry.net_sale_minor)]
           .filter(Boolean).join(" · ")));
-      const reasons = Array.isArray(entry.blockers) ? entry.blockers : [];
+      // The Shopify set-up reasons and checks below do not apply to eBay sales.
+      const reasons = !ebay && Array.isArray(entry.blockers) ? entry.blockers : [];
       const detail = document.createElement("ul");
       detail.className = "owner-dispatch-blockers";
       for (const reason of reasons) {
         detail.append(tag("li", "", reasonLabels[reason] || "Dispatch verification required"));
       }
-      card.append(detail);
+      if (!ebay) card.append(detail);
       renderPosting(entry, card);
 
       // This is a real Shopify read-only check. No "Buy" or "Dispatch"
       // affordance may be shown before a separately approved cost-backed
       // purchase journal and physical-custody verification exist.
-      if (/^[0-9a-f-]{36}$/i.test(String(entry.order_item_id || ""))) {
+      if (!ebay && /^[0-9a-f-]{36}$/i.test(String(entry.order_item_id || ""))) {
         const button = tag("button", "owner-dispatch-remote-check", "Check Shopify");
         button.type = "button";
         const remote = tag("p", "owner-dispatch-remote-status", "");
