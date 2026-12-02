@@ -99,6 +99,30 @@ what the owner gets.
     itself once Drop Rate's refunds add up to eBay's.
   - Every amount is eBay's running total minus what is already recorded for
     the line (any route), so a replay or two passes at once write once.
+  - A `refunds.py` refund event above the card's sale price is postage
+    (that route takes card + postage in one amount) and counts against
+    postage, so eBay's later full refund does not refund postage again; and
+    `refunds.py` no longer lets postage already refunded as `SHIPPING_REFUND`
+    be refunded again.
+  - If Drop Rate has recorded more for the order than eBay shows (for example
+    the founder put a refund on card A and eBay later names card B), nothing
+    more is written and `EBAY_REFUND_NEEDS_REVIEW` opens.
+  - eBay documents `paymentSummary.refunds` (OrderRefund) as not including
+    line-item refunds, yet one refund can show in both. When the order and
+    line totals are both non-zero and differ, the lines eBay named are
+    recorded and the order is held for the founder (both totals in the
+    alert).
+  - Every line's release lock is taken before anything is decided, so a hold
+    that writes no rows still waits for a release already running.
+  - Refund watch (`watch_ebay_refunds`, in the hourly eBay stage): every eBay
+    order not fully refunded is read about once a day (one 24th per hour)
+    while a line is unreleased (orders under 180 days old) or was released in
+    the last 90 days, independent of the 30-day fee re-read. 90 days after
+    release (97 after delivery) covers eBay's Money Back Guarantee (30 days
+    after delivery, or the seller's return period if longer, up to 60) plus
+    return postage and an eBay case.
+  - eBay's fee is recorded on a part-refunded order too (eBay's figure as it
+    stands); the fee pass records the fee before the refund.
 - **Release:** a seller's eBay line has its postage confirmed automatically as
   nil, the same owner rule as Shopify (Drop Rate pays the label; nothing is
   deducted from the seller; `sale_reconciliation.py`). Once its fee is

@@ -135,8 +135,20 @@ async def create_refund(
             order_item_id,
         )
 
+        # Postage already given back as its own SHIPPING_REFUND row (the eBay
+        # refund import and the Shopify refund webhook write those) is not
+        # refundable again here.
+        shipping_refunded = await connection.fetchval(
+            """
+            select coalesce(-sum(amount_minor), 0)::bigint
+            from tcg.financial_ledger_entries
+            where order_item_id = $1 and entry_type = 'SHIPPING_REFUND'
+            """,
+            order_item_id,
+        )
+
         refundable_total = int(item["net_sale_minor"]) + int(shipping_revenue or 0)
-        remaining = refundable_total - int(prior_refunds or 0)
+        remaining = refundable_total - int(prior_refunds or 0) - int(shipping_refunded or 0)
         if payload.amount_minor > remaining:
             raise HTTPException(status_code=422, detail={
                 "message": "Refund exceeds the remaining refundable amount",

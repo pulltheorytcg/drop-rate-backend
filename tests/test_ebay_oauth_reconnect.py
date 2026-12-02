@@ -901,6 +901,11 @@ async def test_reconnect_with_changed_drop_rate_postage_blocks_publishing_and_ch
 @pytest.mark.parametrize("ebay", [
     _drop_rate_postage_ebay("3.49", failing={"get_fulfillment_policy": EbaySellApiError("down", status_code=500)}),
     _drop_rate_postage_ebay("3.49", failing={"get_fulfillment_policy": RuntimeError("timeout")}),
+    # PR #1216 review: error types outside the expected ones must not fail the
+    # callback before the connection is saved.
+    _drop_rate_postage_ebay("3.49", failing={"get_fulfillment_policy": KeyError("shippingOptions")}),
+    _drop_rate_postage_ebay("3.49", failing={"get_fulfillment_policy": TypeError("unexpected payload")}),
+    _drop_rate_postage_ebay("3.49", failing={"get_fulfillment_policy": OSError("connection reset")}),
     "wrong-marketplace-on-read-back",
 ])
 async def test_reconnect_that_cannot_verify_postage_is_not_ready(monkeypatch, ebay):

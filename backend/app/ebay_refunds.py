@@ -52,9 +52,22 @@ whether it comes back is not something eBay's order says.
 Exactly once: every amount is a difference between eBay's running total and
 what Drop Rate has already recorded for the line (by any route), written
 under a reference made from that total, with the unique keys above, under the
-order's row lock and advisory lock and each line's advisory lock (the same
-locks as the 7-day release, the fee pass and ``refunds.py``). Order items and
-ledger rows are never row-locked (production grants).
+order's row lock and advisory lock and every line's advisory lock, taken
+before anything is decided (the same locks as the 7-day release, the fee pass
+and ``refunds.py``). Order items and ledger rows are never row-locked
+(production grants). A ``refunds.py`` refund event above the card's sale
+price is postage and counts against postage. If Drop Rate has recorded more
+for the order than eBay shows (for example the founder put a refund on one
+card and eBay later names another), nothing more is written and the founder
+hold opens. eBay documents ``paymentSummary.refunds`` as not including line
+refunds, yet one refund can show in both; when the order and line totals are
+both non-zero and differ, the lines eBay named are recorded and the order is
+held.
+
+When eBay is read: the order notification, the hourly fee pass (fee not yet
+recorded), the daily fee re-read (30 days after the fee) and the refund watch
+(``watch_ebay_refunds``: about once a day per order until 90 days after the
+line's money is released), so a late refund is not left to the notification.
 
 Nothing here moves real money or changes anything on eBay.
 """
@@ -222,8 +235,21 @@ def plan_ebay_refunds(ebay_order_id: str, lines: list[Line], refunds: EbayRefund
     by_ebay_line = {line.ebay_line_item_id: line for line in lines if line.ebay_line_item_id}
     if any(line_id not in by_ebay_line for line_id in refunds.line_refunded_minor):
         return Plan([], "eBay put a refund against a line Drop Rate did not record")
-    writes: list[Write] = []
+    order_total = refunds.order_refunded_minor
+    line_total = sum(refunds.line_refunded_minor.values())
+    # eBay documents OrderRefund (paymentSummary.refunds) as not including
+    # line-item refunds (lineItems[].refunds), yet in practice the same refund
+    # can show in both. When both are non-zero and differ, Drop Rate cannot tell
+    # which total is right: line amounts eBay named are still recorded (true on
+    # either reading), the rest is held for the founder.
+    totals_disagree = order_total > 0 and line_total > 0 and order_total != line_total
+    # The least eBay can mean on either reading.
+    ebay_total = max(order_total, line_total)
     recorded = {line.order_item_id: int(recorded_minor.get(line.order_item_id, 0)) for line in lines}
+    over = f"Drop Rate has recorded more refund on this order than eBay shows ({ebay_total / 100:.2f})"
+    if sum(recorded.values()) > ebay_total:
+        return Plan([], over)
+    writes: list[Write] = []
     remaining = {line.order_item_id: line for line in lines}
     for line_id, total in sorted(refunds.line_refunded_minor.items()):
         line = remaining[by_ebay_line[line_id].order_item_id]
@@ -238,11 +264,18 @@ def plan_ebay_refunds(ebay_order_id: str, lines: list[Line], refunds: EbayRefund
         remaining[line.order_item_id] = Line(line.order_item_id, line.ebay_line_item_id,
                                              line.item_remaining_minor - split[0],
                                              line.shipping_remaining_minor - split[1])
+    if sum(recorded.values()) > ebay_total:
+        # eBay names a card for a refund Drop Rate already put elsewhere (for
+        # example the founder's route on another card): writing eBay's line
+        # would count the money twice. Nothing is written; the founder decides.
+        return Plan([], over)
 
-    ebay_total = max(refunds.order_refunded_minor, sum(refunds.line_refunded_minor.values()))
     unattributed = ebay_total - sum(recorded.values())
     hold: str | None = None
-    if unattributed > 0:
+    if totals_disagree:
+        hold = (f"eBay's order refunds ({order_total / 100:.2f}) and card refunds ({line_total / 100:.2f}) "
+                "do not agree")
+    elif unattributed > 0:
         if len(lines) == 1:
             line = remaining[lines[0].order_item_id]
             split = _split(line, unattributed)
@@ -292,9 +325,15 @@ async def _lock_order(connection: Any, order_id: UUID) -> None:
 
 
 def _line(row: Any) -> Line:
+    net = int(row["net_sale_minor"])
+    item_refunded = int(row["item_refunded_minor"])
+    # refunds.py lets one refund event cover the card and its postage
+    # (net sale + postage revenue), so anything recorded above the card's sale
+    # price was postage: it is counted against postage first, never refunded again.
+    postage_in_refund_events = max(item_refunded - net, 0)
     return Line(row["order_item_id"], row["ebay_line_item_id"],
-                max(int(row["net_sale_minor"]) - int(row["item_refunded_minor"]), 0),
-                max(int(row["shipping_minor"]) - int(row["shipping_refunded_minor"]), 0))
+                max(net - item_refunded, 0),
+                max(int(row["shipping_minor"]) - int(row["shipping_refunded_minor"]) - postage_in_refund_events, 0))
 
 
 async def _write_refund(connection: Any, row: Any, order_id: UUID, ebay_order_id: str, write: Write, *,
@@ -446,6 +485,12 @@ async def apply_ebay_refunds(connection: Any, *, order_id: UUID, ebay_order: Any
     if not refunds.any:
         return {**base, "status": "NO_REFUND", "reason": "eBay shows no refund"}
 
+    # Every line's release lock (the 7-day release's own lock), in a fixed
+    # order, before deciding anything: a release already running finishes
+    # first and one starting now waits, so a hold decided here (even one that
+    # writes no refund rows) is seen by the release's re-check under its lock.
+    for item_id in sorted(str(row["order_item_id"]) for row in rows):
+        await connection.execute("select pg_advisory_xact_lock(hashtext($1))", item_id)
     lines = [_line(row) for row in rows]
     recorded = {row["order_item_id"]: int(row["item_refunded_minor"]) + int(row["shipping_refunded_minor"])
                 for row in rows}
@@ -479,6 +524,9 @@ async def apply_ebay_refunds(connection: Any, *, order_id: UUID, ebay_order: Any
         await upsert_channel_alert_in_transaction(connection, EBAY_REFUND_NEEDS_REVIEW, ebay_order_id, metadata={
             "order_id": str(order_id), "reason": plan.hold_reason, "unattributed_minor": plan.unattributed_minor,
             "ebay_refunded_minor": max(refunds.order_refunded_minor, sum(refunds.line_refunded_minor.values())),
+            "ebay_order_refunds_minor": refunds.order_refunded_minor,
+            "ebay_line_refunds_minor": sum(refunds.line_refunded_minor.values()),
+            "drop_rate_refunded_minor": sum(recorded.values()),
             "owner_ids": sorted({str(row["owner_id"]) for row in rows}),
             "order_item_ids": [str(row["order_item_id"]) for row in rows]})
     else:
@@ -532,6 +580,103 @@ async def record_refunds_after_notification(pool: Any, result: Any, ebay_order: 
         log.info("EBAY_REFUND_AT_NOTIFICATION order_id=%s status=%s", result["order_id"], outcome["status"])
     except Exception as exc:  # noqa: BLE001 - must never fail the order notification
         log.error("EBAY_REFUND_AT_NOTIFICATION_FAILED type=%s", type(exc).__name__)
+
+
+# --------------------------------------------------------------------------- daily refund watch
+
+# How long eBay orders are read for refunds, independent of the fee re-read
+# (which stops 30 days after the fee was recorded). eBay's Money Back
+# Guarantee lets a buyer open a request up to 30 days after the (estimated)
+# delivery date, or for the seller's return period if longer (up to 60 days),
+# and the refund follows the item's return and any case eBay steps into.
+# Money is released 7 days after delivery, so watching until 90 days after
+# release (97 days after delivery) covers a 60-day return window plus return
+# postage, the seller's response time and an eBay case. A line not released
+# yet is watched while its order is under 180 days old (undelivered or held
+# orders); anything later is left to the order notification.
+REFUND_WATCH_AFTER_RELEASE_DAYS = 90
+REFUND_WATCH_UNRELEASED_DAYS = 180
+# Each order is read about once a day: the hourly pass takes the orders whose
+# id falls in the current hour's bucket. Reading an order is one getOrder call.
+REFUND_WATCH_BUCKETS = 24
+REFUND_WATCH_LIMIT = 200
+
+WATCH_SQL = """
+select o.id as order_id, o.source_reference
+from tcg.orders o
+where o.source='EBAY'
+  and o.source_reference is not null
+  and o.status not in ('REFUNDED','CANCELLED')
+  and ($1::int is null or mod(hashtext(o.id::text)::bigint + 2147483648, $2::int) = $1::int)
+  and exists (
+    select 1 from tcg.order_items oi
+    left join tcg.financial_ledger_entries rel on rel.source_key = 'release:' || oi.id::text || ':available'
+    where oi.order_id=o.id
+      and ((rel.source_key is null and o.placed_at > now() - make_interval(days => $3))
+           or rel.created_at > now() - make_interval(days => $4)))
+order by o.placed_at, o.id
+limit $5
+"""
+
+
+async def watch_ebay_refunds(pool: Any, actor_user_id: UUID, request_id: str | None = None, *,
+                             client: Any | None = None, bucket: int | None = -1,
+                             limit: int = REFUND_WATCH_LIMIT) -> dict[str, int]:
+    """Read eBay orders still inside the refund window and record any refund (hourly stage, one bucket).
+
+    ``bucket`` -1 (default) is the current UTC hour; None reads every order
+    in the window (tests, founder tools). A refund that cannot be recorded
+    raises ``EBAY_REFUND_NOT_RECORDED`` (holds the release); a read that fails
+    is tried again tomorrow. Read only on eBay.
+    """
+
+    from datetime import datetime, timezone
+
+    from .channel_alerts import raise_channel_alert
+
+    if bucket == -1:
+        bucket = datetime.now(timezone.utc).hour % REFUND_WATCH_BUCKETS
+    request_id = request_id or f"ebay-refund-watch:{bucket}"
+    report = {"checked": 0, "no_refund": 0, "recorded": 0, "already_recorded": 0, "needs_review": 0,
+              "not_recorded": 0, "fetch_failed": 0}
+    async with user_connection(pool, actor_user_id, request_id) as connection:
+        await require_platform_admin(connection)
+        orders = await connection.fetch(WATCH_SQL, bucket, REFUND_WATCH_BUCKETS, REFUND_WATCH_UNRELEASED_DAYS,
+                                        REFUND_WATCH_AFTER_RELEASE_DAYS, limit)
+    if not orders:
+        return report
+    if client is None:
+        from .ebay_seller_connection import seller_client
+
+        try:
+            client, _ = await seller_client(pool, get_settings())
+        except (RuntimeError, ValueError):
+            report["fetch_failed"] = len(orders)
+            return report
+    for row in orders:
+        report["checked"] += 1
+        try:
+            ebay_order = await client.get_order(str(row["source_reference"]))
+        except Exception as exc:  # noqa: BLE001 - read again tomorrow
+            report["fetch_failed"] += 1
+            log.warning("EBAY_REFUND_WATCH_FETCH_FAILED order_id=%s type=%s", row["order_id"], type(exc).__name__)
+            continue
+        if not read_ebay_refunds(ebay_order).any:
+            report["no_refund"] += 1
+            continue
+        try:
+            outcome = await sync_ebay_refunds(pool, actor_user_id, order_id=row["order_id"], ebay_order=ebay_order,
+                                              request_id=request_id)
+        except Exception as exc:  # noqa: BLE001 - one order must not stop the others; the founder is alerted
+            log.error("EBAY_REFUND_WATCH_FAILED order_id=%s type=%s", row["order_id"], type(exc).__name__)
+            report["not_recorded"] += 1
+            await raise_channel_alert(pool, EBAY_REFUND_NOT_RECORDED, str(row["source_reference"]),
+                                      metadata={"order_id": str(row["order_id"])})
+            continue
+        key = {"RECORDED": "recorded", "ALREADY_RECORDED": "already_recorded",
+               "NO_REFUND": "no_refund"}.get(outcome["status"], "needs_review")
+        report[key] += 1
+    return report
 
 
 # --------------------------------------------------------------------------- founder route

@@ -4,6 +4,7 @@ import asyncio
 import copy
 import hashlib
 import html
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -32,6 +33,8 @@ from .ebay_seller_connection import (
 from .ownership import current_owner as _owner
 from .settings import Settings, get_settings
 
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/ebay/oauth", tags=["ebay-oauth"])
 AUTHORIZE_URL = "https://auth.ebay.com/oauth2/authorize"
@@ -628,7 +631,10 @@ async def _postage_still_verified(client: EbaySellClient, policy_id: str, settin
         if policy.get("marketplaceId") not in {None, settings.ebay_marketplace_id}:
             return False
         await _sync_drop_rate_postage(client, policy_id, policy, settings, verify_only=True)
-    except (EbaySellApiError, RuntimeError, ValueError):
+    except Exception as exc:  # noqa: BLE001 - any failure: save the connection, keep publishing blocked
+        # Caught broadly so an unexpected error type (network, parsing, a bug)
+        # can never fail the OAuth callback before the connection is saved.
+        log.warning("EBAY_POSTAGE_NOT_VERIFIED_ON_RECONNECT type=%s", type(exc).__name__)
         return False
     return True
 

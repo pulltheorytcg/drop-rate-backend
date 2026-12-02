@@ -22,6 +22,15 @@ R7  invalid and still-processing eBay refunds: held, nothing written; recorded
 R8  two passes at once: one set of rows
 R9  the daily re-read records refunds (full stops re-reading, part keeps
     going) and, if recording fails, raises EBAY_REFUND_NOT_RECORDED
+R10 refunds.py's card + postage refund then eBay's full refund: no second
+    postage refund; eBay's postage refund cannot be given again by refunds.py
+R11 eBay names another card for a refund the founder already placed: nothing
+    written, hold open
+R12 order-level and line-level refunds that differ: the named line recorded,
+    the order held
+R13 part refund before the fee: fee recorded, released; a refund after the
+    fee re-read window is found by the refund watch
+R14 a hold that writes no refund rows waits for a release holding the lock
 
 Run in CI by .github/workflows/ebay-channel.yml.
 """
@@ -34,6 +43,7 @@ from uuid import UUID, uuid4
 
 from app import (auto_payouts, channel_alerts, ebay_fees, ebay_refunds, ebay_sales, ebay_seller_connection,
                  funds_release, order_posting, sale_reconciliation, shopify_pipeline)
+from app import refunds as manual_refunds
 from app.db import user_connection
 from app.ebay_sell_client import EbaySellApiError
 
@@ -410,6 +420,126 @@ async def main():
         assert not await open_alerts(channel_alerts.EBAY_REFUND_NOT_RECORDED, broken.order)
         print("R9 daily re-read: full refund recorded and re-reading stops; vague part refund held and re-read "
               "continues; a failure alerts EBAY_REFUND_NOT_RECORDED and the next pass records and closes it")
+
+        # ---------------- PR #1216 review fixes -------------------------------------------------------------
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=pool)),
+                                  state=SimpleNamespace(request_id="review-fixes"))
+
+        async def postage_of(item):
+            return int(await db.fetchval(
+                "select coalesce(sum(amount_minor),0) from tcg.financial_ledger_entries "
+                "where order_item_id=$1 and entry_type='SHIPPING_REVENUE'", item))
+
+        # R10: refunds.py's one refund for card + postage, then eBay's full refund: no second postage refund.
+        own = await sell((founder, 1000))
+        await ready_for_release(own, deliver=False)
+        item = own.items[0]
+        postage = await postage_of(item)
+        assert postage == 290, postage
+        await manual_refunds.create_refund(
+            item, manual_refunds.RefundCreate(reference="manual-card-and-postage", amount_minor=1000 + postage),
+            request, SimpleNamespace(user_id=admin))
+        own.ebay["orderPaymentStatus"] = "FULLY_REFUNDED"
+        before = await row_count(own.order)
+        out = await sync(own)
+        assert out["status"] == "ALREADY_RECORDED" and out["full"], out
+        assert await ledger(item, "SHIPPING_REFUND") == []
+        assert await row_count(own.order) == before
+        # And the other way round: eBay's postage refund first, refunds.py cannot give it back again.
+        other = await sell((founder, 800))
+        await ready_for_release(other, deliver=False)
+        other.ebay["orderPaymentStatus"] = "FULLY_REFUNDED"
+        assert (await sync(other))["status"] == "RECORDED"
+        try:
+            await manual_refunds.create_refund(
+                other.items[0], manual_refunds.RefundCreate(reference="manual-postage-again", amount_minor=290),
+                request, SimpleNamespace(user_id=admin))
+            raise AssertionError("postage eBay already refunded was refunded again")
+        except manual_refunds.HTTPException as exc:
+            assert exc.status_code == 422, exc.detail
+        print("R10 refunds.py card + postage then eBay full refund: no second postage refund (and the reverse)")
+
+        # R11: the founder put a refund on card A; eBay then names card B for it: nothing more, hold stays.
+        twice = await sell((seller, 600), (founder, 300))
+        await ready_for_release(twice, deliver=False)
+        twice.ebay["orderPaymentStatus"] = "PARTIALLY_REFUNDED"
+        twice.ebay["paymentSummary"] = {"refunds": [{"amount": gbp(300), "refundStatus": "REFUNDED"}]}
+        assert (await sync(twice))["status"] == "NEEDS_REVIEW"
+        response = await ebay_refunds.record_ebay_refund_for_card(
+            ebay_refunds.EbayRefundForCard(confirm="RECORD_EBAY_REFUND", order_item_id=twice.items[0],
+                                           amount_minor=300, reference="case-twice"),
+            request, SimpleNamespace(user_id=admin))
+        assert response["ebay_check"]["status"] == "ALREADY_RECORDED", response
+        twice.ebay["lineItems"][1]["refunds"] = [{"amount": gbp(300), "refundId": "RF-B"}]
+        before = await row_count(twice.order)
+        out = await sync(twice)
+        assert out["status"] == "NEEDS_REVIEW" and "more refund on this order than eBay shows" in out["reason"], out
+        assert await row_count(twice.order) == before
+        assert await refunded(twice.items[0]) == 300 and await refunded(twice.items[1]) == 0
+        hold = await open_alerts(channel_alerts.EBAY_REFUND_NEEDS_REVIEW, twice.order)
+        assert hold and hold[0]["metadata"]["drop_rate_refunded_minor"] == 300, hold
+        print("R11 eBay names another card for a refund the founder already placed: nothing written, hold open")
+
+        # R12: order-level and line-level refunds that differ: line recorded, the rest held.
+        split = await sell((seller, 600), (founder, 300))
+        await ready_for_release(split, deliver=False)
+        split.ebay["orderPaymentStatus"] = "PARTIALLY_REFUNDED"
+        split.ebay["lineItems"][0]["refunds"] = [{"amount": gbp(300), "refundId": "RF-L"}]
+        split.ebay["paymentSummary"] = {"refunds": [{"amount": gbp(200), "refundId": "RF-O",
+                                                     "refundStatus": "REFUNDED"}]}
+        out = await sync(split)
+        assert out["status"] == "NEEDS_REVIEW" and "do not agree" in out["reason"], out
+        assert await refunded(split.items[0]) == 300 and await refunded(split.items[1]) == 0
+        hold = await open_alerts(channel_alerts.EBAY_REFUND_NEEDS_REVIEW, split.order)
+        assert hold and (hold[0]["metadata"]["ebay_order_refunds_minor"],
+                         hold[0]["metadata"]["ebay_line_refunds_minor"]) == (200, 300), hold
+        print("R12 eBay order refunds 2.00 and card refunds 3.00: the named 3.00 recorded, the order held")
+
+        # R13: a part refund before the fee; the fee is still recorded; refunds watched past the fee window.
+        late_part = await sell((seller, 500), fee="1.10")
+        item = late_part.items[0]
+        late_part.ebay["orderPaymentStatus"] = "PARTIALLY_REFUNDED"
+        late_part.ebay["paymentSummary"] = {"refunds": [{"amount": gbp(100), "refundStatus": "REFUNDED"}]}
+        assert (await sync(late_part))["status"] == "RECORDED"
+        assert await order_status(late_part.order) == "PARTIALLY_REFUNDED"
+        report = await ebay_fees.reconcile_ebay_order_fees(pool, admin, client=ebay, order_ids=[late_part.order])
+        assert report["recorded"] == 1, report
+        assert sum(r["amount_minor"] for r in await ledger(item, "PLATFORM_FEE")) == -110
+        await sale_reconciliation.reconcile_sales(pool, admin, limit=500)
+        await post_and_deliver(item, seller)
+        await funds_release.release_due_funds(pool, admin)
+        assert await released(item)
+        # 40 days after the fee: the fee re-read no longer reads it, the refund watch still does.
+        await db.execute("update tcg.order_item_reconciliations set fees_reconciled_at=now()-interval '40 days' "
+                         "where order_id=$1", late_part.order)
+        late_part.ebay["paymentSummary"]["refunds"].append({"amount": gbp(150), "refundStatus": "REFUNDED"})
+        recheck_report = await ebay_fees.recheck_recorded_fees(pool, admin, client=ebay, limit=500)
+        assert all(o["order_id"] != str(late_part.order) for o in recheck_report["orders"])
+        assert await refunded(item) == 100
+        watch = await ebay_refunds.watch_ebay_refunds(pool, admin, client=ebay, bucket=None, limit=500)
+        assert watch["recorded"] >= 1, watch
+        assert await refunded(item) == 250
+        assert [r["funds_status"] for r in await ledger(item, "REFUND")] == ["PENDING", "AVAILABLE"]
+        await ebay_refunds.watch_ebay_refunds(pool, admin, client=ebay, bucket=None, limit=500)
+        assert await refunded(item) == 250  # read again: nothing more
+        print("R13 part refund before the fee: fee recorded, line released; a refund 40 days after the fee "
+              "is found by the refund watch and taken off AVAILABLE once")
+
+        # R14: a hold that writes no refund rows still waits for a release holding the line's lock.
+        racing = await sell((seller, 600), (founder, 300))
+        await ready_for_release(racing, deliver=False)
+        racing.ebay["orderPaymentStatus"] = "PARTIALLY_REFUNDED"
+        racing.ebay["paymentSummary"] = {"refunds": [{"amount": gbp(150), "refundStatus": "REFUNDED"}]}
+        release_tx = db.transaction()
+        await release_tx.start()
+        await db.execute("select pg_advisory_xact_lock(hashtext($1))", str(racing.items[0]))
+        task = asyncio.create_task(sync(racing))
+        await asyncio.sleep(1.5)
+        assert not task.done(), "the hold was decided while a release held the line's lock"
+        await release_tx.commit()
+        out = await asyncio.wait_for(task, timeout=30)
+        assert out["status"] == "NEEDS_REVIEW" and out["writes"] == [], out
+        print("R14 a hold with no refund rows waits for a release already holding the line's lock")
 
         print("eBay refunds PostgreSQL: cancellation, full before/after release, part with/without line detail, "
               "replay, race, seller and founder lines, release and payout hold passed")

@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 
 from app import auto_payouts, channel_alerts, funds_release
-from app.ebay_refunds import EbayRefunds, Line, plan_ebay_refunds, read_ebay_refunds
+from app.ebay_refunds import EbayRefunds, Line, _line, plan_ebay_refunds, read_ebay_refunds
 
 APP = Path(__file__).resolve().parents[1] / "backend" / "app"
 EBAY_ID = "27-000000000001"
@@ -231,3 +231,162 @@ def test_the_hold_is_written_in_the_same_transaction_as_the_refunds():
     assert "upsert_channel_alert_in_transaction(" in body and "raise_channel_alert(" not in body
     assert body.index("_write_refund(") < body.index("reverse_fee_after_refund(") \
         < body.index("_flag_if_negative(") < body.index("upsert_channel_alert_in_transaction(")
+
+
+# --------------------------------------------------------------------------- PR #1216 review fixes
+
+def _row(net, item_refunded, shipping, shipping_refunded, ebay_line="L1"):
+    return {"order_item_id": uuid4(), "ebay_line_item_id": ebay_line, "net_sale_minor": net,
+            "item_refunded_minor": item_refunded, "shipping_minor": shipping,
+            "shipping_refunded_minor": shipping_refunded}
+
+
+def test_postage_inside_a_refunds_py_refund_counts_against_postage():
+    # refunds.py recorded 13.00 as one refund event: 10.00 card + 3.00 postage.
+    left = _line(_row(1000, 1300, 300, 0))
+    assert (left.item_remaining_minor, left.shipping_remaining_minor) == (0, 0)
+    # eBay then shows the full refund: nothing more is written, no second postage refund.
+    plan = plan_ebay_refunds(EBAY_ID, [left], EbayRefunds("FULL", False, 1300), {left.order_item_id: 1300})
+    assert plan.writes == [] and plan.hold_reason is None
+
+
+def test_part_of_the_postage_inside_a_refunds_py_refund_leaves_the_rest():
+    left = _line(_row(1000, 1100, 300, 0))
+    assert (left.item_remaining_minor, left.shipping_remaining_minor) == (0, 200)
+    plan = plan_ebay_refunds(EBAY_ID, [left], EbayRefunds("FULL", False, 0), {left.order_item_id: 1100})
+    assert [(w.item_minor, w.shipping_minor) for w in plan.writes] == [(0, 200)]
+
+
+def test_an_ordinary_refund_event_does_not_touch_postage():
+    left = _line(_row(1000, 400, 300, 100))
+    assert (left.item_remaining_minor, left.shipping_remaining_minor) == (600, 200)
+
+
+def test_a_refund_ebay_names_on_another_card_than_drop_rate_used_writes_nothing_and_holds():
+    # The founder's route put 3.00 on card A; eBay later names card B for the same 3.00.
+    a, b = line("L1", 600 - 300, 145), line("L2", 300, 0)
+    plan = plan_ebay_refunds(EBAY_ID, [a, b], EbayRefunds("PARTIAL", False, 300, {"L2": 300}),
+                             {a.order_item_id: 300})
+    assert plan.writes == []
+    assert plan.hold_reason and "more refund on this order than eBay shows" in plan.hold_reason
+
+
+def test_drop_rate_already_above_ebays_total_holds_and_writes_nothing():
+    a, b = line("L1", 100, 145), line("L2")
+    plan = plan_ebay_refunds(EBAY_ID, [a, b], EbayRefunds("PARTIAL", False, 300), {a.order_item_id: 500})
+    assert plan.writes == [] and "more refund on this order than eBay shows" in plan.hold_reason
+
+
+def test_order_and_line_totals_that_differ_hold_but_record_what_ebay_named():
+    # eBay documents order refunds as not including line refunds: 2.00 on the
+    # order and 3.00 on L1 could be 5.00 in all, or 3.00 counted twice. Not guessed.
+    a, b = line("L1"), line("L2")
+    plan = plan_ebay_refunds(EBAY_ID, [a, b], EbayRefunds("PARTIAL", False, 200, {"L1": 300}), {})
+    assert [(w.order_item_id, w.item_minor) for w in plan.writes] == [(a.order_item_id, 300)]
+    assert plan.hold_reason and "do not agree" in plan.hold_reason
+
+
+def test_order_and_line_totals_that_differ_hold_on_a_one_card_order_too():
+    a = line("L1", 600, 145)
+    plan = plan_ebay_refunds(EBAY_ID, [a], EbayRefunds("PARTIAL", False, 200, {"L1": 300}), {})
+    assert [w.item_minor for w in plan.writes] == [300]  # the order's 2.00 is not added by guesswork
+    assert "do not agree" in plan.hold_reason
+
+
+def test_order_and_line_totals_that_agree_are_one_refund():
+    a = line("L1")
+    plan = plan_ebay_refunds(EBAY_ID, [a, line("L2")], EbayRefunds("PARTIAL", False, 300, {"L1": 300}), {})
+    assert [w.item_minor for w in plan.writes] == [300] and plan.hold_reason is None
+
+
+def test_line_refunds_without_order_refunds_are_not_a_disagreement():
+    a = line("L1")
+    plan = plan_ebay_refunds(EBAY_ID, [a, line("L2")], EbayRefunds("PARTIAL", False, 0, {"L1": 300}), {})
+    assert [w.item_minor for w in plan.writes] == [300] and plan.hold_reason is None
+
+
+def test_every_line_is_locked_like_the_release_before_anything_is_decided():
+    source = (APP / "ebay_refunds.py").read_text(encoding="utf-8")
+    body = source[source.index("async def apply_ebay_refunds("):source.index("async def sync_ebay_refunds(")]
+    lock = body.index('sorted(str(row["order_item_id"]) for row in rows)')
+    assert body.index("_lock_order(") < lock < body.index("plan_ebay_refunds(")
+    assert "pg_advisory_xact_lock(hashtext($1))" in body[lock:body.index("plan_ebay_refunds(")]
+    # The same key funds_release.release_one locks.
+    release = (APP / "funds_release.py").read_text(encoding="utf-8")
+    assert 'pg_advisory_xact_lock(hashtext($1))", str(order_item_id)' in release
+    # Never row locks on order items or ledger rows.
+    assert "for update of oi" not in source and "financial_ledger_entries for update" not in source
+
+
+# --------------------------------------------------------------------------- refund watch (finding 4)
+
+def test_refunds_are_watched_until_well_after_release_independent_of_the_fee_re_read():
+    from app import ebay_fees, ebay_refunds
+
+    assert ebay_refunds.REFUND_WATCH_AFTER_RELEASE_DAYS == 90
+    assert ebay_refunds.REFUND_WATCH_AFTER_RELEASE_DAYS > ebay_fees.RECHECK_FOR_DAYS
+    sql = " ".join(ebay_refunds.WATCH_SQL.split())
+    assert "fees_reconciled_at" not in sql  # not tied to when the fee was recorded
+    assert "rel.created_at > now() - make_interval(days => $4)" in sql
+    assert "o.status not in ('REFUNDED','CANCELLED')" in sql
+    assert "hashtext(o.id::text)::bigint + 2147483648" in sql  # never abs() of the smallest int4
+    source = (APP / "ebay_fees.py").read_text(encoding="utf-8")
+    run = source[source.index("async def run_ebay_fee_pass("):source.index("async def record_fee_after_notification(")]
+    assert "watch_ebay_refunds(" in run
+
+
+class _WatchConnection:
+    def __init__(self, rows):
+        self.rows, self.calls = rows, []
+
+    async def fetch(self, sql, *args):
+        self.calls.append(args)
+        return self.rows
+
+
+@pytest.mark.asyncio
+async def test_watch_records_refunds_alerts_failures_and_skips_unreadable_orders(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from app import ebay_refunds
+
+    ids = [uuid4() for _ in range(4)]
+    rows = [{"order_id": oid, "source_reference": ref} for oid, ref in zip(ids, "ABCD")]
+    connection = _WatchConnection(rows)
+
+    @asynccontextmanager
+    async def fake_connection(*args):
+        yield connection
+
+    async def fake_admin(conn):
+        return None
+
+    synced, alerts = [], []
+
+    async def fake_sync(pool, actor, *, order_id, ebay_order, request_id):
+        if ebay_order["orderId"] == "C":
+            raise RuntimeError("database went away")
+        synced.append(order_id)
+        return {"status": "RECORDED"}
+
+    async def fake_alert(pool, code, reference, metadata=None):
+        alerts.append((code, reference, metadata))
+
+    class Ebay:
+        async def get_order(self, ebay_id):
+            if ebay_id == "D":
+                raise TimeoutError("eBay slow")
+            refunds = [] if ebay_id == "B" else [{"amount": gbp("1.00"), "refundStatus": "REFUNDED"}]
+            return {"orderId": ebay_id, "orderPaymentStatus": "PAID" if ebay_id == "B" else "PARTIALLY_REFUNDED",
+                    "paymentSummary": {"refunds": refunds}}
+
+    monkeypatch.setattr(ebay_refunds, "user_connection", fake_connection)
+    monkeypatch.setattr(ebay_refunds, "require_platform_admin", fake_admin)
+    monkeypatch.setattr(ebay_refunds, "sync_ebay_refunds", fake_sync)
+    monkeypatch.setattr(channel_alerts, "raise_channel_alert", fake_alert)
+    report = await ebay_refunds.watch_ebay_refunds(object(), uuid4(), client=Ebay(), bucket=None)
+    assert report == {"checked": 4, "no_refund": 1, "recorded": 1, "already_recorded": 0, "needs_review": 0,
+                      "not_recorded": 1, "fetch_failed": 1}
+    assert synced == [ids[0]]
+    assert alerts == [(channel_alerts.EBAY_REFUND_NOT_RECORDED, "C", {"order_id": str(ids[2])})]
+    assert connection.calls[0][:4] == (None, 24, 180, 90)
