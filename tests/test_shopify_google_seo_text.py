@@ -697,6 +697,109 @@ def test_non_retryable_errors_are_not_retried() -> None:
     assert client.calls == 1
 
 
+class GraphqlThrottledShopify(ThrottledShopify):
+    """Answers the first N calls as shopify_client does for HTTP 200 THROTTLED."""
+
+    def __init__(self, products, *, throttles, retry_after_seconds=None):
+        super().__init__(products, throttles=throttles)
+        self.retry_after_seconds = retry_after_seconds
+
+    def _maybe_throttle(self):
+        self.calls += 1
+        if self.throttles:
+            self.throttles -= 1
+            raise ShopifyApiError("Shopify Admin API returned GraphQL errors",
+                                  retryable=True, code="THROTTLED",
+                                  retry_after_seconds=self.retry_after_seconds)
+
+
+def test_graphql_throttle_is_retried_with_shopifys_wait_and_then_succeeds() -> None:
+    rows, products = _shop(2)
+    client = GraphqlThrottledShopify(products, throttles=2, retry_after_seconds=3.5)
+    sleep = FakeSleep()
+    report = _run(group_products(rows), client, apply=True, pause_seconds=0, sleep=sleep)
+    assert report["counts"] == {"UPDATED": 2}
+    assert report["stopped"] is None
+    assert sleep.waits == [3.5, 3.5]  # Shopify's figure, not the growing default
+    assert len(client.updates) == 2  # one SEO write per product
+
+
+@pytest.mark.parametrize("suggested, waits", [
+    (0.0, [1.0]),            # floor
+    (0.2, [1.0]),
+    (500.0, [30.0]),         # ceiling
+    (None, [5.0]),           # no figures: same growing waits as HTTP 429
+    (float("inf"), [5.0]),
+    (float("nan"), [5.0]),
+], ids=["zero", "tiny", "huge", "missing", "infinite", "nan"])
+def test_graphql_throttle_wait_is_bounded(suggested, waits) -> None:
+    rows, products = _shop(1)
+    client = GraphqlThrottledShopify(products, throttles=1, retry_after_seconds=suggested)
+    sleep = FakeSleep()
+    report = _run(group_products(rows), client, apply=True, pause_seconds=0, sleep=sleep)
+    assert report["counts"] == {"UPDATED": 1}
+    assert sleep.waits == waits
+
+
+def test_repeated_graphql_throttles_still_stop_the_run_after_the_cap() -> None:
+    rows, products = _shop(5)
+    client = GraphqlThrottledShopify(products, throttles=10_000, retry_after_seconds=2.0)
+    sleep = FakeSleep()
+    report = _run(group_products(rows), client, apply=True, pause_seconds=0,
+                  max_retries=2, sleep=sleep)
+    assert report["stopped"] == "SHOPIFY_ERRORS_IN_A_ROW"
+    assert report["counts"] == {"ERROR": 3}
+    assert report["results"][0]["retryable"] is True
+    assert client.calls == 9  # 3 products x (1 try + 2 retries)
+    assert sleep.waits == [2.0] * 6
+    assert client.updates == []
+
+
+def test_other_graphql_errors_are_not_retried() -> None:
+    rows, products = _shop(1)
+    client = ThrottledShopify(products, throttles=1, status_code=None, retryable=False)
+    sleep = FakeSleep()
+    report = _run(group_products(rows), client, apply=True, pause_seconds=0, sleep=sleep)
+    assert report["counts"] == {"ERROR": 1}
+    assert sleep.waits == [] and client.calls == 1 and client.updates == []
+
+
+def test_a_suggested_wait_on_a_non_throttle_error_is_ignored() -> None:
+    rows, products = _shop(1)
+
+    class Odd(ThrottledShopify):
+        def _maybe_throttle(self):
+            self.calls += 1
+            if self.throttles:
+                self.throttles -= 1
+                raise ShopifyApiError("x", status_code=503, retryable=True,
+                                      retry_after_seconds=0.0)
+
+    sleep = FakeSleep()
+    _run(group_products(rows), Odd(products, throttles=1), apply=True, pause_seconds=0, sleep=sleep)
+    assert sleep.waits == [2.0]
+
+
+def test_graphql_throttle_on_the_write_never_hides_a_read_back_mismatch() -> None:
+    rows, products = _shop(2)
+
+    class Both(GraphqlThrottledShopify):
+        async def update_product(self, *, product_id, product):
+            self._maybe_throttle()
+            return await FakeShopify.update_product(self, product_id=product_id, product=product)
+
+        async def get_product_snapshot(self, product_id):
+            return await FakeShopify.get_product_snapshot(self, product_id)
+
+    client = Both(products, throttles=1, retry_after_seconds=2.0)
+    client.truncate_title_to = 20
+    sleep = FakeSleep()
+    report = _run(group_products(rows), client, apply=True, pause_seconds=0, sleep=sleep)
+    assert report["stopped"] == "READ_BACK_MISMATCH"
+    assert sleep.waits == [2.0]  # the throttled write only; the mismatch is not retried
+    assert len(client.updates) == 1
+
+
 def test_read_back_mismatch_is_never_retried() -> None:
     rows, products = _shop(2)
     client = FakeShopify(products, truncate_title_to=20)

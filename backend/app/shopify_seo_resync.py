@@ -26,9 +26,11 @@ match (for example if Shopify shortened a title), so one bad write cannot
 repeat across the catalogue.
 
 Pacing: a short pause between products (``pause_seconds``), and each Shopify
-call that fails with a retryable error (HTTP 429 throttle, 5xx, timeout, as
-``ShopifyApiError.retryable`` reports) is retried a few times with growing
-waits. A product whose calls still fail counts as one ERROR; three products
+call that fails with a retryable error (HTTP 429 throttle, GraphQL THROTTLED
+answered with HTTP 200, 5xx, timeout, as ``ShopifyApiError.retryable``
+reports) is retried a few times with growing waits. For a GraphQL throttle
+the wait is the one Shopify's ``throttleStatus`` implies (1 s to 30 s) when
+it is given. A product whose calls still fail counts as one ERROR; three products
 in a row with errors stop the run. Every call it retries is a read or the
 same SEO-only write, so repeating one is safe.
 """
@@ -37,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 from typing import Any, Awaitable, Callable, Iterable, Mapping
 
 from .shopify_client import ShopifyApiError
@@ -78,6 +81,7 @@ DEFAULT_PAUSE_SECONDS = 0.5
 MAX_RETRIES = 3
 RETRY_BASE_SECONDS = 2.0
 THROTTLE_BASE_SECONDS = 5.0
+THROTTLE_MIN_SECONDS = 1.0
 RETRY_MAX_SECONDS = 30.0
 
 Sleep = Callable[[float], Awaitable[Any]]
@@ -201,8 +205,22 @@ def guarded_fields(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _is_throttle(exc: ShopifyApiError) -> bool:
+    return exc.status_code == 429 or getattr(exc, "code", None) == "THROTTLED"
+
+
 def _retry_wait(exc: ShopifyApiError, attempt: int) -> float:
-    base = THROTTLE_BASE_SECONDS if exc.status_code == 429 else RETRY_BASE_SECONDS
+    suggested = getattr(exc, "retry_after_seconds", None)
+    if (
+        _is_throttle(exc)
+        and isinstance(suggested, (int, float))
+        and not isinstance(suggested, bool)
+        and math.isfinite(suggested)
+    ):
+        # Shopify said how long its cost bucket needs; wait that long, never
+        # less than the floor and never more than the ceiling.
+        return min(RETRY_MAX_SECONDS, max(THROTTLE_MIN_SECONDS, float(suggested)))
+    base = THROTTLE_BASE_SECONDS if _is_throttle(exc) else RETRY_BASE_SECONDS
     return min(RETRY_MAX_SECONDS, base * (2 ** attempt))
 
 
@@ -224,8 +242,8 @@ async def _call(
                 raise
             wait = _retry_wait(exc, attempt)
             logger.warning(
-                "SHOPIFY_SEO_RESYNC_RETRY product=%s status=%s attempt=%s wait=%.1fs",
-                product_gid, exc.status_code, attempt + 1, wait,
+                "SHOPIFY_SEO_RESYNC_RETRY product=%s status=%s code=%s attempt=%s wait=%.1fs",
+                product_gid, exc.status_code, getattr(exc, "code", None), attempt + 1, wait,
             )
             attempt += 1
             await sleep(wait)
