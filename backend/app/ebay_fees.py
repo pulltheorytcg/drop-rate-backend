@@ -71,7 +71,9 @@ once (source key ``ebay-fee-reversal:<order item>``) when the line is fully
 refunded or the order cancelled: by the fee eBay kept if eBay's order shows
 it, otherwise in full with a founder alert. A part refund is not guessed at:
 the founder is alerted with the amounts. It is called by ``refunds.py`` when a
-refund is recorded and by the daily re-read when eBay shows the refund.
+refund is recorded and by ``ebay_refunds.py``, which records the refund
+itself for every card on the order (whoever owns it) when eBay shows one: from
+the order notification, this hourly pass and the daily re-read.
 
 Nothing here moves real money or changes anything on eBay: one read of the
 order, then ledger rows.
@@ -116,8 +118,11 @@ RECHECK_HOURS = 24
 RECHECK_FOR_DAYS = 30
 RECHECK_LIMIT = 25
 
-# eBay payment states in which the fee total is final enough to record.
+# eBay payment states in which the fee total is final enough to record. A part
+# refund does not stop the fee being recorded (eBay's figure as it stands);
+# ebay_refunds.py then records the refund and the fee follows the refund rules.
 _PAID = "PAID"
+_FEE_RECORDABLE = {_PAID, "PARTIALLY_REFUNDED"}
 _WAITING_PAYMENT = {"", "PENDING"}
 
 
@@ -194,8 +199,8 @@ def read_order_fee(order: Any) -> EbayOrderFee:
     payment = str(order.get("orderPaymentStatus") or "").upper()
     if payment in _WAITING_PAYMENT:
         return EbayOrderFee("WAITING", None, "eBay has not confirmed the buyer's payment yet")
-    if payment != _PAID:
-        return EbayOrderFee("REVIEW", None, "eBay shows a refund or failed payment on this order")
+    if payment not in _FEE_RECORDABLE:
+        return EbayOrderFee("REVIEW", None, "eBay shows a full refund or failed payment on this order")
     fee = order.get("totalMarketplaceFee")
     if not isinstance(fee, dict) or fee.get("value") in (None, ""):
         return EbayOrderFee("WAITING", None, "eBay has not given a fee for this order yet")
@@ -284,8 +289,10 @@ async def apply_order_fee(
             "reason": ("Fee already recorded" if recorded_total == fee_minor
                        else "Fee already recorded with a different amount; nothing was changed"),
         }
-    if rows[0]["order_status"] != "PAID":
-        return review("The recorded order is refunded or cancelled")
+    if rows[0]["order_status"] not in {"PAID", "PARTIALLY_REFUNDED"}:
+        # A part refund (recorded before the fee was) does not stop the fee:
+        # left unrecorded, the line could never be released.
+        return review("The recorded order is fully refunded or cancelled")
     if fee_minor >= sum(int(row["gross_minor"]) for row in rows):
         return review("eBay's fee is not less than what the buyer paid")
 
@@ -539,6 +546,25 @@ async def note_check(connection: Any, order_id: UUID, status: str, reason: str) 
     return {"attempts": attempts, "gave_up": newly}
 
 
+async def _record_refunds_seen_by_fee_pass(pool: Any, actor_user_id: UUID, order_id: UUID, ebay_order: Any,
+                                           request_id: str) -> None:
+    """A sale whose fee is not confirmed yet can already be refunded or cancelled on eBay. Never raises."""
+
+    from .ebay_refunds import read_ebay_refunds, sync_ebay_refunds
+
+    try:
+        if read_ebay_refunds(ebay_order).any:
+            outcome = await sync_ebay_refunds(pool, actor_user_id, order_id=order_id, ebay_order=ebay_order,
+                                              request_id=request_id)
+            log.info("EBAY_REFUND_AT_FEE_PASS order_id=%s status=%s", order_id, outcome["status"])
+    except Exception as exc:  # noqa: BLE001 - the fee check goes on; the founder is alerted
+        from .channel_alerts import EBAY_REFUND_NOT_RECORDED, raise_channel_alert
+
+        log.error("EBAY_REFUND_AT_FEE_PASS_FAILED order_id=%s type=%s", order_id, type(exc).__name__)
+        reference = str(ebay_order.get("orderId") or "") if isinstance(ebay_order, dict) else ""
+        await raise_channel_alert(pool, EBAY_REFUND_NOT_RECORDED, reference, metadata={"order_id": str(order_id)})
+
+
 async def reconcile_ebay_order_fees(
     pool: Any,
     actor_user_id: UUID,
@@ -583,8 +609,15 @@ async def reconcile_ebay_order_fees(
                                  "placed_at": row["placed_at"], "line_count": row["line_count"]}
         try:
             ebay_order = await client.get_order(str(row["source_reference"]))
-            result = await record_fee_for_order(pool, actor_user_id, order_id=row["order_id"],
-                                                ebay_order=ebay_order, request_id=request_id, dry_run=dry_run)
+            try:
+                # Fee first (eBay's figure, also on a part-refunded order), then
+                # the refund, so the refund's fee rules see the recorded fee.
+                result = await record_fee_for_order(pool, actor_user_id, order_id=row["order_id"],
+                                                    ebay_order=ebay_order, request_id=request_id, dry_run=dry_run)
+            finally:
+                if not dry_run:
+                    await _record_refunds_seen_by_fee_pass(pool, actor_user_id, row["order_id"], ebay_order,
+                                                           request_id)
         except EbaySellApiError as exc:
             result = {"status": "FETCH_FAILED", "reason": "eBay could not be read; it will be tried again",
                       "retryable": bool(getattr(exc, "retryable", False))}
@@ -632,6 +665,10 @@ limit $3
 """
 
 _RECHECK_STOPS = {"CHANGED_AFTER_RELEASE", "REFUND_HANDLED"}
+# ebay_fee_checks.recheck_status allows a fixed list (migration 20261202170000,
+# applied). The refund outcomes added later are stored as their nearest
+# allowed value; whether re-reading stops is decided from the outcome itself.
+_STORED_RECHECK_STATUS = {"REFUND_RECORDED": "REFUND_HANDLED", "REFUND_NEEDS_REVIEW": "REVIEW"}
 
 
 async def _recheck_lines(connection: Any, order_id: UUID) -> list[Any]:
@@ -667,9 +704,11 @@ async def recheck_order_fee(connection: Any, *, order_id: UUID, ebay_order: Any)
     """Compare eBay's current figure with what was recorded, inside the caller's transaction.
 
     Status: UNCHANGED, ADJUSTED (adjusting rows written), CHANGED_AFTER_RELEASE
-    (nothing written; alert), REFUND_HANDLED (fee reversed per line),
-    REFUND_NOT_RECORDED (eBay shows a refund Drop Rate has not recorded; alert),
-    WAITING or REVIEW. ``reversals`` lists each line's reversal outcome.
+    (nothing written; alert), REFUND_HANDLED (eBay's full refund recorded for
+    every line and the fee reversed; re-reading stops), REFUND_RECORDED (a part
+    refund recorded; re-reading goes on), REFUND_NEEDS_REVIEW (a refund eBay
+    did not attribute; founder hold, see ebay_refunds.py), WAITING or REVIEW.
+    ``reversals`` lists each line's reversal outcome.
     """
 
     rows = await _recheck_lines(connection, order_id)
@@ -682,27 +721,25 @@ async def recheck_order_fee(connection: Any, *, order_id: UUID, ebay_order: Any)
         return {**base, "status": "REVIEW", "reason": "eBay order number does not match the recorded sale"}
     recorded = sum(int(row["fee_minor"]) for row in rows)
     app_status = rows[0]["order_status"]
-    refund = ebay_refund_state(ebay_order)
-    if refund != "NONE":
-        if app_status == "PAID":
-            return {**base, "status": "REFUND_NOT_RECORDED",
-                    "reason": "eBay shows a refund or cancellation that Drop Rate has not recorded"}
-        if refund != "FULL":
-            return {**base, "status": "REVIEW", "reason": "Part refund: the founder has the amounts"}
-        ebay_now = fee_value_minor(ebay_order)
-        # On a refunded order eBay's figure is what it kept; only trust it if it went down.
-        kept_total = ebay_now if ebay_now is not None and ebay_now < recorded else None
-        kept_shares = (allocate_minor(kept_total, [max(int(row["fee_minor"]), 0) for row in rows])
-                       if kept_total is not None else [None] * len(rows))
-        for index, row in enumerate(rows):
-            # Each line decides for itself: only a fully refunded line is reversed.
-            base["reversals"].append(await reverse_fee_after_refund(
-                connection, order_item_id=row["order_item_id"], kept_fee_minor=kept_shares[index]))
-        done = all(r["status"] in {"REVERSED", "ALREADY_REVERSED", "KEPT_BY_EBAY", "NO_FEE"}
-                   for r in base["reversals"])
-        return {**base, "status": "REFUND_HANDLED" if done else "REVIEW", "ebay_fee_minor": ebay_now,
-                "reason": ("eBay and Drop Rate both show the refund" if done
-                           else "eBay shows a full refund; Drop Rate shows part of it")}
+    from .ebay_refunds import apply_ebay_refunds, read_ebay_refunds
+
+    if ebay_refund_state(ebay_order) != "NONE" or read_ebay_refunds(ebay_order).any:
+        # Record eBay's refund for every card on the order, whoever owns it
+        # (ebay_refunds.py), with the fee given back; a refund that cannot be
+        # put against a card holds the order's release for the founder.
+        refund = await apply_ebay_refunds(connection, order_id=order_id, ebay_order=ebay_order)
+        base["reversals"] = refund["reversals"]
+        base["refund"] = {key: refund.get(key) for key in ("status", "reason", "state", "full", "writes")}
+        if refund["status"] == "REVIEW":
+            return {**base, "status": "REVIEW", "reason": refund["reason"]}
+        if refund["status"] == "NEEDS_REVIEW":
+            return {**base, "status": "REFUND_NEEDS_REVIEW", "reason": refund["reason"]}
+        done = refund["full"] and all(r["status"] in {"REVERSED", "ALREADY_REVERSED", "KEPT_BY_EBAY", "NO_FEE"}
+                                      for r in base["reversals"])
+        return {**base, "status": "REFUND_HANDLED" if done else "REFUND_RECORDED",
+                "ebay_fee_minor": fee_value_minor(ebay_order),
+                "reason": ("eBay and Drop Rate both show the full refund" if done
+                           else "eBay's part refund is recorded; the order is read again tomorrow")}
     fee = read_order_fee(ebay_order)
     if fee.status != "KNOWN":
         return {**base, "status": fee.status, "reason": fee.reason}
@@ -760,7 +797,8 @@ async def recheck_recorded_fees(
 
     request_id = request_id or f"ebay-fee-recheck:{uuid4()}"
     report: dict[str, Any] = {"rechecked": 0, "unchanged": 0, "adjusted": 0, "changed_after_release": 0,
-                              "refund_handled": 0, "refund_not_recorded": 0, "other": 0, "orders": []}
+                              "refund_handled": 0, "refund_recorded": 0, "refund_needs_review": 0,
+                              "refund_not_recorded": 0, "other": 0, "orders": []}
     async with user_connection(pool, actor_user_id, request_id) as connection:
         await require_platform_admin(connection)
         if not await checks_table_ready(connection):
@@ -799,11 +837,23 @@ async def recheck_recorded_fees(
                           recheck_stopped_at=case when $4 then now() end,
                           updated_at=now()
                     """,
-                    row["order_id"], RECHECK_HOURS, outcome["status"], stop,
+                    row["order_id"], RECHECK_HOURS,
+                    _STORED_RECHECK_STATUS.get(outcome["status"], outcome["status"]), stop,
                 )
         except Exception as exc:  # noqa: BLE001 - one bad order must not stop the others
             log.error("EBAY_FEE_RECHECK_FAILED order_id=%s type=%s", row["order_id"], type(exc).__name__)
-            report["other"] += 1
+            from .ebay_refunds import read_ebay_refunds
+
+            if ebay_order is not None and (ebay_refund_state(ebay_order) != "NONE"
+                                           or read_ebay_refunds(ebay_order).any):
+                # Nothing was written (one transaction). eBay shows a refund
+                # Drop Rate could not record: the founder must know now, and the
+                # open alert holds the order's release. Tried again next pass.
+                report["refund_not_recorded"] += 1
+                await raise_channel_alert(pool, EBAY_REFUND_NOT_RECORDED, str(row["source_reference"]),
+                                          metadata={"order_id": str(row["order_id"])})
+            else:
+                report["other"] += 1
             continue
         key = outcome["status"].lower()
         report[key if key in report else "other"] += 1
@@ -837,6 +887,15 @@ async def run_ebay_fee_pass(pool: Any, actor_user_id: UUID) -> dict[str, int]:
     counts = {key: int(value) for key, value in report.items() if key not in {"orders", "dry_run"}}
     recheck = await recheck_recorded_fees(pool, actor_user_id)
     counts.update({f"recheck_{key}": int(value) for key, value in recheck.items() if key != "orders"})
+    # Refunds are watched for longer than the fee is re-read: until 90 days
+    # after each line's money is released (ebay_refunds.watch_ebay_refunds).
+    from .ebay_refunds import watch_ebay_refunds
+
+    try:
+        watch = await watch_ebay_refunds(pool, actor_user_id)
+        counts.update({f"refund_watch_{key}": int(value) for key, value in watch.items()})
+    except Exception as exc:  # noqa: BLE001 - logged; the next hour's bucket runs as usual
+        log.error("EBAY_REFUND_WATCH_PASS_FAILED type=%s", type(exc).__name__)
     return counts
 
 

@@ -242,6 +242,10 @@ class FakeEbay:
     async def get_inventory_locations(self):
         return await self._read("get_inventory_locations", self.locations)
 
+    async def get_fulfillment_policy(self, policy_id: str):
+        policy = next(row for row in self.fulfillment if row.get("fulfillmentPolicyId") == policy_id)
+        return await self._read("get_fulfillment_policy", policy)
+
     async def get_notification_subscription(self, subscription_id: str):
         return await self._read("get_notification_subscription", {
             "subscriptionId": subscription_id,
@@ -651,6 +655,7 @@ async def test_reconnect_reads_ebay_but_never_writes_to_it_or_leaks_the_token(mo
         "user_access_token", "get_opted_in_programs", "get_payment_policies",
         "get_fulfillment_policies", "get_return_policies", "get_inventory_locations",
         "get_notification_subscription", "get_notification_destinations",
+        "get_fulfillment_policy",
     }
     assert NEW_REFRESH_TOKEN not in response.body.decode()
     for snapshot in harness.db.history:
@@ -834,3 +839,117 @@ async def test_postage_update_is_read_back_and_refused_when_ebay_did_not_apply_i
         foreign, "ship-9", _postage_policy("1.00", name="Other tool A"), settings
     )
     assert foreign.updates == []
+
+
+# --- reconnect re-checks Drop Rate's postage price before keeping READY ------
+
+def _drop_rate_postage_ebay(value: str, **kwargs) -> FakeEbay:
+    """Saved fulfilment policy ship-2 is Drop Rate's own, charging ``value``."""
+
+    policies = _policies("fulfillmentPolicyId", "ship", ["Other tool A", "Other tool B", "Other tool C"])
+    policies[1] = _postage_policy(value)
+    return FakeEbay(fulfillment=policies, **kwargs)
+
+
+def _configured_postage() -> str:
+    return f"{Decimal(_settings().ebay_standard_shipping_minor) / 100:.2f}"
+
+
+class _NoWriteEbay(FakeEbay):
+    """Records any attempt to change a policy, so a test can prove there was none."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.writes: list[str] = []
+
+    async def update_fulfillment_policy(self, policy_id, body):
+        self.writes.append(policy_id)
+
+
+def _no_write(value: str, **kwargs) -> _NoWriteEbay:
+    ebay = _NoWriteEbay(**kwargs)
+    ebay.fulfillment = _drop_rate_postage_ebay(value).fulfillment
+    return ebay
+
+
+@pytest.mark.asyncio
+async def test_reconnect_keeps_ready_when_drop_rate_postage_still_matches(monkeypatch):
+    ebay = _no_write(_configured_postage())
+    harness = Harness(monkeypatch, ebay=ebay)
+    await harness.reconnect()
+    assert harness.db.row["status"] == "READY"
+    assert harness.db.row["last_error_code"] is None
+    assert "get_fulfillment_policy" in ebay.calls
+    assert ebay.writes == []
+
+
+@pytest.mark.asyncio
+async def test_reconnect_with_changed_drop_rate_postage_blocks_publishing_and_changes_nothing(monkeypatch):
+    ebay = _no_write("9.99")
+    harness = Harness(monkeypatch, ebay=ebay)
+    response = await harness.reconnect()
+    assert response.status_code == 200
+    assert harness.selection() == SAVED
+    # CONNECTED is not READY, so publishing (which needs READY) stays blocked.
+    assert harness.db.row["status"] == "CONNECTED"
+    assert harness.db.row["last_error_code"] == ebay_oauth.POSTAGE_NOT_VERIFIED
+    assert "Complete setup" in response.body.decode()
+    assert ebay.writes == []  # the price is never corrected from a reconnect
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ebay", [
+    _drop_rate_postage_ebay("3.49", failing={"get_fulfillment_policy": EbaySellApiError("down", status_code=500)}),
+    _drop_rate_postage_ebay("3.49", failing={"get_fulfillment_policy": RuntimeError("timeout")}),
+    # PR #1216 review: error types outside the expected ones must not fail the
+    # callback before the connection is saved.
+    _drop_rate_postage_ebay("3.49", failing={"get_fulfillment_policy": KeyError("shippingOptions")}),
+    _drop_rate_postage_ebay("3.49", failing={"get_fulfillment_policy": TypeError("unexpected payload")}),
+    _drop_rate_postage_ebay("3.49", failing={"get_fulfillment_policy": OSError("connection reset")}),
+    "wrong-marketplace-on-read-back",
+])
+async def test_reconnect_that_cannot_verify_postage_is_not_ready(monkeypatch, ebay):
+    if ebay == "wrong-marketplace-on-read-back":
+        ebay = _drop_rate_postage_ebay(_configured_postage())
+        listed = ebay.fulfillment
+
+        async def read_back(policy_id):
+            ebay.calls.append("get_fulfillment_policy")
+            return {**next(row for row in listed if row["fulfillmentPolicyId"] == policy_id),
+                    "marketplaceId": "EBAY_US"}
+
+        ebay.get_fulfillment_policy = read_back
+    harness = Harness(monkeypatch, ebay=ebay)
+    await harness.reconnect()
+    assert harness.selection() == SAVED
+    assert harness.db.row["status"] == "CONNECTED"
+    assert harness.db.row["last_error_code"] == ebay_oauth.POSTAGE_NOT_VERIFIED
+
+
+@pytest.mark.asyncio
+async def test_reconnect_with_a_policy_drop_rate_does_not_own_keeps_ready_as_complete_setup_would(monkeypatch):
+    harness = Harness(monkeypatch)  # ship-2 is "Other tool B": Drop Rate never prices it
+    await harness.reconnect()
+    assert harness.db.row["status"] == "READY"
+    assert "get_fulfillment_policy" in harness.ebay.calls
+
+
+@pytest.mark.asyncio
+async def test_reconnect_that_cannot_be_ready_anyway_does_not_read_postage(monkeypatch):
+    harness = Harness(monkeypatch, status="CONNECTED", ebay=_drop_rate_postage_ebay("9.99"))
+    await harness.reconnect()
+    assert harness.db.row["status"] == "CONNECTED"
+    assert "get_fulfillment_policy" not in harness.ebay.calls
+
+
+@pytest.mark.asyncio
+async def test_postage_verify_only_never_writes():
+    settings = _settings()
+    ebay = _PostageEbay(after_update=_configured_postage())
+    with pytest.raises(EbaySellApiError, match="differs"):
+        await ebay_oauth._sync_drop_rate_postage(ebay, "ship-2", _postage_policy("1.00"), settings,
+                                                 verify_only=True)
+    assert ebay.updates == []
+    same = await ebay_oauth._sync_drop_rate_postage(
+        ebay, "ship-2", _postage_policy(_configured_postage()), settings, verify_only=True)
+    assert ebay.updates == [] and same["name"] == DROP_RATE_FULFILLMENT_POLICY_NAME

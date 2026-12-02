@@ -1,8 +1,10 @@
-name: eBay channel: fees and cross-channel stock (PostgreSQL)
+name: "eBay channel: fees and cross-channel stock (PostgreSQL)"
 on:
   pull_request:
     paths:
       - 'backend/app/ebay_fees.py'
+      - 'backend/app/ebay_refunds.py'
+      - 'backend/app/auto_payouts.py'
       - 'backend/app/ebay_sales.py'
       - 'backend/app/channel_alerts.py'
       - 'backend/app/shopify.py'
@@ -17,6 +19,7 @@ on:
       - 'tests/ebay_channel_schema.py'
       - 'tests/ebay_fee_recording_postgres.py'
       - 'tests/ebay_fee_followups_postgres.py'
+      - 'tests/ebay_refunds_postgres.py'
       - 'tests/cross_channel_sync_postgres.py'
       - '.github/workflows/ebay-channel.yml'
 permissions:
@@ -48,5 +51,7 @@ jobs:
         run: PYTHONPATH=backend python tests/ebay_fee_recording_postgres.py
       - name: Stuck orders, refunds, changed fees and automatic release of eBay sales (fake eBay)
         run: PYTHONPATH=backend python tests/ebay_fee_followups_postgres.py
+      - name: eBay refunds and cancellations recorded for every card, whoever owns it (fake eBay)
+        run: PYTHONPATH=backend python tests/ebay_refunds_postgres.py
       - name: A sale on one channel updates the other (fake eBay and Shopify)
         run: PYTHONPATH=backend python tests/cross_channel_sync_postgres.py
