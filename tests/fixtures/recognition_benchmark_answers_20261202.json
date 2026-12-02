@@ -1,0 +1,9 @@
+{
+ "note": "Recorded-style provider answers for tests/test_recognition_vision_benchmark.py. Synthetic: no real photo, card or provider response.",
+ "answers": {
+  "pikachu.jpg": {"model": "gpt-5.6-sol", "elapsed_ms": 15800.0, "usage": {"input_tokens": 1800, "output_tokens": 640, "total_tokens": 2440, "output_tokens_details": {"reasoning_tokens": 300}},
+   "observation": {"game": "Pokemon", "language": "English", "name_guess": "Pikachu", "card_number": "025/198"}},
+  "nami.jpg": {"model": "gpt-5.6-sol", "elapsed_ms": 16400.0, "usage": {"input_tokens": 1800, "output_tokens": 700, "total_tokens": 2500, "output_tokens_details": {"reasoning_tokens": 320}},
+   "observation": {"game": "One Piece", "language": "English", "name_guess": "Nami", "card_number": "OP01-061"}}
+ }
+}
