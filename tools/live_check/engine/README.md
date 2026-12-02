@@ -1,8 +1,8 @@
 # Live Check engine: the plain-logic parts
 
-Plan 21 WP-B, plan 21b section 7. These modules hold the rules only: no model, no picture files, no
-database, no network, standard library only. The picture-signature model, the reference library and
-the card finder come later (they need packages and downloads the owner has not approved yet).
+Plan 21 WP-B, plan 21b section 7. The rule modules in the first table hold the rules only: no model, no
+picture files, no database, no network, standard library only. The picture side (finder, library search,
+benchmark runner) is in the second table below.
 
 | File | Rule it holds |
 |---|---|
@@ -17,6 +17,28 @@ It lives outside `backend/` and `tests/`, so it never redeploys the API. Run the
 ```powershell
 & "C:\Users\daiya\Documents\Drop Rate\drop-rate-backend\.venv\Scripts\python.exe" -m pytest tools/live_check/engine/tests -q -p no:cacheprovider
 ```
+
+## The picture side (needs numpy, OpenCV and onnxruntime: the Live Check environment)
+
+| File | What it does |
+|---|---|
+| `finder.py` | 21b 6.2, first version: card-shaped outlines (edges) plus four fixed card-shaped windows; no trained detector yet |
+| `library.py` | 21b 7.1: loads the library, exact cosine top-k, and near-twin artwork groups (`T_twin`) so reprints and same-art printings are one answer |
+| `recognise.py` | one look end to end (finder, model, search, `decide.Look`); also a `bench/score.py` engine |
+| `run_bench.py` | scores the engine on the WP-A benchmark, sweeps the thresholds on the tuning split, and runs the held-back split once (`final --final`, recorded in `runs/`) |
+| `thresholds.json` | the thresholds chosen on the tuning split (written by `run_bench.py sweep`) |
+| `RESULTS-20261202.md` | the first scores (tuning and held-back) |
+
+```powershell
+$py = "C:\Users\daiya\Documents\Drop Rate\live-check-venv\Scripts\python.exe"
+& $py -m unittest discover -s tools\live_check\engine\tests -p "test_finder_library.py"
+& $py tools\live_check\engine\run_bench.py analyse --split tuning   # model runs; cache on Google Drive
+& $py tools\live_check\engine\run_bench.py sweep                    # no model; writes thresholds.json
+& $py tools\live_check\engine\run_bench.py final --final            # held-back, once, recorded
+```
+
+`run_bench.py` imports the benchmark's own rules from `tools/live_check/bench/` (WP-A branch); before the two
+branches are merged it finds them in the `dr-21a` worktree, or set `LIVE_CHECK_BENCH_CODE`.
 
 ## The reference library (`tools/live_check/index/`)
 
