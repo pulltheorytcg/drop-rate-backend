@@ -24,11 +24,20 @@ the product's media and the card's stock picture, and reports what it would do.
 5. re-runs the #1162 Google channel rule for that product, so a fixed product
    is offered to Google again.
 
+eBay is never called. The report says, per product, whether a live eBay
+listing exists for it: such a listing was built from the old stock picture's
+Shopify link and probably still shows the small picture (eBay keeps its own
+copy). Refreshing those is a separate, owner-approved step (see the runbook).
+
 Never touched: price, stock, title, description, Online Store publication,
 graded slabs (PSA/ACE products keep their own photos), first-party photos, and
 products with more than one picture. Re-running is safe: a product whose main
 picture is already 500px+ is skipped, and a printing whose new picture already
-exists is reused, so a run that stopped half way simply carries on.
+exists is reused, so a run that stopped half way simply carries on. That
+includes an upload that reached Shopify Files but was never recorded (Shopify
+slow to finish, or the database save failed): the file name carries the source
+picture's hash and size, and a READY file with that name is reused instead of
+uploading a second copy.
 """
 from __future__ import annotations
 
@@ -58,6 +67,14 @@ LIVE_SQL = """select l.shopify_product_gid as product_id, l.owner_id, i.id as in
    and nullif(btrim(l.shopify_product_gid),'') is not null
  order by l.shopify_product_gid, i.id
  limit $1"""
+
+# Read-only: live eBay listings for the copies on this product. eBay itself is
+# never called; its listing pictures were taken from the stock picture's
+# Shopify link when the listing was published.
+EBAY_LIVE_SQL = """select inventory_id, listing_id, published_at from tcg.ebay_inventory_links
+ where owner_id=$1 and inventory_id=any($2::uuid[]) and state='LIVE'
+   and nullif(btrim(listing_id),'') is not null
+ order by listing_id"""
 
 # A first-party photo or slab photo is never replaced.
 OWN_PHOTO_SQL = """select exists(select 1 from tcg.media_assets
@@ -109,6 +126,15 @@ async def _stock_picture(connection, row: dict) -> dict | None:
                  and a["owner_id"] == row["owner_id"]), None)
 
 
+async def _ebay_status(connection, members: list[dict]) -> dict[str, Any]:
+    rows = await connection.fetch(EBAY_LIVE_SQL, members[0]["owner_id"], [m["inventory_id"] for m in members])
+    listings = [_text(r["listing_id"]) for r in rows]
+    if not listings:
+        return {"live_listings": [], "old_picture": "NO_LIVE_EBAY_LISTING"}
+    return {"live_listings": listings, "old_picture": "PROBABLY",
+            "note": "Live eBay listing built from the old small picture; this script does not update eBay."}
+
+
 async def _file_size(shopify, file_id: str) -> tuple[str, tuple[int, int] | None]:
     row = await shopify.get_file(file_id)
     image = row.get("image") if isinstance(row.get("image"), dict) else {}
@@ -137,7 +163,8 @@ async def plan_product(connection, shopify, product_id: str, members: list[dict]
         return _outcome(product_id, "ALREADY_OK", "Main picture is already 500px or more.",
                         size=[main["width"], main["height"]])
     label = " · ".join(_text(member.get(k)) for k in ("name", "card_number", "set_name") if member.get(k))
-    common = {"card": label, "size": [main["width"], main["height"]], "old_media_id": main["id"]}
+    common = {"card": label, "size": [main["width"], main["height"]], "old_media_id": main["id"],
+              "ebay": await _ebay_status(connection, members)}
     if len(media) != 1:
         return _outcome(product_id, "SKIPPED_SEVERAL_PICTURES",
                         "The product has more than one picture; left for a person.", **common)
@@ -149,6 +176,8 @@ async def plan_product(connection, shopify, product_id: str, members: list[dict]
         return _outcome(product_id, "NO_STOCK_PICTURE",
                         "No approved stock picture for this exact printing and language.", **common)
     common["asset_id"] = str(asset["id"])
+    if sizing.PENDING_MARKER in _text(asset.get("source_status_note")):
+        common["sell_time_fallback"] = True  # Sell listed the original; noted on the row why
     if HELD_MARKER in _text(asset.get("provider_asset_id")) and not include_held:
         return _outcome(product_id, "HELD_FOR_CHECK",
                         "Temporary picture (pre-release card): a person must confirm it shows this exact "
@@ -298,8 +327,11 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
         outcome.pop("picture", None)
         counts[outcome["status"]] += 1
     interesting = [o for o in outcomes if o["status"] not in {"ALREADY_OK", "SKIPPED_NO_PICTURE"}]
+    ebay = [{"product_id": o["product_id"], "status": o["status"], "ebay_listing_ids": o["ebay"]["live_listings"]}
+            for o in outcomes if (o.get("ebay") or {}).get("live_listings")]
     return {"mode": "APPLY" if apply else "DRY_RUN", "products_checked": len(outcomes),
             "counts": dict(sorted(counts.items())), "sample": interesting[:SAMPLE_LIMIT],
+            "ebay_listings_probably_showing_old_picture": ebay,
             "needs_attention": [o for o in outcomes if o["status"] not in
                                 {"ALREADY_OK", "WOULD_FIX", "WOULD_SWAP", "FIXED", "SKIPPED_GRADED",
                                  "SKIPPED_NO_PICTURE", "SKIPPED_NOT_A_CARD"}]}

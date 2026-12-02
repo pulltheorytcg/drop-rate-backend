@@ -17,6 +17,9 @@ from app import listing_image_backfill as backfill
 from app import listing_image_size as sizing
 from app.shopify_client import ShopifyApiError
 
+REAL_UPLOAD = sizing.upload_picture
+STAGED = "https://shopify-staged-uploads.storage.googleapis.com/tmp/"
+
 OWNER, OTHER, USER = uuid4(), uuid4(), uuid4()
 SETTINGS = SimpleNamespace(shopify_google_publication_gid="gid://shopify/Publication/9")
 SOURCE = "https://cardtrader.com/uploads/blueprints/image/184828/android-20-skill-absorber-supreme-rivalry.jpg"
@@ -74,6 +77,7 @@ class Database:
     def __init__(self):
         self.live, self.assets, self.own_photos, self.retired, self.inserted = [], [], set(), [], []
         self.stale = False
+        self.ebay = {}  # inventory_id -> live eBay listing id
 
     def listing(self, product, *, catalogue, language="English", graded=False, variant="Normal"):
         self.live.append({"product_id": product, "owner_id": OWNER, "inventory_id": uuid4(),
@@ -98,6 +102,10 @@ class Database:
         yield self
 
     async def fetch(self, sql, *args):
+        if sql == backfill.EBAY_LIVE_SQL:
+            owner, inventory_ids = args
+            return [{"inventory_id": i, "listing_id": self.ebay[i], "published_at": None}
+                    for i in inventory_ids if i in self.ebay and owner == OWNER]
         if sql == backfill.LIVE_SQL:
             return list(self.live)
         if sql == backfill.EXISTING_SQL:
@@ -335,3 +343,79 @@ async def test_two_listings_of_one_printing_share_one_new_picture(world):
 async def test_apply_requires_an_actor():
     with pytest.raises(ValueError):
         await backfill.run_backfill(None, None, settings=SETTINGS, apply=True)
+
+
+@pytest.mark.asyncio
+async def test_dry_run_reports_live_ebay_listings_that_probably_show_the_old_picture(world):
+    small_card(world)
+    small_card(world, product="gid://shopify/Product/2", old="gid://shopify/MediaImage/old2")
+    on_ebay = world["db"].live[0]["inventory_id"]
+    world["db"].ebay[on_ebay] = "110012345678"
+    report = await run(world)
+    by_product = {o["product_id"]: o for o in report["sample"]}
+    assert by_product["gid://shopify/Product/1"]["ebay"]["old_picture"] == "PROBABLY"
+    assert by_product["gid://shopify/Product/1"]["ebay"]["live_listings"] == ["110012345678"]
+    assert by_product["gid://shopify/Product/2"]["ebay"] == {"live_listings": [], "old_picture": "NO_LIVE_EBAY_LISTING"}
+    assert report["ebay_listings_probably_showing_old_picture"] == [
+        {"product_id": "gid://shopify/Product/1", "status": "WOULD_FIX", "ebay_listing_ids": ["110012345678"]}]
+    assert world["shop"].calls == []  # eBay has no client here at all; Shopify untouched in a dry run
+
+
+@pytest.mark.asyncio
+async def test_sell_time_fallback_marker_is_reported(world):
+    asset = small_card(world)
+    asset["source_status_note"] = f"x · {sizing.PENDING_MARKER}: TIMEOUT; listed with the original picture"
+    report = await run(world)
+    assert report["sample"][0]["sell_time_fallback"] is True and report["sample"][0]["status"] == "WOULD_FIX"
+
+
+class StagingShop(Shop):
+    """Shop that runs the real upload path: staged upload, then fileCreate, with file search."""
+
+    def __init__(self):
+        super().__init__()
+        self.named = {}
+
+    async def create_staged_image_upload(self, *, filename, mime_type, file_size):
+        return {"url": "https://shopify-staged-uploads.storage.googleapis.com/", "resourceUrl": STAGED + filename,
+                "parameters": [{"name": "key", "value": filename}]}
+
+    async def create_file_from_url(self, *, source_url, alt_text):
+        assert source_url.startswith(STAGED)
+        name = source_url[len(STAGED):]
+        size = tuple(int(v) for v in name.rsplit("-", 1)[1].split(".")[0].split("x"))
+        self.uploads += 1
+        file_id = f"gid://shopify/MediaImage/{100 + self.uploads}"
+        self.files[file_id] = {"fileStatus": "READY", "size": size}
+        self.named[name] = file_id
+        return {"id": file_id, "fileStatus": "PROCESSING"}
+
+    async def find_image_files(self, *, filename):
+        file_id = self.named.get(filename)
+        if file_id is None:
+            return []
+        width, height = self.files[file_id]["size"]
+        return [{"id": file_id, "fileStatus": self.files[file_id]["fileStatus"],
+                 "image": {"url": f"https://cdn.shopify.com/s/files/1/{filename}?v=1", "width": width,
+                           "height": height}}]
+
+
+@pytest.mark.asyncio
+async def test_upload_left_unrecorded_by_a_failed_run_is_reused_not_uploaded_again(world, monkeypatch):
+    # Review of #1203 finding 3: the file reached Shopify Files, then the database
+    # step failed. The re-run must reuse that file, not leave a second copy.
+    async def no_transfer(target, picture, filename, *, seconds):
+        return None
+
+    monkeypatch.setattr(sizing, "upload_picture", REAL_UPLOAD)
+    monkeypatch.setattr(sizing, "_transfer", no_transfer)
+    shop = world["shop"] = StagingShop()
+    small_card(world)
+    world["db"].stale = True
+    assert (await run(world, apply=True))["counts"] == {"FAILED": 1}
+    assert shop.uploads == 1 and world["db"].inserted == []
+    world["db"].stale = False
+    report = await run(world, apply=True)
+    assert report["counts"] == {"FIXED": 1}
+    assert shop.uploads == 1  # the same file was reused
+    assert shop.products["gid://shopify/Product/1"] == ["gid://shopify/MediaImage/101"]
