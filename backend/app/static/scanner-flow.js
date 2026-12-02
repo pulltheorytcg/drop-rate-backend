@@ -946,7 +946,7 @@ window.DropRateScanner = (() => {
       const epoch = this.epoch;
       if (book(item)) { await this.recogniseBook(photo, item, false); return; }
       if (graded(item)) { await this.recogniseSlab(photo, item, false); return; }
-      item.run = null; item.selected = null; item.suggested = null; item.candidates = [];
+      item.run = null; item.selected = null; item.suggested = null; item.candidates = []; item.storageNotice = null;
       item.status = "processing"; item.error = null; item.failed = false; item.guess = "Photo captured · identifying…";
       this.inFlight += 1;
       this.status("Identifying your items · keep scanning"); this.render();
@@ -958,6 +958,10 @@ window.DropRateScanner = (() => {
           body: JSON.stringify({image_data_url: photo, force_refresh: true})});
         if (!this.active(epoch) || !this.items.includes(item)) return;
         item.run = data.run || {};
+        // Plan 23 WP-S: the server says when storage-catalogue suggestions
+        // are held back (their save could not be recorded yet) and why.
+        item.storageNotice = typeof data.storage_catalogue_notice === "string" && data.storage_catalogue_notice
+          ? data.storage_catalogue_notice : null;
         if (data.book_result) {
           item.mode = "COMIC";
           this.acceptBookResult(item, data.book_result, photo, epoch);
@@ -982,7 +986,8 @@ window.DropRateScanner = (() => {
           item.slab = {verified: false, conflicts: [], observation: {source: "vision_label_only"}};
         }
         item.candidates = (data.candidates || []).filter(candidate => !candidate.hard_rejected
-          && (candidate.catalogue_id || candidate.source_kind === "PROVIDER"))
+          && (candidate.catalogue_id || candidate.source_kind === "PROVIDER")
+          && !(item.storageNotice && storageCandidate(candidate)))
           .sort((a, b) => Number(a.rank || 9999) - Number(b.rank || 9999));
         item.candidates = item.candidates.filter(candidate => item.mode === "SEALED"
           ? sealed({selected: candidate}) : !sealed({selected: candidate}));
@@ -1523,6 +1528,7 @@ window.DropRateScanner = (() => {
         window.DropRateReferenceValue.description({reference_value: edit.selected.shared_price})));
       if (snapshot(edit.selected).image_source === "SCRYFALL") content.append(node("p", "dr-scan-review-note",
         "Card image: Scryfall (scryfall.com). Reference picture only, not a photo of your card."));
+      if (item.storageNotice) content.append(node("p", "dr-scan-review-note dr-scan-storage-notice", item.storageNotice));
       if (item.error) content.append(node("p", "dr-scan-item-error", item.error));
       if (!usableRun(item) && !isGraded) {
         const retry = button("Retry this photo", () => { this.closeDetails(); this.recognise(item.photo, item); });

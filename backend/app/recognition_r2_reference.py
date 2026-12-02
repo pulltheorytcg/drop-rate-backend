@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
 from typing import Any
 
 from . import r2_first_service
@@ -25,6 +27,73 @@ MAX_VISUAL_PRINTINGS = 8
 # implemented; "edition" and "parallel" are reserved for the same mechanism.
 CHOICE_KINDS = ("finish", "edition", "parallel")
 STORAGE_PROVIDER_LABEL = "Storage catalogue"
+
+# Games whose storage-file catalogue a scan consults. Riftbound is left out on
+# purpose: its only source (Riftcodex) is deferred pending Riot's permission
+# (r2_first_sources.normalize_source refuses it), so the storage catalogue
+# holds no Riftbound cards and a lookup could only ever come back empty.
+SCAN_SYSTEMS = frozenset({"MAGIC_THE_GATHERING", "YUGIOH", "DISNEY_LORCANA"})
+
+# Owner off switch for this feature alone (default ON). "false" makes every
+# scan behave exactly as before plan 23 WP-S: no storage lookup, no storage
+# candidates, no notice. Independent of TCG_R2_FIRST_CATALOGUE_ENABLED, which
+# also controls catalogue browsing and must stay on for that.
+SCAN_SETTING = "TCG_STORAGE_CATALOGUE_SCAN_ENABLED"
+
+# The insert rule added by migration 20261201190000. Without it a seller's
+# confirmation cannot write the card's game profile, and the scan-correction
+# record (recognition feedback) for that card is refused, so the card could
+# not be saved from a storage suggestion.
+PROFILE_POLICY = "r2_first_reference_profile_insert"
+PROFILE_CHECK_SECONDS = 300.0
+NOT_AVAILABLE_REASON = "STORAGE_CATALOGUE_NOT_AVAILABLE_YET"
+NOT_AVAILABLE_MESSAGE = (
+    "Card suggestions from the Magic, Yu-Gi-Oh! and Lorcana card lists are not available yet. "
+    "Search for your card or add it the usual way."
+)
+_profile_capability: dict[str, Any] = {"value": None, "checked_at": 0.0}
+_monotonic = time.monotonic
+
+
+def scan_setting_enabled() -> bool:
+    return os.getenv(SCAN_SETTING, "true").strip().lower() not in {"false", "0", "off", "no"}
+
+
+async def profiles_writable(connection) -> bool:
+    """Whether a seller's confirmation can write the profile row.
+
+    One catalogue read (pg_policies), cached for PROFILE_CHECK_SECONDS so the
+    answer follows the migration being applied (or rolled back) without a
+    redeploy. Fails closed: any error counts as "not yet", and is cached too,
+    so a broken check costs one query per period, never one per scan. Runs in
+    a savepoint so a refused read cannot abort the caller's transaction.
+    """
+    now = _monotonic()
+    cached = _profile_capability["value"]
+    if cached is not None and now - _profile_capability["checked_at"] < PROFILE_CHECK_SECONDS:
+        return cached
+    try:
+        async with connection.transaction():
+            value = bool(await connection.fetchval(
+                "select exists(select 1 from pg_catalog.pg_policies where schemaname='tcg' "
+                "and tablename='catalogue_product_profiles' and policyname=$1)", PROFILE_POLICY))
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # fail closed
+        log.warning("RECOGNITION_STORAGE_PROFILE_CHECK_FAILED type=%s", type(exc).__name__)
+        value = False
+    _profile_capability.update(value=value, checked_at=now)
+    return value
+
+
+def reset_profile_capability() -> None:
+    """Forget the cached answer (tests)."""
+    _profile_capability.update(value=None, checked_at=0.0)
+
+
+def not_available_notice() -> dict[str, Any]:
+    return {"provider": STORAGE_PROVIDER_LABEL, "reason": NOT_AVAILABLE_REASON,
+            "retryable": False, "message": NOT_AVAILABLE_MESSAGE}
 
 
 def _printing_id(row) -> str:
@@ -76,7 +145,8 @@ def group_printings(rows, *, limit=r2_first_service.REFERENCE_LOOKUP_LIMIT) -> l
 
 def storage_reference_available(system_code) -> bool:
     """Whether this game has a storage-file catalogue a scan may consult."""
-    return system_code in r2_first_service.TCG_GAMES and r2_first_service.enabled()
+    return (system_code in SCAN_SYSTEMS and scan_setting_enabled()
+            and r2_first_service.enabled())
 
 
 async def r2_reference_candidates(connection, *, system_code, card_number="", set_code="",

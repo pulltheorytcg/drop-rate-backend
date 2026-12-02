@@ -1022,20 +1022,36 @@ async function matched(scanner, quantity = 1) {
   // Plan 23 WP-S: a storage-catalogue printing (Magic) suggested by a scan.
   // The finish is asked from that printing's own list, never preselected, and
   // exactly the chosen finish is linked through the catalogue route.
+  // The feedback reply is NOT faked as a success: like the real endpoint it
+  // refuses CORRECTED_BY_SEARCH unless the card has a game profile row, which
+  // the catalogue select writes only once migration 20261201190000 exists.
+  const storageMagicPrinting=keys=>({id:'candidate-magic',catalogue_id:null,rank:1,source_kind:'PROVIDER',score:0.97,hard_rejected:false,
+    provider:'mtgjson',provider_id:'mtgjson:bolt-mh2',provider_language:'English',
+    candidate_snapshot:{source:'STORAGE_CATALOGUE',game:'Magic: The Gathering',name:'Lightning Bolt',set_name:'Modern Horizons 2',
+      set_id:'MH2',card_number:'401',language:'English',variant:null,reference_key:null,image_source:'SCRYFALL',
+      image_url:'https://cards.scryfall.io/normal/front/1/1/11111111-1111-4111-8111-111111111111.jpg',
+      finishes:['etched','foil','nonfoil'],needs_choice:['finish'],
+      choices:{finish:Object.entries(keys).map(([value,reference_key])=>({value,reference_key,catalogue_id:null}))}}});
+  const storageServer=({migration})=>{
+    const profiled=new Set();
+    return async(url,options)=>{
+      if(url==='/api/v1/catalogue-browser/select'){if(migration)profiled.add('magic-foil-card');return {catalogue_id:'magic-foil-card'};}
+      if(url.endsWith('/feedback')){
+        const body=JSON.parse(options.body);
+        if(body.outcome==='CORRECTED_BY_SEARCH'&&!profiled.has(body.selected_catalogue_id))
+          throw new Error('Search correction must select a recognised catalogue card');
+        return {recorded_feedback:{outcome:body.outcome}};
+      }
+      return null;
+    };
+  };
   for (const role of ['seller','founder']) {
     const keys={etched:'x:'+'a'.repeat(64),foil:'x:'+'b'.repeat(64),nonfoil:'x:'+'c'.repeat(64)};
-    const printing={id:'candidate-magic',catalogue_id:null,rank:1,source_kind:'PROVIDER',score:0.97,hard_rejected:false,
-      provider:'mtgjson',provider_id:'mtgjson:bolt-mh2',provider_language:'English',
-      candidate_snapshot:{source:'STORAGE_CATALOGUE',game:'Magic: The Gathering',name:'Lightning Bolt',set_name:'Modern Horizons 2',
-        set_id:'MH2',card_number:'401',language:'English',variant:null,reference_key:null,image_source:'SCRYFALL',
-        image_url:'https://cards.scryfall.io/normal/front/1/1/11111111-1111-4111-8111-111111111111.jpg',
-        finishes:['etched','foil','nonfoil'],needs_choice:['finish'],
-        choices:{finish:Object.entries(keys).map(([value,reference_key])=>({value,reference_key,catalogue_id:null}))}}};
-    const f=fixture(role,async url=>url.endsWith('/resolve')
+    const printing=storageMagicPrinting(keys),server=storageServer({migration:true});
+    const f=fixture(role,async(url,options)=>url.endsWith('/resolve')
       ? {run:{id:'run-magic',decision:'NEEDS_REVIEW',top_catalogue_id:null,ai_observation:{language:'English'}},
-         candidates:[printing],needs_choice:['finish'],choices:printing.candidate_snapshot.choices}
-      : url==='/api/v1/catalogue-browser/select' ? {catalogue_id:'magic-foil-card'}
-      : url.endsWith('/feedback') ? {} : {inventory:{inventory_code:'INV-MAGIC'}});
+         candidates:[printing],needs_choice:['finish'],choices:printing.candidate_snapshot.choices,storage_catalogue_notice:null}
+      : (await server(url,options)) || {inventory:{inventory_code:'INV-MAGIC'}});
     await f.scanner.recognise('data:image/jpeg;base64,AA==');const item=f.scanner.items[0];
     assert.equal(item.status,'unresolved','A storage-catalogue match is never confirmed for the seller');
     assert.equal(item.selected,null);assert.equal(f.scanner.ready(item),false);
@@ -1062,6 +1078,46 @@ async function matched(scanner, quantity = 1) {
     const saved=JSON.parse(f.calls.find(call=>call.headers?.['Idempotency-Key']).body);
     assert.equal(role==='seller'?saved.selected_catalogue_id:saved.catalogue_id,'magic-foil-card');
     assert.equal(item.status,'added');assert.equal(item.selected.candidate_snapshot.variant,'foil');
+    f.finish();checks++;
+  }
+  // Without the migration the feedback endpoint refuses the save. This is why
+  // the server holds storage suggestions back in that state: prove the
+  // refusal is real (nothing added, a plain error), not hidden by a fake.
+  {
+    const keys={etched:'x:'+'a'.repeat(64),foil:'x:'+'b'.repeat(64),nonfoil:'x:'+'c'.repeat(64)};
+    const printing=storageMagicPrinting(keys),server=storageServer({migration:false});
+    const f=fixture('seller',async(url,options)=>url.endsWith('/resolve')
+      ? {run:{id:'run-magic',decision:'NEEDS_REVIEW',top_catalogue_id:null,ai_observation:{language:'English'}},
+         candidates:[printing],needs_choice:['finish'],choices:printing.candidate_snapshot.choices}
+      : (await server(url,options)) || {inventory:{inventory_code:'INV-MAGIC'}});
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');const item=f.scanner.items[0];
+    f.scanner.openDetails(item);
+    if(!f.scanner.edit.selected){[...f.scanner.details.querySelectorAll('.dr-scan-alternative')][0].click();}
+    const finish=f.scanner.details.querySelector('select[data-storage-finish]');
+    finish.value=keys.foil;finish.dispatchEvent(new f.w.Event('change'));
+    await f.scanner.confirmDetails();
+    assert.equal(item.status,'save-error');assert.match(item.error,/recognised catalogue card/);
+    assert.equal(f.calls.filter(call=>call.headers?.['Idempotency-Key']).length,0,'No collection item is created');
+    f.finish();checks++;
+  }
+  // Migration absent, as the server reports it: no storage suggestion is
+  // offered (even one sent by mistake is dropped), the plain reason is shown,
+  // and search stays available so the card is added the usual way.
+  for (const leaked of [false,true]) {
+    const keys={etched:'x:'+'a'.repeat(64),foil:'x:'+'b'.repeat(64),nonfoil:'x:'+'c'.repeat(64)};
+    const notice='Card suggestions from the Magic, Yu-Gi-Oh! and Lorcana card lists are not available yet. Search for your card or add it the usual way.';
+    const f=fixture('seller',async url=>url.endsWith('/resolve')
+      ? {run:{id:'run-magic',decision:'NO_MATCH',top_catalogue_id:null,ai_observation:{language:'English'}},
+         candidates:leaked?[storageMagicPrinting(keys)]:[],needs_choice:[],choices:{},storage_catalogue_notice:notice}
+      : {items:[]});
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');const item=f.scanner.items[0];
+    assert.deepEqual(item.candidates,[],'No storage-catalogue suggestion is offered');
+    assert.equal(item.suggested,null);assert.equal(item.storageNotice,notice);
+    f.scanner.openDetails(item);
+    assert.equal(f.scanner.details.querySelector('select[data-storage-finish]'),null);
+    assert.match(f.scanner.details.querySelector('.dr-scan-storage-notice').textContent,/not available yet/);
+    assert.ok(f.scanner.details.querySelector('[aria-label="Search manually for the correct card"]'),'Search is still offered');
+    assert.equal(f.calls.filter(call=>call.method==='POST'&&!call.url.endsWith('/resolve')).length,0);
     f.finish();checks++;
   }
   // Cancelling the label form goes back to choosing from the catalogue.

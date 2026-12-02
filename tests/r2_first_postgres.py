@@ -218,7 +218,17 @@ async def profile_checks(admin, pool, selected, row, first):
     # profile was refused by the admin-only rule, and nothing failed.
     assert await admin.fetchval(profiles) == 0
     await expect_sql_error(pool, SELLER, PROFILE_INSERT, row["id"], SYSTEM, "NEEDS_REVIEW", attributes())
+    # The scanner's capability check, as the API role sees it: "not yet", so
+    # storage suggestions are held back rather than failing on save.
+    from app import recognition_r2_reference as scan
+    scan.reset_profile_capability()
+    async with user_connection(pool, SELLER, "r2-first-profile-capability-before") as connection:
+        assert await scan.profiles_writable(connection) is False
     await admin.execute(PROFILE_MIGRATION.read_text())
+    scan.reset_profile_capability()
+    async with user_connection(pool, SELLER, "r2-first-profile-capability-after") as connection:
+        assert await scan.profiles_writable(connection) is True
+    scan.reset_profile_capability()
     # AFTER: only the exact, review-only shape is accepted from a seller.
     for system, status, value in (
             ("POKEMON_TCG", "NEEDS_REVIEW", attributes()),          # another game

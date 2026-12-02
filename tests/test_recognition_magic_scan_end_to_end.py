@@ -46,6 +46,8 @@ class Store:
     def __init__(self):
         self.runs, self.candidates, self.sql, self.links = {}, [], [], {}
         self.publications, self.owner = [], {"id": OWNER, "role": "OWNER"}
+        # Whether migration 20261201190000's seller profile rule exists.
+        self.profile_rule, self.profile_checks = True, 0
 
 
 class Connection:
@@ -62,6 +64,12 @@ class Connection:
 
     async def fetchval(self, sql, *args):
         self.store.sql.append(sql)
+        if "pg_catalog.pg_policies" in sql:
+            assert args == (scan.PROFILE_POLICY,)
+            self.store.profile_checks += 1
+            if isinstance(self.store.profile_rule, Exception):
+                raise self.store.profile_rule
+            return self.store.profile_rule
         assert "to_regclass('tcg_private.r2_first_catalogue_publications')" in sql
         return True
 
@@ -111,7 +119,9 @@ class Connection:
 @pytest_asyncio.fixture
 async def scanner(monkeypatch):
     await service.close()
+    scan.reset_profile_capability()
     monkeypatch.setenv("TCG_R2_FIRST_CATALOGUE_ENABLED", "true")
+    monkeypatch.delenv(scan.SCAN_SETTING, raising=False)
     monkeypatch.setattr(service, "_load_semaphore", asyncio.Semaphore(1))
     snapshot = await build(magic_catalogue(), MAGIC)
     service._cache[snapshot.manifest_digest] = snapshot
@@ -151,7 +161,9 @@ async def scanner(monkeypatch):
 
     async def run_payload(connection, run_id):
         rows = sorted((dict(row) for row in store.candidates if row["run_id"] == run_id), key=lambda row: row["rank"])
-        return {"run": dict(store.runs[run_id]), "candidates": rows, **recognition._needs_choice(rows)}
+        run = dict(store.runs[run_id])
+        return {"run": run, "candidates": rows, **recognition._needs_choice(rows),
+                "storage_catalogue_notice": recognition._storage_catalogue_notice(run.get("provider_evidence"))}
 
     async def pictures(url):
         state.pictures.append(url)
@@ -185,6 +197,7 @@ async def scanner(monkeypatch):
     yield state
     await service.close()
     snapshot.close()
+    scan.reset_profile_capability()
 
 
 @pytest.mark.asyncio
@@ -212,13 +225,15 @@ async def test_magic_scan_returns_the_right_printing_first_needs_review_with_fin
     assert scanner.pictures == [f"https://cards.scryfall.io/normal/front/1/1/{SCRYFALL['bolt-mh2']}.jpg"]
     evidence = run["provider_evidence"]
     assert evidence["storage_reference_printings"] == 1 and evidence["errors"] == []
+    assert result["storage_catalogue_notice"] is None
     assert {"storage_reference", "storage_reference_visual"} <= set(evidence["timings_ms"])
     # Nothing but the scan's own run and candidate rows was written.
     writes = [sql for sql in scanner.store.sql if sql.lstrip().lower().startswith(("insert", "update", "delete"))]
     assert writes and all("tcg.recognition_runs" in sql or "tcg.recognition_candidates" in sql for sql in writes)
     assert not any("catalogue_products" in sql or "inventory_items" in sql or "catalogue_product_profiles" in sql
-                   for sql in scanner.store.sql)
-
+                   for sql in scanner.store.sql if "pg_catalog.pg_policies" not in sql)
+    # The one read about profiles is the capability check of the policy list.
+    assert scanner.store.profile_checks == 1
 
 @pytest.mark.asyncio
 async def test_the_same_photo_again_replays_the_finished_scan_without_a_second_vision_call(scanner):
@@ -370,3 +385,130 @@ async def test_confirming_another_owners_scan_is_refused_before_anything_is_writ
             await call
         assert refused.value.status_code == 404
     assert len(executed) == 2
+
+
+# --- Safe in either order: migration 20261201190000 absent or present ---------
+
+@pytest.mark.asyncio
+async def test_without_the_profile_rule_no_storage_suggestion_is_offered_and_the_reason_is_plain(scanner, monkeypatch):
+    """Without the migration a save of a storage suggestion would be refused
+    (see the feedback test below), so the scan offers none and says why."""
+    looked_up = []
+
+    async def lookup(*args, **kwargs):
+        looked_up.append(kwargs)
+        return []
+    monkeypatch.setattr(service, "reference_lookup", lookup)
+    scanner.store.profile_rule = False
+    result = await scanner.run()
+    run = result["run"]
+    assert looked_up == [] and scanner.pictures == [], "the storage catalogue is not read at all"
+    assert result["candidates"] == [] and run["status"] == "NO_MATCH"
+    assert "STORAGE_REFERENCE_CANDIDATE" not in run["risk_flags"] and result["needs_choice"] == []
+    assert run["provider_evidence"]["errors"] == [scan.not_available_notice()]
+    assert result["storage_catalogue_notice"] == scan.NOT_AVAILABLE_MESSAGE
+    assert "not available yet" in result["storage_catalogue_notice"]
+    # A card already in the catalogue is still offered exactly as before.
+    local = before.candidate(game="Magic: The Gathering", system_code="MAGIC_THE_GATHERING",
+        name="Lightning Bolt", set_name="Modern Horizons 2", card_number="401", variant="foil",
+        rarity="uncommon", language="English", inventory_languages=["English"], taxonomy=[])
+    scanner.catalogue = [local]
+    again = await scanner.run(photo(shade=40))
+    assert [c["candidate_key"] for c in again["candidates"]] == [f"catalogue:{local['catalogue_id']}"]
+    assert again["run"]["status"] == "NEEDS_REVIEW"
+
+
+@pytest.mark.asyncio
+async def test_the_capability_check_is_cached_fails_closed_and_follows_the_migration(scanner, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(scan, "_monotonic", lambda: clock[0])
+    scanner.store.profile_rule = RuntimeError("permission denied for pg_policies")
+    first = await scanner.run(photo(shade=10))
+    assert first["candidates"] == [] and first["storage_catalogue_notice"] == scan.NOT_AVAILABLE_MESSAGE
+    # Cached: a second scan in the same period asks the database nothing more.
+    scanner.store.profile_rule = True
+    second = await scanner.run(photo(shade=20))
+    assert scanner.store.profile_checks == 1 and second["candidates"] == []
+    # After the period the migration (now applied) is seen without a redeploy.
+    clock[0] += scan.PROFILE_CHECK_SECONDS + 1
+    third = await scanner.run(photo(shade=30))
+    assert scanner.store.profile_checks == 2
+    assert third["needs_choice"] == ["finish"] and third["storage_catalogue_notice"] is None
+
+
+@pytest.mark.asyncio
+async def test_the_off_switch_makes_every_scan_behave_as_before(scanner, monkeypatch):
+    for value in ("false", "0", "off", "FALSE"):
+        monkeypatch.setenv(scan.SCAN_SETTING, value)
+        result = await scanner.run(photo(shade=len(scanner.store.runs) * 20 + 10))
+        assert result["candidates"] == [] and result["run"]["status"] == "NO_MATCH"
+        assert result["run"]["provider_evidence"]["errors"] == []
+        assert result["storage_catalogue_notice"] is None
+    assert scanner.store.profile_checks == 0 and scanner.pictures == []
+    assert not any("r2_first_catalogue" in sql for sql in scanner.store.sql), "no storage read at all"
+    # Browsing's own switch is untouched by this one.
+    assert service.enabled() is True
+    monkeypatch.setenv(scan.SCAN_SETTING, "true")
+    assert scan.storage_reference_available("MAGIC_THE_GATHERING") is True
+
+
+def test_storage_scans_cover_magic_yugioh_and_lorcana_only():
+    assert scan.SCAN_SYSTEMS == {"MAGIC_THE_GATHERING", "YUGIOH", "DISNEY_LORCANA"}
+    # Riftbound's only source is deferred pending Riot's permission: no
+    # storage catalogue exists for it, so a scan never consults one.
+    assert scan.storage_reference_available("RIFTBOUND") is False
+    assert scan.storage_reference_available("POKEMON_TCG") is False
+
+
+@pytest.mark.asyncio
+async def test_feedback_refuses_a_search_correction_until_the_card_has_its_profile_row(monkeypatch):
+    """The real endpoint: CORRECTED_BY_SEARCH needs a profile row (422 without)."""
+    run_id, card = uuid4(), uuid4()
+    profiled, written = set(), []
+
+    class Feedback:
+        def transaction(self):
+            @asynccontextmanager
+            async def block():
+                yield
+            return block()
+
+        async def fetchrow(self, sql, *args):
+            if "from tcg.recognition_runs" in sql:
+                return {"id": run_id, "owner_id": OWNER, "status": "NEEDS_REVIEW", "top_catalogue_id": None}
+            assert "insert into tcg.recognition_feedback" in sql
+            written.append(args)
+            return {"id": uuid4(), "outcome": args[2], "selected_catalogue_id": args[3]}
+
+        async def fetchval(self, sql, *args):
+            if "join tcg.catalogue_product_profiles pr on pr.catalogue_id=p.id" in sql:
+                return args[0] in profiled
+            assert "from tcg.recognition_feedback" in sql
+            return None
+
+    @asynccontextmanager
+    async def user_connection(pool, user_id, request_id, **options):
+        yield Feedback()
+
+    async def owner(connection):
+        return {"id": OWNER, "role": "OWNER"}
+
+    async def run_payload(connection, run_id):
+        return {"run": {"id": run_id}}
+
+    monkeypatch.setattr(recognition, "user_connection", user_connection)
+    monkeypatch.setattr(recognition, "_owner", owner)
+    monkeypatch.setattr(recognition, "_run_payload", run_payload)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=object())),
+                              state=SimpleNamespace(request_id="feedback"))
+    payload = recognition.RecognitionFeedbackRequest(outcome="CORRECTED_BY_SEARCH", selected_catalogue_id=card)
+    # Migration absent: the catalogue select added the card but no profile.
+    with pytest.raises(HTTPException) as refused:
+        await recognition.record_recognition_feedback(run_id, payload, request, USER)
+    assert refused.value.status_code == 422 and "recognised catalogue card" in refused.value.detail
+    assert written == []
+    # Migration present: the select wrote the NEEDS_REVIEW profile; it is recorded.
+    profiled.add(card)
+    result = await recognition.record_recognition_feedback(run_id, payload, request, USER)
+    assert result["recorded_feedback"]["outcome"] == "CORRECTED_BY_SEARCH" and len(written) == 1
+    assert result["recorded_learning_example"]["reason"] == "PENDING_DROP_RATE_VERIFICATION"

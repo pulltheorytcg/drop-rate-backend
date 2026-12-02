@@ -35,8 +35,11 @@ from .recognition_engine import (
 from .recognition_pipeline import complete_visual_evidence
 from .recognition_games import MANUAL_ENTRY_GAMES
 from .recognition_r2_reference import (
+    NOT_AVAILABLE_REASON as STORAGE_NOT_AVAILABLE_REASON,
     attach_catalogue_links,
     attach_reference_visual_evidence,
+    not_available_notice as storage_not_available_notice,
+    profiles_writable as storage_profiles_writable,
     r2_reference_candidates,
     storage_reference_available,
 )
@@ -267,6 +270,15 @@ def _needs_choice(candidates: list[dict[str, Any]]) -> dict[str, Any]:
     return {"needs_choice": [], "choices": {}}
 
 
+def _storage_catalogue_notice(evidence: Any) -> str | None:
+    """Plain reason shown when storage-catalogue suggestions were held back."""
+    errors = evidence.get("errors") if isinstance(evidence, dict) else None
+    for error in errors if isinstance(errors, list) else []:
+        if isinstance(error, dict) and error.get("reason") == STORAGE_NOT_AVAILABLE_REASON:
+            return str(error.get("message") or "")
+    return None
+
+
 async def _add_shared_candidate_prices(connection, candidates):
     """Attach exact canonical display guides without pricing a physical copy.
 
@@ -481,6 +493,7 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
         "engine_version": ENGINE_VERSION,
         "auto_applied": False,
         **_needs_choice(payload_candidates),
+        "storage_catalogue_notice": _storage_catalogue_notice(evidence),
     }
 
 
@@ -1533,6 +1546,14 @@ async def recognize_card(
                 user.user_id,
                 request.state.request_id,
             ) as connection:
+                if not await storage_profiles_writable(connection):
+                    # Migration 20261201190000 is not applied: confirming a
+                    # storage printing could not write its game profile, so
+                    # saving the scan would be refused. Offer nothing from
+                    # the storage catalogue (exactly as before WP-S) and say
+                    # why; search and hand entry work as they always did.
+                    storage_errors.append(storage_not_available_notice())
+                    return [], set()
                 printings = await r2_reference_candidates(
                     connection,
                     system_code=system_code,
