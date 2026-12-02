@@ -10,6 +10,9 @@ Proves, on a real database:
 * one label per parcel under concurrent taps (Shopify asked to buy once);
 * a timeout leaves UNKNOWN, a retry does not buy again, and the purchase is
   resolved by reading Shopify (or by the founder), never by buying;
+* "Not bought" reads Shopify first and adopts a label Shopify has; a row stuck
+  as RESERVED after a restart is resolved by reading Shopify;
+* a cancelled fulfilment whose label is not voided is not a void;
 * wrong owner, wrong "who posts", missing address, service not set up,
   refunded line, eBay order, daily label cap and daily spend cap are refused;
 * a shared parcel is refused, or split first when splitting is switched on;
@@ -337,6 +340,7 @@ async def main():  # noqa: C901, PLR0915 - one linear journey
             "TCG_SHOPIFY_LABEL_SPECIAL_DELIVERY_SERVICE_CODE": "special_delivery_1pm",
             "TCG_SHOPIFY_LABEL_DAILY_MAX_LABELS": "500",
             "TCG_SHOPIFY_LABEL_DAILY_MAX_SPEND_MINOR": "500000",
+            "TCG_SHOPIFY_LABEL_DOCUMENT_HOSTS": "labels.example.test",
             **extra,
         })
 
@@ -471,6 +475,13 @@ async def main():  # noqa: C901, PLR0915 - one linear journey
         # Shopify still shows the label live: refused, nothing reversed.
         await expect_http(labels.void_label(pool, admin, "req-void", row["id"], void, client=shopify), 409)
         assert tuple(await db.fetchrow(entries, row["id"])) == (-345, 1)
+        # The fulfilment is cancelled but the label itself is not voided: still paid for, so refused,
+        # nothing reversed and no new label can be bought.
+        fulfilment.update(displayStatus="CANCELED", status="CANCELLED")
+        await expect_http(labels.void_label(pool, admin, "req-void", row["id"], void, client=shopify), 409)
+        assert tuple(await db.fetchrow(entries, row["id"])) == (-345, 1)
+        assert await db.fetchval("select status from tcg.shipping_label_purchases where id=$1", row["id"]) == "PURCHASED"
+        assert (await get(user_a, item_a))["state"] == "PRINT" and len(shopify.purchases) == 1
         fulfilment["displayStatus"] = "LABEL_VOIDED"
         voided = await labels.void_label(pool, admin, "req-void", row["id"], void, client=shopify)
         assert voided == {"state": "VOIDED", "reversed_minor": 345, "confirmed_by": "SHOPIFY"}
@@ -537,11 +548,58 @@ async def main():  # noqa: C901, PLR0915 - one linear journey
                                      lost_reference)
         assert lost_row["status"] == "UNKNOWN"
         resolve = labels.ResolveRequest(outcome="NOT_BOUGHT", reason="Checked Shopify admin: no label on the order")
-        await expect_http(labels.resolve_unknown(pool, user_a, "req-resolve", lost_row["id"], resolve), 403)
-        assert (await labels.resolve_unknown(pool, admin, "req-resolve", lost_row["id"], resolve))["state"] == "FAILED"
+        await expect_http(labels.resolve_unknown(pool, user_a, "req-resolve", lost_row["id"], resolve,
+                                                 client=shopify), 403)
+        # Shopify is read first and shows no label: only then is it closed as not bought.
+        assert (await labels.resolve_unknown(pool, admin, "req-resolve", lost_row["id"], resolve,
+                                             client=shopify))["state"] == "FAILED"
         assert (await status(user_a, lost))["can_get"] is True
         assert (await get(user_a, lost))["state"] == "PRINT"
         assert len(shopify.purchases) == bought + 2
+
+        # "Not bought" on a purchase Shopify did make: the label is adopted and Get label stays locked.
+        (found,), found_reference = await sale([seller_a])
+        shopify.mode, bought = "timeout", len(shopify.purchases)
+        await get(user_a, found)
+        shopify.mode = "ok"
+        found_row = await db.fetchrow("select id,status from tcg.shipping_label_purchases where shopify_order_id=$1",
+                                      found_reference)
+        assert found_row["status"] == "UNKNOWN"
+        found_line = await db.fetchval(
+            "select shopify_line_item_id from tcg.shopify_order_item_links where order_item_id=$1", found)
+        shopify.fulfilments[f"gid://shopify/Order/{found_reference}"] = [{
+            "id": "gid://shopify/Fulfillment/3", "createdAt": "2999-01-01T00:00:00Z", "status": "SUCCESS",
+            "displayStatus": "LABEL_PURCHASED", "shippingLabel": {"id": "gid://shopify/ShippingLabel/778"},
+            "trackingInfo": [{"company": "Royal Mail", "number": "GH123456789GB", "url": None}],
+            "fulfillmentLineItems": {"nodes": [{"lineItem": {"id": f"gid://shopify/LineItem/{found_line}"}}]}}]
+        adopted = await labels.resolve_unknown(pool, admin, "req-resolve", found_row["id"], resolve, client=shopify)
+        assert adopted == {"state": "PURCHASED", "adopted_from_shopify": True}
+        assert (await status(user_a, found))["can_get"] is False
+        assert (await get(user_a, found))["state"] == "PRINT"
+        assert len(shopify.purchases) == bought + 1, "Not bought must never lead to a second paid label"
+
+        # A row stuck as RESERVED after a restart (Shopify asked, answer never recorded):
+        # resolved by reading Shopify, never by buying again.
+        (stuck,), stuck_reference = await sale([seller_a])
+        stuck_order = await db.fetchval("select order_id from tcg.order_items where id=$1", stuck)
+        stuck_fo = shopify.orders[f"gid://shopify/Order/{stuck_reference}"]["fulfillmentOrders"]["nodes"][0]["id"]
+        await api_a.execute(
+            f"insert into tcg.shipping_label_purchases({columns},reserved_at) values($1,$2,'SELF',$3,1,$4,$5,"
+            "'ROYAL_MAIL_TRACKED','royal_mail','tracked_48',500,$6,now()-interval '10 minutes')",
+            stuck_order, seller_a, [stuck], stuck_reference, stuck_fo, user_a)
+        bought = len(shopify.purchases)
+        view = await get(user_a, stuck)
+        assert view["state"] == "PROBLEM" and view["reason"]["code"] == "UNCLEAR" and view["can_get"] is False
+        assert len(shopify.purchases) == bought
+        stuck_line = await db.fetchval(
+            "select shopify_line_item_id from tcg.shopify_order_item_links where order_item_id=$1", stuck)
+        shopify.fulfilments[f"gid://shopify/Order/{stuck_reference}"] = [{
+            "id": "gid://shopify/Fulfillment/4", "createdAt": "2999-01-01T00:00:00Z", "status": "SUCCESS",
+            "displayStatus": "LABEL_PURCHASED", "shippingLabel": {"id": "gid://shopify/ShippingLabel/779"},
+            "trackingInfo": [{"company": "Royal Mail", "number": "JK123456789GB", "url": None}],
+            "fulfillmentLineItems": {"nodes": [{"lineItem": {"id": f"gid://shopify/LineItem/{stuck_line}"}}]}}]
+        assert (await status(user_a, stuck))["state"] == "PRINT"
+        assert len(shopify.purchases) == bought
 
         # --- Shopify refuses the service: FAILED, nothing else bought, founder told --
         (no_rate,), no_rate_reference = await sale([seller_a])
