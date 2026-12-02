@@ -27,7 +27,9 @@ photos and about 90 seconds (fewer photos are read, and the answer says so);
 one run at a time (production runs one process); never in CI; reads the
 database in a read-only snapshot and never writes to recognition tables or
 changes settings. Each run writes two audit rows (started, finished) to
-``tcg.audit_events``; the started row is written before any paid call.
+``tcg.marketplace_audit_events`` against the founder owner running it (the app
+role may not write ``tcg.audit_events``); the started row is written before
+any paid call.
 """
 from __future__ import annotations
 
@@ -50,6 +52,7 @@ from .auth import AuthenticatedUser, require_user
 from .comic_listing_preparation import _photo_preview_url
 from .db import user_connection
 from .language import clean_language
+from .ownership import current_owner
 from .quick_sell import SELLER_CONFIRMATION_OUTCOMES
 from .recognition_games import SYSTEM_BY_GAME
 from .recognition_vision import IMAGE_DETAILS, REASONING_EFFORTS
@@ -90,6 +93,10 @@ MODEL_NAME = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$"
 AUDIT_ENTITY = "RECOGNITION_BENCHMARK"
 AUDIT_STARTED = "RECOGNITION_VISION_BENCHMARK_STARTED"
 AUDIT_FINISHED = "RECOGNITION_VISION_BENCHMARK_FINISHED"
+AUDIT_NOTES = {
+    AUDIT_STARTED: "Scan-vision benchmark started by a platform admin (paid AI calls follow).",
+    AUDIT_FINISHED: "Scan-vision benchmark finished; nothing was saved to scans or settings.",
+}
 
 _RUN_LOCK = asyncio.Lock()
 _now = time.monotonic
@@ -142,9 +149,13 @@ order by scanned_at desc,run_id
 limit $3
 """
 
+# tcg_api may not insert into tcg.audit_events (only triggers and tcg_auditor
+# do), so the run is recorded in the app's own audit table, against the founder
+# owner running it. Needs migration 20261202220000 (entity RECOGNITION_BENCHMARK).
 AUDIT_SQL = """
-insert into tcg.audit_events(actor,request_id,action,entity_type,entity_id,old_values,new_values)
-values ($1,$2,$3,$4,$5,null,$6::jsonb)
+insert into tcg.marketplace_audit_events(
+  owner_id,actor_user_id,action,entity_type,entity_id,old_values,new_values,notes
+) values ($1,$2,$3,$4,$5,null,$6::jsonb,$7)
 """
 
 
@@ -178,8 +189,10 @@ async def _audit(request: Request, user: AuthenticatedUser, action: str, benchma
                  values: dict[str, Any]) -> None:
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         await require_platform_admin(connection)
-        await connection.execute(AUDIT_SQL, str(user.user_id), str(request.state.request_id), action,
-                                 AUDIT_ENTITY, benchmark_id, json.dumps(jsonable_encoder(values)))
+        owner = await current_owner(connection)
+        new_values = {**jsonable_encoder(values), "request_id": str(request.state.request_id)}
+        await connection.execute(AUDIT_SQL, owner["id"], user.user_id, action, AUDIT_ENTITY, benchmark_id,
+                                 json.dumps(new_values), AUDIT_NOTES[action])
 
 
 def provider_http_client() -> Any | None:

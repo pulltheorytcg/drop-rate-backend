@@ -29,6 +29,8 @@ from test_recognition_vision_transport import observation_payload
 
 BASE = "/api/v1/recognition/benchmark"
 CONFIRM = {"confirm": "RUN_VISION_BENCHMARK"}
+FOUNDER_OWNER = uuid4()
+ADMIN_USER = uuid4()
 
 
 def jpeg_bytes() -> bytes:
@@ -53,16 +55,22 @@ class FakeConnection:
 
     async def fetch(self, sql, *args):
         self.world.statements.append(("fetch", sql, args))
+        if "from tcg.owner_memberships" in sql:  # ownership.current_owner for the audit row
+            return [{"id": FOUNDER_OWNER, "display_name": "Founder", "owner_type": "FOUNDER", "founder_slot": 1,
+                     "commission_bps": 0, "role": "PLATFORM_ADMIN"}]
         assert "tcg.recognition_feedback" in sql
         return self.world.rows[: args[2]]
 
     async def execute(self, sql, *args):
         self.world.statements.append(("execute", sql, args))
-        if "tcg.audit_events" in sql:
+        # tcg_api may not write tcg.audit_events; the app's own audit table.
+        assert "tcg.audit_events" not in sql.replace("marketplace_audit_events", "")
+        if "insert into tcg.marketplace_audit_events(" in sql:
             if self.world.fail_audit:
                 raise RuntimeError("audit table unavailable")
-            self.world.audits.append({"action": args[2], "entity_type": args[3], "entity_id": args[4],
-                                      "values": json.loads(args[5])})
+            self.world.audits.append({"owner_id": args[0], "actor_user_id": args[1], "action": args[2],
+                                      "entity_type": args[3], "entity_id": args[4],
+                                      "values": json.loads(args[5]), "notes": args[6]})
         return "INSERT 0 1"
 
 
@@ -122,7 +130,7 @@ class World:
     def app(self) -> FastAPI:
         app = FastAPI()
         app.state.db_pool = object()
-        app.dependency_overrides[require_user] = lambda: SimpleNamespace(user_id=uuid4())
+        app.dependency_overrides[require_user] = lambda: SimpleNamespace(user_id=ADMIN_USER)
 
         @app.middleware("http")
         async def request_id(request, call_next):
@@ -221,7 +229,7 @@ async def test_run_never_writes_to_recognition_tables_and_reads_in_a_read_only_s
         response = await client.post(f"{BASE}/run", json={**CONFIRM, "limit": 3})
     assert response.status_code == 200
     writes = [sql for kind, sql, _ in world.statements if kind == "execute"]
-    assert writes and all("insert into tcg.audit_events" in sql for sql in writes)
+    assert writes and all("insert into tcg.marketplace_audit_events(" in sql for sql in writes)
     for _, sql, _ in world.statements:
         lowered = " ".join(sql.lower().split())
         assert not any(verb in lowered for verb in ("insert into tcg.recognition", "update tcg.", "delete from"))
@@ -248,6 +256,10 @@ async def test_audit_rows_bracket_the_run_and_the_started_row_comes_before_any_p
     assert started["action"] == "RECOGNITION_VISION_BENCHMARK_STARTED"
     assert finished["action"] == "RECOGNITION_VISION_BENCHMARK_FINISHED"
     assert started["entity_id"] == finished["entity_id"]
+    for row in (started, finished):
+        assert row["owner_id"] == FOUNDER_OWNER and row["entity_type"] == "RECOGNITION_BENCHMARK"
+        assert row["actor_user_id"] == ADMIN_USER and row["notes"]
+        assert row["values"]["request_id"]
     assert finished["values"]["profile"] == "auto-detail" and finished["values"]["photos_read"] == 3
     assert finished["values"]["summary"]["all_correct_rate"] is not None
     assert finished["values"]["tokens"]["total_tokens"] == 3600

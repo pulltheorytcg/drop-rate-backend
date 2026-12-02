@@ -82,8 +82,12 @@ tokens, the settings and the model(s) actually used, `matches_live_settings`, an
   `run_ids` to finish the set. A photo already being read finishes (the provider
   timeout is 45 s), so a run can take up to about 2 minutes 15 seconds.
 - Reads the database in a read-only snapshot; never writes to recognition
-  tables, inventory or settings. Two audit rows in `tcg.audit_events`
-  (`entity_type = RECOGNITION_BENCHMARK`): `..._STARTED` before any paid call
+  tables, inventory or settings. Two audit rows in `tcg.marketplace_audit_events`
+  against the founder owner running it (the app role may not write
+  `tcg.audit_events`; needs migration
+  `20261202220000_marketplace_audit_recognition_benchmark.sql`, until then every
+  run is refused before any paid call) (`entity_type = RECOGNITION_BENCHMARK`):
+  `..._STARTED` before any paid call
   (if it cannot be written nothing runs) and `..._FINISHED` with profile, photo
   count, accuracy, timing and tokens.
 - The answer contains ids, card identity and readings only: no photo, no photo
