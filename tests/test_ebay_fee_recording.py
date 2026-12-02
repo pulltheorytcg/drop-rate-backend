@@ -195,8 +195,7 @@ def test_sale_rows_say_where_it_sold_and_what_came_off():
     owner = (static / "owner-portal.js").read_text(encoding="utf-8")
     founder = (static / "founder-finance.js").read_text(encoding="utf-8")
     for text in ("Sold on ${saleChannelName(item.source)}", "postage paid by buyer", '"eBay fee"',
-                 "eBay fee not confirmed yet", "Payment fee ${formatMoney(paymentFee)}",
-                 "Sale + postage − fees − commission"):
+                 "eBay fee not confirmed yet", "Payment fee ${formatMoney(paymentFee)}"):
         assert text in owner, text
     for text in ("Sold on ${channel}", '"eBay fee"', "Payment fee ${formatFinanceMoney(",
                  "Commission ${formatFinanceMoney(", "shipping paid by buyer"):

@@ -1535,7 +1535,6 @@ function renderSales(items) {
     const notes = {
       3: postagePaid ? [`+ ${formatMoney(postagePaid)} postage paid by buyer`] : [],
       5: saleFeeNotes(item),
-      6: ["Sale + postage − fees − commission"],
     };
     values.forEach((value, index) => {
       const cell = document.createElement("td");
