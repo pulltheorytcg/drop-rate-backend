@@ -219,7 +219,7 @@ class BenchmarkOverrides(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     image_detail: Literal[IMAGE_DETAILS] | None = None  # type: ignore[valid-type]
-    max_output_tokens: int | None = Field(default=None, ge=200, le=6000)
+    max_output_tokens: int | None = Field(default=None, ge=800, le=16_000)  # the range the live setting accepts
     # "unset" leaves the effort out of the request (the model's own level).
     reasoning_effort: Literal[(*REASONING_EFFORTS, "unset")] | None = None  # type: ignore[valid-type]
     model: str | None = Field(default=None, pattern=MODEL_NAME)
@@ -263,7 +263,7 @@ async def benchmark_profiles() -> dict:
         "profiles": [{"name": name, "settings": settings_set, "changes": PROFILE_DESCRIPTIONS.get(name, "")}
                      for name, settings_set in PROFILES.items()],
         "custom": "Name 'custom' starts from 'today'; anything in 'overrides' replaces that setting on any profile.",
-        "overrides": {"image_detail": list(IMAGE_DETAILS), "max_output_tokens": "200-6000",
+        "overrides": {"image_detail": list(IMAGE_DETAILS), "max_output_tokens": "800-16000",
                       "reasoning_effort": [*REASONING_EFFORTS, "unset"], "model": "provider model name",
                       "fast_model": "optional quicker first-pass model"},
         "live_settings": _live_settings(settings),
