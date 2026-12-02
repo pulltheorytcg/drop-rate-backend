@@ -4,6 +4,18 @@ Magic, Yu-Gi-Oh! and Lorcana card lists are not in PostgreSQL. They are approved
 files in private storage, loaded into a small in-memory index per game
 (`r2_first_catalogue.Snapshot`). This note says how a scan uses them.
 
+Scans consult only Magic, Yu-Gi-Oh! and Lorcana
+(`recognition_r2_reference.SCAN_SYSTEMS`). Riftbound is left out: its only
+source is deferred pending Riot's permission, so there is no Riftbound list.
+
+## Settings
+
+- `TCG_STORAGE_CATALOGUE_SCAN_ENABLED` (default `true`): scans consult the
+  storage-file catalogue. `false` makes every scan behave as before plan 23
+  WP-S. Independent of browsing.
+- `TCG_R2_FIRST_CATALOGUE_ENABLED` must also be `true` (it already is for
+  catalogue browsing); without it there is no storage catalogue at all.
+
 ## One game list
 
 `backend/app/recognition_games.py` holds the only list (`SYSTEM_BY_GAME`).
@@ -63,6 +75,20 @@ the game's `system_code`. That row is what lets later scans and scan
 corrections see the card. It records the game, never an approval.
 
 A seller's profile insert needs migration
-`20261201190000_plan23_storage_reference_profile.sql`. Until it is applied the
-insert is refused by the database, logged (`R2_FIRST_PROFILE_NOT_PERMITTED`) and
-skipped; the card is still added as before.
+`20261201190000_plan23_storage_reference_profile.sql`. Without the profile row
+the scan-correction record (`CORRECTED_BY_SEARCH` feedback) is refused, so the
+save would fail. Therefore each scan first checks whether that insert rule
+exists (`profiles_writable`: one `pg_policies` read, cached 5 minutes, any error
+counts as "not yet"). Until it exists the scan offers no storage suggestion and
+returns `storage_catalogue_notice` ("not available yet"), which the scanner
+shows; the card is added by search or hand entry exactly as before. Once the
+migration is applied, suggestions appear within 5 minutes without a redeploy.
+
+## Review and value
+
+"Review only" means the seller reviews: a storage suggestion is never an exact
+match and is never preselected. Under £50 the seller's confirmation is enough to
+list, except when the scan carries a printing-ambiguity flag
+(`STORAGE_REFERENCE_AMBIGUOUS_PRINTING` is one) and seller listing checks are on.
+Cards from these games show no collection value: Cardmarket guides are shown on
+catalogue browse pages only.
