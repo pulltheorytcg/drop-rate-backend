@@ -52,10 +52,11 @@ def game_key(game: object) -> str:
 # Shopper-facing game names: short for titles, full for descriptions.
 _GAME_LABELS: Final[dict[str, tuple[str, str]]] = {
     POKEMON: ("Pokémon TCG", "Pokémon Trading Card Game"),
-    ONE_PIECE: ("One Piece Card Game", "One Piece Card Game"),
-    DBS_MASTERS: ("Dragon Ball Super Card Game", "Dragon Ball Super Card Game"),
+    # (short name for the 70-character SEO title, full name for descriptions)
+    ONE_PIECE: ("One Piece TCG", "One Piece Card Game"),
+    DBS_MASTERS: ("Dragon Ball Super TCG", "Dragon Ball Super Card Game"),
     DBS_FUSION_WORLD: (
-        "Dragon Ball Super Card Game Fusion World",
+        "DBS Fusion World",
         "Dragon Ball Super Card Game Fusion World",
     ),
 }

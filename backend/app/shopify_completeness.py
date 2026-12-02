@@ -30,10 +30,11 @@ SEALED_COLLECTION = "Sealed"
 COMIC_COLLECTION = "Comics"
 MANGA_COLLECTION = "Manga"
 SEALED_PRODUCT_TYPE = "Sealed TCG Product"
-# Google Shopping titles can be 150 characters; the Google & YouTube channel
-# sends the SEO title. Shopify's admin only counts 70 for the page title, so
-# the first live update is a one-product canary (docs/SHOPIFY_GOOGLE_SEO_TEXT.md).
-SEO_TITLE_MAX = 150
+# Shopify uses the SEO title as the page <title>; search results show about
+# 70 characters and Shopify's admin counts 70. Publishing reads the title back
+# and requires an exact match, so the title is kept within 70 and the fuller
+# wording (game, series, rarity, condition) goes in the SEO description.
+SEO_TITLE_MAX = 70
 # Shopify Help Center: the meta description field takes up to 320 characters.
 SEO_DESCRIPTION_MAX = 320
 PRODUCT_TITLE_MAX = 255
@@ -281,49 +282,97 @@ def _card_facts(item: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
-def _fit_title(variants: list[list[str]], limit: int) -> str:
-    """First variant that fits; segments are dropped, never cut mid-word."""
+def _trim_words(value: str, limit: int) -> str:
+    """Cut at a word boundary (only when one required part is itself too long)."""
 
-    for segments in variants:
-        title = " | ".join(segment for segment in segments if segment)
-        if len(title) <= limit:
-            return title
-    return _trim(" | ".join(segment for segment in variants[-1] if segment), limit)
+    text = " ".join(value.split())
+    if len(text) <= limit:
+        return text
+    room = max(1, limit - 1)
+    cut = text[:room]
+    if " " in cut and text[room:room + 1] != " ":
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,.;:-|") + "…"
+
+
+def _fit_title(slots: list[tuple[int, str, str]], limit: int) -> str:
+    """Fit a title from ``(priority, separator, text)`` slots in display order.
+
+    Priority 0 is required. Optional slots are added in priority order (1 is
+    most useful) only while the whole title still fits; a part that does not
+    fit is dropped whole, never cut mid-word.
+    """
+
+    present = [index for index, (_, _, text) in enumerate(slots) if text]
+
+    def render(chosen: set[int]) -> str:
+        out = ""
+        for index in sorted(chosen):
+            _, separator, text = slots[index]
+            out = f"{out}{separator}{text}" if out else text
+        return out
+
+    chosen = {index for index in present if slots[index][0] == 0}
+    required = render(chosen)
+    if len(required) > limit:
+        return _trim_words(required, limit)
+    for index in sorted(
+        (index for index in present if slots[index][0] > 0),
+        key=lambda index: slots[index][0],
+    ):
+        if len(render(chosen | {index})) <= limit:
+            chosen.add(index)
+    return render(chosen)
 
 
 def _words(*values: str) -> str:
     return " ".join(value for value in values if value)
 
 
-def seo_title(item: Mapping[str, Any]) -> str:
-    """Google Shopping title (the Google channel sends the SEO title).
+SEP = " | "
 
-    Most-searched facts first; Google already shows the shop name, so it is
-    not repeated. Optional parts are dropped whole when the title is long.
+
+def seo_title(item: Mapping[str, Any]) -> str:
+    """Page title and (if the Google channel uses it) Google Shopping title.
+
+    Within ``SEO_TITLE_MAX``: card name and number always; then game, grade
+    (slabs), language, set, series, rarity and raw condition, each added only
+    if it still fits. Google already shows the shop name, so it is not
+    repeated. Fuller wording is in ``seo_description``.
     """
 
     language = _language(item)
     if _is_comic(item):
-        return _fit_title([[
-            _known(item.get("name")), _known(item.get("variant")),
-            language, _seo_condition(item),
-        ]], SEO_TITLE_MAX)
+        return _fit_title([
+            (0, "", _known(item.get("name"))),
+            (1, SEP, _known(item.get("variant"))),
+            (2, SEP, language),
+            (3, SEP, _seo_condition(item)),
+        ], SEO_TITLE_MAX)
     facts = _card_facts(item)
     if _is_sealed_product(item):
         sealed = "Sealed" if _text(item.get("seal_status")).upper() == "SEALED" else ""
-        full = [
-            facts["name"], _not_in(facts["set"], facts["name"]),
-            _not_in(facts["game_short"], facts["name"]), language, sealed,
-        ]
-        return _fit_title([full, [full[0], full[2], full[3], full[4]]], SEO_TITLE_MAX)
-    head = lambda *extra: _words(facts["name"], facts["number"], *extra)  # noqa: E731
-    tail = [facts["language"], facts["condition"]]
+        return _fit_title([
+            (0, "", facts["name"]),
+            (4, SEP, _not_in(facts["set"], facts["name"])),
+            (5, SEP, facts["series"]),
+            (1, SEP, _not_in(facts["game_short"], facts["name"])),
+            (2, SEP, language),
+            (3, SEP, sealed),
+        ], SEO_TITLE_MAX)
+    graded = bool(_known(item.get("grading_company")) and _known(item.get("grade")))
+    name, number = facts["name"], facts["number"]
+    if number and len(_words(name, number)) > SEO_TITLE_MAX:
+        # Only a very long name is ever cut, at a word, so the number stays.
+        name = _trim_words(name, max(1, SEO_TITLE_MAX - len(number) - 1))
     return _fit_title([
-        [head(facts["rarity"], facts["finish"]), facts["set"], facts["game_short"], *tail],
-        [head(facts["rarity"]), facts["set"], facts["game_short"], *tail],
-        [head(), facts["set"], facts["game_short"], *tail],
-        [head(), facts["set"], *tail],
-        [head(), *tail],
+        (0, "", _words(name, number)),
+        (6, " ", facts["rarity"]),
+        (4, SEP, facts["set"]),
+        (5, SEP, facts["series"]),
+        (1, SEP, _not_in(facts["game_short"], facts["name"])),
+        (3, SEP, language),
+        (2 if graded else 7, SEP, facts["condition"]),
     ], SEO_TITLE_MAX)
 
 

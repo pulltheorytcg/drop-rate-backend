@@ -52,10 +52,12 @@ def _card(**overrides):
 
 def test_pokemon_english_title_and_description() -> None:
     item = _card()
+    # 62 characters: rarity (+11) and condition (+12) would pass 70, so they
+    # are dropped whole and stay in the description.
     assert seo_title(item) == (
-        "Tyranitar ex 211/197 Ultra Rare Holofoil | Obsidian Flames | "
-        "Pokémon TCG | English | Near Mint"
+        "Tyranitar ex 211/197 | Obsidian Flames | Pokémon TCG | English"
     )
+    assert len(seo_title(item)) <= 70
     assert seo_description(item) == (
         "Tyranitar ex 211/197 is an Ultra Rare Holofoil card from the Obsidian "
         "Flames set in the Scarlet & Violet series of the Pokémon Trading Card "
@@ -69,8 +71,7 @@ def test_pokemon_japanese_set_maps_to_series() -> None:
     item = _card(name="Eiscue ex", set_name="Ruler of the Black Flame",
                  card_number="020/108", rarity="Double Rare", language="Japanese")
     assert seo_title(item) == (
-        "Eiscue ex 020/108 Double Rare Holofoil | Ruler of the Black Flame | "
-        "Pokémon TCG | Japanese | Near Mint"
+        "Eiscue ex 020/108 | Ruler of the Black Flame | Pokémon TCG | Japanese"
     )
     assert "in the Scarlet & Violet series of the Pokémon Trading Card Game" in seo_description(item)
 
@@ -79,8 +80,7 @@ def test_one_piece_japanese_rarity_code_and_booster_code() -> None:
     item = _card(game="One Piece", name="Aramaki", set_name="Wings of the Captain",
                  card_number="OP06-043", variant="Foil", rarity="SR", language="Japanese")
     assert seo_title(item) == (
-        "Aramaki OP06-043 SR Foil | Wings of the Captain | One Piece Card Game | "
-        "Japanese | Near Mint"
+        "Aramaki OP06-043 SR | Wings of the Captain | One Piece TCG | Japanese"
     )
     description = seo_description(item)
     assert description.startswith(
@@ -94,21 +94,26 @@ def test_dragon_ball_masters_and_fusion_world() -> None:
     masters = _card(game="Dragon Ball Super", name="Dark King Mechikabura, Power Restored",
                     set_name="Supreme Rivalry", card_number="BT13-142",
                     variant="Normal", rarity="Super Rare")
+    # Long name: game kept, set/series/language dropped whole (in the description).
     assert seo_title(masters) == (
-        "Dark King Mechikabura, Power Restored BT13-142 Super Rare | Supreme Rivalry | "
-        "Dragon Ball Super Card Game | English | Near Mint"
+        "Dark King Mechikabura, Power Restored BT13-142 | Dragon Ball Super TCG"
     )
     assert "in the Masters series of the Dragon Ball Super Card Game" in seo_description(masters)
     fusion = _card(game="Dragon Ball Super Fusion World", set_name="Wish For Shenron",
                    name="Son Goku", card_number="FB07-001")
     assert "in the Fusion World series" in seo_description(fusion)
-    assert "Dragon Ball Super Card Game Fusion World" in seo_title(fusion)
+    assert seo_title(fusion) == (
+        "Son Goku FB07-001 | Wish For Shenron | DBS Fusion World | English"
+    )
+    assert "Dragon Ball Super Card Game Fusion World" in seo_description(fusion)
 
 
 def test_psa_graded_card_states_grade_not_raw_condition() -> None:
     item = _card(name="Charizard V", set_name="Darkness Ablaze", card_number="019/189",
                  condition=None, grading_company="PSA", grade="10")
-    assert seo_title(item).endswith("| Pokémon TCG | English | PSA 10")
+    assert seo_title(item) == (
+        "Charizard V 019/189 | Darkness Ablaze | Pokémon TCG | English | PSA 10"
+    )
     description = seo_description(item)
     assert "English language, graded PSA 10." in description
     assert "Sword & Shield series" in description
@@ -121,9 +126,9 @@ def test_sealed_product_is_sensible() -> None:
                  variant="Normal", rarity="", language="Japanese",
                  condition=None, seal_status="SEALED")
     assert seo_title(item) == (
-        "One Piece Tin Pack Set Vol. 2 -Portgas.D.Ace- | Tin Pack Set Vol.2 [TS-02] | "
-        "One Piece Card Game | Japanese | Sealed"
+        "One Piece Tin Pack Set Vol. 2 -Portgas.D.Ace- | One Piece TCG | Sealed"
     )
+    assert "Japanese language." in seo_description(item)
     description = seo_description(item)
     assert description.startswith(
         "One Piece Tin Pack Set Vol. 2 -Portgas.D.Ace- is a sealed One Piece Card Game product"
@@ -166,7 +171,7 @@ def test_normal_finish_is_not_shown() -> None:
 def test_unknown_set_and_unmapped_game_never_invent_series() -> None:
     item = _card(game="Naruto Kayou", set_name=None, rarity="SSR")
     assert "series" not in seo_description(item)
-    assert "| Naruto Kayou |" in seo_title(item)
+    assert seo_title(item) == "Tyranitar ex 211/197 SSR | Naruto Kayou | English | Near Mint"
     unmapped = _card(set_name="Some Future Set")
     assert "series" not in seo_description(unmapped)
     assert "from the Some Future Set set of the Pokémon Trading Card Game" in seo_description(unmapped)
@@ -183,12 +188,62 @@ def test_number_already_in_name_is_not_repeated() -> None:
 # --- Length limits --------------------------------------------------------
 
 def test_long_titles_drop_whole_parts_before_cutting_words() -> None:
-    item = _card(name="A" * 40 + " Very Long Card Name", set_name="An Extremely Long Set Name " * 2,
+    item = _card(name="A" * 30 + " Very Long Card Name", set_name="An Extremely Long Set Name " * 2,
                  game="Dragon Ball Super Fusion World")
     title = seo_title(item)
     assert len(title) <= SEO_TITLE_MAX
     assert "…" not in title
-    assert title.endswith("| English | Near Mint")
+    assert title == "A" * 30 + " Very Long Card Name 211/197 | English"
+
+
+def test_very_long_name_is_cut_at_a_word_and_keeps_the_number() -> None:
+    item = _card(name="Pikachu with Grey Felt Hat Van Gogh Museum Promo Special Illustration",
+                 card_number="085")
+    title = seo_title(item)
+    assert len(title) <= SEO_TITLE_MAX
+    assert title == "Pikachu with Grey Felt Hat Van Gogh Museum Promo Special… 085"
+
+
+def test_series_is_added_when_it_fits() -> None:
+    item = _card(name="Mew ex", card_number="151", set_name="Darkness Ablaze", rarity="")
+    assert seo_title(item) == (
+        "Mew ex 151 | Darkness Ablaze | Sword & Shield | Pokémon TCG | English"
+    )
+
+
+def test_unknown_series_title_keeps_set_and_game() -> None:
+    item = _card(set_name="Some Future Set")
+    assert seo_title(item) == "Tyranitar ex 211/197 | Some Future Set | Pokémon TCG | English"
+
+
+def test_japanese_one_piece_keeps_language_game_and_number() -> None:
+    item = _card(game="One Piece", name="Monkey.D.Luffy", card_number="OP05-119",
+                 set_name="Awakening of the New Era", rarity="SEC", variant="Foil",
+                 language="Japanese")
+    title = seo_title(item)
+    assert len(title) <= SEO_TITLE_MAX
+    assert "Japanese" in title and "One Piece TCG" in title and "OP05-119" in title
+    assert "Secret Rare (SEC)" in seo_description(item)
+
+
+def test_graded_slab_keeps_grade_before_set() -> None:
+    item = _card(name="Umbreon VMAX Alternate Art Secret", set_name="Evolving Skies",
+                 card_number="215/203", condition=None, grading_company="PSA", grade="10")
+    title = seo_title(item)
+    assert len(title) <= SEO_TITLE_MAX
+    assert title.endswith("| PSA 10")
+    assert "graded PSA 10" in seo_description(item)
+
+
+def test_sealed_long_name_drops_parts_whole() -> None:
+    item = _card(product_type="SEALED", name="Scarlet & Violet Prismatic Evolutions Elite Trainer Box",
+                 set_name="Prismatic Evolutions", card_number=None, rarity="", variant="Normal",
+                 condition=None, seal_status="SEALED",
+                 catalogue_id="0123456789abcdef0123456789abcdef")
+    title = seo_title(item)
+    assert len(title) <= SEO_TITLE_MAX
+    assert "…" not in title
+    assert title.startswith("Scarlet & Violet Prismatic Evolutions Elite Trainer Box |")
 
 
 def test_extreme_lengths_stay_within_limits() -> None:
@@ -206,7 +261,7 @@ def test_description_drops_boilerplate_before_facts() -> None:
 
 
 def test_limits_match_shopify_and_google() -> None:
-    assert SEO_TITLE_MAX == 150  # Google Shopping title length
+    assert SEO_TITLE_MAX == 70  # page title shown in search; Shopify admin counts 70
     assert SEO_DESCRIPTION_MAX == 320  # Shopify meta description field
 
 
@@ -259,6 +314,7 @@ def test_unmapped_sets_return_no_series(game, language, set_name) -> None:
 
 def test_game_labels_and_rarity_codes() -> None:
     assert game_short_name("Pokemon") == "Pokémon TCG"
+    assert game_short_name("One Piece") == "One Piece TCG"
     assert game_full_name("Pokemon") == "Pokémon Trading Card Game"
     assert game_full_name("One Piece") == "One Piece Card Game"
     assert game_short_name("Lorcana") == "Lorcana"
@@ -403,7 +459,16 @@ def _shop(n=3):
     return rows, products
 
 
+class FakeSleep:
+    def __init__(self):
+        self.waits: list[float] = []
+
+    async def __call__(self, seconds):
+        self.waits.append(seconds)
+
+
 def _run(products, client, **kwargs):
+    kwargs.setdefault("sleep", FakeSleep())
     return asyncio.run(resync_seo_text(products, client=client, **kwargs))
 
 
@@ -416,7 +481,7 @@ def test_dry_run_counts_changes_and_writes_nothing() -> None:
     assert client.updates == []
     example = report["results"][0]
     assert example["before"]["title"] == OLD_SEO["title"]
-    assert example["after"]["title"].startswith("Tyranitar ex 000/197 Ultra Rare Holofoil |")
+    assert example["after"]["title"] == "Tyranitar ex 000/197 | Obsidian Flames | Pokémon TCG | English"
 
 
 def test_apply_sends_seo_only_and_running_twice_changes_nothing() -> None:
@@ -502,7 +567,7 @@ def test_missing_remote_seo_is_treated_as_empty_and_filled() -> None:
 
 def test_shopify_shortening_the_title_stops_the_run() -> None:
     rows, products = _shop(3)
-    client = FakeShopify(products, truncate_title_to=70)
+    client = FakeShopify(products, truncate_title_to=40)
     report = _run(group_products(rows), client, apply=True)
     assert report["stopped"] == "READ_BACK_MISMATCH"
     assert report["counts"] == {"MISMATCH": 1}
@@ -526,15 +591,120 @@ def test_any_other_field_changing_counts_as_mismatch() -> None:
 def test_provider_errors_are_reported_and_three_in_a_row_stop() -> None:
     rows, products = _shop(5)
     client = FakeShopify(products, fail_reads=1)
-    report = _run(group_products(rows), client, apply=True)
+    report = _run(group_products(rows), client, apply=True, max_retries=0)
     assert report["counts"] == {"ERROR": 1, "UPDATED": 4}
     assert report["results"][0]["retryable"] is True
     rows, products = _shop(5)
     client = FakeShopify(products, fail_reads=5)
-    report = _run(group_products(rows), client, apply=True)
+    report = _run(group_products(rows), client, apply=True, max_retries=0)
     assert report["stopped"] == "SHOPIFY_ERRORS_IN_A_ROW"
     assert report["counts"] == {"ERROR": 3}
     assert client.updates == []
+
+
+class ThrottledShopify(FakeShopify):
+    """Answers the first N calls with an error (429 throttle by default), then works."""
+
+    def __init__(self, products, *, throttles, status_code=429, retryable=True):
+        super().__init__(products)
+        self.throttles = throttles
+        self.status_code = status_code
+        self.retryable = retryable
+        self.calls = 0
+
+    def _maybe_throttle(self):
+        self.calls += 1
+        if self.throttles:
+            self.throttles -= 1
+            raise ShopifyApiError("Shopify Admin API rejected the request",
+                                  status_code=self.status_code, retryable=self.retryable)
+
+    async def get_product_snapshot(self, product_id):
+        self._maybe_throttle()
+        return await super().get_product_snapshot(product_id)
+
+    async def update_product(self, *, product_id, product):
+        self._maybe_throttle()
+        return await super().update_product(product_id=product_id, product=product)
+
+
+def test_pause_between_products_is_configurable() -> None:
+    rows, products = _shop(3)
+    sleep = FakeSleep()
+    _run(group_products(rows), FakeShopify(products), apply=False, pause_seconds=1.5, sleep=sleep)
+    assert sleep.waits == [1.5, 1.5]  # between products, not before the first
+    sleep = FakeSleep()
+    _run(group_products(rows), FakeShopify(products), apply=False, pause_seconds=0, sleep=sleep)
+    assert sleep.waits == []
+    for bad in (-1, 61):
+        with pytest.raises(ValueError):
+            _run(group_products(rows), FakeShopify(products), apply=False, pause_seconds=bad)
+    with pytest.raises(ValueError):
+        _run(group_products(rows), FakeShopify(products), apply=False, max_retries=9)
+
+
+def test_throttle_is_retried_with_backoff_and_the_run_completes() -> None:
+    rows, products = _shop(2)
+    client = ThrottledShopify(products, throttles=2)
+    sleep = FakeSleep()
+    report = _run(group_products(rows), client, apply=True, pause_seconds=0, sleep=sleep)
+    assert report["counts"] == {"UPDATED": 2}
+    assert report["stopped"] is None
+    assert sleep.waits == [5.0, 10.0]  # growing waits for 429
+    assert len(client.updates) == 2  # one SEO write per product
+
+
+def test_server_errors_use_shorter_backoff() -> None:
+    rows, products = _shop(1)
+    client = ThrottledShopify(products, throttles=1, status_code=503)
+    sleep = FakeSleep()
+    report = _run(group_products(rows), client, apply=True, pause_seconds=0, sleep=sleep)
+    assert report["counts"] == {"UPDATED": 1}
+    assert sleep.waits == [2.0]
+
+
+def test_retries_are_bounded_and_repeated_throttles_still_stop_the_run() -> None:
+    rows, products = _shop(5)
+    client = ThrottledShopify(products, throttles=10_000)
+    sleep = FakeSleep()
+    report = _run(group_products(rows), client, apply=True, pause_seconds=0,
+                  max_retries=2, sleep=sleep)
+    assert report["stopped"] == "SHOPIFY_ERRORS_IN_A_ROW"
+    assert report["counts"] == {"ERROR": 3}
+    assert report["results"][0]["status_code"] == 429
+    assert client.calls == 9  # 3 products x (1 try + 2 retries)
+    assert sleep.waits == [5.0, 10.0] * 3
+    assert client.updates == []
+
+
+def test_backoff_is_capped() -> None:
+    rows, products = _shop(1)
+    client = ThrottledShopify(products, throttles=5)
+    sleep = FakeSleep()
+    report = _run(group_products(rows), client, apply=True, pause_seconds=0,
+                  max_retries=5, sleep=sleep)
+    assert report["counts"] == {"UPDATED": 1}
+    assert sleep.waits == [5.0, 10.0, 20.0, 30.0, 30.0]
+
+
+def test_non_retryable_errors_are_not_retried() -> None:
+    rows, products = _shop(1)
+    client = ThrottledShopify(products, throttles=1, status_code=400, retryable=False)
+    sleep = FakeSleep()
+    report = _run(group_products(rows), client, apply=True, pause_seconds=0, sleep=sleep)
+    assert report["counts"] == {"ERROR": 1}
+    assert sleep.waits == []
+    assert client.calls == 1
+
+
+def test_read_back_mismatch_is_never_retried() -> None:
+    rows, products = _shop(2)
+    client = FakeShopify(products, truncate_title_to=20)
+    sleep = FakeSleep()
+    report = _run(group_products(rows), client, apply=True, pause_seconds=0, sleep=sleep)
+    assert report["stopped"] == "READ_BACK_MISMATCH"
+    assert len(client.updates) == 1
+    assert sleep.waits == []
 
 
 def test_invalid_item_json_fails_loudly() -> None:
