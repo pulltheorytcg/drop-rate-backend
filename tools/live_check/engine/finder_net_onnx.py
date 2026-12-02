@@ -18,7 +18,7 @@ import numpy as np
 from engine import finder
 
 CLASSES = ("card_front", "card_back", "slab")
-IN_W, IN_H, STRIDE, QUAD_UNIT = 256, 448, 16, 64.0
+IN_W, IN_H, STRIDE, QUAD_UNIT = 224, 384, 16, 64.0
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 SCORE_MIN = 0.30        # below this a peak is not a card

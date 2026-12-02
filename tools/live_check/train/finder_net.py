@@ -1,13 +1,14 @@
 """The trained card finder's network (plan 21b section 6.2): a small centre-and-corners detector.
 
-Licences: this file is Drop Rate's own code. The backbone is torchvision's MobileNetV3-Large
+Licences: this file is Drop Rate's own code. The backbone is torchvision's MobileNetV3-Small
 (BSD-3-Clause code; ImageNet weights published by torchvision under the same BSD-3-Clause licence).
 No Ultralytics / YOLO code or weights are used (AGPL).
 
 How it works (the CenterNet idea, written out here in a few lines):
   * input: an RGB frame resized to IN_W x IN_H (portrait, 9:16), ImageNet mean/std;
-  * features at 1/16 scale (the backbone's stride-16 block plus its stride-32 end, upsampled);
-  * heads on that 16 x 28 grid:
+  * features at 1/16 scale: the backbone's stride-16 block plus its stride-32 end, upsampled
+    (MobileNetV3-Small, chosen over -Large because this laptop trains it about 4x faster);
+  * heads on that 14 x 24 grid:
       heat  (3 channels, sigmoid): how likely a card_front / card_back / slab centre is in each cell;
       quad  (8 channels): the four corners (TL, TR, BR, BL) as offsets from the cell centre, in
             units of QUAD_UNIT input pixels.
@@ -22,7 +23,7 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-IN_W, IN_H = 256, 448
+IN_W, IN_H = 224, 384
 STRIDE = 16
 GRID_W, GRID_H = IN_W // STRIDE, IN_H // STRIDE
 CLASSES = ("card_front", "card_back", "slab")
@@ -34,18 +35,18 @@ STD = (0.229, 0.224, 0.225)
 class FinderNet(nn.Module):
     def __init__(self, pretrained: bool = True):
         super().__init__()
-        from torchvision.models import mobilenet_v3_large, MobileNet_V3_Large_Weights
+        from torchvision.models import mobilenet_v3_small, MobileNet_V3_Small_Weights
 
-        net = mobilenet_v3_large(weights=MobileNet_V3_Large_Weights.IMAGENET1K_V1 if pretrained else None)
+        net = mobilenet_v3_small(weights=MobileNet_V3_Small_Weights.IMAGENET1K_V1 if pretrained else None)
         feats = net.features
-        self.to16 = feats[:13]        # ... stride 16, 112 channels
-        self.to32 = feats[13:]        # ... stride 32, 960 channels
-        self.reduce32 = nn.Sequential(nn.Conv2d(960, 128, 1, bias=False), nn.BatchNorm2d(128), nn.ReLU(inplace=True))
+        self.to16 = feats[:9]         # ... stride 16, 48 channels
+        self.to32 = feats[9:]         # ... stride 32, 576 channels
+        self.reduce32 = nn.Sequential(nn.Conv2d(576, 96, 1, bias=False), nn.BatchNorm2d(96), nn.ReLU(inplace=True))
         self.mix = nn.Sequential(
-            nn.Conv2d(112 + 128, 128, 3, padding=1, bias=False), nn.BatchNorm2d(128), nn.ReLU(inplace=True),
-            nn.Conv2d(128, 128, 3, padding=1, bias=False), nn.BatchNorm2d(128), nn.ReLU(inplace=True))
-        self.heat = nn.Conv2d(128, len(CLASSES), 1)
-        self.quad = nn.Conv2d(128, 8, 1)
+            nn.Conv2d(48 + 96, 96, 3, padding=1, bias=False), nn.BatchNorm2d(96), nn.ReLU(inplace=True),
+            nn.Conv2d(96, 96, 3, padding=1, bias=False), nn.BatchNorm2d(96), nn.ReLU(inplace=True))
+        self.heat = nn.Conv2d(96, len(CLASSES), 1)
+        self.quad = nn.Conv2d(96, 8, 1)
         nn.init.constant_(self.heat.bias, -2.2)     # start near "no card" (focal-loss prior)
 
     def forward(self, x: torch.Tensor):

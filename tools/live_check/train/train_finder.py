@@ -313,8 +313,12 @@ def train(args):
     args.out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     net.train()
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(1)              # the next batch is drawn while the network trains (OpenCV frees the GIL)
+    nxt = pool.submit(data.batch, args.batch, args.real_share)
     for step in range(1, args.steps + 1):
-        x, th, tq, tm = (torch.from_numpy(a) for a in data.batch(args.batch, args.real_share))
+        x, th, tq, tm = (torch.from_numpy(a) for a in nxt.result())
+        nxt = pool.submit(data.batch, args.batch, args.real_share)
         heat, quad = net(x)
         lh = focal_loss(heat, th)
         m = tm[:, None]
@@ -348,7 +352,7 @@ def export(net, out: Path, version: str):
         print(f"legacy export failed ({e}); trying the dynamo exporter")
         torch.onnx.export(net, (x,), str(path), input_names=["image"], output_names=["heat", "quad"], dynamo=True)
     meta = {"version": version, "in_w": IN_W, "in_h": IN_H, "stride": STRIDE, "quad_unit": QUAD_UNIT,
-            "classes": list(CLASSES), "backbone": "torchvision mobilenet_v3_large IMAGENET1K_V1 (BSD-3-Clause)",
+            "classes": list(CLASSES), "backbone": "torchvision mobilenet_v3_small IMAGENET1K_V1 (BSD-3-Clause)",
             "code": "Drop Rate tools/live_check/train/finder_net.py"}
     (out / "finder.json").write_text(json.dumps(meta, indent=1))
     return path
@@ -392,7 +396,7 @@ def main(argv=None) -> int:
     ap.add_argument("--cards", type=int, default=2500)
     ap.add_argument("--real-share", type=float, default=0.5)
     ap.add_argument("--quad-weight", type=float, default=1.0)
-    ap.add_argument("--threads", type=int, default=8)
+    ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--version", default="trained-1")
     ap.add_argument("--export-only", action="store_true")
     args = ap.parse_args(argv)

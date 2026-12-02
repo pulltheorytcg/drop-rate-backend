@@ -58,7 +58,7 @@ to Google Drive. Cloudflare is not used (removed from the stack on 1 Dec 2026). 
 | File | What it does |
 |---|---|
 | `corners.py` | hand-checked card corners on tuning frames only: sample, contact sheets, answers, snap, check; label format in its docstring (`labels/corners.jsonl` beside the footage) |
-| `finder_net.py` | the network: torchvision MobileNetV3-Large (BSD-3-Clause, ImageNet weights) + a small centre-and-corners head (Drop Rate's own code). No Ultralytics/YOLO (AGPL) |
+| `finder_net.py` | the network: torchvision MobileNetV3-Small (BSD-3-Clause, ImageNet weights) + a small centre-and-corners head (Drop Rate's own code). No Ultralytics/YOLO (AGPL) |
 | `train_finder.py` | trains on the hand-checked "train" frames plus made-up scenes, exports ONNX, checks the export against the original (corners within 2% of the diagonal) |
 | `gate_finder.py` | the 21b 6.2 gate on the hand-checked "gate" frames (never trained on), against the rule finder |
 
