@@ -119,7 +119,7 @@ RELEASE_LOOP_FIRST_DELAY_SECONDS = 600
 
 
 async def run_funds_release_loop(pool: Any, actor_user_id: str) -> None:
-    """Hourly: confirm fees/postage, release funds 7 days after delivery, then pay sellers.
+    """Hourly: record eBay fees, confirm fees/postage, release funds 7 days after delivery, then pay sellers.
 
     Each stage runs on its own so a failure in one (logged) never stops the
     others; everything is retried on the next run.
@@ -128,13 +128,15 @@ async def run_funds_release_loop(pool: Any, actor_user_id: str) -> None:
     import asyncio
 
     from .auto_payouts import run_auto_payouts
+    from .ebay_fees import run_ebay_fee_pass
     from .sale_reconciliation import reconcile_sales
 
     await asyncio.sleep(RELEASE_LOOP_FIRST_DELAY_SECONDS)
     actor = UUID(str(actor_user_id))
     while True:
-        for stage, job in (("SALE_RECONCILE", reconcile_sales), ("FUNDS_RELEASE", release_due_funds),
-                           ("AUTO_PAYOUT", run_auto_payouts)):
+        # EBAY_FEES is a no-op unless TCG_EBAY_FEE_RECORDING_ENABLED is on.
+        for stage, job in (("EBAY_FEES", run_ebay_fee_pass), ("SALE_RECONCILE", reconcile_sales),
+                           ("FUNDS_RELEASE", release_due_funds), ("AUTO_PAYOUT", run_auto_payouts)):
             try:
                 counts = await job(pool, actor)
                 if any(counts.values()):

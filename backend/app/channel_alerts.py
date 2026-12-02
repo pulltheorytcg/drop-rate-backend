@@ -1,0 +1,159 @@
+"""Founder alerts when a sale on one channel could not be mirrored on another.
+
+A card must never stay for sale on a second channel without anyone knowing.
+The webhook that failed is retried by the channel that sent it; this raises an
+Action Required item (category CHANNEL) for the founder as well, so a failure
+that retries cannot fix is seen by a person. When the retry does succeed the
+alert is closed again.
+
+Best effort and never raises: an alert must not mask or change the original
+failure. Runs as the configured system admin (the same actor the Shopify order
+webhooks and the funds release use).
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+from .action_required import resolve_action_required, upsert_action_required
+from .db import user_connection
+from .settings import get_settings
+
+log = logging.getLogger(__name__)
+
+EBAY_ORDER_CONFLICT = "EBAY_ORDER_CONFLICT"
+EBAY_SALE_SHOPIFY_NOT_UPDATED = "EBAY_SALE_SHOPIFY_NOT_UPDATED"
+EBAY_ORDER_NOT_RECORDED = "EBAY_ORDER_NOT_RECORDED"
+SHOPIFY_SALE_EBAY_NOT_UPDATED = "SHOPIFY_SALE_EBAY_NOT_UPDATED"
+# eBay fee pass (ebay_fees.py).
+EBAY_FEE_NOT_RECORDED = "EBAY_FEE_NOT_RECORDED"
+EBAY_FEE_CHANGED_AFTER_RELEASE = "EBAY_FEE_CHANGED_AFTER_RELEASE"
+EBAY_FEE_REVERSED_IN_FULL = "EBAY_FEE_REVERSED_IN_FULL"
+EBAY_FEE_PARTIAL_REFUND = "EBAY_FEE_PARTIAL_REFUND"
+EBAY_REFUND_NOT_RECORDED = "EBAY_REFUND_NOT_RECORDED"
+
+_ALERTS: dict[str, tuple[str, str, str, str]] = {
+    EBAY_ORDER_CONFLICT: (
+        "CRITICAL",
+        "eBay order {reference}: the card was already sold or held elsewhere",
+        "A buyer paid on eBay for a card that Drop Rate had already sold or reserved on another channel. "
+        "No sale was recorded for the eBay order.",
+        "Open the order on eBay: cancel and refund it, or send another copy if one exists.",
+    ),
+    EBAY_SALE_SHOPIFY_NOT_UPDATED: (
+        "HIGH",
+        "eBay order {reference}: Shopify stock could not be updated",
+        "The eBay sale is recorded and the card is marked sold, but Shopify could not be set to zero. "
+        "The card may still show for sale on Shopify until eBay sends the notification again.",
+        "Check the product in Shopify admin and set its stock to zero if it is still for sale.",
+    ),
+    EBAY_ORDER_NOT_RECORDED: (
+        "HIGH",
+        "eBay order {reference} could not be recorded",
+        "Drop Rate could not record this eBay order (it may contain a listing Drop Rate does not manage).",
+        "Open the order on eBay and check which card sold.",
+    ),
+    SHOPIFY_SALE_EBAY_NOT_UPDATED: (
+        "HIGH",
+        "Shopify order {reference}: the eBay listing could not be updated",
+        "The Shopify order is recorded, but the matching eBay listing could not be ended or put back. "
+        "Until Shopify sends the update again the eBay listing may be wrong.",
+        "Check the listing on eBay: end it if the card is sold or held, relist it if the order was cancelled.",
+    ),
+    EBAY_FEE_NOT_RECORDED: (
+        "HIGH",
+        "eBay order {reference}: the eBay fee could not be recorded",
+        "The hourly fee check tried this order several times and stopped. Until a fee is confirmed the "
+        "seller's money for it is not released.",
+        "Open the order on eBay. Enter the fee with the manual eBay fee route, or record the refund or "
+        "cancellation if there was one.",
+    ),
+    EBAY_FEE_CHANGED_AFTER_RELEASE: (
+        "HIGH",
+        "eBay order {reference}: eBay changed its fee after the money was released",
+        "eBay now shows a different fee for this order than Drop Rate recorded, and the seller's money for "
+        "it has already been released. Nothing was changed automatically.",
+        "Compare the fee on eBay with the recorded fee and decide whether to adjust the seller's balance.",
+    ),
+    EBAY_FEE_REVERSED_IN_FULL: (
+        "MEDIUM",
+        "eBay order {reference}: the eBay fee was given back to the card's owner in full",
+        "The sale was fully refunded or cancelled, so the recorded eBay fee was reversed. Drop Rate could not "
+        "see how much of the fee eBay kept (eBay usually keeps part of it).",
+        "Check the fee credit on eBay. If eBay kept part of the fee, decide whether to charge it to the owner.",
+    ),
+    EBAY_FEE_PARTIAL_REFUND: (
+        "MEDIUM",
+        "eBay order {reference}: part refund, eBay fee left unchanged",
+        "Part of this eBay sale was refunded. eBay gives back part of its fee on a part refund, but Drop Rate "
+        "does not guess how much; the recorded fee is unchanged.",
+        "Check the fee credit on eBay and adjust the card owner's balance if needed.",
+    ),
+    EBAY_REFUND_NOT_RECORDED: (
+        "CRITICAL",
+        "eBay order {reference}: refunded or cancelled on eBay but not in Drop Rate",
+        "eBay shows a refund or cancellation for this order, but Drop Rate still has it as a paid sale. "
+        "The seller's money for it could be released.",
+        "Record the refund in Drop Rate now.",
+    ),
+}
+
+
+def _dedupe_key(code: str, reference: str) -> str:
+    return f"{code.lower()}:{reference}"
+
+
+async def _admin_owner(connection: Any) -> UUID | None:
+    return await connection.fetchval(
+        """select owner_id from tcg.owner_memberships
+           where user_id=tcg.current_user_id() and active and role='PLATFORM_ADMIN'
+             and tcg.is_platform_admin()
+           order by created_at limit 1""")
+
+
+def _actor() -> UUID | None:
+    actor = getattr(get_settings(), "catalogue_maintenance_actor_user_id", None)
+    return UUID(str(actor)) if actor else None
+
+
+async def raise_channel_alert(pool: Any, code: str, reference: str, *, metadata: dict[str, Any] | None = None) -> bool:
+    """Open (or refresh) the alert. Returns True if it was written."""
+
+    try:
+        severity, title, detail, action = _ALERTS[code]
+        actor = _actor()
+        if actor is None or not reference:
+            log.error("CHANNEL_ALERT_NOT_RAISED code=%s reason=no_system_admin_or_reference", code)
+            return False
+        async with user_connection(pool, actor, f"channel-alert:{reference}") as connection:
+            owner_id = await _admin_owner(connection)
+            if owner_id is None:
+                log.error("CHANNEL_ALERT_NOT_RAISED code=%s reason=actor_not_admin", code)
+                return False
+            await upsert_action_required(
+                connection, owner_id=owner_id, category="CHANNEL", code=code, entity_type="ORDER",
+                entity_id=uuid5(NAMESPACE_URL, f"channel-order:{code}:{reference}"),
+                dedupe_key=_dedupe_key(code, reference), title=title.format(reference=reference),
+                detail=detail, recommended_action=action, severity=severity,
+                metadata={"order_reference": reference, **(metadata or {})})
+        return True
+    except Exception as exc:  # noqa: BLE001 - alerting must never mask the original failure
+        log.error("CHANNEL_ALERT_FAILED code=%s type=%s", code, type(exc).__name__)
+        return False
+
+
+async def clear_channel_alert(pool: Any, code: str, reference: str) -> None:
+    """Close the alert once the same update has gone through. Never raises."""
+
+    try:
+        actor = _actor()
+        if actor is None or not reference:
+            return
+        async with user_connection(pool, actor, f"channel-alert:{reference}") as connection:
+            owner_id = await _admin_owner(connection)
+            if owner_id is not None:
+                await resolve_action_required(connection, owner_id=owner_id,
+                                              dedupe_key=_dedupe_key(code, reference), actor_user_id=actor)
+    except Exception as exc:  # noqa: BLE001
+        log.error("CHANNEL_ALERT_CLEAR_FAILED code=%s type=%s", code, type(exc).__name__)

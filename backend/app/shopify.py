@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from .access_control import require_platform_admin, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
+from .channel_alerts import SHOPIFY_SALE_EBAY_NOT_UPDATED, clear_channel_alert, raise_channel_alert
 from .ebay_sales import sync_ebay_after_shopify_result
 from .ebay_sell_client import EbaySellApiError
 from .ownership import current_owner as _owner
@@ -550,6 +551,11 @@ async def shopify_webhook(
                 """,
                 event["id"],
             )
+        # Shopify retries this webhook and the retry repeats the same
+        # idempotent eBay step; the founder is told as well.
+        await raise_channel_alert(
+            request.app.state.db_pool, SHOPIFY_SALE_EBAY_NOT_UPDATED, _resource_id(payload) or webhook_id,
+            metadata={"topic": topic, "action": str(result.get("action") or "")})
         return JSONResponse(
             status_code=502,
             content={
@@ -558,6 +564,9 @@ async def shopify_webhook(
                 "error_code": "CROSS_CHANNEL_EBAY_ERROR",
             },
         )
+    if duplicate:
+        await clear_channel_alert(
+            request.app.state.db_pool, SHOPIFY_SALE_EBAY_NOT_UPDATED, _resource_id(payload) or webhook_id)
 
     async with request.app.state.db_pool.acquire() as connection:
         await connection.execute(

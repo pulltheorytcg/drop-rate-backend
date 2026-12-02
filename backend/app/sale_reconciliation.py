@@ -13,6 +13,13 @@ be paid.
   the seller's postage cost is confirmed as £0 (no ledger row); the shipping
   money the buyer paid already belongs to the platform.
 
+eBay sales (review of PR #1204, finding E): the same postage rule applies -
+Drop Rate buys the eBay label (the founder uploads it; PR #1206) and
+nothing is deducted from the seller - so a seller's eBay line has its postage
+confirmed as nil here too. Its fee is confirmed by ``ebay_fees.py`` from
+eBay's order record, never by the Shopify fee import. The 7-day release still
+waits for both, and for delivery, and never touches refunded or cancelled orders.
+
 Sellers only (founder sales keep their manual routes). Runs as the configured
 system admin; idempotent.
 """
@@ -33,14 +40,17 @@ log = logging.getLogger(__name__)
 POSTAGE_SOURCE = "DROP_RATE_PAYS_POSTAGE"
 
 UNCONFIRMED_SQL = """
-select oi.id as order_item_id, oi.order_id, oi.owner_id,
+select oi.id as order_item_id, oi.order_id, oi.owner_id, o.source,
        rec.fees_reconciled_at is not null as fees_done,
        rec.shipping_cost_reconciled_at is not null as postage_done
 from tcg.order_items oi
-join tcg.orders o on o.id=oi.order_id and o.source='SHOPIFY'
+join tcg.orders o on o.id=oi.order_id and o.source in ('SHOPIFY','EBAY')
 join tcg.owners w on w.id=oi.owner_id and w.owner_type='CONSIGNOR'
 left join tcg.order_item_reconciliations rec on rec.order_item_id=oi.id
-where (rec.order_item_id is null or rec.fees_reconciled_at is null or rec.shipping_cost_reconciled_at is null)
+where (rec.order_item_id is null or rec.shipping_cost_reconciled_at is null
+       -- eBay fees are confirmed by ebay_fees.py, not here: an eBay line is
+       -- only picked up while its postage is unconfirmed.
+       or (o.source='SHOPIFY' and rec.fees_reconciled_at is null))
   and o.placed_at > now() - interval '120 days'
 order by o.placed_at, oi.id
 limit $1
@@ -79,7 +89,7 @@ async def reconcile_sales(pool: Any, actor_user_id: UUID, request_id: str | None
             async with user_connection(pool, actor_user_id, request_id) as connection:
                 await require_platform_admin(connection)
                 counts["postage_confirmed"] += await confirm_postage(connection, item)
-        if item["fees_done"]:
+        if item["fees_done"] or item["source"] != "SHOPIFY":
             continue
         try:
             result = await _reconcile_shopify_fees_once(

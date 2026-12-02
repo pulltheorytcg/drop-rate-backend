@@ -166,6 +166,9 @@ class Settings:
     ebay_per_order_fee_large_minor: int = 40
     ebay_per_order_fee_threshold_minor: int = 1000
     ebay_listing_fee_minor: int = 30
+    # Record eBay's own fee for each eBay sale in the ledger (ebay_fees.py).
+    # Off until the owner switches it on; the backfill routes work either way.
+    ebay_fee_recording_enabled: bool = False
     ebay_origin_postcode: str | None = None
     ebay_alert_email: str | None = None
     ebay_standard_shipping_minor: int = 499
@@ -330,6 +333,7 @@ class Settings:
                 "TCG_EBAY_PRICE_MARKUP_BPS", 0, minimum=0, maximum=10000
             ),
             ebay_fee_cover_enabled=_boolean("TCG_EBAY_FEE_COVER_ENABLED", True),
+            ebay_fee_recording_enabled=_boolean("TCG_EBAY_FEE_RECORDING_ENABLED", False),
             ebay_fee_variable_bps=_bounded_int(
                 "TCG_EBAY_FEE_VARIABLE_BPS", 1125, minimum=0, maximum=5000
             ),

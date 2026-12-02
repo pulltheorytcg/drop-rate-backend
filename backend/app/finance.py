@@ -1203,8 +1203,8 @@ async def _apply_shopify_fee_reconciliation(
     fees_complete: bool,
 ) -> tuple[int, int]:
     await connection.execute(
-        "select pg_advisory_xact_lock(hashtext($1::text))",
-        order_id,
+        "select pg_advisory_xact_lock(hashtext($1))",
+        str(order_id),  # asyncpg sends a text parameter; a UUID object is refused
     )
     current = await connection.fetchrow(
         """
@@ -1464,8 +1464,8 @@ async def reconcile_ebay_fees(
     ) as connection:
         owner = await _owner(connection)
         await connection.execute(
-            "select pg_advisory_xact_lock(hashtext($1::text))",
-            order_id,
+            "select pg_advisory_xact_lock(hashtext($1))",
+            str(order_id),  # asyncpg sends a text parameter; a UUID object is refused
         )
         rows = await connection.fetch(
             """
@@ -1590,8 +1590,8 @@ async def reconcile_shopify_postage(
         owner = await _owner(connection)
         target_owner_id = payload.owner_id if (payload.owner_id and "/finance/shopify/" in request.url.path) else owner["id"]
         await connection.execute(
-            "select pg_advisory_xact_lock(hashtext($1::text))",
-            order_id,
+            "select pg_advisory_xact_lock(hashtext($1))",
+            str(order_id),  # asyncpg sends a text parameter; a UUID object is refused
         )
         rows = await connection.fetch(
             """
