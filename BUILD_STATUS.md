@@ -1,3 +1,17 @@
+## 2 December 2026 — eBay reconnect keeps the chosen policies and never locks the setup screens (PR open, not live)
+
+- **Problem (29 Nov):** after eBay revoked the seller authorisation and the owner reconnected, the app forgot its postage policy, showed "action required", and the screens for choosing a policy refused to load. It was repaired with a direct database update.
+- **Cause:** the reconnect's first write blanked the three saved policy ids and the location. It then only picked a policy when the account had exactly one of that kind (the account has several, another tool made extras), so the status became `ACTION_REQUIRED`. The three setup routes used the same status check as publishing, so they could not open in that state.
+- **Change (`ebay_oauth.py`, `ebay_seller_connection.py`):**
+  - Reconnect chooses each policy and the location in this order: the saved one if eBay still lists it; else Drop Rate's own (by name; `drop-rate-london` for the location); else the only one; else none. It creates and changes nothing on eBay.
+  - The first write keeps the stored choices (row locked while read and rewritten). A saved choice is erased only when eBay answered and no longer lists it; that erase is its own audited row change with `last_error_code=SAVED_SELECTION_NOT_LISTED_BY_EBAY`. If eBay fails to answer, nothing is erased and the status is `ACTION_REQUIRED` until confirmed.
+  - `READY` is kept only when it was `READY` before, all four choices are unchanged, and eBay still confirms the order notification (read-only check). Otherwise the result is `CONNECTED` and "Complete setup" re-verifies, as before.
+  - `/options`, `/complete-setup` and `/configuration` may read the connection while it is `ACTION_REQUIRED` (`allow_action_required=True`). Publish, withdraw, reprice, reconciliation and order handling still need `CONNECTED`/`READY`; a test fails if any other module opts in.
+  - Reconnect writes now run in one transaction each, so the audit trail names the person and the reconnect attempt (it recorded `tcg_api` before).
+- **Not changed:** no flag, no migration, no eBay policy; `TCG_EBAY_PUBLISH_ENABLED` untouched. Postage read-back in `_sync_drop_rate_postage` kept and now tested.
+- **Tests:** `tests/test_ebay_oauth_reconnect.py` (44, in-memory fakes, no eBay call; 24 failed on `main` before the fix) and `tests/test_ebay_oauth_reconnect_postgres.py` (2, the real SQL against the real connection-table migration in disposable PostgreSQL; added to the CI eBay contract step).
+- **To verify after deploy:** nothing to run by hand. The next real reconnect should leave Founder HQ showing the same policies and no "action required".
+
 ## 2 December 2026 — Listing pictures under 500x500 enlarged for Google (PR open, not live)
 
 - **Problem:** Google rejects product images under 500x500 from 31 Jan 2027. 25 live Dragon Ball Super listings were smaller (Shopify readback): BT13 251x350, BT18 313x437, BT20/23/24 ~470x656 (CardTrader's own originals), six pre-release cards 260x364 (Bandai). No free source we use has them at 500px.
