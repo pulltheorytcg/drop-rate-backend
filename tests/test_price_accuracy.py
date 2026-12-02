@@ -5,6 +5,7 @@ used here are exactly what the report's SQL returns.
 """
 import json
 import random
+import shutil
 import subprocess
 from datetime import timedelta
 from pathlib import Path
@@ -555,12 +556,20 @@ def test_report_files_are_named_by_date_and_warn_before_a_public_commit(tmp_path
     assert not any("PRICE_ACCURACY_E" in rule for rule in rules)
 
 
+# Railway runs this suite before every deploy in a container without git, and
+# without the repository's .git folder. These tests need a real git, so they run
+# in CI and on laptops and are skipped there; the command itself fails closed
+# when git cannot answer (see test_a_git_that_cannot_answer_fails_closed).
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed here")
+
+
 def _git_repo(folder):
     subprocess.run(["git", "init", "-q", str(folder)], check=True)
     (folder / ".gitignore").write_text("ignored/\n", encoding="utf-8")
     return folder
 
 
+@needs_git
 def test_a_live_report_is_refused_inside_a_git_work_tree_unless_ignored(tmp_path):
     repo = _git_repo(tmp_path / "repo")
     report = pa.build_report(facts(), fixture.coverage(NOW), now=NOW)
@@ -581,6 +590,7 @@ def test_a_live_report_is_refused_inside_a_git_work_tree_unless_ignored(tmp_path
     write_report(fixture.fixture_report(), repo / "docs", "PRICE_ACCURACY_EXAMPLE")
 
 
+@needs_git
 def test_a_git_that_cannot_answer_fails_closed(tmp_path, monkeypatch):
     repo = _git_repo(tmp_path / "repo")
 
@@ -592,6 +602,7 @@ def test_a_git_that_cannot_answer_fails_closed(tmp_path, monkeypatch):
     check_out_path(tmp_path / "outside" / "x.md")           # outside a work tree git is not asked
 
 
+@needs_git
 def test_the_command_needs_an_output_folder_and_checks_it_before_reading(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("TCG_DATABASE_URL", "postgresql://never-used.invalid/db")
     monkeypatch.delenv("PRICE_ACCURACY_OUT_DIR", raising=False)
