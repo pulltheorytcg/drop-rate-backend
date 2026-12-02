@@ -60,7 +60,9 @@ what the owner gets.
   `PLATFORM_FEE` row per line (`ebay-fee-adjust:<order>:<line>:<n>`), the
   original row is never edited. After release: nothing written, founder alert
   `EBAY_FEE_CHANGED_AFTER_RELEASE`, re-reading stops. eBay shows a refund or
-  cancellation Drop Rate has not recorded: critical alert `EBAY_REFUND_NOT_RECORDED`.
+  cancellation: it is recorded (`ebay_refunds.py`, below); only if recording
+  fails is the critical alert `EBAY_REFUND_NOT_RECORDED` raised (recording
+  later closes it).
 - **Refunds** (`ebay_fees.reverse_fee_after_refund`): when an eBay line is
   fully refunded (refunds at least the card's sale price) or the order is
   cancelled, the recorded fee is given back once (`ebay-fee-reversal:<order
@@ -70,9 +72,57 @@ what the owner gets.
   A part refund changes nothing and alerts the founder with the amounts
   (`EBAY_FEE_PARTIAL_REFUND`). Called by `refunds.py` (same bucket as the
   refund row it records, its existing rule) and by the daily re-read (PENDING
-  before release, AVAILABLE after, the WP-C5 rule). `refunds.py` can only
-  refund the founder's own lines; there is no eBay refund import for sellers'
-  lines yet, which is why the re-read raises `EBAY_REFUND_NOT_RECORDED`.
+  before release, AVAILABLE after, the WP-C5 rule) through `ebay_refunds.py`.
+- **eBay refunds and cancellations** (`backend/app/ebay_refunds.py`): read
+  from getOrder (`orderPaymentStatus`, `cancelStatus.cancelState`,
+  `paymentSummary.refunds[]` with `refundStatus`, `lineItems[].refunds[]`;
+  the `sell.fulfillment` scope already held) and recorded for every card on
+  the order, whoever owns it, from the order notification, the hourly fee pass
+  and the daily re-read. Same conventions as `refunds.py` and the Shopify
+  refund webhook: `refund_events` + `REFUND` (`refund:<item>:<reference>`; the
+  commission trigger gives commission back), `SHIPPING_REFUND` for postage
+  (`ebay-shipping-refund:<item>:<reference>`), order status, fee reversal.
+  Before release the refund comes off PENDING (the line releases only what is
+  left); after release off AVAILABLE, with `SELLER_BALANCE_NEGATIVE` if the
+  owner then owes money. A cancelled card never posted goes to INSPECTION.
+  - Full refund or cancellation: every line in full (`ebay:<order>:full`).
+  - eBay names the line: that line, up to eBay's total for it
+    (`ebay:<order>:<line>:to:<total>`).
+  - One-card order: the order-level refund belongs to that card
+    (`ebay:<order>:order:to:<total>`).
+  - Several cards and no line detail, an unreadable amount, or a refund eBay
+    is still processing: nothing guessed; critical `EBAY_REFUND_NEEDS_REVIEW`,
+    written in the same transaction. While it (or `EBAY_REFUND_NOT_RECORDED`)
+    is open the order is not released and no owner on it is paid out
+    automatically. The founder puts the refund against a card with
+    `POST /api/v1/finance/ebay/refunds/record-for-card`; the alert closes by
+    itself once Drop Rate's refunds add up to eBay's.
+  - Every amount is eBay's running total minus what is already recorded for
+    the line (any route), so a replay or two passes at once write once.
+  - A `refunds.py` refund event above the card's sale price is postage
+    (that route takes card + postage in one amount) and counts against
+    postage, so eBay's later full refund does not refund postage again; and
+    `refunds.py` no longer lets postage already refunded as `SHIPPING_REFUND`
+    be refunded again.
+  - If Drop Rate has recorded more for the order than eBay shows (for example
+    the founder put a refund on card A and eBay later names card B), nothing
+    more is written and `EBAY_REFUND_NEEDS_REVIEW` opens.
+  - eBay documents `paymentSummary.refunds` (OrderRefund) as not including
+    line-item refunds, yet one refund can show in both. When the order and
+    line totals are both non-zero and differ, the lines eBay named are
+    recorded and the order is held for the founder (both totals in the
+    alert).
+  - Every line's release lock is taken before anything is decided, so a hold
+    that writes no rows still waits for a release already running.
+  - Refund watch (`watch_ebay_refunds`, in the hourly eBay stage): every eBay
+    order not fully refunded is read about once a day (one 24th per hour)
+    while a line is unreleased (orders under 180 days old) or was released in
+    the last 90 days, independent of the 30-day fee re-read. 90 days after
+    release (97 after delivery) covers eBay's Money Back Guarantee (30 days
+    after delivery, or the seller's return period if longer, up to 60) plus
+    return postage and an eBay case.
+  - eBay's fee is recorded on a part-refunded order too (eBay's figure as it
+    stands); the fee pass records the fee before the refund.
 - **Release:** a seller's eBay line has its postage confirmed automatically as
   nil, the same owner rule as Shopify (Drop Rate pays the label; nothing is
   deducted from the seller; `sale_reconciliation.py`). Once its fee is
@@ -114,6 +164,8 @@ closed completely while two marketplaces each take payment on their own.
   (real PostgreSQL, fake eBay and Shopify; `.github/workflows/ebay-channel.yml`)
 - `tests/ebay_fee_followups_postgres.py` (stuck orders, refunds, changed fees,
   automatic release; real PostgreSQL)
+- `tests/ebay_refunds_postgres.py` (eBay refunds for seller and founder lines,
+  release and payout hold; real PostgreSQL) and `tests/test_ebay_refunds.py`
 - `tests/test_ebay_fee_recording.py` (reading eBay's figure, defaults, worked examples)
 - `tests/test_ebay_channel_schema_drift.py` (the PostgreSQL tests' schema
   matches the production snapshot and the migrations)

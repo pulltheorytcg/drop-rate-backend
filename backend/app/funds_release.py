@@ -10,6 +10,10 @@ new rows per sold card, written in one transaction:
 * ``ADJUSTMENT  -X  PENDING``    source_key ``release:<order_item_id>:pending``
 * ``ADJUSTMENT  +X  AVAILABLE``  source_key ``release:<order_item_id>:available``
 
+An open ``EBAY_REFUND_NOT_RECORDED`` or ``EBAY_REFUND_NEEDS_REVIEW`` founder
+alert on the order holds the release (``ebay_refunds.py``): eBay shows a
+refund Drop Rate has not been able to put against the right card yet.
+
 X is everything still PENDING for that order item (sale, minus commission,
 minus refunds and their commission reversals), so a partly refunded card
 releases only what is left and a fully refunded card releases nothing. The
@@ -26,6 +30,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from .access_control import require_platform_admin
+from .channel_alerts import EBAY_REFUND_HOLD_CODES
 from .db import user_connection
 
 log = logging.getLogger(__name__)
@@ -49,8 +54,20 @@ where f.delivered_at is not null
   and not exists (
     select 1 from tcg.financial_ledger_entries le
     where le.source_key = 'release:' || oi.id::text || ':available')
+  -- eBay shows a refund on the order that is not (fully) recorded yet
+  -- (ebay_refunds.py): hold until the founder alert is closed.
+  and not exists (
+    select 1 from tcg.action_required_items a
+    where a.status='OPEN' and a.code = any($3::text[])
+      and a.metadata->>'order_id' = oi.order_id::text)
 order by f.delivered_at, oi.id
 limit $2
+"""
+
+
+HELD_SQL = """
+select exists(select 1 from tcg.action_required_items a
+              where a.status='OPEN' and a.code = any($1::text[]) and a.metadata->>'order_id' = $2)
 """
 
 
@@ -65,6 +82,11 @@ async def release_one(connection: Any, order_item_id: UUID, owner_id: UUID, orde
     pending_key, available_key = release_keys(order_item_id)
     if await connection.fetchval(
             "select exists(select 1 from tcg.financial_ledger_entries where source_key=$1)", available_key):
+        return 0
+    # Checked again under the lock: an eBay refund hold raised after the due
+    # list was read still stops this release.
+    if await connection.fetchval(HELD_SQL, list(EBAY_REFUND_HOLD_CODES), str(order_id)):
+        log.info("FUNDS_RELEASE_HELD order_item_id=%s reason=ebay_refund", order_item_id)
         return 0
     pending = int(await connection.fetchval(
         """select coalesce(sum(amount_minor),0)::bigint from tcg.financial_ledger_entries
@@ -95,7 +117,7 @@ async def release_due_funds(pool: Any, actor_user_id: UUID, request_id: str | No
     request_id = request_id or f"funds-release:{uuid4()}"
     async with user_connection(pool, actor_user_id, request_id) as connection:
         await require_platform_admin(connection)
-        due = await connection.fetch(DUE_SQL, RELEASE_AFTER_DAYS, limit)
+        due = await connection.fetch(DUE_SQL, RELEASE_AFTER_DAYS, limit, list(EBAY_REFUND_HOLD_CODES))
     counts = {"due": len(due), "released": 0, "released_minor": 0, "nothing_pending": 0, "failed": 0}
     for row in due:
         try:

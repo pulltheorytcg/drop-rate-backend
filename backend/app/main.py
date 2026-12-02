@@ -39,6 +39,7 @@ from .expanded_artwork_coverage import router as expanded_artwork_coverage_route
 from .ebay_privacy import router as ebay_privacy_router
 from .ebay_sales import router as ebay_sales_router
 from .ebay_fees import router as ebay_fees_router
+from .ebay_refunds import router as ebay_refunds_router
 from .ebay_oauth import router as ebay_oauth_router
 from .imports import router as imports_router
 from .import_enrichment import router as import_enrichment_router
@@ -85,6 +86,7 @@ from .ebay_sold_pricing import router as ebay_sold_pricing_router
 from .ebay_signed_in_research_api import router as ebay_research_router
 from .pricing_preview import router as pricing_preview_router
 from .recognition import router as recognition_router
+from .recognition_benchmark_api import router as recognition_benchmark_router
 from .recognition_vision import close_shared_vision_http_client
 from .recognition_images import close_reference_http_client
 from .catalogue_artwork import close_artwork_tasks
@@ -593,6 +595,7 @@ def create_app() -> FastAPI:
     app.include_router(ebay_privacy_router)
     app.include_router(ebay_sales_router)
     app.include_router(ebay_fees_router)
+    app.include_router(ebay_refunds_router)
     app.include_router(ebay_oauth_router)
     app.include_router(refunds_router)
     app.include_router(pricing_router, dependencies=[Depends(require_platform_admin_request)])
@@ -630,6 +633,7 @@ def create_app() -> FastAPI:
     app.include_router(inventory_sale_intent_router)
     app.include_router(identity_review_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(recognition_router)
+    app.include_router(recognition_benchmark_router)
     app.include_router(reference_library_router)
     app.include_router(catalogue_browser_router)
     app.include_router(catalogue_saved_router)

@@ -4,6 +4,7 @@ import asyncio
 import copy
 import hashlib
 import html
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -32,6 +33,8 @@ from .ebay_seller_connection import (
 from .ownership import current_owner as _owner
 from .settings import Settings, get_settings
 
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/ebay/oauth", tags=["ebay-oauth"])
 AUTHORIZE_URL = "https://auth.ebay.com/oauth2/authorize"
@@ -363,16 +366,25 @@ def _postage_matches(value: Any, want: Decimal) -> bool:
         return False
 
 
+POSTAGE_NOT_VERIFIED = "EBAY_POSTAGE_NOT_VERIFIED"
+
+
 async def _sync_drop_rate_postage(
     client: EbaySellClient,
     policy_id: str,
     policy: dict[str, Any],
     settings: Settings,
+    *,
+    verify_only: bool = False,
 ) -> dict[str, Any]:
     """Keep Drop Rate's own postage policy at the configured buyer-paid price.
 
     Only the policy Drop Rate created by name is ever changed. Every listing
     that uses it picks up the new postage price on eBay.
+
+    ``verify_only`` (used by a reconnect) never writes to eBay: a price that
+    differs raises ``EbaySellApiError`` instead of being corrected, so only
+    "Complete setup" ever changes the policy.
     """
 
     if str(policy.get("name") or "") != DROP_RATE_FULFILLMENT_POLICY_NAME:
@@ -386,6 +398,8 @@ async def _sync_drop_rate_postage(
         for value, currency, free in current
     ):
         return policy
+    if verify_only:
+        raise EbaySellApiError("Drop Rate eBay postage price differs from the configured price")
     body = {
         key: copy.deepcopy(value) for key, value in policy.items()
         if key not in {"fulfillmentPolicyId", "warnings"}
@@ -597,6 +611,32 @@ def _reconnect_choice(
     else:
         named = DROP_RATE_LOCATION_KEY if DROP_RATE_LOCATION_KEY in listed else None
     return named or _single_option(values, id_key)
+
+
+async def _postage_still_verified(client: EbaySellClient, policy_id: str, settings: Settings) -> bool:
+    """Read-only: the chosen fulfilment policy still charges Drop Rate's postage price.
+
+    Runs ``_sync_drop_rate_postage`` in verify-only mode on a fresh read of the
+    policy, so a policy Drop Rate does not own passes as it does in Complete
+    setup, and Drop Rate's own policy passes only at the configured price.
+    Anything eBay cannot confirm (read failure, wrong price, wrong
+    marketplace) is False: the connection then stays CONNECTED, which blocks
+    publishing until Complete setup runs again.
+    """
+
+    try:
+        policy = await client.get_fulfillment_policy(policy_id)
+        if not isinstance(policy, dict):
+            return False
+        if policy.get("marketplaceId") not in {None, settings.ebay_marketplace_id}:
+            return False
+        await _sync_drop_rate_postage(client, policy_id, policy, settings, verify_only=True)
+    except Exception as exc:  # noqa: BLE001 - any failure: save the connection, keep publishing blocked
+        # Caught broadly so an unexpected error type (network, parsing, a bug)
+        # can never fail the OAuth callback before the connection is saved.
+        log.warning("EBAY_POSTAGE_NOT_VERIFIED_ON_RECONNECT type=%s", type(exc).__name__)
+        return False
+    return True
 
 
 async def _order_notification_still_verified(
@@ -975,7 +1015,12 @@ async def ebay_oauth_callback(
             and all(chosen[column] == saved.get(column) for column in chosen)
             and await _order_notification_still_verified(seller, saved)
         ):
-            status = "READY"
+            # Complete setup checked the postage price; eBay may have changed it
+            # since. Read it back (no write) before READY is kept.
+            if await _postage_still_verified(seller, str(chosen["fulfillment_policy_id"]), settings):
+                status = "READY"
+            else:
+                last_error = POSTAGE_NOT_VERIFIED
     elif discovery_errors:
         status = "ACTION_REQUIRED"
         last_error = "SELLER_CONFIGURATION_DISCOVERY_INCOMPLETE"
@@ -998,7 +1043,13 @@ async def ebay_oauth_callback(
         unlisted_saved=frozenset(unlisted_saved),
     )
 
-    if ready_config:
+    if ready_config and last_error == POSTAGE_NOT_VERIFIED:
+        message = (
+            "Your seller account is connected and your saved choices are kept, but Drop Rate "
+            "could not confirm the postage price on its eBay postage policy. Publishing stays "
+            "off until you run Complete setup in Founder HQ."
+        )
+    elif ready_config:
         message = (
             "Your seller account is connected. Drop Rate is using your saved "
             "payment, fulfilment and return policies and inventory location, or "

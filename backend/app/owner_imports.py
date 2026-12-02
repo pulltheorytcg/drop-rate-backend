@@ -18,7 +18,9 @@ from .db import user_connection
 from .import_catalogue_search import CATALOGUE_SEARCH_SQL, search_tokens
 
 from .access_control import require_owner_portal_request
-from .owner_auto_imports import upload_collection, add_recognised, confirm_candidate, skip_candidate
+from .owner_auto_imports import (
+    upload_collection, add_recognised, cancel_import, confirm_candidate, skip_candidate, treat_as_new_copy,
+)
 from .imports import (
     get_import_batch,
     list_import_batches,
@@ -67,6 +69,7 @@ router.add_api_route("/preview", preview_import, methods=["POST"], status_code=2
 router.add_api_route("", list_import_batches, methods=["GET"])
 router.add_api_route("/{batch_id}", get_import_batch, methods=["GET"])
 router.add_api_route("/{batch_id}/commit", add_recognised, methods=["POST"])
+router.add_api_route("/{batch_id}/cancel", cancel_import, methods=["POST"])
 router.add_api_route(
     "/{batch_id}/candidates/{candidate_id}/resolve",
     confirm_candidate,
@@ -75,5 +78,10 @@ router.add_api_route(
 router.add_api_route(
     "/{batch_id}/candidates/{candidate_id}/skip",
     skip_candidate,
+    methods=["POST"],
+)
+router.add_api_route(
+    "/{batch_id}/candidates/{candidate_id}/new-copy",
+    treat_as_new_copy,
     methods=["POST"],
 )

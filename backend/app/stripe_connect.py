@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from .access_control import require_platform_admin
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
+from .finance import lock_owner_payout_balance
 from .payout_execution import execute_payout
 from .ownership import current_owner as _owner
 from .settings import Settings, get_settings
@@ -618,8 +619,11 @@ async def approve_payout_request(
             detail=f"Payout is {payout['status']} and cannot be approved",
         )
 
+    # tcg_api may not row-lock tcg.owners (SELECT only); the shared advisory
+    # lock serialises this with the owner's other payout requests/approvals.
+    await lock_owner_payout_balance(connection, payout["owner_id"])
     payee = await connection.fetchrow(
-        "select active from tcg.owners where id=$1 for update",
+        "select active from tcg.owners where id=$1",
         payout["owner_id"],
     )
     if payee is None:
@@ -689,13 +693,10 @@ async def approve_payout_request(
         payout_id,
         approver_user_id,
     )
+    # tcg_api may not insert into tcg.audit_events; the SECURITY DEFINER writer
+    # records the signed-in founder (tcg.current_user_id()) as the actor.
     await connection.execute(
-        """
-        insert into tcg.audit_events(
-            actor,request_id,action,entity_type,entity_id,old_values,new_values
-        ) values ($1,$2,'STRIPE_PAYOUT_APPROVED','PAYOUT_REQUEST',$3,$4::jsonb,$5::jsonb)
-        """,
-        str(approver_user_id),
+        "select tcg.record_stripe_payout_approved_audit($1,$2,$3::jsonb,$4::jsonb)",
         str(request_id),
         payout_id,
         json.dumps({"status": payout["status"], "version": payout["version"]}),
@@ -793,12 +794,7 @@ async def reject_stripe_payout(
                 reason,
             )
             await connection.execute(
-                """
-                insert into tcg.audit_events(
-                    actor,request_id,action,entity_type,entity_id,old_values,new_values
-                ) values ($1,$2,'STRIPE_PAYOUT_REJECTED','PAYOUT_REQUEST',$3,$4::jsonb,$5::jsonb)
-                """,
-                str(user.user_id),
+                "select tcg.record_stripe_payout_rejected_audit($1,$2,$3::jsonb,$4::jsonb)",
                 str(request.state.request_id),
                 payout_id,
                 json.dumps({"status": payout["status"], "version": payout["version"]}),

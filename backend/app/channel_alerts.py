@@ -32,6 +32,13 @@ EBAY_FEE_CHANGED_AFTER_RELEASE = "EBAY_FEE_CHANGED_AFTER_RELEASE"
 EBAY_FEE_REVERSED_IN_FULL = "EBAY_FEE_REVERSED_IN_FULL"
 EBAY_FEE_PARTIAL_REFUND = "EBAY_FEE_PARTIAL_REFUND"
 EBAY_REFUND_NOT_RECORDED = "EBAY_REFUND_NOT_RECORDED"
+# eBay refund import (ebay_refunds.py): a refund eBay shows that cannot be put
+# against a card automatically. While open, the order's money is not released
+# and the sellers on it are not paid out.
+EBAY_REFUND_NEEDS_REVIEW = "EBAY_REFUND_NEEDS_REVIEW"
+# Open alerts that hold an order's 7-day release (funds_release) and the
+# automatic payout of every owner with a card on the order (auto_payouts).
+EBAY_REFUND_HOLD_CODES = (EBAY_REFUND_NOT_RECORDED, EBAY_REFUND_NEEDS_REVIEW)
 
 _ALERTS: dict[str, tuple[str, str, str, str]] = {
     EBAY_ORDER_CONFLICT: (
@@ -97,6 +104,15 @@ _ALERTS: dict[str, tuple[str, str, str, str]] = {
         "The seller's money for it could be released.",
         "Record the refund in Drop Rate now.",
     ),
+    EBAY_REFUND_NEEDS_REVIEW: (
+        "CRITICAL",
+        "eBay order {reference}: a refund needs to be put against the right card",
+        "eBay shows a refund on this order that Drop Rate could not put against a card on its own (eBay did "
+        "not say which card, the amount does not fit, or the refund is still being processed). Until this is "
+        "closed the order's money is not released and the sellers on it are not paid out.",
+        "Open the order on eBay, then record the refund against the right card with the eBay refund route. "
+        "This closes by itself once eBay and Drop Rate agree.",
+    ),
 }
 
 
@@ -157,3 +173,34 @@ async def clear_channel_alert(pool: Any, code: str, reference: str) -> None:
                                               dedupe_key=_dedupe_key(code, reference), actor_user_id=actor)
     except Exception as exc:  # noqa: BLE001
         log.error("CHANNEL_ALERT_CLEAR_FAILED code=%s type=%s", code, type(exc).__name__)
+
+
+async def upsert_channel_alert_in_transaction(connection: Any, code: str, reference: str, *,
+                                              metadata: dict[str, Any] | None = None) -> None:
+    """Open (or refresh) the alert inside the caller's platform-admin transaction. Raises on failure.
+
+    For alerts that hold money: the hold must be written together with the
+    decision, so a failure undoes both instead of leaving money unheld.
+    """
+
+    severity, title, detail, action = _ALERTS[code]
+    owner_id = await _admin_owner(connection)
+    if owner_id is None:
+        raise PermissionError("Channel alerts need a platform-admin actor")
+    await upsert_action_required(
+        connection, owner_id=owner_id, category="CHANNEL", code=code, entity_type="ORDER",
+        entity_id=uuid5(NAMESPACE_URL, f"channel-order:{code}:{reference}"),
+        dedupe_key=_dedupe_key(code, reference), title=title.format(reference=reference),
+        detail=detail, recommended_action=action, severity=severity,
+        metadata={"order_reference": reference, **(metadata or {})})
+
+
+async def resolve_channel_alert_in_transaction(connection: Any, code: str, reference: str,
+                                               actor_user_id: UUID) -> bool:
+    """Close the alert inside the caller's platform-admin transaction. True if one was open."""
+
+    owner_id = await _admin_owner(connection)
+    if owner_id is None:
+        raise PermissionError("Channel alerts need a platform-admin actor")
+    return await resolve_action_required(connection, owner_id=owner_id, dedupe_key=_dedupe_key(code, reference),
+                                         actor_user_id=actor_user_id) is not None

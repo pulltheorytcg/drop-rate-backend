@@ -16,7 +16,8 @@ for seller payouts, by the owner's decision. Guard rails:
 * Payouts above ``TCG_AUTO_PAYOUT_MAX_MINOR`` (default £250) are created but
   wait for one founder tap.
 * No payout while the seller has an open problem alert (price mismatch,
-  delivery problem, negative balance), a payout already in progress, a Stripe
+  delivery problem, negative balance, an eBay refund on one of their sales
+  not yet put against the right card), a payout already in progress, a Stripe
   account that is not ready, or any sale whose fees/postage are unconfirmed
   (the shared approval refuses those; nothing is written).
 * Founder (platform) owners are never paid out by this job.
@@ -34,12 +35,15 @@ from fastapi import HTTPException
 from .access_control import require_platform_admin
 from .action_required import resolve_action_required, upsert_action_required
 from .db import user_connection
+from .finance import lock_owner_payout_balance
 from .payout_execution import SENT_STATES, execute_payout
 from .stripe_connect import approve_payout_request
 
 log = logging.getLogger(__name__)
 
-PROBLEM_CODES = ("SHOPIFY_ORDER_PRICE_MISMATCH", "DELIVERY_PROBLEM", "SELLER_BALANCE_NEGATIVE")
+PROBLEM_CODES = ("SHOPIFY_ORDER_PRICE_MISMATCH", "DELIVERY_PROBLEM", "SELLER_BALANCE_NEGATIVE",
+                 # An eBay refund not yet put against the right card (ebay_refunds.py).
+                 "EBAY_REFUND_NOT_RECORDED", "EBAY_REFUND_NEEDS_REVIEW")
 DEFAULT_MAX_MINOR = 25_000
 MAX_SEND_ATTEMPTS = 3
 AUTO_KEY_PREFIX = "auto-after-delivery:"
@@ -75,7 +79,11 @@ OPEN_PROBLEMS_SQL = """
 select a.code from tcg.action_required_items a
 where a.status='OPEN' and a.code = any($2::text[])
   and (a.metadata->>'owner_id' = $1::uuid::text
-       or a.metadata->>'order_item_id' in (select oi.id::text from tcg.order_items oi where oi.owner_id=$1::uuid))
+       or a.metadata->>'order_item_id' in (select oi.id::text from tcg.order_items oi where oi.owner_id=$1::uuid)
+       -- order-wide alerts (eBay refunds): every owner with a card on the order
+       or (a.code in ('EBAY_REFUND_NOT_RECORDED','EBAY_REFUND_NEEDS_REVIEW')
+           and a.metadata->>'order_id' in (select oi.order_id::text from tcg.order_items oi
+                                           where oi.owner_id=$1::uuid)))
 limit 1
 """
 
@@ -135,7 +143,7 @@ async def run_auto_payouts(pool: Any, actor_user_id: UUID, request_id: str | Non
                     counts["held_problem"] += 1
                     continue
                 async with connection.transaction():
-                    await connection.execute("select id from tcg.owners where id=$1 for update", seller_id)
+                    await lock_owner_payout_balance(connection, seller_id)
                     available = int(await connection.fetchval(
                         """select coalesce(sum(amount_minor),0)::bigint from tcg.financial_ledger_entries
                            where owner_id=$1 and funds_status='AVAILABLE'""", seller_id) or 0)

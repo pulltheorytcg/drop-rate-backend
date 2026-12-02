@@ -76,14 +76,19 @@ def world(monkeypatch):
             raise AssertionError(sql)
 
         async def execute(self, sql, *args):
-            assert "insert into tcg.audit_events" in sql
-            state.audit.append(args)
-            return "INSERT 0 1"
+            # tcg_api has no INSERT on tcg.audit_events: only the SECURITY DEFINER writer.
+            assert "insert into" not in sql.lower()
+            assert sql.startswith("select tcg.record_shopify_orphan_draft_deleted_audit(")
+            # The writer takes the actor from the session (tcg.current_user_id()).
+            state.audit.append((self.user_id, *args))
+            return "SELECT 1"
 
     @asynccontextmanager
     async def user_connection(pool, user_id, request_id):
         assert user_id == USER
-        yield Connection()
+        connection = Connection()
+        connection.user_id = str(user_id)
+        yield connection
 
     class Pool:
         @asynccontextmanager

@@ -277,12 +277,10 @@ async def _discard_one_orphan_draft(
     if await client.find_product_by_handle(handle) is not None:
         raise ShopifyApiError("Shopify orphan draft delete could not be verified")
     async with user_connection(pool, actor_user_id, request_id) as connection:
+        # tcg_api may not insert into tcg.audit_events; this SECURITY DEFINER
+        # writer takes the actor from the session and checks the owner itself.
         await connection.execute(
-            """
-            insert into tcg.audit_events(actor,request_id,action,entity_type,entity_id,old_values,new_values)
-            values ($1,$2,'SHOPIFY_ORPHAN_DRAFT_DELETED','INVENTORY_ITEM',$3,$4::jsonb,null)
-            """,
-            str(actor_user_id),
+            "select tcg.record_shopify_orphan_draft_deleted_audit($1,$2,$3::jsonb)",
             str(request_id),
             inventory_id,
             json.dumps({"shopify_product_gid": product_id, "handle": handle, "status": "DRAFT"}),
@@ -4169,8 +4167,7 @@ async def _process_refund(
             select customer_shipping_paid_minor
             from tcg.shopify_delivery_accounts
             where order_id=$1
-            for update
-            """,
+            """,  # no row lock: tcg_api may not lock this insert-only table; the order row locked above serialises refunds
             order["id"],
         )
         if platform_delivery is not None:

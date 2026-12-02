@@ -9,6 +9,8 @@ on:
       - 'backend/app/static/owner-imports*'
       - 'backend/app/static/owner.html'
       - 'database/migrations/*owner_incremental_import_intake.sql'
+      - 'database/migrations/*import_batch_cancel_audit.sql'
+      - 'backend/app/owner_inventory.py'
       - 'database/migrations/*inventory_physical_state*.sql'
       - 'tests/*import*'
       - 'tests/ui/owner-import*'
