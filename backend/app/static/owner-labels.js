@@ -294,7 +294,7 @@
     const item = event.detail?.item;
     wizardItem = item?.label ? item : null;
     // The dialog is created by owner-fulfill-wizard.js in this same event.
-    if (wizardItem) setTimeout(() => { if (wizardItem === item) drawWizard(item); }, 0);
+    if (wizardItem) Promise.resolve().then(() => { if (wizardItem === item) drawWizard(item); });
   });
   document.addEventListener("owner-view-changed", (event) => {
     if (event.detail?.view !== "sales") { wizardItem = null; boxes.clear(); }
