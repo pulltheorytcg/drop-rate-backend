@@ -28,6 +28,7 @@ EBAY_MIGRATIONS = (
 )
 RESTORE_MIGRATION = "20261202120000_ebay_restore_fee_cover_price.sql"
 FULFILMENTS_MIGRATION = "20261129100000_order_item_fulfilments.sql"
+FEE_CHECKS_MIGRATION = "20261202170000_ebay_fee_checks.sql"
 # Exactly the restore check that is live on main (from
 # 20261103184836_optional_seller_purchase_cost.sql; the rest of that file
 # alters tables outside this fixture).
@@ -76,6 +77,8 @@ async def connect(env_name: str = "EBAY_CHANNEL_TEST_DSN"):
         await db.execute(main_restore_function())
         if not await db.fetchval("select to_regclass('tcg.order_item_fulfilments') is not null"):
             await db.execute((MIGRATIONS / FULFILMENTS_MIGRATION).read_text(encoding="utf-8"))
+    if not await db.fetchval("select to_regclass('tcg.ebay_fee_checks') is not null"):
+        await db.execute((MIGRATIONS / FEE_CHECKS_MIGRATION).read_text(encoding="utf-8"))
     pool = await asyncpg.create_pool(dsn, min_size=1, max_size=6, init=_init_connection)
     return db, pool
 

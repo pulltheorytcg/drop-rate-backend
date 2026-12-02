@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 
-from app import ebay_fees, ebay_sales, funds_release
+from app import ebay_fees, ebay_sales, funds_release, sale_reconciliation
 from app.ebay_sell_client import EbaySellApiError
 from app.finance import allocate_minor
 
@@ -74,6 +74,10 @@ async def main():
         async def run(**kwargs):
             return await ebay_fees.reconcile_ebay_order_fees(pool, admin, client=ebay, limit=50, **kwargs)
 
+        async def due_now():
+            # Stands in for the back-off time passing (tcg.ebay_fee_checks.next_check_at).
+            await db.execute("update tcg.ebay_fee_checks set next_check_at=now()-interval '1 second'")
+
         # A. One eBay order with a seller's card (10% commission) and a founder's card (0%).
         seller_card = await world.card(seller, store_price=521, ebay_price=692)
         founder_card = await world.card(founder, store_price=137, ebay_price=259)
@@ -87,20 +91,29 @@ async def main():
         report = await run()
         assert (report["checked"], report["waiting"], report["recorded"]) == (1, 1, 0), report
         assert await fee_rows(order) == [] and await confirmed(order) == 0
+        check = await db.fetchrow("select * from tcg.ebay_fee_checks where order_id=$1", order)
+        assert (check["last_status"], check["attempts"], check["given_up_at"]) == ("WAITING", 1, None), dict(check)
+        assert check["next_check_at"] > check["last_checked_at"]
+        assert (await run())["checked"] == 0  # backing off: not asked again within the hour
         ebay_order["totalMarketplaceFee"] = {"value": "0.00", "currency": "GBP"}
+        await due_now()
         assert (await run())["waiting"] == 1 and await fee_rows(order) == []
+        assert await db.fetchval("select attempts from tcg.ebay_fee_checks where order_id=$1", order) == 2
         print("B fee not known yet (missing, then 0.00): nothing written, will be asked again")
 
         # C. Dry run: says what it would write, writes nothing.
         ebay_order["totalMarketplaceFee"] = {"value": "1.71", "currency": "GBP"}
         before = await db.fetchval("select count(*) from tcg.financial_ledger_entries")
         audit_before = await db.fetchval("select count(*) from tcg.audit_events")
+        await due_now()
+        checks_before = [dict(r) for r in await db.fetch("select * from tcg.ebay_fee_checks order by order_id")]
         report = await run(dry_run=True)
         assert report["dry_run"] and report["would_record"] == 1 and report["recorded"] == 0, report
         planned = {line["owner_id"]: line["fee_minor"] for line in report["orders"][0]["lines"]}
         assert planned == {str(seller): 124, str(founder): 47}, planned
         assert await db.fetchval("select count(*) from tcg.financial_ledger_entries") == before
         assert await db.fetchval("select count(*) from tcg.audit_events") == audit_before
+        assert [dict(r) for r in await db.fetch("select * from tcg.ebay_fee_checks order by order_id")]             == checks_before
         assert await confirmed(order) == 0
         print("C dry run: 1.71 would split 1.24 / 0.47, nothing written")
 
@@ -181,8 +194,11 @@ async def main():
         assert report["fetch_failed"] == 1 and report["recorded"] == 0, report
         assert await fee_rows(down_order) == []
         ebay.fail = False
+        await due_now()
         report = await run()
         assert report["recorded"] == 1 and report["recorded_minor"] == 92, report
+        assert await db.fetchval("select last_status from tcg.ebay_fee_checks where order_id=$1",
+                                 down_order) == "RECORDED"
         assert [r["amount_minor"] for r in await fee_rows(down_order)] == [-92]
         print("I eBay unreachable: nothing written, picked up on the next run")
 
@@ -252,13 +268,13 @@ async def main():
                values($1,$2,'SELF',now()-interval '11 days',now()-interval '9 days','CARRIER',$3)""",
             seller_item, seller, admin)
         await db.execute("select set_config('tcg.user_id','',false)")
-        # Postage is not confirmed for eBay sales by any automatic job today, so nothing is released yet.
-        await funds_release.release_due_funds(pool, admin)
-        assert await db.fetchval("select count(*) from tcg.financial_ledger_entries where source_key=$1",
-                                 funds_release.release_keys(seller_item)[1]) == 0
-        await db.execute(
-            "update tcg.order_item_reconciliations set shipping_cost_reconciled_at=now(),"
-            "shipping_cost_source='TEST' where order_item_id=$1", seller_item)
+        # Postage is confirmed automatically for a seller's eBay line, as for Shopify (Drop Rate pays the
+        # label, nothing is deducted); nothing is marked by hand. The founder's own line keeps the manual route.
+        await sale_reconciliation.reconcile_sales(pool, admin)
+        assert await db.fetchval("select shipping_cost_source from tcg.order_item_reconciliations "
+                                 "where order_item_id=$1", seller_item) == sale_reconciliation.POSTAGE_SOURCE
+        assert await db.fetchval("select shipping_cost_reconciled_at from tcg.order_item_reconciliations "
+                                 "where order_item_id=$1", items[founder_card["item"]]) is None
         await funds_release.release_due_funds(pool, admin)
         by_status = {r["funds_status"]: r["total"] for r in await db.fetch(
             "select funds_status,sum(amount_minor)::bigint total from tcg.financial_ledger_entries "

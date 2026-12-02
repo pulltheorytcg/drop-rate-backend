@@ -206,3 +206,80 @@ def test_sale_rows_say_where_it_sold_and_what_came_off():
         for field in ("o.source", "platform_fee_minor", "payment_fee_minor", "shipping_revenue_minor",
                       "commission_minor"):
             assert field in api, (name, field)
+
+
+# --- Review of PR #1204: findings B to E --------------------------------------------------
+# The database behaviour is proved in tests/ebay_fee_followups_postgres.py.
+
+FEE_CHECKS_MIGRATION = ROOT / "database" / "migrations" / "20261202170000_ebay_fee_checks.sql"
+
+
+def test_back_off_grows_then_caps_at_a_day_and_tries_are_bounded():
+    assert [ebay_fees.backoff_hours(n) for n in range(1, 9)] == [1, 2, 4, 8, 16, 24, 24, 24]
+    assert set(ebay_fees.MAX_TRIES) == {"WAITING", "REVIEW", "FETCH_FAILED"}
+    assert all(1 < tries <= 20 for tries in ebay_fees.MAX_TRIES.values())
+
+
+def test_the_pass_reaches_new_sales_first_with_or_without_the_checks_table():
+    assert "order by chk.last_checked_at nulls first" in ebay_fees.UNCONFIRMED_SQL
+    assert "chk.given_up_at is null" in ebay_fees.UNCONFIRMED_SQL
+    assert "order by o.placed_at desc" in ebay_fees.UNCONFIRMED_NEWEST_FIRST_SQL
+    assert "ebay_fee_checks" not in ebay_fees.UNCONFIRMED_NEWEST_FIRST_SQL
+
+
+@pytest.mark.parametrize("changes,state", [
+    ({}, "NONE"),
+    ({"orderPaymentStatus": "FULLY_REFUNDED"}, "FULL"),
+    ({"cancelStatus": {"cancelState": "CANCELED"}}, "FULL"),
+    ({"orderPaymentStatus": "PARTIALLY_REFUNDED"}, "PARTIAL"),
+    ({"cancelStatus": {"cancelState": "IN_PROGRESS"}}, "NONE"),
+])
+def test_refund_state_from_ebay(changes, state):
+    assert ebay_fees.ebay_refund_state(order(**changes)) == state
+
+
+def test_fee_value_on_any_order_state():
+    assert ebay_fees.fee_value_minor(order(orderPaymentStatus="FULLY_REFUNDED")) == 140
+    assert ebay_fees.fee_value_minor(order(totalMarketplaceFee={"value": "0.00", "currency": "GBP"})) == 0
+    for bad in ({"value": "1", "currency": "USD"}, {"value": "x", "currency": "GBP"}, None):
+        assert ebay_fees.fee_value_minor(order(totalMarketplaceFee=bad)) is None
+
+
+def test_adjustment_and_reversal_keys_never_clash_with_the_original():
+    keys = {fee_source_key("1", "2"), ebay_fees.fee_adjust_key("1", "2", 1), ebay_fees.fee_adjust_key("1", "2", 2),
+            ebay_fees.fee_reversal_key("3")}
+    assert len(keys) == 4
+
+
+def test_refunds_give_the_ebay_fee_back_inside_the_refund_transaction():
+    source = (APP / "refunds.py").read_text(encoding="utf-8")
+    body = source[source.index("async def create_refund("):]
+    assert body.index("reverse_fee_after_refund(") < body.index("response = jsonable_encoder(")
+    assert "funds_status=funds_status" in body
+    assert body.index("alert_after_reversal(") > body.index("response = jsonable_encoder(")
+
+
+def test_ebay_postage_follows_the_shopify_owner_rule_without_touching_shopify():
+    from app import sale_reconciliation as rec
+
+    sql = " ".join(rec.UNCONFIRMED_SQL.split())
+    assert "o.source in ('SHOPIFY','EBAY')" in sql and "w.owner_type='CONSIGNOR'" in sql
+    assert "(o.source='SHOPIFY' and rec.fees_reconciled_at is null)" in sql
+    source = (APP / "sale_reconciliation.py").read_text(encoding="utf-8")
+    assert 'if item["fees_done"] or item["source"] != "SHOPIFY":' in source
+    release = (APP / "funds_release.py").read_text(encoding="utf-8")
+    assert "rec.fees_reconciled_at is not null and rec.shipping_cost_reconciled_at is not null" in release
+    assert "o.status in ('PAID','PARTIALLY_REFUNDED')" in release
+
+
+def test_fee_checks_migration_is_additive_and_admin_only():
+    sql = FEE_CHECKS_MIGRATION.read_text(encoding="utf-8").lower()
+    body = "\n".join(line for line in sql.splitlines() if not line.strip().startswith("--"))
+    assert body.count("create table") == 1 and "create table tcg.ebay_fee_checks" in body
+    for forbidden in ("drop ", "delete from", "truncate", "update tcg.", "insert into", "disable row level security",
+                      "alter table tcg.orders", "alter table tcg.financial"):
+        assert forbidden not in body, forbidden
+    assert "enable row level security" in body and "tcg.is_platform_admin()" in body
+    assert "revoke all on tcg.ebay_fee_checks from anon, authenticated" in body
+    assert "revoke delete on tcg.ebay_fee_checks from tcg_api" in body
+    assert "rollback" in sql
