@@ -35,6 +35,7 @@ from fastapi import HTTPException
 from .access_control import require_platform_admin
 from .action_required import resolve_action_required, upsert_action_required
 from .db import user_connection
+from .finance import lock_owner_payout_balance
 from .payout_execution import SENT_STATES, execute_payout
 from .stripe_connect import approve_payout_request
 
@@ -142,7 +143,7 @@ async def run_auto_payouts(pool: Any, actor_user_id: UUID, request_id: str | Non
                     counts["held_problem"] += 1
                     continue
                 async with connection.transaction():
-                    await connection.execute("select id from tcg.owners where id=$1 for update", seller_id)
+                    await lock_owner_payout_balance(connection, seller_id)
                     available = int(await connection.fetchval(
                         """select coalesce(sum(amount_minor),0)::bigint from tcg.financial_ledger_entries
                            where owner_id=$1 and funds_status='AVAILABLE'""", seller_id) or 0)

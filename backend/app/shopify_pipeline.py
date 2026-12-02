@@ -4167,8 +4167,7 @@ async def _process_refund(
             select customer_shipping_paid_minor
             from tcg.shopify_delivery_accounts
             where order_id=$1
-            for update
-            """,
+            """,  # no row lock: tcg_api may not lock this insert-only table; the order row locked above serialises refunds
             order["id"],
         )
         if platform_delivery is not None:

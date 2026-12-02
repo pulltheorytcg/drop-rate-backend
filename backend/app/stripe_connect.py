@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from .access_control import require_platform_admin
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
+from .finance import lock_owner_payout_balance
 from .payout_execution import execute_payout
 from .ownership import current_owner as _owner
 from .settings import Settings, get_settings
@@ -618,8 +619,11 @@ async def approve_payout_request(
             detail=f"Payout is {payout['status']} and cannot be approved",
         )
 
+    # tcg_api may not row-lock tcg.owners (SELECT only); the shared advisory
+    # lock serialises this with the owner's other payout requests/approvals.
+    await lock_owner_payout_balance(connection, payout["owner_id"])
     payee = await connection.fetchrow(
-        "select active from tcg.owners where id=$1 for update",
+        "select active from tcg.owners where id=$1",
         payout["owner_id"],
     )
     if payee is None:
