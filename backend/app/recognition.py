@@ -102,6 +102,18 @@ from .recognition_vision import (
 )
 from .settings import get_settings
 from .recognition_scan_photos import schedule_keep as schedule_scan_photo_keep
+from .cardsight import CardSightConfig
+from .recognition_cardsight import (
+    SUGGESTIONS as CARDSIGHT_SUGGESTIONS,
+    await_identify as await_cardsight,
+    build_suggestion as build_cardsight_suggestion,
+    covered as cardsight_covered,
+    decide_provenance,
+    start_identify as cardsight_start,
+    provenance_ready,
+    review_payload as cardsight_review_payload,
+)
+from .recognition_label_policy import training_allowed
 from .book_observation import book_route
 from .book_recognition import finish_automatic_book_scan
 from .book_research import public_result
@@ -526,7 +538,7 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
         run_id,
     )
     payload_candidates = [_candidate_review_payload(with_signed_mirror(row)) for row in candidates]
-    return {
+    result = {
         "run": dict(run),
         "candidates": payload_candidates,
         "feedback": [dict(row) for row in feedback],
@@ -535,6 +547,15 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
         **_needs_choice(payload_candidates),
         "storage_catalogue_notice": _storage_catalogue_notice(evidence),
     }
+    # CardSight stopgap: its suggestion lives only in this process's memory
+    # for a short time (recognition_cardsight.py). No entry: key absent, the
+    # payload is exactly as before.
+    if CARDSIGHT_SUGGESTIONS.entries:
+        assist = cardsight_review_payload(
+            CARDSIGHT_SUGGESTIONS.get(run_id, run.get("owner_id")), payload_candidates)
+        if assist is not None:
+            result["assist_suggestion"] = assist
+    return result
 
 
 @router.get("/status")
@@ -845,7 +866,7 @@ async def record_recognition_feedback(
         async with connection.transaction():
             run = await connection.fetchrow(
                 """
-                select id,owner_id,status,top_catalogue_id
+                select id,owner_id,status,top_catalogue_id,provider_evidence
                 from tcg.recognition_runs
                 where id=$1 and owner_id=$2
                 for update
@@ -939,28 +960,81 @@ async def record_recognition_feedback(
                 owner["id"],
             )
 
-            feedback = await connection.fetchrow(
-                """
-                insert into tcg.recognition_feedback(
-                    run_id,owner_id,outcome,selected_catalogue_id,
-                    supersedes_feedback_id,actor_user_id,notes
-                ) values($1,$2,$3,$4,$5,$6,$7)
-                returning *
-                """,
-                run_id,
-                owner["id"],
-                payload.outcome,
-                payload.selected_catalogue_id,
-                previous_feedback_id,
-                user.user_id,
-                payload.notes.strip(),
-            )
-            if owner["role"] == "PLATFORM_ADMIN":
+            label_provenance = None
+            if await provenance_ready(connection):
+                # Where the confirmed answer came from (CardSight stopgap,
+                # recognition_label_policy.py), and our own engine's guess
+                # kept next to it for the shadow accuracy report.
+                label_provenance, assist_provider = await decide_provenance(
+                    connection,
+                    run_id=run_id,
+                    owner_id=owner["id"],
+                    outcome=payload.outcome,
+                    selected_catalogue_id=payload.selected_catalogue_id,
+                    provider_evidence=run["provider_evidence"],
+                )
+                engine_top_candidate_id = await connection.fetchval(
+                    """
+                    select c.id from tcg.recognition_candidates c
+                    where c.run_id=$1 and not c.hard_rejected
+                    order by c.rank limit 1
+                    """,
+                    run_id,
+                )
+                feedback = await connection.fetchrow(
+                    """
+                    insert into tcg.recognition_feedback(
+                        run_id,owner_id,outcome,selected_catalogue_id,
+                        supersedes_feedback_id,actor_user_id,notes,
+                        label_provenance,assist_provider,
+                        engine_top_catalogue_id,engine_top_candidate_id
+                    ) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+                    returning *
+                    """,
+                    run_id,
+                    owner["id"],
+                    payload.outcome,
+                    payload.selected_catalogue_id,
+                    previous_feedback_id,
+                    user.user_id,
+                    payload.notes.strip(),
+                    label_provenance,
+                    assist_provider,
+                    run["top_catalogue_id"],
+                    engine_top_candidate_id,
+                )
+            else:
+                feedback = await connection.fetchrow(
+                    """
+                    insert into tcg.recognition_feedback(
+                        run_id,owner_id,outcome,selected_catalogue_id,
+                        supersedes_feedback_id,actor_user_id,notes
+                    ) values($1,$2,$3,$4,$5,$6,$7)
+                    returning *
+                    """,
+                    run_id,
+                    owner["id"],
+                    payload.outcome,
+                    payload.selected_catalogue_id,
+                    previous_feedback_id,
+                    user.user_id,
+                    payload.notes.strip(),
+                )
+            if not training_allowed(label_provenance, payload.outcome):
+                # A CardSight answer may never become training or test data
+                # (its terms; recognition_label_policy.py).
+                learning_example = {
+                    "skipped": True,
+                    "reason": "LABEL_SOURCE_NOT_TRAINABLE",
+                    "feedback_id": str(feedback["id"]),
+                }
+            elif owner["role"] == "PLATFORM_ADMIN":
                 learning_example = await materialize_learning_example(
                     connection,
                     run_id=run_id,
                     feedback_id=feedback["id"],
                     engine_version=ENGINE_VERSION,
+                    label_provenance=label_provenance,
                 )
             else:
                 learning_example = {
@@ -1761,6 +1835,19 @@ async def _recognize_card(
                                    "reason": "STORAGE_CATALOGUE_UNAVAILABLE", "retryable": True})
             return [], set()
 
+    # CardSight stopgap (recognition_cardsight.py): off unless switched on,
+    # keyed, the game is covered and label provenance can be recorded. Runs
+    # alongside our own evidence lookups; any failure means "no suggestion".
+    cardsight_task = None
+    cardsight_config = CardSightConfig.from_env()
+    if cardsight_config.active and cardsight_covered(observation, cardsight_config):
+        async with _db() as connection:
+            assist_ready = await provenance_ready(connection)
+        if assist_ready:
+            cardsight_task = cardsight_start(image.data, observation, pool=request.app.state.db_pool)
+        else:
+            logger.warning("CARDSIGHT_SKIPPED reason=PROVENANCE_NOT_READY")
+
     (
         provider_result,
         learning_hints,
@@ -1914,6 +2001,14 @@ async def _recognize_card(
     top = resolved.get("top")
     runner = resolved.get("runner_up")
 
+    cardsight_suggestion = cardsight_marker = None
+    if cardsight_task is not None:
+        cardsight_outcome = await _timed("cardsight", await_cardsight(
+            cardsight_task, cardsight_config.scan_wait_seconds))
+        cardsight_suggestion, cardsight_marker = await build_cardsight_suggestion(
+            cardsight_outcome, observation, combined[:25], owner_id=owner_id,
+            connection_factory=_db, config=cardsight_config)
+
     async with _db() as connection:
         current_owner = await _owner(connection)
         if current_owner["id"] != owner_id:
@@ -1974,6 +2069,9 @@ async def _recognize_card(
                         "reference_downloads": downloads.to_dict(),
                         "db_connections_per_scan": db_connections,
                         "scan_capacity": capacity,
+                        # Only that CardSight was consulted and whether a
+                        # suggestion was shown; never what it said.
+                        **({"assist": cardsight_marker} if cardsight_marker else {}),
                     },
                     default=str,
                 ),
@@ -1986,6 +2084,8 @@ async def _recognize_card(
                 run_id,
                 owner_id,
             )
+        if cardsight_suggestion is not None:
+            CARDSIGHT_SUGGESTIONS.put(run_id, cardsight_suggestion)
         result = await _run_payload(connection, run_id)
 
     return jsonable_encoder(result)

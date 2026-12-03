@@ -125,6 +125,23 @@ window.DropRateScanner = (() => {
       card.product_code || card.card_number || card.base_card_id || observed.card_number,
       card.language || observed.language, card.variant || card.art_treatment].filter(Boolean).join(" · ");
   };
+  // CardSight stopgap (server: recognition_cardsight.py): the server names one
+  // of our own candidates, or one of our reference printings, as the outside
+  // service's suggestion. It is labelled, put first and never auto-confirmed.
+  const assistSuggestion = (data, candidates) => {
+    const assist = data && data.assist_suggestion;
+    if (!assist || assist.auto_confirmed) return null;
+    const label = assist.label || "Suggested by CardSight";
+    if (assist.candidate_id) {
+      const own = candidates.find(candidate => String(candidate.id) === String(assist.candidate_id));
+      if (own) { own.assistLabel = label; return own; }
+      return null;
+    }
+    const reference = assist.candidate;
+    if (!reference || !reference.reference_selection) return null;
+    const best = Math.max(0, ...candidates.map(candidate => Number(candidate.score || 0)));
+    return {...reference, score: best, assistLabel: label};
+  };
   const conditions = ["Near Mint", "Lightly Played", "Moderately Played", "Heavily Played", "Damaged"];
   // Plan 18 WP-B: when the catalogue entry has no language, use the one the
   // scan read from the card, so the saved copy is not left without one.
@@ -1028,10 +1045,16 @@ window.DropRateScanner = (() => {
           .sort((a, b) => Number(a.rank || 9999) - Number(b.rank || 9999));
         item.candidates = item.candidates.filter(candidate => item.mode === "SEALED"
           ? sealed({selected: candidate}) : !sealed({selected: candidate}));
+        const ownTop = item.candidates[0] || null;
+        const assisted = item.mode === "SEALED" ? null : assistSuggestion(data, item.candidates);
+        if (assisted) item.candidates = [assisted, ...item.candidates.filter(candidate => candidate !== assisted)];
         const top = item.candidates[0] || null;
         item.suggested = top;
-        item.selected = item.mode !== "GRADED" && item.run.decision === "EXACT_CANDIDATE" && top?.catalogue_id === item.run.top_catalogue_id
-          && top?.catalogue_id ? top : null;
+        // A suggestion from the card-recognition service is shown first but is
+        // never chosen for the seller; when it disagrees with our own exact
+        // match, nothing is pre-selected either.
+        item.selected = item.mode !== "GRADED" && item.run.decision === "EXACT_CANDIDATE" && ownTop?.catalogue_id === item.run.top_catalogue_id
+          && ownTop?.catalogue_id && (!assisted || assisted === ownTop) ? ownTop : null;
         item.status = item.selected ? "matched" : "unresolved";
         item.guess = englishScanName(item) || observed.name_guess || "No match found";
         this.settleQuickMatch(item, top);
@@ -1593,7 +1616,9 @@ window.DropRateScanner = (() => {
         choice.setAttribute("aria-label", name({selected: candidate}) + " · " + meta({selected: candidate}));
         choice.setAttribute("aria-pressed", String(edit.selected === candidate));
         choice.append(this.thumb(item, "dr-scan-alternative-thumb", candidate),
-          node("small", "dr-scan-candidate-meta", meta({selected: candidate}))); matches.append(choice);
+          node("small", "dr-scan-candidate-meta", meta({selected: candidate})));
+        if (candidate.assistLabel) choice.append(node("small", "dr-scan-candidate-assist", candidate.assistLabel + " · check it"));
+        matches.append(choice);
       }
       content.append(matches);
       if (allCandidates.length > shortlist.length) content.append(button(edit.showAllCandidates ? "Show closest matches" : "Show other suggestions", () => {

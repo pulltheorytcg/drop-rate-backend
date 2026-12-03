@@ -124,7 +124,7 @@ with runs as (select * from tcg.recognition_runs
 fb as (select distinct on (run_id) * from tcg.recognition_feedback
        where run_id in (select id from runs) order by run_id, created_at desc)
 select json_agg(json_build_object('id',r.id,'obs',r.ai_observation,'items',r.provider_evidence->'items',
-  'outcome',fb.outcome,
+  'outcome',fb.outcome,'label',fb.label_provenance,
   'selected',case when p.id is not null then json_build_object('id',p.id,'name',p.name,'set_name',p.set_name,
      'card_number',p.card_number,'variant',p.variant,'language',p.language,
      'provider',pr.attributes->>'provider','provider_id',pr.attributes->>'provider_id') end,
@@ -137,6 +137,12 @@ from runs r left join fb on fb.run_id=r.id
 left join tcg.catalogue_products p on p.id=fb.selected_catalogue_id
 left join tcg.catalogue_product_profiles pr on pr.catalogue_id=p.id;
 ```
+
+(`label` needs migration `20261203090000_recognition_label_provenance`; the replay
+leaves out CardSight-accepted labels and refuses an export without `label`, see
+[CARDSIGHT_STOPGAP_20261203.md](CARDSIGHT_STOPGAP_20261203.md). For an export made
+before that migration, drop `'label',fb.label_provenance,` and pass
+`--pre-provenance-export`.)
 
 Save the array as `runs.json`, then
 `PYTHONPATH=backend python backend/scripts/recognition_replay.py runs.json --details`.

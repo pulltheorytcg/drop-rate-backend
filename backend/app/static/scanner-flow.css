@@ -296,3 +296,6 @@
      retain scanner review, confidence checks, and unsaved scan queues. */
   .dr-scanner .dr-scan-gallery { display: none !important; }
 }
+
+/* CardSight stopgap: the outside suggestion is labelled, never pre-chosen. */
+.dr-scan-candidate-assist { display: block; font-size: 0.72rem; font-weight: 600; color: #6b4fbb; }

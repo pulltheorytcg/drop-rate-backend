@@ -16,6 +16,13 @@ counted right when it is the printing the seller finally kept.
 The export holds sellers' scan readings: keep it in a private scratch folder,
 never commit it. The photos are not needed and are never read.
 
+Label provenance (CardSight stopgap, recognition_label_policy.py): every run
+must carry ``label`` (``recognition_feedback.label_provenance``, null for a
+label written before it existed). A run whose label is not allowed to test a
+model (CardSight-accepted or unresolved) is left out and counted under
+``excluded_label_source``; an export without ``label`` is refused unless
+``--pre-provenance-export`` says it was made before migration 20261203090000.
+
     PYTHONPATH=backend python backend/scripts/recognition_replay.py runs.json
 """
 
@@ -36,6 +43,7 @@ from app.recognition_engine import (
 )
 from app.reference_applicability import is_digital_pocket
 from app.recognition_games import SYSTEM_BY_GAME
+from app.recognition_label_policy import training_allowed
 from app.recognition_vision import RecognitionObservation
 
 EXACT_THRESHOLD = 0.82   # settings default recognition_exact_threshold_bps 8200
@@ -104,7 +112,29 @@ def _same_printing(candidate: dict[str, Any] | None, selected: dict[str, Any] | 
         or provider_id == str(selected.get("variant") or ""))
 
 
-def replay(runs: list[dict[str, Any]]) -> dict[str, Any]:
+class ExportWithoutProvenance(ValueError):
+    pass
+
+
+def usable_runs(runs: list[dict[str, Any]], *, pre_provenance_export: bool = False
+                ) -> tuple[list[dict[str, Any]], int]:
+    """(runs whose label may test a model, count left out). Fails closed."""
+    kept, excluded = [], 0
+    for run in runs:
+        if "label" not in run and not pre_provenance_export:
+            raise ExportWithoutProvenance(
+                "The export has no 'label' (label provenance). Re-export with the query in "
+                "docs/RECOGNITION_SCAN_ACCURACY_20261203.md, or pass --pre-provenance-export "
+                "for an export made before migration 20261203090000.")
+        if run.get("selected") and not training_allowed(run.get("label"), run.get("outcome")):
+            excluded += 1
+            continue
+        kept.append(run)
+    return kept, excluded
+
+
+def replay(runs: list[dict[str, Any]], *, pre_provenance_export: bool = False) -> dict[str, Any]:
+    runs, excluded = usable_runs(runs, pre_provenance_export=pre_provenance_export)
     links = {str(run["selected"]["id"]): {"provider": run["selected"]["provider"],
                                           "provider_id": run["selected"]["provider_id"],
                                           "language": run["selected"].get("language")}
@@ -153,21 +183,29 @@ def replay(runs: list[dict[str, Any]]) -> dict[str, Any]:
                             "suggested_id": top and (top.get("provider_id") or str(top.get("catalogue_id"))),
                             "kept": run["selected"].get("name"),
                             "kept_id": run["selected"].get("provider_id") or run["selected"].get("variant")})
-    return {"by_game": {game: dict(counter) for game, counter in totals.items()}, "answered": details}
+    return {"by_game": {game: dict(counter) for game, counter in totals.items()}, "answered": details,
+            "excluded_label_source": excluded}
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("export", help="JSON array of runs (see the module docstring)")
     parser.add_argument("--details", action="store_true", help="print every answered run")
+    parser.add_argument("--pre-provenance-export", action="store_true",
+                        help="the export was made before label provenance existed (no 'label' key)")
     args = parser.parse_args(argv)
     with open(args.export, encoding="utf-8") as handle:
         runs = json.load(handle)
-    report = replay(runs)
+    try:
+        report = replay(runs, pre_provenance_export=args.pre_provenance_export)
+    except ExportWithoutProvenance as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     answered = sum(c.get("answered", 0) for c in report["by_game"].values())
     right = sum(c.get("suggestion_right", 0) for c in report["by_game"].values())
     print(json.dumps(report["by_game"], indent=2, sort_keys=True))
     print(f"suggestion = seller's final printing: {right}/{answered}")
+    print(f"left out (label source not allowed to test a model): {report['excluded_label_source']}")
     if args.details:
         for row in report["answered"]:
             print(json.dumps(row, ensure_ascii=False))

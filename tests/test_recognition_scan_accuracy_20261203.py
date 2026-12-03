@@ -336,7 +336,7 @@ def test_replay_counts_the_kept_card():
     selected = {"id": str(uuid4()), "name": "Bronzong", "set_name": "Pitch Black", "card_number": "064/84",
                 "variant": "me05-064", "language": "English", "provider": "TCGdex", "provider_id": "me05-064"}
     run = {"id": str(uuid4()), "obs": pokemon().model_dump(), "outcome": "CORRECTED_BY_SEARCH",
-           "selected": selected, "cands": [], "items": [
+           "label": "OUR_SEARCH", "selected": selected, "cands": [], "items": [
                provider("TCGdex", "me02-064", "Sandile", "064/094", system_code="POKEMON_TCG",
                         set_id="me02", set_name="Phantasmal Flames"),
                provider("TCGdex", "A2a-059", "Bronzong", "059/096", system_code="POKEMON_TCG",
