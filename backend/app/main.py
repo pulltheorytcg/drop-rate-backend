@@ -10,10 +10,12 @@ from uuid import UUID, uuid4
 import asyncpg
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
 
 from .api import router
 from .asset_versions import VersionedHTMLResponse as HTMLResponse  # /assets links get content fingerprints
+from .asset_versions import VersionedStaticFiles, asset_cache_control
+from .http_compression import CompressTextMiddleware
+from .http_etag import ReadETagMiddleware
 from .db import DATABASE_WRITE_READY_SQL, DatabaseBusy, create_pool
 from .request_deadlines import REQUEST_TOO_SLOW, request_deadline_seconds
 from .job_database import JobDatabase
@@ -500,8 +502,10 @@ def create_app() -> FastAPI:
             and request.url.path.startswith('/assets/')
             and response.status_code in {200, 304})
         if static_asset:
-            response.headers["Cache-Control"] = (
-                "public, max-age=86400" if request.query_params.get('v') else "no-cache")
+            # ?v= equal to the file's current fingerprint: a year, immutable.
+            # A hand-written ?v= tag: a day. No ?v=: revalidate (asset_versions.py).
+            response.headers["Cache-Control"] = asset_cache_control(
+                request.url.path, request.query_params.get('v'))
         elif not (reference_image and response.headers.get('Cache-Control', '').startswith('private, max-age=')):
             response.headers["Cache-Control"] = "no-store"
         response.headers["X-Frame-Options"] = "DENY"
@@ -514,6 +518,13 @@ def create_app() -> FastAPI:
             "font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         )
         return response
+
+    # Added after request_context, so they wrap it and see its final headers.
+    # Safe reads get an ETag and "private, no-cache" (http_etag.py lists them;
+    # money endpoints are never listed and stay no-store). Outermost: text
+    # responses are gzipped for clients that accept it (http_compression.py).
+    app.add_middleware(ReadETagMiddleware)
+    app.add_middleware(CompressTextMiddleware, minimum_size=1024)
 
     @app.get("/app", include_in_schema=False)
     @app.get("/", include_in_schema=False)
@@ -581,7 +592,7 @@ def create_app() -> FastAPI:
             return JSONResponse(status_code=503, content={"status": "not_ready", "database": "unavailable"})
         return {"status": "ready", "database": "connected"}
 
-    app.mount("/assets", StaticFiles(directory=STATIC_DIR), name="assets")
+    app.mount("/assets", VersionedStaticFiles(directory=STATIC_DIR), name="assets")
     app.include_router(router)
     app.include_router(seller_hub_launch_router)
     app.include_router(access_control_router)

@@ -211,7 +211,10 @@
   const brand = document.querySelector(seller ? '.owner-topbar-brand' : '.topbar .brand-lockup');
   if (brand) {
     const logo = document.createElement('img');
-    logo.src = '/assets/brand-assets/storefront-logo.png';
+    // The sized logo (54 KB, not the 549 KB original). Reuse the page's own
+    // fingerprinted link when there is one, so it comes from the year-long cache.
+    logo.src = document.querySelector('img[src^="/assets/brand-assets/storefront-logo-458.webp"]')?.getAttribute('src')
+      || '/assets/brand-assets/storefront-logo-458.webp';
     logo.alt = 'Drop Rate';
     logo.className = 'workspace-approved-logo';
     const label = document.createElement('span');
