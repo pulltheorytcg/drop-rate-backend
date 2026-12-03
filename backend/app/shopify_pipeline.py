@@ -40,7 +40,7 @@ from .shopify_completeness import (
     product_title,
     verify_remote_product,
 )
-from .shopify_client import ShopifyAdminClient, ShopifyApiError
+from .shopify_client import ShopifyAdminClient, ShopifyApiError, ShopifyFileNotFound
 from .shopify_copy_groups import sync_shopify_copy_group_metadata
 from .shopify_google_channel import sync_google_channel
 from .shopify_pool_join import join_existing_raw_pool
@@ -1817,7 +1817,17 @@ async def sync_media_asset(
                         status_code=409,
                         detail="Media registry is missing the Shopify file ID",
                     )
-                file_row = await client.get_file(file_id)
+                try:
+                    file_row = await client.get_file(file_id)
+                except ShopifyFileNotFound:
+                    # Shopify no longer has the file (deleted, or dropped while
+                    # processing): make it again from the same approved source.
+                    logger.warning("SHOPIFY_MEDIA_FILE_MISSING asset_id=%s file=%s; creating it again",
+                                   asset_id, file_id)
+                    file_row = await client.create_file_from_url(
+                        source_url=source_url,
+                        alt_text=str(asset["alt_text"]),
+                    )
             elif current_status == "READY":
                 if str(asset.get("shopify_cdn_url") or "").strip():
                     return jsonable_encoder({"asset": dict(asset), "ready": True})

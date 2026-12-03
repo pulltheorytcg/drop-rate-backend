@@ -36,12 +36,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from . import listing_image_size as sizing
 from .language import clean_language
+from .shopify_client import ShopifyFileNotFound
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +63,12 @@ REASONS = {
     FAILED: "The stock picture could not be prepared just now. It will be tried again.",
 }
 POLL_ATTEMPTS, POLL_SECONDS = 4, 1.5
+# A picture Shopify reported FAILED is made again from its approved source,
+# but not more than once an hour from the same stored state (a source that is
+# down for a while, such as an HTTP 503 during ingestion, gets another chance;
+# a permanently broken one cannot make a new Shopify file on every call).
+FAILED_RETRY_AFTER = timedelta(hours=1)
+ERROR_CHARS = 300
 # Sell-time bounds for enlarging a small picture. The Sell request holds a
 # pooled database connection (and an open transaction with the uncommitted
 # stock-picture row the publish needs), so it cannot be released here; instead
@@ -102,7 +110,7 @@ APPROVE_SQL = """update tcg.media_assets set approval_status='APPROVED',approved
  where id=$1 and owner_id=$2 and approval_status='PENDING' and rights_status='VERIFIED' returning *"""
 
 FILE_SQL = """update tcg.media_assets set shopify_file_status=$3,shopify_file_gid=$4,
-   shopify_cdn_url=coalesce($5,shopify_cdn_url),shopify_error=null,version=version+1,updated_at=clock_timestamp()
+   shopify_cdn_url=coalesce($5,shopify_cdn_url),shopify_error=$6,version=version+1,updated_at=clock_timestamp()
  where id=$1 and owner_id=$2 returning *"""
 
 
@@ -125,6 +133,32 @@ def _text(value: object) -> str:
     return " ".join(str(value or "").strip().split())
 
 
+def _one_line(value: object) -> str:
+    return _text(value)[:ERROR_CHARS]
+
+
+def _failed_retry_due(asset: dict) -> bool:
+    """A FAILED picture may be made again once its failure is older than FAILED_RETRY_AFTER."""
+    changed = asset.get("updated_at")
+    if not isinstance(changed, datetime):
+        return True
+    if changed.tzinfo is None:
+        changed = changed.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - changed >= FAILED_RETRY_AFTER
+
+
+def _file_error(row: dict) -> str:
+    """Shopify's own reason for a FAILED file (``fileErrors``), kept short for the row."""
+    errors = row.get("fileErrors")
+    parts = []
+    for error in errors if isinstance(errors, list) else []:
+        if isinstance(error, dict):
+            text = " ".join(p for p in (_text(error.get("code")), _text(error.get("message"))) if p)
+            if text:
+                parts.append(text)
+    return _one_line("Shopify file processing failed" + (": " + "; ".join(parts) if parts else ""))
+
+
 def _answer(state: str) -> dict[str, Any]:
     return {"state": state, "reason": REASONS.get(state)}
 
@@ -144,13 +178,24 @@ async def _stage(connection, asset: dict, client) -> dict:
     status, file_id = asset.get("shopify_file_status"), _text(asset.get("shopify_file_gid"))
     if status == "READY" and file_id:
         return asset
-    if status == "FAILED":
+    if status == "FAILED" and not _failed_retry_due(asset):
         return asset
     enlarged, pending, was_enlarged = None, None, sizing.NOTE_MARKER in _text(asset.get("source_status_note"))
-    if status == "NOT_UPLOADED" or not file_id:
+    if status in {"NOT_UPLOADED", "FAILED"} or not file_id:
+        if status == "FAILED":
+            log.warning("STOCK_IMAGE_FAILED_FILE_RETRY asset_id=%s file=%s error=%s", asset.get("id"), file_id,
+                        _one_line(asset.get("shopify_error")))
         row, enlarged, pending = await _create_file(asset, client)
     else:
-        row = await client.get_file(file_id)
+        try:
+            row = await client.get_file(file_id)
+        except ShopifyFileNotFound:
+            # The stored file no longer exists in Shopify (it was deleted, or it
+            # never finished and Shopify dropped it). Make it again from the
+            # same approved source instead of asking about a missing file forever.
+            log.warning("STOCK_IMAGE_FILE_MISSING asset_id=%s file=%s status=%s; creating it again",
+                        asset.get("id"), file_id, status)
+            row, enlarged, pending = await _create_file(asset, client)
     row, file_id, state = await _poll(client, row)
     if state == "FAILED" and (enlarged is not None or was_enlarged):
         # Shopify could not process the enlarged copy: list the original instead,
@@ -162,8 +207,11 @@ async def _stage(connection, asset: dict, client) -> dict:
         enlarged, pending, was_enlarged = None, "SHOPIFY_COULD_NOT_PROCESS_ENLARGED_COPY", True
     image = row.get("image")
     cdn = _text(image.get("url")) if isinstance(image, dict) else ""
+    error = _file_error(row) if state == "FAILED" else None
+    if state == "FAILED":
+        log.warning("STOCK_IMAGE_SHOPIFY_FILE_FAILED asset_id=%s file=%s error=%s", asset.get("id"), file_id, error)
     updated = await connection.fetchrow(FILE_SQL, asset["id"], asset["owner_id"], state, file_id,
-                                        cdn if cdn.startswith("https://") else None)
+                                        cdn if cdn.startswith("https://") else None, error)
     if enlarged is not None and updated is not None:
         updated = await connection.fetchrow(ENLARGED_SQL, asset["id"], asset["owner_id"], enlarged.sha256,
                                             sizing.provenance_note(enlarged)) or updated
@@ -315,5 +363,8 @@ async def ensure_stock_image(connection, *, inventory_id: UUID, owner_id: UUID, 
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - a picture problem must never fail the sale
-        log.error("STOCK_IMAGE_PREPARE_FAILED inventory_id=%s type=%s", inventory_id, type(exc).__name__)
+        # The Sell / sync transaction usually rolls back after this, so the log
+        # line is the durable record: say what Shopify (or the code) actually said.
+        log.error("STOCK_IMAGE_PREPARE_FAILED inventory_id=%s type=%s detail=%s", inventory_id,
+                  type(exc).__name__, _one_line(exc))
         return _answer(FAILED)

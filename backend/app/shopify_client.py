@@ -68,6 +68,18 @@ def _graphql_throttle_wait(payload: dict[str, Any]) -> tuple[bool, float | None]
     return True, max(0.0, requested - available) / rate
 
 
+class ShopifyFileNotFound(ShopifyApiError):
+    """Shopify has no image file with this id (it was deleted or never finished).
+
+    Shopify answers ``node(id:)`` with ``null`` for such a file. Callers that
+    stored the id can then create the file again from its approved source.
+    """
+
+    def __init__(self, file_id: str) -> None:
+        super().__init__(f"Shopify file could not be found: {file_id}"[:200], status_code=404)
+        self.file_id = file_id
+
+
 class ShopifyMediaScopeRequired(ShopifyApiError):
     def __init__(self) -> None:
         super().__init__(
@@ -726,6 +738,7 @@ class ShopifyAdminClient:
                   fileStatus
                   alt
                   image { url width height }
+                  fileErrors { code message }
                 }
               }
             }
@@ -734,7 +747,7 @@ class ShopifyAdminClient:
         )
         node = data.get("node")
         if not isinstance(node, dict) or not node.get("id"):
-            raise ShopifyApiError("Shopify file could not be found")
+            raise ShopifyFileNotFound(file_id)
         return node
 
     async def find_image_files(self, *, filename: str) -> list[dict[str, Any]]:
