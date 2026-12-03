@@ -5,7 +5,7 @@ window.DropRateInventory = (() => {
   const button = (label, action, cls = "") => { const n = el("button", cls, label); n.type = "button"; n.addEventListener("click", action); return n; };
   const account = () => state.session?.user?.id || state.session?.access_token;
   let dialog, content, message, selected, revision = 0, mutationRevision = 0, busy = false, returnFocus, channels = [];
-  let listingIntent = false, listingStep = "condition", returnScroll = 0;
+  let listingIntent = false, ebayPrepIntent = false, listingStep = "condition", returnScroll = 0;
   // Files stay only in this open, account-scoped item dialog. A failed upload
   // must not erase the other side or the seller's unsaved preparation fields.
   let comicDraft = null;
@@ -168,7 +168,7 @@ window.DropRateInventory = (() => {
 
   function close(force = false) {
     if (busy && !force) return;
-    revision++; busy = false; selected = null; channels = [];listingIntent=false;
+    revision++; busy = false; selected = null; channels = [];listingIntent=false;ebayPrepIntent=false;
     comicDraft = null; releaseComicPreviews();
     if (dialog?.open) dialog.close();
     content?.replaceChildren();
@@ -199,6 +199,7 @@ window.DropRateInventory = (() => {
     ensureDialog();
     if(!dialog.open){returnFocus=document.activeElement;returnScroll=window.scrollY || 0;}
     listingIntent=options.selling===true || options.prepareEbay===true;
+    ebayPrepIntent=options.prepareEbay===true;
     listingStep=["condition","preparation","price","review"].includes(options.step)?options.step:options.prepareEbay?"preparation":"condition";
     if (!dialog.open) dialog.showModal();
     const rev = ++revision, owner = account(); selected = item;
@@ -587,6 +588,10 @@ window.DropRateInventory = (() => {
   }
 
   function installListingFlow(item, sale, {saleCondition,priceInput,priceLabel,priceBasisNote,save,actions}) {
+    const liveOnShopify=item.shopify_state==="PUBLISHED";
+    const oneTapCard=item.product_type==="CARD" && Boolean(window.DropRateQuickSell);
+    const reviewRequest=!liveOnShopify && !(item.status==="APPROVED" && item.sale_intent==="FOR_SALE")
+      && !item.seller_approval_available && !oneTapCard;
     const summary=sale.querySelector("summary"), existing=[...sale.children].filter(child=>child!==summary);
     const flow=el("div","owner-listing-flow"),nav=el("nav","owner-listing-steps");nav.setAttribute("aria-label","Listing preparation steps");
     const stages=[["condition","Item"],["preparation","Preparation"],["price","Price"],["review","Review"]];
@@ -630,7 +635,21 @@ window.DropRateInventory = (() => {
       }
       if (comicStatus) comicStatus.replaceChildren(comicReviewStatus(item, () => showStep("preparation")));
     };
-    panels.review.prepend(reviewHeading,reviewFacts,...(comicStatus ? [comicStatus] : []));
+    const liveBanner=liveOnShopify ? el("div","owner-listing-live") : null;
+    if(liveBanner){
+      const price=item.store_price_minor==null?"":` at £${(item.store_price_minor/100).toFixed(2)}`;
+      liveBanner.append(el("strong","",`Live on Shopify${price}`),
+        el("p","owner-item-note","This copy is on sale now. There is nothing else to submit."),
+        button("Change price",()=>showStep("price")));
+      if(window.DropRateQuickSell && item.sale_intent==="FOR_SALE"){
+        liveBanner.append(button("Stop selling",()=>run(async()=>{
+          const answer=await window.DropRateQuickSell.stop(item);
+          if(answer?.state!=="IN_COLLECTION")throw new Error((answer?.reasons||[]).join(" ")||"This card could not be taken off sale. Try again.");
+          return {message:"Taken off sale. It stays in your collection."};
+        }),"owner-item-danger"));
+      }
+    }
+    panels.review.prepend(reviewHeading,...(liveBanner?[liveBanner]:[]),reviewFacts,...(comicStatus ? [comicStatus] : []));
     if(actions.children.length===0)actions.remove();
     const buttons=new Map();for(const [index,[key,label]] of stages.entries()){
       const control=button(`${index+1}. ${label}`,()=>showStep(key));control.setAttribute("aria-controls",`owner-listing-stage-${key}`);buttons.set(key,control);nav.append(control);panels[key].id=`owner-listing-stage-${key}`;
@@ -641,9 +660,14 @@ window.DropRateInventory = (() => {
       const index=stages.findIndex(([key])=>key===listingStep);showStep(stages[Math.min(stages.length-1,index+1)][0]);
     },"primary");
     footer.append(back,next);
+    // 3 Dec 2026 video review: the footer promised "submit for review" on
+    // cards that have no such button, and a live card's wizard ended on a page
+    // with only Back. Say what is true for this item.
     const draftNote=el("p","owner-listing-draft-note",item.product_type === "COMIC"
       ? "Keep this window open until your photos and preparation details are saved. Your price and current step stay in this browser session."
-      : "Your progress stays in this browser session. Save your details or submit for review when you’re ready.");
+      : liveOnShopify ? "This copy is on sale now. Change the price on the Price step, or use Stop selling on the Review step."
+      : reviewRequest ? "Your progress stays in this browser session. Save your details or submit for review when you’re ready."
+      : "Your progress stays in this browser session. Nothing is listed until you press Sell this card on the Review step.");
     function showStep(key,{focus=true,persist=true}={}){
       listingStep=stages.some(([name])=>name===key)?key:"condition";updateReview();
       for(const [name,panel]of Object.entries(panels)){panel.hidden=name!==listingStep;buttons.get(name).toggleAttribute("data-active",name===listingStep);if(name===listingStep)buttons.get(name).setAttribute("aria-current","step");else buttons.get(name).removeAttribute("aria-current");}
@@ -769,7 +793,12 @@ window.DropRateInventory = (() => {
     const sale = el("details", "owner-item-section owner-item-selling");
     sale.open = sellingOpen || (item.product_type === "COMIC" && item.sale_intent === "FOR_SALE");
     sale.append(el("summary", "", publishedOnShopify ? "Manage listing" : "Sell this item"));
-    if (item.product_type === "CARD" && item.ebay_preparation) {
+    // eBay preparation is shown only while seller eBay publishing is on; with
+    // it off, "Prepare for eBay 7/7" read as if eBay were ready.
+    // Opened on purpose to prepare for eBay ("Prepare for eBay" on the channel
+    // page), the checklist always shows, so cards can be readied early.
+    const ebayPublishing=channels.some(row=>row.code==="EBAY" && row.connected && row.sync_enabled);
+    if (item.product_type === "CARD" && item.ebay_preparation && (ebayPublishing || ebayPrepIntent)) {
       const preparation = item.ebay_preparation;
       const checklist = el("details", "owner-ebay-preparation");
       checklist.tabIndex = -1;

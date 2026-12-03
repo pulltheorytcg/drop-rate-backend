@@ -345,6 +345,14 @@ window.DropRateScanner = (() => {
     };
   };
 
+  // The server answered and refused (validation, not found, forbidden): the
+  // item was not saved. Timeouts, network errors, conflicts and rate limits may
+  // hide a save that did happen, so those keep the request locked.
+  function refusedSave(error) {
+    const status = Number(error?.status);
+    return status >= 400 && status < 500 && ![408, 409, 425, 429].includes(status);
+  }
+
   class Scanner {
     constructor(options) {
       this.options = options;
@@ -1340,8 +1348,13 @@ window.DropRateScanner = (() => {
     }
 
     editable(item) { return !this.saving && !this.editBusy && !item.requests && !["processing", "queued"].includes(item.status) && !(book(item) && item.status === "added"); }
+    // A scan whose save the server definitely refused (nothing was saved) can
+    // be removed; one that may have saved (timeout, network, conflict) stays
+    // locked so a retry can never add a second copy. 3 Dec 2026 video review:
+    // five refused scans could neither be saved nor removed.
     removable(item) { return !this.saving && !this.editBusy && !item.bookSavePending
-      && (!item.requests || item.status === "added") && this.items.includes(item); }
+      && (!item.requests || item.status === "added" || (item.status === "save-error" && item.saveRefused))
+      && this.items.includes(item); }
     releaseRecognition(item, controller) {
       if (item.recognitionController === controller) {
         item.recognitionController = null; this.inFlight = Math.max(0, this.inFlight - 1);
@@ -1352,7 +1365,8 @@ window.DropRateScanner = (() => {
       const control = button(item.status === "added" ? "Dismiss scan" : "Remove scan", () => this.remove(item), className);
       control.disabled = !this.removable(item);
       control.setAttribute("aria-label", (item.status === "added" ? "Dismiss saved scan: " : "Remove scan: ") + name(item));
-      control.title = item.bookSavePending || (item.requests && item.status !== "added")
+      control.title = item.saveRefused && item.status === "save-error" ? "This scan could not be saved; remove it from the queue"
+        : item.bookSavePending || (item.requests && item.status !== "added")
         ? "Check the pending save before removing this scan" : item.status === "added" ? "Remove from this queue; your collection copy stays saved" : "Remove from scan queue";
       return control;
     }
@@ -2136,7 +2150,10 @@ window.DropRateScanner = (() => {
           else item.photo = null;
         } catch (error) {
           if (!this.active(epoch)) return;
-          item.status = "save-error"; item.error = error.message; failed += 1;
+          item.status = "save-error"; failed += 1;
+          item.saveRefused = refusedSave(error) && !(item.requests || []).some(pending => pending.result);
+          item.error = "Not added: " + (error.message || "the save failed.")
+            + (item.saveRefused ? " Remove this scan, or search for the right card." : "");
         }
         this.renderReview();
       }
