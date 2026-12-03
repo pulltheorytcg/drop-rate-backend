@@ -122,6 +122,44 @@ async function ready(scanner) {
     assert.match(f.message(), /Retry the remaining saves/);
     f.finish(); checks++;
   }
+  // 3 Dec 2026 video review: a save the server refused shows its own reason and
+  // can be removed; one that may have saved stays locked; a retry after a
+  // success never sends that save again.
+  {
+    const refused = Object.assign(new Error('A rejected recognition candidate cannot be added'), {status: 422});
+    let attempts = 0;
+    const f = fixture({intake: () => { attempts += 1; if (attempts === 1) throw refused; return {inventory:{id:'inv-2',inventory_code:'INV-2',version:1}}; }});
+    const s = f.scanner, item = await ready(s);
+    await s.saveAll(); await tick();
+    assert.equal(item.status, 'save-error');
+    assert.equal(item.error, 'Not added: A rejected recognition candidate cannot be added Remove this scan, or search for the right card.');
+    assert.match(f.message(), /0 added · 1 not added: the reason is shown on that item/);
+    assert.equal(s.removable(item), true, 'a refused save can be removed');
+    // Retrying the same locked request succeeds once and is never sent again.
+    await s.saveAll(); await tick();
+    assert.equal(item.status, 'added'); assert.equal(f.saves().length, 2);
+    await s.saveAll(); await tick();
+    assert.equal(f.saves().length, 2, 'no second copy after a successful retry');
+    f.finish(); checks++;
+  }
+  {
+    const slow = Object.assign(new Error('The save is taking too long. Retry to check this same request.'), {status: undefined});
+    const f = fixture({intake: () => { throw slow; }});
+    const s = f.scanner, item = await ready(s);
+    await s.saveAll(); await tick();
+    assert.equal(item.status, 'save-error'); assert.equal(item.saveRefused, false);
+    assert.equal(s.removable(item), false, 'a save that may have happened stays locked');
+    f.finish(); checks++;
+  }
+  {
+    const f = fixture({intake: () => { throw Object.assign(new Error('Recognition run was not found for this seller'), {status: 404}); }});
+    const s = f.scanner, item = await ready(s);
+    await s.saveAll(); await tick();
+    assert.equal(s.removable(item), true);
+    s.remove(item);
+    assert.equal(s.items.length, 0, 'the refused scan is gone from the queue');
+    f.finish(); checks++;
+  }
   // Save and photo requests carry an abort signal (their own time limits).
   {
     const f = fixture({attach: async options => { await options.request('/api/v1/owner/inventory/inv-1/photos/refresh', {method:'POST'}); return {complete: true, saved: 1, failed: [], items: []}; }});

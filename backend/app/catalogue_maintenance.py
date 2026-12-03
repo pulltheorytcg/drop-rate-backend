@@ -58,6 +58,7 @@ from .catalogue_coverage import record_coverage
 from .cardmarket_valuations import refresh_cardmarket_values, REVISION as CARDMARKET_VALUE_REVISION
 from .catalogue_valuations import REVISION as CATALOGUE_VALUE_REVISION, refresh_catalogue_values
 from .shopify_pipeline import publish_inventory_to_shopify, reconcile_shopify_product_prices
+from .stock_listing_image import ensure_stock_image
 from .shopify_client import ShopifyMediaScopeRequired
 from .shopify_graded_photo_audit import audit_published_graded_media
 
@@ -135,12 +136,23 @@ def cardtrader_resume_cursor(prior_report, revision, *, apply_enabled):
             and not prior_report.get('writes_attempted')):
         return prior_report.get('input_cursor')
     return prior_report.get('cursor')
+# A card that was on Shopify, taken off (Stop, or a refund) and then put up
+# for Sell again has an ARCHIVED link. It is picked up again only when Sell was
+# pressed after the link was archived, and never for a copy whose link points
+# at a shared (pooled) listing: single-copy publication refuses those (fail
+# closed) and re-joining a pool is a separate, reviewed step. Before 3 Dec 2026
+# ARCHIVED links were never retried, so "Ready to sell" cards stayed off sale.
 SHOPIFY_CANDIDATES="""
-select i.id,i.owner_id,i.version from tcg.inventory_items i
+select i.id,i.owner_id,i.version,
+ i.source_record->'quick_sell'->>'actor_user_id' as sell_actor
+from tcg.inventory_items i
 join tcg.owners o on o.id=i.owner_id and o.active
 left join tcg.shopify_inventory_links l on l.inventory_id=i.id
 where i.status='APPROVED' and i.sale_intent='FOR_SALE'
- and (l.id is null or (l.test_mode=false and l.sync_state in ('DRAFT','ERROR')))
+ and (l.id is null or (l.test_mode=false and (l.sync_state in ('DRAFT','ERROR')
+   or (l.sync_state='ARCHIVED' and l.listing_key not like 'shopify-pool:%'
+       and i.source_record->'quick_sell'->>'at' is not null
+       and (i.source_record->'quick_sell'->>'at')::timestamptz > coalesce(l.last_synced_at,'-infinity'::timestamptz)))))
  and not exists(select 1 from tcg.catalogue_job_runs r
    where r.job='SHOPIFY_SYNC' and r.report->>'inventory_id'=i.id::text
      and r.report->>'version'=i.version::text
@@ -211,6 +223,11 @@ def due(run,now,*,revision=None):
                     for source in ('pokemon_catalogue','one_piece','dragon_ball'))):
         return True
     return run['started_at']<now-timedelta(hours=1)
+
+
+def _uuid_or(value,fallback):
+    try:return UUID(str(value))
+    except (TypeError,ValueError):return fallback
 
 
 @asynccontextmanager
@@ -786,6 +803,14 @@ async def shopify_pass(pool,settings):
                 run=await receipt(pool,actor,'SHOPIFY_SYNC','RUNNING',report)
                 try:
                     async with actor_connection(pool,actor) as connection:
+                        if item.get('sell_actor'):
+                            # Sell prepares the card's stock picture before
+                            # publishing; if that failed (e.g. a Shopify
+                            # error), retry it here or the card can never pass
+                            # the picture check. Same owner rule as Sell
+                            # (stock images, 29-30 Nov 2026); never raises.
+                            await ensure_stock_image(connection,inventory_id=item['id'],owner_id=item['owner_id'],
+                                user_id=_uuid_or(item['sell_actor'],actor))
                         result=await publish_inventory_to_shopify(connection,inventory_id=item['id'],owner_id=item['owner_id'],
                             expected_version=item['version'],actor_user_id=actor,automation_event_id=None,
                             request_id=str(run),test_mode=False)

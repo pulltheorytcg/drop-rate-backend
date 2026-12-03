@@ -195,6 +195,31 @@ async def test_automatic_sync_uses_exact_existing_pipeline_and_records_blockers(
 
 
 @pytest.mark.asyncio
+async def test_automatic_sync_prepares_the_stock_picture_for_cards_put_up_with_sell(monkeypatch):
+    # 3 Dec 2026: Pikachu's stock picture failed at Sell (a Shopify error), and
+    # the background pass never retried it, so the card could never list.
+    actor,seller=uuid4(),uuid4()
+    sold=dict(id=uuid4(),owner_id=uuid4(),version=4,sell_actor=str(seller))
+    other=dict(id=uuid4(),owner_id=uuid4(),version=2,sell_actor=None)
+    conn=Connection([sold,other]);pool=Pool(conn);order=[]
+    @asynccontextmanager
+    async def user_connection(*args):yield conn
+    async def authorized(connection):return {}
+    async def picture(connection,**kwargs):order.append(('picture',kwargs));return {'state':'READY'}
+    async def publish(connection,**kwargs):order.append(('publish',kwargs['inventory_id']));return {'status':'PUBLISHED'}
+    async def prices(*args,**kwargs):return dict(candidate_count=0,synced_count=0,failed_count=0)
+    async def receipt(*args):return uuid4()
+    monkeypatch.setattr(jobs,'user_connection',user_connection);monkeypatch.setattr(jobs,'require_platform_admin',authorized)
+    monkeypatch.setattr(jobs,'ensure_stock_image',picture);monkeypatch.setattr(jobs,'publish_inventory_to_shopify',publish)
+    monkeypatch.setattr(jobs,'reconcile_shopify_product_prices',prices);monkeypatch.setattr(jobs,'receipt',receipt)
+    settings=SimpleNamespace(shopify_publish_enabled=True,shopify_seller_sync_enabled=True,catalogue_maintenance_actor_user_id=str(actor))
+    await jobs.shopify_pass(pool,settings)
+    assert order==[('picture',{'inventory_id':sold['id'],'owner_id':sold['owner_id'],'user_id':seller}),
+                   ('publish',sold['id']),('publish',other['id'])]
+    assert jobs._uuid_or('not-a-uuid',actor)==actor
+
+
+@pytest.mark.asyncio
 async def test_daily_price_warm_stops_on_provider_failure_and_reuses_fx(monkeypatch):
     conn=Connection([{'key':'r:'+str(i).zfill(32)} for i in range(81)]);pool=Pool(conn)
     @asynccontextmanager

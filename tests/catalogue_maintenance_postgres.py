@@ -42,7 +42,7 @@ async def main():
             identity_status text not null default 'LEGACY_UNREVIEWED'
               check(identity_status in ('LEGACY_UNREVIEWED','STRUCTURED','VERIFIED','NEEDS_REVIEW')));
           create table tcg.inventory_items(id uuid,owner_id uuid,catalogue_id uuid,status text,sale_intent text,version int,market_value_minor bigint,
-            inventory_code text,store_price_minor bigint,updated_at timestamptz default now());
+            inventory_code text,store_price_minor bigint,updated_at timestamptz default now(),source_record jsonb);
           create table tcg.owners(id uuid,active boolean);
           create table tcg.shopify_inventory_links(id uuid,inventory_id uuid,test_mode boolean,sync_state text,owner_id uuid,
             version int,listing_key text,shopify_product_gid text,shopify_variant_gid text,synced_price_minor bigint,
@@ -434,6 +434,24 @@ async def main():
         assert not await db.fetch(SHOPIFY_CANDIDATES),'Blocked version did not back off'
         await db.execute('update tcg.inventory_items set version=2 where id=$1',ids[0])
         assert len(await db.fetch(SHOPIFY_CANDIDATES))==1,'Corrected inventory was not retried'
+        # 3 Dec 2026: a copy taken off Shopify (ARCHIVED link) and put up for Sell
+        # again is retried; never one archived after its last Sell, and never a
+        # copy whose old link belongs to a shared (pooled) listing.
+        resold,stale,pooled=(uuid4() for _ in range(3))
+        # Inside a transaction rolled back below: the fixture role may not
+        # delete, and later checks count every inventory row.
+        scratch=db.transaction();await scratch.start()
+        sold_at=lambda minutes:{'quick_sell':{'at':(datetime.now(timezone.utc)-timedelta(minutes=minutes)).isoformat(),'actor_user_id':str(actor)}}
+        for item,sell_record,key,synced in ((resold,sold_at(1),'catalogue:a',datetime.now(timezone.utc)-timedelta(days=3)),
+                                       (stale,sold_at(60),'catalogue:b',datetime.now(timezone.utc)-timedelta(minutes=5)),
+                                       (pooled,sold_at(1),'shopify-pool:c',datetime.now(timezone.utc)-timedelta(days=3))):
+            await db.execute("insert into tcg.inventory_items(id,owner_id,status,sale_intent,version,source_record) values($1,$2,'APPROVED','FOR_SALE',1,$3::jsonb)",item,owner,sell_record)
+            await db.execute("insert into tcg.shopify_inventory_links(id,inventory_id,test_mode,sync_state,listing_key,last_synced_at) values($1,$2,false,'ARCHIVED',$3,$4)",uuid4(),item,key,synced)
+        found={r['id']:r for r in await db.fetch(SHOPIFY_CANDIDATES)}
+        assert resold in found and stale not in found and pooled not in found,found
+        assert found[resold]['sell_actor']==str(actor)
+        await scratch.rollback()
+        assert not await db.fetchval('select count(*) from tcg.inventory_items where id = any($1::uuid[])',[resold,stale,pooled])
         await db.execute("update tcg.inventory_items set store_price_minor=1500,inventory_code='fixture' where id=$1",ids[4])
         link=await db.fetchval("update tcg.shopify_inventory_links set owner_id=$2,version=1,listing_key='single:fixture',synced_price_minor=1000 where inventory_id=$1 returning id",ids[4],owner)
         candidates=await db.fetchval('select tcg.shopify_price_sync_candidates(25)')
