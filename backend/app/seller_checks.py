@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .auth import AuthenticatedUser, require_user
 from .channel_sync_wakeup import request_shopify_sync
 from .db import user_connection
+from .listing_shipping import missing_shipping_profile
 from .quick_sell import (LIVE_STATUSES, _dispatch_location, _publication_reasons,
                          ensure_default_shipping_profile)
 from .settings import get_settings
@@ -122,8 +123,10 @@ async def confirm(inventory_id: UUID, payload: Decision, request: Request,
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         item = await connection.fetchrow(
             """select i.id,i.owner_id,i.version,i.status,i.sale_intent,i.storage_location_id,
-                      i.source_record->'quick_sell' as quick_sell
+                      i.source_record->'quick_sell' as quick_sell,
+                      i.catalogue_id,i.grading_company,i.grade,p.product_type,p.game
                from tcg.inventory_items i join tcg.owners o on o.id=i.owner_id
+               join tcg.catalogue_products p on p.id=i.catalogue_id
                where i.id=$1 and o.owner_type='CONSIGNOR' for update of i""",
             inventory_id)
         if item is None:
@@ -142,10 +145,16 @@ async def confirm(inventory_id: UUID, payload: Decision, request: Request,
             location = await _dispatch_location(connection, item["owner_id"])
         if location is None:
             raise HTTPException(409, "This card has no place recorded. Ask the seller to choose who posts it.")
-        graded = await connection.fetchval(
-            "select coalesce(grading_company,'')<>'' or coalesce(grade,'')<>'' from tcg.inventory_items where id=$1",
-            inventory_id)
-        await ensure_default_shipping_profile(connection, item["owner_id"], user.user_id, graded=bool(graded))
+        missing = await missing_shipping_profile(connection, item["owner_id"], dict(item))
+        if missing is not None:
+            # 3 Dec 2026: a comic was approved here with only a RAW_CARD profile
+            # and then failed to publish every six hours. Refuse instead.
+            raise HTTPException(409, (
+                f"This seller has no {missing[0]} postage profile, so this item would be approved but "
+                "could never go on sale. Set up that postage for the seller first, or reject it with a reason."))
+        if item["product_type"] == "CARD":
+            graded = bool((item["grading_company"] or "").strip() or (item["grade"] or "").strip())
+            await ensure_default_shipping_profile(connection, item["owner_id"], user.user_id, graded=graded)
         check = {"decision": "CONFIRMED", "actor_user_id": str(user.user_id),
                  "at": datetime.now(timezone.utc).isoformat(),
                  "received_by_drop_rate": quick.get("who_posts") == "DROP_RATE"}
