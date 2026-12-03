@@ -31,6 +31,7 @@ window.DropRateScanner = (() => {
      minute or more through Shopify) before saying anything. Saving the item
      and uploading its photo are now separate, each with its own time limit. */
   const SAVE_TIMEOUT_MS = 25000, PHOTO_TIMEOUT_MS = 90000;
+  const IMAGE_RETRY_AFTER_MS = 120000;
   const SAVE_SLOW = "Saving took too long. Retry: your details are locked, so nothing is added twice.";
   const PHOTO_SLOW = "The photo upload took too long. Retry the photo; the item is already saved.";
   const timeoutSignal = ms => {
@@ -355,6 +356,7 @@ window.DropRateScanner = (() => {
       this.facing = "environment";
       this.controllers = new Set();
       this.images = new Map();
+      this.failedImages = new Map();
       this.objectUrls = new Set();
       this.build();
       this.setMode(this.mode);
@@ -1226,6 +1228,11 @@ window.DropRateScanner = (() => {
         image.src = direct; return;
       }
       const key = local;
+      // A picture that just failed is not asked for again on every redraw
+      // (3 Dec 2026: 13 missing pictures were requested ~39 times each in
+      // 3.5 minutes, each request holding a database connection).
+      const failedAt = this.failedImages.get(key);
+      if (failedAt && Date.now() - failedAt < IMAGE_RETRY_AFTER_MS) { scannedFallback("Image could not load · reopen to retry"); return; }
       if (!this.images.has(key)) {
         const controller = new AbortController(); this.controllers.add(controller);
         const timeout = setTimeout(() => controller.abort(), 12000);
@@ -1251,7 +1258,7 @@ window.DropRateScanner = (() => {
       const url = await this.images.get(key);
       if (!this.active(epoch)) return;
       if (url) { image.hidden = false; image.src = url; }
-      else { this.images.delete(key); scannedFallback("Image could not load · reopen to retry"); }
+      else { this.images.delete(key); this.failedImages.set(key, Date.now()); scannedFallback("Image could not load · reopen to retry"); }
     }
 
     thumb(item, className = "dr-scan-thumb", candidate = selected(item), captured = false) {
@@ -1480,8 +1487,9 @@ window.DropRateScanner = (() => {
     openDetails(item) {
       if (!this.editable(item)) return;
       if (book(item)) { this.openBookDetails(item); return; }
+      this.failedImages.clear(); // the "reopen to retry" in the picture message
       this.edit = {item, mode: item.mode, selected: item.selected || item.suggested, condition: item.condition,
-        quantity: item.quantity, searchSelected: item.searchSelected || false,
+        quantity: item.quantity, searchSelected: item.searchSelected || false, pickedFromSearch: item.pickedFromSearch || false,
         grading_company: item.grading_company ?? "PSA", grade: item.grade || "", certificate_number: item.certificate_number || "",
         slab: item.slab, unlisted: item.unlisted ? {...item.unlisted} : null};
       this.sheet.hidden = false; this.camera.inert = true; this.review.inert = true;
@@ -1580,7 +1588,7 @@ window.DropRateScanner = (() => {
       const shortlist = allCandidates.filter(candidate => candidate === edit.selected || Number(candidate.score || 0) >= bestScore - 0.10).slice(0, 5);
       for (const candidate of edit.showAllCandidates ? allCandidates : shortlist) {
         const choice = button("", () => {
-          edit.selected = candidate; edit.searchSelected = false; this.renderDetails();
+          edit.selected = candidate; edit.searchSelected = false; edit.pickedFromSearch = false; this.renderDetails();
         }, "dr-scan-alternative");
         choice.setAttribute("aria-label", name({selected: candidate}) + " · " + meta({selected: candidate}));
         choice.setAttribute("aria-pressed", String(edit.selected === candidate));
@@ -1831,7 +1839,7 @@ window.DropRateScanner = (() => {
         }
         if (!this.active()) return;
         Object.assign(edit.item, {selected: edit.selected, mode: edit.mode, quantity: edit.quantity, condition: graded(edit) ? null : edit.condition,
-          searchSelected: edit.searchSelected, status: "matched", error: null,
+          searchSelected: edit.searchSelected, pickedFromSearch: edit.pickedFromSearch || false, status: "matched", error: null,
           grading_company: graded(edit) ? edit.grading_company : null, grade: graded(edit) ? edit.grade : null,
           certificate_number: graded(edit) ? edit.certificate_number : null, slab: edit.slab, savedGradedValue: null});
         this.editBusy = false; this.closeDetails(); this.render();
@@ -2016,7 +2024,7 @@ window.DropRateScanner = (() => {
       const candidate = this.searchCandidate(row);
       if (!candidate.catalogue_id && !candidate.reference_selection) return;
       // Selection remains a local draft; the explicit confirmation links the reference.
-      edit.selected = candidate; edit.searchSelected = true;
+      edit.selected = candidate; edit.searchSelected = true; edit.pickedFromSearch = true;
       this.searchRevision += 1; this.searchController?.abort(); clearTimeout(this.searchTimer);
       document.activeElement?.blur(); this.renderDetails();
     }
@@ -2044,7 +2052,11 @@ window.DropRateScanner = (() => {
       }
       item.feedback = JSON.stringify({outcome: item.searchSelected ? "CORRECTED_BY_SEARCH"
         : item.selected.catalogue_id === item.run.top_catalogue_id ? "CONFIRMED_TOP" : "CORRECTED_TO_CANDIDATE",
-      selected_catalogue_id: item.selected.catalogue_id, notes: "Confirmed in Drop Rate scanner review"});
+      // A reference printing picked from the scan's own suggestions is still
+      // recorded as CORRECTED_BY_SEARCH (the only outcome the server accepts
+      // for it); the note says where it came from so accuracy can be measured.
+      selected_catalogue_id: item.selected.catalogue_id, notes: "Confirmed in Drop Rate scanner review · "
+        + (item.pickedFromSearch ? "chosen from search" : "chosen from scan suggestions")});
       const physical = {condition: isSealed ? null : item.condition || null, seal_status: isSealed ? "SEALED" : null,
         grading_company: null, grade: null, certificate_number: null, language: card.language || scanLanguage(item)};
       const payload = this.options.role === "seller"

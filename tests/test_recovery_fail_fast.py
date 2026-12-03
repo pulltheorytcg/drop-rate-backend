@@ -164,7 +164,7 @@ async def test_abandoned_scans_are_closed_for_this_owner_only():
     assert "created_at < now() - make_interval(mins => $4)" in sql
     assert "status='FAILED',decision='FAILED',error_code='ABANDONED'" in sql
     assert "completed_at=clock_timestamp()" in sql  # the table's CHECK needs it for FAILED
-    assert args == (owner, recognition.ABANDONED_DETAIL, json.dumps([recognition.ABANDONED_DETAIL]), 5)
+    assert args == (owner, recognition.ABANDONED_DETAIL, json.dumps([recognition.ABANDONED_DETAIL]), 2)
 
 
 @pytest.mark.asyncio
