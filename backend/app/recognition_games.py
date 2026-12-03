@@ -9,6 +9,54 @@ def collector_key(value):
     return ':'.join(str(int(t)) if t.isdecimal() else t
                     for t in re.findall(r'[A-Z]+|[0-9]+|[/+◇]', text)) + ('-' if text.endswith('-') else '')
 
+# Prefixed collector numbers (One Piece OP10-046 / EB01-003 / ST01-001 /
+# PRB01-001 / P-001, Fusion World FB05-038, Masters BT1-001). A read that
+# keeps the set prefix but loses digits ("FB05-0", "OP10-", "FB05") still
+# says which set the card is from.
+_PREFIXED_NUMBER = re.compile(r'([A-Z]{1,5}[0-9]{0,3}[A-Z]?)-([0-9]+)')
+_PARTIAL_PREFIXED_NUMBER = re.compile(r'([A-Z]{1,5}[0-9]{0,3}[A-Z]?)(?:-([0-9]*))?')
+PARTIAL_NUMBER_SAME_PREFIX_CREDIT = 0.45
+PARTIAL_NUMBER_CONSISTENT_CREDIT = 0.60
+
+
+def _number_text(value):
+    return re.sub(r'\s+', '', str(value or '').upper())
+
+
+def set_number_prefix(value):
+    """Set prefix of a partial prefixed number read ("FB05-0" -> "FB05-"), else ''.
+
+    Only a read with a prefix that contains digits (OP10, FB05, EB01, ST1) or
+    is followed by a hyphen (P-) counts. Full numbers are not partial.
+    """
+    text = _number_text(value)
+    match = _PARTIAL_PREFIXED_NUMBER.fullmatch(text)
+    if not match:
+        return ''
+    prefix, digits = match.group(1), match.group(2)
+    if digits is None and not re.search(r'[0-9]', prefix):
+        return ''
+    if digits is not None and len(digits) >= 3:
+        return ''  # a full number (possibly misread), not a partial one
+    return prefix + '-'
+
+
+def partial_number_credit(observed, candidate):
+    """Credit (< 1) for a partial read whose set prefix agrees with a full candidate number.
+
+    "FB05-0" vs "FB05-038" -> consistent credit; vs "FB05-112" -> same-prefix
+    credit; vs "FB01-096" -> None (another set). Never a number match.
+    """
+    prefix = set_number_prefix(observed)
+    full = _PREFIXED_NUMBER.fullmatch(_number_text(candidate))
+    if not prefix or not full or full.group(1) + '-' != prefix:
+        return None
+    digits = _number_text(observed)[len(prefix):]
+    if len(digits) >= len(full.group(2)):
+        return None
+    return (PARTIAL_NUMBER_CONSISTENT_CREDIT if full.group(2).startswith(digits)
+            else PARTIAL_NUMBER_SAME_PREFIX_CREDIT)
+
 # THE game list. The vision schema, its Pydantic ``game`` Literal, the prompt's
 # "Supported game lines" paragraph, the scanner's manual-entry chooser and the
 # exact-match gate are all generated from this one mapping. Add a game here

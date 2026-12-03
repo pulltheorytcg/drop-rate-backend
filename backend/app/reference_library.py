@@ -13,7 +13,7 @@ import asyncpg
 
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
-from .recognition_games import SYSTEM_BY_GAME, SOURCE_COVERAGE, collector_key
+from .recognition_games import SYSTEM_BY_GAME, SOURCE_COVERAGE, collector_key, set_number_prefix
 from . import catalogue_r2_live, reference_library_r2
 from .reference_applicability import digital_reference_sql
 from .html_text import decode_entities
@@ -178,11 +178,17 @@ async def reference_candidates(connection, observation):
           -- physical card (3 Dec 2026: Pocket rows were suggested for 19 of
           -- 60 answered Pokemon scans once misread numbers were ruled out).
           and not """ + POCKET_EXCLUSION_SQL + """
-        order by (c.number_key=$3) desc,(lower(c.name)=lower($4)) desc,(lower(s.name)=lower($5)) desc,
+        -- A partial read keeps its set prefix ("FB05-0"): that set's printings
+        -- come before other sets' same-name printings, which would otherwise
+        -- fill the 50 rows (220 Fusion World Vegetas; 3 Dec 2026).
+        order by (c.number_key=$3) desc,
+                 ($7<>'' and upper(btrim(c.card_number)) like $7||'%') desc,
+                 (lower(c.name)=lower($4)) desc,(lower(s.name)=lower($5)) desc,
                  c.provider,c.provider_id
         limit 50
     """,system,observation.language,number_key(observation.card_number),observation.name_guess,observation.set_name_guess,
-        system=='POKEMON_TCG' and '/' not in observation.card_number)
+        system=='POKEMON_TCG' and '/' not in observation.card_number,
+        set_number_prefix(observation.card_number))
     output=[]
     for row in rows:
         card=dict(row)

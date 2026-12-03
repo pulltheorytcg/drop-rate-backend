@@ -27,7 +27,7 @@ from .inventory_intake import (
     _find_exact_catalogue, _manual_identity_key,
 )
 from .physical_state import CARD_CONDITIONS
-from .slab_evidence import slab_candidate_supported
+from .slab_evidence import slab_candidate_rank, slab_candidate_supported
 from .recognition_games import SYSTEM_BY_GAME, collector_key
 from .reference_market import read_cached_reference_prices
 from .regional_catalogue_prices import attach_cached_regional_prices, attach_persisted_cardmarket_prices, regional_prices_for_reference
@@ -542,17 +542,20 @@ limit 300
 def corroborated_slab_suggestions(canonical, references, *, card_name, card_number, set_name, limit):
     """Suggestions only; neither a certificate check nor a physical approval."""
     rows = [dict(row) for row in canonical] + [dict(row) for row in references]
-    result, seen = [], set()
+    ranked, seen = [], set()
     for row in rows:
-        if not slab_candidate_supported(row, card_name=card_name, card_number=card_number,
-                                         set_name=set_name):
+        rank = slab_candidate_rank(row, card_name=card_name, card_number=card_number,
+                                   set_name=set_name)
+        if rank is None:
             continue
         # Preserve distinct provider printings; only discard identical IDs.
         if row['key'] in seen:
             continue
         seen.add(row['key'])
-        result.append(row)
-    return result[:limit]
+        ranked.append((rank, row))
+    # Set-corroborated rows first; otherwise keep the SQL order (stable sort).
+    ranked.sort(key=lambda pair: -pair[0])
+    return [row for _, row in ranked][:limit]
 
 
 @router.get('/slab-suggestions')
