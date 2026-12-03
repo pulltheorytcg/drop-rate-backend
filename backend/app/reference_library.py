@@ -15,6 +15,7 @@ from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .recognition_games import SYSTEM_BY_GAME, SOURCE_COVERAGE, collector_key
 from . import catalogue_r2_live, reference_library_r2
+from .reference_applicability import digital_reference_sql
 
 router = APIRouter(prefix="/api/v1/reference-library", tags=["reference-library"])
 log = logging.getLogger(__name__)
@@ -151,6 +152,9 @@ async def save_reference_set(connection, record, cards):
                 json.dumps(card.get('evidence') or {})) for card in unique.values()])
 
 
+POCKET_EXCLUSION_SQL = digital_reference_sql('c', 's')
+
+
 async def reference_candidates(connection, observation):
     system = SYSTEM_BY_GAME.get(observation.game)
     if not system or (not observation.card_number and not observation.name_guess):
@@ -164,6 +168,10 @@ async def reference_candidates(connection, observation):
                   ($6 and split_part(c.number_key,':/:',1)=$3)))
                or ($4<>'' and lower(c.name)=lower($4)))
           and (s.release_date is null or s.release_date<=current_date)
+          -- TCG Pocket is a digital game: never a candidate for a photo of a
+          -- physical card (3 Dec 2026: Pocket rows were suggested for 19 of
+          -- 60 answered Pokemon scans once misread numbers were ruled out).
+          and not """ + POCKET_EXCLUSION_SQL + """
         order by (c.number_key=$3) desc,(lower(c.name)=lower($4)) desc,(lower(s.name)=lower($5)) desc,
                  c.provider,c.provider_id
         limit 50

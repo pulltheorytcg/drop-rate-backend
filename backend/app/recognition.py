@@ -21,6 +21,7 @@ from .cardtrader_client import CardTraderApiError, CardTraderClient
 from .cardtrader_recognition import discover_one_piece_cardtrader_sealed_candidates
 from .auth import AuthenticatedUser, require_user
 from .reference_library import reference_candidates
+from .reference_applicability import is_digital_pocket
 from .db import user_connection
 from .ownership import current_owner as _owner
 from .recognition_engine import (
@@ -28,6 +29,7 @@ from .recognition_engine import (
     _provider_identity_fingerprint,
     attach_provider_visual_evidence,
     attach_visual_evidence,
+    candidate_display_order,
     discover_provider_evidence,
     load_catalogue_candidates,
     resolve_candidates,
@@ -113,8 +115,10 @@ logger = logging.getLogger(__name__)
 
 # Plan 17 WP-B: a scan that is still "in progress" after this long can never
 # finish (the longest request deadline is 55 s). Two such rows were left by
-# the 29 Nov 2026 database restart.
-ABANDONED_AFTER_MINUTES = 5
+# the 29 Nov 2026 database restart and two more by the 2 Dec 21:58 UTC deploy.
+# 2 minutes (was 5): a seller retrying the same photo after a restart was
+# refused as "already in progress" for up to 5 minutes.
+ABANDONED_AFTER_MINUTES = 2
 ABANDONED_DETAIL = "The scan did not finish (the server was interrupted). Scan the item again."
 CLOSE_ABANDONED_SQL = """
 update tcg.recognition_runs
@@ -718,6 +722,10 @@ async def recognition_runs(
         request.state.request_id,
     ) as connection:
         owner = await _owner(connection)
+        # Scans a restart cut off are closed when the seller looks at the
+        # list too, not only when they scan again (3 Dec 2026: two runs sat
+        # in OBSERVING because no scan followed the 21:58 deploy).
+        await close_abandoned_runs(connection, owner["id"])
         rows = await connection.fetch(
             """
             select
@@ -760,6 +768,7 @@ async def recognition_run(
         )
         if not allowed:
             raise HTTPException(status_code=404, detail="Recognition run not found")
+        await close_abandoned_runs(connection, owner["id"])
         return jsonable_encoder(await _run_payload(connection, run_id))
 
 
@@ -1789,6 +1798,10 @@ async def _recognize_card(
         )
         if not key[0] or not key[1]:
             continue
+        if is_digital_pocket(item.get("provider"), item.get("system_code"),
+                             item.get("language"), item.get("set_id"), item.get("set_name")):
+            # TCG Pocket is digital only; never offered for a physical card.
+            continue
         current = provider_by_key.get(key)
         if current is not None:
             indexed_visual = (
@@ -1897,23 +1910,7 @@ async def _recognize_card(
         2,
     )
 
-    def _storage_tiebreak(item, signal, field):
-        # Only storage-file printings use these tiebreaks, so the stored order
-        # of every existing candidate kind is exactly as before.
-        if not item.get("storage_reference"):
-            return 0.0
-        return -float((item.get("signals") or {}).get(signal, {}).get(field) or 0.0)
-
-    combined = list(resolved["candidates"])
-    combined.sort(
-        key=lambda item: (
-            bool(item.get("hard_rejected")),
-            -float(item.get("score") or 0),
-            _storage_tiebreak(item, "set_code", "match"),
-            _storage_tiebreak(item, "visual", "provisional_match"),
-            str(item.get("candidate_key") or ""),
-        )
-    )
+    combined = sorted(resolved["candidates"], key=candidate_display_order)
     top = resolved.get("top")
     runner = resolved.get("runner_up")
 
