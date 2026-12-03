@@ -44,7 +44,7 @@ pooled ARCHIVED links (still only when Sell was pressed after the archive).
 4. Reads the pooled product at Shopify.
    * **Gone** (Shopify answers `product: null`): if no copy is live on it, the
      copy is published as its own single listing by the normal path and its
-     link is repointed with `tcg.detach_archived_shopify_pool_link`
+     link is repointed with `tcg.relink_archived_shopify_link`
      (`inventory:<id>`, audited). Copies live on a missing product → refused.
    * **Present:** must have one variant with the same variant and inventory
      item, tracked stock, `DENY` (no overselling), the pool SKU, a recognised
@@ -88,6 +88,36 @@ Orders, refunds and settlement are unchanged: the order processor already
 allocates physical copies from all PUBLISHED links behind a variant by
 allocation priority. The copy keeps its own link row, owner and priority.
 
+## Archived single-copy links (Pikachu 58, same PR)
+
+**Cause found (read-only, 3 Dec):** Pikachu Base Set 58 (`ac502969…`, `catalogue:` key, ARCHIVED link)
+failed every background pass with HTTP 502 (`SHOPIFY_SYNC` receipts 14:44:45 and 14:59:58 UTC). Its own
+Shopify product `10769188225371` still exists (DRAFT, stock 1, £8.13). Its gallery had two pictures: the
+one it was first listed with (`MediaImage/58773330133339`, no longer an approved Drop Rate media row)
+and the stock picture #1234 re-made (`MediaImage/59860470038875`, the only approved READY file). The
+publisher attaches approved files and then requires the gallery to be *exactly* the approved set, so the
+draft check failed with `remote media`: "Shopify draft did not match the Drop Rate product plan" (502).
+The receipt kept only the status code.
+
+**Fix:**
+* When the publisher reuses this copy's own product (found by its deterministic handle, metafield =
+  its Inventory ID) and that product is **not ACTIVE**, pictures no longer approved are taken off the
+  product (`fileUpdate referencesToRemove`; the file stays in Shopify Files) after the approved files
+  are attached. Only when at least one approved file exists. A live (ACTIVE) product is never trimmed.
+  Verification is unchanged: the gallery must still equal the approved set.
+* **Own product gone:** an ARCHIVED single-copy link whose product no longer exists at Shopify
+  (handle lookup empty *and* `product(id)` returns null) gets a fresh single listing and the link is
+  repointed with `tcg.relink_archived_shopify_link` (keeps its key and priority, audited
+  `SHOPIFY_LINK_RELINKED`, refused if anything is live on the vanished product, retry is a no-op). If the
+  handle search misses but the product still exists, it stays a 409 repair case (never a duplicate). If
+  the migration is not applied, it is refused before any product is created.
+* **Reasons logged:** the background pass stores our own message, blockers/missing and reason code in
+  the `SHOPIFY_SYNC` receipt (`reason`, `reason_code`, ≤ 300 chars) and logs `SHOPIFY_SYNC_NOT_LISTED`.
+  Sell logs the same for 5xx refusals too.
+
+**Expect after deploy:** Pikachu lists on the next pass (receipts for a FAILED attempt back off 15
+minutes) at **£8.13**, with only the stock picture. It needs no migration (the product exists).
+
 ## Seller wording (Sell)
 
 `detail.seller_reason` is shown as it is:
@@ -101,7 +131,7 @@ allocation priority. The copy keeps its own link row, owner and priority.
 
 Additive: four SECURITY DEFINER functions (`shopify_pool_rejoin_actor`,
 `shopify_pool_rejoin_context`, `rejoin_shopify_raw_pool_member`,
-`detach_archived_shopify_pool_link`), EXECUTE for `tcg_api` only. No table,
+`relink_archived_shopify_link`), EXECUTE for `tcg_api` only. No table,
 grant, RLS or row change. Actor rule as the other publication functions:
 signed-in platform administrator or active member of the item's owner, or the
 exact `inventory.approved` automation event. Until it is applied, pooled

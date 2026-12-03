@@ -12,7 +12,8 @@
 -- live members below, raises the shared variant's available stock by exactly
 -- one with a compare-and-set write, reactivates a pool product only when it
 -- was parked at zero stock with no live copies, and reads everything back.
--- These functions are the matching database side:
+-- These functions are the matching database side (the relink function also
+-- serves an ARCHIVED single-copy link whose own product is gone):
 --
 --   tcg.shopify_pool_rejoin_context   who is live on the pooled variant now
 --                                     (every owner, not just the caller's
@@ -21,10 +22,14 @@
 --                                     product/variant/inventory item, only if
 --                                     the live members are exactly the ones the
 --                                     caller counted and every price agrees;
---   tcg.detach_archived_shopify_pool_link when the pooled product no longer
---                                     exists at Shopify and no copy is live on
---                                     it: repoint this copy's link to its own
---                                     new single-copy DRAFT product.
+--   tcg.relink_archived_shopify_link  when the product an ARCHIVED link points
+--                                     at no longer exists at Shopify (a pooled
+--                                     product, or the copy's own single-copy
+--                                     product) and no copy is live on it:
+--                                     repoint this copy's link to its own new
+--                                     single-copy DRAFT product. A pooled link
+--                                     becomes 'inventory:<id>' at priority 1; a
+--                                     single-copy link keeps its key.
 --
 -- Other members' rows are locked and checked, never changed. Physical
 -- inventory, owners, costs, orders and settlement are untouched. Every link
@@ -335,7 +340,7 @@ begin
 end;
 $function$;
 
-create or replace function tcg.detach_archived_shopify_pool_link(
+create or replace function tcg.relink_archived_shopify_link(
     p_inventory_id uuid,
     p_owner_id uuid,
     p_expected_version integer,
@@ -394,7 +399,6 @@ begin
         raise exception 'Shopify link is missing' using errcode='55000';
     end if;
     if v_old.sync_state='DRAFT'
-       and v_old.listing_key=('inventory:' || p_inventory_id::text)
        and v_old.shopify_product_gid=p_shopify_product_gid
        and v_old.shopify_variant_gid=p_shopify_variant_gid
        and v_old.shopify_inventory_item_gid=p_shopify_inventory_item_gid then
@@ -403,13 +407,12 @@ begin
     if v_old.version <> p_expected_link_version
        or v_old.sync_state <> 'ARCHIVED'
        or v_old.test_mode
-       or v_old.listing_key !~ '^shopify-pool:[0-9a-f]{64}$'
        or v_old.reserved_order_reference is not null
        or v_old.reserved_line_reference is not null then
-        raise exception 'Only an archived pooled Shopify link can be detached'
+        raise exception 'Only an archived Shopify link can be relinked'
             using errcode='55000';
     end if;
-    -- The pooled product is gone; any copy still live on it needs a person.
+    -- The product is gone; any copy still live on it needs a person.
     if exists (
         select 1 from tcg.shopify_inventory_links l
         where l.shop_domain=v_old.shop_domain
@@ -422,8 +425,10 @@ begin
     end if;
 
     update tcg.shopify_inventory_links
-    set listing_key='inventory:' || p_inventory_id::text,
-        allocation_priority=1,
+    set listing_key=case when v_old.listing_key ~ '^shopify-pool:[0-9a-f]{64}$'
+                         then 'inventory:' || p_inventory_id::text else v_old.listing_key end,
+        allocation_priority=case when v_old.listing_key ~ '^shopify-pool:[0-9a-f]{64}$'
+                                 then 1 else v_old.allocation_priority end,
         shop_domain=p_shop_domain,
         shopify_product_gid=p_shopify_product_gid,
         shopify_variant_gid=p_shopify_variant_gid,
@@ -442,9 +447,11 @@ begin
         actor,request_id,action,entity_type,entity_id,old_values,new_values
     ) values (
         v_actor,nullif(btrim(coalesce(p_request_id,'')),''),
-        'SHOPIFY_RAW_POOL_LINK_DETACHED','SHOPIFY_INVENTORY_LINK',v_link.id,
+        case when v_old.listing_key ~ '^shopify-pool:[0-9a-f]{64}$'
+             then 'SHOPIFY_RAW_POOL_LINK_DETACHED' else 'SHOPIFY_LINK_RELINKED' end,
+        'SHOPIFY_INVENTORY_LINK',v_link.id,
         to_jsonb(v_old),
-        to_jsonb(v_link) || jsonb_build_object('reason','POOL_PRODUCT_MISSING')
+        to_jsonb(v_link) || jsonb_build_object('reason','REMOTE_PRODUCT_MISSING')
     );
 
     return to_jsonb(v_link);
@@ -468,12 +475,12 @@ revoke all on function tcg.rejoin_shopify_raw_pool_member(
 grant execute on function tcg.rejoin_shopify_raw_pool_member(
     uuid,uuid,integer,uuid,uuid,text,uuid,integer,bigint,jsonb) to tcg_api;
 
-revoke all on function tcg.detach_archived_shopify_pool_link(
+revoke all on function tcg.relink_archived_shopify_link(
     uuid,uuid,integer,uuid,uuid,text,uuid,integer,text,text,text,text,text,text,text,bigint) from public;
-revoke all on function tcg.detach_archived_shopify_pool_link(
+revoke all on function tcg.relink_archived_shopify_link(
     uuid,uuid,integer,uuid,uuid,text,uuid,integer,text,text,text,text,text,text,text,bigint)
     from anon, authenticated, service_role;
-grant execute on function tcg.detach_archived_shopify_pool_link(
+grant execute on function tcg.relink_archived_shopify_link(
     uuid,uuid,integer,uuid,uuid,text,uuid,integer,text,text,text,text,text,text,text,bigint) to tcg_api;
 
 commit;

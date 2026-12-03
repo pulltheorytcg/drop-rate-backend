@@ -27,7 +27,7 @@ ARCHIVED under a pooled listing key:
   is set to this copy's own price (it affects no one else).
 * **Pool product gone at Shopify:** the caller publishes the copy as its own
   single listing through the normal path and the link is repointed with
-  ``tcg.detach_archived_shopify_pool_link`` (refused if any copy is still live
+  ``tcg.relink_archived_shopify_link`` (refused if any copy is still live
   on the vanished product).
 
 Anything unexpected fails closed before a remote write, or is undone
@@ -59,7 +59,7 @@ REJOIN_FUNCTION_SIGNATURE = (
 )
 CONTEXT_FUNCTION_SIGNATURE = "tcg.shopify_pool_rejoin_context(uuid,uuid,integer,uuid,uuid)"
 DETACH_FUNCTION_SIGNATURE = (
-    "tcg.detach_archived_shopify_pool_link("
+    "tcg.relink_archived_shopify_link("
     "uuid,uuid,integer,uuid,uuid,text,uuid,integer,text,text,text,text,text,text,text,bigint)"
 )
 POOL_PRODUCT_MISSING = "POOL_PRODUCT_MISSING"
@@ -186,6 +186,11 @@ async def functions_installed(connection: asyncpg.Connection) -> bool:
         CONTEXT_FUNCTION_SIGNATURE,
         DETACH_FUNCTION_SIGNATURE,
     ))
+
+
+async def relink_function_installed(connection: asyncpg.Connection) -> bool:
+    """True once the migration's relink function exists (checked before any remote write)."""
+    return bool(await connection.fetchval("select to_regprocedure($1) is not null", DETACH_FUNCTION_SIGNATURE))
 
 
 async def rejoin_archived_pool_member(

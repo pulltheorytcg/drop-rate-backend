@@ -48,6 +48,7 @@ from .shopify_pool_rejoin import (
     POOL_PRODUCT_MISSING,
     is_archived_pool_link,
     rejoin_archived_pool_member,
+    relink_function_installed,
 )
 
 
@@ -2572,7 +2573,7 @@ async def publish_inventory_to_shopify(
         # variant), never as a single-copy product written over it. If the
         # pooled product no longer exists at Shopify, the copy is published
         # as its own listing below and its link is repointed (detached).
-        detach_pool_link: dict[str, Any] | None = None
+        relink_link: dict[str, Any] | None = None
         if not test_mode and is_archived_pool_link(existing):
             rejoined = await rejoin_archived_pool_member(
                 connection,
@@ -2587,7 +2588,7 @@ async def publish_inventory_to_shopify(
                 request_id=request_id,
             )
             if rejoined["status"] == POOL_PRODUCT_MISSING:
-                detach_pool_link = dict(rejoined["link"])
+                relink_link = dict(rejoined["link"])
                 existing = None
             else:
                 if rejoined["status"] == "PUBLISHED_TO_POOL":
@@ -2670,6 +2671,22 @@ async def publish_inventory_to_shopify(
         )
         product_payload = product_create_input(plan, handle=handle)
         remote = await shopify.find_product_by_handle(handle)
+        if (
+            existing is not None
+            and remote is None
+            and not test_mode
+            and existing.get("sync_state") == "ARCHIVED"
+            and not existing.get("test_mode")
+            and await relink_function_installed(connection)
+            and await shopify.find_product_snapshot(str(existing["shopify_product_gid"])) is None
+        ):
+            # 3 Dec 2026: the archived copy's own Shopify product no longer
+            # exists (Shopify answers product: null, not an error). Publish a
+            # fresh single listing and repoint the link to it, audited
+            # (tcg.relink_archived_shopify_link refuses if anything is still
+            # live on the vanished product).
+            relink_link = dict(existing)
+            existing = None
         if existing is not None and remote is None:
             raise HTTPException(
                 status_code=409,
@@ -2753,6 +2770,33 @@ async def publish_inventory_to_shopify(
                 file_id=file_id,
                 product_id=product_id,
             )
+        if (
+            remote is not None
+            and media_file_ids
+            and str(remote.get("status") or "").upper() != "ACTIVE"
+        ):
+            # 3 Dec 2026 (Pikachu 58): a relisted copy's own product still
+            # carried the picture it was first listed with. The approved
+            # selection is the whole gallery, so verification refused it
+            # ("remote media", 502) on every retry. Take pictures that are no
+            # longer approved off this copy's own not-live product (the file
+            # stays in Shopify Files); verification below still requires the
+            # gallery to be exactly the approved set.
+            stale = [
+                media["id"]
+                for media in await shopify.product_media_images(product_id)
+                if media["id"] not in media_file_ids
+            ]
+            for file_id in stale:
+                await shopify.detach_file_from_product(
+                    file_id=file_id,
+                    product_id=product_id,
+                )
+            if stale:
+                logger.info(
+                    "SHOPIFY_STALE_MEDIA_REMOVED inventory_id=%s product=%s count=%s",
+                    inventory_id, product_id, len(stale),
+                )
 
         updated_variant = await shopify.update_variant(
             product_id=product_id,
@@ -2814,13 +2858,14 @@ async def publish_inventory_to_shopify(
                 },
             )
 
-        if detach_pool_link is not None:
-            # The pooled product is gone: this copy's archived pooled link now
-            # points at its own new single-copy draft (audited, and refused
-            # if any copy is still live on the vanished product).
+        if relink_link is not None:
+            # The pooled product, or this copy's own archived product, is
+            # gone: the archived link now points at the new single-copy draft
+            # (audited, and refused if any copy is still live on the
+            # vanished product).
             link = await connection.fetchval(
                 """
-                select tcg.detach_archived_shopify_pool_link(
+                select tcg.relink_archived_shopify_link(
                     $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
                 )
                 """,
@@ -2830,8 +2875,8 @@ async def publish_inventory_to_shopify(
                 actor_user_id,
                 automation_event_id,
                 request_id,
-                UUID(str(detach_pool_link["id"])),
-                int(detach_pool_link["version"]),
+                UUID(str(relink_link["id"])),
+                int(relink_link["version"]),
                 settings.shopify_shop_domain,
                 product_id,
                 variant_id,

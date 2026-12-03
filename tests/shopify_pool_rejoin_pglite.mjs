@@ -108,7 +108,7 @@ try {
   // Detach: refused while copies are live on the vanished product, then allowed.
   await db.exec(`update tcg.shopify_inventory_links set sync_state='ARCHIVED', version=6 where id='${OWN_LINK}'`);
   const detach = () => db.query(
-    `select tcg.detach_archived_shopify_pool_link($1,$2,7,$3,null,'req',$4,6,'shop','P2','V2','I2','L','PUB','INV-OWN',100) as l`,
+    `select tcg.relink_archived_shopify_link($1,$2,7,$3,null,'req',$4,6,'shop','P2','V2','I2','L','PUB','INV-OWN',100) as l`,
     [OWN_ITEM, OWNER, USER, OWN_LINK]);
   await assert.rejects(detach(), /still live on the pooled product/);
   await db.exec(`update tcg.shopify_inventory_links set sync_state='SOLD' where id in ('${OUR_LIVE_LINK}','${THEIR_LIVE_LINK}')`);
@@ -119,6 +119,28 @@ try {
   assert.equal(detached.allocation_priority, 1);
   assert.equal((await detach()).rows[0].l.version, detached.version, 'detach retry is a no-op');
   assert.equal((await db.query("select count(*)::int n from tcg.audit_events where action='SHOPIFY_RAW_POOL_LINK_DETACHED'")).rows[0].n, 1);
+
+  // Single-copy archived link whose own product is gone (Pikachu case): the
+  // link keeps its key and priority, points at the new product, audited.
+  const SINGLE_ITEM = '00000000-0000-4000-8000-0000000000c9';
+  const SINGLE_LINK = '00000000-0000-4000-8000-0000000000d9';
+  await db.exec(`
+    insert into tcg.inventory_items values ('${SINGLE_ITEM}','${OWNER}','APPROVED','FOR_SALE',12,813);
+    insert into tcg.shopify_inventory_links(id,inventory_id,owner_id,listing_key,allocation_priority,shop_domain,
+      shopify_product_gid,shopify_variant_gid,shopify_inventory_item_gid,shopify_location_gid,shopify_publication_gid,
+      sku,sync_state,synced_price_minor,version) values
+      ('${SINGLE_LINK}','${SINGLE_ITEM}','${OWNER}','catalogue:${SINGLE_ITEM}',1,'shop','OLDP','OLDV','OLDI','L','PUB',
+       'INV-S','ARCHIVED',813,3);`);
+  const relinkSingle = (version = 3) => db.query(
+    `select tcg.relink_archived_shopify_link($1,$2,12,$3,null,'req',$4,$5,'shop','NEWP','NEWV','NEWI','L','PUB','INV-S',813) as l`,
+    [SINGLE_ITEM, OWNER, USER, SINGLE_LINK, version]);
+  await assert.rejects(relinkSingle(2), /Only an archived Shopify link/, 'stale link version');
+  const single = (await relinkSingle()).rows[0].l;
+  assert.equal(single.listing_key, `catalogue:${SINGLE_ITEM}`);
+  assert.equal(single.shopify_product_gid, 'NEWP');
+  assert.equal(single.sync_state, 'DRAFT');
+  assert.equal((await relinkSingle()).rows[0].l.version, single.version, 'relink retry is a no-op');
+  assert.equal((await db.query("select count(*)::int n from tcg.audit_events where action='SHOPIFY_LINK_RELINKED'")).rows[0].n, 1);
   console.log('shopify_pool_rejoin_pglite: ok');
 } finally {
   await db.close();

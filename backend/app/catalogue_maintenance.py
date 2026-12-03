@@ -232,6 +232,20 @@ def _uuid_or(value,fallback):
     except (TypeError,ValueError):return fallback
 
 
+def publication_failure_reason(detail):
+    """Our own refusal as short, storable text: code, message and blockers."""
+    if isinstance(detail,dict):
+        parts=[str(detail.get('message') or '')]
+        for key in ('blockers','missing'):
+            values=detail.get(key)
+            if isinstance(values,list) and values:
+                parts.append(f"{key}: "+', '.join(str(value) for value in values))
+        reason={'reason':' | '.join(part for part in parts if part)[:300]}
+        if detail.get('reason_code'):reason['reason_code']=str(detail['reason_code'])[:60]
+        return reason
+    return {'reason':str(detail or '')[:300]}
+
+
 @asynccontextmanager
 async def actor_connection(pool,actor):
     # Publication already performs short atomic SQL transitions around remote I/O.
@@ -822,8 +836,15 @@ async def shopify_pass(pool,settings):
                     report.update(result='PERMISSION_REQUIRED',reason='MISSING_WRITE_FILES_SCOPE',required_scope='write_files')
                     status='INCOMPLETE'
                 except HTTPException as exc:
-                    report.update(result='REVIEW_OR_RETRY_REQUIRED',http_status=exc.status_code)
+                    # 3 Dec 2026: the receipt and log said only "502", so a
+                    # card that failed every pass could not be traced. Keep
+                    # our own reason code and message (and blockers), never
+                    # provider payloads or secrets.
+                    reason=publication_failure_reason(exc.detail)
+                    report.update(result='REVIEW_OR_RETRY_REQUIRED',http_status=exc.status_code,**reason)
                     status='FAILED' if exc.status_code>=500 or exc.status_code==429 else 'INCOMPLETE'
+                    log.warning('SHOPIFY_SYNC_NOT_LISTED inventory_id=%s status=%s code=%s reason=%s',
+                                item['id'],exc.status_code,reason.get('reason_code'),reason.get('reason'))
                 except Exception as exc:
                     report.update(result='RETRY_REQUIRED',reason=type(exc).__name__);status='FAILED'
                 publication_failures += status == 'FAILED'

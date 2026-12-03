@@ -161,7 +161,7 @@ class FakeDB:
             own.update(sync_state="PUBLISHED", synced_price_minor=args[8], version=own["version"] + 1)
             self.audit.append("SHOPIFY_RAW_POOL_MEMBER_REJOINED")
             return json.dumps(own)
-        if "detach_archived_shopify_pool_link" in sql:
+        if "relink_archived_shopify_link" in sql:
             self.detach_args = args
             own = self.links[str(args[6])]
             own.update(listing_key=f"inventory:{INVENTORY_ID}", allocation_priority=1,
@@ -647,3 +647,218 @@ def test_migration_defines_the_functions_the_module_calls_with_narrow_grants():
     assert "security definer" in sql and "insert into tcg.audit_events" in sql
     code = " ".join(line.split("--", 1)[0] for line in sql.lower().splitlines())
     assert "alter table" not in code and "drop " not in code
+
+
+# --- archived single-copy link (Pikachu 58, 3 Dec 2026) ------------------------
+
+PIKACHU_PRODUCT = "gid://shopify/Product/10769188225371"
+OLD_FILE = "gid://shopify/MediaImage/58773330133339"
+NEW_FILE = "gid://shopify/MediaImage/59860470038875"
+
+
+class SingleLinkDB:
+    def __init__(self, link: dict, *, installed=True):
+        self.link = link
+        self.installed = installed
+        self.calls: list[str] = []
+        self.relink_args = None
+
+    async def fetchval(self, query, *args):
+        sql = " ".join(query.split())
+        self.calls.append(sql)
+        if "to_regprocedure" in sql:
+            return self.installed
+        if "advisory" in sql:
+            return True
+        if "shopify_publication_context" in sql:
+            return {"item": _item(store_price_minor=813, name="Pikachu"), "existing_link": deepcopy(self.link),
+                    "pooled_membership": None, "media_assets": [], "shipping_profiles": []}
+        if "relink_archived_shopify_link" in sql:
+            self.relink_args = args
+            self.link.update(shopify_product_gid=args[9], shopify_variant_gid=args[10],
+                             shopify_inventory_item_gid=args[11], sync_state="DRAFT", version=self.link["version"] + 1)
+            return json.dumps(self.link)
+        if "save_shopify_inventory_draft" in sql:
+            assert args[8] == self.link["shopify_product_gid"]
+            self.link.update(sync_state="DRAFT")
+            return deepcopy(self.link)
+        if "mark_shopify_inventory_published" in sql:
+            self.link.update(sync_state="PUBLISHED")
+            return deepcopy(self.link)
+        raise AssertionError(f"Unexpected SQL: {sql}")
+
+
+class SingleCopyShopify:
+    def __init__(self, *, remote_status="DRAFT", gone=False, media=(OLD_FILE,)):
+        self.gone = gone
+        self.status = remote_status
+        self.media = list(media)
+        self.calls: list[tuple] = []
+
+    async def list_collections_by_title(self):
+        return {}
+
+    async def find_product_by_handle(self, handle):
+        self.calls.append(("find_by_handle",))
+        if self.gone:
+            return None
+        return {"id": PIKACHU_PRODUCT, "handle": handle, "status": self.status,
+                "metafield": {"value": "INV-OWN"}}
+
+    async def find_product_snapshot(self, product_id):
+        self.calls.append(("find_snapshot", product_id))
+        return None if self.gone else {"id": product_id}
+
+    async def update_product(self, *, product_id, product):
+        self.calls.append(("update_product", product_id))
+        return {"id": product_id, "variants": {"nodes": [{"id": "gid://shopify/ProductVariant/54211614933339"}]}}
+
+    async def create_product(self, product):
+        self.calls.append(("create_product",))
+        return {"id": "gid://shopify/Product/77", "variants": {"nodes": [{"id": "gid://shopify/ProductVariant/78"}]}}
+
+    async def attach_file_to_product(self, *, file_id, product_id):
+        self.calls.append(("attach", file_id))
+        if file_id not in self.media:
+            self.media.append(file_id)
+
+    async def product_media_images(self, product_id):
+        self.calls.append(("media_list", product_id))
+        return [{"id": media_id, "width": 600, "height": 825} for media_id in self.media]
+
+    async def detach_file_from_product(self, *, file_id, product_id):
+        self.calls.append(("detach", file_id))
+        self.media.remove(file_id)
+
+    async def update_variant(self, **kwargs):
+        product = "77" if self.gone else "56344907088219"
+        return {"inventoryItem": {"id": f"gid://shopify/InventoryItem/{product}"}}
+
+    async def activate_inventory(self, **kwargs):
+        pass
+
+    async def set_inventory_quantity(self, **kwargs):
+        pass
+
+    async def get_product_snapshot(self, product_id):
+        return {"id": product_id, "media": {"nodes": [{"id": m} for m in self.media]}}
+
+    async def set_product_status(self, *, product_id, status):
+        self.calls.append(("status", status))
+
+    async def publish_product(self, **kwargs):
+        pass
+
+    async def product_published_on_publication(self, **kwargs):
+        return True
+
+
+def _single_link(**overrides):
+    link = {"id": OWN_LINK, "inventory_id": str(INVENTORY_ID), "owner_id": str(OWNER_ID), "version": 3,
+            "sync_state": "ARCHIVED", "listing_key": f"catalogue:{INVENTORY_ID}", "allocation_priority": 1,
+            "test_mode": False, "shop_domain": SHOP, "shopify_product_gid": PIKACHU_PRODUCT,
+            "shopify_variant_gid": "gid://shopify/ProductVariant/54211614933339",
+            "shopify_inventory_item_gid": "gid://shopify/InventoryItem/56344907088219"}
+    link.update(overrides)
+    return link
+
+
+@pytest.fixture
+def single_copy_pipeline(monkeypatch):
+    monkeypatch.setattr(pipeline, "get_settings", lambda: _settings())
+    monkeypatch.setattr(pipeline, "_launch_completeness", lambda *a, **k: (
+        {"requiredCollections": []},
+        {"complete": True, "blockers": [], "mediaReadiness": {"shopifyFileIds": [NEW_FILE]}, "shippingSpec": {}}))
+    monkeypatch.setattr(pipeline, "product_create_input", lambda plan, handle: {"handle": handle})
+
+    def verify(plan, snapshot, *, expected_media_file_ids, **kwargs):
+        # The real rule: the gallery must be exactly the approved files.
+        actual = {node["id"] for node in snapshot["media"]["nodes"]}
+        blockers = [] if actual == expected_media_file_ids else ["remote media"]
+        return {"complete": not blockers, "blockers": blockers}
+
+    async def no_join(*args, **kwargs):
+        return None
+
+    async def copy_group(*args, **kwargs):
+        return {"status": "SYNCED"}
+
+    async def google(*args, **kwargs):
+        return {"status": "NOT_CONFIGURED"}
+
+    monkeypatch.setattr(pipeline, "verify_remote_product", verify)
+    monkeypatch.setattr(pipeline, "join_existing_raw_pool", no_join)
+    monkeypatch.setattr(pipeline, "sync_shopify_copy_group_metadata", copy_group)
+    monkeypatch.setattr(pipeline, "sync_google_channel", google)
+
+
+async def _publish_single(db, shopify):
+    return await pipeline.publish_inventory_to_shopify(
+        db, inventory_id=INVENTORY_ID, owner_id=OWNER_ID, expected_version=7, actor_user_id=ACTOR,
+        automation_event_id=None, request_id="r", test_mode=False, client=shopify)
+
+
+@pytest.mark.asyncio
+async def test_relisted_copy_drops_its_old_unapproved_picture_and_goes_live(single_copy_pipeline):
+    # Pikachu 58: its own DRAFT product kept the first picture; the re-made
+    # stock picture was attached next to it and verification refused it (502).
+    db = SingleLinkDB(_single_link())
+    shopify = SingleCopyShopify(media=(OLD_FILE,))
+
+    result = await _publish_single(db, shopify)
+
+    assert result["status"] == "PUBLISHED"
+    assert ("detach", OLD_FILE) in shopify.calls and shopify.media == [NEW_FILE]
+    assert ("detach", NEW_FILE) not in shopify.calls
+    assert db.relink_args is None and db.link["shopify_product_gid"] == PIKACHU_PRODUCT
+
+
+@pytest.mark.asyncio
+async def test_live_product_gallery_is_never_trimmed(single_copy_pipeline):
+    db = SingleLinkDB(_single_link())
+    shopify = SingleCopyShopify(remote_status="ACTIVE", media=(OLD_FILE,))
+    with pytest.raises(HTTPException) as exc:
+        await _publish_single(db, shopify)
+    assert exc.value.status_code == 502 and exc.value.detail["blockers"] == ["remote media"]
+    assert not any(call[0] in {"media_list", "detach"} for call in shopify.calls)
+
+
+@pytest.mark.asyncio
+async def test_archived_copy_whose_own_product_is_gone_gets_a_fresh_listing(single_copy_pipeline):
+    db = SingleLinkDB(_single_link())
+    shopify = SingleCopyShopify(gone=True, media=())
+
+    result = await _publish_single(db, shopify)
+
+    assert result["status"] == "PUBLISHED"
+    assert ("find_snapshot", PIKACHU_PRODUCT) in shopify.calls and ("create_product",) in shopify.calls
+    args = db.relink_args
+    assert args[6] == UUID(OWN_LINK) and args[7] == 3
+    assert args[9] == "gid://shopify/Product/77" and args[11] == "gid://shopify/InventoryItem/77"
+    assert db.link["sync_state"] == "PUBLISHED"
+    assert not any("save_shopify_inventory_draft" in call for call in db.calls)
+
+
+@pytest.mark.asyncio
+async def test_product_gone_without_the_migration_fails_closed_before_creating(single_copy_pipeline):
+    db = SingleLinkDB(_single_link(), installed=False)
+    shopify = SingleCopyShopify(gone=True, media=())
+    with pytest.raises(HTTPException) as exc:
+        await _publish_single(db, shopify)
+    assert exc.value.status_code == 409 and "repair is required" in exc.value.detail
+    assert ("create_product",) not in shopify.calls
+
+
+@pytest.mark.asyncio
+async def test_handle_miss_with_product_still_present_stays_a_repair_case(single_copy_pipeline):
+    # Search can miss a product that still exists: never create a duplicate.
+    db = SingleLinkDB(_single_link())
+    shopify = SingleCopyShopify(media=())
+
+    async def handle_miss(handle):
+        return None
+
+    shopify.find_product_by_handle = handle_miss
+    with pytest.raises(HTTPException) as exc:
+        await _publish_single(db, shopify)
+    assert exc.value.status_code == 409 and ("create_product",) not in shopify.calls

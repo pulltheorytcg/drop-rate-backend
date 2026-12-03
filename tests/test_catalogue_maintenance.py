@@ -195,6 +195,35 @@ async def test_automatic_sync_uses_exact_existing_pipeline_and_records_blockers(
 
 
 @pytest.mark.asyncio
+async def test_automatic_sync_records_and_logs_the_real_refusal_reason(monkeypatch, caplog):
+    # 3 Dec 2026: Pikachu 58 failed every pass with a bare "502"; the receipt
+    # and log now carry our own message, blockers and reason code.
+    actor=uuid4();item=dict(id=uuid4(),owner_id=uuid4(),version=12)
+    conn=Connection([item]);pool=Pool(conn);receipts=[]
+    @asynccontextmanager
+    async def user_connection(*args):yield conn
+    async def authorized(connection):return {}
+    async def publish(connection,**kwargs):
+        raise HTTPException(502,{'message':'Shopify draft did not match the Drop Rate product plan. Product remains unpublished.',
+                                 'blockers':['remote media']})
+    async def prices(*args,**kwargs):return dict(candidate_count=0,synced_count=0,failed_count=0)
+    async def receipt(*args):receipts.append(args);return uuid4()
+    monkeypatch.setattr(jobs,'user_connection',user_connection);monkeypatch.setattr(jobs,'require_platform_admin',authorized)
+    monkeypatch.setattr(jobs,'publish_inventory_to_shopify',publish);monkeypatch.setattr(jobs,'reconcile_shopify_product_prices',prices)
+    monkeypatch.setattr(jobs,'receipt',receipt)
+    settings=SimpleNamespace(shopify_publish_enabled=True,shopify_seller_sync_enabled=True,catalogue_maintenance_actor_user_id=str(actor))
+    with caplog.at_level('WARNING'):
+        await jobs.shopify_pass(pool,settings)
+    failed=next(r for r in receipts if r[3]=='FAILED')
+    assert failed[4]['http_status']==502 and 'blockers: remote media' in failed[4]['reason']
+    assert 'did not match' in failed[4]['reason']
+    assert any('SHOPIFY_SYNC_NOT_LISTED' in r.getMessage() and 'remote media' in r.getMessage() for r in caplog.records)
+    coded=jobs.publication_failure_reason({'message':'x','reason_code':'POOL_PRICE_MISMATCH','seller_reason':'y'})
+    assert coded=={'reason':'x','reason_code':'POOL_PRICE_MISMATCH'}
+    assert len(jobs.publication_failure_reason('z'*900)['reason'])==300
+
+
+@pytest.mark.asyncio
 async def test_automatic_sync_prepares_the_stock_picture_for_cards_put_up_with_sell(monkeypatch):
     # 3 Dec 2026: Pikachu's stock picture failed at Sell (a Shopify error), and
     # the background pass never retried it, so the card could never list.

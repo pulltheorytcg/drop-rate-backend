@@ -262,7 +262,9 @@ PICTURE_STILL_COMING = {"PREPARING", "FAILED"}
 def _detail_text(detail: Any) -> str:
     """Our own HTTPException detail as one short line for the log."""
     if isinstance(detail, dict):
-        parts = [str(detail.get("message") or "")] + [str(item) for item in (detail.get("missing") or [])]
+        parts = ([str(detail.get("reason_code") or ""), str(detail.get("message") or "")]
+                 + [str(item) for item in (detail.get("missing") or [])]
+                 + [str(item) for item in (detail.get("blockers") or [])])
         return " | ".join(part for part in parts if part)
     return str(detail or "")
 
@@ -557,6 +559,8 @@ async def sell(
             return jsonable_encoder({"state": "QUEUED", "item": updated,
                                      "retrying": picture.get("state") in PICTURE_STILL_COMING,
                                      "reasons": _publication_reasons(exc.detail, picture)})
+        log.warning("QUICK_SELL_NOT_LISTED inventory_id=%s status=%s reason=%s picture=%s",
+                    inventory_id, exc.status_code, _detail_text(exc.detail)[:300], picture.get("state"))
         return jsonable_encoder({"state": "QUEUED", "retrying": True, "item": updated, "reasons": [
             "Approved. Shopify is busy; it will be listed automatically."]})
     except Exception as exc:
