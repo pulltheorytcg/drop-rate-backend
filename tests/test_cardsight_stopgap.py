@@ -554,6 +554,39 @@ def test_maps_to_the_one_matching_candidate_of_our_own():
     assert rcs.map_to_candidates(card(number="64"), OBS, ours)["provider_id"] == "me05-064"
 
 
+def _ref(pid, name, number, set_name):
+    return {"provider": "TCGdex", "provider_id": pid, "name": name, "base_card_id": number, "set_name": set_name,
+            "set_id": pid.split("-")[0], "language": "English", "finish": None, "system_code": "POKEMON_TCG"}
+
+
+def test_exact_name_and_release_beat_a_fuzzy_name_on_the_same_number():
+    # Live check, 3 Dec 2026: CardSight answered Charizard V #19, set "Checklist",
+    # release "Darkness Ablaze". "Charizard" 19/113 also passes the fuzzy name
+    # gate (0.9), so the mapping used to give up with two survivors.
+    rows = [_ref("bw11-19", "Charizard", "19/113", "Legendary Treasures"),
+            _ref("swsh3-19", "Charizard V", "19/189", "Darkness Ablaze")]
+    answer = card(name="Charizard V", number="19", set_name="Checklist", release_name="Darkness Ablaze")
+    assert rcs.map_to_candidates(answer, OBS, [dict(r, hard_rejected=False, source_kind="PROVIDER") for r in rows]
+                                 )["provider_id"] == "swsh3-19"
+
+    async def lookup(connection, query):
+        assert query.set_name_guess == "Darkness Ablaze"   # the release, not the "Checklist" sub-list
+        return rows
+    mapped = asyncio.run(rcs.map_to_reference(None, answer, OBS, lookup=lookup))
+    assert mapped["provider_id"] == "swsh3-19"
+
+
+def test_release_name_narrows_same_name_reprints_and_ambiguity_still_refuses():
+    reprints = [_ref("sv01-19", "Pikachu", "19/198", "Scarlet & Violet"),
+                _ref("sv02-19", "Pikachu", "19/193", "Paldea Evolved")]
+    one = card(name="Pikachu", number="19", set_name="", release_name="Paldea Evolved")
+    assert rcs.map_to_candidates(one, OBS, [dict(r, hard_rejected=False, source_kind="PROVIDER")
+                                            for r in reprints])["provider_id"] == "sv02-19"
+    unknown_set = card(name="Pikachu", number="19", set_name="", release_name="Some Other Set")
+    assert rcs.map_to_candidates(unknown_set, OBS, [dict(r, hard_rejected=False, source_kind="PROVIDER")
+                                                    for r in reprints]) is None
+
+
 def test_set_total_name_and_language_conflicts_give_no_suggestion():
     ours = [catalogue("c1", "Bronzong", "064/094")]
     assert rcs.map_to_candidates(card(), OBS, ours) is None                       # set total differs
