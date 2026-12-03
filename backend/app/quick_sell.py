@@ -251,12 +251,10 @@ def _error_location(exc: BaseException) -> str:
     return f"{filename}:{code.co_name}:{trace.tb_lineno}"
 
 
-# Shopify link of this copy, read before publishing (3 Dec 2026).
-LINK_SQL = """select sync_state,listing_key from tcg.shopify_inventory_links
-   where inventory_id=$1 and owner_id=$2 and test_mode=false"""
-POOL_KEY_PREFIX = "shopify-pool:"
-POOLED_RELIST_REASON = ("Not on sale yet: this copy used to share a Shopify listing with other copies of the same card, "
-                        "and Drop Rate has to put it back on that listing. Nothing else is needed from you.")
+# A copy whose archived link belongs to a pooled (shared) listing is put back
+# on that listing by publish_inventory_to_shopify (shopify_pool_rejoin.py,
+# 3 Dec 2026). When it cannot be yet, the refusal carries our own
+# seller-facing reason (``detail.seller_reason``), shown as it is.
 # Stock-picture states that the background Shopify pass can still resolve.
 PICTURE_STILL_COMING = {"PREPARING", "FAILED"}
 
@@ -272,6 +270,8 @@ def _detail_text(detail: Any) -> str:
 def _publication_reasons(detail: Any, picture: dict[str, Any] | None = None) -> list[str]:
     """Turn publisher blockers into short seller-facing reasons."""
 
+    if isinstance(detail, dict) and detail.get("seller_reason"):
+        return [str(detail["seller_reason"])]
     if picture and picture.get("reason"):
         # The stock picture is the reason; say so instead of asking for photos.
         return [str(picture["reason"])]
@@ -522,14 +522,6 @@ async def sell(
     picture: dict[str, Any] = {}
     try:
         async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
-            link = await connection.fetchrow(LINK_SQL, inventory_id, owner_id)
-            if link is not None and link["sync_state"] == "ARCHIVED" and str(link["listing_key"] or "").startswith(POOL_KEY_PREFIX):
-                # Single-copy publication refuses a copy whose old link points
-                # at a shared listing (fail closed); re-joining the pool is a
-                # separate step. Say so instead of promising a listing.
-                log.warning("QUICK_SELL_NOT_LISTED inventory_id=%s reason=POOLED_LINK_ARCHIVED", inventory_id)
-                return jsonable_encoder({"state": "QUEUED", "retrying": False, "item": updated,
-                                         "reasons": [POOLED_RELIST_REASON]})
             # Plan 18 F1: the listing shows the stock picture, prepared here.
             picture = await ensure_stock_image(
                 connection, inventory_id=inventory_id, owner_id=owner_id, user_id=user.user_id)
@@ -544,6 +536,19 @@ async def sell(
                 test_mode=False,
             )
     except HTTPException as exc:
+        if isinstance(exc.detail, dict) and exc.detail.get("seller_reason"):
+            # Our own refusal with a plain reason (e.g. a pooled listing at a
+            # different price, or a re-join Shopify did not confirm and that
+            # was undone). The pool price is returned so the app can offer it.
+            log.warning("QUICK_SELL_NOT_LISTED inventory_id=%s status=%s reason=%s code=%s",
+                        inventory_id, exc.status_code, _detail_text(exc.detail)[:160],
+                        exc.detail.get("reason_code"))
+            body = {"state": "QUEUED", "item": updated,
+                    "retrying": bool(exc.detail.get("retryable")),
+                    "reasons": _publication_reasons(exc.detail, picture)}
+            if exc.detail.get("pool_price_minor") is not None:
+                body["pool_price_minor"] = exc.detail["pool_price_minor"]
+            return jsonable_encoder(body)
         if exc.status_code in {422, 409}:
             # 3 Dec 2026: these refusals were never logged, so a card shown as
             # "Ready to sell" could not be traced. Log our own short reason.

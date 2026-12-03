@@ -44,6 +44,11 @@ from .shopify_client import ShopifyAdminClient, ShopifyApiError, ShopifyFileNotF
 from .shopify_copy_groups import sync_shopify_copy_group_metadata
 from .shopify_google_channel import sync_google_channel
 from .shopify_pool_join import join_existing_raw_pool
+from .shopify_pool_rejoin import (
+    POOL_PRODUCT_MISSING,
+    is_archived_pool_link,
+    rejoin_archived_pool_member,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -2562,6 +2567,57 @@ async def publish_inventory_to_shopify(
                 },
             )
 
+        # 3 Dec 2026: a copy whose ARCHIVED link belongs to a pooled (shared)
+        # listing goes back on that listing (one more unit on the shared
+        # variant), never as a single-copy product written over it. If the
+        # pooled product no longer exists at Shopify, the copy is published
+        # as its own listing below and its link is repointed (detached).
+        detach_pool_link: dict[str, Any] | None = None
+        if not test_mode and is_archived_pool_link(existing):
+            rejoined = await rejoin_archived_pool_member(
+                connection,
+                shopify,
+                settings=settings,
+                item=item,
+                existing=existing,
+                inventory_id=inventory_id,
+                owner_id=owner_id,
+                actor_user_id=actor_user_id,
+                automation_event_id=automation_event_id,
+                request_id=request_id,
+            )
+            if rejoined["status"] == POOL_PRODUCT_MISSING:
+                detach_pool_link = dict(rejoined["link"])
+                existing = None
+            else:
+                if rejoined["status"] == "PUBLISHED_TO_POOL":
+                    try:
+                        rejoined["copy_group_sync"] = await sync_shopify_copy_group_metadata(
+                            connection,
+                            shopify,
+                            catalogue_id=item["catalogue_id"],
+                        )
+                    except (ShopifyApiError, ValueError, RuntimeError) as exc:
+                        logger.exception(
+                            "Shopify copy-group metadata sync failed for catalogue %s",
+                            item["catalogue_id"],
+                        )
+                        rejoined["copy_group_sync"] = {
+                            "status": "ERROR",
+                            "catalogue_id": str(item["catalogue_id"]),
+                            "detail": type(exc).__name__,
+                        }
+                    if rejoined["pool"].get("reactivated"):
+                        rejoined["google_channel"] = await sync_google_channel(
+                            shopify, settings=settings, product_id=rejoined["pool"]["product_gid"])
+                rejoined["inventory"] = {
+                    "id": item["id"],
+                    "inventory_code": item["inventory_code"],
+                    "name": item["name"],
+                    "store_price_minor": item["store_price_minor"],
+                }
+                return jsonable_encoder(rejoined)
+
         media_assets = context.get("media_assets")
         if not isinstance(media_assets, list):
             media_assets = []
@@ -2758,29 +2814,59 @@ async def publish_inventory_to_shopify(
                 },
             )
 
-        link = await connection.fetchval(
-            """
-            select tcg.save_shopify_inventory_draft(
-                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
+        if detach_pool_link is not None:
+            # The pooled product is gone: this copy's archived pooled link now
+            # points at its own new single-copy draft (audited, and refused
+            # if any copy is still live on the vanished product).
+            link = await connection.fetchval(
+                """
+                select tcg.detach_archived_shopify_pool_link(
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
+                )
+                """,
+                inventory_id,
+                owner_id,
+                int(item["version"]),
+                actor_user_id,
+                automation_event_id,
+                request_id,
+                UUID(str(detach_pool_link["id"])),
+                int(detach_pool_link["version"]),
+                settings.shopify_shop_domain,
+                product_id,
+                variant_id,
+                inventory_item_id,
+                settings.shopify_location_gid,
+                settings.shopify_publication_gid,
+                str(item["inventory_code"]),
+                int(item["store_price_minor"]),
             )
-            """,
-            inventory_id,
-            owner_id,
-            int(item["version"]),
-            actor_user_id,
-            automation_event_id,
-            request_id,
-            listing_key,
-            settings.shopify_shop_domain,
-            product_id,
-            variant_id,
-            inventory_item_id,
-            settings.shopify_location_gid,
-            settings.shopify_publication_gid,
-            str(item["inventory_code"]),
-            int(item["store_price_minor"]),
-            test_mode,
-        )
+            if isinstance(link, str):
+                link = json.loads(link)
+        else:
+            link = await connection.fetchval(
+                """
+                select tcg.save_shopify_inventory_draft(
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
+                )
+                """,
+                inventory_id,
+                owner_id,
+                int(item["version"]),
+                actor_user_id,
+                automation_event_id,
+                request_id,
+                listing_key,
+                settings.shopify_shop_domain,
+                product_id,
+                variant_id,
+                inventory_item_id,
+                settings.shopify_location_gid,
+                settings.shopify_publication_gid,
+                str(item["inventory_code"]),
+                int(item["store_price_minor"]),
+                test_mode,
+            )
         if not isinstance(link, dict):
             raise HTTPException(
                 status_code=500,

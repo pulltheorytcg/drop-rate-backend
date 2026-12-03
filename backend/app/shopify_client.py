@@ -1083,6 +1083,19 @@ class ShopifyAdminClient:
         return exact[0]
 
     async def get_product_snapshot(self, product_id: str) -> dict[str, Any]:
+        product = await self.find_product_snapshot(product_id)
+        if product is None:
+            raise ShopifyApiError(
+                "Shopify product verification returned no product"
+            )
+        return product
+
+    async def find_product_snapshot(self, product_id: str) -> dict[str, Any] | None:
+        """The product snapshot, or ``None`` when Shopify has no such product.
+
+        Shopify answers ``product: null`` for a deleted product; any transport
+        or API error still raises, so "missing" is never guessed from a failure.
+        """
         data = await self.graphql(
             query="""
             query DropRateProductSnapshot($id: ID!) {
@@ -1130,9 +1143,11 @@ class ShopifyAdminClient:
             variables={"id": product_id},
         )
         product = data.get("product")
+        if product is None:
+            return None
         if not isinstance(product, dict):
             raise ShopifyApiError(
-                "Shopify product verification returned no product"
+                "Shopify product verification returned an invalid product"
             )
         return product
 

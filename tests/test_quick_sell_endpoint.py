@@ -48,7 +48,6 @@ def harness(monkeypatch):
         "screen_error": None,
         "value_lookups": 0,
         "savepoints": 0,
-        "link": None,  # this copy's Shopify link (sync_state, listing_key)
     }
 
     class Connection:
@@ -64,9 +63,6 @@ def harness(monkeypatch):
             if "from tcg.recognition_feedback" in sql:
                 assert args[1] == OWNER
                 return deepcopy(state["feedback"])
-            if sql == qs.LINK_SQL:
-                assert args == (ITEM, OWNER)
-                return deepcopy(state["link"])
             if sql.lstrip().startswith("update tcg.inventory_items"):
                 assert "owner_id=$2 and version=$3" in sql and args[1] == OWNER
                 state["update"] = {"price": args[3], "condition": args[4], "location": args[5],
@@ -128,7 +124,7 @@ def harness(monkeypatch):
         if state["publish_error"]:
             raise state["publish_error"]
         state["published"].append(kwargs)
-        return {"status": "PUBLISHED"}
+        return dict(state.get("publish_result") or {"status": "PUBLISHED"})
 
     monkeypatch.setattr(qs, "user_connection", connection)
     async def picture(connection, **kwargs):
@@ -511,23 +507,43 @@ async def test_founder_with_several_locations_uses_the_usual_one_without_asking(
 # --- 3 Dec 2026 video review: Sell must say whether the card is really listed --
 
 @pytest.mark.asyncio
-async def test_resold_copy_of_a_shared_listing_is_not_promised_a_listing(harness, caplog):
-    # Monkey.D.Luffy OP05-119: once part of a pooled Shopify listing, stopped,
-    # then Sell again. Single-copy publication refuses it, so say so plainly.
-    harness["link"] = {"sync_state": "ARCHIVED", "listing_key": "shopify-pool:abc"}
+async def test_resold_copy_of_a_shared_listing_goes_back_on_it(harness):
+    # Monkey.D.Luffy OP05-119 (3 Dec 2026): the publisher now re-joins the
+    # pooled listing itself; Sell no longer stops before publishing.
+    harness["publish_result"] = {"status": "PUBLISHED_TO_POOL", "rejoined": True}
+    result = await _sell(SELLER)
+    assert result["state"] == "LIVE" and result["retrying"] is False
+    assert len(harness["published"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_pool_price_mismatch_reason_and_pool_price_are_shown(harness, caplog):
+    from app.shopify_pool_rejoin import price_mismatch_reason
+    harness["publish_error"] = HTTPException(409, {
+        "message": "Copy's Store Price differs from the live pooled price",
+        "reason_code": "POOL_PRICE_MISMATCH", "seller_reason": price_mismatch_reason(100),
+        "retryable": False, "pool_price_minor": 100, "store_price_minor": 1066})
     with caplog.at_level("WARNING", logger="app.quick_sell"):
         result = await _sell(SELLER)
     assert result["state"] == "QUEUED" and result["retrying"] is False
-    assert result["reasons"] == [qs.POOLED_RELIST_REASON]
-    assert harness["published"] == [] and harness["picture_calls"] == []
-    assert harness["update"]["status"] == "APPROVED"
-    assert any("QUICK_SELL_NOT_LISTED" in r.getMessage() and "POOLED_LINK_ARCHIVED" in r.getMessage()
-               for r in caplog.records)
+    assert result["reasons"] == [price_mismatch_reason(100)] and "£1.00" in result["reasons"][0]
+    assert result["pool_price_minor"] == 100
+    assert any("POOL_PRICE_MISMATCH" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_undone_pool_rejoin_is_retried_with_a_plain_reason(harness):
+    from app.shopify_pool_rejoin import SHOPIFY_FAILED_REASON
+    harness["publish_error"] = HTTPException(502, {
+        "message": "Shopify re-join failed", "reason_code": "POOL_REJOIN_SHOPIFY_FAILED",
+        "seller_reason": SHOPIFY_FAILED_REASON, "retryable": True})
+    result = await _sell(SELLER)
+    assert result["state"] == "QUEUED" and result["retrying"] is True
+    assert result["reasons"] == [SHOPIFY_FAILED_REASON]
 
 
 @pytest.mark.asyncio
 async def test_resold_single_copy_with_an_archived_link_is_published_again(harness):
-    harness["link"] = {"sync_state": "ARCHIVED", "listing_key": f"catalogue:{ITEM}"}
     result = await _sell(SELLER)
     assert result["state"] == "LIVE" and result["retrying"] is False
     assert len(harness["published"]) == 1

@@ -138,10 +138,12 @@ def cardtrader_resume_cursor(prior_report, revision, *, apply_enabled):
     return prior_report.get('cursor')
 # A card that was on Shopify, taken off (Stop, or a refund) and then put up
 # for Sell again has an ARCHIVED link. It is picked up again only when Sell was
-# pressed after the link was archived, and never for a copy whose link points
-# at a shared (pooled) listing: single-copy publication refuses those (fail
-# closed) and re-joining a pool is a separate, reviewed step. Before 3 Dec 2026
-# ARCHIVED links were never retried, so "Ready to sell" cards stayed off sale.
+# pressed after the link was archived. Before 3 Dec 2026 ARCHIVED links were
+# never retried, so "Ready to sell" cards stayed off sale. A copy whose link
+# belongs to a pooled (shared) listing is included too (3 Dec 2026, later):
+# publish_inventory_to_shopify puts it back on that listing
+# (shopify_pool_rejoin.py) or refuses with a reason; a refusal is a receipt
+# for this version, so it is not retried for 6 hours (15 minutes if it failed).
 SHOPIFY_CANDIDATES="""
 select i.id,i.owner_id,i.version,
  i.source_record->'quick_sell'->>'actor_user_id' as sell_actor
@@ -150,7 +152,7 @@ join tcg.owners o on o.id=i.owner_id and o.active
 left join tcg.shopify_inventory_links l on l.inventory_id=i.id
 where i.status='APPROVED' and i.sale_intent='FOR_SALE'
  and (l.id is null or (l.test_mode=false and (l.sync_state in ('DRAFT','ERROR')
-   or (l.sync_state='ARCHIVED' and l.listing_key not like 'shopify-pool:%'
+   or (l.sync_state='ARCHIVED'
        and i.source_record->'quick_sell'->>'at' is not null
        and (i.source_record->'quick_sell'->>'at')::timestamptz > coalesce(l.last_synced_at,'-infinity'::timestamptz)))))
  and not exists(select 1 from tcg.catalogue_job_runs r
