@@ -395,6 +395,7 @@ function recognitionCardCrop(videoWidth, videoHeight) {
 function setRecognitionCapturedImage(dataUrl, sourceLabel, metaText) {
   state.recognition.imageDataUrl = dataUrl;
   state.recognition.fileName = sourceLabel;
+  state.recognition.captureQuality = null;
   state.recognition.currentResult = null;
   byId("recognition-preview").src = dataUrl;
   byId("recognition-file-name").textContent = sourceLabel;
@@ -512,6 +513,28 @@ async function captureAndRecogniseCard() {
   }
 }
 
+/* On-phone photo check (scanner-flow.js) for a chosen photo. Advice only:
+   the scan can still be run, and its row then records "used anyway". */
+async function checkRecognitionPhoto(dataUrl) {
+  state.recognition.captureQuality = null;
+  const checks = window.DropRateScanner;
+  if (!checks?.prepareCardShot) return;
+  try {
+    const image = new Image();
+    image.src = dataUrl;
+    await image.decode();
+    if (state.recognition.imageDataUrl !== dataUrl) return;
+    const shot = checks.prepareCardShot(image, {sx: 0, sy: 0, sw: image.naturalWidth, sh: image.naturalHeight},
+      {mode: "RAW", upload: true});
+    if (!shot.checked) return;
+    const refusals = shot.quality.ok ? {} : {[shot.quality.reason]: 1};
+    state.recognition.captureQuality = {...checks.captureQualityRecord(shot, refusals, !shot.quality.ok), straightened: false};
+    if (!shot.quality.ok) {
+      showMessage("recognition-message", `${shot.quality.hint} Choose another photo, or scan it anyway.`, "warning");
+    }
+  } catch (_error) { /* Checks are advice only. */ }
+}
+
 function handleRecognitionFile(event) {
   const file = event.target.files?.[0];
   if (!file) {
@@ -521,6 +544,7 @@ function handleRecognitionFile(event) {
 
   state.recognition.currentResult = null;
   state.recognition.imageDataUrl = null;
+  state.recognition.captureQuality = null;
   byId("recognition-scan").disabled = true;
   byId("recognition-result").innerHTML = `
     <div class="recognition-empty">
@@ -558,6 +582,7 @@ function handleRecognitionFile(event) {
     byId("recognition-scan").disabled =
       !state.recognition.status?.configured || state.recognition.busy;
     showMessage("recognition-message");
+    checkRecognitionPhoto(state.recognition.imageDataUrl);
   };
   reader.onerror = () => {
     showMessage("recognition-message", "The card photo could not be read.", "error");
@@ -569,6 +594,7 @@ function clearRecognitionScan() {
   stopRecognitionCamera();
   state.recognition.imageDataUrl = null;
   state.recognition.fileName = "";
+  state.recognition.captureQuality = null;
   state.recognition.currentResult = null;
   byId("recognition-file").value = "";
   byId("recognition-preview").removeAttribute("src");
@@ -1026,6 +1052,7 @@ async function runRecognitionScan() {
         signal: controller.signal,
         body: JSON.stringify({
           image_data_url: state.recognition.imageDataUrl,
+          ...(state.recognition.captureQuality ? {capture_quality: state.recognition.captureQuality} : {}),
         }),
       });
     } finally {

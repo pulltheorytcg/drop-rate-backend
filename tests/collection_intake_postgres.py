@@ -71,7 +71,7 @@ async def main():
             await db.execute((ROOT/'database/migrations'/name).read_text())
         await prepare_books(db, ROOT)
         guard=await db.fetchval("select pg_get_functiondef('tcg.validate_inventory_condition_state()'::regprocedure)")
-        a,b,f,ua,ub,uf,card,pack,run,rejected,packrun=[uuid4() for _ in range(11)]
+        a,b,f,ua,ub,uf,card,pack,run,rejected,packrun,searched=[uuid4() for _ in range(12)]
         await db.executemany("insert into tcg.owners(id,display_name,owner_type,commission_bps) values($1,$2,$3,1000)",[(a,'Fixture seller A','CONSIGNOR'),(b,'Fixture seller B','CONSIGNOR'),(f,'Fixture founder','FOUNDER')])
         await db.executemany("insert into tcg.owner_memberships(user_id,owner_id,role) values($1,$2,$3)",[(ua,a,'OWNER'),(ub,b,'OWNER'),(uf,f,'PLATFORM_ADMIN')])
         await db.executemany("insert into tcg.catalogue_products(id,identity_key,product_type,game,name,set_name,card_number,variant,rarity,language) values($1,$2,$3,'One Piece',$4,'Test set','OP99-001','Parallel','SR','Japanese')",[(card,'collection:card','CARD','Test card'),(pack,'collection:pack','SEALED','Test pack')])
@@ -79,6 +79,10 @@ async def main():
             await db.execute("insert into tcg.recognition_runs values($1,$2,'EXACT_CANDIDATE','EXACT_CANDIDATE',$3)",rid,a,kind)
             await db.execute('insert into tcg.recognition_candidates(run_id,catalogue_id,rank,hard_rejected) values($1,$2,1,$3)',rid,kind,hard)
             await db.execute("insert into tcg.recognition_feedback(owner_id,run_id,outcome,selected_catalogue_id) values($1,$2,'CONFIRMED_TOP',$3)",a,rid,kind)
+        # 3 Dec 2026: the engine ruled the card out, then the seller found it by search.
+        await db.execute("insert into tcg.recognition_runs values($1,$2,'NEEDS_REVIEW','NEEDS_REVIEW',null)",searched,a)
+        await db.execute('insert into tcg.recognition_candidates(run_id,catalogue_id,rank,hard_rejected) values($1,$2,1,true)',searched,card)
+        await db.execute("insert into tcg.recognition_feedback(owner_id,run_id,outcome,selected_catalogue_id) values($1,$2,'CORRECTED_BY_SEARCH',$3)",a,searched,card)
         await db.execute("insert into tcg.catalogue_product_profiles(catalogue_id,system_code,collectible_type,identity_status) values($1,'ONE_PIECE_CARD_GAME','SEALED','VERIFIED')",pack)
         await db.execute("insert into tcg.sealed_product_details values($1,'VERIFIED')",pack)
         private=ec.generate_private_key(ec.SECP256R1());public=json.loads(jwt.algorithms.ECAlgorithm.to_jwk(private.public_key()));public.update(kid='collection-fixture',use='sig',alg='ES256')
@@ -126,7 +130,18 @@ async def main():
                 assert await db.fetchval('select count(*) from tcg.inventory_items')==before+1
                 for data,k in (({**payload,'language':'English'},uuid4()),({**payload,'recognition_run_id':str(rejected)},uuid4()),({**payload,'condition':'Near Mint'},key)):
                     r=await client.post(endpoint,json=data,headers=headers(ua,k));assert r.status_code in (409,422),r.text
+                # A ruled-out suggestion confirmed as the engine's own answer stays refused.
+                r=await client.post(endpoint,json={**payload,'recognition_run_id':str(rejected)},headers=headers(ua,uuid4()))
+                assert r.status_code==422 and 'rejected recognition candidate' in r.text,r.text
                 assert await db.fetchval('select count(*) from tcg.inventory_items')==before+1
+                found={'recognition_run_id':str(searched),'selected_catalogue_id':str(card)};skey=uuid4()
+                # Another seller can neither see nor add this seller's scan.
+                assert (await client.post(endpoint,json=found,headers=headers(ub,skey))).status_code==404
+                r=await client.post(endpoint,json=found,headers=headers(ua,skey));assert r.status_code==201,r.text
+                assert r.json()['inventory']['identity_confirmed'] is False and r.json()['inventory']['sale_intent']=='PERSONAL_COLLECTION'
+                again=await client.post(endpoint,json=found,headers=headers(ua,skey))
+                assert again.status_code==201 and again.json()['replayed'] is True and again.json()['inventory']['id']==r.json()['inventory']['id']
+                assert await db.fetchval('select count(*) from tcg.inventory_items')==before+2
                 sealed=await client.post(endpoint,json={'recognition_run_id':str(packrun),'selected_catalogue_id':str(pack),'seal_status':'SEALED'},headers=headers(ua,uuid4()))
                 assert sealed.status_code==201,sealed.text
                 assert sealed.json()['inventory']['identity_confirmed'] and sealed.json()['inventory']['sale_intent']=='PERSONAL_COLLECTION'

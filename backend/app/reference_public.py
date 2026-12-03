@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from urllib.parse import parse_qs, urljoin, urlparse
 
 from .reference_feeds import ReferenceFeedError
+from .html_text import decode_entities
 
 
 class Node:
@@ -67,7 +68,7 @@ def bandai_sets(content, *, fusion):
             if not re.fullmatch(r'\d{6}',sid):
                 continue
         if a.text():
-            result[sid] = a.text()
+            result[sid] = decode_entities(a.text())
     if not result:
         raise ReferenceFeedError('Bandai checklist has no set metadata')
     return result
@@ -86,7 +87,9 @@ def bandai_cards(content, *, fusion, url, set_id):
                 raise ReferenceFeedError('Incomplete Fusion World card identity')
             img = images[0].attrs
             label = img.get('alt','')
-            name = label[len(number):].strip() if label.startswith(number) else ''
+            # The Fusion World alt text is double encoded ("Babidi&#039;s"); the
+            # parser decodes one layer, so decode the rest (3 Dec 2026, fix 5).
+            name = decode_entities(label[len(number):].strip()) if label.startswith(number) else ''
             if not name:
                 raise ReferenceFeedError('Missing Fusion World card name')
             image = urljoin(url, img.get('data-src') or img.get('src',''))
@@ -108,7 +111,7 @@ def bandai_cards(content, *, fusion, url, set_id):
                 value = next(match.all('dd'),None) if match else None
                 return value.text() if value else None
             image = next(node.all('img','zoomcard'),None)
-            number,name=field('cardNumber'),field('cardName')
+            number,name=field('cardNumber'),decode_entities(field('cardName'))
             if not number or not name or image is None:
                 raise ReferenceFeedError('Incomplete Masters card identity')
             image_url = urljoin(url,image.attrs['src'])

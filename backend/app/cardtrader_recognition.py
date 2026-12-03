@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 from .cardtrader_client import CardTraderClient
 from .recognition_games import collector_key
 from .recognition_vision import RecognitionObservation
+from .html_text import decode_entities
 
 
 CARDTRADER_API_DOCS_URL = "https://www.cardtrader.com/en/docs/api/full/reference"
@@ -20,7 +21,7 @@ _SET_CODE_RE = re.compile(r"\b(?:OP|ST|EB|PRB)[- ]?0?\d{1,2}\b", re.IGNORECASE)
 
 
 def _norm(value: object) -> str:
-    return " ".join(str(value or "").strip().casefold().split())
+    return " ".join(decode_entities(str(value or "")).strip().casefold().split())
 
 
 def _compact(value: object) -> str:

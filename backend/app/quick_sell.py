@@ -251,9 +251,29 @@ def _error_location(exc: BaseException) -> str:
     return f"{filename}:{code.co_name}:{trace.tb_lineno}"
 
 
+# A copy whose archived link belongs to a pooled (shared) listing is put back
+# on that listing by publish_inventory_to_shopify (shopify_pool_rejoin.py,
+# 3 Dec 2026). When it cannot be yet, the refusal carries our own
+# seller-facing reason (``detail.seller_reason``), shown as it is.
+# Stock-picture states that the background Shopify pass can still resolve.
+PICTURE_STILL_COMING = {"PREPARING", "FAILED"}
+
+
+def _detail_text(detail: Any) -> str:
+    """Our own HTTPException detail as one short line for the log."""
+    if isinstance(detail, dict):
+        parts = ([str(detail.get("reason_code") or ""), str(detail.get("message") or "")]
+                 + [str(item) for item in (detail.get("missing") or [])]
+                 + [str(item) for item in (detail.get("blockers") or [])])
+        return " | ".join(part for part in parts if part)
+    return str(detail or "")
+
+
 def _publication_reasons(detail: Any, picture: dict[str, Any] | None = None) -> list[str]:
     """Turn publisher blockers into short seller-facing reasons."""
 
+    if isinstance(detail, dict) and detail.get("seller_reason"):
+        return [str(detail["seller_reason"])]
     if picture and picture.get("reason"):
         # The stock picture is the reason; say so instead of asking for photos.
         return [str(picture["reason"])]
@@ -518,10 +538,30 @@ async def sell(
                 test_mode=False,
             )
     except HTTPException as exc:
+        if isinstance(exc.detail, dict) and exc.detail.get("seller_reason"):
+            # Our own refusal with a plain reason (e.g. a pooled listing at a
+            # different price, or a re-join Shopify did not confirm and that
+            # was undone). The pool price is returned so the app can offer it.
+            log.warning("QUICK_SELL_NOT_LISTED inventory_id=%s status=%s reason=%s code=%s",
+                        inventory_id, exc.status_code, _detail_text(exc.detail)[:160],
+                        exc.detail.get("reason_code"))
+            body = {"state": "QUEUED", "item": updated,
+                    "retrying": bool(exc.detail.get("retryable")),
+                    "reasons": _publication_reasons(exc.detail, picture)}
+            if exc.detail.get("pool_price_minor") is not None:
+                body["pool_price_minor"] = exc.detail["pool_price_minor"]
+            return jsonable_encoder(body)
         if exc.status_code in {422, 409}:
+            # 3 Dec 2026: these refusals were never logged, so a card shown as
+            # "Ready to sell" could not be traced. Log our own short reason.
+            log.warning("QUICK_SELL_NOT_LISTED inventory_id=%s status=%s reason=%s picture=%s",
+                        inventory_id, exc.status_code, _detail_text(exc.detail)[:160], picture.get("state"))
             return jsonable_encoder({"state": "QUEUED", "item": updated,
+                                     "retrying": picture.get("state") in PICTURE_STILL_COMING,
                                      "reasons": _publication_reasons(exc.detail, picture)})
-        return jsonable_encoder({"state": "QUEUED", "item": updated, "reasons": [
+        log.warning("QUICK_SELL_NOT_LISTED inventory_id=%s status=%s reason=%s picture=%s",
+                    inventory_id, exc.status_code, _detail_text(exc.detail)[:300], picture.get("state"))
+        return jsonable_encoder({"state": "QUEUED", "retrying": True, "item": updated, "reasons": [
             "Approved. Shopify is busy; it will be listed automatically."]})
     except Exception as exc:
         # The card is already approved and committed above, so a database or
@@ -534,12 +574,12 @@ async def sell(
             "QUICK_SELL_PUBLISH_FAILED inventory_id=%s request_id=%s type=%s location=%s",
             inventory_id, request.state.request_id, type(exc).__name__, _error_location(exc),
         )
-        return jsonable_encoder({"state": "QUEUED", "item": updated, "reasons": [
+        return jsonable_encoder({"state": "QUEUED", "retrying": True, "item": updated, "reasons": [
             "Listing is taking longer than usual; we'll keep trying."]})
     state = "LIVE" if result.get("status") in LIVE_STATUSES else "QUEUED"
     ebay = await _list_on_ebay(inventory_id, request, user, access) if state == "LIVE" else None
     return jsonable_encoder({
-        "state": state, "item": updated, "reasons": [],
+        "state": state, "item": updated, "reasons": [], "retrying": state != "LIVE",
         "shopify_status": result.get("status"),
         "ebay_status": ebay,
     })

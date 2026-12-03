@@ -5,11 +5,13 @@ purpose of selling; the scanned photo is never uploaded to the shop.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
 
 from app import stock_listing_image as stock
+from app.shopify_client import ShopifyApiError, ShopifyFileNotFound
 from app.media_resolver import physical_photo_policy
 
 OWNER, OTHER_OWNER, USER, ITEM, CAT = (uuid4() for _ in range(5))
@@ -63,7 +65,7 @@ def db(monkeypatch):
                       "card_number": "EB01-003", "variant": "EB01-003_p2", "catalogue_language": "English"},
              "assets": [], "url": URL, "inserts": [], "approvals": [], "files": [], "conflict": False,
              "source_bytes": None, "enlarged": [], "staged": [], "pending": [], "fetches": [], "probes": [],
-             "probe": (600, 838), "known": None, "file_sql_fail": 0}
+             "probe": (600, 838), "known": None, "file_sql_fail": 0, "errors": []}
 
     class Connection:
         async def fetchrow(self, sql, *args):
@@ -95,6 +97,8 @@ def db(monkeypatch):
                 assert args[1] == asset["owner_id"]
                 asset.update(shopify_file_status=args[2], shopify_file_gid=args[3], shopify_cdn_url=args[4])
                 state["files"].append(args[2:5])
+                state["errors"].append(args[5])
+                asset["shopify_error"] = args[5]
                 return asset
             if sql == stock.ENLARGED_SQL:
                 asset = next(a for a in state["assets"] if a["id"] == args[0])
@@ -451,3 +455,140 @@ async def test_retry_after_an_unrecorded_upload_reuses_the_file_instead_of_uploa
     assert (await _ensure(db, client))["state"] == "READY"
     assert len(client.named) == 1 and len(db["staged"]) == 1  # no second upload
     assert db["files"][0][1] == "gid://shopify/MediaImage/2"
+
+
+# --- 3 Dec 2026: a stored Shopify file that no longer exists, or that failed ---
+# Pikachu (Base Set 58) had a stock picture row stuck at PROCESSING since 28 Sep
+# whose Shopify file had gone (node(id) returns null). Every Sell and sync pass
+# asked Shopify for that missing file, got "Shopify file could not be found"
+# (logged only as ShopifyApiError) and the publish was refused for ever.
+
+
+class MissingFileShopify(Shopify):
+    """Shopify that no longer has the stored file id; new files work as usual."""
+
+    def __init__(self, missing="gid://shopify/MediaImage/58773330100571", **kwargs):
+        super().__init__(**kwargs)
+        self.missing, self.asked = missing, []
+
+    async def get_file(self, file_id):
+        self.asked.append(file_id)
+        if file_id == self.missing:
+            raise ShopifyFileNotFound(file_id)
+        return await super().get_file(file_id)
+
+
+def _stuck(**overrides):
+    return _asset(**{"shopify_file_status": "PROCESSING",
+                     "shopify_file_gid": "gid://shopify/MediaImage/58773330100571",
+                     "shopify_cdn_url": None, **overrides})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["PROCESSING", "UPLOADED"])
+async def test_a_stored_file_shopify_no_longer_has_is_made_again_from_the_approved_source(db, status):
+    db["assets"] = [_stuck(shopify_file_status=status)]
+    client = MissingFileShopify()
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert client.asked[0] == "gid://shopify/MediaImage/58773330100571"
+    assert client.created == [(URL, "Kid & Killer")]  # same approved stock source, never a scan
+    assert db["files"] == [("READY", "gid://shopify/MediaImage/1", "https://cdn.shopify.com/stock.png")]
+    assert db["errors"] == [None] and not db["inserts"] and not db["approvals"]
+    # Idempotent: the next call sees READY and does nothing more.
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert len(client.created) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_missing_file_that_cannot_be_made_again_fails_closed_and_says_why(db, caplog):
+    db["assets"] = [_stuck()]
+    client = MissingFileShopify(fail=ShopifyApiError("Shopify rejected file creation: Image URL is invalid"))
+    with caplog.at_level("ERROR"):
+        answer = await _ensure(db, client)
+    assert answer["state"] == "FAILED" and not db["files"]
+    assert db["assets"][0]["shopify_file_status"] == "PROCESSING"  # nothing marked ready
+    line = next(r.getMessage() for r in caplog.records if "STOCK_IMAGE_PREPARE_FAILED" in r.getMessage())
+    assert "type=ShopifyApiError" in line and "Image URL is invalid" in line
+
+
+@pytest.mark.asyncio
+async def test_the_real_shopify_message_is_logged_not_only_the_type(db, caplog):
+    db["assets"] = [_asset(shopify_file_status="PROCESSING")]
+
+    class Down(Shopify):
+        async def get_file(self, file_id):
+            raise ShopifyApiError("Shopify Admin API request timed out", retryable=True)
+
+    with caplog.at_level("ERROR"):
+        assert (await _ensure(db, Down()))["state"] == "FAILED"
+    assert any("detail=Shopify Admin API request timed out" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_a_file_shopify_still_processes_is_not_made_twice(db):
+    db["assets"] = [_stuck()]
+    client = MissingFileShopify(missing="gid://shopify/MediaImage/other", states=("PROCESSING",))
+    assert (await _ensure(db, client))["state"] == "PREPARING"
+    assert not client.created
+
+
+@pytest.mark.asyncio
+async def test_an_old_failed_file_is_tried_again_from_the_source(db):
+    old = datetime.now(timezone.utc) - stock.FAILED_RETRY_AFTER - timedelta(minutes=1)
+    db["assets"] = [_asset(shopify_file_status="FAILED", shopify_error="Media source returned HTTP 503",
+                           updated_at=old)]
+    client = Shopify()
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert client.created == [(URL, "Kid & Killer")]
+    assert db["errors"] == [None] and db["assets"][0]["shopify_error"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_failure_is_not_retried_straight_away(db):
+    db["assets"] = [_asset(shopify_file_status="FAILED", updated_at=datetime.now(timezone.utc))]
+    client = Shopify()
+    assert (await _ensure(db, client))["state"] == "FAILED"
+    assert not client.created and not client.polled and not db["files"]
+
+
+@pytest.mark.asyncio
+async def test_shopify_failure_reason_is_recorded_on_the_row(db):
+    db["assets"] = [_asset(shopify_file_status="NOT_UPLOADED", shopify_file_gid=None)]
+
+    class Fails(Shopify):
+        def _row(self):
+            return {"id": "gid://shopify/MediaImage/1", "fileStatus": "FAILED", "image": None,
+                    "fileErrors": [{"code": "MEDIA_PROCESSING_FAILURE", "message": "Image could not be processed"}]}
+
+    assert (await _ensure(db, Fails()))["state"] == "FAILED"
+    assert db["files"][-1][0] == "FAILED"
+    assert db["errors"][-1] == ("Shopify file processing failed: MEDIA_PROCESSING_FAILURE Image could not "
+                                "be processed")
+
+
+@pytest.mark.asyncio
+async def test_graded_slab_with_a_missing_stock_file_is_still_left_alone(db):
+    db["item"].update(grading_company="PSA", grade="10")
+    db["assets"] = [_stuck()]
+    client = MissingFileShopify()
+    assert (await _ensure(db, client))["state"] == "SKIPPED"
+    assert not client.asked and not client.created
+
+
+@pytest.mark.asyncio
+async def test_client_reports_a_missing_file_as_its_own_error():
+    from app.shopify_client import ShopifyAdminClient
+
+    client = ShopifyAdminClient(shop_domain="synthetic.myshopify.com", client_id="synthetic",
+                                client_secret="synthetic", api_version="2026-10")
+    seen = []
+
+    async def graphql(*, query, variables):
+        seen.append(query)
+        return {"node": None}
+
+    client.graphql = graphql
+    with pytest.raises(ShopifyFileNotFound) as raised:
+        await client.get_file("gid://shopify/MediaImage/58773330100571")
+    assert isinstance(raised.value, ShopifyApiError) and raised.value.status_code == 404
+    assert "fileErrors { code message }" in seen[0]

@@ -40,10 +40,16 @@ from .shopify_completeness import (
     product_title,
     verify_remote_product,
 )
-from .shopify_client import ShopifyAdminClient, ShopifyApiError
+from .shopify_client import ShopifyAdminClient, ShopifyApiError, ShopifyFileNotFound
 from .shopify_copy_groups import sync_shopify_copy_group_metadata
 from .shopify_google_channel import sync_google_channel
 from .shopify_pool_join import join_existing_raw_pool
+from .shopify_pool_rejoin import (
+    POOL_PRODUCT_MISSING,
+    is_archived_pool_link,
+    rejoin_archived_pool_member,
+    relink_function_installed,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -1817,7 +1823,17 @@ async def sync_media_asset(
                         status_code=409,
                         detail="Media registry is missing the Shopify file ID",
                     )
-                file_row = await client.get_file(file_id)
+                try:
+                    file_row = await client.get_file(file_id)
+                except ShopifyFileNotFound:
+                    # Shopify no longer has the file (deleted, or dropped while
+                    # processing): make it again from the same approved source.
+                    logger.warning("SHOPIFY_MEDIA_FILE_MISSING asset_id=%s file=%s; creating it again",
+                                   asset_id, file_id)
+                    file_row = await client.create_file_from_url(
+                        source_url=source_url,
+                        alt_text=str(asset["alt_text"]),
+                    )
             elif current_status == "READY":
                 if str(asset.get("shopify_cdn_url") or "").strip():
                     return jsonable_encoder({"asset": dict(asset), "ready": True})
@@ -2552,6 +2568,57 @@ async def publish_inventory_to_shopify(
                 },
             )
 
+        # 3 Dec 2026: a copy whose ARCHIVED link belongs to a pooled (shared)
+        # listing goes back on that listing (one more unit on the shared
+        # variant), never as a single-copy product written over it. If the
+        # pooled product no longer exists at Shopify, the copy is published
+        # as its own listing below and its link is repointed (detached).
+        relink_link: dict[str, Any] | None = None
+        if not test_mode and is_archived_pool_link(existing):
+            rejoined = await rejoin_archived_pool_member(
+                connection,
+                shopify,
+                settings=settings,
+                item=item,
+                existing=existing,
+                inventory_id=inventory_id,
+                owner_id=owner_id,
+                actor_user_id=actor_user_id,
+                automation_event_id=automation_event_id,
+                request_id=request_id,
+            )
+            if rejoined["status"] == POOL_PRODUCT_MISSING:
+                relink_link = dict(rejoined["link"])
+                existing = None
+            else:
+                if rejoined["status"] == "PUBLISHED_TO_POOL":
+                    try:
+                        rejoined["copy_group_sync"] = await sync_shopify_copy_group_metadata(
+                            connection,
+                            shopify,
+                            catalogue_id=item["catalogue_id"],
+                        )
+                    except (ShopifyApiError, ValueError, RuntimeError) as exc:
+                        logger.exception(
+                            "Shopify copy-group metadata sync failed for catalogue %s",
+                            item["catalogue_id"],
+                        )
+                        rejoined["copy_group_sync"] = {
+                            "status": "ERROR",
+                            "catalogue_id": str(item["catalogue_id"]),
+                            "detail": type(exc).__name__,
+                        }
+                    if rejoined["pool"].get("reactivated"):
+                        rejoined["google_channel"] = await sync_google_channel(
+                            shopify, settings=settings, product_id=rejoined["pool"]["product_gid"])
+                rejoined["inventory"] = {
+                    "id": item["id"],
+                    "inventory_code": item["inventory_code"],
+                    "name": item["name"],
+                    "store_price_minor": item["store_price_minor"],
+                }
+                return jsonable_encoder(rejoined)
+
         media_assets = context.get("media_assets")
         if not isinstance(media_assets, list):
             media_assets = []
@@ -2604,6 +2671,22 @@ async def publish_inventory_to_shopify(
         )
         product_payload = product_create_input(plan, handle=handle)
         remote = await shopify.find_product_by_handle(handle)
+        if (
+            existing is not None
+            and remote is None
+            and not test_mode
+            and existing.get("sync_state") == "ARCHIVED"
+            and not existing.get("test_mode")
+            and await relink_function_installed(connection)
+            and await shopify.find_product_snapshot(str(existing["shopify_product_gid"])) is None
+        ):
+            # 3 Dec 2026: the archived copy's own Shopify product no longer
+            # exists (Shopify answers product: null, not an error). Publish a
+            # fresh single listing and repoint the link to it, audited
+            # (tcg.relink_archived_shopify_link refuses if anything is still
+            # live on the vanished product).
+            relink_link = dict(existing)
+            existing = None
         if existing is not None and remote is None:
             raise HTTPException(
                 status_code=409,
@@ -2687,6 +2770,33 @@ async def publish_inventory_to_shopify(
                 file_id=file_id,
                 product_id=product_id,
             )
+        if (
+            remote is not None
+            and media_file_ids
+            and str(remote.get("status") or "").upper() != "ACTIVE"
+        ):
+            # 3 Dec 2026 (Pikachu 58): a relisted copy's own product still
+            # carried the picture it was first listed with. The approved
+            # selection is the whole gallery, so verification refused it
+            # ("remote media", 502) on every retry. Take pictures that are no
+            # longer approved off this copy's own not-live product (the file
+            # stays in Shopify Files); verification below still requires the
+            # gallery to be exactly the approved set.
+            stale = [
+                media["id"]
+                for media in await shopify.product_media_images(product_id)
+                if media["id"] not in media_file_ids
+            ]
+            for file_id in stale:
+                await shopify.detach_file_from_product(
+                    file_id=file_id,
+                    product_id=product_id,
+                )
+            if stale:
+                logger.info(
+                    "SHOPIFY_STALE_MEDIA_REMOVED inventory_id=%s product=%s count=%s",
+                    inventory_id, product_id, len(stale),
+                )
 
         updated_variant = await shopify.update_variant(
             product_id=product_id,
@@ -2748,29 +2858,60 @@ async def publish_inventory_to_shopify(
                 },
             )
 
-        link = await connection.fetchval(
-            """
-            select tcg.save_shopify_inventory_draft(
-                $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
+        if relink_link is not None:
+            # The pooled product, or this copy's own archived product, is
+            # gone: the archived link now points at the new single-copy draft
+            # (audited, and refused if any copy is still live on the
+            # vanished product).
+            link = await connection.fetchval(
+                """
+                select tcg.relink_archived_shopify_link(
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
+                )
+                """,
+                inventory_id,
+                owner_id,
+                int(item["version"]),
+                actor_user_id,
+                automation_event_id,
+                request_id,
+                UUID(str(relink_link["id"])),
+                int(relink_link["version"]),
+                settings.shopify_shop_domain,
+                product_id,
+                variant_id,
+                inventory_item_id,
+                settings.shopify_location_gid,
+                settings.shopify_publication_gid,
+                str(item["inventory_code"]),
+                int(item["store_price_minor"]),
             )
-            """,
-            inventory_id,
-            owner_id,
-            int(item["version"]),
-            actor_user_id,
-            automation_event_id,
-            request_id,
-            listing_key,
-            settings.shopify_shop_domain,
-            product_id,
-            variant_id,
-            inventory_item_id,
-            settings.shopify_location_gid,
-            settings.shopify_publication_gid,
-            str(item["inventory_code"]),
-            int(item["store_price_minor"]),
-            test_mode,
-        )
+            if isinstance(link, str):
+                link = json.loads(link)
+        else:
+            link = await connection.fetchval(
+                """
+                select tcg.save_shopify_inventory_draft(
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
+                )
+                """,
+                inventory_id,
+                owner_id,
+                int(item["version"]),
+                actor_user_id,
+                automation_event_id,
+                request_id,
+                listing_key,
+                settings.shopify_shop_domain,
+                product_id,
+                variant_id,
+                inventory_item_id,
+                settings.shopify_location_gid,
+                settings.shopify_publication_gid,
+                str(item["inventory_code"]),
+                int(item["store_price_minor"]),
+                test_mode,
+            )
         if not isinstance(link, dict):
             raise HTTPException(
                 status_code=500,

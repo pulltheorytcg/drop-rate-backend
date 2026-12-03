@@ -124,7 +124,7 @@ def harness(monkeypatch):
         if state["publish_error"]:
             raise state["publish_error"]
         state["published"].append(kwargs)
-        return {"status": "PUBLISHED"}
+        return dict(state.get("publish_result") or {"status": "PUBLISHED"})
 
     monkeypatch.setattr(qs, "user_connection", connection)
     async def picture(connection, **kwargs):
@@ -248,6 +248,8 @@ async def test_publisher_blockers_come_back_as_plain_reasons(harness):
     result = await _sell(SELLER)
     assert result["state"] == "QUEUED"
     assert any("front and back photos" in reason and "£50" not in reason for reason in result["reasons"])
+    # A definite blocker is not something the background pass will fix by itself.
+    assert result["retrying"] is False
 
 
 @pytest.mark.asyncio
@@ -500,3 +502,76 @@ async def test_founder_with_several_locations_uses_the_usual_one_without_asking(
     harness["locations"], harness["usual"] = [other, LOC], LOC
     result = await _sell(FOUNDER)
     assert result["state"] == "LIVE" and harness["update"]["location"] == LOC
+
+
+# --- 3 Dec 2026 video review: Sell must say whether the card is really listed --
+
+@pytest.mark.asyncio
+async def test_resold_copy_of_a_shared_listing_goes_back_on_it(harness):
+    # Monkey.D.Luffy OP05-119 (3 Dec 2026): the publisher now re-joins the
+    # pooled listing itself; Sell no longer stops before publishing.
+    harness["publish_result"] = {"status": "PUBLISHED_TO_POOL", "rejoined": True}
+    result = await _sell(SELLER)
+    assert result["state"] == "LIVE" and result["retrying"] is False
+    assert len(harness["published"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_pool_price_mismatch_reason_and_pool_price_are_shown(harness, caplog):
+    from app.shopify_pool_rejoin import price_mismatch_reason
+    harness["publish_error"] = HTTPException(409, {
+        "message": "Copy's Store Price differs from the live pooled price",
+        "reason_code": "POOL_PRICE_MISMATCH", "seller_reason": price_mismatch_reason(100),
+        "retryable": False, "pool_price_minor": 100, "store_price_minor": 1066})
+    with caplog.at_level("WARNING", logger="app.quick_sell"):
+        result = await _sell(SELLER)
+    assert result["state"] == "QUEUED" and result["retrying"] is False
+    assert result["reasons"] == [price_mismatch_reason(100)] and "£1.00" in result["reasons"][0]
+    assert result["pool_price_minor"] == 100
+    assert any("POOL_PRICE_MISMATCH" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_undone_pool_rejoin_is_retried_with_a_plain_reason(harness):
+    from app.shopify_pool_rejoin import SHOPIFY_FAILED_REASON
+    harness["publish_error"] = HTTPException(502, {
+        "message": "Shopify re-join failed", "reason_code": "POOL_REJOIN_SHOPIFY_FAILED",
+        "seller_reason": SHOPIFY_FAILED_REASON, "retryable": True})
+    result = await _sell(SELLER)
+    assert result["state"] == "QUEUED" and result["retrying"] is True
+    assert result["reasons"] == [SHOPIFY_FAILED_REASON]
+
+
+@pytest.mark.asyncio
+async def test_resold_single_copy_with_an_archived_link_is_published_again(harness):
+    result = await _sell(SELLER)
+    assert result["state"] == "LIVE" and result["retrying"] is False
+    assert len(harness["published"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_publisher_refusal_is_logged_with_our_reason(harness, caplog):
+    harness["picture"] = {"state": "FAILED", "reason": "The stock picture could not be prepared just now. It will be tried again."}
+    harness["publish_error"] = HTTPException(422, {"message": "Inventory is not eligible for Shopify publication",
+                                                   "missing": ["canonical front image"]})
+    with caplog.at_level("WARNING", logger="app.quick_sell"):
+        result = await _sell(SELLER)
+    # A picture that failed for now is retried by the background pass.
+    assert result["state"] == "QUEUED" and result["retrying"] is True
+    message = next(r.getMessage() for r in caplog.records if "QUICK_SELL_NOT_LISTED" in r.getMessage())
+    assert "status=422" in message and "canonical front image" in message and "picture=FAILED" in message
+
+
+@pytest.mark.asyncio
+async def test_no_stock_picture_is_not_retried_forever(harness):
+    harness["picture"] = {"state": "NONE", "reason": "There is no stock picture for this exact printing yet."}
+    harness["publish_error"] = HTTPException(422, {"message": "not eligible", "missing": ["canonical front image"]})
+    result = await _sell(SELLER)
+    assert result["retrying"] is False
+
+
+@pytest.mark.asyncio
+async def test_busy_or_slow_publication_is_retried(harness):
+    harness["publish_error"] = HTTPException(503, {"message": "Shopify publication is already in progress"})
+    result = await _sell(SELLER)
+    assert result["state"] == "QUEUED" and result["retrying"] is True

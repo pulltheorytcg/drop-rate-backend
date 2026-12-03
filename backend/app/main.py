@@ -9,10 +9,11 @@ from uuid import UUID, uuid4
 
 import asyncpg
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import router
+from .asset_versions import VersionedHTMLResponse as HTMLResponse  # /assets links get content fingerprints
 from .db import DATABASE_WRITE_READY_SQL, DatabaseBusy, create_pool
 from .request_deadlines import REQUEST_TOO_SLOW, request_deadline_seconds
 from .job_database import JobDatabase
@@ -87,6 +88,8 @@ from .ebay_signed_in_research_api import router as ebay_research_router
 from .pricing_preview import router as pricing_preview_router
 from .recognition import router as recognition_router
 from .recognition_benchmark_api import router as recognition_benchmark_router
+from .recognition_shadow_report import router as recognition_shadow_router
+from .recognition_cardsight_api import router as recognition_cardsight_router
 from .recognition_vision import close_shared_vision_http_client
 from .recognition_images import close_reference_http_client
 from .catalogue_artwork import close_artwork_tasks
@@ -307,6 +310,10 @@ def create_app() -> FastAPI:
             from .funds_release import run_funds_release_loop
             maintenance_tasks.append(asyncio.create_task(run_funds_release_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
+        # CardSight stopgap: its short-lived suggestions are purged on a
+        # schedule (memory only; never kept past 24 h). Cheap; always on.
+        from .recognition_cardsight import run_suggestion_purge_loop
+        maintenance_tasks.append(asyncio.create_task(run_suggestion_purge_loop()))
         # Kept scan photos: hourly retention cleanup (TCG_SCAN_PHOTO_CLEANUP_ENABLED, default on).
         from .recognition_scan_photos import cleanup_enabled as scan_photo_cleanup_enabled
         if settings.catalogue_maintenance_actor_user_id and scan_photo_cleanup_enabled():
@@ -640,6 +647,8 @@ def create_app() -> FastAPI:
     app.include_router(identity_review_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(recognition_router)
     app.include_router(recognition_benchmark_router)
+    app.include_router(recognition_shadow_router)
+    app.include_router(recognition_cardsight_router)
     app.include_router(reference_library_router)
     app.include_router(catalogue_browser_router)
     app.include_router(catalogue_saved_router)

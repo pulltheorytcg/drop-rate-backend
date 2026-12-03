@@ -1,0 +1,103 @@
+"""On-phone photo checks, as recorded on the scan row.
+
+The scanner checks each card photo on the phone before sending it (blur,
+glare, too dark/bright, too angled) and straightens a tilted card. It sends a
+small record of OUR OWN reason codes and rounded numbers with the scan. That
+record is advice telemetry only: it never changes recognition, and a missing
+or malformed record never refuses a scan (old clients send none).
+
+Stored as ``tcg.recognition_runs.provider_evidence["capture_quality"]`` after
+the answer is sent, only for a run this request created (never on a replay).
+"""
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .db import user_connection
+
+log = logging.getLogger(__name__)
+
+QualityReason = Literal["BLURRY", "GLARE", "TOO_DARK", "TOO_BRIGHT", "TOO_ANGLED"]
+_STRICT = ConfigDict(extra="forbid", strict=True)
+
+
+class CaptureQualityMetrics(BaseModel):
+    """The checked photo's own numbers (rounded on the phone)."""
+
+    model_config = _STRICT
+
+    reason: QualityReason | None = None
+    brightness: float | None = Field(default=None, ge=0, le=255)
+    p10: float | None = Field(default=None, ge=0, le=255)
+    p90: float | None = Field(default=None, ge=0, le=255)
+    blur: float | None = Field(default=None, ge=0, le=1)
+    contrast: float | None = Field(default=None, ge=0, le=255)
+    glare: float | None = Field(default=None, ge=0, le=1)
+    glare_body: float | None = Field(default=None, ge=0, le=1)
+    corners_found: bool | None = None
+    side_ratio: float | None = Field(default=None, ge=0, le=1)
+    corner_degrees: float | None = Field(default=None, ge=0, le=180)
+
+
+class CaptureQualityRefusals(BaseModel):
+    """How many photos of this card the phone refused, by our reason code."""
+
+    model_config = _STRICT
+
+    BLURRY: int = Field(default=0, ge=0, le=1000)
+    GLARE: int = Field(default=0, ge=0, le=1000)
+    TOO_DARK: int = Field(default=0, ge=0, le=1000)
+    TOO_BRIGHT: int = Field(default=0, ge=0, le=1000)
+    TOO_ANGLED: int = Field(default=0, ge=0, le=1000)
+
+
+class CaptureQuality(BaseModel):
+    model_config = _STRICT
+
+    checks_version: str = Field(min_length=1, max_length=16, pattern=r"^[a-z0-9._-]+$")
+    final: CaptureQualityMetrics = Field(default_factory=CaptureQualityMetrics)
+    refusals: CaptureQualityRefusals = Field(default_factory=CaptureQualityRefusals)
+    straightened: bool = False
+    used_anyway: bool = False
+
+    def stored(self) -> dict[str, Any]:
+        """Compact form for the scan row: unset numbers and zero counts dropped."""
+        data = self.model_dump(mode="json")
+        data["final"] = {key: value for key, value in data["final"].items() if value is not None}
+        data["refusals"] = {key: value for key, value in data["refusals"].items() if value}
+        return data
+
+
+RECORD_SQL = """
+update tcg.recognition_runs
+set provider_evidence=coalesce(provider_evidence,'{}'::jsonb)
+    || jsonb_build_object('capture_quality',$1::jsonb)
+where id=$2 and owner_id=$3
+"""
+
+
+async def record_capture_quality(pool: Any, user_id: Any, request_id: str, *, owner_id: Any,
+                                 run_id: Any, capture_quality: dict[str, Any]) -> None:
+    """Merge the record into the scan's evidence, as the seller. Never raises."""
+    try:
+        async with user_connection(pool, user_id, request_id) as connection:
+            await connection.execute(RECORD_SQL, json.dumps(capture_quality), run_id, owner_id)
+    except Exception as exc:  # noqa: BLE001 - telemetry must never fail a scan
+        log.warning("CAPTURE_QUALITY_NOT_RECORDED run_id=%s code=%s", run_id, type(exc).__name__)
+
+
+def schedule_record(background_tasks: Any, request: Any, user: Any, kept: dict[str, Any],
+                    capture_quality: CaptureQuality | None) -> None:
+    """Queue the record after the answer is sent, for a run made by this request only."""
+    try:
+        if background_tasks is None or capture_quality is None or not kept or not kept.get("run_id"):
+            return
+        background_tasks.add_task(
+            record_capture_quality, request.app.state.db_pool, user.user_id, str(request.state.request_id),
+            owner_id=kept["owner_id"], run_id=kept["run_id"], capture_quality=capture_quality.stored())
+    except Exception as exc:  # noqa: BLE001
+        log.warning("CAPTURE_QUALITY_NOT_RECORDED code=SCHEDULE_%s", type(exc).__name__)

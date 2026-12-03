@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 from urllib.parse import urlsplit
+from .html_text import decode_entities
 
 ROOT = "https://raw.githubusercontent.com/Kuroro1990/OPTCG/main"
 FOLDERS = {"English": "english", "Japanese": "japanese"}
@@ -38,7 +39,7 @@ def punk_pack_artwork(payload, *, language: str, set_id: str):
                 or not re.fullmatch(r"/images/cardlist/card/[A-Za-z0-9_-]+\.(png|webp|jpg|jpeg)", parsed.path)):
             continue
         rarity = card.get('rarity')
-        record = {"provider_id": ident, "name": name, "image_url": image,
+        record = {"provider_id": ident, "name": decode_entities(name), "image_url": image,
                   "rarity": rarity if isinstance(rarity,str) and 0<len(rarity)<=80 else None}
         if ident in result and result[ident] != record:
             raise ValueError("Conflicting One Piece artwork printing")

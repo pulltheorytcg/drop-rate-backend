@@ -17,3 +17,19 @@ _POCKET_PAIRS = ','.join("('%s','%s')" % (key, value.replace("'", "''"))
                          for key, value in POCKET_RELEASES.items())
 DIGITAL_REFERENCE_SQL = """(r.provider='TCGdex' and r.system_code='POKEMON_TCG'
  and r.language='English' and (r.set_id,s.name) in (""" + _POCKET_PAIRS + '))'
+
+
+def digital_reference_sql(card: str, card_set: str) -> str:
+    """DIGITAL_REFERENCE_SQL for other table aliases (static identifiers only)."""
+    if not (card.isidentifier() and card_set.isidentifier()):
+        raise ValueError("alias must be an identifier")
+    return (f"({card}.provider='TCGdex' and {card}.system_code='POKEMON_TCG'\n"
+            f" and {card}.language='English' and ({card}.set_id,{card_set}.name) in ("
+            + _POCKET_PAIRS + "))")
+
+
+def is_digital_pocket(provider: object, system_code: object, language: object,
+                      set_id: object, set_name: object) -> bool:
+    """Python twin of DIGITAL_REFERENCE_SQL: a TCG Pocket (digital-only) printing."""
+    return (provider == 'TCGdex' and system_code == 'POKEMON_TCG' and language == 'English'
+            and POCKET_RELEASES.get(str(set_id or '')) == set_name)

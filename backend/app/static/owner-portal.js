@@ -55,7 +55,9 @@ function collectionStatus(item) {
   if (item.status === "WITHDRAWN") return "Removed";
   if (item.sale_intent === "PERSONAL_COLLECTION") return item.shopify_state === "PUBLISHED" ? "Listing needs review" : "In collection";
   if (item.shopify_state === "PUBLISHED") return "Listed";
-  return {DRAFT: "Not listed", INSPECTION: "Listing review", APPROVED: "Ready to sell"}[item.status] || "In collection";
+  // An approved card for sale that is not live on Shopify is not on sale:
+  // "Ready to sell" read as done (3 Dec 2026 video review).
+  return {DRAFT: "Not listed", INSPECTION: "Listing review", APPROVED: "Not on sale yet"}[item.status] || "In collection";
 }
 
 function sellingCopies(item) {

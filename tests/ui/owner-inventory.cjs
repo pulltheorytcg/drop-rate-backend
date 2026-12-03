@@ -152,7 +152,7 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   assert.equal(cards.length,2);assert.match(cards[0].textContent,/Near Mint/);assert.match(cards[1].textContent,/Lightly Played/);
   assert.equal(cards[0].querySelector('.owner-card-quantity').textContent,'×2');
   assert.equal(cards[0].querySelector('.owner-status-pill').textContent,'Mixed availability');
-  assert.match(cards[0].querySelector('.owner-status-pill').title,/1 in collection.*1 ready to sell/);
+  assert.match(cards[0].querySelector('.owner-status-pill').title,/1 in collection.*1 not on sale yet/);
   assert.match(cards[0].textContent,/£10.00/);assert.doesNotMatch(cards[0].textContent,/£99.00/);
   assert.equal(f.w.document.querySelector('#owner-inventory-body tr td:last-child').textContent,'£10.00');
   assert.equal(JSON.stringify([personal,raw,played]),originals);f.finish();checks++;
@@ -599,7 +599,7 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   f.run(`renderInventoryCards([${JSON.stringify({...item,status:'APPROVED',store_price_minor:1000,can_refresh_market:true})}]);`);
   const tile=f.w.document.querySelector('.owner-inventory-card');
   assert.match(tile.querySelector('.owner-card-prices').textContent,/£10.00/);
-  assert.match(tile.querySelector('.owner-status-pill').textContent,/Ready to sell/);
+  assert.match(tile.querySelector('.owner-status-pill').textContent,/Not on sale yet/);
   assert.ok(tile.querySelector('.owner-market-refresh'));
   tile.querySelector('.owner-card-open-overlay').click();await tick();
   assert.equal(f.w.document.querySelector('.owner-item-dialog').open,true);
@@ -956,6 +956,41 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
    assert.ok(sent.url.endsWith('/approval-request'));
    assert.deepEqual(JSON.parse(sent.body),{version:3,store_price_minor:200,condition:'Near Mint'});
   }
+  f.finish();checks++;
+ }
+ // 3 Dec 2026 video review: a live card's wizard says it is live and offers
+ // Change price and Stop selling; no "submit for review" without that button;
+ // no eBay checklist in the sell wizard while eBay publishing is off.
+ {
+  const live={...item,product_type:'CARD',status:'APPROVED',sale_intent:'FOR_SALE',condition:'Near Mint',
+   shopify_state:'PUBLISHED',store_price_minor:876,ebay_preparation:{completed:7,checks:Array.from({length:7},(_,i)=>({code:'c'+i,label:'Step '+i,complete:true}))}};
+  const f=fixture(live);
+  const stops=[];f.w.DropRateQuickSell={isFounder:()=>false,stop:async x=>{stops.push(x.id);return {state:'IN_COLLECTION'};}};
+  f.run("state.ownerChannelAccount='seller-a';state.ownerChannelSummaries=[{code:'EBAY',connected:true,sync_enabled:false}];");
+  await f.w.DropRateInventory.open(live,{selling:true,step:'review'});
+  const doc=f.w.document;
+  const banner=doc.querySelector('.owner-listing-live');
+  assert.ok(banner,'live banner');assert.match(banner.textContent,/Live on Shopify at £8\.76/);
+  assert.match(banner.textContent,/nothing else to submit/);
+  assert.doesNotMatch(doc.querySelector('.owner-listing-draft-note').textContent,/submit for review/);
+  assert.match(doc.querySelector('.owner-listing-draft-note').textContent,/on sale now/);
+  assert.equal(doc.querySelector('.owner-ebay-preparation'),null,'no eBay checklist while eBay publishing is off');
+  await click(f.w,'Change price');
+  assert.equal(doc.querySelector('[data-listing-step="price"]').hidden,false);
+  await f.w.DropRateInventory.open(live,{selling:true,step:'review'});
+  await click(f.w,'Stop selling');
+  assert.deepEqual(stops,[id]);
+  assert.match(doc.querySelector('.owner-item-dialog').textContent,/Taken off sale/);
+  f.finish();checks++;
+ }
+ {
+  // A card that is not live and sells in one tap never mentions a review request.
+  const card={...item,product_type:'CARD',status:'DRAFT',sale_intent:'PERSONAL_COLLECTION',condition:'Near Mint'};
+  const f=fixture(card);f.w.DropRateQuickSell={isFounder:()=>false,stop:async()=>({})};
+  await f.w.DropRateInventory.open(card,{selling:true});
+  const note=f.w.document.querySelector('.owner-listing-draft-note').textContent;
+  assert.doesNotMatch(note,/submit for review/);assert.match(note,/Nothing is listed until you press Sell this card/);
+  assert.equal(f.w.document.querySelector('.owner-listing-live'),null);
   f.finish();checks++;
  }
  console.log(`Seller inventory: ${checks} detail, image, approval, sync, copy, guided selling, filter and isolation scenarios passed.`);

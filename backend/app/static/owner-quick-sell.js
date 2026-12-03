@@ -6,7 +6,10 @@
 (function () {
   const STATE_TEXT = {
     LIVE: {title: "On sale", tone: "success", body: "Live on Shopify. eBay picks it up automatically, usually within 15 minutes."},
-    QUEUED: {title: "Approved", tone: "info", body: "It goes on sale as soon as Shopify listing runs."},
+    QUEUED: {title: "Approved · listing shortly", tone: "info", body: "It goes on sale as soon as Shopify listing runs."},
+    // The server says retrying: false when nothing will list it by itself
+    // (3 Dec 2026 video review: "Ready to sell" cards that never went live).
+    NOT_LISTED: {title: "Approved, but not on sale yet", tone: "warning", body: "Shopify could not list it:"},
     CHECKING: {title: "Checking version", tone: "warning", body: "Drop Rate confirms the exact version, then it goes on sale."},
     SEND_TO_DROP_RATE: {title: "Send it to Drop Rate", tone: "info", body: "It goes on sale when it arrives."},
     BLOCKED: {title: "Can't sell yet", tone: "error", body: ""},
@@ -66,15 +69,25 @@
     }
   }
 
+  function stateKey(answer) {
+    return answer?.state === "QUEUED" && answer?.retrying === false ? "NOT_LISTED" : answer?.state;
+  }
+
+  function priceLine(answer) {
+    const minor = answer?.item?.store_price_minor;
+    if (!Number.isSafeInteger(minor) || !["LIVE", "QUEUED", "CHECKING", "SEND_TO_DROP_RATE"].includes(answer?.state)) return "";
+    return `Selling price £${(minor / 100).toFixed(2)}.`;
+  }
+
   function render(target, answer) {
     if (!target) return;
-    const text = STATE_TEXT[answer?.state] || STATE_TEXT.BLOCKED;
+    const text = STATE_TEXT[stateKey(answer)] || STATE_TEXT.BLOCKED;
     target.replaceChildren();
     target.className = `owner-quick-sell-result is-${text.tone}`;
     const title = document.createElement("strong");
     title.textContent = text.title;
     target.append(title);
-    const lines = [text.body, ...(answer?.reasons || [])].filter(Boolean);
+    const lines = [text.body, ...(answer?.reasons || []), priceLine(answer)].filter(Boolean);
     for (const line of lines) {
       const p = document.createElement("p");
       p.textContent = line;
@@ -90,6 +103,22 @@
     const shown = window.DropRateReferenceValue?.marketMinor?.(item);
     return item?.store_price_minor || item?.recommended_retail_minor || item?.market_value_minor
       || (Number.isSafeInteger(shown) && shown >= 100 ? shown : null);
+  }
+
+  // A saved selling price can be months old (3 Dec 2026: Luffy was put up at
+  // £5.21 against a £10.66 guide). Ask only when it is far from today's value,
+  // so the seller is still not asked to type a price they can already see.
+  const PRICE_DRIFT = 0.25;
+  function todaysValue(item) {
+    const shown = window.DropRateReferenceValue?.marketMinor?.(item);
+    const value = item?.market_value_minor || (Number.isSafeInteger(shown) ? shown : null);
+    return Number.isSafeInteger(value) && value >= 100 ? value : null;
+  }
+
+  function stalePrice(item, price) {
+    const today = todaysValue(item);
+    return Boolean(item?.store_price_minor && price === item.store_price_minor && today
+      && Math.abs(price - today) / today > PRICE_DRIFT);
   }
 
   function poundsToMinor(value) {
@@ -118,6 +147,11 @@
     }
   }
 
+  // The last answer per card, so it survives the collection redrawing right
+  // after Sell (it used to vanish at once, leaving only a changed badge).
+  const lastAnswers = new Map();
+  const ANSWER_SHOWN_MS = 10 * 60 * 1000;
+
   // Collection rows: a Sell or Stop button next to the price.
   function rowButton(item) {
     // Grouped rows stand for several physical copies; one button would act on
@@ -133,6 +167,8 @@
     const result = document.createElement("div");
     result.className = "owner-quick-sell-result";
     result.hidden = true;
+    const kept = lastAnswers.get(item.id);
+    if (kept && Date.now() - kept.at < ANSWER_SHOWN_MS) render(result, kept.answer);
     button.addEventListener("click", async event => {
       event.stopPropagation();
       button.disabled = true;
@@ -144,10 +180,17 @@
         if (!price) {
           price = poundsToMinor(window.prompt(`Price for ${item.name || "this card"} in £`, ""));
           if (!price) { button.disabled = false; return; }
+        } else if (stalePrice(item, price)) {
+          const pounds = minor => (minor / 100).toFixed(2);
+          price = poundsToMinor(window.prompt(
+            `${item.name || "This card"}: your saved price is £${pounds(price)}, but today's value is about £${pounds(todaysValue(item))}. `
+            + "Sell it for how much (£)?", pounds(price)));
+          if (!price) { button.disabled = false; return; }
         }
         answer = await sell(item, {store_price_minor: price, condition: item.condition || null});
       }
       render(result, answer);
+      lastAnswers.set(item.id, {answer, at: Date.now()});
       button.disabled = false;
       document.dispatchEvent(new CustomEvent("owner-inventory-changed"));
     });
@@ -231,5 +274,5 @@
     }
   }
 
-  window.DropRateQuickSell = {sell, stop, render, rowButton, loadLocations, priceFromValues, poundsToMinor, isFounder, refreshChecks};
+  window.DropRateQuickSell = {sell, stop, render, rowButton, loadLocations, priceFromValues, poundsToMinor, isFounder, refreshChecks, stalePrice};
 })();

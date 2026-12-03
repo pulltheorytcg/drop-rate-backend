@@ -31,6 +31,7 @@ window.DropRateScanner = (() => {
      minute or more through Shopify) before saying anything. Saving the item
      and uploading its photo are now separate, each with its own time limit. */
   const SAVE_TIMEOUT_MS = 25000, PHOTO_TIMEOUT_MS = 90000;
+  const IMAGE_RETRY_AFTER_MS = 120000;
   const SAVE_SLOW = "Saving took too long. Retry: your details are locked, so nothing is added twice.";
   const PHOTO_SLOW = "The photo upload took too long. Retry the photo; the item is already saved.";
   const timeoutSignal = ms => {
@@ -123,6 +124,23 @@ window.DropRateScanner = (() => {
     return [card.game || observed.game, card.set_name,
       card.product_code || card.card_number || card.base_card_id || observed.card_number,
       card.language || observed.language, card.variant || card.art_treatment].filter(Boolean).join(" · ");
+  };
+  // CardSight stopgap (server: recognition_cardsight.py): the server names one
+  // of our own candidates, or one of our reference printings, as the outside
+  // service's suggestion. It is labelled, put first and never auto-confirmed.
+  const assistSuggestion = (data, candidates) => {
+    const assist = data && data.assist_suggestion;
+    if (!assist || assist.auto_confirmed) return null;
+    const label = assist.label || "Suggested by CardSight";
+    if (assist.candidate_id) {
+      const own = candidates.find(candidate => String(candidate.id) === String(assist.candidate_id));
+      if (own) { own.assistLabel = label; return own; }
+      return null;
+    }
+    const reference = assist.candidate;
+    if (!reference || !reference.reference_selection) return null;
+    const best = Math.max(0, ...candidates.map(candidate => Number(candidate.score || 0)));
+    return {...reference, score: best, assistLabel: label};
   };
   const conditions = ["Near Mint", "Lightly Played", "Moderately Played", "Heavily Played", "Damaged"];
   // Plan 18 WP-B: when the catalogue entry has no language, use the one the
@@ -327,6 +345,436 @@ window.DropRateScanner = (() => {
     };
   };
 
+  /* Photo checks on the phone, before a photo is sent. A blurry, glary, dark
+     or skewed photo costs no server reading and the seller gets a plain
+     retake hint; a card photographed at a slight angle is straightened.
+     Thresholds are deliberately conservative: a false refusal costs the
+     seller more than a borderline photo, which the server and the seller's
+     own review still catch. The seller is never blocked: "Use anyway", and a
+     few refusals of the same card in a row, always send the photo. */
+  const PHOTO_CHECKS = Object.freeze({
+    version: "pq1",
+    analysisLongEdge: 400,      // every check runs on a copy at most this big
+    outputLongEdge: 1500,       // straightened card; never enlarged
+    cardAspect: 63 / 88,        // standard trading card
+    cardInset: 0.06,            // ignore the card's own outer border band
+    guideInset: 0.08,           // no corners found: the guide area, inset
+    uploadInset: 0.20,          // no corners found in an upload: its centre only
+    // Brightness: luma 0-255 over the card area.
+    darkMean: 40, darkP90: 85,
+    brightMean: 232, brightP10: 205,
+    // Blur 0 (sharp) to 1 (featureless), on the 400 px copy (see below).
+    blurSpan: 9, blurLimit: 0.75,
+    blurMinContrast: 12,        // a nearly plain card cannot be judged: pass
+    // Glare: clipped, colourless pixels forming a solid patch.
+    glareLuma: 248, glareChroma: 24,
+    glareCell: 6, glareCellFill: 0.8,
+    glareBandShare: 0.012,      // patch over the name or number band
+    glareBodyShare: 0.06,       // patch anywhere else (artwork)
+    glareSkipShare: 0.35,       // most of the card clipped: exposure, not a glare patch
+    nameBand: 0.20, numberBand: 0.15,
+    // Corners and straightening.
+    edgeStep: 0.10, edgeInlierPx: 1.6, edgeInlierShare: 0.55, edgeMaxSlope: 0.6,
+    sideSupport: 0.6, minCardArea: 0.25, aspectLow: 0.60, aspectHigh: 0.84,
+    angledSideRatio: 0.72, angledCornerDegrees: 22,
+    // Never block a seller: send anyway after this many refusals of one card.
+    autoRefusals: 6, manualRefusals: 2,
+  });
+  const PHOTO_HINTS = Object.freeze({
+    BLURRY: "Too blurry — hold still or tap the screen to focus.",
+    GLARE: "Glare on the card — tilt it slightly away from the light.",
+    TOO_DARK: "Too dark — move to better light.",
+    TOO_BRIGHT: "Too bright — move out of direct light.",
+    TOO_ANGLED: "Hold the phone flat above the card.",
+  });
+  const PHOTO_REASONS = Object.freeze(Object.keys(PHOTO_HINTS));
+  const photoVerdict = (reason, metrics) => ({ok: !reason, reason: reason || null,
+    hint: reason ? PHOTO_HINTS[reason] : "", metrics: {...metrics, reason: reason || null}});
+
+  // Brightness, sharpness and glare of the card area of an RGBA buffer. `box`
+  // is the card in buffer pixels (default: the whole buffer), `inset` the
+  // share of each side ignored (border, background, guide edge).
+  const assessCardPhoto = (pixels, width, height, {box = null, inset = PHOTO_CHECKS.cardInset} = {}) => {
+    const C = PHOTO_CHECKS;
+    if (!pixels || width < 16 || height < 16 || pixels.length < width * height * 4) return photoVerdict(null, {});
+    const area = box || {left: 0, top: 0, right: width, bottom: height};
+    const boxWidth = area.right - area.left, boxHeight = area.bottom - area.top;
+    const x1 = Math.max(0, Math.round(area.left + boxWidth * inset));
+    const x2 = Math.min(width, Math.round(area.right - boxWidth * inset));
+    const y1 = Math.max(0, Math.round(area.top + boxHeight * inset));
+    const y2 = Math.min(height, Math.round(area.bottom - boxHeight * inset));
+    const w = x2 - x1, h = y2 - y1;
+    if (w < 12 || h < 12) return photoVerdict(null, {});
+    const luma = new Float32Array(w * h);
+    const histogram = new Uint32Array(256);
+    const blown = new Uint8Array(w * h);
+    let total = 0, clipped = 0;
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const index = ((y + y1) * width + x + x1) * 4;
+        const r = pixels[index], g = pixels[index + 1], b = pixels[index + 2];
+        const value = r * 0.299 + g * 0.587 + b * 0.114;
+        luma[y * w + x] = value; total += value;
+        histogram[Math.min(255, Math.round(value))] += 1;
+        if (value >= C.glareLuma && Math.max(r, g, b) - Math.min(r, g, b) <= C.glareChroma) { blown[y * w + x] = 1; clipped += 1; }
+      }
+    }
+    const count = w * h, mean = total / count;
+    const percentile = share => {
+      let seen = 0;
+      for (let value = 0; value < 256; value += 1) { seen += histogram[value]; if (seen >= count * share) return value; }
+      return 255;
+    };
+    const p10 = percentile(0.10), p90 = percentile(0.90);
+    // Blur (Crete et al. 2007): how much of the neighbour-to-neighbour
+    // variation survives a further 9-pixel blur. A sharp photo loses most of
+    // it (low score); an already-blurred one barely changes (high score).
+    // Scored across and down; the worse direction counts (motion blur).
+    let blur = 0;
+    const span = C.blurSpan, half = span >> 1;
+    for (const vertical of [false, true]) {
+      let variation = 0, kept = 0;
+      const lines = vertical ? w : h, length = vertical ? h : w, stride = vertical ? w : 1;
+      const smooth = new Float32Array(length);
+      for (let line = 0; line < lines; line += 1) {
+        const base = vertical ? line : line * w;
+        let sum = 0;
+        for (let k = -half; k <= half; k += 1) sum += luma[base + Math.min(length - 1, Math.max(0, k)) * stride];
+        for (let k = 0; k < length; k += 1) {
+          smooth[k] = sum / span;
+          sum += luma[base + Math.min(length - 1, k + half + 1) * stride] - luma[base + Math.max(0, k - half) * stride];
+        }
+        for (let k = 1; k < length; k += 1) {
+          const original = Math.abs(luma[base + k * stride] - luma[base + (k - 1) * stride]);
+          const blurred = Math.abs(smooth[k] - smooth[k - 1]);
+          variation += original; kept += Math.max(0, original - blurred);
+        }
+      }
+      if (variation > 0) blur = Math.max(blur, (variation - kept) / variation);
+    }
+    const contrast = Math.sqrt(Math.max(0, (() => {
+      let squares = 0; for (let k = 0; k < count; k += 1) squares += (luma[k] - mean) ** 2; return squares / count;
+    })()));
+    // Glare: cells that are almost entirely clipped, joined into patches.
+    // Holo sparkle is spread thinly and never fills a cell.
+    const cell = C.glareCell, columns = Math.floor(w / cell), rows = Math.floor(h / cell);
+    const solid = new Uint8Array(columns * rows);
+    for (let row = 0; row < rows; row += 1) {
+      for (let column = 0; column < columns; column += 1) {
+        let hits = 0;
+        for (let y = row * cell; y < (row + 1) * cell; y += 1) {
+          for (let x = column * cell; x < (column + 1) * cell; x += 1) hits += blown[y * w + x];
+        }
+        if (hits >= cell * cell * C.glareCellFill) solid[row * columns + column] = 1;
+      }
+    }
+    const nameRows = rows * C.nameBand, numberRows = rows * (1 - C.numberBand);
+    let glareBand = 0, glareBody = 0;
+    const cells = Math.max(1, columns * rows), stack = [];
+    for (let start = 0; start < solid.length; start += 1) {
+      if (solid[start] !== 1) continue;
+      let size = 0, inBand = 0;
+      solid[start] = 2; stack.push(start);
+      while (stack.length) {
+        const at = stack.pop(), row = Math.floor(at / columns), column = at % columns;
+        size += 1;
+        if (row < nameRows || row >= numberRows) inBand += 1;
+        for (const next of [column > 0 ? at - 1 : -1, column < columns - 1 ? at + 1 : -1,
+          row > 0 ? at - columns : -1, row < rows - 1 ? at + columns : -1]) {
+          if (next >= 0 && solid[next] === 1) { solid[next] = 2; stack.push(next); }
+        }
+      }
+      glareBand = Math.max(glareBand, inBand / cells);
+      glareBody = Math.max(glareBody, size / cells);
+    }
+    const metrics = {brightness: mean, p10, p90, blur, contrast, glare: glareBand, glare_body: glareBody};
+    if (mean <= C.darkMean && p90 <= C.darkP90) return photoVerdict("TOO_DARK", metrics);
+    if (mean >= C.brightMean && p10 >= C.brightP10) return photoVerdict("TOO_BRIGHT", metrics);
+    if (contrast >= C.blurMinContrast && blur > C.blurLimit) return photoVerdict("BLURRY", metrics);
+    if (clipped / count < C.glareSkipShare && (glareBand >= C.glareBandShare || glareBody >= C.glareBodyShare)) {
+      return photoVerdict("GLARE", metrics);
+    }
+    return photoVerdict(null, metrics);
+  };
+
+  // The card's four corners in an RGBA buffer: the outermost strong edge on
+  // each side, sampled along the middle half and fitted to a straight line
+  // that must agree with most samples. Null unless confident.
+  const findCardCorners = (pixels, width, height) => {
+    const C = PHOTO_CHECKS;
+    if (!pixels || width < 40 || height < 40 || pixels.length < width * height * 4) return null;
+    const difference = (left, right) => (Math.abs(pixels[left] - pixels[right])
+      + Math.abs(pixels[left + 1] - pixels[right + 1]) + Math.abs(pixels[left + 2] - pixels[right + 2])) / 765;
+    // Strength of an edge crossing `across` at position p on line t.
+    const strength = (vertical, p, t) => vertical
+      ? difference((t * width + p - 2) * 4, (t * width + p + 2) * 4)
+      : difference(((p - 2) * width + t) * 4, ((p + 2) * width + t) * 4);
+    const side = (vertical, outerLow) => {
+      const along = vertical ? height : width, across = vertical ? width : height;
+      const lo = outerLow ? 2 : Math.ceil(across * 0.55), hi = outerLow ? Math.floor(across * 0.45) : across - 3;
+      const points = []; let sampled = 0;
+      const values = new Float32Array(hi - lo + 1);
+      for (let t = Math.floor(along * 0.25); t <= Math.ceil(along * 0.75); t += 2) {
+        sampled += 1;
+        let peak = 0;
+        for (let p = lo; p <= hi; p += 1) { values[p - lo] = strength(vertical, p, t); peak = Math.max(peak, values[p - lo]); }
+        const threshold = Math.max(C.edgeStep, peak * 0.25);
+        const direction = outerLow ? 1 : -1;
+        let k = outerLow ? 0 : hi - lo;
+        while (k >= 0 && k <= hi - lo && values[k] < threshold) k += direction;
+        // Some background must show outside the edge; a hit at the very
+        // start of the band is texture or noise, not a card's outline.
+        if (k < 0 || k > hi - lo || (outerLow ? k : hi - lo - k) < 2) continue;
+        // The edge's response is a short run of strong positions: take its
+        // weighted centre (an edge between pixels e-1 and e reads e - 0.5).
+        let weight = 0, sum = 0;
+        for (let run = 0; run < 5 && k >= 0 && k <= hi - lo && values[k] >= threshold; run += 1, k += direction) {
+          weight += values[k]; sum += values[k] * (lo + k);
+        }
+        // Pixel units: index i covers [i, i + 1).
+        points.push({t: t + 0.5, p: sum / weight + 0.5});
+      }
+      return fitEdgeLine(points, sampled);
+    };
+    const fitEdgeLine = (points, sampled) => {
+      const n = points.length, needed = Math.max(8, sampled * C.edgeInlierShare);
+      if (n < needed) return null;
+      let best = null;
+      for (let i = 0; i < n; i += 1) {
+        for (const offset of [Math.floor(n / 3), Math.floor(n / 2)]) {
+          const a = points[i], b = points[(i + offset) % n];
+          if (a.t === b.t) continue;
+          const slope = (b.p - a.p) / (b.t - a.t);
+          if (Math.abs(slope) > C.edgeMaxSlope) continue;
+          const intercept = a.p - slope * a.t;
+          let inliers = 0;
+          for (const point of points) if (Math.abs(point.p - (slope * point.t + intercept)) <= C.edgeInlierPx) inliers += 1;
+          if (!best || inliers > best.inliers) best = {slope, intercept, inliers};
+        }
+      }
+      if (!best || best.inliers < needed) return null;
+      let st = 0, sp = 0, stt = 0, stp = 0, m = 0;
+      for (const point of points) {
+        if (Math.abs(point.p - (best.slope * point.t + best.intercept)) > C.edgeInlierPx) continue;
+        st += point.t; sp += point.p; stt += point.t * point.t; stp += point.t * point.p; m += 1;
+      }
+      const denominator = m * stt - st * st;
+      if (!denominator) return null;
+      const slope = (m * stp - st * sp) / denominator;
+      return {slope, intercept: (sp - slope * st) / m, share: best.inliers / sampled};
+    };
+    const left = side(true, true), right = side(true, false), top = side(false, true), bottom = side(false, false);
+    if (!left || !right || !top || !bottom) return null;
+    // Vertical sides: x = slope*y + intercept. Horizontal: y = slope*x + intercept.
+    const meet = (upright, level) => {
+      const denominator = 1 - upright.slope * level.slope;
+      if (Math.abs(denominator) < 1e-6) return null;
+      const x = (upright.slope * level.intercept + upright.intercept) / denominator;
+      return {x, y: level.slope * x + level.intercept};
+    };
+    const corners = [meet(left, top), meet(right, top), meet(right, bottom), meet(left, bottom)];
+    if (corners.some(corner => !corner || corner.x < -1 || corner.y < -1 || corner.x > width || corner.y > height)) return null;
+    let doubled = 0, turn = 0;
+    for (let index = 0; index < 4; index += 1) {
+      const a = corners[index], b = corners[(index + 1) % 4], c = corners[(index + 2) % 4];
+      doubled += a.x * b.y - b.x * a.y;
+      const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+      if (turn && Math.sign(cross) !== turn) return null;
+      turn = Math.sign(cross) || turn;
+    }
+    if (Math.abs(doubled) / 2 < C.minCardArea * width * height) return null;
+    // Every fitted side must really be an edge from corner to corner.
+    const supported = (a, b, vertical) => {
+      let hits = 0, samples = 0;
+      for (let step = 0.08; step <= 0.921; step += 0.03) {
+        const x = Math.floor(a.x + (b.x - a.x) * step), y = Math.floor(a.y + (b.y - a.y) * step);
+        samples += 1;
+        let strongest = 0;
+        for (let shift = -1; shift <= 1; shift += 1) {
+          const p = vertical ? x + shift : y + shift, t = vertical ? y : x;
+          const limit = vertical ? width : height;
+          if (p >= 2 && p < limit - 2 && t >= 0 && t < (vertical ? height : width)) strongest = Math.max(strongest, strength(vertical, p, t));
+        }
+        if (strongest >= C.edgeStep * 0.8) hits += 1;
+      }
+      return hits / samples;
+    };
+    const [tl, tr, br, bl] = corners;
+    const support = Math.min(supported(tl, bl, true), supported(tr, br, true),
+      supported(tl, tr, false), supported(bl, br, false));
+    if (support < C.sideSupport) return null;
+    const length = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
+    const topLength = length(tl, tr), bottomLength = length(bl, br);
+    const leftLength = length(tl, bl), rightLength = length(tr, br);
+    let cornerDegrees = 0;
+    for (let index = 0; index < 4; index += 1) {
+      const previous = corners[(index + 3) % 4], at = corners[index], next = corners[(index + 1) % 4];
+      const ax = previous.x - at.x, ay = previous.y - at.y, bx = next.x - at.x, by = next.y - at.y;
+      const angle = Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by))))) * 180 / Math.PI;
+      cornerDegrees = Math.max(cornerDegrees, Math.abs(angle - 90));
+    }
+    return {
+      corners, support, cornerDegrees,
+      sideRatio: Math.min(topLength / bottomLength, bottomLength / topLength, leftLength / rightLength, rightLength / leftLength),
+      aspect: ((topLength + bottomLength) / 2) / ((leftLength + rightLength) / 2),
+      height: Math.max(leftLength, rightLength),
+      confidence: Math.min(left.share, right.share, top.share, bottom.share, support),
+    };
+  };
+  // Found corners → straighten, refuse as too angled, or leave unchanged.
+  const cardGeometry = found => {
+    const C = PHOTO_CHECKS;
+    if (!found) return {straighten: false, angled: false};
+    const angled = found.sideRatio < C.angledSideRatio || found.cornerDegrees > C.angledCornerDegrees;
+    return {angled, straighten: !angled && found.aspect >= C.aspectLow && found.aspect <= C.aspectHigh};
+  };
+
+  // Perspective map from the unit square onto a quad [tl, tr, br, bl].
+  const quadHomography = corners => {
+    const [p0, p1, p2, p3] = corners;
+    const dx1 = p1.x - p2.x, dx2 = p3.x - p2.x, dx3 = p0.x - p1.x + p2.x - p3.x;
+    const dy1 = p1.y - p2.y, dy2 = p3.y - p2.y, dy3 = p0.y - p1.y + p2.y - p3.y;
+    const denominator = dx1 * dy2 - dx2 * dy1;
+    if (!denominator) return null;
+    const g = (dx3 * dy2 - dx2 * dy3) / denominator, h = (dx1 * dy3 - dx3 * dy1) / denominator;
+    return [p1.x - p0.x + g * p1.x, p3.x - p0.x + h * p3.x, p0.x,
+      p1.y - p0.y + g * p1.y, p3.y - p0.y + h * p3.y, p0.y, g, h];
+  };
+  // Flat, upright card (outWidth x outHeight) from the quad in `pixels`,
+  // with bilinear sampling. Corner coordinates are in pixel units (0..width).
+  const warpCard = (pixels, width, height, corners, outWidth, outHeight) => {
+    const H = quadHomography(corners);
+    if (!H) return null;
+    const [a, b, c, d, e, f, g, h] = H;
+    const out = new Uint8ClampedArray(outWidth * outHeight * 4);
+    const maxX = width - 1, maxY = height - 1;
+    for (let j = 0; j < outHeight; j += 1) {
+      const v = (j + 0.5) / outHeight;
+      for (let i = 0; i < outWidth; i += 1) {
+        const u = (i + 0.5) / outWidth, scale = 1 / (g * u + h * v + 1);
+        const sx = Math.max(0, Math.min(maxX, (a * u + b * v + c) * scale - 0.5));
+        const sy = Math.max(0, Math.min(maxY, (d * u + e * v + f) * scale - 0.5));
+        const x0 = sx | 0, y0 = sy | 0, x1 = Math.min(maxX, x0 + 1), y1 = Math.min(maxY, y0 + 1);
+        const tx = sx - x0, ty = sy - y0;
+        const i00 = (y0 * width + x0) * 4, i10 = (y0 * width + x1) * 4;
+        const i01 = (y1 * width + x0) * 4, i11 = (y1 * width + x1) * 4;
+        const o = (j * outWidth + i) * 4;
+        for (let channel = 0; channel < 3; channel += 1) {
+          const top = pixels[i00 + channel] + (pixels[i10 + channel] - pixels[i00 + channel]) * tx;
+          const bottom = pixels[i01 + channel] + (pixels[i11 + channel] - pixels[i01 + channel]) * tx;
+          out[o + channel] = top + (bottom - top) * ty;
+        }
+        out[o + 3] = 255;
+      }
+    }
+    return out;
+  };
+
+  // Check, and where safe straighten, one capture. `rect` is today's crop
+  // in source pixels. Returns {quality, straightened, photo()}; photo()
+  // gives today's JPEG unchanged unless the card was straightened. Only raw
+  // cards are checked: slabs, sealed products and books keep today's photo.
+  const prepareCardShot = (source, rect, {mode = "RAW", upload = false} = {}) => {
+    const C = PHOTO_CHECKS;
+    const canvasOf = (width, height) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(width)); canvas.height = Math.max(1, Math.round(height));
+      return canvas;
+    };
+    const scale = Math.min(1, C.outputLongEdge / Math.max(rect.sw, rect.sh));
+    const plain = canvasOf(rect.sw * scale, rect.sh * scale);
+    const plainContext = plain.getContext("2d", {alpha: false});
+    if (!plainContext) throw new Error("Capture unavailable. Choose a photo below.");
+    plainContext.drawImage(source, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, plain.width, plain.height);
+    const shot = {quality: photoVerdict(null, {}), straightened: false, checked: false,
+      photo: () => plain.toDataURL("image/jpeg", 0.88)};
+    if (mode !== "RAW") return shot;
+    try {
+      const sourceWidth = source.videoWidth || source.naturalWidth || source.width;
+      const sourceHeight = source.videoHeight || source.naturalHeight || source.height;
+      // A narrow margin around the guide, so a card's corners are in view.
+      const xMargin = upload ? 0 : rect.sw * 0.11, yMargin = upload ? 0 : rect.sh * 0.11;
+      const fx = Math.max(0, rect.sx - xMargin), fy = Math.max(0, rect.sy - yMargin);
+      const fw = Math.min(sourceWidth - fx, rect.sw + 2 * xMargin), fh = Math.min(sourceHeight - fy, rect.sh + 2 * yMargin);
+      if (!(fw > 0 && fh > 0)) return shot;
+      const frame = canvasOf(fw * scale, fh * scale);
+      const frameContext = frame.getContext("2d", {alpha: false, willReadFrequently: true});
+      if (!frameContext) return shot;
+      frameContext.drawImage(source, fx, fy, fw, fh, 0, 0, frame.width, frame.height);
+      const reduce = Math.min(1, C.analysisLongEdge / Math.max(frame.width, frame.height));
+      const analysis = canvasOf(frame.width * reduce, frame.height * reduce);
+      const analysisContext = analysis.getContext("2d", {alpha: false, willReadFrequently: true});
+      if (!analysisContext) return shot;
+      analysisContext.imageSmoothingQuality = "high";
+      analysisContext.drawImage(frame, 0, 0, analysis.width, analysis.height);
+      const aw = analysis.width, ah = analysis.height;
+      const pixels = analysisContext.getImageData(0, 0, aw, ah).data;
+      const found = findCardCorners(pixels, aw, ah);
+      const geometry = cardGeometry(found);
+      let quality;
+      if (geometry.straighten) {
+        const cardHeight = Math.max(40, Math.round(found.height));
+        const cardWidth = Math.round(cardHeight * C.cardAspect);
+        quality = assessCardPhoto(warpCard(pixels, aw, ah, found.corners, cardWidth, cardHeight), cardWidth, cardHeight);
+      } else {
+        const k = aw / fw;
+        quality = assessCardPhoto(pixels, aw, ah, {inset: upload ? C.uploadInset : C.guideInset, box: {
+          left: (rect.sx - fx) * k, top: (rect.sy - fy) * k,
+          right: (rect.sx - fx + rect.sw) * k, bottom: (rect.sy - fy + rect.sh) * k}});
+      }
+      const metrics = {...quality.metrics, corners_found: Boolean(found),
+        ...(found ? {side_ratio: found.sideRatio, corner_degrees: found.cornerDegrees} : {})};
+      shot.quality = photoVerdict(quality.reason || (geometry.angled ? "TOO_ANGLED" : null), metrics);
+      shot.checked = true;
+      if (geometry.straighten) {
+        shot.straightened = true;
+        shot.photo = () => {
+          try {
+            const k = frame.width / aw;
+            const outHeight = Math.min(C.outputLongEdge, Math.round(found.height * k));
+            const outWidth = Math.round(outHeight * C.cardAspect);
+            const source = frameContext.getImageData(0, 0, frame.width, frame.height).data;
+            const flat = warpCard(source, frame.width, frame.height,
+              found.corners.map(corner => ({x: corner.x * k, y: corner.y * k})), outWidth, outHeight);
+            const output = canvasOf(outWidth, outHeight);
+            const outputContext = output.getContext("2d");
+            if (!flat || !outputContext) throw new Error("straighten");
+            outputContext.putImageData(new ImageData(flat, outWidth, outHeight), 0, 0);
+            return output.toDataURL("image/jpeg", 0.88);
+          } catch (_) {
+            shot.straightened = false;
+            return plain.toDataURL("image/jpeg", 0.88);
+          }
+        };
+      }
+    } catch (_) { /* Checks are advice only: today's photo is sent unchanged. */ }
+    return shot;
+  };
+
+  // What the scan row keeps: our own reason codes and rounded numbers only.
+  const captureQualityRecord = (shot, refusals, usedAnyway) => {
+    const round = (value, places) => typeof value === "number" && Number.isFinite(value)
+      ? Math.round(value * 10 ** places) / 10 ** places : undefined;
+    const m = shot.quality.metrics || {};
+    const final = {reason: m.reason || null, brightness: round(m.brightness, 1), p10: round(m.p10, 0), p90: round(m.p90, 0),
+      blur: round(m.blur, 4), contrast: round(m.contrast, 1), glare: round(m.glare, 4),
+      glare_body: round(m.glare_body, 4), corners_found: typeof m.corners_found === "boolean" ? m.corners_found : undefined,
+      side_ratio: round(m.side_ratio, 3), corner_degrees: round(m.corner_degrees, 1)};
+    Object.keys(final).forEach(key => final[key] === undefined && delete final[key]);
+    const counts = {};
+    PHOTO_REASONS.forEach(reason => { if (refusals?.[reason]) counts[reason] = Math.min(1000, refusals[reason]); });
+    return {checks_version: PHOTO_CHECKS.version, final, refusals: counts,
+      straightened: Boolean(shot.straightened), used_anyway: Boolean(usedAnyway)};
+  };
+
+  // The server answered and refused (validation, not found, forbidden): the
+  // item was not saved. Timeouts, network errors, conflicts and rate limits may
+  // hide a save that did happen, so those keep the request locked.
+  function refusedSave(error) {
+    const status = Number(error?.status);
+    return status >= 400 && status < 500 && ![408, 409, 425, 429].includes(status);
+  }
+
   class Scanner {
     constructor(options) {
       this.options = options;
@@ -348,6 +796,8 @@ window.DropRateScanner = (() => {
       this.searchRevision = 0;
       this.mode = ["RAW", "GRADED", "SEALED", ...(options.openBooks ? ["COMIC"] : [])].includes(options.mode) ? options.mode : "RAW";
       this.auto = true;
+      // On-phone photo checks for the card in front of the camera now.
+      this.photoCheck = {refusals: {}, attempts: 0, pending: null};
       // Auto capture requires an observed EMPTY guide before it can arm.
       // This prevents a static textured desk/background from triggering on
       // startup, even if camera exposure briefly resembles a card.
@@ -355,6 +805,7 @@ window.DropRateScanner = (() => {
       this.facing = "environment";
       this.controllers = new Set();
       this.images = new Map();
+      this.failedImages = new Map(); this.missingImages = new Set(); // 404: never asked again this session
       this.objectUrls = new Set();
       this.build();
       this.setMode(this.mode);
@@ -442,6 +893,7 @@ window.DropRateScanner = (() => {
         (this.options.openBooks ? '<button type="button" data-mode="COMIC" aria-pressed="false">COMICS / MANGA</button>' : '') + '</nav>' +
         '<button type="button" class="dr-scan-certificate" data-action="certificate" hidden>Enter certificate</button>' +
         '<div class="dr-scan-guide" aria-hidden="true"></div><p class="dr-scan-status" role="status">Place a card or book inside the guide</p>' +
+        '<button type="button" class="dr-scan-use-anyway" data-action="anyway" hidden>Use anyway</button>' +
         '<button type="button" class="dr-scan-camera-resume" data-action="resume">Start camera</button>' +
         '<div class="dr-scan-settings" hidden><label><input type="checkbox" checked> Auto-scan</label>' +
         '<button type="button" data-action="switch">Switch camera</button><button type="button" data-action="torch" hidden>Torch off</button></div>' +
@@ -473,6 +925,7 @@ window.DropRateScanner = (() => {
           torch: () => this.toggleTorch(), certificate: () => this.manualSlab(),
           gallery: () => { if (!mobileScannerOnly()) this.find(".dr-scan-file").click(); }, capture: () => this.capture(),
           next: () => this.showReview(), back: () => this.startCamera(), save: () => this.saveAll(),
+          anyway: () => this.useAnyway(),
         };
         actions[control.dataset.action]();
       }));
@@ -513,6 +966,7 @@ window.DropRateScanner = (() => {
       this.find('[data-action="capture"]').setAttribute("aria-label", "Scan " + (mode === "COMIC" ? "comic or manga" : mode === "GRADED" ? "graded slab" : mode === "SEALED" ? "sealed product" : "card or book"));
       this.find('[data-action="gallery"]').setAttribute("aria-label", "Choose an item photo");
       this.previous = null; this.stableFrames = 0; this.presenceFrames = 0;
+      this.resetPhotoCheck();
       this.status(this.guideMessage());
     }
 
@@ -712,6 +1166,7 @@ window.DropRateScanner = (() => {
       this.autoArmed = false;
       this.absenceFrames = 0; this.presenceFrames = 0; this.stableFrames = 0;
       this.previous = null; this.previousBox = null;
+      this.resetPhotoCheck();
       this.find(".dr-scan-camera-resume").hidden = false;
       this.find('[data-action="capture"]').disabled = true;
     }
@@ -833,6 +1288,8 @@ window.DropRateScanner = (() => {
         if (this.absenceFrames >= 3) {
           this.autoArmed = true;
           this.awaitingRemoval = false;
+          // The card was taken away: the next one starts with a clean count.
+          if (!this.photoCheck.pending) this.resetPhotoCheck();
         }
         this.status(this.awaitingRemoval ? "Remove the scanned item to continue" : this.guideMessage());
         return;
@@ -867,7 +1324,7 @@ window.DropRateScanner = (() => {
         }
         this.autoArmed = true;
         if (this.mode === "GRADED" && !this.qrBusy) this.captureSlabQr();
-        else if (this.mode !== "GRADED") this.capture();
+        else if (this.mode !== "GRADED") this.capture({auto: true});
         return;
       }
       this.presenceFrames += 1;
@@ -887,21 +1344,67 @@ window.DropRateScanner = (() => {
         return;
       }
       if (this.mode === "GRADED" && !this.qrBusy) this.captureSlabQr();
-      else if (this.mode !== "GRADED") this.capture();
+      else if (this.mode !== "GRADED") this.capture({auto: true});
     }
 
-    capture() {
+    resetPhotoCheck() {
+      this.photoCheck = {refusals: {}, attempts: 0, pending: null};
+      const control = this.dialog?.querySelector(".dr-scan-use-anyway");
+      if (control) control.hidden = true;
+    }
+
+    /* Decide whether a checked shot is sent. A failed check shows its retake
+       hint and keeps looking (live) or offers "Use anyway" (shutter, upload).
+       Never blocks: after a few refusals of the same card it is sent. */
+    photoGate(shot, {auto = false, retryItem = null, upload = false} = {}) {
+      const check = this.photoCheck;
+      if (shot.quality.ok) {
+        const record = shot.checked ? captureQualityRecord(shot, check.refusals, false) : null;
+        this.resetPhotoCheck();
+        return {send: true, record};
+      }
+      const reason = shot.quality.reason;
+      check.refusals[reason] = (check.refusals[reason] || 0) + 1;
+      check.attempts += 1;
+      const limit = auto ? PHOTO_CHECKS.autoRefusals : PHOTO_CHECKS.manualRefusals;
+      if (check.attempts > limit) {
+        const record = captureQualityRecord(shot, check.refusals, true);
+        this.resetPhotoCheck();
+        return {send: true, record};
+      }
+      if (auto) { this.status(shot.quality.hint); return {send: false}; }
+      check.pending = {shot, retryItem, epoch: this.epoch, upload};
+      this.find(".dr-scan-use-anyway").hidden = false;
+      this.status(shot.quality.hint + (upload ? " Choose another photo, or tap Use anyway." : " Retake, or tap Use anyway."));
+      return {send: false};
+    }
+
+    useAnyway() {
+      const pending = this.photoCheck.pending;
+      if (!pending || pending.epoch !== this.epoch || !this.active()) { this.resetPhotoCheck(); return; }
+      if (this.atCapacity()) { this.status("Your scan queue is full · review a few items before continuing"); return; }
+      const {shot, retryItem, upload} = pending;
+      if (retryItem && (!this.items.includes(retryItem) || !this.editable(retryItem))) { this.resetPhotoCheck(); return; }
+      const record = captureQualityRecord(shot, this.photoCheck.refusals, true);
+      this.resetPhotoCheck();
+      let photo;
+      try { photo = shot.photo(); } catch (error) { this.status(error.message); return; }
+      if (!upload) { this.awaitingRemoval = true; this.stableFrames = 0; }
+      if (retryItem) { retryItem.photo = photo; this.closeDetails(); }
+      this.recognise(photo, retryItem, {captureQuality: record});
+    }
+
+    capture({auto = false} = {}) {
       if (this.atCapacity() || this.edit || !this.stream || !this.video.videoWidth) return;
       if (this.awaitingRemoval) { this.status("Photo captured · remove this item before scanning another copy"); return; }
       try {
-        const crop = this.crop(), canvas = document.createElement("canvas");
-        const scale = Math.min(1, 1500 / Math.max(crop.sw, crop.sh));
-        canvas.width = Math.round(crop.sw * scale); canvas.height = Math.round(crop.sh * scale);
-        const context = canvas.getContext("2d", {alpha: false});
-        if (!context) throw new Error("Capture unavailable. Choose a photo below.");
-        context.drawImage(this.video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, canvas.width, canvas.height);
+        // Today's guide crop (≤ 1500 px), checked on the phone first and
+        // straightened when the card's corners are certain.
+        const shot = prepareCardShot(this.video, this.crop(), {mode: this.mode});
+        const gate = this.photoGate(shot, {auto});
+        if (!gate.send) return;
         this.awaitingRemoval = true; this.stableFrames = 0;
-        this.recognise(canvas.toDataURL("image/jpeg", 0.88));
+        this.recognise(shot.photo(), null, {captureQuality: gate.record});
       } catch (error) { this.status(error.message); }
     }
 
@@ -910,7 +1413,7 @@ window.DropRateScanner = (() => {
       if (mobileScannerOnly()) { this.status("Use the live scanner to capture your item."); return; }
       if (!file || this.atCapacity() || this.editBusy || (retryItem && !this.editable(retryItem))) return;
       const epoch = this.epoch;
-      let url, prepared;
+      let url, prepared, gate;
       this.captureBusy = true; this.render();
       try {
         if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size > 20 * 1024 * 1024) {
@@ -919,11 +1422,10 @@ window.DropRateScanner = (() => {
         url = URL.createObjectURL(file);
         const image = new Image(); image.src = url; await image.decode();
         if (!this.active(epoch)) return;
-        const scale = Math.min(1, 1500 / Math.max(image.width, image.height));
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.round(image.width * scale); canvas.height = Math.round(image.height * scale);
-        canvas.getContext("2d", {alpha: false}).drawImage(image, 0, 0, canvas.width, canvas.height);
-        prepared = canvas.toDataURL("image/jpeg", 0.88);
+        const mode = retryItem?.mode || this.mode;
+        const shot = prepareCardShot(image, {sx: 0, sy: 0, sw: image.width, sh: image.height}, {mode, upload: true});
+        gate = this.photoGate(shot, {retryItem, upload: true});
+        if (gate.send) prepared = shot.photo();
       } catch (error) { if (this.active(epoch)) this.status(error.message); }
       finally {
         if (url) URL.revokeObjectURL(url);
@@ -933,14 +1435,17 @@ window.DropRateScanner = (() => {
       if (prepared && this.active(epoch)) {
         if (retryItem && (!this.items.includes(retryItem) || !this.editable(retryItem))) return;
         if (retryItem) { retryItem.photo = prepared; this.closeDetails(); }
-        await this.recognise(prepared, retryItem);
+        await this.recognise(prepared, retryItem, {captureQuality: gate?.record || null});
       }
     }
 
-    async recognise(photo, retryItem = null, {force = false} = {}) {
+    async recognise(photo, retryItem = null, {force = false, captureQuality = null} = {}) {
       if (this.atCapacity() || !this.active() || ["processing", "queued"].includes(retryItem?.status) || retryItem?.requests || this.saving) return;
       const item = retryItem || {id: crypto.randomUUID(), photo, mode: this.mode, quantity: 1, condition: "Near Mint", selected: null};
       if (!retryItem) this.items.push(item);
+      // A new photo carries its own check record; a retry of the same
+      // photo keeps the one it had.
+      if (photo !== item.photo || captureQuality) item.captureQuality = captureQuality || null;
       item.photo = photo; item.status = "queued"; item.error = null; item.guess = "Queued · waiting to read";
       item.researchController?.abort();
       this.bookResearchQueue = this.bookResearchQueue.filter(job => job.item !== item);
@@ -1026,10 +1531,16 @@ window.DropRateScanner = (() => {
           .sort((a, b) => Number(a.rank || 9999) - Number(b.rank || 9999));
         item.candidates = item.candidates.filter(candidate => item.mode === "SEALED"
           ? sealed({selected: candidate}) : !sealed({selected: candidate}));
+        const ownTop = item.candidates[0] || null;
+        const assisted = item.mode === "SEALED" ? null : assistSuggestion(data, item.candidates);
+        if (assisted) item.candidates = [assisted, ...item.candidates.filter(candidate => candidate !== assisted)];
         const top = item.candidates[0] || null;
         item.suggested = top;
-        item.selected = item.mode !== "GRADED" && item.run.decision === "EXACT_CANDIDATE" && top?.catalogue_id === item.run.top_catalogue_id
-          && top?.catalogue_id ? top : null;
+        // A suggestion from the card-recognition service is shown first but is
+        // never chosen for the seller; when it disagrees with our own exact
+        // match, nothing is pre-selected either.
+        item.selected = item.mode !== "GRADED" && item.run.decision === "EXACT_CANDIDATE" && ownTop?.catalogue_id === item.run.top_catalogue_id
+          && ownTop?.catalogue_id && (!assisted || assisted === ownTop) ? ownTop : null;
         item.status = item.selected ? "matched" : "unresolved";
         item.guess = englishScanName(item) || observed.name_guess || "No match found";
         this.settleQuickMatch(item, top);
@@ -1058,8 +1569,10 @@ window.DropRateScanner = (() => {
     async resolveWithWait(photo, item, controller, force, epoch, clock = null) {
       for (let attempt = 0; ; attempt++) {
         try {
+          const body = force ? {image_data_url: photo, force_refresh: true} : {image_data_url: photo};
+          if (item.captureQuality && item.photo === photo) body.capture_quality = item.captureQuality;
           return await this.request("/api/v1/recognition/resolve", {method: "POST", signal: controller.signal,
-            body: JSON.stringify(force ? {image_data_url: photo, force_refresh: true} : {image_data_url: photo})});
+            body: JSON.stringify(body)});
         } catch (error) {
           if (error?.status !== 429 || attempt >= 10 || controller.signal.aborted || !this.active(epoch)) throw error;
           clock?.stop();
@@ -1226,6 +1739,12 @@ window.DropRateScanner = (() => {
         image.src = direct; return;
       }
       const key = local;
+      // A picture that just failed is not asked for again on every redraw
+      // (3 Dec 2026: 13 missing pictures were requested ~39 times each in
+      // 3.5 minutes, each request holding a database connection).
+      if (this.missingImages.has(key)) { scannedFallback("No reference picture"); return; }
+      const failedAt = this.failedImages.get(key);
+      if (failedAt && Date.now() - failedAt < IMAGE_RETRY_AFTER_MS) { scannedFallback("Image could not load · reopen to retry"); return; }
       if (!this.images.has(key)) {
         const controller = new AbortController(); this.controllers.add(controller);
         const timeout = setTimeout(() => controller.abort(), 12000);
@@ -1238,6 +1757,7 @@ window.DropRateScanner = (() => {
               if (!this.active(epoch)) return null;
               const response = await fetch(local, {headers: {Authorization: "Bearer " + this.options.session()?.access_token},
                 cache: "no-store", signal: controller.signal});
+              if (response.status === 404) this.missingImages.add(key);
               if (!response.ok || !/^image\/(jpeg|png|webp)$/i.test(response.headers.get("content-type")?.split(";")[0] || "")) return null;
               blob = await response.blob();
               if (blob.size > 8 * 1024 * 1024) return null;
@@ -1251,7 +1771,7 @@ window.DropRateScanner = (() => {
       const url = await this.images.get(key);
       if (!this.active(epoch)) return;
       if (url) { image.hidden = false; image.src = url; }
-      else { this.images.delete(key); scannedFallback("Image could not load · reopen to retry"); }
+      else { this.images.delete(key); this.failedImages.set(key, Date.now()); scannedFallback("Image could not load · reopen to retry"); }
     }
 
     thumb(item, className = "dr-scan-thumb", candidate = selected(item), captured = false) {
@@ -1310,8 +1830,13 @@ window.DropRateScanner = (() => {
     }
 
     editable(item) { return !this.saving && !this.editBusy && !item.requests && !["processing", "queued"].includes(item.status) && !(book(item) && item.status === "added"); }
+    // A scan whose save the server definitely refused (nothing was saved) can
+    // be removed; one that may have saved (timeout, network, conflict) stays
+    // locked so a retry can never add a second copy. 3 Dec 2026 video review:
+    // five refused scans could neither be saved nor removed.
     removable(item) { return !this.saving && !this.editBusy && !item.bookSavePending
-      && (!item.requests || item.status === "added") && this.items.includes(item); }
+      && (!item.requests || item.status === "added" || (item.status === "save-error" && item.saveRefused))
+      && this.items.includes(item); }
     releaseRecognition(item, controller) {
       if (item.recognitionController === controller) {
         item.recognitionController = null; this.inFlight = Math.max(0, this.inFlight - 1);
@@ -1322,7 +1847,8 @@ window.DropRateScanner = (() => {
       const control = button(item.status === "added" ? "Dismiss scan" : "Remove scan", () => this.remove(item), className);
       control.disabled = !this.removable(item);
       control.setAttribute("aria-label", (item.status === "added" ? "Dismiss saved scan: " : "Remove scan: ") + name(item));
-      control.title = item.bookSavePending || (item.requests && item.status !== "added")
+      control.title = item.saveRefused && item.status === "save-error" ? "This scan could not be saved; remove it from the queue"
+        : item.bookSavePending || (item.requests && item.status !== "added")
         ? "Check the pending save before removing this scan" : item.status === "added" ? "Remove from this queue; your collection copy stays saved" : "Remove from scan queue";
       return control;
     }
@@ -1480,8 +2006,9 @@ window.DropRateScanner = (() => {
     openDetails(item) {
       if (!this.editable(item)) return;
       if (book(item)) { this.openBookDetails(item); return; }
+      this.failedImages.clear(); // the "reopen to retry" in the picture message
       this.edit = {item, mode: item.mode, selected: item.selected || item.suggested, condition: item.condition,
-        quantity: item.quantity, searchSelected: item.searchSelected || false,
+        quantity: item.quantity, searchSelected: item.searchSelected || false, pickedFromSearch: item.pickedFromSearch || false,
         grading_company: item.grading_company ?? "PSA", grade: item.grade || "", certificate_number: item.certificate_number || "",
         slab: item.slab, unlisted: item.unlisted ? {...item.unlisted} : null};
       this.sheet.hidden = false; this.camera.inert = true; this.review.inert = true;
@@ -1580,12 +2107,14 @@ window.DropRateScanner = (() => {
       const shortlist = allCandidates.filter(candidate => candidate === edit.selected || Number(candidate.score || 0) >= bestScore - 0.10).slice(0, 5);
       for (const candidate of edit.showAllCandidates ? allCandidates : shortlist) {
         const choice = button("", () => {
-          edit.selected = candidate; edit.searchSelected = false; this.renderDetails();
+          edit.selected = candidate; edit.searchSelected = false; edit.pickedFromSearch = false; this.renderDetails();
         }, "dr-scan-alternative");
         choice.setAttribute("aria-label", name({selected: candidate}) + " · " + meta({selected: candidate}));
         choice.setAttribute("aria-pressed", String(edit.selected === candidate));
         choice.append(this.thumb(item, "dr-scan-alternative-thumb", candidate),
-          node("small", "dr-scan-candidate-meta", meta({selected: candidate}))); matches.append(choice);
+          node("small", "dr-scan-candidate-meta", meta({selected: candidate})));
+        if (candidate.assistLabel) choice.append(node("small", "dr-scan-candidate-assist", candidate.assistLabel + " · check it"));
+        matches.append(choice);
       }
       content.append(matches);
       if (allCandidates.length > shortlist.length) content.append(button(edit.showAllCandidates ? "Show closest matches" : "Show other suggestions", () => {
@@ -1831,7 +2360,7 @@ window.DropRateScanner = (() => {
         }
         if (!this.active()) return;
         Object.assign(edit.item, {selected: edit.selected, mode: edit.mode, quantity: edit.quantity, condition: graded(edit) ? null : edit.condition,
-          searchSelected: edit.searchSelected, status: "matched", error: null,
+          searchSelected: edit.searchSelected, pickedFromSearch: edit.pickedFromSearch || false, status: "matched", error: null,
           grading_company: graded(edit) ? edit.grading_company : null, grade: graded(edit) ? edit.grade : null,
           certificate_number: graded(edit) ? edit.certificate_number : null, slab: edit.slab, savedGradedValue: null});
         this.editBusy = false; this.closeDetails(); this.render();
@@ -1873,7 +2402,9 @@ window.DropRateScanner = (() => {
       this.searchRevision += 1; this.searchController?.abort(); clearTimeout(this.searchTimer);
       const edit = this.edit;
       edit.detailScroll = this.details.querySelector('.dr-scan-details-content')?.scrollTop ?? edit.detailScroll ?? 0;
-      edit.searchState ||= {query: "", system: "", language: "", sort: "newest", rows: [], cache: new Map()};
+      // A slab with no label suggestion opens Search pre-filled with the label's number/name.
+      const seed = graded(edit.item) && !edit.item.candidates?.length ? String(edit.item.searchSeed || "").replace(/^#\s*/, "").slice(0, 160) : "";
+      edit.searchState ||= {query: seed, system: "", language: "", sort: "newest", rows: [], cache: new Map()};
       const state = edit.searchState;
       this.details.replaceChildren(); this.details.classList.add("is-search");
       const header = node("header", "dr-scan-details-header");
@@ -2016,7 +2547,7 @@ window.DropRateScanner = (() => {
       const candidate = this.searchCandidate(row);
       if (!candidate.catalogue_id && !candidate.reference_selection) return;
       // Selection remains a local draft; the explicit confirmation links the reference.
-      edit.selected = candidate; edit.searchSelected = true;
+      edit.selected = candidate; edit.searchSelected = true; edit.pickedFromSearch = true;
       this.searchRevision += 1; this.searchController?.abort(); clearTimeout(this.searchTimer);
       document.activeElement?.blur(); this.renderDetails();
     }
@@ -2044,7 +2575,11 @@ window.DropRateScanner = (() => {
       }
       item.feedback = JSON.stringify({outcome: item.searchSelected ? "CORRECTED_BY_SEARCH"
         : item.selected.catalogue_id === item.run.top_catalogue_id ? "CONFIRMED_TOP" : "CORRECTED_TO_CANDIDATE",
-      selected_catalogue_id: item.selected.catalogue_id, notes: "Confirmed in Drop Rate scanner review"});
+      // A reference printing picked from the scan's own suggestions is still
+      // recorded as CORRECTED_BY_SEARCH (the only outcome the server accepts
+      // for it); the note says where it came from so accuracy can be measured.
+      selected_catalogue_id: item.selected.catalogue_id, notes: "Confirmed in Drop Rate scanner review · "
+        + (item.pickedFromSearch ? "chosen from search" : "chosen from scan suggestions")});
       const physical = {condition: isSealed ? null : item.condition || null, seal_status: isSealed ? "SEALED" : null,
         grading_company: null, grade: null, certificate_number: null, language: card.language || scanLanguage(item)};
       const payload = this.options.role === "seller"
@@ -2099,13 +2634,17 @@ window.DropRateScanner = (() => {
           else item.photo = null;
         } catch (error) {
           if (!this.active(epoch)) return;
-          item.status = "save-error"; item.error = error.message; failed += 1;
+          item.status = "save-error"; failed += 1;
+          item.saveRefused = refusedSave(error) && !(item.requests || []).some(pending => pending.result);
+          item.error = "Not added: " + (error.message || "the save failed.")
+            + (item.saveRefused ? " Remove this scan, or search for the right card." : "");
         }
         this.renderReview();
       }
       if (!this.active(epoch)) return;
       this.saving = false; this.render();
-      message.textContent = failed ? added + " added. Retry the remaining saves; their details are locked to prevent duplicate copies."
+      message.textContent = failed ? added + " added · " + failed + " not added: the reason is shown on " + (failed === 1 ? "that item" : "each item")
+          + ". Retry the remaining saves, or remove a scan you don't want; their details are locked to prevent duplicate copies."
         : added + " added to your collection. Listing for sale is a separate action.";
       if (withPhotos.length) message.textContent += withPhotos.length === 1 ? " Its photo is uploading." : " Their photos are uploading.";
       if (this.items.some(item => !item.requests && !this.ready(item))) message.textContent += " Uncertain matches remain for confirmation.";
@@ -2148,6 +2687,8 @@ window.DropRateScanner = (() => {
     }
   }
 
-  return {Scanner, researchBook, analyzeCardPresence, isMobile: () => window.matchMedia("(max-width: 900px)").matches};
+  return {Scanner, researchBook, analyzeCardPresence, assessCardPhoto, findCardCorners, cardGeometry, warpCard,
+    prepareCardShot, captureQualityRecord, PHOTO_CHECKS, PHOTO_HINTS,
+    isMobile: () => window.matchMedia("(max-width: 900px)").matches};
 })();
 

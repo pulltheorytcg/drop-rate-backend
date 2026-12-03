@@ -1,0 +1,139 @@
+"""Where a confirmed scan label came from, and which labels may train or test our model.
+
+CardSight (cardsight.ai) is used as a live stopgap suggestion in the scanner
+(owner decision 3 Dec 2026, docs/CARDSIGHT_STOPGAP_20261203.md). Its terms and
+TDM policy forbid using its results, including results about our own photos,
+to train, test, build **or measure** any model, or as labels, ground truth or
+training signals. So every scan label records its provenance, and every
+training, evaluation, benchmark or replay export keeps only the label sources
+in ``TRAINING_ALLOWED_LABEL_SOURCES``.
+
+This is the ONE place that decides it. Widen ``TRAINING_ALLOWED_LABEL_SOURCES``
+only if the owner holds CardSight's signed, written permission (TDM policy §7:
+no plan tier changes the rule) and record that permission in the doc above.
+tests/test_cardsight_label_policy.py fails if a CardSight-accepted example can
+reach any export.
+
+Provenance classes (``tcg.recognition_feedback.label_provenance``):
+
+* ``OUR_SEARCH`` - the seller found the card with our catalogue search.
+* ``OUR_MODEL_SUGGESTION`` - the seller picked one of our own engine's suggestions.
+* ``OUR_STOCK_PHOTO`` - a photo of our own stock whose identity we confirmed
+  ourselves (reserved; no scan writes it yet).
+* ``OUR_REJECTION`` - the seller rejected every suggestion (no card chosen).
+* ``CARDSIGHT_ACCEPTED`` - the seller accepted CardSight's suggestion.
+* ``CARDSIGHT_CORRECTED_BY_SEARCH`` - CardSight suggested, the seller chose a
+  different card with our search. The label itself is ours (``OUR_SEARCH``).
+* ``CARDSIGHT_UNRESOLVED`` - a CardSight suggestion was shown but it can no
+  longer be told whether the seller accepted it (the short-lived suggestion
+  expired or the server restarted). Fails closed: treated as CardSight's.
+
+``NULL`` provenance is a label written before this column existed (before
+CardSight was ever called), derived from the outcome.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+OUR_SEARCH = "OUR_SEARCH"
+OUR_MODEL_SUGGESTION = "OUR_MODEL_SUGGESTION"
+OUR_STOCK_PHOTO = "OUR_STOCK_PHOTO"
+OUR_REJECTION = "OUR_REJECTION"
+CARDSIGHT_ACCEPTED = "CARDSIGHT_ACCEPTED"
+CARDSIGHT_CORRECTED_BY_SEARCH = "CARDSIGHT_CORRECTED_BY_SEARCH"
+CARDSIGHT_UNRESOLVED = "CARDSIGHT_UNRESOLVED"
+
+# Label source written into exports: whose answer the label is.
+CARDSIGHT_LABEL = "CARDSIGHT"
+LABEL_SOURCE_BY_PROVENANCE = {
+    OUR_SEARCH: OUR_SEARCH,
+    OUR_MODEL_SUGGESTION: OUR_MODEL_SUGGESTION,
+    OUR_STOCK_PHOTO: OUR_STOCK_PHOTO,
+    OUR_REJECTION: OUR_REJECTION,
+    CARDSIGHT_CORRECTED_BY_SEARCH: OUR_SEARCH,
+    CARDSIGHT_ACCEPTED: CARDSIGHT_LABEL,
+    CARDSIGHT_UNRESOLVED: CARDSIGHT_LABEL,
+}
+PROVENANCE_CLASSES = frozenset(LABEL_SOURCE_BY_PROVENANCE)
+
+# THE policy flag. Only our own labels. CardSight's never, unless the owner
+# holds CardSight's written permission (see the module docstring).
+TRAINING_ALLOWED_LABEL_SOURCES: frozenset[str] = frozenset({
+    OUR_SEARCH,
+    OUR_MODEL_SUGGESTION,
+    OUR_STOCK_PHOTO,
+    OUR_REJECTION,
+})
+
+# Our engine's accuracy is reported only on these (never on CardSight's).
+SHADOW_REPORT_LABEL_SOURCES = frozenset({OUR_SEARCH, OUR_MODEL_SUGGESTION, OUR_STOCK_PHOTO})
+
+
+def legacy_label_source(outcome: str | None) -> str:
+    """Label source of a label written before provenance was recorded."""
+    outcome = str(outcome or "").strip().upper()
+    if outcome == "CORRECTED_BY_SEARCH":
+        return OUR_SEARCH
+    if outcome == "REJECTED_ALL":
+        return OUR_REJECTION
+    return OUR_MODEL_SUGGESTION
+
+
+def label_source(provenance: str | None, outcome: str | None) -> str:
+    if provenance is None or provenance == "":
+        return legacy_label_source(outcome)
+    # An unknown class is never trusted.
+    return LABEL_SOURCE_BY_PROVENANCE.get(str(provenance), "UNKNOWN")
+
+
+def training_allowed(provenance: str | None, outcome: str | None = None,
+                     allowed: frozenset[str] | None = None) -> bool:
+    return label_source(provenance, outcome) in (allowed if allowed is not None
+                                                 else TRAINING_ALLOWED_LABEL_SOURCES)
+
+
+def allowed_provenances(allowed: frozenset[str] | None = None) -> tuple[str, ...]:
+    allowed = allowed if allowed is not None else TRAINING_ALLOWED_LABEL_SOURCES
+    return tuple(sorted(p for p, source in LABEL_SOURCE_BY_PROVENANCE.items() if source in allowed))
+
+
+def training_label_sql(alias: str = "f", allowed: frozenset[str] | None = None) -> str:
+    """SQL condition on a ``tcg.recognition_feedback`` alias: label may train/test.
+
+    Built from the constants above only (never from input). NULL provenance is
+    a pre-CardSight label and is allowed. Needs migration
+    20261203090000_recognition_label_provenance (see ``provenance_ready``).
+    """
+    if not alias.isidentifier():
+        raise ValueError("alias must be an SQL identifier")
+    values = ",".join(f"'{p}'" for p in allowed_provenances(allowed))
+    if not values:
+        return f"({alias}.label_provenance is null)"
+    return f"({alias}.label_provenance is null or {alias}.label_provenance in ({values}))"
+
+
+# Keys of tcg.recognition_runs.provider_evidence that describe CardSight's part
+# in a scan (consulted, shown, OUR drop reason code). CardSight's terms forbid
+# using its results to train, test or measure a model, so these never travel
+# into a training, evaluation, benchmark or replay copy of a scan.
+CARDSIGHT_EVIDENCE_KEYS = ("assist",)
+
+
+def export_provider_evidence(provider_evidence: Any) -> Any:
+    """provider_evidence as it may be copied into a learning/evaluation export.
+
+    Drops the CardSight ``assist`` marker (and with it the drop reason code).
+    Keeps the input's form (JSON text stays text, a dict stays a dict).
+    """
+    if provider_evidence is None:
+        return None
+    as_text = isinstance(provider_evidence, (str, bytes))
+    try:
+        value = json.loads(provider_evidence) if as_text else provider_evidence
+    except ValueError:
+        return None  # unreadable: copy nothing rather than something unchecked
+    if not isinstance(value, dict):
+        return provider_evidence
+    cleaned = {key: item for key, item in value.items() if key not in CARDSIGHT_EVIDENCE_KEYS}
+    return json.dumps(cleaned, default=str) if as_text else cleaned

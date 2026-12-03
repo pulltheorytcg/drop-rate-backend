@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from difflib import SequenceMatcher
 from typing import Any, Mapping
@@ -11,8 +12,9 @@ from .language import clean_language
 from .punk_records_client import PunkRecordsClient, PunkRecordsError
 from .recognition_images import hash_similarity, reference_download_label, reference_image_hashes
 from .recognition_vision import RecognitionObservation
-from .recognition_games import SYSTEM_BY_GAME, collector_key, exact_allowed
+from .recognition_games import SYSTEM_BY_GAME, collector_key, exact_allowed, partial_number_credit
 from .tcgdex_client import TcgDexApiError, TcgDexClient
+from .html_text import decode_entities
 
 
 WEIGHTS = {
@@ -39,7 +41,8 @@ PRINTING_WEIGHTS = {
 
 
 def _norm(value: object) -> str:
-    return " ".join(str(value or "").strip().casefold().split())
+    # "Kid &amp; Killer" must equal "Kid & Killer" (3 Dec 2026, fix 5).
+    return " ".join(decode_entities(str(value or "")).strip().casefold().split())
 
 
 def _compact(value: object) -> str:
@@ -74,7 +77,7 @@ def _name_core(value: object) -> str:
 
 def _name_aliases(value: object) -> list[str]:
     """Return base/full/parenthetical aliases so bilingual names compare safely."""
-    raw = " ".join(str(value or "").strip().split())
+    raw = " ".join(decode_entities(str(value or "")).strip().split())
     if not raw:
         return []
     aliases = [raw]
@@ -100,6 +103,112 @@ def _name_similarity(left: object, right: object) -> float:
         for a in left_aliases
         for b in right_aliases
     )
+
+
+# 3 Dec 2026 scan review (docs/RECOGNITION_SCAN_ACCURACY_20261203.md): a printed
+# name read at >= 0.90 confidence that has almost nothing in common with a
+# candidate's name rules that candidate out. 25 of 92 answered Pokemon scans
+# were suggested as a different Pokemon that only shared the misread number.
+NAME_CONFLICT_MIN_CONFIDENCE = 0.90
+NAME_CONFLICT_MAX_SIMILARITY = 0.50
+# A collector number whose set total alone differs ("064/094" read for a
+# printed "064/084") is accepted for review only with a matching name.
+SET_TOTAL_TOLERANCE_MIN_NAME = 0.90
+SET_TOTAL_NUMBER_CREDIT = 0.75
+_FRACTION = re.compile(r"\s*0*(\d+)\s*/\s*0*(\d+)\s*")
+
+
+# Marketplace catalogues list the same card as the game's own card list but
+# their rows cannot be confirmed from a scan (no reference-library entry). On
+# an exact score tie the game's own row is offered first.
+MARKET_LISTING_PROVIDERS = frozenset({"cardtrader"})
+_ORDINARY_ART = {"", "base", "standard", "regular", "normal", "none", "base art"}
+
+
+def _is_market_listing(item: Mapping[str, Any]) -> int:
+    return int(str(item.get("provider") or "").strip().casefold() in MARKET_LISTING_PROVIDERS)
+
+
+def _display_tiebreak(observation: RecognitionObservation, item: Mapping[str, Any]) -> tuple[int, int]:
+    """Exact-tie order for provider rows: (market listing, unobserved special art).
+
+    It never changes a score or a gate; a person still chooses. When the photo
+    shows no special treatment, a base row is listed before its parallel.
+    """
+    market = _is_market_listing(item)
+    observed_special = _norm(observation.art_treatment_text) not in _ORDINARY_ART
+    special = int(not observed_special and _norm(item.get("art_treatment")) not in _ORDINARY_ART)
+    return market, special
+
+
+def _latin(value: str) -> bool:
+    letters = [character for character in value if character.isalpha()]
+    return bool(letters) and all(character.isascii() for character in letters)
+
+
+def _observed_names(observation: RecognitionObservation) -> list[str]:
+    names = [observation.name_guess]
+    english = getattr(observation, "name_english_guess", "") or ""
+    if english and float(getattr(observation, "name_english_confidence", 0.0) or 0.0) >= 0.85:
+        names.append(english)
+    return [name for name in names if str(name or "").strip()]
+
+
+def _name_agreement(observation: RecognitionObservation, *candidate_names: object) -> float | None:
+    """Best name similarity between comparable spellings; None when nothing compares.
+
+    Only names in the same script are compared (a Japanese reading is never
+    judged against an English catalogue name). Containment counts as agreement
+    ("Sabo" and "Sabo - OP04-083 (Reprint)", "DON!!" and "DON!! Card").
+    """
+    best: float | None = None
+    for observed in _observed_names(observation):
+        for candidate in candidate_names:
+            text = str(candidate or "").strip()
+            if not text or _latin(str(observed)) != _latin(text):
+                continue
+            similarity = _name_similarity(observed, text)
+            left = set(_name_core(observed).split())
+            right = set(_name_core(text).split())
+            if left and right and (left <= right or right <= left):
+                similarity = max(similarity, 1.0)
+            best = similarity if best is None else max(best, similarity)
+    return best
+
+
+def _confident_name_conflict(observation: RecognitionObservation, *candidate_names: object) -> bool:
+    if float(observation.name_confidence or 0.0) < NAME_CONFLICT_MIN_CONFIDENCE:
+        return False
+    agreement = _name_agreement(observation, *candidate_names)
+    return agreement is not None and agreement < NAME_CONFLICT_MAX_SIMILARITY
+
+
+def _set_total_only_mismatch(observed: object, candidate: object) -> bool:
+    """Same collector number, different printed set total ("064/094" vs "064/84")."""
+    left = _FRACTION.fullmatch(str(observed or ""))
+    right = _FRACTION.fullmatch(str(candidate or ""))
+    return bool(
+        left and right
+        and int(left.group(1)) == int(right.group(1))
+        and int(left.group(2)) != int(right.group(2))
+    )
+
+
+def catalogue_number_key(value: object) -> str:
+    """Number key the catalogue lookup compares in SQL (see CATALOGUE_NUMBER_KEY_SQL).
+
+    Leading zeros are dropped from every digit run and the "/" is kept, so a
+    printed "050/084" finds a catalogue "050/84", while "1/2" no longer equals
+    "12" as it did when every separator was removed.
+    """
+    text = re.sub(r"(^|[^0-9])0+([0-9])", r"\1\2", str(value or "").upper())
+    return re.sub(r"[^A-Z0-9/]", "", text)
+
+
+CATALOGUE_NUMBER_KEY_SQL = (
+    "regexp_replace(regexp_replace(upper(coalesce(p.card_number,'')),"
+    "'(^|[^0-9])0+([0-9])','\\1\\2','g'),'[^A-Z0-9/]','','g')"
+)
 
 
 def _round1_marker_present(observation: RecognitionObservation) -> bool:
@@ -393,7 +502,40 @@ def _candidate_provider_keys(candidate: Mapping[str, Any]) -> set[tuple[str, str
             pid = str(item.get("provider_id") or "").strip()
             if p and pid and str(item.get("match_status") or "") != "REJECTED":
                 keys.add((p.casefold(), pid.casefold()))
+    linked = _human_selected_provider_key(candidate)
+    if linked:
+        keys.add(linked)
     return keys
+
+
+def _human_selected_provider(candidate: Mapping[str, Any]) -> tuple[str, str] | None:
+    """The reference printing a seller confirmed this catalogue card from.
+
+    tcg.select_recognition_reference creates the card with its profile naming
+    the provider printing, but no provider_catalogue_mappings row (74 such
+    cards on 3 Dec 2026, none linked). Without this link the next scan of the
+    same card offered the reference row again as "not linked to the catalogue".
+    It identifies the card for review only: it is never exact-printing
+    evidence (see _candidate_verified_provider_keys).
+    """
+    link = candidate.get("human_selected_provider")
+    if isinstance(link, str):
+        try:
+            link = json.loads(link)
+        except ValueError:
+            return None
+    if not isinstance(link, Mapping):
+        return None
+    provider = str(link.get("provider") or "").strip()
+    provider_id = str(link.get("provider_id") or "").strip()
+    if not provider or not provider_id:
+        return None
+    return provider, provider_id
+
+
+def _human_selected_provider_key(candidate: Mapping[str, Any]) -> tuple[str, str] | None:
+    link = _human_selected_provider(candidate)
+    return (link[0].casefold(), link[1].casefold()) if link else None
 
 
 def _candidate_verified_provider_keys(candidate: Mapping[str, Any]) -> set[tuple[str, str]]:
@@ -494,11 +636,18 @@ def _provider_identity_fingerprint(
             0.16,
         )
     if observation.card_number:
+        if collector_key(observation.card_number) == collector_key(item.get("base_card_id")):
+            number_score = 1.0
+        elif _set_total_only_mismatch(observation.card_number, item.get("base_card_id")):
+            # "064/094" read for a printed "064/84": the number itself agrees.
+            number_score = SET_TOTAL_NUMBER_CREDIT
+        else:
+            # "FB05-0" (digits lost) still names the set: a same-prefix
+            # printing keeps part credit, another set's printing gets none.
+            number_score = partial_number_credit(observation.card_number, item.get("base_card_id")) or 0.0
         add(
             "card_number",
-            1.0
-            if collector_key(observation.card_number) == collector_key(item.get("base_card_id"))
-            else 0.0,
+            number_score,
             observation.card_number_confidence,
             0.28,
             non_number=False,
@@ -790,6 +939,15 @@ def score_candidate(
         and candidate_number
         and observed_number == candidate_number
     )
+    early_provider_name = str(metadata_item.get("name") or "") if metadata_item else ""
+    name_agreement = _name_agreement(observation, candidate.get("name"), early_provider_name)
+    set_total_tolerated = bool(
+        not number_match
+        and float(observation.name_confidence or 0.0) >= NAME_CONFLICT_MIN_CONFIDENCE
+        and name_agreement is not None
+        and name_agreement >= SET_TOTAL_TOLERANCE_MIN_NAME
+        and _set_total_only_mismatch(observation.card_number, candidate.get("card_number"))
+    )
     number_source: str | None = None
     number_confidence = observation.card_number_confidence
     ocr_conflict = False
@@ -814,6 +972,24 @@ def score_candidate(
             number_confidence = 0.92
             ocr_conflict = True
             add_identity("card_number", 0.92, 0.92)
+        elif set_total_tolerated:
+            # The set total alone disagrees and the printed name agrees: offer
+            # the card for review (never exact: OCR conflict, number unresolved).
+            number_match = True
+            number_source = "set_total_conflict"
+            number_confidence = min(observation.card_number_confidence, 0.80)
+            ocr_conflict = True
+            add_identity(
+                "card_number",
+                SET_TOTAL_NUMBER_CREDIT,
+                observation.card_number_confidence,
+            )
+        elif (partial_credit := partial_number_credit(observation.card_number, candidate.get("card_number"))) is not None:
+            # A partial read ("FB05-0") with the same set prefix: a choice for
+            # review, never a resolved number (not an exact-match source).
+            number_source = "partial_number"
+            number_confidence = min(observation.card_number_confidence, 0.50)
+            add_identity("card_number", partial_credit, observation.card_number_confidence)
         else:
             add_identity("card_number", 0.0, observation.card_number_confidence)
             hard_rejections.append("collector number mismatch")
@@ -841,7 +1017,9 @@ def score_candidate(
             add_identity("card_number", 0.0, strongest_provider_identity)
 
     signals["card_number"] = {
-        "match": 1.0 if number_match else 0.0,
+        "match": 1.0 if number_match else (
+            partial_number_credit(observation.card_number, candidate.get("card_number")) or 0.0
+            if number_source == "partial_number" else 0.0),
         "confidence": round(number_confidence, 5),
         "observed": observation.card_number,
         "candidate": candidate.get("card_number"),
@@ -914,6 +1092,10 @@ def score_candidate(
     }
     if observation.name_guess and (candidate.get("name") or provider_name):
         add_identity("name", name_match, observation.name_confidence)
+    if _confident_name_conflict(observation, candidate.get("name"), provider_name):
+        # Collector numbers repeat between sets; a clearly different printed
+        # name is a different card, however well the number agrees.
+        hard_rejections.append("name mismatch")
 
     set_match = _ratio(observation.set_name_guess, candidate.get("set_name"))
     set_source = "vision"
@@ -1236,11 +1418,11 @@ async def load_catalogue_candidates(
     if not system_code:
         return []
 
-    number = _compact(observation.card_number)
+    number = catalogue_number_key(observation.card_number)
     normalized_name = _compact(_name_core(observation.name_guess))
     provider_numbers = sorted(
         {
-            _compact(item.get("base_card_id"))
+            catalogue_number_key(item.get("base_card_id"))
             for item in (provider_evidence or [])
             if collector_key(item.get("base_card_id"))
             and (
@@ -1260,10 +1442,7 @@ async def load_catalogue_candidates(
 
     if number:
         params.append(number)
-        identity_filters.append(
-            "upper(regexp_replace(coalesce(p.card_number,''), '[^A-Za-z0-9]', '', 'g'))"
-            f"=${len(params)}"
-        )
+        identity_filters.append(f"{CATALOGUE_NUMBER_KEY_SQL}=${len(params)}")
     if normalized_name:
         params.append(normalized_name)
         identity_filters.append(
@@ -1272,10 +1451,7 @@ async def load_catalogue_candidates(
         )
     if provider_numbers:
         params.append(provider_numbers)
-        identity_filters.append(
-            "upper(regexp_replace(coalesce(p.card_number,''), '[^A-Za-z0-9]', '', 'g')) "
-            f"= any(${len(params)}::text[])"
-        )
+        identity_filters.append(f"{CATALOGUE_NUMBER_KEY_SQL} = any(${len(params)}::text[])")
     if learning_catalogue_ids:
         params.append(list(dict.fromkeys(learning_catalogue_ids)))
         identity_filters.append(
@@ -1301,6 +1477,11 @@ async def load_catalogue_candidates(
             coalesce(cp.attributes,'{{}}'::jsonb) as printing_attributes,
             coalesce(t.taxonomy,'[]'::jsonb) as taxonomy,
             coalesce(pm.provider_mappings,'[]'::jsonb) as provider_mappings,
+            case when pr.attributes->>'source'='HUMAN_SELECTED_REFERENCE' then jsonb_build_object(
+                'provider',pr.attributes->>'provider',
+                'provider_id',pr.attributes->>'provider_id',
+                'language',pr.attributes->>'provider_language'
+            ) end as human_selected_provider,
             m.public_source_url as reference_image_url,
             m.media_asset_id as reference_media_asset_id,
             m.approval_status as reference_image_approval_status,
@@ -1726,6 +1907,9 @@ def _mapped_provider_keys(
         provider_id = str(candidate.get("provider_asset_id") or "").strip()
         if provider and provider_id:
             keys.add((provider, provider_id))
+        link = _human_selected_provider(candidate)
+        if link:
+            keys.add((_norm(link[0]), link[1]))
 
         mappings = candidate.get("provider_mappings")
         if not isinstance(mappings, list):
@@ -1818,8 +2002,17 @@ def _provider_only_candidates(
         number_match = bool(
             observed_number and base_card_id and observed_number == base_card_id
         )
+        partial_credit = (
+            None if number_match
+            else partial_number_credit(observation.card_number, item.get("base_card_id"))
+        )
         language_match = bool(
             observed_language and item_language and observed_language == item_language
+        )
+        rejection_reasons = (
+            ["name mismatch"]
+            if _confident_name_conflict(observation, item.get("name"))
+            else []
         )
 
         output.append(
@@ -1832,8 +2025,8 @@ def _provider_only_candidates(
                 "provider_id": provider_id,
                 "provider_language": item_language,
                 "score": round(score, 5),
-                "hard_rejected": False,
-                "rejection_reasons": [],
+                "hard_rejected": bool(rejection_reasons),
+                "rejection_reasons": rejection_reasons,
                 "signals": {
                     "provider": {
                         "match": round(identity_basis, 5),
@@ -1853,15 +2046,16 @@ def _provider_only_candidates(
                         "source": "provider",
                     },
                     "card_number": {
-                        "match": 1.0 if number_match else 0.0,
+                        "match": 1.0 if number_match else (partial_credit or 0.0),
                         "confidence": observation.card_number_confidence,
                         "observed": observation.card_number,
                         "candidate": item.get("base_card_id"),
-                        "source": "provider",
+                        "source": "partial_number" if partial_credit is not None else "provider",
                         "ocr_conflict": bool(
                             observed_number
                             and base_card_id
                             and observed_number != base_card_id
+                            and partial_credit is None
                         ),
                     },
                     "language": {
@@ -1881,13 +2075,54 @@ def _provider_only_candidates(
             }
         )
 
+    _defer_market_twins(output)
     output.sort(
         key=lambda item: (
+            bool(item["hard_rejected"]),
             -float(item["score"]),
+            -float(item["signals"]["language"]["match"]),
+            _display_tiebreak(observation, item["candidate_snapshot"]),
             str(item.get("provider_id") or ""),
         )
     )
     return output
+
+
+MARKET_TWIN_MAX_LEAD = 0.05
+
+
+def _defer_market_twins(candidates: list[dict[str, Any]]) -> None:
+    """List the game's own card row before a marketplace listing of the same card.
+
+    A marketplace row (CardTrader) that leads a non-rejected card-list row
+    with the same collector number and name by at most 0.05 is given that
+    row's score and listed just after it. 12 of 32 answered One Piece scans
+    were suggested as a CardTrader listing the scan could not confirm, while
+    the seller kept the Punk Records row with the same number and name.
+    Review-only rows: no gate or decision changes.
+    """
+    canonical = [item for item in candidates
+                 if not item["hard_rejected"] and not _is_market_listing(item)]
+    for item in candidates:
+        if item["hard_rejected"] or not _is_market_listing(item):
+            continue
+        snapshot = item.get("candidate_snapshot") or {}
+        number = collector_key(snapshot.get("base_card_id"))
+        if not number:
+            continue
+        twins = [other for other in canonical
+                 if collector_key((other.get("candidate_snapshot") or {}).get("base_card_id")) == number
+                 and _name_similarity(snapshot.get("name"), (other.get("candidate_snapshot") or {}).get("name")) >= 0.90
+                 and float(other["score"]) >= float(item["score"]) - MARKET_TWIN_MAX_LEAD]
+        if not twins:
+            continue
+        twin = max(twins, key=lambda other: float(other["score"]))
+        if float(twin["score"]) < float(item["score"]):
+            item["signals"]["provider"]["market_twin"] = {
+                "provider": twin.get("provider"), "provider_id": twin.get("provider_id"),
+                "original_score": item["score"],
+            }
+            item["score"] = twin["score"]
 
 
 def _provider_candidate_equivalent_to_local(
@@ -1940,6 +2175,8 @@ def _strong_unmapped_provider_challenger(
 
     local_score = float(local_top.get("score") or 0.0)
     for candidate in provider_candidates:
+        if candidate.get("hard_rejected"):
+            continue
         if _provider_candidate_equivalent_to_local(candidate, local_top):
             continue
         provider_signal = candidate.get("signals", {}).get("provider", {})
@@ -2144,6 +2381,30 @@ def _reference_review_flags(
     return risks, reasons
 
 
+def candidate_display_order(item: Mapping[str, Any]) -> tuple:
+    """The order a scan stores its candidates in; the scanner offers the first usable one."""
+
+    def storage(signal: str, field: str) -> float:
+        # Only storage-file printings use these tiebreaks.
+        if not item.get("storage_reference"):
+            return 0.0
+        return -float(((item.get("signals") or {}).get(signal) or {}).get(field) or 0.0)
+
+    language = ((item.get("signals") or {}).get("language") or {}).get("match")
+    return (
+        bool(item.get("hard_rejected")),
+        -float(item.get("score") or 0),
+        storage("set_code", "match"),
+        storage("visual", "provisional_match"),
+        # On an exact tie, a printing in the photo's own language first: a
+        # CardTrader listing ("Unknown" language, not selectable) no longer
+        # sits above the same card's reference row (12 One Piece scans).
+        -float(language or 0.0),
+        _is_market_listing(item),
+        str(item.get("candidate_key") or ""),
+    )
+
+
 def resolve_candidates(
     observation: RecognitionObservation,
     catalogue_candidates: list[dict[str, Any]],
@@ -2243,13 +2504,14 @@ def resolve_candidates(
         }
 
     if not viable:
-        decision = "NO_MATCH" if not provider_only else "NEEDS_REVIEW"
+        provider_viable = [item for item in provider_only if not item["hard_rejected"]]
+        decision = "NO_MATCH" if not provider_viable else "NEEDS_REVIEW"
         reasons = [
             "No local catalogue printing passed the hard identity gates."
         ]
         risks: list[str] = []
-        provider_top = provider_only[0] if provider_only else None
-        provider_runner = provider_only[1] if len(provider_only) > 1 else None
+        provider_top = provider_viable[0] if provider_viable else None
+        provider_runner = provider_viable[1] if len(provider_viable) > 1 else None
         provider_margin = (
             round(
                 float(provider_top["score"])

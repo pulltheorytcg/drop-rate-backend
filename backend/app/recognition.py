@@ -14,13 +14,14 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .access_control import require_platform_admin_request
 from .cardtrader_client import CardTraderApiError, CardTraderClient
 from .cardtrader_recognition import discover_one_piece_cardtrader_sealed_candidates
 from .auth import AuthenticatedUser, require_user
 from .reference_library import reference_candidates
+from .reference_applicability import is_digital_pocket
 from .db import user_connection
 from .ownership import current_owner as _owner
 from .recognition_engine import (
@@ -28,6 +29,7 @@ from .recognition_engine import (
     _provider_identity_fingerprint,
     attach_provider_visual_evidence,
     attach_visual_evidence,
+    candidate_display_order,
     discover_provider_evidence,
     load_catalogue_candidates,
     resolve_candidates,
@@ -100,6 +102,19 @@ from .recognition_vision import (
 )
 from .settings import get_settings
 from .recognition_scan_photos import schedule_keep as schedule_scan_photo_keep
+from .recognition_capture_quality import CaptureQuality, schedule_record as schedule_capture_quality
+from .cardsight import CardSightConfig
+from .recognition_cardsight import (
+    SUGGESTIONS as CARDSIGHT_SUGGESTIONS,
+    await_identify as await_cardsight,
+    build_suggestion as build_cardsight_suggestion,
+    covered as cardsight_covered,
+    decide_provenance,
+    start_identify as cardsight_start,
+    provenance_ready,
+    review_payload as cardsight_review_payload,
+)
+from .recognition_label_policy import training_allowed
 from .book_observation import book_route
 from .book_recognition import finish_automatic_book_scan
 from .book_research import public_result
@@ -113,8 +128,10 @@ logger = logging.getLogger(__name__)
 
 # Plan 17 WP-B: a scan that is still "in progress" after this long can never
 # finish (the longest request deadline is 55 s). Two such rows were left by
-# the 29 Nov 2026 database restart.
-ABANDONED_AFTER_MINUTES = 5
+# the 29 Nov 2026 database restart and two more by the 2 Dec 21:58 UTC deploy.
+# 2 minutes (was 5): a seller retrying the same photo after a restart was
+# refused as "already in progress" for up to 5 minutes.
+ABANDONED_AFTER_MINUTES = 2
 ABANDONED_DETAIL = "The scan did not finish (the server was interrupted). Scan the item again."
 CLOSE_ABANDONED_SQL = """
 update tcg.recognition_runs
@@ -172,6 +189,19 @@ class RecognitionRequest(BaseModel):
     image_data_url: str = Field(min_length=100, max_length=12_000_000)
     inventory_id: UUID | None = None
     force_refresh: bool = False
+    # On-phone photo checks (recognition_capture_quality.py). Telemetry only:
+    # not part of the idempotency key, and a malformed record is dropped
+    # rather than refusing the scan.
+    capture_quality: CaptureQuality | None = None
+
+    @field_validator("capture_quality", mode="wrap")
+    @classmethod
+    def _drop_invalid_capture_quality(cls, value: Any, handler: Any) -> CaptureQuality | None:
+        try:
+            return handler(value)
+        except ValidationError:
+            logger.warning("CAPTURE_QUALITY_DROPPED code=INVALID")
+            return None
 
 
 class RecognitionQuickMatchRequest(BaseModel):
@@ -522,7 +552,7 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
         run_id,
     )
     payload_candidates = [_candidate_review_payload(with_signed_mirror(row)) for row in candidates]
-    return {
+    result = {
         "run": dict(run),
         "candidates": payload_candidates,
         "feedback": [dict(row) for row in feedback],
@@ -531,6 +561,15 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
         **_needs_choice(payload_candidates),
         "storage_catalogue_notice": _storage_catalogue_notice(evidence),
     }
+    # CardSight stopgap: its suggestion lives only in this process's memory
+    # for a short time (recognition_cardsight.py). No entry: key absent, the
+    # payload is exactly as before.
+    if CARDSIGHT_SUGGESTIONS.entries:
+        assist = cardsight_review_payload(
+            CARDSIGHT_SUGGESTIONS.get(run_id, run.get("owner_id")), payload_candidates)
+        if assist is not None:
+            result["assist_suggestion"] = assist
+    return result
 
 
 @router.get("/status")
@@ -718,6 +757,10 @@ async def recognition_runs(
         request.state.request_id,
     ) as connection:
         owner = await _owner(connection)
+        # Scans a restart cut off are closed when the seller looks at the
+        # list too, not only when they scan again (3 Dec 2026: two runs sat
+        # in OBSERVING because no scan followed the 21:58 deploy).
+        await close_abandoned_runs(connection, owner["id"])
         rows = await connection.fetch(
             """
             select
@@ -760,6 +803,7 @@ async def recognition_run(
         )
         if not allowed:
             raise HTTPException(status_code=404, detail="Recognition run not found")
+        await close_abandoned_runs(connection, owner["id"])
         return jsonable_encoder(await _run_payload(connection, run_id))
 
 
@@ -781,10 +825,23 @@ async def recognition_candidate_image(
             """
             select coalesce(
                 nullif(rc.candidate_snapshot->>'reference_image_url',''),
-                nullif(rc.candidate_snapshot->>'image_url','')
+                nullif(rc.candidate_snapshot->>'image_url',''),
+                -- A catalogue card made from a seller-picked library printing
+                -- has no approved artwork yet: show that printing's library
+                -- reference picture (3 Dec 2026: Kid & Killer EB01-003_p2
+                -- answered 404 to every request). Display only; not media.
+                nullif(ref.image_url,'')
             )
             from tcg.recognition_candidates rc
             join tcg.recognition_runs rr on rr.id=rc.run_id
+            left join tcg.catalogue_product_profiles pr
+              on pr.catalogue_id=rc.catalogue_id
+             and pr.attributes->>'source'='HUMAN_SELECTED_REFERENCE'
+            left join tcg.reference_cards ref
+              on ref.provider=pr.attributes->>'provider'
+             and ref.system_code=pr.system_code
+             and ref.language=pr.attributes->>'provider_language'
+             and ref.provider_id=pr.attributes->>'provider_id'
             where rr.id=$1
               and rr.owner_id=$2
               and rc.id=$3
@@ -836,7 +893,7 @@ async def record_recognition_feedback(
         async with connection.transaction():
             run = await connection.fetchrow(
                 """
-                select id,owner_id,status,top_catalogue_id
+                select id,owner_id,status,top_catalogue_id,provider_evidence
                 from tcg.recognition_runs
                 where id=$1 and owner_id=$2
                 for update
@@ -930,28 +987,81 @@ async def record_recognition_feedback(
                 owner["id"],
             )
 
-            feedback = await connection.fetchrow(
-                """
-                insert into tcg.recognition_feedback(
-                    run_id,owner_id,outcome,selected_catalogue_id,
-                    supersedes_feedback_id,actor_user_id,notes
-                ) values($1,$2,$3,$4,$5,$6,$7)
-                returning *
-                """,
-                run_id,
-                owner["id"],
-                payload.outcome,
-                payload.selected_catalogue_id,
-                previous_feedback_id,
-                user.user_id,
-                payload.notes.strip(),
-            )
-            if owner["role"] == "PLATFORM_ADMIN":
+            label_provenance = None
+            if await provenance_ready(connection):
+                # Where the confirmed answer came from (CardSight stopgap,
+                # recognition_label_policy.py), and our own engine's guess
+                # kept next to it for the shadow accuracy report.
+                label_provenance, assist_provider = await decide_provenance(
+                    connection,
+                    run_id=run_id,
+                    owner_id=owner["id"],
+                    outcome=payload.outcome,
+                    selected_catalogue_id=payload.selected_catalogue_id,
+                    provider_evidence=run["provider_evidence"],
+                )
+                engine_top_candidate_id = await connection.fetchval(
+                    """
+                    select c.id from tcg.recognition_candidates c
+                    where c.run_id=$1 and not c.hard_rejected
+                    order by c.rank limit 1
+                    """,
+                    run_id,
+                )
+                feedback = await connection.fetchrow(
+                    """
+                    insert into tcg.recognition_feedback(
+                        run_id,owner_id,outcome,selected_catalogue_id,
+                        supersedes_feedback_id,actor_user_id,notes,
+                        label_provenance,assist_provider,
+                        engine_top_catalogue_id,engine_top_candidate_id
+                    ) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+                    returning *
+                    """,
+                    run_id,
+                    owner["id"],
+                    payload.outcome,
+                    payload.selected_catalogue_id,
+                    previous_feedback_id,
+                    user.user_id,
+                    payload.notes.strip(),
+                    label_provenance,
+                    assist_provider,
+                    run["top_catalogue_id"],
+                    engine_top_candidate_id,
+                )
+            else:
+                feedback = await connection.fetchrow(
+                    """
+                    insert into tcg.recognition_feedback(
+                        run_id,owner_id,outcome,selected_catalogue_id,
+                        supersedes_feedback_id,actor_user_id,notes
+                    ) values($1,$2,$3,$4,$5,$6,$7)
+                    returning *
+                    """,
+                    run_id,
+                    owner["id"],
+                    payload.outcome,
+                    payload.selected_catalogue_id,
+                    previous_feedback_id,
+                    user.user_id,
+                    payload.notes.strip(),
+                )
+            if not training_allowed(label_provenance, payload.outcome):
+                # A CardSight answer may never become training or test data
+                # (its terms; recognition_label_policy.py).
+                learning_example = {
+                    "skipped": True,
+                    "reason": "LABEL_SOURCE_NOT_TRAINABLE",
+                    "feedback_id": str(feedback["id"]),
+                }
+            elif owner["role"] == "PLATFORM_ADMIN":
                 learning_example = await materialize_learning_example(
                     connection,
                     run_id=run_id,
                     feedback_id=feedback["id"],
                     engine_version=ENGINE_VERSION,
+                    label_provenance=label_provenance,
                 )
             else:
                 learning_example = {
@@ -1319,6 +1429,7 @@ async def recognize_card(
             headers={"Retry-After": "2"},
         ) from exc
     schedule_scan_photo_keep(background_tasks, request, user, kept, result)
+    schedule_capture_quality(background_tasks, request, user, kept, payload.capture_quality)
     return result
 
 
@@ -1752,6 +1863,19 @@ async def _recognize_card(
                                    "reason": "STORAGE_CATALOGUE_UNAVAILABLE", "retryable": True})
             return [], set()
 
+    # CardSight stopgap (recognition_cardsight.py): off unless switched on,
+    # keyed, the game is covered and label provenance can be recorded. Runs
+    # alongside our own evidence lookups; any failure means "no suggestion".
+    cardsight_task = None
+    cardsight_config = CardSightConfig.from_env()
+    if cardsight_config.active and cardsight_covered(observation, cardsight_config):
+        async with _db() as connection:
+            assist_ready = await provenance_ready(connection)
+        if assist_ready:
+            cardsight_task = cardsight_start(image.data, observation, pool=request.app.state.db_pool)
+        else:
+            logger.warning("CARDSIGHT_SKIPPED reason=PROVENANCE_NOT_READY")
+
     (
         provider_result,
         learning_hints,
@@ -1788,6 +1912,10 @@ async def _recognize_card(
             str(item.get("provider_id") or ""),
         )
         if not key[0] or not key[1]:
+            continue
+        if is_digital_pocket(item.get("provider"), item.get("system_code"),
+                             item.get("language"), item.get("set_id"), item.get("set_name")):
+            # TCG Pocket is digital only; never offered for a physical card.
             continue
         current = provider_by_key.get(key)
         if current is not None:
@@ -1897,25 +2025,17 @@ async def _recognize_card(
         2,
     )
 
-    def _storage_tiebreak(item, signal, field):
-        # Only storage-file printings use these tiebreaks, so the stored order
-        # of every existing candidate kind is exactly as before.
-        if not item.get("storage_reference"):
-            return 0.0
-        return -float((item.get("signals") or {}).get(signal, {}).get(field) or 0.0)
-
-    combined = list(resolved["candidates"])
-    combined.sort(
-        key=lambda item: (
-            bool(item.get("hard_rejected")),
-            -float(item.get("score") or 0),
-            _storage_tiebreak(item, "set_code", "match"),
-            _storage_tiebreak(item, "visual", "provisional_match"),
-            str(item.get("candidate_key") or ""),
-        )
-    )
+    combined = sorted(resolved["candidates"], key=candidate_display_order)
     top = resolved.get("top")
     runner = resolved.get("runner_up")
+
+    cardsight_suggestion = cardsight_marker = None
+    if cardsight_task is not None:
+        cardsight_outcome = await _timed("cardsight", await_cardsight(
+            cardsight_task, cardsight_config.scan_wait_seconds))
+        cardsight_suggestion, cardsight_marker = await build_cardsight_suggestion(
+            cardsight_outcome, observation, combined[:25], owner_id=owner_id,
+            connection_factory=_db, config=cardsight_config, run_id=run_id)
 
     async with _db() as connection:
         current_owner = await _owner(connection)
@@ -1977,6 +2097,9 @@ async def _recognize_card(
                         "reference_downloads": downloads.to_dict(),
                         "db_connections_per_scan": db_connections,
                         "scan_capacity": capacity,
+                        # Only that CardSight was consulted and whether a
+                        # suggestion was shown; never what it said.
+                        **({"assist": cardsight_marker} if cardsight_marker else {}),
                     },
                     default=str,
                 ),
@@ -1989,6 +2112,8 @@ async def _recognize_card(
                 run_id,
                 owner_id,
             )
+        if cardsight_suggestion is not None:
+            CARDSIGHT_SUGGESTIONS.put(run_id, cardsight_suggestion)
         result = await _run_payload(connection, run_id)
 
     return jsonable_encoder(result)
