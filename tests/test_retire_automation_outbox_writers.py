@@ -73,3 +73,62 @@ def test_only_pending_rows_change_and_status_moves_to_superseded():
     update = update[: update.index(";")]
     assert "status='superseded'" in update
     assert "and status='pending'" in update
+
+
+# --- Guard: the outbox must not get a writer again while no dispatcher runs ---
+#
+# The ops monitor failed for days because messages were written that nothing
+# delivered. A later migration or app change that starts writing again would
+# bring the same failure back 30 minutes after the first message. Re-adding a
+# writer is allowed only together with a deployed dispatcher: follow the
+# deployment order in docs/AUTOMATION_DISPATCHER_HEARTBEAT.md, then update
+# DISPATCHER_DEPLOYED below in the same change.
+
+DISPATCHER_DEPLOYED = False
+RETIRED_VERSION = NAME.split("_", 1)[0]
+APP_DIRS = (ROOT / "backend" / "app", ROOT / "backend" / "scripts")
+WRITER_PATTERNS = (
+    re.compile(r"enqueue_automation_event\s*\("),
+    re.compile(r"insert\s+into\s+tcg\.automation_events\b"),
+    re.compile(r"execute\s+function\s+tcg\.emit_(inventory_approved|import_committed)_event"),
+)
+
+
+def _later_migrations():
+    for path in sorted(MIGRATIONS.glob("*.sql")):
+        if path.name.split("_", 1)[0] > RETIRED_VERSION:
+            yield path
+
+
+def test_no_later_migration_adds_an_outbox_writer_without_a_dispatcher():
+    if DISPATCHER_DEPLOYED:
+        return
+    offenders = []
+    for path in _later_migrations():
+        code = _code_only(path.read_text(encoding="utf-8"))
+        for pattern in WRITER_PATTERNS:
+            if pattern.search(code):
+                offenders.append(f"{path.name}: {pattern.pattern}")
+    assert not offenders, (
+        "tcg.automation_events has no dispatcher, so nothing would deliver these "
+        "messages and the operations monitor would fail. Offenders: "
+        + "; ".join(offenders)
+    )
+
+
+def test_no_app_code_writes_to_the_outbox_without_a_dispatcher():
+    if DISPATCHER_DEPLOYED:
+        return
+    offenders = []
+    for folder in APP_DIRS:
+        for path in folder.rglob("*.py"):
+            if path.name == "run_automation_dispatcher.py":
+                continue
+            text = path.read_text(encoding="utf-8").lower()
+            for pattern in (WRITER_PATTERNS[0], WRITER_PATTERNS[1]):
+                if pattern.search(text):
+                    offenders.append(f"{path.relative_to(ROOT)}: {pattern.pattern}")
+    assert not offenders, (
+        "App code writes automation outbox messages but no dispatcher is deployed: "
+        + "; ".join(offenders)
+    )
