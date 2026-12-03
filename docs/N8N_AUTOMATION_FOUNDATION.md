@@ -700,3 +700,26 @@ As of 28 September 2026:
 - social auto-posting: NOT ENABLED
 
 This is deliberate. The foundation must pass CI and be verified before production activation.
+
+## Status update, 4 December 2026: outbox writers retired
+
+The Railway dispatcher service was never created, so no outbox event was ever
+delivered and Shopify publication runs through the direct FastAPI path. The
+database triggers kept adding `inventory.approved` and `import.committed`
+events that nothing reads; each one made the operations monitor
+(`AUTOMATION_OUTBOX_UNHEALTHY`) fail 30 minutes later.
+
+Migration `20261204090000_retire_unread_automation_outbox_writers.sql`:
+
+- drops the four writer triggers (`inventory_items_emit_approved_event_*`,
+  `import_batches_emit_committed_event_*`); the trigger functions stay, so the
+  change can be reversed if a dispatcher is ever deployed;
+- adds `tcg.supersede_undeliverable_automation_events(ids, reason, actor)`:
+  exact listed rows only, all-or-nothing, PENDING only, one `audit_events` row
+  per event, not granted to any application role. Run once by the database
+  owner, with the owner's approval, for the rows still pending.
+
+The outbox health check and its founder alert are unchanged: with no pending
+rows the monitor reports healthy on its own and resolves the open item.
+Do not deliver the old pending events: `inventory.approved` routes to DR-01,
+which publishes the card to Shopify.
