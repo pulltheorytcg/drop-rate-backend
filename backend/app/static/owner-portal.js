@@ -1984,38 +1984,19 @@ function clearSession() {
 async function refreshSession() {
   const previous = state.session;
   const checkSession = window.PullTheoryHubSession.capture(() => state.session);
-  return window.PullTheoryHubSession.refresh(async () => {
-    try {
-      checkSession();
-      if (!previous?.refresh_token) {
-        const error = new Error("Your session has expired.");
-        error.sessionExpired = true;
-        throw error;
-      }
-      const session = await authRequest("/token?grant_type=refresh_token", {method:"POST", body:JSON.stringify({refresh_token:previous.refresh_token})});
-      checkSession();
-      if (session.user?.id && previous.user?.id && session.user.id !== previous.user.id) {
-        throw new Error("Your account changed. Please sign in again.");
-      }
-      if (!session.user && previous.user) session.user = previous.user;
-      saveSession(session);
-      return session.access_token;
-    } catch (error) {
-      checkSession();
-      // Plan 17 WP-E: this refresh token was already used (another tab, or the
-      // page before a reload). Use the newer session kept for the same account
-      // instead of signing the person out.
-      const newer = window.PullTheoryHubSession.isExpiredRefresh(error)
-        ? window.PullTheoryHubSession.recover?.(previous) : null;
-      if (newer) {
-        saveSession(newer);
-        return newer.access_token;
-      }
-      error.refreshSession = previous;
-      error.sessionExpired ||= window.PullTheoryHubSession.isExpiredRefresh(error);
-      throw error;
-    }
-  });
+  try {
+    checkSession();
+    // hub-session.js owns the refresh: one at a time across every tab, and a
+    // tab that lost the race is handed the winner's session.
+    const session = await window.PullTheoryHubSession.refresh();
+    checkSession();
+    state.session = session;
+    return session.access_token;
+  } catch (error) {
+    checkSession();
+    error.refreshSession = previous;
+    throw error;
+  }
 }
 async function apiRequest(path, options = {}, retry = true) {
   const checkSession = window.PullTheoryHubSession.capture(() => state.session);
@@ -2183,6 +2164,7 @@ async function initialise() {
   }
   try {
     state.config = await readJson(await fetch("/api/v1/public-config"));
+    window.PullTheoryHubSession.configure(state.config);
   } catch (_error) {
     window.PullTheoryHubSession.showFailure("Your workspace couldn’t load. Your session is kept; please retry.");
     return;
@@ -2385,14 +2367,41 @@ byId("owner-payout-save").addEventListener("click", saveOwnerPayoutPreference);
 byId("owner-stripe-refresh").addEventListener("click", syncOwnerStripeStatus);
 byId("owner-stripe-onboard").addEventListener("click", startOwnerStripeOnboarding);
 
-byId("owner-logout-button").addEventListener("click", () => {
+function leaveOwnerPortal() {
   clearSession();
   byId("owner-portal-view").classList.add("hidden");
   byId("owner-auth-view").classList.remove("hidden");
   byId("owner-password-input").value = "";
   showMessage();
   window.location.replace("/app");
+}
+byId("owner-logout-button").addEventListener("click", () => {
+  // Every tab forgets the session now; the refresh token is revoked at Supabase
+  // by a request that outlives this page.
+  window.PullTheoryHubSession.signOut();
+  leaveOwnerPortal();
 });
+byId("owner-signout-everywhere")?.addEventListener("click", async event => {
+  const button = event.currentTarget;
+  if (!window.confirm("Sign out of Drop Rate on every phone, tablet and computer? You will need to sign in again on each one.")) return;
+  button.disabled = true;
+  setProfileMessage("owner-signout-everywhere-message", "Signing out everywhere…");
+  try {
+    await window.PullTheoryHubSession.signOutEverywhere();
+    leaveOwnerPortal();
+  } catch (_error) {
+    button.disabled = false;
+    setProfileMessage("owner-signout-everywhere-message", "We couldn’t sign out your other devices just now. You are still signed in here; please try again.", "error");
+  }
+});
+// Another tab renewed the session: use its tokens from now on.
+window.addEventListener("hub-session-updated", () => {
+  const current = window.PullTheoryHubSession.current();
+  if (state.session && current?.access_token && (!state.session.user?.id || !current.user?.id || state.session.user.id === current.user.id)) state.session = current;
+});
+// Another tab signed out, or signed in as someone else: this tab must not keep
+// showing the old account. /app opens whichever account the device now holds.
+window.addEventListener("hub-session-ended", () => { if (state.session) leaveOwnerPortal(); });
 
 window.addEventListener("hashchange",()=>{if(state.session && !byId("owner-portal-view").classList.contains("hidden"))activateOwnerView(location.hash.slice(1)||"overview",false);});
 updateCollectionControls();

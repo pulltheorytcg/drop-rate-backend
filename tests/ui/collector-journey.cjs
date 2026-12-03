@@ -15,8 +15,10 @@ function page(name,script=name){
   const session={access_token:'registration-access',refresh_token:'registration-refresh'};
   await join.run(`finishAuthenticatedOnboarding(${JSON.stringify(session)},'Test seller')`);
   assert.equal(join.w.lastRoute,'/owner?welcome=1');assert.equal(join.w.sessionStorage.getItem('drop_rate_owner_session'),null);
-  const stored=join.w.sessionStorage.getItem('drop_rate_hub_session');assert.equal(JSON.parse(stored).access_token,session.access_token);
-  const hub=page('owner','owner-portal');hub.w.sessionStorage.setItem('drop_rate_hub_session',stored);
+  // Plan 24-H: the session is kept once per device (shared by every tab), no longer per tab.
+  assert.equal(join.w.sessionStorage.getItem('drop_rate_hub_session'),null);
+  const stored=join.w.localStorage.getItem('drop_rate_hub_session_device');assert.equal(JSON.parse(stored).session.access_token,session.access_token);
+  const hub=page('owner','owner-portal');hub.w.localStorage.setItem('drop_rate_hub_session_device',stored);
   hub.run(`apiRequest=async()=>({access:{access_role:'OWNER',portal:'OWNER_PORTAL',display_name:'Test seller'}});reloadOwnerDashboard=async()=>{};`);
   await hub.run('initialise()');assert.equal(hub.w.lastRoute,undefined);assert.equal(hub.w.document.getElementById('owner-portal-view').classList.contains('hidden'),false);
   assert.equal(hub.run('state.session.user.id'),'seller');join.close();hub.close();checks++;
