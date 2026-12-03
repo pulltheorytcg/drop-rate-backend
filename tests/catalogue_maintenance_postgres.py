@@ -442,10 +442,10 @@ async def main():
         # delete, and later checks count every inventory row.
         scratch=db.transaction();await scratch.start()
         sold_at=lambda minutes:{'quick_sell':{'at':(datetime.now(timezone.utc)-timedelta(minutes=minutes)).isoformat(),'actor_user_id':str(actor)}}
-        for item,record,key,synced in ((resold,sold_at(1),'catalogue:a',datetime.now(timezone.utc)-timedelta(days=3)),
+        for item,sell_record,key,synced in ((resold,sold_at(1),'catalogue:a',datetime.now(timezone.utc)-timedelta(days=3)),
                                        (stale,sold_at(60),'catalogue:b',datetime.now(timezone.utc)-timedelta(minutes=5)),
                                        (pooled,sold_at(1),'shopify-pool:c',datetime.now(timezone.utc)-timedelta(days=3))):
-            await db.execute("insert into tcg.inventory_items(id,owner_id,status,sale_intent,version,source_record) values($1,$2,'APPROVED','FOR_SALE',1,$3::jsonb)",item,owner,record)
+            await db.execute("insert into tcg.inventory_items(id,owner_id,status,sale_intent,version,source_record) values($1,$2,'APPROVED','FOR_SALE',1,$3::jsonb)",item,owner,sell_record)
             await db.execute("insert into tcg.shopify_inventory_links(id,inventory_id,test_mode,sync_state,listing_key,last_synced_at) values($1,$2,false,'ARCHIVED',$3,$4)",uuid4(),item,key,synced)
         found={r['id']:r for r in await db.fetch(SHOPIFY_CANDIDATES)}
         assert resold in found and stale not in found and pooled not in found,found
