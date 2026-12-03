@@ -202,5 +202,52 @@ function httpError(status, detail, message = 'error') {
     checks++;
   }
 
+  // 3 Dec 2026 video review: Sell says whether the card is really on sale,
+  // shows the price, keeps the answer when the collection redraws, and asks
+  // before using a saved price far from today's value.
+  {
+    const f = fixture('CONSIGNOR');
+    const host = f.w.document.getElementById('host');
+    f.quick.render(host, {state: 'QUEUED', retrying: false, item: {store_price_minor: 521},
+      reasons: ['Not on sale yet: this copy used to share a Shopify listing with other copies of the same card.']});
+    assert.equal(host.querySelector('strong').textContent, 'Approved, but not on sale yet');
+    assert.match(host.className, /is-warning/);
+    assert.match(host.textContent, /used to share a Shopify listing/);
+    assert.match(host.textContent, /Selling price £5\.21\./);
+    f.quick.render(host, {state: 'QUEUED', retrying: true, item: {store_price_minor: 813}, reasons: []});
+    assert.equal(host.querySelector('strong').textContent, 'Approved · listing shortly');
+    f.quick.render(host, {state: 'BLOCKED', item: {store_price_minor: 813}, reasons: ['No']});
+    assert.doesNotMatch(host.textContent, /Selling price/, 'no price line when nothing was put on sale');
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    const f = fixture('CONSIGNOR');
+    const item = {id: 'luffy', name: 'Monkey.D.Luffy', version: 66, status: 'APPROVED', sale_intent: 'PERSONAL_COLLECTION',
+      store_price_minor: 521, market_value_minor: 1066, condition: 'Near Mint', grouped_quantity: 1};
+    const asked = [];
+    f.w.prompt = (message, value) => { asked.push([message, value]); return null; };
+    let row = f.quick.rowButton(item);
+    row.querySelector('button').click(); await tick();
+    assert.equal(f.calls.length, 0, 'cancelling the price question sends nothing');
+    assert.match(asked[0][0], /saved price is £5\.21.*today's value is about £10\.66/);
+    assert.equal(asked[0][1], '5.21');
+    f.w.prompt = () => '10.50';
+    f.responses.push({data: {state: 'QUEUED', retrying: false, item: {store_price_minor: 1050, version: 67}, reasons: ['Not on sale yet.']}});
+    row.querySelector('button').click(); await tick();
+    assert.equal(f.calls[0].body.store_price_minor, 1050);
+    // The collection redraws: the new row still shows what happened.
+    row = f.quick.rowButton({...item, version: 67, sale_intent: 'FOR_SALE'});
+    const result = row.querySelector('.owner-quick-sell-result');
+    assert.equal(result.hidden, false);
+    assert.equal(result.querySelector('strong').textContent, 'Approved, but not on sale yet');
+    assert.equal(row.querySelector('button').textContent, 'Stop');
+    // A saved price close to today's value is used without asking.
+    assert.equal(f.quick.stalePrice({store_price_minor: 1000, market_value_minor: 1100}, 1000), false);
+    assert.equal(f.quick.stalePrice({store_price_minor: 521, market_value_minor: 1066}, 521), true);
+    assert.equal(f.quick.stalePrice({store_price_minor: 813}, 813), false, 'no value known: nothing to compare');
+    f.dom.window.close(); checks++;
+  }
+
   console.log(`Owner quick sell: ${checks} Sell/Stop, retry, plain-reason, price prompt and founder check-queue groups passed.`);
 })().catch(error => { console.error(error); process.exitCode = 1; });

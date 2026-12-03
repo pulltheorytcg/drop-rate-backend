@@ -1403,6 +1403,19 @@ async def owner_graded_certificate_intake(
         return jsonable_encoder(response)
 
 
+def rejected_candidate_blocks_intake(candidate_id: object, hard_rejected: object, outcome: object) -> bool:
+    """Whether a scan's ruled-out candidate stops the seller adding that card.
+
+    A card the engine ruled out cannot be confirmed as one of its own
+    suggestions, but the seller may still find it with catalogue search: the
+    engine's gates can be wrong (2 Dec 2026: Pitch Black cards whose set total
+    was misread were ruled out, then found by name, and every save was refused
+    with no way forward). A search pick is the seller's own identification; the
+    item is still restricted seller DRAFT inventory, never approved by this.
+    """
+    return candidate_id is not None and bool(hard_rejected) and outcome != "CORRECTED_BY_SEARCH"
+
+
 @router.post("/recognition-intake", status_code=201)
 async def owner_recognition_intake(
     payload: OwnerRecognitionIntakeRequest,
@@ -1489,8 +1502,6 @@ async def owner_recognition_intake(
             )
         if run["status"] not in {"EXACT_CANDIDATE", "NEEDS_REVIEW", "NO_MATCH"}:
             raise HTTPException(status_code=409, detail="Recognition run is not ready for confirmation")
-        if run["candidate_id"] is not None and run["hard_rejected"]:
-            raise HTTPException(status_code=422, detail="A rejected recognition candidate cannot be added")
 
         feedback = await connection.fetchrow(
             """
@@ -1516,6 +1527,8 @@ async def owner_recognition_intake(
                 status_code=409,
                 detail="Confirm or correct the recognition result before adding it to inventory",
             )
+        if rejected_candidate_blocks_intake(run["candidate_id"], run["hard_rejected"], feedback["outcome"]):
+            raise HTTPException(status_code=422, detail="A rejected recognition candidate cannot be added")
         if feedback["outcome"] != "CORRECTED_BY_SEARCH" and run["candidate_id"] is None:
             raise HTTPException(
                 status_code=409,
