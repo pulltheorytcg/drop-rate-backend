@@ -256,6 +256,18 @@ async def load_recognition_evaluation_examples(
         raise ValueError("Recognition evaluation split must be VALIDATION or HOLDOUT")
     bounded_limit = max(1, min(int(limit), 5000))
 
+    # Only labels our own policy allows to test a model (never CardSight's;
+    # recognition_label_policy.py). Needs migration 20261203090000; before it
+    # no CardSight label can exist.
+    from .recognition_cardsight import provenance_ready
+    from .recognition_label_policy import training_label_sql
+
+    label_filter = ""
+    if await provenance_ready(connection):
+        label_filter = (
+            "and exists (select 1 from tcg.recognition_feedback f "
+            "where f.id=e.feedback_id and " + training_label_sql("f") + ")"
+        )
     rows = await connection.fetch(
         """
         select
@@ -287,6 +299,7 @@ async def load_recognition_evaluation_examples(
               from tcg.recognition_learning_examples newer
               where newer.supersedes_example_id=e.id
           )
+          """ + label_filter + """
         order by e.created_at asc,e.id asc
         limit $3
         """,
