@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from PIL import Image
 
-from app.slab_evidence import grade_value, card_numbers_agree, slab_candidate_supported
+from app.slab_evidence import grade_value, card_numbers_agree, slab_candidate_rank, slab_candidate_supported
 from app import grading_certificates as grading, catalogue_browser as browser
 from app.auth import require_user
 
@@ -55,7 +55,14 @@ def test_corresponding_name_number_and_set_not_printing_approval():
     row = dict(product_type="CARD", name="Nico Robin", card_number="OP01-017", set_name="Romance Dawn", set_id="OP01")
     assert slab_candidate_supported(row, card_name="NICO ROBIN", card_number="OP01-017", set_name="Romance Dawn")
     assert not slab_candidate_supported(row, card_name="Luffy", card_number="OP01-017", set_name="Romance Dawn")
-    assert not slab_candidate_supported(row, card_name="Nico Robin", card_number="OP01-017", set_name="Other set")
+    # 3 Dec 2026 (owner's slab test): number + exact same-script name is a
+    # suggestion even when the label's set wording differs; it is ranked after
+    # set-corroborated rows and the seller still confirms the printing.
+    assert slab_candidate_supported(row, card_name="Nico Robin", card_number="OP01-017", set_name="Other set")
+    assert slab_candidate_rank(row, card_name="Nico Robin", card_number="OP01-017", set_name="Other set") \
+        < slab_candidate_rank(row, card_name="Nico Robin", card_number="OP01-017", set_name="Romance Dawn")
+    # A label that prints a different set code contradicts the row.
+    assert not slab_candidate_supported(row, card_name="Nico Robin", card_number="OP01-017", set_name="ONE PIECE OP05")
 
 
 @pytest.mark.asyncio

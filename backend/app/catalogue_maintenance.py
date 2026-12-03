@@ -58,6 +58,7 @@ from .catalogue_coverage import record_coverage
 from .cardmarket_valuations import refresh_cardmarket_values, REVISION as CARDMARKET_VALUE_REVISION
 from .catalogue_valuations import REVISION as CATALOGUE_VALUE_REVISION, refresh_catalogue_values
 from .shopify_pipeline import publish_inventory_to_shopify, reconcile_shopify_product_prices
+from .stock_listing_image import ensure_stock_image
 from .shopify_client import ShopifyMediaScopeRequired
 from .shopify_graded_photo_audit import audit_published_graded_media
 
@@ -135,12 +136,25 @@ def cardtrader_resume_cursor(prior_report, revision, *, apply_enabled):
             and not prior_report.get('writes_attempted')):
         return prior_report.get('input_cursor')
     return prior_report.get('cursor')
+# A card that was on Shopify, taken off (Stop, or a refund) and then put up
+# for Sell again has an ARCHIVED link. It is picked up again only when Sell was
+# pressed after the link was archived. Before 3 Dec 2026 ARCHIVED links were
+# never retried, so "Ready to sell" cards stayed off sale. A copy whose link
+# belongs to a pooled (shared) listing is included too (3 Dec 2026, later):
+# publish_inventory_to_shopify puts it back on that listing
+# (shopify_pool_rejoin.py) or refuses with a reason; a refusal is a receipt
+# for this version, so it is not retried for 6 hours (15 minutes if it failed).
 SHOPIFY_CANDIDATES="""
-select i.id,i.owner_id,i.version from tcg.inventory_items i
+select i.id,i.owner_id,i.version,
+ i.source_record->'quick_sell'->>'actor_user_id' as sell_actor
+from tcg.inventory_items i
 join tcg.owners o on o.id=i.owner_id and o.active
 left join tcg.shopify_inventory_links l on l.inventory_id=i.id
 where i.status='APPROVED' and i.sale_intent='FOR_SALE'
- and (l.id is null or (l.test_mode=false and l.sync_state in ('DRAFT','ERROR')))
+ and (l.id is null or (l.test_mode=false and (l.sync_state in ('DRAFT','ERROR')
+   or (l.sync_state='ARCHIVED'
+       and i.source_record->'quick_sell'->>'at' is not null
+       and (i.source_record->'quick_sell'->>'at')::timestamptz > coalesce(l.last_synced_at,'-infinity'::timestamptz)))))
  and not exists(select 1 from tcg.catalogue_job_runs r
    where r.job='SHOPIFY_SYNC' and r.report->>'inventory_id'=i.id::text
      and r.report->>'version'=i.version::text
@@ -211,6 +225,25 @@ def due(run,now,*,revision=None):
                     for source in ('pokemon_catalogue','one_piece','dragon_ball'))):
         return True
     return run['started_at']<now-timedelta(hours=1)
+
+
+def _uuid_or(value,fallback):
+    try:return UUID(str(value))
+    except (TypeError,ValueError):return fallback
+
+
+def publication_failure_reason(detail):
+    """Our own refusal as short, storable text: code, message and blockers."""
+    if isinstance(detail,dict):
+        parts=[str(detail.get('message') or '')]
+        for key in ('blockers','missing'):
+            values=detail.get(key)
+            if isinstance(values,list) and values:
+                parts.append(f"{key}: "+', '.join(str(value) for value in values))
+        reason={'reason':' | '.join(part for part in parts if part)[:300]}
+        if detail.get('reason_code'):reason['reason_code']=str(detail['reason_code'])[:60]
+        return reason
+    return {'reason':str(detail or '')[:300]}
 
 
 @asynccontextmanager
@@ -781,12 +814,6 @@ def publication_review_blockers(exc):
     return [str(blocker)[:200] for blocker in blockers[:20]]
 
 
-def http_detail_message(exc):
-    detail=exc.detail
-    if isinstance(detail,dict):detail=detail.get('message')
-    return str(detail)[:200] if detail else None
-
-
 async def shopify_pass(pool,settings):
     if not settings.shopify_publish_enabled or not settings.shopify_seller_sync_enabled:
         log.warning('Automatic Shopify sync paused: publication or seller sync is disabled');return
@@ -806,6 +833,14 @@ async def shopify_pass(pool,settings):
                 run=await receipt(pool,actor,'SHOPIFY_SYNC','RUNNING',report)
                 try:
                     async with actor_connection(pool,actor) as connection:
+                        # Every listing uses a stock picture (owner rule 29 Nov
+                        # 2026). Sell prepares it, but an imported card never
+                        # went through Sell, and a Sell-time failure (e.g. a
+                        # Shopify error) must be retried, or the card can never
+                        # pass the picture check. Never raises; NONE when no
+                        # trusted picture exists for the exact printing.
+                        await ensure_stock_image(connection,inventory_id=item['id'],owner_id=item['owner_id'],
+                            user_id=_uuid_or(item.get('sell_actor'),actor))
                         result=await publish_inventory_to_shopify(connection,inventory_id=item['id'],owner_id=item['owner_id'],
                             expected_version=item['version'],actor_user_id=actor,automation_event_id=None,
                             request_id=str(run),test_mode=False)
@@ -815,6 +850,11 @@ async def shopify_pass(pool,settings):
                     report.update(result='PERMISSION_REQUIRED',reason='MISSING_WRITE_FILES_SCOPE',required_scope='write_files')
                     status='INCOMPLETE'
                 except HTTPException as exc:
+                    # 3 Dec 2026: the receipt and log said only "502", so a
+                    # card that failed every pass could not be traced. Keep
+                    # our own reason code and message (and blockers), never
+                    # provider payloads or secrets.
+                    reason=publication_failure_reason(exc.detail)
                     blockers=publication_review_blockers(exc)
                     if blockers is not None:
                         # The item is not eligible yet (no approved picture,
@@ -822,12 +862,13 @@ async def shopify_pass(pool,settings):
                         # until a person fixes it, so this is a recorded skip,
                         # not an incomplete run. The candidate query re-checks
                         # it after six hours, so a fix is picked up later.
-                        report.update(result='NEEDS_REVIEW',http_status=exc.status_code,blockers=blockers)
+                        report.update(result='NEEDS_REVIEW',http_status=exc.status_code,blockers=blockers,**reason)
                         status='COMPLETE';publication_needs_review+=1
                     else:
-                        report.update(result='REVIEW_OR_RETRY_REQUIRED',http_status=exc.status_code,
-                                      detail=http_detail_message(exc))
+                        report.update(result='REVIEW_OR_RETRY_REQUIRED',http_status=exc.status_code,**reason)
                         status='FAILED' if exc.status_code>=500 or exc.status_code==429 else 'INCOMPLETE'
+                    log.warning('SHOPIFY_SYNC_NOT_LISTED inventory_id=%s status=%s code=%s reason=%s',
+                                item['id'],exc.status_code,reason.get('reason_code'),reason.get('reason'))
                 except Exception as exc:
                     report.update(result='RETRY_REQUIRED',reason=type(exc).__name__);status='FAILED'
                 publication_failures += status == 'FAILED'

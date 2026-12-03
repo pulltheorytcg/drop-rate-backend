@@ -7,6 +7,7 @@ from collections import defaultdict
 from urllib.parse import quote
 
 import httpx
+from .html_text import decode_entities
 
 LANGUAGES = {"en":"English", "ja":"Japanese", "fr":"French", "de":"German", "it":"Italian"}
 MAX_BYTES = 40_000_000
@@ -167,7 +168,7 @@ class ReferenceFeeds:
             # Packs have varied in representation; retain exact source pack IDs
             # rather than inventing a release name when metadata is absent.
             if isinstance(packs,list):
-                names={str(p.get('id') or p.get('pack_id')):p.get('name') for p in packs if isinstance(p,dict)}
+                names={str(p.get('id') or p.get('pack_id')):decode_entities(p.get('name')) for p in packs if isinstance(p,dict)}
             elif isinstance(packs,dict):
                 names={str(k):html.unescape(v.get('raw_title') or v.get('name') or '') if isinstance(v,dict) else str(v) for k,v in packs.items()}
             else:
@@ -177,7 +178,7 @@ class ReferenceFeeds:
             for pid,card in index.items():
                 sid=str(card.get('pack_id') or '')
                 if not sid or not card.get('name'): continue
-                groups[sid].append({"provider_id":pid,"name":card['name'],
+                groups[sid].append({"provider_id":pid,"name":decode_entities(card['name']),
                     "card_number":re.sub(r'_(?:p|r)\d+$','',pid,flags=re.I),
                     "source_url":f"{root}/{folder}/cards/{quote(sid,safe='')}/{quote(pid,safe='')}.json",
                     "evidence":{"cost":card.get('cost'),"power":card.get('power'),

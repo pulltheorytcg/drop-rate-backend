@@ -182,8 +182,12 @@ async def test_same_number_in_a_different_set_is_never_substituted(indexes):
     observation = magic_observation(set_code="", set_code_confidence=0.0)
     result = resolve(observation, [], printings(indexes["magic"], observation))
     viable = [c for c in result["candidates"] if not c["hard_rejected"]]
-    assert [c["candidate_snapshot"]["name"] for c in viable] == ["Lightning Bolt", "Counterspell"]
-    assert viable[0]["score"] > viable[1]["score"] and result["decision"] == "NEEDS_REVIEW"
+    # 3 Dec 2026: a confidently read name that differs rules the other card
+    # out (it used to stay as a lower-ranked viable candidate).
+    assert [c["candidate_snapshot"]["name"] for c in viable] == ["Lightning Bolt"]
+    other = [c for c in result["candidates"] if c["candidate_snapshot"]["name"] == "Counterspell"]
+    assert other and other[0]["rejection_reasons"] == ["name mismatch"]
+    assert result["decision"] == "NEEDS_REVIEW"
     # A confidently read set code rejects the other set outright...
     wrong_set = scan.group_printings(views(magic_rows(
         "other-401", "Counterspell", "2X2", "Double Masters 2022", "401", ["foil"])))

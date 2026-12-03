@@ -56,6 +56,8 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 
 from .access_control import require_platform_admin, require_platform_admin_request
+from .recognition_cardsight import provenance_ready
+from .recognition_label_policy import training_label_sql
 from .auth import AuthenticatedUser, require_user
 from .comic_listing_preparation import _photo_preview_url
 from .db import user_connection
@@ -120,7 +122,7 @@ class PhotoUnavailable(RuntimeError):
 # exactly the scanned bytes.
 CANDIDATES_SQL = """
 with latest as (
-    select distinct on (f.run_id) f.run_id,f.outcome,f.selected_catalogue_id,f.created_at
+    select distinct on (f.run_id) f.run_id,f.outcome,f.selected_catalogue_id,f.created_at{label_column}
     from tcg.recognition_feedback f
     order by f.run_id,f.created_at desc,f.id desc
 ), usable as (
@@ -153,6 +155,7 @@ with latest as (
         limit 1
     ) photo on true
     where l.outcome=any($1::text[])
+      and {label_filter}
       and (kept.run_id is not null or photo.id is not null)
       and l.selected_catalogue_id is not null
       and r.source_image_sha256 ~ '^[0-9a-f]{64}$'
@@ -165,6 +168,18 @@ select * from usable
 order by scanned_at desc,run_id
 limit $3
 """
+
+
+def candidates_sql(provenance_ready: bool) -> str:
+    """The candidate query; with label provenance, only labels the policy lets test a model.
+
+    A CardSight-accepted label is never ground truth (recognition_label_policy.py).
+    Before migration 20261203090000 no CardSight label can exist.
+    """
+    if provenance_ready:
+        return (CANDIDATES_SQL.replace("{label_column}", ",f.label_provenance")
+                .replace("{label_filter}", training_label_sql("l")))
+    return CANDIDATES_SQL.replace("{label_column}", "").replace("{label_filter}", "true")
 
 # tcg_api may not insert into tcg.audit_events (only triggers and tcg_auditor
 # do), so the run is recorded in the app's own audit table, against the founder
@@ -198,8 +213,9 @@ async def _load_candidates(request: Request, user: AuthenticatedUser, limit: int
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
                                readonly_snapshot=True) as connection:
         await require_platform_admin(connection)
+        sql = candidates_sql(await provenance_ready(connection))
         return list(await connection.fetch(
-            CANDIDATES_SQL, sorted(SELLER_CONFIRMATION_OUTCOMES), sorted(GAME_BY_SYSTEM), limit))
+            sql, sorted(SELLER_CONFIRMATION_OUTCOMES), sorted(GAME_BY_SYSTEM), limit))
 
 
 async def _audit(request: Request, user: AuthenticatedUser, action: str, benchmark_id: UUID,

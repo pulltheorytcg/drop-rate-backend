@@ -13,8 +13,10 @@ import asyncpg
 
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
-from .recognition_games import SYSTEM_BY_GAME, SOURCE_COVERAGE, collector_key
+from .recognition_games import SYSTEM_BY_GAME, SOURCE_COVERAGE, collector_key, set_number_prefix
 from . import catalogue_r2_live, reference_library_r2
+from .reference_applicability import digital_reference_sql
+from .html_text import decode_entities
 
 router = APIRouter(prefix="/api/v1/reference-library", tags=["reference-library"])
 log = logging.getLogger(__name__)
@@ -100,6 +102,11 @@ _PINNED_M1S_ARTWORK_SQL = """
 
 async def save_reference_set(connection, record, cards):
     """Atomic upsert of one provider set. No deletes or canonical writes."""
+    # Backstop for every feed: names are plain text, never HTML (3 Dec 2026,
+    # fix 5: "Kid &amp; Killer", "Babidi&#039;s Spaceship"). Feeds decode
+    # first so receipts built from their names (Fusion rarity) still match.
+    record = dict(record, name=decode_entities(record['name']))
+    cards = [dict(card, name=decode_entities(card['name'])) for card in cards]
     async with connection.transaction():
         await connection.execute("""
             insert into tcg.reference_sets(provider,system_code,language,set_id,name,
@@ -151,6 +158,9 @@ async def save_reference_set(connection, record, cards):
                 json.dumps(card.get('evidence') or {})) for card in unique.values()])
 
 
+POCKET_EXCLUSION_SQL = digital_reference_sql('c', 's')
+
+
 async def reference_candidates(connection, observation):
     system = SYSTEM_BY_GAME.get(observation.game)
     if not system or (not observation.card_number and not observation.name_guess):
@@ -164,11 +174,21 @@ async def reference_candidates(connection, observation):
                   ($6 and split_part(c.number_key,':/:',1)=$3)))
                or ($4<>'' and lower(c.name)=lower($4)))
           and (s.release_date is null or s.release_date<=current_date)
-        order by (c.number_key=$3) desc,(lower(c.name)=lower($4)) desc,(lower(s.name)=lower($5)) desc,
+          -- TCG Pocket is a digital game: never a candidate for a photo of a
+          -- physical card (3 Dec 2026: Pocket rows were suggested for 19 of
+          -- 60 answered Pokemon scans once misread numbers were ruled out).
+          and not """ + POCKET_EXCLUSION_SQL + """
+        -- A partial read keeps its set prefix ("FB05-0"): that set's printings
+        -- come before other sets' same-name printings, which would otherwise
+        -- fill the 50 rows (220 Fusion World Vegetas; 3 Dec 2026).
+        order by (c.number_key=$3) desc,
+                 ($7<>'' and upper(btrim(c.card_number)) like $7||'%') desc,
+                 (lower(c.name)=lower($4)) desc,(lower(s.name)=lower($5)) desc,
                  c.provider,c.provider_id
         limit 50
     """,system,observation.language,number_key(observation.card_number),observation.name_guess,observation.set_name_guess,
-        system=='POKEMON_TCG' and '/' not in observation.card_number)
+        system=='POKEMON_TCG' and '/' not in observation.card_number,
+        set_number_prefix(observation.card_number))
     output=[]
     for row in rows:
         card=dict(row)

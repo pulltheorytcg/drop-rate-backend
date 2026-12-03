@@ -7,6 +7,7 @@ from typing import Any, Mapping
 from urllib.parse import urlparse
 
 import httpx
+from .html_text import decode_entities
 
 
 PUNK_RECORDS_RAW_BASE = "https://raw.githubusercontent.com/Kuroro1990/OPTCG/main"
@@ -33,20 +34,20 @@ class PunkRecordsError(RuntimeError):
 
 
 def _norm(value: object) -> str:
-    return " ".join(str(value or "").strip().casefold().split())
+    return " ".join(decode_entities(str(value or "")).strip().casefold().split())
 
 
 def _name_key(value: object) -> str:
     return "".join(
         character
-        for character in str(value or "").casefold()
+        for character in decode_entities(str(value or "")).casefold()
         if character.isalnum()
     )
 
 
 def _name_alias_keys(value: object) -> set[str]:
     """Return compact full/base/parenthetical aliases for bilingual card names."""
-    text = " ".join(str(value or "").strip().split())
+    text = " ".join(decode_entities(str(value or "")).strip().split())
     if not text:
         return set()
 
@@ -210,7 +211,7 @@ class PunkRecordsClient:
                 f"japanese/cards/{pack_id}/{provider_id}.json"
             ),
             "pack_id": pack_id,
-            "provider_name": card.get("name"),
+            "provider_name": decode_entities(card.get("name")),
         }
 
     async def find_japanese_candidates(
@@ -370,7 +371,7 @@ class PunkRecordsClient:
                 "base_card_id": root_id,
                 "pack_id": pack_id,
                 "language": language,
-                "name": card.get("name") or record.get("name"),
+                "name": decode_entities(card.get("name") or record.get("name")),
                 "rarity": card.get("rarity") or record.get("rarity"),
                 "card_type": card.get("category") or record.get("category"),
                 "colors": card.get("colors") or record.get("colors") or [],

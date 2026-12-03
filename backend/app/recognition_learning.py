@@ -118,8 +118,17 @@ async def materialize_learning_example(
     run_id: UUID,
     feedback_id: UUID,
     engine_version: str,
+    label_provenance: str | None = None,
 ) -> dict[str, Any]:
-    """Turn one explicit human label into immutable positive/negative learning truth."""
+    """Turn one explicit human label into immutable positive/negative learning truth.
+
+    A label whose source is not in recognition_label_policy.
+    TRAINING_ALLOWED_LABEL_SOURCES (a CardSight answer) is never materialised.
+    """
+    from .recognition_label_policy import export_provider_evidence, training_allowed
+
+    if label_provenance is not None and not training_allowed(label_provenance):
+        return {"skipped": True, "reason": "LABEL_SOURCE_NOT_TRAINABLE", "feedback_id": str(feedback_id)}
     row = await connection.fetchrow(
         """
         select
@@ -193,7 +202,8 @@ async def materialize_learning_example(
         row["source_height"],
         row["source_fingerprints"],
         row["ai_observation"],
-        row["provider_evidence"],
+        # Never the CardSight marker or its drop reason (CardSight terms).
+        export_provider_evidence(row["provider_evidence"]),
         row["top_score"],
         row["runner_up_score"],
         row["score_margin"],

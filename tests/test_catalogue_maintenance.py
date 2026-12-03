@@ -195,6 +195,65 @@ async def test_automatic_sync_uses_exact_existing_pipeline_and_records_blockers(
 
 
 @pytest.mark.asyncio
+async def test_automatic_sync_records_and_logs_the_real_refusal_reason(monkeypatch, caplog):
+    # 3 Dec 2026: Pikachu 58 failed every pass with a bare "502"; the receipt
+    # and log now carry our own message, blockers and reason code.
+    actor=uuid4();item=dict(id=uuid4(),owner_id=uuid4(),version=12)
+    conn=Connection([item]);pool=Pool(conn);receipts=[]
+    @asynccontextmanager
+    async def user_connection(*args):yield conn
+    async def authorized(connection):return {}
+    async def publish(connection,**kwargs):
+        raise HTTPException(502,{'message':'Shopify draft did not match the Drop Rate product plan. Product remains unpublished.',
+                                 'blockers':['remote media']})
+    async def prices(*args,**kwargs):return dict(candidate_count=0,synced_count=0,failed_count=0)
+    async def receipt(*args):receipts.append(args);return uuid4()
+    monkeypatch.setattr(jobs,'user_connection',user_connection);monkeypatch.setattr(jobs,'require_platform_admin',authorized)
+    monkeypatch.setattr(jobs,'publish_inventory_to_shopify',publish);monkeypatch.setattr(jobs,'reconcile_shopify_product_prices',prices)
+    monkeypatch.setattr(jobs,'receipt',receipt)
+    settings=SimpleNamespace(shopify_publish_enabled=True,shopify_seller_sync_enabled=True,catalogue_maintenance_actor_user_id=str(actor))
+    with caplog.at_level('WARNING'):
+        await jobs.shopify_pass(pool,settings)
+    failed=next(r for r in receipts if r[3]=='FAILED')
+    assert failed[4]['http_status']==502 and 'blockers: remote media' in failed[4]['reason']
+    assert 'did not match' in failed[4]['reason']
+    assert any('SHOPIFY_SYNC_NOT_LISTED' in r.getMessage() and 'remote media' in r.getMessage() for r in caplog.records)
+    coded=jobs.publication_failure_reason({'message':'x','reason_code':'POOL_PRICE_MISMATCH','seller_reason':'y'})
+    assert coded=={'reason':'x','reason_code':'POOL_PRICE_MISMATCH'}
+    assert len(jobs.publication_failure_reason('z'*900)['reason'])==300
+
+
+@pytest.mark.asyncio
+async def test_automatic_sync_prepares_the_stock_picture_for_every_candidate(monkeypatch):
+    # 3 Dec 2026: Pikachu's stock picture failed at Sell (a Shopify error), and
+    # the background pass never retried it, so the card could never list.
+    # 4 Dec 2026: imported cards (no Sell) never got a stock picture at all;
+    # the maintenance actor prepares theirs.
+    actor,seller=uuid4(),uuid4()
+    sold=dict(id=uuid4(),owner_id=uuid4(),version=4,sell_actor=str(seller))
+    other=dict(id=uuid4(),owner_id=uuid4(),version=2,sell_actor=None)
+    conn=Connection([sold,other]);pool=Pool(conn);order=[]
+    @asynccontextmanager
+    async def user_connection(*args):yield conn
+    async def authorized(connection):return {}
+    async def picture(connection,**kwargs):order.append(('picture',kwargs));return {'state':'READY'}
+    async def publish(connection,**kwargs):order.append(('publish',kwargs['inventory_id']));return {'status':'PUBLISHED'}
+    async def prices(*args,**kwargs):return dict(candidate_count=0,synced_count=0,failed_count=0)
+    async def receipt(*args):return uuid4()
+    monkeypatch.setattr(jobs,'user_connection',user_connection);monkeypatch.setattr(jobs,'require_platform_admin',authorized)
+    monkeypatch.setattr(jobs,'ensure_stock_image',picture);monkeypatch.setattr(jobs,'publish_inventory_to_shopify',publish)
+    monkeypatch.setattr(jobs,'reconcile_shopify_product_prices',prices);monkeypatch.setattr(jobs,'receipt',receipt)
+    settings=SimpleNamespace(shopify_publish_enabled=True,shopify_seller_sync_enabled=True,catalogue_maintenance_actor_user_id=str(actor))
+    await jobs.shopify_pass(pool,settings)
+    assert order==[('picture',{'inventory_id':sold['id'],'owner_id':sold['owner_id'],'user_id':seller}),
+                   ('publish',sold['id']),
+                   ('picture',{'inventory_id':other['id'],'owner_id':other['owner_id'],'user_id':actor}),
+                   ('publish',other['id'])]
+    assert jobs._uuid_or('not-a-uuid',actor)==actor
+    assert jobs._uuid_or(None,actor)==actor
+
+
+@pytest.mark.asyncio
 async def test_daily_price_warm_stops_on_provider_failure_and_reuses_fx(monkeypatch):
     conn=Connection([{'key':'r:'+str(i).zfill(32)} for i in range(81)]);pool=Pool(conn)
     @asynccontextmanager
@@ -566,6 +625,7 @@ async def test_automatic_sync_records_item_needing_review_as_skip_not_incomplete
     assert item_receipt[3]=='COMPLETE'
     assert item_receipt[4]['result']=='NEEDS_REVIEW' and item_receipt[4]['http_status']==422
     assert item_receipt[4]['blockers']==(detail.get('missing') or detail.get('blockers'))
+    assert item_receipt[4]['reason'].startswith(detail['message'])
     heartbeat=next(r for r in receipts if r[4].get('heartbeat'))
     assert heartbeat[3]=='COMPLETE'
     assert heartbeat[4]['publication_needs_review']==1
@@ -577,4 +637,3 @@ def test_only_structured_publication_422_counts_as_needs_review():
     assert jobs.publication_review_blockers(HTTPException(409,{'missing':['x']})) is None
     assert jobs.publication_review_blockers(HTTPException(422,{'missing':[]})) is None
     assert jobs.publication_review_blockers(HTTPException(422,{'blockers':['a','b']}))==['a','b']
-    assert jobs.http_detail_message(HTTPException(409,{'message':'Inventory item changed'}))=='Inventory item changed'
