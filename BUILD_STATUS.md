@@ -1,4 +1,4 @@
-## 3 December 2026 — One sign-in per device, shared by every tab (plan 24-H part 1; branch `claude/stoic-mccarthy-5d2rqq`, PR open, not merged; no migration)
+## 3 December 2026 — One sign-in per device, shared by every tab (plan 24-H part 1; PR #1244, not merged; no migration)
 
 - **Owner decision (3 Dec):** stay signed in, so the app is quick and is not loading things again each time.
 - **Problem (code read):** the sign-in token's main copy was per tab (`sessionStorage`), with a 30-day device copy a new tab fell back to. Tabs never told each other about a renewed token or a sign-out, a stale tab spent an already-used refresh token before recovering, the token was renewed only after a request had failed with 401, and sign-out did not revoke anything at Supabase.
