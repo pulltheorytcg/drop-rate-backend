@@ -438,6 +438,9 @@ async def main():
         # again is retried; never one archived after its last Sell, and never a
         # copy whose old link belongs to a shared (pooled) listing.
         resold,stale,pooled=(uuid4() for _ in range(3))
+        # Inside a transaction rolled back below: the fixture role may not
+        # delete, and later checks count every inventory row.
+        scratch=db.transaction();await scratch.start()
         sold_at=lambda minutes:{'quick_sell':{'at':(datetime.now(timezone.utc)-timedelta(minutes=minutes)).isoformat(),'actor_user_id':str(actor)}}
         for item,record,key,synced in ((resold,sold_at(1),'catalogue:a',datetime.now(timezone.utc)-timedelta(days=3)),
                                        (stale,sold_at(60),'catalogue:b',datetime.now(timezone.utc)-timedelta(minutes=5)),
@@ -447,8 +450,8 @@ async def main():
         found={r['id']:r for r in await db.fetch(SHOPIFY_CANDIDATES)}
         assert resold in found and stale not in found and pooled not in found,found
         assert found[resold]['sell_actor']==str(actor)
-        await db.execute('delete from tcg.shopify_inventory_links where inventory_id = any($1::uuid[])',[resold,stale,pooled])
-        await db.execute('delete from tcg.inventory_items where id = any($1::uuid[])',[resold,stale,pooled])
+        await scratch.rollback()
+        assert not await db.fetchval('select count(*) from tcg.inventory_items where id = any($1::uuid[])',[resold,stale,pooled])
         await db.execute("update tcg.inventory_items set store_price_minor=1500,inventory_code='fixture' where id=$1",ids[4])
         link=await db.fetchval("update tcg.shopify_inventory_links set owner_id=$2,version=1,listing_key='single:fixture',synced_price_minor=1000 where inventory_id=$1 returning id",ids[4],owner)
         candidates=await db.fetchval('select tcg.shopify_price_sync_candidates(25)')
