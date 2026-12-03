@@ -2007,7 +2007,7 @@ async def _recognize_card(
             cardsight_task, cardsight_config.scan_wait_seconds))
         cardsight_suggestion, cardsight_marker = await build_cardsight_suggestion(
             cardsight_outcome, observation, combined[:25], owner_id=owner_id,
-            connection_factory=_db, config=cardsight_config)
+            connection_factory=_db, config=cardsight_config, run_id=run_id)
 
     async with _db() as connection:
         current_owner = await _owner(connection)

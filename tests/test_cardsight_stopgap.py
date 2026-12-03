@@ -641,11 +641,13 @@ async def test_reference_lookup_is_used_when_none_of_ours_match():
 
 @pytest.mark.asyncio
 async def test_failures_and_mapping_errors_mean_our_own_suggestions_only():
-    marker_keys = {"provider", "consulted", "suggestion_shown"}
-    for outcome in (cs.CardSightOutcome("FAILED", "TIMEOUT"), cs.CardSightOutcome("NO_CARD"),
-                    cs.CardSightOutcome("LOW_CONFIDENCE")):
+    marker_keys = {"provider", "consulted", "suggestion_shown", "drop_reason"}
+    for outcome, reason in ((cs.CardSightOutcome("FAILED", "TIMEOUT"), "FAILED"),
+                            (cs.CardSightOutcome("NO_CARD"), "NO_CARD"),
+                            (cs.CardSightOutcome("LOW_CONFIDENCE"), "LOW_CONFIDENCE")):
         suggestion, marker = await rcs.build_suggestion(outcome, OBS, [], owner_id="o", config=config())
         assert suggestion is None and set(marker) == marker_keys and marker["suggestion_shown"] is False
+        assert marker["drop_reason"] == reason
     skipped = await rcs.build_suggestion(cs.CardSightOutcome("SKIPPED", "BREAKER_OPEN"), OBS, [],
                                          owner_id="o", config=config())
     assert skipped[0] is None and skipped[1]["consulted"] is False
@@ -662,6 +664,7 @@ async def test_failures_and_mapping_errors_mean_our_own_suggestions_only():
         cs.CardSightOutcome("OK", card=card()), OBS, [], owner_id="o", connection_factory=connection,
         config=config(), lookup=broken_lookup)
     assert suggestion is None and marker["suggestion_shown"] is False
+    assert marker["drop_reason"] == "MAPPING_ERROR" and marker["candidates_drop_reason"] == "NO_NUMBER_MATCH"
 
 
 @pytest.mark.asyncio
