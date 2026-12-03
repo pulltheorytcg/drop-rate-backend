@@ -16,6 +16,7 @@ from .db import user_connection
 from .recognition_games import SYSTEM_BY_GAME, SOURCE_COVERAGE, collector_key
 from . import catalogue_r2_live, reference_library_r2
 from .reference_applicability import digital_reference_sql
+from .html_text import decode_entities
 
 router = APIRouter(prefix="/api/v1/reference-library", tags=["reference-library"])
 log = logging.getLogger(__name__)
@@ -101,6 +102,11 @@ _PINNED_M1S_ARTWORK_SQL = """
 
 async def save_reference_set(connection, record, cards):
     """Atomic upsert of one provider set. No deletes or canonical writes."""
+    # Backstop for every feed: names are plain text, never HTML (3 Dec 2026,
+    # fix 5: "Kid &amp; Killer", "Babidi&#039;s Spaceship"). Feeds decode
+    # first so receipts built from their names (Fusion rarity) still match.
+    record = dict(record, name=decode_entities(record['name']))
+    cards = [dict(card, name=decode_entities(card['name'])) for card in cards]
     async with connection.transaction():
         await connection.execute("""
             insert into tcg.reference_sets(provider,system_code,language,set_id,name,

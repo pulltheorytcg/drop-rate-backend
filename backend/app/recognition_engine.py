@@ -14,6 +14,7 @@ from .recognition_images import hash_similarity, reference_download_label, refer
 from .recognition_vision import RecognitionObservation
 from .recognition_games import SYSTEM_BY_GAME, collector_key, exact_allowed
 from .tcgdex_client import TcgDexApiError, TcgDexClient
+from .html_text import decode_entities
 
 
 WEIGHTS = {
@@ -40,7 +41,8 @@ PRINTING_WEIGHTS = {
 
 
 def _norm(value: object) -> str:
-    return " ".join(str(value or "").strip().casefold().split())
+    # "Kid &amp; Killer" must equal "Kid & Killer" (3 Dec 2026, fix 5).
+    return " ".join(decode_entities(str(value or "")).strip().casefold().split())
 
 
 def _compact(value: object) -> str:
@@ -75,7 +77,7 @@ def _name_core(value: object) -> str:
 
 def _name_aliases(value: object) -> list[str]:
     """Return base/full/parenthetical aliases so bilingual names compare safely."""
-    raw = " ".join(str(value or "").strip().split())
+    raw = " ".join(decode_entities(str(value or "")).strip().split())
     if not raw:
         return []
     aliases = [raw]
