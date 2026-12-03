@@ -811,10 +811,23 @@ async def recognition_candidate_image(
             """
             select coalesce(
                 nullif(rc.candidate_snapshot->>'reference_image_url',''),
-                nullif(rc.candidate_snapshot->>'image_url','')
+                nullif(rc.candidate_snapshot->>'image_url',''),
+                -- A catalogue card made from a seller-picked library printing
+                -- has no approved artwork yet: show that printing's library
+                -- reference picture (3 Dec 2026: Kid & Killer EB01-003_p2
+                -- answered 404 to every request). Display only; not media.
+                nullif(ref.image_url,'')
             )
             from tcg.recognition_candidates rc
             join tcg.recognition_runs rr on rr.id=rc.run_id
+            left join tcg.catalogue_product_profiles pr
+              on pr.catalogue_id=rc.catalogue_id
+             and pr.attributes->>'source'='HUMAN_SELECTED_REFERENCE'
+            left join tcg.reference_cards ref
+              on ref.provider=pr.attributes->>'provider'
+             and ref.system_code=pr.system_code
+             and ref.language=pr.attributes->>'provider_language'
+             and ref.provider_id=pr.attributes->>'provider_id'
             where rr.id=$1
               and rr.owner_id=$2
               and rc.id=$3

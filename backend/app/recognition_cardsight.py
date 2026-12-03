@@ -47,7 +47,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 from uuid import UUID
@@ -470,8 +470,32 @@ def _viable(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
             and (c.get("catalogue_id") or c.get("source_kind") == "PROVIDER")]
 
 
+# Games whose collector numbers carry a set code (OP10-046, EB01-003, ST01-001,
+# PRB01-001). A bare "046" alone is never a match there.
+_PREFIXED_NUMBER_GAMES = frozenset({"One Piece"})
+_SET_CODE_IN_TEXT = re.compile(r"(?<![A-Z0-9])(OP|EB|ST|PRB)\s*-?\s*(\d{1,2})(?![0-9])")
+
+
+def comparable_card(card: CardSightCard, observation: Any) -> CardSightCard:
+    """CardSight's card with OUR number spelling; never a looser match.
+
+    One Piece: a digits-only number ("046") becomes "OP10-046" only when
+    CardSight's own set/release text names exactly one set code ("OP10",
+    "OP-10", "[OP-10]"). Without a code it stays as it is (no match). Name,
+    language and parallel checks are unchanged.
+    """
+    number = card.number.strip()
+    if _game(observation) in _PREFIXED_NUMBER_GAMES and re.fullmatch(r"\d{1,3}", number):
+        codes = {(a, int(b)) for a, b in _SET_CODE_IN_TEXT.findall(f"{card.set_name} {card.release_name}".upper())}
+        if len(codes) == 1:
+            (prefix, set_number), = codes
+            number = f"{prefix}{set_number:02d}-{int(number):03d}"
+    return card if number == card.number else replace(card, number=number)
+
+
 def map_candidates_with_reason(card: CardSightCard, observation: Any, candidates: list[dict[str, Any]]
                                ) -> tuple[dict[str, Any] | None, str | None]:
+    card = comparable_card(card, observation)
     rows, reason = _match_rows(card, _language(card, observation), _viable(candidates))
     if reason:
         return None, reason
@@ -496,6 +520,7 @@ async def map_reference_with_reason(connection, card: CardSightCard, observation
                                     ) -> tuple[dict[str, Any] | None, str | None]:
     if lookup is None:
         from .reference_library import reference_candidates as lookup
+    card = comparable_card(card, observation)
     language = _language(card, observation)
     query = SimpleNamespace(game=getattr(observation, "game", ""), card_number=card.number,
                             name_guess=card.name, language=language or "Unknown",

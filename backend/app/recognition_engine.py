@@ -12,7 +12,7 @@ from .language import clean_language
 from .punk_records_client import PunkRecordsClient, PunkRecordsError
 from .recognition_images import hash_similarity, reference_download_label, reference_image_hashes
 from .recognition_vision import RecognitionObservation
-from .recognition_games import SYSTEM_BY_GAME, collector_key, exact_allowed
+from .recognition_games import SYSTEM_BY_GAME, collector_key, exact_allowed, partial_number_credit
 from .tcgdex_client import TcgDexApiError, TcgDexClient
 from .html_text import decode_entities
 
@@ -642,7 +642,9 @@ def _provider_identity_fingerprint(
             # "064/094" read for a printed "064/84": the number itself agrees.
             number_score = SET_TOTAL_NUMBER_CREDIT
         else:
-            number_score = 0.0
+            # "FB05-0" (digits lost) still names the set: a same-prefix
+            # printing keeps part credit, another set's printing gets none.
+            number_score = partial_number_credit(observation.card_number, item.get("base_card_id")) or 0.0
         add(
             "card_number",
             number_score,
@@ -982,6 +984,12 @@ def score_candidate(
                 SET_TOTAL_NUMBER_CREDIT,
                 observation.card_number_confidence,
             )
+        elif (partial_credit := partial_number_credit(observation.card_number, candidate.get("card_number"))) is not None:
+            # A partial read ("FB05-0") with the same set prefix: a choice for
+            # review, never a resolved number (not an exact-match source).
+            number_source = "partial_number"
+            number_confidence = min(observation.card_number_confidence, 0.50)
+            add_identity("card_number", partial_credit, observation.card_number_confidence)
         else:
             add_identity("card_number", 0.0, observation.card_number_confidence)
             hard_rejections.append("collector number mismatch")
@@ -1009,7 +1017,9 @@ def score_candidate(
             add_identity("card_number", 0.0, strongest_provider_identity)
 
     signals["card_number"] = {
-        "match": 1.0 if number_match else 0.0,
+        "match": 1.0 if number_match else (
+            partial_number_credit(observation.card_number, candidate.get("card_number")) or 0.0
+            if number_source == "partial_number" else 0.0),
         "confidence": round(number_confidence, 5),
         "observed": observation.card_number,
         "candidate": candidate.get("card_number"),
@@ -1992,6 +2002,10 @@ def _provider_only_candidates(
         number_match = bool(
             observed_number and base_card_id and observed_number == base_card_id
         )
+        partial_credit = (
+            None if number_match
+            else partial_number_credit(observation.card_number, item.get("base_card_id"))
+        )
         language_match = bool(
             observed_language and item_language and observed_language == item_language
         )
@@ -2032,15 +2046,16 @@ def _provider_only_candidates(
                         "source": "provider",
                     },
                     "card_number": {
-                        "match": 1.0 if number_match else 0.0,
+                        "match": 1.0 if number_match else (partial_credit or 0.0),
                         "confidence": observation.card_number_confidence,
                         "observed": observation.card_number,
                         "candidate": item.get("base_card_id"),
-                        "source": "provider",
+                        "source": "partial_number" if partial_credit is not None else "provider",
                         "ocr_conflict": bool(
                             observed_number
                             and base_card_id
                             and observed_number != base_card_id
+                            and partial_credit is None
                         ),
                     },
                     "language": {

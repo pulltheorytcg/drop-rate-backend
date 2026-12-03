@@ -62,26 +62,93 @@ def card_numbers_agree(label: str, candidate: str) -> bool:
     return False
 
 
-def slab_candidate_supported(row: Mapping[str, Any], *, card_name: str, card_number: str, set_name: str) -> bool:
-    """Filter *suggestions*, not verification. Never accept a bare shared number.
+# Words a grading label adds around the set (game, language, filler). They are
+# not set evidence, so a label such as "POKEMON SV5a JP" is compared as "SV5a".
+_LABEL_NOISE = re.compile(
+    r"\b(?:POK[EÉ]MON|PKMN|P\s*\.?\s*M\s*\.?|ONE\s+PIECE|DRAGON\s+BALL(?:\s+SUPER)?|DBS|FUSION\s+WORLD|"
+    r"MAGIC(?:\s+THE\s+GATHERING)?|MTG|YU\s*-?\s*GI\s*-?\s*OH!?|LORCANA|DISNEY|CARD\s+GAME|TCG|"
+    r"JAPANESE|JPN|JP|ENGLISH|ENG|EN|KOREAN|KOR|KR|CHINESE|CHN|CN|"
+    r"SIMPLIFIED|TRADITIONAL|FRENCH|GERMAN|ITALIAN|SPANISH)\b")
+# A printed set code: letters then digits, hyphen optional (OP-01 = OP01,
+# SV5a, FB05, SWSH12, M2a, EB-01). Bare numbers and plain words are not codes.
+_SET_CODE = re.compile(r"(?<![A-Z0-9])([A-Z]{1,6})-?(\d{1,3}[A-Z]?)(?![A-Z0-9])")
+_BRACKETED = re.compile(r"[\[【(（]([^\]】)）]{2,40})[\]】)）]")
 
-    Cross-script names without a verified alias do not corroborate each other.
-    An exact set name/code can corroborate an otherwise untranslated name;
-    a contradictory same-script name still rejects the suggestion.
+
+def _upper(value: object) -> str:
+    return unicodedata.normalize("NFKC", str(value or "")).upper()
+
+
+def slab_label_set_codes(set_label: str) -> set[str]:
+    """Set codes printed in a slab label's set line, hyphens ignored."""
+    text = _LABEL_NOISE.sub(" ", _upper(set_label))
+    return {a + b for a, b in _SET_CODE.findall(text)}
+
+
+def slab_label_set_words(set_label: str) -> str:
+    """The label's set wording without game/language words or punctuation."""
+    text = _LABEL_NOISE.sub(" ", _upper(set_label))
+    return " ".join(re.findall(r"[^\W_]+", text))
+
+
+def candidate_set_codes(row: Mapping[str, Any]) -> set[str]:
+    """Codes a library row can show: a code-shaped set id or bracketed codes in the set name."""
+    codes = set()
+    set_id = _upper(row.get("set_id")).strip()
+    if set_id and not re.search(r"\s", set_id) and _SET_CODE.fullmatch(set_id):
+        codes.add(set_id.replace("-", ""))
+    for inner in _BRACKETED.findall(_upper(row.get("set_name"))):
+        codes.update(a + b for a, b in _SET_CODE.findall(inner))
+    return codes
+
+
+def slab_candidate_rank(row: Mapping[str, Any], *, card_name: str, card_number: str, set_name: str) -> int | None:
+    """Suggestion rank (higher first) or None when the label does not support the row.
+
+    Never accepts a bare shared number. Returns:
+      3  number + name + set agree
+      2  number + set agree (name absent or in another script)
+      1  number + exact same-script name; the label's set wording differs
+    A same-script name that differs, or a printed set code that contradicts the
+    row's own code, rejects. Cross-script names need a set match.
     """
     if row.get("product_type") != "CARD" or not card_numbers_agree(card_number, row.get("card_number", "")):
-        return False
+        return None
     name_key, candidate_name = evidence_key(card_name), evidence_key(row.get("name"))
     name_match = bool(name_key and candidate_name and name_key == candidate_name)
     def latin_only(value):
         letters = [c for c in value if c.isalpha()]
         return bool(letters) and all("LATIN" in unicodedata.name(c, "") for c in letters)
     if name_key and candidate_name and latin_only(name_key) == latin_only(candidate_name) and not name_match:
-        return False
+        return None
     set_key = evidence_key(set_name)
-    set_match = bool(set_key and set_key in {evidence_key(row.get("set_name")), evidence_key(row.get("set_id"))})
-    if set_key and not set_match:
+    row_set_keys = {evidence_key(row.get("set_name")), evidence_key(row.get("set_id"))} - {""}
+    label_codes, row_codes = slab_label_set_codes(set_name), candidate_set_codes(row)
+    words = slab_label_set_words(set_name)
+    padded_row_name = " " + slab_label_set_words(row.get("set_name")) + " "
+    set_match = bool(set_key and (
+        set_key in row_set_keys
+        or label_codes & row_codes
+        or (len(evidence_key(words)) >= 6 and " " + words + " " in padded_row_name)))
+    if label_codes and row_codes and not label_codes & row_codes and not set_match:
+        # The label prints a different set code: evidence against, not unresolved.
+        return None
+    if set_match:
+        return 3 if name_match else 2
+    if set_key and not name_match:
         # Names may be abbreviated/translated on a slab. They are unresolved,
         # not evidence that the first result from another set is a match.
-        return False
-    return name_match or set_match
+        return None
+    return 1 if name_match else None
+
+
+def slab_candidate_supported(row: Mapping[str, Any], *, card_name: str, card_number: str, set_name: str) -> bool:
+    """Filter *suggestions*, not verification. Never accept a bare shared number.
+
+    Cross-script names without a verified alias do not corroborate each other.
+    A set name/code can corroborate an otherwise untranslated name; an exact
+    same-script name with the number is shown even when the label's set wording
+    differs (ranked after set-corroborated rows); a contradictory same-script
+    name still rejects the suggestion. See slab_candidate_rank.
+    """
+    return slab_candidate_rank(row, card_name=card_name, card_number=card_number, set_name=set_name) is not None

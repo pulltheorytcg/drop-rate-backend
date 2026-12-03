@@ -381,7 +381,7 @@ window.DropRateScanner = (() => {
       this.facing = "environment";
       this.controllers = new Set();
       this.images = new Map();
-      this.failedImages = new Map();
+      this.failedImages = new Map(); this.missingImages = new Set(); // 404: never asked again this session
       this.objectUrls = new Set();
       this.build();
       this.setMode(this.mode);
@@ -1262,6 +1262,7 @@ window.DropRateScanner = (() => {
       // A picture that just failed is not asked for again on every redraw
       // (3 Dec 2026: 13 missing pictures were requested ~39 times each in
       // 3.5 minutes, each request holding a database connection).
+      if (this.missingImages.has(key)) { scannedFallback("No reference picture"); return; }
       const failedAt = this.failedImages.get(key);
       if (failedAt && Date.now() - failedAt < IMAGE_RETRY_AFTER_MS) { scannedFallback("Image could not load · reopen to retry"); return; }
       if (!this.images.has(key)) {
@@ -1276,6 +1277,7 @@ window.DropRateScanner = (() => {
               if (!this.active(epoch)) return null;
               const response = await fetch(local, {headers: {Authorization: "Bearer " + this.options.session()?.access_token},
                 cache: "no-store", signal: controller.signal});
+              if (response.status === 404) this.missingImages.add(key);
               if (!response.ok || !/^image\/(jpeg|png|webp)$/i.test(response.headers.get("content-type")?.split(";")[0] || "")) return null;
               blob = await response.blob();
               if (blob.size > 8 * 1024 * 1024) return null;
@@ -1920,7 +1922,9 @@ window.DropRateScanner = (() => {
       this.searchRevision += 1; this.searchController?.abort(); clearTimeout(this.searchTimer);
       const edit = this.edit;
       edit.detailScroll = this.details.querySelector('.dr-scan-details-content')?.scrollTop ?? edit.detailScroll ?? 0;
-      edit.searchState ||= {query: "", system: "", language: "", sort: "newest", rows: [], cache: new Map()};
+      // A slab with no label suggestion opens Search pre-filled with the label's number/name.
+      const seed = graded(edit.item) && !edit.item.candidates?.length ? String(edit.item.searchSeed || "").replace(/^#\s*/, "").slice(0, 160) : "";
+      edit.searchState ||= {query: seed, system: "", language: "", sort: "newest", rows: [], cache: new Map()};
       const state = edit.searchState;
       this.details.replaceChildren(); this.details.classList.add("is-search");
       const header = node("header", "dr-scan-details-header");
