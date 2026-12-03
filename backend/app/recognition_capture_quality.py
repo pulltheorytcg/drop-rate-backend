@@ -63,12 +63,18 @@ class CaptureQuality(BaseModel):
     refusals: CaptureQualityRefusals = Field(default_factory=CaptureQualityRefusals)
     straightened: bool = False
     used_anyway: bool = False
+    # The camera frame the photo was cut from (3 Dec 2026: a 404 px capture).
+    camera_width: int | None = Field(default=None, ge=1, le=10000)
+    camera_height: int | None = Field(default=None, ge=1, le=10000)
 
     def stored(self) -> dict[str, Any]:
         """Compact form for the scan row: unset numbers and zero counts dropped."""
         data = self.model_dump(mode="json")
         data["final"] = {key: value for key, value in data["final"].items() if value is not None}
         data["refusals"] = {key: value for key, value in data["refusals"].items() if value}
+        for key in ("camera_width", "camera_height"):
+            if data.get(key) is None:
+                data.pop(key, None)
         return data
 
 

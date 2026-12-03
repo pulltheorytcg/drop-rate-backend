@@ -188,3 +188,21 @@ def test_photo_checks_and_straightening_in_node():
                                capture_output=True, text=True, timeout=120)
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "photo quality checks passed" in completed.stdout
+
+
+def test_camera_frame_size_is_kept_and_bounded():
+    from app.recognition_capture_quality import CaptureQuality
+    stored = CaptureQuality.model_validate({"checks_version": "pq1", "camera_width": 3840,
+                                            "camera_height": 2160}).stored()
+    assert (stored["camera_width"], stored["camera_height"]) == (3840, 2160)
+    assert "camera_width" not in CaptureQuality.model_validate({"checks_version": "pq1"}).stored()
+    import pydantic
+    for bad in (0, 10001, "wide"):
+        with pytest.raises(pydantic.ValidationError):
+            CaptureQuality.model_validate({"checks_version": "pq1", "camera_width": bad})
+
+
+def test_scanner_asks_for_4k_and_records_the_camera_frame():
+    js = (Path(__file__).resolve().parents[1] / "backend" / "app" / "static" / "scanner-flow.js").read_text(encoding="utf-8")
+    assert "width: {ideal: 3840}, height: {ideal: 2160}" in js
+    assert "record.camera_width = camera.width; record.camera_height = camera.height;" in js
