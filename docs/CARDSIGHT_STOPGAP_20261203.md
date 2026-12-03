@@ -276,7 +276,7 @@ To confirm on the live account (use the health and test-identify routes):
 - Live provider suggestions (not from storage) keep their collector number only in
   `signals`, not in the snapshot, so CardSight is never mapped onto them (`NO_NUMBER_MATCH`
   on that step); it is mapped onto catalogue rows and the reference library instead.
-- Names with web codes ("Kid &amp; Killer") fail the name check (`NAME_MISMATCH`): fix 5.
+- Names with web codes ("Kid &amp; Killer") used to fail the name check (`NAME_MISMATCH`); fix 5 decodes names before comparing (`html_text.decode_entities`), so they now match.
 - Kept scan photos of CardSight-accepted scans stay under the normal retention; they are
   never benchmark candidates (the label is excluded).
 
