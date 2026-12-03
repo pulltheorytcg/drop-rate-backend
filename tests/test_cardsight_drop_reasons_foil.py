@@ -177,13 +177,23 @@ async def test_reference_step_reasons_and_not_covered():
                                            lookup=empty, run_id="run-1")
     assert marker["drop_reason"] == "NOT_COVERED" and marker["candidates_drop_reason"] == "NO_NUMBER_MATCH"
 
-    async def damaged(conn, query):   # the "&amp;" catalogue damage seen on 3 Dec
-        return [{"provider": "Punk Records", "provider_id": "EB01-003", "system_code": "ONE_PIECE_CARD_GAME",
-                 "name": "Kid &amp; Killer", "base_card_id": "EB01-003", "language": "English",
-                 "set_name": "Memorial Collection", "finish": None}]
+    def reference(name):
+        async def lookup(conn, query):
+            return [{"provider": "Punk Records", "provider_id": "EB01-003", "system_code": "ONE_PIECE_CARD_GAME",
+                     "name": name, "base_card_id": "EB01-003", "language": "English",
+                     "set_name": "Memorial Collection", "finish": None}]
+        return lookup
+
+    # The "&amp;" catalogue damage seen on 3 Dec no longer blocks the match:
+    # names are decoded before comparing (fix 5, html_text.decode_entities).
     _, marker = await rcs.build_suggestion(cs.CardSightOutcome("OK", card=answer), ONE_PIECE, [],
                                            owner_id="o", connection_factory=connection, config=config(),
-                                           lookup=damaged, run_id="run-1")
+                                           lookup=reference("Kid &amp; Killer"), run_id="run-1")
+    assert marker["suggestion_shown"] is True and "drop_reason" not in marker
+    # A genuinely different name is still refused.
+    _, marker = await rcs.build_suggestion(cs.CardSightOutcome("OK", card=answer), ONE_PIECE, [],
+                                           owner_id="o", connection_factory=connection, config=config(),
+                                           lookup=reference("Chaka &amp; Pell"), run_id="run-1")
     assert marker["drop_reason"] == "NAME_MISMATCH" and marker["suggestion_shown"] is False
 
 
