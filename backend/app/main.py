@@ -9,10 +9,11 @@ from uuid import UUID, uuid4
 
 import asyncpg
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import router
+from .asset_versions import VersionedHTMLResponse as HTMLResponse  # /assets links get content fingerprints
 from .db import DATABASE_WRITE_READY_SQL, DatabaseBusy, create_pool
 from .request_deadlines import REQUEST_TOO_SLOW, request_deadline_seconds
 from .job_database import JobDatabase

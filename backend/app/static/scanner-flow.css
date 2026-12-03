@@ -49,6 +49,11 @@
   position: absolute; z-index: 2; left: 8%; right: 8%; bottom: calc(env(safe-area-inset-bottom, 0px) + 240px);
   text-align: center; font-size: 12px; line-height: 1.35; text-shadow: 0 1px 4px var(--scan-navy); color: #fff;
 }
+.dr-scanner .dr-scan-use-anyway {
+  position: absolute; z-index: 3; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom, 0px) + 282px);
+  min-height: 40px; padding: 8px 18px; background: #071b3fe6; border: 1px solid var(--scan-cyan); border-radius: 20px; color: #fff; font-size: 13px;
+}
+.dr-scanner .dr-scan-use-anyway[hidden] { display: none; }
 .dr-scanner .dr-scan-camera-resume {
   position: absolute; z-index: 3; top: 42%; left: 50%; transform: translate(-50%, -50%);
   background: #071b3fe6; border: 1px solid var(--scan-cyan); border-radius: 25px; padding: 14px 22px;

@@ -14,7 +14,7 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .access_control import require_platform_admin_request
 from .cardtrader_client import CardTraderApiError, CardTraderClient
@@ -102,6 +102,7 @@ from .recognition_vision import (
 )
 from .settings import get_settings
 from .recognition_scan_photos import schedule_keep as schedule_scan_photo_keep
+from .recognition_capture_quality import CaptureQuality, schedule_record as schedule_capture_quality
 from .cardsight import CardSightConfig
 from .recognition_cardsight import (
     SUGGESTIONS as CARDSIGHT_SUGGESTIONS,
@@ -188,6 +189,19 @@ class RecognitionRequest(BaseModel):
     image_data_url: str = Field(min_length=100, max_length=12_000_000)
     inventory_id: UUID | None = None
     force_refresh: bool = False
+    # On-phone photo checks (recognition_capture_quality.py). Telemetry only:
+    # not part of the idempotency key, and a malformed record is dropped
+    # rather than refusing the scan.
+    capture_quality: CaptureQuality | None = None
+
+    @field_validator("capture_quality", mode="wrap")
+    @classmethod
+    def _drop_invalid_capture_quality(cls, value: Any, handler: Any) -> CaptureQuality | None:
+        try:
+            return handler(value)
+        except ValidationError:
+            logger.warning("CAPTURE_QUALITY_DROPPED code=INVALID")
+            return None
 
 
 class RecognitionQuickMatchRequest(BaseModel):
@@ -1415,6 +1429,7 @@ async def recognize_card(
             headers={"Retry-After": "2"},
         ) from exc
     schedule_scan_photo_keep(background_tasks, request, user, kept, result)
+    schedule_capture_quality(background_tasks, request, user, kept, payload.capture_quality)
     return result
 
 
