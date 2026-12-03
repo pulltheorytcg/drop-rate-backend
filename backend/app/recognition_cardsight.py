@@ -329,7 +329,34 @@ def _matches(card: CardSightCard, language: str, rows: list[dict[str, Any]]) -> 
         if language and row_language and row_language not in {language, "Unknown"}:
             continue
         out.append(row)
-    return out
+    return _narrow(card, out)
+
+
+def _plain(value: Any) -> str:
+    return " ".join(str(value or "").casefold().replace("’", "'").split())
+
+
+def _narrow(card: CardSightCard, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """When several printings pass, keep the ones CardSight names more exactly.
+
+    A fuzzy name pass lets "Charizard" (Legendary Treasures 19/113) through for
+    CardSight's "Charizard V" #19 (Darkness Ablaze 19/189); two survivors made
+    the mapping give up. Prefer an exact name, then CardSight's release or set
+    name. Each step only narrows when it keeps at least one row, so it can never
+    turn an ambiguous answer into a guess: if more than one printing remains,
+    ``_one_printing`` still refuses.
+    """
+    if len(rows) <= 1:
+        return rows
+    exact = [row for row in rows if _plain(_fields(row)["name"]) == _plain(card.name)]
+    if exact:
+        rows = exact
+    if len(rows) > 1:
+        wanted = {_plain(card.release_name), _plain(card.set_name)} - {""}
+        same_set = [row for row in rows if _plain(row.get("set_name")) in wanted]
+        if same_set:
+            rows = same_set
+    return rows
 
 
 def _one_printing(card: CardSightCard, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -367,7 +394,9 @@ async def map_to_reference(connection, card: CardSightCard, observation: Any,
     language = _language(card, observation)
     query = SimpleNamespace(game=getattr(observation, "game", ""), card_number=card.number,
                             name_guess=card.name, language=language or "Unknown",
-                            set_name_guess=card.set_name or card.release_name)
+                            # CardSight's set_name can be a sub-list such as
+                            # "Checklist"; its release_name is the expansion.
+                            set_name_guess=card.release_name or card.set_name)
     rows = await lookup(connection, query)
     from .reference_applicability import is_digital_pocket
     rows = [dict(row) for row in rows if not is_digital_pocket(
