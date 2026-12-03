@@ -536,3 +536,45 @@ async def test_reference_run_status_follows_genuine_failures_only(monkeypatch,br
     monkeypatch.setattr(jobs,'refresh_pokemon_catalogue_prices',pokemon)
     await jobs.warm_prices(pool,uuid4(),80)
     assert receipts[-1][3]==expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('detail', [
+    {'message':'Inventory is not eligible for Shopify publication','missing':['store price']},
+    {'message':'Shopify product is not launch-complete. No remote product was created or published.',
+     'blockers':['exact storefront-allowed canonical front image'],'product_plan':{}},
+])
+async def test_automatic_sync_records_item_needing_review_as_skip_not_incomplete_run(monkeypatch, detail):
+    # 3 Dec 2026: four approved items with no approved picture (and one comic
+    # with no comic shipping profile) turned every 6-hourly retry INCOMPLETE.
+    actor=uuid4();item=dict(id=uuid4(),owner_id=uuid4(),version=2)
+    conn=Connection([item]);pool=Pool(conn);receipts=[]
+    @asynccontextmanager
+    async def user_connection(*args):yield conn
+    async def authorized(connection):return {}
+    async def publish(connection,**kwargs):raise HTTPException(422,detail)
+    async def prices(*args,**kwargs):return dict(candidate_count=0,synced_count=0,failed_count=0)
+    async def audit(*args,**kwargs):return {}
+    async def receipt(*args):receipts.append(args);return uuid4()
+    monkeypatch.setattr(jobs,'user_connection',user_connection);monkeypatch.setattr(jobs,'require_platform_admin',authorized)
+    monkeypatch.setattr(jobs,'publish_inventory_to_shopify',publish);monkeypatch.setattr(jobs,'reconcile_shopify_product_prices',prices)
+    monkeypatch.setattr(jobs,'audit_published_graded_media',audit)
+    monkeypatch.setattr(jobs,'receipt',receipt)
+    settings=SimpleNamespace(shopify_publish_enabled=True,shopify_seller_sync_enabled=True,catalogue_maintenance_actor_user_id=str(actor))
+    await jobs.shopify_pass(pool,settings)
+    item_receipt=next(r for r in receipts if r[4].get('inventory_id')==str(item['id']) and r[3]!='RUNNING')
+    assert item_receipt[3]=='COMPLETE'
+    assert item_receipt[4]['result']=='NEEDS_REVIEW' and item_receipt[4]['http_status']==422
+    assert item_receipt[4]['blockers']==(detail.get('missing') or detail.get('blockers'))
+    heartbeat=next(r for r in receipts if r[4].get('heartbeat'))
+    assert heartbeat[3]=='COMPLETE'
+    assert heartbeat[4]['publication_needs_review']==1
+    assert heartbeat[4]['publication_incomplete']==0 and heartbeat[4]['publication_failures']==0
+
+
+def test_only_structured_publication_422_counts_as_needs_review():
+    assert jobs.publication_review_blockers(HTTPException(422,'Media review required')) is None
+    assert jobs.publication_review_blockers(HTTPException(409,{'missing':['x']})) is None
+    assert jobs.publication_review_blockers(HTTPException(422,{'missing':[]})) is None
+    assert jobs.publication_review_blockers(HTTPException(422,{'blockers':['a','b']}))==['a','b']
+    assert jobs.http_detail_message(HTTPException(409,{'message':'Inventory item changed'}))=='Inventory item changed'

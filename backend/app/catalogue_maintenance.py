@@ -768,6 +768,25 @@ async def daily_pass(pool,settings):
         finally:await lock.execute('select pg_advisory_unlock($1)',847220092)
 
 
+def publication_review_blockers(exc):
+    """Blockers when a publish 422 means 'this item needs a person', else None.
+
+    publish_inventory_to_shopify raises 422 with a dict detail listing
+    ``missing`` (eligibility) or ``blockers`` (launch completeness) before it
+    touches Shopify. Those are not retryable; any other 422 still is.
+    """
+    if getattr(exc,'status_code',None)!=422 or not isinstance(exc.detail,dict):return None
+    blockers=exc.detail.get('missing') or exc.detail.get('blockers')
+    if not isinstance(blockers,list) or not blockers:return None
+    return [str(blocker)[:200] for blocker in blockers[:20]]
+
+
+def http_detail_message(exc):
+    detail=exc.detail
+    if isinstance(detail,dict):detail=detail.get('message')
+    return str(detail)[:200] if detail else None
+
+
 async def shopify_pass(pool,settings):
     if not settings.shopify_publish_enabled or not settings.shopify_seller_sync_enabled:
         log.warning('Automatic Shopify sync paused: publication or seller sync is disabled');return
@@ -781,6 +800,7 @@ async def shopify_pass(pool,settings):
                 previous=await connection.fetchval("select max(started_at) from tcg.catalogue_job_runs where job='SHOPIFY_SYNC'")
             publication_failures=0
             publication_incomplete=0
+            publication_needs_review=0
             for item in candidates:
                 report={'inventory_id':str(item['id']),'version':item['version']}
                 run=await receipt(pool,actor,'SHOPIFY_SYNC','RUNNING',report)
@@ -795,8 +815,19 @@ async def shopify_pass(pool,settings):
                     report.update(result='PERMISSION_REQUIRED',reason='MISSING_WRITE_FILES_SCOPE',required_scope='write_files')
                     status='INCOMPLETE'
                 except HTTPException as exc:
-                    report.update(result='REVIEW_OR_RETRY_REQUIRED',http_status=exc.status_code)
-                    status='FAILED' if exc.status_code>=500 or exc.status_code==429 else 'INCOMPLETE'
+                    blockers=publication_review_blockers(exc)
+                    if blockers is not None:
+                        # The item is not eligible yet (no approved picture,
+                        # no shipping profile, ...). Nothing can be retried
+                        # until a person fixes it, so this is a recorded skip,
+                        # not an incomplete run. The candidate query re-checks
+                        # it after six hours, so a fix is picked up later.
+                        report.update(result='NEEDS_REVIEW',http_status=exc.status_code,blockers=blockers)
+                        status='COMPLETE';publication_needs_review+=1
+                    else:
+                        report.update(result='REVIEW_OR_RETRY_REQUIRED',http_status=exc.status_code,
+                                      detail=http_detail_message(exc))
+                        status='FAILED' if exc.status_code>=500 or exc.status_code==429 else 'INCOMPLETE'
                 except Exception as exc:
                     report.update(result='RETRY_REQUIRED',reason=type(exc).__name__);status='FAILED'
                 publication_failures += status == 'FAILED'
@@ -825,9 +856,11 @@ async def shopify_pass(pool,settings):
                 status='INCOMPLETE' if publication_failures or publication_incomplete or graded_audit_failed or prices.get('failed_count') or prices.get('retry_required_count') else 'COMPLETE'
                 await receipt(pool,actor,'SHOPIFY_SYNC',status,{'publication_candidates':len(candidates),
                     'publication_failures':publication_failures,'publication_incomplete':publication_incomplete,
+                    'publication_needs_review':publication_needs_review,
                     'price_candidates':prices['candidate_count'],'prices_synced':prices['synced_count'],
                     'price_failures':prices.get('failed_count',0),'graded_media_audit':graded_audit,'heartbeat':True})
-                log.warning('Automatic Shopify sync candidates=%s prices=%s status=%s',len(candidates),prices['synced_count'],status)
+                log.warning('Automatic Shopify sync candidates=%s needs_review=%s prices=%s status=%s',
+                            len(candidates),publication_needs_review,prices['synced_count'],status)
         finally:await lock.execute('select pg_advisory_unlock($1)',847220093)
 
 
