@@ -802,7 +802,11 @@ async function matched(scanner, quantity = 1) {
     f.scanner.showReview();await f.scanner.saveAll();
     const saved=f.calls.find(call=>call.headers?.['Idempotency-Key']);
     assert.deepEqual(JSON.parse(saved.body),{selected_catalogue_id:'card-1',grading_company:'TAG',grade:'Pristine 10',certificate_number:'A1234567',language:'English'});
-    assert.equal(f.calls.some(call=>call.url.endsWith('/feedback')),false);
+    // Package 24-B: a graded card read by the card scanner records its answer like a raw card.
+    const answers=f.calls.filter(call=>call.url.endsWith('/feedback'));
+    assert.equal(answers.length,1);assert.equal(answers[0].url,'/api/v1/recognition/runs/run-1/feedback');
+    assert.deepEqual(JSON.parse(answers[0].body),{outcome:'CONFIRMED_TOP',selected_catalogue_id:'card-1',notes:'chosen from scan suggestions'});
+    assert.ok(f.calls.indexOf(answers[0])<f.calls.indexOf(saved),'The answer is recorded before the slab is added');
     assert.equal(saved.url,role==='seller'?'/api/v1/owner/graded-certificate-intake':'/api/v1/inventory/graded-intake');
     f.finish();checks+=1;
   }
@@ -867,8 +871,16 @@ async function matched(scanner, quantity = 1) {
     assert.ok(f.calls.some(call=>call.url.includes('offset=1')));
     f.scanner.details.querySelector('.dr-scan-search-result').click();await tick();
     assert.equal(f.scanner.edit.selected.reference_selection.provider_id,'OP16-041_p1');
-    assert.equal(f.calls.some(call=>call.method==='POST'&&!call.url.endsWith('/resolve')),false,'Choosing a result does not yet write');
+    // Package 24-B: choosing a result saves that choice at once (the library
+    // printing is linked, then the answer is recorded). Nothing is added yet.
+    await item.pickChain;
+    const writes=f.calls.filter(call=>call.method==='POST'&&!call.url.endsWith('/resolve')).map(call=>call.url);
+    assert.deepEqual(writes,['/api/v1/recognition/runs/run-1/references/select','/api/v1/recognition/runs/run-1/feedback']);
+    assert.deepEqual(JSON.parse(f.calls.find(call=>call.url.endsWith('/feedback')).body),
+      {outcome:'CORRECTED_BY_SEARCH',selected_catalogue_id:'buggy',notes:'chosen from search'});
+    assert.equal(f.calls.some(call=>call.headers?.['Idempotency-Key']),false,'Choosing never adds to the collection');
     await f.scanner.confirmDetails();assert.equal(item.selected.catalogue_id,'buggy');
+    assert.equal(f.calls.filter(call=>call.url.endsWith('/feedback')).length,1,'Add does not send the saved choice again');
     assert.ok(f.calls.some(call=>call.url.endsWith('/references/select')));
     f.finish();checks+=1;
   }

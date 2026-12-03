@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Annotated, Any
@@ -14,6 +15,7 @@ from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .ownership import current_owner as _owner
 from .recognition_images import RecognitionImageError, decode_image_data_url
+from .recognition_picks import record_slab_run_safely
 from .settings import Settings, get_settings
 from .slab_evidence import grade_value, card_numbers_agree, evidence_key
 
@@ -672,13 +674,17 @@ async def scan_graded_slab(
     settings: Settings | None = None,
     vision_client: httpx.AsyncClient | None = None,
     provider_client: httpx.AsyncClient | None = None,
+    timings_ms: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     effective_settings = settings or get_settings()
+    vision_started = time.perf_counter()
     observation = await observe_graded_slab(
         image_data_url,
         settings=effective_settings,
         client=vision_client,
     )
+    if timings_ms is not None:
+        timings_ms["vision"] = (time.perf_counter() - vision_started) * 1000
 
     provider_result: GradingCertificateResult | None = None
     provider_error: str | None = None
@@ -835,8 +841,10 @@ async def grading_slab_scan(
     user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> dict[str, Any]:
     await _require_active_owner(request, user)
+    timings_ms: dict[str, float] = {}
+    started = time.perf_counter()
     try:
-        result = await scan_graded_slab(payload.image_data_url)
+        result = await scan_graded_slab(payload.image_data_url, timings_ms=timings_ms)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except CertificateProviderConfigurationError as exc:
@@ -858,6 +866,14 @@ async def grading_slab_scan(
         result.get("conflicts"),
         user.user_id,
     )
+    # The slab reading gets its own scan row so the seller's answer can be
+    # recorded and slab accuracy measured (recognition_picks.py). The photo is
+    # still not stored; a failure here never fails the reading.
+    timings_ms["pipeline_before_persist"] = (time.perf_counter() - started) * 1000
+    result["recognition_run_id"] = await record_slab_run_safely(
+        request.app.state.db_pool, user.user_id, str(request.state.request_id),
+        image_data_url=payload.image_data_url, result=result,
+        model=get_settings().recognition_model, timings_ms=timings_ms)
     return result
 
 

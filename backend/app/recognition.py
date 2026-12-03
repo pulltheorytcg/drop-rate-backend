@@ -229,6 +229,14 @@ class RecognitionFeedbackRequest(BaseModel):
     notes: str = Field(default="", max_length=2000)
 
 
+def same_answer(previous: Any, outcome: str, selected_catalogue_id: UUID | None) -> bool:
+    """Whether the scan's current answer already is this outcome and card."""
+    if previous is None:
+        return False
+    return (previous["outcome"] == outcome
+            and previous["selected_catalogue_id"] == selected_catalogue_id)
+
+
 class RecognitionReferenceSelectionRequest(BaseModel):
     provider: str = Field(min_length=1, max_length=80)
     system_code: str = Field(min_length=1, max_length=80)
@@ -893,7 +901,8 @@ async def record_recognition_feedback(
         async with connection.transaction():
             run = await connection.fetchrow(
                 """
-                select id,owner_id,status,top_catalogue_id,provider_evidence
+                select id,owner_id,status,top_catalogue_id,provider_evidence,
+                       ai_observation->>'object_type' as object_type
                 from tcg.recognition_runs
                 where id=$1 and owner_id=$2
                 for update
@@ -986,6 +995,28 @@ async def record_recognition_feedback(
                 run_id,
                 owner["id"],
             )
+            # The same answer sent twice (a retry, a second tab, the pick and
+            # then "Add to collection") is one row. The run row is locked
+            # above, so two requests cannot both pass this check.
+            if previous_feedback_id is not None:
+                previous = await connection.fetchrow(
+                    """
+                    select *
+                    from tcg.recognition_feedback
+                    where id=$1
+                    """,
+                    previous_feedback_id,
+                )
+                if same_answer(previous, payload.outcome, payload.selected_catalogue_id):
+                    result = await _run_payload(connection, run_id)
+                    result["recorded_feedback"] = dict(previous)
+                    result["feedback_replayed"] = True
+                    result["recorded_learning_example"] = {
+                        "skipped": True,
+                        "reason": "SAME_ANSWER_ALREADY_RECORDED",
+                        "feedback_id": str(previous["id"]),
+                    }
+                    return jsonable_encoder(result)
 
             label_provenance = None
             if await provenance_ready(connection):
@@ -1053,6 +1084,14 @@ async def record_recognition_feedback(
                 learning_example = {
                     "skipped": True,
                     "reason": "LABEL_SOURCE_NOT_TRAINABLE",
+                    "feedback_id": str(feedback["id"]),
+                }
+            elif dict(run).get("object_type") == "GRADED_CARD":
+                # A slab photo shows the case and label, not the bare card:
+                # the answer is kept for measuring, never as picture training.
+                learning_example = {
+                    "skipped": True,
+                    "reason": "SLAB_SCAN_NOT_TRAINABLE",
                     "feedback_id": str(feedback["id"]),
                 }
             elif owner["role"] == "PLATFORM_ADMIN":

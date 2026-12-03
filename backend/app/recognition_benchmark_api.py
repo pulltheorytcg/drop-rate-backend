@@ -8,7 +8,12 @@ production service. These three routes run the same measurement there:
   ground truth (ids and card identity only).
 * ``GET  /api/v1/recognition/benchmark/profiles`` - the named settings sets.
 * ``POST /api/v1/recognition/benchmark/run`` - read up to 20 of those photos with
-  one profile and score them with the harness's own functions.
+  one profile and score them with the harness's own functions. With
+  ``test_set: "v1"`` only the scans of the fixed test set are read
+  (``tcg.recognition_test_set_runs``, frozen by
+  ``POST /api/v1/recognition/test-set/freeze``), and up to 200 may be named in
+  one call; the time budget is unchanged, so a long set is finished by calling
+  again with the ``skipped_for_time`` ids.
 
 Ground truth: the seller's latest label on a scan is a confirmation
 (CONFIRMED_TOP, CORRECTED_TO_CANDIDATE or CORRECTED_BY_SEARCH, the same set the
@@ -58,6 +63,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .access_control import require_platform_admin, require_platform_admin_request
 from .recognition_cardsight import provenance_ready
 from .recognition_label_policy import training_label_sql
+from .recognition_picks import pick_capture_ready
 from .auth import AuthenticatedUser, require_user
 from .comic_listing_preparation import _photo_preview_url
 from .db import user_connection
@@ -85,6 +91,9 @@ router = APIRouter(prefix="/api/v1/recognition/benchmark", tags=["recognition-be
 
 CONFIRM_WORD = "RUN_VISION_BENCHMARK"
 MAX_PHOTOS = 20
+# The fixed test set only (test_set: "v1"): the whole set may be named in one
+# call. Still one run at a time, the confirm word and the same time budget.
+MAX_TEST_SET_PHOTOS = 200
 MAX_CANDIDATES = 200
 TIME_BUDGET_SECONDS = 90.0
 # Used to decide whether another photo still fits the budget until the first
@@ -162,6 +171,7 @@ with latest as (
       and cp.product_type='CARD'
       and nullif(btrim(coalesce(cp.card_number,'')),'') is not null
       and pr.system_code=any($2::text[])
+      and {test_set_filter}
     order by r.source_image_sha256,l.created_at desc,r.id
 )
 select * from usable
@@ -170,16 +180,23 @@ limit $3
 """
 
 
-def candidates_sql(provenance_ready: bool) -> str:
+TEST_SET_FILTER = ("exists(select 1 from tcg.recognition_test_set_runs t "
+                   "where t.test_set=$4 and t.run_id=r.id)")
+
+
+def candidates_sql(provenance_ready: bool, test_set: bool = False) -> str:
     """The candidate query; with label provenance, only labels the policy lets test a model.
 
     A CardSight-accepted label is never ground truth (recognition_label_policy.py).
-    Before migration 20261203090000 no CardSight label can exist.
+    Before migration 20261203090000 no CardSight label can exist. With
+    ``test_set`` only scans of the fixed test set named in ``$4`` are returned;
+    every other rule (label policy, stored photo) still applies to them.
     """
+    sql = CANDIDATES_SQL.replace("{test_set_filter}", TEST_SET_FILTER if test_set else "true")
     if provenance_ready:
-        return (CANDIDATES_SQL.replace("{label_column}", ",f.label_provenance")
+        return (sql.replace("{label_column}", ",f.label_provenance")
                 .replace("{label_filter}", training_label_sql("l")))
-    return CANDIDATES_SQL.replace("{label_column}", "").replace("{label_filter}", "true")
+    return sql.replace("{label_column}", "").replace("{label_filter}", "true")
 
 # tcg_api may not insert into tcg.audit_events (only triggers and tcg_auditor
 # do), so the run is recorded in the app's own audit table, against the founder
@@ -209,13 +226,18 @@ def _candidate(row: Any) -> dict[str, Any]:
     }
 
 
-async def _load_candidates(request: Request, user: AuthenticatedUser, limit: int) -> list[Any]:
+async def _load_candidates(request: Request, user: AuthenticatedUser, limit: int,
+                           test_set: str | None = None) -> list[Any]:
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
                                readonly_snapshot=True) as connection:
         await require_platform_admin(connection)
-        sql = candidates_sql(await provenance_ready(connection))
-        return list(await connection.fetch(
-            sql, sorted(SELLER_CONFIRMATION_OUTCOMES), sorted(GAME_BY_SYSTEM), limit))
+        arguments: list[Any] = [sorted(SELLER_CONFIRMATION_OUTCOMES), sorted(GAME_BY_SYSTEM), limit]
+        if test_set:
+            if not await pick_capture_ready(connection):
+                raise HTTPException(409, "The fixed test set is not in the database yet (migration 20261204103000).")
+            arguments.append(test_set)
+        sql = candidates_sql(await provenance_ready(connection), bool(test_set))
+        return list(await connection.fetch(sql, *arguments))
 
 
 async def _audit(request: Request, user: AuthenticatedUser, action: str, benchmark_id: UUID,
@@ -317,7 +339,10 @@ class BenchmarkRun(BaseModel):
     # Capped at MAX_PHOTOS below (a larger number is reduced, and the answer says so).
     limit: int = Field(default=10, ge=1)
     # Pin the exact photos so several profiles are compared on the same set.
-    run_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=MAX_PHOTOS)
+    # More than MAX_PHOTOS ids are accepted only together with test_set.
+    run_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=MAX_TEST_SET_PHOTOS)
+    # Read only scans of the fixed test set (and allow up to 200 of them).
+    test_set: Literal["v1"] | None = None
     concurrency: int = Field(default=2, ge=1, le=4)
 
 
@@ -350,6 +375,7 @@ async def benchmark_profiles() -> dict:
                       "fast_model": "optional quicker first-pass model"},
         "live_settings": _live_settings(settings),
         "max_photos": MAX_PHOTOS,
+        "max_photos_fixed_test_set": MAX_TEST_SET_PHOTOS,
         "time_budget_seconds": TIME_BUDGET_SECONDS,
     })
 
@@ -386,8 +412,11 @@ async def benchmark_run(
     if not api_key:
         raise HTTPException(409, "The AI provider key is not configured on this service.")
     profile = resolve_profile(payload.profile, payload.overrides, settings)
+    cap = MAX_TEST_SET_PHOTOS if payload.test_set else MAX_PHOTOS
+    if payload.run_ids and len(payload.run_ids) > cap:
+        raise HTTPException(422, f"At most {cap} scans can be named in one run.")
     requested = len(payload.run_ids) if payload.run_ids else payload.limit
-    limit = min(requested, MAX_PHOTOS)
+    limit = min(requested, cap)
     if _RUN_LOCK.locked():
         raise HTTPException(409, "A vision benchmark is already running. Wait for it to finish.")
     async with _RUN_LOCK:
@@ -398,8 +427,9 @@ async def _run(request: Request, user: AuthenticatedUser, payload: BenchmarkRun,
                settings: Any, api_key: str, requested: int, limit: int) -> dict:
     notes: list[str] = []
     if requested > limit:
-        notes.append(f"Asked for {requested} photos; at most {MAX_PHOTOS} are read per run.")
-    rows = await _load_candidates(request, user, MAX_CANDIDATES if payload.run_ids else limit)
+        notes.append(f"Asked for {requested} photos; at most "
+                     f"{MAX_TEST_SET_PHOTOS if payload.test_set else MAX_PHOTOS} are read per run.")
+    rows = await _load_candidates(request, user, MAX_CANDIDATES if payload.run_ids else limit, payload.test_set)
     by_id = {str(row["run_id"]): row for row in rows}
     not_usable: list[str] = []
     if payload.run_ids:
@@ -414,7 +444,9 @@ async def _run(request: Request, user: AuthenticatedUser, payload: BenchmarkRun,
     else:
         chosen = rows[:limit]
     if not chosen:
-        raise HTTPException(409, "No confirmed scans with a stored photo are available to benchmark.")
+        raise HTTPException(409, f"Test set {payload.test_set} has no usable scans (freeze it first)."
+                            if payload.test_set else
+                            "No confirmed scans with a stored photo are available to benchmark.")
     if len(chosen) < limit and not payload.run_ids:
         notes.append(f"Only {len(chosen)} usable confirmed scan(s) were found.")
 
@@ -422,7 +454,8 @@ async def _run(request: Request, user: AuthenticatedUser, payload: BenchmarkRun,
     run_ids = [str(row["run_id"]) for row in chosen]
     # Written before any paid call: if the audit row cannot be written, nothing runs.
     await _audit(request, user, AUDIT_STARTED, benchmark_id, {
-        "profile": payload.profile, "settings": profile, "photos_planned": len(chosen), "run_ids": run_ids})
+        "profile": payload.profile, "settings": profile, "photos_planned": len(chosen), "run_ids": run_ids,
+        "test_set": payload.test_set})
 
     expected = {str(row["run_id"]): Expected(file=str(row["run_id"]), **{
         key: value for key, value in _candidate(row).items() if key in {"game", "card_number", "name", "language"}})
@@ -479,6 +512,7 @@ async def _run(request: Request, user: AuthenticatedUser, payload: BenchmarkRun,
     report = {
         "benchmark_id": str(benchmark_id),
         "profile": payload.profile,
+        "test_set": payload.test_set,
         "settings": profile,
         "models_used": models,
         "live_settings": live,
