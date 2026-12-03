@@ -688,8 +688,30 @@ function ownerScanCrop(videoWidth, videoHeight) {
   };
 }
 
+/* On-phone photo check (scanner-flow.js) for a chosen photo on this page.
+   Advice only: the seller can still run the scan, and the scan row then
+   records that the photo was used anyway. The photo itself is not changed. */
+async function ownerScanCheckPhoto(dataUrl) {
+  state.ownerRecognition.captureQuality = null;
+  const checks = window.DropRateScanner;
+  if (!checks?.prepareCardShot || ownerScanMode() !== "raw") return;
+  try {
+    const image = new Image();
+    image.src = dataUrl;
+    await image.decode();
+    if (state.ownerRecognition.imageDataUrl !== dataUrl) return;
+    const shot = checks.prepareCardShot(image, {sx: 0, sy: 0, sw: image.naturalWidth, sh: image.naturalHeight},
+      {mode: "RAW", upload: true});
+    if (!shot.checked) return;
+    const refusals = shot.quality.ok ? {} : {[shot.quality.reason]: 1};
+    state.ownerRecognition.captureQuality = {...checks.captureQualityRecord(shot, refusals, !shot.quality.ok), straightened: false};
+    if (!shot.quality.ok) ownerScanMessage(`${shot.quality.hint} Choose another photo, or run the scan anyway.`, "error");
+  } catch (_error) { /* Checks are advice only. */ }
+}
+
 function ownerScanSetImage(dataUrl, name, meta) {
   state.ownerRecognition.imageDataUrl = dataUrl;
+  state.ownerRecognition.captureQuality = null;
   state.ownerRecognition.result = null;
   state.ownerRecognition.selectedCandidate = null;
   state.ownerRecognition.intakeKey = null;
@@ -782,6 +804,7 @@ function ownerScanHandleFile(event) {
       if (qrValue) await ownerSlabResolveQr(qrValue);
     }
     ownerScanMessage();
+    await ownerScanCheckPhoto(String(reader.result || ""));
   };
   reader.onerror = () => ownerScanMessage("The card photo could not be read.", "error");
   reader.readAsDataURL(file);
@@ -791,6 +814,7 @@ function ownerScanClear({keepMessage = false} = {}) {
   ownerScanStopCamera();
   ownerSlabReset({keepInputs: ownerScanMode() === "graded"});
   state.ownerRecognition.imageDataUrl = null;
+  state.ownerRecognition.captureQuality = null;
   state.ownerRecognition.result = null;
   state.ownerRecognition.selectedCandidate = null;
   state.ownerRecognition.intakeKey = null;
@@ -1055,7 +1079,10 @@ async function ownerScanRun() {
       data = await apiRequest("/api/v1/recognition/resolve", {
         method: "POST",
         signal: controller.signal,
-        body: JSON.stringify({image_data_url: state.ownerRecognition.imageDataUrl}),
+        body: JSON.stringify({
+          image_data_url: state.ownerRecognition.imageDataUrl,
+          ...(state.ownerRecognition.captureQuality ? {capture_quality: state.ownerRecognition.captureQuality} : {}),
+        }),
       });
     } finally {
       window.clearTimeout(timeout);
