@@ -138,10 +138,12 @@ def cardtrader_resume_cursor(prior_report, revision, *, apply_enabled):
     return prior_report.get('cursor')
 # A card that was on Shopify, taken off (Stop, or a refund) and then put up
 # for Sell again has an ARCHIVED link. It is picked up again only when Sell was
-# pressed after the link was archived, and never for a copy whose link points
-# at a shared (pooled) listing: single-copy publication refuses those (fail
-# closed) and re-joining a pool is a separate, reviewed step. Before 3 Dec 2026
-# ARCHIVED links were never retried, so "Ready to sell" cards stayed off sale.
+# pressed after the link was archived. Before 3 Dec 2026 ARCHIVED links were
+# never retried, so "Ready to sell" cards stayed off sale. A copy whose link
+# belongs to a pooled (shared) listing is included too (3 Dec 2026, later):
+# publish_inventory_to_shopify puts it back on that listing
+# (shopify_pool_rejoin.py) or refuses with a reason; a refusal is a receipt
+# for this version, so it is not retried for 6 hours (15 minutes if it failed).
 SHOPIFY_CANDIDATES="""
 select i.id,i.owner_id,i.version,
  i.source_record->'quick_sell'->>'actor_user_id' as sell_actor
@@ -150,7 +152,7 @@ join tcg.owners o on o.id=i.owner_id and o.active
 left join tcg.shopify_inventory_links l on l.inventory_id=i.id
 where i.status='APPROVED' and i.sale_intent='FOR_SALE'
  and (l.id is null or (l.test_mode=false and (l.sync_state in ('DRAFT','ERROR')
-   or (l.sync_state='ARCHIVED' and l.listing_key not like 'shopify-pool:%'
+   or (l.sync_state='ARCHIVED'
        and i.source_record->'quick_sell'->>'at' is not null
        and (i.source_record->'quick_sell'->>'at')::timestamptz > coalesce(l.last_synced_at,'-infinity'::timestamptz)))))
  and not exists(select 1 from tcg.catalogue_job_runs r
@@ -228,6 +230,20 @@ def due(run,now,*,revision=None):
 def _uuid_or(value,fallback):
     try:return UUID(str(value))
     except (TypeError,ValueError):return fallback
+
+
+def publication_failure_reason(detail):
+    """Our own refusal as short, storable text: code, message and blockers."""
+    if isinstance(detail,dict):
+        parts=[str(detail.get('message') or '')]
+        for key in ('blockers','missing'):
+            values=detail.get(key)
+            if isinstance(values,list) and values:
+                parts.append(f"{key}: "+', '.join(str(value) for value in values))
+        reason={'reason':' | '.join(part for part in parts if part)[:300]}
+        if detail.get('reason_code'):reason['reason_code']=str(detail['reason_code'])[:60]
+        return reason
+    return {'reason':str(detail or '')[:300]}
 
 
 @asynccontextmanager
@@ -820,8 +836,15 @@ async def shopify_pass(pool,settings):
                     report.update(result='PERMISSION_REQUIRED',reason='MISSING_WRITE_FILES_SCOPE',required_scope='write_files')
                     status='INCOMPLETE'
                 except HTTPException as exc:
-                    report.update(result='REVIEW_OR_RETRY_REQUIRED',http_status=exc.status_code)
+                    # 3 Dec 2026: the receipt and log said only "502", so a
+                    # card that failed every pass could not be traced. Keep
+                    # our own reason code and message (and blockers), never
+                    # provider payloads or secrets.
+                    reason=publication_failure_reason(exc.detail)
+                    report.update(result='REVIEW_OR_RETRY_REQUIRED',http_status=exc.status_code,**reason)
                     status='FAILED' if exc.status_code>=500 or exc.status_code==429 else 'INCOMPLETE'
+                    log.warning('SHOPIFY_SYNC_NOT_LISTED inventory_id=%s status=%s code=%s reason=%s',
+                                item['id'],exc.status_code,reason.get('reason_code'),reason.get('reason'))
                 except Exception as exc:
                     report.update(result='RETRY_REQUIRED',reason=type(exc).__name__);status='FAILED'
                 publication_failures += status == 'FAILED'

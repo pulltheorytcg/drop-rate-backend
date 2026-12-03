@@ -435,8 +435,9 @@ async def main():
         await db.execute('update tcg.inventory_items set version=2 where id=$1',ids[0])
         assert len(await db.fetch(SHOPIFY_CANDIDATES))==1,'Corrected inventory was not retried'
         # 3 Dec 2026: a copy taken off Shopify (ARCHIVED link) and put up for Sell
-        # again is retried; never one archived after its last Sell, and never a
-        # copy whose old link belongs to a shared (pooled) listing.
+        # again is retried, never one archived after its last Sell. A copy whose
+        # old link belongs to a shared (pooled) listing is retried too: the
+        # publisher puts it back on that listing (shopify_pool_rejoin.py).
         resold,stale,pooled=(uuid4() for _ in range(3))
         # Inside a transaction rolled back below: the fixture role may not
         # delete, and later checks count every inventory row.
@@ -448,7 +449,7 @@ async def main():
             await db.execute("insert into tcg.inventory_items(id,owner_id,status,sale_intent,version,source_record) values($1,$2,'APPROVED','FOR_SALE',1,$3::jsonb)",item,owner,sell_record)
             await db.execute("insert into tcg.shopify_inventory_links(id,inventory_id,test_mode,sync_state,listing_key,last_synced_at) values($1,$2,false,'ARCHIVED',$3,$4)",uuid4(),item,key,synced)
         found={r['id']:r for r in await db.fetch(SHOPIFY_CANDIDATES)}
-        assert resold in found and stale not in found and pooled not in found,found
+        assert resold in found and stale not in found and pooled in found,found
         assert found[resold]['sell_actor']==str(actor)
         await scratch.rollback()
         assert not await db.fetchval('select count(*) from tcg.inventory_items where id = any($1::uuid[])',[resold,stale,pooled])
