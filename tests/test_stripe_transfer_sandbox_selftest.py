@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qsl
 
+import httpx
 import pytest
 
+import app.stripe_connect_client as stripe_client_module
+import scripts.stripe_transfer_sandbox_selftest as selftest
 from app.stripe_connect_client import StripeConnectClient
 from scripts.stripe_transfer_sandbox_selftest import _available_minor
 
@@ -11,6 +18,7 @@ from scripts.stripe_transfer_sandbox_selftest import _available_minor
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT_SOURCE = ROOT / "backend" / "app" / "stripe_connect_client.py"
 SELFTEST_SOURCE = ROOT / "backend" / "scripts" / "stripe_transfer_sandbox_selftest.py"
+RECIPIENT = "acct_1SandboxRecipient"
 
 
 def test_available_balance_helper_reads_requested_currency() -> None:
@@ -27,10 +35,8 @@ def test_available_balance_helper_reads_requested_currency() -> None:
 def test_sandbox_funding_refuses_live_key() -> None:
     client = StripeConnectClient(secret_key="sk_live_example")
     with pytest.raises(RuntimeError, match="live Stripe key"):
-        import asyncio
-
         asyncio.run(
-            client.create_test_available_balance_charge(
+            client.create_test_available_balance_payment_intent(
                 amount_minor=10000,
                 currency="gbp",
                 idempotency_key="drop-rate:test:funding:123",
@@ -38,18 +44,39 @@ def test_sandbox_funding_refuses_live_key() -> None:
         )
 
 
+def test_sandbox_funding_refund_refuses_live_key() -> None:
+    client = StripeConnectClient(secret_key="sk_live_example")
+    with pytest.raises(RuntimeError, match="live Stripe key"):
+        asyncio.run(
+            client.refund_test_payment_intent(
+                payment_intent_id="pi_123",
+                idempotency_key="drop-rate:test:refund:123",
+            )
+        )
+
+
 def test_transfer_primitives_are_idempotency_aware() -> None:
-    source = CLIENT_SOURCE.read_text()
+    source = CLIENT_SOURCE.read_text(encoding="utf-8")
     assert '"/transfers"' in source
     assert 'f"/transfers/{transfer_id}/reversals"' in source
     assert '"/refunds"' in source
     assert '"/balance"' in source
-    assert '"tok_bypassPending"' in source
+    assert '"/payment_intents"' in source
+    assert '"pm_card_bypassPending"' in source
     assert "idempotency_key=idempotency_key.strip()" in source
 
 
+def test_client_no_longer_uses_retired_charges_or_card_tokens() -> None:
+    # Stripe retired card-token use on the Charges API (HTTP 400 in sandbox).
+    source = CLIENT_SOURCE.read_text(encoding="utf-8")
+    assert '"/charges"' not in source
+    assert '"/tokens"' not in source
+    assert "tok_" not in source
+    assert '"source":' not in source
+
+
 def test_transfer_sandbox_is_fail_closed_and_test_only() -> None:
-    source = SELFTEST_SOURCE.read_text()
+    source = SELFTEST_SOURCE.read_text(encoding="utf-8")
     assert "TCG_STRIPE_SANDBOX_TRANSFER_SELFTEST" in source
     assert "TCG_STRIPE_SANDBOX_RECIPIENT_ACCOUNT_ID" in source
     assert 'startswith("sk_test_")' in source
@@ -57,23 +84,260 @@ def test_transfer_sandbox_is_fail_closed_and_test_only() -> None:
     assert "stripe_payout_execution_enabled" in source
     assert 'transfers_status != "active"' in source
     assert 'account.get("payouts_enabled")' in source
+    # It never touches the Drop Rate database.
+    assert "asyncpg" not in source
+    assert "app.db" not in source
 
 
 def test_transfer_sandbox_proves_100_10_90_execution_leg() -> None:
-    source = SELFTEST_SOURCE.read_text()
+    source = SELFTEST_SOURCE.read_text(encoding="utf-8")
     assert "TRANSFER_MINOR = 9000" in source
     assert "FUNDING_MINOR = 10000" in source
-    assert "create_test_available_balance_charge" in source
+    assert "create_test_available_balance_payment_intent" in source
     assert "create_transfer" in source
     assert "reverse_transfer" in source
-    assert "refund_charge" in source
+    assert "refund_test_payment_intent" in source
     assert '"transfer_idempotent": True' in source
     assert '"reversal_idempotent": True' in source
     assert '"funding_refunded": True' in source
 
 
 def test_cleanup_reverses_transfer_before_refunding_platform_funding() -> None:
-    source = SELFTEST_SOURCE.read_text()
+    source = SELFTEST_SOURCE.read_text(encoding="utf-8")
     finally_block = source[source.index("    finally:") :]
-    assert finally_block.index("reverse_transfer") < finally_block.index("refund_charge")
+    assert finally_block.index("reverse_transfer") < finally_block.index(
+        "refund_test_payment_intent"
+    )
     assert "transfer_id is None or reversal_done" in finally_block
+
+
+# --- End-to-end run against a fake Stripe (no network, no database) ---------
+
+
+class FakeStripe:
+    """Minimal in-memory Stripe: replays responses for a repeated idempotency key."""
+
+    def __init__(
+        self,
+        *,
+        funding_status: str = "succeeded",
+        fail_transfer: bool = False,
+    ) -> None:
+        self.funding_status = funding_status
+        self.fail_transfer = fail_transfer
+        self.available = 50_000
+        self.calls: list[tuple[str, str, dict[str, str], str | None]] = []
+        self._replays: dict[str, httpx.Response] = {}
+        self._counter = 0
+
+    def _id(self, prefix: str) -> str:
+        self._counter += 1
+        return f"{prefix}_fake{self._counter}"
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        form = dict(parse_qsl(request.content.decode())) if request.content else {}
+        key = request.headers.get("Idempotency-Key")
+        self.calls.append((request.method, path, form, key))
+        assert request.headers["Authorization"].startswith("Bearer sk_test_")
+        if key and key in self._replays:
+            return self._replays[key]
+        response = self._respond(request.method, path, form)
+        if key and response.status_code < 300:
+            self._replays[key] = response
+        return response
+
+    def _respond(self, method: str, path: str, form: dict[str, str]) -> httpx.Response:
+        if method == "GET" and path == f"/v1/accounts/{RECIPIENT}":
+            return httpx.Response(
+                200,
+                json={
+                    "id": RECIPIENT,
+                    "capabilities": {"transfers": "active"},
+                    "payouts_enabled": True,
+                },
+            )
+        if method == "GET" and path == "/v1/balance":
+            return httpx.Response(
+                200, json={"available": [{"currency": "gbp", "amount": self.available}]}
+            )
+        if method == "POST" and path == "/v1/payment_intents":
+            amount = int(form["amount"])
+            succeeded = self.funding_status == "succeeded"
+            if succeeded:
+                self.available += amount
+            return httpx.Response(
+                200,
+                json={
+                    "id": self._id("pi"),
+                    "object": "payment_intent",
+                    "amount": amount,
+                    "amount_received": amount if succeeded else 0,
+                    "currency": form["currency"],
+                    "status": self.funding_status,
+                    "latest_charge": self._id("ch") if succeeded else None,
+                    "livemode": False,
+                },
+            )
+        if method == "POST" and path == "/v1/transfers":
+            if self.fail_transfer:
+                return httpx.Response(
+                    400, json={"error": {"type": "invalid_request_error", "message": "no"}}
+                )
+            amount = int(form["amount"])
+            self.available -= amount
+            return httpx.Response(
+                200, json={"id": self._id("tr"), "amount": amount, "livemode": False}
+            )
+        if method == "POST" and path.startswith("/v1/transfers/") and path.endswith(
+            "/reversals"
+        ):
+            amount = int(form["amount"])
+            self.available += amount
+            return httpx.Response(200, json={"id": self._id("trr"), "amount": amount})
+        if method == "POST" and path == "/v1/refunds":
+            pi = form["payment_intent"]
+            self.available -= 10_000
+            return httpx.Response(
+                200,
+                json={
+                    "id": self._id("re"),
+                    "payment_intent": pi,
+                    "charge": "ch_fake",
+                    "amount": 10_000,
+                    "status": "succeeded",
+                },
+            )
+        return httpx.Response(404, json={"error": {"message": f"unexpected {method} {path}"}})
+
+
+@pytest.fixture
+def fake_stripe(monkeypatch: pytest.MonkeyPatch):
+    def install(**kwargs) -> FakeStripe:
+        fake = FakeStripe(**kwargs)
+        real_async_client = httpx.AsyncClient
+
+        def factory(*args, **client_kwargs):
+            client_kwargs["transport"] = httpx.MockTransport(fake.handler)
+            return real_async_client(*args, **client_kwargs)
+
+        monkeypatch.setattr(stripe_client_module.httpx, "AsyncClient", factory)
+        monkeypatch.setenv("TCG_STRIPE_SANDBOX_TRANSFER_SELFTEST", "true")
+        monkeypatch.setenv("TCG_STRIPE_SANDBOX_RECIPIENT_ACCOUNT_ID", RECIPIENT)
+        monkeypatch.setattr(
+            selftest,
+            "get_settings",
+            lambda: SimpleNamespace(
+                stripe_secret_key="sk_test_fake",
+                stripe_connect_live_enabled=False,
+                stripe_payout_execution_enabled=False,
+            ),
+        )
+        return fake
+
+    return install
+
+
+def _posts(fake: FakeStripe) -> list[tuple[str, dict[str, str], str | None]]:
+    return [(path, form, key) for method, path, form, key in fake.calls if method == "POST"]
+
+
+def test_full_run_funds_with_payment_intent_and_passes(fake_stripe, capsys) -> None:
+    fake = fake_stripe()
+    asyncio.run(selftest._run())
+
+    result = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert result == {
+        "stripe_transfer_sandbox_selftest": "PASS",
+        "currency": "GBP",
+        "funding_minor": 10000,
+        "transfer_minor": 9000,
+        "transfer_idempotent": True,
+        "reversal_minor": 9000,
+        "reversal_idempotent": True,
+        "funding_refunded": True,
+        "livemode": False,
+    }
+
+    posts = _posts(fake)
+    paths = [path for path, _, _ in posts]
+    assert paths[0] == "/v1/payment_intents"
+    assert paths[1:3] == ["/v1/transfers", "/v1/transfers"]
+    assert paths[3].endswith("/reversals") and paths[4].endswith("/reversals")
+    assert paths[5] == "/v1/refunds"
+    assert len(paths) == 6
+    assert not any(p.startswith(("/v1/charges", "/v1/tokens")) for _, p, _, _ in fake.calls)
+
+    _, funding_form, funding_key = posts[0]
+    assert funding_form["payment_method"] == "pm_card_bypassPending"
+    assert funding_form["payment_method_types[0]"] == "card"
+    assert funding_form["confirm"] == "true"
+    assert funding_form["amount"] == "10000"
+    assert funding_form["currency"] == "gbp"
+    assert "source" not in funding_form
+    assert "return_url" not in funding_form
+    assert funding_key.startswith("drop-rate:sandbox-funding:")
+
+    # Replays reuse the same idempotency key and get the same object back.
+    assert posts[1][2] == posts[2][2]
+    assert posts[3][2] == posts[4][2]
+
+    _, refund_form, refund_key = posts[5]
+    assert refund_form["payment_intent"].startswith("pi_")
+    assert "charge" not in refund_form
+    assert refund_key.startswith("drop-rate:sandbox-refund:")
+    assert fake.available == 50_000
+
+
+def test_unsucceeded_funding_stops_before_any_transfer_or_refund(fake_stripe) -> None:
+    fake = fake_stripe(funding_status="requires_action")
+    with pytest.raises(RuntimeError, match="did not succeed"):
+        asyncio.run(selftest._run())
+    assert [path for path, _, _ in _posts(fake)] == ["/v1/payment_intents"]
+
+
+def test_failed_transfer_refunds_the_funding_payment_intent(fake_stripe) -> None:
+    fake = fake_stripe(fail_transfer=True)
+    with pytest.raises(stripe_client_module.StripeApiError):
+        asyncio.run(selftest._run())
+    posts = _posts(fake)
+    assert [path for path, _, _ in posts] == [
+        "/v1/payment_intents",
+        "/v1/transfers",
+        "/v1/refunds",
+    ]
+    assert posts[2][1]["payment_intent"].startswith("pi_")
+    assert posts[2][2].endswith(":cleanup")
+    assert fake.available == 50_000
+
+
+@pytest.mark.parametrize(
+    "overrides, message",
+    [
+        ({"stripe_secret_key": "sk_live_fake"}, "test key"),
+        ({"stripe_connect_live_enabled": True}, "live Connect"),
+        ({"stripe_payout_execution_enabled": True}, "payout execution"),
+    ],
+)
+def test_guards_refuse_before_any_stripe_call(
+    fake_stripe, monkeypatch: pytest.MonkeyPatch, overrides, message
+) -> None:
+    fake = fake_stripe()
+    values = {
+        "stripe_secret_key": "sk_test_fake",
+        "stripe_connect_live_enabled": False,
+        "stripe_payout_execution_enabled": False,
+        **overrides,
+    }
+    monkeypatch.setattr(selftest, "get_settings", lambda: SimpleNamespace(**values))
+    with pytest.raises(RuntimeError, match=message):
+        asyncio.run(selftest._run())
+    assert fake.calls == []
+
+
+def test_skipped_when_flag_is_off(fake_stripe, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    fake = fake_stripe()
+    monkeypatch.setenv("TCG_STRIPE_SANDBOX_TRANSFER_SELFTEST", "false")
+    asyncio.run(selftest._run())
+    assert json.loads(capsys.readouterr().out) == {"stripe_transfer_sandbox_selftest": "SKIPPED"}
+    assert fake.calls == []
