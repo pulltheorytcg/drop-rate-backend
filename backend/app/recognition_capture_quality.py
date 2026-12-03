@@ -1,7 +1,8 @@
 """On-phone photo checks, as recorded on the scan row.
 
 The scanner checks each card photo on the phone before sending it (blur,
-glare, too dark/bright, too angled) and straightens a tilted card. It sends a
+glare, too dark/bright, too angled, too small, number too smeared to read)
+and straightens a tilted card. It sends a
 small record of OUR OWN reason codes and rounded numbers with the scan. That
 record is advice telemetry only: it never changes recognition, and a missing
 or malformed record never refuses a scan (old clients send none).
@@ -21,7 +22,7 @@ from .db import user_connection
 
 log = logging.getLogger(__name__)
 
-QualityReason = Literal["BLURRY", "GLARE", "TOO_DARK", "TOO_BRIGHT", "TOO_ANGLED"]
+QualityReason = Literal["BLURRY", "GLARE", "TOO_DARK", "TOO_BRIGHT", "TOO_ANGLED", "TOO_SMALL", "NUMBER_UNREADABLE"]
 _STRICT = ConfigDict(extra="forbid", strict=True)
 
 
@@ -41,6 +42,9 @@ class CaptureQualityMetrics(BaseModel):
     corners_found: bool | None = None
     side_ratio: float | None = Field(default=None, ge=0, le=1)
     corner_degrees: float | None = Field(default=None, ge=0, le=180)
+    # Small-print sharpness of the number strip and the name band (pq2).
+    number_detail: float | None = Field(default=None, ge=0, le=10)
+    name_detail: float | None = Field(default=None, ge=0, le=10)
 
 
 class CaptureQualityRefusals(BaseModel):
@@ -53,6 +57,8 @@ class CaptureQualityRefusals(BaseModel):
     TOO_DARK: int = Field(default=0, ge=0, le=1000)
     TOO_BRIGHT: int = Field(default=0, ge=0, le=1000)
     TOO_ANGLED: int = Field(default=0, ge=0, le=1000)
+    TOO_SMALL: int = Field(default=0, ge=0, le=1000)
+    NUMBER_UNREADABLE: int = Field(default=0, ge=0, le=1000)
 
 
 class CaptureQuality(BaseModel):
@@ -66,16 +72,36 @@ class CaptureQuality(BaseModel):
     # The camera frame the photo was cut from (3 Dec 2026: a 404 px capture).
     camera_width: int | None = Field(default=None, ge=1, le=10000)
     camera_height: int | None = Field(default=None, ge=1, le=10000)
+    # The photo as sent, and how many live frames were scored to choose it.
+    photo_width: int | None = Field(default=None, ge=1, le=10000)
+    photo_height: int | None = Field(default=None, ge=1, le=10000)
+    burst_frames: int | None = Field(default=None, ge=1, le=20)
+    # What the camera said it was giving and could do (pq2): numbers and our
+    # own codes only. Never the user agent, a camera label or any free text.
+    frame_rate: float | None = Field(default=None, ge=0, le=1000)
+    focus_mode: Literal["continuous", "single-shot", "manual", "none"] | None = None
+    focus_distance: float | None = Field(default=None, ge=0, le=1000)
+    focus_distance_min: float | None = Field(default=None, ge=0, le=1000)
+    focus_distance_max: float | None = Field(default=None, ge=0, le=1000)
+    zoom: float | None = Field(default=None, ge=0, le=1000)
+    zoom_max: float | None = Field(default=None, ge=0, le=1000)
+    device_class: Literal["IPHONE", "ANDROID", "DESKTOP"] | None = None
+    # What we asked the camera for and whether it took it.
+    zoom_applied: bool | None = None
+    zoom_code: Literal["NOT_OFFERED", "REJECTED"] | None = None
+    focus_applied: bool | None = None
+    focus_code: Literal["NOT_OFFERED", "REJECTED"] | None = None
+    tap_focus: bool | None = None
+    distance_path: Literal["ZOOM", "SMALL_GUIDE", "UNCHANGED"] | None = None
+    resolution_code: Literal["FELL_BACK_1080P", "FALLBACK_REJECTED", "REOPENED_BEST"] | None = None
 
     def stored(self) -> dict[str, Any]:
         """Compact form for the scan row: unset numbers and zero counts dropped."""
         data = self.model_dump(mode="json")
         data["final"] = {key: value for key, value in data["final"].items() if value is not None}
         data["refusals"] = {key: value for key, value in data["refusals"].items() if value}
-        for key in ("camera_width", "camera_height"):
-            if data.get(key) is None:
-                data.pop(key, None)
-        return data
+        kept = ("checks_version", "final", "refusals", "straightened", "used_anyway")
+        return {key: value for key, value in data.items() if key in kept or value is not None}
 
 
 RECORD_SQL = """
