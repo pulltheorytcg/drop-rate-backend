@@ -686,12 +686,13 @@ window.DropRateScanner = (() => {
     const plainContext = plain.getContext("2d", {alpha: false});
     if (!plainContext) throw new Error("Capture unavailable. Choose a photo below.");
     plainContext.drawImage(source, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, plain.width, plain.height);
+    const sourceWidth = source.videoWidth || source.naturalWidth || source.width;
+    const sourceHeight = source.videoHeight || source.naturalHeight || source.height;
     const shot = {quality: photoVerdict(null, {}), straightened: false, checked: false,
+      camera: {width: Math.round(sourceWidth) || 0, height: Math.round(sourceHeight) || 0},
       photo: () => plain.toDataURL("image/jpeg", 0.88)};
     if (mode !== "RAW") return shot;
     try {
-      const sourceWidth = source.videoWidth || source.naturalWidth || source.width;
-      const sourceHeight = source.videoHeight || source.naturalHeight || source.height;
       // A narrow margin around the guide, so a card's corners are in view.
       const xMargin = upload ? 0 : rect.sw * 0.11, yMargin = upload ? 0 : rect.sh * 0.11;
       const fx = Math.max(0, rect.sx - xMargin), fy = Math.max(0, rect.sy - yMargin);
@@ -763,8 +764,13 @@ window.DropRateScanner = (() => {
     Object.keys(final).forEach(key => final[key] === undefined && delete final[key]);
     const counts = {};
     PHOTO_REASONS.forEach(reason => { if (refusals?.[reason]) counts[reason] = Math.min(1000, refusals[reason]); });
-    return {checks_version: PHOTO_CHECKS.version, final, refusals: counts,
+    const record = {checks_version: PHOTO_CHECKS.version, final, refusals: counts,
       straightened: Boolean(shot.straightened), used_anyway: Boolean(usedAnyway)};
+    const camera = shot.camera || {};
+    if (camera.width >= 1 && camera.height >= 1 && camera.width <= 10000 && camera.height <= 10000) {
+      record.camera_width = camera.width; record.camera_height = camera.height;
+    }
+    return record;
   };
 
   // The server answered and refused (validation, not found, forbidden): the
@@ -1187,7 +1193,11 @@ window.DropRateScanner = (() => {
           ? "Live camera unavailable. Check browser camera permissions and retry."
           : "Camera unavailable. Choose a photo below.");
         const stream = await navigator.mediaDevices.getUserMedia({audio: false, video: {
-          facingMode: {ideal: this.facing}, width: {ideal: 1920}, height: {ideal: 1080},
+          // 4K where the phone offers it: the guide covers only part of the
+          // frame, so 1080p left ~730 px across the card (3 Dec 2026: one
+          // capture arrived at 404 px and its number could not be read).
+          // "ideal" falls back to the best the camera has.
+          facingMode: {ideal: this.facing}, width: {ideal: 3840}, height: {ideal: 2160},
         }});
         if (!this.active() || revision !== this.cameraRevision || !this.dialog.open) {
           stream.getTracks().forEach(track => track.stop());

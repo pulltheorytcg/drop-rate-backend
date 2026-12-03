@@ -550,15 +550,33 @@ def outcome_drop_reason(outcome: CardSightOutcome) -> str:
     return _OUTCOME_REASONS.get(outcome.status, FAILED)
 
 
+# Our client's own outcome words (cardsight.py), kept on the marker so a scan
+# shows *which* failure it was (3 Dec 2026: a FAILED suggestion left no trace).
+OUTCOME_DETAILS = frozenset({
+    "INVALID_RESPONSE", "PROVIDER_DECLINED", "NO_DETECTIONS", "NO_IDENTIFIED_CARD", "INCOMPLETE_CARD",
+    "BELOW_MIN_CONFIDENCE", "SCAN_BUDGET", "UNEXPECTED", "TIMEOUT", "NETWORK", "INVALID_JSON",
+    "RATE_LIMITED", "UNAUTHORIZED", "BREAKER_OPEN", "CROP_FAILED", "IMAGE_NOT_SENDABLE",
+    "INCLUDED_CALLS_USED", "PACING", "USAGE_UNKNOWN"})
+_HTTP_DETAIL = re.compile(r"(?:HTTP|ALLOWANCE)_\d{3}")
+
+
+def outcome_detail(outcome: CardSightOutcome | None) -> str | None:
+    reason = str(getattr(outcome, "reason", "") or "")
+    return reason if reason in OUTCOME_DETAILS or _HTTP_DETAIL.fullmatch(reason) else None
+
+
 def _dropped(marker: dict[str, Any], reason: str, run_id: Any,
-             candidates_reason: str | None = None) -> dict[str, Any]:
+             candidates_reason: str | None = None, detail: str | None = None) -> dict[str, Any]:
     """Record OUR reason code (a fixed word) on the marker and in the log, with the scan id."""
     reason = reason if reason in DROP_REASONS else MAPPING_ERROR
     marker["drop_reason"] = reason
     if candidates_reason in DROP_REASONS and candidates_reason != reason:
         marker["candidates_drop_reason"] = candidates_reason
-    log.info("CARDSIGHT_SUGGESTION_NOT_SHOWN run_id=%s reason=%s candidates_reason=%s",
-             run_id, reason, marker.get("candidates_drop_reason", reason))
+    if detail:
+        marker["outcome_detail"] = detail
+    # Warning level so it reaches the hosted log (info lines are not kept).
+    log.warning("CARDSIGHT_SUGGESTION_NOT_SHOWN run_id=%s reason=%s candidates_reason=%s detail=%s",
+                run_id, reason, marker.get("candidates_drop_reason", reason), detail or "NONE")
     return marker
 
 
@@ -579,7 +597,8 @@ async def build_suggestion(outcome: CardSightOutcome | None, observation: Any,
         return None, None
     marker = {"provider": PROVIDER, "consulted": outcome.status not in {"SKIPPED"}, "suggestion_shown": False}
     if outcome.status != "OK" or outcome.card is None:
-        return None, _dropped(marker, outcome_drop_reason(outcome), run_id)
+        return None, _dropped(marker, outcome_drop_reason(outcome), run_id,
+                              detail=outcome_detail(outcome))
     config = config or CardSightConfig.from_env()
     card = outcome.card
     candidates_reason: str | None = None

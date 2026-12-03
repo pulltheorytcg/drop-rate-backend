@@ -646,7 +646,8 @@ async def test_failures_and_mapping_errors_mean_our_own_suggestions_only():
                             (cs.CardSightOutcome("NO_CARD"), "NO_CARD"),
                             (cs.CardSightOutcome("LOW_CONFIDENCE"), "LOW_CONFIDENCE")):
         suggestion, marker = await rcs.build_suggestion(outcome, OBS, [], owner_id="o", config=config())
-        assert suggestion is None and set(marker) == marker_keys and marker["suggestion_shown"] is False
+        assert suggestion is None and set(marker) - {"outcome_detail"} == marker_keys
+        assert marker["suggestion_shown"] is False and marker.get("outcome_detail") == (outcome.reason or None)
         assert marker["drop_reason"] == reason
     skipped = await rcs.build_suggestion(cs.CardSightOutcome("SKIPPED", "BREAKER_OPEN"), OBS, [],
                                          owner_id="o", config=config())
