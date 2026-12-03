@@ -32,6 +32,7 @@ class Library:
     signatures: np.ndarray        # (n, 384) float32, unit rows
     cards: list[dict]
     version: str = ""
+    split_languages: bool = False   # True (with the language rerank): a group never mixes English and Japanese
 
     @classmethod
     def load(cls, folder: Path) -> "Library":
@@ -72,9 +73,10 @@ class Library:
         sim = sig @ sig.T
         group = [-1] * len(idx)
         leaders: list[int] = []
+        lang = [self.cards[i].get("language") for i in idx]
         for j in range(len(idx)):
             for lead in leaders:
-                if sim[j, lead] >= t_twin:
+                if sim[j, lead] >= t_twin and not (self.split_languages and lang[j] != lang[lead]):
                     group[j] = lead
                     break
             else:

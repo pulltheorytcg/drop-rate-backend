@@ -70,3 +70,26 @@ to Google Drive. Cloudflare is not used (removed from the stack on 1 Dec 2026). 
 & $py tools\live_check\engine\run_bench.py final --final --finder-model <finder.onnx>
 ```
 Model weights and training frames stay on Google Drive (`Drop Rate - Live Check\work\finder`), never in the repo.
+
+## Number-and-language rerank (`tools/live_check/rerank/`)
+
+After the library search, the picture model's top 20 are reordered using what is read off the card:
+the language it is printed in (a sure Japanese read pushes English printings down, and the reverse) and
+its collector number (a read number lifts the candidates that carry it). Artwork groups then never mix
+English and Japanese printings (`Library.split_languages`). The rule is `rerank.py`; the readers sit
+behind `readers.py` (`LanguageGuess`, `NumberRead`) so Drop Rate's own models, or the phone's text
+reader, can replace today's ones.
+
+Today's readers are CardCorpus's Apache-2.0 language classifier and number reader (`cardcorpus.py`),
+loaded without their package (ONNX + numpy; safetensors read by `safetensors_np.py`, never pickle).
+Weights stay on Google Drive (`Drop Rate - Live Check\third_party\cardcorpus`); licences and credits are
+in `tools/live_check/THIRD_PARTY_NOTICES.md`. `quaddet.py` rebuilds their card detector only to measure
+it against our finder.
+
+```powershell
+& $py -I tools\live_check\rerank\export_cardcorpus.py                       # number reader -> ONNX (once)
+& $py -I tools\live_check\rerank\measure.py read --split tuning --finder-model <finder.onnx>
+& $py -I tools\live_check\rerank\measure.py tune --finder-model <finder.onnx>   # writes rerank\chosen.json
+& $py -I tools\live_check\rerank\measure.py final --final --finder-model <finder.onnx>
+& $py -I -m unittest discover -s tools\live_check\rerank\tests
+```

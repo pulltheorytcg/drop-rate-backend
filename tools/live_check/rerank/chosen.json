@@ -1,0 +1,31 @@
+{
+ "chosen_at": "2026-12-03T10:51:02+00:00",
+ "split": "tuning",
+ "finder": "trained-1",
+ "library": "v20261201",
+ "readers": {
+  "language": "cardcorpus-language-classifier",
+  "number": "cardcorpus-number-reader (box grid)"
+ },
+ "params": {
+  "lang_conf": 0.6,
+  "lang_penalty": 0.06,
+  "num_votes": 3,
+  "num_bonus": 0.06,
+  "fit_min": -2.0,
+  "fit_bonus": 0.06,
+  "inject_votes": 10,
+  "games": [
+   "POKEMON_TCG"
+  ]
+ },
+ "grid": "box",
+ "thresholds": {
+  "accept": 0.86,
+  "gap": 0.06,
+  "reject": 0.7,
+  "sure": 0.899,
+  "reject_looks": 3,
+  "twin": 0.95
+ }
+}
