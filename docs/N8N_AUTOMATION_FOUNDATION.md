@@ -723,3 +723,10 @@ The outbox health check and its founder alert are unchanged: with no pending
 rows the monitor reports healthy on its own and resolves the open item.
 Do not deliver the old pending events: `inventory.approved` routes to DR-01,
 which publishes the card to Shopify.
+
+Guard: `tests/test_retire_automation_outbox_writers.py` fails if a later
+migration or any code in `backend/app` / `backend/scripts` writes to
+`tcg.automation_events` again while `DISPATCHER_DEPLOYED = False`. To bring
+event automation back, deploy the dispatcher first (order in
+`docs/AUTOMATION_DISPATCHER_HEARTBEAT.md`), confirm its heartbeat, then flip
+that flag in the same change that re-adds a writer.
