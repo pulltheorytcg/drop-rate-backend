@@ -83,13 +83,78 @@ CARDSIGHT-VS-XIMILAR-TERMS-2026-12-03.md` (owner's documents folder, not in this
   `CARDSIGHT_EVENT` / `CARDSIGHT_ALERT`.
 - **Master switch:** `TCG_CARDSIGHT_ENABLED` is read on every scan.
 
+## Why a CardSight answer was not shown (fix 4, 3 Dec 2026)
+
+On 3 Dec CardSight answered all three covered scans within milliseconds and none was
+shown, and we had stored no reason. Now, when a CardSight answer is not shown, the scan
+records **one reason code of ours** in `provider_evidence.assist.drop_reason`, and the log
+line `CARDSIGHT_SUGGESTION_NOT_SHOWN run_id=<scan id> reason=<code> candidates_reason=<code>`
+is written. Never CardSight's name, number, set, parallel or confidence word.
+
+| Code | Meaning |
+|---|---|
+| `NO_CARD` | CardSight identified no card |
+| `LOW_CONFIDENCE` | below our minimum confidence (Medium) |
+| `INCOMPLETE` | its card had no number or no name |
+| `NOT_ASKED` | we did not send it (breaker open, allowance used, pacing, crop failed) |
+| `FAILED` | the call failed or was not back within the scan's wait |
+| `NO_NUMBER_MATCH` | none of our printings has that collector number (and set total) |
+| `NAME_MISMATCH` | same number, but our name is not alike enough (below 0.85) |
+| `LANGUAGE` | same number and name, but only in another language |
+| `PARALLEL` | printing type disagrees (we never put one parallel in place of another) |
+| `AMBIGUOUS` | more than one of our printings fits |
+| `NOT_COVERED` | our reference library returned nothing for it |
+| `MAPPING_ERROR` | our mapping code raised |
+
+`drop_reason` is the last step tried (the reference library when our own suggestions gave
+nothing); `candidates_drop_reason` is added when the step on our own suggestions failed
+for a different reason. The mapping codes describe **our** matcher, which is what needs
+debugging.
+
+**Not for measuring CardSight.** CardSight's TDM policy forbids using its results to train,
+test or measure any model. So: no report, dashboard, count or export of these codes. They
+are for looking at one scan at a time. `recognition_label_policy.export_provider_evidence`
+removes the whole `assist` marker before a scan is copied into
+`recognition_learning_examples`, and `tests/test_cardsight_drop_reasons_foil.py` fails if
+any other module starts reading `drop_reason` or if a code could carry CardSight text.
+
+## Printing type: plain "Foil"/"Holofoil" is the ordinary card (fix 6, 3 Dec 2026)
+
+Live data (read-only, 3 Dec): catalogue One Piece cards are `Foil` 148 / `Normal` 119;
+Pokémon `Reverse Holofoil` 84 / `Normal` 80 / `Holofoil` 34; a few rows hold a provider id
+as the variant (`OP12-020_p3`, `me05-048`). Reference cards have no `finish` at all;
+One Piece parallels are only marked by a `_p1`, `_p2`… (reprints `_r1`) provider id, and
+for Punk Records (2,859 such rows) by nothing else. The matcher counted neither `Foil` nor
+`Holofoil` as ordinary, so a CardSight answer with any printing label failed on most of
+our holo cards. Kyros OP10-046 (catalogue variant `Foil`) is reproduced in the tests.
+
+CardSight's public OpenAPI (read 3 Dec): `parallelSuggestions` is a beta list of
+`{id, name, confidence?, …}`, "omitted when there is nothing to suggest"; names are
+free text (examples are sports parallels such as "Gold Refractor"); the schema never uses
+the words foil, holo or reverse. So an ordinary card usually has no parallel, and if one
+comes, its name is free text.
+
+Rule now (`recognition_cardsight.py`):
+- In **Pokémon and One Piece**, `Foil`, `Holofoil`, `Holo`, `Holo Foil`, `Holographic`,
+  `Holo Rare` count as the ordinary printing, on our rows and in CardSight's answer, as
+  do `Normal`, `Base`, `Standard`, `Regular`, `Non-foil`, `None` and no word at all.
+- In **Magic**, foil and non-foil are separate printings of one number, so `Foil` stays a
+  specific printing that must agree.
+- **Reverse holo is its own printing** and is never ordinary; CardSight's "Reverse Holo"
+  must match our `Reverse Holofoil`, and CardSight's plain "Holo" no longer matches our
+  `Reverse Holofoil` (it used to, by substring).
+- A row whose provider id or variant ends `_p<n>` or `_r<n>` is a parallel/reprint,
+  whatever its text says.
+- A specific parallel named by CardSight (alt art, SP, manga, parallel…) must still agree
+  with our row's words; one parallel is never put in place of another.
+
 ## What CardSight's terms allow, and how the code keeps to them
 
 | Term | What we do |
 |---|---|
 | Results may be shown in our app | Shown as the first suggestion; the seller decides. |
 | Short-term caching only; no database of results (terms §3(b)(xiii)-(xiv)) | The suggestion lives only in the API process's memory, at most `TCG_CARDSIGHT_SUGGESTION_TTL_SECONDS` (2 h; capped at 24 h), purged every 10 minutes by a scheduled loop. CardSight's raw answer is dropped as soon as it is mapped. A restart or a second process loses it (the seller then sees our own suggestions). |
-| No training, testing, building **or measuring** with results, not as labels or ground truth, also for our own photos (TDM §1, §2, §4, §5) | Nothing CardSight said is written to the database or logs: not to `recognition_candidates`, not to `provider_evidence`, not as history. The scan row keeps only `provider_evidence.assist = {provider: CARDSIGHT, consulted, suggestion_shown}`. Each seller answer records its **label provenance** (below); every training, evaluation, benchmark and replay path excludes CardSight's labels. No CardSight accuracy is ever computed. |
+| No training, testing, building **or measuring** with results, not as labels or ground truth, also for our own photos (TDM §1, §2, §4, §5) | Nothing CardSight said is written to the database or logs: not to `recognition_candidates`, not to `provider_evidence`, not as history. The scan row keeps only `provider_evidence.assist = {provider: CARDSIGHT, consulted, suggestion_shown}` and, when nothing was shown, **our own** reason code (`drop_reason`, below). The `assist` marker is stripped from every learning-example copy. Each seller answer records its **label provenance** (below); every training, evaluation, benchmark and replay path excludes CardSight's labels. No CardSight accuracy is ever computed. |
 | CardSight may train on images we send (§8(b)) | Only the cropped, metadata-free card image is sent. |
 | No competing product (§3(b)(ix)) | Open question for CardSight in writing (see the terms comparison). |
 | US-hosted, no UK GDPR DPA offered | Seller wording added (below); the store privacy policy on Shopify should say the same (owner). |
@@ -208,6 +273,10 @@ To confirm on the live account (use the health and test-identify routes):
   than one API process, an open review shows only our own suggestions and the label is
   `CARDSIGHT_UNRESOLVED` (excluded from training: safe, but those labels are lost to us).
 - Live Check is not wired yet.
+- Live provider suggestions (not from storage) keep their collector number only in
+  `signals`, not in the snapshot, so CardSight is never mapped onto them (`NO_NUMBER_MATCH`
+  on that step); it is mapped onto catalogue rows and the reference library instead.
+- Names with web codes ("Kid &amp; Killer") fail the name check (`NAME_MISMATCH`): fix 5.
 - Kept scan photos of CardSight-accepted scans stay under the normal retention; they are
   never benchmark candidates (the label is excluded).
 

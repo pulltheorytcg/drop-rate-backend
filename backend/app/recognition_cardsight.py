@@ -26,7 +26,15 @@ Read docs/CARDSIGHT_STOPGAP_20261203.md first. In short:
   CardSight's raw answer is dropped as soon as it is mapped. Nothing CardSight
   said is written to the database: not to recognition_candidates, not to
   provider_evidence, not to logs. The scan row only records that CardSight was
-  consulted and whether a suggestion was shown (``provider_evidence.assist``).
+  consulted, whether a suggestion was shown and, when not, OUR reason code for
+  not showing it (``provider_evidence.assist``, ``DROP_REASONS``). The reason
+  code is also logged with the scan id. Never CardSight's name, number, set,
+  parallel or confidence word.
+* **Drop reasons are for debugging one scan, never for measuring CardSight.**
+  CardSight's terms forbid using its results to train, test or measure a
+  model, so there is no report, dashboard or count of these codes, and the
+  ``assist`` marker is stripped from every training/evaluation copy
+  (``recognition_label_policy.export_provider_evidence``).
 * **Label provenance** of the seller's final answer is decided here
   (``decide_provenance``) and stored on ``tcg.recognition_feedback``; training
   and evaluation follow recognition_label_policy.py.
@@ -37,6 +45,7 @@ import asyncio
 import io
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -79,7 +88,35 @@ CROP_MARGIN = 1.06             # a little room around the card
 PURGE_LOOP_SECONDS = 600
 PROVENANCE_CHECK_SECONDS = 600
 PROVENANCE_RETRY_SECONDS = 60
-BASE_VARIANTS = {"", "normal", "base", "standard", "regular", "non-foil", "nonfoil", "none"}
+BASE_VARIANTS = {"", "normal", "base", "standard", "regular", "non-foil", "nonfoil", "non foil", "none",
+                 "base art"}
+# Plain finish words. Our catalogue marks most ordinary One Piece and Pokemon
+# holo cards "Foil" (One Piece) or "Holofoil" (Pokemon) (live data, 3 Dec 2026),
+# so in those games they name the ordinary printing, not a parallel. Not in
+# Magic, where the foil and non-foil printings share one collector number.
+# "Reverse Holofoil" is never ordinary: reverse holo is its own Pokemon printing.
+FOIL_WORDS = {"foil", "holofoil", "holo", "holo foil", "holographic", "holo rare"}
+FOIL_IS_ORDINARY_GAMES = {"Pokemon", "One Piece"}
+# A provider id (or variant) ending in _p1 / _r1 is a parallel or reprint printing
+# (Bandai Official, Punk Records), whatever its text says.
+PARALLEL_ID = re.compile(r"_[pr]\d+$", re.IGNORECASE)
+
+# Why a CardSight answer was not shown (provider_evidence.assist.drop_reason).
+# OUR codes only; never CardSight's content. Not for counting (see the docstring).
+NO_CARD = "NO_CARD"                  # CardSight identified no card
+LOW_CONFIDENCE = "LOW_CONFIDENCE"    # below our minimum confidence
+INCOMPLETE = "INCOMPLETE"            # its card had no number or no name
+NOT_ASKED = "NOT_ASKED"              # we did not send it (breaker, allowance, pacing, crop)
+FAILED = "FAILED"                    # the call failed or ran past the scan's wait
+NO_NUMBER_MATCH = "NO_NUMBER_MATCH"  # none of our printings has that collector number
+NAME_MISMATCH = "NAME_MISMATCH"      # same number, but our names are not alike enough
+LANGUAGE = "LANGUAGE"                # same number and name, other language only
+PARALLEL = "PARALLEL"                # printing type disagrees (never substitute a parallel)
+AMBIGUOUS = "AMBIGUOUS"              # more than one of our printings fits
+NOT_COVERED = "NOT_COVERED"          # our reference library returned nothing for it
+MAPPING_ERROR = "MAPPING_ERROR"      # our mapping raised
+DROP_REASONS = frozenset({NO_CARD, LOW_CONFIDENCE, INCOMPLETE, NOT_ASKED, FAILED, NO_NUMBER_MATCH,
+                          NAME_MISMATCH, LANGUAGE, PARALLEL, AMBIGUOUS, NOT_COVERED, MAPPING_ERROR})
 
 
 # ---------------------------------------------------------------- capability
@@ -303,33 +340,61 @@ def _snapshot(candidate: dict[str, Any]) -> dict[str, Any]:
 def _fields(candidate: dict[str, Any]) -> dict[str, str]:
     snap = _snapshot(candidate)
     get = lambda *keys: next((str(v) for k in keys for v in (snap.get(k), candidate.get(k)) if v), "")  # noqa: E731
+    parts = [part for part in (get("variant"), get("art_treatment"), get("finish")) if part.strip()]
     return {"name": get("name"), "number": get("card_number", "base_card_id", "number"),
             "language": get("language", "provider_language"),
-            "variant": " ".join(filter(None, [get("variant"), get("art_treatment"), get("finish")])).strip()}
+            "variant": " ".join(parts).strip(), "parts": parts,
+            "provider_id": str(candidate.get("provider_id") or snap.get("provider_id") or "")}
 
 
-def _is_base(variant: str) -> bool:
-    return variant.strip().casefold() in BASE_VARIANTS
+def _ordinary_words(game: str) -> set[str]:
+    return BASE_VARIANTS | (FOIL_WORDS if game in FOIL_IS_ORDINARY_GAMES else set())
 
 
-def _parallel_agrees(card: CardSightCard, variant: str) -> bool:
-    name = card.parallel_name.casefold()
-    return bool(name) and (name in variant.casefold() or variant.casefold() in name) and bool(variant.strip())
+def _is_base(variant: Any, game: str = "", provider_id: str = "") -> bool:
+    """Our printing is the ordinary one: every printing word is a plain one, no parallel id."""
+    parts = variant if isinstance(variant, list) else [str(variant or "")]
+    if PARALLEL_ID.search(provider_id or "") or any(PARALLEL_ID.search(str(p).strip()) for p in parts):
+        return False
+    ordinary = _ordinary_words(game)
+    return all(_plain(part) in ordinary for part in parts)
+
+
+def _row_is_base(row: dict[str, Any], game: str) -> bool:
+    fields = _fields(row)
+    return _is_base(fields["parts"], game, fields["provider_id"])
+
+
+def card_parallel(card: CardSightCard, game: str = "") -> str:
+    """The specific parallel CardSight names, or "" when it names none or only a plain finish."""
+    name = _plain(card.parallel_name)
+    return "" if name in _ordinary_words(game) else name
+
+
+def _parallel_agrees(card: CardSightCard, variant: str, game: str = "") -> bool:
+    name, ours = card_parallel(card, game), _plain(variant)
+    return bool(name) and bool(ours) and (name in ours or ours in name)
+
+
+def _match_rows(card: CardSightCard, language: str,
+                rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str | None]:
+    """Rows that agree on number, name and language, and OUR reason when none do."""
+    numbered = [row for row in rows if numbers_agree(card.number, _fields(row)["number"])]
+    if not numbered:
+        return [], NO_NUMBER_MATCH
+    named = [row for row in numbered if _name_similarity(card.name, _fields(row)["name"]) >= NAME_AGREEMENT]
+    if not named:
+        return [], NAME_MISMATCH
+    out = [row for row in named
+           if not (language and _fields(row)["language"]
+                   and _fields(row)["language"] not in {language, "Unknown"})]
+    if not out:
+        return [], LANGUAGE
+    return _narrow(card, out), None
 
 
 def _matches(card: CardSightCard, language: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    out = []
-    for row in rows:
-        fields = _fields(row)
-        if not numbers_agree(card.number, fields["number"]):
-            continue
-        if _name_similarity(card.name, fields["name"]) < NAME_AGREEMENT:
-            continue
-        row_language = fields["language"]
-        if language and row_language and row_language not in {language, "Unknown"}:
-            continue
-        out.append(row)
-    return _narrow(card, out)
+    return _match_rows(card, language, rows)[0]
 
 
 def _plain(value: Any) -> str:
@@ -359,36 +424,76 @@ def _narrow(card: CardSightCard, rows: list[dict[str, Any]]) -> list[dict[str, A
     return rows
 
 
-def _one_printing(card: CardSightCard, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Exactly one printing, never substituting one parallel for another."""
-    if len(rows) == 1:
-        variant = _fields(rows[0])["variant"]
-        if card.parallel_name and not _is_base(variant) and not _parallel_agrees(card, variant):
-            return None
-        if card.parallel_name and _is_base(variant) and card.parallel_confidence == "High":
-            return None  # CardSight is sure of a parallel; ours is the base card
-        return rows[0]
+def _pick_printing(card: CardSightCard, rows: list[dict[str, Any]],
+                   game: str = "") -> tuple[dict[str, Any] | None, str | None]:
+    """Exactly one printing, never substituting one parallel for another; else OUR reason.
+
+    A plain finish word from CardSight ("Foil", "Holo", "Normal"; in Magic only
+    "Normal"/"Non-foil") means the ordinary printing, as does no parallel at
+    all. Any other parallel name must agree with our printing's own words.
+    """
     if not rows:
-        return None
-    if card.parallel_name:
-        agreeing = [row for row in rows if _parallel_agrees(card, _fields(row)["variant"])]
-        return agreeing[0] if len(agreeing) == 1 else None
-    bases = [row for row in rows if _is_base(_fields(row)["variant"])]
-    return bases[0] if len(bases) == 1 else None
+        return None, NO_NUMBER_MATCH
+    parallel = card_parallel(card, game)
+    said_ordinary = bool(_plain(card.parallel_name)) and not parallel
+    if len(rows) == 1:
+        row = rows[0]
+        base, variant = _row_is_base(row, game), _fields(row)["variant"]
+        if parallel and not base and not _parallel_agrees(card, variant, game):
+            return None, PARALLEL
+        if parallel and base and card.parallel_confidence == "High":
+            return None, PARALLEL  # CardSight is sure of a parallel; ours is the base card
+        if said_ordinary and not base:
+            return None, PARALLEL  # CardSight names the ordinary printing; ours is a parallel
+        return row, None
+    if parallel:
+        agreeing = [row for row in rows if _parallel_agrees(card, _fields(row)["variant"], game)]
+        if len(agreeing) == 1:
+            return agreeing[0], None
+        return None, (AMBIGUOUS if agreeing else PARALLEL)
+    bases = [row for row in rows if _row_is_base(row, game)]
+    if len(bases) == 1:
+        return bases[0], None
+    return None, (AMBIGUOUS if bases else PARALLEL)
+
+
+def _one_printing(card: CardSightCard, rows: list[dict[str, Any]], game: str = "") -> dict[str, Any] | None:
+    return _pick_printing(card, rows, game)[0]
+
+
+def _game(observation: Any) -> str:
+    return str(getattr(observation, "game", "") or "")
+
+
+def _viable(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [c for c in candidates if not c.get("hard_rejected")
+            and (c.get("catalogue_id") or c.get("source_kind") == "PROVIDER")]
+
+
+def map_candidates_with_reason(card: CardSightCard, observation: Any, candidates: list[dict[str, Any]]
+                               ) -> tuple[dict[str, Any] | None, str | None]:
+    rows, reason = _match_rows(card, _language(card, observation), _viable(candidates))
+    if reason:
+        return None, reason
+    return _pick_printing(card, rows, _game(observation))
 
 
 def map_to_candidates(card: CardSightCard, observation: Any,
                       candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The one of our own (viable, shown) candidates CardSight's card is, or None."""
-    viable = [c for c in candidates if not c.get("hard_rejected")
-              and (c.get("catalogue_id") or c.get("source_kind") == "PROVIDER")]
-    return _one_printing(card, _matches(card, _language(card, observation), viable))
+    return map_candidates_with_reason(card, observation, candidates)[0]
 
 
 async def map_to_reference(connection, card: CardSightCard, observation: Any,
                            lookup: Callable[..., Awaitable[list[dict[str, Any]]]] | None = None
                            ) -> dict[str, Any] | None:
     """One reference-library printing (the existing lookup), or None."""
+    return (await map_reference_with_reason(connection, card, observation, lookup))[0]
+
+
+async def map_reference_with_reason(connection, card: CardSightCard, observation: Any,
+                                    lookup: Callable[..., Awaitable[list[dict[str, Any]]]] | None = None
+                                    ) -> tuple[dict[str, Any] | None, str | None]:
     if lookup is None:
         from .reference_library import reference_candidates as lookup
     language = _language(card, observation)
@@ -401,7 +506,35 @@ async def map_to_reference(connection, card: CardSightCard, observation: Any,
     from .reference_applicability import is_digital_pocket
     rows = [dict(row) for row in rows if not is_digital_pocket(
         row.get("provider"), row.get("system_code"), row.get("language"), row.get("set_id"), row.get("set_name"))]
-    return _one_printing(card, _matches(card, language, rows))
+    if not rows:
+        return None, NOT_COVERED
+    matched, reason = _match_rows(card, language, rows)
+    if reason:
+        return None, reason
+    return _pick_printing(card, matched, _game(observation))
+
+
+_OUTCOME_REASONS = {"NO_CARD": NO_CARD, "LOW_CONFIDENCE": LOW_CONFIDENCE, "FAILED": FAILED, "SKIPPED": NOT_ASKED}
+
+
+def outcome_drop_reason(outcome: CardSightOutcome) -> str:
+    if outcome.status == "NO_CARD" and outcome.reason == "INCOMPLETE_CARD":
+        return INCOMPLETE
+    if outcome.status == "OK":
+        return NO_CARD  # OK without a card cannot happen; never shown
+    return _OUTCOME_REASONS.get(outcome.status, FAILED)
+
+
+def _dropped(marker: dict[str, Any], reason: str, run_id: Any,
+             candidates_reason: str | None = None) -> dict[str, Any]:
+    """Record OUR reason code (a fixed word) on the marker and in the log, with the scan id."""
+    reason = reason if reason in DROP_REASONS else MAPPING_ERROR
+    marker["drop_reason"] = reason
+    if candidates_reason in DROP_REASONS and candidates_reason != reason:
+        marker["candidates_drop_reason"] = candidates_reason
+    log.info("CARDSIGHT_SUGGESTION_NOT_SHOWN run_id=%s reason=%s candidates_reason=%s",
+             run_id, reason, marker.get("candidates_drop_reason", reason))
+    return marker
 
 
 async def build_suggestion(outcome: CardSightOutcome | None, observation: Any,
@@ -409,22 +542,25 @@ async def build_suggestion(outcome: CardSightOutcome | None, observation: Any,
                            connection_factory: Callable[[], Any] | None = None,
                            config: CardSightConfig | None = None,
                            lookup: Callable[..., Awaitable[list[dict[str, Any]]]] | None = None,
-                           clock: Callable[[], float] = time.monotonic) -> tuple[Suggestion | None, dict[str, Any] | None]:
+                           clock: Callable[[], float] = time.monotonic,
+                           run_id: Any = None) -> tuple[Suggestion | None, dict[str, Any] | None]:
     """(short-lived suggestion, long-term marker). Never raises.
 
-    The marker is all the scan row keeps: that CardSight was consulted and
-    whether a suggestion was shown. Never what it said.
+    The marker is all the scan row keeps: that CardSight was consulted, whether
+    a suggestion was shown and, if not, OUR reason code (``DROP_REASONS``).
+    Never what CardSight said.
     """
     if outcome is None:
         return None, None
     marker = {"provider": PROVIDER, "consulted": outcome.status not in {"SKIPPED"}, "suggestion_shown": False}
     if outcome.status != "OK" or outcome.card is None:
-        return None, marker
+        return None, _dropped(marker, outcome_drop_reason(outcome), run_id)
     config = config or CardSightConfig.from_env()
     card = outcome.card
+    candidates_reason: str | None = None
     try:
         expires = clock() + config.suggestion_ttl_seconds
-        match = map_to_candidates(card, observation, candidates)
+        match, candidates_reason = map_candidates_with_reason(card, observation, candidates)
         if match is not None:
             suggestion = Suggestion(
                 owner_id=str(owner_id), expires_at=expires, confidence=card.confidence,
@@ -436,11 +572,11 @@ async def build_suggestion(outcome: CardSightOutcome | None, observation: Any,
             marker["suggestion_shown"] = True
             return suggestion, marker
         if connection_factory is None:
-            return None, marker
+            return None, _dropped(marker, candidates_reason or NO_NUMBER_MATCH, run_id)
         async with connection_factory() as connection:
-            reference = await map_to_reference(connection, card, observation, lookup)
+            reference, reference_reason = await map_reference_with_reason(connection, card, observation, lookup)
         if reference is None:
-            return None, marker
+            return None, _dropped(marker, reference_reason or NO_NUMBER_MATCH, run_id, candidates_reason)
         provider_key = (str(reference["provider"]), str(reference["system_code"]),
                         str(reference["language"]), str(reference["provider_id"]))
         # Our own reference row, offered with the existing reference-selection step.
@@ -457,7 +593,8 @@ async def build_suggestion(outcome: CardSightOutcome | None, observation: Any,
         raise
     except Exception as exc:  # noqa: BLE001 - mapping failure = no suggestion
         log.warning("CARDSIGHT_MAPPING_FAILED type=%s", type(exc).__name__)
-        return None, marker
+        marker["suggestion_shown"] = False
+        return None, _dropped(marker, MAPPING_ERROR, run_id, candidates_reason)
 
 
 def review_payload(suggestion: Suggestion | None, candidates: list[dict[str, Any]]) -> dict[str, Any] | None:

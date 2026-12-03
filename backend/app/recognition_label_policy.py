@@ -33,6 +33,9 @@ CardSight was ever called), derived from the outcome.
 """
 from __future__ import annotations
 
+import json
+from typing import Any
+
 OUR_SEARCH = "OUR_SEARCH"
 OUR_MODEL_SUGGESTION = "OUR_MODEL_SUGGESTION"
 OUR_STOCK_PHOTO = "OUR_STOCK_PHOTO"
@@ -108,3 +111,29 @@ def training_label_sql(alias: str = "f", allowed: frozenset[str] | None = None) 
     if not values:
         return f"({alias}.label_provenance is null)"
     return f"({alias}.label_provenance is null or {alias}.label_provenance in ({values}))"
+
+
+# Keys of tcg.recognition_runs.provider_evidence that describe CardSight's part
+# in a scan (consulted, shown, OUR drop reason code). CardSight's terms forbid
+# using its results to train, test or measure a model, so these never travel
+# into a training, evaluation, benchmark or replay copy of a scan.
+CARDSIGHT_EVIDENCE_KEYS = ("assist",)
+
+
+def export_provider_evidence(provider_evidence: Any) -> Any:
+    """provider_evidence as it may be copied into a learning/evaluation export.
+
+    Drops the CardSight ``assist`` marker (and with it the drop reason code).
+    Keeps the input's form (JSON text stays text, a dict stays a dict).
+    """
+    if provider_evidence is None:
+        return None
+    as_text = isinstance(provider_evidence, (str, bytes))
+    try:
+        value = json.loads(provider_evidence) if as_text else provider_evidence
+    except ValueError:
+        return None  # unreadable: copy nothing rather than something unchecked
+    if not isinstance(value, dict):
+        return provider_evidence
+    cleaned = {key: item for key, item in value.items() if key not in CARDSIGHT_EVIDENCE_KEYS}
+    return json.dumps(cleaned, default=str) if as_text else cleaned
