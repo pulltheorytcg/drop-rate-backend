@@ -8,6 +8,12 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT=Path(__file__).resolve().parents[2]/'backend/app/static'
+# Opening the scanner fetches the waiting list once (24-B, by design); every
+# count below is about the scan itself, so that fetch is left out of it.
+SCAN_CALLS="calls.filter(x=>!x.url.endsWith('/api/v1/recognition/waiting'))"
+RESOLVE_CALLS="calls.filter(x=>x.url.endsWith('/api/v1/recognition/resolve'))"
+# A book, comic or manga scan never records card feedback (no pick, no REJECTED_ALL).
+FEEDBACK_CALLS="calls.filter(x=>x.url.includes('/recognition/runs/')&&(x.url.endsWith('/feedback')||x.url.endsWith('/discard')))"
 OUT=Path(os.getenv('COLLECTION_LAYOUT_DIR','/tmp/collection-confirmation'))
 
 
@@ -81,8 +87,10 @@ def main():
                 # or separate Read button before the first book recognition request.
                 page.locator('[data-action="capture"]').click()
                 page.wait_for_function("scanner.items[0]?.status==='unresolved'")
-                assert len(page.evaluate('calls'))==1
-                first=page.evaluate('calls[0]')
+                assert len(page.evaluate(RESOLVE_CALLS))==1 and not page.evaluate(FEEDBACK_CALLS)
+                assert len(page.evaluate("calls.filter(x=>x.url.endsWith('/api/v1/recognition/waiting'))"))==1
+                assert len(page.evaluate(SCAN_CALLS))==1
+                first=page.evaluate(SCAN_CALLS+'[0]')
                 assert first['url']=='/api/v1/recognition/resolve'
                 assert json.loads(first['body'])['image_data_url'].startswith('data:image/jpeg;base64,')
                 assert page.evaluate('scanner.items[0].mode')=='COMIC'
@@ -94,7 +102,7 @@ def main():
                 assert page.locator('#owner-book-dialog').is_visible() and page.evaluate('!scanner.dialog.open')
                 assert page.locator('#owner-book-series').input_value()=='Fixture Manga'
                 assert page.locator('#owner-book-photos img').count()==1
-                assert len(page.evaluate('calls'))==1, 'Opening review must reuse the existing read'
+                assert len(page.evaluate(SCAN_CALLS))==1, 'Opening review must reuse the existing read'
                 assert page.locator('#owner-book-camera-file').get_attribute('capture')=='environment'
                 data=page.evaluate("(()=>{const c=document.createElement('canvas');c.width=220;c.height=320;c.getContext('2d').fillRect(0,0,220,320);return c.toDataURL('image/png').split(',')[1]})()")
                 photo={'name':'fixture.png','mimeType':'image/png','buffer':base64.b64decode(data)}
@@ -114,7 +122,7 @@ def main():
                 assert page.locator('#owner-book-printing').input_value()==''
                 assert page.locator('#owner-book-condition').input_value()==''
                 assert 'Check:' in page.locator('#owner-book-scan-message').inner_text()
-                assert len(page.evaluate('calls'))==2 and page.evaluate('calls[1].retry') is False
+                assert len(page.evaluate(SCAN_CALLS))==2 and page.evaluate(SCAN_CALLS+'[1].retry') is False
                 page.locator('#owner-book-language').fill('English')
                 page.locator('#owner-book-printing').fill('1')
                 page.locator('#owner-book-copy-details').evaluate('e=>e.open=true')
@@ -193,6 +201,7 @@ def main():
                 assert page.locator('#owner-book-photos img').count()==0
                 assert page.locator('#owner-book-recognize').is_disabled()
                 assert len(page.evaluate("calls.filter(x=>x.url.endsWith('/intake'))"))==1
+                assert not page.evaluate(FEEDBACK_CALLS), 'A book scan never posts card feedback'
                 # Seven actual shutter captures queue behind two reads. The
                 # remove target belongs to the tile and stays usable at 390px.
                 page.locator('#owner-book-close').click()
