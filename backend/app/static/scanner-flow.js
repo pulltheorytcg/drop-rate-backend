@@ -2142,7 +2142,8 @@ window.DropRateScanner = (() => {
       }
       if (!this.active(epoch)) return;
       this.saving = false; this.render();
-      message.textContent = failed ? added + " added. Retry the remaining saves; their details are locked to prevent duplicate copies."
+      message.textContent = failed ? added + " added · " + failed + " not added: the reason is shown on " + (failed === 1 ? "that item" : "each item")
+          + ". Retry the remaining saves, or remove a scan you don't want; their details are locked to prevent duplicate copies."
         : added + " added to your collection. Listing for sale is a separate action.";
       if (withPhotos.length) message.textContent += withPhotos.length === 1 ? " Its photo is uploading." : " Their photos are uploading.";
       if (this.items.some(item => !item.requests && !this.ready(item))) message.textContent += " Uncertain matches remain for confirmation.";

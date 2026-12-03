@@ -25,13 +25,35 @@ def test_owner_scan_intake_requires_human_confirmed_or_searched_identity() -> No
     assert "tcg.recognition_runs" in source
     assert "tcg.recognition_candidates" in source
     assert "r.owner_id=$2" in source
-    assert 'run["candidate_id"] is not None and run["hard_rejected"]' in source
+    assert 'rejected_candidate_blocks_intake(run["candidate_id"], run["hard_rejected"], feedback["outcome"])' in source
+    # The rejection check runs after the latest feedback is read and before insert.
+    assert source.index("from tcg.recognition_feedback") < source.index("rejected_candidate_blocks_intake(run")
+    assert source.index("rejected_candidate_blocks_intake(run") < source.index("insert into tcg.inventory_items(")
     assert "tcg.recognition_feedback" in source
     assert '"CONFIRMED_TOP"' in source
     assert '"CORRECTED_TO_CANDIDATE"' in source
     assert '"CORRECTED_BY_SEARCH"' in source
     assert "Confirm or correct the recognition result before adding it to inventory" in source
     assert 'feedback["selected_catalogue_id"] != payload.selected_catalogue_id' in source
+
+
+def test_ruled_out_candidate_can_be_added_only_when_the_seller_found_it_by_search() -> None:
+    import os
+    import sys
+
+    sys.path.insert(0, str(ROOT / "backend"))
+    os.environ.setdefault("TCG_DATABASE_URL", "postgresql://test/test")
+    from app.owner_portal_api import rejected_candidate_blocks_intake as blocks
+
+    # 2 Dec 2026: Poltchageist was ruled out by the engine, then found by name.
+    assert blocks("cand", True, "CORRECTED_BY_SEARCH") is False
+    # Picking a ruled-out row as one of the engine's own answers stays refused.
+    assert blocks("cand", True, "CONFIRMED_TOP") is True
+    assert blocks("cand", True, "CORRECTED_TO_CANDIDATE") is True
+    assert blocks("cand", True, None) is True
+    # Not ruled out, or not one of the scan's candidates at all: never blocked here.
+    assert blocks("cand", False, "CONFIRMED_TOP") is False
+    assert blocks(None, None, "CORRECTED_BY_SEARCH") is False
 
 
 def test_owner_scan_intake_only_confirms_verified_exact_sealed_identity() -> None:
