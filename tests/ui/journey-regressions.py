@@ -27,14 +27,16 @@ def shell(browser, role='seller'):
     # navigator.locks stand-in serialises refreshes the way the browser does.
     page.evaluate('''()=>{
       let appFetch=async()=>{throw new Error('No synthetic fetch for this case');};let inAuth=false;
-      async function route(url,options={}){
+      // Not an async function: an app request must reach the case's own stub with no
+      // extra turn of the microtask queue, because several cases count those turns.
+      function route(url,options={}){
         url=String(url);
-        if(url.endsWith('/api/v1/public-config'))return {ok:true,status:200,json:async()=>({supabase_url:'https://auth.test',publishable_key:'fixture-key'})};
+        if(url.endsWith('/api/v1/public-config'))return Promise.resolve({ok:true,status:200,json:async()=>({supabase_url:'https://auth.test',publishable_key:'fixture-key'})});
         if(url.startsWith('https://auth.test/auth/v1/token')){
-          if(inAuth)return {ok:false,status:400,json:async()=>({msg:'fixture loop'})};
-          inAuth=true;let pending;try{pending=window.authRequest('/token?grant_type=refresh_token',{method:'POST',body:options.body});}finally{inAuth=false;}
-          try{const session=await pending;return {ok:true,status:200,json:async()=>session};}
-          catch(e){return {ok:false,status:e.status||400,json:async()=>({msg:e.message,code:e.code})};}
+          if(inAuth)return Promise.resolve({ok:false,status:400,json:async()=>({msg:'fixture loop'})});
+          inAuth=true;let pending;try{pending=window.authRequest('/token?grant_type=refresh_token',{method:'POST',body:options.body});}catch(e){pending=Promise.reject(e);}finally{inAuth=false;}
+          return Promise.resolve(pending).then(session=>({ok:true,status:200,json:async()=>session}),
+            e=>({ok:false,status:e.status||400,json:async()=>({msg:e.message,code:e.code})}));
         }
         return appFetch(url,options);
       }
