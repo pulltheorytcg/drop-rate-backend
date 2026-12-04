@@ -125,10 +125,12 @@ def test_it_needs_a_platform_admin_actor():
         raise AssertionError("expected PermissionError")
 
 
-def test_it_runs_hourly_from_the_daily_pass_before_the_capacity_guard_and_never_raises():
+def test_it_runs_hourly_from_the_daily_pass_after_the_capacity_guard_and_never_raises():
     source = (ROOT / "backend/app/catalogue_maintenance.py").read_text(encoding="utf-8")
-    body = source.split("async def daily_pass(", 1)[1].split("\nasync def ", 1)[0]
-    assert body.index("await freshness_pass(pool,actor,") < body.index("check_database_capacity(connection)")
+    body = source.split("async def daily_pass(", 1)[1].split(chr(10) + "async def ", 1)[0]
+    # The capacity guard stays the first thing the pass does (test_database_capacity_guard).
+    assert body.index("check_database_capacity(connection)") < body.index("await freshness_pass(pool,actor,now)")
+    assert body.index("await freshness_pass(pool,actor,now)") < body.index("await sync_source(pool,actor,source,settings)")
     helper = source.split("async def freshness_pass(", 1)[1].split("\nasync def ", 1)[0]
     assert "hourly_slot(now)" in helper and "except Exception" in helper
     assert "sources=list(SOURCES)" in helper
