@@ -190,7 +190,9 @@ def test_the_migration_is_additive_append_only_audited_and_later_than_everything
     assert "tcg.audit_events" in sql and "user_id = tcg.current_user_id()" in sql
     assert not re.search(r"\b(drop|truncate|delete from|alter table (?!tcg\.device_storage_consents))", sql.split("begin;", 1)[1].replace(
         "revoke update, delete, truncate", ""), re.I)
-    assert MIGRATION.name == max(path.name for path in MIGRATION.parent.glob("*.sql"))
+    # Ordered after everything on main when it was written; later migrations may follow it.
+    earlier = sorted(path.name for path in MIGRATION.parent.glob("*.sql") if path.name < MIGRATION.name)
+    assert earlier[-1] == "20261204090000_retire_unread_automation_outbox_writers.sql"
     grants = json.loads((ROOT / "tests/fixtures/tcg_api_production_grants.json").read_text())
     assert grants["tcg.device_storage_consents"] == "s i"
 
