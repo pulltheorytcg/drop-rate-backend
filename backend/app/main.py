@@ -22,6 +22,7 @@ from .job_database import JobDatabase
 from .seller_channel_sync import router as seller_channel_sync_router
 from .seller_hub_launch import router as seller_hub_launch_router
 from .seller_hub_shopify_sync import run_shopify_waitlist_sync
+from .device_storage import router as device_storage_router
 from .owner_inventory import router as owner_inventory_router
 from .quick_sell import router as quick_sell_router
 from .seller_checks import router as seller_checks_router
@@ -565,6 +566,17 @@ def create_app() -> FastAPI:
     async def owner_join() -> HTMLResponse:
         return HTMLResponse((STATIC_DIR / "owner-join.html").read_text(encoding="utf-8"))
 
+    @app.get("/storage-notice", include_in_schema=False)
+    async def storage_notice() -> HTMLResponse:
+        return HTMLResponse((STATIC_DIR / "storage-notice.html").read_text(encoding="utf-8"))
+
+    @app.get("/sw.js", include_in_schema=False)
+    async def service_worker() -> FileResponse:
+        # Served from the root so it can answer for /assets/. It keeps static,
+        # fingerprinted files only and never an API answer (service-worker.js).
+        # request_context marks it no-store, so a new worker is picked up at once.
+        return FileResponse(STATIC_DIR / "service-worker.js", media_type="text/javascript")
+
     @app.get("/api/v1/public-config", include_in_schema=False)
     async def public_config() -> dict:
         return {
@@ -598,6 +610,8 @@ def create_app() -> FastAPI:
     app.include_router(access_control_router)
     app.include_router(founder_accounts_router)
     app.include_router(seller_channel_sync_router)
+    # Before owner_inventory_router: /inventory/changes must not be read as /inventory/{inventory_id}.
+    app.include_router(device_storage_router)
     app.include_router(owner_inventory_router)
     app.include_router(quick_sell_router)
     app.include_router(comic_listing_preparation_router)

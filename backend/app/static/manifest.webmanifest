@@ -1,0 +1,14 @@
+{
+  "name": "Drop Rate",
+  "short_name": "Drop Rate",
+  "description": "Track your collection, understand its value and sell when you are ready.",
+  "start_url": "/app",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#071b3f",
+  "theme_color": "#071b3f",
+  "icons": [
+    {"src": "/assets/brand-assets/app-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "/assets/brand-assets/app-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}

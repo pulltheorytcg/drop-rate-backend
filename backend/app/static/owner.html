@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#071b3f">
   <link rel="icon" type="image/png" sizes="64x64" href="/assets/brand-assets/favicon-64.png">
+  <link rel="manifest" href="/assets/manifest.webmanifest">
   <title>Drop Rate</title>
   <link rel="stylesheet" href="/assets/styles.css?v=owner-v2-base">
   <link rel="stylesheet" href="/assets/owner-portal.css?v=recommendation-v15">
@@ -30,6 +31,7 @@
   <link rel="stylesheet" href="/assets/owner-collectibles.css?v=premium-navy-20261103">
   <link rel="stylesheet" href="/assets/founder-dashboard.css?v=unified-20261104">
   <link rel="stylesheet" href="/assets/pricing-health.css?v=monitor-20261112">
+  <link rel="stylesheet" href="/assets/storage-notice.css?v=1">
 </head>
 <body class="owner-portal-page hub-restoring premium-hub">
   <div class="hub-loading" role="status"><span class="hub-loading-mark"><img src="/assets/brand-assets/storefront-logo-458.webp" alt="Drop Rate"></span><strong>Opening Drop Rate…</strong><a href="/app">Back to sign in</a></div>
@@ -120,6 +122,15 @@
 
         <div class="dashboard-content owner-dashboard-content">
           <div id="owner-portal-message" class="message owner-global-message" role="status"></div>
+          <div id="owner-saved-data-note" class="message owner-global-message saved-data-note hidden" role="status"><span id="owner-saved-data-text"></span> <button id="owner-saved-data-retry" class="owner-secondary-action" type="button">Retry</button></div>
+          <section id="owner-device-storage-prompt" class="device-storage-prompt hidden" aria-labelledby="owner-device-storage-prompt-title">
+            <p id="owner-device-storage-prompt-title"><strong>Open faster on this device?</strong></p>
+            <p>We keep you signed in on this device. We can also keep your collection and card data on this device so the app opens faster. It is your choice, and you can change it on your profile at any time. <a href="/storage-notice" target="_blank" rel="noopener">What we keep on your device</a></p>
+            <div class="device-storage-actions">
+              <button id="owner-device-storage-yes" class="owner-secondary-action" type="button">Yes, keep it on this device</button>
+              <button id="owner-device-storage-no" class="owner-secondary-action" type="button">No thanks</button>
+            </div>
+          </section>
 
           <header class="owner-page-header">
             <div>
@@ -812,6 +823,12 @@
                   <div id="owner-signout-everywhere-message" class="message owner-card-message" role="status"></div>
                   <button id="owner-signout-everywhere" class="owner-secondary-action" type="button">Sign out everywhere</button>
                 </div>
+                <div class="owner-form-stack owner-profile-subform device-storage-choice">
+                  <p><strong>This device</strong></p>
+                  <p class="owner-security-note">We keep you signed in on this device.</p>
+                  <label><input id="owner-device-storage-switch" type="checkbox"> <span>Keep my collection and card data on this device so the app opens faster. <a href="/storage-notice" target="_blank" rel="noopener">What we keep on your device</a></span></label>
+                  <div id="owner-device-storage-message" class="message owner-card-message" role="status"></div>
+                </div>
               </section>
             </div>
           </section>
@@ -940,6 +957,7 @@
     </template>
 
   <script src="/assets/hub-session.js?v=device-20261129" defer></script>
+  <script src="/assets/device-store.js?v=1" defer></script>
   <script src="/assets/reference-value-display.js?v=asking-average-20261128" defer></script>
   <script src="/assets/inventory-groups.js?v=copy-quantities-v1" defer></script>
   <script src="/assets/grading-marker.js?v=1" defer></script>

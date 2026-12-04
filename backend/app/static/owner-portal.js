@@ -2058,7 +2058,57 @@ const revalidatedReads = new Map();   // "<account> <path?query>" -> {etag, body
 const SHARED_READS = new Set(["/api/v1/recognition/status"]);
 const sharedReads = new Map();        // "<account> <path>" -> Promise<body text>
 function requestAccount() { return state.session?.user?.id || state.session?.access_token || ""; }
-function forgetSavedReads() { revalidatedReads.clear(); sharedReads.clear(); }
+function forgetSavedReads() { revalidatedReads.clear(); sharedReads.clear(); freshReads.clear(); hideSavedDataNote(); }
+
+/* Plan 24-H part 3. With the person's recorded yes (device-store.js), these
+   answers are also kept on the device: a return visit draws the saved copy at
+   once, then checks it with If-None-Match and redraws only if it changed.
+   Searches are not kept. Money endpoints are not on this list or the one above. */
+const DEVICE_READS = {
+  "/api/v1/owner/profile": {store: "profile", loader: "profile"},
+  "/api/v1/owner/inventory": {store: "collection", loader: "inventory"},
+  "/api/v1/owner/overview": {store: "collection", loader: "overview"},
+  "/api/v1/catalogue-browser/games": {store: "games", loader: null},
+};
+const freshReads = new Set();         // keys just re-checked: the redraw reads memory, not the network
+function deviceRead(path) {
+  const device = window.DropRateDeviceStore, user = state.session?.user?.id;
+  const [base, query = ""] = String(path).split("?");
+  const kept = DEVICE_READS[base];
+  if (!device || !user || !kept || !device.allowed(user)) return null;
+  if (new URLSearchParams(query).get("search")) return null;
+  return {device, user, ...kept};
+}
+function showSavedDataNote(savedAt) {
+  const note = byId("owner-saved-data-note");
+  if (!note) return;
+  const when = new Date(savedAt);
+  byId("owner-saved-data-text").textContent = `Showing saved data from ${Number.isNaN(when.getTime()) ? "earlier" : when.toLocaleString("en-GB", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"})}.`;
+  note.classList.remove("hidden");
+}
+function hideSavedDataNote() { byId("owner-saved-data-note")?.classList.add("hidden"); }
+/* The saved copy is on screen; ask the server whether it still stands. */
+function recheckSavedRead(path, key, kept, saved) {
+  apiFetch(path).then(() => {
+    const latest = revalidatedReads.get(key);
+    if (!latest || latest.etag === saved.etag || !kept.loader) return;
+    ownerDataLoaded.delete(kept.loader);
+    if ((OWNER_VIEW_DATA[ownerActiveView()] || []).includes(kept.loader)) {
+      freshReads.add(key);
+      reloadOwnerDashboard({fresh: false, quiet: true});
+    }
+  }).catch(error => {
+    if (error?.code === "SESSION_CHANGED" || error?.name === "AbortError") return;
+    if ([401, 403].includes(error?.status)) {
+      // No longer allowed to see this: the saved copy goes, and the screen shows the refusal.
+      revalidatedReads.delete(key);
+      kept.device.remove(kept.user, kept.store, path);
+      if (kept.loader) { ownerDataLoaded.delete(kept.loader); reloadOwnerDashboard({fresh: false, quiet: true}); }
+      return;
+    }
+    showSavedDataNote(saved.saved_at);
+  });
+}
 window.addEventListener("hub-session-cleared", forgetSavedReads);
 
 async function apiRequest(path, options = {}, retry = true) {
@@ -2086,7 +2136,19 @@ async function apiFetch(path, options = {}, retry = true) {
   const method = String(options.method || "GET").toUpperCase();
   const revalidated = method === "GET" && REVALIDATED_READS.has(String(path).split("?")[0]);
   const key = revalidated ? `${requestAccount()} ${path}` : null;
-  const known = revalidated ? revalidatedReads.get(key) : null;
+  let known = revalidated ? revalidatedReads.get(key) : null;
+  if (known && freshReads.delete(key)) return JSON.parse(known.body);
+  const kept = revalidated && !known ? deviceRead(path) : null;
+  if (kept) {
+    const saved = await kept.device.read(kept.user, kept.store, path);
+    checkSession();
+    known = revalidatedReads.get(key) || null;
+    if (!known && saved?.etag && typeof saved.body === "string") {
+      revalidatedReads.set(key, {etag: saved.etag, body: saved.body});
+      recheckSavedRead(path, key, kept, saved);
+      return JSON.parse(saved.body);
+    }
+  }
   if (revalidated) requestOptions.cache = "no-store";
   if (known) requestOptions.headers["If-None-Match"] = known.etag;
   try {
@@ -2099,6 +2161,7 @@ async function apiFetch(path, options = {}, retry = true) {
       checkSession();
     }
     if (known && response.status === 304) {
+      hideSavedDataNote();
       revalidatedReads.delete(key); revalidatedReads.set(key, known);   // most recently used last
       return JSON.parse(known.body);
     }
@@ -2109,6 +2172,9 @@ async function apiFetch(path, options = {}, retry = true) {
       revalidatedReads.delete(key);
       revalidatedReads.set(key, {etag, body: JSON.stringify(data)});
       while (revalidatedReads.size > REVALIDATED_LIMIT) revalidatedReads.delete(revalidatedReads.keys().next().value);
+      hideSavedDataNote();
+      const device = deviceRead(path);
+      if (device) device.device.write(device.user, device.store, path, {etag, body: JSON.stringify(data)});
     }
     return data;
   } catch (error) { checkSession(); throw error; }
@@ -2193,7 +2259,67 @@ function showOwnerOnboardingWelcome() {
 }
 
 
+/* Plan 24-H part 3: the on-device storage choice. Sent to the server with the
+   person's own sign-in; a yes counts only once the server has recorded it. */
+function sendDeviceStorageChoice(payload) {
+  return apiRequest("/api/v1/owner/device-storage-consent", {method: "POST", body: JSON.stringify(payload)});
+}
+function showDeviceStorageChoice() {
+  const device = window.DropRateDeviceStore, user = state.session?.user?.id;
+  const record = device && user ? device.choice(user) : null;
+  const box = byId("owner-device-storage-switch");
+  if (box) { box.checked = record?.choice === "GRANTED"; box.disabled = !device || !user; }
+  byId("owner-device-storage-prompt")?.classList.toggle("hidden", Boolean(!device || !user || record));
+}
+async function chooseDeviceStorage(on, source) {
+  const device = window.DropRateDeviceStore, user = state.session?.user?.id;
+  if (!device || !user) return;
+  const checkSession = window.PullTheoryHubSession.capture(() => state.session);
+  if (!on) forgetSavedReads();
+  setProfileMessage("owner-device-storage-message", on ? "Saving your choice…" : "");
+  const result = await device.decide(user, on, source, sendDeviceStorageChoice);
+  try { checkSession(); } catch (_error) { return; }
+  showDeviceStorageChoice();
+  if (on && !result.recorded) {
+    setProfileMessage("owner-device-storage-message", "We couldn’t record your choice just now, so nothing is being kept on this device yet. We’ll try again next time you open the app.", "error");
+  } else {
+    setProfileMessage("owner-device-storage-message", on ? "On. Your collection will open from this device next time." : "Off. Anything kept on this device has been deleted.", "success");
+  }
+  if (on && result.recorded) followCollectionChanges();
+}
+/* Ask what changed in the collection since this device last looked, so saved
+   lists for screens not open now lose sold items and pick up new values. */
+async function followCollectionChanges() {
+  const device = window.DropRateDeviceStore, user = state.session?.user?.id;
+  if (!device || !user || !device.allowed(user)) return;
+  try {
+    const cursor = (await device.read(user, "meta", "collection-cursor"))?.body;
+    const feed = await apiRequest(`/api/v1/owner/inventory/changes${cursor ? `?since=${encodeURIComponent(cursor)}` : ""}`);
+    if (cursor) await device.applyChanges(user, feed);
+    if (feed?.cursor) await device.write(user, "meta", "collection-cursor", {body: String(feed.cursor)});
+  } catch (_error) { /* the saved lists are still re-checked one by one when opened */ }
+}
+async function startDeviceStorage() {
+  const device = window.DropRateDeviceStore, user = state.session?.user?.id;
+  if (!device || !user) return;
+  const checkSession = window.PullTheoryHubSession.capture(() => state.session);
+  const wasAllowed = device.allowed(user);
+  await device.flush(user, sendDeviceStorageChoice);
+  try { checkSession(); } catch (_error) { return; }
+  showDeviceStorageChoice();
+  if (device.allowed(user)) {
+    if (wasAllowed) device.registerShell();
+    followCollectionChanges();
+  }
+}
+byId("owner-device-storage-yes")?.addEventListener("click", () => chooseDeviceStorage(true, "SIGN_IN_PROMPT"));
+byId("owner-device-storage-no")?.addEventListener("click", () => chooseDeviceStorage(false, "SIGN_IN_PROMPT"));
+byId("owner-device-storage-switch")?.addEventListener("change", event => chooseDeviceStorage(event.currentTarget.checked, "PROFILE"));
+byId("owner-saved-data-retry")?.addEventListener("click", () => reloadOwnerDashboard());
+
 async function openOwnerPortal() {
+  // Before anything is read: a copy left by another user, or not agreed to, is deleted.
+  await window.DropRateDeviceStore?.sweep(state.session?.user?.id);
   const result = await apiRequest("/api/v1/access/me");
   const access = result.access || {};
 
@@ -2225,6 +2351,7 @@ async function openOwnerPortal() {
   // activateOwnerView has already asked for this screen's data; wait for it.
   await reloadOwnerDashboard({fresh: false});
   showOwnerOnboardingWelcome();
+  startDeviceStorage();
 }
 
 async function finishSignIn(session) {
@@ -2463,12 +2590,16 @@ byId("owner-stripe-refresh").addEventListener("click", syncOwnerStripeStatus);
 byId("owner-stripe-onboard").addEventListener("click", startOwnerStripeOnboarding);
 
 function leaveOwnerPortal() {
+  // The saved copy on this device is deleted before the next screen shows.
+  const device = window.DropRateDeviceStore;
+  const deleting = device?.holdsData() ? device.wipe() : device?.wiping();
   clearSession();
   byId("owner-portal-view").classList.add("hidden");
   byId("owner-auth-view").classList.remove("hidden");
   byId("owner-password-input").value = "";
   showMessage();
-  window.location.replace("/app");
+  if (deleting) deleting.finally(() => window.location.replace("/app"));
+  else window.location.replace("/app");
 }
 byId("owner-logout-button").addEventListener("click", () => {
   // Every tab forgets the session now; the refresh token is revoked at Supabase
