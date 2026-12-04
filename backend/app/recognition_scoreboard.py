@@ -333,6 +333,8 @@ join tcg.recognition_scan_photos kept
  and kept.deleted_at is null
 where l.outcome=any($3::text[])
   and l.selected_catalogue_id is not null
+  -- A scan whose recognition failed (answered only by search) is never test truth.
+  and r.status<>'FAILED'
   and {label_filter}
 on conflict (test_set,run_id) do nothing
 """

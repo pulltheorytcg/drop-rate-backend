@@ -1,3 +1,18 @@
+## 4 December 2026 — A failed scan is no longer a dead end: a card found by search can be added (video review 4 Dec, item A; branch `fix/scan-failed-search-add`; no migration)
+
+- **Cause:** when recognition failed (26 scans in the 4 Dec test, the AI service limit), the sheet said "Search for it". Two checks then blocked the seller:
+  - the scanner refused to search because the run was not a completed recognition ("Retry the scan first so the correction has completed recognition evidence."), so Add stayed greyed out;
+  - the seller intake also refused FAILED runs.
+
+  The feedback route already accepted a search correction on a FAILED run.
+- **Fix:**
+  - On a failed scan, search works, and a card found by search can be added; the photo is kept.
+  - The answer is a search correction whose note starts `RECOGNITION_INCOMPLETE`.
+  - The intake accepts a FAILED run only with that search correction.
+  - Picture learning is skipped (`RECOGNITION_INCOMPLETE`), and a FAILED scan is never frozen into the fixed test set, so it never counts as a recognition success.
+  - A photo that never reached the server still says to retry it.
+- **Tests:** `tests/ui/scan-failed-search-add.cjs` (runs in CI); `tests/test_scan_failed_search_add_20261204.py`.
+
 ## 4 December 2026 — Scan auto-accept: rule revised from the replay evidence (stacked on #1270; no new migration; still OFF)
 
 - **Why:** as first built, the rule accepted 0 of 158 scans. Several blockers were structural rather than doubt about the photo:

@@ -1502,7 +1502,7 @@ async def owner_recognition_intake(
                 status_code=404,
                 detail="Recognition run was not found for this seller",
             )
-        if run["status"] not in {"EXACT_CANDIDATE", "NEEDS_REVIEW", "NO_MATCH"}:
+        if run["status"] not in {"EXACT_CANDIDATE", "NEEDS_REVIEW", "NO_MATCH", "FAILED"}:
             raise HTTPException(status_code=409, detail="Recognition run is not ready for confirmation")
 
         feedback = await connection.fetchrow(
@@ -1529,6 +1529,11 @@ async def owner_recognition_intake(
                 status_code=409,
                 detail="Confirm or correct the recognition result before adding it to inventory",
             )
+        # Video review 4 Dec: a scan whose recognition failed can still be added
+        # with a card the seller found by search (never with a suggestion: a
+        # failed scan has none).
+        if run["status"] == "FAILED" and feedback["outcome"] != "CORRECTED_BY_SEARCH":
+            raise HTTPException(status_code=409, detail="Recognition run is not ready for confirmation")
         if rejected_candidate_blocks_intake(run["candidate_id"], run["hard_rejected"], feedback["outcome"]):
             raise HTTPException(status_code=422, detail="A rejected recognition candidate cannot be added")
         if feedback["outcome"] != "CORRECTED_BY_SEARCH" and run["candidate_id"] is None:
