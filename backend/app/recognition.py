@@ -1153,6 +1153,14 @@ async def record_recognition_feedback(
                     "reason": "LABEL_SOURCE_NOT_TRAINABLE",
                     "feedback_id": str(feedback["id"]),
                 }
+            elif run["status"] == "FAILED":
+                # Recognition did not complete: the seller's search answer is
+                # kept, but it is never picture training or a recognition success.
+                learning_example = {
+                    "skipped": True,
+                    "reason": "RECOGNITION_INCOMPLETE",
+                    "feedback_id": str(feedback["id"]),
+                }
             elif dict(run).get("object_type") == "GRADED_CARD":
                 # A slab photo shows the case and label, not the bare card:
                 # the answer is kept for measuring, never as picture training.
