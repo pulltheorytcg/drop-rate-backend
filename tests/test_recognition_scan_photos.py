@@ -145,7 +145,9 @@ def test_no_listing_shopify_ebay_or_public_code_can_reach_a_kept_scan_photo():
     allowed = {"object_storage.py", "recognition_scan_photos.py", "recognition.py", "recognition_benchmark_api.py",
                "main.py",
                # Founder-only test-set freeze: asks whether a scan's photo record exists and is not deleted.
-               "recognition_scoreboard.py"}
+               "recognition_scoreboard.py",
+               # Founder-only, read-only free-path benchmark: reads kept photo bytes server-side, never a link.
+               "recognition_free_path_benchmark.py"}
     users = {path.name for path in APP.rglob("*.py") if markers.search(path.read_text(encoding="utf-8"))}
     assert users <= allowed, users - allowed
     # ...and that module can only ask that question: it never names where a photo is, reads one or signs one.

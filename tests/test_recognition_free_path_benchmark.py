@@ -58,7 +58,7 @@ def test_crop_and_glare_fill_bring_a_photo_closer_to_its_reference():
     whole, cropped, filled = (best(found[k], reference) for k in ("whole", "crop", "crop_glare_filled"))
     assert cropped < whole and filled <= cropped
     assert found["glare_share"] > 0
-    assert set(found["timings_ms"]) == {"whole", "whole_glare_filled", "crop", "crop_glare_filled"}
+    assert set(found["timings_ms"]) == {"whole", "whole_inset", "whole_glare_filled", "crop", "crop_glare_filled"}
 
 
 def test_a_card_that_fills_the_frame_is_found_only_by_the_relaxed_rule():

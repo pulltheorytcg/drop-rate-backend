@@ -11,7 +11,8 @@ for each, takes fingerprints four ways (``recognition_card_crop.variants``):
 
 * ``whole``: the whole upload, as live matching does today (checked against
   the run's stored fingerprints: ``whole_matches_stored``);
-* ``whole_glare_filled``: the same with glare filled in;
+* ``whole_inset``: the guide crop treated as the card, 4% trimmed off each side;
+* ``whole_glare_filled``: the same as ``whole`` with glare filled in;
 * ``crop``: the card found and straightened (the phone's corner finder, with a
   missing side allowed to be the frame border, reported per photo);
 * ``crop_glare_filled``: the card with glare filled in.
@@ -66,7 +67,7 @@ log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/recognition/free-path-benchmark", tags=["recognition-free-path"])
 
-VARIANTS = ("whole", "whole_glare_filled", "crop", "crop_glare_filled")
+VARIANTS = ("whole", "whole_inset", "whole_glare_filled", "crop", "crop_glare_filled")
 LOOSE_MAX_DISTANCE = 74
 LOOSE_MIN_GAP = 12
 NEAREST = 40

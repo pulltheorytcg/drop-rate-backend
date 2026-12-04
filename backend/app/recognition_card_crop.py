@@ -44,6 +44,10 @@ GLARE_CHROMA = 24
 GLARE_GROW = 2                      # px on the 400 px copy, scaled up
 FILL_RADIUS_SHARE = 0.04            # neighbourhood for filling glare, share of the long edge
 FRACTIONS = (1.0, 0.92, 0.84, 0.76)
+# "Treat the guide crop as the card": trim this share off every side of the
+# upload (the guide frame leaves a thin margin around the card), then the
+# production fingerprint. No corner finding at all.
+GUIDE_INSET = 0.04
 
 
 @dataclass(frozen=True)
@@ -250,6 +254,11 @@ def variants(image: Image.Image) -> dict[str, Any]:
     out["whole_glare_filled"] = grey_fingerprints(filled)
     timings["whole_glare_filled"] = clock() - began
     out["glare_share"] = round(share, 4)
+    began = clock()
+    w, h = upright.size
+    dx, dy = round(w * GUIDE_INSET), round(h * GUIDE_INSET)
+    out["whole_inset"] = grey_fingerprints(upright.crop((dx, dy, w - dx, h - dy)).convert("L"))
+    timings["whole_inset"] = clock() - began
     began = clock()
     strict = card_crop(upright, relaxed=False)
     crop = strict or card_crop(upright, relaxed=True)
