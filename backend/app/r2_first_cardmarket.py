@@ -49,6 +49,10 @@ MIN_SIZE_RATIO, MAX_SIZE_RATIO = 0.6, 1.6
 # Lorcana guide. Seven days matches READ_SQL's age limit; the page shows the
 # guide's date, so a late file is visible as such rather than silently gone.
 GUIDE_TTL = timedelta(days=7)
+# Accept a Cardmarket file as old as a guide may be shown. On 4 Dec 2026 the
+# newest price file was 2 Dec's; with the shared 3-day limit the pass would
+# have refused it from 5 Dec 01:41 UTC and every guide would have gone.
+MAX_FILE_AGE = GUIDE_TTL
 MTG_FINISH_FIELDS = {"nonfoil": "trend", "foil": "trend-foil"}
 
 UPSERT_SQL = """insert into tcg.r2_first_cardmarket_guides
@@ -261,9 +265,9 @@ async def refresh_r2_first_guides(pool, actor, fx, *, snapshots=None, http_clien
             try:
                 report["provider_calls"] += 2
                 products, created = await download(client, f"productList/products_singles_{game_id}.json",
-                                                   rows_key="products", now=now)
+                                                   rows_key="products", now=now, max_age=MAX_FILE_AGE)
                 guides, observed = await download(client, f"priceGuide/price_guide_{game_id}.json",
-                                                  rows_key="priceGuides", now=now)
+                                                  rows_key="priceGuides", now=now, max_age=MAX_FILE_AGE)
                 rate = await fx.quote(base_currency="EUR", quote_currency="GBP", at=observed)
                 # CPU-bound linking runs off the event loop; the snapshot is
                 # leased so a catalogue reload cannot close it mid-run.
@@ -379,3 +383,68 @@ async def attach_guides(connection, items):
                     basis_condition="Raw · Cardmarket EU guide, all languages", market_quotes=quotes,
                     cardmarket_match_basis=guide["match_basis"])
     return items
+
+
+# ------------------------------------------------------------ founder route
+# Run the pass now (4 Dec 2026: the scheduled pass waits 20 hours after a
+# run, and the last run before #1265 wrote two-day expiries). One run at a
+# time, in the background, as the catalogue maintenance actor.
+from typing import Annotated  # noqa: E402
+
+from fastapi import APIRouter, Depends, HTTPException, Request  # noqa: E402
+
+from .auth import AuthenticatedUser, require_user  # noqa: E402
+
+router = APIRouter(prefix="/api/v1/founder/catalogue", tags=["r2-cardmarket-guides"])
+_manual = {"task": None, "started_at": None, "finished_at": None, "report": None, "error": None}
+
+
+async def _founder(request, user):
+    from .access_control import require_business_founder
+    from .db import user_connection
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
+                               readonly_snapshot=True) as connection:
+        await require_business_founder(connection)
+
+
+@router.post("/r2-cardmarket-guides/refresh", status_code=202)
+async def refresh_now(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)]):
+    """Founder only. Starts one Magic, Yu-Gi-Oh! and Lorcana guide pass now."""
+    from uuid import UUID
+
+    from .settings import get_settings
+    await _founder(request, user)
+    task = _manual["task"]
+    if task is not None and not task.done():
+        raise HTTPException(409, "A guide pass is already running")
+    actor = get_settings().catalogue_maintenance_actor_user_id
+    if not actor:
+        raise HTTPException(503, "Catalogue maintenance actor is not configured")
+    pool = request.app.state.db_pool
+
+    async def run():
+        global _last_attempt
+        try:
+            from .fx import EcbHistoricalFxProvider
+            _last_attempt = datetime.now(timezone.utc)
+            _manual["report"] = await refresh_r2_first_guides(
+                pool, UUID(str(actor)), EcbHistoricalFxProvider(timeout_seconds=6))
+        except Exception as exc:  # reported on the status route
+            _manual["error"] = type(exc).__name__
+            log.error("R2_FIRST_CARDMARKET_GUIDES_MANUAL_FAILED %s", type(exc).__name__)
+        finally:
+            _manual["finished_at"] = datetime.now(timezone.utc).isoformat()
+
+    _manual.update(started_at=datetime.now(timezone.utc).isoformat(), finished_at=None,
+                   report=None, error=None)
+    _manual["task"] = asyncio.create_task(run())
+    return {"status": "STARTED", "started_at": _manual["started_at"]}
+
+
+@router.get("/r2-cardmarket-guides/refresh")
+async def refresh_status(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)]):
+    """Founder only. The last manual pass on this instance."""
+    await _founder(request, user)
+    task = _manual["task"]
+    return {"running": bool(task is not None and not task.done()),
+            **{key: _manual[key] for key in ("started_at", "finished_at", "report", "error")}}
