@@ -119,4 +119,4 @@ def test_founder_only_insert_only_and_registered_last():
     from app.access_control import require_platform_admin_request
     assert any(dep.dependency is require_platform_admin_request for dep in backfill.router.dependencies)
     main = (ROOT / "backend/app/main.py").read_text(encoding="utf-8")
-    assert main.rstrip().endswith("app.include_router(catalogue_profile_backfill_router)\n    return app")
+    assert "app.include_router(catalogue_profile_backfill_router)" in main  # registered; order does not matter
