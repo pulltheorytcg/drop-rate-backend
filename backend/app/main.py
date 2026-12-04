@@ -78,6 +78,7 @@ from .pricing import router as pricing_router
 from .pricing_health import router as pricing_health_router
 from .shopify_whatnot_channel import router as shopify_whatnot_channel_router, use_alert_pool as use_whatnot_alert_pool
 from .cardmarket_product_sharing import router as cardmarket_product_sharing_router
+from .r2_first_cardmarket import router as r2_first_cardmarket_router
 from .whatnot_shopify_channel import router as whatnot_shopify_channel_router
 from .live_market_refresh import run_live_market_refresh
 from .payout_preferences import router as payout_preferences_router
@@ -659,6 +660,7 @@ def create_app() -> FastAPI:
     app.include_router(pricing_health_router)
     app.include_router(shopify_whatnot_channel_router)
     app.include_router(cardmarket_product_sharing_router)
+    app.include_router(r2_first_cardmarket_router)
     app.include_router(whatnot_shopify_channel_router)
     app.include_router(payout_preferences_router)
     app.include_router(owner_login_router)
