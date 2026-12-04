@@ -534,34 +534,45 @@ def test_the_scan_download_is_unchanged_when_nobody_asks_for_the_status():
 # --- R6 (4 Dec 2026): every picture the same day, and CardTrader thumbnails ---------------
 
 
-def _picture(width, height):
-    buffer = io.BytesIO()
-    Image.new("RGB", (width, height), (40, 90, 160)).save(buffer, "JPEG")
-    return recognition_images.ReferenceImagePayload(content_type="image/jpeg", data=buffer.getvalue())
-
-
-@pytest.mark.parametrize("url, size, readable", [
-    # CardTrader's exact blueprint thumbnail is 180 x 251: the download already accepted it.
-    ("https://cardtrader.com/uploads/blueprints/image/122952/preview_snivy-holo-promo.jpg", (180, 251), True),
-    ("https://www.cardtrader.com/uploads/blueprints/image/122952/preview_snivy-holo-promo.jpg", (180, 251), True),
-    # Anything else keeps the 200 px floor, and a thumbnail below 180 px is still refused.
-    ("https://assets.tcgdex.net/en/sv/sv1/1/high.jpg", (180, 251), False),
-    ("https://cardtrader.com/uploads/blueprints/image/122952/preview_tiny.jpg", (150, 210), False),
+@pytest.mark.parametrize("url, expected", [
+    ("https://cardtrader.com/uploads/blueprints/image/122952/preview_snivy-holo-promo.jpg",
+     "https://cardtrader.com/uploads/blueprints/image/122952/snivy-holo-promo.jpg"),
+    ("https://www.cardtrader.com/uploads/blueprints/image/122952/preview_x.png",
+     "https://www.cardtrader.com/uploads/blueprints/image/122952/x.png"),
+    # Anything that is not CardTrader's exact thumbnail path is left alone.
+    ("https://cardtrader.com/uploads/blueprints/image/122952/show_x.jpg",
+     "https://cardtrader.com/uploads/blueprints/image/122952/show_x.jpg"),
+    ("https://cardtrader.com/uploads/blueprints/image/122952/preview_x.jpg?v=1",
+     "https://cardtrader.com/uploads/blueprints/image/122952/preview_x.jpg?v=1"),
+    ("https://evil.example/uploads/blueprints/image/1/preview_x.jpg",
+     "https://evil.example/uploads/blueprints/image/1/preview_x.jpg"),
+    ("https://assets.tcgdex.net/en/sv/sv1/1/high.webp", "https://assets.tcgdex.net/en/sv/sv1/1/high.webp"),
 ])
-def test_cardtrader_thumbnails_get_the_same_fingerprint_in_the_job_and_the_scan(monkeypatch, url, size, readable):
-    payload = _picture(*size)
+def test_only_cardtrader_thumbnails_map_to_their_full_picture(url, expected):
+    assert idx.full_size_picture_url(url) == expected
 
-    async def fetch(_url, **_kwargs):
-        return payload
-    monkeypatch.setattr(recognition_images, "_fetch_reference_image_uncached", fetch)
-    monkeypatch.setattr(idx, "_fetch_reference_image_uncached", fetch)
-    recognition_images._REFERENCE_HASH_CACHE.pop(url, None)
-    job, reason, _ = asyncio.run(idx.fingerprint_picture(url))
-    scan = asyncio.run(recognition_images.reference_image_hashes(url))
-    if readable:
-        assert reason is None and job and job == scan
-    else:
-        assert job is None and reason == idx.IMAGE_UNREADABLE and scan is None
+
+def test_a_cardtrader_thumbnail_is_fingerprinted_from_its_full_picture_and_the_floor_stays(monkeypatch):
+    thumb = "https://cardtrader.com/uploads/blueprints/image/122952/preview_snivy.jpg"
+    fetched: list[str] = []
+
+    def picture(width, height):
+        buffer = io.BytesIO()
+        Image.new("RGB", (width, height), (40, 90, 160)).save(buffer, "JPEG")
+        return recognition_images.ReferenceImagePayload(content_type="image/jpeg", data=buffer.getvalue())
+
+    async def full(url, **_kwargs):
+        fetched.append(url)
+        return picture(734, 1024)
+    monkeypatch.setattr(idx, "_fetch_reference_image_uncached", full)
+    hashes, reason, _ = asyncio.run(idx.fingerprint_picture(thumb))
+    assert reason is None and hashes and fetched == [idx.full_size_picture_url(thumb)]
+
+    async def small(url, **_kwargs):
+        return picture(180, 251)
+    monkeypatch.setattr(idx, "_fetch_reference_image_uncached", small)
+    # A 180 px picture is still refused: the relaxed floor is for display only.
+    assert asyncio.run(idx.fingerprint_picture(thumb))[1] == idx.IMAGE_UNREADABLE
 
 
 def _games():

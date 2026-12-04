@@ -834,11 +834,15 @@ async def daily_pass(pool,settings):
             # R6: every reference picture fingerprinted for the scanner the same
             # day, not only the import hook's 100 newest. One paced, time-bounded
             # step per pass, after the source syncs; resumes until drained.
-            fingerprints=await run_daily_index(pool,actor,slot=daily_slot(now))
-            if fingerprints.get('executed'):
-                log.warning('Daily picture index status=%s indexed=%s attempted=%s drained=%s stopped=%s',
-                            fingerprints.get('status'),fingerprints.get('indexed'),
-                            fingerprints.get('attempted'),fingerprints.get('drained'),fingerprints.get('stopped'))
+            try:
+                fingerprints=await run_daily_index(pool,actor,slot=daily_slot(now))
+                if fingerprints.get('executed'):
+                    log.warning('Daily picture index status=%s indexed=%s attempted=%s drained=%s stopped=%s',
+                                fingerprints.get('status'),fingerprints.get('indexed'),
+                                fingerprints.get('attempted'),fingerprints.get('drained'),
+                                fingerprints.get('stopped'))
+            except Exception as exc:
+                log.error('REFERENCE_FINGERPRINT_DAILY_FAILED %s',type(exc).__name__)
             if weekly_price_due(latest.get('SEALED_REFERENCE_PRICES'),now,revision=SEALED_MARKET_REVISION):
                 await refresh_sealed_prices(pool,actor)
                 sealed_refreshed=True

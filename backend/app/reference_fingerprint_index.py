@@ -48,6 +48,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
@@ -63,7 +64,6 @@ from .recognition_images import (
     _fingerprints,
     _open_image,
     _trusted_reference_url,
-    reference_display_min_dimension,
 )
 from .recognition_provider_reference_index import rebuild_provider_reference_index
 from .recognition_reference_index import FINGERPRINT_VERSION
@@ -221,6 +221,23 @@ limit 1
 Fetcher = Callable[[str], Awaitable[tuple]]
 
 
+def full_size_picture_url(url: str) -> str:
+    """CardTrader's full blueprint picture for its exact thumbnail URL; any other URL unchanged."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return url
+    host = (parsed.hostname or "").casefold()
+    directory, _, filename = parsed.path.rpartition("/")
+    if (parsed.scheme == "https" and host in {"cardtrader.com", "www.cardtrader.com"}
+            and parsed.port in {None, 443} and not parsed.query and not parsed.fragment
+            and parsed.username is None and parsed.password is None
+            and re.fullmatch(r"/uploads/blueprints/image/[0-9]+", directory)
+            and re.fullmatch(r"preview_[A-Za-z0-9_.()-]+\.(?:png|webp|jpg|jpeg)", filename, flags=re.I)):
+        return parsed._replace(path=f"{directory}/{filename.removeprefix('preview_')}").geturl()
+    return url
+
+
 def host_of(url: str) -> str:
     try:
         return (urlparse(url).hostname or "").casefold().rstrip(".")
@@ -238,6 +255,11 @@ async def fingerprint_picture(url: str) -> tuple[tuple[int, ...] | None, str | N
     """
     if not _trusted_reference_url(url):
         return None, UNTRUSTED_HOST, None
+    # CardTrader's exact blueprint thumbnail (preview_..., 180 px) is below the
+    # 200 px fingerprint floor, which stays (the relaxed floor is for display
+    # only). The same blueprint's full picture is fingerprinted instead: 1,148
+    # Pokemon reference cards failed as IMAGE_UNREADABLE every run (4 Dec 2026).
+    url = full_size_picture_url(url)
     answer: dict[str, Any] = {}
 
     def on_status(status: int, retry_after: str | None) -> None:
@@ -250,8 +272,7 @@ async def fingerprint_picture(url: str) -> tuple[tuple[int, ...] | None, str | N
             return None, RATE_LIMITED, _retry_after_seconds(answer.get("retry_after"))
         return None, DOWNLOAD_FAILED, None
     try:
-        # Same floor as the scan (180 px for CardTrader's exact blueprint thumbnails).
-        image, _, _ = _open_image(payload.data, min_dimension=reference_display_min_dimension(url))
+        image, _, _ = _open_image(payload.data)
     except RecognitionImageError:
         return None, IMAGE_UNREADABLE, None
     return _fingerprints(image), None, None
