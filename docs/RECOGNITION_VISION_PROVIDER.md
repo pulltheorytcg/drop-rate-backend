@@ -38,3 +38,22 @@ The fixed instructions are the system prompt with `cache_control`, first and byt
 scan; the photo follows in the user turn. The reply is streamed (`messages.stream`), which is how the
 first-token and identity-field times are measured; nothing is shown on screen early yet. The SDK makes
 no hidden retries (`max_retries=0`), as the OpenAI reader makes none.
+
+## Founder replay (`recognition_provider_replay.py`)
+
+Compares Claude with the stored OpenAI readings on the kept scan photos before any live switch.
+
+- `POST /api/v1/recognition/provider-replay/plan`: dry run. Gives the photo counts (all kept photos, and those
+  with a policy-allowed seller label), whether the key is set, and the estimated cost per model. No AI call.
+- `POST /api/v1/recognition/provider-replay/run`: paid. Needs `confirm: "RUN_CLAUDE_REPLAY"` and
+  `max_spend_usd` (at most 10 per call), with at most 120 photos and a 90-second budget per call. Unfinished
+  photos come back in `skipped_run_ids`; call again with `run_ids` set to them. Models: `claude-haiku-5-5`
+  and `claude-sonnet-5-5`. Optional `effort` and `thinking`.
+- `mode: "agreement"`: Claude's reading is compared field by field with the stored OpenAI reading of the
+  same photo. `mode: "scored"`: only photos with a label the label policy allows (never CardSight-accepted,
+  never automatic). Both readings are scored against the label and put through the same text-only catalogue
+  matcher for first suggestion and top three.
+- Per model, the report gives agreement or accuracy per field, failures by kind, p50/p95 total time, time to
+  first token and to the identity fields, the token split (input, cached, cache writes, output, thinking),
+  and the cost per scan from the API's usage. The stored OpenAI timings and tokens for the same photos are
+  shown alongside. Nothing is written to scans, labels or settings; two audit rows are written per call.
