@@ -314,6 +314,15 @@ class Settings:
     recognition_db_connections_per_scan: int = 2
     recognition_reference_downloads_per_scan: int = 24
     recognition_quick_match_enabled: bool = True
+    # Scanner capture (plan 25 stage one, 4 Dec 2026). Basis points / pixels / percent.
+    capture_blur_limit_bps: int = 3200
+    capture_number_detail_limit_bps: int = 4000
+    capture_output_long_edge: int = 2048
+    capture_jpeg_quality_pct: int = 92
+    capture_still_long_edge: int = 2560
+    capture_use_anyway_after: int = 2
+    capture_sharp_number_detail_bps: int = 6000
+    cardsight_image_max_side: int = 1024
     # Free-path benchmark (4 Dec 2026): owners besides the caller's own whose kept scan photos a
     # founder may measure (e.g. the owner's own test account). Empty: only the caller's own.
     benchmark_photo_owner_ids: tuple[str, ...] = ()
@@ -644,6 +653,16 @@ class Settings:
                 maximum=48,
             ),
             benchmark_photo_owner_ids=_uuid_list("TCG_BENCHMARK_PHOTO_OWNER_IDS"),
+            capture_blur_limit_bps=_bounded_int("TCG_CAPTURE_BLUR_LIMIT_BPS", 3200, minimum=1000, maximum=10000),
+            capture_number_detail_limit_bps=_bounded_int("TCG_CAPTURE_NUMBER_DETAIL_LIMIT_BPS", 4000,
+                                                         minimum=0, maximum=20000),
+            capture_output_long_edge=_bounded_int("TCG_CAPTURE_OUTPUT_LONG_EDGE", 2048, minimum=1000, maximum=3000),
+            capture_jpeg_quality_pct=_bounded_int("TCG_CAPTURE_JPEG_QUALITY_PCT", 92, minimum=70, maximum=98),
+            capture_still_long_edge=_bounded_int("TCG_CAPTURE_STILL_LONG_EDGE", 2560, minimum=1000, maximum=4000),
+            capture_use_anyway_after=_bounded_int("TCG_CAPTURE_USE_ANYWAY_AFTER", 2, minimum=1, maximum=6),
+            capture_sharp_number_detail_bps=_bounded_int("TCG_CAPTURE_SHARP_NUMBER_DETAIL_BPS", 6000,
+                                                         minimum=0, maximum=50000),
+            cardsight_image_max_side=_bounded_int("TCG_CARDSIGHT_IMAGE_MAX_SIDE", 1024, minimum=512, maximum=2048),
             recognition_quick_match_enabled=_boolean(
                 "TCG_RECOGNITION_QUICK_MATCH_ENABLED", True
             ),
