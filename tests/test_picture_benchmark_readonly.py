@@ -19,7 +19,7 @@ spec.loader.exec_module(job)
 
 
 def test_every_statement_is_a_read_and_the_guard_catches_writes():
-    assert job.statements_are_reads([job.READ_SQL["own_owners"], job.READ_SQL["references"]])
+    assert job.statements_are_reads([job.READ_SQL["own_owners"], job.READ_SQL["references"], job.READ_SQL["labels"]])
     assert not job.statements_are_reads(["insert into tcg.x values (1)"])
     assert not job.statements_are_reads(["select 1; delete from tcg.x"])
     assert not job.statements_are_reads(["with x as (select 1) update tcg.y set a=1"])
@@ -29,7 +29,7 @@ def test_every_statement_is_a_read_and_the_guard_catches_writes():
 def test_the_job_has_no_write_option_and_never_imports_heavy_libraries_at_load():
     source = JOB.read_text(encoding="utf-8")
     assert "--apply" not in source and "--write" not in source
-    for heavy in ("import cv2", "import onnxruntime"):
+    for heavy in ("import cv2", "import onnxruntime", "import pytesseract", "from rapidocr_onnxruntime"):
         assert all(line.startswith("    ") for line in source.splitlines() if heavy in line)
 
 
@@ -102,11 +102,57 @@ def test_summary_by_class():
              "class_source": "ORB_PRINTING"},
             {"class": "alt_art_parallel", "embedding_rank": None, "orb_rerank_rank": None, "embed_ms": 90, "orb_ms": 0}]
     summary = job.summarise(rows)
-    assert summary["total"]["embedding"] == {"right_first": 1, "top_three": 1, "share_right_first": 0.333}
+    assert summary["total"]["embedding"] == {"right_first": 1, "top_three": 1, "top_five": 2, "share_right_first": 0.333}
     assert summary["total"]["orb_rerank"]["top_three"] == 2
     assert summary["by_class"]["holo_foil"]["orb_rerank"]["top_three"] == 1
     assert summary["class_from_orb_printing"] == 1
 
+
+def test_collector_numbers_are_found_in_ocr_text_with_digit_repairs():
+    assert job.extract_numbers("2 OP05-119 SEC  BANDAI") == ["OP05-119"]
+    assert job.extract_numbers("sv5a 078/066 AR") == ["078/066"]
+    assert job.extract_numbers("P-041 | FB05-O39") == ["P-041", "FB05-039"]      # O read for 0 after the hyphen
+    assert job.extract_numbers("BT18‐051") == ["BT18-051"]                          # a typographic hyphen
+    assert job.extract_numbers("no number here") == []
+
+
+def test_names_are_found_ignoring_spacing_and_punctuation():
+    assert job.name_found("NICO ROBIN | OP01-017", {"Nico Robin"})
+    assert job.name_found("ナミ ST29-008", {"ナミ", "Nami"})
+    assert not job.name_found("NAMI", {"Nico Robin"})
+    assert not job.name_found("A", {"A"})                                           # too short to count
+
+
+def test_within_number_and_ocr_summaries():
+    rows = [
+        {"class": "ordinary", "embedding_rank": 1, "orb_rerank_rank": 1, "printings_in_number": 3,
+         "embed_printing": "OP01-017", "orb_printing": "OP01-017_p1", "orb_sure_printing": "OP01-017_p1",
+         "embed_printing_parallel": False, "orb_printing_parallel": True,
+         "label_printings": ["OP01-017_p1"], "label_parallel": True,
+         "ocr": {"tesseract": {"number_strip": True, "number_card": False, "number_either": True,
+                               "name_found": True, "ms": 300.0, "ms_card": 900.0}, "rapidocr": None}},
+        {"class": "holo_foil", "embedding_rank": 2, "orb_rerank_rank": 1, "printings_in_number": 1,
+         "ocr": {"tesseract": {"number_strip": False, "number_card": False, "number_either": False,
+                               "name_found": False, "ms": 500.0, "ms_card": 800.0}, "rapidocr": None}},
+    ]
+    within = job.within_number_summary(rows)
+    assert within["photos_with_several_printings"] == 1 and within["exact_truth_photos"] == 1
+    assert (within["embedding_exact"], within["orb_exact"]) == (0, 1)
+    assert (within["embedding_kind"], within["orb_kind"]) == (0, 1)
+    assert within["embedding_agrees_with_orb_sure"] == 0
+    ocr = job.ocr_summary(rows)
+    assert ocr["tesseract"]["photos"] == 2 and ocr["tesseract"]["number_exact_either"] == 1
+    assert ocr["tesseract"]["share_number_exact"] == 0.5 and ocr["tesseract"]["ms_p50"] == 400.0
+    assert ocr["rapidocr"]["photos"] == 0
+    assert job.within_number_pick({"a": 0.2, "b": 0.9}) == "b" and job.within_number_pick({}) is None
+
+
+def test_the_image_carries_both_free_ocr_engines():
+    dockerfile = (ROOT / "Dockerfile.picture-benchmark").read_text(encoding="utf-8")
+    assert "tesseract-ocr tesseract-ocr-eng" in dockerfile and "--no-deps rapidocr-onnxruntime==1.4.4" in dockerfile
+    assert "pytesseract==" in (ROOT / "requirements-benchmark.txt").read_text(encoding="utf-8")
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    assert "RapidOCR (rapidocr-onnxruntime 1.4.4)" in notices and "Tesseract OCR" in notices
 
 def test_the_job_never_logs_reference_picture_urls():
     source = (Path(__file__).resolve().parents[1] / "tools" / "picture_benchmark_readonly" / "picture_benchmark_readonly.py").read_text(encoding="utf-8")

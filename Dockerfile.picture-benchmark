@@ -12,8 +12,11 @@ ENV TCG_PICTURE_BENCHMARK_MODEL=/opt/models/dinov2-small.onnx
 
 WORKDIR /app
 
+# Tesseract OCR (Apache-2.0) with English data, for the free-OCR measurement.
+RUN apt-get update     && apt-get install --yes --no-install-recommends tesseract-ocr tesseract-ocr-eng     && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt requirements-benchmark.txt /app/
-RUN pip install --no-cache-dir --requirement /app/requirements-benchmark.txt
+RUN pip install --no-cache-dir --requirement /app/requirements-benchmark.txt     && pip install --no-cache-dir --no-deps rapidocr-onnxruntime==1.4.4
 
 # DINOv2 ViT-S/14 as ONNX (base model facebook/dinov2-small, Apache-2.0), pinned by revision and sha256.
 RUN python - <<'PY'

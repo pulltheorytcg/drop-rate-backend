@@ -18,6 +18,11 @@ Software from other projects that this repository ships, unchanged, with its lic
 
 - OpenCV (opencv-python-headless 4.14.0.94), Apache License 2.0.
 - ONNX Runtime 1.32.0, MIT License.
+- Tesseract OCR (Debian package tesseract-ocr, with tesseract-ocr-eng data), Apache License 2.0; called through
+  pytesseract 0.3.13 (Apache License 2.0).
+- RapidOCR (rapidocr-onnxruntime 1.4.4), Apache License 2.0, bundling PaddleOCR PP-OCRv4 detection and recognition
+  models and the PP-OCR mobile v2.0 direction classifier as ONNX (PaddleOCR, Apache License 2.0); with pyclipper
+  (MIT), Shapely (BSD-3-Clause), six (MIT), PyYAML (MIT) and tqdm (MPL-2.0 / MIT).
 - DINOv2 ViT-S/14 weights (facebook/dinov2-small, Apache License 2.0), ONNX export by onnx-community,
   revision 8b1f705a3a7f6f062f6bdd21986c1583d3ef105d, sha256
   f22797eabf810a75e41de68d378541ebea372122b25c4ce3ef25ff618250c20a. Downloaded at image build time; not
