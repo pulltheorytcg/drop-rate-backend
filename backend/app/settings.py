@@ -300,7 +300,7 @@ class Settings:
     # founder replay report. Every threshold is a setting.
     recognition_auto_accept_enabled: bool = False
     recognition_auto_accept_max_value_minor: int = 2_000
-    recognition_auto_accept_min_number_confidence_bps: int = 9500
+    recognition_auto_accept_min_number_confidence_bps: int = 8000
     recognition_auto_accept_min_name_confidence_bps: int = 9500
     recognition_auto_accept_min_language_confidence_bps: int = 9500
     recognition_auto_accept_min_visual_bps: int = 9000
@@ -624,7 +624,7 @@ class Settings:
                 "TCG_RECOGNITION_AUTO_ACCEPT_MAX_VALUE_MINOR", 2_000, minimum=0, maximum=50_000
             ),
             recognition_auto_accept_min_number_confidence_bps=_bounded_int(
-                "TCG_RECOGNITION_AUTO_ACCEPT_MIN_NUMBER_CONFIDENCE_BPS", 9500, minimum=8000, maximum=10000
+                "TCG_RECOGNITION_AUTO_ACCEPT_MIN_NUMBER_CONFIDENCE_BPS", 8000, minimum=8000, maximum=10000
             ),
             recognition_auto_accept_min_name_confidence_bps=_bounded_int(
                 "TCG_RECOGNITION_AUTO_ACCEPT_MIN_NAME_CONFIDENCE_BPS", 9500, minimum=8000, maximum=10000

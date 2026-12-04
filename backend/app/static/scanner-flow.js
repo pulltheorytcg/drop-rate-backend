@@ -277,7 +277,7 @@ window.DropRateScanner = (() => {
       notes: fromSearch ? "chosen from search" : "chosen from scan suggestions"};
     // Part C: our own answer accepted without a tap. The server checks the
     // rule again and records it as ours, never as the seller's label.
-    if (autoAccepted(item, candidate) && body.outcome === "CONFIRMED_TOP")
+    if (autoAccepted(item, candidate) && (body.outcome === "CONFIRMED_TOP" || body.outcome === "CORRECTED_BY_SEARCH"))
       return {...body, auto_accepted: true, notes: "accepted automatically"};
     return body;
   };
@@ -2040,7 +2040,8 @@ window.DropRateScanner = (() => {
         const auto = data.auto_accept;
         item.autoAccept = auto?.apply === true && this.options.role === "seller" && item.mode === "RAW"
           && ownTop && ownTop === top && String(ownTop.id) === String(auto.candidate_id)
-          && ownTop.catalogue_id && String(ownTop.catalogue_id) === String(auto.catalogue_id)
+          && (ownTop.catalogue_id ? String(ownTop.catalogue_id) === String(auto.catalogue_id)
+            : ownTop.source_kind === "PROVIDER" && !auto.catalogue_id && Boolean(auto.library_printing))
           && !sealed({selected: ownTop}) ? {candidateId: ownTop.id, pending: true} : null;
         item.guess = englishScanName(item) || observed.name_guess || "No match found";
         this.settleQuickMatch(item, top);
@@ -2548,9 +2549,22 @@ window.DropRateScanner = (() => {
       if (!item.autoAccept?.pending || !this.items.includes(item) || item.requests || item.status === "added") return;
       if (this.saving || this.editBusy) return; // picked up when the current save ends (saveAll)
       const candidate = (item.candidates || []).find(row => String(row.id) === String(item.autoAccept.candidateId));
-      if (!candidate?.catalogue_id) { item.autoAccept = null; this.render(); return; }
+      if (!candidate) { item.autoAccept = null; this.render(); return; }
       item.autoAccept.pending = false;
-      Object.assign(item, {selected: candidate, searchSelected: false, pickedFromSearch: false, status: "matched", error: null,
+      // A card-library printing is linked into the catalogue first, exactly as
+      // a seller's own tap on it does (the server checks it is that printing).
+      let chosen = candidate, linkedBySearch = false;
+      if (!candidate.catalogue_id) {
+        this.editBusy = true;
+        try {
+          const linked = await this.linkCandidate(item, candidate, false);
+          chosen = linked.candidate; linkedBySearch = Boolean(linked.bySearch);
+        } catch (_) {
+          item.autoAccept = null; this.render(); return;
+        } finally { this.editBusy = false; }
+        if (!this.active() || !this.items.includes(item)) return;
+      }
+      Object.assign(item, {selected: chosen, searchSelected: linkedBySearch, pickedFromSearch: false, status: "matched", error: null,
         quantity: Number.isInteger(item.quantity) && item.quantity >= 1 ? item.quantity : 1});
       await this.saveAll([item]);
       // Refused by the server's own check (or any failure): it becomes an
