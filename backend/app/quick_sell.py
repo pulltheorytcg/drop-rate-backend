@@ -53,6 +53,7 @@ from .ebay_sales import EbayListRequest, publish_inventory_to_ebay
 from .inventory_reference_values import add_shared_reference_values
 from .inventory_sale_intent import change_inventory_sale_intent
 from .owner_inventory import ACTIVE, CARD_CONDITIONS, DETAIL_SQL
+from .postage_profiles import DEFAULT_SHIPPING_PROFILES, ensure_standard_profile  # noqa: F401
 from .schemas import InventorySaleIntentChange
 from .seller_inventory_policy import ebay_listing_scope_blocker
 from .settings import get_settings
@@ -295,39 +296,12 @@ def _publication_reasons(detail: Any, picture: dict[str, Any] | None = None) -> 
     return reasons
 
 
-# Drop Rate's approved packaging standards (founder profiles, 25 Sep 2026),
-# used as a seller's default when they have none. A seller or Drop Rate can
-# change the seller's own profile later; existing profiles are never touched.
-DEFAULT_SHIPPING_PROFILES = {
-    "RAW_CARD": {
-        "label": "Raw card - Royal Mail Tracked 48 Large Letter",
-        "weight": "40.000", "length": "110.00", "width": "145.00", "height": "21.00", "empty": "27.000",
-    },
-    "GRADED_CARD": {
-        "label": "Graded slab - Royal Mail Tracked 48 Large Letter",
-        "weight": "120.000", "length": "116.00", "width": "164.00", "height": "25.00", "empty": "33.000",
-    },
-}
-
-
+# Drop Rate's approved packaging standards live in postage_profiles (cards:
+# founder profiles, 25 Sep 2026). A seller or Drop Rate can change the
+# seller's own profile later; existing profiles are never touched.
 async def ensure_default_shipping_profile(connection: asyncpg.Connection, owner_id: UUID,
                                           user_id: UUID, *, graded: bool) -> None:
-    key = "GRADED_CARD" if graded else "RAW_CARD"
-    if await connection.fetchval(
-            "select exists(select 1 from tcg.shopify_shipping_profiles where owner_id=$1 and profile_key=$2)",
-            owner_id, key):
-        return
-    spec = DEFAULT_SHIPPING_PROFILES[key]
-    await connection.execute(
-        """insert into tcg.shopify_shipping_profiles(
-             owner_id,profile_key,label,weight_value,weight_unit,active,notes,created_by_user_id,
-             package_length_mm,package_width_mm,package_height_mm,empty_package_weight_grams,carrier,service_name)
-           values($1,$2,$3,$4::numeric,'GRAMS',true,
-                  'Default copied from Drop Rate''s approved packaging standard by one-tap selling.',
-                  $5,$6::numeric,$7::numeric,$8::numeric,$9::numeric,'Royal Mail','Tracked 48')
-           on conflict do nothing""",
-        owner_id, key, spec["label"], spec["weight"], user_id,
-        spec["length"], spec["width"], spec["height"], spec["empty"])
+    await ensure_standard_profile(connection, owner_id, user_id, "GRADED_CARD" if graded else "RAW_CARD")
 
 
 async def _dispatch_location(connection: asyncpg.Connection, owner_id: UUID) -> UUID:
