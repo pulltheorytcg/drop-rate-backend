@@ -155,3 +155,17 @@ and scopes work as read; the real shape of every response; that the webhook sign
 Whatnot's real deliveries; the fee columns' signs and prices; rate limiting in practice; the
 report download; how fast a Whatnot sale reaches Drop Rate (the gap in which the same card could
 also sell elsewhere is closed by the late-order refusal and alert, not prevented).
+
+
+## Listings reach Whatnot's Shopify sales channel (4 Dec 2026)
+
+The owner connected Whatnot's Shopify app (account droprate). Shopify then has a publication "Channel Catalog 355266855259 for Whatnot", holding the products that existed at install. `autoPublish` is false, so new products are not added by the app.
+
+- **Setting:** `TCG_SHOPIFY_WHATNOT_PUBLICATION_ID=gid://shopify/Publication/355266855259`. Unset means the publisher behaves exactly as before.
+- **When a card is listed:** after the shop publication succeeds, the publisher puts the product on the Whatnot publication too. This also covers a relisted card on a shared listing and a copy joining a shared listing. The step is idempotent and reads the state back.
+- **If that step fails:** it never fails or undoes the Shopify listing. The result carries our reason code, the failure is logged as `WHATNOT_PUBLICATION_FAILED`, and a founder Action Required item is raised (CHANNEL, `WHATNOT_PUBLICATION_FAILED`). The item closes when a later run succeeds.
+- **Stop selling and sold:** the product is set to Draft or Archived, which takes it off every channel, Whatnot included. The shop publication is handled the same way.
+- **Catching up existing listings (founder, platform admin):**
+  - **Dry run:** `GET /api/v1/founder/shopify/whatnot-channel/report?limit=50` lists live products (ACTIVE and on the shop) missing from the Whatnot publication. It changes nothing.
+  - **Apply:** `POST /api/v1/founder/shopify/whatnot-channel/apply` with `{"confirm": "PUBLISH_TO_WHATNOT", "product_ids": [... at most 50 ...]}` adds only the named products. Each is re-checked first: still ACTIVE, on the shop, and not already on Whatnot. Each is then read back. There is a 45-second budget per call.
+- **Never changed:** product details, price and stock.

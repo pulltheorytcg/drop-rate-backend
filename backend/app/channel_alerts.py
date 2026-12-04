@@ -51,10 +51,21 @@ WHATNOT_FEE_NOT_RECORDED = "WHATNOT_FEE_NOT_RECORDED"
 # (the alert's metadata carries the Drop Rate order id, as the eBay holds do).
 WHATNOT_ORDER_CANCELLED = "WHATNOT_ORDER_CANCELLED_AFTER_SALE"
 WHATNOT_HOLD_CODES = (WHATNOT_ORDER_CANCELLED,)
+# Shopify product could not be offered on Whatnot's Shopify sales channel
+# (shopify_whatnot_channel.py). The Shopify listing itself is unaffected.
+WHATNOT_PUBLICATION_FAILED = "WHATNOT_PUBLICATION_FAILED"
 # Every open alert code that holds an order's release and its sellers' payouts.
 ORDER_HOLD_CODES = EBAY_REFUND_HOLD_CODES + WHATNOT_HOLD_CODES
 
 _ALERTS: dict[str, tuple[str, str, str, str]] = {
+    WHATNOT_PUBLICATION_FAILED: (
+        "MEDIUM",
+        "Shopify product {reference} is not on the Whatnot channel",
+        "The card is listed on the Drop Rate shop, but it could not be added to Whatnot's Shopify sales channel, "
+        "so it will not appear on Whatnot. The shop listing was not changed.",
+        "Run the Whatnot channel report in Founder HQ and add the missing products, or add this product to the "
+        "Whatnot channel in Shopify admin.",
+    ),
     EBAY_ORDER_CONFLICT: (
         "CRITICAL",
         "eBay order {reference}: the card was already sold or held elsewhere",
