@@ -1,3 +1,15 @@
+## 4 December 2026 — One display formatter: no internal codes in card names or subtitles (video review 4 Dec, item E; branch `fix/display-names`; no migration)
+
+- **Cause:** each leak came from showing a stored field as is.
+  - The catalogue browser selects a card-library row's `provider_id as variant` (needed for identity matching) and printed it as the subtitle: "428031:BT31-077.png", "kayou-t4-w8:nrz08-se-001-naruto-uzumaki".
+  - Bandai checklist names carry "(Duplicate)".
+  - Legacy catalogue names repeat the collector number: "Monkey.D.Luffy (109)", "Sabo - OP04-083 (Reprint)".
+  - Magic rarity is lowercase ("mythic").
+  - Kayou rows show the placeholder language "Unknown".
+- **Fix:** `static/display-names.js` (`window.DropRateDisplay`) formats name, variant, rarity and language for display only, and the catalogue browser and the scanner use it. Stored identity fields are unchanged, so matching and pricing are not affected.
+- **Deliberately kept:** "Printing details need review", an honest status for metadata-only rows (tested), and "Sabo (Parallel)", a real printing difference.
+- **Tests:** `tests/ui/display-names.cjs` (19 cases, no browser needed).
+
 ## 4 December 2026 — Shopify shipping weights: the September listings had none; bootstrap fixed, founder dry run and confirmed backfill (branch `fix/shopify-shipping-weight`; no migration)
 
 - **Why:** Whatnot's Shopify channel refuses products without a weight.
