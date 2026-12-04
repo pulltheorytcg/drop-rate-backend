@@ -141,6 +141,14 @@
 .dr-scan-detail-identity { grid-template-columns: minmax(0, 1fr) minmax(75px, 32%); }
 .dr-scan-detail-identity strong { font-size: 14px; text-align: right; overflow-wrap: anywhere; }
 .dr-scan-detail-identity p { grid-column: 1 / -1; color: var(--scan-muted); font-size: 12px; line-height: 1.4; }
+/* 24-G: "Is this your card?" — the answer, then Add (footer) or Not this card. */
+.dr-scan-result-answer h3, .dr-scan-result-answer strong.dr-scan-result-value { grid-column: 1 / -1; text-align: left; }
+.dr-scan-result-answer strong.dr-scan-result-value { font-size: 16px; font-weight: 600; }
+.dr-scanner .dr-scan-not-this { width: 100%; min-height: 44px; border-radius: 22px; border: 1px solid var(--scan-accent); color: var(--scan-accent); background: transparent; margin: 4px 0 10px; font-size: 15px; }
+.dr-scan-no-suggestion { margin: 6px 0 10px; }
+.dr-scan-no-suggestion p { font-size: 15px; margin-bottom: 8px; }
+.dr-scanner .dr-scan-primary-outline { width: 100%; min-height: 44px; border-radius: 22px; border: 1px solid var(--scan-accent); color: var(--scan-accent); background: transparent; font-size: 15px; }
+.dr-scan-choices[hidden] { display: none; }
 .dr-scan-language-chip { grid-column: 1 / -1; justify-self: start; border: 1px solid var(--scan-muted); border-radius: 4px; padding: 3px 8px; color: var(--scan-muted); font-size: 12px; }
 .dr-scan-type-chip { display: inline-block; padding: 8px 14px; border: 1px solid var(--scan-accent); border-radius: 5px; color: var(--scan-accent); font-size: 13px; }
 .dr-scan-detail-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; margin: 20px 0 10px; }
