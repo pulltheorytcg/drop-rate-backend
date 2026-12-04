@@ -290,15 +290,18 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
   }
 
 
-  // Where it lists: Shopify, eBay "not available yet" while publishing is off,
-  // Whatnot only when Drop Rate's account is connected and publishing.
+  // Where it lists: Shopify, eBay "not available yet" while publishing is off.
+  // Whatnot never says "Lists now" (Sell never uses the direct Whatnot API): only
+  // when Whatnot's Shopify sales channel is set up, "Sent with Shopify · live once activated".
   for (const [channels, expected] of [
     [[{code: 'EBAY', connected: true, sync_enabled: false}, {code: 'WHATNOT', connected: false, sync_enabled: false}],
       [['Shopify', 'Lists now'], ['eBay', 'Not available yet']]],
     [[{code: 'EBAY', connected: false}, {code: 'WHATNOT', connected: true, sync_enabled: false}],
       [['Shopify', 'Lists now'], ['eBay', 'Not available yet']]],
     [[{code: 'EBAY', connected: false}, {code: 'WHATNOT', connected: true, sync_enabled: true}],
-      [['Shopify', 'Lists now'], ['eBay', 'Not available yet'], ['Whatnot', 'Lists now']]],
+      [['Shopify', 'Lists now'], ['eBay', 'Not available yet']]],
+    [[{code: 'EBAY', connected: false}, {code: 'WHATNOT', connected: false, via_shopify_sales_channel: true}],
+      [['Shopify', 'Lists now'], ['eBay', 'Not available yet'], ['Whatnot', 'Sent with Shopify · live once activated']]],
   ]) {
     const f = fixture('CONSIGNOR');
     f.responses.push({data: {channels}});
