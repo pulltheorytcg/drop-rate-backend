@@ -360,6 +360,15 @@ PRICE_WARM_QUEUE_SQL=f'''select 'r:'||md5(concat_ws(chr(31),r.provider,r.system_
 # run. More failures, or an outage, still make the run INCOMPLETE.
 CARD_FAILURE_TOLERANCE_PERCENT=1
 FAILED_CARDS_REPORTED=50
+# A batch in which every card failed is set aside and asked again once at the
+# end of the same run; the queue carries on meanwhile. Only this many such
+# batches in a row are an outage (PROVIDER_UNAVAILABLE, one-hour backoff).
+# From 2 to 4 Dec 2026 every PROVIDER_UNAVAILABLE stop was one batch of 40
+# from a different set (Japanese M6/M6a/MF, S9a, SV8a/SV9, English sv08) and
+# every one of those cards priced on a later run: a brief TCGdex hiccup that
+# held the rest of the day's ~37,000 cards back an hour each time.
+FAILED_BATCHES_FOR_OUTAGE=3
+FAILED_BATCH_PAUSE_SECONDS=30
 
 
 def card_failures_tolerable(failed,checked,reason):
@@ -403,17 +412,39 @@ async def warm_prices(pool,actor,limit,cardtrader_api_token=''):
             # 1 Dec and none came back.
             rows=await connection.fetch(PRICE_WARM_QUEUE_SQL,
               limit+1,daily_slot(datetime.now(timezone.utc)),REVISION)
-        for start in range(0,min(len(rows),limit),40):
-            keys=[r['key'] for r in rows[start:min(start+40,limit)]]
-            views=await refresh_reference_prices(pool,actor,str(uuid4()),keys,fx_provider=fx,force=True)
+        def count(views):
+            nonlocal checked,priced,failed,us_only
             checked+=len(views);priced+=sum(v['market_value_minor'] is not None for v in views)
             batch_failed=[v.get('key') for v in views if v.get('provider_refresh_failed')]
             failed+=len(batch_failed)
             if len(failed_cards)<FAILED_CARDS_REPORTED:
                 failed_cards.extend(batch_failed[:FAILED_CARDS_REPORTED-len(failed_cards)])
             us_only+=sum(v['market_value_minor'] is None and bool(v.get('market_quotes')) for v in views)
+        set_aside=[];in_a_row=0
+        for start in range(0,min(len(rows),limit),40):
+            keys=[r['key'] for r in rows[start:min(start+40,limit)]]
+            views=await refresh_reference_prices(pool,actor,str(uuid4()),keys,fx_provider=fx,force=True)
             if views and all(v.get('provider_refresh_failed') for v in views):
-                report['reason']='PROVIDER_UNAVAILABLE';break
+                in_a_row+=1
+                if in_a_row>=FAILED_BATCHES_FOR_OUTAGE:
+                    count(views);report['reason']='PROVIDER_UNAVAILABLE';break
+                # A hiccup: ask these cards again at the end, keep going.
+                set_aside.append(keys)
+                await asyncio.sleep(FAILED_BATCH_PAUSE_SECONDS)
+                continue
+            in_a_row=0
+            count(views)
+            await asyncio.sleep(.5)
+        if set_aside:
+            report['failed_batches_set_aside']=len(set_aside)
+        for keys in set_aside:
+            # Asked once more; whatever still fails counts as failed cards
+            # (1% tolerance) and keeps its prior evidence and a short retry_after.
+            if report.get('reason'):
+                # An outage followed: these were not asked again.
+                count([{'key':key,'market_value_minor':None,'provider_refresh_failed':True} for key in keys])
+                continue
+            count(await refresh_reference_prices(pool,actor,str(uuid4()),keys,fx_provider=fx,force=True))
             await asyncio.sleep(.5)
         tolerated=card_failures_tolerable(failed,checked,report.get('reason'))
         report['card_failures_within_tolerance']=bool(failed) and tolerated
@@ -421,6 +452,13 @@ async def warm_prices(pool,actor,limit,cardtrader_api_token=''):
                               and not report['dragon_ball']['provider_failures']
                               and not report['pokemon_catalogue']['provider_failures']) else 'INCOMPLETE'
         report['more_due_at_start']=len(rows)>limit
+        # A full page is normal progress: say so, so the INCOMPLETE label of a
+        # page-limit run is not read as lost work (due() continues it at the
+        # next worker tick; the day's queue is what must drain).
+        report['continues_next_tick']=(status=='INCOMPLETE' and len(rows)>limit and tolerated
+                                       and not report['one_piece']['provider_failures']
+                                       and not report['dragon_ball']['provider_failures']
+                                       and not report['pokemon_catalogue']['provider_failures'])
     except asyncio.CancelledError:
         report['reason']='INTERRUPTED';raise
     except Exception as exc:
