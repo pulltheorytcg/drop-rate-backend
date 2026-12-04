@@ -32,6 +32,9 @@ from .recognition_engine import (
     attach_visual_evidence,
     candidate_display_order,
     discover_provider_evidence,
+    NUMBER_NAME_CONFLICT,
+    number_name_conflict,
+    number_name_conflict_order,
     load_catalogue_candidates,
     resolve_candidates,
     visual_work_short_circuit_reason,
@@ -2139,7 +2142,8 @@ async def _recognize_card(
         else:
             await asyncio.gather(
                 _timed(
-                    "provider_visual", attach_provider_visual_evidence(image.hashes, provider_items),
+                    "provider_visual", attach_provider_visual_evidence(
+                        image.hashes, provider_items, first=number_name_conflict(observation, provider_items)),
                 ),
                 _timed(
                     "storage_reference_visual",
@@ -2185,6 +2189,16 @@ async def _recognize_card(
     )
 
     combined = sorted(resolved["candidates"], key=candidate_display_order)
+    combined, name_conflict = number_name_conflict_order(observation, combined)
+    name_conflict = name_conflict or any(candidate.get("number_name_conflict") for candidate in combined)
+    if name_conflict:
+        # Offered first, never taken without a tap (recognition_auto_accept).
+        resolved["risk_flags"] = [*(resolved.get("risk_flags") or []), NUMBER_NAME_CONFLICT]
+        if resolved.get("decision") == "EXACT_CANDIDATE":
+            resolved["decision"] = "NEEDS_REVIEW"
+        resolved["reasons"] = [*(resolved.get("reasons") or []),
+                               "The read name does not match the card with the read number; "
+                               "that name's printings one character away are offered first."]
     top = resolved.get("top")
     runner = resolved.get("runner_up")
 

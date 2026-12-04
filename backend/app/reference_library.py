@@ -161,6 +161,15 @@ async def save_reference_set(connection, record, cards):
 POCKET_EXCLUSION_SQL = digital_reference_sql('c', 's')
 
 
+def full_number_set_prefix(value):
+    """The set prefix of a full prefixed number ("FB05-030" -> "FB05-"), else ''."""
+    text = re.sub(r"\s+", "", str(value or "")).upper()
+    if set_number_prefix(value) or "-" not in text:
+        return ""
+    prefix = text.rsplit("-", 1)[0]
+    return prefix + "-" if re.fullmatch(r"[A-Z]+[0-9]*[A-Z0-9]*", prefix) and re.search(r"[0-9]", prefix) else ""
+
+
 async def reference_candidates(connection, observation):
     system = SYSTEM_BY_GAME.get(observation.game)
     if not system or (not observation.card_number and not observation.name_guess):
@@ -183,12 +192,15 @@ async def reference_candidates(connection, observation):
         -- fill the 50 rows (220 Fusion World Vegetas; 3 Dec 2026).
         order by (c.number_key=$3) desc,
                  ($7<>'' and upper(btrim(c.card_number)) like $7||'%') desc,
+                 -- A full number whose card has another name (a misread digit):
+                 -- the read name's printings in the read set come next (4 Dec 2026).
+                 ($8<>'' and lower(c.name)=lower($4) and upper(btrim(c.card_number)) like $8||'%') desc,
                  (lower(c.name)=lower($4)) desc,(lower(s.name)=lower($5)) desc,
                  c.provider,c.provider_id
         limit 50
     """,system,observation.language,number_key(observation.card_number),observation.name_guess,observation.set_name_guess,
         system=='POKEMON_TCG' and '/' not in observation.card_number,
-        set_number_prefix(observation.card_number))
+        set_number_prefix(observation.card_number), full_number_set_prefix(observation.card_number))
     output=[]
     for row in rows:
         card=dict(row)
