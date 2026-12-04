@@ -529,3 +529,103 @@ def test_the_scan_download_is_unchanged_when_nobody_asks_for_the_status():
     assert signature.parameters["on_status"].default is None
     source = inspect.getsource(recognition_images._reference_image_hashes_uncached)
     assert "on_status" not in source
+
+
+# --- R6 (4 Dec 2026): every picture the same day, and CardTrader thumbnails ---------------
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://cardtrader.com/uploads/blueprints/image/122952/preview_snivy-holo-promo.jpg",
+     "https://cardtrader.com/uploads/blueprints/image/122952/snivy-holo-promo.jpg"),
+    ("https://www.cardtrader.com/uploads/blueprints/image/122952/preview_x.png",
+     "https://www.cardtrader.com/uploads/blueprints/image/122952/x.png"),
+    # Anything that is not CardTrader's exact thumbnail path is left alone.
+    ("https://cardtrader.com/uploads/blueprints/image/122952/show_x.jpg",
+     "https://cardtrader.com/uploads/blueprints/image/122952/show_x.jpg"),
+    ("https://cardtrader.com/uploads/blueprints/image/122952/preview_x.jpg?v=1",
+     "https://cardtrader.com/uploads/blueprints/image/122952/preview_x.jpg?v=1"),
+    ("https://evil.example/uploads/blueprints/image/1/preview_x.jpg",
+     "https://evil.example/uploads/blueprints/image/1/preview_x.jpg"),
+    ("https://assets.tcgdex.net/en/sv/sv1/1/high.webp", "https://assets.tcgdex.net/en/sv/sv1/1/high.webp"),
+])
+def test_only_cardtrader_thumbnails_map_to_their_full_picture(url, expected):
+    assert idx.full_size_picture_url(url) == expected
+
+
+def test_a_cardtrader_thumbnail_is_fingerprinted_from_its_full_picture_and_the_floor_stays(monkeypatch):
+    thumb = "https://cardtrader.com/uploads/blueprints/image/122952/preview_snivy.jpg"
+    fetched: list[str] = []
+
+    def picture(width, height):
+        buffer = io.BytesIO()
+        Image.new("RGB", (width, height), (40, 90, 160)).save(buffer, "JPEG")
+        return recognition_images.ReferenceImagePayload(content_type="image/jpeg", data=buffer.getvalue())
+
+    async def full(url, **_kwargs):
+        fetched.append(url)
+        return picture(734, 1024)
+    monkeypatch.setattr(idx, "_fetch_reference_image_uncached", full)
+    hashes, reason, _ = asyncio.run(idx.fingerprint_picture(thumb))
+    assert reason is None and hashes and fetched == [idx.full_size_picture_url(thumb)]
+
+    async def small(url, **_kwargs):
+        return picture(180, 251)
+    monkeypatch.setattr(idx, "_fetch_reference_image_uncached", small)
+    # A 180 px picture is still refused: the relaxed floor is for display only.
+    assert asyncio.run(idx.fingerprint_picture(thumb))[1] == idx.IMAGE_UNREADABLE
+
+
+def _games():
+    pokemon = library(450)
+    kayou = [card("NARUTO_KAYOU", "Chinese", f"ky-{i:04d}", f"https://narutocardgame.gg/k/{i}.png",
+                  provider="Naruto Card Game Archive", set_id="K1", set_name="Kayou 1") for i in range(120)]
+    return pokemon + kayou
+
+
+@pytest.mark.asyncio
+async def test_the_daily_drain_indexes_every_game_with_no_row_cap_then_rests_until_the_next_day(wire):
+    db = FakeDB(_games())
+    pool = wire(db)
+    first = await idx.run_daily_index(pool, ACTOR, slot=0, fetch=fake_fetch(), pacer=pacer())
+    assert first["executed"] and first["drained"] and first["indexed"] == 570      # not capped at 100
+    assert {k[0] for k in db.fingerprints} == {"POKEMON_TCG", "NARUTO_KAYOU"}
+    assert db.runs[-1]["report"]["trigger"] == idx.DAILY_TRIGGER
+    calls: list[str] = []
+    again = await idx.run_daily_index(pool, ACTOR, slot=0, fetch=fake_fetch(calls=calls), pacer=pacer())
+    assert again == {"executed": False, "reason": "DRAINED_TODAY"} and calls == []
+    # The next day starts from the beginning: new cards (and earlier failures) are tried again.
+    db.cards.append(card("POKEMON_TCG", "English", "sv9-0001", "https://assets.tcgdex.net/en/sv/sv9/1/high.webp"))
+    nextday = await idx.run_daily_index(pool, ACTOR, slot=len(db.runs), fetch=fake_fetch(), pacer=pacer())
+    assert nextday["executed"] and nextday["indexed"] == 1 and nextday["drained"]
+
+
+@pytest.mark.asyncio
+async def test_a_daily_step_cut_by_its_time_budget_resumes_on_the_next_pass(wire):
+    db = FakeDB(_games())
+    pool = wire(db)
+    ticks = iter([0.0, 0.0, 100.0, 100.0, 100.0, 100.0])
+    first = await idx.run_daily_index(pool, ACTOR, slot=0, fetch=fake_fetch(), pacer=pacer(),
+                                      time_budget_seconds=50, clock=lambda: next(ticks, 100.0))
+    assert first["stopped"] == "TIME_BUDGET" and first["indexed"] == 200 and not first["drained"]
+    second = await idx.run_daily_index(pool, ACTOR, slot=0, fetch=fake_fetch(), pacer=pacer())
+    assert second["resumed_from"] == str(db.runs[0]["id"]) and second["drained"]
+    assert len(db.fingerprints) == 570
+
+
+@pytest.mark.asyncio
+async def test_the_daily_drain_never_raises_into_the_catalogue_pass():
+    class Broken:
+        @asynccontextmanager
+        async def acquire(self):
+            raise OSError("database unreachable")
+            yield
+    assert (await idx.run_daily_index(Broken(), ACTOR, slot=0))["executed"] is False
+
+
+def test_the_daily_drain_runs_after_the_source_syncs_in_the_existing_pass():
+    source = (ROOT / "backend/app/catalogue_maintenance.py").read_text(encoding="utf-8")
+    body = source.split("async def daily_pass(", 1)[1].split("\nasync def ", 1)[0]
+    syncs = body.index("await sync_source(pool,actor,source,settings)")
+    drain = body.index("await run_daily_index(pool,actor,slot=daily_slot(now))")
+    assert syncs < drain
+    assert idx.DAILY_PASS_TIME_BUDGET_SECONDS <= 600

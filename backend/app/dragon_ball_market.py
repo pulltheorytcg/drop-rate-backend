@@ -19,7 +19,7 @@ from .db import user_connection
 from .one_piece_market import SOURCE, WRITE_SQL, normalized
 from .reference_market import _minor
 from .market_guide_fields import choose_bulk_price_field
-from .sealed_market import download
+from .sealed_market import GUIDE_FILE_MAX_AGE, download, guide_expiry
 
 MASTERS = 'DRAGON_BALL_SUPER_MASTERS'
 FUSION = 'DRAGON_BALL_SUPER_FUSION_WORLD'
@@ -224,9 +224,9 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
     try:
         async with httpx.AsyncClient(timeout=45,follow_redirects=False) as client:
             (singles,_),(packaging,_),(prices,observed) = await asyncio.gather(
-                download(client,'productList/products_singles_13.json',rows_key='products',now=now),
-                download(client,'productList/products_nonsingles_13.json',rows_key='products',now=now),
-                download(client,'priceGuide/price_guide_13.json',rows_key='priceGuides',now=now))
+                download(client,'productList/products_singles_13.json',rows_key='products',now=now,max_age=GUIDE_FILE_MAX_AGE),
+                download(client,'productList/products_nonsingles_13.json',rows_key='products',now=now,max_age=GUIDE_FILE_MAX_AGE),
+                download(client,'priceGuide/price_guide_13.json',rows_key='priceGuides',now=now,max_age=GUIDE_FILE_MAX_AGE))
         async with user_connection(pool,actor,str(uuid4())) as connection:
             references = [dict(r) for r in await connection.fetch('''select r.*,s.name as set_name,
                 p.quotes->0->>'match_basis' as existing_match_basis
@@ -409,7 +409,8 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
             amounts = [q['price_gbp_minor'] for q in quotes]
             values.append((ref['provider'],ref['system_code'],ref['language'],ref['provider_id'],quotes,
                 min(amounts) if amounts else None,max(amounts) if amounts else None,observed if quotes else None,
-                now,now+timedelta(days=1),ref['name'],ref['set_id'],ref['card_number'],ref['set_name']))
+                now,guide_expiry(observed,now) if quotes else now+timedelta(days=1),
+                ref['name'],ref['set_id'],ref['card_number'],ref['set_name']))
         for start in range(0,len(values),100):
             async with user_connection(pool,actor,str(uuid4())) as connection:
                 await connection.executemany(WRITE_SQL,values[start:start+100])

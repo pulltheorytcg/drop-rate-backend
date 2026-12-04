@@ -492,9 +492,9 @@ window.DropRateScanner = (() => {
      own review still catch. The seller is never blocked: "Use anyway", and a
      few refusals of the same card in a row, always send the photo. */
   const PHOTO_CHECKS = Object.freeze({
-    version: "pq2",
+    version: "pq3",
     analysisLongEdge: 400,      // every check runs on a copy at most this big
-    outputLongEdge: 1500,       // straightened card; never enlarged
+    outputLongEdge: 2048,       // straightened card; never enlarged (1500 until 4 Dec 2026)
     cardAspect: 63 / 88,        // standard trading card
     cardInset: 0.06,            // ignore the card's own outer border band
     guideInset: 0.08,           // no corners found: the guide area, inset
@@ -503,7 +503,10 @@ window.DropRateScanner = (() => {
     darkMean: 40, darkP90: 85,
     brightMean: 232, brightP10: 205,
     // Blur 0 (sharp) to 1 (featureless), on the 400 px copy (see below).
-    blurSpan: 9, blurLimit: 0.75,
+    // Calibrated 4 Dec 2026 on the 109 kept photos with a capture record:
+    // blur above 0.32 refused 18 of 19 photos the reader rated POOR, 0 of 20
+    // GOOD and 1 of 25 whose number it read confidently (0.75 refused none).
+    blurSpan: 9, blurLimit: 0.32,
     blurMinContrast: 12,        // a nearly plain card cannot be judged: pass
     // Glare: clipped, colourless pixels forming a solid patch.
     glareLuma: 248, glareChroma: 24,
@@ -535,7 +538,9 @@ window.DropRateScanner = (() => {
     // NOT calibrated on real photos: run
     // backend/scripts/photo_sharpness_calibration.py on kept scan photos and
     // set the limit it prints before trusting NUMBER_UNREADABLE.
-    numberDetailLimit: 0.27,
+    // 4 Dec 2026 calibration: at 0.40 no GOOD or readable photo is refused
+    // (0.55 refused 3 of 20 GOOD); blur does most of the work.
+    numberDetailLimit: 0.40,
     // Smallest photo worth sending: short edge of the final crop, px.
     minShortEdge: 700,
     // Best frame, not first stable frame: frames scored once the card is still.
@@ -557,6 +562,24 @@ window.DropRateScanner = (() => {
   });
   // "Tap" is only said where this camera can focus on a tapped point.
   const TAP_FOCUS_HINT = "Too blurry — hold still or tap the card to focus.";
+  /* Capture settings (plan 25 stage one). Defaults above; the server may
+     change them (scan settings, TCG_CAPTURE_*) without a new page. */
+  const CAPTURE = {blurLimit: PHOTO_CHECKS.blurLimit, numberDetailLimit: PHOTO_CHECKS.numberDetailLimit,
+    outputLongEdge: PHOTO_CHECKS.outputLongEdge, jpegQuality: 0.92, stillLongEdge: 2560, anywayAfter: 2,
+    sharpNumberDetail: 0.60};
+  const CAPTURE_LIMITS = {blur_limit: ["blurLimit", 0.1, 1], number_detail_limit: ["numberDetailLimit", 0, 2],
+    output_long_edge: ["outputLongEdge", 1000, 3000], jpeg_quality: ["jpegQuality", 0.7, 0.98],
+    still_long_edge: ["stillLongEdge", 1000, 4000], use_anyway_after: ["anywayAfter", 1, 6],
+    sharp_number_detail: ["sharpNumberDetail", 0, 5]};
+  const applyCaptureSettings = given => {
+    if (!given || typeof given !== "object") return;
+    for (const [field, [key, low, high]] of Object.entries(CAPTURE_LIMITS)) {
+      const value = Number(given[field]);
+      if (given[field] !== undefined && given[field] !== null && Number.isFinite(value) && value >= low && value <= high) CAPTURE[key] = value;
+    }
+  };
+  // The printed collector number is about 1.6% of a card's height (1.4 of 88 mm).
+  const NUMBER_HEIGHT_SHARE = 0.016;
   const photoHint = (reason, tapFocus = false) => reason === "BLURRY" && tapFocus ? TAP_FOCUS_HINT : PHOTO_HINTS[reason] || "";
   const PHOTO_REASONS = Object.freeze(Object.keys(PHOTO_HINTS));
   const photoVerdict = (reason, metrics) => ({ok: !reason, reason: reason || null,
@@ -661,7 +684,7 @@ window.DropRateScanner = (() => {
     const metrics = {brightness: mean, p10, p90, blur, contrast, glare: glareBand, glare_body: glareBody};
     if (mean <= C.darkMean && p90 <= C.darkP90) return photoVerdict("TOO_DARK", metrics);
     if (mean >= C.brightMean && p10 >= C.brightP10) return photoVerdict("TOO_BRIGHT", metrics);
-    if (contrast >= C.blurMinContrast && blur > C.blurLimit) return photoVerdict("BLURRY", metrics);
+    if (contrast >= C.blurMinContrast && blur > CAPTURE.blurLimit) return photoVerdict("BLURRY", metrics);
     if (clipped / count < C.glareSkipShare && (glareBand >= C.glareBandShare || glareBody >= C.glareBodyShare)) {
       return photoVerdict("GLARE", metrics);
     }
@@ -970,14 +993,15 @@ window.DropRateScanner = (() => {
   // `cardSeen`: the live presence check saw a card in the guide. The small
   // print is only refused on a card (corners found, or seen in the guide):
   // Auto mode also takes books and other items with no number strip.
-  const prepareCardShot = (source, rect, {mode = "RAW", upload = false, live = false, cardSeen = false} = {}) => {
+  const prepareCardShot = (source, rect, {mode = "RAW", upload = false, live = false, cardSeen = false,
+    longEdge = CAPTURE.outputLongEdge} = {}) => {
     const C = PHOTO_CHECKS;
     const canvasOf = (width, height) => {
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(width)); canvas.height = Math.max(1, Math.round(height));
       return canvas;
     };
-    const scale = Math.min(1, C.outputLongEdge / Math.max(rect.sw, rect.sh));
+    const scale = Math.min(1, longEdge / Math.max(rect.sw, rect.sh));
     const plain = canvasOf(rect.sw * scale, rect.sh * scale);
     const plainContext = plain.getContext("2d", {alpha: false, willReadFrequently: true});
     if (!plainContext) throw new Error("Capture unavailable. Choose a photo below.");
@@ -986,7 +1010,9 @@ window.DropRateScanner = (() => {
     const sourceHeight = source.videoHeight || source.naturalHeight || source.height;
     const shot = {quality: photoVerdict(null, {}), straightened: false, checked: false,
       camera: {width: Math.round(sourceWidth) || 0, height: Math.round(sourceHeight) || 0},
-      photo: () => plain.toDataURL("image/jpeg", 0.88)};
+      // The guide crop at the camera's own resolution, before any downscale (plan 25).
+      crop: {width: Math.round(rect.sw) || 0, height: Math.round(rect.sh) || 0}, capturePath: "VIDEO_FRAME",
+      photo: () => plain.toDataURL("image/jpeg", CAPTURE.jpegQuality)};
     if (mode !== "RAW") return shot;
     try {
       // A narrow margin around the guide, so a card's corners are in view.
@@ -1025,7 +1051,7 @@ window.DropRateScanner = (() => {
       let box = upload ? null : {x: 0, y: 0, w: plain.width, h: plain.height};
       shot.size = {width: plain.width, height: plain.height};
       if (geometry.straighten) {
-        const k = frame.width / aw, outHeight = Math.min(C.outputLongEdge, Math.round(found.height * k));
+        const k = frame.width / aw, outHeight = Math.min(longEdge, Math.round(found.height * k));
         shot.size = {width: Math.round(outHeight * C.cardAspect), height: outHeight};
         const toPlain = corner => ({x: (corner.x / aw * fw + fx - rect.sx) * scale, y: (corner.y / ah * fh + fy - rect.sy) * scale});
         const points = found.corners.map(toPlain), xs = points.map(point => point.x), ys = points.map(point => point.y);
@@ -1048,9 +1074,17 @@ window.DropRateScanner = (() => {
       // An uploaded file is advice-only on other pages and is not always the
       // photo sent: its small print is measured but never refused, no size kept.
       const unreadable = !upload && (Boolean(found) || cardSeen)
-        && typeof metrics.number_detail === "number" && metrics.number_detail < C.numberDetailLimit;
+        && typeof metrics.number_detail === "number" && metrics.number_detail < CAPTURE.numberDetailLimit;
       if (upload) shot.size = null;
-      shot.quality = photoVerdict(quality.reason || (geometry.angled ? "TOO_ANGLED" : null)
+      // The whole-card blur score is high on sharp cards with large plain areas.
+      // A clearly sharp number strip overrules it (4 Dec 2026: every POOR photo
+      // with a measured strip scored under 0.60; 16 of 20 GOOD scored 0.60 or more).
+      const blurOverruled = quality.reason === "BLURRY" && typeof metrics.number_detail === "number"
+        && metrics.number_detail >= CAPTURE.sharpNumberDetail;
+      if (blurOverruled) metrics.blur_overruled = true;
+      // A small picture always measures soft: say it is small, not blurry.
+      const blurFromSize = small && quality.reason === "BLURRY";
+      shot.quality = photoVerdict((blurOverruled || blurFromSize ? null : quality.reason) || (geometry.angled ? "TOO_ANGLED" : null)
         || (small ? "TOO_SMALL" : null) || (unreadable ? "NUMBER_UNREADABLE" : null), metrics);
       shot.checked = true;
       if (geometry.straighten) {
@@ -1058,7 +1092,7 @@ window.DropRateScanner = (() => {
         shot.photo = () => {
           try {
             const k = frame.width / aw;
-            const outHeight = Math.min(C.outputLongEdge, Math.round(found.height * k));
+            const outHeight = Math.min(longEdge, Math.round(found.height * k));
             const outWidth = Math.round(outHeight * C.cardAspect);
             const source = frameContext.getImageData(0, 0, frame.width, frame.height).data;
             const flat = warpCard(source, frame.width, frame.height,
@@ -1067,15 +1101,34 @@ window.DropRateScanner = (() => {
             const outputContext = output.getContext("2d");
             if (!flat || !outputContext) throw new Error("straighten");
             outputContext.putImageData(new ImageData(flat, outWidth, outHeight), 0, 0);
-            return output.toDataURL("image/jpeg", 0.88);
+            return output.toDataURL("image/jpeg", CAPTURE.jpegQuality);
           } catch (_) {
             shot.straightened = false;
-            return plain.toDataURL("image/jpeg", 0.88);
+            return plain.toDataURL("image/jpeg", CAPTURE.jpegQuality);
           }
         };
       }
     } catch (_) { /* Checks are advice only: today's photo is sent unchanged. */ }
     return shot;
+  };
+
+  // Do two crops show the same picture? (A still that ignored the zoom would not.)
+  const sameView = (a, rectA, b, rectB) => {
+    const small = (source, rect) => {
+      const canvas = document.createElement("canvas"); canvas.width = 24; canvas.height = 34;
+      const context = canvas.getContext("2d", {willReadFrequently: true});
+      if (!context) return null;
+      context.drawImage(source, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, 24, 34);
+      const data = context.getImageData(0, 0, 24, 34).data, out = new Float32Array(24 * 34);
+      for (let i = 0; i < out.length; i += 1) out[i] = data[i * 4] * 0.299 + data[i * 4 + 1] * 0.587 + data[i * 4 + 2] * 0.114;
+      const mean = out.reduce((x, y) => x + y, 0) / out.length;
+      return out.map(v => v - mean);
+    };
+    const x = small(a, rectA), y = small(b, rectB);
+    if (!x || !y) return false;
+    let dot = 0, xx = 0, yy = 0;
+    for (let i = 0; i < x.length; i += 1) { dot += x[i] * y[i]; xx += x[i] * x[i]; yy += y[i] * y[i]; }
+    return xx > 0 && yy > 0 && dot / Math.sqrt(xx * yy) >= 0.8;
   };
 
   // What the scan row keeps: our own reason codes and rounded numbers only.
@@ -1087,7 +1140,8 @@ window.DropRateScanner = (() => {
       blur: round(m.blur, 4), contrast: round(m.contrast, 1), glare: round(m.glare, 4),
       glare_body: round(m.glare_body, 4), corners_found: typeof m.corners_found === "boolean" ? m.corners_found : undefined,
       side_ratio: round(m.side_ratio, 3), corner_degrees: round(m.corner_degrees, 1),
-      number_detail: round(m.number_detail, 3), name_detail: round(m.name_detail, 3)};
+      number_detail: round(m.number_detail, 3), name_detail: round(m.name_detail, 3),
+      blur_overruled: m.blur_overruled === true ? true : undefined};
     Object.keys(final).forEach(key => final[key] === undefined && delete final[key]);
     const counts = {};
     PHOTO_REASONS.forEach(reason => { if (refusals?.[reason]) counts[reason] = Math.min(1000, refusals[reason]); });
@@ -1102,6 +1156,14 @@ window.DropRateScanner = (() => {
       record.photo_width = shot.size.width; record.photo_height = shot.size.height;
     }
     if (whole(shot.burstFrames, 20)) record.burst_frames = shot.burstFrames;
+    // Plan 25: the crop at the camera's own resolution, how the photo was taken,
+    // and how tall the collector number is in the photo sent (card height x 1.6%).
+    if (whole(shot.crop?.width, 20000) && whole(shot.crop?.height, 20000)) {
+      record.crop_width = shot.crop.width; record.crop_height = shot.crop.height;
+    }
+    if (["VIDEO_FRAME", "STILL"].includes(shot.capturePath)) record.capture_path = shot.capturePath;
+    const numberPx = Math.round((shot.size?.height || 0) * NUMBER_HEIGHT_SHARE);
+    if (whole(numberPx, 500)) record.number_px = numberPx;
     // What the camera said it was and what we could set on it (describeCamera).
     const d = shot.device || {};
     const within = (key, low, high, places) => {
@@ -1189,6 +1251,7 @@ window.DropRateScanner = (() => {
         const limit = Math.round(Number(settings.max_concurrent_scans));
         if (Number.isFinite(limit)) this.scanLimit = Math.min(6, Math.max(1, limit));
         this.quickMatch = settings.quick_match === true;
+        applyCaptureSettings(settings.capture);
         if (!this.destroyed) this.drainRecognition();
       }).catch(() => { /* Keep the safe defaults: two at a time, no quick match. */ });
     }
@@ -1257,7 +1320,7 @@ window.DropRateScanner = (() => {
         (this.options.openBooks ? '<button type="button" data-mode="COMIC" aria-pressed="false">COMICS / MANGA</button>' : '') + '</nav>' +
         '<button type="button" class="dr-scan-certificate" data-action="certificate" hidden>Enter certificate</button>' +
         '<div class="dr-scan-guide" aria-hidden="true"></div><p class="dr-scan-status" role="status">Place a card or book inside the guide</p>' +
-        '<button type="button" class="dr-scan-use-anyway" data-action="anyway" hidden>Use anyway</button>' +
+        '<button type="button" class="dr-scan-use-anyway" data-action="anyway" hidden>Use this photo anyway</button>' +
         '<button type="button" class="dr-scan-camera-resume" data-action="resume">Start camera</button>' +
         '<div class="dr-scan-settings" hidden><label><input type="checkbox" checked> Auto-scan</label>' +
         '<button type="button" data-action="switch">Switch camera</button><button type="button" data-action="torch" hidden>Torch off</button></div>' +
@@ -1931,13 +1994,21 @@ window.DropRateScanner = (() => {
       if (auto && reason === "TOO_SMALL" && !upload) {
         check.pending = {shot, retryItem: null, epoch: this.epoch, upload: false, auto: true};
         this.find(".dr-scan-use-anyway").hidden = false;
-        this.status(hint + " · or tap Use anyway.");
+        this.status(hint + " · or tap Use this photo anyway.");
         return {send: false};
       }
-      if (auto) { this.status(hint); return {send: false}; }
+      if (auto) {
+        // Never trapped: after a couple of refusals the seller may send this photo.
+        if (check.attempts >= CAPTURE.anywayAfter) {
+          check.pending = {shot, retryItem: null, epoch: this.epoch, upload: false, auto: true};
+          this.find(".dr-scan-use-anyway").hidden = false;
+          this.status(hint + " · or press Use this photo anyway.");
+        } else this.status(hint);
+        return {send: false};
+      }
       check.pending = {shot, retryItem, epoch: this.epoch, upload};
       this.find(".dr-scan-use-anyway").hidden = false;
-      this.status(hint + (upload ? " Choose another photo, or tap Use anyway." : " Retake, or tap Use anyway."));
+      this.status(hint + (upload ? " Choose another photo, or tap Use this photo anyway." : " Retake, or tap Use this photo anyway."));
       return {send: false};
     }
 
@@ -1978,7 +2049,56 @@ window.DropRateScanner = (() => {
       const gate = this.photoGate(shot, {auto});
       if (!gate.send) return;
       this.awaitingRemoval = true; this.stableFrames = 0;
-      this.recognise(shot.photo(), null, {captureQuality: gate.record});
+      const send = (photo, record) => this.recognise(photo, null, {captureQuality: record});
+      // Android Chrome: a full-resolution still where the camera gives one (plan 25).
+      // Any doubt (slow, failed, different view, worse photo) and the frame is sent.
+      if (this.mode !== "RAW" || typeof this.stillCapable !== "function" || !this.stillCapable()) {
+        send(shot.photo(), gate.record); return;
+      }
+      const revision = this.cameraRevision, epoch = this.epoch;
+      this.takeStill(shot).catch(() => null).then(still => {
+        if (revision !== this.cameraRevision || !this.active(epoch)) return;
+        if (!still) { send(shot.photo(), gate.record); return; }
+        const extra = captureQualityRecord(still.shot, {}, false);
+        const record = {...(gate.record || extra), capture_path: "STILL"};
+        for (const key of ["crop_width", "crop_height", "photo_width", "photo_height", "number_px"]) {
+          if (extra[key] !== undefined) record[key] = extra[key];
+        }
+        send(still.photo, record);
+      });
+    }
+
+    stillCapable() {
+      return (this.cameraInfo?.device_class || deviceClass()) === "ANDROID" && typeof globalThis.ImageCapture === "function"
+        && typeof globalThis.createImageBitmap === "function" && Boolean(this.stream?.getVideoTracks?.()[0]);
+    }
+
+    /* The guide crop from a full-sensor still. The video is the centre of the
+       still when their shapes differ. Returns null unless the still is larger,
+       passes the same checks and shows the same view as the frame. */
+    async takeStill(frameShot) {
+      const track = this.stream?.getVideoTracks?.()[0];
+      if (!track) return null;
+      const blob = await Promise.race([new ImageCapture(track).takePhoto(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("still timeout")), 2500))]);
+      const bitmap = await createImageBitmap(blob);
+      try {
+        const rect = this.crop(), vw = this.video.videoWidth, vh = this.video.videoHeight;
+        if (!vw || !vh) return null;
+        const stillAspect = bitmap.width / bitmap.height, videoAspect = vw / vh;
+        let width = bitmap.width, height = bitmap.height, ox = 0, oy = 0;
+        if (stillAspect > videoAspect) { width = bitmap.height * videoAspect; ox = (bitmap.width - width) / 2; }
+        else if (stillAspect < videoAspect) { height = bitmap.width / videoAspect; oy = (bitmap.height - height) / 2; }
+        const k = width / vw;
+        if (!(k >= 1.05)) return null;
+        const mapped = {sx: ox + rect.sx * k, sy: oy + rect.sy * k, sw: rect.sw * k, sh: rect.sh * k};
+        if (!sameView(this.video, rect, bitmap, mapped)) return null;
+        const shot = prepareCardShot(bitmap, mapped, {mode: "RAW", live: true, cardSeen: true,
+          longEdge: CAPTURE.stillLongEdge});
+        if (!shot.quality.ok) return null;
+        shot.capturePath = "STILL";
+        return {shot, photo: shot.photo()};
+      } finally { bitmap.close?.(); }
     }
 
     /* The card is still: score a few frames over under a second and send the
@@ -3714,7 +3834,7 @@ window.DropRateScanner = (() => {
 
   return {Scanner, researchBook, analyzeCardPresence, assessCardPhoto, findCardCorners, cardGeometry, warpCard,
     prepareCardShot, captureQualityRecord, PHOTO_CHECKS, PHOTO_HINTS, photoHint,
-    fineDetailScore, detailRects, cardDetail, pickBestShot, deviceClass, describeCamera,
+    fineDetailScore, detailRects, cardDetail, pickBestShot, CAPTURE, applyCaptureSettings, sameView, deviceClass, describeCamera,
     isMobile: () => window.matchMedia("(max-width: 900px)").matches};
 })();
 

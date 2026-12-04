@@ -42,6 +42,22 @@ WRITE_SQL = '''insert into tcg.reference_sealed_market_prices
  where tcg.reference_sealed_market_prices.checked_at<=excluded.checked_at'''
 
 
+# Owner decision (4 Dec 2026, consistent with A1 for Magic, Yu-Gi-Oh! and
+# Lorcana): an all-language Cardmarket guide is shown with its own file date.
+# Cardmarket did not regenerate its public files after 2 Dec 2026 02:41; with
+# a 3-day limit every One Piece and Dragon Ball guide would have gone blank on
+# 5 Dec. The One Piece and Dragon Ball single-card importers accept a file up
+# to 7 days old, and a guide from it lives 7 days from the file's own date
+# (every screen shows that date; past 7 days it lapses as before). Sealed and
+# Pokemon keep the 3-day limit below.
+GUIDE_FILE_MAX_AGE = timedelta(days=7)
+
+
+def guide_expiry(observed, now):
+    """A guide's expiry: 7 days from its file date, never later (download refuses older files)."""
+    return observed + GUIDE_FILE_MAX_AGE
+
+
 async def download(client, path, *, rows_key, now, max_age=timedelta(days=3)):
     async with client.stream('GET', BASE+path) as response:
         response.raise_for_status()

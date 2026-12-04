@@ -20,7 +20,7 @@ import httpx
 from .db import user_connection
 from .reference_market import _minor
 from .market_guide_fields import choose_bulk_price_field
-from .sealed_market import download
+from .sealed_market import GUIDE_FILE_MAX_AGE, download, guide_expiry
 
 SOURCE = 'CARDMARKET_BULK_SINGLES'
 OFFICIAL_BASE_PARALLEL_BASIS = 'OFFICIAL_CHECKLIST_BASE_WITH_SEPARATE_PARALLELS'
@@ -206,9 +206,9 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False,
     try:
         async with httpx.AsyncClient(timeout=45, follow_redirects=False) as client:
             exports = await asyncio.gather(
-                download(client,'productList/products_singles_18.json',rows_key='products',now=now),
-                download(client,'productList/products_nonsingles_18.json',rows_key='products',now=now),
-                download(client,'priceGuide/price_guide_18.json',rows_key='priceGuides',now=now))
+                download(client,'productList/products_singles_18.json',rows_key='products',now=now,max_age=GUIDE_FILE_MAX_AGE),
+                download(client,'productList/products_nonsingles_18.json',rows_key='products',now=now,max_age=GUIDE_FILE_MAX_AGE),
+                download(client,'priceGuide/price_guide_18.json',rows_key='priceGuides',now=now,max_age=GUIDE_FILE_MAX_AGE))
         (singles,_),(packaging,_),(prices,observed) = exports
         async with user_connection(pool,actor,str(uuid4())) as connection:
             references = [dict(row) for row in await connection.fetch('''select r.*,s.name as set_name
@@ -318,7 +318,7 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False,
                 quote.update(match_basis=BRIDGE_BASIS, physical_valuation_eligible=False)
             value = quote['price_gbp_minor'] if quote else None
             values.append((ref['provider'],ref['system_code'],ref['language'],ref['provider_id'],
-                [quote] if quote else [],value,value,observed if quote else None,now,now+timedelta(days=1),
+                [quote] if quote else [],value,value,observed if quote else None,now,guide_expiry(observed,now) if quote else now+timedelta(days=1),
                 ref['name'],ref['set_id'],ref['card_number'],ref['set_name']))
         if official_base_only:
             # A one-time recovery must never clear or reprice unrelated

@@ -434,3 +434,19 @@ def test_finish_apply_inserts_the_finish_key_and_skips_non_twins(monkeypatch):
 def test_pokemon_finishes_priced_apart_are_the_finish_keys():
     assert links.FINISH_KEYED["POKEMON_TCG"] == {"Normal", "Holofoil", "Reverse Holofoil"}
     assert "coalesce($9,'')" in links.INSERT_SQL and "provider_variant_key=coalesce($4,'')" in links.PRINTING_OWNER_SQL
+
+
+def test_a_leftover_finish_twin_stays_a_twin_after_its_sibling_is_linked(monkeypatch):
+    """4 Dec 2026: 100 finish links cleared a dry run of 161 because each linked row's sibling stopped
+    being a duplicate and looked like a plain link. It must stay a finish twin and never take ''."""
+    monkeypatch.setitem(links.FINISH_KEYED, "ONE_PIECE_CARD_GAME", frozenset({"Holofoil", "Foil"}))
+    leftover = {**product("r", language=None), "variant": "Foil"}
+    linked = {("Punk Records", "OP07-029", "English", "Holofoil"): "n"}
+    plain = links.plan_links([{**leftover, "language": "English"}], {"r": REFS}, linked, now=NOW)
+    assert plain[0]["status"] == "PRINTING_LINKED_UNDER_A_FINISH" and plain[0]["linked_row"] == "n"
+    inputs = ([leftover], {"r": REFS}, linked, [])
+    finished, twins = links.finish_twins([agreed_row("r")], inputs)
+    assert twins == {"r"}
+    assert finished["r"]["link_status"] == "EXACTLY_ONE" and finished["r"]["target"]["variant_key"] == "Foil"
+    # The plain language apply would skip it rather than link it without its finish.
+    assert links.predict_language_links([agreed_row("r")], inputs)["r"]["link_status"] == "PRINTING_LINKED_UNDER_A_FINISH"

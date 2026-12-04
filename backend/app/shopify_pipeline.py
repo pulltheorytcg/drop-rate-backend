@@ -36,6 +36,8 @@ from .shopify_net_postage_policy import classify_shopify_shipping
 from .whatnot_shopify_channel import (
     channel_for_order,
     channel_ready,
+    hold_order_origin,
+    origin_hold_code,
     reverse_fees_after_refund as reverse_whatnot_fees_after_refund,
 )
 from .shopify_completeness import (
@@ -3883,6 +3885,12 @@ async def _process_paid_order(
             order_id, order_reference, order_number, placed_at,
             sales_channel, origin["source_name"], origin["app_id"],
         )
+        # Not the Online Store and not a known channel (or a test order): recorded, so the card is
+        # sold and cannot sell twice, but its money is held until a founder checks it.
+        hold_code = origin_hold_code(origin, sales_channel, test=payload.get("test") is True)
+        if hold_code is not None:
+            await hold_order_origin(connection, code=hold_code, order_id=order_id,
+                                    order_reference=order_reference, order_number=order_number, origin=origin)
     else:
         # Migration 20261204170000 not applied yet: recorded exactly as before.
         await connection.execute(

@@ -25,6 +25,32 @@ Adding an identifier also marks earlier orders from that origin as Whatnot,
 but only while none of their lines has a fee recorded or confirmed; any other
 match is listed for the founder and left unchanged.
 
+Unknown and test origins (held)
+-------------------------------
+An order whose ``app_id`` is neither the Online Store's (``580111``, the app
+Shopify names "Online Store", source_name ``web``) nor in the identifier table
+is not silently treated as a shop sale. It is recorded as usual (the card is
+marked sold, so it can never sell twice), its origin is logged at warning, and
+a founder Action Required item is opened in the same transaction:
+
+* ``SHOPIFY_TEST_ORDER`` for an order created by a known test or tooling app
+  (``TEST_APP_IDS``: the "Shopify Claude Connector App" an assistant uses to
+  create orders through the Shopify connector) or one Shopify itself marks
+  ``test``. It is a test, never a real sale: the founder cancels it in Shopify
+  with restock, which puts the card back on sale and reverses its money.
+* ``SHOPIFY_ORDER_ORIGIN_UNKNOWN`` for any other app. An order naming no app
+  at all (or an unusable value) stays an ordinary order, logged as before.
+
+While either item is open the order is held: the Shopify fee import skips it
+(``sale_reconciliation``) and the manual import refuses it (``finance``), so
+``fees_reconciled_at`` stays empty and the 7-day release waits; both codes are
+also in ``channel_alerts.ORDER_HOLD_CODES``, which holds the release directly
+(so the money never becomes available to pay out). The founder resolves the item once the order is
+checked (an ordinary sale then proceeds normally), or adds the app as a Whatnot
+identifier, which marks the order Whatnot and closes the item. If the item
+could not be written with the order, the fee import opens it before it would
+import anything (:func:`origin_hold_state`).
+
 Fee and payout
 --------------
 Whatnot's fee is not in the Shopify order. A Whatnot line is skipped by the
@@ -54,6 +80,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .access_control import require_business_founder
 from .auth import AuthenticatedUser, require_user
+from .channel_alerts import (
+    ORIGIN_HOLD_CODES,
+    SHOPIFY_ORDER_ORIGIN_UNKNOWN,
+    SHOPIFY_TEST_ORDER,
+    resolve_channel_alert_in_transaction,
+    upsert_channel_alert_in_transaction,
+)
 from .db import user_connection
 
 log = logging.getLogger(__name__)
@@ -65,6 +98,13 @@ FEE_NOTE = "Whatnot fee for this sale, entered by a founder"
 REVERSAL_NOTE = "Whatnot fee given back: the sale was refunded in full."
 OPEN_STATUSES = ("PAID", "PARTIALLY_REFUNDED")
 _APP_ID = re.compile(r"^[1-9][0-9]{0,19}$")
+# Shopify's own Online Store app: every order placed on the Drop Rate shop carries it
+# (read from orders #1001-#1004 in Shopify admin, 4 Dec 2026).
+ONLINE_STORE_APP_ID = "580111"
+ONLINE_STORE_SOURCE_NAME = "web"
+# Apps that create test orders, never real sales. 341262598145 is the "Shopify Claude
+# Connector App" (order #1005, 3 Dec 2026, was created through it).
+TEST_APP_IDS = {"341262598145": "Shopify Claude Connector App"}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -142,6 +182,92 @@ async def channel_for_order(connection: Any, payload: Any, order_reference: str)
              order_reference, origin["source_name"], origin["app_id"], channel or "SHOPIFY",
              "yes" if channel else "no")
     return channel, origin
+
+
+# --------------------------------------------------------------------------- origin hold
+
+
+def origin_hold_code(origin: dict[str, str | None], channel: str | None, *, test: bool = False) -> str | None:
+    """The Action Required code that holds this order, or None for a shop sale or a known channel."""
+
+    if test:
+        return SHOPIFY_TEST_ORDER
+    app_id = origin.get("app_id")
+    if app_id in TEST_APP_IDS:
+        return SHOPIFY_TEST_ORDER
+    if channel is not None or app_id is None or app_id == ONLINE_STORE_APP_ID:
+        # No app named at all (or an unusable value, stored as nothing) is logged as before and
+        # stays an ordinary order: Shopify names the creating app on every order it sends.
+        return None
+    return SHOPIFY_ORDER_ORIGIN_UNKNOWN
+
+
+def _hold_metadata(order_id: Any, order_number: str | None, origin: dict[str, str | None]) -> dict[str, Any]:
+    app_id = origin.get("app_id")
+    return {"order_id": str(order_id), "order_number": order_number,
+            "origin_source_name": origin.get("source_name"), "origin_app_id": app_id,
+            "origin_app_name": TEST_APP_IDS.get(app_id or "")}
+
+
+async def hold_order_origin(connection: Any, *, code: str, order_id: Any, order_reference: str,
+                            order_number: str | None, origin: dict[str, str | None]) -> bool:
+    """Open the hold inside the order's transaction (savepoint). Never raises: the order must be recorded.
+
+    If it cannot be written, the fee import opens it later (:func:`origin_hold_state`).
+    """
+
+    log.warning("SHOPIFY_ORDER_ORIGIN_HELD order=%s source_name=%r app_id=%s code=%s",
+                order_reference, origin.get("source_name"), origin.get("app_id"), code)
+    try:
+        async with connection.transaction():
+            await upsert_channel_alert_in_transaction(
+                connection, code, order_reference, metadata=_hold_metadata(order_id, order_number, origin))
+        return True
+    except Exception as exc:  # noqa: BLE001 - a failed alert must never stop the sale being recorded
+        log.error("SHOPIFY_ORDER_ORIGIN_HOLD_NOT_RAISED order=%s code=%s type=%s",
+                  order_reference, code, type(exc).__name__)
+        return False
+
+
+HOLD_STATUS_SQL = """
+select status from tcg.action_required_items
+where dedupe_key=$1 and code=$2
+order by updated_at desc limit 1
+"""
+
+
+async def origin_hold_state(connection: Any, *, order_id: Any, order_reference: str, order_number: str | None,
+                            source_name: str | None, app_id: str | None) -> str:
+    """HELD or CLEAR for a recorded Shopify order with no sales channel. Runs as a platform admin.
+
+    Opens the hold if the order's webhook could not (and never reopens one a founder closed).
+    Orders with no app recorded (including those from before origins were stored) are CLEAR.
+    """
+
+    origin = {"source_name": source_name, "app_id": app_id}
+    code = origin_hold_code(origin, None)
+    if code is None:
+        return "CLEAR"
+    status = await connection.fetchval(HOLD_STATUS_SQL, f"{code.lower()}:{order_reference}", code)
+    if status is None:
+        log.warning("SHOPIFY_ORDER_ORIGIN_HELD order=%s source_name=%r app_id=%s code=%s raised_by=fee_import",
+                    order_reference, source_name, app_id, code)
+        await upsert_channel_alert_in_transaction(
+            connection, code, order_reference, metadata=_hold_metadata(order_id, order_number, origin))
+        return "HELD"
+    return "HELD" if status == "OPEN" else "CLEAR"
+
+
+OPEN_HOLD_SQL = """
+select exists(select 1 from tcg.action_required_items a
+              where a.status='OPEN' and a.code = any($1::text[]) and a.metadata->>'order_id' = $2)
+"""
+
+
+async def order_origin_held(connection: Any, order_id: Any) -> bool:
+    """True while an unknown-origin or test-order hold is open for the order."""
+
+    return bool(await connection.fetchval(OPEN_HOLD_SQL, list(ORIGIN_HOLD_CODES), str(order_id)))
 
 
 # --------------------------------------------------------------------------- fee
@@ -279,7 +405,7 @@ async def reverse_fees_after_refund(connection: Any, order_id: UUID) -> list[dic
 
 
 MATCHING_ORDERS_SQL = """
-select o.id from tcg.orders o
+select o.id, o.source_reference from tcg.orders o
 where o.source='SHOPIFY' and o.sales_channel is null
   and (($1='source_name' and lower(o.origin_source_name)=lower($2))
        or ($1='app_id' and o.origin_app_id=$2))
@@ -309,6 +435,10 @@ async def add_identifier(connection: Any, *, field: str, value: str, note: str) 
     probe = order_origin({field: value})[field]
     if probe is None or probe != value:
         raise HTTPException(status_code=422, detail="That is not a value Shopify could send in this field")
+    if (field == "app_id" and (value == ONLINE_STORE_APP_ID or value in TEST_APP_IDS)) or (
+            field == "source_name" and (value.lower() == ONLINE_STORE_SOURCE_NAME or value in TEST_APP_IDS)):
+        raise HTTPException(status_code=422,
+                            detail="That is the Online Store or a test app, not Whatnot: it cannot be added")
     note = " ".join(str(note or "").split())
     if not 1 <= len(note) <= 300:
         raise HTTPException(status_code=422, detail="Say which order this was read from (up to 300 characters)")
@@ -333,6 +463,11 @@ async def add_identifier(connection: Any, *, field: str, value: str, note: str) 
             "where id=$1 and source='SHOPIFY' and sales_channel is null returning 1", row["id"], WHATNOT)
         if updated:
             marked.append(str(row["id"]))
+            # The order was held as an unknown origin; it is now a Whatnot sale, which waits for
+            # Whatnot's fee instead.
+            actor = await connection.fetchval("select tcg.current_user_id()")
+            await resolve_channel_alert_in_transaction(
+                connection, SHOPIFY_ORDER_ORIGIN_UNKNOWN, str(row["source_reference"]), actor)
     if review:
         log.warning("WHATNOT_IDENTIFIER_ORDERS_NEED_REVIEW field=%s orders=%s", field, ",".join(review))
     return {"status": status, "field": field, "value": value, "channel": WHATNOT,
