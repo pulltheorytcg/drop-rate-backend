@@ -102,3 +102,44 @@ def test_the_path_is_never_auto_accepted():
     assert '"PRINTING_FROM_DESCRIPTION" in flags' in source
     recognition = (ROOT / "backend" / "app" / "recognition.py").read_text(encoding="utf-8")
     assert "combined, printing_flags = order_by_description(observation, combined)" in recognition
+
+
+# --- Video review 4 Dec: Dragon Ball "Pre-Release Cards" rows first --------------------
+# Rage Shenron (19d4ea86), Vegeta Lone Saiyan Warrior, Omega Shenron, Mijorin, Sarta and
+# Trunks: the catalogue's pre-release row came first, the booster printing second, and no
+# pre-release stamp was read.
+
+def dbs(set_name, number, kind="CATALOGUE", provider_id=None, name="Rage Shenron, Impenetrable Evil"):
+    snapshot = {"name": name, "set_name": set_name, "card_number" if kind == "CATALOGUE" else "base_card_id": number}
+    return {"source_kind": kind, "hard_rejected": False, "provider_id": provider_id, "candidate_snapshot": snapshot}
+
+
+RAGE = [dbs("Dawn of the Z-Legends Pre-Release Cards", "BT18-025"),
+        dbs("Z01 Booster -DAWN OF THE Z-LEGENDS-", "BT18-025", "PROVIDER", "428018:BT18-025.png")]
+
+
+def test_a_pre_release_row_without_a_read_stamp_goes_after_the_booster_printing():
+    reading = read("Artwork extends across the card behind the rules text.", ["Combo cost 0", "EN"],
+                   game="Dragon Ball Super Masters", name_guess="Rage Shenron, Impenetrable Evil", card_number="BT18-025")
+    ordered, flags = order.order_by_description(reading, RAGE)
+    assert order.printing_kind(RAGE[0]) == "PRERELEASE" and order.printing_kind(ordered[0]) == "BASE"
+    assert flags == ["PRINTING_FROM_DESCRIPTION"]
+
+
+def test_full_card_leader_art_does_not_make_a_pre_release_first():
+    omega = [dbs("Dawn of the Z-Legends Pre-Release Cards", "BT18-004", name="Omega Shenron, Merciless Negativity"),
+             dbs("Z01 Booster -DAWN OF THE Z-LEGENDS-", "BT18-004", "PROVIDER", "428018:BT18-004.png",
+                 name="Omega Shenron, Merciless Negativity")]
+    reading = read("Full-card character artwork extending behind the name and text area", ["Z-LEADER at upper right"],
+                   game="Dragon Ball Super Masters", name_guess="Omega Shenron, Merciless Negativity", card_number="BT18-004")
+    ordered, _ = order.order_by_description(reading, omega)
+    assert order.printing_kind(ordered[0]) == "BASE"
+
+
+def test_a_read_pre_release_stamp_keeps_the_pre_release_row_first():
+    reading = read("", ["PRE-RELEASE stamp at lower left", "EN"], game="Dragon Ball Super Masters",
+                   name_guess="Rage Shenron, Impenetrable Evil", card_number="BT18-025")
+    ordered, flags = order.order_by_description(reading, RAGE)
+    assert ordered is RAGE and flags == []
+    assert order.printing_kind(dbs("x", "BT24-007", "PROVIDER", "428024:BT24-007_PR02.png")) == "PRERELEASE"
+    assert order.printing_kind(dbs("x", "BT18-025", "PROVIDER", "428018:BT18-025.png")) == "BASE"
