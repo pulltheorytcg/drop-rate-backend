@@ -127,9 +127,23 @@ def fixture_server():
                 asset = {"id": "synthetic-physical-photo", "side": state["side"], "version": 1,
                     "approval_status": "PENDING", "rights_status": "PENDING", "shopify_file_status": "READY", "photo_url": PREVIEW}
                 self.json_reply({"asset": asset, "inventory_version": 7, "message": "Photo received for review."}, 201)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                # The page closed before reading the reply: the scanner's
+                # keepalive camera-events POST is sent as it closes, and each
+                # case closes its page straight after. The request itself was
+                # checked above; there is nobody left to answer, so this is
+                # not a rejected request (and no 422 can be written either).
+                # Any other request losing its reply is still a failure.
+                if target.path == "/api/v1/scanner/events":
+                    self.server.disconnects.append(target.path)
+                else:
+                    self.server.errors.append("page closed before the reply to " + target.path)
             except Exception as error:
                 self.server.errors.append(str(error) or type(error).__name__)
-                self.json_reply({"detail": "Synthetic receiver rejected request: " + str(error)}, 422)
+                try:
+                    self.json_reply({"detail": "Synthetic receiver rejected request: " + str(error)}, 422)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
 
         def do_GET(self):
             path = urlsplit(self.path).path
@@ -156,6 +170,7 @@ def fixture_server():
     server.origin = f"http://127.0.0.1:{server.server_port}"
     server.fixture = None
     server.errors = []
+    server.disconnects = []
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

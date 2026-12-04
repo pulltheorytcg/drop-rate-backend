@@ -274,6 +274,8 @@ window.DropRateScanner = (() => {
      answer is a search correction marked RECOGNITION_INCOMPLETE, so it never
      counts as a recognition success. The photo is kept. */
   const SCANNER_VERSION = "scanner-20261204";
+  // Camera and thumbnail events sent together once this many are waiting.
+  const EVENT_FLUSH_BATCH = 20;
   const serviceBusy = run => Boolean(run) && (run.decision || run.status) === "FAILED"
     && ["VISION_PROVIDER_ERROR", "BOOK_VISION_ERROR"].includes(run.error_code)
     && /rate limit|quota|busy|paused|429/i.test(String(run.error_detail || ""));
@@ -1154,7 +1156,10 @@ window.DropRateScanner = (() => {
          images and no ids beyond a random session key (scanner_events.py). */
       this.telemetry = {session: (window.crypto?.randomUUID?.() || null), openedAt: Date.now(), events: [],
         stallSince: null, stallReported: false, lastVideoTime: null};
-      this.telemetryTimer = window.setInterval(() => this.flushEvents(), 30000);
+      /* No repeating timer: one would keep a page (and a Node test run) alive
+         for nothing. Events go out in batches of EVENT_FLUSH_BATCH, when the page
+         is hidden and when the scanner closes (keepalive, so a closing tab
+         still delivers them; the reply is never read). */
       this.onVisibility = () => {
         if (document.visibilityState === "hidden") { this.stopCamera("page_hidden"); this.flushEvents(); }
       };
@@ -1511,6 +1516,7 @@ window.DropRateScanner = (() => {
       const t = this.telemetry;
       if (!t?.session || t.events.length >= 200) return;
       t.events.push({event, at_ms: Math.min(86400000, Math.max(0, Date.now() - t.openedAt)), ...extra});
+      if (t.events.length >= EVENT_FLUSH_BATCH) this.flushEvents();
     }
 
     flushEvents() {
@@ -1528,7 +1534,6 @@ window.DropRateScanner = (() => {
     destroy() {
       if (this.destroyed) return;
       this.destroyed = true;
-      window.clearInterval(this.telemetryTimer);
       this.epoch += 1;
       this.searchRevision += 1;
       clearTimeout(this.searchTimer);
