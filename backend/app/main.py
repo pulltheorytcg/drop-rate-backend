@@ -103,6 +103,7 @@ from .recognition_shadow_report import router as recognition_shadow_router
 from .recognition_picks import router as recognition_picks_router
 from .recognition_scoreboard import router as recognition_scoreboard_router
 from .recognition_cardsight_api import router as recognition_cardsight_router
+from .recognition_cardsight_coverage import router as recognition_cardsight_coverage_router
 from .recognition_auto_accept import router as recognition_auto_accept_router
 from .recognition_vision import close_shared_vision_http_client
 from .recognition_images import close_reference_http_client
@@ -729,4 +730,5 @@ def create_app() -> FastAPI:
     app.include_router(stripe_connect_router)
     app.include_router(tcggraph_media_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(catalogue_library_links_router)
+    app.include_router(recognition_cardsight_coverage_router)
     return app
