@@ -62,10 +62,12 @@ from .recognition_speed import (
     limited_connections,
     photo_connection_slots,
     quick_match_from_hints,
+    quick_match_thresholds,
     scan_capacity,
     shared_reference_hints,
     user_scan_slot,
 )
+from . import recognition_quick_index as quick_index
 from .r2_media import with_signed_mirror
 from .catalogue_display_prices import read_shared_prices
 from .recognition_learning import (
@@ -1475,10 +1477,32 @@ async def _quick_match(request: Request, user: AuthenticatedUser, settings: Any,
             async with _db() as connection:
                 return await discover_reference_candidate_hints(connection, image.hashes)
 
+        min_similarity, min_margin = quick_match_thresholds(settings)
+        # Package 24-D: the whole stored picture index first. A copy that is
+        # not there yet (first request after a start, migration not applied)
+        # or sees nothing strong falls back to the verified reference rows.
+        if getattr(settings, "recognition_quick_index_enabled", False):
+            stored = await quick_index.stored_guess(
+                _db, _gated(None), image.hashes, min_similarity=min_similarity, min_margin=min_margin,
+                max_rows=getattr(settings, "recognition_quick_index_max_rows", quick_index.DEFAULT_MAX_ROWS))
+            if stored["match"] is not None or stored["reason"] == "NOT_UNIQUE":
+                quick_index.remember_guess(photo_key, quick_index.guess_record(
+                    reason=stored["reason"], source=quick_index.SOURCE_STORED_INDEX,
+                    match=stored["match"], found=stored["found"]))
+                if stored["match"] is None:
+                    return {"quick_match": None, "reason": stored["reason"], "final": False}
+                return jsonable_encoder({
+                    "quick_match": {**stored["match"], "state": "QUICK_MATCH_CHECKING", "confirmed": False},
+                    "reason": stored["reason"],
+                    "final": False,
+                })
+
         hints = await shared_reference_hints(photo_key, _read_hints)
-        decision = quick_match_from_hints(hints)
+        decision = quick_match_from_hints(hints, min_similarity=min_similarity, min_margin=min_margin)
         match = decision["match"]
         if match is None:
+            quick_index.remember_guess(photo_key, quick_index.guess_record(
+                reason=decision["reason"], source=quick_index.SOURCE_VERIFIED))
             return {"quick_match": None, "reason": decision["reason"], "final": False}
         async with _db() as connection:
             row = await connection.fetchrow(
@@ -1491,16 +1515,16 @@ async def _quick_match(request: Request, user: AuthenticatedUser, settings: Any,
             )
     if row is None:
         return {"quick_match": None, "reason": "CATALOGUE_ROW_UNAVAILABLE", "final": False}
-    return jsonable_encoder({
-        "quick_match": {
-            **match,
-            "state": "QUICK_MATCH_CHECKING",
-            "confirmed": False,
-            "candidate_snapshot": {**dict(row), "product_type": "CARD"},
-        },
-        "reason": decision["reason"],
-        "final": False,
-    })
+    quick = {
+        **match,
+        "source": quick_index.SOURCE_VERIFIED,
+        "state": "QUICK_MATCH_CHECKING",
+        "confirmed": False,
+        "candidate_snapshot": {**dict(row), "product_type": "CARD"},
+    }
+    quick_index.remember_guess(photo_key, quick_index.guess_record(
+        reason=decision["reason"], source=quick_index.SOURCE_VERIFIED, match=quick))
+    return jsonable_encoder({"quick_match": quick, "reason": decision["reason"], "final": False})
 
 
 @router.post("/resolve")
@@ -2201,6 +2225,13 @@ async def _recognize_card(
                         "reference_downloads": downloads.to_dict(),
                         "db_connections_per_scan": db_connections,
                         "scan_capacity": capacity,
+                        # Package 24-D: was an instant guess shown for this
+                        # photo, and was it the card listed first (our own
+                        # reference data only).
+                        "instant_guess": quick_index.guess_agreement(
+                            quick_index.recall_guess((user.user_id, image.sha256)),
+                            next((item for item in combined if not item.get("hard_rejected")), None),
+                        ),
                         # Only that CardSight was consulted and whether a
                         # suggestion was shown; never what it said.
                         **({"assist": cardsight_marker} if cardsight_marker else {}),

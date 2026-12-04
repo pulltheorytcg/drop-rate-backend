@@ -34,7 +34,8 @@ from .inventory_reference_media import add_shared_inventory_media, is_graded_ite
 from .book_research import add_saved_book_artwork
 from .media_resolver import resolve_storefront_media
 from .shopify_completeness import shipping_profile_key
-from .listing_shipping import missing_shipping_profile
+from .listing_shipping import ensure_listing_profile, missing_shipping_profile
+from .postage_profiles import seller_postage
 
 router = APIRouter(prefix="/api/v1/owner/inventory", tags=["owner-inventory"])
 ACTIVE = {"DRAFT", "INSPECTION", "APPROVED"}
@@ -275,6 +276,8 @@ async def details(inventory_id: UUID, request: Request,
         if row is None:
             raise HTTPException(404, "Inventory item not found")
         item = public_collectible_identity(dict(row))
+        if item["product_type"] == "FIGURE":
+            item["postage"] = seller_postage(shipping_profile_key(row))
         if item["product_type"] == "COMIC":
             # The seller sees the same physical-copy media and shipping gates
             # the Shopify publisher enforces, before requesting another sync.
@@ -295,10 +298,9 @@ async def details(inventory_id: UUID, request: Request,
                 item,[dict(asset) for asset in media])["blockers"]
             profile_key = shipping_profile_key(item)
             item["shopify_shipping_profile_key"] = profile_key
-            item["shopify_shipping_ready"] = bool(await connection.fetchval("""
-                select exists(select 1 from tcg.shopify_shipping_profiles
-                  where owner_id=$1 and profile_key=$2 and active)
-            """,access["owner_id"],profile_key))
+            item["shopify_shipping_ready"] = await missing_shipping_profile(
+                connection, access["owner_id"], item) is None
+            item["postage"] = seller_postage(profile_key)
             book = await connection.fetchrow("""select b.*,i.notes from tcg.comic_printing_details b
                 join tcg.inventory_items i on i.catalogue_id=b.catalogue_id
                 where i.id=$1 and i.owner_id=$2""", inventory_id, access["owner_id"])
@@ -412,6 +414,7 @@ async def save_selling_price(inventory_id, payload, request, user, access, *, ap
                 missing = await missing_shipping_profile(connection, access["owner_id"], dict(context))
                 if missing is not None:
                     raise HTTPException(422, missing[1])
+                await ensure_listing_profile(connection, access["owner_id"], user.user_id, dict(context))
             if context and sealed_seller_candidate(dict(context)):
                 if not context["image_url"]:
                     raise HTTPException(422, "The exact catalogue image is being prepared. Your own photo is not required.")
