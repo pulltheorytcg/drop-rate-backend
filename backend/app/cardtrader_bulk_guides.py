@@ -410,7 +410,14 @@ def selected_releases(refs, games, categories, expansions, *, previous_cursor=No
 async def refresh_cardtrader_expansion_guides(pool, actor, fx_provider, client, *,
                                               dry_run=True, expansion_limit=15,
                                               previous_cursor=None, previous_artwork_cursors=None,
-                                              pricing_only=False):
+                                              pricing_only=False, write_prices=False):
+    """Match CardTrader blueprints to our printings and recover artwork.
+
+    Prices: CardTrader identifies cards only (owner decision, 4 Dec 2026).
+    Unless ``write_prices`` (TCG_CARDTRADER_PRICES_ENABLED) is on, no
+    marketplace offers are read and no price is written; the dry-run price
+    preflight (``pricing_only``) still reads offers and never writes.
+    """
     if pricing_only and not dry_run:
         raise ValueError("Price-focused source preflight must remain dry-run")
     if not 1 <= expansion_limit <= MAX_SETS_PER_RUN:
@@ -423,7 +430,9 @@ async def refresh_cardtrader_expansion_guides(pool, actor, fx_provider, client, 
               "writes_applied": 0, "inventory_writes": 0, "store_price_writes": 0,
               "by_release": {}, "failed_release_ids": [], "request_limit": expansion_limit,
               "quote_type": "ACTIVE_ASKING_NOT_SOLD", "scope": "CATALOGUE_ONLY",
-              "pricing_only": bool(pricing_only)}
+              "pricing_only": bool(pricing_only),
+              "price_writes": "ENABLED" if write_prices else "DISABLED_IDENTITY_ONLY"}
+    read_offers = bool(write_prices or pricing_only)
     report.update(artwork_probes=0, artwork_verified=0, artwork_written=0)
     report['artwork_cursors'] = dict(previous_artwork_cursors or {})
     async with user_connection(pool, actor, str(uuid4())) as connection:
@@ -449,11 +458,16 @@ async def refresh_cardtrader_expansion_guides(pool, actor, fx_provider, client, 
                        "with_three_matching_sellers": 0, "rejection_counts": {}}
             report["by_release"][cursor] = release
             try:
-                report["provider_calls"] += 2
-                blueprints, offers_by_blueprint = await asyncio.gather(
-                    client.list_blueprints(expansion_id=expansion["id"]),
-                    client.list_marketplace_expansion_products(
-                        expansion_id=expansion["id"], language="en"))
+                if read_offers:
+                    report["provider_calls"] += 2
+                    blueprints, offers_by_blueprint = await asyncio.gather(
+                        client.list_blueprints(expansion_id=expansion["id"]),
+                        client.list_marketplace_expansion_products(
+                            expansion_id=expansion["id"], language="en"))
+                else:
+                    report["provider_calls"] += 1
+                    blueprints = await client.list_blueprints(expansion_id=expansion["id"])
+                    offers_by_blueprint = {}
                 if not blueprints or len(blueprints) > 10_000:
                     raise ValueError("invalid blueprint export size")
                 matches = exact_printings(group[0]["system_code"], group,
@@ -475,7 +489,7 @@ async def refresh_cardtrader_expansion_guides(pool, actor, fx_provider, client, 
                 rejections = defaultdict(int)
                 for ref in group:
                     bp_id = matches.get(ref["provider_id"])
-                    if not bp_id or not missing(ref):
+                    if not read_offers or not bp_id or not missing(ref):
                         continue
                     offers = offers_by_blueprint.get(bp_id, [])
                     release["blueprints_with_offers"] += int(bool(offers))
@@ -503,7 +517,7 @@ async def refresh_cardtrader_expansion_guides(pool, actor, fx_provider, client, 
                 release["quotes"] = len(values)
                 release["rejection_counts"] = dict(sorted(rejections.items()))
                 report["eligible_quotes"] += len(values)
-                if not dry_run and values:
+                if not dry_run and values and write_prices:
                     async with user_connection(pool, actor, str(uuid4())) as connection:
                         await require_platform_admin(connection)
                         for start in range(0, len(values), 100):

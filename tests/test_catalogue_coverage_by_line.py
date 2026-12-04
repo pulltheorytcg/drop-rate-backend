@@ -103,6 +103,7 @@ def test_every_line_has_three_tiers_and_a_reason_for_each_card_without_a_value()
     assert (sources["ygoprodeck"]["pricing_feed"], sources["ygoprodeck"]["artwork_feed"]) == (
         "CARDMARKET_DAILY_GUIDE_ALL_LANGUAGES", "NONE")
     assert sources["lorcast"]["market_value_coverage"] == "NONE"
+    assert sources["lorcast"]["artwork_feed"] == "LORCAST"
     assert (sources["reviewed_figures"]["pricing_feed"], sources["reviewed_figures"]["artwork_feed"]) == ("NONE", "NONE")
     assert MAGIC not in json.dumps(found)
 
