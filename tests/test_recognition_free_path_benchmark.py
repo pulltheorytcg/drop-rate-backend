@@ -290,7 +290,7 @@ def test_seller_answers_from_the_function_still_pass_the_label_policy():
 
 
 def test_the_read_function_is_narrow_and_audited():
-    sql = (ROOT / "database/migrations/20261205110000_benchmark_kept_photo_read.sql").read_text(encoding="utf-8")
+    sql = (ROOT / "database/migrations/20261205140000_benchmark_kept_photo_read.sql").read_text(encoding="utf-8")
     body = sql.lower()
     assert "security definer" in body and "set search_path to 'pg_catalog'" in body
     assert "tcg.is_platform_admin()" in body and "k.owner_id = any(p_owner_ids)" in body

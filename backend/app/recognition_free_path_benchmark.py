@@ -429,7 +429,7 @@ def summarise_alignment(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-# --- Named owners' kept photos (tcg.benchmark_kept_photos, migration 20261205110000) ---
+# --- Named owners' kept photos (tcg.benchmark_kept_photos, migration 20261205140000) ---
 
 OWN_OWNERS_SQL = "select m.owner_id from tcg.owner_memberships m where m.user_id=$1 and m.active"
 NAMED_PHOTOS_SQL = "select * from tcg.benchmark_kept_photos($1::uuid[])"
