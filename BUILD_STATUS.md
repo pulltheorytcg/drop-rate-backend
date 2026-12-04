@@ -1,3 +1,11 @@
+## 4 December 2026 — Stored picture index for the scanner: founder-run job, coverage route, import hook (plan 24-C step 3 parts 1–2; branch, not merged; no migration)
+
+- **Why:** only 4,506 reference cards had a stored picture fingerprint, so most scans download candidate pictures while the seller waits.
+- **Change:** `reference_fingerprint_index.py` fills `tcg.recognition_provider_reference_fingerprints` with the scan's own fingerprint (same version and code) for every reference card with a picture on a trusted host: resumable keyset batches of 200 (cursor in `tcg.reference_sync_runs`), skips current rows and TCG Pocket, paced per host with a pause for a host that keeps failing, our own reason codes, row cap, time budget and a 100 MB size guard. Founder routes `POST /api/v1/recognition/reference-fingerprints/index` (confirm `INDEX_REFERENCE_PICTURES`) and `GET .../status` (coverage per game and language, failures by reason); script `backend/scripts/reference_fingerprint_index.py`. The daily source sync fingerprints up to 100 new cards of that game after a source loads. Runbook: [docs/REFERENCE_FINGERPRINT_INDEX_20261204.md](docs/REFERENCE_FINGERPRINT_INDEX_20261204.md).
+- **Unchanged:** the scan path (downloads and the 8-candidate comparison stay until the coverage read-back), grants (existing writes only).
+- **Tests:** `tests/test_reference_fingerprint_index.py` (13): idempotent second run, resume after a cut, host down, bad picture, wrong role and one run at a time, size guard, row cap and time budget, Pocket and untrusted host never requested, import hook bounded and never raising, job fingerprint equals the scan's.
+- **Not done (owner/lead):** merge and deploy; first run and coverage read-back.
+
 ## 3 December 2026 — Comics, manga, sealed and figures refused at listing when they have no postage profile (branch, not merged; no migration)
 
 - **Problem:** a seller's APPROVED comic could never publish. The publisher needs an active owner shipping profile for the item's key (`COMIC_BOOK` for comics), but the founder check queue (`seller_checks.confirm`) gave every confirmed item the card default (`RAW_CARD`, or `GRADED_CARD`), whatever it was. The comic sat APPROVED and failed every six-hour sync. Read-only check: it is the only stuck item; no COMIC_BOOK or MANGA_BOOK profile exists for any owner yet.
