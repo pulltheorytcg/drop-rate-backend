@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1
+# READ-ONLY picture benchmark: a one-off job, NOT a production worker (Plan 25, 4 Dec 2026).
+# Railway service name to use: benchmark-picture-READONLY-oneoff. Keep it stopped between runs:
+# no public domain, no cron, restart policy NEVER. It has no option that writes anything.
+# Start command: python tools/picture_benchmark_readonly/picture_benchmark_readonly.py
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONPATH=/app/backend
+ENV TCG_PICTURE_BENCHMARK_MODEL=/opt/models/dinov2-small.onnx
+
+WORKDIR /app
+
+COPY requirements.txt requirements-benchmark.txt /app/
+RUN pip install --no-cache-dir --requirement /app/requirements-benchmark.txt
+
+# DINOv2 ViT-S/14 as ONNX (base model facebook/dinov2-small, Apache-2.0), pinned by revision and sha256.
+RUN python - <<'PY'
+import hashlib, os, urllib.request
+url = ("https://huggingface.co/onnx-community/dinov2-small/resolve/"
+       "8b1f705a3a7f6f062f6bdd21986c1583d3ef105d/onnx/model.onnx")
+want = "f22797eabf810a75e41de68d378541ebea372122b25c4ce3ef25ff618250c20a"
+os.makedirs("/opt/models", exist_ok=True)
+data = urllib.request.urlopen(url, timeout=300).read()
+assert hashlib.sha256(data).hexdigest() == want, "model checksum mismatch"
+open("/opt/models/dinov2-small.onnx", "wb").write(data)
+PY
+
+COPY backend /app/backend
+COPY tools/picture_benchmark_readonly /app/tools/picture_benchmark_readonly
+
+CMD ["python", "tools/picture_benchmark_readonly/picture_benchmark_readonly.py"]

@@ -13,3 +13,12 @@ Software from other projects that this repository ships, unchanged, with its lic
 - Source: npm package `@zxing/library@0.23.0` (https://github.com/zxing-js/library), file copied byte for byte.
 - SHA-256: `3ede94153fb0c5b67a12d7adff6decd827c2b22714fdc6faecf27a8f20937ea6` (362,150 bytes).
 - Licence: Apache License 2.0, full text in `third_party/zxing-library/LICENSE`.
+
+## Picture benchmark job only (Dockerfile.picture-benchmark; not in the API image)
+
+- OpenCV (opencv-python-headless 4.14.0.94), Apache License 2.0.
+- ONNX Runtime 1.32.0, MIT License.
+- DINOv2 ViT-S/14 weights (facebook/dinov2-small, Apache License 2.0), ONNX export by onnx-community,
+  revision 8b1f705a3a7f6f062f6bdd21986c1583d3ef105d, sha256
+  f22797eabf810a75e41de68d378541ebea372122b25c4ce3ef25ff618250c20a. Downloaded at image build time; not
+  stored in this repository.
