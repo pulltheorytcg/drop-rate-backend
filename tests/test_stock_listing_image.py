@@ -65,10 +65,41 @@ def db(monkeypatch):
                       "card_number": "EB01-003", "variant": "EB01-003_p2", "catalogue_language": "English"},
              "assets": [], "url": URL, "inserts": [], "approvals": [], "files": [], "conflict": False,
              "source_bytes": None, "enlarged": [], "staged": [], "pending": [], "fetches": [], "probes": [],
-             "probe": (600, 838), "known": None, "file_sql_fail": 0, "errors": []}
+             "probe": (600, 838), "known": None, "file_sql_fail": 0, "errors": [],
+             "member": True, "fn_creates": [], "fn_records": [], "marked": set()}
 
     class Connection:
+        async def fetchval(self, sql, *args):
+            if sql == stock.MEMBER_SQL:
+                assert args == (OWNER,)
+                return state["member"]
+            if sql == stock.CREATE_FN_SQL:
+                # The database function's own guards are tested against PostgreSQL.
+                inventory_id, owner_id, url, language, variant, alt = args
+                if state["conflict"]:
+                    return None
+                row = {"id": uuid4(), "owner_id": owner_id, "catalogue_id": CAT, "source_type": "OFFICIAL_PROVIDER",
+                       "public_source_url": url, "media_language": language, "media_variant": variant,
+                       "alt_text": alt, "approval_status": "APPROVED", "rights_status": "VERIFIED",
+                       "source_status_note": "Catalogue reference picture; created by the listing sync",
+                       "shopify_file_status": "NOT_UPLOADED", "shopify_file_gid": None}
+                state["fn_creates"].append(args); state["assets"].append(row); state["marked"].add(row["id"])
+                return row["id"]
+            if sql == stock.RECORD_FN_SQL:
+                media_id, status, gid, cdn, error, sha, clear, note = args
+                if media_id not in state["marked"]:
+                    raise PermissionError("Not a stock picture created by the listing sync")
+                asset = next(a for a in state["assets"] if a["id"] == media_id)
+                asset.update(shopify_file_status=status, shopify_file_gid=gid, shopify_error=error)
+                if cdn:
+                    asset["shopify_cdn_url"] = cdn
+                state["fn_records"].append(args)
+                return media_id
+            raise AssertionError(sql)
+
         async def fetchrow(self, sql, *args):
+            if sql == "select * from tcg.media_assets where id=$1":
+                return next((a for a in state["assets"] if a["id"] == args[0]), None)
             if sql == stock.ITEM_SQL:
                 assert args == (ITEM, OWNER)
                 return state["item"]
@@ -592,3 +623,79 @@ async def test_client_reports_a_missing_file_as_its_own_error():
         await client.get_file("gid://shopify/MediaImage/58773330100571")
     assert isinstance(raised.value, ShopifyApiError) and raised.value.status_code == 404
     assert "fileErrors { code message }" in seen[0]
+
+
+# --- the automatic sync acting for a seller it is not a member of (20261205100000) ---
+
+@pytest.mark.asyncio
+async def test_sync_creates_and_records_the_picture_through_the_functions_only(db):
+    db["member"] = False
+    client = Shopify()
+    assert (await _ensure(db, client))["state"] == "READY"
+    assert len(db["fn_creates"]) == 1 and db["inserts"] == [] and db["files"] == []
+    inventory_id, owner_id, url, language, variant, _ = db["fn_creates"][0]
+    assert (inventory_id, owner_id, url, language, variant) == (ITEM, OWNER, URL, "English", "EB01-003_p2")
+    assert [r[1] for r in db["fn_records"]] == ["READY"] and len(client.created) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_second_sync_does_not_upload_a_second_shopify_file(db):
+    db["member"] = False
+    first, second = Shopify(states=("PROCESSING",)), Shopify()
+    await _ensure(db, first)
+    assert len(first.created) == 1 and db["assets"][0]["shopify_file_status"] == "PROCESSING"
+    await _ensure(db, second)
+    assert second.created == []          # the stored file is polled, never made again
+    assert db["assets"][0]["shopify_file_status"] == "READY"
+
+
+@pytest.mark.asyncio
+async def test_sync_never_finishes_a_row_the_seller_made_and_never_uploads_for_it(db):
+    db["member"] = False
+    db["assets"] = [_asset(shopify_file_status="NOT_UPLOADED", shopify_file_gid=None,
+                           source_status_note="approved automatically at Sell")]
+    client = Shopify()
+    assert (await _ensure(db, client))["state"] == "PREPARING"
+    assert client.created == [] and db["fn_records"] == [] and db["files"] == []
+
+
+@pytest.mark.asyncio
+async def test_sync_refuses_a_picture_host_that_is_not_official(db):
+    db["member"] = False
+    db["url"] = "https://assets.tcgdex.net/en/sv/sv1/1/high.png"
+    client = Shopify()
+    assert (await _ensure(db, client))["state"] == "PREPARING"
+    assert db["fn_creates"] == [] and client.created == []
+
+
+@pytest.mark.asyncio
+async def test_the_record_function_refuses_a_row_it_did_not_create(db):
+    asset = _asset(shopify_file_status="NOT_UPLOADED", shopify_file_gid=None)
+    db["assets"] = [asset]
+    with pytest.raises(PermissionError):
+        await stock._record(db["connection"], asset, delegated=True, state="READY",
+                            file_id="gid://shopify/MediaImage/1")
+
+
+def test_migration_functions_are_narrow():
+    from pathlib import Path
+    import re
+    sql = (Path(__file__).resolve().parents[1] / "database" / "migrations"
+           / "20261205100000_stock_picture_functions.sql").read_text(encoding="utf-8")
+    body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--")).lower()
+    assert body.count("security definer") == 2 and body.count("set search_path = ''") == 2
+    assert not re.search(r"\bdelete\b|\btruncate\b|\bdrop\s+(table|policy)\b|\balter\s+policy\b|\bcreate\s+policy\b", body)
+    assert "grant execute on function tcg.create_stock_picture" in body
+    assert "grant execute on function tcg.record_stock_picture_file" in body
+    assert body.count(" to tcg_api;") == 2 and "revoke all on tcg.stock_picture_rows" in body
+    # The update touches only the Shopify file fields and enlargement provenance.
+    update = body[body.index("update tcg.media_assets"):body.index("where id = p_media_id")]
+    assignments = re.split(r"\bset\b", update, maxsplit=1)[1]
+    assigned = set(re.findall(r"^\s*(\w+)\s*=", assignments, flags=re.M))
+    assert assigned == {"shopify_file_status", "shopify_file_gid", "shopify_cdn_url", "shopify_error",
+                        "content_sha256", "source_status_note", "version", "updated_at"}
+    # Only rows the first function created, only official hosts, only library pictures.
+    assert "from tcg.stock_picture_rows s where s.media_asset_id = p_media_id" in body
+    assert "'en.onepiece-cardgame.com'" in body and "assets.tcgdex.net" not in body
+    assert "from tcg.reference_cards r where r.image_url = p_url" in body
+    assert body.count("insert into tcg.audit_events") == 2

@@ -129,6 +129,18 @@ PENDING_SQL = """update tcg.media_assets set version=version+1,updated_at=clock_
  where id=$1 and owner_id=$2 returning *"""
 
 
+# The automatic listing sync runs as the maintenance actor, who is not a member
+# of the seller's account, so the media_assets row rules refuse its writes.
+# For that case two narrow database functions create the stock picture and
+# record its Shopify file (migration 20261205100000); a seller's own request
+# keeps the ordinary statements above.
+MEMBER_SQL = """select exists(select 1 from tcg.owner_memberships
+ where owner_id=$1 and user_id=tcg.current_user_id() and active)"""
+CREATE_FN_SQL = "select tcg.create_stock_picture($1,$2,$3,$4,$5,$6)"
+RECORD_FN_SQL = "select tcg.record_stock_picture_file($1,$2,$3,$4,$5,$6,$7,$8)"
+SYNC_MARK = "created by the listing sync"
+
+
 def _text(value: object) -> str:
     return " ".join(str(value or "").strip().split())
 
@@ -173,7 +185,23 @@ async def _reference_url(connection, item: dict) -> str | None:
     return url if isinstance(url, str) and url.startswith("https://") else None
 
 
-async def _stage(connection, asset: dict, client) -> dict:
+async def _record(connection, asset: dict, *, delegated: bool, state: str | None = None,
+                  file_id: str | None = None, cdn: str | None = None, error: str | None = None,
+                  sha256: str | None = None, clear_sha256: bool = False, note: str | None = None,
+                  sql: str = "file") -> dict | None:
+    """Write the Shopify file result: the ordinary statements for a member, the function otherwise."""
+    if delegated:
+        await connection.fetchval(RECORD_FN_SQL, asset["id"], state or asset.get("shopify_file_status"),
+                                  file_id or asset.get("shopify_file_gid"), cdn, error, sha256, clear_sha256, note)
+        return dict(await connection.fetchrow("select * from tcg.media_assets where id=$1", asset["id"]) or {}) or None
+    if sql == "file":
+        return await connection.fetchrow(FILE_SQL, asset["id"], asset["owner_id"], state, file_id, cdn, error)
+    if sql == "enlarged":
+        return await connection.fetchrow(ENLARGED_SQL, asset["id"], asset["owner_id"], sha256, note)
+    return await connection.fetchrow(PENDING_SQL, asset["id"], asset["owner_id"], note, clear_sha256)
+
+
+async def _stage(connection, asset: dict, client, *, delegated: bool = False) -> dict:
     """Put the picture into Shopify Files and wait briefly for it to be ready."""
     status, file_id = asset.get("shopify_file_status"), _text(asset.get("shopify_file_gid"))
     if status == "READY" and file_id:
@@ -210,16 +238,18 @@ async def _stage(connection, asset: dict, client) -> dict:
     error = _file_error(row) if state == "FAILED" else None
     if state == "FAILED":
         log.warning("STOCK_IMAGE_SHOPIFY_FILE_FAILED asset_id=%s file=%s error=%s", asset.get("id"), file_id, error)
-    updated = await connection.fetchrow(FILE_SQL, asset["id"], asset["owner_id"], state, file_id,
-                                        cdn if cdn.startswith("https://") else None, error)
+    cdn = cdn if cdn.startswith("https://") else None
+    updated = await _record(connection, asset, delegated=delegated, state=state, file_id=file_id,
+                            cdn=cdn, error=error)
     if enlarged is not None and updated is not None:
-        updated = await connection.fetchrow(ENLARGED_SQL, asset["id"], asset["owner_id"], enlarged.sha256,
-                                            sizing.provenance_note(enlarged)) or updated
+        updated = await _record(connection, updated, delegated=delegated, state=state, file_id=file_id,
+                                sha256=enlarged.sha256, note=sizing.provenance_note(enlarged),
+                                sql="enlarged") or updated
     if pending and updated is not None:
         note = (f"{sizing.PENDING_MARKER}: {pending}; listed with the original picture as published by its "
                 f"source. Run the small-picture backfill to enlarge it.")
-        updated = await connection.fetchrow(PENDING_SQL, asset["id"], asset["owner_id"], note,
-                                            was_enlarged) or updated
+        updated = await _record(connection, updated, delegated=delegated, state=state, file_id=file_id,
+                                clear_sha256=was_enlarged, note=note, sql="pending") or updated
     return dict(updated) if updated else {**asset, "shopify_file_status": state, "shopify_file_gid": file_id}
 
 
@@ -311,6 +341,8 @@ async def ensure_stock_image(connection, *, inventory_id: UUID, owner_id: UUID, 
         if not language or (catalogue_language and catalogue_language != language):
             return _answer(NONE)
         variant = _text(item.get("variant"))
+        # The automatic sync is not a member of the seller's account (see MEMBER_SQL).
+        delegated = not await connection.fetchval(MEMBER_SQL, owner_id)
 
         existing = [dict(r) for r in await connection.fetch(EXISTING_SQL, item["catalogue_id"], language, variant, owner_id)]
         ready = next((a for a in existing if a["approval_status"] == "APPROVED" and a["rights_status"] == "VERIFIED"
@@ -330,6 +362,20 @@ async def ensure_stock_image(connection, *, inventory_id: UUID, owner_id: UUID, 
             host = (urlsplit(url).hostname or "").lower()
             alt = " · ".join(part for part in (_text(item.get("name")), _text(item.get("set_name")),
                                               _text(item.get("card_number")), language) if part)[:500]
+            if delegated:
+                if host not in OFFICIAL_HOSTS:
+                    # Only official publisher pictures may be created on a seller's
+                    # behalf; others are made when the seller lists it themselves.
+                    log.warning("STOCK_IMAGE_NEEDS_SELLER inventory_id=%s reason=NOT_OFFICIAL_HOST", inventory_id)
+                    return _answer(PREPARING)
+                created = await connection.fetchval(CREATE_FN_SQL, inventory_id, owner_id, url, language,
+                                                    variant, alt)
+                rows = await connection.fetch(EXISTING_SQL, item["catalogue_id"], language, variant, owner_id)
+                mine = next((dict(r) for r in rows if (created and r["id"] == created)
+                             or (not created and r["owner_id"] == owner_id)), None)
+                if mine is None:
+                    return _answer(PREPARING)
+        if mine is None:  # a seller's own request (delegated requests returned or found theirs above)
             inserted = await connection.fetchrow(
                 INSERT_SQL, owner_id, item["catalogue_id"],
                 "OFFICIAL_PROVIDER" if host in OFFICIAL_HOSTS else "LICENSED_PROVIDER",
@@ -344,6 +390,12 @@ async def ensure_stock_image(connection, *, inventory_id: UUID, owner_id: UUID, 
                     return _answer(PREPARING)
             else:
                 mine = dict(inserted)
+        if (delegated and SYNC_MARK not in _text(mine.get("source_status_note"))
+                and not (mine["approval_status"] == "APPROVED" and mine["shopify_file_status"] == "READY")):
+            # A row the seller's own request made: only the seller can finish it.
+            # Never upload a Shopify file whose result could not be recorded.
+            log.warning("STOCK_IMAGE_NEEDS_SELLER inventory_id=%s reason=SELLER_ROW", inventory_id)
+            return _answer(PREPARING)
         if mine["approval_status"] == "PENDING":
             if mine["rights_status"] != "VERIFIED":
                 return _answer(NONE)
@@ -356,7 +408,7 @@ async def ensure_stock_image(connection, *, inventory_id: UUID, owner_id: UUID, 
         if client is None:
             from .shopify_pipeline import _client
             client = _client()
-        staged = await _stage(connection, mine, client)
+        staged = await _stage(connection, mine, client, delegated=delegated)
         if staged.get("shopify_file_status") == "READY":
             return _answer(READY)
         return _answer(FAILED if staged.get("shopify_file_status") == "FAILED" else PREPARING)
