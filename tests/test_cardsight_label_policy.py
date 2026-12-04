@@ -323,6 +323,7 @@ GUARDED_EXPORTS = {
     "recognition_shadow_report.py", "recognition_replay.py",
     "recognition_scoreboard.py",   # founder scoreboard and the fixed test set (package 24-B)
     "recognition_auto_accept.py",  # founder auto-accept replay: truth only through the policy
+    "recognition_provider_replay.py",  # founder Claude replay: seller answers only through the policy
 }
 
 

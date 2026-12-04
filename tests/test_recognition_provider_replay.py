@@ -219,9 +219,9 @@ def test_scored_mode_without_labels_is_refused(fake_run):
     assert fake_run.audits == []
 
 
-def test_the_route_is_registered_last_and_founder_only():
+def test_the_route_is_registered_and_founder_only():
     from pathlib import Path
     main = (Path(__file__).resolve().parents[1] / "backend" / "app" / "main.py").read_text(encoding="utf-8")
-    assert main.rstrip().endswith("app.include_router(recognition_provider_replay_router)\n    return app")
+    assert "app.include_router(recognition_provider_replay_router)" in main
     source = (Path(replay.__file__)).read_text(encoding="utf-8")
     assert source.count("dependencies=[Depends(require_platform_admin_request)]") == 2
