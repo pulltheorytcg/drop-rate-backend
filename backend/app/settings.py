@@ -300,6 +300,12 @@ class Settings:
     recognition_quick_match_min_margin_bps: int = 1000
     recognition_quick_index_enabled: bool = True
     recognition_quick_index_max_rows: int = 100_000
+    # Package 24-D part 3. How long a scan may wait and retry when the AI
+    # reader answers "too many requests" (0 = report it at once, as before);
+    # an exhausted quota is never retried. And the answer-as-it-is-known
+    # endpoint (/recognition/resolve-stream); off = the scanner uses /resolve.
+    recognition_rate_limit_retry_seconds: int = 6
+    recognition_resolve_stream_enabled: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -634,6 +640,12 @@ class Settings:
                 100_000,
                 minimum=1_000,
                 maximum=250_000,
+            ),
+            recognition_rate_limit_retry_seconds=_bounded_int(
+                "TCG_RECOGNITION_RATE_LIMIT_RETRY_SECONDS", 6, minimum=0, maximum=20
+            ),
+            recognition_resolve_stream_enabled=_boolean(
+                "TCG_RECOGNITION_RESOLVE_STREAM_ENABLED", True
             ),
         )
 

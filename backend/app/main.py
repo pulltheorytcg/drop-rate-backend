@@ -94,6 +94,7 @@ from .ebay_sold_pricing import router as ebay_sold_pricing_router
 from .ebay_signed_in_research_api import router as ebay_research_router
 from .pricing_preview import router as pricing_preview_router
 from .recognition import router as recognition_router
+from .recognition_stream import router as recognition_stream_router
 from .recognition_benchmark_api import router as recognition_benchmark_router
 from .recognition_shadow_report import router as recognition_shadow_router
 from .recognition_picks import router as recognition_picks_router
@@ -152,6 +153,7 @@ def _dashboard_html() -> str:
         '<script src="/assets/order-labels.js?v=1" defer></script>',
         '<script src="/assets/identity-review.js" defer></script>',
         '<script src="/assets/scanner-instant.js?v=1" defer></script>',
+        '<script src="/assets/scanner-stream.js?v=1" defer></script>',
         '<script src="/assets/scanner-flow.js?v=scan-speed-20261202" defer></script>',
         '<script src="/assets/recognition-scanner.js?v=scan-speed-20261202" defer></script>',
         '<script src="/assets/reference-library.js?v=2" defer></script>',
@@ -689,6 +691,7 @@ def create_app() -> FastAPI:
     app.include_router(inventory_sale_intent_router)
     app.include_router(identity_review_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(recognition_router)
+    app.include_router(recognition_stream_router)
     app.include_router(recognition_benchmark_router)
     app.include_router(recognition_shadow_router)
     app.include_router(recognition_picks_router)

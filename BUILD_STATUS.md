@@ -1,3 +1,27 @@
+## 4 December 2026 — Scanner: the answer is shown when it is known, and a provider limit says why (package 24-D part 3; branch `claude/funny-ride-3al5ci-pr3`, not merged; no migration)
+
+- **Problem 1:** the seller waits for the whole request. After the candidates are resolved the scan still stores the run and its candidates, waits for the outside helper (CardSight) and keeps the photo before anything is shown.
+- **Change 1: `POST /api/v1/recognition/resolve-stream`** (`recognition_stream.py`). The same scan (`_recognize_card`) sends one JSON line per stage:
+  - `reading`: what was read from the photo;
+  - `suggestion`: the first candidate the result will list, with its picture when known, in the shape of the instant guess;
+  - `final`: the run id and exactly the `/resolve` response.
+  - **Order:** `suggestion` is sent as soon as the candidates are resolved. Storing the run and candidates, the CardSight wait, keeping the photo and the photo-check record all come after it.
+  - **Display only:** a suggestion carries no score or decision. The scanner shows it as "Looks like … · checking…" on the tile that cannot be opened (part 1's provisional tile). Decisions stay review-only and are made by the same rules, in the `final` line.
+  - **Failures:** before any line, the same HTTP errors as `/resolve` (busy 429 with Retry-After, 409, 422). After a line, a `final` with `ok: false` and a plain reason. A cut connection: the scan carries on and stores its run; the same photo sent again returns that run through the existing idempotency key (409 while it is still running; the scanner waits and asks again).
+  - **Time limit:** the whole scan keeps the 55 s limit `/resolve` has, so a lost scan answers and frees its reading slot.
+  - **`/resolve` is unchanged:** same function, same contract; it does no event work.
+  - **Scanner (`scanner-stream.js`, small edits in `scanner-flow.js`):** uses the stream when the server says it is on and falls back to `/resolve` when it is missing, off, refused or cut.
+- **Problem 2:** any HTTP 429 from the AI reader became "Recognition vision rate limit reached" without reading the reply. An exhausted quota and a busy moment looked the same; the seller read "Recognition could not complete".
+- **Change 2 (`recognition_vision_limits.py`):** only the reply's `error.type` and `error.code` words are read. Nothing of the reply, the request, the photo or the key is logged or stored.
+  - **True rate limit (`VISION_RATE_LIMITED`):** wait for the provider's `Retry-After` (or 0.5 s, then 1 s) and send again, at most twice, only while it fits the retry budget and the request's own deadline. Requests in flight are halved and restored one at a time as readings succeed. The scan capacity limits are not changed; this can only send less.
+  - **Exhausted quota (`VISION_QUOTA_EXHAUSTED`):** no retry. Further requests are not sent for a minute (then one probe). One founder Action Required alert (`RECOGNITION_VISION_QUOTA_EXHAUSTED`), raised once and closed by the next successful reading.
+  - **Seller wording:** "Scanning is paused: our recognition service has reached its limit. Your photo is saved; try again shortly." The item and its photo stay in the scan queue with "Retry this photo"; the scanner does not re-read by itself while the quota is exhausted. A true rate limit that outlasts the budget reads "Scanning is busy right now…".
+  - **Where:** one gate in the shared reader client, so card scans, graded slabs (the same scan) and books all get it. The scan row's `error_code` is one of the two codes; other failures keep `VISION_PROVIDER_ERROR` / `BOOK_VISION_ERROR`.
+- **Settings (defaults):** `TCG_RECOGNITION_RESOLVE_STREAM_ENABLED` (true), `TCG_RECOGNITION_RATE_LIMIT_RETRY_SECONDS` (6; 0 = report a rate limit at once, as before).
+- **Tests:** `tests/test_recognition_stream.py` (23: order, suggestion before the stored run with a held database, cut and retry, failure after suggestion, same errors as `/resolve`, old endpoint untouched), `tests/test_recognition_vision_limits.py` (48: both 429 kinds, retry and no retry with a fake clock, concurrency, alert once and resolved, wording, item kept, books), `tests/ui/scanner-stream.cjs` (14).
+- **Not measured:** the time from scan to `suggestion` on a phone (needs production), and whether the hosting proxy passes lines through unbuffered. If it buffers, the scanner still gets the whole answer at the end, no slower than `/resolve`.
+- **Photo "saved":** the photo of a failed scan stays in the seller's scan queue on the phone. The server keeps scan photos only for scans that answered, as before.
+
 ## 4 December 2026 — Scanner: a short reading first, the long fields only when the engine uses them (package 24-D part 2; branch `claude/funny-ride-3al5ci-pr2`, not merged; no migration)
 
 - **Problem:** every scan asks the AI reader for the whole card: effect text, every printed line, traits, markers, notes. Reply length is most of the wait, and for a card with a clearly printed number the engine never uses those fields.

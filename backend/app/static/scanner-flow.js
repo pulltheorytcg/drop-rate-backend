@@ -1064,6 +1064,7 @@ window.DropRateScanner = (() => {
       // scanner behaves as before: two at a time, no quick match.
       this.scanLimit = 2;
       this.quickMatch = false;
+      this.resolveStream = false;
       this.recognitionQueue = [];
       this.bookResearchQueue = [];
       this.researchInFlight = 0;
@@ -1102,6 +1103,7 @@ window.DropRateScanner = (() => {
         const limit = Math.round(Number(settings.max_concurrent_scans));
         if (Number.isFinite(limit)) this.scanLimit = Math.min(6, Math.max(1, limit));
         this.quickMatch = settings.quick_match === true;
+        this.resolveStream = settings.resolve_stream === true;   // package 24-D: scanner-stream.js
         if (!this.destroyed) this.drainRecognition();
       }).catch(() => { /* Keep the safe defaults: two at a time, no quick match. */ });
     }
@@ -1942,7 +1944,7 @@ window.DropRateScanner = (() => {
         // never pays twice for a successful reading); a second failure is
         // shown with "Retry this photo".
         if (!force && (data?.run?.decision || data?.run?.status) === "FAILED" && this.active(epoch)
-          && this.items.includes(item) && !controller.signal.aborted) {
+          && this.items.includes(item) && !controller.signal.aborted && !window.DropRateScanStream?.paused(data.run)) {
           data = await this.resolveWithWait(photo, item, controller, true, epoch, clock);
         }
         if (!this.active(epoch) || !this.items.includes(item)) return;
@@ -1996,7 +1998,8 @@ window.DropRateScanner = (() => {
         if (!top && data.candidates?.length) item.error = item.mode === "SEALED"
           ? "We don't have this sealed product in the catalogue yet. If it is not sealed, choose the correct scan type and scan it again."
           : NO_SUGGESTION_MESSAGE;
-        if (!usableRun(item)) item.error = "Recognition could not complete. Retry this photo before choosing a match.";
+        if (!usableRun(item)) item.error = window.DropRateScanStream?.failure(item.run)
+          || "Recognition could not complete. Retry this photo before choosing a match.";
         if (item.mode === "GRADED" && detectedObject === "GRADED_CARD") item.error =
           "Graded slab detected. Confirm the label, certificate and exact printing before adding. An ungraded card price is not a slab valuation.";
         this.status(item.selected ? "Match found · tap its thumbnail to check details" : "Check the match · tap its thumbnail");
@@ -2020,8 +2023,23 @@ window.DropRateScanner = (() => {
         try {
           const body = force ? {image_data_url: photo, force_refresh: true} : {image_data_url: photo};
           if (item.captureQuality && item.photo === photo) body.capture_quality = item.captureQuality;
-          return await this.request("/api/v1/recognition/resolve", {method: "POST", signal: controller.signal,
+          const send = () => this.request("/api/v1/recognition/resolve", {method: "POST", signal: controller.signal,
             body: JSON.stringify(body)});
+          const stream = this.resolveStream ? window.DropRateScanStream : null;
+          if (!stream) return await send();
+          // Package 24-D: the first candidate is shown as soon as the server
+          // knows it (provisional, like the instant guess); the result is the
+          // stream's final line, the same object /resolve returns.
+          await this.ensureSession(epoch);
+          if (!this.active(epoch)) throw new Error("Your account changed. Please reopen the scanner.");
+          return await stream.resolve({body, token: this.options.session().access_token, signal: controller.signal, fallback: send,
+            onSuggestion: quick => {
+              const shown = stream.provisional(quick, item.quick);
+              if (!shown || !this.active(epoch) || !this.items.includes(item) || item.status !== "processing") return;
+              item.quick = shown;
+              item.guess = window.DropRateScanInstant ? window.DropRateScanInstant.label(shown) : item.guess;
+              this.render();
+            }});
         } catch (error) {
           if (error?.status !== 429 || attempt >= 10 || controller.signal.aborted || !this.active(epoch)) throw error;
           clock?.stop();
