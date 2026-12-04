@@ -152,6 +152,13 @@ window.DropRateCatalogue = (() => {
   };
   // An English checklist is not evidence of a physical sports card's language;
   // figures have no card-language field at all.
+  // Video review 4 Dec (item E): one display formatter (display-names.js) so
+  // provider ids, "(Duplicate)" notes and repeated numbers never reach sellers.
+  const fmt = () => window.DropRateDisplay || null;
+  const shownName = row => fmt() ? fmt().name({...row, name: decode(row.name)}) : decode(row.name);
+  const shownVariant = row => fmt() ? fmt().variant({...row, variant: decode(row.variant)}) : decode(row.variant);
+  const shownRarity = value => fmt() ? fmt().rarity(value) : value;
+  const shownLanguage = value => fmt() ? fmt().language(value) : value;
   const displayLanguage = row => row.product_type==="FIGURE"?"":
     row.metadata_only&&row.system_code==="SPORTS_CARDS"?row.sports_card?.language||"":row.language||"";
   const gameTitles = {POKEMON_TCG:["Pokémon","TRADING CARD GAME"], ONE_PIECE_CARD_GAME:["ONE PIECE","CARD GAME"],
@@ -839,14 +846,14 @@ window.DropRateCatalogue = (() => {
         }
         const card=node("article","dr-browse-product");
         const listingCredit=node("div","book-ebay-credit-slot"),artwork=this.productImage(row,"dr-browse-product-image",listingCredit);
-        const open=button("",()=>this.openProduct(row),"dr-browse-product-open");open.dataset.productKey=row.key;open.append(artwork,node("strong","dr-browse-product-title",decode(row.name)));
+        const open=button("",()=>this.openProduct(row),"dr-browse-product-open");open.dataset.productKey=row.key;open.append(artwork,node("strong","dr-browse-product-title",shownName(row)));
         open.setAttribute("aria-label","View "+decode(row.name));
         // Metadata references can list the same number once per finish
         // (foil and non-foil priced separately): name the finish.
         const finish=row.metadata_only?({nonfoil:"Non-foil",foil:"Foil",etched:"Etched foil"})[String(row.finish||"").toLowerCase()]:null;
-        const meta=[row.rarity,row.card_number,finish].filter(Boolean).join(" · ");
-        open.append(node("small","",decode(row.set_name)),node("small","",meta),node("small","",[displayLanguage(row),
-          row.product_type==="SEALED"?"Sealed":row.product_type==="COMIC"?"Collectible book":printingMarker(row)||decode(row.variant)].filter(Boolean).join(" · ")));
+        const meta=[shownRarity(row.rarity),row.card_number,finish].filter(Boolean).join(" · ");
+        open.append(node("small","",decode(row.set_name)),node("small","",meta),node("small","",[shownLanguage(displayLanguage(row)),
+          row.product_type==="SEALED"?"Sealed":row.product_type==="COMIC"?"Collectible book":printingMarker(row)||shownVariant(row)].filter(Boolean).join(" · ")));
         card.append(open);
         const community=window.DropRateBookArtwork?.reference(row);
         if(community){const note=window.DropRateBookArtwork.credit(community,"dr-browse-reference-note");card.append(note);artwork.addEventListener("listing-photo-change",event=>{note.hidden=event.detail;});}

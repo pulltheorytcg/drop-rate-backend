@@ -619,6 +619,40 @@ class S3ObjectStorage:
                 return
             raise ObjectStorageError("Unable to delete scan photo object") from exc
 
+    def _job_state_key(self, name: str) -> str:
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name):
+            raise ObjectStorageError("Invalid job state name")
+        return f"{self.config.prefix}/job-state/{name}.json"
+
+    def put_job_state(self, name: str, payload: bytes) -> None:
+        """Overwrite one small, private, fixed-name progress record of a founder job.
+
+        Only names chosen in code; never a client-supplied key or a public URL.
+        """
+        if not isinstance(payload, bytes) or not 0 < len(payload) <= 8_000_000:
+            raise ObjectStorageError("Job state must be nonempty and at most 8 MB")
+        self.client.put_object(Bucket=self.config.bucket, Key=self._job_state_key(name),
+                               Body=io.BytesIO(payload), ContentType="application/json")
+
+    def read_job_state(self, name: str) -> bytes | None:
+        """The job's last progress record, or None when it has never been written."""
+        try:
+            response = self.client.get_object(Bucket=self.config.bucket, Key=self._job_state_key(name))
+        except Exception as exc:
+            error = getattr(exc, "response", {})
+            code = error.get("Error", {}).get("Code") if isinstance(error, dict) else None
+            if str(code) in {"NoSuchKey", "404", "NotFound"}:
+                return None
+            raise ObjectStorageError("Unable to read job state") from exc
+        body = response["Body"]
+        try:
+            data = body.read(8_000_001)
+        finally:
+            body.close()
+        if len(data) > 8_000_000:
+            raise ObjectStorageError("Job state exceeds 8 MB")
+        return data
+
     def signed_media_url(self, key: str, *, expires_seconds: int = 3600) -> str:
         """Temporary GET for one content-addressed media object, never a bucket.
 

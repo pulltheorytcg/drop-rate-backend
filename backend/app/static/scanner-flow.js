@@ -118,7 +118,11 @@ window.DropRateScanner = (() => {
         || (candidate.name && samePrintedName(candidate.name) !== samePrintedName(observed.name_guess))) return "";
     return observed.name_english_guess.trim();
   };
-  const name = item => englishScanName(item) || snapshot(selected(item)).name || item.unlisted?.name || item.guess || "Check this match";
+  // Video review 4 Dec (item E): names and subtitles through one display
+  // formatter (display-names.js), never internal codes. Identity is unchanged.
+  const display = () => window.DropRateDisplay || null;
+  const shownName = card => (display() && card?.name ? display().name(card) : card?.name) || "";
+  const name = item => englishScanName(item) || shownName(snapshot(selected(item))) || item.unlisted?.name || item.guess || "Check this match";
   const quickName = quick => [snapshot(quick).name, snapshot(quick).card_number].filter(Boolean).join(" · ") || "a catalogue card";
   const meta = item => {
     if (book(item)) {
@@ -129,7 +133,8 @@ window.DropRateScanner = (() => {
     const observed = item.run?.ai_observation || {};
     return [card.game || observed.game, card.set_name,
       card.product_code || card.card_number || card.base_card_id || observed.card_number,
-      card.language || observed.language, card.variant || card.art_treatment].filter(Boolean).join(" · ");
+      display() ? display().language(card.language || observed.language) : card.language || observed.language,
+      (display() ? display().variant(card) : card.variant) || card.art_treatment].filter(Boolean).join(" · ");
   };
   // CardSight stopgap (server: recognition_cardsight.py): the server names one
   // of our own candidates, or one of our reference printings, as the outside
@@ -2405,14 +2410,25 @@ window.DropRateScanner = (() => {
         + ready + " ready" + (added ? " · " + added + " added" : "");
     }
 
+    /* Video review 4 Dec: the rows showed a suggestion's value while the
+       footer said "Market value unavailable · 52 without a market value" (it
+       counted every unconfirmed scan, in copies, against the number of scans).
+       One count for every screen: money only for confirmed cards; scans still
+       to check are counted apart, with how many show a value. */
     totals() {
-      let value = 0, unknown = 0, copies = 0;
+      let value = 0, valued = 0, unknown = 0, copies = 0, toCheck = 0, toCheckValued = 0;
       for (const item of this.items) {
+        if (!item.selected) {
+          if (item.status === "processing" || item.status === "queued") continue;
+          toCheck += 1;
+          if (!graded(item) && item.suggested && (item.suggested.market_value_minor != null || item.suggested.shared_price)) toCheckValued += 1;
+          continue;
+        }
         copies += item.quantity;
-        if (!item.selected || valueOf(item) == null) unknown += item.quantity;
-        else value += Number(valueOf(item)) * item.quantity;
+        if (valueOf(item) == null) unknown += item.quantity;
+        else { value += Number(valueOf(item)) * item.quantity; valued += item.quantity; }
       }
-      return {value: unknown === copies && copies > 0 ? null : value, unknown, copies};
+      return {value: valued ? value : null, valued, unknown, copies, toCheck, toCheckValued};
     }
 
     editable(item) { return !this.saving && !this.editBusy && !item.requests && !["processing", "queued"].includes(item.status) && !(book(item) && item.status === "added"); }
@@ -2598,7 +2614,8 @@ window.DropRateScanner = (() => {
         body.append(copy); row.append(body); list.append(row);
       }
       const totals = this.totals();
-      this.find(".dr-scan-review-total").textContent = totals.unknown === this.items.length ? "Market value unavailable" : (totals.unknown ? "Known value: " : "Total value: ") + money(totals.value);
+      this.find(".dr-scan-review-total").textContent = totals.value == null ? "No confirmed value yet"
+        : (totals.unknown ? "Known value: " : "Total value: ") + money(totals.value);
       const unresolved = this.items.filter(item => !item.selected && item.status !== "added"
         && !(book(item) && item.bookResult?.status === "NEEDS_REVIEW"
           && item.bookResult.fields?.series_title && item.bookResult.fields?.issue_number)).length;
@@ -2606,14 +2623,23 @@ window.DropRateScanner = (() => {
       const matched = this.items.length - unresolved;
       this.find(".dr-scan-review-count").textContent = matched + " identified " + (matched === 1 ? "scan" : "scans") +
         (unresolved ? " · " + unresolved + " to review" : "") + (missingCondition ? " · condition can be added later" : "") +
-        (totals.unknown ? " · " + totals.unknown + " without a market value" : "") + ".";
+        (totals.unknown ? " · " + totals.unknown + " identified without a market value" : "")
+        + (totals.toCheckValued ? " · " + totals.toCheckValued + " to check show a value" : "") + ".";
       const done = this.items.length && this.items.every(item => item.status === "added");
       const retry = this.items.some(item => item.requests && item.status !== "added");
       const save = this.find('[data-action="save"]');
       const reviewBook = this.items.find(item => book(item) && this.editable(item));
       const ready = this.items.some(item => item.status !== "added" && this.ready(item));
-      save.textContent = this.saving ? "Adding…" : done ? "View collection" : retry ? "Retry remaining saves" : !ready && reviewBook ? "Review book details" : "Add to collection";
-      save.disabled = this.saving || !this.items.length || (!done && !ready && !reviewBook);
+      // Video review 4 Dec: with 55 cards waiting, one comic scan turned the
+      // bulk button into "Review book details". The book prompt is only for a
+      // list of books; with cards waiting and none ready, the button points to
+      // each card's own one-tap Add instead of offering an action it cannot do.
+      const cardsWaiting = this.items.filter(item => !book(item) && item.status !== "added" && !item.requests).length;
+      const bookOnly = Boolean(reviewBook) && !cardsWaiting;
+      save.textContent = this.saving ? "Adding…" : done ? "View collection" : retry ? "Retry remaining saves"
+        : ready ? "Add to collection" : bookOnly ? "Review book details"
+        : cardsWaiting ? "Choose each card above" : "Add to collection";
+      save.disabled = this.saving || !this.items.length || (!done && !retry && !ready && !bookOnly);
       this.find('[data-action="back"]').disabled = this.saving;
       this.review.querySelector('[data-action="close"]').disabled = this.saving;
     }

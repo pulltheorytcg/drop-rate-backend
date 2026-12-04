@@ -237,6 +237,8 @@ def build_navigation(
         kind=pr["collectible_type"] if pr else None
         if pr and pr["system_code"] in ("SPORTS_CARDS", "FIGURES") and pr.get("identity_status") != "VERIFIED":
             continue
+        if pr and pr.get("identity_status") == "HIDDEN_OUT_OF_SCOPE":
+            continue
         if not (p["product_type"] in ("CARD","SEALED","FIGURE")
                 or (p["product_type"]=="COLLECTION" and kind=="SEALED")
                 or (p["product_type"]=="COMIC" and kind=="COMIC"
