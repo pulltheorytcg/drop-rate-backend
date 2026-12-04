@@ -1,3 +1,26 @@
+## 4 December 2026 — Scan to add without forced details: one tap adds the card, filled in from the scan; asked only when two printings tie (owner phone test 4 Dec, part B; branch `feat/scan-add-one-tap`, stacked on #1262, not merged; no migration)
+
+- **Owner:** "we shouldn't prompt users to review the card details and input those details, this should be automated; it should remain available if they choose, but we shouldn't force them".
+- **Where the flow made the seller review or enter details before Add worked:**
+  - A scan needing review (all 49 on 4 Dec) could only be added by opening its sheet ("Confirm match", then Add). The bulk Add skipped it.
+  - The sheet opened with "Quantity & condition" expanded.
+  - A finish a photo cannot show (storage-catalogue printings) sat inside that section.
+- **Already filled from the scan:**
+  - condition: Near Mint for a raw card;
+  - language: from the matched printing, or else the language read from the card;
+  - finish: from the matched printing;
+  - grade and grader: from the slab label hints.
+- **Changes:**
+  - **Review row:** a scan with a suggestion to check has a one-tap **Add**. It links a card-library printing if needed, then saves with the filled details. The seller's tap is recorded as their answer, as before. **Edit details** opens the sheet.
+  - **Sheet:** the details are folded behind "Edit details · Near Mint · English · Foil · 1 copy". Add is primary and works without opening them.
+  - **Finish choice:** a finish a photo cannot show stays in view as the one question.
+- **Still asked, one tap:**
+  - when the engine flags printings it cannot tell apart (`AMBIGUOUS_PRINTING`, `STORAGE_REFERENCE_AMBIGUOUS_PRINTING`): "Which printing is it?", one button per tied printing (at most 3). That printing is added, never the other.
+  - a finish a photo cannot show.
+
+  Slabs (certificate and grade against the label), sealed items (identity review), books and failed readings keep their existing flow.
+- **Tests:** `tests/ui/scan-no-forced-details.cjs` (6 scenarios); `tests/ui/scanner-flow.cjs` now expects the folded details.
+
 ## 4 December 2026 — A recognised card shows its value with source and date, or one plain sentence saying why there is none (owner phone test 4 Dec, part A; branch `fix/scan-value-shown`, not merged; no migration)
 
 - **Evidence: owner test 4 Dec, 11:33–11:50 UTC, 49 answered One Piece scans.**
