@@ -454,7 +454,7 @@ async function matched(scanner, quantity = 1) {
     assert.equal(f.scanner.items[0].selected, null);
     assert.ok(f.scanner.find('[data-action="save"]').disabled);
     await f.scanner.saveAll(); assert.equal(f.calls.length, 1);
-    assert.equal(f.scanner.find('.dr-scan-review-total').textContent, 'Market value unavailable');
+    assert.equal(f.scanner.find('.dr-scan-review-total').textContent, 'No confirmed value yet');
     f.finish(); checks += 1;
   }
   // Plan 18 WP-B: a catalogue entry with no language takes the one the scan

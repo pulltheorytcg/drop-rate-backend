@@ -103,6 +103,23 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
     assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£0.35 · Cardmarket guide, all languages · 2 Dec 2026');
     f.finish(); checks++;
   }
+  // Video review 4 Dec: the review footer agrees with its rows. Money only for
+  // confirmed cards; scans still to check are counted apart, never as "without
+  // a market value".
+  {
+    const f = fixture(async () => scan([card(1, {market_value_minor: 35, market_value_source: 'CARDMARKET_ESTIMATE'})],
+      {decision: 'NEEDS_REVIEW'}));
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');
+    const totals = f.scanner.totals();
+    assert.deepEqual([totals.value, totals.toCheck, totals.toCheckValued, totals.unknown], [null, 2, 2, 0]);
+    f.scanner.showReview();
+    assert.equal(f.scanner.find('.dr-scan-review-total').textContent, 'No confirmed value yet');
+    const count = f.scanner.find('.dr-scan-review-count').textContent;
+    assert.match(count, /2 to review/); assert.match(count, /2 to check show a value/);
+    assert.doesNotMatch(count, /without a market value/);
+    f.finish(); checks++;
+  }
   // No value: the server's plain reason for this suggestion, said once.
   {
     const note = 'No current price: the last Cardmarket guide for this printing is from 29 Oct 2026, more than 7 days ago.';
