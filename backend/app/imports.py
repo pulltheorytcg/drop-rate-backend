@@ -4,6 +4,7 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -23,6 +24,7 @@ from .import_inventory import lock_import_owner, create_draft_copies
 from .import_admission import manual_admission_valid
 from .import_preview_rebuild import rebuild_enabled, replace_preview, validate_rebuild_batch
 from .language import clean_language, parse_title_language
+from .catalogue_profile_backfill import SOURCE_IMPORT as PROFILE_SOURCE_IMPORT, ensure_profile
 from .collectr_snapshot import (
     collectr_adapter_headers,
     collectr_catalogue_identity_key,
@@ -35,6 +37,7 @@ from .collectr_snapshot import (
 )
 
 router = APIRouter(prefix="/api/v1/imports")
+logger = logging.getLogger(__name__)
 
 ImportAdapter = Literal["AUTO", "COLLECTR", "EBAY_PURCHASES", "HOLODEX", "GENERIC_CSV"]
 
@@ -494,6 +497,26 @@ async def _collectr_previous_snapshot(
 
 
 async def _ensure_collectr_catalogue(
+    connection: asyncpg.Connection,
+    normalized: dict[str, Any],
+) -> UUID:
+    """The catalogue row for a Collectr record, with its catalogue product profile.
+
+    4 Dec 2026: rows this import created had no profile, so the provider
+    mapping trigger refused to link them to a card-library printing. A row it
+    creates or reuses now gets the same profile the September legacy rows
+    have. A profile that cannot be added is logged and never fails the import.
+    """
+    catalogue_id = await _find_or_create_collectr_catalogue(connection, normalized)
+    try:
+        async with connection.transaction():
+            await ensure_profile(connection, catalogue_id, normalized, source=PROFILE_SOURCE_IMPORT)
+    except asyncpg.PostgresError as exc:
+        logger.warning("COLLECTR_CATALOGUE_PROFILE_FAILED catalogue=%s sqlstate=%s", catalogue_id, exc.sqlstate)
+    return catalogue_id
+
+
+async def _find_or_create_collectr_catalogue(
     connection: asyncpg.Connection,
     normalized: dict[str, Any],
 ) -> UUID:
