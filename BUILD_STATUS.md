@@ -1,3 +1,13 @@
+## 4 December 2026 — Scan value figures agree: one count for rows, footer and strip; an out-of-date price is named, as on Home (video review 4 Dec, item C; branch `fix/scan-value-counts`; no migration)
+
+- **Cause:** two code paths. Review rows (and, since #1262, tiles) show the suggestion's value. `totals()` priced only confirmed cards, counted every unconfirmed scan as "without a market value" (in copies, compared against the number of scans), and showed "Market value unavailable" whenever nothing was confirmed. Home values added copies and shows an out-of-date price as "Out of date: £2.32". The scan sheet ignored out-of-date catalogue prices and said "No value yet".
+- **Fix:**
+  - `totals()` is the one count. Money is shown for confirmed cards only. Scans still to check are counted apart, with how many show a value.
+  - The footer reads "No confirmed value yet" or "Known/Total value", then "N identified · M to review · K identified without a market value · J to check show a value".
+  - A suggestion with only an out-of-date catalogue price (eBay sold, or Cardmarket, older than 7 days) says so by source and date. It is never shown as a value.
+- **On the 4 Dec scans:** 3 of the 13 unpriced catalogue suggestions now name "the last eBay sold price … 1 Nov 2026", matching Home.
+- **Tests:** `tests/ui/scan-result-add.cjs` (footer); `tests/test_scan_value_shown_20261204.py`.
+
 ## 4 December 2026 — Scan auto-accept: rule revised from the replay evidence (stacked on #1270; no new migration; still OFF)
 
 - **Why:** as first built, the rule accepted 0 of 158 scans. Several blockers were structural rather than doubt about the photo:

@@ -63,3 +63,16 @@ def test_the_scan_tile_shows_a_suggestions_value_and_labels_all_language_guides(
     assert ': checkMatchText(item))' in js
     assert 'return "Cardmarket guide, all languages";' in js
     assert 'selected(item)?.value_note || "No value yet for this exact card"' in js
+
+
+def test_an_out_of_date_catalogue_price_is_named_by_its_source_and_date():
+    # Video review 4 Dec: Home said "Out of date: £2.32" while the scan said "No value yet".
+    note = _value_note({"market_value_minor": None, "source_kind": "CATALOGUE",
+                        "last_catalogue_price_at": datetime(2026, 11, 1, 9, 0, tzinfo=timezone.utc),
+                        "last_catalogue_price_method": "CATALOGUE_EBAY_V4"})
+    assert note == ("No current price: the last eBay sold price for this printing is from "
+                    "1 Nov 2026, more than 7 days ago.")
+    source = Path(recognition.__file__).read_text(encoding="utf8")
+    block = source[source.index("left join lateral (\n            select s.evidence_checked_at"):]
+    assert "s.evidence_checked_at<now()-interval '7 days'" in block[:1200]
+    assert "s.grading_company is null and s.grade is null" in block[:1200]
