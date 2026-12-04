@@ -313,13 +313,26 @@ window.DropRateScanner = (() => {
   const correctable = item => usableRun(item) || failedRun(item);
   const searchPickOnFailed = (item, searchSelected) => failedRun(item) && Boolean(searchSelected);
   const pickRunId = item => correctable(item) ? item.run.id : item.slabRunId || null;
+  /* Video review 4 Dec: picking the second suggestion was saved as "confirmed
+     top" (Sabo, Zoro) because the engine's own top was shown second. The
+     answer now says what the seller saw: the top only when it was the card
+     shown first, and which option was picked. */
+  const shownPosition = (item, candidate) => {
+    const index = (item.candidates || []).findIndex(row => row === candidate
+      || (candidate?.id && String(row.id) === String(candidate.id)));
+    return index < 0 ? null : index + 1;
+  };
   const pickBody = (item, candidate, searchSelected, fromSearch) => {
+    const position = shownPosition(item, candidate);
+    const shownFirst = position === 1;
+    const outcome = searchSelected || !usableRun(item) || !candidate.id ? "CORRECTED_BY_SEARCH"
+      : candidate.catalogue_id === item.run.top_catalogue_id && shownFirst ? "CONFIRMED_TOP" : "CORRECTED_TO_CANDIDATE";
+    const option = outcome === "CORRECTED_TO_CANDIDATE" && position > 1 ? " (option " + position + ")" : "";
     const body = {
-      outcome: searchSelected || !usableRun(item) || !candidate.id ? "CORRECTED_BY_SEARCH"
-        : candidate.catalogue_id === item.run.top_catalogue_id ? "CONFIRMED_TOP" : "CORRECTED_TO_CANDIDATE",
+      outcome,
       selected_catalogue_id: candidate.catalogue_id,
       notes: failedRun(item) ? "RECOGNITION_INCOMPLETE · chosen from search"
-        : fromSearch ? "chosen from search" : "chosen from scan suggestions"};
+        : (fromSearch ? "chosen from search" : "chosen from scan suggestions") + option};
     // Part C: our own answer accepted without a tap. The server checks the
     // rule again and records it as ours, never as the seller's label.
     if (autoAccepted(item, candidate) && (body.outcome === "CONFIRMED_TOP" || body.outcome === "CORRECTED_BY_SEARCH"))
