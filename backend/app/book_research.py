@@ -387,6 +387,18 @@ def reviewed_candidates(observed):
     return candidates[:4]
 
 
+_scope_hides_table = False
+
+
+async def _scope_hides_ready(connection) -> bool:
+    # Until migration 20261204200000 is applied, look-ups stay exactly as before.
+    global _scope_hides_table
+    if not _scope_hides_table:
+        _scope_hides_table = bool(await connection.fetchval(
+            "select to_regclass('tcg.catalogue_scope_hides') is not null"))
+    return _scope_hides_table
+
+
 async def catalogue_candidates(connection, observed):
     """Use imported publisher references before requesting more paid research.
 
@@ -407,12 +419,18 @@ async def catalogue_candidates(connection, observed):
         condition, args = "b.barcode_gtin=any($1::text[])", [aliases]
     else:
         condition, args = "b.system_code=$1 and b.series_title=$2 and b.issue_number=$3", [observed[k] for k in ("system_code", "series_title", "issue_number")]
+    # A book hidden as out of scope is still found by its exact barcode, with
+    # the status it had before it was hidden (catalogue_scope_hides).
+    hides = await _scope_hides_ready(connection)
     records = await connection.fetch("""select b.*,p.language,p.name,
-          pr.identity_status as profile_status,pr.release_date as profile_release_date
+          """ + ("coalesce(hide.previous_identity_status,pr.identity_status)" if hides else "pr.identity_status") + """ as profile_status,
+          pr.release_date as profile_release_date
         from tcg.comic_printing_details b join tcg.catalogue_products p on p.id=b.catalogue_id
         join tcg.catalogue_product_profiles pr on pr.catalogue_id=p.id
           and pr.system_code=b.system_code and pr.collectible_type='COMIC'
-        where """ + condition + " order by b.catalogue_id limit 25", *args)
+        """ + ("""left join tcg.catalogue_scope_hides hide on hide.catalogue_id=p.id
+          and hide.restored_at is null and pr.identity_status='HIDDEN_OUT_OF_SCOPE'
+        """ if hides else "") + "where " + condition + " order by b.catalogue_id limit 25", *args)
     # Too many editions must not be arbitrarily reduced to an automatic choice.
     if len(records) == 25:
         return candidates
