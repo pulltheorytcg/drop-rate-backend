@@ -10,7 +10,9 @@ Left exactly as they are: responses under ``minimum_size`` bytes (the gzip
 header would outweigh the saving), anything that is not text (images and
 fonts are already compressed), partial-content answers, responses that
 already carry a ``Content-Encoding``, event streams, and clients that did not
-ask for gzip.
+ask for gzip. Pictures, fonts and archives are recognised by their extension
+as well as their type (``static_types.PRECOMPRESSED_EXTENSIONS``), so a file a
+host labels ``text/plain`` is still never gzipped.
 """
 from __future__ import annotations
 
@@ -19,6 +21,8 @@ import io
 
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from .static_types import is_precompressed_path
 
 COMPRESSIBLE_TYPES = frozenset({
     "application/javascript",
@@ -44,7 +48,8 @@ class CompressTextMiddleware:
         self.compresslevel = compresslevel
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or "gzip" not in Headers(scope=scope).get("accept-encoding", "").lower():
+        if (scope["type"] != "http" or "gzip" not in Headers(scope=scope).get("accept-encoding", "").lower()
+                or is_precompressed_path(scope.get("path", ""))):
             await self.app(scope, receive, send)
             return
         await _Responder(self.app, self.minimum_size, self.compresslevel)(scope, receive, send)

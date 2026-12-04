@@ -1,3 +1,10 @@
+## 4 December 2026 — Pictures and fonts keep their type on any host, and are never gzipped (branch `fix/static-asset-types`, not merged; no migration)
+
+- **Problem:** Railway's pre-deploy tests failed after #1247 (`test_lighter_pages.py:74`): `/assets/brand-assets/storefront-logo-458.webp` came back `text/plain; charset=utf-8` and gzipped. Starlette names a static file's type from Python's `mimetypes`, which reads the host's MIME database; Railway's image has no `.webp` or `.woff2` entry (CI's does), so the file fell back to `text/plain`, and the new compression middleware treated it as text.
+- **Not new:** the live app (before #1247, plain `StaticFiles`) already served `.webp` pictures and `InterVariable.woff2` as `text/plain`, gzipped by Railway's edge (checked with live GETs on 4 Dec). SVG was correct.
+- **Change:** `static_types.py` holds the app's own table of types for every extension it ships; `VersionedStaticFiles.file_response` uses it, and `create_app` also registers it with `mimetypes`. `CompressTextMiddleware` keeps its allow-list of text types and now also skips already-compressed extensions (webp, png, jpg, gif, avif, woff, woff2, ico, gz, br, zip) whatever their label.
+- **Tests:** `tests/test_lighter_pages.py` (+3): a host whose MIME database lacks `.webp`/`.woff2` still gets `image/webp`, `image/png`, `font/woff2` and no content-encoding (fails on the old code); every shipped static extension has an explicit type; a mislabelled compressed file is never gzipped.
+
 ## 4 December 2026 — Consent at sign-up and a saved return visit (plan 24-H part 3; PR #1247, stacked on PR #1246 and PR #1244, not merged; migration `20261204100000_device_storage_consents.sql` NOT applied)
 
 - **Owner decision (3 Dec):** stay signed in, and ask for consent at sign-up, so the app is quick and is not loading everything again each time.
