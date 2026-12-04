@@ -1,4 +1,4 @@
-## 4 December 2026 — Consent at sign-up and a saved return visit (plan 24-H part 3; branch `claude/stoic-mccarthy-5d2rqq-consent-cache`, stacked on PR #1246 and PR #1244, not merged; migration `20261204100000_device_storage_consents.sql` NOT applied)
+## 4 December 2026 — Consent at sign-up and a saved return visit (plan 24-H part 3; PR #1247, stacked on PR #1246 and PR #1244, not merged; migration `20261204100000_device_storage_consents.sql` NOT applied)
 
 - **Owner decision (3 Dec):** stay signed in, and ask for consent at sign-up, so the app is quick and is not loading everything again each time.
 - **Position taken (UK rules, summarised in the PR; the ICO pages themselves could not be opened from the build machine):** keeping someone signed in at their request is stated, not asked. Keeping their collection on the device purely for speed is optional: off by default, as easy to switch off as on, and recorded. The app has no analytics or advertising trackers (grep of every served script and page; the policy header allows scripts from our own origin only).
