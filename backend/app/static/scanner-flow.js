@@ -232,6 +232,8 @@ window.DropRateScanner = (() => {
   const priceWithheld = item => {
     const candidate = selected(item);
     if (!candidate || ["matched", "added"].includes(item.status) || item.pick?.state === "saved" || graded(item) || book(item)) return false;
+    // Only a price that would be shown is held back; a plain "no value" reason still shows.
+    if (valueOf(item) == null && !candidate.shared_price) return false;
     const observed = item.run?.ai_observation || {};
     const read = [observed.name_guess, observed.name_english_guess].map(nameKey).filter(key => key.length >= 2);
     const shown = nameKey(snapshot(candidate).name);
