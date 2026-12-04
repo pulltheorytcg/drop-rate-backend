@@ -35,7 +35,7 @@ SOURCE_ATTRIBUTION = {
     "ygoprodeck": {"label": "YGOPRODeck", "url": "https://ygoprodeck.com/api-guide/",
         "coverage": "English printing references; edition and finish need physical review."},
     "lorcast": {"label": "Lorcast", "url": "https://lorcast.com/docs/api",
-        "coverage": "English printing metadata; physical foil finish is not established."},
+        "coverage": "English printing metadata and card pictures from Lorcast (lorcast.com); physical foil finish is not established."},
     "mtgjson": {"label": "MTGJSON · MIT", "url": "https://mtgjson.com/license/",
         "coverage": "English paper printing and finish references. Card images from Scryfall (scryfall.com); prices from Cardmarket where linked exactly."},
     "cardcollectorcapital": {"label": "Card Collector Capital · CC BY 4.0",
@@ -245,6 +245,24 @@ def scryfall_image(record):
     return f"https://cards.scryfall.io/normal/front/{value[0]}/{value[1]}/{value}.jpg"
 
 
+_LORCAST_ID = re.compile(r"lorcast:(crd_[0-9a-f]{32})")
+
+
+def lorcast_image(record):
+    """Lorcast's picture of this exact Lorcana printing (owner, 4 Dec 2026).
+
+    Linked from Lorcast's own picture host, never copied. Catalogue display
+    only: never catalogue products, inventory media, Shopify or listings.
+    The URL is built from the stored printing ID, never taken from input.
+    """
+    if record.get("system_code") != "DISNEY_LORCANA" or record.get("provider") != "lorcast":
+        return None
+    match = _LORCAST_ID.fullmatch(str(record.get("provider_id") or ""))
+    if not match:
+        return None
+    return f"https://cards.lorcast.io/card/digital/normal/{match.group(1)}.avif"
+
+
 def _view(record, digest):
     from .catalogue_browse_groups import group_for
     details = record.get("details", {})
@@ -260,6 +278,10 @@ def _view(record, digest):
     if image:
         result["image_url"] = image
         result["image_source"] = "SCRYFALL"
+    image = lorcast_image(record)
+    if image:
+        result["image_url"] = image
+        result["image_source"] = "LORCAST"
     attribution = SOURCE_ATTRIBUTION.get(record["provider"])
     if attribution:
         result["source_attribution"] = {**attribution, "notice_url": "/assets/catalogue-source-notices.txt"}
