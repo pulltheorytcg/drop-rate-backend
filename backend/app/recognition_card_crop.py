@@ -274,3 +274,45 @@ def variants(image: Image.Image) -> dict[str, Any]:
         out["crop_glare_share"] = round(crop_share, 4)
     out["timings_ms"] = {key: round(value * 1000, 1) for key, value in timings.items()}
     return out
+
+
+# --- Alignment search (measurement only, 4 Dec 2026) ---
+# The controlled experiment showed the 256-bit dHash loses ~75 bits to a 3% shift and 30-57 bits to
+# a 2-4 degree tilt, while glare, sleeve haze and blur cost little. This searches a small grid of
+# shifts and tilts so the benchmark can tell whether alignment alone closes the gap.
+ALIGN_SHIFTS = (-0.03, -0.015, 0.0, 0.015, 0.03)       # share of the frame
+ALIGN_ROTATIONS = (-3.0, -1.5, 0.0, 1.5, 3.0)          # degrees
+ALIGN_FRACTIONS = (1.0, 0.92)
+ALIGN_LONG_EDGE = 600
+
+
+def alignment_grid() -> list[tuple[float, float, float]]:
+    """(dx, dy, rotation) for every alignment tried, the unchanged photo first."""
+    grid = [(dx, dy, rot) for rot in ALIGN_ROTATIONS for dy in ALIGN_SHIFTS for dx in ALIGN_SHIFTS]
+    grid.sort(key=lambda a: (a != (0.0, 0.0, 0.0)))
+    return grid
+
+
+def alignment_base(image: Image.Image) -> Image.Image:
+    """The photo upright, greyscale, at most ALIGN_LONG_EDGE long (hashing reduces to 17 x 16 anyway)."""
+    grey = ImageOps.exif_transpose(image).convert("L")
+    scale = min(1.0, ALIGN_LONG_EDGE / max(grey.size))
+    if scale < 1:
+        grey = grey.resize((round(grey.width * scale), round(grey.height * scale)), Image.Resampling.LANCZOS)
+    return grey
+
+
+def aligned_fingerprints(grey: Image.Image, dx: float, dy: float, rotation: float) -> tuple[int, ...]:
+    """The fingerprint (centre crops 1.0 and 0.92, at 0 and 180 degrees) of the photo moved by (dx, dy)
+    of its size and turned by ``rotation`` degrees, the uncovered edge filled with its mean grey."""
+    width, height = grey.size
+    fill = int(np.asarray(grey, dtype=np.float32).mean())
+    turned = grey.rotate(rotation, resample=Image.Resampling.BILINEAR, fillcolor=fill) if rotation else grey
+    moved = Image.new("L", (width, height), fill)
+    moved.paste(turned, (round(-dx * width), round(-dy * height)))
+    values: list[int] = []
+    for fraction in ALIGN_FRACTIONS:
+        crop = _centre_crop(moved, fraction)
+        for angle in (0, 180):
+            values.append(_dhash(crop.rotate(angle, expand=True) if angle else crop))
+    return tuple(dict.fromkeys(values))
