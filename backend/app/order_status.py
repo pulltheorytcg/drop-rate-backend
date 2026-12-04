@@ -159,12 +159,14 @@ RELEASED_SQL = """exists(select 1 from tcg.financial_ledger_entries le
 
 ADMIN_ORDERS_SQL = f"""
 select oi.id as order_item_id, oi.owner_id, w.display_name as seller_name, w.owner_type,
-       o.order_number, o.status as order_status, o.placed_at, oi.net_sale_minor, o.source,
+       o.order_number, o.status as order_status, o.placed_at, oi.net_sale_minor, o.source, o.sales_channel,
        i.inventory_code, p.name as card_name, p.set_name, p.card_number,
        coalesce(i.source_record->'quick_sell'->>'who_posts','SELF') as who_posts,
        f.posted_at, f.carrier, f.tracking_number, f.tracking_url, f.delivered_at, f.delivered_source,
        f.carrier_status, f.estimated_delivery_at,
        {RELEASED_SQL} as released,
+       exists(select 1 from tcg.order_item_reconciliations rec
+              where rec.order_item_id=oi.id and rec.fees_reconciled_at is not null) as fees_reconciled,
        array(select a.code from tcg.action_required_items a
              where a.status='OPEN' and a.code = any($3::text[])
                and a.metadata->>'order_item_id' = oi.id::text) as problems
@@ -218,6 +220,10 @@ def admin_order_row(record: Mapping[str, Any], events: list[Mapping[str, Any]] |
             "delivered_source": record.get("delivered_source"),
         },
         "problems": list(record.get("problems") or []),
+        # Sold on Whatnot through Whatnot's Shopify app: money waits for the founder to record Whatnot's fee.
+        "sales_channel": record.get("sales_channel"),
+        "can_record_whatnot_fee": bool(open_order and record.get("sales_channel") == "WHATNOT"
+                                       and not record.get("fees_reconciled")),
         "can_mark_posted": open_order and not posted,
         "can_add_tracking": open_order and posted and not record.get("tracking_number"),
         "can_mark_delivered": open_order and posted and not record.get("delivered_at"),

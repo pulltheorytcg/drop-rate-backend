@@ -200,7 +200,7 @@ def test_sale_rows_say_where_it_sold_and_what_came_off():
     static = APP / "static"
     owner = (static / "owner-portal.js").read_text(encoding="utf-8")
     founder = (static / "founder-finance.js").read_text(encoding="utf-8")
-    for text in ("Sold on ${saleChannelName(item.source)}", "postage paid by buyer", '"eBay fee"',
+    for text in ("Sold on ${saleChannelName(channel)}", "postage paid by buyer", '"eBay fee"',
                  "eBay fee not confirmed yet", "Payment fee ${formatMoney(paymentFee)}"):
         assert text in owner, text
     for text in ("Sold on ${channel}", '"eBay fee"', "Payment fee ${formatFinanceMoney(",
@@ -270,9 +270,9 @@ def test_ebay_postage_follows_the_shopify_owner_rule_without_touching_shopify():
 
     sql = " ".join(rec.UNCONFIRMED_SQL.split())
     assert "o.source in ('SHOPIFY','EBAY','WHATNOT')" in sql and "w.owner_type='CONSIGNOR'" in sql
-    assert "(o.source='SHOPIFY' and rec.fees_reconciled_at is null)" in sql
+    assert "(o.source='SHOPIFY' and o.sales_channel is null and rec.fees_reconciled_at is null)" in sql
     source = (APP / "sale_reconciliation.py").read_text(encoding="utf-8")
-    assert 'if item["fees_done"] or item["source"] != "SHOPIFY":' in source
+    assert 'if item["fees_done"] or item["source"] != "SHOPIFY" or item["sales_channel"] is not None:' in source
     release = (APP / "funds_release.py").read_text(encoding="utf-8")
     assert "rec.fees_reconciled_at is not null and rec.shipping_cost_reconciled_at is not null" in release
     assert "o.status in ('PAID','PARTIALLY_REFUNDED')" in release

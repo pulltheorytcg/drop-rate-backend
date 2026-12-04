@@ -1,5 +1,14 @@
 # Whatnot sales channel
 
+> **4 December 2026: Whatnot is connected through Whatnot's own Shopify sales-channel app**
+> (<https://apps.shopify.com/whatnot>), not the API channel below, which stays in the code,
+> switched off, as a fallback. Those sales arrive as Shopify orders; see
+> `backend/app/whatnot_shopify_channel.py` for how they are recognised (`tcg.sales_channel_identifiers`),
+> how their money waits for Whatnot's fee, and the founder routes. To recognise them: when the first
+> Whatnot order arrives, read its `app_id` / `source_name` from
+> `GET /api/v1/founder/whatnot-shopify/recent-origins` (or the `SHOPIFY_ORDER_ORIGIN` log line) and add it with
+> `POST /api/v1/founder/whatnot-shopify/identifiers`.
+
 Status: **built, switched off, not proven against the real Whatnot API.** The migration
 `20261204120000_whatnot_channel_v1.sql` is a file only and has not been applied.
 
