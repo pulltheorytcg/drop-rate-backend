@@ -48,7 +48,7 @@ for(const stronger of [{market_value_minor:900,market_value_source:'CARDMARKET_B
  // model never supply an amount.
  const expected=stronger.shared_price?.status==='AVAILABLE'?'Market value: £9.00'
   :stronger.shared_price?.status==='CONDITION_REFERENCE'?'Market value (UK sold, near mint): £9.00'
-  :stronger.market_value_source==='CARDMARKET_BULK_SINGLES'?'Estimate: £9.00 · Cardmarket EU guide':'Value unavailable';
+  :stronger.market_value_source==='CARDMARKET_BULK_SINGLES'?'Estimate: £9.00 · Cardmarket EU guide, all languages':'Value unavailable';
  assert.equal(f.browser.find('[data-price-key]').textContent,expected);
  assert.equal(f.browser.find('[data-uk-eu-estimate-key]'),null);
  f.browser.openProduct(row);

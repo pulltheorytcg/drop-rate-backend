@@ -4,7 +4,7 @@ const path=require('node:path');
 const assert=require('node:assert/strict');
 const source=fs.readFileSync(path.join(__dirname,'../../backend/app/static/catalogue-browser.js'),'utf8');
 const ownerShell=fs.readFileSync(path.join(__dirname,'../../backend/app/static/owner.html'),'utf8');
-assert.ok(ownerShell.includes('/assets/catalogue-browser.js?v=search-hint-20261129'), 'Seller Hub must load the current asking-first catalogue script');
+assert.ok(ownerShell.includes('/assets/catalogue-browser.js?v=guide-all-languages-20261204'), 'Seller Hub must load the current asking-first catalogue script');
 assert.ok(ownerShell.includes('/assets/catalogue-browser.css?v=groups-20261104'), 'Seller Hub must load the current grouped discovery styles');
 assert.ok(ownerShell.includes('/assets/owner-collectibles.js?v=metadata-20261104'), 'Seller Hub must load editable metadata-reference intake');
 const titleArt=fs.readFileSync(path.join(__dirname,'../../backend/app/static/catalogue-title-art.js'),'utf8');
@@ -154,7 +154,10 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   }
   // Without UK asks, the Cardmarket guide is the labelled estimate.
   f.browser.openProduct({...card,market_value_minor:900,market_value_source:'CARDMARKET_BULK_SINGLES'});
-  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'Estimate: £9.00 · Cardmarket EU guide');
+  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'Estimate: £9.00 · Cardmarket EU guide, all languages');
+  // With its date, so a late Cardmarket file shows as such (owner decision A1).
+  f.browser.openProduct({...card,market_value_minor:900,market_value_source:'CARDMARKET_BULK_SINGLES',pricing_updated_at:'2026-12-02T01:41:11Z'});
+  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'Estimate: £9.00 · Cardmarket EU guide, all languages · 02/12/2026');
   const history={status:'STALE',market_value_minor:null,last_known_minor:800,checked_at:'2026-01-01T00:00:00Z'};
   const row={...card,shared_price:history,asking_price_estimate:estimate};
   f.browser.openProduct(row);
