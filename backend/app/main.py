@@ -77,6 +77,7 @@ from .market_smoke import router as market_smoke_router
 from .pricing import router as pricing_router
 from .pricing_health import router as pricing_health_router
 from .cardmarket_product_sharing import router as cardmarket_product_sharing_router
+from .yugioh_pictures import router as yugioh_pictures_router
 from .whatnot_shopify_channel import router as whatnot_shopify_channel_router
 from .live_market_refresh import run_live_market_refresh
 from .payout_preferences import router as payout_preferences_router
@@ -655,6 +656,7 @@ def create_app() -> FastAPI:
     app.include_router(pricing_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(pricing_health_router)
     app.include_router(cardmarket_product_sharing_router)
+    app.include_router(yugioh_pictures_router)
     app.include_router(whatnot_shopify_channel_router)
     app.include_router(payout_preferences_router)
     app.include_router(owner_login_router)
