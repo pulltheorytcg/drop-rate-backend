@@ -40,8 +40,14 @@ window.DropRateCatalogue = (() => {
       return ref.estimateText(shared, money);
     if (EU_GUIDE_SOURCES.includes(row.market_value_source) && Number.isSafeInteger(row.market_value_minor) && row.market_value_minor > 0) {
       const high = row.market_value_high_minor;
+      // Owner decision A1: the R2-first daily guide (Magic, Yu-Gi-Oh!, Lorcana)
+      // combines every language, so it says so and gives its date.
+      const allLanguages = row.market_value_source === "CARDMARKET_BULK_SINGLES";
+      const dated = allLanguages && Number.isFinite(Date.parse(row.pricing_updated_at))
+        ? " · " + new Date(row.pricing_updated_at).toLocaleDateString("en-GB") : "";
       return "Estimate: " + money(row.market_value_minor) +
-        (Number.isSafeInteger(high) && high > row.market_value_minor ? "–" + money(high) : "") + " · Cardmarket EU guide";
+        (Number.isSafeInteger(high) && high > row.market_value_minor ? "–" + money(high) : "") +
+        " · Cardmarket EU guide" + (allLanguages ? ", all languages" : "") + dated;
     }
     return null;
   };
@@ -622,7 +628,7 @@ window.DropRateCatalogue = (() => {
       if(row.market_value_source==="CARDMARKET_CATALOGUE")evidence.append(node("p","dr-browse-reference-note","Cardmarket catalogue guide, converted from EUR. Matched by a unique card name in both complete release checklists. The guide spans languages, conditions and foil treatments; it is not an exact physical-copy valuation."));
       if((row.market_quotes||[]).some(q=>q.source==="TCGDEX_TCGPLAYER"))evidence.append(node("p","dr-browse-reference-note","TCGplayer is supporting US market context. Its dollar price is not used as a UK sold-market valuation."));
       if(row.market_value_source==="CARDMARKET_BULK")evidence.append(node("p","dr-browse-reference-note","Cardmarket daily packaging guide, converted from EUR. This aggregate spans languages and conditions; confirm your exact package before valuing a physical item."));
-      if(row.market_value_source==="CARDMARKET_BULK_SINGLES")evidence.append(node("p","dr-browse-reference-note","Cardmarket daily guide for this printing’s release, converted from EUR. It combines languages and conditions; it is separate from a condition-adjusted eBay UK sold value."));
+      if(row.market_value_source==="CARDMARKET_BULK_SINGLES")evidence.append(node("p","dr-browse-reference-note","Cardmarket EU guide, all languages: the daily guide for this printing’s release, converted from EUR. It combines languages and conditions, so use it as an estimate; it is separate from a condition-adjusted eBay UK sold value."));
       if(row.market_value_source==="CARDMARKET_ESTIMATE")evidence.append(node("p","dr-browse-reference-note","Cardmarket estimate for this printing and finish, converted from EUR. The guide combines languages and conditions; it is not a condition-adjusted UK sold value. Fresh exact eBay UK evidence takes priority."));
     }
     renderGames() {
