@@ -309,6 +309,8 @@ with reference_base as not materialized (
                and pr.system_code in ('MARVEL_COMICS','DC_COMICS','OTHER_COMICS','MANGA')))
    and (pr.release_date is null or pr.release_date<=current_date)
    and (coalesce(pr.system_code,'') not in ('SPORTS_CARDS','FIGURES') or pr.identity_status='VERIFIED')
+   -- Books outside the owner's scope (4 Dec 2026): hidden, never deleted.
+   and pr.identity_status is distinct from 'HIDDEN_OUT_OF_SCOPE'
    and p.variant not in {UNLINKED_VARIANTS_SQL}
    and not exists(select 1 from exact_links l where l.catalogue_id=p.id)
 ), entries as (

@@ -124,7 +124,10 @@ def chunk_sql(relation):
           and private_profile.identity_status is distinct from 'VERIFIED')
           and catalogue_products.variant not in """ + UNLINKED_VARIANTS_SQL
     elif relation == 'catalogue_product_profiles':
-        guard = "where coalesce(system_code,'') not in ('SPORTS_CARDS','FIGURES') or identity_status='VERIFIED'"
+        # A hidden out-of-scope book's profile is not published, so the index
+        # skips that book exactly as SOURCE_CTE does (4 Dec 2026).
+        guard = ("where (coalesce(system_code,'') not in ('SPORTS_CARDS','FIGURES') or identity_status='VERIFIED')"
+                 " and identity_status is distinct from 'HIDDEN_OUT_OF_SCOPE'")
     return f'''select coalesce(jsonb_agg(to_jsonb(page) order by {order}),'[]'::jsonb)::text as payload
       from (select {fields} from tcg.{relation} {guard} order by {order} limit $1 offset $2) page'''
 
