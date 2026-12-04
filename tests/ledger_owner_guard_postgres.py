@@ -24,6 +24,7 @@ from uuid import uuid4
 import asyncpg
 
 from app.db import _init_connection
+from migration_statements import apply_like_the_gate
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / "tests" / "fixtures" / "shopify_order_schema.sql"
@@ -93,29 +94,38 @@ async def main():
                 "currency,funds_status,source_key,notes) values($1,$2,$3,$4,$5,'GBP','PENDING',$6,'guard test')",
                 owner_id, order, order_item, entry_type, amount, key)
 
-        # 1. Refuses to install over a mismatched line (inside a transaction that is then undone).
+        # Applied exactly as the production gate applies a file: statement by statement,
+        # no implicit transaction (4 Dec 2026: a whole-file run hid "LOCK TABLE can only
+        # be used in transaction blocks"). The file opens and commits its own transaction.
+
+        # 1. Refuses to install over a mismatched line, and installs nothing.
         order, order_item = await sold_item(1)
+        bad_key = f"guard-bad-{uuid4()}"
+        await ledger(order, order_item, other, bad_key)
         try:
-            async with db.transaction():
-                await ledger(order, order_item, other, f"guard-bad-{uuid4()}")
-                try:
-                    async with db.transaction():   # savepoint: the refusal must not abort the outer test
-                        await db.execute(sql)
-                except asyncpg.CheckViolationError as exc:
-                    # The bad sale line and the commission line the trigger adds for the same owner.
-                    assert "2 ledger line(s) differ" in str(exc), exc
-                else:
-                    raise AssertionError("the guard must refuse to install over a mismatched line")
-                assert not await db.fetchval(
-                    "select exists(select 1 from pg_trigger where tgname='financial_ledger_order_item_owner')")
-                raise RuntimeError("undo")
-        except RuntimeError as exc:
-            assert str(exc) == "undo"
+            await apply_like_the_gate(db, sql)
+        except asyncpg.CheckViolationError as exc:
+            # The bad sale line and the commission line the trigger adds for the same owner.
+            assert "2 ledger line(s) differ" in str(exc), exc
+        else:
+            raise AssertionError("the guard must refuse to install over a mismatched line")
+        await db.execute("rollback")  # the gate's connection ends the failed transaction the same way
+        assert not await db.fetchval(
+            "select exists(select 1 from pg_trigger where tgname='financial_ledger_order_item_owner')")
+        assert not await db.fetchval(
+            "select exists(select 1 from pg_proc where proname='enforce_ledger_order_item_owner')")
         print("mismatched line present: guard refused to install, nothing changed")
+        # Take the two test lines out again (disposable database only; the ledger is append-only).
+        await db.execute("alter table tcg.financial_ledger_entries disable trigger financial_ledger_immutable")
+        try:
+            await db.execute("delete from tcg.financial_ledger_entries where order_item_id=$1 and owner_id=$2",
+                             order_item, other)
+        finally:
+            await db.execute("alter table tcg.financial_ledger_entries enable trigger financial_ledger_immutable")
 
         # 2. Installs on consistent data, and is safe to apply twice.
-        await db.execute(sql)
-        await db.execute(sql)
+        await apply_like_the_gate(db, sql)
+        await apply_like_the_gate(db, sql)
         assert await db.fetchval(
             "select exists(select 1 from pg_trigger where tgname='financial_ledger_order_item_owner')")
         print("consistent data: guard installed (twice, safely)")
