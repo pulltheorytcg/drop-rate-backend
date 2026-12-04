@@ -6,7 +6,7 @@ import re
 import time
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -91,6 +91,8 @@ class GradingSlabScanRequest(BaseModel):
 class GradingQrResolveRequest(BaseModel):
     qr_value: str = Field(min_length=1, max_length=2048)
     grader_hint: str | None = Field(default=None, max_length=40)
+    # Which code the phone read: the label's QR, or its printed barcode.
+    code_format: Literal["qr_code", "code_128", "code_39"] | None = None
 
 
 class GradingSlabObservation(BaseModel):
@@ -144,9 +146,13 @@ _OFFICIAL_QR_HOSTS: dict[str, GradingProvider] = {
 }
 
 
+LABEL_BARCODE_FORMATS = frozenset({"code_128", "code_39"})
+
+
 def parse_grading_qr_payload(
     raw_value: str,
     grader_hint: str | None = None,
+    code_format: str | None = None,
 ) -> dict[str, Any]:
     from urllib.parse import parse_qsl, unquote, urlparse
 
@@ -164,7 +170,9 @@ def parse_grading_qr_payload(
             "provider": hint.value,
             "certificate_number": certificate,
             "trusted_domain": False,
-            "source": "NUMERIC_QR_WITH_GRADER_HINT",
+            # A PSA label's printed barcode carries the certificate number alone.
+            "source": ("LABEL_BARCODE_WITH_GRADER_HINT" if code_format in LABEL_BARCODE_FORMATS
+                       else "NUMERIC_QR_WITH_GRADER_HINT"),
             "raw_value": raw,
         }
 
@@ -824,7 +832,7 @@ async def grading_qr_resolve(
 ) -> dict[str, Any]:
     await _require_active_owner(request, user)
     try:
-        parsed = parse_grading_qr_payload(payload.qr_value, payload.grader_hint)
+        parsed = parse_grading_qr_payload(payload.qr_value, payload.grader_hint, payload.code_format)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {

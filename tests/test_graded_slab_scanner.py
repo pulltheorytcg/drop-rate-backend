@@ -18,7 +18,8 @@ def test_graded_slab_scanner_is_qr_first_with_photo_fallback() -> None:
     assert 'id="owner-slab-certificate"' in html
     assert 'id="owner-slab-lookup"' in html
     assert '"BarcodeDetector" in globalThis' in source
-    assert 'formats: ["qr_code"]' in source
+    assert 'const SLAB_CODE_FORMATS = ["qr_code", "code_128", "code_39"];' in source
+    assert "new BarcodeDetector({formats})" in source
     assert '"/api/v1/grading-certificates/qr/resolve"' in source
     assert '"/api/v1/grading-certificates/scan"' in source
     assert '"/api/v1/grading-certificates/lookup"' in source
@@ -79,3 +80,31 @@ def test_qr_parser_only_accepts_supported_official_domains_or_numeric_hint() -> 
     assert "QR code does not point to a supported official grading domain" in source
     assert "Numeric QR payload requires a grading-company hint" in source
     assert "requires_human_confirmation" in source
+
+
+def test_slab_label_barcode_reads_the_certificate_number_without_a_model() -> None:
+    import sys
+    sys.path.insert(0, str(ROOT / "backend"))
+    from app.grading_certificates import GradingQrResolveRequest, parse_grading_qr_payload
+
+    barcode = parse_grading_qr_payload("12345678", "PSA", "code_128")
+    assert barcode["certificate_number"] == "12345678" and barcode["provider"] == "PSA"
+    assert barcode["source"] == "LABEL_BARCODE_WITH_GRADER_HINT" and barcode["trusted_domain"] is False
+    assert parse_grading_qr_payload("12345678", "PSA")["source"] == "NUMERIC_QR_WITH_GRADER_HINT"
+    assert parse_grading_qr_payload("12345678", "PSA", "qr_code")["source"] == "NUMERIC_QR_WITH_GRADER_HINT"
+    import pytest
+    with pytest.raises(ValueError):
+        parse_grading_qr_payload("12345678", None, "code_128")   # a bare number still needs the grader
+    with pytest.raises(Exception):
+        GradingQrResolveRequest(qr_value="1", code_format="ean_13")
+
+
+def test_both_scanners_prefer_an_official_link_then_a_digits_only_barcode() -> None:
+    flow = (ROOT / "backend" / "app" / "static" / "scanner-flow.js").read_text()
+    owner = SCANNER.read_text()
+    for source in (flow, owner):
+        assert '["qr_code", "code_128", "code_39"]' in source
+        assert r"/^[0-9\s-]{4,20}$/" in source
+        assert "code_format" in source
+    assert "pickSlabCode(await this.qrDetector.detect(this.video))" in flow
+    assert "return ownerSlabPickCode(await detector.detect(source));" in owner

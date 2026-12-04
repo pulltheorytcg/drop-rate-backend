@@ -279,6 +279,15 @@ window.DropRateScanner = (() => {
      answer is a search correction marked RECOGNITION_INCOMPLETE, so it never
      counts as a recognition success. The photo is kept. */
   const SCANNER_VERSION = "scanner-20261204";
+  const SLAB_CODE_FORMATS = ["qr_code", "code_128", "code_39"];
+  // The code that names a certificate: an official link first, then a digits-only label barcode.
+  const pickSlabCode = codes => {
+    const found = (codes || []).filter(code => code?.rawValue);
+    const link = found.find(code => /^https?:\/\//i.test(String(code.rawValue).trim()));
+    if (link) return {raw: String(link.rawValue).trim(), format: link.format || "qr_code"};
+    const digits = found.find(code => /^[0-9\s-]{4,20}$/.test(String(code.rawValue).trim()));
+    return digits ? {raw: String(digits.rawValue).trim(), format: digits.format || null} : null;
+  };
   // Camera and thumbnail events sent together once this many are waiting.
   const EVENT_FLUSH_BATCH = 20;
   const serviceBusy = run => Boolean(run) && (run.decision || run.status) === "FAILED"
@@ -1333,21 +1342,28 @@ window.DropRateScanner = (() => {
       if (this.inFlight) { this.capture(); return; }
       this.qrBusy = true;
       const revision = this.cameraRevision;
-      let raw;
+      let raw, codeFormat = null;
       try {
+        // Slab labels: an official QR link, or the printed barcode of the
+        // certificate number (PSA: Code 128 / Code 39). Free, on the phone.
         if (!this.qrDetector && "BarcodeDetector" in globalThis) {
-          const formats = await BarcodeDetector.getSupportedFormats();
-          if (formats.includes("qr_code")) this.qrDetector = new BarcodeDetector({formats: ["qr_code"]});
+          const supported = await BarcodeDetector.getSupportedFormats();
+          const formats = SLAB_CODE_FORMATS.filter(format => supported.includes(format));
+          if (formats.length) this.qrDetector = new BarcodeDetector({formats});
         }
-        if (this.qrDetector) raw = (await this.qrDetector.detect(this.video)).find(code => code.rawValue)?.rawValue;
-      } catch (_) { /* Label capture remains available when QR is unsupported. */ }
+        if (this.qrDetector) {
+          const picked = pickSlabCode(await this.qrDetector.detect(this.video));
+          raw = picked?.raw; codeFormat = picked?.format || null;
+        }
+      } catch (_) { /* Label capture remains available when codes are unsupported. */ }
       finally { this.qrBusy = false; }
       if (revision !== this.cameraRevision || !this.active() || this.mode !== "GRADED" || this.processing || this.edit) return;
       if (!raw || raw === this.lastQr) { this.capture(); return; }
       this.captureBusy = true; this.render();
       try {
         const parsed = await this.request("/api/v1/grading-certificates/qr/resolve", {method: "POST",
-          body: JSON.stringify({qr_value: raw, grader_hint: /^https?:\/\//i.test(raw) ? null : "PSA"})});
+          body: JSON.stringify({qr_value: raw, grader_hint: /^https?:\/\//i.test(raw) ? null : "PSA",
+            code_format: codeFormat})});
         if (revision !== this.cameraRevision || this.mode !== "GRADED") return;
         this.lastQr = raw; this.awaitingRemoval = true;
         this.captureBusy = false;
