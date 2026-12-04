@@ -77,7 +77,9 @@
 }
 .dr-scanner .dr-scan-tile:disabled { opacity: 1; }
 .dr-scan-tile-copy { display: grid; gap: 2px; min-width: 0; font-size: 11px; line-height: 1.35; }
-.dr-scan-tile-copy strong { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Video review 4 Dec: "Photo captured · i…" was always cut off; two lines fit it. */
+.dr-scan-tile-copy strong { font-weight: 400; overflow: hidden; white-space: normal; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 /* Package 24-D: an instant guess is provisional until the full reading ends. */
 .dr-scanner .dr-scan-tile.provisional { border-style: dashed; }
 .dr-scan-tile.provisional .dr-scan-tile-copy strong { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; font-style: italic; }
