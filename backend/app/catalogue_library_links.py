@@ -168,6 +168,15 @@ def plan_links(products: list[Mapping[str, Any]], references: Mapping[str, list[
                              duplicates=sorted(e["catalogue_id"] for e in entries if e is not entry))
             elif owner and owner != entry["catalogue_id"]:
                 entry.update(status="PRINTING_LINKED_TO_ANOTHER_ROW", linked_row=owner)
+    # A printing already linked under a finish (e.g. Normal) is priced apart per finish: a row
+    # of the same printing must never take the plain '' link; it is a finish twin (4 Dec 2026).
+    finish_linked = {key[:3]: owner for key, owner in linked.items() if key[3]}
+    for entry in proposals:
+        target = entry["target"] or {}
+        if entry["status"] == "EXACTLY_ONE" and not target.get("variant_key"):
+            owner = finish_linked.get((target["provider"], target["provider_id"], target["language"]))
+            if owner and owner != entry["catalogue_id"]:
+                entry.update(status="PRINTING_LINKED_UNDER_A_FINISH", linked_row=owner)
     # What the mapping trigger would refuse, predicted so "linkable" means it will link.
     profiles = {str(p["id"]): p.get("profile_system_code") for p in products}
     for entry in proposals:
@@ -187,7 +196,8 @@ def printing_pairs(proposals: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
     for entry in proposals:
         target = entry.get("target") or {}
         printing = ":".join(str(target.get(k)) for k in ("provider", "language", "provider_id")) if target else None
-        others = ([entry["linked_row"]] if entry["status"] == "PRINTING_LINKED_TO_ANOTHER_ROW"
+        others = ([entry["linked_row"]] if entry["status"] in ("PRINTING_LINKED_TO_ANOTHER_ROW",
+                                                                "PRINTING_LINKED_UNDER_A_FINISH")
                   else entry.get("duplicates") or [] if entry["status"] == "DUPLICATE_OF_ANOTHER_ROW" else [])
         for other in others:
             key = tuple(sorted((entry["catalogue_id"], other)))
@@ -264,6 +274,7 @@ async def library_links_report(request: Request, user: Annotated[AuthenticatedUs
             "printing_pairs": printing_pairs(proposals),
             "for_a_person": [e for e in proposals if e["status"] in {
                 "LANGUAGE_UNKNOWN", "SEVERAL", "DUPLICATE_OF_ANOTHER_ROW", "PRINTING_LINKED_TO_ANOTHER_ROW",
+                "PRINTING_LINKED_UNDER_A_FINISH",
                 "NO_CATALOGUE_PROFILE", "PROFILE_SYSTEM_MISMATCH"}][:200],
             "apply": {"confirm": CONFIRMATION, "max_per_call": MAX_APPLY},
             "note": "Nothing was changed. Apply adds links only for named rows still linkable to exactly one printing."}
@@ -669,7 +680,7 @@ async def library_links_language_apply(payload: LanguageApply, request: Request,
 
 FINISH_RULE = "LEGACY_FINISH_LINK_20261204"
 FINISH_CONFIRMATION = "SET_LANGUAGE_AND_LINK_FINISHES"
-TWIN_STATUSES = {"DUPLICATE_OF_ANOTHER_ROW", "PRINTING_LINKED_TO_ANOTHER_ROW"}
+TWIN_STATUSES = {"DUPLICATE_OF_ANOTHER_ROW", "PRINTING_LINKED_TO_ANOTHER_ROW", "PRINTING_LINKED_UNDER_A_FINISH"}
 
 
 def finish_twins(rows: list[Mapping[str, Any]], inputs: Any) -> tuple[dict[str, dict[str, Any]], set[str]]:
