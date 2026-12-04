@@ -218,7 +218,11 @@ async function matched(scanner, quantity = 1) {
     assert.equal(item.mode,'GRADED');assert.equal(item.grading_company,'PSA');
     assert.equal(item.grade,'9');assert.equal(item.certificate_number,'62398872');
     assert.equal(item.selected,null);assert.equal(s.totals().value,null);
-    assert.equal(f.calls.length,1,'Auto does not silently buy a second vision call');
+    // 4 Dec: the label's certificate is looked up by itself (an official look-up, not a vision call).
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const lookups=f.calls.filter(call=>call.url==='/api/v1/grading-certificates/lookup');
+    assert.equal(f.calls.length-lookups.length,1,'Auto does not silently buy a second vision call');
+    assert.equal(lookups.length,1);assert.deepEqual(JSON.parse(lookups[0].body),{grader:'PSA',certificate_number:'62398872'});
     s.openDetails(item);
     assert.match(s.details.textContent,/There is no value for this grade yet/);
     assert.doesNotMatch(s.details.textContent,/£15\.00/);

@@ -1501,6 +1501,7 @@ window.DropRateScanner = (() => {
         const data = await this.request("/api/v1/grading-certificates/lookup", {method: "POST",
           body: JSON.stringify({grader: item.grading_company, certificate_number: item.certificate_number})});
         if (!current()) return;
+        if (!data?.provider || !data?.certificate_number) { item.slabLookup = "failed"; return; }
         const label = item.label || {}, readGrade = item.grade;
         this.applySlabEvidence(item, {...data, conflicts: [],
           normalized_provider: data.provider, normalized_certificate: data.certificate_number,
