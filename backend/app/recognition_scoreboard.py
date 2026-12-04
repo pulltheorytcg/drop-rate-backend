@@ -153,6 +153,8 @@ class _Tally:
         self.whole: list[float] = []
         self.reading: list[float] = []
         self.checks_recorded = self.with_refusal = self.used_anyway = 0
+        self.capture_paths: dict[str, int] = {}
+        self.number_px: list[float] = []
         self.refusals = {reason: 0 for reason in PHOTO_CHECK_REASONS}
 
     def add(self, row: Any) -> None:
@@ -193,6 +195,12 @@ class _Tally:
                     refused = True
             self.with_refusal += refused
             self.used_anyway += quality.get("used_anyway") is True
+            path = quality.get("capture_path")
+            if path in ("VIDEO_FRAME", "STILL"):
+                self.capture_paths[path] = self.capture_paths.get(path, 0) + 1
+            px = quality.get("number_px")
+            if isinstance(px, int) and not isinstance(px, bool) and px > 0:
+                self.number_px.append(float(px))
 
     def report(self) -> dict[str, Any]:
         return {
@@ -215,6 +223,9 @@ class _Tally:
                 "refusals_by_reason": dict(self.refusals),
                 "scans_with_a_refusal": self.with_refusal,
                 "used_anyway": self.used_anyway,
+                "capture_path": dict(self.capture_paths),
+                "collector_number_px": {"scans": len(self.number_px), "p10": percentile(self.number_px, 0.1),
+                                        "p50": percentile(self.number_px, 0.5)},
             },
         }
 

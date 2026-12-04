@@ -462,7 +462,8 @@ def test_scoreboard_card_number_timing_and_photo_checks():
     assert total["ai_reading"] == {"scans_timed": 1, "p50_ms": 600, "p90_ms": 600}
     assert total["photo_checks"] == {
         "scans_with_a_record": 4, "scans_with_a_refusal": 2, "used_anyway": 1,
-        "refusals_by_reason": {"BLURRY": 2, "GLARE": 1, "TOO_DARK": 1, "TOO_BRIGHT": 0, "TOO_ANGLED": 0}}
+        "refusals_by_reason": {"BLURRY": 2, "GLARE": 1, "TOO_DARK": 1, "TOO_BRIGHT": 0, "TOO_ANGLED": 0},
+        "capture_path": {}, "collector_number_px": {"scans": 0, "p10": None, "p50": None}}
 
 
 def test_scoreboard_query_reads_what_the_brief_names():

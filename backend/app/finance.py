@@ -18,6 +18,7 @@ from .db import user_connection
 from .settings import get_settings
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
 from .shopify_net_postage_policy import seller_auto_postage_charge
+from .whatnot_shopify_channel import order_origin_held
 
 
 router = APIRouter(prefix="/api/v1")
@@ -1113,6 +1114,12 @@ async def _shopify_fee_reconciliation_context(
         raise HTTPException(
             status_code=409,
             detail="This card sold on Whatnot: record Whatnot's fee instead of importing Shopify fees",
+        )
+    if await order_origin_held(connection, order["id"]):
+        # whatnot_shopify_channel "Unknown and test origins": importing fees would start the release.
+        raise HTTPException(
+            status_code=409,
+            detail="This order came from an unknown or test app: check it in Action Required first",
         )
 
     items = await connection.fetch(

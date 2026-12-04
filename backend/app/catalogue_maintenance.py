@@ -39,7 +39,9 @@ from .catalogue_r2_cache import warm_reference_snapshots
 from . import catalogue_r2_live
 from . import catalogue_r2_market
 from .reference_feeds import ReferenceFeeds, ReferenceFeedError
-from .reference_fingerprint_index import index_after_reference_sync
+from .reference_fingerprint_index import index_after_reference_sync, run_daily_index
+from .missing_printings import open_entries as open_missing_printings, sources_first
+from .source_freshness import check_and_alert as check_source_freshness
 from .reference_library import SYNC_SOURCE_BY_SYSTEM
 from .reference_library import save_reference_set
 from .reference_applicability import DIGITAL_REFERENCE_SQL
@@ -572,6 +574,30 @@ async def record_coverage_safely(pool,actor):
         log.error('CATALOGUE_COVERAGE_RECEIPT_FAILED type=%s',type(exc).__name__)
 
 
+# Hour (UTC) of the last source-freshness check in this process.
+_freshness_checked_hour=None
+
+
+async def freshness_pass(pool,actor,now):
+    """R6 item 3: a founder alert when a source goes quiet. Once an hour; never raises."""
+    global _freshness_checked_hour
+    hour=hourly_slot(now)
+    if _freshness_checked_hour==hour:return None
+    try:
+        async with user_connection(pool,actor,str(uuid4())) as connection:
+            await require_platform_admin(connection)
+            report=await check_source_freshness(connection,now=now,sources=list(SOURCES),actor_user_id=actor)
+        _freshness_checked_hour=hour
+        if report['stale']:
+            log.warning('SOURCE_FRESHNESS %s',json.dumps(report,sort_keys=True))
+        return report
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.error('SOURCE_FRESHNESS_FAILED type=%s',type(exc).__name__)
+        return None
+
+
 async def daily_pass(pool,settings):
     actor=UUID(settings.catalogue_maintenance_actor_user_id)
     async with lock_session(pool) as lock:
@@ -589,6 +615,13 @@ async def daily_pass(pool,settings):
                 runs=await connection.fetch('select distinct on(source) source,started_at,status,report from tcg.reference_sync_runs order by source,started_at desc')
                 jobs=await connection.fetch("select distinct on(job) job,started_at,status,report from tcg.catalogue_job_runs where job in ('REFERENCE_PRICES','SEALED_REFERENCE_PRICES','CATALOGUE_COVERAGE','CATALOGUE_VALUES','CARDMARKET_VALUES','POKEWALLET_PRICES','POKEWALLET_DBS_PRICES','POKEWALLET_POKEMON_PRICES','ONE_PIECE_OFFICIAL_BASE_GUIDES','CARDTRADER_EXPANSION_GUIDES','DROP_RATE_DAILY_MODEL') order by job,started_at desc")
             last={r['source']:r for r in runs};now=datetime.now(timezone.utc)
+            # R6: a founder alert when a source goes quiet. Its own transaction,
+            # once an hour; never raises. (After the capacity guard: the guard's
+            # deferral is itself logged as an error and stops all imports.)
+            try:
+                await freshness_pass(pool,actor,now)
+            except Exception as exc:
+                log.error('SOURCE_FRESHNESS_FAILED %s',type(exc).__name__)
             latest={r['job']:r for r in jobs}
             latest[TCGCSV_JOB]=last.get(TCGCSV_JOB)
             sealed_refreshed=False
@@ -828,9 +861,33 @@ async def daily_pass(pool,settings):
             if weekly_price_due(latest.get('CARDMARKET_VALUES'),now,revision=CARDMARKET_VALUE_REVISION):
                 await refresh_cardmarket_values(pool,actor)
                 guide_values_applied=True
-            for source in SOURCES:
-                if due(last.get(source),now,revision=SOURCE_REVISIONS.get(source,1)):
-                    await sync_source(pool,actor,source,settings)
+            due_sources=[source for source in SOURCES
+                         if due(last.get(source),now,revision=SOURCE_REVISIONS.get(source,1))]
+            if len(due_sources)>1:
+                # R6: printings scans read but the library lacks are retried
+                # first: their games' sources run before the others.
+                try:
+                    async with user_connection(pool,actor,str(uuid4())) as connection:
+                        missing=await open_missing_printings(connection)
+                    due_sources=sources_first(due_sources,missing)
+                    if missing:
+                        log.warning('MISSING_PRINTINGS open=%s first=%s',len(missing),','.join(due_sources))
+                except Exception as exc:
+                    log.error('MISSING_PRINTINGS_ORDER_FAILED %s',type(exc).__name__)
+            for source in due_sources:
+                await sync_source(pool,actor,source,settings)
+            # R6: every reference picture fingerprinted for the scanner the same
+            # day, not only the import hook's 100 newest. One paced, time-bounded
+            # step per pass, after the source syncs; resumes until drained.
+            try:
+                fingerprints=await run_daily_index(pool,actor,slot=daily_slot(now))
+                if fingerprints.get('executed'):
+                    log.warning('Daily picture index status=%s indexed=%s attempted=%s drained=%s stopped=%s',
+                                fingerprints.get('status'),fingerprints.get('indexed'),
+                                fingerprints.get('attempted'),fingerprints.get('drained'),
+                                fingerprints.get('stopped'))
+            except Exception as exc:
+                log.error('REFERENCE_FINGERPRINT_DAILY_FAILED %s',type(exc).__name__)
             if weekly_price_due(latest.get('SEALED_REFERENCE_PRICES'),now,revision=SEALED_MARKET_REVISION):
                 await refresh_sealed_prices(pool,actor)
                 sealed_refreshed=True
