@@ -241,6 +241,9 @@ class Settings:
     shopify_publication_gid: str | None = None
     # Google & YouTube sales channel. Unset = the backend leaves that channel alone.
     shopify_google_publication_gid: str | None = None
+    # Whatnot's Shopify sales-channel app publication (4 Dec 2026). Unset: the
+    # publisher behaves exactly as before.
+    shopify_whatnot_publication_id: str | None = None
     shopify_test_publish_enabled: bool = False
     shopify_publish_enabled: bool = False
     automation_command_secret: str | None = None
@@ -451,6 +454,7 @@ class Settings:
             shopify_location_gid=_optional("TCG_SHOPIFY_LOCATION_GID"),
             shopify_publication_gid=_optional("TCG_SHOPIFY_PUBLICATION_GID"),
             shopify_google_publication_gid=_optional("TCG_SHOPIFY_GOOGLE_PUBLICATION_GID"),
+            shopify_whatnot_publication_id=_optional("TCG_SHOPIFY_WHATNOT_PUBLICATION_ID"),
             shopify_test_publish_enabled=_boolean("TCG_SHOPIFY_TEST_PUBLISH_ENABLED", False),
             shopify_publish_enabled=_boolean("TCG_SHOPIFY_PUBLISH_ENABLED", False),
             automation_command_secret=_optional("TCG_AUTOMATION_COMMAND_SECRET"),
