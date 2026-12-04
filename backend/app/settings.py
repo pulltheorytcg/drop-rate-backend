@@ -47,6 +47,9 @@ RECOGNITION_IMAGE_DETAILS = ("high", "auto", "low")
 # configured model takes the parameter at all is checked where the request is
 # built (recognition_vision.model_accepts_reasoning_effort).
 RECOGNITION_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
+RECOGNITION_VISION_PROVIDERS = ("openai", "anthropic")
+RECOGNITION_ANTHROPIC_EFFORTS = ("low", "medium", "high")
+RECOGNITION_ANTHROPIC_THINKING = ("default", "off")
 
 
 def _choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
@@ -293,6 +296,15 @@ class Settings:
     recognition_reasoning_effort: str | None = None
     recognition_fast_model: str | None = None
     recognition_fast_model_timeout_seconds: int = 20
+    # Card-reading provider seam (4 Dec). Each default is today's behaviour:
+    # OpenAI reads every photo and there is no fallback reader.
+    recognition_vision_provider: str = "openai"
+    anthropic_api_key: str | None = None
+    recognition_anthropic_model: str = "claude-sonnet-5-5"
+    recognition_anthropic_max_tokens: int = 6000
+    recognition_anthropic_effort: str | None = None
+    recognition_anthropic_thinking: str = "default"
+    recognition_vision_fallback: bool = False
     recognition_client_concurrency: int = 2
     recognition_per_user_max_in_flight: int = 4
     recognition_db_connections_per_scan: int = 2
@@ -600,6 +612,27 @@ class Settings:
                 minimum=5,
                 maximum=45,
             ),
+            recognition_vision_provider=_choice(
+                "TCG_RECOGNITION_VISION_PROVIDER", "openai", RECOGNITION_VISION_PROVIDERS,
+            ),
+            anthropic_api_key=_optional("TCG_ANTHROPIC_API_KEY"),
+            recognition_anthropic_model=(
+                os.getenv("TCG_RECOGNITION_ANTHROPIC_MODEL", "claude-sonnet-5-5").strip()
+                or "claude-sonnet-5-5"
+            ),
+            recognition_anthropic_max_tokens=_bounded_int(
+                "TCG_RECOGNITION_ANTHROPIC_MAX_TOKENS",
+                6000,
+                minimum=800,
+                maximum=32_000,
+            ),
+            recognition_anthropic_effort=_optional_choice(
+                "TCG_RECOGNITION_ANTHROPIC_EFFORT", RECOGNITION_ANTHROPIC_EFFORTS,
+            ),
+            recognition_anthropic_thinking=_choice(
+                "TCG_RECOGNITION_ANTHROPIC_THINKING", "default", RECOGNITION_ANTHROPIC_THINKING,
+            ),
+            recognition_vision_fallback=_boolean("TCG_RECOGNITION_VISION_FALLBACK", False),
             recognition_client_concurrency=_bounded_int(
                 "TCG_RECOGNITION_CLIENT_CONCURRENCY",
                 2,

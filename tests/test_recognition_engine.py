@@ -1085,7 +1085,8 @@ def test_vision_schema_extracts_gameplay_fingerprint_not_only_tiny_card_id() -> 
 def test_recognition_logic_change_bumps_idempotency_version() -> None:
     api = API.read_text()
     assert 'ENGINE_VERSION = "v1.11.0"' in api
-    assert 'f"recognition:{ENGINE_VERSION}:{settings.recognition_model}:"' in api
+    # The reading model of the selected provider (OpenAI keys unchanged).
+    assert 'f"recognition:{ENGINE_VERSION}:{vision_model(settings)}:"' in api
 
 
 def test_luffy_wrong_cost_does_not_eliminate_correct_identity() -> None:
