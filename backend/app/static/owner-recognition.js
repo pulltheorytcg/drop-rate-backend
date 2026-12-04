@@ -121,16 +121,32 @@ function ownerScanApplyMode() {
   ownerScanRenderEmpty();
 }
 
+// Slab labels: an official QR link (ACE, newer PSA) or the label's printed
+// barcode of the certificate number (PSA: Code 128 / Code 39). Free, on the
+// phone; the photo is only read when neither is found.
+const SLAB_CODE_FORMATS = ["qr_code", "code_128", "code_39"];
+
+// The code that names a certificate: an official link first, then a digits-only label barcode.
+function ownerSlabPickCode(codes) {
+  const found = (codes || []).filter((code) => code?.rawValue);
+  const link = found.find((code) => /^https?:\/\//i.test(String(code.rawValue).trim()));
+  if (link) return {raw: String(link.rawValue).trim(), format: link.format || "qr_code"};
+  const digits = found.find((code) => /^[0-9\s-]{4,20}$/.test(String(code.rawValue).trim()));
+  return digits ? {raw: String(digits.rawValue).trim(), format: digits.format || null} : null;
+}
+
 async function ownerSlabEnsureQrDetector() {
   const slab = state.ownerRecognition.slab;
   if (slab.qrDetector) return slab.qrDetector;
   if (!("BarcodeDetector" in globalThis)) return null;
   try {
+    let formats = SLAB_CODE_FORMATS;
     if (typeof BarcodeDetector.getSupportedFormats === "function") {
-      const formats = await BarcodeDetector.getSupportedFormats();
-      if (!formats.includes("qr_code")) return null;
+      const supported = await BarcodeDetector.getSupportedFormats();
+      formats = SLAB_CODE_FORMATS.filter((format) => supported.includes(format));
+      if (!formats.length) return null;
     }
-    slab.qrDetector = new BarcodeDetector({formats: ["qr_code"]});
+    slab.qrDetector = new BarcodeDetector({formats});
     return slab.qrDetector;
   } catch (_error) {
     return null;
@@ -141,8 +157,7 @@ async function ownerSlabDetectQr(source) {
   const detector = await ownerSlabEnsureQrDetector();
   if (!detector || !source) return null;
   try {
-    const codes = await detector.detect(source);
-    return codes.find((item) => item?.rawValue)?.rawValue || null;
+    return ownerSlabPickCode(await detector.detect(source));
   } catch (_error) {
     return null;
   }
@@ -156,7 +171,9 @@ function ownerSlabStopQrLoop() {
 }
 
 async function ownerSlabResolveQr(rawValue) {
-  const raw = String(rawValue || "").trim();
+  // A detected code ({raw, format}) or a plain string (older callers).
+  const code = rawValue && typeof rawValue === "object" ? rawValue : {raw: rawValue, format: null};
+  const raw = String(code.raw || "").trim();
   const slab = state.ownerRecognition.slab;
   if (!raw || slab.qrBusy || raw === slab.lastQrValue) return false;
   slab.qrBusy = true;
@@ -169,12 +186,13 @@ async function ownerSlabResolveQr(rawValue) {
         grader_hint: /^https?:\/\//i.test(raw)
           ? null
           : (byId("owner-slab-grader").value || null),
+        code_format: code.format || null,
       }),
     });
     byId("owner-slab-grader").value = parsed.provider;
     byId("owner-slab-certificate").value = parsed.certificate_number;
     ownerSlabMessage(
-      `${parsed.provider} QR read · certificate ${parsed.certificate_number}. Verifying…`,
+      `${parsed.provider} ${parsed.source === "LABEL_BARCODE_WITH_GRADER_HINT" ? "barcode" : "QR"} read · certificate ${parsed.certificate_number}. Verifying…`,
       "success"
     );
     const verified = await ownerSlabLookupCertificate({fromQr: true});
