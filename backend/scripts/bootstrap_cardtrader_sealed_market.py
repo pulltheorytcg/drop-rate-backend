@@ -170,6 +170,10 @@ async def async_main() -> int:
     owner_id = _uuid(args.owner_id, "--owner-id")
     actor_user_id = _uuid(args.actor_user_id, "--actor-user-id")
     settings = get_settings()
+    if not getattr(settings, "cardtrader_prices_enabled", False):
+        # CardTrader identifies cards only; it never supplies a price
+        # (TCG_CARDTRADER_PRICES_ENABLED; owner decision of 4 Dec 2026).
+        raise SystemExit("CardTrader prices are switched off (TCG_CARDTRADER_PRICES_ENABLED)")
     if not settings.cardtrader_api_token:
         raise SystemExit("TCG_CARDTRADER_API_TOKEN is required")
 

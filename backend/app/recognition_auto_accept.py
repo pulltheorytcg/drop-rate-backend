@@ -28,6 +28,7 @@ later changes it writes a normal, superseding answer.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from dataclasses import asdict, dataclass
 from typing import Annotated, Any
@@ -42,17 +43,25 @@ from .recognition_label_policy import training_label_sql
 from .settings import get_settings
 
 AUTO_ACCEPT = "OUR_AUTO_ACCEPT"
-# Flags meaning "more than one printing could fit". Each is cleared only by a
-# clear picture separation; every other flag blocks outright.
+# Flags meaning "more than one printing could fit". Never auto-accepted
+# (CLAUDE.md section 9): the seller chooses, in one tap.
 TIE_FLAGS = frozenset({"AMBIGUOUS_PRINTING", "PROVIDER_PRINTING_AMBIGUITY",
                        "STORAGE_REFERENCE_AMBIGUOUS_PRINTING"})
 ACCEPTABLE_STATUSES = frozenset({"EXACT_CANDIDATE", "NEEDS_REVIEW"})
+# Flags the engine raises by design, not doubts about this photo or match:
+# the best suggestion is a card-library printing not yet in our catalogue
+# (Add links it, as for a seller's own tap), or such a printing competes
+# (a real rival printing is still caught by the same-number check below).
+STRUCTURAL_FLAGS = frozenset({"UNMAPPED_PROVIDER_CANDIDATE", "UNMAPPED_PROVIDER_CHALLENGER"})
+CHEAP_RARITIES = frozenset({"c", "uc", "common", "uncommon"})
+SPECIAL_PRINTING_ID = re.compile(r"_(?:p|r)[0-9]+$", re.I)
+SPECIAL_PRINTING_WORDS = re.compile(r"parallel|alternate|alt[ .-]?art|manga|special|reprint", re.I)
 
 
 @dataclass(frozen=True, slots=True)
 class Thresholds:
     max_value_minor: int = 2_000
-    min_number_confidence: float = 0.95
+    min_number_confidence: float = 0.80
     min_name_confidence: float = 0.95
     min_language_confidence: float = 0.95
     min_visual: float = 0.90
@@ -97,9 +106,38 @@ def _value_of(candidate: dict[str, Any]) -> int | None:
     return max(known) if known else None
 
 
+def _number_key(value: Any) -> str:
+    """The card's own number: the part before any set total ("076/084" -> 76)."""
+    return collector_key(str(value or "").split("/", 1)[0])
+
+
+def _special_printing(candidate: dict[str, Any], snapshot: dict[str, Any]) -> bool:
+    """A parallel, reprint, alternate art or other non-base treatment."""
+    if SPECIAL_PRINTING_ID.search(str(candidate.get("provider_id") or "")):
+        return True
+    art = str(snapshot.get("art_treatment") or "").strip().casefold()
+    if art and art not in {"base", "standard", "normal"}:
+        return True
+    text = " ".join(str(snapshot.get(key) or "") for key in ("name", "variant"))
+    return bool(SPECIAL_PRINTING_WORDS.search(text))
+
+
+def library_printing(candidate: dict[str, Any]) -> dict[str, Any] | None:
+    """The card-library printing a PROVIDER suggestion names (linked on Add)."""
+    if candidate.get("source_kind") != "PROVIDER":
+        return None
+    fields = {"provider": candidate.get("provider"), "system_code": candidate.get("system_code"),
+              "language": candidate.get("provider_language"), "provider_id": candidate.get("provider_id")}
+    return fields if all(fields.values()) else None
+
+
 def assess(*, run: dict[str, Any], candidates: list[dict[str, Any]], thresholds: Thresholds,
            assist: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Whether this scan may be accepted without a tap, and every reason it may not."""
+    """Whether this scan may be accepted without a tap, and every reason it may not.
+
+    Rule chosen from the 4 Dec replay (docs/RECOGNITION_AUTO_ACCEPT.md): on the
+    112 labelled scans it accepts 27, all of them the printing the seller kept.
+    """
     blockers: list[str] = []
     observation = _json(run.get("ai_observation"))
     if run.get("status") not in ACCEPTABLE_STATUSES:
@@ -110,25 +148,33 @@ def assess(*, run: dict[str, Any], candidates: list[dict[str, Any]], thresholds:
                     key=lambda c: _number(c.get("rank")) or 9_999)
     top = viable[0] if viable else None
     if top is None:
-        return {"eligible": False, "candidate_id": None, "catalogue_id": None,
+        return {"eligible": False, "candidate_id": None, "catalogue_id": None, "library_printing": None,
                 "value_minor": None, "blockers": blockers + ["NO_SUGGESTION"]}
     snapshot = _json(top.get("candidate_snapshot"))
     signals = _json(top.get("signals"))
-    if top.get("source_kind") != "CATALOGUE" or not top.get("catalogue_id"):
-        blockers.append("NOT_A_CATALOGUE_PRINTING")
+    library = library_printing(top)
+    if not (top.get("source_kind") == "CATALOGUE" and top.get("catalogue_id")) and library is None:
+        blockers.append("NOT_A_PRINTING")
     if snapshot.get("product_type") not in (None, "CARD"):
         blockers.append("NOT_A_RAW_CARD")
     if assist and str(assist.get("candidate_id") or "") != str(top.get("id") or ""):
         # Only our own engine's answer is ever accepted for the seller.
         blockers.append("OUTSIDE_SUGGESTION_DIFFERS")
+    flags = [str(flag) for flag in (_json(run.get("risk_flags")) or [])]
 
-    number = signals.get("card_number") or {}
-    if not (_number(number.get("match")) >= 1.0 and number.get("source") == "vision"
-            and _number(number.get("confidence")) >= thresholds.min_number_confidence
-            and not number.get("ocr_conflict")):
+    # The number read from the card is this printing's number, read clearly.
+    # (On the labelled scans a read at >= 0.80 was right 67 times out of 67.)
+    read = _number_key(observation.get("card_number"))
+    own = _number_key(snapshot.get("card_number") or snapshot.get("base_card_id"))
+    if not (read and read == own
+            and _number(observation.get("card_number_confidence")) >= thresholds.min_number_confidence
+            and not (signals.get("card_number") or {}).get("ocr_conflict")
+            and "OCR_CARD_NUMBER_CONFLICT" not in flags):
         blockers.append("NUMBER_NOT_READ_CLEARLY")
-    name = signals.get("name") or {}
-    if not (_number(name.get("match")) >= 1.0
+    # The name agrees: the catalogue's name signal, or the library's own identity check.
+    name_match = (_number((_json(snapshot.get("identity_matches")) or {}).get("name")) if library
+                  else _number((signals.get("name") or {}).get("match")))
+    if not (name_match >= 1.0
             and _number(observation.get("name_confidence")) >= thresholds.min_name_confidence):
         blockers.append("NAME_NOT_CERTAIN")
     language = signals.get("language") or {}
@@ -141,42 +187,46 @@ def assess(*, run: dict[str, Any], candidates: list[dict[str, Any]], thresholds:
     if observation.get("counterfeit_concerns"):
         blockers.append("POTENTIAL_COUNTERFEIT")
 
-    # Exactly one printing fits, or the pictures separate the tie clearly.
-    flags = [str(flag) for flag in (_json(run.get("risk_flags")) or [])]
-    top_number = collector_key(snapshot.get("card_number") or snapshot.get("base_card_id"))
-    top_provider_id = (signals.get("provider") or {}).get("provider_id")
+    # Section 9: a tie is never auto-accepted. A flagged tie always asks; another
+    # printing with the same number must be clearly beaten by the pictures.
+    visual = signals.get("visual") or {}
+    top_visual = _number(visual.get("match")) if visual.get("available") else 0.0
+    same_printing_ids = {str(top.get("provider_id") or ""), str((signals.get("provider") or {}).get("provider_id") or "")} - {""}
     rivals = []
     for other in viable[1:]:
         other_snapshot = _json(other.get("candidate_snapshot"))
-        if collector_key(other_snapshot.get("card_number") or other_snapshot.get("base_card_id")) != top_number:
+        if _number_key(other_snapshot.get("card_number") or other_snapshot.get("base_card_id")) != own:
             continue
         if other.get("catalogue_id") and other.get("catalogue_id") == top.get("catalogue_id"):
             continue
-        if (other.get("source_kind") == "PROVIDER" and top_provider_id
-                and other.get("provider_id") == top_provider_id):
+        if other.get("source_kind") == "PROVIDER" and str(other.get("provider_id") or "") in same_printing_ids:
             continue  # the same printing, seen through the card library
         rivals.append(other)
-    if rivals or any(flag in TIE_FLAGS for flag in flags):
-        visual = signals.get("visual") or {}
-        top_visual = _number(visual.get("match")) if visual.get("available") else 0.0
-        best_rival = max((_number((_json(r.get("signals")).get("visual") or {}).get("match")) for r in rivals),
-                         default=0.0)
-        if not (top_visual >= thresholds.min_visual and top_visual - best_rival >= thresholds.min_visual_gap):
-            blockers.append("PRINTING_TIE")
+    best_rival = max((_number((_json(r.get("signals")).get("visual") or {}).get("match")) for r in rivals), default=0.0)
+    if any(flag in TIE_FLAGS for flag in flags) or (rivals and not (
+            top_visual >= thresholds.min_visual and top_visual - best_rival >= thresholds.min_visual_gap)):
+        blockers.append("PRINTING_TIE")
+    # A parallel or other special printing is accepted only when the picture
+    # confirms it: the base card can be missing from the suggestions (both
+    # wrong accepts on the labelled scans were parallels kept as the base).
+    if _special_printing(top, snapshot) and top_visual < thresholds.min_visual:
+        blockers.append("SPECIAL_PRINTING_NOT_CONFIRMED")
     for flag in flags:
-        if flag not in TIE_FLAGS and flag != "POOR_IMAGE_QUALITY":
+        if flag not in TIE_FLAGS and flag not in STRUCTURAL_FLAGS and flag not in {"POOR_IMAGE_QUALITY", "OCR_CARD_NUMBER_CONFLICT"}:
             blockers.append("RISK_FLAG:" + flag)
 
     value = _value_of(top)
     if value is None:
-        blockers.append("VALUE_UNKNOWN")
+        # An unpriced common or uncommon is not a costly mistake; anything else asks.
+        if str(snapshot.get("rarity") or "").strip().casefold() not in CHEAP_RARITIES:
+            blockers.append("VALUE_UNKNOWN")
     elif value >= thresholds.max_value_minor:
         blockers.append("OVER_VALUE_CEILING")
 
     blockers = list(dict.fromkeys(blockers))
     return {"eligible": not blockers, "candidate_id": str(top.get("id")) if top.get("id") else None,
             "catalogue_id": str(top.get("catalogue_id")) if top.get("catalogue_id") else None,
-            "value_minor": value, "blockers": blockers}
+            "library_printing": library, "value_minor": value, "blockers": blockers}
 
 
 # ------------------------------------------------------------------ readiness
@@ -241,10 +291,15 @@ limit 2000
 """
 
 REPLAY_CANDIDATES_SQL = """
-select c.run_id,c.id,c.rank,c.source_kind,c.catalogue_id,c.provider_id,c.hard_rejected,
-       c.signals,c.candidate_snapshot,
-       (select v.market_value_minor from tcg.catalogue_reference_value_v2(
-            c.catalogue_id,nullif(c.candidate_snapshot->>'language','')) v) as market_value_minor,
+select c.run_id,c.id,c.rank,c.source_kind,c.catalogue_id,c.provider,c.provider_id,c.provider_language,
+       c.system_code,c.hard_rejected,c.signals,c.candidate_snapshot,
+       coalesce((select v.market_value_minor from tcg.catalogue_reference_value_v2(
+            c.catalogue_id,nullif(c.candidate_snapshot->>'language','')) v),
+         (select m.market_value_minor from tcg.reference_market_prices m
+           where c.source_kind='PROVIDER' and m.market_value_minor>0
+             and m.pricing_updated_at between now()-interval '7 days' and now()
+             and (m.provider,m.system_code,m.language,m.provider_id)=
+                 (c.provider,c.system_code,c.provider_language,c.provider_id))) as market_value_minor,
        p.name,p.set_name,p.card_number,p.variant,p.language
 from tcg.recognition_candidates c
 left join tcg.catalogue_products p on p.id=c.catalogue_id
@@ -252,7 +307,20 @@ where c.run_id=any($1::uuid[])
 order by c.run_id,c.rank
 """
 
-KEPT_SQL = """select id,name,set_name,card_number,variant,language from tcg.catalogue_products where id=any($1::uuid[])"""
+KEPT_SQL = """select p.id,p.name,p.set_name,p.card_number,p.variant,p.language,pr.system_code,
+       pr.attributes->>'provider' as provider,pr.attributes->>'provider_id' as provider_id,
+       pr.attributes->>'provider_language' as provider_language
+from tcg.catalogue_products p left join tcg.catalogue_product_profiles pr on pr.catalogue_id=p.id
+where p.id=any($1::uuid[])"""
+
+
+def kept_is_printing(kept_row: dict[str, Any] | None, printing: dict[str, Any] | None) -> bool:
+    """Whether the seller's card was made from exactly this card-library printing."""
+    if not kept_row or not printing:
+        return False
+    return ((kept_row.get("provider"), kept_row.get("system_code"), kept_row.get("provider_language"),
+             kept_row.get("provider_id")) == (printing["provider"], printing["system_code"],
+                                              printing["language"], printing["provider_id"]))
 
 
 def _identity(row: dict[str, Any] | None) -> tuple:
@@ -284,7 +352,7 @@ def replay(runs: list[dict[str, Any]], candidates: list[dict[str, Any]], kept: d
             continue
         labelled["would_auto_accept"] += 1
         kept_id = str(run["kept_catalogue_id"])
-        if decision["catalogue_id"] == kept_id:
+        if decision["catalogue_id"] == kept_id or kept_is_printing(kept.get(kept_id), decision["library_printing"]):
             labelled["correct"] += 1
             continue
         top = next((c for c in by_run.get(str(run["id"]), []) if str(c.get("id")) == decision["candidate_id"]), None)
