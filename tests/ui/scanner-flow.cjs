@@ -815,7 +815,8 @@ async function matched(scanner, quantity = 1) {
     const certificate=f.scanner.details.querySelector('[aria-label="Certificate number"]');
     certificate.value='12345678';certificate.dispatchEvent(new f.w.Event('input'));
     press('BGS');
-    assert.equal(f.scanner.edit.certificate_number,'','Never transfer a certificate to another grader');
+    assert.equal(f.scanner.edit.certificate_number,'12345678','Switching grader keeps the typed certificate (video review 4 Dec); the lookup is cleared');
+    assert.equal(f.scanner.edit.slab,null);
     assert.equal(f.scanner.edit.grade,'');
     assert.ok([...f.scanner.details.querySelector('[aria-label="Grade"]').options].some(option=>option.value==='10 BLACK LABEL'));
     press(''); assert.equal(f.scanner.edit.quantity,2); assert.equal(f.scanner.edit.condition,'Near Mint');

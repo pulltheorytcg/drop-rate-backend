@@ -3107,7 +3107,9 @@ window.DropRateScanner = (() => {
       } else {
         if (!graders.includes(company)) return;
         if (!graded(edit)) edit.rawQuantity = edit.quantity;
-        if (company !== edit.grading_company) { edit.grade = ""; edit.certificate_number = ""; edit.lookupMessage = ""; }
+        // Video review 4 Dec: switching PSA to ACE cleared the certificate he had typed (twice). The
+        // certificate is kept; the grade (a different scale) and any look-up are redone.
+        if (company !== edit.grading_company) { edit.grade = ""; edit.lookupMessage = ""; edit.slab = null; }
         edit.mode = "GRADED"; edit.grading_company = company; edit.quantity = 1;
       }
       this.renderDetails();
