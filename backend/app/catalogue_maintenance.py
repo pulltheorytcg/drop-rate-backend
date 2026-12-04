@@ -39,7 +39,7 @@ from .catalogue_r2_cache import warm_reference_snapshots
 from . import catalogue_r2_live
 from . import catalogue_r2_market
 from .reference_feeds import ReferenceFeeds, ReferenceFeedError
-from .reference_fingerprint_index import index_after_reference_sync
+from .reference_fingerprint_index import index_after_reference_sync, run_daily_index
 from .reference_library import SYNC_SOURCE_BY_SYSTEM
 from .reference_library import save_reference_set
 from .reference_applicability import DIGITAL_REFERENCE_SQL
@@ -831,6 +831,18 @@ async def daily_pass(pool,settings):
             for source in SOURCES:
                 if due(last.get(source),now,revision=SOURCE_REVISIONS.get(source,1)):
                     await sync_source(pool,actor,source,settings)
+            # R6: every reference picture fingerprinted for the scanner the same
+            # day, not only the import hook's 100 newest. One paced, time-bounded
+            # step per pass, after the source syncs; resumes until drained.
+            try:
+                fingerprints=await run_daily_index(pool,actor,slot=daily_slot(now))
+                if fingerprints.get('executed'):
+                    log.warning('Daily picture index status=%s indexed=%s attempted=%s drained=%s stopped=%s',
+                                fingerprints.get('status'),fingerprints.get('indexed'),
+                                fingerprints.get('attempted'),fingerprints.get('drained'),
+                                fingerprints.get('stopped'))
+            except Exception as exc:
+                log.error('REFERENCE_FINGERPRINT_DAILY_FAILED %s',type(exc).__name__)
             if weekly_price_due(latest.get('SEALED_REFERENCE_PRICES'),now,revision=SEALED_MARKET_REVISION):
                 await refresh_sealed_prices(pool,actor)
                 sealed_refreshed=True
