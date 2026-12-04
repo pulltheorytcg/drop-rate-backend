@@ -138,6 +138,10 @@ GAME_CHOICES = (*SYSTEM_BY_GAME, UNKNOWN_GAME)
 GameName = Literal[GAME_CHOICES]
 
 
+_DON_CARD = re.compile(r"\bdon\s*!!\s*card\b|^\s*don\s*!!\s*$|ドン\s*[!！]{2}\s*カード")
+_JAPANESE_SCRIPT = re.compile(r"[぀-ヿ㐀-鿿ｦ-ﾟ]")
+
+
 class RecognitionObservation(BaseModel):
     object_type: Literal["CARD", "GRADED_CARD", "SEALED_PRODUCT", "BOOK", "NONE", "UNKNOWN"] = "CARD"
     book: BookObservation | None = None
@@ -240,7 +244,35 @@ class RecognitionObservation(BaseModel):
             for value in self.notes
             if str(value).strip()
         ]
+        self._don_card_language_from_print()
         return self
+
+    def _don_card_language_from_print(self) -> None:
+        """A One Piece DON!! card's language comes from what is printed, not a guess.
+
+        DON!! cards carry no card number, and Japanese printings also print
+        "DON!! CARD" and the turn bonus in English, so the reader reported
+        "English" at 0.99 for Japanese DON!! cards whose own OCR lines held the
+        katakana "ドン!!" (2 Dec 2026: six Japanese DON!! cards were added as an
+        English "DON!! Card" row). The printed evidence decides: Japanese script
+        on the card means Japanese, the printed "EN" mark means English, and
+        neither means the language is not known. Other cards are untouched
+        (their effect text may mention ドン!! in any language).
+        """
+        if self.game.strip().casefold() != "one piece":
+            return
+        identity = " ".join((self.card_type_text, self.name_guess, self.name_english_guess)).casefold()
+        if not _DON_CARD.search(identity):
+            return
+        printed = [self.name_guess, *self.ocr_lines, *self.visible_markers]
+        japanese = any(_JAPANESE_SCRIPT.search(value) for value in printed)
+        english_mark = any(value.strip().upper() == "EN" for value in printed)
+        if japanese and not english_mark:
+            self.language, self.language_confidence = "Japanese", min(max(self.language_confidence, 0.9), 0.95)
+        elif english_mark and not japanese:
+            self.language = "English"
+        else:
+            self.language, self.language_confidence = "Unknown", 0.0
 
 
 
