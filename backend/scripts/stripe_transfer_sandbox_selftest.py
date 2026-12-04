@@ -91,7 +91,7 @@ async def _run() -> None:
     refund_key = f"drop-rate:sandbox-refund:{marker}"
     transfer_group = f"DR_SANDBOX_{marker[:20].upper()}"
 
-    charge_id: str | None = None
+    payment_intent_id: str | None = None
     transfer_id: str | None = None
     reversal_done = False
     refund_done = False
@@ -100,14 +100,25 @@ async def _run() -> None:
     before_available = _available_minor(before, CURRENCY)
 
     try:
-        charge = await client.create_test_available_balance_charge(
+        funding = await client.create_test_available_balance_payment_intent(
             amount_minor=FUNDING_MINOR,
             currency=CURRENCY,
             idempotency_key=funding_key,
         )
-        charge_id = str(charge.get("id") or "").strip()
-        if not charge_id.startswith("ch_"):
-            raise RuntimeError("Stripe sandbox funding did not return a valid charge")
+        funding_id = str(funding.get("id") or "").strip()
+        if not funding_id.startswith("pi_"):
+            raise RuntimeError("Stripe sandbox funding did not return a valid PaymentIntent")
+        if bool(funding.get("livemode")):
+            raise RuntimeError("Stripe sandbox funding unexpectedly ran in live mode")
+        if str(funding.get("status") or "") != "succeeded":
+            raise RuntimeError(
+                "Stripe sandbox funding PaymentIntent did not succeed: "
+                f"status={funding.get('status') or 'unknown'}"
+            )
+        # Only a succeeded PaymentIntent holds funds that cleanup must refund.
+        payment_intent_id = funding_id
+        if int(funding.get("amount_received") or 0) != FUNDING_MINOR:
+            raise RuntimeError("Stripe sandbox funding amount did not match £100")
 
         funded = await client.retrieve_balance()
         funded_available = _available_minor(funded, CURRENCY)
@@ -164,12 +175,16 @@ async def _run() -> None:
                 "Stripe transfer reversal idempotency replay returned a different reversal"
             )
 
-        refund = await client.refund_charge(
-            charge_id=charge_id,
+        refund = await client.refund_test_payment_intent(
+            payment_intent_id=payment_intent_id,
             idempotency_key=refund_key,
         )
-        if str(refund.get("charge") or "") != charge_id:
-            raise RuntimeError("Stripe sandbox funding refund did not match the funding charge")
+        if str(refund.get("payment_intent") or "") != payment_intent_id:
+            raise RuntimeError(
+                "Stripe sandbox funding refund did not match the funding PaymentIntent"
+            )
+        if int(refund.get("amount") or 0) != FUNDING_MINOR:
+            raise RuntimeError("Stripe sandbox funding refund amount did not match £100")
         refund_done = True
 
         print(
@@ -201,10 +216,10 @@ async def _run() -> None:
             except Exception as exc:  # cleanup must preserve funding if reversal cannot be proven
                 cleanup_errors.append(f"transfer_reversal:{type(exc).__name__}")
 
-        if charge_id and not refund_done and (transfer_id is None or reversal_done):
+        if payment_intent_id and not refund_done and (transfer_id is None or reversal_done):
             try:
-                await client.refund_charge(
-                    charge_id=charge_id,
+                await client.refund_test_payment_intent(
+                    payment_intent_id=payment_intent_id,
                     idempotency_key=f"{refund_key}:cleanup",
                 )
                 refund_done = True
