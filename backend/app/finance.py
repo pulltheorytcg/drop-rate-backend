@@ -248,12 +248,12 @@ def _settlement_reconciliation_state(
     fees_reconciled: bool,
     shipping_cost_reconciled: bool,
 ) -> tuple[str, list[str]]:
-    if source not in {"SHOPIFY", "EBAY"}:
+    if source not in {"SHOPIFY", "EBAY", "WHATNOT"}:
         return "VERIFIED", []
 
     blockers: list[str] = []
     if not fees_reconciled:
-        blockers.append("Shopify/payment fees" if source == "SHOPIFY" else "eBay fees")
+        blockers.append({"SHOPIFY": "Shopify/payment fees", "WHATNOT": "Whatnot fees"}.get(source, "eBay fees"))
     if not shipping_cost_reconciled:
         blockers.append("postage/fulfilment cost")
 
@@ -415,7 +415,7 @@ async def finance_summary(
             from tcg.order_items oi
             join tcg.orders o on o.id = oi.order_id
             where oi.owner_id = $1
-              and o.source in ('SHOPIFY','EBAY')
+              and o.source in ('SHOPIFY','EBAY','WHATNOT')
             """,
             owner["id"],
         )
@@ -554,10 +554,10 @@ async def finance_sales(
                 effective_cost = 0 if item["returned_to_stock"] else int(item["cost_basis_minor"])
             item["effective_cost_basis_minor"] = effective_cost
             item["fees_complete"] = (
-                item["source"] not in {"SHOPIFY", "EBAY"} or bool(item["fees_reconciled"])
+                item["source"] not in {"SHOPIFY", "EBAY", "WHATNOT"} or bool(item["fees_reconciled"])
             )
             item["shipping_cost_complete"] = (
-                item["source"] not in {"SHOPIFY", "EBAY"}
+                item["source"] not in {"SHOPIFY", "EBAY", "WHATNOT"}
                 or bool(item["shipping_cost_reconciled"])
             )
             item["profit_complete"] = (
@@ -671,11 +671,11 @@ async def finance_sales_analytics(
             reconciliation as (
               select
                 count(*) filter (
-                  where si.source in ('SHOPIFY','EBAY')
+                  where si.source in ('SHOPIFY','EBAY','WHATNOT')
                     and rec.fees_reconciled_at is null
                 )::int as missing_fee_sales,
                 count(*) filter (
-                  where si.source in ('SHOPIFY','EBAY')
+                  where si.source in ('SHOPIFY','EBAY','WHATNOT')
                     and rec.shipping_cost_reconciled_at is null
                 )::int as missing_shipping_cost_sales
               from scoped_items si
@@ -994,11 +994,11 @@ async def finance_settlements(
               ir.item_count,
               ir.effective_cogs_minor,
               case
-                when o.source in ('SHOPIFY','EBAY') then coalesce(ir.fees_reconciled,false)
+                when o.source in ('SHOPIFY','EBAY','WHATNOT') then coalesce(ir.fees_reconciled,false)
                 else true
               end as fees_reconciled,
               case
-                when o.source in ('SHOPIFY','EBAY')
+                when o.source in ('SHOPIFY','EBAY','WHATNOT')
                   then coalesce(ir.shipping_cost_reconciled,false)
                 else true
               end as shipping_cost_reconciled,

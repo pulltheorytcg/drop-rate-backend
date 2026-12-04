@@ -108,10 +108,12 @@ def test_channels_api_keeps_whatnot_as_adapter_ready_not_fake_connected_state() 
     assert '"code": "SHOPIFY"' in block
     assert '"code": "EBAY"' in block
     assert '"code": "WHATNOT"' in block
-    assert '"available": False' in block
-    assert '"connection_status": "DEVELOPER_ACCESS_REQUIRED"' in block
-    assert '"connection_mode": "SELLER_OAUTH"' in block
-    assert '"sync_enabled": False' in block
+    # Not a fixed "connected": NOT_CONNECTED / PUBLISHING_OFF / CONNECTED is
+    # worked out from the server's Whatnot switches (whatnot_sales.channel_status),
+    # and is NOT_CONNECTED until the founder sets the channel up.
+    assert '**whatnot_channel_status(settings)' in block
+    assert '"connection_mode": "PLATFORM_MANAGED"' in block
+    assert '"connected": True' not in block.split('"code": "WHATNOT"', 1)[1]
 
 
 def test_owner_dashboard_renders_payout_top_cards_movers_and_channels() -> None:

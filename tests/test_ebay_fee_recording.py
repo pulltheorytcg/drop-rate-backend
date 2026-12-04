@@ -269,7 +269,7 @@ def test_ebay_postage_follows_the_shopify_owner_rule_without_touching_shopify():
     from app import sale_reconciliation as rec
 
     sql = " ".join(rec.UNCONFIRMED_SQL.split())
-    assert "o.source in ('SHOPIFY','EBAY')" in sql and "w.owner_type='CONSIGNOR'" in sql
+    assert "o.source in ('SHOPIFY','EBAY','WHATNOT')" in sql and "w.owner_type='CONSIGNOR'" in sql
     assert "(o.source='SHOPIFY' and rec.fees_reconciled_at is null)" in sql
     source = (APP / "sale_reconciliation.py").read_text(encoding="utf-8")
     assert 'if item["fees_done"] or item["source"] != "SHOPIFY":' in source
