@@ -81,6 +81,11 @@ def fixture_server():
                                 "game": "One Piece", "set_name": "Synthetic browser fixture", "card_number": "001/001",
                                 "variant": "Normal", "language": "English", "product_type": "CARD"}}]})
                     return
+                if target.path == "/api/v1/scanner/events":
+                    # Video review 4 Dec (item F): the scanner's camera telemetry.
+                    assert set(json.loads(body)) == {"session", "device_class", "app_version", "events"}
+                    self.json_reply({"kept": len(json.loads(body)["events"])}, 202)
+                    return
                 if target.path == f"/api/v1/recognition/runs/{RUN}/feedback":
                     payload = json.loads(body)
                     assert payload["selected_catalogue_id"] == CATALOGUE and payload["outcome"] == "CONFIRMED_TOP"
