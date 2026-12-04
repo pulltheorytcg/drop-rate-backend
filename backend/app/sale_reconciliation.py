@@ -20,7 +20,12 @@ confirmed as nil here too. Its fee is confirmed by ``ebay_fees.py`` from
 eBay's order record, never by the Shopify fee import. The 7-day release still
 waits for both, and for delivery, and never touches refunded or cancelled orders.
 
-Whatnot sales: handled as eBay sales are. Postage is confirmed as nil here (the
+Whatnot sales through Whatnot's Shopify app (``orders.sales_channel='WHATNOT'``,
+source SHOPIFY): postage as any Shopify sale; the fee is never taken from the
+Shopify fee import (Whatnot's fee is not in Shopify's transactions) but recorded
+by a founder (``whatnot_shopify_channel.record_fee``).
+
+Whatnot sales through Whatnot's API: handled as eBay sales are. Postage is confirmed as nil here (the
 buyer pays Whatnot for postage and nothing is deducted from the seller); the
 fee is confirmed by ``whatnot_fees.py`` from Whatnot's financial report, never
 by the Shopify fee import.
@@ -45,7 +50,7 @@ log = logging.getLogger(__name__)
 POSTAGE_SOURCE = "DROP_RATE_PAYS_POSTAGE"
 
 UNCONFIRMED_SQL = """
-select oi.id as order_item_id, oi.order_id, oi.owner_id, o.source,
+select oi.id as order_item_id, oi.order_id, oi.owner_id, o.source, (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) as sales_channel,
        rec.fees_reconciled_at is not null as fees_done,
        rec.shipping_cost_reconciled_at is not null as postage_done
 from tcg.order_items oi
@@ -55,7 +60,7 @@ left join tcg.order_item_reconciliations rec on rec.order_item_id=oi.id
 where (rec.order_item_id is null or rec.shipping_cost_reconciled_at is null
        -- eBay and Whatnot fees are confirmed by ebay_fees.py / whatnot_fees.py,
        -- not here: those lines are only picked up while postage is unconfirmed.
-       or (o.source='SHOPIFY' and rec.fees_reconciled_at is null))
+       or (o.source='SHOPIFY' and (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) is null and rec.fees_reconciled_at is null))
   and o.placed_at > now() - interval '120 days'
 order by o.placed_at, oi.id
 limit $1
@@ -94,7 +99,9 @@ async def reconcile_sales(pool: Any, actor_user_id: UUID, request_id: str | None
             async with user_connection(pool, actor_user_id, request_id) as connection:
                 await require_platform_admin(connection)
                 counts["postage_confirmed"] += await confirm_postage(connection, item)
-        if item["fees_done"] or item["source"] != "SHOPIFY":
+        # A Whatnot sale through Shopify has no Whatnot fee in Shopify's transactions: a founder
+        # records it (whatnot_shopify_channel.record_fee) and release waits until then.
+        if item["fees_done"] or item["source"] != "SHOPIFY" or item["sales_channel"] is not None:
             continue
         try:
             result = await _reconcile_shopify_fees_once(
