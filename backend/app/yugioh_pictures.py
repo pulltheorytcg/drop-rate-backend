@@ -45,6 +45,15 @@ MAX_PICTURE_BYTES = 2_000_000
 MAX_STORED_BYTES = 2_000_000_000
 RATE_PER_SECOND = 8
 SAVE_EVERY = 25
+# Catalogue size (4 Dec 2026). YGOPRODeck serves 813 x 1185; the catalogue
+# shows a card at most 220 CSS px tall, about 660 px on a 3x phone screen.
+# 480 x 700 at quality 82 averages about 65 KB, against 148 KB at full size.
+PICTURE_BOX = (480, 700)
+PICTURE_QUALITY = 82
+# Encoding and the verified storage write (check, write, read back) run in
+# parallel; YGOPRODeck still sees one request at a time, at most 8 a second.
+STORE_WORKERS = 4
+ESTIMATED_PICTURE_BYTES = 65_000
 STATE = "yugioh-pictures"
 PRINTINGS = "yugioh-picture-printings"
 LEASE = timedelta(minutes=3)
@@ -111,6 +120,24 @@ def check_picture(url: str, status: int, content_type: str, data: bytes) -> None
         raise ValueError("picture size or format is wrong")
 
 
+def catalogue_webp(data: bytes) -> bytes:
+    """A bounded, EXIF-free WebP of one card picture at catalogue size."""
+    import io
+
+    from PIL import ImageOps
+
+    from .recognition_images import _open_image
+    image, _, _ = _open_image(data, min_dimension=200)
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    image.thumbnail(PICTURE_BOX)
+    output = io.BytesIO()
+    image.save(output, "WEBP", quality=PICTURE_QUALITY, method=4)
+    webp = output.getvalue()
+    if not webp or len(webp) > MAX_PICTURE_BYTES:
+        raise ValueError("encoded picture size is wrong")
+    return webp
+
+
 def _storage():
     from .object_storage import configured_object_storage
     storage = configured_object_storage()
@@ -150,9 +177,6 @@ async def run_copy(storage, *, client=None, sleep=asyncio.sleep, clock=time.mono
     """Copy every picture not yet copied. Resumes from the stored progress record."""
     import httpx
 
-    from .r2_media import optimized_media_bytes
-    from .recognition_images import ReferenceImagePayload
-
     state = await read_state(storage)
     owned = client is None
     client = client or httpx.AsyncClient(timeout=30, follow_redirects=False,
@@ -171,38 +195,62 @@ async def run_copy(storage, *, client=None, sleep=asyncio.sleep, clock=time.mono
                      started_at=state.get("started_at") or datetime.now(timezone.utc).isoformat())
         await save_state(storage, state)
         todo = sorted(card_id for card_id in pictures if card_id not in state["copied"])
-        interval, last, since_save = 1.0 / RATE_PER_SECOND, 0.0, 0
-        for card_id in todo:
-            if state["stored_bytes"] >= MAX_STORED_BYTES:
-                state["stopped"] = "SIZE_GUARD"
-                break
-            wait = last + interval - clock()
-            if wait > 0:
-                await sleep(wait)
-            last = clock()
-            url = pictures[card_id]
+        interval, last = 1.0 / RATE_PER_SECOND, 0.0
+        workers = asyncio.Semaphore(STORE_WORKERS)
+        pending: set[asyncio.Task] = set()
+        progress = {"since_save": 0, "reserved": 0}
+
+        async def store(card_id, data):
             try:
-                picture = await client.get(url)
-                check_picture(url, picture.status_code, picture.headers.get("content-type", ""), picture.content)
-                webp = await asyncio.to_thread(optimized_media_bytes,
-                                               ReferenceImagePayload("image/jpeg", picture.content),
-                                               min_dimension=200)
-                if state["stored_bytes"] + len(webp) > MAX_STORED_BYTES:
+                webp = await asyncio.to_thread(catalogue_webp, data)
+                if state["stored_bytes"] + progress["reserved"] + len(webp) > MAX_STORED_BYTES:
                     state["stopped"] = "SIZE_GUARD"
-                    break
-                stored = await asyncio.to_thread(storage.put_verified_media, webp)
+                    return
+                progress["reserved"] += len(webp)
+                try:
+                    stored = await asyncio.to_thread(storage.put_verified_media, webp)
+                finally:
+                    progress["reserved"] -= len(webp)
                 state["copied"][card_id] = {"key": stored["key"], "size_bytes": int(stored["size_bytes"])}
                 state["stored_bytes"] += int(stored["size_bytes"])
                 state["failed"].pop(card_id, None)
-            except CopyStopped:
-                raise
             except Exception as exc:  # one bad picture must not stop the copy
                 state["failed"][card_id] = type(exc).__name__ + ": " + str(exc)[:120]
                 state["last_error"] = state["failed"][card_id]
-            since_save += 1
-            if since_save >= SAVE_EVERY:
-                since_save = 0
-                await save_state(storage, state)
+            finally:
+                workers.release()
+                progress["since_save"] += 1
+                if progress["since_save"] >= SAVE_EVERY:
+                    progress["since_save"] = 0
+                    await save_state(storage, state)
+
+        try:
+            for card_id in todo:
+                if state.get("stopped") or state["stored_bytes"] >= MAX_STORED_BYTES:
+                    state["stopped"] = state.get("stopped") or "SIZE_GUARD"
+                    break
+                wait = last + interval - clock()
+                if wait > 0:
+                    await sleep(wait)
+                last = clock()
+                url = pictures[card_id]
+                try:
+                    picture = await client.get(url)
+                    check_picture(url, picture.status_code, picture.headers.get("content-type", ""),
+                                  picture.content)
+                except CopyStopped:
+                    raise
+                except Exception as exc:
+                    state["failed"][card_id] = type(exc).__name__ + ": " + str(exc)[:120]
+                    state["last_error"] = state["failed"][card_id]
+                    continue
+                await workers.acquire()
+                task = asyncio.create_task(store(card_id, picture.content))
+                pending.add(task)
+                task.add_done_callback(pending.discard)
+        finally:
+            if pending:
+                await asyncio.gather(*list(pending), return_exceptions=True)
         state["status"] = "STOPPED" if state.get("stopped") else "COMPLETE"
         state["finished_at"] = datetime.now(timezone.utc).isoformat()
         await save_state(storage, state)
@@ -337,7 +385,7 @@ async def copy(payload: CopyRequest, request: Request,
         pictures = pictures_from_cardinfo(response.json())
         todo = sum(card_id not in state["copied"] for card_id in pictures)
         return {"mode": "DRY_RUN", "pictures_total": len(pictures), "already_copied": len(state["copied"]),
-                "to_copy": todo, "estimated_gb": round(len(pictures) * 110_000 / 1e9, 2),
+                "to_copy": todo, "estimated_gb": round((state["stored_bytes"] + todo * ESTIMATED_PICTURE_BYTES) / 1e9, 2),
                 "max_gb": MAX_STORED_BYTES / 1e9, "rate_per_second": RATE_PER_SECOND,
                 "picture_requests": 0, "writes": 0}
     if _task is not None and not _task.done():
