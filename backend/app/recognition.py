@@ -342,6 +342,12 @@ def _value_note(candidate: dict[str, Any]) -> str | None:
     if isinstance(stale, datetime):
         return ("No current price: the last Cardmarket guide for this printing is from "
                 f"{stale.day} {stale:%b %Y}, more than 7 days ago.")
+    old_catalogue_price = candidate.get("last_catalogue_price_at")
+    if isinstance(old_catalogue_price, datetime):
+        source = ("eBay sold price" if candidate.get("last_catalogue_price_method") == "CATALOGUE_EBAY_V4"
+                  else "Cardmarket guide")
+        return (f"No current price: the last {source} for this printing is from "
+                f"{old_catalogue_price.day} {old_catalogue_price:%b %Y}, more than 7 days ago.")
     if candidate.get("source_kind") == "PROVIDER" and not candidate.get("reference_selection"):
         return ("No price yet: this card is from our card library and is not linked to a "
                 "price for this exact printing yet.")
@@ -474,7 +480,9 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
             price.pricing_observation_count,
             price.pricing_newest_observation_at,
             price.pricing_algorithm_version,
-            last_price.pricing_updated_at as last_price_at
+            last_price.pricing_updated_at as last_price_at,
+            last_snapshot.evidence_checked_at as last_catalogue_price_at,
+            last_snapshot.method as last_catalogue_price_method
         from tcg.recognition_candidates rc
         left join lateral (
             select m.catalogue_id
@@ -573,6 +581,21 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
             ) t
             having max(t.pricing_updated_at)<now()-interval '7 days'
         ) last_price on true
+        -- Video review 4 Dec: Home showed "Out of date: £2.32" for a card the
+        -- scan sheet called "No value yet". Name the newest out-of-date price
+        -- of this exact catalogue printing by its date (never shown as value).
+        left join lateral (
+            select s.evidence_checked_at,s.evidence->>'method' as method
+            from tcg.catalogue_market_snapshots s
+            join tcg.catalogue_products p on p.id=s.catalogue_id
+            where s.catalogue_id=coalesce(rc.catalogue_id,provider_map.catalogue_id)
+              and s.identity_digest=md5(concat_ws(chr(31),p.product_type,p.game,p.name,p.set_name,
+                                                  p.card_number,p.variant,p.rarity,p.language))
+              and s.grading_company is null and s.grade is null and s.market_value_minor>0
+              and s.evidence->>'method' in ('CATALOGUE_EBAY_V4','CATALOGUE_CARDMARKET_V1')
+              and s.evidence_checked_at<now()-interval '7 days'
+            order by s.evidence_checked_at desc limit 1
+        ) last_snapshot on coalesce(rc.catalogue_id,provider_map.catalogue_id) is not null
         left join lateral (
             select
                 v.market_value_minor,
