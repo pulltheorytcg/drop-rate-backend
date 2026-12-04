@@ -20,6 +20,31 @@ def shell(browser, role='seller'):
     page.set_content(html)
     # Opaque-origin offline fixture: Storage is a synthetic per-page adapter.
     page.evaluate('''()=>{for(const name of ['sessionStorage','localStorage']){const data=new Map();Object.defineProperty(window,name,{value:{getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,String(v)),removeItem:k=>data.delete(k),clear:()=>data.clear()}});}}''')
+    # Plan 24-H: hub-session.js now renews the token itself (Supabase
+    # /auth/v1/token, after /api/v1/public-config, under a cross-tab lock).
+    # Each case still stubs `fetch` for app requests and `authRequest` for the
+    # token answer; this router sends hub-session's two calls to them, and a
+    # navigator.locks stand-in serialises refreshes the way the browser does.
+    page.evaluate('''()=>{
+      let appFetch=async()=>{throw new Error('No synthetic fetch for this case');};let inAuth=false;
+      // Not an async function: an app request must reach the case's own stub with no
+      // extra turn of the microtask queue, because several cases count those turns.
+      function route(url,options={}){
+        url=String(url);
+        if(url.endsWith('/api/v1/public-config'))return Promise.resolve({ok:true,status:200,json:async()=>({supabase_url:'https://auth.test',publishable_key:'fixture-key'})});
+        if(url.startsWith('https://auth.test/auth/v1/token')){
+          if(inAuth)return Promise.resolve({ok:false,status:400,json:async()=>({msg:'fixture loop'})});
+          inAuth=true;let pending;try{pending=window.authRequest('/token?grant_type=refresh_token',{method:'POST',body:options.body});}catch(e){pending=Promise.reject(e);}finally{inAuth=false;}
+          return Promise.resolve(pending).then(session=>({ok:true,status:200,json:async()=>session}),
+            e=>({ok:false,status:e.status||400,json:async()=>({msg:e.message,code:e.code})}));
+        }
+        return appFetch(url,options);
+      }
+      Object.defineProperty(window,'fetch',{configurable:true,get:()=>route,set:v=>{appFetch=v;}});
+      let chain=Promise.resolve();
+      Object.defineProperty(navigator,'locks',{configurable:true,value:{request(_name,task){const run=chain.then(()=>task());chain=run.catch(()=>{});return run;}}});
+      window.until=async(test,ms=3000)=>{const end=Date.now()+ms;while(!test()&&Date.now()<end)await new Promise(r=>setTimeout(r,5));return test();};
+    }''')
     page.add_script_tag(content=(ROOT/'hub-session.js').read_text())
     page.add_script_tag(content=(ROOT/'inventory-groups.js').read_text())
     page.add_script_tag(content=re.sub(r'\ninitialise\(\);\s*$', '', (ROOT/('app.js' if role == 'founder' else 'owner-portal.js')).read_text()))
@@ -86,12 +111,12 @@ def main():
                   let releaseA,releaseB;authRequest=async(path,options)=>{
                     const owner=JSON.parse(options.body).refresh_token;
                     return await new Promise(r=>{if(owner==='refresh-a')releaseA=r;else releaseB=r;});};
-                  const old=outcome(refreshSession());await Promise.resolve();
+                  const old=outcome(refreshSession());await until(()=>typeof releaseA==='function');
                   clearSession();switchAccount();const fresh=outcome(refreshSession());await Promise.resolve();
                   releaseA({access_token:'late-a',refresh_token:'ra',user:{id:'owner-a'}});
                   const oldResult=await old;
-                  const third=outcome(refreshSession());await Promise.resolve();
-                  const started=typeof releaseB==='function';
+                  const third=outcome(refreshSession());
+                  const started=await until(()=>typeof releaseB==='function');
                   if(started)releaseB({access_token:'fresh-b',refresh_token:'rb',user:{id:'owner-b'}});
                   return {oldResult,newResult:await fresh,third:await third,user:state.session?.user?.id};
                 }''')
