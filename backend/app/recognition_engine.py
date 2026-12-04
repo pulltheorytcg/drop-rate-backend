@@ -2405,6 +2405,28 @@ def candidate_display_order(item: Mapping[str, Any]) -> tuple:
     )
 
 
+EXACT_NUMBER_LEADS_CONFIDENCE = 0.90
+
+
+def exact_number_first(observation: RecognitionObservation, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A clearly read number leads: its printings are offered before other numbers.
+
+    Scan test 4 Dec: a Japanese Luffy read "P-159" at 0.96 was offered P-007
+    from the card library first; the catalogue's own P-159 row sat at rank 15.
+    Order only (decisions and gates are unchanged); rejected candidates stay last.
+    """
+    read = collector_key(observation.card_number)
+    if not read or observation.card_number_confidence < EXACT_NUMBER_LEADS_CONFIDENCE:
+        return candidates
+    def number(candidate):
+        card = candidate.get("candidate_snapshot") or {}
+        return collector_key(card.get("card_number") or card.get("base_card_id"))
+    viable = [candidate for candidate in candidates if not candidate.get("hard_rejected")]
+    if not viable or number(viable[0]) == read or not any(number(c) == read for c in viable):
+        return candidates
+    return sorted(candidates, key=lambda c: (bool(c.get("hard_rejected")), number(c) != read))
+
+
 def resolve_candidates(
     observation: RecognitionObservation,
     catalogue_candidates: list[dict[str, Any]],
