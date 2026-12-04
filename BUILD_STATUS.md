@@ -1,3 +1,23 @@
+## 4 December 2026 — Scanner: an instant guess from the whole stored picture index, shown as "Looks like … · checking…" (package 24-D part 1; branch `claude/funny-ride-3al5ci`, not merged; migration `20261204200000_recognition_quick_index.sql` NOT applied)
+
+- **Problem (owner's phone test, 4 Dec):** nothing appears on the scan strip until the whole reading returns. The quick pre-check (`POST /api/v1/recognition/quick-match`) compared a photo with the newest 10,000 VERIFIED reference rows only, while the stored picture index (`tcg.recognition_provider_reference_fingerprints`) now covers most reference pictures.
+- **Change:** the quick match searches the whole stored index, every game and language it holds.
+  - **Why not a query per photo:** the comparison is a Hamming distance between 256-bit fingerprints; no ordinary index answers it, so a query per photo would read the whole table each time. Each API process instead keeps one compact copy (`recognition_quick_index.py`, numpy):
+    - built lazily by the first quick match after a start, in keyset pages of at most 2,000 rows through a new index on `(fingerprint_version, updated_at, id)`;
+    - refreshed on a version stamp (the newest `(updated_at, id)` seen): at most one page query a minute reads only rows after the stamp;
+    - memory-bounded by `TCG_RECOGNITION_QUICK_INDEX_MAX_ROWS` (ceiling 568 bytes a card; about 312 with the usual 8 fingerprints). Above the cap the answer says it searched part of the index;
+    - per process: several workers each hold their own copy; a worker still building answers "warming" and the scan carries on.
+  - **Per request, warm:** no fingerprint query; one primary-key lookup of at most 3 cards (the guess and two runners-up).
+  - **Migration (additive):** one index and two read-only functions (`recognition_quick_index_page`, `recognition_quick_index_cards`), `tcg_api` only. The planner is left only index paths; the PostgreSQL test shows zero sequential scans.
+  - **Not applied / old database:** the quick match falls back to the verified rows exactly as before, and does not ask again for five minutes.
+- **Rule for a guess:** similarity at least 0.94 and at least 0.10 ahead of every *other card* (today's thresholds, now also settings). Rows that are the same card (same game and collector number: another language, provider or parallel) do not count as each other's rival; the same picture under another number (a reprint) means no guess. A changed picture, an unreleased set and TCG Pocket rows are never shown.
+- **Scanner (`scanner-instant.js`, small edits in `scanner-flow.js`):** the strip shows "Looks like <card> · checking…" with the reference picture labelled "Checking" on a dashed tile that cannot be opened. Nothing is selected, priced or added from it. The full reading confirms it (it simply becomes the result) or replaces it ("Corrected after full check").
+- **Record:** each scan's `provider_evidence.instant_guess` says whether a guess was shown and whether the first candidate was the same card and the same printing. Our own reference data only.
+- **Decisions unchanged:** a scan with and without a guess stores the same decision, flags and candidates (test).
+- **Settings (defaults):** `TCG_RECOGNITION_QUICK_INDEX_ENABLED` (true), `TCG_RECOGNITION_QUICK_INDEX_MAX_ROWS` (100000), `TCG_RECOGNITION_QUICK_MATCH_MIN_SIMILARITY_BPS` (9400), `TCG_RECOGNITION_QUICK_MATCH_MIN_MARGIN_BPS` (1000). New dependency: `numpy`.
+- **Tests:** `tests/test_recognition_quick_index.py` (40: exact search against the scan's own measure, both thresholds at their boundary, same-card grouping, page bound, warm request reads nothing, one refresh a minute, row cap, shared build, slow build, missing function, stale and digital rows, the record, unchanged decision, the migration); `tests/recognition_quick_index_postgres.py` on PostgreSQL (new workflow `recognition-quick-index.yml`); `tests/ui/scanner-instant.cjs`.
+- **Not measured:** how often a real phone photo reaches 0.94 against a reference picture, and how far the same card's other-language picture sits from it. Both need production photos; `instant_guess` records them from the first day.
+
 ## 4 December 2026 — One Cardmarket product never prices different printings: write-time guard and an audited repair pass (plan 24-F F1 step 2; branch `fix/cardmarket-shared-products`, not merged; migration `20261204150000_cardmarket_shared_product_blocks.sql`; repair NOT run)
 
 - **Cause (read-only recount of the 2 Dec report, same method, same totals):**

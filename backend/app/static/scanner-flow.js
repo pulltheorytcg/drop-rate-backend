@@ -2043,10 +2043,11 @@ window.DropRateScanner = (() => {
     quickLook(photo, item, controller, epoch) {
       this.request("/api/v1/recognition/quick-match", {method: "POST", signal: controller.signal,
         body: JSON.stringify({image_data_url: photo})}).then(data => {
-        const quick = data?.quick_match;
-        if (!quick?.catalogue_id || !this.active(epoch) || !this.items.includes(item) || item.status !== "processing") return;
+        const quick = data?.quick_match, instant = window.DropRateScanInstant;
+        if (!(instant ? instant.usable(quick) : quick?.catalogue_id) || !this.active(epoch) || !this.items.includes(item) || item.status !== "processing") return;
         item.quick = quick;
-        item.guess = "Quick guess: " + quickName(quick) + " · checking…";
+        // Package 24-D: provisional wording and picture live in scanner-instant.js.
+        item.guess = instant ? instant.label(quick) : "Quick guess: " + quickName(quick) + " · checking…";
         this.render();
       }).catch(() => { /* The full reading carries on without it. */ });
     }
@@ -2054,7 +2055,8 @@ window.DropRateScanner = (() => {
     settleQuickMatch(item, top) {
       const quick = item.quick;
       if (!quick) return;
-      if (top?.catalogue_id && top.catalogue_id === quick.catalogue_id) {
+      const instant = window.DropRateScanInstant;
+      if (instant ? instant.same(quick, top) : (top?.catalogue_id && top.catalogue_id === quick.catalogue_id)) {
         item.quickOutcome = "confirmed";
         return;
       }
@@ -2233,6 +2235,8 @@ window.DropRateScanner = (() => {
       const captureLabel = node("span", "dr-scan-capture-label", "Scan photo");
       captureLabel.hidden = !captured;
       wrap.append(node("span", "dr-scan-image-placeholder", captured ? "Photo cleared" : "Loading reference image…"), image, captureLabel);
+      if (!captured && item.status === "processing" && item.quick && window.DropRateScanInstant?.showPicture(
+        image, captureLabel, item.quick, () => this.active() ? scanPreview(item) : null)) return wrap;
       if (captured || item.status === "processing") {
         const photo = this.active() ? scanPreview(item) : null;
         if (photo) {
@@ -2356,7 +2360,8 @@ window.DropRateScanner = (() => {
       if (!this.items.length) strip.append(node("p", "dr-scan-strip-empty", "Your scans will appear here"));
       if (this.waiting) this.renderWaiting();
       for (const item of [...this.items].reverse()) {
-        const tile = button("", () => this.openDetails(item), "dr-scan-tile " + item.status);
+        const tile = button("", () => this.openDetails(item), "dr-scan-tile " + item.status
+          + (item.status === "processing" && item.quick ? " provisional" : ""));
         tile.disabled = !this.editable(item);
         tile.setAttribute("aria-label", (item.status === "queued" ? "Photo queued" : item.status === "processing" ? "Recognising item" : "Review " + name(item)));
         tile.append(this.thumb(item));

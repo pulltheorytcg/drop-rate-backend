@@ -291,6 +291,12 @@ class Settings:
     recognition_db_connections_per_scan: int = 2
     recognition_reference_downloads_per_scan: int = 24
     recognition_quick_match_enabled: bool = True
+    # Package 24-D: the instant guess searches the whole stored picture index.
+    # The thresholds are today's values (0.94 similarity, 0.10 margin).
+    recognition_quick_match_min_similarity_bps: int = 9400
+    recognition_quick_match_min_margin_bps: int = 1000
+    recognition_quick_index_enabled: bool = True
+    recognition_quick_index_max_rows: int = 100_000
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -601,6 +607,27 @@ class Settings:
             ),
             recognition_quick_match_enabled=_boolean(
                 "TCG_RECOGNITION_QUICK_MATCH_ENABLED", True
+            ),
+            recognition_quick_match_min_similarity_bps=_bounded_int(
+                "TCG_RECOGNITION_QUICK_MATCH_MIN_SIMILARITY_BPS",
+                9400,
+                minimum=9000,
+                maximum=10000,
+            ),
+            recognition_quick_match_min_margin_bps=_bounded_int(
+                "TCG_RECOGNITION_QUICK_MATCH_MIN_MARGIN_BPS",
+                1000,
+                minimum=500,
+                maximum=5000,
+            ),
+            recognition_quick_index_enabled=_boolean(
+                "TCG_RECOGNITION_QUICK_INDEX_ENABLED", True
+            ),
+            recognition_quick_index_max_rows=_bounded_int(
+                "TCG_RECOGNITION_QUICK_INDEX_MAX_ROWS",
+                100_000,
+                minimum=1_000,
+                maximum=250_000,
             ),
         )
 
