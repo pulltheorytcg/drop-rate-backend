@@ -83,7 +83,8 @@ async def test_provider_outage_still_marks_the_run_incomplete(monkeypatch):
     await jobs.warm_prices(object(), uuid4(), 5000)
     status, report = receipts[-1][3], receipts[-1][4]
     assert status == 'INCOMPLETE' and report['reason'] == 'PROVIDER_UNAVAILABLE'
-    assert report['provider_failures'] == 40 and len(report['failed_cards']) == 40
+    # Three failed batches in a row (the third counted), plus the two set aside.
+    assert report['provider_failures'] == 120 and len(report['failed_cards']) == jobs.FAILED_CARDS_REPORTED
 
 
 @pytest.mark.asyncio
@@ -152,3 +153,83 @@ def test_cut_off_on_clock_change_days():
     # 02:30 GMT (the repeated hour, 02:30 UTC) is also before it.
     assert datetime(2026, 10, 25, 2, 30, tzinfo=utc) < jobs.daily_slot(now)
     assert not datetime(2026, 10, 25, 3, 1, tzinfo=utc) < jobs.daily_slot(now)
+
+
+def flaky_refresh(monkeypatch, failing_calls):
+    """refresh_reference_prices whose listed calls (1-based) fail for every card."""
+    calls = []
+
+    async def refresh(*args, **kwargs):
+        calls.append(list(args[3]))
+        failed = len(calls) in failing_calls
+        return [{'key': k, 'market_value_minor': None if failed else 100,
+                 'provider_refresh_failed': failed} for k in args[3]]
+
+    monkeypatch.setattr(jobs, 'refresh_reference_prices', refresh)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_brief_provider_hiccup_no_longer_stops_the_run(monkeypatch):
+    # 4 Dec 2026 03:30: one batch of 40 Japanese SV8a/SV9 cards failed after
+    # 2,160 cards had priced, and the day's other ~35,000 cards waited an hour.
+    # Now that batch is set aside, the queue carries on, and it is asked again
+    # at the end of the same run.
+    receipts = harness(monkeypatch, 400, set())
+    calls = flaky_refresh(monkeypatch, {3})
+    await jobs.warm_prices(object(), uuid4(), 1000)
+    status, report = receipts[-1][3], receipts[-1][4]
+    assert len(calls) == 11 and calls[2] == calls[10], 'the failed batch is asked again, last'
+    assert status == 'COMPLETE' and report['checked'] == 400 and report['provider_failures'] == 0
+    assert report['failed_batches_set_aside'] == 1 and 'reason' not in report
+
+
+@pytest.mark.asyncio
+async def test_a_set_aside_batch_that_fails_again_counts_as_failed_cards(monkeypatch):
+    receipts = harness(monkeypatch, 400, set())
+    flaky_refresh(monkeypatch, {3, 11})
+    await jobs.warm_prices(object(), uuid4(), 1000)
+    status, report = receipts[-1][3], receipts[-1][4]
+    # 40 of 400 is 10%: over the 1% tolerance, but not an outage.
+    assert status == 'INCOMPLETE' and report['provider_failures'] == 40 and 'reason' not in report
+
+
+@pytest.mark.asyncio
+async def test_two_failed_batches_apart_are_not_an_outage(monkeypatch):
+    receipts = harness(monkeypatch, 4000, set())
+    calls = flaky_refresh(monkeypatch, {3, 4, 6, 7})
+    await jobs.warm_prices(object(), uuid4(), 5000)
+    status, report = receipts[-1][3], receipts[-1][4]
+    assert 'reason' not in report and report['failed_batches_set_aside'] == 4
+    assert status == 'COMPLETE' and report['checked'] == 4000 and len(calls) == 104
+
+
+@pytest.mark.asyncio
+async def test_three_failed_batches_in_a_row_are_an_outage(monkeypatch):
+    receipts = harness(monkeypatch, 400, set())
+    calls = flaky_refresh(monkeypatch, {3, 4, 5})
+    await jobs.warm_prices(object(), uuid4(), 1000)
+    status, report = receipts[-1][3], receipts[-1][4]
+    assert len(calls) == 5, 'nothing more is asked after an outage'
+    assert status == 'INCOMPLETE' and report['reason'] == 'PROVIDER_UNAVAILABLE'
+    assert report['provider_failures'] == 120 and report['continues_next_tick'] is False
+
+
+@pytest.mark.asyncio
+async def test_a_full_page_says_it_continues_at_the_next_tick(monkeypatch):
+    receipts = harness(monkeypatch, 500, set())
+    await jobs.warm_prices(object(), uuid4(), 400)
+    status, report = receipts[-1][3], receipts[-1][4]
+    assert status == 'INCOMPLETE' and report['more_due_at_start'] is True
+    assert report['continues_next_tick'] is True
+    # ...and due() does continue it at once.
+    now = datetime(2026, 12, 4, 3, 20, tzinfo=timezone.utc)
+    assert jobs.due({'status': status, 'report': report, 'started_at': now}, now + timedelta(minutes=5),
+                    revision=report['importer_revision'])
+
+
+@pytest.mark.asyncio
+async def test_a_drained_queue_does_not_claim_to_continue(monkeypatch):
+    receipts = harness(monkeypatch, 300, set())
+    await jobs.warm_prices(object(), uuid4(), 400)
+    assert receipts[-1][3] == 'COMPLETE' and receipts[-1][4]['continues_next_tick'] is False
