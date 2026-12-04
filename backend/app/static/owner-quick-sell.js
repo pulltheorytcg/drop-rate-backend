@@ -5,7 +5,7 @@
 // and shows the answer in plain words.
 (function () {
   const STATE_TEXT = {
-    LIVE: {title: "On sale", tone: "success", body: "Live on Shopify. eBay picks it up automatically, usually within 15 minutes."},
+    LIVE: {title: "On sale", tone: "success", body: "Live on Shopify."},
     QUEUED: {title: "Approved · listing shortly", tone: "info", body: "It goes on sale as soon as Shopify listing runs."},
     // The server says retrying: false when nothing will list it by itself
     // (3 Dec 2026 video review: "Ready to sell" cards that never went live).
@@ -34,14 +34,14 @@
     return {state: "BLOCKED", reasons: [error?.message || "Something went wrong. Try again."]};
   }
 
-  async function postWithRetry(path, id, body) {
+  async function postWithRetry(path, id, body, method = "POST") {
     try {
-      return await apiRequest(path, {method: "POST", body: JSON.stringify(body)});
+      return await apiRequest(path, {method, body: JSON.stringify(body)});
     } catch (error) {
       if (error?.status !== 409) throw error;
       const version = await currentVersion(id);
       if (!version || version === body.version) throw error;
-      return apiRequest(path, {method: "POST", body: JSON.stringify({...body, version})});
+      return apiRequest(path, {method, body: JSON.stringify({...body, version})});
     }
   }
 
@@ -152,47 +152,295 @@
   const lastAnswers = new Map();
   const ANSWER_SHOWN_MS = 10 * 60 * 1000;
 
-  // Collection rows: a Sell or Stop button next to the price.
+  // 24-G: one Sell sheet for cards. Price (today's value filled in), where it
+  // will list, List it, and a one-line result; Change price and Stop selling
+  // live on the same sheet. This replaces the card branch of "Manage listing".
+  const pounds = minor => `£${(minor / 100).toFixed(2)}`;
+  const SELLABLE = ["DRAFT", "INSPECTION", "APPROVED"];
+
+  function onSale(item) {
+    return item?.sale_intent === "FOR_SALE" && ["APPROVED", "INSPECTION"].includes(item?.status);
+  }
+
+  function reasonText(answer) {
+    // Reasons are full sentences; drop a leading "Not on sale yet:" so the
+    // one line does not say it twice.
+    return (answer?.reasons || []).map(reason => String(reason).replace(/^Not on sale yet[:.]?\s*/i, "").trim())
+      .filter(Boolean).join(" ");
+  }
+
+  // One plain line for any answer: "On sale at £X." or
+  // "Not on sale yet: <reason>. <what to do>"
+  function oneLine(answer, priceMinor) {
+    const minor = Number.isSafeInteger(answer?.item?.store_price_minor) ? answer.item.store_price_minor : priceMinor;
+    const at = Number.isSafeInteger(minor) ? ` at ${pounds(minor)}` : "";
+    const why = reasonText(answer);
+    switch (stateKey(answer)) {
+      case "LIVE": return {tone: "success", text: `On sale${at}.`};
+      case "QUEUED": return {tone: "info", text: `Not on sale yet: Shopify is listing it now${at}. Nothing to do; check back in a few minutes.`};
+      case "NOT_LISTED": return {tone: "warning", text: `Not on sale yet: ${why || "Shopify could not list it."} Try List it again in a few minutes; if it keeps happening, tell Drop Rate.`};
+      case "CHECKING": return {tone: "warning", text: `Not on sale yet: Drop Rate checks this card first${why ? ` (${why.replace(/\.$/, "")})` : ""}. Nothing to do; it goes on sale${at} after the check.`};
+      case "SEND_TO_DROP_RATE": return {tone: "info", text: "Not on sale yet: send the card to Drop Rate. It goes on sale when it arrives."};
+      case "IN_COLLECTION": return {tone: "info", text: "Taken off sale. It stays in your collection."};
+      default: return {tone: "error", text: `Not on sale yet: ${why || "something went wrong. Try again."}`};
+    }
+  }
+
+  function renderLine(target, line) {
+    if (!target) return;
+    target.className = `owner-quick-sell-result is-${line.tone}`;
+    target.textContent = line.text;
+    target.hidden = false;
+  }
+
+  function channelRows() {
+    // The channel snapshot the hub already holds for this account, else one
+    // small read. Only yes/no facts come back, never a credential.
+    const kept = typeof state !== "undefined" && Array.isArray(state?.ownerChannelSummaries)
+      && state.ownerChannelSummaries.length ? state.ownerChannelSummaries : null;
+    if (kept) return Promise.resolve(kept);
+    return apiRequest("/api/v1/owner/channels?limit=1&offset=0")
+      .then(data => Array.isArray(data?.channels) ? data.channels : [])
+      .catch(() => []);
+  }
+
+  // Shopify always; eBay always named, "not available yet" while publishing
+  // is off; Whatnot only when Drop Rate's account is connected and publishing.
+  function whereLines(channels) {
+    const find = code => channels.find(row => row.code === code) || {};
+    const ebay = find("EBAY"), whatnot = find("WHATNOT");
+    const rows = [["Shopify", "Lists now"]];
+    rows.push(["eBay", ebay.connected && ebay.sync_enabled ? "Picks it up from Shopify" : "Not available yet"]);
+    if (whatnot.connected && whatnot.sync_enabled) rows.push(["Whatnot", "Lists now"]);
+    return rows;
+  }
+
+  function conditionText(item) {
+    if (item?.grading_company || item?.grade) return [item.grading_company, item.grade].filter(Boolean).join(" ");
+    return item?.condition || "Near Mint";
+  }
+
+  let openSheetNode = null;
+  function closeSheet() {
+    if (!openSheetNode) return;
+    const node = openSheetNode;
+    openSheetNode = null;
+    if (typeof node.close === "function" && node.open) node.close();
+    node.remove();
+  }
+
+  function openSheet(item, {onChange} = {}) {
+    closeSheet();
+    let current = {...item};
+    let confirmPrice = null;
+    const sheet = document.createElement("dialog");
+    sheet.className = "owner-sell-sheet";
+    sheet.setAttribute("aria-labelledby", "owner-sell-sheet-title");
+    const head = document.createElement("header");
+    const title = document.createElement("h2");
+    title.id = "owner-sell-sheet-title";
+    title.textContent = `Sell ${item.name || "this card"}`;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "owner-sell-sheet-close";
+    close.setAttribute("aria-label", "Close");
+    close.textContent = "×";
+    close.addEventListener("click", closeSheet);
+    head.append(title, close);
+
+    const status = document.createElement("p");
+    status.className = "owner-sell-sheet-status";
+    const priceLabel = document.createElement("label");
+    priceLabel.className = "owner-sell-sheet-price";
+    priceLabel.textContent = "Price (£)";
+    const price = document.createElement("input");
+    price.type = "text";
+    price.inputMode = "decimal";
+    price.autocomplete = "off";
+    price.setAttribute("data-sell-price", "");
+    priceLabel.append(price);
+    const value = document.createElement("p");
+    value.className = "owner-sell-sheet-value";
+    const confirm = document.createElement("p");
+    confirm.className = "owner-sell-sheet-confirm";
+    confirm.hidden = true;
+    const condition = document.createElement("p");
+    condition.className = "owner-sell-sheet-condition";
+    const where = document.createElement("ul");
+    where.className = "owner-sell-sheet-where";
+    where.setAttribute("aria-label", "Where it will list");
+    let location = null;
+    if (isFounder()) {
+      const wrap = document.createElement("label");
+      wrap.textContent = "Stored at";
+      location = document.createElement("select");
+      location.setAttribute("data-sell-location", "");
+      wrap.append(location);
+      loadLocations(location);
+      sheet._locationWrap = wrap;
+    }
+    const actions = document.createElement("div");
+    actions.className = "owner-sell-sheet-actions";
+    const result = document.createElement("p");
+    result.className = "owner-quick-sell-result";
+    result.setAttribute("role", "status");
+    result.hidden = true;
+
+    const action = (label, handler, extra = "") => {
+      const control = document.createElement("button");
+      control.type = "button";
+      control.className = `owner-quick-sell-button ${extra}`.trim();
+      control.textContent = label;
+      control.addEventListener("click", handler);
+      return control;
+    };
+
+    function chosenPrice() {
+      const minor = poundsToMinor(price.value);
+      if (!minor || minor < 100) {
+        renderLine(result, {tone: "error", text: "Not on sale yet: enter a price of at least £1."});
+        price.focus();
+        return null;
+      }
+      return minor;
+    }
+
+    // #1232 kept: a price far (25%+) from today's value needs a second tap.
+    function needsConfirm(minor) {
+      const today = todaysValue(current);
+      if (!today || Math.abs(minor - today) / today <= PRICE_DRIFT || confirmPrice === minor) return false;
+      confirmPrice = minor;
+      confirm.textContent = `${pounds(minor)} is far from today's value of about ${pounds(today)}. Tap again to use ${pounds(minor)}, or change the price.`;
+      confirm.hidden = false;
+      return true;
+    }
+
+    async function busy(work) {
+      actions.querySelectorAll("button").forEach(control => { control.disabled = true; });
+      try { return await work(); } finally {
+        actions.querySelectorAll("button").forEach(control => { control.disabled = false; });
+      }
+    }
+
+    function settle(answer, minor) {
+      const line = oneLine(answer, minor);
+      renderLine(result, line);
+      lastAnswers.set(current.id, {answer, line, at: Date.now()});
+      const next = answer?.item || {};
+      current = {...current, ...next,
+        sale_intent: answer?.state === "IN_COLLECTION" ? "PERSONAL_COLLECTION"
+          : ["LIVE", "QUEUED", "CHECKING", "SEND_TO_DROP_RATE"].includes(answer?.state) ? "FOR_SALE" : (next.sale_intent || current.sale_intent),
+        status: next.status || (["LIVE", "QUEUED"].includes(answer?.state) ? "APPROVED" : current.status)};
+      confirmPrice = null;
+      confirm.hidden = true;
+      draw();
+      document.dispatchEvent(new CustomEvent("owner-inventory-changed"));
+      onChange?.(current, answer);
+    }
+
+    const listIt = () => busy(async () => {
+      const minor = chosenPrice();
+      if (!minor || needsConfirm(minor)) return;
+      const choices = {store_price_minor: minor, condition: current.grading_company ? null : (current.condition || null)};
+      if (location?.value) choices.storage_location_id = location.value;
+      settle(await sell(current, choices), minor);
+    });
+
+    const changePrice = () => busy(async () => {
+      const minor = chosenPrice();
+      if (!minor || minor === current.store_price_minor || needsConfirm(minor)) {
+        if (minor === current.store_price_minor) renderLine(result, {tone: "info", text: `On sale at ${pounds(minor)}. The price is unchanged.`});
+        return;
+      }
+      let answer;
+      try {
+        const saved = await postWithRetry(`/api/v1/owner/inventory/${encodeURIComponent(current.id)}/selling-price`, current.id,
+          {version: current.version, store_price_minor: minor}, "PATCH");
+        answer = {state: "LIVE", item: saved?.item || {store_price_minor: minor}};
+      } catch (error) {
+        const why = typeof error?.detail === "string" ? error.detail : error?.message;
+        renderLine(result, {tone: "error", text: `Price not changed: ${why || "something went wrong. Try again."}`});
+        return;
+      }
+      settle(answer, minor);
+    });
+
+    const stopSelling = () => busy(async () => {
+      const answer = await stop(current);
+      if (answer?.state !== "IN_COLLECTION") {
+        renderLine(result, {tone: "error", text: `Still on sale: ${reasonText(answer) || "it could not be taken off sale. Try again."}`});
+        return;
+      }
+      settle(answer, null);
+    });
+
+    function draw() {
+      const selling = onSale(current);
+      const today = todaysValue(current);
+      status.textContent = selling
+        ? (Number.isSafeInteger(current.store_price_minor) ? `On sale at ${pounds(current.store_price_minor)}.` : "On sale.")
+        : "In your collection, not on sale.";
+      if (document.activeElement !== price) {
+        const start = selling ? current.store_price_minor : priceFromValues(current);
+        price.value = Number.isSafeInteger(start) ? (start / 100).toFixed(2) : "";
+      }
+      value.textContent = today ? `Today's value: about ${pounds(today)}.`
+        : "There is no guide value for this card yet. Enter your price.";
+      condition.textContent = `Condition: ${conditionText(current)}`;
+      actions.replaceChildren(...(selling
+        ? [action("Change price", changePrice, "is-primary"), action("Stop selling", stopSelling, "is-stop")]
+        : [action("List it", listIt, "is-primary")]));
+    }
+
+    price.addEventListener("input", () => { confirm.hidden = true; confirmPrice = null; });
+    draw();
+    sheet.append(head, status, priceLabel, value, confirm, condition,
+      ...(sheet._locationWrap ? [sheet._locationWrap] : []), where, actions, result);
+    const written = [["Shopify", "Lists now"], ["eBay", "Not available yet"]];
+    const fill = rows => where.replaceChildren(...rows.map(([name, note]) => {
+      const row = document.createElement("li");
+      row.dataset.channel = name;
+      const label = document.createElement("strong");
+      label.textContent = name;
+      const small = document.createElement("span");
+      small.textContent = note;
+      row.append(label, " ", small);
+      return row;
+    }));
+    fill(written);
+    channelRows().then(rows => { if (openSheetNode === sheet) fill(whereLines(rows)); });
+    sheet.addEventListener("cancel", event => { event.preventDefault(); closeSheet(); });
+    sheet.addEventListener("click", event => { if (event.target === sheet) closeSheet(); });
+    document.body.append(sheet);
+    openSheetNode = sheet;
+    if (typeof sheet.showModal === "function") {
+      try { sheet.showModal(); } catch (_) { sheet.setAttribute("open", ""); }
+    } else {
+      sheet.setAttribute("open", "");
+    }
+    return sheet;
+  }
+
+  // Collection tiles: one button. "Sell" when the card is not on sale, "On sale"
+  // when it is; both open the same sheet.
   function rowButton(item) {
     // Grouped rows stand for several physical copies; one button would act on
     // only one of them, so grouped rows keep using the item details instead.
     if ((item.grouped_quantity || 1) !== 1) return null;
-    const forSale = item.sale_intent === "FOR_SALE" && ["APPROVED", "INSPECTION"].includes(item.status);
-    const sellable = ["DRAFT", "INSPECTION", "APPROVED"].includes(item.status);
-    if (!sellable && !forSale) return null;
+    const forSale = onSale(item);
+    if (!SELLABLE.includes(item.status) && !forSale) return null;
     const button = document.createElement("button");
     button.type = "button";
     button.className = forSale ? "owner-quick-sell-button is-stop" : "owner-quick-sell-button";
-    button.textContent = forSale ? "Stop" : "Sell";
+    button.textContent = forSale ? "On sale" : "Sell";
     const result = document.createElement("div");
     result.className = "owner-quick-sell-result";
     result.hidden = true;
     const kept = lastAnswers.get(item.id);
-    if (kept && Date.now() - kept.at < ANSWER_SHOWN_MS) render(result, kept.answer);
-    button.addEventListener("click", async event => {
+    if (kept && Date.now() - kept.at < ANSWER_SHOWN_MS) renderLine(result, kept.line || oneLine(kept.answer));
+    button.addEventListener("click", event => {
       event.stopPropagation();
-      button.disabled = true;
-      let answer;
-      if (forSale) {
-        answer = await stop(item);
-      } else {
-        let price = priceFromValues(item);
-        if (!price) {
-          price = poundsToMinor(window.prompt(`Price for ${item.name || "this card"} in £`, ""));
-          if (!price) { button.disabled = false; return; }
-        } else if (stalePrice(item, price)) {
-          const pounds = minor => (minor / 100).toFixed(2);
-          price = poundsToMinor(window.prompt(
-            `${item.name || "This card"}: your saved price is £${pounds(price)}, but today's value is about £${pounds(todaysValue(item))}. `
-            + "Sell it for how much (£)?", pounds(price)));
-          if (!price) { button.disabled = false; return; }
-        }
-        answer = await sell(item, {store_price_minor: price, condition: item.condition || null});
-      }
-      render(result, answer);
-      lastAnswers.set(item.id, {answer, at: Date.now()});
-      button.disabled = false;
-      document.dispatchEvent(new CustomEvent("owner-inventory-changed"));
+      openSheet(item, {onChange: (_, answer) => renderLine(result, oneLine(answer))});
     });
     const wrap = document.createElement("div");
     wrap.className = "owner-quick-sell-row";
@@ -274,5 +522,5 @@
     }
   }
 
-  window.DropRateQuickSell = {sell, stop, render, rowButton, loadLocations, priceFromValues, poundsToMinor, isFounder, refreshChecks, stalePrice};
+  window.DropRateQuickSell = {sell, stop, render, rowButton, openSheet, closeSheet, oneLine, loadLocations, priceFromValues, poundsToMinor, isFounder, refreshChecks, stalePrice};
 })();
