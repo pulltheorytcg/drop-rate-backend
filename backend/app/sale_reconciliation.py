@@ -25,6 +25,10 @@ source SHOPIFY): postage as any Shopify sale; the fee is never taken from the
 Shopify fee import (Whatnot's fee is not in Shopify's transactions) but recorded
 by a founder (``whatnot_shopify_channel.record_fee``).
 
+Shopify orders from an unknown app or a test app (``whatnot_shopify_channel``,
+"Unknown and test origins"): the fee import skips them while their founder
+hold is open, and opens the hold itself if the order webhook could not.
+
 Whatnot sales through Whatnot's API: handled as eBay sales are. Postage is confirmed as nil here (the
 buyer pays Whatnot for postage and nothing is deducted from the seller); the
 fee is confirmed by ``whatnot_fees.py`` from Whatnot's financial report, never
@@ -44,6 +48,7 @@ from fastapi import HTTPException
 from .access_control import require_platform_admin
 from .db import user_connection
 from .finance import _reconcile_shopify_fees_once
+from .whatnot_shopify_channel import origin_hold_state
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +56,9 @@ POSTAGE_SOURCE = "DROP_RATE_PAYS_POSTAGE"
 
 UNCONFIRMED_SQL = """
 select oi.id as order_item_id, oi.order_id, oi.owner_id, o.source, (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) as sales_channel,
+       o.source_reference, o.order_number,
+       (select to_jsonb(sc)->>'origin_source_name' from tcg.orders sc where sc.id=o.id) as origin_source_name,
+       (select to_jsonb(sc)->>'origin_app_id' from tcg.orders sc where sc.id=o.id) as origin_app_id,
        rec.fees_reconciled_at is not null as fees_done,
        rec.shipping_cost_reconciled_at is not null as postage_done
 from tcg.order_items oi
@@ -93,7 +101,7 @@ async def reconcile_sales(pool: Any, actor_user_id: UUID, request_id: str | None
         await require_platform_admin(connection)
         items = await connection.fetch(UNCONFIRMED_SQL, limit)
     counts = {"checked": len(items), "postage_confirmed": 0, "fees_confirmed": 0, "fees_waiting": 0,
-              "fees_blocked": 0}
+              "fees_blocked": 0, "fees_held": 0}
     for item in items:
         if not item["postage_done"]:
             async with user_connection(pool, actor_user_id, request_id) as connection:
@@ -102,6 +110,17 @@ async def reconcile_sales(pool: Any, actor_user_id: UUID, request_id: str | None
         # A Whatnot sale through Shopify has no Whatnot fee in Shopify's transactions: a founder
         # records it (whatnot_shopify_channel.record_fee) and release waits until then.
         if item["fees_done"] or item["source"] != "SHOPIFY" or item["sales_channel"] is not None:
+            continue
+        # An order from an unknown or test app is held until a founder checks it; importing its
+        # fees would start the 7-day release.
+        async with user_connection(pool, actor_user_id, request_id) as connection:
+            await require_platform_admin(connection)
+            state = await origin_hold_state(
+                connection, order_id=item["order_id"], order_reference=str(item["source_reference"]),
+                order_number=item["order_number"], source_name=item["origin_source_name"],
+                app_id=item["origin_app_id"])
+        if state == "HELD":
+            counts["fees_held"] += 1
             continue
         try:
             result = await _reconcile_shopify_fees_once(
