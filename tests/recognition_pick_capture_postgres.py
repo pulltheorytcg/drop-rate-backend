@@ -640,7 +640,9 @@ async def main() -> None:  # noqa: PLR0915 - one scenario, read top to bottom
                from (select (provider_evidence->'timings_ms'->>'vision')::numeric as v from tcg.recognition_runs
                      where owner_id=$1) t where v is not null""", founder)
         assert (float(database_says["p50"]), float(database_says["p90"])) == (700.0, 860.0)
-        assert total["photo_checks"] == {"scans_with_a_record": 2, "scans_with_a_refusal": 1, "used_anyway": 1,
+        # Stage one (4 Dec) added capture_path and collector_number_px; these scans carry neither.
+        assert {k: v for k, v in total["photo_checks"].items()
+                if k not in ("capture_path", "collector_number_px")} == {"scans_with_a_record": 2, "scans_with_a_refusal": 1, "used_anyway": 1,
                                          "refusals_by_reason": {"BLURRY": 2, "GLARE": 1, "TOO_DARK": 0,
                                                                 "TOO_BRIGHT": 0, "TOO_ANGLED": 0}}
         # Only the scans this account may see: the sellers' scans above are not in it.
