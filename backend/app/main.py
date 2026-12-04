@@ -236,7 +236,6 @@ def _database_error_response(exc: asyncpg.PostgresError, request_id: str) -> JSO
 
 
 def create_app() -> FastAPI:
-    register_static_types()  # /assets types never depend on the host's MIME database
     settings = get_settings()
     try:
         mirror_config = ObjectStorageConfig.from_env()
@@ -606,6 +605,7 @@ def create_app() -> FastAPI:
             return JSONResponse(status_code=503, content={"status": "not_ready", "database": "unavailable"})
         return {"status": "ready", "database": "connected"}
 
+    register_static_types()  # /assets types never depend on the host's MIME database
     app.mount("/assets", VersionedStaticFiles(directory=STATIC_DIR), name="assets")
     app.include_router(router)
     app.include_router(seller_hub_launch_router)
