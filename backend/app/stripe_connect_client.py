@@ -8,6 +8,8 @@ import httpx
 STRIPE_API_BASE = "https://api.stripe.com/v1"
 STRIPE_API_V2_BASE = "https://api.stripe.com/v2/core"
 STRIPE_API_V2_VERSION = "2026-07-29.dahlia"
+# Stripe test payment method whose charge lands in the available balance at once.
+SANDBOX_AVAILABLE_BALANCE_PAYMENT_METHOD = "pm_card_bypassPending"
 
 
 class StripeApiError(RuntimeError):
@@ -263,7 +265,7 @@ class StripeConnectClient:
     async def retrieve_balance(self) -> dict[str, Any]:
         return await self._request("GET", "/balance")
 
-    async def create_test_available_balance_charge(
+    async def create_test_available_balance_payment_intent(
         self,
         *,
         amount_minor: int,
@@ -272,8 +274,10 @@ class StripeConnectClient:
     ) -> dict[str, Any]:
         """Create sandbox-only platform funding for transfer verification.
 
-        Stripe's tok_bypassPending test token makes the simulated charge available
-        immediately. This method is intentionally unusable with a live secret key.
+        Uses a confirmed card PaymentIntent with Stripe's published test payment
+        method ``pm_card_bypassPending``, which adds the funds straight to the
+        available balance. The retired Charges API / card tokens are not used.
+        Card only, no redirects. Intentionally unusable with a live secret key.
         """
 
         if self.key_livemode:
@@ -288,32 +292,41 @@ class StripeConnectClient:
 
         return await self._request(
             "POST",
-            "/charges",
+            "/payment_intents",
             data={
                 "amount": amount_minor,
                 "currency": currency_code,
-                "source": "tok_bypassPending",
+                "payment_method": SANDBOX_AVAILABLE_BALANCE_PAYMENT_METHOD,
+                "payment_method_types[0]": "card",
+                "confirm": True,
                 "description": "Drop Rate Stripe Connect sandbox transfer funding",
                 "metadata[drop_rate_purpose]": "connect_transfer_sandbox",
             },
             idempotency_key=idempotency_key.strip(),
         )
 
-    async def refund_charge(
+    async def refund_test_payment_intent(
         self,
         *,
-        charge_id: str,
+        payment_intent_id: str,
         idempotency_key: str,
     ) -> dict[str, Any]:
-        charge_id = charge_id.strip()
-        if not charge_id.startswith("ch_"):
-            raise ValueError("Invalid Stripe charge ID")
+        """Refund sandbox funding in full through the PaymentIntent that took it."""
+
+        if self.key_livemode:
+            raise RuntimeError("Sandbox funding refund refuses to run with a live Stripe key")
+        payment_intent_id = payment_intent_id.strip()
+        if not payment_intent_id.startswith("pi_"):
+            raise ValueError("Invalid Stripe PaymentIntent ID")
         if len(idempotency_key.strip()) < 16:
             raise ValueError("Stripe idempotency key is too short")
         return await self._request(
             "POST",
             "/refunds",
-            data={"charge": charge_id},
+            data={
+                "payment_intent": payment_intent_id,
+                "metadata[drop_rate_purpose]": "connect_transfer_sandbox_refund",
+            },
             idempotency_key=idempotency_key.strip(),
         )
 
