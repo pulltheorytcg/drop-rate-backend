@@ -55,7 +55,7 @@ def test_holds_stop_release_and_payouts():
     for code in channel_alerts.ORIGIN_HOLD_CODES:
         severity, title, detail, action = channel_alerts._ALERTS[code]
         assert severity == "HIGH" and "{reference}" in title and "held" in detail
-    assert "cancel the order in Shopify admin with restock" in channel_alerts._ALERTS[TEST][3].lower()
+    assert "cancel the order in shopify admin with restock" in channel_alerts._ALERTS[TEST][3].lower()
     release = (APP / "funds_release.py").read_text(encoding="utf-8")
     assert "list(ORDER_HOLD_CODES)" in release
 
