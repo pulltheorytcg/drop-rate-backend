@@ -68,6 +68,27 @@ _APP_ID = re.compile(r"^[1-9][0-9]{0,19}$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
+# Railway can deploy this code before migration 20261204170000 is applied. Until then
+# every read uses SALES_CHANNEL_OF_O (null when the column does not exist yet), new
+# orders are written exactly as before, and the founder routes answer 503.
+SALES_CHANNEL_OF_O = "(select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id)"
+_ready = False
+
+
+async def channel_ready(connection: Any) -> bool:
+    """True once the migration is applied (remembered; asked again until then)."""
+
+    global _ready
+    if not _ready:
+        _ready = await connection.fetchval("select to_regclass('tcg.sales_channel_identifiers') is not null") is True
+    return _ready
+
+
+async def _require_ready(connection: Any) -> None:
+    if not await channel_ready(connection):
+        raise HTTPException(status_code=503, detail="Whatnot sales tracking is not set up in the database yet")
+
+
 def fee_key(order_item_id: UUID | str) -> str:
     return f"whatnot-shopify-fee:{order_item_id}"
 
@@ -215,7 +236,8 @@ async def reverse_fees_after_refund(connection: Any, order_id: UUID) -> list[dic
     (one read) for an ordinary Shopify order.
     """
 
-    if await connection.fetchval("select sales_channel from tcg.orders where id=$1", order_id) != WHATNOT:
+    if await connection.fetchval(f"select {SALES_CHANNEL_OF_O} from tcg.orders o where o.id=$1",
+                                 order_id) != WHATNOT:
         return []
     out = []
     items = await connection.fetch("select id from tcg.order_items where order_id=$1 order by id", order_id)
@@ -339,6 +361,7 @@ class FeeRequest(BaseModel):
 async def list_identifiers(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         await require_business_founder(connection)
+        await _require_ready(connection)
         rows = await connection.fetch(
             "select field,value,channel,note,created_at from tcg.sales_channel_identifiers order by created_at")
     return jsonable_encoder({"identifiers": [dict(r) for r in rows]})
@@ -349,6 +372,7 @@ async def post_identifier(payload: IdentifierRequest, request: Request,
                           user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         await require_business_founder(connection)
+        await _require_ready(connection)
         # user_connection is one transaction: a refusal writes nothing.
         return jsonable_encoder(await add_identifier(
             connection, field=payload.field, value=payload.value, note=payload.note))
@@ -361,6 +385,7 @@ async def recent_origins(request: Request, user: Annotated[AuthenticatedUser, De
 
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         await require_business_founder(connection)
+        await _require_ready(connection)
         rows = await connection.fetch(
             """select id as order_id, order_number, placed_at, status, origin_source_name, origin_app_id,
                       coalesce(sales_channel, source) as channel
@@ -373,6 +398,7 @@ async def post_fee(order_item_id: UUID, payload: FeeRequest, request: Request,
                    user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         await require_business_founder(connection)
+        await _require_ready(connection)
         return jsonable_encoder(await record_fee(
             connection, order_item_id=order_item_id, fee_minor=payload.fee_minor,
             source_note=payload.source_note))

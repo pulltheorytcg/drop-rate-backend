@@ -159,7 +159,7 @@ RELEASED_SQL = """exists(select 1 from tcg.financial_ledger_entries le
 
 ADMIN_ORDERS_SQL = f"""
 select oi.id as order_item_id, oi.owner_id, w.display_name as seller_name, w.owner_type,
-       o.order_number, o.status as order_status, o.placed_at, oi.net_sale_minor, o.source, o.sales_channel,
+       o.order_number, o.status as order_status, o.placed_at, oi.net_sale_minor, o.source, (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) as sales_channel,
        i.inventory_code, p.name as card_name, p.set_name, p.card_number,
        coalesce(i.source_record->'quick_sell'->>'who_posts','SELF') as who_posts,
        f.posted_at, f.carrier, f.tracking_number, f.tracking_url, f.delivered_at, f.delivered_source,

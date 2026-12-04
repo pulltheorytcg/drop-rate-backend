@@ -513,7 +513,7 @@ async def finance_sales(
             select
                 oi.id, oi.order_id, oi.inventory_id, i.inventory_code,
                 p.game, p.name, p.set_name, p.card_number, p.variant,
-                o.source, o.sales_channel, o.source_reference, o.order_number, o.status as order_status,
+                o.source, (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) as sales_channel, o.source_reference, o.order_number, o.status as order_status,
                 oi.sale_price_minor, oi.discount_minor, oi.net_sale_minor,
                 oi.commission_bps_snapshot, oi.commission_minor as commission_snapshot_minor,
                 oi.cost_basis_minor, oi.sold_at,
@@ -608,7 +608,7 @@ async def finance_sales_analytics(
                 oi.order_id,
                 oi.cost_basis_minor,
                 oi.sold_at,
-                o.source, o.sales_channel,
+                o.source, (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) as sales_channel,
                 exists(
                   select 1
                   from tcg.refund_events re
@@ -985,7 +985,7 @@ async def finance_settlements(
             )
             select
               o.id as order_id,
-              o.source, o.sales_channel,
+              o.source, (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) as sales_channel,
               o.source_reference,
               o.order_number,
               o.status as order_status,
@@ -1091,7 +1091,7 @@ async def _shopify_fee_reconciliation_context(
 ) -> tuple[asyncpg.Record, asyncpg.Record]:
     order = await connection.fetchrow(
         """
-        select o.id,o.source,o.source_reference,o.order_number,o.status,o.sales_channel
+        select o.id,o.source,o.source_reference,o.order_number,o.status,(select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) as sales_channel
         from tcg.orders o
         where o.id=$1
           and exists (
@@ -1228,7 +1228,7 @@ async def _apply_shopify_fee_reconciliation(
     )
     current = await connection.fetchrow(
         """
-        select oi.id, o.sales_channel
+        select oi.id, (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) as sales_channel
         from tcg.order_items oi
         join tcg.orders o on o.id=oi.order_id
         where oi.id=$1
@@ -1428,7 +1428,7 @@ async def reconcile_pending_shopify_fees(
             left join tcg.order_item_reconciliations rec
               on rec.order_item_id=oi.id
             where o.source='SHOPIFY'
-              and o.sales_channel is null
+              and (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) is null
               and rec.fees_reconciled_at is null
             order by o.placed_at,o.id
             limit $2
@@ -1498,7 +1498,7 @@ async def reconcile_ebay_fees(
         rows = await connection.fetch(
             """
             select
-              o.source,o.sales_channel,o.order_number,o.status as order_status,
+              o.source,(select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) as sales_channel,o.order_number,o.status as order_status,
               oi.id as order_item_id,oi.net_sale_minor,
               rec.fees_reconciled_at,rec.fees_source
             from tcg.orders o
@@ -1624,7 +1624,7 @@ async def reconcile_shopify_postage(
         rows = await connection.fetch(
             """
             select
-              o.source,o.sales_channel,o.order_number,
+              o.source,(select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) as sales_channel,o.order_number,
               oi.id as order_item_id,oi.net_sale_minor,
               p.product_type,i.grading_company,i.grade,
               rec.shipping_cost_reconciled_at,

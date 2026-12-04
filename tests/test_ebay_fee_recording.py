@@ -270,7 +270,7 @@ def test_ebay_postage_follows_the_shopify_owner_rule_without_touching_shopify():
 
     sql = " ".join(rec.UNCONFIRMED_SQL.split())
     assert "o.source in ('SHOPIFY','EBAY','WHATNOT')" in sql and "w.owner_type='CONSIGNOR'" in sql
-    assert "(o.source='SHOPIFY' and o.sales_channel is null and rec.fees_reconciled_at is null)" in sql
+    assert ("(o.source='SHOPIFY' and (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) is null and rec.fees_reconciled_at is null)") in sql
     source = (APP / "sale_reconciliation.py").read_text(encoding="utf-8")
     assert 'if item["fees_done"] or item["source"] != "SHOPIFY" or item["sales_channel"] is not None:' in source
     release = (APP / "funds_release.py").read_text(encoding="utf-8")

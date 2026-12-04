@@ -226,7 +226,7 @@ async def owner_sales(
               p.set_name,
               p.card_number,
               p.variant,
-              o.source, o.sales_channel,
+              o.source, (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) as sales_channel,
               o.order_number,
               o.status as order_status,
               oi.sale_price_minor,
@@ -409,7 +409,7 @@ async def owner_settlements(
             )
             select
               o.order_number,
-              o.source, o.sales_channel,
+              o.source, (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) as sales_channel,
               o.status as order_status,
               o.currency,
               o.placed_at,

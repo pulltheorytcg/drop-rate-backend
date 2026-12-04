@@ -32,7 +32,11 @@ from .ownership import current_owner as _owner
 from .settings import get_settings
 from .seller_inventory_policy import seller_held_consignment
 from .shopify_net_postage_policy import classify_shopify_shipping
-from .whatnot_shopify_channel import channel_for_order, reverse_fees_after_refund as reverse_whatnot_fees_after_refund
+from .whatnot_shopify_channel import (
+    channel_for_order,
+    channel_ready,
+    reverse_fees_after_refund as reverse_whatnot_fees_after_refund,
+)
 from .shopify_completeness import (
     build_shopify_product_plan,
     media_completeness,
@@ -3762,18 +3766,28 @@ async def _process_paid_order(
     order_id = uuid4()
     placed_at = _parse_time(payload.get("processed_at") or payload.get("created_at"))
     order_number = str(payload.get("name") or payload.get("order_number") or "").strip() or None
-    # Where the buyer bought: WHATNOT only when the order's exact Shopify identifiers are in
-    # tcg.sales_channel_identifiers (whatnot_shopify_channel.py); otherwise null, an ordinary order.
-    sales_channel, origin = await channel_for_order(connection, payload, order_reference)
-    await connection.execute(
-        """
-        insert into tcg.orders(id,source,source_reference,order_number,currency,status,placed_at,
-                               sales_channel,origin_source_name,origin_app_id)
-        values($1,'SHOPIFY',$2,$3,'GBP','PAID',$4,$5,$6,$7)
-        """,
-        order_id, order_reference, order_number, placed_at,
-        sales_channel, origin["source_name"], origin["app_id"],
-    )
+    if await channel_ready(connection):
+        # Where the buyer bought: WHATNOT only when the order's exact Shopify identifiers are in
+        # tcg.sales_channel_identifiers (whatnot_shopify_channel.py); otherwise null, an ordinary order.
+        sales_channel, origin = await channel_for_order(connection, payload, order_reference)
+        await connection.execute(
+            """
+            insert into tcg.orders(id,source,source_reference,order_number,currency,status,placed_at,
+                                   sales_channel,origin_source_name,origin_app_id)
+            values($1,'SHOPIFY',$2,$3,'GBP','PAID',$4,$5,$6,$7)
+            """,
+            order_id, order_reference, order_number, placed_at,
+            sales_channel, origin["source_name"], origin["app_id"],
+        )
+    else:
+        # Migration 20261204170000 not applied yet: recorded exactly as before.
+        await connection.execute(
+            """
+            insert into tcg.orders(id,source,source_reference,order_number,currency,status,placed_at)
+            values($1,'SHOPIFY',$2,$3,'GBP','PAID',$4)
+            """,
+            order_id, order_reference, order_number, placed_at,
+        )
 
     discount_offsets: dict[str, list[int]] = {}
     for spec in line_specs:

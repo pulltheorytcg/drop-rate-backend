@@ -157,7 +157,7 @@ def test_fee_hold_and_shopify_fee_import_rules():
     from app import sale_reconciliation as rec
 
     sql = " ".join(rec.UNCONFIRMED_SQL.split())
-    assert "(o.source='SHOPIFY' and o.sales_channel is null and rec.fees_reconciled_at is null)" in sql
+    assert ("(o.source='SHOPIFY' and (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) is null and rec.fees_reconciled_at is null)") in sql
     finance = (APP / "finance.py").read_text(encoding="utf-8")
     assert finance.count("record Whatnot's fee instead of importing Shopify fees") == 2
     release = (APP / "funds_release.py").read_text(encoding="utf-8")
@@ -196,3 +196,28 @@ def test_routes_are_registered_and_founder_only():
         assert path in paths, path
     source = (APP / "whatnot_shopify_channel.py").read_text(encoding="utf-8")
     assert source.count("await require_business_founder(connection)") == 4
+
+
+def test_code_runs_before_the_migration_is_applied():
+    """Railway can deploy before the migration: reads tolerate the missing column, orders are written as before."""
+
+    pipeline = (APP / "shopify_pipeline.py").read_text(encoding="utf-8")
+    assert "values($1,'SHOPIFY',$2,$3,'GBP','PAID',$4)\n" in pipeline, "the pre-migration insert is kept"
+    assert "if await channel_ready(connection):" in pipeline
+    for name in ("finance.py", "order_status.py", "owner_portal_finance.py", "sale_reconciliation.py"):
+        source = (APP / name).read_text(encoding="utf-8")
+        assert "o.sales_channel" not in source.replace("sc.id=o.id", ""), name
+        assert channel.SALES_CHANNEL_OF_O in source, name
+
+    class NotMigrated:
+        async def fetchval(self, sql, *args):
+            assert "to_regclass('tcg.sales_channel_identifiers')" in sql
+            return False
+
+    channel._ready = False
+    assert asyncio.run(channel.channel_ready(NotMigrated())) is False
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(channel._require_ready(NotMigrated()))
+    assert caught.value.status_code == 503
+    assert asyncio.run(channel.reverse_fees_after_refund(type("C", (), {
+        "fetchval": staticmethod(lambda *a: asyncio.sleep(0, result=None))})(), uuid4())) == []

@@ -50,7 +50,7 @@ log = logging.getLogger(__name__)
 POSTAGE_SOURCE = "DROP_RATE_PAYS_POSTAGE"
 
 UNCONFIRMED_SQL = """
-select oi.id as order_item_id, oi.order_id, oi.owner_id, o.source, o.sales_channel,
+select oi.id as order_item_id, oi.order_id, oi.owner_id, o.source, (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) as sales_channel,
        rec.fees_reconciled_at is not null as fees_done,
        rec.shipping_cost_reconciled_at is not null as postage_done
 from tcg.order_items oi
@@ -60,7 +60,7 @@ left join tcg.order_item_reconciliations rec on rec.order_item_id=oi.id
 where (rec.order_item_id is null or rec.shipping_cost_reconciled_at is null
        -- eBay and Whatnot fees are confirmed by ebay_fees.py / whatnot_fees.py,
        -- not here: those lines are only picked up while postage is unconfirmed.
-       or (o.source='SHOPIFY' and o.sales_channel is null and rec.fees_reconciled_at is null))
+       or (o.source='SHOPIFY' and (select to_jsonb(sc)->>'sales_channel' from tcg.orders sc where sc.id=o.id) is null and rec.fees_reconciled_at is null))
   and o.placed_at > now() - interval '120 days'
 order by o.placed_at, oi.id
 limit $1
