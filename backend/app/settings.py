@@ -305,6 +305,12 @@ class Settings:
     recognition_auto_accept_min_language_confidence_bps: int = 9500
     recognition_auto_accept_min_visual_bps: int = 9000
     recognition_auto_accept_min_visual_gap_bps: int = 800
+    # Package 24-D: the instant guess searches the whole stored picture index.
+    # The thresholds are today's values (0.94 similarity, 0.10 margin).
+    recognition_quick_match_min_similarity_bps: int = 9400
+    recognition_quick_match_min_margin_bps: int = 1000
+    recognition_quick_index_enabled: bool = True
+    recognition_quick_index_max_rows: int = 100_000
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -637,6 +643,27 @@ class Settings:
             ),
             recognition_auto_accept_min_visual_gap_bps=_bounded_int(
                 "TCG_RECOGNITION_AUTO_ACCEPT_MIN_VISUAL_GAP_BPS", 800, minimum=100, maximum=5000
+            ),
+            recognition_quick_match_min_similarity_bps=_bounded_int(
+                "TCG_RECOGNITION_QUICK_MATCH_MIN_SIMILARITY_BPS",
+                9400,
+                minimum=9000,
+                maximum=10000,
+            ),
+            recognition_quick_match_min_margin_bps=_bounded_int(
+                "TCG_RECOGNITION_QUICK_MATCH_MIN_MARGIN_BPS",
+                1000,
+                minimum=500,
+                maximum=5000,
+            ),
+            recognition_quick_index_enabled=_boolean(
+                "TCG_RECOGNITION_QUICK_INDEX_ENABLED", True
+            ),
+            recognition_quick_index_max_rows=_bounded_int(
+                "TCG_RECOGNITION_QUICK_INDEX_MAX_ROWS",
+                100_000,
+                minimum=1_000,
+                maximum=250_000,
             ),
         )
 
