@@ -604,7 +604,10 @@ async def daily_pass(pool,settings):
         try:
             # Before the capacity guard: a quiet source must be seen even while
             # bulk refreshes are deferred. Its own transaction; never raises.
-            await freshness_pass(pool,actor,datetime.now(timezone.utc))
+            try:
+                await freshness_pass(pool,actor,datetime.now(timezone.utc))
+            except Exception as exc:
+                log.error('SOURCE_FRESHNESS_FAILED %s',type(exc).__name__)
             async with user_connection(pool,actor,str(uuid4())) as connection:
                 await require_platform_admin(connection)
                 capacity = await check_database_capacity(connection)
