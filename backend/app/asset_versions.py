@@ -31,9 +31,12 @@ from urllib.parse import unquote
 
 from fastapi.responses import HTMLResponse
 from starlette.exceptions import HTTPException
-from starlette.responses import Response
-from starlette.staticfiles import StaticFiles
+from starlette.datastructures import Headers
+from starlette.responses import FileResponse, Response
+from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from starlette.types import Scope
+
+from .static_types import static_content_type
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -201,3 +204,12 @@ class VersionedStaticFiles(StaticFiles):
                     return Response(status_code=304, headers={"ETag": etag})
                 return Response(body, media_type="text/css", headers={"ETag": etag})
         return await super().get_response(path, scope)
+
+    def file_response(self, full_path, stat_result, scope: Scope, status_code: int = 200) -> Response:
+        # The type comes from the app's own table, never the host's MIME
+        # database (Railway's has no .webp or .woff2: static_types.py).
+        response = FileResponse(full_path, status_code=status_code, stat_result=stat_result,
+                                media_type=static_content_type(full_path))
+        if self.is_not_modified(response.headers, Headers(scope=scope)):
+            return NotModifiedResponse(response.headers)
+        return response

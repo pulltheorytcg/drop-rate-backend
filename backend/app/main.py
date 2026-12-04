@@ -15,6 +15,7 @@ from .api import router
 from .asset_versions import VersionedHTMLResponse as HTMLResponse  # /assets links get content fingerprints
 from .asset_versions import VersionedStaticFiles, asset_cache_control
 from .http_compression import CompressTextMiddleware
+from .static_types import register_static_types
 from .http_etag import ReadETagMiddleware
 from .db import DATABASE_WRITE_READY_SQL, DatabaseBusy, create_pool
 from .request_deadlines import REQUEST_TOO_SLOW, request_deadline_seconds
@@ -235,6 +236,7 @@ def _database_error_response(exc: asyncpg.PostgresError, request_id: str) -> JSO
 
 
 def create_app() -> FastAPI:
+    register_static_types()  # /assets types never depend on the host's MIME database
     settings = get_settings()
     try:
         mirror_config = ObjectStorageConfig.from_env()
