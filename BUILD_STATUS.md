@@ -1,3 +1,33 @@
+## 4 December 2026 — Shopify shipping weights: the September listings had none; bootstrap fixed, founder dry run and confirmed backfill (branch `fix/shopify-shipping-weight`; no migration)
+
+- **Why:** Whatnot's Shopify channel refuses products without a weight.
+- **Cause, read on the live store:**
+  - Every listing created 24–30 Sep has weight 0 lb. These came from the catalogue bootstrap (`shopify_catalogue_bootstrap`), whose `productSet` sent no measurement, and from the shared (pooled) listings later built on those products, whose pooling step deliberately leaves measurements alone.
+  - Listings from the publisher since then carry the seller's profile weight. All 39 from 29–30 Nov are 40 g, and the 10 Oct sealed listing is 15 g.
+  - The publisher's own weight write (`productVariantsBulkUpdate` with `inventoryItem.measurement.weight`) matches Shopify's documented input and works. Its read-back blocker only runs on that path.
+- **Fix:**
+  - The bootstrap sends `requiresShipping` and the weight from the seller's own active shipping profile.
+  - An item without a profile is skipped (`NO_SHIPPING_PROFILE`), never listed weightless.
+- **Founder routes:**
+  - `GET /api/v1/founder/shopify/shipping-weights/report` is a dry run: live linked variants counted by profile key and reason (`OK`, `ZERO_OR_MISSING`, `DIFFERS_FROM_PROFILE`, `NO_ACTIVE_SHIPPING_PROFILE`, `MEMBERS_DISAGREE_ON_WEIGHT`, …). It writes nothing.
+  - `POST .../apply` with `{"confirm":"SET_SHIPPING_WEIGHTS","limit":25,"after":null}` changes only the inventory item's weight and unit (`inventoryItemUpdate` measurement). It runs at most 50 per call, paced, within a 45-second budget, re-reading each item first and reading it back after. It resumes from `next_after` and logs every change.
+  - The weight comes only from the seller's own active shipping profile (the publisher's source). There is no second table, and nothing in `postage_profiles.py`.
+- **Tests:** `tests/test_shopify_weight_backfill.py`.
+## 4 December 2026 — A failed scan is no longer a dead end: a card found by search can be added (video review 4 Dec, item A; branch `fix/scan-failed-search-add`; no migration)
+
+- **Cause:** when recognition failed (26 scans in the 4 Dec test, the AI service limit), the sheet said "Search for it". Two checks then blocked the seller:
+  - the scanner refused to search because the run was not a completed recognition ("Retry the scan first so the correction has completed recognition evidence."), so Add stayed greyed out;
+  - the seller intake also refused FAILED runs.
+
+  The feedback route already accepted a search correction on a FAILED run.
+- **Fix:**
+  - On a failed scan, search works, and a card found by search can be added; the photo is kept.
+  - The answer is a search correction whose note starts `RECOGNITION_INCOMPLETE`.
+  - The intake accepts a FAILED run only with that search correction.
+  - Picture learning is skipped (`RECOGNITION_INCOMPLETE`), and a FAILED scan is never frozen into the fixed test set, so it never counts as a recognition success.
+  - A photo that never reached the server still says to retry it.
+- **Tests:** `tests/ui/scan-failed-search-add.cjs` (runs in CI); `tests/test_scan_failed_search_add_20261204.py`.
+
 ## 4 December 2026 — Scan auto-accept: rule revised from the replay evidence (stacked on #1270; no new migration; still OFF)
 
 - **Why:** as first built, the rule accepted 0 of 158 scans. Several blockers were structural rather than doubt about the photo:
