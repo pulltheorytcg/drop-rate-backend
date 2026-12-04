@@ -8,6 +8,7 @@ import logging
 from datetime import datetime
 from typing import Annotated, Any
 
+import asyncpg
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
@@ -22,6 +23,8 @@ from .ownership import current_owner as _owner
 from .settings import get_settings
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
 from .shopify_pipeline import ShopifyProcessingError, alert_failed_order, process_shopify_webhook
+from .whatnot_client import WhatnotApiError
+from .whatnot_sales import sync_whatnot_after_shopify_result
 
 
 logger = logging.getLogger(__name__)
@@ -562,6 +565,40 @@ async def shopify_webhook(
                 "received": True,
                 "processed": False,
                 "error_code": "CROSS_CHANNEL_EBAY_ERROR",
+            },
+        )
+    # The same step for Whatnot. With the Whatnot stock switch off this returns
+    # at once: no query and no call. A failure is handled exactly as for eBay.
+    try:
+        await sync_whatnot_after_shopify_result(request.app.state.db_pool, result)
+    except (WhatnotApiError, asyncpg.PostgresError) as exc:
+        logger.warning(
+            "Shopify state committed but Whatnot cross-channel sync failed",
+            extra={
+                "shopify_webhook_id": webhook_id,
+                "shopify_topic": topic,
+                "retryable": getattr(exc, "retryable", False),
+                "provider_status": getattr(exc, "status_code", None),
+            },
+        )
+        async with request.app.state.db_pool.acquire() as connection:
+            await connection.execute(
+                """
+                update tcg.shopify_webhook_events
+                set status='FAILED',processed_at=clock_timestamp(),
+                    error_code='CROSS_CHANNEL_WHATNOT_ERROR'
+                where id=$1
+                """,
+                event["id"],
+            )
+        # whatnot_sales has flagged the listing and alerted the founder (by item
+        # code); Shopify retries this webhook and the retry repeats the same step.
+        return JSONResponse(
+            status_code=502,
+            content={
+                "received": True,
+                "processed": False,
+                "error_code": "CROSS_CHANNEL_WHATNOT_ERROR",
             },
         )
     if duplicate:

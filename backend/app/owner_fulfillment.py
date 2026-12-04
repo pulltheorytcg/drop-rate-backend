@@ -156,7 +156,7 @@ async def owner_to_ship(
             join tcg.inventory_items i
               on i.id=oi.inventory_id and i.owner_id=$1
             where oi.owner_id=$1
-              and o.source in ('SHOPIFY','EBAY')
+              and o.source in ('SHOPIFY','EBAY','WHATNOT')
               and o.status in ('PAID','PARTIALLY_REFUNDED')
             """,
             owner_id,
@@ -191,7 +191,7 @@ async def owner_to_ship(
             left join tcg.order_item_fulfilments f
               on f.order_item_id=oi.id and f.owner_id=$1
             where oi.owner_id=$1
-              and o.source in ('SHOPIFY','EBAY')
+              and o.source in ('SHOPIFY','EBAY','WHATNOT')
               and o.status in ('PAID','PARTIALLY_REFUNDED')
             order by o.placed_at desc,oi.id
             limit $2 offset $3

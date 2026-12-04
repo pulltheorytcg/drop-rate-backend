@@ -169,7 +169,7 @@ select oi.id as order_item_id, oi.owner_id, w.display_name as seller_name, w.own
              where a.status='OPEN' and a.code = any($3::text[])
                and a.metadata->>'order_item_id' = oi.id::text) as problems
 from tcg.order_items oi
-join tcg.orders o on o.id=oi.order_id and o.source in ('SHOPIFY','EBAY')
+join tcg.orders o on o.id=oi.order_id and o.source in ('SHOPIFY','EBAY','WHATNOT')
 join tcg.owners w on w.id=oi.owner_id
 left join tcg.inventory_items i on i.id=oi.inventory_id
 left join tcg.catalogue_products p on p.id=i.catalogue_id

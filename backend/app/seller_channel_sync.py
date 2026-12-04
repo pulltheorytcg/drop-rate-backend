@@ -22,7 +22,7 @@ class SyncRequest(BaseModel):
 
 @router.post("/inventory/{inventory_id}/channels/{channel}/sync")
 async def sync_inventory(
-    inventory_id: UUID, channel: Literal["shopify", "ebay"], payload: SyncRequest,
+    inventory_id: UUID, channel: Literal["shopify", "ebay", "whatnot"], payload: SyncRequest,
     request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
 ):
     settings = get_settings()
@@ -61,6 +61,15 @@ async def sync_inventory(
             # Return only the seller-safe status; internal publication plans stay server-side.
             return {"inventory_id": str(inventory_id), "channel": "SHOPIFY", "status": result["status"]}
 
+    if channel == "whatnot":
+        # Refused before anything is read or sent unless both Whatnot switches
+        # and every credential are in place (whatnot_sales._publish_missing).
+        from .whatnot_sales import publish_inventory_to_whatnot
+
+        result = await publish_inventory_to_whatnot(
+            request.app.state.db_pool, inventory_id=inventory_id, expected_version=payload.version,
+            user_id=user.user_id, request_id=request.state.request_id)
+        return {"inventory_id": str(inventory_id), "channel": "WHATNOT", "status": result["status"]}
     if not settings.ebay_seller_sync_enabled or not settings.ebay_publish_enabled or not settings.ebay_shared_store_owner_id:
         raise HTTPException(409, "Seller sync to Drop Rate eBay is not enabled yet")
     result = await publish_inventory_to_ebay(inventory_id, EbayListRequest(version=payload.version), request, user)

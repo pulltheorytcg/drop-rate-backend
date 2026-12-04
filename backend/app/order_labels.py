@@ -486,7 +486,7 @@ EBAY_AWAITING_DELIVERY_SQL = """
 select f.order_item_id, f.posted_at, f.carrier_status
 from tcg.order_item_fulfilments f
 join tcg.order_items oi on oi.id=f.order_item_id
-join tcg.orders o on o.id=oi.order_id and o.source='EBAY' and o.status in ('PAID','PARTIALLY_REFUNDED')
+join tcg.orders o on o.id=oi.order_id and o.source in ('EBAY','WHATNOT') and o.status in ('PAID','PARTIALLY_REFUNDED')
 where f.delivered_at is null
 order by f.posted_at limit $1
 """
@@ -495,6 +495,8 @@ order by f.posted_at limit $1
 async def refresh_ebay_deliveries(pool: Any, actor_user_id: UUID, request_id: str, *,
                                   limit: int = 50, now: datetime | None = None) -> dict[str, int]:
     """Assume delivery for posted eBay cards 5 days after posting (same owner rule as Shopify).
+
+    Posted Whatnot cards follow the same rule: Drop Rate reads no carrier feed for them either.
 
     The app has no carrier feed for eBay labels, so there is no carrier
     "delivered" (or carrier problem) to read; a founder can still mark

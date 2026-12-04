@@ -39,6 +39,20 @@ EBAY_REFUND_NEEDS_REVIEW = "EBAY_REFUND_NEEDS_REVIEW"
 # Open alerts that hold an order's 7-day release (funds_release) and the
 # automatic payout of every owner with a card on the order (auto_payouts).
 EBAY_REFUND_HOLD_CODES = (EBAY_REFUND_NOT_RECORDED, EBAY_REFUND_NEEDS_REVIEW)
+# Whatnot channel (whatnot_sales.py, whatnot_fees.py).
+WHATNOT_ORDER_CONFLICT = "WHATNOT_ORDER_CONFLICT"
+WHATNOT_ORDER_NOT_RECORDED = "WHATNOT_ORDER_NOT_RECORDED"
+WHATNOT_SALE_SHOPIFY_NOT_UPDATED = "WHATNOT_SALE_SHOPIFY_NOT_UPDATED"
+WHATNOT_SALE_EBAY_NOT_UPDATED = "WHATNOT_SALE_EBAY_NOT_UPDATED"
+SALE_WHATNOT_NOT_UPDATED = "SALE_WHATNOT_NOT_UPDATED"
+WHATNOT_FEE_NOT_RECORDED = "WHATNOT_FEE_NOT_RECORDED"
+# Whatnot cancelled or failed an order Drop Rate had recorded as a sale. While
+# open, the order's money is not released and its sellers are not paid out
+# (the alert's metadata carries the Drop Rate order id, as the eBay holds do).
+WHATNOT_ORDER_CANCELLED = "WHATNOT_ORDER_CANCELLED_AFTER_SALE"
+WHATNOT_HOLD_CODES = (WHATNOT_ORDER_CANCELLED,)
+# Every open alert code that holds an order's release and its sellers' payouts.
+ORDER_HOLD_CODES = EBAY_REFUND_HOLD_CODES + WHATNOT_HOLD_CODES
 
 _ALERTS: dict[str, tuple[str, str, str, str]] = {
     EBAY_ORDER_CONFLICT: (
@@ -112,6 +126,57 @@ _ALERTS: dict[str, tuple[str, str, str, str]] = {
         "closed the order's money is not released and the sellers on it are not paid out.",
         "Open the order on eBay, then record the refund against the right card with the eBay refund route. "
         "This closes by itself once eBay and Drop Rate agree.",
+    ),
+    WHATNOT_ORDER_CONFLICT: (
+        "CRITICAL",
+        "Whatnot order {reference}: the card was already sold or held elsewhere",
+        "A buyer bought on Whatnot a card that Drop Rate had already sold, reserved or taken off sale on "
+        "another channel. No sale was recorded for the Whatnot order.",
+        "Open the order on Whatnot: cancel it, or send another copy if one exists.",
+    ),
+    WHATNOT_ORDER_NOT_RECORDED: (
+        "HIGH",
+        "Whatnot order {reference} could not be recorded",
+        "Drop Rate could not record this Whatnot order (it may contain a product Drop Rate does not manage, "
+        "more than one of a card, or a price that is not in pounds).",
+        "Open the order on Whatnot and check which card sold.",
+    ),
+    WHATNOT_SALE_SHOPIFY_NOT_UPDATED: (
+        "HIGH",
+        "Whatnot order {reference}: Shopify stock could not be updated",
+        "The Whatnot sale is recorded and the card is marked sold, but Shopify could not be set to zero. "
+        "The card may still show for sale on Shopify until the next automatic retry.",
+        "Check the product in Shopify admin and set its stock to zero if it is still for sale.",
+    ),
+    WHATNOT_SALE_EBAY_NOT_UPDATED: (
+        "HIGH",
+        "Whatnot order {reference}: the eBay listing could not be ended",
+        "The Whatnot sale is recorded and the card is marked sold, but its eBay listing could not be ended. "
+        "The card may still show for sale on eBay until the next automatic retry.",
+        "Check the listing on eBay and end it if it is still live.",
+    ),
+    SALE_WHATNOT_NOT_UPDATED: (
+        "HIGH",
+        "Item {reference}: the Whatnot listing could not be updated",
+        "A card was sold, held or taken off sale, but its Whatnot listing could not be set to zero "
+        "(or put back after a cancelled order). The card may still show for sale on Whatnot.",
+        "Check the product on Whatnot and set its quantity to zero if the card is no longer for sale. "
+        "Drop Rate keeps trying and closes this once it has gone through.",
+    ),
+    WHATNOT_FEE_NOT_RECORDED: (
+        "HIGH",
+        "Whatnot order {reference}: the Whatnot fee could not be recorded",
+        "Whatnot's financial report did not give a fee Drop Rate could use for this order. Until a fee is "
+        "confirmed the seller's money for it is not released.",
+        "Open the order's earnings on Whatnot and compare them with the recorded sale.",
+    ),
+    WHATNOT_ORDER_CANCELLED: (
+        "CRITICAL",
+        "Whatnot order {reference}: cancelled on Whatnot but still a sale in Drop Rate",
+        "Whatnot shows this order as cancelled or failed after Drop Rate recorded it as a sale. Nothing was "
+        "undone automatically. Until this is closed the order's money is not released and the sellers on it "
+        "are not paid out.",
+        "Check the order on Whatnot, then record the refund or cancellation in Drop Rate.",
     ),
 }
 
