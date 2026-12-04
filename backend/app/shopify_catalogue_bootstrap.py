@@ -12,7 +12,9 @@ import asyncpg
 from .db import user_connection
 from .settings import Settings
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
-from .shopify_completeness import build_shopify_product_plan, product_create_input
+from .shopify_completeness import (
+    build_shopify_product_plan, normalise_shipping_profile, product_create_input, shipping_profile_key,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -88,6 +90,7 @@ def build_catalogue_product_input(
     *,
     location_id: str,
     physical_photo_threshold_minor: int,
+    shipping_spec: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     plan = build_shopify_product_plan(
         item,
@@ -123,6 +126,15 @@ def build_catalogue_product_input(
     }
     if item.get("acquisition_cost_minor") is not None:
         inventory_item["cost"] = _money(int(item["acquisition_cost_minor"]))
+    if shipping_spec is not None:
+        # 4 Dec 2026: the listings this job made in September had no weight
+        # (0 lb), which Whatnot's Shopify channel refuses. The weight comes
+        # from the seller's own active shipping profile, as for the publisher.
+        weight = shipping_spec["weight"]
+        inventory_item["requiresShipping"] = True
+        inventory_item["measurement"] = {"weight": {"value": float(weight["value"]), "unit": str(weight["unit"])}}
+        if shipping_spec.get("shippingPackageId"):
+            inventory_item["measurement"]["shippingPackageId"] = str(shipping_spec["shippingPackageId"])
 
     payload["variants"] = [{
         "optionValues": [{"optionName": "Title", "name": "Default Title"}],
@@ -166,6 +178,23 @@ async def _product_set_with_retry(
                 raise
             await asyncio.sleep(float(2 ** (attempt - 1)))
     raise ShopifyApiError("Shopify productSet exhausted retry attempts")
+
+
+async def _shipping_profiles(
+    pool: asyncpg.Pool,
+    *,
+    actor_user_id: UUID,
+    owner_ids: list[str],
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Active shipping profiles by (owner, profile key): the publisher's source."""
+    if not owner_ids:
+        return {}
+    async with user_connection(pool, actor_user_id, f"shopify-catalogue-bootstrap-profiles:{uuid4()}") as connection:
+        rows = await connection.fetch(
+            "select * from tcg.shopify_shipping_profiles where active and owner_id=any($1::uuid[])",
+            owner_ids,
+        )
+    return {(str(row["owner_id"]), str(row["profile_key"])): dict(row) for row in rows}
 
 
 async def _candidate_rows(
@@ -464,6 +493,8 @@ async def run_shopify_catalogue_bootstrap(
         api_version=settings.shopify_api_version,
     )
     candidates = await _candidate_rows(pool, actor_user_id=actor_user_id)
+    profiles = await _shipping_profiles(pool, actor_user_id=actor_user_id,
+                                        owner_ids=sorted({str(row["owner_id"]) for row in candidates}))
     logger.info(
         "Shopify catalogue bootstrap starting with %s unlinked inventory items",
         len(candidates),
@@ -476,10 +507,20 @@ async def run_shopify_catalogue_bootstrap(
 
     for index, item in enumerate(candidates, start=1):
         handle = _handle(str(item["inventory_code"]))
+        profile_key = shipping_profile_key(item)
+        shipping_spec = normalise_shipping_profile(
+            profiles.get((str(item["owner_id"]), profile_key)), expected_key=profile_key)
+        if shipping_spec is None:
+            # Never create a listing without a shipping weight.
+            skipped += 1
+            logger.warning("Shopify catalogue bootstrap skipped %s: NO_SHIPPING_PROFILE %s",
+                           item["inventory_code"], profile_key)
+            continue
         payload = build_catalogue_product_input(
             item,
             location_id=settings.shopify_location_gid,
             physical_photo_threshold_minor=settings.media_physical_photo_threshold_minor,
+            shipping_spec=shipping_spec,
         )
         try:
             result = await _product_set_with_retry(
