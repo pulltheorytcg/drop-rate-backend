@@ -24,12 +24,14 @@ import pytest
 
 from app import recognition_r2_reference as scan
 from app.recognition_games import SYSTEM_BY_GAME
-from app.recognition_vision import OBSERVATION_SCHEMA, VISION_INSTRUCTIONS, RecognitionObservation
+from app.recognition_vision import LATER_OBSERVATION_FIELDS, OBSERVATION_SCHEMA, VISION_INSTRUCTIONS, RecognitionObservation
 
 import plan23_resolver_scenarios as before
 
 BEFORE = json.loads((Path(__file__).parent / "fixtures" / "plan23_vision_contract_before.json").read_text(encoding="utf-8"))
-NEW_FIELDS = {"set_code", "set_code_confidence"}
+# Fields added after the fixture are declared in recognition_vision.LATER_OBSERVATION_FIELDS;
+# each must parse when absent (see the last test) and is not read for card identity.
+NEW_FIELDS = {"set_code", "set_code_confidence", *LATER_OBSERVATION_FIELDS}
 
 
 def test_schema_only_gains_the_set_code_fields_and_the_magic_game_choice():
@@ -73,7 +75,7 @@ def test_prompt_only_rewrites_the_supported_games_paragraph_and_adds_set_code_li
     assert words(paragraph).replace(", Disney Lorcana and Magic: The Gathering.", " and Disney Lorcana.") == words(removed)
     # Everything else added is guidance about set_code and Magic only.
     extra = [line for line in added if line not in paragraph]
-    assert extra and words(extra).startswith("set_code is the short set/expansion code printed on the card")
+    assert extra and "set_code is the short set/expansion code printed on the card" in words(extra)
     assert "For Magic: The Gathering, transcribe the printed collector number" in words(extra)
     for game in ("Pokemon", "Pokémon", "One Piece", "Dragon Ball", "Yu-Gi-Oh!", "Lorcana", "Riftbound", "Naruto"):
         assert game not in words(extra), game

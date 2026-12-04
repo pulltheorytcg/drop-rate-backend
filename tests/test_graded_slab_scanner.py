@@ -106,5 +106,5 @@ def test_both_scanners_prefer_an_official_link_then_a_digits_only_barcode() -> N
         assert '["qr_code", "code_128", "code_39"]' in source
         assert r"/^[0-9\s-]{4,20}$/" in source
         assert "code_format" in source
-    assert "pickSlabCode(await this.qrDetector.detect(this.video))" in flow
+    assert "pickSlabCode(await detector.detect(this.video))" in flow
     assert "return ownerSlabPickCode(await detector.detect(source));" in owner
