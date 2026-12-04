@@ -22,6 +22,7 @@ from typing import Any
 
 from PIL import Image, ImageOps
 
+from .recognition_reading import scan_reader_from_settings
 from .recognition_vision import (
     OpenAIRecognitionVisionClient,
     RecognitionVisionError,
@@ -39,6 +40,9 @@ PROFILES: dict[str, dict[str, Any]] = {
     "low-effort": {"image_detail": "high", "max_output_tokens": 3000, "reasoning_effort": "low"},
     "minimal-effort": {"image_detail": "high", "max_output_tokens": 3000, "reasoning_effort": "minimal"},
     "auto-low-effort": {"image_detail": "auto", "max_output_tokens": 2000, "reasoning_effort": "low"},
+    # Package 24-D: the short reading first; "today" and the others above are the long reading.
+    "core-first": {"image_detail": "high", "max_output_tokens": 3000, "reasoning_effort": None,
+                   "reading": "core_first"},
 }
 
 # What each profile changes compared with "today", in plain words.
@@ -49,6 +53,8 @@ PROFILE_DESCRIPTIONS: dict[str, str] = {
     "low-effort": "Asks the model to think less (reasoning effort low). Photo detail as today.",
     "minimal-effort": "Asks the model to think as little as possible (reasoning effort minimal). Photo detail as today.",
     "auto-low-effort": "Provider-chosen detail, less thinking and a 2000-token answer limit (the most aggressive mix).",
+    "core-first": "Short reading first (name, number, set, language, rarity); the long details are read only "
+                  "when a scan would need them. Photo detail as today.",
 }
 
 
@@ -137,6 +143,7 @@ def vision_settings(profile: dict[str, Any], *, api_key: str, fast_model_timeout
         recognition_reasoning_effort=profile["reasoning_effort"],
         recognition_fast_model=profile.get("fast_model"),
         recognition_fast_model_timeout_seconds=fast_model_timeout,
+        recognition_reading=profile.get("reading", "full"),
     )
 
 
@@ -154,7 +161,12 @@ async def read_photo(
     async with slots:
         started = time.perf_counter()
         try:
-            result = await observe_with_first_pass(image, primary=primary, first_pass=first_pass)
+            if getattr(settings, "recognition_reading", "full") == "core_first":
+                reader = scan_reader_from_settings(settings, OpenAIRecognitionVisionClient, primary, first_pass,
+                                                   http_client=http_client)
+                result = await reader.first(image)
+            else:
+                result = await observe_with_first_pass(image, primary=primary, first_pass=first_pass)
         except RecognitionVisionError as exc:
             return {"file": item.file, "error": exc.detail, "http_status": exc.status_code,
                     "all_correct": False, "checks": {},

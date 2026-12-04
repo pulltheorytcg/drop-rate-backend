@@ -1,0 +1,37 @@
+name: Scanner instant guess (stored picture index, bounded keyset pages)
+on:
+  pull_request:
+    paths:
+      - 'database/migrations/*provider_reference_visual_index.sql'
+      - 'database/migrations/*recognition_quick_index.sql'
+      - 'backend/app/recognition_quick_index.py'
+      - 'tests/recognition_quick_index_postgres.py'
+      - 'requirements.txt'
+      - '.github/workflows/recognition-quick-index.yml'
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: disposable-ci-only
+          POSTGRES_DB: recognition_quick_index_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --requirement requirements.txt
+      - run: PYTHONPATH=backend python tests/recognition_quick_index_postgres.py
+        env:
+          TCG_DATABASE_URL: postgresql://test/test
+          RECOGNITION_QUICK_INDEX_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/recognition_quick_index_test
