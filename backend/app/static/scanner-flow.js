@@ -104,12 +104,18 @@ window.DropRateScanner = (() => {
   const sealed = item => [snapshot(selected(item)).product_type,
     snapshot(selected(item)).collectible_type].includes("SEALED");
   const nativeScript = value => /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/u.test(value || "");
+  const samePrintedName = value => String(value || "").normalize("NFKC").replace(/[\s\u30fb\u00b7.\-]/gu, "").toLowerCase();
   const englishScanName = item => {
     const observed = item.run?.ai_observation, candidate = snapshot(selected(item));
     if (!observed || ["English", "Unknown"].includes(observed.language)
         || !observed.name_english_guess?.trim() || Number(observed.name_english_confidence || 0) < 0.80
         || (candidate.language && candidate.language !== observed.language)
-        || (candidate.name && (!nativeScript(candidate.name) || !nativeScript(observed.name_guess)))) return "";
+        || (candidate.name && (!nativeScript(candidate.name) || !nativeScript(observed.name_guess)))
+        // The scan's translation names the scanned card, so it may title a
+        // suggestion only when that suggestion carries the same printed name.
+        // On 2 Dec a Japanese DON!! scan titled the Thousand Sunny suggestion
+        // (サウザンド・サニー号) "DON!! Card".
+        || (candidate.name && samePrintedName(candidate.name) !== samePrintedName(observed.name_guess))) return "";
     return observed.name_english_guess.trim();
   };
   const name = item => englishScanName(item) || snapshot(selected(item)).name || item.unlisted?.name || item.guess || "Check this match";

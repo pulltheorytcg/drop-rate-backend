@@ -28,6 +28,8 @@ async def main():
     from app.fx import EcbHistoricalFxProvider
     from app.settings import get_settings
     settings = get_settings()
+    if not settings.pokewallet_enabled:
+        parser.error("PokeWallet is switched off (TCG_POKEWALLET_ENABLED; owner decision 4 Dec 2026)")
     if not settings.pokewallet_api_key:
         parser.error("The existing Pokewallet integration is not configured")
     actor = args.actor_user_id or UUID(settings.catalogue_maintenance_actor_user_id)

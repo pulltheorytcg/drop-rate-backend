@@ -595,7 +595,11 @@ async def daily_pass(pool,settings):
             coverage_recorded=False
             # Bounded hourly feeds must run before the long bulk backfill.
             # The same lock, capacity guard, hour receipts and quotas still apply.
-            pokewallet_key=getattr(settings,'pokewallet_api_key',None)
+            # PokeWallet runs only with its master switch on (owner decision
+            # 4 Dec 2026: eBay then Cardmarket only). Off by default: none of the
+            # three jobs calls PokeWallet or writes a receipt, even with a key set.
+            pokewallet_key=(getattr(settings,'pokewallet_api_key',None)
+                            if getattr(settings,'pokewallet_enabled',False) else None)
             if pokewallet_key:
                 prior=latest.get('POKEWALLET_PRICES')
                 importer_revision=(POKEWALLET_JOB_REVISION*10 +

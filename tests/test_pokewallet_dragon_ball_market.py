@@ -305,7 +305,7 @@ async def test_daily_scheduler_dragon_ball_is_flagged_quota_bounded_and_idempote
         @asynccontextmanager
         async def acquire(self):yield Conn()
     settings=SimpleNamespace(catalogue_maintenance_actor_user_id=str(uuid4()),
-        pokewallet_api_key="pk_live_fixture",pokewallet_pricing_apply_enabled=True,
+        pokewallet_enabled=True,pokewallet_api_key="pk_live_fixture",pokewallet_pricing_apply_enabled=True,
         pokewallet_dragon_ball_enabled=True,
         pokewallet_dragon_ball_apply_enabled=False,pokewallet_dragon_ball_request_limit=8)
     await jobs.daily_pass(Pool(),settings)

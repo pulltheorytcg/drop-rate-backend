@@ -138,7 +138,7 @@ def scheduler(*, allowed=True, recent=False, bulk_error=False, sources=(), hourl
         scheduled_asking_pass=asking,
         asyncio=SimpleNamespace(wait_for=wait_for, TimeoutError=TimeoutError))
     settings = SimpleNamespace(catalogue_maintenance_actor_user_id=str(uuid4()),
-        catalogue_price_refresh_limit=40, cardtrader_api_token='test', pokewallet_api_key='fixture',
+        catalogue_price_refresh_limit=40, cardtrader_api_token='test', pokewallet_enabled=True,pokewallet_api_key='fixture',
         pokewallet_pricing_apply_enabled=True, pokewallet_dragon_ball_enabled=True,
         pokewallet_dragon_ball_apply_enabled=True, pokewallet_pokemon_enabled=True,
         pokewallet_pokemon_apply_enabled=True, pokewallet_pricing_request_limit=999,

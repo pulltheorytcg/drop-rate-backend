@@ -36,8 +36,23 @@
   - Dragon Ball Masters: 0.
 - **Merging matters on its own:** after merge the trigger applies the same rule as rows are rewritten. TCGdex rewrites Pokémon daily, so the Pokémon groups are corrected by the next price run even before the repair pass. Magic waits for the repair pass or the next storage refresh.
 - **Tests:**
-  - `tests/test_cardmarket_product_sharing.py` (17): the Arceus, Brock and Eevee groups; faces, languages and finish fields; name-only and double proof; invalid provider data; Magic storage rows; `mtg_links`; the confirm word; retry idempotency.
+  - `tests/test_cardmarket_product_sharing.py` (18): the Arceus, Brock and Eevee groups; faces, languages and finish fields; name-only and double proof; invalid provider data; Magic storage rows; `mtg_links`; the confirm word; retry idempotency; the grants snapshot.
   - `tests/cardmarket_shared_products_postgres.py`, real migration on PostgreSQL 17 (new workflow `cardmarket-shared-products.yml`): the batch guard, the proven card kept, rewrite idempotency, expected shares priced, founder-only blocks, the repair pass and its re-run, Magic expiry.
+
+## 4 December 2026 — PokeWallet switched off by a master switch (owner decision of 4 Dec; branch, not merged; no migration)
+
+- **Owner decision (4 Dec 2026):** prices come from eBay, then Cardmarket, and nothing else; PokeWallet is a third-party feed and is switched off.
+- **Problem:** the hourly `POKEWALLET_PRICES` job ran as a dry run whenever `TCG_POKEWALLET_API_KEY` was set, whatever its apply switch said, so it kept calling PokeWallet and writing receipts.
+- **Change:** new master switch `TCG_POKEWALLET_ENABLED` (default off). With it off, none of the three jobs (`POKEWALLET_PRICES`, `POKEWALLET_DBS_PRICES`, `POKEWALLET_POKEMON_PRICES`) calls PokeWallet or writes a receipt, key or not; the manual scripts (`refresh_fusion_special_prices.py`, `refresh_op16_prices.py`, `pokewallet_jp_source_probe.py`) refuse to run. Code and history tables stay; expired PokeWallet rows stay as history and are not shown.
+- **What changes for sellers:** the 55 Japanese Pokémon prices PokeWallet refreshed daily lapse and show as no price until eBay or Cardmarket covers those cards.
+- **Tests:** `tests/test_catalogue_maintenance.py`: with the default settings (and with the switch false) no PokeWallet job is called and no PokeWallet receipt is written even with the key and every per-job switch on; every entry point checks the switch. Tests of the jobs themselves now switch PokeWallet on explicitly.
+
+## 4 December 2026 — Japanese DON!! cards are never read as English, and a scan's translation no longer titles a different card (plan 24-F, F5 item 2; branch, not merged; no migration)
+
+- **Cause (read-only, production):** on 2 Dec seven DON!! scans were confirmed as the English "DON!! Card (Egghead)" row. The reader said "English" at 0.99 on all of them, although on three its own OCR lines held the katakana ドン!!; Japanese DON!! cards also print "DON!! CARD" and the turn bonus in English and have no card number. Only one scan showed the printed "EN" mark.
+- **Change (`recognition_vision.py`):** for a One Piece DON!! card only, the language comes from the print: Japanese script means Japanese, the "EN" mark means English, neither (or both) means Unknown. The existing language gate then rejects the English row. Other cards are untouched (their effect text can say ドン!! in Japanese).
+- **The "DON!! Card" with a Thousand Sunny picture:** no such stored row exists. `scanner-flow.js` titled any Japanese suggestion with the scan's English translation, so the Japanese Thousand Sunny ST01-017 suggestion showed as "DON!! Card". The translation now titles a suggestion only when its printed name is the scanned name.
+- **Tests:** `tests/test_one_piece_don_card_language.py` (8 near misses), a case in `tests/ui/scanner-flow.cjs`.
 
 ## 4 December 2026 — Cards have one sell path: the old listing form's card branch is removed, and the old route answers 410 "Please refresh" (package 24-G part 3; branch `feat/24g-card-removals`, stacked on part 2, not merged; no migration)
 

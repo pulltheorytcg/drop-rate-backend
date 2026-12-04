@@ -121,6 +121,20 @@ async function matched(scanner, quantity = 1) {
     assert.equal(s.totals().value,null);
     f.finish();checks++;
   }
+  // 2 Dec: a Japanese DON!! scan must not title a different Japanese card
+  // (Thousand Sunny) with the scan's translation "DON!! Card".
+  {
+    const candidate={id:'sunny',rank:1,source_kind:'CATALOGUE',catalogue_id:'jp-sunny',market_value_minor:null,
+      candidate_snapshot:{name:'サウザンド・サニー号',language:'Japanese',game:'One Piece',card_number:'ST01-017',product_type:'CARD'}};
+    const f=fixture('seller',async()=>({run:{id:'jp-don-run',decision:'NEEDS_REVIEW',
+      ai_observation:{object_type:'CARD',object_type_confidence:0.99,language:'Japanese',game:'One Piece',
+        name_guess:'ドン!!',name_english_guess:'DON!! Card',name_english_confidence:0.99}},
+      candidates:[candidate]}));
+    const s=f.scanner;await s.recognise('photo');
+    assert.match(s.find('.dr-scan-strip').textContent,/サウザンド・サニー号/);
+    assert.doesNotMatch(s.find('.dr-scan-strip').textContent,/DON!! Card/);
+    f.finish();checks++;
+  }
   // An exact R2 mirror uses the existing signed URL for fast artwork delivery;
   // failed/expired signatures fall back to the run-scoped authenticated proxy.
   {

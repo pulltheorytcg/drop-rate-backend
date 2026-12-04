@@ -39,6 +39,7 @@ class FakeDB:
         self.locked = False
         self.per_row, self.base = table_bytes_per_row, base_bytes
         self.writes = 0
+        self.pages = 0
 
     def key(self, row):
         return (row["system_code"], row["provider"], row["language"], row["provider_id"])
@@ -67,6 +68,11 @@ class FakeConnection:
         if "pg_advisory_unlock" in sql:
             self.db.locked = False
             return "SELECT 1"
+        if sql == idx.CLOSE_STALE_SQL:
+            for run in self.db.runs:
+                if run["source"] == args[0] and run["status"] == "RUNNING":
+                    run.update(status="INCOMPLETE", report={**run["report"], "stopped": "INTERRUPTED"})
+            return "UPDATE 1"
         if "update tcg.reference_sync_runs" in sql:
             run = next(r for r in self.db.runs if r["id"] == args[0])
             run.update(status=args[1], cards_loaded=args[2], report=json.loads(args[3]))
@@ -83,29 +89,40 @@ class FakeConnection:
             return runs[-1] if runs else None
         raise AssertionError(sql)
 
+    def visible(self, system=None, language=None):
+        from app.reference_applicability import is_digital_pocket
+        for row in self.db.cards:
+            if not (row["image_url"] or "").startswith("https://"):
+                continue
+            if is_digital_pocket(row["provider"], row["system_code"], row["language"], row["set_id"], row["set_name"]):
+                continue
+            if system and row["system_code"] != system or language and row["language"] != language:
+                continue
+            yield row
+
     async def fetch(self, sql, *args):
-        if sql == idx.ELIGIBLE_SQL:
-            version, system, language, c0, c1, c2, c3, limit, newest = args
-            assert version == FINGERPRINT_VERSION
-            rows = []
-            for row in self.db.cards:
-                if not (row["image_url"] or "").startswith("https://"):
-                    continue
-                from app.reference_applicability import is_digital_pocket
-                if is_digital_pocket(row["provider"], row["system_code"], row["language"], row["set_id"], row["set_name"]):
-                    continue
-                if system and row["system_code"] != system or language and row["language"] != language:
-                    continue
-                current = self.db.fingerprints.get(self.db.key(row))
-                if current and current["image_url"] == row["image_url"]:
-                    continue
-                if c0 is not None and self.db.key(row) <= (c0, c1, c2, c3):
-                    continue
-                rows.append(row)
-            rows.sort(key=self.db.key)
-            if newest:
-                rows.sort(key=lambda r: r["release_date"] or "", reverse=True)
+        pk = lambda r: (r["provider"], r["system_code"], r["language"], r["provider_id"])
+        if sql == idx.CARD_PAGE_SQL:
+            system, language, c0, c1, c2, c3, limit = args
+            rows = sorted((r for r in self.visible(system, language)
+                           if c0 is None or pk(r) > (c0, c1, c2, c3)), key=pk)
+            self.db.pages += 1
             return rows[:limit]
+        if sql == idx.NEWEST_PAGE_SQL:
+            system, limit = args
+            rows = sorted(self.visible(system), key=pk)
+            rows.sort(key=lambda r: r["release_date"] or "", reverse=True)
+            return rows[:limit]
+        if sql == idx.FINGERPRINTS_FOR_KEYS_SQL:
+            version, providers, systems, languages, ids = args
+            assert version == FINGERPRINT_VERSION
+            out = []
+            for key in zip(providers, systems, languages, ids):
+                row = {"provider": key[0], "system_code": key[1], "language": key[2], "provider_id": key[3]}
+                current = self.db.fingerprints.get(self.db.key(row))
+                if current:
+                    out.append({**row, "image_url": current["image_url"]})
+            return out
         raise AssertionError(sql)
 
 
@@ -158,8 +175,8 @@ def fake_fetch(failures=None, calls=None):
     return fetch
 
 
-def pacer():
-    return idx.HostPacer(gap=0)
+def pacer(**kwargs):
+    return idx.HostPacer(gap=0, pause_base=0.001, **kwargs)
 
 
 def library(n=450, host="assets.tcgdex.net"):
@@ -210,7 +227,7 @@ async def test_a_cut_run_resumes_from_its_cursor(wire):
         await idx.run_index(pool, ACTOR, max_rows=10_000, fetch=cut_on_the_second_batch, pacer=pacer())
     cut = db.runs[-1]
     assert cut["status"] == "INCOMPLETE" and cut["report"]["stopped"] == "INTERRUPTED"
-    assert cut["report"]["cursor"] == ["POKEMON_TCG", "TCGdex", "English", "sv1-0199"]
+    assert cut["report"]["cursor"] == ["TCGdex", "POKEMON_TCG", "English", "sv1-0199"]
     assert len(db.fingerprints) == 200 and not db.locked
     calls.clear()
     resumed = await idx.run_index(pool, ACTOR, max_rows=10_000, fetch=fake_fetch(calls=calls), pacer=pacer())
@@ -233,7 +250,8 @@ async def test_a_host_that_is_down_is_left_alone_and_the_run_continues(wire):
     assert len(db.fingerprints) == 20
     assert "www.dbs-cardgame.com" in report["hosts_paused"]
     dbs_calls = [url for url in calls if "dbs-cardgame" in url]
-    assert len(dbs_calls) <= idx.HOST_PAUSE_AFTER_FAILURES + idx.PER_HOST_CONCURRENCY
+    # Paused and tried again after each pause, then left for the next run.
+    assert len(dbs_calls) <= idx.HOST_PAUSE_AFTER_FAILURES * (idx.HOST_MAX_PAUSES + 1) + idx.PER_HOST_CONCURRENCY
     counts = report["failures_by_key"]
     assert counts["DRAGON_BALL_SUPER_MASTERS|English|DOWNLOAD_FAILED"] == len(dbs_calls)
     assert counts["DRAGON_BALL_SUPER_MASTERS|English|HOST_PAUSED"] == 30 - len(dbs_calls)
@@ -328,18 +346,23 @@ def test_the_job_fingerprint_is_exactly_the_scans_fingerprint(monkeypatch):
     url = "https://assets.tcgdex.net/en/sv/sv1/1/high.png"
     recognition_images._REFERENCE_HASH_CACHE.pop(url, None)
     scan = asyncio.run(recognition_images.reference_image_hashes(url))
-    job, reason = asyncio.run(idx.fingerprint_picture(url))
+    job, reason, _ = asyncio.run(idx.fingerprint_picture(url))
     assert reason is None and job == scan and len(job) >= 1
-    assert asyncio.run(idx.fingerprint_picture("https://example.com/x.png")) == (None, idx.UNTRUSTED_HOST)
+    assert asyncio.run(idx.fingerprint_picture("https://example.com/x.png")) == (None, idx.UNTRUSTED_HOST, None)
 
 
 def test_the_job_reuses_the_scans_version_writer_and_pocket_rule():
     source = (ROOT / "backend/app/reference_fingerprint_index.py").read_text(encoding="utf-8")
     assert "from .recognition_reference_index import FINGERPRINT_VERSION" in source
     assert "rebuild_provider_reference_index" in source and "digital_reference_sql(\"c\", \"s\")" in source
-    assert "not {POCKET_SQL}" in idx.ELIGIBLE_SQL.replace(idx.POCKET_SQL, "{POCKET_SQL}")
-    assert "(c.system_code,c.provider,c.language,c.provider_id)>($4,$5,$6,$7)" in idx.ELIGIBLE_SQL
-    assert "rf.image_url is distinct from c.image_url" in idx.ELIGIBLE_SQL
+    assert "not {POCKET_SQL}" in idx.CARD_PAGE_SQL.replace(idx.POCKET_SQL, "{POCKET_SQL}")
+    # Keyset in the primary key's own order, and no join to the fingerprint table
+    # in the page query (4 Dec: that join took the 15 s statement limit on Pokemon).
+    assert "(c.provider,c.system_code,c.language,c.provider_id)>($3,$4,$5,$6)" in idx.CARD_PAGE_SQL
+    assert "order by c.provider,c.system_code,c.language,c.provider_id" in idx.CARD_PAGE_SQL
+    assert "recognition_provider_reference_fingerprints" not in idx.CARD_PAGE_SQL
+    assert "unnest($2::text[],$3::text[],$4::text[],$5::text[])" in idx.FINGERPRINTS_FOR_KEYS_SQL
+    assert "rf.fingerprint_version=$1" in idx.FINGERPRINTS_FOR_KEYS_SQL
     assert idx.BATCH_SIZE == 200 and idx.TABLE_SIZE_LIMIT_BYTES == 100 * 1024 * 1024
 
 
@@ -379,3 +402,130 @@ def test_the_scan_path_is_untouched():
         assert "reference_fingerprint_index" not in text, name
     engine = (ROOT / "backend/app/recognition_engine.py").read_text(encoding="utf-8")
     assert re.search(r"\b8\b", engine)                       # the 8-candidate comparison is unchanged
+
+
+# ---- 4 Dec 2026: the Pokemon run (host pauses, Retry-After, stale receipts) ----
+
+@pytest.mark.asyncio
+async def test_pictures_that_cannot_be_decoded_never_pause_their_host(wire):
+    # The Pokemon run began with CardTrader's 180 px "preview_" thumbnails: five
+    # undecodable in a row paused cardtrader.com and skipped 91 rows.
+    cards = library(40, host="cardtrader.com")
+    db = FakeDB(cards)
+    pool = wire(db)
+    unreadable = {row["image_url"]: idx.IMAGE_UNREADABLE for row in cards[:12]}
+    calls: list[str] = []
+    report = await idx.run_index(pool, ACTOR, fetch=fake_fetch(unreadable, calls), pacer=pacer())
+    assert len(calls) == 40 and len(db.fingerprints) == 28
+    assert report["hosts_paused"] == [] and report["status"] == "COMPLETE"
+    assert report["failures_by_key"] == {"POKEMON_TCG|English|IMAGE_UNREADABLE": 12}
+
+
+@pytest.mark.asyncio
+async def test_a_429_with_retry_after_pauses_the_host_and_the_row_is_asked_again(wire):
+    cards = library(6)
+    db = FakeDB(cards)
+    pool = wire(db)
+    asked: dict[str, int] = {}
+    slept: list[float] = []
+
+    async def busy_once(url):
+        asked[url] = asked.get(url, 0) + 1
+        if url == cards[2]["image_url"] and asked[url] == 1:
+            return None, idx.RATE_LIMITED, 7.0
+        return HASHES, None
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    clock = [0.0]
+
+    def tick_clock():
+        clock[0] += 0.01
+        return clock[0]
+
+    paced = idx.HostPacer(gap=0, sleep=fake_sleep, clock=tick_clock)
+    report = await idx.run_index(pool, ACTOR, fetch=busy_once, pacer=paced, clock=tick_clock)
+    assert len(db.fingerprints) == 6 and asked[cards[2]["image_url"]] == 2
+    assert any(6.5 <= s <= 7.0 for s in slept)              # waited for the host's Retry-After
+    assert report["status"] == "COMPLETE" and report["hosts_paused"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_host_whose_pause_outlasts_the_run_is_left_but_the_other_hosts_finish(wire):
+    stuck = library(10, host="cardtrader.com")
+    for row in stuck:
+        row.update(provider="CardTrader")
+    fine = library(10)
+    db = FakeDB(stuck + fine)
+    pool = wire(db)
+
+    async def fetch(url):
+        if "cardtrader.com" in url:
+            return None, idx.RATE_LIMITED, 600.0
+        return HASHES, None
+
+    report = await idx.run_index(pool, ACTOR, fetch=fetch, pacer=pacer(), time_budget_seconds=60)
+    assert len(db.fingerprints) == 10                        # every TCGdex row
+    assert report["hosts_paused"] == ["cardtrader.com"]
+    assert report["status"] == "INCOMPLETE" and report["stopped"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_left_running_by_a_deploy_is_closed_and_its_cursor_resumed(wire):
+    db = FakeDB(library(450))
+    pool = wire(db)
+    await idx.run_index(pool, ACTOR, max_rows=200, fetch=fake_fetch(), pacer=pacer())
+    db.runs[-1]["status"] = "RUNNING"                       # as if the deploy cut it
+    resumed = await idx.run_index(pool, ACTOR, max_rows=10_000, fetch=fake_fetch(), pacer=pacer())
+    assert db.runs[-2]["status"] == "INCOMPLETE" and db.runs[-2]["report"]["stopped"] == "INTERRUPTED"
+    assert resumed["resumed_from"] == str(db.runs[-2]["id"]) and len(db.fingerprints) == 450
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_in_the_old_column_order_is_not_resumed(wire):
+    db = FakeDB(library(5))
+    pool = wire(db)
+    db.runs.append({"id": uuid4(), "source": idx.SOURCE, "status": "INCOMPLETE", "started_at": -1,
+                    "finished_at": None, "cards_loaded": 0,
+                    "report": {"trigger": "FOUNDER", "fingerprint_version": FINGERPRINT_VERSION,
+                               "system_code": None, "language": None, "drained": False,
+                               "cursor": ["POKEMON_TCG", "TCGdex", "English", "sv1-0003"]}})
+    report = await idx.run_index(pool, ACTOR, fetch=fake_fetch(), pacer=pacer())
+    assert report["resumed_from"] is None and len(db.fingerprints) == 5
+
+
+@pytest.mark.asyncio
+async def test_already_indexed_cards_are_skipped_page_by_page_without_downloads(wire):
+    cards = library(1_200)
+    db = FakeDB(cards)
+    for row in cards[:1_150]:
+        db.fingerprints[db.key(row)] = {"image_url": row["image_url"], "hashes": HASHES}
+    pool = wire(db)
+    calls: list[str] = []
+    report = await idx.run_index(pool, ACTOR, fetch=fake_fetch(calls=calls), pacer=pacer())
+    assert len(calls) == 50 and report["indexed"] == 50 and report["status"] == "COMPLETE"
+
+
+def test_fingerprint_picture_reads_429_and_retry_after_from_the_shared_download(monkeypatch):
+    async def busy(url, *, max_bytes, timeout_seconds, on_status=None):
+        on_status(429, "7")
+        return None
+    monkeypatch.setattr(idx, "_fetch_reference_image_uncached", busy)
+    assert asyncio.run(idx.fingerprint_picture("https://assets.tcgdex.net/en/sv/sv1/1/high.webp")) == (
+        None, idx.RATE_LIMITED, 7.0)
+
+    async def gone(url, *, max_bytes, timeout_seconds, on_status=None):
+        on_status(404, None)
+        return None
+    monkeypatch.setattr(idx, "_fetch_reference_image_uncached", gone)
+    assert asyncio.run(idx.fingerprint_picture("https://assets.tcgdex.net/en/sv/sv1/1/high.webp")) == (
+        None, idx.DOWNLOAD_FAILED, None)
+
+
+def test_the_scan_download_is_unchanged_when_nobody_asks_for_the_status():
+    import inspect
+    signature = inspect.signature(recognition_images._fetch_reference_image_uncached)
+    assert signature.parameters["on_status"].default is None
+    source = inspect.getsource(recognition_images._reference_image_hashes_uncached)
+    assert "on_status" not in source
