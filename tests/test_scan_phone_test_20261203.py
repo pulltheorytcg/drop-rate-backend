@@ -111,7 +111,9 @@ def test_slab_with_no_suggestion_opens_search_prefilled_with_the_label():
     js = (APP / "static" / "scanner-flow.js").read_text(encoding="utf-8")
     subprocess.run(["node", "--check", str(APP / "static" / "scanner-flow.js")], check=True)
     assert "No catalogue suggestion agrees with the label." in js
-    assert 'const seed = graded(edit.item) && !edit.item.candidates?.length ? String(edit.item.searchSeed || "")' in js
+    # 24-G kept this for slabs and added the same for a card with no suggestion.
+    assert r': graded(edit.item) ? String(edit.item.searchSeed || "").replace(/^#\s*/, "").slice(0, 160)' in js
+    assert ": scanSearchSeed(edit.item);" in js
     assert "edit.searchState ||= {query: seed," in js
 
 

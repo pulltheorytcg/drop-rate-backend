@@ -261,7 +261,8 @@ const stored = (device, user, store) => [...(device.databases.get(`drop-rate-dev
   // Return visit: Home is drawn from the device before the server has answered, then re-checked with If-None-Match.
   {
     const {device, server} = await consentedDevice();
-    assert.deepEqual(stored(device, 'a', 'collection').sort().map(key => key.split('?')[0]), ['/api/v1/owner/inventory', '/api/v1/owner/overview']);
+    // 24-G: Home's newest-first "Recently added" list is kept beside the collection list.
+    assert.deepEqual(stored(device, 'a', 'collection').sort().map(key => key.split('?')[0]), ['/api/v1/owner/inventory', '/api/v1/owner/inventory', '/api/v1/owner/overview']);
     server.hold = call => ETAGGED.includes(call.path);
     const f = page(device, server); f.signIn('a');
     f.run('openOwnerPortal()'); await settle();

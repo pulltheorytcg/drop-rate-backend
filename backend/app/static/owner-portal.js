@@ -54,9 +54,12 @@ function collectionStatus(item) {
   if (item.status === "RESERVED") return "Reserved";
   if (item.status === "WITHDRAWN") return "Removed";
   if (item.sale_intent === "PERSONAL_COLLECTION") return item.shopify_state === "PUBLISHED" ? "Listing needs review" : "In collection";
-  if (item.shopify_state === "PUBLISHED") return "Listed";
+  // 24-G: one set of words for cards: In collection · On sale · Sold.
+  if (item.shopify_state === "PUBLISHED") return "On sale";
   // An approved card for sale that is not live on Shopify is not on sale:
-  // "Ready to sell" read as done (3 Dec 2026 video review).
+  // "Ready to sell" read as done (3 Dec 2026 video review). A card has no
+  // review state a seller can act on, so it never says "Listing review".
+  if (item.product_type === "CARD") return "Not on sale yet";
   return {DRAFT: "Not listed", INSPECTION: "Listing review", APPROVED: "Not on sale yet"}[item.status] || "In collection";
 }
 
@@ -333,6 +336,15 @@ window.DropRateCollection = {
     try{await loadOwnerInventory();}catch(error){if(Object.hasOwn(changes,"sort")){state.inventory.sort=previousSort;state.inventory.offset=previousOffset;updateCollectionControls();saveCollectionView();}showPortalMessage(error.message||"Your collection could not load. Try again.","error");}
   },
   clearFilters(){return this.setFilters(Object.fromEntries(collectionFilterKeys.map(key=>[key,""])));},
+  /* 24-G: after an Add the collection shows newest first with no filters,
+     so the card just added is the first one, and Home's recent list follows. */
+  async showNewestAfterAdd(){
+    window.clearTimeout(ownerInventorySearchTimer);
+    const layout=state.inventory.layout;
+    Object.assign(state.inventory,collectionDefaults,{sort:"newest",offset:0,layout,selling:false});
+    collectionPreviousFilters=null;updateCollectionControls();saveCollectionView();
+    await Promise.all([loadOwnerInventory(),loadOwnerLatest()]);
+  },
   async startSelling(){
     if(!state.inventory.selling)collectionPreviousFilters=Object.fromEntries(Object.keys(collectionDefaults).map(key=>[key,state.inventory[key]]));
     Object.assign(state.inventory,collectionDefaults,{selling:true});updateCollectionControls();activateOwnerView("inventory");
@@ -591,6 +603,17 @@ function renderInventoryCards(items) {
     if(actions.children.length)card.append(actions);
     grid.append(card);
   }
+}
+
+/* Package 24-G: Home's "Recently added" is its own small newest-first read.
+   It used to be drawn only when the collection happened to be sorted by
+   recent change with no filters, and the collection opens sorted by value,
+   so Home said "No cards yet" beside a full collection (3 Dec 2026 video). */
+const LATEST_COUNT = 4;
+async function loadOwnerLatest() {
+  const params = new URLSearchParams({limit: String(LATEST_COUNT), offset: "0", group_copies: "true", sort: "newest"});
+  const data = await apiRequest(`/api/v1/owner/inventory?${params.toString()}`);
+  renderOverviewLatestInventory(ownerInventoryDisplayGroups(data?.items || []));
 }
 
 function renderOverviewLatestInventory(items) {
@@ -1232,9 +1255,6 @@ async function loadOwnerInventory() {
         (fullyLoaded? (displayGroups.length===1?"product":"products") : "products shown")+
         " · "+units+" "+(copyTotal===1?"copy":"copies");
   }
-  if (state.inventory.offset === 0 && !collectionHasFilters() && !state.inventory.selling && ["updated","newest"].includes(state.inventory.sort||"updated")) {
-    renderOverviewLatestInventory(displayGroups);
-  }
   document.dispatchEvent(new CustomEvent("hub:inventory-updated",{detail:{items:displayGroups,total:state.inventory.total,copyTotal:data.copy_total,filtered:collectionHasFilters()||state.inventory.selling}}));
 }
 
@@ -1244,7 +1264,7 @@ async function loadOwnerInventory() {
    sign-out. Screens not listed (Search, Scan, Settings, More, Founders) draw
    nothing from these. Every loader fills only its own screens' elements. */
 const OWNER_VIEW_DATA = {
-  overview: ["overview", "inventory", "insights"],
+  overview: ["overview", "inventory", "insights", "latest"],
   // channels: the item sheet shows the seller's channel snapshot.
   inventory: ["inventory", "channels"],
   selling: ["overview", "financeSummary"],
@@ -1257,6 +1277,7 @@ const OWNER_VIEW_DATA = {
 const OWNER_DATA_LOADERS = {
   overview: () => loadOwnerOverview(),
   inventory: () => loadOwnerInventory(),
+  latest: () => loadOwnerLatest(),
   insights: () => loadOwnerInsights(),
   channels: () => loadOwnerChannels(),
   financeSummary: () => loadOwnerFinanceSummary(),

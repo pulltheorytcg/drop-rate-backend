@@ -70,11 +70,14 @@ function hub({etags = true} = {}) {
 const sorted = list => [...list].sort();
 
 (async () => {
-  // Opening the hub on Home asks for Home's three answers, not all eleven.
+  // Opening the hub on Home asks for Home's answers, not all eleven. 24-G:
+  // "Recently added" is its own four newest items, whatever the collection's sort.
   {
     const f = hub(); f.signIn('a');
     await f.run('openOwnerPortal()'); await settle();
-    assert.deepEqual(sorted(f.paths()), ['/api/v1/access/me', '/api/v1/owner/insights', '/api/v1/owner/inventory', '/api/v1/owner/overview']);
+    assert.deepEqual(sorted(f.paths()), ['/api/v1/access/me', '/api/v1/owner/insights', '/api/v1/owner/inventory', '/api/v1/owner/inventory', '/api/v1/owner/overview']);
+    const latest = f.calls.find(call => call.url.includes('sort=newest'));
+    assert.ok(latest && new URL(latest.url, 'https://x.test').searchParams.get('limit') === '4', 'Home asks for the four newest items');
     assert.equal(f.paths().some(p => MONEY.includes(p)), false, 'no finance request until a money screen is opened');
     assert.equal(f.w.document.getElementById('owner-total-inventory').textContent, '2');
     assert.equal(f.w.document.getElementById('owner-portal-message').textContent, '');
@@ -120,7 +123,7 @@ const sorted = list => [...list].sort();
     // Every loader the old all-at-once load ran is still reachable from some screen.
     const f = hub();
     const names = f.run('JSON.stringify(Object.keys(OWNER_DATA_LOADERS))'), used = f.run('JSON.stringify([...new Set(Object.values(OWNER_VIEW_DATA).flat())])');
-    assert.equal(JSON.parse(names).length, 11);
+    assert.equal(JSON.parse(names).length, 12, "the eleven answers, plus Home's own recent list (24-G)");
     assert.deepEqual(sorted(JSON.parse(used)), sorted(JSON.parse(names)));
     f.close(); checks++;
   }
@@ -132,7 +135,7 @@ const sorted = list => [...list].sort();
     await f.run('reloadOwnerDashboard()'); await settle();
     assert.deepEqual(sorted(f.paths()), ['/api/v1/owner/finance/payouts', '/api/v1/owner/finance/summary', '/api/v1/payout-preferences', '/api/v1/stripe/connect/status']);
     f.reset(); await f.open('overview');
-    assert.deepEqual(sorted(f.paths()), ['/api/v1/owner/insights', '/api/v1/owner/inventory', '/api/v1/owner/overview']);
+    assert.deepEqual(sorted(f.paths()), ['/api/v1/owner/insights', '/api/v1/owner/inventory', '/api/v1/owner/inventory', '/api/v1/owner/overview']);
     f.close(); checks++;
   }
   // A screen whose answer failed says so and asks again the next time it is opened.

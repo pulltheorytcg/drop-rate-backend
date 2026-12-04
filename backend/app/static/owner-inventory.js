@@ -1092,7 +1092,7 @@ window.DropRateInventory = (() => {
     // 24-G: a card sells through one sheet (price, where it lists, List it,
     // Change price, Stop selling); "Prepare for eBay" shows its checklist in
     // the same Selling section. Comics, figures and sealed keep the steps.
-    if (sellerCard) sale.replaceWith(cardSellSection(item, sale));
+    if (sellerCard) sale.replaceWith(...cardSellSection(item, sale));
     else installListingFlow(item,sale,{saleCondition,priceInput,priceLabel,priceBasisNote,save,actions});
   }
 
@@ -1107,9 +1107,12 @@ window.DropRateInventory = (() => {
         onChange: () => { if (selected?.id === item.id && dialog?.open) open(selected); },
       }), "primary owner-item-sell-open"));
     }
+    // The eBay checklist (when asked for) and the channel status, sync
+    // buttons and listing picture stay on the item page with the sheet.
     const checklist = sale.querySelector(".owner-ebay-preparation");
     if (checklist) section.append(checklist);
-    return section;
+    const channelSection = sale.querySelector(".owner-channel-section");
+    return channelSection ? [section, channelSection] : [section];
   }
   return {image, open, close, reset: () => close(true)};
 })();
