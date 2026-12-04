@@ -106,3 +106,8 @@ def test_summary_by_class():
     assert summary["total"]["orb_rerank"]["top_three"] == 2
     assert summary["by_class"]["holo_foil"]["orb_rerank"]["top_three"] == 1
     assert summary["class_from_orb_printing"] == 1
+
+
+def test_the_job_never_logs_reference_picture_urls():
+    source = (Path(__file__).resolve().parents[1] / "tools" / "picture_benchmark_readonly" / "picture_benchmark_readonly.py").read_text(encoding="utf-8")
+    assert 'for noisy in ("httpx", "httpcore"):' in source and "setLevel(logging.WARNING)" in source
