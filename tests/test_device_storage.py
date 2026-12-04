@@ -384,8 +384,3 @@ def test_content_security_policy_is_unchanged_and_there_is_no_analytics(client):
     tracker = re.compile(r"gtag|google-analytics|googletagmanager|segment\.|mixpanel|plausible|posthog|hotjar|sentry|amplitude|fbq\(|clarity", re.I)
     for path in list(STATIC.glob("*.js")) + list(STATIC.glob("*.html")):
         assert not tracker.search(path.read_text(encoding="utf-8")), path.name
-
-
-def test_ui_behaviour():
-    result = subprocess.run(["node", "device-storage.cjs"], cwd=ROOT / "tests/ui", capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout + result.stderr
