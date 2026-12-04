@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import asyncpg
 import pytest
 from pydantic import ValidationError
 
@@ -19,10 +20,11 @@ def ref(provider_id, language="English", *, name="Basil Hawkins", set_name=SET, 
             "evidence": {}, "set_name": set_name, "quotes": list(quotes), "catalogue_quotes": []}
 
 
-def product(pid, *, language="English", name="Basil Hawkins", blocked=False, game="One Piece"):
+def product(pid, *, language="English", name="Basil Hawkins", blocked=False, game="One Piece",
+            profile="ONE_PIECE_CARD_GAME"):
     return {"id": pid, "product_type": "CARD", "game": game, "name": name, "set_name": "500 Years in the Future",
             "card_number": "OP07-029", "rarity": "SR", "variant": "Foil", "language": language,
-            "blocked": blocked, "profile_system_code": None}
+            "blocked": blocked, "profile_system_code": profile}
 
 
 def guide_quote():
@@ -106,3 +108,122 @@ def test_apply_inserts_only_verified_deterministic_links_and_deletes_nothing():
     assert any(dep.dependency is require_platform_admin_request for dep in links.router.dependencies)
     main = (ROOT / "backend/app/main.py").read_text(encoding="utf8")
     assert "app.include_router(catalogue_library_links_router)" in main
+
+
+# --- 4 Dec follow-up: refusals predicted, one savepoint per row, language report ---
+
+def test_a_row_without_a_catalogue_profile_is_predicted_not_linkable():
+    # The mapping trigger refuses such a row with SQLSTATE 23503 (the 409 that failed a batch).
+    [entry] = plan([product("a", profile=None)])
+    assert entry["status"] == "NO_CATALOGUE_PROFILE"
+    [other] = plan([product("a", profile="POKEMON_TCG")])
+    assert other["status"] == "PROFILE_SYSTEM_MISMATCH" and other["profile_system_code"] == "POKEMON_TCG"
+
+
+def test_two_rows_for_one_printing_are_listed_as_pairs():
+    entries = plan([product("a"), product("b")])
+    assert links.printing_pairs(entries) == [{"printing": "Punk Records:English:OP07-029",
+                                             "catalogue_ids": ["a", "b"], "kind": "DUPLICATE_OF_ANOTHER_ROW",
+                                             "name": "Basil Hawkins", "card_number": "OP07-029"}]
+    [linked] = plan([product("a")], linked={("Punk Records", "OP07-029", "English"): "other-row"})
+    assert links.printing_pairs([linked])[0]["catalogue_ids"] == ["a", "other-row"]
+
+
+Refusal = asyncpg.ForeignKeyViolationError  # SQLSTATE 23503, as the mapping trigger raises it
+
+
+class FakeConnection:
+    def __init__(self, refuse=(), taken=()):
+        self.refuse, self.taken, self.inserted, self.savepoints = set(refuse), set(taken), [], 0
+
+    def transaction(self):
+        connection = self
+
+        class Savepoint:
+            async def __aenter__(self):
+                connection.savepoints += 1
+
+            async def __aexit__(self, *exc):
+                return False
+        return Savepoint()
+
+    async def fetchval(self, sql, *args):
+        if sql is links.PRINTING_OWNER_SQL:
+            return "11111111-1111-4111-8111-111111111111"
+        cid = str(args[0])
+        if cid in self.refuse:
+            raise Refusal("Catalogue product profile is required before provider mapping")
+        if cid in self.taken:
+            return None
+        self.inserted.append(cid)
+        return 1
+
+
+def run_apply(monkeypatch, ids, connection):
+    import contextlib
+    from types import SimpleNamespace
+
+    @contextlib.asynccontextmanager
+    async def user_connection(*args, **kwargs):
+        yield connection
+
+    async def admin(_):
+        return None
+
+    async def load_plan(_, *, now):
+        return [{"catalogue_id": cid, "status": "EXACTLY_ONE",
+                 "target": {"provider": "Punk Records", "system_code": "ONE_PIECE_CARD_GAME", "language": "English",
+                            "provider_id": f"OP07-0{i:02d}", "source_url": None}} for i, cid in enumerate(ids)]
+
+    monkeypatch.setattr(links, "user_connection", user_connection)
+    monkeypatch.setattr(links, "require_platform_admin", admin)
+    monkeypatch.setattr(links, "load_plan", load_plan)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)),
+                              state=SimpleNamespace(request_id="r"))
+    payload = links.LinkApply(confirm="LINK_LIBRARY_PRINTINGS", catalogue_ids=ids)
+    import asyncio
+    return asyncio.run(links.library_links_apply(payload, request, SimpleNamespace(user_id="u")))
+
+
+IDS = [f"00000000-0000-4000-8000-00000000000{i}" for i in range(1, 5)]
+
+
+def test_one_refused_row_does_not_fail_the_others(monkeypatch):
+    connection = FakeConnection(refuse={IDS[1]}, taken={IDS[2]})
+    result = run_apply(monkeypatch, IDS, connection)
+    by_id = {row["catalogue_id"]: row for row in result["results"]}
+    assert by_id[IDS[1]]["status"] == "REFUSED" and by_id[IDS[1]]["reason"] == "NO_CATALOGUE_PROFILE"
+    assert by_id[IDS[2]]["status"] == "SKIPPED" and by_id[IDS[2]]["reason"] == "PRINTING_LINKED_MEANWHILE"
+    assert by_id[IDS[2]]["linked_row"] == "11111111-1111-4111-8111-111111111111"
+    assert result["counts"] == {"LINKED": 2, "REFUSED": 1, "SKIPPED": 1}
+    # The outer transaction plus one savepoint per row.
+    assert connection.savepoints == 1 + len(IDS)
+
+
+def test_languages_are_read_only_as_whole_words():
+    assert links.languages_named(["Luffy OP01-001 Japanese", "lang:EN"]) == {"Japanese", "English"}
+    assert links.languages_named(["Pikachu 025/165 Holo"]) == set()
+    assert links.languages_named(["Charmander (JP)"]) == {"Japanese"}
+    assert links.languages_named(["Golden Pikachu"]) == set()  # "en" inside a word is not English
+
+
+def test_resolvability_uses_only_our_records_and_flags_contradictions():
+    entry = {"catalogue_id": "c", "game": "Pokemon", "matches_by_language": {"English": 1, "Japanese": 0}}
+    stock = [{"language": "English", "imported": True, "shopify_inventory_item_gid": "gid://shopify/InventoryItem/1"}]
+    agrees = links.resolvability(entry, stock, {"English"})
+    assert agrees["verdict"] == "RESOLVABLE_SHOPIFY_AGREES" and agrees["seller_language_from_import_only"]
+    assert links.resolvability(entry, stock, {"Japanese"})["verdict"] == "SHOPIFY_CONTRADICTS"
+    assert links.resolvability(entry, stock, set())["verdict"] == "SELLER_LANGUAGE_ONLY"
+    assert links.resolvability(entry, [{"language": "Japanese"}], set())["verdict"] == "SELLER_LANGUAGE_CONTRADICTS"
+    assert links.resolvability(entry, [], set())["verdict"] == "NO_LANGUAGE_EVIDENCE"
+    assert links.resolvability(entry, stock, None)["verdict"] == "SHOPIFY_NOT_READ"
+    several = {**entry, "matches_by_language": {"English": 1, "Japanese": 1}}
+    assert links.resolvability(several, stock, {"English"})["verdict"] == "NOT_SINGLE_CANDIDATE"
+
+
+def test_language_report_writes_nothing_and_reads_shopify_only():
+    source = (ROOT / "backend/app/catalogue_library_links.py").read_text(encoding="utf8")
+    report = source[source.index("# --- Language-unknown rows"):]
+    assert "readonly_snapshot=True" in report
+    assert "mutation" not in report.casefold() and "insert " not in report.casefold()
+    assert "nodes(ids: $ids)" in links.SHOPIFY_TITLES_QUERY

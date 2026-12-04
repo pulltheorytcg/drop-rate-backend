@@ -17,7 +17,18 @@ It never "prefers the priced row": a price is reported, never used to choose.
 * Two legacy rows that resolve to the same printing are duplicates of one
   printing: both are listed, neither is linked.
 * A printing already linked to another catalogue row is not linked again.
+* A row the database would refuse is predicted, not attempted: no catalogue
+  product profile (the mapping trigger needs one: SQLSTATE 23503, seen on
+  4 Dec as a 409 that failed a whole batch) or a profile in another game
+  system than the printing (23514). So "linkable" means it will link.
+* Apply puts each row in its own savepoint: a row the database still refuses
+  is reported with its own status and reason, and the others still link.
 * Nothing is deleted or changed except new link rows on apply.
+
+``GET .../language-report`` (report only) takes the LANGUAGE_UNKNOWN rows and
+counts how many have exactly one candidate printing in exactly one language,
+split by whether a seller holds the card (and in which recorded language) and
+whether its Shopify stock names a language in the product title or tags.
 
 Founder routes (platform admin): ``GET .../report`` (dry run, per game:
 exactly one / several / none / language unknown / blocked / duplicates, and how
@@ -29,11 +40,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Mapping
 from uuid import UUID, uuid4
 
+import asyncpg
+import httpx
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -44,6 +58,8 @@ from .inventory_catalogue_reference import (
     CACHE_SQL, PRODUCTS_SQL, catalogue_guide, catalogue_number_key, catalogue_system, reference_candidates,
 )
 from .language import clean_language
+from .settings import get_settings
+from .shopify_client import ShopifyAdminClient, ShopifyApiError
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +85,12 @@ INSERT_SQL = """insert into tcg.provider_catalogue_mappings(
 values($1,$2,$3,'CARD_PRINTING',$4,'',$5,$6,'VERIFIED','DETERMINISTIC_EXACT',1,$7,clock_timestamp(),$8::jsonb)
 on conflict (source_provider,provider_entity_type,provider_id,provider_variant_key,provider_language) do nothing
 returning id"""
+PRINTING_OWNER_SQL = """select catalogue_id from tcg.provider_catalogue_mappings
+where source_provider=$1 and provider_entity_type='CARD_PRINTING' and provider_id=$2
+  and provider_variant_key='' and provider_language=$3"""
+# The database's own refusals, by SQLSTATE, named for a person.
+REFUSALS = {"23503": "NO_CATALOGUE_PROFILE", "23514": "PROFILE_SYSTEM_MISMATCH",
+            "23505": "PRINTING_LINKED_MEANWHILE"}
 
 
 def _key(row: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -125,7 +147,35 @@ def plan_links(products: list[Mapping[str, Any]], references: Mapping[str, list[
                              duplicates=sorted(e["catalogue_id"] for e in entries if e is not entry))
             elif owner and owner != entry["catalogue_id"]:
                 entry.update(status="PRINTING_LINKED_TO_ANOTHER_ROW", linked_row=owner)
+    # What the mapping trigger would refuse, predicted so "linkable" means it will link.
+    profiles = {str(p["id"]): p.get("profile_system_code") for p in products}
+    for entry in proposals:
+        if entry["status"] != "EXACTLY_ONE":
+            continue
+        profile_system = profiles.get(entry["catalogue_id"])
+        if not profile_system:
+            entry.update(status="NO_CATALOGUE_PROFILE")
+        elif profile_system != entry["target"]["system_code"]:
+            entry.update(status="PROFILE_SYSTEM_MISMATCH", profile_system_code=profile_system)
     return proposals
+
+
+def printing_pairs(proposals: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Two catalogue rows for one printing, listed for a person (never merged or deleted)."""
+    pairs, seen = [], set()
+    for entry in proposals:
+        target = entry.get("target") or {}
+        printing = ":".join(str(target.get(k)) for k in ("provider", "language", "provider_id")) if target else None
+        others = ([entry["linked_row"]] if entry["status"] == "PRINTING_LINKED_TO_ANOTHER_ROW"
+                  else entry.get("duplicates") or [] if entry["status"] == "DUPLICATE_OF_ANOTHER_ROW" else [])
+        for other in others:
+            key = tuple(sorted((entry["catalogue_id"], other)))
+            if key in seen:
+                continue
+            seen.add(key)
+            pairs.append({"printing": printing, "catalogue_ids": list(key), "kind": entry["status"],
+                          "name": entry.get("name"), "card_number": entry.get("card_number")})
+    return pairs
 
 
 def summarise(proposals: list[Mapping[str, Any]]) -> dict[str, Any]:
@@ -182,8 +232,10 @@ async def library_links_report(request: Request, user: Annotated[AuthenticatedUs
     return {"mode": "DRY_RUN", "rows_without_link": len(proposals), "per_game": summarise(proposals),
             "linkable_ids": [e["catalogue_id"] for e in linkable][:MAX_APPLY],
             "linkable_total": len(linkable),
+            "printing_pairs": printing_pairs(proposals),
             "for_a_person": [e for e in proposals if e["status"] in {
-                "LANGUAGE_UNKNOWN", "SEVERAL", "DUPLICATE_OF_ANOTHER_ROW", "PRINTING_LINKED_TO_ANOTHER_ROW"}][:200],
+                "LANGUAGE_UNKNOWN", "SEVERAL", "DUPLICATE_OF_ANOTHER_ROW", "PRINTING_LINKED_TO_ANOTHER_ROW",
+                "NO_CATALOGUE_PROFILE", "PROFILE_SYSTEM_MISMATCH"}][:200],
             "apply": {"confirm": CONFIRMATION, "max_per_call": MAX_APPLY},
             "note": "Nothing was changed. Apply adds links only for named rows still linkable to exactly one printing."}
 
@@ -209,16 +261,192 @@ async def library_links_apply(payload: LinkApply, request: Request,
                     continue
                 target = entry["target"]
                 source = target.get("source_url") if str(target.get("source_url") or "").startswith("https://") else None
-                inserted = await connection.fetchval(
-                    INSERT_SQL, UUID(cid), target["system_code"], target["provider"], target["provider_id"],
-                    target["language"], source, user.user_id,
-                    json.dumps({"source": RULE, "rule": "inventory_catalogue_reference.reference_candidates"}))
+                try:
+                    # One savepoint per row: a refusal undoes this row only.
+                    async with connection.transaction():
+                        inserted = await connection.fetchval(
+                            INSERT_SQL, UUID(cid), target["system_code"], target["provider"], target["provider_id"],
+                            target["language"], source, user.user_id,
+                            json.dumps({"source": RULE, "rule": "inventory_catalogue_reference.reference_candidates"}))
+                except asyncpg.PostgresError as exc:
+                    reason = REFUSALS.get(str(exc.sqlstate), f"DATABASE_REFUSED_{exc.sqlstate}")
+                    results.append({"catalogue_id": cid, "status": "REFUSED", "reason": reason,
+                                    "sqlstate": exc.sqlstate, "target": target})
+                    logger.warning("LIBRARY_LINK_REFUSED catalogue=%s sqlstate=%s", cid, exc.sqlstate)
+                    continue
                 status = "LINKED" if inserted else "SKIPPED"
-                results.append({"catalogue_id": cid, "status": status, "target": target,
-                                **({} if inserted else {"reason": "PRINTING_LINKED_MEANWHILE"})})
+                extra: dict[str, Any] = {}
+                if not inserted:
+                    owner = await connection.fetchval(PRINTING_OWNER_SQL, target["provider"], target["provider_id"],
+                                                      target["language"])
+                    extra = {"reason": "PRINTING_LINKED_MEANWHILE",
+                             "linked_row": str(owner) if owner else None}
+                results.append({"catalogue_id": cid, "status": status, "target": target, **extra})
                 logger.info("LIBRARY_LINK catalogue=%s printing=%s:%s:%s status=%s actor=%s", cid,
                             target["provider"], target["language"], target["provider_id"], status, user.user_id)
     counts: dict[str, int] = defaultdict(int)
     for row in results:
         counts[row["status"]] += 1
     return {"mode": "APPLY", "results": results, "counts": dict(counts)}
+
+
+# --- Language-unknown rows: which are safely resolvable from our own records? ---
+
+STOCK_SQL = """select i.catalogue_id,i.owner_id,i.language,i.import_batch_id is not null as imported,
+       l.shopify_inventory_item_gid
+from tcg.inventory_items i
+left join tcg.shopify_inventory_links l on l.inventory_id=i.id and l.owner_id=i.owner_id
+where i.catalogue_id=any($1::uuid[])"""
+SHOPIFY_TITLES_QUERY = """query LibraryLinkLanguageEvidence($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on InventoryItem { id variants(first: 5) { nodes { title product { title tags } } } }
+  }
+}"""
+SHOPIFY_BATCH = 100
+# Languages a title or tag can name, with the words that name them.
+LANGUAGE_WORDS = {
+    "English": ("english", "eng", "en"), "Japanese": ("japanese", "jpn", "jp", "japan"),
+    "Chinese": ("chinese", "simplified chinese", "traditional chinese"), "Korean": ("korean", "kor", "kr"),
+    "French": ("french", "francais", "français"), "German": ("german", "deutsch"),
+    "Italian": ("italian", "italiano"), "Spanish": ("spanish", "espanol", "español"),
+    "Portuguese": ("portuguese", "portugues", "português"),
+}
+
+
+def languages_named(texts: list[str]) -> set[str]:
+    """Languages named as whole words in product titles or tags (e.g. "Japanese", "JP", "lang:English")."""
+    found = set()
+    for text in texts:
+        words = " " + re.sub(r"[^0-9a-zà-ÿ]+", " ", str(text or "").casefold()) + " "
+        for language, names in LANGUAGE_WORDS.items():
+            if any(f" {name} " in words for name in names):
+                found.add(language)
+    return found
+
+
+def resolvability(entry: Mapping[str, Any], stock: list[Mapping[str, Any]],
+                  shopify_languages: set[str] | None) -> dict[str, Any]:
+    """One LANGUAGE_UNKNOWN row, judged only on our own records. Decides nothing."""
+    by_language = {lang: n for lang, n in (entry.get("matches_by_language") or {}).items() if n}
+    single = len(by_language) == 1 and next(iter(by_language.values())) == 1
+    candidate = next(iter(by_language)) if single else None
+    held = [row for row in stock]
+    seller_languages = {clean_language(row.get("language")) for row in held} - {None, ""}
+    if not single:
+        verdict = "NOT_SINGLE_CANDIDATE"
+    elif shopify_languages is None:
+        verdict = "SHOPIFY_NOT_READ"
+    elif shopify_languages == {candidate} and (not seller_languages or seller_languages == {candidate}):
+        verdict = "RESOLVABLE_SHOPIFY_AGREES"
+    elif shopify_languages and candidate not in shopify_languages:
+        verdict = "SHOPIFY_CONTRADICTS"
+    elif seller_languages and candidate not in seller_languages:
+        verdict = "SELLER_LANGUAGE_CONTRADICTS"
+    elif seller_languages == {candidate}:
+        verdict = "SELLER_LANGUAGE_ONLY"
+    else:
+        verdict = "NO_LANGUAGE_EVIDENCE"
+    return {
+        "catalogue_id": entry["catalogue_id"], "game": entry.get("game"), "name": entry.get("name"),
+        "card_number": entry.get("card_number"), "matches_by_language": by_language,
+        "single_candidate_language": candidate, "seller_holds": bool(held),
+        "seller_languages": sorted(seller_languages),
+        "seller_language_from_import_only": bool(held) and all(row.get("imported") for row in held),
+        "on_shopify": any(row.get("shopify_inventory_item_gid") for row in held),
+        "shopify_languages": sorted(shopify_languages) if shopify_languages is not None else None,
+        "verdict": verdict,
+    }
+
+
+def shopify_client() -> ShopifyAdminClient | None:
+    """The store's Admin API client, or None if it is not configured. Tests replace this."""
+    settings = get_settings()
+    if not (settings.shopify_shop_domain and settings.shopify_client_id and settings.shopify_client_secret):
+        return None
+    return ShopifyAdminClient(shop_domain=settings.shopify_shop_domain, client_id=settings.shopify_client_id,
+                              client_secret=settings.shopify_client_secret, api_version=settings.shopify_api_version)
+
+
+async def shopify_texts(gids: list[str]) -> dict[str, list[str]] | None:
+    """Product title, variant title and tags per inventory item (read only). None if Shopify is not readable."""
+    client = shopify_client()
+    if client is None:
+        return None
+    texts: dict[str, list[str]] = {}
+    try:
+        for start in range(0, len(gids), SHOPIFY_BATCH):
+            data = await client.graphql(query=SHOPIFY_TITLES_QUERY, variables={"ids": gids[start:start + SHOPIFY_BATCH]})
+            for node in (data or {}).get("nodes") or []:
+                if not node or not node.get("id"):
+                    continue
+                found: list[str] = []
+                for variant in ((node.get("variants") or {}).get("nodes") or []):
+                    product = (variant or {}).get("product") or {}
+                    found += [str(product.get("title") or ""), str(variant.get("title") or ""),
+                              *[str(tag) for tag in product.get("tags") or []]]
+                texts[node["id"]] = found
+    except (ShopifyApiError, ValueError, httpx.HTTPError) as exc:
+        logger.warning("LIBRARY_LINK_LANGUAGE_SHOPIFY_UNREADABLE type=%s", type(exc).__name__)
+        return None
+    return texts
+
+
+def summarise_language(rows: list[Mapping[str, Any]]) -> dict[str, Any]:
+    by_game: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for row in rows:
+        game = str(row.get("game") or "Unknown")
+        by_game[game]["rows"] += 1
+        by_game[game][row["verdict"]] += 1
+        if row["single_candidate_language"]:
+            by_game[game]["single_candidate"] += 1
+            by_game[game]["single_candidate_seller_holds"] += int(row["seller_holds"])
+            by_game[game]["single_candidate_on_shopify"] += int(row["on_shopify"])
+    return {game: dict(counts) for game, counts in sorted(by_game.items())}
+
+
+@router.get("/language-report")
+async def library_links_language_report(request: Request,
+                                        user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Report only: how many LANGUAGE_UNKNOWN rows our own records could resolve. Writes nothing."""
+    request_id = getattr(request.state, "request_id", None) or f"library-links-language:{uuid4()}"
+    async with user_connection(request.app.state.db_pool, user.user_id, request_id,
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        proposals = await load_plan(connection, now=datetime.now(timezone.utc))
+        unknown = [e for e in proposals if e["status"] == "LANGUAGE_UNKNOWN"]
+        stock_rows = [dict(r) for r in await connection.fetch(
+            STOCK_SQL, [UUID(e["catalogue_id"]) for e in unknown])] if unknown else []
+    stock: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in stock_rows:
+        stock[str(row["catalogue_id"])].append(row)
+    gids = sorted({str(r["shopify_inventory_item_gid"]) for r in stock_rows if r.get("shopify_inventory_item_gid")})
+    texts = await shopify_texts(gids) if gids else {}
+    rows = []
+    for entry in unknown:
+        held = stock.get(entry["catalogue_id"], [])
+        if texts is None:
+            named = None
+        else:
+            named = set()
+            for row in held:
+                named |= languages_named(texts.get(str(row.get("shopify_inventory_item_gid")), []))
+        rows.append(resolvability(entry, held, named))
+    counts: dict[str, int] = defaultdict(int)
+    for row in rows:
+        counts[row["verdict"]] += 1
+    return {"mode": "REPORT_ONLY", "language_unknown_rows": len(rows),
+            "single_candidate_in_one_language": sum(1 for r in rows if r["single_candidate_language"]),
+            "verdicts": dict(counts), "per_game": summarise_language(rows),
+            "shopify_read": texts is not None, "shopify_items_read": len(texts or {}),
+            "rows": rows,
+            "verdict_meaning": {
+                "RESOLVABLE_SHOPIFY_AGREES": "one candidate in one language; the Shopify title or tags name only "
+                                             "that language; any seller-recorded language agrees",
+                "SELLER_LANGUAGE_ONLY": "one candidate; only the seller's recorded language agrees (no Shopify word)",
+                "SHOPIFY_CONTRADICTS": "Shopify names a different language: a person should look",
+                "SELLER_LANGUAGE_CONTRADICTS": "the seller's recorded language differs: a person should look",
+                "NO_LANGUAGE_EVIDENCE": "one candidate, but nothing in our records names a language",
+                "NOT_SINGLE_CANDIDATE": "several candidates or several languages",
+                "SHOPIFY_NOT_READ": "Shopify could not be read this time"},
+            "note": "Nothing was changed. Seller languages from September imports may be an import default; "
+                    "'seller_language_from_import_only' marks them."}

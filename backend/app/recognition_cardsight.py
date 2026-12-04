@@ -270,7 +270,7 @@ async def identify_for_scan(image_bytes: bytes, observation: Any, *, pool: Any =
         log.warning("CARDSIGHT_CROP_FAILED type=%s", type(exc).__name__)
         return CardSightOutcome("SKIPPED", "CROP_FAILED")
     try:
-        return await client.identify(cropped, mime, config)
+        return await client.identify(cropped, mime, config, game=str(getattr(observation, "game", "") or ""))
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - CardSight must never fail a scan
