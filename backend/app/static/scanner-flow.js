@@ -1350,6 +1350,9 @@ window.DropRateScanner = (() => {
           const supported = await BarcodeDetector.getSupportedFormats();
           const formats = SLAB_CODE_FORMATS.filter(format => supported.includes(format));
           if (formats.length) this.qrDetector = new BarcodeDetector({formats});
+        } else if (!this.qrDetector) {
+          // iPhone Safari: the self-hosted pure-JS reader, loaded only now (slab-barcode-fallback.js).
+          this.qrDetector = (await globalThis.DropRateSlabBarcode?.fallbackDetector?.()) || null;
         }
         if (this.qrDetector) {
           const picked = pickSlabCode(await this.qrDetector.detect(this.video));
