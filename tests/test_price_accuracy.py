@@ -154,7 +154,7 @@ def test_parallel_promo_and_vintage_on_a_base_product_are_flagged_as_different_p
     assert games["ONE_PIECE_CARD_GAME"] == {
         "system_code": "ONE_PIECE_CARD_GAME", "shared_products": 2, "different_printing_products": 1,
         "different_printing_current": 1, "language_only_products": 1, "finish_fields_products": 0,
-        "cards_affected": 2, "cards_affected_by_language": {"English": 2}}
+        "faces_of_one_card_products": 0, "cards_affected": 2, "cards_affected_by_language": {"English": 2}}
     assert games["POKEMON_TCG"]["different_printing_products"] == 1
     assert games["DRAGON_BALL_SUPER_MASTERS"]["cards_affected"] == 2
 

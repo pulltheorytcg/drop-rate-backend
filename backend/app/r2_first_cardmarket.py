@@ -95,9 +95,10 @@ def mtg_links(rows, products):
     """Magic printings linked by their stored Cardmarket product ID.
 
     Returns {reference_key: (product_id, price_field)}. A product ID used by
-    two cards with different names or sets is dropped for all of them.
+    two cards with different names or sets is dropped for all of them, and so
+    is a product field held by two printings (exact version or no price).
     """
-    candidates, claims = {}, defaultdict(set)
+    candidates, claims, holders = {}, defaultdict(set), defaultdict(set)
     for row in rows:
         details = row.get("details") or {}
         product_id = _product_id(details.get("cardmarket_product_id"))
@@ -114,7 +115,12 @@ def mtg_links(rows, products):
             continue
         candidates[row["key"]] = (product_id, field)
         claims[product_id].add((name, row.get("set_id")))
-    return {key: value for key, value in candidates.items() if len(claims[value[0]]) == 1}
+        holders[(product_id, field)].add(row["key"])
+    # 24-F F1 step 2: two printings with the same name in one set (alternate
+    # art, showcase, extended art) can carry the same mcmId; nothing stored
+    # tells them apart, so a product field held by two printings prices none.
+    return {key: value for key, value in candidates.items()
+            if len(claims[value[0]]) == 1 and len(holders[value]) == 1}
 
 
 def unique_name_links(rows, products, *, min_anchors=MIN_ANCHORS):
