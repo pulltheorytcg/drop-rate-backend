@@ -31,6 +31,17 @@ How a run behaves:
 New reference cards get their fingerprint from the catalogue import itself
 (``index_after_reference_sync``, called by the daily source sync after a
 source loads): a small bounded batch, newest sets first, no second scheduler.
+
+Every picture the same day (R6, 4 Dec 2026): the import hook alone covered
+only 100 newest cards per source, so older gaps (about 3,600 Japanese Pokemon
+left after a host pause, all 2,679 Naruto Kayou cards) waited for a founder
+run. ``run_daily_index`` is called by the existing daily catalogue pass after
+its source syncs: a resumable pass over every game with no row cap, paced by
+the same per-host limits and bounded to ``DAILY_PASS_TIME_BUDGET_SECONDS`` per
+pass, so it holds the catalogue lock for minutes, not hours. Each later pass
+resumes from the saved cursor until the library is drained for that day; the
+next day (after the 03:00 UK source syncs) starts again from the beginning, so
+pictures that failed or whose host paused are tried once a day.
 """
 from __future__ import annotations
 
@@ -52,6 +63,7 @@ from .recognition_images import (
     _fingerprints,
     _open_image,
     _trusted_reference_url,
+    reference_display_min_dimension,
 )
 from .recognition_provider_reference_index import rebuild_provider_reference_index
 from .recognition_reference_index import FINGERPRINT_VERSION
@@ -73,6 +85,9 @@ PER_HOST_CONCURRENCY = 2
 PER_HOST_GAP_SECONDS = 0.25
 HOST_PAUSE_AFTER_FAILURES = 5
 MAX_FAILURE_SAMPLES = 50
+# The daily drain (run_daily_index): every game, no row cap, a time budget per pass.
+DAILY_TRIGGER = "DAILY"
+DAILY_PASS_TIME_BUDGET_SECONDS = 600.0
 # The catalogue import's own share: small, newest sets first.
 IMPORT_HOOK_MAX_ROWS = 100
 IMPORT_HOOK_TIME_BUDGET_SECONDS = 30.0
@@ -235,7 +250,8 @@ async def fingerprint_picture(url: str) -> tuple[tuple[int, ...] | None, str | N
             return None, RATE_LIMITED, _retry_after_seconds(answer.get("retry_after"))
         return None, DOWNLOAD_FAILED, None
     try:
-        image, _, _ = _open_image(payload.data)
+        # Same floor as the scan (180 px for CardTrader's exact blueprint thumbnails).
+        image, _, _ = _open_image(payload.data, min_dimension=reference_display_min_dimension(url))
     except RecognitionImageError:
         return None, IMAGE_UNREADABLE, None
     return _fingerprints(image), None, None
@@ -610,4 +626,34 @@ async def index_after_reference_sync(pool, actor: UUID, system_code: str, *,
         raise
     except Exception as exc:
         log.warning("REFERENCE_FINGERPRINT_IMPORT_HOOK_FAILED system=%s type=%s", system_code, type(exc).__name__)
+        return {"executed": False, "reason": type(exc).__name__}
+
+
+async def daily_index_due(connection, slot) -> bool:
+    """True unless today's daily drain (since ``slot``) has already reached the end of the library."""
+    latest = await connection.fetchrow(LATEST_RUN_SQL, SOURCE, DAILY_TRIGGER)
+    if latest is None:
+        return True
+    report = latest["report"]
+    if isinstance(report, str):
+        report = json.loads(report)
+    started = latest["started_at"]
+    return not (started is not None and started >= slot and bool((report or {}).get("drained")))
+
+
+async def run_daily_index(pool, actor: UUID, *, slot, fetch: Fetcher = fingerprint_picture,
+                          time_budget_seconds: float = DAILY_PASS_TIME_BUDGET_SECONDS,
+                          pacer: HostPacer | None = None, clock=time.monotonic) -> dict[str, Any]:
+    """One bounded step of the daily drain over every game. Never raises into the catalogue pass."""
+    try:
+        async with user_connection(pool, actor, str(uuid4())) as connection:
+            if not await daily_index_due(connection, slot):
+                return {"executed": False, "reason": "DRAINED_TODAY"}
+        return await run_index(pool, actor, resume=True, max_rows=MAX_ROWS_LIMIT,
+                               time_budget_seconds=time_budget_seconds, trigger=DAILY_TRIGGER, fetch=fetch,
+                               pacer=pacer, clock=clock)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.warning("REFERENCE_FINGERPRINT_DAILY_FAILED type=%s", type(exc).__name__)
         return {"executed": False, "reason": type(exc).__name__}

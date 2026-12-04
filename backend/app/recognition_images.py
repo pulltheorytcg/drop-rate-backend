@@ -408,7 +408,11 @@ async def _reference_image_hashes_uncached(
 
     _cache_reference_image_bytes(url, payload)
     try:
-        image, _, _ = _open_image(payload.data)
+        # The same floor the download accepted: CardTrader's exact blueprint
+        # thumbnails are 180 px wide. With the 200 px default every one of them
+        # (1,148 Pokemon reference cards, 4 Dec 2026) downloaded but never
+        # produced a fingerprint, so the scan could not match those cards.
+        image, _, _ = _open_image(payload.data, min_dimension=reference_display_min_dimension(url))
     except RecognitionImageError:
         return None
     return _fingerprints(image)

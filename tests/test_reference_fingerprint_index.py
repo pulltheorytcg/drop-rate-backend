@@ -529,3 +529,92 @@ def test_the_scan_download_is_unchanged_when_nobody_asks_for_the_status():
     assert signature.parameters["on_status"].default is None
     source = inspect.getsource(recognition_images._reference_image_hashes_uncached)
     assert "on_status" not in source
+
+
+# --- R6 (4 Dec 2026): every picture the same day, and CardTrader thumbnails ---------------
+
+
+def _picture(width, height):
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (40, 90, 160)).save(buffer, "JPEG")
+    return recognition_images.ReferenceImagePayload(content_type="image/jpeg", data=buffer.getvalue())
+
+
+@pytest.mark.parametrize("url, size, readable", [
+    # CardTrader's exact blueprint thumbnail is 180 x 251: the download already accepted it.
+    ("https://cardtrader.com/uploads/blueprints/image/122952/preview_snivy-holo-promo.jpg", (180, 251), True),
+    ("https://www.cardtrader.com/uploads/blueprints/image/122952/preview_snivy-holo-promo.jpg", (180, 251), True),
+    # Anything else keeps the 200 px floor, and a thumbnail below 180 px is still refused.
+    ("https://assets.tcgdex.net/en/sv/sv1/1/high.jpg", (180, 251), False),
+    ("https://cardtrader.com/uploads/blueprints/image/122952/preview_tiny.jpg", (150, 210), False),
+])
+def test_cardtrader_thumbnails_get_the_same_fingerprint_in_the_job_and_the_scan(monkeypatch, url, size, readable):
+    payload = _picture(*size)
+
+    async def fetch(_url, **_kwargs):
+        return payload
+    monkeypatch.setattr(recognition_images, "_fetch_reference_image_uncached", fetch)
+    monkeypatch.setattr(idx, "_fetch_reference_image_uncached", fetch)
+    recognition_images._REFERENCE_HASH_CACHE.pop(url, None)
+    job, reason, _ = asyncio.run(idx.fingerprint_picture(url))
+    scan = asyncio.run(recognition_images.reference_image_hashes(url))
+    if readable:
+        assert reason is None and job and job == scan
+    else:
+        assert job is None and reason == idx.IMAGE_UNREADABLE and scan is None
+
+
+def _games():
+    pokemon = library(450)
+    kayou = [card("NARUTO_KAYOU", "Chinese", f"ky-{i:04d}", f"https://narutocardgame.gg/k/{i}.png",
+                  provider="Naruto Card Game Archive", set_id="K1", set_name="Kayou 1") for i in range(120)]
+    return pokemon + kayou
+
+
+@pytest.mark.asyncio
+async def test_the_daily_drain_indexes_every_game_with_no_row_cap_then_rests_until_the_next_day(wire):
+    db = FakeDB(_games())
+    pool = wire(db)
+    first = await idx.run_daily_index(pool, ACTOR, slot=0, fetch=fake_fetch(), pacer=pacer())
+    assert first["executed"] and first["drained"] and first["indexed"] == 570      # not capped at 100
+    assert {k[0] for k in db.fingerprints} == {"POKEMON_TCG", "NARUTO_KAYOU"}
+    assert db.runs[-1]["report"]["trigger"] == idx.DAILY_TRIGGER
+    calls: list[str] = []
+    again = await idx.run_daily_index(pool, ACTOR, slot=0, fetch=fake_fetch(calls=calls), pacer=pacer())
+    assert again == {"executed": False, "reason": "DRAINED_TODAY"} and calls == []
+    # The next day starts from the beginning: new cards (and earlier failures) are tried again.
+    db.cards.append(card("POKEMON_TCG", "English", "sv9-0001", "https://assets.tcgdex.net/en/sv/sv9/1/high.webp"))
+    nextday = await idx.run_daily_index(pool, ACTOR, slot=len(db.runs), fetch=fake_fetch(), pacer=pacer())
+    assert nextday["executed"] and nextday["indexed"] == 1 and nextday["drained"]
+
+
+@pytest.mark.asyncio
+async def test_a_daily_step_cut_by_its_time_budget_resumes_on_the_next_pass(wire):
+    db = FakeDB(_games())
+    pool = wire(db)
+    ticks = iter([0.0, 0.0, 100.0, 100.0, 100.0, 100.0])
+    first = await idx.run_daily_index(pool, ACTOR, slot=0, fetch=fake_fetch(), pacer=pacer(),
+                                      time_budget_seconds=50, clock=lambda: next(ticks, 100.0))
+    assert first["stopped"] == "TIME_BUDGET" and first["indexed"] == 200 and not first["drained"]
+    second = await idx.run_daily_index(pool, ACTOR, slot=0, fetch=fake_fetch(), pacer=pacer())
+    assert second["resumed_from"] == str(db.runs[0]["id"]) and second["drained"]
+    assert len(db.fingerprints) == 570
+
+
+@pytest.mark.asyncio
+async def test_the_daily_drain_never_raises_into_the_catalogue_pass():
+    class Broken:
+        @asynccontextmanager
+        async def acquire(self):
+            raise OSError("database unreachable")
+            yield
+    assert (await idx.run_daily_index(Broken(), ACTOR, slot=0))["executed"] is False
+
+
+def test_the_daily_drain_runs_after_the_source_syncs_in_the_existing_pass():
+    source = (ROOT / "backend/app/catalogue_maintenance.py").read_text(encoding="utf-8")
+    body = source.split("async def daily_pass(", 1)[1].split("\nasync def ", 1)[0]
+    syncs = body.index("await sync_source(pool,actor,source,settings)")
+    drain = body.index("await run_daily_index(pool,actor,slot=daily_slot(now))")
+    assert syncs < drain
+    assert idx.DAILY_PASS_TIME_BUDGET_SECONDS <= 600
