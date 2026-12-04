@@ -119,6 +119,11 @@ async def main():
             added=await db.fetchrow('select * from tcg.inventory_items where id=$1',__import__('uuid').UUID(a['item']['id']))
             assert added['status']=='DRAFT' and not added['identity_confirmed'] and added['sale_intent']=='PERSONAL_COLLECTION'
             assert added['store_price_minor'] is None and added['acquisition_cost_minor'] is None and added['latest_pricing_snapshot_id'] is None
+            # A sealed product has no default postage: it is refused until Drop Rate sets its weight (3 Dec 2026).
+            try:await api.approval_request(item,api.SellingPrice(version=1,store_price_minor=1234),request,user,access);raise AssertionError('Sealed product listed without postage')
+            except HTTPException as e:assert e.status_code==422 and 'postage weight' in str(e.detail)
+            assert await db.fetchval('select status from tcg.inventory_items where id=$1',item)=='DRAFT'
+            await db.execute("insert into tcg.shopify_shipping_profiles(owner_id,profile_key,active) values($1,'SEALED_'||$2::text,true)",owner,product)
             approval=await api.approval_request(item,api.SellingPrice(version=1,store_price_minor=1234),request,user,access)
             assert approval['item']['status']=='INSPECTION' and approval['item']['sale_intent']=='FOR_SALE'
             assert await db.fetchval('select market_value_minor from tcg.inventory_items where id=$1',item)==866
