@@ -100,7 +100,10 @@ from .recognition_provider_reference_index import (
     provider_reference_index_status,
     rebuild_provider_reference_index,
 )
-from .recognition_sealed import load_sealed_candidates, persist_sealed_resolution, resolve_sealed_candidates
+from .recognition_sealed import (
+    load_reference_sealed_candidates, load_sealed_candidates, merge_provider_rows, persist_sealed_resolution,
+    resolve_sealed_candidates,
+)
 from .recognition_vision import (
     DEFAULT_IMAGE_DETAIL,
     DEFAULT_MAX_OUTPUT_TOKENS,
@@ -1922,17 +1925,24 @@ async def _recognize_card(
                 )
                 return []
 
-        sealed_rows, sealed_provider_rows = await asyncio.gather(
+        async def _load_sealed_reference_candidates():
+            async with _db() as connection:
+                return await load_reference_sealed_candidates(connection, observation)
+
+        sealed_rows, live_provider_rows, reference_rows = await asyncio.gather(
             _timed("sealed_catalogue_lookup", _load_sealed_catalogue_candidates()),
             _timed("sealed_provider_discovery", _load_sealed_provider_candidates()),
+            _timed("sealed_reference_lookup", _load_sealed_reference_candidates()),
         )
+        sealed_provider_rows = merge_provider_rows(live_provider_rows, reference_rows)
         if sealed_provider_rows:
             await _timed(
                 "sealed_provider_visual",
                 attach_provider_visual_evidence(
                     image.hashes,
                     sealed_provider_rows,
-                    max_candidates=4,
+                    # The stored references are already on our image allow-list; a few more are cheap.
+                    max_candidates=8 if reference_rows else 4,
                 ),
             )
 
