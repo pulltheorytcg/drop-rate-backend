@@ -2529,7 +2529,7 @@ window.DropRateScanner = (() => {
         const linked = await this.linkCandidate(item, candidate, false);
         if (!this.active() || !this.items.includes(item)) return;
         Object.assign(item, {selected: linked.candidate, searchSelected: Boolean(linked.bySearch), pickedFromSearch: false,
-          status: "matched", error: null, condition: item.condition || "Near Mint",
+          status: "matched", error: null, condition: item.condition,
           quantity: Number.isInteger(item.quantity) && item.quantity >= 1 ? item.quantity : 1});
       } catch (error) {
         if (!this.active()) return;
@@ -2543,8 +2543,7 @@ window.DropRateScanner = (() => {
       if (!this.editable(item)) return;
       if (book(item)) { this.openBookDetails(item); return; }
       this.failedImages.clear(); // the "reopen to retry" in the picture message
-      this.edit = {item, mode: item.mode, selected: item.selected || item.suggested,
-        condition: item.condition || (graded(item) || item.mode === "SEALED" ? item.condition : "Near Mint"),
+      this.edit = {item, mode: item.mode, selected: item.selected || item.suggested, condition: item.condition,
         quantity: item.quantity, searchSelected: item.searchSelected || false, pickedFromSearch: item.pickedFromSearch || false,
         grading_company: item.grading_company ?? "PSA", grade: item.grade || "", certificate_number: item.certificate_number || "",
         slab: item.slab, unlisted: item.unlisted ? {...item.unlisted} : null};
