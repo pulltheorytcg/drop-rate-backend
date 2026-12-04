@@ -1,3 +1,44 @@
+## 4 December 2026 — One Cardmarket product never prices different printings: write-time guard and an audited repair pass (plan 24-F F1 step 2; branch `fix/cardmarket-shared-products`, not merged; migration `20261204150000_cardmarket_shared_product_blocks.sql`; repair NOT run)
+
+- **Cause (read-only recount of the 2 Dec report, same method, same totals):**
+  - **Pokémon, 506 products:**
+    - **TCGdex gives one Cardmarket product id to a run of different cards.** Examples: Arceus AR1–AR9 all carry 278861; Brock and every "Brock's" Pokémon of Gym Heroes carry 274151; five Eevee GX promos carry 369353.
+    - **434 of these products** are also linked by the CardTrader-based catalogue link, which names exactly one card by number. The two linkers disagree, and that one card is proven by exact number and name.
+    - **72 are TCGdex-only**, with no proof for any card.
+    - **10 involve a name-only catalogue link**, which proves nothing.
+  - **Magic, 50 products:** MTGJSON gives two printings with the same name in one set the same mcmId. `mtg_links` refused only a product claimed by different names or sets. The storage rows tell nothing apart.
+  - **Dragon Ball Masters, 253 products:** every group is the front and back face of one leader card (`…BT1-084.png` and `…BT1-084_b.png`; same set, number, rarity and finish). That is one printing, so it is counted as an expected kind, not a wrong share.
+- **Rule** (exact version or no price, `CLAUDE.md` §9): a product field may price several cards only when they are:
+  - the same printing in several languages, or
+  - the two faces of one card (exactly one id carries the back-face `_b` suffix), or
+  - different finish fields (normal and foil), which are never one group.
+
+  Otherwise no card shows that price, except a single card whose own link names it by exact number and name.
+- **Write-time guard (migration):**
+  - `tcg.cardmarket_product_blocks` holds the blocked product fields. Founder insert only. Each block is an audit event (`CARDMARKET_SHARED_PRODUCT_BLOCKED`), and its `cards` keeps what was withheld.
+  - A BEFORE trigger on `reference_market_prices` and `reference_catalogue_prices`:
+    - withholds a row that carries a blocked product (quotes `[]`, no price: the existing "no price" state);
+    - detects a new wrong share at write time, including within one batch, so no linker can write one again;
+    - never touches the proven card's row.
+  - A trigger on `r2_first_cardmarket_guides` stores a blocked row already expired.
+  - GIN indexes on `quotes` keep the holder lookup cheap.
+  - Nothing is deleted. `record_reference_market_history` keeps the old prices.
+  - Expiry and `checked_at` are untouched, so the daily job does not re-ask withheld cards.
+- **Magic linker:** `mtg_links` now drops a product field held by two printings.
+- **Repair pass (founder, dry run by default):** `POST /api/v1/founder/catalogue/cardmarket-shared-products/repair`.
+  - The default request body `{}` is a dry run. It lists every product, the card that keeps the price, and the cards that lose it.
+  - `{"dry_run": false, "confirm": "CLEAR WRONG SHARED PRICES"}` applies it in one transaction.
+  - Re-running finds nothing left to do.
+- **Report:** `price_accuracy` counts the faces of one card as `FACES_OF_ONE_CARD` (expected). `docs/PRICE_ACCURACY_EXAMPLE.json` is regenerated.
+- **Expected dry run on production (4 Dec):**
+  - Pokémon: 506 products; 434 cards keep a corrected price; 495 cards lose the shared price.
+  - Magic: about 50 products / 107 rows lose it.
+  - Dragon Ball Masters: 0.
+- **Merging matters on its own:** after merge the trigger applies the same rule as rows are rewritten. TCGdex rewrites Pokémon daily, so the Pokémon groups are corrected by the next price run even before the repair pass. Magic waits for the repair pass or the next storage refresh.
+- **Tests:**
+  - `tests/test_cardmarket_product_sharing.py` (17): the Arceus, Brock and Eevee groups; faces, languages and finish fields; name-only and double proof; invalid provider data; Magic storage rows; `mtg_links`; the confirm word; retry idempotency.
+  - `tests/cardmarket_shared_products_postgres.py`, real migration on PostgreSQL 17 (new workflow `cardmarket-shared-products.yml`): the batch guard, the proven card kept, rewrite idempotency, expected shares priced, founder-only blocks, the repair pass and its re-run, Magic expiry.
+
 ## 4 December 2026 — Cards have one sell path: the old listing form's card branch is removed, and the old route answers 410 "Please refresh" (package 24-G part 3; branch `feat/24g-card-removals`, stacked on part 2, not merged; no migration)
 
 - **Removed, with proof nothing else needs it:**

@@ -334,11 +334,22 @@ PRINTING_KEYS = ("card_number", "finish", "rarity")
 DIFFERENT_PRINTING = "DIFFERENT_PRINTING"
 LANGUAGE_ONLY = "LANGUAGE_ONLY"
 FINISH_FIELDS = "FINISH_FIELDS"
+FACES_OF_ONE_CARD = "FACES_OF_ONE_CARD"
+_BACK_FACE = re.compile(r"_b(\.png)?$")
 
 
 def _same_printing_other_language(a, b):
     """Two rows of one printing in two languages: one all-language guide fits both."""
     return a["language"] != b["language"] and all(a[key] == b[key] for key in PRINTING_KEYS)
+
+
+def _faces_of_one_card(a, b):
+    """The front and back face of one card (Dragon Ball Masters leaders): one printing."""
+    ra, rb = str(a.get("reference") or ""), str(b.get("reference") or "")
+    return (a["language"] == b["language"] and a.get("set_name") == b.get("set_name")
+            and all(a[key] == b[key] for key in PRINTING_KEYS)
+            and ra != rb and bool(_BACK_FACE.search(ra)) != bool(_BACK_FACE.search(rb))
+            and _BACK_FACE.sub(r"\1", ra) == _BACK_FACE.sub(r"\1", rb))
 
 
 def sharing_kind(cards_by_field):
@@ -352,14 +363,19 @@ def sharing_kind(cards_by_field):
       Cardmarket's guide covers all languages (owner decision), so this is expected.
     - ``FINISH_FIELDS``: every card reads its own field of the product (normal
       and foil). That is how Cardmarket prices finishes.
+    - ``FACES_OF_ONE_CARD``: the front and back face of one card stored as two
+      rows (same set, number, finish and rarity); one physical printing.
     """
     kind = FINISH_FIELDS
     for cards in cards_by_field.values():
         for i, a in enumerate(cards):
             for b in cards[i + 1:]:
-                if not _same_printing_other_language(a, b):
+                if _same_printing_other_language(a, b):
+                    kind = LANGUAGE_ONLY if kind != FACES_OF_ONE_CARD else kind
+                elif _faces_of_one_card(a, b):
+                    kind = FACES_OF_ONE_CARD
+                else:
                     return DIFFERENT_PRINTING
-                kind = LANGUAGE_ONLY
     return kind
 
 
@@ -376,7 +392,7 @@ def shared_products(facts, *, top=TOP):
         for product, field, fresh in fact["products"]:
             products[(fact["system_code"], product)].append((fact, field, fresh))
     games = defaultdict(lambda: {"shared_products": 0, DIFFERENT_PRINTING: 0, "different_printing_current": 0,
-                                 LANGUAGE_ONLY: 0, FINISH_FIELDS: 0, "cards_affected": set(),
+                                 LANGUAGE_ONLY: 0, FINISH_FIELDS: 0, FACES_OF_ONE_CARD: 0, "cards_affected": set(),
                                  "cards_by_language": defaultdict(set)})
     examples = []
     for (system, product), uses in products.items():
@@ -415,6 +431,7 @@ def shared_products(facts, *, top=TOP):
                          "different_printing_current": game["different_printing_current"],
                          "language_only_products": game[LANGUAGE_ONLY],
                          "finish_fields_products": game[FINISH_FIELDS],
+                         "faces_of_one_card_products": game[FACES_OF_ONE_CARD],
                          "cards_affected": len(game["cards_affected"]),
                          "cards_affected_by_language": {language: len(cards) for language, cards
                                                         in sorted(game["cards_by_language"].items())}}

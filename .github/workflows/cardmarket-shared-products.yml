@@ -1,0 +1,38 @@
+name: Cardmarket shared products
+on:
+  pull_request:
+    paths:
+      - 'backend/app/cardmarket_product_sharing.py'
+      - 'backend/app/r2_first_cardmarket.py'
+      - 'backend/app/price_accuracy.py'
+      - 'database/migrations/*cardmarket_shared_product_blocks.sql'
+      - 'tests/*cardmarket_shared_products*'
+      - 'tests/test_cardmarket_product_sharing.py'
+      - '.github/workflows/cardmarket-shared-products.yml'
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: disposable-ci-only
+          POSTGRES_DB: cardmarket_shared_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --requirement requirements.txt pytest
+      - run: PYTHONPATH=backend python -m pytest -q tests/test_cardmarket_product_sharing.py
+      - run: PYTHONPATH=backend python tests/cardmarket_shared_products_postgres.py
+        env:
+          CARDMARKET_SHARED_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/cardmarket_shared_test
