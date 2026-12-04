@@ -87,6 +87,8 @@ def harness(monkeypatch):
                 return args[0] in state["locations"] and args[1] == OWNER
             if "from tcg.shopify_shipping_profiles" in sql:
                 assert args[0] == OWNER
+                if len(args) == 1:  # does this owner have any active profile at all?
+                    return bool(state["profiles"])
                 return args[1] in state["profiles"]
             raise AssertionError(sql)
 
@@ -294,12 +296,31 @@ async def test_seller_gets_drop_rates_raw_card_shipping_default_once(harness):
 
 
 @pytest.mark.asyncio
-async def test_no_shipping_default_for_cards_waiting_for_a_check_or_for_the_founder(harness):
+async def test_no_shipping_default_for_cards_waiting_for_a_check_or_a_founder_who_has_profiles(harness):
     await _sell(SELLER, price=5_000)
     harness["item"]["version"] = 3
     harness["locations"] = [LOC]
+    harness["profiles"] = {"FOUNDER_OWN_PROFILE"}
     await _sell(FOUNDER)
     assert harness["profile_inserts"] == []
+
+
+@pytest.mark.asyncio
+async def test_founder_with_no_location_and_no_profile_lists_in_one_call_like_a_seller(harness):
+    # Owner rule (4 Dec 2026): a founder presses the same Sell button as a seller.
+    harness["run"] = None
+    assert harness["locations"] == [] and harness["profiles"] == set()
+    result = await _sell(FOUNDER)
+    assert result["state"] == "LIVE"
+    assert harness["update"]["status"] == "APPROVED"
+    assert harness["update"]["location"] == harness["dispatch"] is not None   # "I post it myself"
+    assert harness["profile_inserts"] == ["RAW_CARD"]
+    assert harness["published"] and harness["published"][0]["owner_id"] == OWNER
+    # A second card reuses both; nothing is created twice.
+    harness["item"].update(version=3, status="DRAFT", sale_intent="PERSONAL_COLLECTION")
+    first = harness["dispatch"]
+    await _sell(FOUNDER)
+    assert harness["dispatch"] == first and harness["profile_inserts"] == ["RAW_CARD"]
 
 
 @pytest.mark.asyncio

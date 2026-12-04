@@ -36,6 +36,7 @@ from .language import clean_language
 from .recognition_games import SYSTEM_BY_GAME, collector_key
 from .grading_worth import add_grading_checks, summary as grading_summary
 from .whatnot_sales import channel_status as whatnot_channel_status
+from .shopify_whatnot_channel import whatnot_publication_id
 from .settings import get_settings
 from .seller_inventory_policy import ebay_listing_scope_blocker
 from .owner_inventory import add_reference_artwork
@@ -409,6 +410,14 @@ async def owner_insights(
     )
 
 
+def _whatnot_sales_channel_set(settings) -> bool:
+    """True when Whatnot's Shopify sales channel is configured (a malformed value counts as not set)."""
+    try:
+        return bool(whatnot_publication_id(settings))
+    except Exception:  # noqa: BLE001 - the channel list must never fail on this
+        return False
+
+
 @router.get("/channels")
 async def owner_channels(
     request: Request,
@@ -636,6 +645,10 @@ async def owner_channels(
                     **whatnot_channel_status(settings),
                     "available": whatnot_channel_status(settings)["connected"],
                     "connection_mode": "PLATFORM_MANAGED",
+                    # How a card actually reaches Whatnot today: the Shopify product is
+                    # added to Whatnot's Shopify sales channel, where it arrives as a
+                    # listing to activate. Selling never uses the direct Whatnot API.
+                    "via_shopify_sales_channel": _whatnot_sales_channel_set(settings),
                     "states": [],
                 },
             ],
