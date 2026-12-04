@@ -1545,19 +1545,32 @@ function otherDeductions(item) {
 
 // Plain words for where a card sold and what came off the sale.
 function saleChannelName(source) {
-  return {EBAY: "eBay", SHOPIFY: "Shopify", MANUAL: "In person"}[String(source || "").toUpperCase()]
+  return {EBAY: "eBay", SHOPIFY: "Shopify", WHATNOT: "Whatnot", MANUAL: "In person"}[String(source || "").toUpperCase()]
     || safeText(source);
 }
 
+// Where the buyer bought: a Whatnot sale arrives through Shopify (source SHOPIFY, sales_channel WHATNOT).
+function saleChannel(item) {
+  return String(item.sales_channel || item.source || "").toUpperCase();
+}
+
+function saleChannelLine(item) {
+  const channel = saleChannel(item);
+  const pending = channel === "WHATNOT" && !item.fees_reconciled ? " · fee pending" : "";
+  return `Sold on ${saleChannelName(channel)}${pending} · ${safeText(item.order_number)}`;
+}
+
 function saleFeeNotes(item) {
-  const channel = String(item.source || "").toUpperCase();
+  const channel = saleChannel(item);
   const marketplaceFee = Number(item.platform_fee_minor || 0);
   const paymentFee = Number(item.payment_fee_minor || 0);
   const notes = [];
   if (marketplaceFee) {
-    notes.push(`${channel === "EBAY" ? "eBay fee" : "Marketplace fee"} ${formatMoney(marketplaceFee)}`);
+    notes.push(`${{EBAY: "eBay fee", WHATNOT: "Whatnot fee"}[channel] || "Marketplace fee"} ${formatMoney(marketplaceFee)}`);
   } else if (channel === "EBAY") {
     notes.push(item.fees_reconciled ? "eBay fee £0.00" : "eBay fee not confirmed yet");
+  } else if (channel === "WHATNOT" && !item.fees_reconciled) {
+    notes.push("Whatnot fee not confirmed yet");
   }
   if (paymentFee) {
     notes.push(`Payment fee ${formatMoney(paymentFee)}`);
@@ -1586,7 +1599,7 @@ function renderSales(items) {
     const values = [
       formatDate(item.sold_at),
       `${safeText(item.name)}${cardNumber}${variant}`,
-      `Sold on ${saleChannelName(item.source)} · ${safeText(item.order_number)}`,
+      saleChannelLine(item),
       formatMoney(item.net_sale_minor),
       formatMoney(item.commission_minor),
       formatMoney(otherDeductions(item)),
@@ -1646,7 +1659,7 @@ function renderSettlements(items) {
     const row = document.createElement("tr");
     const revenue = Number(item.sales_revenue_minor || 0) + Number(item.shipping_revenue_minor || 0);
     const values = [
-      `${safeText(item.source)} · ${safeText(item.order_number)}`,
+      `${saleChannelName(saleChannel(item))} · ${safeText(item.order_number)}`,
       formatDate(item.placed_at),
       Number(item.item_count || 0).toLocaleString("en-GB"),
       formatMoney(revenue),

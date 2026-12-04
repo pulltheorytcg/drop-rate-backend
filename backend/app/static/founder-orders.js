@@ -142,6 +142,10 @@ function renderFounderOrders(items) {
     }
     if (item.who_posts === "DROP_RATE") sold.append(ordersLine("Drop Rate posts this card", "muted"));
     if (item.channel === "EBAY") sold.append(ordersLine("Sold on eBay", "muted"));
+    if (item.sales_channel === "WHATNOT") {
+      sold.append(ordersLine(item.can_record_whatnot_fee ? "Sold on Whatnot · fee pending" : "Sold on Whatnot",
+        item.can_record_whatnot_fee ? "orders-problem" : "muted"));
+    }
     row.append(sold);
 
     row.append(ordersDeliveryCell(item));
@@ -164,6 +168,7 @@ function renderFounderOrders(items) {
     if (item.can_mark_posted) group.append(ordersActionButton("Mark posted", (b) => founderMarkPosted(item, b)));
     if (item.can_add_tracking) group.append(ordersActionButton("Add tracking", (b) => founderAddTracking(item, b)));
     if (item.can_mark_delivered) group.append(ordersActionButton("Mark delivered", (b) => founderMarkDelivered(item, b)));
+    if (item.can_record_whatnot_fee) group.append(ordersActionButton("Record Whatnot fee", (b) => founderRecordWhatnotFee(item, b)));
     // Sold on eBay: add / print / replace the postage label (order-labels.js).
     if (window.DropRateOrderLabels) {
       group.append(...window.DropRateOrderLabels.founderControls(item, loadFounderOrders,
@@ -250,6 +255,27 @@ function founderMarkDelivered(item, button) {
   founderOrdersPost(`/api/v1/fulfilment/admin/${item.order_item_id}/delivered`,
     {delivered_on: day.trim(), reason: reason.trim()}, button,
     `${item.inventory_code || "Card"} marked as delivered. The seller's money is released 7 days later.`);
+}
+
+// Whatnot's fee is not in the Shopify order: until it is recorded the seller's money is not released.
+function founderRecordWhatnotFee(item, button) {
+  const value = window.prompt(`Whatnot's total fee for ${item.inventory_code || "this card"} in £ (commission and payment processing):`);
+  if (value === null) return;
+  const text = value.trim().replace(/^£/, "");
+  if (!/^\d+(\.\d{1,2})?$/.test(text) || Number(text) <= 0) {
+    showMessage("founder-orders-message", "Enter the fee in pounds, for example 1.25.", "error");
+    return;
+  }
+  const feeMinor = Math.round(Number(text) * 100);
+  const note = window.prompt("Where is this figure from? (for example: Whatnot earnings for order 12345)");
+  if (note === null) return;
+  if (note.trim().length < 3) {
+    showMessage("founder-orders-message", "Add where the figure comes from so the record shows it.", "error");
+    return;
+  }
+  founderOrdersPost(`/api/v1/founder/whatnot-shopify/order-items/${item.order_item_id}/fee`,
+    {fee_minor: feeMinor, source_note: note.trim()}, button,
+    `Whatnot fee recorded for ${item.inventory_code || "the card"}. Its money is released as normal.`);
 }
 
 async function founderCheckCarriers() {

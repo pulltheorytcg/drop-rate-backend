@@ -621,7 +621,8 @@ function renderFinanceSales(items) {
     code.title = sale.inventory_code;
 
     row.cells[1].textContent = sale.order_number || sale.source_reference || "—";
-    const channel = {EBAY: "eBay", SHOPIFY: "Shopify", MANUAL: "In person"}[sale.source] || sale.source || "";
+    const soldChannel = sale.sales_channel || sale.source;
+    const channel = {EBAY: "eBay", SHOPIFY: "Shopify", WHATNOT: "Whatnot", MANUAL: "In person"}[soldChannel] || soldChannel || "";
     if (channel) {
       const soldOn = document.createElement("small");
       soldOn.style.display = "block";
@@ -640,7 +641,7 @@ function renderFinanceSales(items) {
     const costsCell = row.cells[4];
     if (costsComplete) {
       costsCell.querySelector("strong").textContent = formatFinanceMoney(feesPostage);
-      const marketplaceFeeLabel = sale.source === "EBAY" ? "eBay fee" : "Marketplace fee";
+      const marketplaceFeeLabel = {EBAY: "eBay fee", WHATNOT: "Whatnot fee"}[soldChannel] || "Marketplace fee";
       costsCell.querySelector("small").textContent = [
         `${marketplaceFeeLabel} ${formatFinanceMoney(sale.platform_fee_minor || 0)}`,
         `Payment fee ${formatFinanceMoney(sale.payment_fee_minor || 0)}`,
@@ -668,7 +669,11 @@ function renderFinanceSales(items) {
         const feesButton = document.createElement("button");
         feesButton.type = "button";
         feesButton.className = "ghost-button";
-        if (sale.source === "SHOPIFY") {
+        if (sale.sales_channel === "WHATNOT") {
+          // Whatnot's fee is not in Shopify's transactions: enter it from Whatnot's earnings.
+          feesButton.textContent = "Record Whatnot fee";
+          feesButton.addEventListener("click", () => recordWhatnotFee(sale));
+        } else if (sale.source === "SHOPIFY") {
           feesButton.textContent = "Sync fees";
           feesButton.addEventListener("click", () => reconcileShopifyFees(sale));
         } else {
@@ -1120,6 +1125,32 @@ async function reconcileShopifyFees(sale) {
         "success"
       );
     }
+  } catch (error) {
+    showMessage("finance-message", error.message, "error");
+  }
+}
+
+async function recordWhatnotFee(sale) {
+  const value = window.prompt("Whatnot's total fee for this card in £ (commission and payment processing).");
+  if (value === null) return;
+  const feeMinor = financeNonnegativeMinorFromInput(value);
+  if (!feeMinor) {
+    showMessage("finance-message", "Enter Whatnot's fee in pounds, more than £0.00.", "error");
+    return;
+  }
+  const note = window.prompt("Where is this figure from? (for example: Whatnot earnings for order 12345)");
+  if (note === null) return;
+  if (note.trim().length < 3) {
+    showMessage("finance-message", "Add where the figure comes from so the record shows it.", "error");
+    return;
+  }
+  try {
+    await apiRequest(`/api/v1/founder/whatnot-shopify/order-items/${sale.id}/fee`, {
+      method: "POST",
+      body: JSON.stringify({fee_minor: feeMinor, source_note: note.trim()}),
+    });
+    await loadFounderFinance();
+    showMessage("finance-message", `Whatnot fee recorded: ${formatFinanceMoney(feeMinor)}.`, "success");
   } catch (error) {
     showMessage("finance-message", error.message, "error");
   }
