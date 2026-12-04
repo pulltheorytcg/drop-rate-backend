@@ -40,6 +40,7 @@ from . import catalogue_r2_live
 from . import catalogue_r2_market
 from .reference_feeds import ReferenceFeeds, ReferenceFeedError
 from .reference_fingerprint_index import index_after_reference_sync
+from .missing_printings import open_entries as open_missing_printings, sources_first
 from .reference_library import SYNC_SOURCE_BY_SYSTEM
 from .reference_library import save_reference_set
 from .reference_applicability import DIGITAL_REFERENCE_SQL
@@ -828,9 +829,21 @@ async def daily_pass(pool,settings):
             if weekly_price_due(latest.get('CARDMARKET_VALUES'),now,revision=CARDMARKET_VALUE_REVISION):
                 await refresh_cardmarket_values(pool,actor)
                 guide_values_applied=True
-            for source in SOURCES:
-                if due(last.get(source),now,revision=SOURCE_REVISIONS.get(source,1)):
-                    await sync_source(pool,actor,source,settings)
+            due_sources=[source for source in SOURCES
+                         if due(last.get(source),now,revision=SOURCE_REVISIONS.get(source,1))]
+            if len(due_sources)>1:
+                # R6: printings scans read but the library lacks are retried
+                # first: their games' sources run before the others.
+                try:
+                    async with user_connection(pool,actor,str(uuid4())) as connection:
+                        missing=await open_missing_printings(connection)
+                    due_sources=sources_first(due_sources,missing)
+                    if missing:
+                        log.warning('MISSING_PRINTINGS open=%s first=%s',len(missing),','.join(due_sources))
+                except Exception as exc:
+                    log.error('MISSING_PRINTINGS_ORDER_FAILED %s',type(exc).__name__)
+            for source in due_sources:
+                await sync_source(pool,actor,source,settings)
             if weekly_price_due(latest.get('SEALED_REFERENCE_PRICES'),now,revision=SEALED_MARKET_REVISION):
                 await refresh_sealed_prices(pool,actor)
                 sealed_refreshed=True
