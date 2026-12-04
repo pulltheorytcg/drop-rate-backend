@@ -64,3 +64,21 @@ Japanese Pokémon pictures from `www.pokemon-card.com` are not on the scan's
 trusted-host list, so they are counted as `UNTRUSTED_HOST` and not fetched.
 Adding that host changes what the scan downloads; it is left for the owner's
 decision with the step 3 read-back.
+
+## 4 Dec fix: the Pokémon run
+- **Cause:** the "next 200 cards" query joined the fingerprint table and ordered
+  by a different column order than the primary key; for Pokémon the planner
+  joined 33,430 cards through a non-unique index and hit the 15 s statement limit
+  after one batch (run FAILED, `TimeoutError`). The first batch was also CardTrader's
+  180 px `preview_` thumbnails, which the scan's decoder (200 px minimum) cannot
+  read; five in a row paused cardtrader.com for the whole run (91 rows skipped).
+- **Now:** cards are paged in primary-key order (index range reads, about 40 ms)
+  and already-indexed cards are found by the fingerprint table's unique key. Only
+  failed downloads pause a host, and only for a while (30 s, doubling, at most
+  10 minutes; a 429/503 waits for its Retry-After and the row is asked again); a
+  host is left for the next run only after four pauses or when a pause would
+  outlast the run. A receipt left RUNNING by a deploy is closed by the next run.
+  Cursors from before this change are not resumed (different order).
+- **Unchanged and known:** CardTrader 180 px thumbnails (1,148 Pokémon rows) are
+  undecodable by the scan's own hashing too, so they stay `IMAGE_UNREADABLE`;
+  Japanese Pokémon on `www.pokemon-card.com` stays `UNTRUSTED_HOST`.

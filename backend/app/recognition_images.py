@@ -10,6 +10,7 @@ import time
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -272,6 +273,7 @@ async def _fetch_reference_image_uncached(
     *,
     max_bytes: int,
     timeout_seconds: float,
+    on_status: Callable[[int, str | None], None] | None = None,
 ) -> ReferenceImagePayload | None:
     from .book_artwork import publisher_cover_url
     current = url
@@ -300,6 +302,10 @@ async def _fetch_reference_image_uncached(
                     current = target
                     continue
 
+                if on_status is not None and response.status_code >= 400:
+                    # Optional, for the picture index's pacing (Retry-After);
+                    # scans pass nothing and behave exactly as before.
+                    on_status(response.status_code, response.headers.get("retry-after"))
                 response.raise_for_status()
                 content_type = response.headers.get("content-type", "").split(";", 1)[0].casefold()
                 if content_type not in {

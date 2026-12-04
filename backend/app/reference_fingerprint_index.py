@@ -82,34 +82,82 @@ UNTRUSTED_HOST = "UNTRUSTED_HOST"
 DOWNLOAD_FAILED = "DOWNLOAD_FAILED"          # host down, HTTP error, wrong type, too large or too small
 IMAGE_UNREADABLE = "IMAGE_UNREADABLE"
 NOT_WRITTEN = "NOT_WRITTEN"                   # picture changed or card left the library mid-run
-HOST_PAUSED = "HOST_PAUSED"                   # not attempted: the host failed repeatedly this run
+HOST_PAUSED = "HOST_PAUSED"                   # not attempted: the host kept failing after its pauses
+RATE_LIMITED = "RATE_LIMITED"                 # HTTP 429/503: the host asked us to wait
+
+# A host whose downloads fail (or which says "wait") is paused for a while, then
+# tried again, so a busy host costs time, not rows. Pictures that download but
+# cannot be decoded say nothing about the host and never pause it.
+HOST_PAUSE_BASE_SECONDS = 30.0
+HOST_PAUSE_MAX_SECONDS = 600.0
+HOST_MAX_PAUSES = 4                           # then the host is left for the next run
+RATE_LIMIT_ATTEMPTS = 3                       # a 429/503 row is asked again after the pause
 
 POCKET_SQL = digital_reference_sql("c", "s")
 
-# $1 version, $2 system_code|null, $3 language|null, $4..$7 cursor (system_code, provider,
-# language, provider_id) or nulls, $8 limit, $9 newest-sets-first (import hook).
-ELIGIBLE_SQL = f"""
+# Cards with a picture, one page at a time in the primary key's own order
+# (provider, system_code, language, provider_id), so each page is an index range
+# read. 4 Dec 2026: the first version joined the fingerprint table inside this
+# query and ordered by another column order; for Pokémon the planner joined
+# 33,430 cards through a non-unique index (6.8 million comparisons) and the query
+# hit the 15 s statement limit after one batch. Which cards are already indexed
+# is now a second, exact-key lookup (FINGERPRINTS_FOR_KEYS_SQL).
+# $1 system_code|null, $2 language|null, $3..$6 cursor or nulls, $7 limit.
+CARD_PAGE_SQL = f"""
 select c.provider,c.system_code,c.language,c.provider_id,c.image_url,s.release_date
 from tcg.reference_cards c
 join tcg.reference_sets s
   on s.provider=c.provider and s.system_code=c.system_code
  and s.language=c.language and s.set_id=c.set_id
-left join tcg.recognition_provider_reference_fingerprints rf
-  on rf.provider=c.provider and rf.system_code=c.system_code
- and rf.language=c.language and rf.provider_id=c.provider_id
- and rf.fingerprint_version=$1
 where c.image_url is not null and btrim(c.image_url)<>''
   and c.image_url like 'https://%'
   and (s.release_date is null or s.release_date<=current_date)
   and not {POCKET_SQL}
-  and ($2::text is null or c.system_code=$2)
-  and ($3::text is null or c.language=$3)
-  and (rf.provider_id is null or rf.image_url is distinct from c.image_url)
-  and ($4::text is null or (c.system_code,c.provider,c.language,c.provider_id)>($4,$5,$6,$7))
-order by
-  case when $9 then s.release_date end desc nulls last,
-  c.system_code,c.provider,c.language,c.provider_id
-limit $8
+  and ($1::text is null or c.system_code=$1)
+  and ($2::text is null or c.language=$2)
+  and ($3::text is null or (c.provider,c.system_code,c.language,c.provider_id)>($3,$4,$5,$6))
+order by c.provider,c.system_code,c.language,c.provider_id
+limit $7
+"""
+
+# The import hook's share: the newest sets first, for one game (bounded page).
+# $1 system_code, $2 limit.
+NEWEST_PAGE_SQL = f"""
+select c.provider,c.system_code,c.language,c.provider_id,c.image_url,s.release_date
+from tcg.reference_cards c
+join tcg.reference_sets s
+  on s.provider=c.provider and s.system_code=c.system_code
+ and s.language=c.language and s.set_id=c.set_id
+where c.image_url is not null and btrim(c.image_url)<>''
+  and c.image_url like 'https://%'
+  and (s.release_date is null or s.release_date<=current_date)
+  and not {POCKET_SQL}
+  and c.system_code=$1
+order by s.release_date desc nulls last,c.provider,c.system_code,c.language,c.provider_id
+limit $2
+"""
+
+# Current fingerprints for exactly these cards, by the table's unique key.
+# $1 version, $2..$5 parallel key arrays.
+FINGERPRINTS_FOR_KEYS_SQL = """
+select rf.provider,rf.system_code,rf.language,rf.provider_id,rf.image_url
+from unnest($2::text[],$3::text[],$4::text[],$5::text[]) k(provider,system_code,language,provider_id)
+join tcg.recognition_provider_reference_fingerprints rf
+  on rf.provider=k.provider and rf.system_code=k.system_code
+ and rf.language=k.language and rf.provider_id=k.provider_id
+ and rf.fingerprint_version=$1
+"""
+CARD_PAGE_ROWS = 500
+MAX_PAGES_PER_BATCH = 200          # at most 100,000 cards looked at to fill one batch
+CURSOR_ORDER = "pk-v2"             # receipts with another cursor order start afresh
+
+# A run cut by a deploy leaves its receipt RUNNING; the next run (holding the
+# lock, so nothing else is running) closes it.
+CLOSE_STALE_SQL = """
+update tcg.reference_sync_runs
+   set status='INCOMPLETE',finished_at=now(),
+       report=coalesce(report,'{}'::jsonb)||jsonb_build_object('stopped','INTERRUPTED')
+ where source=$1 and status='RUNNING'
 """
 
 COVERAGE_SQL = f"""
@@ -154,7 +202,8 @@ order by started_at desc
 limit 1
 """
 
-Fetcher = Callable[[str], Awaitable[tuple[tuple[int, ...] | None, str | None]]]
+# A fetcher answers (hashes, reason) or (hashes, reason, retry_after_seconds).
+Fetcher = Callable[[str], Awaitable[tuple]]
 
 
 def host_of(url: str) -> str:
@@ -173,60 +222,141 @@ async def fingerprint_picture(url: str) -> tuple[tuple[int, ...] | None, str | N
     neither fills the scan's cache nor counts against a scan.
     """
     if not _trusted_reference_url(url):
-        return None, UNTRUSTED_HOST
-    payload = await _fetch_reference_image_uncached(url, max_bytes=10_000_000, timeout_seconds=12.0)
+        return None, UNTRUSTED_HOST, None
+    answer: dict[str, Any] = {}
+
+    def on_status(status: int, retry_after: str | None) -> None:
+        answer["status"], answer["retry_after"] = status, retry_after
+
+    payload = await _fetch_reference_image_uncached(url, max_bytes=10_000_000, timeout_seconds=12.0,
+                                                    on_status=on_status)
     if payload is None:
-        return None, DOWNLOAD_FAILED
+        if answer.get("status") in {429, 503}:
+            return None, RATE_LIMITED, _retry_after_seconds(answer.get("retry_after"))
+        return None, DOWNLOAD_FAILED, None
     try:
         image, _, _ = _open_image(payload.data)
     except RecognitionImageError:
-        return None, IMAGE_UNREADABLE
-    return _fingerprints(image), None
+        return None, IMAGE_UNREADABLE, None
+    return _fingerprints(image), None, None
+
+
+def _retry_after_seconds(value: object) -> float | None:
+    """Retry-After as seconds (number form only; an HTTP date falls back to our backoff)."""
+    try:
+        seconds = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return min(max(seconds, 1.0), HOST_PAUSE_MAX_SECONDS) if seconds == seconds else None
 
 
 class HostPacer:
-    """At most PER_HOST_CONCURRENCY requests and a gap between starts, per host."""
+    """Per host: at most PER_HOST_CONCURRENCY requests, a gap between starts, and pauses.
+
+    A host is paused after ``pause_after`` failed downloads in a row, or at once
+    when it answers 429/503 (for its Retry-After, else an exponential backoff).
+    Its rows wait for the pause to end; they are not skipped. Only after
+    HOST_MAX_PAUSES pauses, or when the pause would outlast the run's deadline,
+    is the host left for the next run (its rows count as HOST_PAUSED and stay
+    eligible). Other hosts carry on throughout.
+    """
 
     def __init__(self, gap: float = PER_HOST_GAP_SECONDS, concurrency: int = PER_HOST_CONCURRENCY,
-                 pause_after: int = HOST_PAUSE_AFTER_FAILURES, clock=time.monotonic, sleep=asyncio.sleep):
+                 pause_after: int = HOST_PAUSE_AFTER_FAILURES, clock=time.monotonic, sleep=asyncio.sleep,
+                 pause_base: float = HOST_PAUSE_BASE_SECONDS, max_pauses: int = HOST_MAX_PAUSES):
         self.gap, self.concurrency, self.pause_after = gap, concurrency, pause_after
         self.clock, self.sleep = clock, sleep
+        self.pause_base, self.max_pauses = pause_base, max_pauses
+        self.deadline: float | None = None
         self.slots: dict[str, asyncio.Semaphore] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.last_start: dict[str, float] = {}
         self.consecutive_failures: Counter[str] = Counter()
-        self.paused: set[str] = set()
+        self.pause_count: Counter[str] = Counter()
+        self.paused_until: dict[str, float] = {}
+        self.paused: set[str] = set()           # given up for this run
+
+    def _pause(self, host: str, seconds: float | None) -> None:
+        self.pause_count[host] += 1
+        self.consecutive_failures[host] = 0
+        if self.pause_count[host] > self.max_pauses:
+            self.paused.add(host)
+            return
+        backoff = self.pause_base * (2 ** (self.pause_count[host] - 1))
+        wait = min(seconds if seconds is not None else backoff, HOST_PAUSE_MAX_SECONDS)
+        until = self.clock() + wait
+        if self.deadline is not None and until >= self.deadline:
+            self.paused.add(host)
+            return
+        self.paused_until[host] = max(self.paused_until.get(host, 0.0), until)
 
     async def run(self, host: str, task: Callable[[], Awaitable[Any]]):
         slot = self.slots.setdefault(host, asyncio.Semaphore(self.concurrency))
         async with slot:
             lock = self.locks.setdefault(host, asyncio.Lock())
             async with lock:
-                wait = self.last_start.get(host, -1e9) + self.gap - self.clock()
-                if wait > 0:
+                while True:
+                    if host in self.paused:
+                        return None, HOST_PAUSED, None
+                    resume_at = max(self.paused_until.get(host, -1e9),
+                                    self.last_start.get(host, -1e9) + self.gap)
+                    wait = resume_at - self.clock()
+                    if wait <= 0:
+                        break
                     await self.sleep(wait)
                 self.last_start[host] = self.clock()
             return await task()
 
-    def record(self, host: str, ok: bool) -> None:
-        if ok:
+    def record(self, host: str, reason: str | None, retry_after: float | None = None) -> None:
+        if reason is None:
             self.consecutive_failures[host] = 0
-            return
-        self.consecutive_failures[host] += 1
-        if self.consecutive_failures[host] >= self.pause_after:
-            self.paused.add(host)
+        elif reason == RATE_LIMITED:
+            self._pause(host, retry_after)
+        elif reason == DOWNLOAD_FAILED:
+            self.consecutive_failures[host] += 1
+            if self.consecutive_failures[host] >= self.pause_after:
+                self._pause(host, None)
+        # IMAGE_UNREADABLE, UNTRUSTED_HOST, HOST_PAUSED: nothing about the host's health.
 
 
 def _key(row: Mapping[str, Any]) -> list[str]:
-    return [str(row["system_code"]), str(row["provider"]), str(row["language"]), str(row["provider_id"])]
+    """The primary key's own order (CURSOR_ORDER pk-v2)."""
+    return [str(row["provider"]), str(row["system_code"]), str(row["language"]), str(row["provider_id"])]
+
+
+async def _not_current(connection, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop the cards whose fingerprint is already current for the same picture URL."""
+    if not rows:
+        return []
+    keys = [_key(row) for row in rows]
+    current = await connection.fetch(
+        FINGERPRINTS_FOR_KEYS_SQL, FINGERPRINT_VERSION,
+        [k[0] for k in keys], [k[1] for k in keys], [k[2] for k in keys], [k[3] for k in keys])
+    done = {(r["provider"], r["system_code"], r["language"], r["provider_id"]): r["image_url"] for r in current}
+    return [row for row in rows if done.get(tuple(_key(row))) != row["image_url"]]
 
 
 async def _eligible(connection, *, cursor: list[str] | None, limit: int, system_code: str | None,
                     language: str | None, newest_first: bool = False) -> list[dict[str, Any]]:
-    c = cursor or [None, None, None, None]
-    rows = await connection.fetch(ELIGIBLE_SQL, FINGERPRINT_VERSION, system_code, language,
-                                  c[0], c[1], c[2], c[3], limit, newest_first)
-    return [dict(row) for row in rows]
+    """Up to ``limit`` cards still to index after ``cursor``, each step an index read."""
+    if newest_first:
+        page = [dict(r) for r in await connection.fetch(NEWEST_PAGE_SQL, system_code, max(limit * 5, limit))]
+        return (await _not_current(connection, page))[:limit]
+    found: list[dict[str, Any]] = []
+    after = list(cursor) if cursor else [None, None, None, None]
+    for _ in range(MAX_PAGES_PER_BATCH):
+        page = [dict(r) for r in await connection.fetch(
+            CARD_PAGE_SQL, system_code, language, after[0], after[1], after[2], after[3], CARD_PAGE_ROWS)]
+        if not page:
+            break
+        for row in await _not_current(connection, page):
+            found.append(row)
+            if len(found) >= limit:
+                return found
+        after = _key(page[-1])
+        if len(page) < CARD_PAGE_ROWS:
+            break
+    return found
 
 
 async def _fingerprint_batch(rows: list[dict[str, Any]], pacer: HostPacer, fetch: Fetcher,
@@ -240,18 +370,24 @@ async def _fingerprint_batch(rows: list[dict[str, Any]], pacer: HostPacer, fetch
             return row, None, HOST_PAUSED
 
         async def attempt():
-            if host in pacer.paused:
-                return None, HOST_PAUSED
             try:
-                return await fetch(url)
+                result = await fetch(url)
             except asyncio.CancelledError:
                 raise
             except Exception:  # a picture must never stop the run
-                return None, DOWNLOAD_FAILED
+                return None, DOWNLOAD_FAILED, None
+            hashes, reason, retry_after = (tuple(result) + (None, None, None))[:3]
+            return hashes, reason, retry_after
 
-        hashes, reason = await pacer.run(host, attempt)
-        if reason != HOST_PAUSED:
-            pacer.record(host, hashes is not None)
+        hashes = reason = None
+        for _ in range(RATE_LIMIT_ATTEMPTS):
+            hashes, reason, retry_after = await pacer.run(host, attempt)
+            if reason == HOST_PAUSED:
+                break
+            pacer.record(host, None if hashes else reason, retry_after)
+            if reason != RATE_LIMITED:
+                break
+            # The host asked us to wait: this row waits with it and is asked again.
         return row, hashes, reason
 
     results = await asyncio.gather(*(one(row) for row in rows))
@@ -311,8 +447,9 @@ async def run_index(pool, actor: UUID, *, resume: bool = True, max_rows: int = D
     """One bounded, resumable pass. Returns the run report (also stored)."""
     max_rows = max(1, min(int(max_rows), MAX_ROWS_LIMIT))
     time_budget_seconds = max(1.0, min(float(time_budget_seconds), MAX_TIME_BUDGET_SECONDS))
-    pacer = pacer or HostPacer()
+    pacer = pacer or HostPacer(clock=clock)
     started = clock()
+    pacer.deadline = started + time_budget_seconds
     async with pool.acquire() as lock_connection:
         if not await lock_connection.fetchval("select pg_try_advisory_lock(hashtextextended($1,0))", LOCK_NAME):
             return {"executed": False, "reason": "ALREADY_RUNNING"}
@@ -321,13 +458,16 @@ async def run_index(pool, actor: UUID, *, resume: bool = True, max_rows: int = D
                 if not await connection.fetchval("select tcg.is_platform_admin()"):
                     raise PermissionError("The reference picture index needs a platform administrator")
                 previous = await connection.fetchrow(LATEST_RUN_SQL, SOURCE, trigger) if resume else None
+                # We hold the lock: any RUNNING receipt is a run a deploy cut short.
+                await connection.execute(CLOSE_STALE_SQL, SOURCE)
             previous_report = previous["report"] if previous else None
             if isinstance(previous_report, str):
                 previous_report = json.loads(previous_report)
             carry = bool(previous_report and not previous_report.get("drained")
                          and previous_report.get("system_code") == system_code
                          and previous_report.get("language") == language
-                         and previous_report.get("fingerprint_version") == FINGERPRINT_VERSION)
+                         and previous_report.get("fingerprint_version") == FINGERPRINT_VERSION
+                         and previous_report.get("cursor_order") == CURSOR_ORDER)
             cursor = list(previous_report.get("cursor") or []) if carry else None
             reasons = _merge_reasons(previous_report) if carry else Counter()
             samples: list[dict[str, Any]] = []
@@ -335,7 +475,7 @@ async def run_index(pool, actor: UUID, *, resume: bool = True, max_rows: int = D
                 "trigger": trigger, "fingerprint_version": FINGERPRINT_VERSION,
                 "system_code": system_code, "language": language,
                 "resumed_from": str(previous["id"]) if carry else None,
-                "cursor": cursor, "batches": 0, "attempted": 0, "indexed": 0,
+                "cursor": cursor, "cursor_order": CURSOR_ORDER, "batches": 0, "attempted": 0, "indexed": 0,
                 "indexed_total": int(previous_report.get("indexed_total", 0)) if carry else 0,
                 "max_rows": max_rows, "time_budget_seconds": time_budget_seconds,
                 "drained": False, "stopped": None,
