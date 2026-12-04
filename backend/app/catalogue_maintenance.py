@@ -801,6 +801,19 @@ async def daily_pass(pool,settings):
         finally:await lock.execute('select pg_advisory_unlock($1)',847220092)
 
 
+def publication_review_blockers(exc):
+    """Blockers when a publish 422 means 'this item needs a person', else None.
+
+    publish_inventory_to_shopify raises 422 with a dict detail listing
+    ``missing`` (eligibility) or ``blockers`` (launch completeness) before it
+    touches Shopify. Those are not retryable; any other 422 still is.
+    """
+    if getattr(exc,'status_code',None)!=422 or not isinstance(exc.detail,dict):return None
+    blockers=exc.detail.get('missing') or exc.detail.get('blockers')
+    if not isinstance(blockers,list) or not blockers:return None
+    return [str(blocker)[:200] for blocker in blockers[:20]]
+
+
 async def shopify_pass(pool,settings):
     if not settings.shopify_publish_enabled or not settings.shopify_seller_sync_enabled:
         log.warning('Automatic Shopify sync paused: publication or seller sync is disabled');return
@@ -814,19 +827,20 @@ async def shopify_pass(pool,settings):
                 previous=await connection.fetchval("select max(started_at) from tcg.catalogue_job_runs where job='SHOPIFY_SYNC'")
             publication_failures=0
             publication_incomplete=0
+            publication_needs_review=0
             for item in candidates:
                 report={'inventory_id':str(item['id']),'version':item['version']}
                 run=await receipt(pool,actor,'SHOPIFY_SYNC','RUNNING',report)
                 try:
                     async with actor_connection(pool,actor) as connection:
-                        if item.get('sell_actor'):
-                            # Sell prepares the card's stock picture before
-                            # publishing; if that failed (e.g. a Shopify
-                            # error), retry it here or the card can never pass
-                            # the picture check. Same owner rule as Sell
-                            # (stock images, 29-30 Nov 2026); never raises.
-                            await ensure_stock_image(connection,inventory_id=item['id'],owner_id=item['owner_id'],
-                                user_id=_uuid_or(item['sell_actor'],actor))
+                        # Every listing uses a stock picture (owner rule 29 Nov
+                        # 2026). Sell prepares it, but an imported card never
+                        # went through Sell, and a Sell-time failure (e.g. a
+                        # Shopify error) must be retried, or the card can never
+                        # pass the picture check. Never raises; NONE when no
+                        # trusted picture exists for the exact printing.
+                        await ensure_stock_image(connection,inventory_id=item['id'],owner_id=item['owner_id'],
+                            user_id=_uuid_or(item.get('sell_actor'),actor))
                         result=await publish_inventory_to_shopify(connection,inventory_id=item['id'],owner_id=item['owner_id'],
                             expected_version=item['version'],actor_user_id=actor,automation_event_id=None,
                             request_id=str(run),test_mode=False)
@@ -841,8 +855,18 @@ async def shopify_pass(pool,settings):
                     # our own reason code and message (and blockers), never
                     # provider payloads or secrets.
                     reason=publication_failure_reason(exc.detail)
-                    report.update(result='REVIEW_OR_RETRY_REQUIRED',http_status=exc.status_code,**reason)
-                    status='FAILED' if exc.status_code>=500 or exc.status_code==429 else 'INCOMPLETE'
+                    blockers=publication_review_blockers(exc)
+                    if blockers is not None:
+                        # The item is not eligible yet (no approved picture,
+                        # no shipping profile, ...). Nothing can be retried
+                        # until a person fixes it, so this is a recorded skip,
+                        # not an incomplete run. The candidate query re-checks
+                        # it after six hours, so a fix is picked up later.
+                        report.update(result='NEEDS_REVIEW',http_status=exc.status_code,blockers=blockers,**reason)
+                        status='COMPLETE';publication_needs_review+=1
+                    else:
+                        report.update(result='REVIEW_OR_RETRY_REQUIRED',http_status=exc.status_code,**reason)
+                        status='FAILED' if exc.status_code>=500 or exc.status_code==429 else 'INCOMPLETE'
                     log.warning('SHOPIFY_SYNC_NOT_LISTED inventory_id=%s status=%s code=%s reason=%s',
                                 item['id'],exc.status_code,reason.get('reason_code'),reason.get('reason'))
                 except Exception as exc:
@@ -873,9 +897,11 @@ async def shopify_pass(pool,settings):
                 status='INCOMPLETE' if publication_failures or publication_incomplete or graded_audit_failed or prices.get('failed_count') or prices.get('retry_required_count') else 'COMPLETE'
                 await receipt(pool,actor,'SHOPIFY_SYNC',status,{'publication_candidates':len(candidates),
                     'publication_failures':publication_failures,'publication_incomplete':publication_incomplete,
+                    'publication_needs_review':publication_needs_review,
                     'price_candidates':prices['candidate_count'],'prices_synced':prices['synced_count'],
                     'price_failures':prices.get('failed_count',0),'graded_media_audit':graded_audit,'heartbeat':True})
-                log.warning('Automatic Shopify sync candidates=%s prices=%s status=%s',len(candidates),prices['synced_count'],status)
+                log.warning('Automatic Shopify sync candidates=%s needs_review=%s prices=%s status=%s',
+                            len(candidates),publication_needs_review,prices['synced_count'],status)
         finally:await lock.execute('select pg_advisory_unlock($1)',847220093)
 
 

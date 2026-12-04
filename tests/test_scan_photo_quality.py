@@ -176,7 +176,7 @@ def test_scanner_sends_the_record_only_with_card_scans():
     assert "body.capture_quality = item.captureQuality" in shared
     assert '"/api/v1/grading-certificates/scan"' in shared
     assert "capture_quality" not in shared[shared.index("async recogniseSlab("):shared.index("async lookupSlab(")]
-    assert "prepareCardShot(this.video, this.crop(), {mode: this.mode})" in shared
+    assert "prepareCardShot(this.video, this.crop(), {mode: this.mode, live: true, cardSeen})" in shared
     assert 'data-action="anyway"' in shared and "Use anyway" in shared
     for page in ("owner-recognition.js", "recognition-scanner.js"):
         assert "capture_quality:" in (STATIC / page).read_text(encoding="utf-8")
@@ -188,3 +188,99 @@ def test_photo_checks_and_straightening_in_node():
                                capture_output=True, text=True, timeout=120)
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "photo quality checks passed" in completed.stdout
+
+
+def test_camera_frame_size_is_kept_and_bounded():
+    from app.recognition_capture_quality import CaptureQuality
+    stored = CaptureQuality.model_validate({"checks_version": "pq1", "camera_width": 3840,
+                                            "camera_height": 2160}).stored()
+    assert (stored["camera_width"], stored["camera_height"]) == (3840, 2160)
+    assert "camera_width" not in CaptureQuality.model_validate({"checks_version": "pq1"}).stored()
+    import pydantic
+    for bad in (0, 10001, "wide"):
+        with pytest.raises(pydantic.ValidationError):
+            CaptureQuality.model_validate({"checks_version": "pq1", "camera_width": bad})
+
+
+def test_scanner_asks_for_4k_and_records_the_camera_frame():
+    js = (Path(__file__).resolve().parents[1] / "backend" / "app" / "static" / "scanner-flow.js").read_text(encoding="utf-8")
+    assert "width: {ideal: bestSize ? long : 3840}, height: {ideal: bestSize ? short : 2160}" in js
+    assert "record.camera_width = camera.width; record.camera_height = camera.height;" in js
+
+
+# --- pq2: the camera as it really is, small print, best frame ----------------
+
+PQ2 = {
+    "checks_version": "pq2",
+    "final": {"reason": "NUMBER_UNREADABLE", "blur": 0.31, "corners_found": False,
+              "number_detail": 0.213, "name_detail": 0.402},
+    "refusals": {"NUMBER_UNREADABLE": 4, "TOO_SMALL": 1},
+    "straightened": False, "used_anyway": True,
+    "camera_width": 2160, "camera_height": 3840, "photo_width": 1071, "photo_height": 1496, "burst_frames": 5,
+    "frame_rate": 30, "focus_mode": "continuous", "focus_distance": 0.235,
+    "focus_distance_min": 0.1, "focus_distance_max": 10, "zoom": 2, "zoom_max": 8,
+    "device_class": "ANDROID", "zoom_applied": True, "focus_applied": False, "focus_code": "REJECTED",
+    "tap_focus": True, "distance_path": "ZOOM", "resolution_code": "FELL_BACK_1080P",
+}
+
+
+def test_pq2_record_is_accepted_whole_and_stays_small():
+    payload = recognition.RecognitionRequest(image_data_url=IMAGE, capture_quality=PQ2)
+    stored = payload.capture_quality.stored()
+    assert stored == PQ2
+    assert len(json.dumps(stored)) < 900
+
+
+def test_pq1_record_from_an_old_scanner_is_still_accepted_unchanged():
+    stored = recognition.RecognitionRequest(image_data_url=IMAGE, capture_quality=RECORD).capture_quality.stored()
+    assert stored == {**RECORD, "final": RECORD["final"], "refusals": {"GLARE": 3}}
+    assert not {"frame_rate", "zoom", "device_class", "photo_width", "zoom_applied"} & set(stored)
+    with_camera = {**RECORD, "camera_width": 1080, "camera_height": 1920}     # PR 1239 shape
+    assert recognition.RecognitionRequest(image_data_url=IMAGE, capture_quality=with_camera).capture_quality.stored() == with_camera
+
+
+@pytest.mark.parametrize("change", [
+    {"frame_rate": -1}, {"frame_rate": 1001}, {"frame_rate": "30"},
+    {"zoom": -0.1}, {"zoom": 1001}, {"zoom_max": "8x"},
+    {"focus_distance": -1}, {"focus_distance_min": 1001}, {"focus_distance_max": None, "focus_distance": "near"},
+    {"focus_mode": "auto"}, {"focus_mode": "continuous; drop table"},
+    {"device_class": "Pixel 9 Pro"}, {"device_class": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X)"},
+    {"distance_path": "CLOSE"}, {"zoom_code": "NotSupportedError: zoom"}, {"focus_code": "x"},
+    {"resolution_code": "4K"}, {"zoom_applied": "yes"}, {"focus_applied": 1}, {"tap_focus": "true"},
+    {"photo_width": 0}, {"photo_height": 10001}, {"burst_frames": 0}, {"burst_frames": 21}, {"burst_frames": 2.5},
+    {"user_agent": "Mozilla/5.0"}, {"camera_label": "Back Triple Camera"}, {"image": "data:image/jpeg;base64,AAAA"},
+    {"final": {"number_detail": -0.1}}, {"final": {"number_detail": 11}}, {"final": {"name_detail": "sharp"}},
+    {"final": {"reason": "NUMBER_TOO_SMALL"}}, {"refusals": {"NUMBER_UNREADABLE": -1}},
+    {"refusals": {"TOO_SMALL": 1001}}, {"refusals": {"OUT_OF_FOCUS": 1}},
+])
+def test_malformed_pq2_record_is_dropped_and_never_refuses_the_scan(change, caplog):
+    with caplog.at_level(logging.WARNING):
+        payload = recognition.RecognitionRequest(image_data_url=IMAGE, capture_quality={**PQ2, **change})
+    assert payload.capture_quality is None
+    assert payload.image_data_url == IMAGE
+    assert "Mozilla" not in caplog.text and "Triple" not in caplog.text and "drop table" not in caplog.text
+
+
+def test_new_reasons_count_as_refusals_and_absent_camera_fields_are_not_stored():
+    stored = quality.CaptureQuality.model_validate({
+        "checks_version": "pq2", "final": {"reason": "TOO_SMALL"}, "refusals": {"TOO_SMALL": 2, "BLURRY": 0}}).stored()
+    assert stored == {"checks_version": "pq2", "final": {"reason": "TOO_SMALL"}, "refusals": {"TOO_SMALL": 2},
+                      "straightened": False, "used_anyway": False}
+
+
+def test_scanner_capture_side_wiring():
+    js = (STATIC / "scanner-flow.js").read_text(encoding="utf-8")
+    css = (STATIC / "scanner-flow.css").read_text(encoding="utf-8")
+    assert 'version: "pq2"' in js
+    # Focus and zoom are asked for, and a refusal is caught.
+    assert 'apply({advanced: [{focusMode: "continuous"}]})' in js and "{advanced: [{zoom: target}]}" in js
+    assert 'this.video.addEventListener("click", event => this.focusAt(event))' in js
+    # The smaller guide is for raw cards on phones in portrait only.
+    assert '.dr-scanner[data-mode="RAW"][data-guide="far"] .dr-scan-guide' in css and "min(60%" in css
+    # The limit says it is provisional and names the script that sets it.
+    assert "PROVISIONAL" in js and "photo_sharpness_calibration.py" in js
+    # The user agent is only ever turned into our own word.
+    assert js.count("navigator.userAgent") == 1
+    # The slab path is untouched: no photo checks, no record, no burst.
+    slab = js[js.index("async captureSlabQr("):js.index("async lookupSlab(")]
+    assert "prepareCardShot" not in slab and "captureBurst" not in slab and "capture_quality" not in slab
