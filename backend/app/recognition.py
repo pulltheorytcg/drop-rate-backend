@@ -2190,6 +2190,7 @@ async def _recognize_card(
 
     combined = sorted(resolved["candidates"], key=candidate_display_order)
     combined, name_conflict = number_name_conflict_order(observation, combined)
+    name_conflict = name_conflict or any(candidate.get("number_name_conflict") for candidate in combined)
     if name_conflict:
         # Offered first, never taken without a tap (recognition_auto_accept).
         resolved["risk_flags"] = [*(resolved.get("risk_flags") or []), NUMBER_NAME_CONFLICT]

@@ -1858,6 +1858,52 @@ def number_name_conflict(
             and _one_character_apart(_item_number(item), read)]
 
 
+NUMBER_SLIP_MIN_NAME_CONFIDENCE = 0.95
+NUMBER_SLIP_MAX_NUMBER_CONFIDENCE = 0.95
+
+
+def _number_slip(read: str, printed: str) -> bool:
+    """Same length and at most two characters different: a misread, not another card's number."""
+    return bool(read and printed and read != printed and len(read) == len(printed)
+                and sum(a != b for a, b in zip(read, printed)) <= 2)
+
+
+def lift_number_slips(observation: RecognitionObservation, ranked: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Offer, for review, a card whose printed name was read clearly but whose number was misread.
+
+    Scan test 4 Dec (Dragon Ball Masters): "Cell, Hellish Hellraiser" was read at
+    0.99 with number BT18-061; the catalogue's BT18-051 Cell was the first
+    candidate but was hard-rejected for "collector number mismatch" alone, so the
+    scan said no match. Five scans went this way. Such a candidate is now kept as
+    a review choice (number unresolved, never exact), unless a candidate already
+    agrees with both the read name and the read number.
+    """
+    names, read = _names(observation), _printed_number(observation.card_number)
+    # A number read at 0.95 or more is trusted (tonight's misreads were read at 0.57 to 0.90).
+    if (not names or not read or observation.name_confidence < NUMBER_SLIP_MIN_NAME_CONFIDENCE
+            or observation.card_number_confidence >= NUMBER_SLIP_MAX_NUMBER_CONFIDENCE):
+        return ranked
+    def named(item):
+        return str((item.get("candidate_snapshot") or {}).get("name") or "").strip().casefold() in names
+    def number(item):
+        return _printed_number((item.get("candidate_snapshot") or {}).get("card_number"))
+    if any(not item["hard_rejected"] and named(item) and number(item) == read for item in ranked):
+        return ranked
+    lifted = False
+    for item in ranked:
+        if (item["hard_rejected"] and list(item.get("rejection_reasons") or []) == ["collector number mismatch"]
+                and named(item) and _number_slip(read, number(item))):
+            item.update(hard_rejected=False, rejection_reasons=[], number_name_conflict=True)
+            card_signal = (item.get("signals") or {}).get("card_number")
+            if isinstance(card_signal, dict):
+                card_signal["ocr_conflict"] = True
+            lifted = True
+    if lifted:
+        ranked.sort(key=lambda item: (item["hard_rejected"], -float(item["score"]),
+                                      -float(item.get("printing_score") or 0.0), str(item.get("candidate_key") or "")))
+    return ranked
+
+
 def number_name_conflict_order(
     observation: RecognitionObservation,
     candidates: list[dict[str, Any]],
@@ -2559,6 +2605,7 @@ def resolve_candidates(
             str(item.get("candidate_key") or ""),
         )
     )
+    ranked = lift_number_slips(observation, ranked)
     viable = [item for item in ranked if not item["hard_rejected"]]
     provider_only = _provider_only_candidates(
         observation,

@@ -102,3 +102,48 @@ def test_the_library_keeps_the_read_sets_printings_of_the_name_for_a_full_number
     assert full_number_set_prefix("OP10-046") == "OP10-"
     assert full_number_set_prefix("FB05-0") == ""        # partial reads have their own ordering
     assert full_number_set_prefix("020/108") == ""
+
+
+# --- A clearly read name whose catalogue card was rejected for the number alone -------
+# Scan test 4 Dec, Dragon Ball Masters: Cell BT18-051 read as BT18-061 (name 0.99),
+# Bulma BT18-097 as BT18-087, Tien Shinhan BT13-045 as BT11-046: in each the right
+# card was the first candidate and was hard-rejected for "collector number mismatch".
+
+import plan23_resolver_scenarios as scenario  # noqa: E402
+
+
+def masters(**overrides):
+    return scenario.observation(**{"game": "Dragon Ball Super Masters", "language": "English",
+                                   "name_guess": "Cell, Hellish Hellraiser", "name_confidence": 0.99,
+                                   "card_number": "BT18-061", "card_number_confidence": 0.88, **overrides})
+
+
+def cell(index=0, **overrides):
+    return scenario.candidate(index, **{"game": "Dragon Ball Super Masters", "system_code": "DRAGON_BALL_SUPER_MASTERS",
+                                        "name": "Cell, Hellish Hellraiser", "card_number": "BT18-051",
+                                        "language": "English", "set_name": "Dawn of the Z-Legends", **overrides})
+
+
+def test_the_misread_cards_catalogue_row_is_offered_for_review_not_rejected():
+    result = scenario.run(masters(), [cell()], {})
+    assert result["decision"] == "NEEDS_REVIEW"
+    top = result["top"]
+    assert top["candidate_snapshot"]["card_number"] == "BT18-051" and top.get("number_name_conflict") is True
+    assert top["signals"]["card_number"]["ocr_conflict"] is True
+
+
+@pytest.mark.parametrize("changes,cards", [
+    ({"name_confidence": 0.9}, None),                                  # name not read clearly enough
+    ({"card_number_confidence": 0.99}, None),                          # a number read this clearly is trusted
+    ({"card_number": "BT19-161"}, None),                               # three characters: another card
+    ({}, [dict(name="Other Card")]),                                   # the name does not match
+])
+def test_other_cases_stay_rejected(changes, cards):
+    candidates = [cell(**(cards[0] if cards else {}))]
+    assert scenario.run(masters(**changes), candidates, {})["decision"] == "NO_MATCH"
+
+
+def test_a_card_matching_both_name_and_number_keeps_the_slip_rejected():
+    result = scenario.run(masters(), [cell(0, card_number="BT18-061"), cell(1)], {})
+    rejected = [c for c in result["candidates"] if c["candidate_snapshot"]["card_number"] == "BT18-051"]
+    assert rejected and rejected[0]["hard_rejected"] is True
