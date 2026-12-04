@@ -112,6 +112,34 @@ class CaptureQuality(BaseModel):
         return {key: value for key, value in data.items() if key in kept or value is not None}
 
 
+class ClientTiming(BaseModel):
+    """How long the seller waited, by stage, as the phone measured it (scan test 4 Dec 2026).
+
+    Milliseconds from the shutter to the reading request, the request to its
+    answer, the answer to the result being drawn, and from the shutter to the
+    instant guess being shown (null when none was shown). Numbers only.
+    """
+
+    model_config = _STRICT
+
+    capture_to_request: int = Field(ge=0, le=600_000)
+    request_to_response: int = Field(ge=0, le=600_000)
+    response_to_render: int = Field(ge=0, le=600_000)
+    quick_shown_at: int | None = Field(default=None, ge=0, le=600_000)
+
+
+# Merged into the run's capture record as capture_quality.client_ms (the record
+# itself is written with the reading request, before these times exist).
+CLIENT_TIMING_SQL = """
+update tcg.recognition_runs
+set provider_evidence=coalesce(provider_evidence,'{}'::jsonb)
+    || jsonb_build_object('capture_quality',
+         coalesce(provider_evidence->'capture_quality','{}'::jsonb) || jsonb_build_object('client_ms',$1::jsonb))
+where id=$2 and owner_id=$3
+returning id
+"""
+
+
 RECORD_SQL = """
 update tcg.recognition_runs
 set provider_evidence=coalesce(provider_evidence,'{}'::jsonb)

@@ -42,6 +42,7 @@ from fastapi.encoders import jsonable_encoder
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .ownership import current_owner as _owner
+from .recognition_capture_quality import CLIENT_TIMING_SQL, ClientTiming
 
 log = logging.getLogger(__name__)
 
@@ -223,6 +224,23 @@ async def recognition_discard(
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         owner = await _owner(connection)
         return jsonable_encoder(await discard_waiting_scan(connection, owner["id"], run_id))
+
+
+@router.post("/runs/{run_id}/client-timing", status_code=202)
+async def recognition_client_timing(
+    run_id: UUID,
+    payload: ClientTiming,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict:
+    """Keep the phone's own stage timings with this owner's run (capture_quality.client_ms)."""
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        owner = await _owner(connection)
+        kept = await connection.fetchval(
+            CLIENT_TIMING_SQL, json.dumps(payload.model_dump(mode="json")), run_id, owner["id"])
+    if kept is None:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    return {"kept": True}
 
 
 # ---------------------------------------------------------------- slab scans
