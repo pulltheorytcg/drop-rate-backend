@@ -1,3 +1,11 @@
+## 4 December 2026 — Bulk review button never says "Review book details" while cards are waiting (video review 4 Dec, item D; branch `fix/scan-bulk-review-label`; no migration)
+
+- **Cause:** the bulk button adds only confirmed scans. When none was ready and any book scan existed, it switched to "Review book details", so in the 4 Dec test one comic scan relabelled it for 55 waiting cards.
+- **Fix:**
+  - The book prompt appears only when the list holds books alone.
+  - With cards waiting and none ready, the button reads "Choose each card above" (disabled). Each row has its own one-tap Add (#1268), and a failed scan can be added from search (#1282).
+- **Tests:** `tests/ui/scan-bulk-review-label.cjs` (CI).
+
 ## 4 December 2026 — Shopify shipping weights: the September listings had none; bootstrap fixed, founder dry run and confirmed backfill (branch `fix/shopify-shipping-weight`; no migration)
 
 - **Why:** Whatnot's Shopify channel refuses products without a weight.
