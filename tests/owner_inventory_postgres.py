@@ -123,7 +123,7 @@ async def main():
             try:await api.approval_request(item,api.SellingPrice(version=1,store_price_minor=1234),request,user,access);raise AssertionError('Sealed product listed without postage')
             except HTTPException as e:assert e.status_code==422 and 'postage weight' in str(e.detail)
             assert await db.fetchval('select status from tcg.inventory_items where id=$1',item)=='DRAFT'
-            await db.execute("insert into tcg.shopify_shipping_profiles(owner_id,profile_key,active) values($1,$2,true)",owner,f'SEALED_{product}')
+            await db.execute("insert into tcg.shopify_shipping_profiles(owner_id,profile_key,active) values($1,$2,true)",owner,f'SEALED_{product.hex.upper()}')
             approval=await api.approval_request(item,api.SellingPrice(version=1,store_price_minor=1234),request,user,access)
             assert approval['item']['status']=='INSPECTION' and approval['item']['sale_intent']=='FOR_SALE'
             assert await db.fetchval('select market_value_minor from tcg.inventory_items where id=$1',item)==866
