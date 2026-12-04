@@ -271,7 +271,7 @@ def test_new_reasons_count_as_refusals_and_absent_camera_fields_are_not_stored()
 def test_scanner_capture_side_wiring():
     js = (STATIC / "scanner-flow.js").read_text(encoding="utf-8")
     css = (STATIC / "scanner-flow.css").read_text(encoding="utf-8")
-    assert 'version: "pq3"' in js
+    assert 'version: "pq4"' in js
     # Focus and zoom are asked for, and a refusal is caught.
     assert 'apply({advanced: [{focusMode: "continuous"}]})' in js and "{advanced: [{zoom: target}]}" in js
     assert 'this.video.addEventListener("click", event => this.focusAt(event))' in js

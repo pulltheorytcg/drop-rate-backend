@@ -492,9 +492,9 @@ window.DropRateScanner = (() => {
      own review still catch. The seller is never blocked: "Use anyway", and a
      few refusals of the same card in a row, always send the photo. */
   const PHOTO_CHECKS = Object.freeze({
-    version: "pq3",
+    version: "pq4",
     analysisLongEdge: 400,      // every check runs on a copy at most this big
-    outputLongEdge: 2048,       // straightened card; never enlarged (1500 until 4 Dec 2026)
+    outputLongEdge: 2800,       // never enlarged; 2800 lets a card filling ~90% of a 4K frame keep its pixels (2048 until 4 Dec 2026 evening)
     cardAspect: 63 / 88,        // standard trading card
     cardInset: 0.06,            // ignore the card's own outer border band
     guideInset: 0.08,           // no corners found: the guide area, inset
@@ -578,8 +578,6 @@ window.DropRateScanner = (() => {
       if (given[field] !== undefined && given[field] !== null && Number.isFinite(value) && value >= low && value <= high) CAPTURE[key] = value;
     }
   };
-  // The printed collector number is about 1.6% of a card's height (1.4 of 88 mm).
-  const NUMBER_HEIGHT_SHARE = 0.016;
   const photoHint = (reason, tapFocus = false) => reason === "BLURRY" && tapFocus ? TAP_FOCUS_HINT : PHOTO_HINTS[reason] || "";
   const PHOTO_REASONS = Object.freeze(Object.keys(PHOTO_HINTS));
   const photoVerdict = (reason, metrics) => ({ok: !reason, reason: reason || null,
@@ -775,6 +773,48 @@ window.DropRateScanner = (() => {
       number: {x, w, y: box.y + box.h * (1 - C.numberStrip - C.stripEdge), h: box.h * C.numberStrip},
       name: {x, w, y: box.y + box.h * C.stripEdge, h: box.h * (C.nameBand - C.stripEdge)},
     };
+  };
+  // Screen pixels per camera pixel: object-fit cover fills the view, contain shows the whole frame.
+  const videoScaleOf = video => {
+    const viewport = video.getBoundingClientRect();
+    let fit = "cover";
+    try { fit = globalThis.getComputedStyle?.(video)?.objectFit || "cover"; } catch (_) { /* not an element */ }
+    return (fit === "contain" ? Math.min : Math.max)(viewport.width / video.videoWidth, viewport.height / video.videoHeight);
+  };
+
+  /* Height in pixels of the printed text line in a strip (the collector
+     number's line in the number strip). Rows are counted as print where many
+     pixels have a sharp luma step; bands of such rows are text lines. The
+     tallest band that is still a line of text (not artwork filling the strip)
+     is the measure. Null when no line can be told apart. Scan test 4 Dec: the
+     record used to estimate 1.6% of the photo height, so every scan said 33. */
+  const numberTextHeight = (image, rect) => {
+    const C = PHOTO_CHECKS, data = image?.data, width = image?.width | 0, height = image?.height | 0;
+    if (!data || width < 16 || height < 8 || data.length < width * height * 4 || !rect) return null;
+    const x0 = Math.max(1, Math.round(rect.x)), x1 = Math.min(width - 1, Math.round(rect.x + rect.w));
+    const y0 = Math.max(0, Math.round(rect.y)), y1 = Math.min(height, Math.round(rect.y + rect.h));
+    if (x1 - x0 < 16 || y1 - y0 < 8) return null;
+    const luma = at => (data[at] * 77 + data[at + 1] * 150 + data[at + 2] * 29) >> 8;
+    const counts = [];
+    for (let y = y0; y < y1; y += 1) {
+      let count = 0;
+      for (let x = x0; x < x1; x += 1) {
+        const at = (y * width + x) * 4;
+        if (Math.abs(luma(at + 4) - luma(at - 4)) >= C.detailMinContrast) count += 1;
+      }
+      counts.push(count);
+    }
+    const peak = Math.max(...counts);
+    if (peak < 4) return null;
+    const bands = [];
+    let start = -1, gap = 0;
+    counts.forEach((count, index) => {
+      if (count >= peak * 0.4) { if (start < 0) start = index; gap = 0; }
+      else if (start >= 0 && ++gap > 2) { bands.push(index - gap + 1 - start); start = -1; gap = 0; }
+    });
+    if (start >= 0) bands.push(counts.length - gap - start);
+    const lines = bands.filter(rows => rows >= 4 && rows <= (y1 - y0) * 0.6);
+    return lines.length ? Math.max(...lines) : null;
   };
   // Score x photo width: the same blur on the card reads the same at any photo size.
   const cardDetail = (score, cardWidth) => score === null || score === undefined ? null
@@ -1068,6 +1108,12 @@ window.DropRateScanner = (() => {
           const detail = cardDetail(fineDetailScore({data: band.data, width: plain.width, height: bottom - top},
             {x: strip.x, y: 0, w: strip.w, h: bottom - top}), box.w);
           if (detail !== null) metrics[key] = detail;
+          if (key === "number_detail") {
+            const rows = numberTextHeight({data: band.data, width: plain.width, height: bottom - top},
+              {x: strip.x, y: 0, w: strip.w, h: bottom - top});
+            // In the photo as sent: a straightened card is resized to shot.size.
+            if (rows !== null) shot.numberPx = rows * (shot.size.height / box.h);
+          }
         }
       }
       const small = live && Math.min(shot.size.width, shot.size.height) < C.minShortEdge;
@@ -1157,12 +1203,13 @@ window.DropRateScanner = (() => {
     }
     if (whole(shot.burstFrames, 20)) record.burst_frames = shot.burstFrames;
     // Plan 25: the crop at the camera's own resolution, how the photo was taken,
-    // and how tall the collector number is in the photo sent (card height x 1.6%).
+    // and how tall the collector number's line measures in the photo sent
+    // (pq4; until then an estimate, 1.6% of the photo height).
     if (whole(shot.crop?.width, 20000) && whole(shot.crop?.height, 20000)) {
       record.crop_width = shot.crop.width; record.crop_height = shot.crop.height;
     }
     if (["VIDEO_FRAME", "STILL"].includes(shot.capturePath)) record.capture_path = shot.capturePath;
-    const numberPx = Math.round((shot.size?.height || 0) * NUMBER_HEIGHT_SHARE);
+    const numberPx = Math.round(shot.numberPx || 0);
     if (whole(numberPx, 500)) record.number_px = numberPx;
     // What the camera said it was and what we could set on it (describeCamera).
     const d = shot.device || {};
@@ -1807,7 +1854,7 @@ window.DropRateScanner = (() => {
       const track = this.torchTrack, revision = this.cameraRevision;
       if (!this.tapFocus || !track?.applyConstraints || this.view !== "camera" || !this.video.videoWidth) return;
       const viewport = this.video.getBoundingClientRect(), width = this.video.videoWidth, height = this.video.videoHeight;
-      const scale = Math.max(viewport.width / width, viewport.height / height);
+      const scale = videoScaleOf(this.video);
       const clamp = value => Math.max(0, Math.min(1, value));
       const point = {x: clamp((event.clientX - viewport.left + (width * scale - viewport.width) / 2) / (width * scale)),
         y: clamp((event.clientY - viewport.top + (height * scale - viewport.height) / 2) / (height * scale))};
@@ -1835,15 +1882,16 @@ window.DropRateScanner = (() => {
     }
 
     crop() {
-      // Capture exactly the visible guide, accounting for object-fit: cover.
+      // Capture exactly the visible guide, accounting for the video's object-fit,
+      // and never past the camera frame.
       const viewport = this.video.getBoundingClientRect();
       const guide = this.find(".dr-scan-guide").getBoundingClientRect();
-      const scale = Math.max(viewport.width / this.video.videoWidth, viewport.height / this.video.videoHeight);
-      return {
-        sx: (guide.left - viewport.left + (this.video.videoWidth * scale - viewport.width) / 2) / scale,
-        sy: (guide.top - viewport.top + (this.video.videoHeight * scale - viewport.height) / 2) / scale,
-        sw: guide.width / scale, sh: guide.height / scale,
-      };
+      const scale = videoScaleOf(this.video), width = this.video.videoWidth, height = this.video.videoHeight;
+      const x = (guide.left - viewport.left + (width * scale - viewport.width) / 2) / scale;
+      const y = (guide.top - viewport.top + (height * scale - viewport.height) / 2) / scale;
+      const sx = Math.max(0, x), sy = Math.max(0, y);
+      return {sx, sy, sw: Math.min(width - sx, guide.width / scale - (sx - x)),
+        sh: Math.min(height - sy, guide.height / scale - (sy - y))};
     }
 
     frame() {
@@ -3833,7 +3881,7 @@ window.DropRateScanner = (() => {
   }
 
   return {Scanner, researchBook, analyzeCardPresence, assessCardPhoto, findCardCorners, cardGeometry, warpCard,
-    prepareCardShot, captureQualityRecord, PHOTO_CHECKS, PHOTO_HINTS, photoHint,
+    prepareCardShot, captureQualityRecord, numberTextHeight, videoScaleOf, PHOTO_CHECKS, PHOTO_HINTS, photoHint,
     fineDetailScore, detailRects, cardDetail, pickBestShot, CAPTURE, applyCaptureSettings, sameView, deviceClass, describeCamera,
     isMobile: () => window.matchMedia("(max-width: 900px)").matches};
 })();

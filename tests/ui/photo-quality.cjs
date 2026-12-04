@@ -130,7 +130,7 @@ const verdict = (pixels, w = W, h = H, options) => S.assessCardPhoto(pixels, w, 
   assert.equal(verdict(boxBlur(card(W, H), W, H, 1)).ok, true, 'with the old limit mild softness passes'); checks++;
   Object.assign(S.CAPTURE, saved);
   assert.deepEqual([S.CAPTURE.blurLimit, S.CAPTURE.numberDetailLimit, S.CAPTURE.outputLongEdge, S.CAPTURE.jpegQuality,
-                    S.CAPTURE.stillLongEdge, S.CAPTURE.anywayAfter], [0.32, 0.40, 2048, 0.92, 2560, 2]); checks++;
+                    S.CAPTURE.stillLongEdge, S.CAPTURE.anywayAfter], [0.32, 0.40, 2800, 0.92, 2560, 2]); checks++;
   const blurred = verdict(boxBlur(card(W, H), W, H, 5));
   assert.equal(blurred.reason, 'BLURRY', 'heavy blur is refused ' + JSON.stringify(blurred.metrics)); checks++;
   assert.equal(blurred.hint, 'Too blurry — hold still.'); checks++;
@@ -186,7 +186,7 @@ const verdict = (pixels, w = W, h = H, options) => S.assessCardPhoto(pixels, w, 
   // Every threshold lives in one frozen object.
   assert.ok(Object.isFrozen(S.PHOTO_CHECKS)); checks++;
   assert.deepEqual(Object.keys(S.PHOTO_HINTS).sort(), ['BLURRY', 'GLARE', 'NUMBER_UNREADABLE', 'TOO_ANGLED', 'TOO_BRIGHT', 'TOO_DARK', 'TOO_SMALL']); checks++;
-  assert.equal(S.PHOTO_CHECKS.version, 'pq3'); checks++;
+  assert.equal(S.PHOTO_CHECKS.version, 'pq4'); checks++;
 }
 
 // --- 2. corners and straightening -------------------------------------------
@@ -292,12 +292,14 @@ const meanDifference = (a, b) => { let total = 0; for (let i = 0; i < a.length; 
   const photo = shot.photo();
   const [, size] = photo.match(/base64,(\d+x\d+)$/);
   const [ow, oh] = size.split('x').map(Number);
-  assert.ok(oh <= 2048 && Math.abs(ow / oh - 63 / 88) < 0.01, 'upright 63:88 output ' + size); checks++;
+  assert.ok(oh <= 2800 && Math.abs(ow / oh - 63 / 88) < 0.01, 'upright 63:88 output ' + size); checks++;
   assert.ok(Math.abs(oh - 559) <= 8, 'no enlargement beyond the card itself: ' + size); checks++;
   const record = S.captureQualityRecord(shot, {GLARE: 1}, false);
   assert.deepEqual(Object.keys(record).sort(), ['camera_height', 'camera_width', 'capture_path', 'checks_version', 'crop_height', 'crop_width', 'final', 'number_px', 'photo_height', 'photo_width', 'refusals', 'straightened', 'used_anyway']); checks++;
-  // Plan 25: the crop at the camera's own size, how it was taken, and the number's height in pixels.
-  assert.equal(record.capture_path, 'VIDEO_FRAME'); assert.equal(record.number_px, Math.round(oh * 0.016)); checks++;
+  // Plan 25: the crop at the camera's own size, how it was taken, and the number's height in pixels,
+  // measured on the number line itself (pq4): the scene prints it 2.5% of the card tall.
+  assert.equal(record.capture_path, 'VIDEO_FRAME');
+  assert.ok(Math.abs(record.number_px - oh * 0.025) <= 2, 'number line measured: ' + record.number_px + ' vs ' + oh * 0.025); checks++;
   assert.ok(record.camera_width >= 1 && record.camera_height >= 1, 'camera frame size recorded'); checks++;
   assert.equal(record.checks_version, S.PHOTO_CHECKS.version); checks++;
   assert.equal(JSON.stringify(record.refusals), '{"GLARE":1}'); checks++;
@@ -712,13 +714,13 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
     zoom: 2, zoom_max: 8, device_class: 'ANDROID', distance_path: 'ZOOM', zoom_applied: true, focus_applied: true, tap_focus: true,
     resolution_code: 'FELL_BACK_1080P', userAgent: 'Mozilla/5.0 secret', label: 'Back Triple Camera'}};
   const sent = S.captureQualityRecord(full, {}, false);
-  assert.deepEqual(sent, {checks_version: 'pq3', final: {reason: null, number_detail: 0.41}, refusals: {}, straightened: false, used_anyway: false,
-    camera_width: 2160, camera_height: 3840, photo_width: 720, photo_height: 1006, burst_frames: 5, number_px: 16, frame_rate: 30, focus_distance: 0.235,
+  assert.deepEqual(sent, {checks_version: 'pq4', final: {reason: null, number_detail: 0.41}, refusals: {}, straightened: false, used_anyway: false,
+    camera_width: 2160, camera_height: 3840, photo_width: 720, photo_height: 1006, burst_frames: 5, frame_rate: 30, focus_distance: 0.235,
     focus_distance_min: 0.1, focus_distance_max: 10, zoom: 2, zoom_max: 8, focus_mode: 'continuous', device_class: 'ANDROID', distance_path: 'ZOOM',
     resolution_code: 'FELL_BACK_1080P', zoom_applied: true, focus_applied: true, tap_focus: true}); checks++;
   assert.doesNotMatch(JSON.stringify(sent), /Mozilla|Triple/, 'never the user agent or a camera label'); checks++;
   const odd = S.captureQualityRecord({...shotOf(0.4), device: {frame_rate: -1, zoom: Infinity, focus_mode: 'auto', device_class: 'Pixel 9', zoom_applied: 'yes', zoom_code: 'NotSupportedError: x'}}, {}, false);
-  assert.deepEqual(Object.keys(odd).sort(), ['checks_version', 'final', 'number_px', 'photo_height', 'photo_width', 'refusals', 'straightened', 'used_anyway'], 'odd camera values are left out'); checks++;
+  assert.deepEqual(Object.keys(odd).sort(), ['checks_version', 'final', 'photo_height', 'photo_width', 'refusals', 'straightened', 'used_anyway'], 'odd camera values are left out; no number height unless measured'); checks++;
 
   console.log('photo quality checks passed: ' + checks);
 })().catch(error => { console.error(error); process.exit(1); });

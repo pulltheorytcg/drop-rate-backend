@@ -216,6 +216,15 @@
   .dr-scan-modes-books { left: 10px; right: 10px; }
 }
 .dr-scan-guide { top: calc(env(safe-area-inset-top, 0px) + 127px); width: min(81%, calc((100dvh - 380px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) * .7142857)); }
+/* Scan test 4 Dec: the card filled 68% of the camera frame's width and the
+   number came out at 33 px. Raw cards in portrait now show the whole camera
+   frame (contain, not cover), so the same guide covers about a fifth more of
+   the camera's pixels, and the guide may take up to 90% of the width. The crop
+   is still exactly the guide (crop() reads the fit). */
+@media (orientation: portrait) {
+  .dr-scanner[data-mode="RAW"] .dr-scan-camera > video { object-fit: contain; }
+  .dr-scanner[data-mode="RAW"] .dr-scan-guide { width: min(90%, calc((100dvh - 380px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) * .7142857)); }
+}
 /* A camera with no zoom: a smaller guide for raw cards, so the phone is held
    further away (where it can focus) and the card is cut from the larger
    stream. Set by the scanner only on a phone whose stream is big enough. */

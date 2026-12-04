@@ -239,7 +239,7 @@ def capture_settings(settings: Any) -> dict[str, Any]:
     return {
         "blur_limit": int(getattr(settings, "capture_blur_limit_bps", 3200)) / 10_000,
         "number_detail_limit": int(getattr(settings, "capture_number_detail_limit_bps", 4000)) / 10_000,
-        "output_long_edge": int(getattr(settings, "capture_output_long_edge", 2048)),
+        "output_long_edge": int(getattr(settings, "capture_output_long_edge", 2800)),
         "jpeg_quality": int(getattr(settings, "capture_jpeg_quality_pct", 92)) / 100,
         "still_long_edge": int(getattr(settings, "capture_still_long_edge", 2560)),
         "use_anyway_after": int(getattr(settings, "capture_use_anyway_after", 2)),

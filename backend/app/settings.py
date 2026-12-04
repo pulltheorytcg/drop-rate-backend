@@ -317,7 +317,7 @@ class Settings:
     # Scanner capture (plan 25 stage one, 4 Dec 2026). Basis points / pixels / percent.
     capture_blur_limit_bps: int = 3200
     capture_number_detail_limit_bps: int = 4000
-    capture_output_long_edge: int = 2048
+    capture_output_long_edge: int = 2800
     capture_jpeg_quality_pct: int = 92
     capture_still_long_edge: int = 2560
     capture_use_anyway_after: int = 2
@@ -656,7 +656,7 @@ class Settings:
             capture_blur_limit_bps=_bounded_int("TCG_CAPTURE_BLUR_LIMIT_BPS", 3200, minimum=1000, maximum=10000),
             capture_number_detail_limit_bps=_bounded_int("TCG_CAPTURE_NUMBER_DETAIL_LIMIT_BPS", 4000,
                                                          minimum=0, maximum=20000),
-            capture_output_long_edge=_bounded_int("TCG_CAPTURE_OUTPUT_LONG_EDGE", 2048, minimum=1000, maximum=3000),
+            capture_output_long_edge=_bounded_int("TCG_CAPTURE_OUTPUT_LONG_EDGE", 2800, minimum=1000, maximum=3000),
             capture_jpeg_quality_pct=_bounded_int("TCG_CAPTURE_JPEG_QUALITY_PCT", 92, minimum=70, maximum=98),
             capture_still_long_edge=_bounded_int("TCG_CAPTURE_STILL_LONG_EDGE", 2560, minimum=1000, maximum=4000),
             capture_use_anyway_after=_bounded_int("TCG_CAPTURE_USE_ANYWAY_AFTER", 2, minimum=1, maximum=6),
