@@ -310,3 +310,45 @@
 
 /* CardSight stopgap: the outside suggestion is labelled, never pre-chosen. */
 .dr-scan-candidate-assist { display: block; font-size: 0.72rem; font-weight: 600; color: #6b4fbb; }
+
+/* Picked earlier but never added (the list comes from the server). In the camera it is one compact line
+   where this session's scans will appear (it gives way to them), so it never covers the outline; in review it heads the list. */
+.dr-scan-waiting[hidden] { display: none; }
+.dr-scan-waiting { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; line-height: 1.35; }
+.dr-scan-waiting-count { font-weight: 650; }
+.dr-scan-waiting-names { flex: 1 1 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--scan-muted); }
+.dr-scan-waiting-actions { display: flex; gap: 8px; margin-left: auto; }
+.dr-scanner .dr-scan-waiting-actions button { min-height: 40px; padding: 6px 14px; border-radius: 20px; font-size: 12px; font-weight: 650; white-space: nowrap; }
+.dr-scanner .dr-scan-waiting-add, .dr-scanner .dr-scan-waiting-keep { background: var(--scan-accent); color: #fff; }
+.dr-scanner .dr-scan-waiting-discard, .dr-scanner .dr-scan-waiting-discard-yes { background: transparent; border: 1px solid currentColor; }
+.dr-scanner .dr-scan-waiting-discard-yes { color: var(--scan-error); }
+.dr-scanner .dr-scan-waiting-actions button:disabled { opacity: .5; }
+.dr-scanner .dr-scan-waiting-message { flex: 1 1 100%; margin: 0; font-size: 12px; line-height: 1.4; }
+.dr-scan-waiting-review { flex-shrink: 0; margin: 12px 16px 0; padding: 12px 14px; border: 1px solid var(--scan-cyan); border-radius: 12px; }
+.dr-scan-waiting-review .dr-scan-waiting-count { flex: 1; font-size: 14px; }
+.dr-scan-waiting-review .dr-scan-waiting-names { order: 3; }
+.dr-scan-waiting-review .dr-scan-waiting-message { order: 4; }
+.dr-scan-waiting-camera { position: absolute; z-index: 2; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 124px); flex-wrap: nowrap; padding: 4px 4px 4px 14px; border: 1px solid #28d7eb66; border-radius: 24px; background: #071b3fed; color: #fff; }
+.dr-scan-waiting-camera .dr-scan-waiting-count, .dr-scan-waiting-camera .dr-scan-waiting-message { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dr-scan-waiting-camera .dr-scan-waiting-message { color: #fff; padding: 11px 0; }
+.dr-scan-waiting-camera .dr-scan-waiting-names { display: none; }
+.dr-scan-waiting-camera:has(.dr-scan-waiting-message) .dr-scan-waiting-count { display: none; }
+.dr-scanner .dr-scan-waiting-camera .dr-scan-waiting-discard { color: #d7e3f2; }
+.dr-scanner .dr-scan-waiting-camera .dr-scan-waiting-discard-yes { color: #fff; }
+@media (max-height: 700px) and (orientation: portrait) {
+  .dr-scanner .dr-scan-waiting-camera .dr-scan-waiting-actions button { min-height: 32px; padding: 4px 12px; }
+  .dr-scan-waiting-camera .dr-scan-waiting-message { padding: 7px 0; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .dr-scan-waiting-camera { top: 66px; bottom: auto; left: 62%; right: 16px; flex-wrap: wrap; border-radius: 16px; padding: 8px 10px; }
+  .dr-scan-waiting-camera .dr-scan-waiting-count, .dr-scan-waiting-camera .dr-scan-waiting-message { white-space: normal; }
+}
+@media (min-width: 901px) {
+  .dr-scan-waiting-camera { left: calc(50% - 300px); right: auto; width: 600px; }
+  .dr-scanner .dr-scan-waiting-camera .dr-scan-waiting-actions button { min-height: 32px; padding: 4px 12px; }
+  .dr-scan-waiting-camera .dr-scan-waiting-message { padding: 7px 0; }
+}
+/* The seller's choice is saved when it is made; this line says so, or why not. */
+.dr-scan-pick-notice:empty { display: none; }
+.dr-scan-pick-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+.dr-scanner .dr-scan-pick-notice .dr-scan-pick-retry { min-height: 36px; padding: 6px 0; font-weight: 650; text-decoration: underline; }

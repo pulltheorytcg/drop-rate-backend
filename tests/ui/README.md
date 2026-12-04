@@ -12,7 +12,9 @@ layout preferences, settings control retention and duplicate control IDs.
 `scanner-flow.cjs` covers both account roles, pending thumbnails, unresolved matches,
 per-item conditions/quantities, manual correction and stale searches, sealed review
 gates, empty-frame/removal checks, uncertain saves and immutable retry keys, account
-changes, camera denial and late permission grants. These checks run in the
+changes, camera denial and late permission grants. `scanner-picks.cjs` covers a choice being saved the moment it is
+made (retry, supersede, removal as "none of these"), the server-sourced waiting list (Add all,
+Discard, two tabs) and a slab's choice recorded against its own scan row. These checks run in the
 `dashboard-ui` CI job. Network responses are fixtures, not recognition benchmarks.
 
 Responsive layout is verified separately in the browser at desktop and mobile

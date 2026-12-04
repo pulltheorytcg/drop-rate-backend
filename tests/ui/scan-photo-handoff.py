@@ -60,6 +60,10 @@ def fixture_server():
                 if self.command == "GET" and target.path.endswith("/image"):
                     self.reply(b"No catalogue artwork in this synthetic fixture", "text/plain", 404)
                     return
+                if self.command == "GET" and target.path == "/api/v1/recognition/waiting":
+                    # 24-B: the scanner reads its waiting list once when it opens.
+                    self.json_reply({"items": [], "can_discard": False})
+                    return
                 assert self.command == "POST", "Unexpected read or write"
                 if target.path == "/api/v1/recognition/resolve":
                     assert self.headers.get("Content-Type") == "application/json"
