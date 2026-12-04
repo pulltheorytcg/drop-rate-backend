@@ -41,6 +41,7 @@ from . import catalogue_r2_market
 from .reference_feeds import ReferenceFeeds, ReferenceFeedError
 from .reference_fingerprint_index import index_after_reference_sync, run_daily_index
 from .missing_printings import open_entries as open_missing_printings, sources_first
+from .source_freshness import check_and_alert as check_source_freshness
 from .reference_library import SYNC_SOURCE_BY_SYSTEM
 from .reference_library import save_reference_set
 from .reference_applicability import DIGITAL_REFERENCE_SQL
@@ -573,6 +574,30 @@ async def record_coverage_safely(pool,actor):
         log.error('CATALOGUE_COVERAGE_RECEIPT_FAILED type=%s',type(exc).__name__)
 
 
+# Hour (UTC) of the last source-freshness check in this process.
+_freshness_checked_hour=None
+
+
+async def freshness_pass(pool,actor,now):
+    """R6 item 3: a founder alert when a source goes quiet. Once an hour; never raises."""
+    global _freshness_checked_hour
+    hour=hourly_slot(now)
+    if _freshness_checked_hour==hour:return None
+    try:
+        async with user_connection(pool,actor,str(uuid4())) as connection:
+            await require_platform_admin(connection)
+            report=await check_source_freshness(connection,now=now,sources=list(SOURCES),actor_user_id=actor)
+        _freshness_checked_hour=hour
+        if report['stale']:
+            log.warning('SOURCE_FRESHNESS %s',json.dumps(report,sort_keys=True))
+        return report
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.error('SOURCE_FRESHNESS_FAILED type=%s',type(exc).__name__)
+        return None
+
+
 async def daily_pass(pool,settings):
     actor=UUID(settings.catalogue_maintenance_actor_user_id)
     async with lock_session(pool) as lock:
@@ -590,6 +615,13 @@ async def daily_pass(pool,settings):
                 runs=await connection.fetch('select distinct on(source) source,started_at,status,report from tcg.reference_sync_runs order by source,started_at desc')
                 jobs=await connection.fetch("select distinct on(job) job,started_at,status,report from tcg.catalogue_job_runs where job in ('REFERENCE_PRICES','SEALED_REFERENCE_PRICES','CATALOGUE_COVERAGE','CATALOGUE_VALUES','CARDMARKET_VALUES','POKEWALLET_PRICES','POKEWALLET_DBS_PRICES','POKEWALLET_POKEMON_PRICES','ONE_PIECE_OFFICIAL_BASE_GUIDES','CARDTRADER_EXPANSION_GUIDES','DROP_RATE_DAILY_MODEL') order by job,started_at desc")
             last={r['source']:r for r in runs};now=datetime.now(timezone.utc)
+            # R6: a founder alert when a source goes quiet. Its own transaction,
+            # once an hour; never raises. (After the capacity guard: the guard's
+            # deferral is itself logged as an error and stops all imports.)
+            try:
+                await freshness_pass(pool,actor,now)
+            except Exception as exc:
+                log.error('SOURCE_FRESHNESS_FAILED %s',type(exc).__name__)
             latest={r['job']:r for r in jobs}
             latest[TCGCSV_JOB]=last.get(TCGCSV_JOB)
             sealed_refreshed=False
