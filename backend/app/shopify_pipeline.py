@@ -3252,6 +3252,14 @@ async def _select_order_units(
     order_reference: str,
     line_specs: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+    # Allocation rule, approved by the owner on 4 Dec 2026 ("sale ownership
+    # allocation rule"): when several owners have the same card for sale
+    # together (same printing, language, condition and price, so one pooled
+    # Shopify product), the copy listed first sells first: copies are taken in
+    # allocation_priority, linked_at, inventory_id order below. The sale and
+    # its money go to that copy's owner, and a refund for a damaged card
+    # reverses that same copy (_process_refund, by allocation_index). Proved by
+    # tests/sale_ownership_postgres.py; do not change without the owner.
     selected_units: list[dict[str, Any]] = []
     for spec in line_specs:
         line = spec["line"]
