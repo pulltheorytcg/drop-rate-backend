@@ -24,7 +24,7 @@ from app import recognition_picks as picks
 from app import recognition_scoreboard as board
 
 ROOT = Path(__file__).resolve().parents[1]
-MIGRATION = ROOT / "database" / "migrations" / "20261204103000_recognition_pick_capture.sql"
+MIGRATION = ROOT / "database" / "migrations" / "20261204130000_recognition_pick_capture.sql"
 OWNER, USER, TOP, OTHER = uuid4(), uuid4(), uuid4(), uuid4()
 
 
@@ -703,7 +703,7 @@ def test_grants_fixture_expects_the_new_table_for_the_app_role():
     grants = json.loads((ROOT / "tests" / "fixtures" / "tcg_api_production_grants.json").read_text(encoding="utf-8"))
     assert grants["tcg.recognition_test_set_runs"] == "s i"
     assert "u" in grants["tcg.recognition_runs"].split(), "discard updates the seller's own scan row"
-    assert "20261204103000" in grants["_comment"]
+    assert "20261204130000" in grants["_comment"]
 
 
 def test_document_carries_the_reference_query_the_database_test_runs():
@@ -712,6 +712,6 @@ def test_document_carries_the_reference_query_the_database_test_runs():
     reference = test.split('REFERENCE_SQL = """', 1)[1].split('"""', 1)[0].strip()
     assert reference in doc
     assert "count(*) filter (where sel_rank <= first_rank + 2) top_three" in reference
-    for name in ("20261204103000_recognition_pick_capture.sql", "FREEZE_TEST_SET", "/api/v1/recognition/scoreboard",
+    for name in ("20261204130000_recognition_pick_capture.sql", "FREEZE_TEST_SET", "/api/v1/recognition/scoreboard",
                  "/api/v1/recognition/waiting"):
         assert name in doc, name

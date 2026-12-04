@@ -487,7 +487,7 @@ def test_candidate_query_accepts_a_kept_photo_that_is_not_deleted():
 
 @pytest.fixture
 def test_set_table(monkeypatch):
-    """Whether migration 20261204103000 is applied, as the route sees it."""
+    """Whether migration 20261204130000 is applied, as the route sees it."""
     state = {"ready": True}
 
     async def ready(connection):
@@ -566,7 +566,7 @@ async def test_test_set_before_the_migration_or_before_freezing_is_refused_witho
     world = World(monkeypatch)
     async with world.client() as client:
         response = await client.post(f"{BASE}/run", json={**CONFIRM, "test_set": "v1"})
-    assert response.status_code == 409 and "20261204103000" in response.json()["detail"]
+    assert response.status_code == 409 and "20261204130000" in response.json()["detail"]
     assert world.provider_calls == [] and world.audits == [] and candidate_fetches(world) == []
 
     test_set_table["ready"] = True

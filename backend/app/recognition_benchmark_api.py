@@ -234,7 +234,7 @@ async def _load_candidates(request: Request, user: AuthenticatedUser, limit: int
         arguments: list[Any] = [sorted(SELLER_CONFIRMATION_OUTCOMES), sorted(GAME_BY_SYSTEM), limit]
         if test_set:
             if not await pick_capture_ready(connection):
-                raise HTTPException(409, "The fixed test set is not in the database yet (migration 20261204103000).")
+                raise HTTPException(409, "The fixed test set is not in the database yet (migration 20261204130000).")
             arguments.append(test_set)
         sql = candidates_sql(await provenance_ready(connection), bool(test_set))
         return list(await connection.fetch(sql, *arguments))

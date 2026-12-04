@@ -71,7 +71,7 @@ select exists(
 
 
 async def pick_capture_ready(connection) -> bool:
-    """Whether migration 20261204103000 is applied (cached; fails closed).
+    """Whether migration 20261204130000 is applied (cached; fails closed).
 
     Runs in a savepoint so a refused read cannot abort the caller.
     """

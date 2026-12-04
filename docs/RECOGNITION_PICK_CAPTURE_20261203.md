@@ -137,7 +137,7 @@ in it (no slab photo is kept). Photos stay private: nothing here signs or return
 
 ## Migration (apply through the Supabase migration gate, not by hand)
 
-`database/migrations/20261204103000_recognition_pick_capture.sql`, additive (dated after the newest migration on `main`, so the gate applies it in order):
+`database/migrations/20261204130000_recognition_pick_capture.sql`, additive (dated after the newest migration on `main`, so the gate applies it in order):
 
 1. `tcg.recognition_runs.intake_dismissed_at timestamptz` (nullable). Covered by the existing UPDATE grant and
    `api_update` policy (own scans only) and the existing audit trigger.

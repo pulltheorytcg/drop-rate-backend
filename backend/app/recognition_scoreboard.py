@@ -30,7 +30,7 @@ about that helper is computed, counted or shown: this module never reads
 fixes test set ``v1``: the scans whose current answer is a confirmed card under
 the same label policy and whose photo is kept privately
 (``tcg.recognition_scan_photos``, not deleted). It stores scan ids only
-(``tcg.recognition_test_set_runs``, migration 20261204103000). Freezing again
+(``tcg.recognition_test_set_runs``, migration 20261204130000). Freezing again
 never changes the set. The benchmark route reads it with ``test_set: "v1"``.
 Photos stay private: nothing here reads, signs or returns one.
 """
@@ -355,7 +355,7 @@ async def freeze_test_set(connection, user_id: Any, test_set: str = TEST_SET) ->
     """Fix the named test set once. A second call returns the same set unchanged."""
     if not await pick_capture_ready(connection):
         raise HTTPException(status_code=409, detail="The test set table is not in the database yet "
-                                                    "(migration 20261204103000).")
+                                                    "(migration 20261204130000).")
     async with connection.transaction():
         await connection.execute("select pg_advisory_xact_lock(hashtextextended($1,0))",
                                  f"recognition-test-set:{test_set}")
@@ -394,6 +394,6 @@ async def recognition_test_set(
         await require_platform_admin(connection)
         if not await pick_capture_ready(connection):
             raise HTTPException(status_code=409, detail="The test set table is not in the database yet "
-                                                        "(migration 20261204103000).")
+                                                        "(migration 20261204130000).")
         rows = list(await connection.fetch(TEST_SET_COUNT_SQL, test_set))
     return jsonable_encoder({**_test_set_summary(test_set, rows), "frozen": bool(rows)})

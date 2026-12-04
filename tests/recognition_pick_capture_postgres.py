@@ -1,4 +1,4 @@
-"""Disposable PostgreSQL test of package 24-B (migration 20261204103000).
+"""Disposable PostgreSQL test of package 24-B (migration 20261204130000).
 
 The app's own routes and SQL run as ``tcg_api`` (not a superuser, RLS applies)
 against the repo's REAL recognition migrations, applied to a minimal base
@@ -57,7 +57,7 @@ WHOLE = ["20260927184033_recognition_engine_v1.sql", "20260927205101_recognition
 # matter here are asserted afterwards.
 PARTIAL = ["20260928195408_owner_recognition_access.sql", "20260928201429_owner_batch_scanner.sql"]
 LATER = ["20261202233000_recognition_scan_photos.sql", "20261203090000_recognition_label_provenance.sql"]
-THIS = "20261204103000_recognition_pick_capture.sql"
+THIS = "20261204130000_recognition_pick_capture.sql"
 
 POKEMON, ONE_PIECE = "POKEMON_TCG", "ONE_PIECE_CARD_GAME"
 
@@ -371,9 +371,9 @@ async def main() -> None:  # noqa: PLR0915 - one scenario, read top to bottom
         assert before["count"] == 1 and before["can_discard"] is False
         assert before["items"][0]["run_id"] == str(r1) and before["items"][0]["catalogue"]["id"] == str(cards["p2"])
         assert "not available yet" in await expect_http(picks.recognition_discard(r1, request(), who(user_a)), 409)
-        assert "20261204103000" in await expect_http(board.recognition_test_set_freeze(
+        assert "20261204130000" in await expect_http(board.recognition_test_set_freeze(
             board.FreezeTestSet(confirm="FREEZE_TEST_SET"), request(), who(admin)), 409)
-        assert "20261204103000" in await expect_http(bench_api._load_candidates(request(), who(admin), 200, "v1"), 409)
+        assert "20261204130000" in await expect_http(bench_api._load_candidates(request(), who(admin), 200, "v1"), 409)
 
         # A graded slab gets its scan row and its answer with NO schema change.
         slab_result = {"observation": {"grader": "PSA", "certificate_number": "12345678", "grade": "10",
