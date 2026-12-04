@@ -228,7 +228,9 @@ async def test_marker_and_log_carry_only_our_code_and_the_scan_id(caplog):
                                                         connection_factory=connection, config=config(),
                                                         lookup=lookup, run_id=run_id)
         assert suggestion is None
-        assert set(marker) <= {"provider", "consulted", "suggestion_shown", "drop_reason", "candidates_drop_reason"}
+        assert set(marker) <= {"provider", "consulted", "suggestion_shown", "drop_reason", "candidates_drop_reason",
+                               "outcome_detail"}
+        assert marker.get("outcome_detail") is None or marker["outcome_detail"] in rcs.OUTCOME_DETAILS
         assert marker["drop_reason"] in rcs.DROP_REASONS
         assert marker.get("candidates_drop_reason", "NO_NUMBER_MATCH") in rcs.DROP_REASONS
         _no_cardsight_text(json.dumps(marker))
@@ -236,7 +238,7 @@ async def test_marker_and_log_carry_only_our_code_and_the_scan_id(caplog):
     assert len(lines) == len(answers)
     for line in lines:
         _no_cardsight_text(line)
-        assert re.fullmatch(r"CARDSIGHT_SUGGESTION_NOT_SHOWN run_id=\S+ reason=[A-Z_]+ candidates_reason=[A-Z_]+",
+        assert re.fullmatch(r"CARDSIGHT_SUGGESTION_NOT_SHOWN run_id=\S+ reason=[A-Z_]+ candidates_reason=[A-Z_]+ detail=[A-Z0-9_]+",
                             line), line
         assert str(run_id) in line
 

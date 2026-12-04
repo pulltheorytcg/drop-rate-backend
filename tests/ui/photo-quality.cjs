@@ -33,7 +33,13 @@ class FakeCanvas {
           canvas.pixels[o] = acc[0] / n; canvas.pixels[o + 1] = acc[1] / n; canvas.pixels[o + 2] = acc[2] / n; canvas.pixels[o + 3] = 255;
         }
       },
-      getImageData(x, y, w, h) { canvas.ensure(); return new FakeImageData(canvas.pixels.slice(), w, h); },
+      getImageData(x, y, w, h) {
+        canvas.ensure();
+        if (!x && !y && w === canvas.width && h === canvas.height) return new FakeImageData(canvas.pixels.slice(), w, h);
+        const out = new Uint8ClampedArray(w * h * 4);
+        for (let row = 0; row < h; row++) out.set(canvas.pixels.subarray(((y + row) * canvas.width + x) * 4, ((y + row) * canvas.width + x + w) * 4), row * w * 4);
+        return new FakeImageData(out, w, h);
+      },
       putImageData(image) { canvas.width = image.width; canvas.height = image.height; canvas.pixels = image.data; },
     };
   }
@@ -114,7 +120,10 @@ const verdict = (pixels, w = W, h = H, options) => S.assessCardPhoto(pixels, w, 
   assert.equal(mild.ok, true, 'mild softness is let through ' + JSON.stringify(mild.metrics)); checks++;
   const blurred = verdict(boxBlur(card(W, H), W, H, 5));
   assert.equal(blurred.reason, 'BLURRY', 'heavy blur is refused ' + JSON.stringify(blurred.metrics)); checks++;
-  assert.equal(blurred.hint, 'Too blurry — hold still or tap the screen to focus.'); checks++;
+  assert.equal(blurred.hint, 'Too blurry — hold still.'); checks++;
+  // "Tap" is only said where the camera can focus on a tapped point.
+  assert.equal(S.photoHint('BLURRY', true), 'Too blurry — hold still or tap the card to focus.'); assert.equal(S.photoHint('BLURRY', false), blurred.hint); checks++;
+  assert.ok(!Object.values(S.PHOTO_HINTS).some(hint => /tap/i.test(hint)), 'no default hint says tap'); checks++;
   assert.ok(blurred.metrics.blur > sharp.metrics.blur + 0.3); checks++;
   // Blur is judged the same in dim light (contrast-normalised).
   const dimBlur = verdict(boxBlur(card(W, H, {tone: c => c.map(v => v * 0.45)}), W, H, 5));
@@ -163,7 +172,8 @@ const verdict = (pixels, w = W, h = H, options) => S.assessCardPhoto(pixels, w, 
   assert.equal(S.assessCardPhoto(null, 0, 0).ok, true); checks++;
   // Every threshold lives in one frozen object.
   assert.ok(Object.isFrozen(S.PHOTO_CHECKS)); checks++;
-  assert.deepEqual(Object.keys(S.PHOTO_HINTS).sort(), ['BLURRY', 'GLARE', 'TOO_ANGLED', 'TOO_BRIGHT', 'TOO_DARK']); checks++;
+  assert.deepEqual(Object.keys(S.PHOTO_HINTS).sort(), ['BLURRY', 'GLARE', 'NUMBER_UNREADABLE', 'TOO_ANGLED', 'TOO_BRIGHT', 'TOO_DARK', 'TOO_SMALL']); checks++;
+  assert.equal(S.PHOTO_CHECKS.version, 'pq2'); checks++;
 }
 
 // --- 2. corners and straightening -------------------------------------------
@@ -272,7 +282,8 @@ const meanDifference = (a, b) => { let total = 0; for (let i = 0; i < a.length; 
   assert.ok(oh <= 1500 && Math.abs(ow / oh - 63 / 88) < 0.01, 'upright 63:88 output ' + size); checks++;
   assert.ok(Math.abs(oh - 559) <= 8, 'no enlargement beyond the card itself: ' + size); checks++;
   const record = S.captureQualityRecord(shot, {GLARE: 1}, false);
-  assert.deepEqual(Object.keys(record).sort(), ['checks_version', 'final', 'refusals', 'straightened', 'used_anyway']); checks++;
+  assert.deepEqual(Object.keys(record).sort(), ['camera_height', 'camera_width', 'checks_version', 'final', 'photo_height', 'photo_width', 'refusals', 'straightened', 'used_anyway']); checks++;
+  assert.ok(record.camera_width >= 1 && record.camera_height >= 1, 'camera frame size recorded'); checks++;
   assert.equal(record.checks_version, S.PHOTO_CHECKS.version); checks++;
   assert.equal(JSON.stringify(record.refusals), '{"GLARE":1}'); checks++;
   assert.equal(record.straightened, true); checks++;
@@ -355,4 +366,328 @@ const meanDifference = (a, b) => { let total = 0; for (let i = 0; i < a.length; 
   assert.equal(scanner.photoGate({...passing, checked: false}).record, null); checks++;
 }
 
-console.log('photo quality checks passed: ' + checks);
+// --- 5. small print: the fine-detail score on a real-size number strip ------
+// A 5x7 dot font, enough to print a card number at its real size.
+const FONT = {O: '01110100011000110001100011000101110', P: '11110100011000111110100001000010000', '0': '01110100011001110101110011000101110',
+  '1': '00100011000010000100001000010001110', '7': '11111000010001000100010000100001000', '-': '00000000000000011111000000000000000',
+  S: '01111100001000001110000010000111110', R: '11110100011000111110101001001010001', L: '10000100001000010000100001000011111',
+  u: '00000000001000110001100011001101101', f: '00110010010100011100010000100001000', y: '00000000001000110001011110000101110'};
+// A flat card photo `width` px wide: border, name, artwork, and the number
+// printed 1.5 mm tall (the card is 63 mm wide) in the bottom strip.
+function printedCard(width, {text = 'OP01-017 SR', name = 'Luffy Luffy', border = true} = {}) {
+  const height = Math.round(width * 88 / 63), mm = width / 63, px = new Uint8ClampedArray(width * height * 4);
+  const ink = (x, y) => {
+    for (const [word, left, top, tall] of [[text, 30 * mm, 80.3 * mm, 1.5 * mm], [text, 6 * mm, 80.3 * mm, 1.5 * mm], [name, 6 * mm, 5 * mm, 3 * mm]]) {
+      const cell = tall / 7, column = Math.floor((x - left) / cell), row = Math.floor((y - top) / cell);
+      if (row < 0 || row > 6 || column < 0) continue;
+      const glyph = FONT[word[Math.floor(column / 6)]];
+      if (glyph && column % 6 < 5 && glyph[row * 5 + column % 6] === '1') return true;
+    }
+    return false;
+  };
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const acc = [0, 0, 0];
+    for (const oy of [0.25, 0.75]) for (const ox of [0.25, 0.75]) {
+      const u = (x + ox) / width, v = (y + oy) / height;
+      const c = ink(x + ox, y + oy) ? [30, 30, 36] : border && (u < 0.04 || u > 0.96 || v < 0.03 || v > 0.97) ? [226, 190, 40]
+        : v > 0.2 && v < 0.6 ? [70 + 110 * u, 95 + 70 * Math.sin(v * 11), 150 - 70 * u] : [236, 229, 212];
+      acc[0] += c[0]; acc[1] += c[1]; acc[2] += c[2];
+    }
+    const i = (y * width + x) * 4; px[i] = acc[0] / 4; px[i + 1] = acc[1] / 4; px[i + 2] = acc[2] / 4; px[i + 3] = 255;
+  }
+  return {data: px, width, height};
+}
+const blurredCopy = (image, radius) => ({...image, data: boxBlur(image.data, image.width, image.height, radius)});
+const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRects({x: 0, y: 0, w: image.width, h: image.height}).number), image.width);
+{
+  const limit = S.PHOTO_CHECKS.numberDetailLimit;
+  const sharp = printedCard(720), soft = blurredCopy(sharp, 1), smeared = blurredCopy(sharp, 3);
+  const scores = [sharp, soft, smeared].map(numberDetail);
+  console.log('number detail at 720 px: sharp ' + scores[0].toFixed(3) + ', slightly soft ' + scores[1].toFixed(3) + ', out of focus ' + scores[2].toFixed(3) + ' (limit ' + limit + ')');
+  assert.ok(scores[0] > limit * 1.5, 'a sharp number strip is well clear of the limit'); checks++;
+  assert.ok(scores[1] > limit, 'slight softness still reads'); checks++;
+  assert.ok(scores[2] < limit, 'an out-of-focus number strip is under the limit'); checks++;
+  assert.ok(scores[0] > scores[1] && scores[1] > scores[2], 'more blur, less detail'); checks++;
+  // The old 400 px check cannot see this blur at all: that is the gap (3 Dec: 0 of 61 refused).
+  const reduce = 400 / sharp.height, small = new FakeCanvas(), big = new FakeCanvas();
+  big.width = smeared.width; big.height = smeared.height; big.pixels = smeared.data;
+  small.width = Math.round(smeared.width * reduce); small.height = 400;
+  small.getContext().drawImage(big, 0, 0, big.width, big.height, 0, 0, small.width, small.height);
+  assert.equal(S.assessCardPhoto(small.pixels, small.width, small.height).ok, true, 'gross-blur check passes the same photo'); checks++;
+  // The same blur on the card reads the same at another photo size (4K crop).
+  const large = numberDetail(blurredCopy(printedCard(1071), 5)); // the 720 px blur, scaled
+  assert.ok(large < limit, 'out of focus at 1071 px: ' + large.toFixed(3)); checks++;
+  assert.ok(numberDetail(printedCard(1071)) > limit * 1.5); checks++;
+  // Dim, low-contrast print is judged by its edges, not its brightness.
+  const dim = {...sharp, data: sharp.data.map((value, index) => index % 4 === 3 ? 255 : 30 + value * 0.45)};
+  assert.ok(numberDetail(dim) > limit * 1.5, 'dim but sharp: ' + numberDetail(dim).toFixed(3)); checks++;
+  // Nothing to judge (plain strip, odd input): null, never a refusal.
+  const plain = {data: new Uint8ClampedArray(720 * 200 * 4).fill(200), width: 720, height: 200};
+  assert.equal(S.fineDetailScore(plain, {x: 0, y: 0, w: 720, h: 200}), null); checks++;
+  assert.equal(S.fineDetailScore(null, {x: 0, y: 0, w: 1, h: 1}), null); assert.equal(S.fineDetailScore(sharp, null), null); checks++;
+  assert.equal(S.cardDetail(null, 720), null); checks++;
+
+  // End to end: the photo that would be sent is refused with the new reason and hint.
+  const SW = 900, SH = 1200, rect = {sx: 90, sy: 97, sw: 720, sh: 1006};
+  const frameOf = image => {
+    const source = new FakeCanvas(); source.width = SW; source.height = SH;
+    // No corners to find (as on all 61 real photos of 3 Dec): the card runs past the frame.
+    source.pixels = new Uint8ClampedArray(SW * SH * 4).fill(255);
+    const fill = printedCard(SW, {border: false}), data = image ? boxBlur(fill.data, fill.width, fill.height, image) : fill.data;
+    for (let y = 100; y < fill.height; y++) source.pixels.set(data.subarray(y * SW * 4, (y + 1) * SW * 4), (y - 100) * SW * 4);
+    return source;
+  };
+  const started = process.hrtime.bigint();
+  const good = S.prepareCardShot(frameOf(0), rect, {mode: 'RAW', live: true});
+  assert.equal(good.quality.ok, true, JSON.stringify(good.quality)); checks++;
+  assert.ok(good.quality.metrics.number_detail > limit * 1.5, JSON.stringify(good.quality.metrics)); checks++;
+  assert.equal(good.quality.metrics.corners_found, false); assert.equal(good.straightened, false);
+  assert.deepEqual(good.size, {width: 720, height: 1006}); checks++;
+  // cardSeen: the live presence check saw a card in the guide (auto-capture always has).
+  const bad = S.prepareCardShot(frameOf(3), rect, {mode: 'RAW', live: true, cardSeen: true});
+  assert.equal(bad.quality.reason, 'NUMBER_UNREADABLE', JSON.stringify(bad.quality.metrics)); checks++;
+  // No card seen and no corners (a book, comic or box in Auto mode): the small print is measured, never refused.
+  const notCard = S.prepareCardShot(frameOf(3), rect, {mode: 'RAW', live: true});
+  assert.equal(notCard.quality.metrics.corners_found, false);
+  assert.ok(notCard.quality.metrics.number_detail < limit); assert.equal(notCard.quality.ok, true, JSON.stringify(notCard.quality)); checks++;
+  assert.equal(bad.quality.hint, 'Hold the phone a little further away and keep it still'); checks++;
+  assert.match(bad.photo(), /base64,720x1006$/, 'the refused photo is kept for Use anyway'); checks++;
+  const record = S.captureQualityRecord(bad, {NUMBER_UNREADABLE: 2}, true);
+  assert.equal(record.final.reason, 'NUMBER_UNREADABLE'); assert.equal(record.refusals.NUMBER_UNREADABLE, 2); checks++;
+  assert.ok(record.final.number_detail < limit && record.photo_width === 720 && record.photo_height === 1006); checks++;
+  // Slabs, sealed and books: no small-print check, no size check.
+  for (const mode of ['GRADED', 'SEALED', 'COMIC']) {
+    const other = S.prepareCardShot(frameOf(3), {sx: 300, sy: 400, sw: 300, sh: 420}, {mode, live: true});
+    assert.equal(other.checked, false); assert.equal(other.quality.ok, true); checks++;
+  }
+  // A desktop upload without found corners has no known number strip: not judged.
+  const upload = S.prepareCardShot(frameOf(3), {sx: 0, sy: 0, sw: SW, sh: SH}, {mode: 'RAW', upload: true});
+  assert.notEqual(upload.quality.reason, 'NUMBER_UNREADABLE'); assert.notEqual(upload.quality.reason, 'TOO_SMALL'); checks++;
+
+  // Smallest allowed photo: a live crop under 700 px on its short edge.
+  const tiny = S.prepareCardShot(frameOf(0), {sx: 250, sy: 320, sw: 404, sh: 565}, {mode: 'RAW', live: true});
+  assert.equal(tiny.quality.reason, 'TOO_SMALL', JSON.stringify(tiny.quality.metrics)); checks++;
+  assert.equal(tiny.quality.hint, 'Camera is giving a small picture. Hold steady'); checks++;
+  assert.equal(S.prepareCardShot(frameOf(0), {sx: 250, sy: 320, sw: 404, sh: 565}, {mode: 'RAW'}).quality.reason === 'TOO_SMALL', false, 'only camera frames'); checks++;
+
+  // Speed of the two strips at the size that is sent (4K crop, 1071 px wide).
+  const wide = printedCard(1071), rects = S.detailRects({x: 0, y: 0, w: wide.width, h: wide.height});
+  S.fineDetailScore(wide, rects.number);
+  const clock = process.hrtime.bigint();
+  for (let i = 0; i < 5; i++) { S.fineDetailScore(wide, rects.number); S.fineDetailScore(wide, rects.name); }
+  const ms = Number(process.hrtime.bigint() - clock) / 1e6 / 5;
+  console.log('small-print score: ' + ms.toFixed(1) + ' ms per 1071 px photo (both strips)');
+  assert.ok(ms < 200, 'small-print score took ' + ms.toFixed(1) + ' ms'); checks++;
+  void started;
+}
+
+// --- 6. best frame, the camera, zoom/focus and the small-picture path -------
+(async () => {
+  const P = S.Scanner.prototype;
+  const shotOf = (detail, reason = null) => ({quality: {ok: !reason, reason, hint: reason ? S.PHOTO_HINTS[reason] : '', metrics: {reason, number_detail: detail}},
+    checked: true, straightened: false, size: {width: 720, height: 1006}, photo: () => 'photo:' + detail});
+  // The sharpest passing frame wins; a failing frame never beats a passing one.
+  assert.equal(S.pickBestShot([shotOf(0.3), shotOf(0.5), shotOf(0.4)]).photo(), 'photo:0.5'); checks++;
+  assert.equal(S.pickBestShot([shotOf(0.9, 'GLARE'), shotOf(0.31), null]).photo(), 'photo:0.31'); checks++;
+  assert.equal(S.pickBestShot([shotOf(0.1, 'NUMBER_UNREADABLE'), shotOf(0.2, 'NUMBER_UNREADABLE')]).photo(), 'photo:0.2'); checks++;
+  assert.equal(S.pickBestShot([]), null); checks++;
+
+  const anywayButton = {hidden: true};
+  const make = (frames, extra = {}) => ({
+    photoCheck: {refusals: {}, attempts: 0, pending: null}, epoch: 1, items: [], statusText: '', sent: [], taken: 0, mode: 'RAW', view: 'camera',
+    stream: {}, cameraRevision: 4, edit: null, awaitingRemoval: false, video: {videoWidth: 1080}, reopened: [],
+    dialog: {querySelector: () => anywayButton}, find: () => anywayButton,
+    status(text) { this.statusText = text; }, active: () => true, atCapacity: () => false,
+    recognise(photo, retryItem, options) { this.sent.push({photo, options}); },
+    takeShot() { const shot = frames[Math.min(this.taken, frames.length - 1)]; this.taken += 1; return shot; },
+    startCamera(options) { this.reopened.push(options); this.photoCheck = {refusals: {}, attempts: 0, pending: null}; },
+    resetPhotoCheck: P.resetPhotoCheck, photoGate: P.photoGate, useAnyway: P.useAnyway, capture: P.capture,
+    sendShot: P.sendShot, captureBurst: P.captureBurst, closeDetails() {}, ...extra});
+  const burstMs = (S.PHOTO_CHECKS.burstFrames - 1) * S.PHOTO_CHECKS.burstGapMs;
+  assert.ok(S.PHOTO_CHECKS.burstFrames === 5 && burstMs === 800, 'up to 5 frames over about 0.8 s'); checks++;
+  const settle = () => new Promise(resolve => setTimeout(resolve, burstMs + 150));
+
+  // Live: five frames are scored and the sharpest passing one is sent, once.
+  let scanner = make([shotOf(0.31), shotOf(0.12, 'NUMBER_UNREADABLE'), shotOf(0.62), shotOf(0.4), shotOf(0.5)]);
+  scanner.capture({auto: true});
+  assert.equal(scanner.sent.length, 0, 'nothing is sent on the first still frame'); checks++;
+  scanner.capture({auto: true}); // the timer ticks again mid-burst: ignored
+  await settle();
+  assert.equal(scanner.taken, 5); assert.equal(scanner.sent.length, 1); assert.equal(scanner.sent[0].photo, 'photo:0.62'); checks++;
+  assert.equal(scanner.sent[0].options.captureQuality.burst_frames, 5); assert.equal(scanner.sent[0].options.captureQuality.used_anyway, false); checks++;
+  assert.equal(scanner.awaitingRemoval, true); assert.equal(scanner.burst, null); checks++;
+
+  // None passes: the hint of the best frame, one refusal counted, and it keeps trying.
+  scanner = make([shotOf(0.1, 'NUMBER_UNREADABLE'), shotOf(0.2, 'NUMBER_UNREADABLE')]);
+  scanner.capture({auto: true}); await settle();
+  assert.equal(scanner.sent.length, 0); assert.equal(scanner.statusText, 'Hold the phone a little further away and keep it still'); checks++;
+  assert.equal(scanner.photoCheck.refusals.NUMBER_UNREADABLE, 1); assert.equal(anywayButton.hidden, true); checks++;
+  // ...and after the existing refusal limit it is sent anyway, recorded as such.
+  scanner.photoCheck.attempts = S.PHOTO_CHECKS.autoRefusals; scanner.photoCheck.refusals.NUMBER_UNREADABLE = S.PHOTO_CHECKS.autoRefusals;
+  scanner.capture({auto: true}); await settle();
+  assert.equal(scanner.sent.length, 1); assert.equal(scanner.sent[0].options.captureQuality.used_anyway, true); checks++;
+  assert.equal(scanner.sent[0].options.captureQuality.refusals.NUMBER_UNREADABLE, S.PHOTO_CHECKS.autoRefusals + 1); checks++;
+  // The shutter is one frame, hint plus Use anyway, as before.
+  scanner = make([shotOf(0.1, 'NUMBER_UNREADABLE')]);
+  scanner.capture();
+  assert.equal(scanner.taken, 1); assert.equal(anywayButton.hidden, false); assert.match(scanner.statusText, /further away.*Use anyway/); checks++;
+  scanner.useAnyway();
+  assert.equal(scanner.sent.length, 1); assert.equal(scanner.sent[0].options.captureQuality.used_anyway, true); assert.equal(anywayButton.hidden, true); checks++;
+
+  // The card is taken away, the camera restarts or the mode changes mid-burst: nothing is sent.
+  for (const interrupt of [s => { s.burst = null; }, s => { s.cameraRevision += 1; }, s => { s.mode = 'GRADED'; }, s => { s.stream = null; }]) {
+    scanner = make([shotOf(0.6)]);
+    scanner.capture({auto: true}); interrupt(scanner); await settle();
+    assert.equal(scanner.sent.length, 0); assert.equal(scanner.taken, 1); checks++;
+  }
+  // Sealed products and books still send the first still frame at once.
+  scanner = make([{...shotOf(0.1), checked: false}], {mode: 'SEALED'});
+  scanner.capture({auto: true});
+  assert.equal(scanner.sent.length, 1); assert.equal(scanner.taken, 1); assert.equal(scanner.sent[0].options.captureQuality, null); checks++;
+
+  // Small picture on a phone, live: not sent; the stream is re-opened once at its best size...
+  const phone = {cameraInfo: {device_class: 'ANDROID'}};
+  scanner = make([shotOf(0.5, 'TOO_SMALL')], phone);
+  scanner.capture({auto: true}); await settle();
+  assert.equal(scanner.sent.length, 0); assert.deepEqual(scanner.reopened, [{bestSize: true}]); checks++;
+  assert.equal(scanner.statusText, 'Camera is giving a small picture. Hold steady'); assert.equal(anywayButton.hidden, true); checks++;
+  // ...still small: Use anyway is offered, and it is re-opened once only.
+  for (let i = 0; i < S.PHOTO_CHECKS.autoRefusals; i++) assert.equal(scanner.photoGate(shotOf(0.5, 'TOO_SMALL'), {auto: true}).send, false);
+  assert.equal(scanner.reopened.length, 1, 're-opened once only'); assert.equal(anywayButton.hidden, false); checks++;
+  assert.match(scanner.statusText, /small picture.*Use anyway/); checks++;
+  scanner.useAnyway();
+  assert.equal(scanner.sent.length, 1); assert.equal(scanner.sent[0].options.captureQuality.final.reason, 'TOO_SMALL'); checks++;
+  assert.equal(scanner.sent[0].options.captureQuality.used_anyway, true); assert.equal(anywayButton.hidden, true); checks++;
+  // ...and live never waits for ever: past the auto limit it is sent by itself, recorded as such.
+  scanner = make([], phone); scanner.sizeReopened = true;
+  let small;
+  for (let i = 0; i <= S.PHOTO_CHECKS.autoRefusals; i++) small = scanner.photoGate(shotOf(0.5, 'TOO_SMALL'), {auto: true});
+  assert.equal(small.send, true); assert.equal(small.record.used_anyway, true); assert.equal(small.record.refusals.TOO_SMALL, S.PHOTO_CHECKS.autoRefusals + 1); checks++;
+  // The shutter on a phone: never dropped and never re-opens the camera; hint plus a working Use anyway, like BLURRY.
+  scanner = make([shotOf(0.5, 'TOO_SMALL')], phone);
+  scanner.capture();
+  assert.equal(scanner.sent.length, 0); assert.deepEqual(scanner.reopened, []); assert.equal(anywayButton.hidden, false); checks++;
+  assert.match(scanner.statusText, /small picture.*Retake, or tap Use anyway/); checks++;
+  scanner.useAnyway();
+  assert.equal(scanner.sent.length, 1); assert.equal(scanner.sent[0].options.captureQuality.used_anyway, true); checks++;
+  // ...and the existing manual limit still sends on its own, exactly as for BLURRY.
+  scanner = make([shotOf(0.5, 'TOO_SMALL')], phone);
+  for (let i = 0; i < S.PHOTO_CHECKS.manualRefusals; i++) { scanner.capture(); assert.equal(scanner.sent.length, 0); }
+  scanner.capture();
+  assert.equal(scanner.sent.length, 1); assert.equal(scanner.taken, S.PHOTO_CHECKS.manualRefusals + 1); checks++;
+  const blurryPresses = make([shotOf(0, 'BLURRY')], phone);
+  for (let i = 0; i <= S.PHOTO_CHECKS.manualRefusals; i++) blurryPresses.capture();
+  assert.equal(blurryPresses.sent.length, 1, 'TOO_SMALL and BLURRY share the shutter limit'); checks++;
+  // Desktop webcam: the hint is shown and the photo is still sent, live and on the shutter.
+  for (const auto of [true, false]) {
+    scanner = make([shotOf(0.5, 'TOO_SMALL')], {cameraInfo: {device_class: 'DESKTOP'}});
+    scanner.capture({auto}); await settle();
+    assert.equal(scanner.sent.length, 1, 'desktop sends (auto=' + auto + ')'); assert.deepEqual(scanner.reopened, []); checks++;
+    assert.equal(scanner.sent[0].options.captureQuality.final.reason, 'TOO_SMALL'); assert.equal(scanner.statusText, 'Camera is giving a small picture. Hold steady'); checks++;
+  }
+  // "Tap" is said only where this camera can focus on a tap.
+  scanner = make([]); scanner.tapFocus = true;
+  scanner.photoGate(shotOf(0, 'BLURRY'), {auto: true}); assert.match(scanner.statusText, /tap the card to focus/); checks++;
+  scanner.tapFocus = false; scanner.photoGate(shotOf(0, 'BLURRY'), {auto: true}); assert.doesNotMatch(scanner.statusText, /tap/i); checks++;
+
+  // --- the camera itself ---
+  assert.equal(S.deviceClass('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) Safari/604.1', 5), 'IPHONE'); checks++;
+  assert.equal(S.deviceClass('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', 5), 'IPHONE', 'iPad asking for the desktop site'); checks++;
+  assert.equal(S.deviceClass('Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/131 Mobile', 5), 'ANDROID'); checks++;
+  assert.equal(S.deviceClass('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', 0), 'DESKTOP'); checks++;
+  const trackOf = ({settings = {}, capabilities = {}, reject = () => false} = {}) => ({
+    applied: [], settings: {...settings},
+    getSettings() { return {...this.settings}; }, getCapabilities: () => capabilities,
+    async applyConstraints(constraints) {
+      if (reject(constraints)) throw new Error('OverconstrainedError');
+      this.applied.push(constraints);
+      Object.assign(this.settings, ...(constraints.advanced || []), constraints.width ? {width: 1920, height: 1080, frameRate: 30} : {});
+    }});
+  const cameraOf = (track, {device = 'ANDROID', cropWidth = 1063, mode = 'RAW'} = {}) => {
+    Object.defineProperty(globalThis, 'navigator', {configurable: true, value: {userAgent: device === 'ANDROID' ? 'Android' : device === 'IPHONE' ? 'iPhone' : 'X11', maxTouchPoints: 0,
+      mediaDevices: {getSupportedConstraints: () => ({pointsOfInterest: device === 'ANDROID'})}}});
+    return {torchTrack: track, cameraRevision: 2, mode, dialog: {dataset: {}}, video: {videoWidth: 2160}, crop: () => ({sw: cropWidth}),
+      configureCamera: P.configureCamera, applyDistance: P.applyDistance};
+  };
+  // Android Chrome style: zoom, continuous focus, focus point.
+  let track = trackOf({settings: {width: 2160, height: 3840, frameRate: 30, zoom: 1, focusMode: 'manual', focusDistance: 0.12},
+    capabilities: {zoom: {min: 1, max: 8}, focusMode: ['manual', 'single-shot', 'continuous'], focusDistance: {min: 0.1, max: 10}}});
+  let camera = cameraOf(track);
+  await camera.configureCamera(2);
+  assert.deepEqual(track.applied, [{advanced: [{focusMode: 'continuous'}]}, {advanced: [{zoom: 2}]}]); checks++;
+  assert.deepEqual({...camera.cameraInfo}, {camera_width: 2160, camera_height: 3840, frame_rate: 30, focus_mode: 'continuous', focus_distance: 0.12,
+    focus_distance_min: 0.1, focus_distance_max: 10, zoom: 2, zoom_max: 8, device_class: 'ANDROID', focus_applied: true, tap_focus: true,
+    zoom_applied: true, distance_path: 'ZOOM'}); checks++;
+  assert.equal(camera.dialog.dataset.guide, undefined, 'zoom keeps the full guide'); assert.equal(camera.tapFocus, true); checks++;
+  // Slabs, sealed and books keep the camera's own zoom; back to raw cards zooms again.
+  camera.mode = 'GRADED'; await camera.applyDistance(2);
+  assert.deepEqual(track.applied.at(-1), {advanced: [{zoom: 1}]}); assert.equal(camera.cameraInfo.zoom_applied, false); checks++;
+  camera.mode = 'RAW'; await camera.applyDistance(2);
+  assert.deepEqual(track.applied.at(-1), {advanced: [{zoom: 2}]}); checks++;
+  // Zoom is capped by what the camera offers.
+  track = trackOf({settings: {zoom: 1}, capabilities: {zoom: {min: 1, max: 1.6}}}); camera = cameraOf(track);
+  await camera.configureCamera(2);
+  assert.deepEqual(track.applied, [{advanced: [{zoom: 1.6}]}]); assert.equal(camera.cameraInfo.focus_code, 'NOT_OFFERED'); checks++;
+  // The camera refuses zoom and focus: recorded with our own code, the smaller guide is used, nothing throws.
+  track = trackOf({settings: {width: 2160, height: 3840, zoom: 1}, capabilities: {zoom: {min: 1, max: 5}, focusMode: ['continuous']}, reject: () => true});
+  camera = cameraOf(track);
+  await camera.configureCamera(2);
+  assert.equal(camera.cameraInfo.zoom_applied, false); assert.equal(camera.cameraInfo.zoom_code, 'REJECTED'); checks++;
+  assert.equal(camera.cameraInfo.focus_applied, false); assert.equal(camera.cameraInfo.focus_code, 'REJECTED'); checks++;
+  assert.equal(camera.cameraInfo.distance_path, 'SMALL_GUIDE'); assert.equal(camera.dialog.dataset.guide, 'far'); checks++;
+  // iPhone Safari with neither control and a 4K stream: smaller guide, no tap hint.
+  track = trackOf({settings: {width: 2160, height: 3840, frameRate: 30}}); camera = cameraOf(track, {device: 'IPHONE'});
+  await camera.configureCamera(2);
+  assert.equal(camera.cameraInfo.distance_path, 'SMALL_GUIDE'); assert.equal(camera.dialog.dataset.guide, 'far'); checks++;
+  assert.equal(camera.cameraInfo.zoom_code, 'NOT_OFFERED'); assert.equal(camera.tapFocus, false); assert.equal(camera.cameraInfo.device_class, 'IPHONE'); checks++;
+  // ...but a 1080p stream would leave too few pixels in a smaller guide: the guide stays.
+  camera = cameraOf(trackOf({settings: {width: 1080, height: 1920}}), {device: 'IPHONE', cropWidth: 531});
+  await camera.configureCamera(2);
+  assert.equal(camera.cameraInfo.distance_path, 'UNCHANGED'); assert.equal(camera.dialog.dataset.guide, undefined); checks++;
+  // Slab mode and desktop webcams never get the smaller guide.
+  camera = cameraOf(trackOf({settings: {width: 2160, height: 3840}}), {device: 'IPHONE', mode: 'GRADED'});
+  await camera.configureCamera(2); assert.equal(camera.dialog.dataset.guide, undefined); checks++;
+  camera = cameraOf(trackOf({settings: {width: 3840, height: 2160}}), {device: 'DESKTOP'});
+  await camera.configureCamera(2); assert.equal(camera.dialog.dataset.guide, undefined); assert.equal(camera.cameraInfo.device_class, 'DESKTOP'); checks++;
+  // 4K slower than 15 frames a second falls back to 1080p, and says so.
+  track = trackOf({settings: {width: 3840, height: 2160, frameRate: 10}}); camera = cameraOf(track);
+  await camera.configureCamera(2);
+  assert.deepEqual(track.applied[0], {width: {ideal: 1920}, height: {ideal: 1080}}); checks++;
+  assert.equal(camera.cameraInfo.resolution_code, 'FELL_BACK_1080P'); assert.equal(camera.cameraInfo.camera_width, 1920); assert.equal(camera.cameraInfo.frame_rate, 30); checks++;
+  camera = cameraOf(trackOf({settings: {width: 3840, height: 2160, frameRate: 10}, reject: () => true}));
+  await camera.configureCamera(2); assert.equal(camera.cameraInfo.resolution_code, 'FALLBACK_REJECTED'); checks++;
+  // A camera with no settings or capabilities at all (old browsers) is used as it is.
+  camera = cameraOf({}); await camera.configureCamera(2);
+  assert.equal(camera.cameraInfo.zoom_code, 'NOT_OFFERED'); assert.equal(camera.cameraInfo.focus_code, 'NOT_OFFERED'); checks++;
+  // A camera restarted while it was being set up is left alone.
+  track = trackOf({capabilities: {zoom: {min: 1, max: 4}, focusMode: ['continuous']}}); camera = cameraOf(track);
+  const pending = camera.configureCamera(2); camera.cameraRevision = 3; await pending;
+  assert.equal(track.applied.length, 1, 'no zoom after the restart'); checks++;
+
+  // Tap to focus: the tapped point in frame coordinates, then back to continuous.
+  track = trackOf({capabilities: {focusMode: ['single-shot', 'continuous']}});
+  const tapper = {torchTrack: track, cameraRevision: 2, tapFocus: true, focusModes: ['single-shot', 'continuous'], focusPoints: true, view: 'camera',
+    video: {videoWidth: 1080, videoHeight: 1920, getBoundingClientRect: () => ({left: 0, top: 0, width: 390, height: 844})}, focusAt: P.focusAt};
+  await tapper.focusAt({clientX: 195, clientY: 211});
+  clearTimeout(tapper.focusTimer);
+  assert.equal(track.applied[0].advanced[0].focusMode, 'single-shot'); checks++;
+  const point = track.applied[0].advanced[0].pointsOfInterest[0];
+  assert.ok(Math.abs(point.x - 0.5) < 0.001 && Math.abs(point.y - 0.25) < 0.001, JSON.stringify(point)); checks++;
+  tapper.tapFocus = false; await tapper.focusAt({clientX: 1, clientY: 1}); assert.equal(track.applied.length, 1, 'no tap focus where it is not offered'); checks++;
+
+  // The record: numbers and our own codes only, every one bounded.
+  const full = {...shotOf(0.41), camera: {width: 2160, height: 3840}, burstFrames: 5, device: {...cameraOf(trackOf()).cameraInfo,
+    camera_width: 2160, frame_rate: 29.97003, focus_mode: 'continuous', focus_distance: 0.2345678, focus_distance_min: 0.1, focus_distance_max: 10,
+    zoom: 2, zoom_max: 8, device_class: 'ANDROID', distance_path: 'ZOOM', zoom_applied: true, focus_applied: true, tap_focus: true,
+    resolution_code: 'FELL_BACK_1080P', userAgent: 'Mozilla/5.0 secret', label: 'Back Triple Camera'}};
+  const sent = S.captureQualityRecord(full, {}, false);
+  assert.deepEqual(sent, {checks_version: 'pq2', final: {reason: null, number_detail: 0.41}, refusals: {}, straightened: false, used_anyway: false,
+    camera_width: 2160, camera_height: 3840, photo_width: 720, photo_height: 1006, burst_frames: 5, frame_rate: 30, focus_distance: 0.235,
+    focus_distance_min: 0.1, focus_distance_max: 10, zoom: 2, zoom_max: 8, focus_mode: 'continuous', device_class: 'ANDROID', distance_path: 'ZOOM',
+    resolution_code: 'FELL_BACK_1080P', zoom_applied: true, focus_applied: true, tap_focus: true}); checks++;
+  assert.doesNotMatch(JSON.stringify(sent), /Mozilla|Triple/, 'never the user agent or a camera label'); checks++;
+  const odd = S.captureQualityRecord({...shotOf(0.4), device: {frame_rate: -1, zoom: Infinity, focus_mode: 'auto', device_class: 'Pixel 9', zoom_applied: 'yes', zoom_code: 'NotSupportedError: x'}}, {}, false);
+  assert.deepEqual(Object.keys(odd).sort(), ['checks_version', 'final', 'photo_height', 'photo_width', 'refusals', 'straightened', 'used_anyway'], 'odd camera values are left out'); checks++;
+
+  console.log('photo quality checks passed: ' + checks);
+})().catch(error => { console.error(error); process.exit(1); });

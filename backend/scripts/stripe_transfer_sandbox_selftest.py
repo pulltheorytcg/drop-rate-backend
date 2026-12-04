@@ -7,12 +7,19 @@ from typing import Any
 from uuid import uuid4
 
 from app.settings import get_settings
-from app.stripe_connect_client import StripeApiError, StripeConnectClient
+from app.stripe_connect_client import (
+    StripeApiError,
+    StripeConnectClient,
+    sandbox_available_balance_payment_method,
+)
 
 
 TRANSFER_MINOR = 9000
 FUNDING_MINOR = 10000
 CURRENCY = "gbp"
+# Stripe's balance can trail a confirmed payment by a moment: look again a few times.
+BALANCE_CHECKS = 5
+BALANCE_WAIT_SECONDS = 2.0
 
 
 def _enabled() -> bool:
@@ -26,6 +33,42 @@ def _enabled() -> bool:
 
 def _recipient_account_id() -> str:
     return os.getenv("TCG_STRIPE_SANDBOX_RECIPIENT_ACCOUNT_ID", "").strip()
+
+
+def _amounts_by_currency(balance: dict[str, Any], kind: str) -> dict[str, int]:
+    """{currency: amount} for one part of a Stripe balance (available, pending)."""
+
+    entries = balance.get(kind)
+    amounts: dict[str, int] = {}
+    if not isinstance(entries, list):
+        return amounts
+    for item in entries:
+        if isinstance(item, dict) and item.get("currency"):
+            code = str(item["currency"]).lower()
+            amounts[code] = amounts.get(code, 0) + int(item.get("amount") or 0)
+    return amounts
+
+
+def _balance_summary(balance: dict[str, Any]) -> str:
+    return (
+        f"available={_amounts_by_currency(balance, 'available')} "
+        f"pending={_amounts_by_currency(balance, 'pending')}"
+    )
+
+
+def _funding_summary(payment_intent: dict[str, Any]) -> str:
+    """Where the funding went: the charge's balance transaction, if Stripe gave one."""
+
+    charge = payment_intent.get("latest_charge")
+    transaction = charge.get("balance_transaction") if isinstance(charge, dict) else None
+    if not isinstance(transaction, dict):
+        return "balance_transaction=unknown"
+    return (
+        "balance_transaction="
+        f"status:{transaction.get('status')} currency:{transaction.get('currency')} "
+        f"amount:{transaction.get('amount')} net:{transaction.get('net')} "
+        f"available_on:{transaction.get('available_on')}"
+    )
 
 
 def _available_minor(balance: dict[str, Any], currency: str) -> int:
@@ -65,6 +108,9 @@ async def _run() -> None:
         )
 
     client = StripeConnectClient(secret_key=secret_key)
+    platform = await client.retrieve_platform_account()
+    platform_country = str(platform.get("country") or "").upper()
+    funding_method = sandbox_available_balance_payment_method(platform_country)
     account = await client.retrieve_account(account_id)
     capabilities = account.get("capabilities")
     transfers_status = ""
@@ -91,7 +137,7 @@ async def _run() -> None:
     refund_key = f"drop-rate:sandbox-refund:{marker}"
     transfer_group = f"DR_SANDBOX_{marker[:20].upper()}"
 
-    charge_id: str | None = None
+    payment_intent_id: str | None = None
     transfer_id: str | None = None
     reversal_done = False
     refund_done = False
@@ -100,21 +146,48 @@ async def _run() -> None:
     before_available = _available_minor(before, CURRENCY)
 
     try:
-        charge = await client.create_test_available_balance_charge(
+        funding = await client.create_test_available_balance_payment_intent(
             amount_minor=FUNDING_MINOR,
             currency=CURRENCY,
             idempotency_key=funding_key,
+            payment_method=funding_method,
         )
-        charge_id = str(charge.get("id") or "").strip()
-        if not charge_id.startswith("ch_"):
-            raise RuntimeError("Stripe sandbox funding did not return a valid charge")
-
-        funded = await client.retrieve_balance()
-        funded_available = _available_minor(funded, CURRENCY)
-        if funded_available < before_available + TRANSFER_MINOR:
+        funding_id = str(funding.get("id") or "").strip()
+        if not funding_id.startswith("pi_"):
+            raise RuntimeError("Stripe sandbox funding did not return a valid PaymentIntent")
+        if bool(funding.get("livemode")):
+            raise RuntimeError("Stripe sandbox funding unexpectedly ran in live mode")
+        if str(funding.get("status") or "") != "succeeded":
             raise RuntimeError(
-                "Stripe sandbox funding did not make enough GBP available "
-                f"before={before_available} after={funded_available}"
+                "Stripe sandbox funding PaymentIntent did not succeed: "
+                f"status={funding.get('status') or 'unknown'}"
+            )
+        # Only a succeeded PaymentIntent holds funds that cleanup must refund.
+        payment_intent_id = funding_id
+        if int(funding.get("amount_received") or 0) != FUNDING_MINOR:
+            raise RuntimeError("Stripe sandbox funding amount did not match £100")
+
+        # Production payouts transfer from the available balance (no
+        # source_transaction), so the funding must be available, as there.
+        funded = before
+        for check in range(BALANCE_CHECKS):
+            if check:
+                await asyncio.sleep(BALANCE_WAIT_SECONDS)
+            funded = await client.retrieve_balance()
+            if _available_minor(funded, CURRENCY) >= before_available + TRANSFER_MINOR:
+                break
+        else:
+            try:
+                funding_detail = _funding_summary(
+                    await client.retrieve_test_payment_intent_funding(payment_intent_id)
+                )
+            except Exception as exc:  # diagnostics must not hide the real failure
+                funding_detail = f"balance_transaction=unreadable:{type(exc).__name__}"
+            raise RuntimeError(
+                "Stripe sandbox funding did not make enough GBP available: "
+                f"platform_country={platform_country or 'unknown'} payment_method={funding_method} "
+                f"before[{_balance_summary(before)}] after[{_balance_summary(funded)}] "
+                f"{funding_detail}"
             )
 
         transfer = await client.create_transfer(
@@ -164,12 +237,16 @@ async def _run() -> None:
                 "Stripe transfer reversal idempotency replay returned a different reversal"
             )
 
-        refund = await client.refund_charge(
-            charge_id=charge_id,
+        refund = await client.refund_test_payment_intent(
+            payment_intent_id=payment_intent_id,
             idempotency_key=refund_key,
         )
-        if str(refund.get("charge") or "") != charge_id:
-            raise RuntimeError("Stripe sandbox funding refund did not match the funding charge")
+        if str(refund.get("payment_intent") or "") != payment_intent_id:
+            raise RuntimeError(
+                "Stripe sandbox funding refund did not match the funding PaymentIntent"
+            )
+        if int(refund.get("amount") or 0) != FUNDING_MINOR:
+            raise RuntimeError("Stripe sandbox funding refund amount did not match £100")
         refund_done = True
 
         print(
@@ -201,10 +278,10 @@ async def _run() -> None:
             except Exception as exc:  # cleanup must preserve funding if reversal cannot be proven
                 cleanup_errors.append(f"transfer_reversal:{type(exc).__name__}")
 
-        if charge_id and not refund_done and (transfer_id is None or reversal_done):
+        if payment_intent_id and not refund_done and (transfer_id is None or reversal_done):
             try:
-                await client.refund_charge(
-                    charge_id=charge_id,
+                await client.refund_test_payment_intent(
+                    payment_intent_id=payment_intent_id,
                     idempotency_key=f"{refund_key}:cleanup",
                 )
                 refund_done = True
