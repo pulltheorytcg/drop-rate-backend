@@ -71,6 +71,103 @@ def _sealed_type_compatible(observed: str, candidate: str) -> bool:
     return observed == candidate or candidate in _SEALED_TYPE_FAMILIES.get(observed, ())
 
 
+_SUBJECT_STOP = frozenset({"the", "and", "of", "d", "tin", "pack", "set", "vol", "mini", "empty", "box",
+                           "booster", "card", "game", "one", "piece", "pokemon"})
+
+
+def _subject_tokens(value: object) -> set[str]:
+    text = "".join(ch if ch.isalnum() else " " for ch in str(value or "").casefold())
+    return {token for token in text.split() if len(token) > 1 and token not in _SUBJECT_STOP}
+
+
+def subject_match(subject: object, name: object) -> float:
+    """How much of the packaging's subject ("Portgas D. Ace") a product name carries."""
+    wanted = _subject_tokens(subject)
+    if not wanted:
+        return 0.0
+    return len(wanted & _subject_tokens(name)) / len(wanted)
+
+
+# Scan test 4 Dec: a One Piece tin with only its artwork (Portgas D. Ace) was
+# NO_MATCH, while tcg.reference_sealed_products held 44 One Piece tins with
+# pictures. Those references are now provider candidates: retrieval only,
+# never a verified identity, filtered by the read sealed type and ordered by
+# the artwork subject, product code and name the reader saw.
+REFERENCE_SEALED_SQL = """
+select r.provider, r.provider_id, r.name, r.product_type, r.language, r.image_url, r.source_url, r.set_id
+from tcg.reference_sealed_products r
+where r.system_code = $1 and r.image_url like 'https://%'
+order by r.provider, r.provider_id
+limit 3000
+"""
+
+
+async def load_reference_sealed_candidates(
+    connection,
+    observation: RecognitionObservation,
+    *,
+    max_candidates: int = 12,
+) -> list[dict[str, Any]]:
+    system_code = SYSTEM_BY_GAME.get(observation.game)
+    if not system_code:
+        return []
+    observed_type = str(observation.sealed_product_type or "UNKNOWN").upper()
+    subject = observation.art_subject if observation.art_subject_confidence >= 0.5 else ""
+    observed_name = observation.set_name_guess or observation.name_guess
+    observed_code = collector_key(observation.product_code)
+    if not (subject or observed_name or observed_code):
+        return []
+    rows = await connection.fetch(REFERENCE_SEALED_SQL, system_code)
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for record in rows:
+        row = dict(record)
+        candidate_type = str(row.get("product_type") or "UNKNOWN").upper()
+        if observed_type != "UNKNOWN" and not _sealed_type_compatible(observed_type, candidate_type):
+            continue
+        name = row.get("name")
+        code_hit = bool(observed_code and observed_code in collector_key(name))
+        subject_hit = subject_match(subject, name)
+        name_hit = _name_similarity(observed_name, name) if observed_name else 0.0
+        retrieval = min(0.6, 0.3 * subject_hit + (0.2 if code_hit else 0.0) + 0.1 * name_hit)
+        if subject_hit < 0.5 and not code_hit and name_hit < 0.6:
+            continue
+        scored.append((retrieval, {
+            "provider": row["provider"],
+            "provider_id": str(row["provider_id"]),
+            "name": name,
+            "set_name": None,
+            "product_code": None,
+            "sealed_product_type": candidate_type,
+            # CardTrader's sealed references carry "Unknown": that is no language, not a mismatch.
+            "language": None if clean_language(row.get("language")) in ("", "Unknown") else row.get("language"),
+            "image_url": row.get("image_url"),
+            "reference_image_url": row.get("image_url"),
+            "source_reference": row.get("source_url"),
+            "retrieval_score": round(retrieval, 5),
+            "art_subject_match": round(subject_hit, 5),
+            "library_reference": True,
+            "retrieval_only": True,
+            "exact_printing_verified": False,
+            "reference_kind": "SEALED_REFERENCE",
+        }))
+    scored.sort(key=lambda pair: (-pair[0], pair[1]["provider_id"]))
+    return [row for _, row in scored[:max_candidates]]
+
+
+def merge_provider_rows(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per provider printing; the live provider row wins over the stored reference."""
+    seen: set[tuple[str, str]] = set()
+    merged: list[dict[str, Any]] = []
+    for group in groups:
+        for row in group or []:
+            key = (str(row.get("provider") or "").casefold(), str(row.get("provider_id") or ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(row)
+    return merged
+
+
 async def load_sealed_candidates(
     connection,
     observation: RecognitionObservation,
@@ -300,6 +397,8 @@ def resolve_sealed_candidates(
         name_match = max(
             _name_similarity(observed_name, row.get("set_name")),
             _name_similarity(observed_name, row.get("name")),
+            subject_match(observation.art_subject, row.get("name"))
+            if observation.art_subject_confidence >= 0.5 else 0.0,
         )
         visual_raw = row.get("visual_similarity")
         visual_match = (

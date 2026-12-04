@@ -142,6 +142,11 @@ _DON_CARD = re.compile(r"\bdon\s*!!\s*card\b|^\s*don\s*!!\s*$|ドン\s*[!！]{2}
 _JAPANESE_SCRIPT = re.compile(r"[぀-ヿ㐀-鿿ｦ-ﾟ]")
 
 
+# Answer fields added after the plan 23 contract fixture. Each is optional when
+# parsing (an older answer without it still parses) and none feeds card identity.
+LATER_OBSERVATION_FIELDS: list[str] = []
+
+
 class RecognitionObservation(BaseModel):
     object_type: Literal["CARD", "GRADED_CARD", "SEALED_PRODUCT", "BOOK", "NONE", "UNKNOWN"] = "CARD"
     book: BookObservation | None = None
@@ -150,6 +155,10 @@ class RecognitionObservation(BaseModel):
     sealed_product_type_confidence: float = Field(default=0.0, ge=0, le=1)
     product_code: str = Field(default="", max_length=100)
     product_code_confidence: float = Field(default=0.0, ge=0, le=1)
+    # The character or artwork subject printed on sealed packaging (scan test
+    # 4 Dec: a tin showed only its artwork, no product code or name).
+    art_subject: str = Field(default="", max_length=160)
+    art_subject_confidence: float = Field(default=0.0, ge=0, le=1)
     game: GameName
     game_confidence: float = Field(ge=0, le=1)
     language: Literal["English", "Japanese", "Chinese", "Korean", "French", "German", "Italian", "Spanish", "Portuguese", "Unknown"]
@@ -197,6 +206,7 @@ class RecognitionObservation(BaseModel):
     def normalize(self) -> "RecognitionObservation":
         for field_name in (
             "product_code",
+            "art_subject",
             "name_guess",
             "name_english_guess",
             "set_name_guess",
@@ -280,6 +290,7 @@ _CONFIDENCE_FIELDS = (
     "object_type_confidence",
     "sealed_product_type_confidence",
     "product_code_confidence",
+    "art_subject_confidence",
     "game_confidence",
     "language_confidence",
     "name_confidence",
@@ -301,6 +312,7 @@ _CONFIDENCE_FIELDS = (
 
 _STRING_LIMITS = {
     "product_code": 100,
+    "art_subject": 160,
     "name_guess": 300,
     "name_english_guess": 300,
     "set_name_guess": 300,
@@ -370,6 +382,8 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
         "sealed_product_type_confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "product_code": {"type": "string", "maxLength": 100},
         "product_code_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "art_subject": {"type": "string", "maxLength": 160},
+        "art_subject_confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "game": {"type": "string", "enum": list(GAME_CHOICES)},
         "game_confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "language": {"type": "string", "enum": ["English", "Japanese", "Chinese", "Korean", "French", "German", "Italian", "Spanish", "Portuguese", "Unknown"]},
@@ -418,6 +432,8 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
         "sealed_product_type_confidence",
         "product_code",
         "product_code_confidence",
+        "art_subject",
+        "art_subject_confidence",
         "game",
         "game_confidence",
         "language",
@@ -461,6 +477,7 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
 }
 _book_schema = BookObservation.model_json_schema()
 OBSERVATION_SCHEMA["$defs"] = {**_book_schema.pop("$defs"), "BookObservation": _book_schema}
+LATER_OBSERVATION_FIELDS += ["art_subject", "art_subject_confidence"]
 
 
 VISION_INSTRUCTIONS = """
@@ -481,6 +498,9 @@ Use NONE when no collectible is actually present in the scan guide.
 For SEALED_PRODUCT, identify the visible sealed_product_type and transcribe any
 manufacturer/set product code such as OP-17 into product_code. Keep card-only fields
 empty or low-confidence unless they are genuinely printed as packaging metadata.
+Put the main character or artwork subject shown on sealed packaging in
+art_subject (for example the character's printed or well-known name), with
+art_subject_confidence. Leave it empty with confidence 0 for every other object.
 For CARD or GRADED_CARD, use product_code as an empty string and
 sealed_product_type=UNKNOWN.
 
