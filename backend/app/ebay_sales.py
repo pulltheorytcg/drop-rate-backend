@@ -1703,7 +1703,19 @@ async def _record_ebay_order(pool: Any, order: dict[str, Any]) -> dict[str, Any]
             }
 
 
-async def _zero_shopify_for_ebay_sale(pool: Any, inventory_ids: list[str]) -> None:
+async def _zero_shopify_for_ebay_sale(pool: Any, inventory_ids: list[str], *, channel: str = "EBAY") -> None:
+    """Take sold items off Shopify after a sale on another channel, and verify it.
+
+    One code path for every non-Shopify channel: an eBay sale (the default) and
+    a Whatnot sale (``channel="WHATNOT"``, from ``whatnot_sales``).
+    """
+
+    # The database function that says what Shopify should show after a sale on
+    # each other channel, and the idempotency-key prefix of the Shopify write.
+    target_sql, key_prefix = {
+        "EBAY": ("select tcg.shopify_stock_after_ebay_sale($1)", "ebay-sale"),
+        "WHATNOT": ("select tcg.shopify_stock_after_whatnot_sale($1)", "whatnot-sale"),
+    }[channel]
     if not inventory_ids:
         return
     async with pool.acquire() as connection:
@@ -1725,13 +1737,15 @@ async def _zero_shopify_for_ebay_sale(pool: Any, inventory_ids: list[str]) -> No
     settings = get_settings()
     client = _shopify_client(settings)
     if client is None:
-        raise ShopifyApiError("Shopify connection is missing while eBay stock is live")
+        raise ShopifyApiError("Shopify connection is missing while another channel's stock is live")
     for row in rows:
         async with pool.acquire() as connection:
-            target = await connection.fetchval('select tcg.shopify_stock_after_ebay_sale($1)', row['id'])
+            target = await connection.fetchval(target_sql, row['id'])
+        if isinstance(target, str):
+            target = json.loads(target)
         quantity = int(target['quantity'])
         status = target['status']
-        key = f"ebay-sale-{str(row['inventory_id'])}-{quantity}"
+        key = f"{key_prefix}-{str(row['inventory_id'])}-{quantity}"
         await client.set_inventory_quantity(
             inventory_item_id=str(row["shopify_inventory_item_gid"]),
             location_id=str(row["shopify_location_gid"]),
@@ -2075,6 +2089,14 @@ async def ebay_order_notification(
         # This notification failed before and has now gone through.
         for code in (EBAY_SALE_SHOPIFY_NOT_UPDATED, EBAY_ORDER_NOT_RECORDED):
             await clear_channel_alert(request.app.state.db_pool, code, order_id)
+    # The card is sold: take it off Whatnot too. No call and no query while the
+    # Whatnot stock switch is off; a failure alerts the founder, is retried by
+    # the Whatnot reconciliation pass, and never fails this notification (the
+    # eBay sale and Shopify are already settled).
+    from .whatnot_sales import withdraw_whatnot_after_sale_elsewhere
+
+    await withdraw_whatnot_after_sale_elsewhere(
+        request.app.state.db_pool, result["inventory_ids"], reason="EBAY_SOLD")
     # The sale and both channels' stock are settled. Recording eBay's fee is
     # best effort here (never fails the notification); the hourly pass in
     # ebay_fees fills in any fee eBay had not worked out yet.

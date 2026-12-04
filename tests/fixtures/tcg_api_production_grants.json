@@ -1,5 +1,5 @@
 {
-  "_comment": "Production privileges of role tcg_api on tcg and tcg_private tables, read 2 Dec 2026 with has_table_privilege; ucol = UPDATE granted on at least one column. s=select i=insert u=update(table) d=delete. icol = INSERT granted on some columns only (no table INSERT), read the same day with has_column_privilege. Refresh: run the query in tests/test_app_writes_match_grants.py against production as a read-only user and replace this file. tcg.recognition_scan_photos added from migration 20261202233000 (s i) before it is applied; confirm with the refresh query after applying.",
+  "_comment": "Production privileges of role tcg_api on tcg and tcg_private tables, read 2 Dec 2026 with has_table_privilege; ucol = UPDATE granted on at least one column. s=select i=insert u=update(table) d=delete. icol = INSERT granted on some columns only (no table INSERT), read the same day with has_column_privilege. Refresh: run the query in tests/test_app_writes_match_grants.py against production as a read-only user and replace this file. tcg.recognition_scan_photos added from migration 20261202233000 (s i) before it is applied; confirm with the refresh query after applying. tcg.whatnot_inventory_links (s i u ucol), tcg.whatnot_order_item_links (s i) and tcg.whatnot_webhook_events (s i u ucol) added from migration 20261204120000_whatnot_channel_v1.sql before it is applied (tests/test_whatnot_channel.py keeps these three entries equal to that migration's grants); confirm with the refresh query after applying.",
   "tcg.action_required_items": "s i u ucol",
   "tcg.audit_events": "",
   "tcg.automation_component_heartbeats": "",
@@ -120,6 +120,9 @@
   "tcg.stripe_webhook_events": "s i u ucol",
   "tcg.taxonomy_schemas": "s",
   "tcg.taxonomy_values": "s",
+  "tcg.whatnot_inventory_links": "s i u ucol",
+  "tcg.whatnot_order_item_links": "s i",
+  "tcg.whatnot_webhook_events": "s i u ucol",
   "tcg_private.live_catalogue_r2_market_publication": "s ucol",
   "tcg_private.live_catalogue_r2_publication": "s ucol",
   "tcg_private.r2_first_catalogue_events": "s i",

@@ -12,7 +12,8 @@ new rows per sold card, written in one transaction:
 
 An open ``EBAY_REFUND_NOT_RECORDED`` or ``EBAY_REFUND_NEEDS_REVIEW`` founder
 alert on the order holds the release (``ebay_refunds.py``): eBay shows a
-refund Drop Rate has not been able to put against the right card yet.
+refund Drop Rate has not been able to put against the right card yet. An open
+``WHATNOT_ORDER_CANCELLED_AFTER_SALE`` alert holds it the same way.
 
 X is everything still PENDING for that order item (sale, minus commission,
 minus refunds and their commission reversals), so a partly refunded card
@@ -30,7 +31,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from .access_control import require_platform_admin
-from .channel_alerts import EBAY_REFUND_HOLD_CODES
+from .channel_alerts import ORDER_HOLD_CODES
 from .db import user_connection
 
 log = logging.getLogger(__name__)
@@ -85,8 +86,8 @@ async def release_one(connection: Any, order_item_id: UUID, owner_id: UUID, orde
         return 0
     # Checked again under the lock: an eBay refund hold raised after the due
     # list was read still stops this release.
-    if await connection.fetchval(HELD_SQL, list(EBAY_REFUND_HOLD_CODES), str(order_id)):
-        log.info("FUNDS_RELEASE_HELD order_item_id=%s reason=ebay_refund", order_item_id)
+    if await connection.fetchval(HELD_SQL, list(ORDER_HOLD_CODES), str(order_id)):
+        log.info("FUNDS_RELEASE_HELD order_item_id=%s reason=open_order_hold", order_item_id)
         return 0
     pending = int(await connection.fetchval(
         """select coalesce(sum(amount_minor),0)::bigint from tcg.financial_ledger_entries
@@ -117,7 +118,7 @@ async def release_due_funds(pool: Any, actor_user_id: UUID, request_id: str | No
     request_id = request_id or f"funds-release:{uuid4()}"
     async with user_connection(pool, actor_user_id, request_id) as connection:
         await require_platform_admin(connection)
-        due = await connection.fetch(DUE_SQL, RELEASE_AFTER_DAYS, limit, list(EBAY_REFUND_HOLD_CODES))
+        due = await connection.fetch(DUE_SQL, RELEASE_AFTER_DAYS, limit, list(ORDER_HOLD_CODES))
     counts = {"due": len(due), "released": 0, "released_minor": 0, "nothing_pending": 0, "failed": 0}
     for row in due:
         try:
@@ -152,12 +153,15 @@ async def run_funds_release_loop(pool: Any, actor_user_id: str) -> None:
     from .auto_payouts import run_auto_payouts
     from .ebay_fees import run_ebay_fee_pass
     from .sale_reconciliation import reconcile_sales
+    from .whatnot_fees import run_whatnot_fee_pass
 
     await asyncio.sleep(RELEASE_LOOP_FIRST_DELAY_SECONDS)
     actor = UUID(str(actor_user_id))
     while True:
         # EBAY_FEES is a no-op unless TCG_EBAY_FEE_RECORDING_ENABLED is on.
-        for stage, job in (("EBAY_FEES", run_ebay_fee_pass), ("SALE_RECONCILE", reconcile_sales),
+        # WHATNOT_FEES is a no-op (no query, no call) unless TCG_WHATNOT_FEE_RECORDING_ENABLED is on.
+        for stage, job in (("EBAY_FEES", run_ebay_fee_pass), ("WHATNOT_FEES", run_whatnot_fee_pass),
+                           ("SALE_RECONCILE", reconcile_sales),
                            ("FUNDS_RELEASE", release_due_funds), ("AUTO_PAYOUT", run_auto_payouts)):
             try:
                 counts = await job(pool, actor)

@@ -469,7 +469,7 @@ async def _unreconciled_sales_count(
         from tcg.order_items oi
         join tcg.orders o on o.id=oi.order_id
         where oi.owner_id=$1
-          and o.source in ('SHOPIFY','EBAY')
+          and o.source in ('SHOPIFY','EBAY','WHATNOT')
           and not exists (
             select 1
             from tcg.order_item_reconciliations r

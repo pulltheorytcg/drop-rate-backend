@@ -245,9 +245,9 @@ def test_routes_are_wired_founder_only_for_writes_and_no_buyer_fields_are_read()
 
 
 def test_founder_list_and_seller_list_include_ebay_sales_without_buyer_details():
-    assert "o.source in ('SHOPIFY','EBAY')" in ADMIN_ORDERS_SQL
+    assert "o.source in ('SHOPIFY','EBAY','WHATNOT')" in ADMIN_ORDERS_SQL
     seller = (APP / "owner_fulfillment.py").read_text(encoding="utf-8")
-    assert seller.count("o.source in ('SHOPIFY','EBAY')") == 2      # the count and the page agree
+    assert seller.count("o.source in ('SHOPIFY','EBAY','WHATNOT')") == 2      # the count and the page agree
     for sql in (ADMIN_ORDERS_SQL.lower(), labels.LABEL_LINE_SQL.lower(), labels.EBAY_AWAITING_DELIVERY_SQL.lower()):
         for forbidden in ("email", "address", "customer", "phone", "buyer"):
             assert forbidden not in sql
