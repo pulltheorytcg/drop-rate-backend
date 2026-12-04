@@ -46,6 +46,7 @@ import logging
 import math
 import os
 import random
+import re
 import statistics
 import sys
 import time
@@ -77,6 +78,12 @@ FETCH_TIMEOUT = 15.0
 FETCH_CONCURRENCY = 4
 USER_AGENT = "DropRate-picture-benchmark/1 (read-only)"
 CLASSES = ("ordinary", "holo_foil", "alt_art_parallel")
+CARD_SIZE = (630, 880)          # the card warped upright (63 x 88 mm at 10 px/mm)
+CARD_MIN_AREA = 0.20            # a found card covers at least this share of the photo
+CARD_ASPECT = (0.60, 0.84)      # width / height of a standard card, with slack
+NUMBER_STRIP = 0.14             # bottom share of the card where collector numbers are printed
+NAME_BAND = 0.20                # top share of the card (most names)
+OCR_ENGINES = ("tesseract", "rapidocr")
 
 # Rarities printed with foil or holo treatment (One Piece and Pokemon spellings in tcg.reference_cards).
 FOIL_RARITIES = {"superrare", "secretrare", "leader", "special", "sr", "sec", "l", "sp card", "spカード",
@@ -91,6 +98,15 @@ READ_SQL = {
     "references": ("select system_code, provider, language, provider_id, card_number, name, rarity, finish, "
                    "image_url from tcg.reference_cards where image_url like 'https://%' "
                    "and system_code = any($1::text[])"),
+    # The exact printing a seller chose, where the catalogue row is mapped to a library printing.
+    "labels": ("select f.run_id, cp.name as label_name, cp.variant as label_variant, "
+               "coalesce(array_agg(m.provider_id) filter (where m.provider_id is not null), '{}') as label_printings "
+               "from (select distinct on (run_id) run_id, selected_catalogue_id from tcg.recognition_feedback "
+               "where run_id = any($1::uuid[]) and selected_catalogue_id is not null "
+               "order by run_id, created_at desc, id desc) f "
+               "join tcg.catalogue_products cp on cp.id = f.selected_catalogue_id "
+               "left join tcg.provider_catalogue_mappings m on m.catalogue_id = cp.id "
+               "group by f.run_id, cp.name, cp.variant"),
 }
 
 
@@ -137,6 +153,43 @@ def group_rank(scores: Mapping[int, float], true_group: int) -> int | None:
     return 1 + sum(1 for group, score in scores.items() if group != true_group and score >= mine)
 
 
+# Collector numbers as printed: OP05-119, EB01-003, P-041, FB05-039, BT18-051, 078/066, SV5a 078/066, ST22-005.
+_NUMBER = re.compile(r"\b(?:[A-Z]{1,4}\d{0,2}[A-Z]?-\d{2,3}[A-Z]?|P-\d{3}|\d{1,3}\s*/\s*\d{2,3})\b")
+_OCR_FIXES = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "|": "1"})
+
+
+def extract_numbers(text: str) -> list[str]:
+    """Collector-number-shaped tokens in OCR text, in order, each once (also with O/0 and I/1 swapped in digits)."""
+    found: list[str] = []
+    cleaned = re.sub(r"[\u2010-\u2015\u2212]", "-", str(text or "")).upper()
+    for match in _NUMBER.finditer(cleaned):
+        token = re.sub(r"\s+", "", match.group(0))
+        if token not in found:
+            found.append(token)
+    # Digits misread as letters after the hyphen ("OP05-1I9"): repair only the part after the hyphen.
+    for match in re.finditer(r"\b([A-Z]{1,4}\d{0,2}[A-Z]?)-([0-9OIl|]{2,3})\b", cleaned):
+        token = match.group(1) + "-" + match.group(2).translate(_OCR_FIXES)
+        if token not in found:
+            found.append(token)
+    return found
+
+
+def name_key(value: object) -> str:
+    return re.sub(r"[^0-9a-z\u3040-\u30ff\u3400-\u9fff]", "", str(value or "").casefold())
+
+
+def name_found(text: str, names: Iterable[str]) -> bool:
+    """The card's name (any printing of its number) appears in the OCR text, ignoring spacing and punctuation."""
+    haystack = name_key(text)
+    # Kana and kanji names are short ("ナミ"); Latin ones need three characters to mean anything.
+    return any(len(key) >= (2 if not key.isascii() else 3) and key in haystack for key in (name_key(n) for n in names))
+
+
+def within_number_pick(scores: Mapping[str, float]) -> str | None:
+    """The printing with the best score among the true number's printings (provider ids)."""
+    return max(scores, key=lambda k: (scores[k], k)) if scores else None
+
+
 def homography_geometry(h: np.ndarray, ref_size: tuple[int, int], photo_size: tuple[int, int]) -> dict[str, float]:
     """Where the reference card lands in the photo, as plain numbers.
 
@@ -166,10 +219,11 @@ def summarise(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Right-first and top-3 per method, overall and per class."""
     def block(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         out: dict[str, Any] = {"photos": len(rows)}
-        for method in ("embedding", "orb_rerank"):
-            ranks = [r[method + "_rank"] for r in rows]
+        for method in ("embedding", "orb_rerank", "embedding_crop", "orb_rerank_crop"):
+            ranks = [r.get(method + "_rank") for r in rows]
             out[method] = {"right_first": sum(1 for k in ranks if k == 1),
                            "top_three": sum(1 for k in ranks if k is not None and k <= 3),
+                           "top_five": sum(1 for k in ranks if k is not None and k <= 5),
                            "share_right_first": round(sum(1 for k in ranks if k == 1) / len(rows), 3) if rows else None}
         times = [r["embed_ms"] for r in rows if r.get("embed_ms") is not None]
         orb = [r["orb_ms"] for r in rows if r.get("orb_ms") is not None]
@@ -179,7 +233,49 @@ def summarise(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
     by_class = {name: block([r for r in results if r["class"] == name]) for name in CLASSES}
     return {"total": block(results), "by_class": by_class,
-            "class_from_orb_printing": sum(1 for r in results if r.get("class_source") == "ORB_PRINTING")}
+            "class_from_orb_printing": sum(1 for r in results if r.get("class_source") == "ORB_PRINTING"),
+            "card_crop": {"found": sum(1 for r in results if r.get("crop_found")), "photos": len(results)},
+            "within_number": within_number_summary(results), "ocr": ocr_summary(results)}
+
+
+def within_number_summary(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Choosing the printing among the true number's printings: exact (seller's mapped printing), kind, agreement."""
+    several = [r for r in results if r.get("printings_in_number", 0) >= 2]
+    exact = [r for r in several if r.get("label_printings")]
+    kind = [r for r in several if r.get("label_parallel") is not None]
+    sure = [r for r in several if r.get("orb_sure_printing")]
+    def share(n, d):
+        return round(n / d, 3) if d else None
+    return {
+        "photos_with_several_printings": len(several),
+        "printings_per_number_p50": statistics.median([r["printings_in_number"] for r in several]) if several else None,
+        "exact_truth_photos": len(exact),
+        "embedding_exact": sum(1 for r in exact if r.get("embed_printing") in r["label_printings"]),
+        "orb_exact": sum(1 for r in exact if r.get("orb_printing") in r["label_printings"]),
+        "kind_truth_photos": len(kind),
+        "embedding_kind": sum(1 for r in kind if r.get("embed_printing_parallel") == r["label_parallel"]),
+        "orb_kind": sum(1 for r in kind if r.get("orb_printing_parallel") == r["label_parallel"]),
+        "orb_sure_photos": len(sure),
+        "embedding_agrees_with_orb_sure": sum(1 for r in sure if r.get("embed_printing") == r["orb_sure_printing"]),
+        "share_embedding_agrees": share(sum(1 for r in sure if r.get("embed_printing") == r["orb_sure_printing"]), len(sure)),
+    }
+
+
+def ocr_summary(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Free OCR of the collector number (number strip, then whole card) and the name, per engine."""
+    out: dict[str, Any] = {}
+    for engine in OCR_ENGINES:
+        rows = [r for r in results if (r.get("ocr") or {}).get(engine) is not None]
+        def count(key):
+            return sum(1 for r in rows if r["ocr"][engine].get(key))
+        times = [r["ocr"][engine]["ms"] for r in rows if r["ocr"][engine].get("ms") is not None]
+        out[engine] = {"photos": len(rows), "number_exact_strip": count("number_strip"),
+                       "number_exact_card": count("number_card"), "number_exact_either": count("number_either"),
+                       "name_found": count("name_found"),
+                       "share_number_exact": round(count("number_either") / len(rows), 3) if rows else None,
+                       "ms_p50": statistics.median(times) if times else None,
+                       "ms_p90": sorted(times)[max(0, math.ceil(0.9 * len(times)) - 1)] if times else None}
+    return out
 
 
 def gallery_rows(references: Sequence[Mapping[str, Any]], true_groups: set[int], hard_groups: set[int],
@@ -259,6 +355,81 @@ def orb_match(reference, photo) -> tuple[int, np.ndarray | None]:
     return int(mask.sum()), h
 
 
+def find_card(image):
+    """The card warped upright (PIL image, CARD_SIZE), or None when no card-shaped outline is found."""
+    from PIL import Image  # noqa: PLC0415
+    cv2 = _cv2()
+    rgb = np.asarray(image.convert("RGB"))
+    scale = 1000 / max(rgb.shape[:2])
+    small = cv2.resize(rgb, (round(rgb.shape[1] * scale), round(rgb.shape[0] * scale)), interpolation=cv2.INTER_AREA)
+    grey = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_RGB2GRAY), (5, 5), 0)
+    edges = cv2.dilate(cv2.Canny(grey, 40, 120), np.ones((3, 3), np.uint8))
+    contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    area = small.shape[0] * small.shape[1]
+    for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:5]:
+        if cv2.contourArea(contour) < CARD_MIN_AREA * area:
+            break
+        quad = cv2.approxPolyDP(contour, 0.02 * cv2.arcLength(contour, True), True)
+        if len(quad) != 4:
+            continue
+        pts = quad.reshape(4, 2).astype(np.float32) / scale
+        order = np.zeros((4, 2), np.float32)            # TL, TR, BR, BL
+        sums, diffs = pts.sum(axis=1), np.diff(pts, axis=1).ravel()
+        order[0], order[2] = pts[np.argmin(sums)], pts[np.argmax(sums)]
+        order[1], order[3] = pts[np.argmin(diffs)], pts[np.argmax(diffs)]
+        width = (np.linalg.norm(order[1] - order[0]) + np.linalg.norm(order[2] - order[3])) / 2
+        height = (np.linalg.norm(order[3] - order[0]) + np.linalg.norm(order[2] - order[1])) / 2
+        if not height or not CARD_ASPECT[0] <= width / height <= CARD_ASPECT[1]:
+            continue
+        target = np.float32([[0, 0], [CARD_SIZE[0], 0], [CARD_SIZE[0], CARD_SIZE[1]], [0, CARD_SIZE[1]]])
+        warped = cv2.warpPerspective(rgb, cv2.getPerspectiveTransform(order, target), CARD_SIZE)
+        return Image.fromarray(warped)
+    return None
+
+
+def number_strip(card):
+    """The bottom band of an upright card, where the collector number is printed."""
+    width, height = card.size
+    return card.crop((0, round(height * (1 - NUMBER_STRIP)), width, height))
+
+
+class Readers:
+    """The two free OCR engines, each optional (None when it cannot load)."""
+
+    def __init__(self):
+        self.tesseract = None
+        self.rapid = None
+        try:
+            import pytesseract  # noqa: PLC0415 - only the benchmark image has it
+            pytesseract.get_tesseract_version()
+            self.tesseract = pytesseract
+        except Exception:  # noqa: BLE001
+            log.warning("OCR_ENGINE_UNAVAILABLE engine=tesseract")
+        try:
+            from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415 - PP-OCRv4 det + rec, ONNX
+            self.rapid = RapidOCR()
+        except Exception:  # noqa: BLE001
+            log.warning("OCR_ENGINE_UNAVAILABLE engine=rapidocr")
+
+    def read(self, engine: str, image, *, strip: bool) -> tuple[str, float] | None:
+        """(text, ms) for one image, or None when the engine is unavailable."""
+        began = time.perf_counter()
+        if engine == "tesseract":
+            if self.tesseract is None:
+                return None
+            grey = image.convert("L")
+            if strip:
+                grey = grey.resize((grey.width * 2, grey.height * 2))
+            config = "--psm 6" if strip else "--psm 11"
+            text = self.tesseract.image_to_string(grey, config=config)
+        else:
+            if self.rapid is None:
+                return None
+            result, _ = self.rapid(np.asarray(image.convert("RGB")))
+            text = " | ".join(str(line[1]) for line in (result or []))
+        return text, (time.perf_counter() - began) * 1000
+
+
 def self_test() -> dict[str, Any]:
     """No database: the pinned model loads and embeds; ORB recovers a known shift, tilt and keystone."""
     from PIL import Image, ImageDraw  # noqa: PLC0415
@@ -280,10 +451,27 @@ def self_test() -> dict[str, Any]:
     embedder = Embedder()
     same = float(embedder.embed(card) @ embedder.embed(warped))
     other = float(embedder.embed(card) @ embedder.embed(Image.fromarray(rng.integers(0, 255, (528, 378, 3), dtype=np.uint8))))
+    # The card finder: a plain card on a darker table, slightly turned.
+    table = Image.new("RGB", (900, 1200), (60, 70, 80))
+    plain = Image.new("RGB", (630, 880), (235, 230, 220))
+    ImageDraw.Draw(plain).rectangle([20, 20, 610, 860], outline=(20, 20, 20), width=12)
+    table.paste(plain.rotate(4, expand=True, fillcolor=(60, 70, 80)), (120, 140))
+    crop = find_card(table)
+    # Both OCR engines on a printed collector number.
+    from PIL import ImageFont  # noqa: PLC0415
+    printed = Image.new("RGB", (630, 124), (255, 255, 255))
+    ImageDraw.Draw(printed).text((330, 30), "OP05-119", fill=(0, 0, 0), font=ImageFont.load_default(size=52))
+    readers = Readers()
+    reads = {engine: readers.read(engine, printed, strip=True) for engine in OCR_ENGINES}
+    numbers = {engine: (extract_numbers(found[0]) if found else None) for engine, found in reads.items()}
+    ocr_ok = any(found and "OP05-119" in found for found in numbers.values())
     ok = (inliers >= ORB_MIN_INLIERS and geometry is not None
-          and abs(geometry["rotation_deg"] - expected["rotation_deg"]) < 1.5 and same > other)
+          and abs(geometry["rotation_deg"] - expected["rotation_deg"]) < 1.5 and same > other
+          and crop is not None and ocr_ok)
     return {"mode": "SELF_TEST", "ok": bool(ok), "orb_inliers": inliers, "found": geometry, "expected": expected,
-            "embedding_same_card": round(same, 3), "embedding_other": round(other, 3)}
+            "embedding_same_card": round(same, 3), "embedding_other": round(other, 3),
+            "card_found": crop is not None, "ocr_numbers": numbers,
+            "ocr_ms": {engine: (round(found[1], 1) if found else None) for engine, found in reads.items()}}
 
 
 # --- The run (database, storage, outside picture reads) ---
@@ -316,7 +504,7 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
         allowed_owner_ids, known_group, nearest_groups, policy_label)
     from app.settings import get_settings  # noqa: PLC0415
 
-    assert statements_are_reads([READ_SQL["own_owners"], READ_SQL["references"]])
+    assert statements_are_reads([READ_SQL["own_owners"], READ_SQL["references"], READ_SQL["labels"]])
     actor_text = os.environ.get("TCG_BENCHMARK_ACTOR_USER_ID", "").strip()
     if not actor_text:
         raise SystemExit("Set TCG_BENCHMARK_ACTOR_USER_ID to the founder's user id (a platform admin).")
@@ -337,6 +525,13 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
 
         known = [(row, known_group(row)) for row in photos]
         known = [(row, group, source) for row, (group, source) in known if group is not None][:limit]
+        labels: dict[str, dict] = {}
+        try:
+            async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                for label in await connection.fetch(READ_SQL["labels"], [row["run_id"] for row, _, _ in known]):
+                    labels[str(label["run_id"])] = dict(label)
+        except Exception as exc:  # noqa: BLE001 - the printing truth is optional; the rest still runs
+            log.warning("PRINTING_LABELS_UNAVAILABLE type=%s", type(exc).__name__)
         systems = sorted(({str(row.get("label_system") or "") for row, _, src in known if src == "SELLER_ANSWER"}
                           | _ai_systems(known)) - {""})
         async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
@@ -404,15 +599,7 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
                     orb_cache[url] = orb_prepare(image)
             return orb_cache[url]
 
-        results, diagnostics = [], []
-        for row, group, source, data in photo_bytes:
-            with Image.open(io.BytesIO(data)) as image:
-                image.load()
-                began = time.perf_counter()
-                vector = embedder.embed(image)
-                embed_ms = round((time.perf_counter() - began) * 1000, 1)
-                photo_orb = orb_prepare(image)
-                photo_size = photo_orb[2]
+        def ranks_for(vector, photo_orb):
             similarity = matrix @ vector if len(matrix) else np.zeros(0)
             embed_scores: dict[int, float] = {}
             for position, score in enumerate(similarity):
@@ -432,21 +619,83 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
                     best = max(best, inliers if inliers >= ORB_MIN_INLIERS else 0)
                 # Ties on ORB fall back to the embedding order (tiny tie-breaker).
                 orb_scores[g] = best + embed_scores[g] * 1e-3
-            orb_ms = round((time.perf_counter() - began) * 1000, 1)
+            return similarity, embed_scores, orb_scores, round((time.perf_counter() - began) * 1000, 1)
+
+        from app.recognition_games import SYSTEM_BY_GAME  # noqa: PLC0415
+        readers = Readers()
+        results, diagnostics = [], []
+        for row, group, source, data in photo_bytes:
+            with Image.open(io.BytesIO(data)) as image:
+                image.load()
+                began = time.perf_counter()
+                vector = embedder.embed(image)
+                embed_ms = round((time.perf_counter() - began) * 1000, 1)
+                photo_orb = orb_prepare(image)
+                photo_size = photo_orb[2]
+                card = find_card(image)
+                photo = image.copy()
+            similarity, embed_scores, orb_scores, orb_ms = ranks_for(vector, photo_orb)
+            # (1) the same, on the card cut out of the photo (the uncropped result when no card is found)
+            if card is not None:
+                card_vector = embedder.embed(card)
+                similarity_crop, embed_crop, orb_crop, _ = ranks_for(card_vector, orb_prepare(card))
+            else:
+                similarity_crop, embed_crop, orb_crop = similarity, embed_scores, orb_scores
             # The printing within the known number, from ORB, used for the class and the diagnostic.
             inferred, inferred_inliers, inferred_h, inferred_pos = None, 0, None, None
+            orb_by_printing: dict[str, float] = {}
             for position in by_group.get(group, []):
                 inliers, h = orb_match(orb_reference(position), photo_orb)
+                printing = str(kept_rows[position]["provider_id"])
+                orb_by_printing[printing] = max(orb_by_printing.get(printing, 0), inliers)
                 if inliers > inferred_inliers:
                     inferred, inferred_inliers, inferred_h, inferred_pos = kept_rows[position], inliers, h, position
             sure = inferred if inferred_inliers >= PRINTING_SURE_INLIERS else None
             base_rows = [kept_rows[p] for p in by_group.get(group, [])]
+            # (2) choosing the printing among the true number's printings
+            embed_by_printing: dict[str, float] = {}
+            for position in by_group.get(group, []):
+                printing = str(kept_rows[position]["provider_id"])
+                embed_by_printing[printing] = max(embed_by_printing.get(printing, -1.0), float(similarity_crop[position]))
+            by_id = {str(r["provider_id"]): r for r in base_rows}
+            embed_printing, orb_printing = within_number_pick(embed_by_printing), within_number_pick(orb_by_printing)
+            label = labels.get(str(row["run_id"])) or {}
+            label_printings = [str(p) for p in (label.get("label_printings") or []) if str(p) in by_id]
+            label_parallel = (is_parallel({"name": f"{label.get('label_name') or ''} {label.get('label_variant') or ''}"})
+                              if label else None)
+            # (3) free OCR of the number strip and the whole card, and the name
+            system = str(row.get("label_system") or SYSTEM_BY_GAME.get(str(row.get("ai_game") or "")) or "")
+            names = {str(r.get("name") or "") for r in base_rows}
+            upright = card if card is not None else photo
+            ocr: dict[str, Any] = {}
+            for engine in OCR_ENGINES:
+                strip_read = readers.read(engine, number_strip(upright), strip=True)
+                card_read = readers.read(engine, upright, strip=False)
+                if strip_read is None or card_read is None:
+                    ocr[engine] = None
+                    continue
+                def hit(text):
+                    return any(quick_index.card_group(system, number, "") == group for number in extract_numbers(text))
+                ocr[engine] = {"number_strip": hit(strip_read[0]), "number_card": hit(card_read[0]),
+                               "number_either": hit(strip_read[0]) or hit(card_read[0]),
+                               "name_found": name_found(card_read[0], names),
+                               "ms": round(strip_read[1], 1), "ms_card": round(card_read[1], 1)}
             results.append({
                 "class": photo_class(base_rows, sure), "class_source": "ORB_PRINTING" if sure else "BASE_PRINTING",
                 "known_from": source, "true_in_gallery": group in embed_scores,
                 "embedding_rank": group_rank(embed_scores, group),
                 "orb_rerank_rank": group_rank(orb_scores, group) if group in orb_scores else None,
+                "embedding_crop_rank": group_rank(embed_crop, group),
+                "orb_rerank_crop_rank": group_rank(orb_crop, group) if group in orb_crop else None,
+                "crop_found": card is not None,
                 "embed_ms": embed_ms, "orb_ms": orb_ms,
+                "printings_in_number": len(by_id),
+                "embed_printing": embed_printing, "orb_printing": orb_printing,
+                "embed_printing_parallel": is_parallel(by_id[embed_printing]) if embed_printing in by_id else None,
+                "orb_printing_parallel": is_parallel(by_id[orb_printing]) if orb_printing in by_id else None,
+                "orb_sure_printing": str(sure["provider_id"]) if sure is not None else None,
+                "label_printings": label_printings, "label_parallel": label_parallel,
+                "ocr": ocr,
             })
             if sure is not None and inferred_h is not None and len(diagnostics) < DIAGNOSTIC_PHOTOS:
                 ref_size = orb_reference(inferred_pos)[2]
@@ -464,6 +713,9 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
             "summary": summarise(results), "homography_diagnostic": diagnostics,
             "failures": dict(failures), "wall_clock_s": round(time.perf_counter() - started, 1),
             "model": {"name": "DINOv2 ViT-S/14 (onnx-community/dinov2-small, fp32)", "sha256": MODEL_SHA256},
+            "ocr_engines": {"tesseract": "Tesseract (apt tesseract-ocr, eng), number strip --psm 6, card --psm 11",
+                            "rapidocr": "RapidOCR 1.4.4 (PP-OCRv4 det + rec, ONNX, CPU)"},
+            "printing_labels": len(labels),
             "note": "Read-only. No AI call. Wrote nothing except the photo function's own audit event.",
         }
     finally:

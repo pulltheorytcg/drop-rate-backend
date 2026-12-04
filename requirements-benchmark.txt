@@ -2,3 +2,12 @@
 -r requirements.txt
 opencv-python-headless==4.14.0.94
 onnxruntime==1.32.0
+# Free OCR measured by the job (4 Dec 2026): Tesseract through pytesseract (binary from apt in the image),
+# and RapidOCR's PP-OCRv4 ONNX models. rapidocr-onnxruntime itself is installed --no-deps in the
+# Dockerfile (it asks for the GUI opencv-python; the headless build above is used instead).
+pytesseract==0.3.13
+pyclipper==1.4.0
+shapely==2.2.0
+six==1.17.0
+PyYAML==6.0.4
+tqdm==4.70.1
