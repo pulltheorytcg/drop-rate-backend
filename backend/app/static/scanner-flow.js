@@ -218,7 +218,10 @@ window.DropRateScanner = (() => {
     const value = String(code || "").toUpperCase();
     if (!value) return "";
     if (value.includes("EBAY") || value.includes("ASKING")) return "UK eBay asking prices";
-    if (value.includes("CARDMARKET") || value.includes("TCGDEX")) return "Cardmarket price guide";
+    // Owner decision A1 (1 Dec): the all-language Cardmarket guides show,
+    // labelled as such, as an estimate. TCGdex guides are printing-language.
+    if (value.includes("TCGDEX")) return "Cardmarket price guide";
+    if (value.includes("CARDMARKET")) return "Cardmarket guide, all languages";
     return "price guide";
   };
   const shortDate = when => {
@@ -228,12 +231,23 @@ window.DropRateScanner = (() => {
   };
   // "£4.20 · Cardmarket price guide · 3 Dec 2026", or the plain reason there is none.
   const valueLine = item => {
-    if (!graded(item) && selected(item)?.shared_price && window.DropRateReferenceValue) return priceText(item);
+    if (!graded(item) && selected(item)?.shared_price && window.DropRateReferenceValue) {
+      const shown = priceText(item), checked = shortDate(selected(item).shared_price.checked_at);
+      return shown !== "Value unavailable" && checked ? shown + " · " + checked : shown;
+    }
     const amount = valueOf(item);
-    if (amount == null) return graded(item) ? "No value yet for this grade" : "No value yet for this exact card";
+    if (amount == null) return graded(item) ? "No value yet for this grade"
+      : selected(item)?.value_note || "No value yet for this exact card";
     const picked = selected(item) || {};
     return [money(amount), graded(item) ? "" : valueSourceWords(picked.market_value_source),
       graded(item) ? "" : shortDate(picked.pricing_updated_at)].filter(Boolean).join(" · ");
+  };
+  // Owner test 4 Dec: a suggestion still to be checked shows its value too
+  // ("£0.35 · Check match"); it is not counted in any total until chosen.
+  const checkMatchText = item => {
+    if (graded(item) || !item.suggested) return "Check match";
+    const shown = priceText(item);
+    return shown && shown !== "Value unavailable" ? shown + " · Check match" : "Check match";
   };
   // Set, number, language and version as a seller reads them.
   const plainIdentity = item => {
@@ -2365,7 +2379,7 @@ window.DropRateScanner = (() => {
         const card = snapshot(selected(item));
         if (!["processing", "queued"].includes(item.status)) copy.append(node("span", "", card.card_number || card.product_code || ""),
           node("span", "", book(item) ? (item.status === "added" ? "Added to collection" : researching(item.bookResult) ? "Finding publisher cover…" : item.failed ? "Tap to retry" : bookCoverVerified(item) ? "Review and add" : "Review publisher cover")
-            : item.status === "unresolved" ? (item.failed ? (graded(item) ? "Tap to enter certificate" : "Tap to retry") : "Check match") : priceText(item)));
+            : item.status === "unresolved" ? (item.failed ? (graded(item) ? "Tap to enter certificate" : "Tap to retry") : checkMatchText(item)) : priceText(item)));
         if (item.quickOutcome === "corrected" && item.status !== "processing") copy.append(node("span", "dr-scan-quick-corrected", "Corrected after full check"));
         tile.append(copy);
         const queued = node("div", "dr-scan-queued"), remove = this.removeControl(item, "dr-scan-remove-queued");
@@ -2617,7 +2631,7 @@ window.DropRateScanner = (() => {
         info.append(node("span", "dr-scan-language-chip", printingLanguage + " printing"));
       }
       content.append(info);
-      if (marketValue == null && (edit.selected || isGraded)) content.append(node("p", "dr-scan-review-note", isGraded
+      if (marketValue == null && (isGraded || (edit.selected && !edit.selected.value_note))) content.append(node("p", "dr-scan-review-note", isGraded
         ? "There is no value for this grade yet. You can still add the slab."
         : "There is no value for this exact printing yet. You can still add it; a different language or grade is never used instead."));
       if (!isGraded && edit.selected?.shared_price && window.DropRateReferenceValue) content.append(node("p", "dr-scan-review-note",
