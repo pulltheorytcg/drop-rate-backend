@@ -22,8 +22,11 @@ these flags:
 * ``NO_SHOPIFY_ALLOCATION``: a Shopify sale with no recorded line allocation;
 * ``NO_SALE_LINE``: no SALE_REVENUE line for a unit sold above zero.
 
-Plus every Shopify order webhook that failed and was never processed later:
-a paid card that was not recorded at all, so no owner was credited.
+Plus every Shopify order webhook that failed and was never processed later
+(a paid card that was not recorded at all, so no owner was credited), and
+every paid line Drop Rate does not manage (``UNMANAGED_LINE``: a product made
+by hand in Shopify or listed on another channel; credited to nobody, raised
+to the founder by ``shopify_pipeline.flag_unmanaged_lines``).
 """
 from __future__ import annotations
 
@@ -68,6 +71,18 @@ order by e.received_at
 """
 
 
+UNMANAGED_SQL = """
+select a.status, a.created_at, a.metadata->>'shopify_order_id' as order_reference,
+       a.metadata->>'order_number' as order_number, a.metadata->>'shopify_line_item_id' as line_item_id,
+       a.metadata->>'sku' as sku, a.metadata->>'title' as title, a.metadata->>'quantity' as quantity,
+       a.metadata->>'origin_source_name' as origin_source_name, a.metadata->>'origin_app_id' as origin_app_id,
+       (a.metadata->>'whole_order')::boolean as whole_order
+from tcg.action_required_items a
+where a.code='SHOPIFY_UNMANAGED_ORDER_LINE' and a.created_at > now() - make_interval(days => $1)
+order by a.created_at
+"""
+
+
 def unit_flags(row: dict[str, Any]) -> list[str]:
     flags = []
     credited = str(row["credited_owner_id"])
@@ -89,9 +104,11 @@ async def ownership_report(connection, *, days: int = 90) -> dict[str, Any]:
         row["flags"] = unit_flags(row)
         units.append(row)
     unrecorded = [dict(r) for r in await connection.fetch(UNRECORDED_SQL, days)]
+    unmanaged = [{**dict(r), "flags": ["UNMANAGED_LINE"]} for r in await connection.fetch(UNMANAGED_SQL, days)]
     return {"days": days, "units": units, "flagged": [u for u in units if u["flags"]],
-            "unrecorded_orders": unrecorded,
-            "ok": not any(u["flags"] for u in units) and not unrecorded}
+            "unrecorded_orders": unrecorded, "unmanaged_lines": unmanaged,
+            "ok": (not any(u["flags"] for u in units) and not unrecorded
+                   and not any(u["status"] == "OPEN" for u in unmanaged))}
 
 
 router = APIRouter(tags=["finance"])
@@ -111,4 +128,6 @@ async def sale_ownership(request: Request, user: Annotated[AuthenticatedUser, De
         unit["sold_at"] = unit["sold_at"].isoformat() if unit.get("sold_at") else None
     for row in report["unrecorded_orders"]:
         row["received_at"] = row["received_at"].isoformat() if row.get("received_at") else None
+    for row in report["unmanaged_lines"]:
+        row["created_at"] = row["created_at"].isoformat() if row.get("created_at") else None
     return report

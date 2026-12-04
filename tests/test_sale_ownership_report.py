@@ -33,12 +33,13 @@ def test_each_way_a_sale_can_miss_its_owner_is_flagged():
 
 
 class Conn:
-    def __init__(self, units, unrecorded):
-        self.units, self.unrecorded = units, unrecorded
+    def __init__(self, units, unrecorded, unmanaged=()):
+        self.units, self.unrecorded, self.unmanaged = units, unrecorded, list(unmanaged)
 
     async def fetch(self, sql, *args):
         assert args == (90,)
-        return self.units if sql == report.UNITS_SQL else self.unrecorded
+        return {report.UNITS_SQL: self.units, report.UNRECORDED_SQL: self.unrecorded,
+                report.UNMANAGED_SQL: self.unmanaged}[sql]
 
 
 def test_the_report_is_ok_only_when_nothing_is_flagged_or_unrecorded():
@@ -74,3 +75,22 @@ def test_the_allocation_rule_it_reports_is_the_pipelines():
     pipeline = (ROOT / "backend/app/shopify_pipeline.py").read_text(encoding="utf-8")
     assert pipeline.count("order by sil.allocation_priority, sil.linked_at, sil.inventory_id") == 1
     assert "order by soil.allocation_index" in pipeline
+
+
+def test_unmanaged_lines_are_listed_and_an_open_one_is_not_ok():
+    line = {"status": "OPEN", "order_reference": "9", "line_item_id": "77700002", "sku": "X-1",
+            "whole_order": True, "created_at": datetime(2026, 12, 5, tzinfo=timezone.utc)}
+    out = asyncio.run(report.ownership_report(Conn([unit()], [], [line])))
+    assert not out["ok"] and out["unmanaged_lines"][0]["flags"] == ["UNMANAGED_LINE"]
+    handled = asyncio.run(report.ownership_report(Conn([unit()], [], [{**line, "status": "RESOLVED"}])))
+    assert handled["ok"] and len(handled["unmanaged_lines"]) == 1
+    assert "a.code='SHOPIFY_UNMANAGED_ORDER_LINE'" in report.UNMANAGED_SQL
+
+
+def test_the_pipeline_alerts_unmanaged_lines_on_paid_orders_only():
+    pipeline = (ROOT / "backend/app/shopify_pipeline.py").read_text(encoding="utf-8")
+    paid = pipeline.split("async def _process_paid_order(", 1)[1].split(chr(10) + "async def ", 1)[0]
+    assert paid.count("await flag_unmanaged_lines(") == 2
+    assert "whole_order=True" in paid and "whole_order=False" in paid
+    created = pipeline.split("async def _process_created_order(", 1)[1].split(chr(10) + "async def ", 1)[0]
+    assert "flag_unmanaged_lines" not in created
