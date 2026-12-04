@@ -637,6 +637,9 @@ async def browse(connection, *, owner_id, q="", system_code="", language="", cat
         # Catalogue display only: exact Cardmarket daily guide where linked.
         from .r2_first_cardmarket import attach_guides
         await attach_guides(connection, page["items"])
+        # Yu-Gi-Oh! pictures copied into our storage (YGOPRODeck forbids linking).
+        from .yugioh_pictures import attach_pictures
+        await attach_pictures(page["items"])
         return page
 
 

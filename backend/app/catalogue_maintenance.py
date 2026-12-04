@@ -732,6 +732,12 @@ async def daily_pass(pool,settings):
                 await r2_first_cardmarket_pass(pool,actor,now=now)
             except Exception as exc:
                 log.error('R2_FIRST_CARDMARKET_GUIDES_FAILED %s',type(exc).__name__)
+            # A founder-started Yu-Gi-Oh! picture copy resumes after a restart.
+            try:
+                from .yugioh_pictures import resume_if_due
+                await resume_if_due()
+            except Exception as exc:
+                log.error('YUGIOH_PICTURE_COPY_RESUME_FAILED %s',type(exc).__name__)
             # Official expansion-level marketplace API: one read for all
             # blueprints in a set, without the 2,000-call eBay Browse bottleneck.
             # This is opt-in and starts as a dry run. It never writes inventory,

@@ -79,6 +79,7 @@ from .pricing_health import router as pricing_health_router
 from .shopify_whatnot_channel import router as shopify_whatnot_channel_router, use_alert_pool as use_whatnot_alert_pool
 from .shopify_weight_backfill import router as shopify_weight_backfill_router
 from .cardmarket_product_sharing import router as cardmarket_product_sharing_router
+from .yugioh_pictures import router as yugioh_pictures_router
 from .r2_first_cardmarket import router as r2_first_cardmarket_router
 from .whatnot_shopify_channel import router as whatnot_shopify_channel_router
 from .live_market_refresh import run_live_market_refresh
@@ -662,6 +663,7 @@ def create_app() -> FastAPI:
     app.include_router(shopify_whatnot_channel_router)
     app.include_router(shopify_weight_backfill_router)
     app.include_router(cardmarket_product_sharing_router)
+    app.include_router(yugioh_pictures_router)
     app.include_router(r2_first_cardmarket_router)
     app.include_router(whatnot_shopify_channel_router)
     app.include_router(payout_preferences_router)
