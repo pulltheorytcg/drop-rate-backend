@@ -1,5 +1,5 @@
 {
-  "_comment": "Production privileges of role tcg_api on tcg and tcg_private tables, read 2 Dec 2026 with has_table_privilege; ucol = UPDATE granted on at least one column. s=select i=insert u=update(table) d=delete. icol = INSERT granted on some columns only (no table INSERT), read the same day with has_column_privilege. Refresh: run the query in tests/test_app_writes_match_grants.py against production as a read-only user and replace this file. tcg.recognition_scan_photos added from migration 20261202233000 (s i) before it is applied; confirm with the refresh query after applying. tcg.recognition_test_set_runs added from migration 20261204130000 (s i) before it is applied; confirm the same way.",
+  "_comment": "Production privileges of role tcg_api on tcg and tcg_private tables, read 2 Dec 2026 with has_table_privilege; ucol = UPDATE granted on at least one column. s=select i=insert u=update(table) d=delete. icol = INSERT granted on some columns only (no table INSERT), read the same day with has_column_privilege. Refresh: run the query in tests/test_app_writes_match_grants.py against production as a read-only user and replace this file. tcg.recognition_scan_photos added from migration 20261202233000 (s i) before it is applied; confirm with the refresh query after applying. tcg.device_storage_consents added from migration 20261204100000 (s i) before it is applied; confirm with the refresh query after applying. tcg.recognition_test_set_runs added from migration 20261204130000 (s i) before it is applied; confirm the same way.",
   "tcg.action_required_items": "s i u ucol",
   "tcg.audit_events": "",
   "tcg.automation_component_heartbeats": "",
@@ -22,6 +22,7 @@
   "tcg.competitor_sources": "s i u ucol",
   "tcg.competitors": "s i u ucol",
   "tcg.condition_review_events": "s i",
+  "tcg.device_storage_consents": "s i",
   "tcg.ebay_fee_checks": "s i u ucol",
   "tcg.ebay_inventory_links": "s i u ucol",
   "tcg.ebay_oauth_attempts": "s i u d ucol",
