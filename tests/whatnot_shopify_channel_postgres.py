@@ -172,11 +172,14 @@ async def main():
             return order, item
 
         async def delivered(item, days=8):
+            # Only Drop Rate records delivery: act as the founder admin for this one write.
+            await db.execute("select set_config('tcg.user_id',$1,false)", str(admin))
             await db.execute(
                 """insert into tcg.order_item_fulfilments(order_item_id,owner_id,who_posted,posted_at,delivered_at,
                      delivered_source,created_by_user_id)
                    values($1,$2,'SELF',now()-make_interval(days => $3+2),now()-make_interval(days => $3),'CARRIER',$4)""",
                 item, seller, days, admin)
+            await db.execute("select set_config('tcg.user_id','',false)")
 
         async def ledger(item):
             return {r["entry_type"]: r["total"] for r in await db.fetch(

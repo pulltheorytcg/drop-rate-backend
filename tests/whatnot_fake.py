@@ -15,6 +15,7 @@ import io
 import json
 import re
 import time
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import httpx
@@ -38,6 +39,12 @@ def sign(body: bytes, *, webhook_id: str, timestamp: str, secret: str = WEBHOOK_
     signed = f"{webhook_id}.{timestamp}.".encode() + body
     return "v1," + base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode()
 
+
+
+def _recent_stamp() -> str:
+    """An hour ago in Whatnot's timestamp format."""
+
+    return (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 class FakeWhatnot:
     def __init__(self) -> None:
@@ -92,7 +99,9 @@ class FakeWhatnot:
         amount = price or (variant["price"]["amount"] if variant and variant.get("price") else "1.00")
         money = {"amount": amount, "currency": currency}
         self.orders[order_id] = {
-            "id": order_id, "status": status, "created_at": "2026-12-01T10:00:00.000Z", "cancelled_at": None,
+            # An hour ago, not a fixed date: whatnot_fees flags a sale still without a fee after 3 days,
+            # so a fixed date made the "not overdue yet" case fail once that date was 3 days old.
+            "id": order_id, "status": status, "created_at": _recent_stamp(), "cancelled_at": None,
             "amounts": {"subtotal": money, "shipping": {"amount": "2.99", "currency": currency},
                         "tax": {"amount": "0.00", "currency": currency},
                         "applied_discount": {"amount": "0.00", "currency": currency}, "total": money}}
@@ -113,7 +122,7 @@ class FakeWhatnot:
                 seller_id: str = SELLER_ID) -> tuple[bytes, dict[str, str]]:
         """(raw body, headers) of a signed delivery for this order."""
 
-        body = json.dumps({"type": topic, "timestamp": "2026-12-01T10:00:01.000Z", "data": self.orders[order_id],
+        body = json.dumps({"type": topic, "timestamp": _recent_stamp(), "data": self.orders[order_id],
                            "version": "v2", "seller_id": seller_id}).encode()
         webhook_id = webhook_id or str(uuid4())
         stamp = str(int(time.time()) if timestamp is None else timestamp)
