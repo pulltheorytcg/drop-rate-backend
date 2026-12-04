@@ -1,3 +1,14 @@
+## 4 December 2026 — New listings reach Whatnot's Shopify sales channel; founder dry run and confirmed catch-up (branch `feat/whatnot-shopify-publication`; no migration)
+
+- **Why:** the owner connected Whatnot's Shopify app. Its publication holds only the 463 of 548 products that existed at install (`autoPublish` false), and the publisher published new listings to the shop only.
+- **Setting:** `TCG_SHOPIFY_WHATNOT_PUBLICATION_ID`, unset by default (no change).
+- **When set:**
+  - after the shop publication, each new, relisted or joined listing is also put on the Whatnot publication (idempotent, read back);
+  - a failure never fails or undoes the listing: it is recorded with our reason code and a founder Action Required item (`WHATNOT_PUBLICATION_FAILED`);
+  - stop selling and sold already take a product off every channel through its Draft or Archived status.
+- **Founder routes** (`/api/v1/founder/shopify/whatnot-channel/report` and `/apply`): a dry run of the live products missing from Whatnot, and a confirmed, named batch of at most 50. No product, price or stock changes.
+- **Tests:** `tests/test_shopify_whatnot_channel.py`.
+
 ## 4 December 2026 — One Cardmarket product never prices different printings: write-time guard and an audited repair pass (plan 24-F F1 step 2; branch `fix/cardmarket-shared-products`, not merged; migration `20261204150000_cardmarket_shared_product_blocks.sql`; repair NOT run)
 
 - **Cause (read-only recount of the 2 Dec report, same method, same totals):**

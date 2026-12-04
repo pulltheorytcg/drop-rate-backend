@@ -48,6 +48,7 @@ from .shopify_completeness import (
 from .shopify_client import ShopifyAdminClient, ShopifyApiError, ShopifyFileNotFound
 from .shopify_copy_groups import sync_shopify_copy_group_metadata
 from .shopify_google_channel import sync_google_channel
+from .shopify_whatnot_channel import sync_whatnot_channel
 from .shopify_pool_join import join_existing_raw_pool
 from .shopify_pool_rejoin import (
     POOL_PRODUCT_MISSING,
@@ -2616,6 +2617,9 @@ async def publish_inventory_to_shopify(
                     if rejoined["pool"].get("reactivated"):
                         rejoined["google_channel"] = await sync_google_channel(
                             shopify, settings=settings, product_id=rejoined["pool"]["product_gid"])
+                    # A relisted card goes back on Whatnot too (a no-op if already there).
+                    rejoined["whatnot_channel"] = await sync_whatnot_channel(
+                        shopify, settings=settings, product_id=rejoined["pool"]["product_gid"])
                 rejoined["inventory"] = {
                     "id": item["id"],
                     "inventory_code": item["inventory_code"],
@@ -2961,6 +2965,11 @@ async def publish_inventory_to_shopify(
                     "store_price_minor": item["store_price_minor"],
                 }
                 joined["remote_verification"] = {"draft": draft_verification}
+                # The shared listing may predate the Whatnot channel: make sure it is on it.
+                pool_product = (joined.get("pool") or {}).get("product_gid")
+                if pool_product:
+                    joined["whatnot_channel"] = await sync_whatnot_channel(
+                        shopify, settings=settings, product_id=str(pool_product))
                 return jsonable_encoder(joined)
 
         await shopify.set_product_status(product_id=product_id, status="ACTIVE")
@@ -3062,6 +3071,12 @@ async def publish_inventory_to_shopify(
             if test_mode
             else await sync_google_channel(shopify, settings=settings, product_id=product_id)
         )
+        # Whatnot's Shopify sales channel: after the shop publication, never undoing it.
+        whatnot_channel = (
+            {"status": "SKIPPED_TEST_ITEM"}
+            if test_mode
+            else await sync_whatnot_channel(shopify, settings=settings, product_id=product_id)
+        )
 
         return jsonable_encoder({
             "status": "PUBLISHED_TEST_ITEM" if test_mode else "PUBLISHED",
@@ -3081,6 +3096,7 @@ async def publish_inventory_to_shopify(
             },
             "copy_group_sync": copy_group_sync,
             "google_channel": google_channel,
+            "whatnot_channel": whatnot_channel,
         })
     finally:
         await remote_session.aclose()
