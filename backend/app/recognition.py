@@ -37,6 +37,7 @@ from .recognition_engine import (
     visual_work_short_circuit_reason,
 )
 from .recognition_pipeline import complete_visual_evidence
+from .recognition_auto_accept import AUTO_ACCEPT, payload_decision as auto_accept_decision
 from .recognition_games import MANUAL_ENTRY_GAMES
 from .recognition_r2_reference import (
     NOT_AVAILABLE_REASON as STORAGE_NOT_AVAILABLE_REASON,
@@ -228,6 +229,9 @@ class RecognitionFeedbackRequest(BaseModel):
     outcome: Literal["CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH", "REJECTED_ALL"]
     selected_catalogue_id: UUID | None = None
     notes: str = Field(default="", max_length=2000)
+    # The scanner accepted this answer without a tap (recognition_auto_accept).
+    # Re-checked here; recorded as OUR_AUTO_ACCEPT, never a training label.
+    auto_accepted: bool = False
 
 
 def same_answer(previous: Any, outcome: str, selected_catalogue_id: UUID | None) -> bool:
@@ -616,6 +620,9 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
             CARDSIGHT_SUGGESTIONS.get(run_id, run.get("owner_id")), payload_candidates)
         if assist is not None:
             result["assist_suggestion"] = assist
+    # Owner test 4 Dec, part C: strict auto-accept, OFF unless switched on.
+    result["auto_accept"] = await auto_accept_decision(
+        connection, run=run, candidates=payload_candidates, assist=result.get("assist_suggestion"))
     return result
 
 
@@ -919,6 +926,8 @@ async def record_recognition_feedback(
     request: Request,
     user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> dict:
+    if payload.auto_accepted and payload.outcome != "CONFIRMED_TOP":
+        raise HTTPException(status_code=422, detail="Only our first suggestion can be accepted automatically")
     if payload.outcome in {"CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH"}:
         if payload.selected_catalogue_id is None:
             raise HTTPException(
@@ -1058,6 +1067,12 @@ async def record_recognition_feedback(
                     return jsonable_encoder(result)
 
             label_provenance = None
+            if payload.auto_accepted:
+                # Never trust the browser: the rule is checked again here.
+                decision = (await _run_payload(connection, run_id))["auto_accept"]
+                if not (decision["apply"] and decision["catalogue_id"] == str(payload.selected_catalogue_id)):
+                    raise HTTPException(status_code=409,
+                                        detail="This scan can't be added automatically. Choose the card yourself.")
             if await provenance_ready(connection):
                 # Where the confirmed answer came from (CardSight stopgap,
                 # recognition_label_policy.py), and our own engine's guess
@@ -1070,6 +1085,8 @@ async def record_recognition_feedback(
                     selected_catalogue_id=payload.selected_catalogue_id,
                     provider_evidence=run["provider_evidence"],
                 )
+                if payload.auto_accepted:
+                    label_provenance = AUTO_ACCEPT
                 engine_top_candidate_id = await connection.fetchval(
                     """
                     select c.id from tcg.recognition_candidates c

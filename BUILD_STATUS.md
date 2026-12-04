@@ -1,3 +1,26 @@
+## 4 December 2026 — Strict scan auto-accept, OFF by default, with a founder replay report (owner phone test 4 Dec, part C; branch `feat/scan-auto-accept`, stacked on #1268; migration `20261204190000_recognition_auto_accept_provenance.sql`, NOT applied)
+
+- **Owner:** "we need to be able to auto confirm cards for them, this depends on our recognition system".
+- **Rule:** `backend/app/recognition_auto_accept.py`, explained in `docs/RECOGNITION_AUTO_ACCEPT.md`. A scan is accepted without a tap only when all of these hold:
+  - our own engine's first suggestion is a catalogue printing (never CardSight's);
+  - the number was read and matches at ≥ 0.95, with no OCR conflict;
+  - the name and language agree at ≥ 0.95;
+  - exactly one printing fits, or the pictures separate the tie (≥ 0.90 and a 0.08 gap);
+  - the photo is not POOR, with no counterfeit concern and no other risk flag;
+  - the known value is under £20.
+
+  Every threshold is a setting. `TCG_RECOGNITION_AUTO_ACCEPT_ENABLED` defaults to false.
+- **Seller:** sees "Added automatically · tap to change". One-tap Undo withdraws the copy, keeping its history.
+- **Recording:** the answer is stored as `OUR_AUTO_ACCEPT`. The label policy keeps it out of training, evaluation, the scoreboard and the shadow report. The feedback route re-checks the rule.
+- **Safe before the migration:** nothing is auto-accepted until the provenance constraint allows `OUR_AUTO_ACCEPT`.
+- **Founder report:** `GET /api/v1/founder/recognition/auto-accept-replay` compares what would have been auto-accepted with what the seller kept, for labelled and recent scans, with what-if thresholds.
+- **First replay (read-only, production):**
+  - 112 labelled scans and 46 from the 4 Dec test: the strict rule accepts 0, so it has made 0 mistakes.
+  - Loosened (other flags ignored, number ≥ 0.80, unknown value allowed): 3 accepted, 3 correct.
+  - Ignoring printing ties (unsafe): 8 accepted, 8 correct, plus 19 on 4 Dec.
+  - The engine's first suggestion was the kept card on only 22 of 112.
+- **Tests:** `tests/test_recognition_auto_accept.py`; `tests/ui/scan-auto-accept.cjs` (9 scenarios); `tests/test_cardsight_label_policy.py` covers the new class and the new guarded export.
+
 ## 4 December 2026 — Scan to add without forced details: one tap adds the card, filled in from the scan; asked only when two printings tie (owner phone test 4 Dec, part B; branch `feat/scan-add-one-tap`, stacked on #1262, not merged; no migration)
 
 - **Owner:** "we shouldn't prompt users to review the card details and input those details, this should be automated; it should remain available if they choose, but we shouldn't force them".

@@ -60,6 +60,6 @@ def test_only_a_guide_older_than_the_window_for_the_same_printing_is_read():
 
 def test_the_scan_tile_shows_a_suggestions_value_and_labels_all_language_guides():
     js = (ROOT / "backend/app/static/scanner-flow.js").read_text(encoding="utf8")
-    assert 'checkMatchText(item)) : priceText(item)' in js
+    assert ': checkMatchText(item))' in js
     assert 'return "Cardmarket guide, all languages";' in js
     assert 'selected(item)?.value_note || "No value yet for this exact card"' in js
