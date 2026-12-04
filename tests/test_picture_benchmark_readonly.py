@@ -153,3 +153,7 @@ def test_the_image_carries_both_free_ocr_engines():
     assert "pytesseract==" in (ROOT / "requirements-benchmark.txt").read_text(encoding="utf-8")
     notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     assert "RapidOCR (rapidocr-onnxruntime 1.4.4)" in notices and "Tesseract OCR" in notices
+
+def test_the_job_never_logs_reference_picture_urls():
+    source = (Path(__file__).resolve().parents[1] / "tools" / "picture_benchmark_readonly" / "picture_benchmark_readonly.py").read_text(encoding="utf-8")
+    assert 'for noisy in ("httpx", "httpcore"):' in source and "setLevel(logging.WARNING)" in source

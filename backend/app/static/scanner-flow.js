@@ -2290,6 +2290,8 @@ window.DropRateScanner = (() => {
       // A new photo carries its own check record; a retry of the same
       // photo keeps the one it had.
       if (photo !== item.photo || captureQuality) item.captureQuality = captureQuality || null;
+      // Timing marks for this photo's own reading (client_ms, sent once per run).
+      if (photo !== item.photo || !item.timing) item.timing = {captured: Date.now()};
       item.photo = photo; item.status = "queued"; item.error = null; item.guess = "Queued · waiting to read";
       item.researchController?.abort();
       this.bookResearchQueue = this.bookResearchQueue.filter(job => job.item !== item);
@@ -2332,6 +2334,7 @@ window.DropRateScanner = (() => {
       try {
         // A new photo is a new reading anyway; force_refresh (which pays for
         // a second AI reading of the same photo) is only for "Retry this photo".
+        if (item.timing && !item.timing.requested) item.timing.requested = Date.now();
         let data = await this.resolveWithWait(photo, item, controller, force, epoch, clock);
         // The same photo sent again returns its earlier run. If that run
         // FAILED, read it again once (a failed run gave no answer, so this
@@ -2342,6 +2345,7 @@ window.DropRateScanner = (() => {
           data = await this.resolveWithWait(photo, item, controller, true, epoch, clock);
         }
         if (!this.active(epoch) || !this.items.includes(item)) return;
+        if (item.timing && !item.timing.answered) item.timing.answered = Date.now();
         item.run = data.run || {};
         // Plan 23 WP-S: the server says when storage-catalogue suggestions
         // are held back (their save could not be recorded yet) and why.
@@ -2407,6 +2411,7 @@ window.DropRateScanner = (() => {
           this.autoSlabCertificate(item, photo, epoch);
         }
         this.status(item.selected ? "Match found · tap its thumbnail to check details" : "Check the match · tap its thumbnail");
+        this.sendClientTiming(item);
       } catch (error) {
         if (!this.active(epoch) || !this.items.includes(item)) return;
         item.status = "unresolved"; item.guess = "Recognition failed"; item.failed = true;
@@ -2457,6 +2462,7 @@ window.DropRateScanner = (() => {
         // Package 24-D: provisional wording and picture live in scanner-instant.js.
         item.guess = instant ? instant.label(quick) : "Quick guess: " + quickName(quick) + " · checking…";
         this.render();
+        if (item.timing && !item.timing.quickShown) item.timing.quickShown = Date.now();
       }).catch(() => { /* The full reading carries on without it. */ });
     }
 
@@ -2845,6 +2851,17 @@ window.DropRateScanner = (() => {
             ? "Your photo is saved to the first copy. Other copies need their own photos."
             : "Adding confirms you can use this photo for selling. It will be saved to this copy for review."));
         }
+        if (this.scoreable(item) || (item.score === "wrong" && item.status !== "added" && !item.requests)) {
+          const score = node("div", "dr-scan-score");
+          const right = button("Right", () => this.scoreRight(item), "dr-scan-score-right");
+          const wrong = button("Wrong", () => this.scoreWrong(item), "dr-scan-score-wrong");
+          right.dataset.score = "right"; wrong.dataset.score = "wrong";
+          right.disabled = this.saving || !this.scoreable(item); wrong.disabled = this.saving;
+          right.setAttribute("aria-pressed", String(item.score === "right")); wrong.setAttribute("aria-pressed", String(item.score === "wrong"));
+          right.setAttribute("aria-label", "Right: " + name({...item, selected: item.suggested}) + " is this card");
+          wrong.setAttribute("aria-label", "Wrong: show other choices for this scan");
+          score.append(right, wrong); copy.append(score);
+        } else if (item.score === "right" && item.pick?.state === "saved") copy.append(node("p", "dr-scan-score-done", "Scored: right"));
         if (this.quickAddable(item)) {
           const tied = tiedPrintings(item);
           if (tied.length > 1) {
@@ -2912,6 +2929,47 @@ window.DropRateScanner = (() => {
       save.disabled = this.saving || !this.items.length || (!done && !retry && !ready && !bookOnly);
       this.find('[data-action="back"]').disabled = this.saving;
       this.review.querySelector('[data-action="close"]').disabled = this.saving;
+    }
+
+    /* Scan test 4 Dec: how long the seller waited, by stage, kept with the
+       run's capture record (the server measures only its own part). Sent once
+       per run, after the result is drawn; never affects scanning. */
+    sendClientTiming(item) {
+      const t = item.timing, runId = item.run?.id;
+      if (!t || !runId || t.sent || !t.captured || !t.requested || !t.answered) return;
+      t.sent = true;
+      const span = (from, to) => Math.max(0, Math.min(600000, Math.round(to - from)));
+      const send = () => {
+        if (!this.active()) return;
+        const body = {capture_to_request: span(t.captured, t.requested), request_to_response: span(t.requested, t.answered),
+          response_to_render: span(t.answered, Date.now()), quick_shown_at: t.quickShown ? span(t.captured, t.quickShown) : null};
+        this.request("/api/v1/recognition/runs/" + encodeURIComponent(runId) + "/client-timing", {method: "POST",
+          body: JSON.stringify(body)}).catch(() => { /* Timing never affects scanning. */ });
+      };
+      (globalThis.requestAnimationFrame || (callback => setTimeout(callback, 0)))(send);
+    }
+
+    /* Scan test 4 Dec: one tap scores each result, so a test session scores
+       itself. "Right" saves the first suggestion as the seller's answer (the
+       same record a tap on it makes; adding still waits for Add). "Wrong"
+       opens the card's other choices and search; the answer is whatever is
+       then chosen, or "none of these" if the scan is removed. */
+    scoreable(item) {
+      return Boolean(item.suggested) && !book(item) && !graded(item) && item.status !== "added" && !item.requests
+        && usableRun(item) && !(item.pick && item.pick.state === "saved");
+    }
+
+    scoreRight(item) {
+      if (!this.scoreable(item) || this.saving) return;
+      item.score = "right";
+      this.recordPick(item, item.suggested, {fromSearch: false});
+      this.render();
+    }
+
+    scoreWrong(item) {
+      if (book(item) || item.status === "added" || item.requests) return;
+      item.score = "wrong";
+      this.openDetails(item);
     }
 
     /* One tap adds the suggestion with details filled from the scan. Not for

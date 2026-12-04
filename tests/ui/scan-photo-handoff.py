@@ -86,6 +86,12 @@ def fixture_server():
                     assert set(json.loads(body)) == {"session", "device_class", "app_version", "events"}
                     self.json_reply({"kept": len(json.loads(body)["events"])}, 202)
                     return
+                if target.path == f"/api/v1/recognition/runs/{RUN}/client-timing":
+                    # Scan test 4 Dec: the phone's own stage timings, numbers only.
+                    assert set(json.loads(body)) == {"capture_to_request", "request_to_response",
+                                                     "response_to_render", "quick_shown_at"}
+                    self.json_reply({"kept": True}, 202)
+                    return
                 if target.path == f"/api/v1/recognition/runs/{RUN}/feedback":
                     payload = json.loads(body)
                     assert payload["selected_catalogue_id"] == CATALOGUE and payload["outcome"] == "CONFIRMED_TOP"

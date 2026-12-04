@@ -23,8 +23,10 @@ from .cardtrader_recognition import discover_one_piece_cardtrader_sealed_candida
 from .auth import AuthenticatedUser, require_user
 from .reference_library import reference_candidates
 from .reference_applicability import is_digital_pocket
+from .recognition_printing_order import order_by_description
 from .db import user_connection
 from .ownership import current_owner as _owner
+from .recognition_don_cards import only_don_rows
 from .recognition_engine import (
     SYSTEM_BY_GAME,
     _provider_identity_fingerprint,
@@ -40,6 +42,7 @@ from .recognition_engine import (
     visual_work_short_circuit_reason,
 )
 from .recognition_pipeline import complete_visual_evidence
+from .recognition_engine import exact_number_first
 from .recognition_auto_accept import (
     AUTO_ACCEPT, KEPT_SQL as AUTO_ACCEPT_KEPT_SQL, kept_is_printing, payload_decision as auto_accept_decision,
 )
@@ -2108,6 +2111,8 @@ async def _recognize_card(
         provider_items.append(item)
         provider_by_key[key] = item
 
+    # A DON!! card is only offered DON!! cards (recognition_don_cards).
+    provider_items = only_don_rows(observation, provider_items)
     visual_short_circuit = visual_work_short_circuit_reason(
         observation,
         inventory_context,
@@ -2211,6 +2216,11 @@ async def _recognize_card(
                                "that name's printings one character away are offered first."]
     top = resolved.get("top")
     runner = resolved.get("runner_up")
+    # The first suggestion's printings in the order the reader's description supports (never auto-accepted).
+    combined, printing_flags = order_by_description(observation, combined)
+    if printing_flags:
+        resolved["risk_flags"] = [*(resolved.get("risk_flags") or []),
+                                  *[flag for flag in printing_flags if flag not in (resolved.get("risk_flags") or [])]]
 
     cardsight_suggestion = cardsight_marker = None
     if cardsight_task is not None:
@@ -2220,6 +2230,8 @@ async def _recognize_card(
             cardsight_outcome, observation, combined[:25], owner_id=owner_id,
             connection_factory=_db, config=cardsight_config, run_id=run_id)
 
+    # A clearly read number's printings are offered first (stored rank order).
+    combined = exact_number_first(observation, combined)
     async with _db() as connection:
         current_owner = await _owner(connection)
         if current_owner["id"] != owner_id:
