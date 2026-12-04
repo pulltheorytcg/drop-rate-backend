@@ -25,6 +25,7 @@ from .reference_library import reference_candidates
 from .reference_applicability import is_digital_pocket
 from .db import user_connection
 from .ownership import current_owner as _owner
+from .recognition_don_cards import only_don_rows
 from .recognition_engine import (
     SYSTEM_BY_GAME,
     _provider_identity_fingerprint,
@@ -2108,6 +2109,8 @@ async def _recognize_card(
         provider_items.append(item)
         provider_by_key[key] = item
 
+    # A DON!! card is only offered DON!! cards (recognition_don_cards).
+    provider_items = only_don_rows(observation, provider_items)
     visual_short_circuit = visual_work_short_circuit_reason(
         observation,
         inventory_context,
