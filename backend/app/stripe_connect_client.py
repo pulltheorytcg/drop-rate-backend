@@ -8,8 +8,24 @@ import httpx
 STRIPE_API_BASE = "https://api.stripe.com/v1"
 STRIPE_API_V2_BASE = "https://api.stripe.com/v2/core"
 STRIPE_API_V2_VERSION = "2026-07-29.dahlia"
-# Stripe test payment method whose charge lands in the available balance at once.
-SANDBOX_AVAILABLE_BALANCE_PAYMENT_METHOD = "pm_card_bypassPending"
+# Stripe test payment methods whose charge lands in the available balance at
+# once (docs.stripe.com/testing, "Send funds to your available balance"): a US
+# card for a US platform, the international card for any other platform (a US
+# card is international to a GB platform, so its funds did not become available).
+SANDBOX_AVAILABLE_BALANCE_PAYMENT_METHOD_US = "pm_card_bypassPending"
+SANDBOX_AVAILABLE_BALANCE_PAYMENT_METHOD_INTERNATIONAL = "pm_card_bypassPendingInternational"
+SANDBOX_AVAILABLE_BALANCE_PAYMENT_METHODS = (
+    SANDBOX_AVAILABLE_BALANCE_PAYMENT_METHOD_US,
+    SANDBOX_AVAILABLE_BALANCE_PAYMENT_METHOD_INTERNATIONAL,
+)
+
+
+def sandbox_available_balance_payment_method(platform_country: str | None) -> str:
+    """The available-balance test payment method that is domestic for this platform."""
+
+    if str(platform_country or "").strip().upper() == "US":
+        return SANDBOX_AVAILABLE_BALANCE_PAYMENT_METHOD_US
+    return SANDBOX_AVAILABLE_BALANCE_PAYMENT_METHOD_INTERNATIONAL
 
 
 class StripeApiError(RuntimeError):
@@ -271,13 +287,15 @@ class StripeConnectClient:
         amount_minor: int,
         currency: str,
         idempotency_key: str,
+        payment_method: str = SANDBOX_AVAILABLE_BALANCE_PAYMENT_METHOD_INTERNATIONAL,
     ) -> dict[str, Any]:
         """Create sandbox-only platform funding for transfer verification.
 
-        Uses a confirmed card PaymentIntent with Stripe's published test payment
-        method ``pm_card_bypassPending``, which adds the funds straight to the
-        available balance. The retired Charges API / card tokens are not used.
-        Card only, no redirects. Intentionally unusable with a live secret key.
+        Uses a confirmed card PaymentIntent with one of Stripe's published
+        available-balance test payment methods (see
+        ``sandbox_available_balance_payment_method``), which add the funds
+        straight to the available balance. The retired Charges API / card tokens
+        are not used. Card only, no redirects. Unusable with a live secret key.
         """
 
         if self.key_livemode:
@@ -289,6 +307,8 @@ class StripeConnectClient:
             raise ValueError("Sandbox funding currency must be ISO-3")
         if len(idempotency_key.strip()) < 16:
             raise ValueError("Stripe idempotency key is too short")
+        if payment_method not in SANDBOX_AVAILABLE_BALANCE_PAYMENT_METHODS:
+            raise ValueError("Sandbox funding must use a Stripe available-balance test payment method")
 
         return await self._request(
             "POST",
@@ -296,13 +316,27 @@ class StripeConnectClient:
             data={
                 "amount": amount_minor,
                 "currency": currency_code,
-                "payment_method": SANDBOX_AVAILABLE_BALANCE_PAYMENT_METHOD,
+                "payment_method": payment_method,
                 "payment_method_types[0]": "card",
                 "confirm": True,
                 "description": "Drop Rate Stripe Connect sandbox transfer funding",
                 "metadata[drop_rate_purpose]": "connect_transfer_sandbox",
             },
             idempotency_key=idempotency_key.strip(),
+        )
+
+    async def retrieve_test_payment_intent_funding(self, payment_intent_id: str) -> dict[str, Any]:
+        """Read a sandbox PaymentIntent with its charge's balance transaction
+        (status pending/available, currency, available_on) for diagnostics."""
+
+        if self.key_livemode:
+            raise RuntimeError("Sandbox funding diagnostics refuse to run with a live Stripe key")
+        payment_intent_id = payment_intent_id.strip()
+        if not payment_intent_id.startswith("pi_"):
+            raise ValueError("Invalid Stripe PaymentIntent ID")
+        return await self._request(
+            "GET",
+            f"/payment_intents/{payment_intent_id}?expand[]=latest_charge.balance_transaction",
         )
 
     async def refund_test_payment_intent(

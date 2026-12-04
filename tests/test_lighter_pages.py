@@ -340,3 +340,72 @@ def test_hub_loads_on_demand_in_the_browser_side_checks():
     result = subprocess.run(["node", "hub-load-on-demand.cjs"], cwd=ROOT / "tests/ui",
                             capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+# ---- static file types do not depend on the host (4 Dec 2026) ----
+
+@pytest.fixture
+def host_without_image_types(monkeypatch):
+    """A host like Railway's image: its MIME database has no .webp or .woff2."""
+    import mimetypes
+
+    import starlette.responses
+
+    forgotten = (".webp", ".woff2", ".woff", ".avif", ".webmanifest")
+    original = mimetypes.guess_type
+
+    def guess_type(url, strict=True):
+        if str(url).lower().endswith(forgotten):
+            return None, None
+        return original(url, strict)
+
+    monkeypatch.setattr(mimetypes, "guess_type", guess_type)
+    monkeypatch.setattr(starlette.responses, "guess_type", guess_type)
+    for table in (mimetypes.types_map, getattr(mimetypes, "_db", None) and mimetypes._db.types_map[True]):
+        if table:
+            for extension in forgotten:
+                monkeypatch.delitem(table, extension, raising=False)
+    assert starlette.responses.guess_type("logo.webp") == (None, None)
+
+
+def test_pictures_and_fonts_keep_their_type_and_are_never_gzipped_on_a_host_without_their_mime_entry(
+        host_without_image_types, app):
+    client = TestClient(app)
+    gz = {"Accept-Encoding": "gzip"}
+    for name, expected in [("brand-assets/storefront-logo-458.webp", "image/webp"),
+                           ("brand-assets/favicon-64.png", "image/png"),
+                           ("fonts/InterVariable.woff2", "font/woff2")]:
+        response = client.get(f"/assets/{name}", headers=gz)
+        assert response.status_code == 200, name
+        assert response.headers["content-type"] == expected, name
+        assert "content-encoding" not in response.headers, name
+        assert response.content == (STATIC / name).read_bytes(), name
+    script = client.get("/assets/owner-portal.js", headers=gz)
+    assert script.headers["content-type"].startswith("text/javascript")
+    assert script.headers["content-encoding"] == "gzip"
+
+
+def test_every_shipped_static_extension_has_an_explicit_type():
+    from app.static_types import STATIC_TYPES
+
+    shipped = {path.suffix.lower() for path in STATIC.rglob("*") if path.is_file() and path.suffix}
+    assert shipped <= set(STATIC_TYPES), sorted(shipped - set(STATIC_TYPES))
+
+
+def test_compression_skips_compressed_files_even_when_labelled_text():
+    from app.static_types import is_precompressed_path
+
+    inner = FastAPI()
+    body = b"\x00" * 4096
+
+    @inner.get("/mislabelled/{name}")
+    async def mislabelled(name: str):
+        return Response(body, media_type="text/plain")
+
+    inner.add_middleware(CompressTextMiddleware, minimum_size=1024)
+    c = TestClient(inner)
+    gz = {"Accept-Encoding": "gzip"}
+    for name in ("a.webp", "a.PNG", "a.jpg", "a.woff2", "a.ico", "a.gz", "a.br"):
+        assert is_precompressed_path(f"/mislabelled/{name}")
+        assert "content-encoding" not in c.get(f"/mislabelled/{name}", headers=gz).headers, name
+    assert c.get("/mislabelled/a.txt", headers=gz).headers["content-encoding"] == "gzip"
