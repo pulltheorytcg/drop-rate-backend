@@ -1,5 +1,9 @@
 # Postage check when an item is listed (3 Dec 2026)
 
+> Updated 4 Dec 2026: comics, graded comics, manga and standard Funko Pops now have Drop Rate
+> packaging standards, offered once a founder confirms each kind. See
+> [POSTAGE_PROFILES_20261204.md](POSTAGE_PROFILES_20261204.md). The rest of this note describes 3 Dec.
+
 ## Problem
 
 The Shopify publisher (`publish_inventory_to_shopify`) refuses an item unless its owner has an
