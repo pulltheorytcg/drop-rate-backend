@@ -42,9 +42,10 @@ import json
 import logging
 import statistics
 import time
-from typing import Annotated, Any
+from typing import Annotated, Any, Mapping
 
 import numpy as np
+from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from PIL import Image
@@ -56,10 +57,10 @@ from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .quick_sell import SELLER_CONFIRMATION_OUTCOMES
 from .recognition_benchmark_api import PhotoUnavailable, read_kept_photo_bytes
-from .recognition_card_crop import variants
+from .recognition_card_crop import aligned_fingerprints, alignment_base, alignment_grid, variants
 from .recognition_cardsight import provenance_ready
 from .recognition_games import SYSTEM_BY_GAME
-from .recognition_label_policy import training_label_sql
+from .recognition_label_policy import allowed_provenances, training_label_sql
 from .recognition_speed import QUICK_MATCH_MIN_MARGIN, QUICK_MATCH_MIN_SIMILARITY
 from .settings import get_settings
 
@@ -83,6 +84,7 @@ _now = time.monotonic
 PHOTOS_SQL = """
 select k.run_id,k.object_key,k.sha256,k.size_bytes,
        r.ai_observation->>'game' as ai_game,r.ai_observation->>'card_number' as ai_number,
+       (r.ai_observation->>'card_number_confidence')::numeric as ai_number_confidence,
        r.source_fingerprints,
        case when lab.outcome=any($1::text[]) and {label_filter} then cp.card_number end as label_number,
        case when lab.outcome=any($1::text[]) and {label_filter} then pr.system_code end as label_system
@@ -221,6 +223,12 @@ class FreePathRun(BaseModel):
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=MAX_PHOTOS_PER_CALL, ge=1, le=MAX_PHOTOS_PER_CALL)
     include_photos: bool = True
+    # Alignment search on the photos whose card is known (seller answer, or the AI's number at
+    # >= KNOWN_AI_CONFIDENCE); other photos are skipped in this mode.
+    align: bool = False
+    # Measure these owners' kept photos (tcg.benchmark_kept_photos): only the caller's own owners and
+    # those in TCG_BENCHMARK_PHOTO_OWNER_IDS are accepted. Unset: what row-level security shows.
+    owner_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=10)
 
 
 def measure_photo(index: Any, data: bytes, row: dict[str, Any]) -> dict[str, Any]:
@@ -277,11 +285,14 @@ async def free_path_run(payload: FreePathRun, request: Request,
     if _RUN_LOCK.locked():
         raise HTTPException(409, "A free-path benchmark is already running. Wait for it to finish.")
     async with _RUN_LOCK:
-        async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
-                                   readonly_snapshot=True) as connection:
-            await require_platform_admin(connection)
-            sql = photos_sql(await provenance_ready(connection))
-            rows = [dict(r) for r in await connection.fetch(sql, sorted(SELLER_CONFIRMATION_OUTCOMES))]
+        if payload.owner_ids:
+            rows = await named_owner_photos(request, user, payload.owner_ids)
+        else:
+            async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
+                                       readonly_snapshot=True) as connection:
+                await require_platform_admin(connection)
+                sql = photos_sql(await provenance_ready(connection))
+                rows = [dict(r) for r in await connection.fetch(sql, sorted(SELLER_CONFIRMATION_OUTCOMES))]
         index = await _index(request, user)
         chosen = rows[payload.offset:payload.offset + payload.limit]
         results: list[dict[str, Any]] = []
@@ -293,9 +304,12 @@ async def free_path_run(payload: FreePathRun, request: Request,
             if _now() > deadline:
                 break
             done += 1
+            if payload.align and known_group(row)[0] is None:
+                continue
             try:
                 data = await read_kept_photo_bytes(row["object_key"], row["sha256"], row["size_bytes"])
-                results.append(await asyncio.to_thread(measure_photo, index, data, row))
+                measure = measure_alignment if payload.align else measure_photo
+                results.append(await asyncio.to_thread(measure, index, data, row))
             except PhotoUnavailable as exc:
                 failures[str(exc)] = failures.get(str(exc), 0) + 1
             except Exception as exc:  # noqa: BLE001 - one bad photo must not lose the others
@@ -307,7 +321,8 @@ async def free_path_run(payload: FreePathRun, request: Request,
             "next_offset": next_offset, "index_rows": index.rows,
             "rules": {"today": {"min_similarity": QUICK_MATCH_MIN_SIMILARITY, "min_margin": QUICK_MATCH_MIN_MARGIN},
                       "loose": {"max_distance_bits": LOOSE_MAX_DISTANCE, "min_gap_bits": LOOSE_MIN_GAP}},
-            "summary": summarise(results),
+            "summary": summarise_alignment(results) if payload.align else summarise(results),
+            "mode": "ALIGNMENT_SEARCH" if payload.align else "VARIANTS",
             "photos": results if payload.include_photos else None,
             "wall_clock_ms": round((_now() - started) * 1000, 1),
             "note": "Read-only. No AI call. The AI reading is agreement only, not the truth; seller answers are "
@@ -315,3 +330,137 @@ async def free_path_run(payload: FreePathRun, request: Request,
         }
         log.info("FREE_PATH_BENCHMARK_DONE read=%s next_offset=%s", len(results), next_offset)
         return jsonable_encoder(report)
+
+
+# --- Alignment search (4 Dec 2026): does lining the photo up with its card close the gap? ---
+
+KNOWN_AI_CONFIDENCE = 0.85
+HOLD_STEADY_SHIFT = 0.02
+HOLD_STEADY_DEGREES = 1.0
+
+
+def known_group(row: Mapping[str, Any]) -> tuple[int | None, str | None]:
+    """The photo's card for measuring: the seller's answer first, else a confident AI number."""
+    label = group_of(row.get("label_system"), row.get("label_number"))
+    if label is not None:
+        return label, "SELLER_ANSWER"
+    confidence = row.get("ai_number_confidence")
+    if confidence is not None and float(confidence) >= KNOWN_AI_CONFIDENCE:
+        ai = group_of(SYSTEM_BY_GAME.get(row.get("ai_game") or ""), row.get("ai_number"))
+        if ai is not None:
+            return ai, "AI_CONFIDENT"
+    return None, None
+
+
+def group_distance(index: Any, hashes: tuple[int, ...], group: int) -> int | None:
+    """Best distance in bits between ``hashes`` and any stored picture of the card group (None if absent)."""
+    positions = np.nonzero(index.groups == np.uint64(group))[0]
+    if not positions.size or not hashes:
+        return None
+    columns = np.concatenate([np.arange(index.starts[p], index.starts[p] + index.counts[p]) for p in positions])
+    stored = index.hashes[:, columns]
+    query = quick_index._words(b"".join(int(v).to_bytes(quick_index.HASH_BYTES, "big") for v in hashes)).T
+    best = HASH_BITS
+    for words in query:
+        distance = np.zeros(stored.shape[1], np.uint16)
+        for column in range(4):
+            distance += np.bitwise_count(np.bitwise_xor(stored[column], words[column])).astype(np.uint16)
+        best = min(best, int(distance.min()))
+    return best
+
+
+def measure_alignment(index: Any, data: bytes, row: dict[str, Any]) -> dict[str, Any]:
+    """True-card distance and nearest-other distance, unchanged vs best alignment; time per photo."""
+    group, source = known_group(row)
+    started = time.perf_counter()
+    Image.MAX_IMAGE_PIXELS = 40_000_000
+    with Image.open(io.BytesIO(data)) as image:
+        image.load()
+        grey = alignment_base(image)
+    tried = []
+    for dx, dy, rotation in alignment_grid():
+        hashes = aligned_fingerprints(grey, dx, dy, rotation)
+        ranked = nearest_groups(index, hashes, limit=3)
+        other = next((d for g, d in ranked if g != group), HASH_BITS)
+        tried.append({"dx": dx, "dy": dy, "rotation": rotation, "true": group_distance(index, hashes, group),
+                      "nearest_other": other, "top_group": ranked[0][0] if ranked else None,
+                      "top": ranked[0][1] if ranked else HASH_BITS,
+                      "gap": (ranked[1][1] - ranked[0][1]) if len(ranked) > 1 else 0})
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+    plain = tried[0]
+    measurable = [t for t in tried if t["true"] is not None]
+    best = min(measurable, key=lambda t: t["true"]) if measurable else None
+    # What a free path would answer without knowing the card: the alignment with the nearest picture.
+    pick = min(tried, key=lambda t: (t["top"], -t["gap"]))
+    loose = pick["top"] <= LOOSE_MAX_DISTANCE and pick["gap"] >= LOOSE_MIN_GAP
+    return {
+        "run_id": str(row["run_id"]), "ai_game": row.get("ai_game"), "known_from": source,
+        "card_in_index": best is not None, "alignments": len(tried), "elapsed_ms": elapsed_ms,
+        "true_plain": plain["true"], "nearest_other_plain": plain["nearest_other"],
+        "true_best": best["true"] if best else None,
+        "nearest_other_at_best": best["nearest_other"] if best else None,
+        "best_alignment": {k: best[k] for k in ("dx", "dy", "rotation")} if best else None,
+        "hold_steady_would_pass": bool(best) and abs(best["dx"]) <= HOLD_STEADY_SHIFT
+        and abs(best["dy"]) <= HOLD_STEADY_SHIFT and abs(best["rotation"]) <= HOLD_STEADY_DEGREES,
+        "free_pick": {"correct": pick["top_group"] == group, "top": pick["top"], "gap": pick["gap"],
+                      "loose_rule_answers": loose, "loose_rule_right": loose and pick["top_group"] == group},
+    }
+
+
+def summarise_alignment(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    measured = [r for r in rows if r["card_in_index"]]
+
+    def median(key: str) -> float | None:
+        values = [r[key] for r in measured if r.get(key) is not None]
+        return statistics.median(values) if values else None
+
+    return {
+        "photos_with_known_card": len(rows), "card_in_index": len(measured),
+        "median_true_plain": median("true_plain"), "median_nearest_other_plain": median("nearest_other_plain"),
+        "median_true_best": median("true_best"), "median_nearest_other_at_best": median("nearest_other_at_best"),
+        "true_beats_other_plain": sum(1 for r in measured if r["true_plain"] < r["nearest_other_plain"]),
+        "true_beats_other_aligned": sum(1 for r in measured if r["true_best"] < r["nearest_other_at_best"]),
+        "free_pick_correct": sum(1 for r in measured if r["free_pick"]["correct"]),
+        "loose_rule_answers": sum(1 for r in measured if r["free_pick"]["loose_rule_answers"]),
+        "loose_rule_right": sum(1 for r in measured if r["free_pick"]["loose_rule_right"]),
+        "hold_steady_would_pass": sum(1 for r in measured if r["hold_steady_would_pass"]),
+        "elapsed_ms_p50": statistics.median([r["elapsed_ms"] for r in rows]) if rows else None,
+        "alignments_per_photo": len(alignment_grid()),
+    }
+
+
+# --- Named owners' kept photos (tcg.benchmark_kept_photos, migration 20261205140000) ---
+
+OWN_OWNERS_SQL = "select m.owner_id from tcg.owner_memberships m where m.user_id=$1 and m.active"
+NAMED_PHOTOS_SQL = "select * from tcg.benchmark_kept_photos($1::uuid[])"
+
+
+def allowed_owner_ids(own: set[str], settings: Any) -> set[str]:
+    """The caller's own owners plus the benchmark allow-list setting; never anyone else."""
+    return set(own) | {str(v) for v in (getattr(settings, "benchmark_photo_owner_ids", ()) or ())}
+
+
+def policy_label(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The function's row with the seller answer kept only where the label policy allows it."""
+    out = dict(row)
+    provenance = row.get("label_provenance")
+    allowed = (row.get("label_outcome") in SELLER_CONFIRMATION_OUTCOMES
+               and (provenance is None or provenance in allowed_provenances()))
+    if not allowed:
+        out["label_number"] = out["label_system"] = None
+    return out
+
+
+async def named_owner_photos(request: Request, user: AuthenticatedUser, owner_ids: list[UUID]) -> list[dict]:
+    """Kept photos of the named owners, after checking each is the caller's own or allow-listed."""
+    wanted = [str(value) for value in dict.fromkeys(owner_ids)]
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        await require_platform_admin(connection)
+        own = {str(r["owner_id"]) for r in await connection.fetch(OWN_OWNERS_SQL, user.user_id)}
+        refused = [owner for owner in wanted if owner not in allowed_owner_ids(own, get_settings())]
+        if refused:
+            raise HTTPException(403, "These owners are not yours and not in TCG_BENCHMARK_PHOTO_OWNER_IDS: "
+                                + ", ".join(refused))
+        async with connection.transaction():   # the function writes its audit event
+            rows = [dict(r) for r in await connection.fetch(NAMED_PHOTOS_SQL, [UUID(v) for v in wanted])]
+    return [policy_label(r) for r in rows]

@@ -138,7 +138,11 @@ function ownerSlabPickCode(codes) {
 async function ownerSlabEnsureQrDetector() {
   const slab = state.ownerRecognition.slab;
   if (slab.qrDetector) return slab.qrDetector;
-  if (!("BarcodeDetector" in globalThis)) return null;
+  if (!("BarcodeDetector" in globalThis)) {
+    // iPhone Safari: the self-hosted pure-JS reader, loaded only now (slab-barcode-fallback.js).
+    slab.qrDetector = (await globalThis.DropRateSlabBarcode?.fallbackDetector?.()) || null;
+    return slab.qrDetector;
+  }
   try {
     let formats = SLAB_CODE_FORMATS;
     if (typeof BarcodeDetector.getSupportedFormats === "function") {

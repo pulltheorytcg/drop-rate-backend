@@ -49,6 +49,22 @@ RECOGNITION_IMAGE_DETAILS = ("high", "auto", "low")
 RECOGNITION_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
 
 
+def _uuid_list(name: str) -> tuple[str, ...]:
+    """Comma-separated UUIDs (lower case, de-duplicated); empty when unset. A bad id refuses start-up."""
+    from uuid import UUID
+
+    values = []
+    for part in os.getenv(name, "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            values.append(str(UUID(part)))
+        except ValueError:
+            raise RuntimeError(f"{name} must be a comma-separated list of UUIDs") from None
+    return tuple(dict.fromkeys(values))
+
+
 def _choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
     value = os.getenv(name, "").strip().casefold() or default
     if value not in allowed:
@@ -298,6 +314,9 @@ class Settings:
     recognition_db_connections_per_scan: int = 2
     recognition_reference_downloads_per_scan: int = 24
     recognition_quick_match_enabled: bool = True
+    # Free-path benchmark (4 Dec 2026): owners besides the caller's own whose kept scan photos a
+    # founder may measure (e.g. the owner's own test account). Empty: only the caller's own.
+    benchmark_photo_owner_ids: tuple[str, ...] = ()
     # Strict scan auto-accept (owner test 4 Dec 2026, part C;
     # docs/RECOGNITION_AUTO_ACCEPT.md). OFF until the owner has seen the
     # founder replay report. Every threshold is a setting.
@@ -624,6 +643,7 @@ class Settings:
                 minimum=0,
                 maximum=48,
             ),
+            benchmark_photo_owner_ids=_uuid_list("TCG_BENCHMARK_PHOTO_OWNER_IDS"),
             recognition_quick_match_enabled=_boolean(
                 "TCG_RECOGNITION_QUICK_MATCH_ENABLED", True
             ),
