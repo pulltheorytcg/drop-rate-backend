@@ -150,6 +150,9 @@ class Settings:
     catalogue_price_refresh_limit: int = 20000
     tcgcsv_free_enabled: bool = False
     pokewallet_api_key: str | None = None
+    # Master switch (owner decision 4 Dec 2026: prices come from eBay then
+    # Cardmarket only). Off: no PokeWallet request and no receipt, key or not.
+    pokewallet_enabled: bool = False
     pokewallet_pricing_apply_enabled: bool = False
     pokewallet_one_piece_artwork_matching_enabled: bool = False
     pokewallet_pricing_coverage_first_enabled: bool = False
@@ -336,6 +339,7 @@ class Settings:
             catalogue_price_refresh_limit=_bounded_int("TCG_CATALOGUE_PRICE_REFRESH_LIMIT", 20000, minimum=1, maximum=30000),
             tcgcsv_free_enabled=_boolean("TCG_TCGCSV_FREE_ENABLED", False),
             pokewallet_api_key=_optional("TCG_POKEWALLET_API_KEY"),
+            pokewallet_enabled=_boolean("TCG_POKEWALLET_ENABLED", False),
             pokewallet_pricing_apply_enabled=_boolean("TCG_POKEWALLET_PRICING_APPLY_ENABLED", False),
             pokewallet_one_piece_artwork_matching_enabled=_boolean(
                 "TCG_POKEWALLET_ONE_PIECE_ARTWORK_MATCH_ENABLED", False),

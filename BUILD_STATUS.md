@@ -1,3 +1,11 @@
+## 4 December 2026 — PokeWallet switched off by a master switch (owner decision of 4 Dec; branch, not merged; no migration)
+
+- **Owner decision (4 Dec 2026):** prices come from eBay, then Cardmarket, and nothing else; PokeWallet is a third-party feed and is switched off.
+- **Problem:** the hourly `POKEWALLET_PRICES` job ran as a dry run whenever `TCG_POKEWALLET_API_KEY` was set, whatever its apply switch said, so it kept calling PokeWallet and writing receipts.
+- **Change:** new master switch `TCG_POKEWALLET_ENABLED` (default off). With it off, none of the three jobs (`POKEWALLET_PRICES`, `POKEWALLET_DBS_PRICES`, `POKEWALLET_POKEMON_PRICES`) calls PokeWallet or writes a receipt, key or not; the manual scripts (`refresh_fusion_special_prices.py`, `refresh_op16_prices.py`, `pokewallet_jp_source_probe.py`) refuse to run. Code and history tables stay; expired PokeWallet rows stay as history and are not shown.
+- **What changes for sellers:** the 55 Japanese Pokémon prices PokeWallet refreshed daily lapse and show as no price until eBay or Cardmarket covers those cards.
+- **Tests:** `tests/test_catalogue_maintenance.py`: with the default settings (and with the switch false) no PokeWallet job is called and no PokeWallet receipt is written even with the key and every per-job switch on; every entry point checks the switch. Tests of the jobs themselves now switch PokeWallet on explicitly.
+
 ## 4 December 2026 — Japanese DON!! cards are never read as English, and a scan's translation no longer titles a different card (plan 24-F, F5 item 2; branch, not merged; no migration)
 
 - **Cause (read-only, production):** on 2 Dec seven DON!! scans were confirmed as the English "DON!! Card (Egghead)" row. The reader said "English" at 0.99 on all of them, although on three its own OCR lines held the katakana ドン!!; Japanese DON!! cards also print "DON!! CARD" and the turn bonus in English and have no card number. Only one scan showed the printed "EN" mark.

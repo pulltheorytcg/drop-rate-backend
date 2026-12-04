@@ -260,6 +260,11 @@ def main(argv=None):
     parser.add_argument("--execute", action="store_true", help="Allow at most three free, read-only requests")
     parser.add_argument("--set-code", action="append", default=[], help="Optional exact source Japanese code; maximum two")
     args = parser.parse_args(argv)
+    if os.getenv("TCG_POKEWALLET_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        # Owner decision 4 Dec 2026: no PokeWallet requests unless the master switch is on.
+        print(json.dumps({"event": "DROP_RATE_POKEWALLET_JP_SOURCE_PROBE", "requests": 0,
+                          "status": "SKIPPED", "reason": "POKEWALLET_DISABLED"}, sort_keys=True))
+        return 0
     print(json.dumps(asyncio.run(run_probe(execute=args.execute, set_codes=args.set_code)),
                      sort_keys=True, separators=(",", ":")))
     return 0
