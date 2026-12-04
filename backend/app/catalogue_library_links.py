@@ -72,9 +72,13 @@ where p.product_type='CARD'
   and not exists(select 1 from tcg.provider_catalogue_mappings m
                  where m.catalogue_id=p.id and m.match_status='VERIFIED')
 order by p.id"""
-LINKED_PRINTINGS_SQL = """select source_provider,provider_id,provider_language,catalogue_id
+LINKED_PRINTINGS_SQL = """select source_provider,provider_id,provider_language,provider_variant_key,catalogue_id
 from tcg.provider_catalogue_mappings
-where provider_entity_type='CARD_PRINTING' and provider_variant_key='' and match_status<>'RETIRED'"""
+where provider_entity_type='CARD_PRINTING' and match_status<>'RETIRED'"""
+# Pokemon finishes priced apart (inventory_catalogue_reference picks the finish's own Cardmarket
+# price). In finish mode, rows that differ only in one of these link to the same printing under
+# their own finish as provider_variant_key, never as duplicates (4 Dec 2026).
+FINISH_KEYED = {"POKEMON_TCG": frozenset({"Normal", "Holofoil", "Reverse Holofoil"})}
 CURRENT_VALUE_SQL = """select distinct s.catalogue_id from tcg.catalogue_market_snapshots s
 where s.catalogue_id=any($1::uuid[]) and s.grading_company is null and s.grade is null
   and s.market_value_minor>0 and s.evidence_checked_at>=now()-interval '7 days'"""
@@ -82,12 +86,12 @@ INSERT_SQL = """insert into tcg.provider_catalogue_mappings(
     catalogue_id,system_code,source_provider,provider_entity_type,provider_id,provider_variant_key,
     provider_language,source_reference,match_status,verification_basis,confidence,verified_by_user_id,
     verified_at,metadata)
-values($1,$2,$3,'CARD_PRINTING',$4,'',$5,$6,'VERIFIED','DETERMINISTIC_EXACT',1,$7,clock_timestamp(),$8::jsonb)
+values($1,$2,$3,'CARD_PRINTING',$4,coalesce($9,''),$5,$6,'VERIFIED','DETERMINISTIC_EXACT',1,$7,clock_timestamp(),$8::jsonb)
 on conflict (source_provider,provider_entity_type,provider_id,provider_variant_key,provider_language) do nothing
 returning id"""
 PRINTING_OWNER_SQL = """select catalogue_id from tcg.provider_catalogue_mappings
 where source_provider=$1 and provider_entity_type='CARD_PRINTING' and provider_id=$2
-  and provider_variant_key='' and provider_language=$3"""
+  and provider_variant_key=coalesce($4,'') and provider_language=$3"""
 # The database's own refusals, by SQLSTATE, named for a person.
 REFUSALS = {"23503": "NO_CATALOGUE_PROFILE", "23514": "PROFILE_SYSTEM_MISMATCH",
             "23505": "PRINTING_LINKED_MEANWHILE"}
@@ -98,8 +102,15 @@ def _key(row: Mapping[str, Any]) -> tuple[str, str, str]:
 
 
 def plan_links(products: list[Mapping[str, Any]], references: Mapping[str, list[Mapping[str, Any]]],
-               linked: Mapping[tuple[str, str, str], str], *, now: datetime) -> list[dict[str, Any]]:
-    """One proposal per legacy catalogue row. Pure: decides nothing from price."""
+               linked: Mapping[tuple[str, ...], str], *, now: datetime,
+               finish_keys: bool = False) -> list[dict[str, Any]]:
+    """One proposal per legacy catalogue row. Pure: decides nothing from price.
+
+    ``linked`` is keyed (provider, provider_id, language[, variant_key]); a
+    three-part key means variant key ''. With ``finish_keys`` a Pokemon row whose
+    variant is a finish priced apart targets (printing, its finish).
+    """
+    linked = {(key if len(key) == 4 else (*key, "")): owner for key, owner in linked.items()}
     proposals = []
     for product in products:
         pid = str(product["id"])
@@ -136,16 +147,19 @@ def plan_links(products: list[Mapping[str, Any]], references: Mapping[str, list[
                 entry["status"] = "EXACTLY_ONE"
                 entry["target"] = {"provider": row["provider"], "system_code": row["system_code"],
                                    "language": row["language"], "provider_id": row["provider_id"],
-                                   "source_url": row.get("source_url")}
+                                   "source_url": row.get("source_url"), "variant_key": ""}
+                if finish_keys and str(product.get("variant") or "") in FINISH_KEYED.get(row["system_code"], ()):
+                    entry["target"]["variant_key"] = str(product["variant"])
                 # Reported, never used to choose: would a current guide apply?
                 entry["gains_current_value"] = catalogue_guide(product, refs, language, now=now) is not None
         proposals.append(entry)
     # One printing for two legacy rows: duplicates, linked to neither.
-    by_target: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    by_target: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
     for entry in proposals:
         if entry["status"] == "EXACTLY_ONE":
             target = entry["target"]
-            by_target[(target["provider"], target["provider_id"], target["language"])].append(entry)
+            by_target[(target["provider"], target["provider_id"], target["language"],
+                       target.get("variant_key", ""))].append(entry)
     for key, entries in by_target.items():
         owner = linked.get(key)
         for entry in entries:
@@ -209,7 +223,8 @@ async def load_inputs(connection: Any) -> tuple[list[dict[str, Any]], dict[str, 
         if lookups:
             for row in await connection.fetch(CACHE_SQL, json.dumps(lookups)):
                 references[str(row["catalogue_id"])].append(dict(row))
-    linked = {(str(r["source_provider"]), str(r["provider_id"]), str(r["provider_language"])): str(r["catalogue_id"])
+    linked = {(str(r["source_provider"]), str(r["provider_id"]), str(r["provider_language"]),
+               str(r["provider_variant_key"] or "")): str(r["catalogue_id"])
               for r in await connection.fetch(LINKED_PRINTINGS_SQL)}
     return products, references, linked, ids
 
@@ -281,7 +296,8 @@ async def library_links_apply(payload: LinkApply, request: Request,
                         inserted = await connection.fetchval(
                             INSERT_SQL, UUID(cid), target["system_code"], target["provider"], target["provider_id"],
                             target["language"], source, user.user_id,
-                            json.dumps({"source": RULE, "rule": "inventory_catalogue_reference.reference_candidates"}))
+                            json.dumps({"source": RULE, "rule": "inventory_catalogue_reference.reference_candidates"}),
+                            target.get("variant_key", ""))
                 except asyncpg.PostgresError as exc:
                     reason = REFUSALS.get(str(exc.sqlstate), f"DATABASE_REFUSED_{exc.sqlstate}")
                     results.append({"catalogue_id": cid, "status": "REFUSED", "reason": reason,
@@ -292,7 +308,7 @@ async def library_links_apply(payload: LinkApply, request: Request,
                 extra: dict[str, Any] = {}
                 if not inserted:
                     owner = await connection.fetchval(PRINTING_OWNER_SQL, target["provider"], target["provider_id"],
-                                                      target["language"])
+                                                      target["language"], target.get("variant_key", ""))
                     extra = {"reason": "PRINTING_LINKED_MEANWHILE",
                              "linked_row": str(owner) if owner else None}
                 results.append({"catalogue_id": cid, "status": status, "target": target, **extra})
@@ -525,7 +541,8 @@ class _RowSkipped(Exception):
     """Undo this row's savepoint and report it as skipped."""
 
 
-def predict_language_links(rows: list[Mapping[str, Any]], inputs: Any) -> dict[str, dict[str, Any]]:
+def predict_language_links(rows: list[Mapping[str, Any]], inputs: Any, *,
+                           finish_keys: bool = False) -> dict[str, dict[str, Any]]:
     """For each RESOLVABLE_SHOPIFY_AGREES row: the link the plan would make once its language is set.
 
     All agreed languages are put in at once, so two rows that would take the
@@ -535,7 +552,7 @@ def predict_language_links(rows: list[Mapping[str, Any]], inputs: Any) -> dict[s
     agreed = {r["catalogue_id"]: r for r in rows if r["verdict"] == "RESOLVABLE_SHOPIFY_AGREES"}
     patched = [{**p, "language": agreed[str(p["id"])]["single_candidate_language"]} if str(p["id"]) in agreed else p
                for p in products]
-    proposals = plan_links(patched, references, linked, now=datetime.now(timezone.utc))
+    proposals = plan_links(patched, references, linked, now=datetime.now(timezone.utc), finish_keys=finish_keys)
     out = {}
     for entry in proposals:
         row = agreed.get(entry["catalogue_id"])
@@ -545,6 +562,8 @@ def predict_language_links(rows: list[Mapping[str, Any]], inputs: Any) -> dict[s
             "catalogue_id": entry["catalogue_id"], "game": entry.get("game"), "name": entry.get("name"),
             "card_number": entry.get("card_number"), "language": row["single_candidate_language"],
             "link_status": entry["status"], "target": entry.get("target"),
+            "variant": next((p.get("variant") for p in products if str(p["id"]) == entry["catalogue_id"]), None),
+            "gains_current_value": bool(entry.get("gains_current_value")),
             "evidence": {"rule": LANGUAGE_RULE, "link_rule": "inventory_catalogue_reference.reference_candidates",
                          "shopify_languages": row["shopify_languages"], "shopify_title": row.get("shopify_title"),
                          "seller_languages": row["seller_languages"],
@@ -580,33 +599,31 @@ class LanguageApply(BaseModel):
     catalogue_ids: list[UUID] = Field(min_length=1, max_length=MAX_APPLY)
 
 
-@router.post("/language-apply")
-async def library_links_language_apply(payload: LanguageApply, request: Request,
-                                       user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
-    """Set the language (from our own Shopify listing words) and link, in one savepoint per row."""
-    rows, inputs, shopify_read = await language_rows(request, user)
-    if not shopify_read:
-        raise HTTPException(503, "Shopify could not be read, so no language evidence is available. Try again.")
-    predicted = predict_language_links(rows, inputs)
-    verdicts = {r["catalogue_id"]: r["verdict"] for r in rows}
+async def _apply_language_links(request: Request, user: AuthenticatedUser, catalogue_ids: list[UUID],
+                                predicted: Mapping[str, Mapping[str, Any]], verdicts: Mapping[str, str], *,
+                                rule: str, only: set[str] | None = None) -> dict:
+    """Set each row's language and add its link in one savepoint per row (shared by both applies)."""
     request_id = getattr(request.state, "request_id", None) or f"library-links-language-apply:{uuid4()}"
     results = []
     async with user_connection(request.app.state.db_pool, user.user_id, request_id) as connection:
         await require_platform_admin(connection)
         async with connection.transaction():
-            for cid in sorted({str(value) for value in payload.catalogue_ids}):
+            for cid in sorted({str(value) for value in catalogue_ids}):
                 item = predicted.get(cid)
-                if item is None:
+                if item is None or (only is not None and cid not in only):
                     results.append({"catalogue_id": cid, "status": "SKIPPED",
-                                    "reason": verdicts.get(cid, "NOT_LANGUAGE_UNKNOWN_OR_ALREADY_LINKED")})
+                                    "reason": verdicts.get(cid, "NOT_LANGUAGE_UNKNOWN_OR_ALREADY_LINKED")
+                                    if item is None else "NOT_A_FINISH_TWIN"})
                     continue
                 if item["link_status"] != "EXACTLY_ONE":
                     results.append({"catalogue_id": cid, "status": "SKIPPED", "reason": item["link_status"]})
                     continue
                 target = item["target"]
                 source = target.get("source_url") if str(target.get("source_url") or "").startswith("https://") else None
-                evidence = {**item["evidence"], "printing": ":".join(
+                evidence = {**item["evidence"], "rule": rule, "printing": ":".join(
                     str(target[k]) for k in ("provider", "language", "provider_id"))}
+                if target.get("variant_key"):
+                    evidence["finish"] = target["variant_key"]
                 try:
                     async with connection.transaction():
                         if not await connection.fetchval(SET_LANGUAGE_SQL, UUID(cid), item["language"],
@@ -615,7 +632,7 @@ async def library_links_language_apply(payload: LanguageApply, request: Request,
                         inserted = await connection.fetchval(
                             INSERT_SQL, UUID(cid), target["system_code"], target["provider"], target["provider_id"],
                             target["language"], source, user.user_id,
-                            json.dumps({"source": LANGUAGE_RULE, **evidence}))
+                            json.dumps({"source": rule, **evidence}), target.get("variant_key", ""))
                         if not inserted:
                             raise _RowSkipped("PRINTING_LINKED_MEANWHILE")
                 except _RowSkipped as skipped:
@@ -628,9 +645,90 @@ async def library_links_language_apply(payload: LanguageApply, request: Request,
                     continue
                 results.append({"catalogue_id": cid, "status": "LANGUAGE_SET_AND_LINKED",
                                 "language": item["language"], "target": target})
-                logger.info("LIBRARY_LANGUAGE_LINK catalogue=%s language=%s printing=%s actor=%s", cid,
-                            item["language"], evidence["printing"], user.user_id)
+                logger.info("LIBRARY_LANGUAGE_LINK catalogue=%s language=%s printing=%s finish=%s actor=%s", cid,
+                            item["language"], evidence["printing"], target.get("variant_key", ""), user.user_id)
     counts: dict[str, int] = defaultdict(int)
     for row in results:
         counts[row["status"]] += 1
     return {"mode": "APPLY", "results": results, "counts": dict(counts)}
+
+
+@router.post("/language-apply")
+async def library_links_language_apply(payload: LanguageApply, request: Request,
+                                       user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Set the language (from our own Shopify listing words) and link, in one savepoint per row."""
+    rows, inputs, shopify_read = await language_rows(request, user)
+    if not shopify_read:
+        raise HTTPException(503, "Shopify could not be read, so no language evidence is available. Try again.")
+    predicted = predict_language_links(rows, inputs)
+    verdicts = {r["catalogue_id"]: r["verdict"] for r in rows}
+    return await _apply_language_links(request, user, payload.catalogue_ids, predicted, verdicts, rule=LANGUAGE_RULE)
+
+
+# --- Finish twins: rows that differ only in a finish priced apart (4 Dec 2026) ---
+
+FINISH_RULE = "LEGACY_FINISH_LINK_20261204"
+FINISH_CONFIRMATION = "SET_LANGUAGE_AND_LINK_FINISHES"
+TWIN_STATUSES = {"DUPLICATE_OF_ANOTHER_ROW", "PRINTING_LINKED_TO_ANOTHER_ROW"}
+
+
+def finish_twins(rows: list[Mapping[str, Any]], inputs: Any) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """Finish-mode predictions and the rows that are finish twins: duplicates without finish keys,
+    linkable to their own (printing, finish) with them."""
+    plain = predict_language_links(rows, inputs)
+    finished = predict_language_links(rows, inputs, finish_keys=True)
+    twins = {cid for cid, item in plain.items()
+             if item["link_status"] in TWIN_STATUSES and (finished[cid].get("target") or {}).get("variant_key")}
+    return finished, twins
+
+
+@router.get("/finish-links/report")
+async def library_links_finish_report(request: Request,
+                                      user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Dry run: finish twins, the (printing, finish) link each would get, and whether it gains a current value."""
+    rows, inputs, shopify_read = await language_rows(request, user)
+    if not shopify_read:
+        return {"mode": "DRY_RUN", "shopify_read": False, "note": "Shopify could not be read; nothing to propose."}
+    finished, twins = finish_twins(rows, inputs)
+    items = [finished[cid] for cid in sorted(twins)]
+    request_id = getattr(request.state, "request_id", None) or f"library-links-finish:{uuid4()}"
+    async with user_connection(request.app.state.db_pool, user.user_id, request_id,
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        with_value = {str(r["catalogue_id"]) for r in await connection.fetch(
+            CURRENT_VALUE_SQL, [UUID(i["catalogue_id"]) for i in items])} if items else set()
+    by_variant: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for item in items:
+        item["has_current_value_today"] = item["catalogue_id"] in with_value
+        variant = str(item.get("variant") or "Unknown")
+        by_variant[variant]["rows"] += 1
+        by_variant[variant][item["link_status"]] += 1
+        by_variant[variant]["would_have_a_library_guide"] += int(item["gains_current_value"])
+        by_variant[variant]["gains_a_current_value"] += int(item["gains_current_value"]
+                                                            and not item["has_current_value_today"])
+    ready = [i["catalogue_id"] for i in items if i["link_status"] == "EXACTLY_ONE"]
+    return {"mode": "DRY_RUN", "shopify_read": True, "finish_twins": len(items),
+            "by_variant": {k: dict(v) for k, v in sorted(by_variant.items())},
+            "ready_total": len(ready), "ready_ids": ready[:MAX_APPLY], "rows": items,
+            "apply": {"confirm": FINISH_CONFIRMATION, "max_per_call": MAX_APPLY},
+            "note": "Nothing was changed. Each twin would get its language set and a VERIFIED link to the same "
+                    "library printing under its own finish (provider_variant_key); nothing is merged or deleted."}
+
+
+class FinishApply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: Literal["SET_LANGUAGE_AND_LINK_FINISHES"]
+    catalogue_ids: list[UUID] = Field(min_length=1, max_length=MAX_APPLY)
+
+
+@router.post("/finish-links/apply")
+async def library_links_finish_apply(payload: FinishApply, request: Request,
+                                     user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Set the language and link each named finish twin under its own finish, one savepoint per row."""
+    rows, inputs, shopify_read = await language_rows(request, user)
+    if not shopify_read:
+        raise HTTPException(503, "Shopify could not be read, so no language evidence is available. Try again.")
+    finished, twins = finish_twins(rows, inputs)
+    verdicts = {r["catalogue_id"]: r["verdict"] for r in rows}
+    return await _apply_language_links(request, user, payload.catalogue_ids, finished, verdicts,
+                                       rule=FINISH_RULE, only=twins)
