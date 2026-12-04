@@ -204,6 +204,46 @@ window.DropRateScanner = (() => {
     ? window.DropRateReferenceValue.text({reference_value: selected(item).shared_price}, money)
     : valueOf(item) == null ? "Value unavailable" : "Value: " + money(valueOf(item));
   const usableRun = item => item.run?.id && ["EXACT_CANDIDATE", "NEEDS_REVIEW", "NO_MATCH"].includes(item.run.decision || item.run.status);
+  /* Package 24-G: the scan result answers one question, "Is this your
+     card?", in plain words: no internal ids, scan modes or provider names. */
+  const NO_SUGGESTION_MESSAGE = "We couldn't recognise this card. Search for it";
+  // Where a value comes from, in words a seller knows; never a feed code.
+  const valueSourceWords = code => {
+    const value = String(code || "").toUpperCase();
+    if (!value) return "";
+    if (value.includes("EBAY") || value.includes("ASKING")) return "UK eBay asking prices";
+    if (value.includes("CARDMARKET") || value.includes("TCGDEX")) return "Cardmarket price guide";
+    return "price guide";
+  };
+  const shortDate = when => {
+    const time = when ? new Date(when) : null;
+    return time && !Number.isNaN(time.getTime())
+      ? time.toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"}) : "";
+  };
+  // "£4.20 · Cardmarket price guide · 3 Dec 2026", or the plain reason there is none.
+  const valueLine = item => {
+    if (!graded(item) && selected(item)?.shared_price && window.DropRateReferenceValue) return priceText(item);
+    const amount = valueOf(item);
+    if (amount == null) return graded(item) ? "No value yet for this grade" : "No value yet for this exact card";
+    const picked = selected(item) || {};
+    return [money(amount), graded(item) ? "" : valueSourceWords(picked.market_value_source),
+      graded(item) ? "" : shortDate(picked.pricing_updated_at)].filter(Boolean).join(" · ");
+  };
+  // Set, number, language and version as a seller reads them.
+  const plainIdentity = item => {
+    const card = snapshot(selected(item));
+    const observed = item.run?.ai_observation || {};
+    const number = card.card_number || card.product_code || observed.card_number;
+    const language = card.language || observed.language;
+    return [card.set_name, number ? "No. " + number : "",
+      language && language !== "English" ? language : "", card.variant || card.art_treatment].filter(Boolean).join(" · ");
+  };
+  // What the scan read, to start a search with when nothing was suggested.
+  const scanSearchSeed = item => {
+    const observed = item.run?.ai_observation || {};
+    return [englishScanName(item) || observed.name_english_guess || observed.name_guess, observed.card_number]
+      .filter(value => typeof value === "string" && value.trim()).map(value => value.trim()).join(" ").slice(0, 160);
+  };
   // Package 24-B: a choice is saved the moment it is made. The scan row it is
   // recorded against: a card scan's own run, or the row the server made for a
   // slab reading. A slab's suggestions come from its label, so its choice is
@@ -1949,7 +1989,7 @@ window.DropRateScanner = (() => {
         this.settleQuickMatch(item, top);
         if (!top && data.candidates?.length) item.error = item.mode === "SEALED"
           ? "We don't have this sealed product in the catalogue yet. If it is not sealed, choose the correct scan type and scan it again."
-          : "This item does not match " + item.mode + ". Choose the correct scan type and scan it again.";
+          : NO_SUGGESTION_MESSAGE;
         if (!usableRun(item)) item.error = "Recognition could not complete. Retry this photo before choosing a match.";
         if (item.mode === "GRADED" && detectedObject === "GRADED_CARD") item.error =
           "Graded slab detected. Confirm the label, certificate and exact printing before adding. An ungraded card price is not a slab valuation.";
@@ -2489,7 +2529,8 @@ window.DropRateScanner = (() => {
       this.details.replaceChildren();
       this.details.append(node("div", "dr-scan-drag-handle"));
       const heading = node("header", "dr-scan-details-header");
-      const title = node("h2", "", "Scan Details"); title.id = "dr-scan-details-title";
+      const cardLike = !book(item) && !graded(edit) && !sealed({selected: edit.selected}) && item.mode !== "SEALED";
+      const title = node("h2", "", cardLike ? "Is this your card?" : "Is this your item?"); title.id = "dr-scan-details-title";
       const close = button("×", () => this.closeDetails()); close.setAttribute("aria-label", "Close scan details");
       heading.append(title, close); this.details.append(heading);
       const content = node("div", "dr-scan-details-content");
@@ -2499,7 +2540,32 @@ window.DropRateScanner = (() => {
           : item.status === "matched" ? "Selected match" : "Suggested match", false]]) {
         const figure = node("figure"); figure.append(this.thumb(item, "dr-scan-detail-thumb", edit.selected, captured), node("figcaption", "", label)); pair.append(figure);
       }
-      content.append(pair, node("p", "dr-scan-results-label", "Suggested matches · check the artwork"));
+      content.append(pair);
+      // Identity and value first: the answer to "is this your card?".
+      const lead = {...item, ...edit, selected: edit.selected, savedGradedValue: null};
+      const answer = node("div", "dr-scan-result-answer dr-scan-detail-identity");
+      // With nothing chosen this is what the scan read, never a catalogue claim.
+      answer.append(node("h3", "dr-scan-result-name", name(lead)));
+      if (edit.selected) answer.append(node("strong", "dr-scan-result-value", valueLine(lead)),
+        node("p", "dr-scan-result-identity", plainIdentity(lead)));
+      content.append(answer);
+      const noSuggestion = !(item.candidates || []).length && !edit.selected && !book(item);
+      if (noSuggestion && !graded(edit)) {
+        const missing = node("div", "dr-scan-no-suggestion");
+        missing.append(node("p", "", NO_SUGGESTION_MESSAGE));
+        const find = button("Search for it", () => this.openSearch(), "dr-scan-primary-outline");
+        find.dataset.scanSearch = "true"; missing.append(find); content.append(missing);
+      }
+      // "Not this card": the closest three, then search. Shown at once when
+      // nothing is chosen yet.
+      const showChoices = !edit.selected || edit.showAlternatives;
+      if (edit.selected && !edit.showAlternatives) {
+        const other = button("Not this card", () => { edit.showAlternatives = true; this.renderDetails(); }, "dr-scan-not-this");
+        other.dataset.notThisCard = "true"; content.append(other);
+      }
+      const choices = node("section", "dr-scan-choices"); choices.hidden = !showChoices;
+      choices.append(node("p", "dr-scan-results-label", "Closest matches · check the artwork"));
+      content.append(choices);
       const photoDraft = this.scanPhoto(item);
       if (photoDraft) {
         content.append(window.DropRateScanPhotos.choice(photoDraft, {disabled: this.editBusy}));
@@ -2508,10 +2574,10 @@ window.DropRateScanner = (() => {
       const matches = node("div", "dr-scan-alternatives");
       const search = button("⌕", () => this.openSearch(), "dr-scan-search-tile");
       search.setAttribute("aria-label", "Search manually for the correct card");
-      search.append(node("small", "", "Not quite right? Search manually.")); matches.append(search);
+      search.append(node("small", "", "Search for it")); matches.append(search);
       const allCandidates = item.candidates || [];
       const bestScore = Number(allCandidates[0]?.score || 0);
-      const shortlist = allCandidates.filter(candidate => candidate === edit.selected || Number(candidate.score || 0) >= bestScore - 0.10).slice(0, 5);
+      const shortlist = allCandidates.filter(candidate => candidate === edit.selected || Number(candidate.score || 0) >= bestScore - 0.10).slice(0, 3);
       for (const candidate of edit.showAllCandidates ? allCandidates : shortlist) {
         const choice = button("", () => {
           edit.selected = candidate; edit.searchSelected = false; edit.pickedFromSearch = false; this.renderDetails();
@@ -2521,11 +2587,12 @@ window.DropRateScanner = (() => {
         choice.setAttribute("aria-pressed", String(edit.selected === candidate));
         choice.append(this.thumb(item, "dr-scan-alternative-thumb", candidate),
           node("small", "dr-scan-candidate-meta", meta({selected: candidate})));
-        if (candidate.assistLabel) choice.append(node("small", "dr-scan-candidate-assist", candidate.assistLabel + " · check it"));
+        // Never the outside service's name: just that it is a suggestion to check.
+        if (candidate.assistLabel) choice.append(node("small", "dr-scan-candidate-assist", "Suggested · check it"));
         matches.append(choice);
       }
-      content.append(matches);
-      if (allCandidates.length > shortlist.length) content.append(button(edit.showAllCandidates ? "Show closest matches" : "Show other suggestions", () => {
+      choices.append(matches);
+      if (allCandidates.length > shortlist.length) choices.append(button(edit.showAllCandidates ? "Show closest matches" : "Show other suggestions", () => {
         edit.showAllCandidates = !edit.showAllCandidates; this.renderDetails();
       }));
       if (item.photo && this.editable(item) && !mobileScannerOnly()) {
@@ -2538,17 +2605,15 @@ window.DropRateScanner = (() => {
       const isGraded = graded(edit);
       const candidateItem = {...item, ...edit, selected: edit.selected, savedGradedValue: null};
       const marketValue = valueOf(candidateItem);
-      const info = node("div", "dr-scan-detail-identity");
-      info.append(node("h3", "", name(candidateItem)), node("strong", "", priceText(candidateItem)),
-        node("p", "", meta(candidateItem)));
+      const info = node("div", "dr-scan-detail-chips");
       const printingLanguage = snapshot(edit.selected).language || item.run?.ai_observation?.language;
       if (printingLanguage && !["English", "Unknown"].includes(printingLanguage)) {
         info.append(node("span", "dr-scan-language-chip", printingLanguage + " printing"));
       }
       content.append(info);
-      if (marketValue == null) content.append(node("p", "dr-scan-review-note", isGraded
-        ? "No verified value is available here for this grader and grade. You can still add the slab."
-        : "No verified GBP value is available for this exact printing, language and format. A different language or grade cannot be substituted."));
+      if (marketValue == null && (edit.selected || isGraded)) content.append(node("p", "dr-scan-review-note", isGraded
+        ? "There is no value for this grade yet. You can still add the slab."
+        : "There is no value for this exact printing yet. You can still add it; a different language or grade is never used instead."));
       if (!isGraded && edit.selected?.shared_price && window.DropRateReferenceValue) content.append(node("p", "dr-scan-review-note",
         window.DropRateReferenceValue.description({reference_value: edit.selected.shared_price})));
       if (snapshot(edit.selected).image_source === "SCRYFALL") content.append(node("p", "dr-scan-review-note",
@@ -2807,7 +2872,10 @@ window.DropRateScanner = (() => {
       const edit = this.edit;
       edit.detailScroll = this.details.querySelector('.dr-scan-details-content')?.scrollTop ?? edit.detailScroll ?? 0;
       // A slab with no label suggestion opens Search pre-filled with the label's number/name.
-      const seed = graded(edit.item) && !edit.item.candidates?.length ? String(edit.item.searchSeed || "").replace(/^#\s*/, "").slice(0, 160) : "";
+      const seed = edit.item.candidates?.length ? ""
+        : graded(edit.item) ? String(edit.item.searchSeed || "").replace(/^#\s*/, "").slice(0, 160)
+        // 24-G: a card with no suggestion opens Search with what the scan read.
+        : scanSearchSeed(edit.item);
       edit.searchState ||= {query: seed, system: "", language: "", sort: "newest", rows: [], cache: new Map()};
       const state = edit.searchState;
       this.details.replaceChildren(); this.details.classList.add("is-search");

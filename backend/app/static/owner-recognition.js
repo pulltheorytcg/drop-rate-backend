@@ -603,7 +603,9 @@ function ownerSharedScanner() {
           return refreshed?.access_token ? refreshed : state.session;
         },
         saveSession: session => saveSession(session),
-        afterSave: () => Promise.all([loadOwnerOverview(), loadOwnerInventory()]),
+        // 24-G: the card just added is first in the collection and on Home.
+        afterSave: () => Promise.all([loadOwnerOverview(),
+          window.DropRateCollection?.showNewestAfterAdd ? window.DropRateCollection.showNewestAfterAdd() : loadOwnerInventory()]),
         viewInventory: () => activateOwnerView("inventory"),
         openBooks: options => window.DropRateBooks?.open(options) ?? false,
         onClose: () => {
