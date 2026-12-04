@@ -48,7 +48,7 @@ from uuid import UUID, uuid4
 
 import asyncpg
 import httpx
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from .access_control import require_platform_admin, require_platform_admin_request
@@ -117,6 +117,13 @@ def plan_links(products: list[Mapping[str, Any]], references: Mapping[str, list[
                            for lang in sorted({str(r["language"]) for r in refs})}
             entry["status"] = "LANGUAGE_UNKNOWN"
             entry["matches_by_language"] = {lang: n for lang, n in by_language.items() if n}
+            # What a person would pick from (the rule's own candidates, per language).
+            entry["candidates_by_language"] = {
+                lang: [{"provider": r["provider"], "provider_id": r["provider_id"], "language": r["language"],
+                        "name": r.get("name"), "set_name": r.get("set_name"), "rarity": r.get("rarity"),
+                        "image_url": r.get("image_url")}
+                       for r in {_key(r): r for r in reference_candidates(product, refs, lang)}.values()]
+                for lang in entry["matches_by_language"]}
         else:
             matches = {_key(r): r for r in reference_candidates(product, refs, language)}
             if not matches:
@@ -188,7 +195,9 @@ def summarise(proposals: list[Mapping[str, Any]]) -> dict[str, Any]:
     return {game: dict(counts) for game, counts in sorted(per_game.items())}
 
 
-async def load_plan(connection: Any, *, now: datetime) -> list[dict[str, Any]]:
+async def load_inputs(connection: Any) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]],
+                                                dict[tuple[str, str, str], str], list[Any]]:
+    """Unlinked legacy card rows, their library references and the printings already linked."""
     ids = [row["id"] for row in await connection.fetch(UNLINKED_SQL)]
     products: list[dict[str, Any]] = []
     references: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -202,6 +211,11 @@ async def load_plan(connection: Any, *, now: datetime) -> list[dict[str, Any]]:
                 references[str(row["catalogue_id"])].append(dict(row))
     linked = {(str(r["source_provider"]), str(r["provider_id"]), str(r["provider_language"])): str(r["catalogue_id"])
               for r in await connection.fetch(LINKED_PRINTINGS_SQL)}
+    return products, references, linked, ids
+
+
+async def load_plan(connection: Any, *, now: datetime) -> list[dict[str, Any]]:
+    products, references, linked, ids = await load_inputs(connection)
     proposals = plan_links(products, references, linked, now=now)
     with_value = {str(r["catalogue_id"]) for r in await connection.fetch(CURRENT_VALUE_SQL, ids)} if ids else set()
     for entry in proposals:
@@ -299,7 +313,10 @@ left join tcg.shopify_inventory_links l on l.inventory_id=i.id and l.owner_id=i.
 where i.catalogue_id=any($1::uuid[])"""
 SHOPIFY_TITLES_QUERY = """query LibraryLinkLanguageEvidence($ids: [ID!]!) {
   nodes(ids: $ids) {
-    ... on InventoryItem { id variants(first: 5) { nodes { title product { title tags } } } }
+    ... on InventoryItem {
+      id
+      variants(first: 5) { nodes { title product { title tags featuredMedia { preview { image { url } } } } } }
+    }
   }
 }"""
 SHOPIFY_BATCH = 100
@@ -332,8 +349,23 @@ def resolvability(entry: Mapping[str, Any], stock: list[Mapping[str, Any]],
     candidate = next(iter(by_language)) if single else None
     held = [row for row in stock]
     seller_languages = {clean_language(row.get("language")) for row in held} - {None, ""}
+    # Which question a person would answer: the language, the printing, or both.
+    if single:
+        question = None
+    elif len(by_language) > 1 and all(n == 1 for n in by_language.values()):
+        question = "LANGUAGE"
+    elif len(by_language) == 1:
+        question = "PRINTING"
+    else:
+        question = "LANGUAGE_AND_PRINTING" if by_language else "NO_CANDIDATE"
+    picked = None
     if not single:
         verdict = "NOT_SINGLE_CANDIDATE"
+        # Report only: several languages, but Shopify names exactly one, which has exactly one candidate.
+        if shopify_languages and len(shopify_languages) == 1:
+            named = next(iter(shopify_languages))
+            if by_language.get(named) == 1 and (not seller_languages or seller_languages == {named}):
+                verdict, picked = "RESOLVABLE_SHOPIFY_PICKS_LANGUAGE", named
     elif shopify_languages is None:
         verdict = "SHOPIFY_NOT_READ"
     elif shopify_languages == {candidate} and (not seller_languages or seller_languages == {candidate}):
@@ -354,6 +386,7 @@ def resolvability(entry: Mapping[str, Any], stock: list[Mapping[str, Any]],
         "seller_language_from_import_only": bool(held) and all(row.get("imported") for row in held),
         "on_shopify": any(row.get("shopify_inventory_item_gid") for row in held),
         "shopify_languages": sorted(shopify_languages) if shopify_languages is not None else None,
+        "question": question, "shopify_picked_language": picked,
         "verdict": verdict,
     }
 
@@ -367,12 +400,13 @@ def shopify_client() -> ShopifyAdminClient | None:
                               client_secret=settings.shopify_client_secret, api_version=settings.shopify_api_version)
 
 
-async def shopify_texts(gids: list[str]) -> dict[str, list[str]] | None:
-    """Product title, variant title and tags per inventory item (read only). None if Shopify is not readable."""
+async def shopify_texts(gids: list[str]) -> dict[str, dict[str, Any]] | None:
+    """Per inventory item (read only): the words to read (product title, variant title, tags), the
+    product title and its main picture. None if Shopify is not readable."""
     client = shopify_client()
     if client is None:
         return None
-    texts: dict[str, list[str]] = {}
+    texts: dict[str, dict[str, Any]] = {}
     try:
         for start in range(0, len(gids), SHOPIFY_BATCH):
             data = await client.graphql(query=SHOPIFY_TITLES_QUERY, variables={"ids": gids[start:start + SHOPIFY_BATCH]})
@@ -380,11 +414,15 @@ async def shopify_texts(gids: list[str]) -> dict[str, list[str]] | None:
                 if not node or not node.get("id"):
                     continue
                 found: list[str] = []
+                title = image = None
                 for variant in ((node.get("variants") or {}).get("nodes") or []):
                     product = (variant or {}).get("product") or {}
                     found += [str(product.get("title") or ""), str(variant.get("title") or ""),
                               *[str(tag) for tag in product.get("tags") or []]]
-                texts[node["id"]] = found
+                    title = title or product.get("title")
+                    media = (product.get("featuredMedia") or {}).get("preview") or {}
+                    image = image or ((media.get("image") or {}).get("url"))
+                texts[node["id"]] = {"texts": found, "title": title, "image_url": image}
     except (ShopifyApiError, ValueError, httpx.HTTPError) as exc:
         logger.warning("LIBRARY_LINK_LANGUAGE_SHOPIFY_UNREADABLE type=%s", type(exc).__name__)
         return None
@@ -404,15 +442,14 @@ def summarise_language(rows: list[Mapping[str, Any]]) -> dict[str, Any]:
     return {game: dict(counts) for game, counts in sorted(by_game.items())}
 
 
-@router.get("/language-report")
-async def library_links_language_report(request: Request,
-                                        user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
-    """Report only: how many LANGUAGE_UNKNOWN rows our own records could resolve. Writes nothing."""
+async def language_rows(request: Request, user: AuthenticatedUser) -> tuple[list[dict[str, Any]], Any, bool]:
+    """The LANGUAGE_UNKNOWN rows judged on our own records, the plan inputs, and whether Shopify was read."""
     request_id = getattr(request.state, "request_id", None) or f"library-links-language:{uuid4()}"
     async with user_connection(request.app.state.db_pool, user.user_id, request_id,
                                readonly_snapshot=True) as connection:
         await require_platform_admin(connection)
-        proposals = await load_plan(connection, now=datetime.now(timezone.utc))
+        inputs = await load_inputs(connection)
+        proposals = plan_links(inputs[0], inputs[1], inputs[2], now=datetime.now(timezone.utc))
         unknown = [e for e in proposals if e["status"] == "LANGUAGE_UNKNOWN"]
         stock_rows = [dict(r) for r in await connection.fetch(
             STOCK_SQL, [UUID(e["catalogue_id"]) for e in unknown])] if unknown else []
@@ -424,29 +461,171 @@ async def library_links_language_report(request: Request,
     rows = []
     for entry in unknown:
         held = stock.get(entry["catalogue_id"], [])
-        if texts is None:
-            named = None
-        else:
-            named = set()
-            for row in held:
-                named |= languages_named(texts.get(str(row.get("shopify_inventory_item_gid")), []))
-        rows.append(resolvability(entry, held, named))
+        listings = [] if texts is None else [texts[str(r["shopify_inventory_item_gid"])] for r in held
+                                             if str(r.get("shopify_inventory_item_gid")) in texts]
+        named = None if texts is None else set().union(*[languages_named(item["texts"]) for item in listings])
+        row = resolvability(entry, held, named)
+        row["shopify_title"] = next((item["title"] for item in listings if item.get("title")), None)
+        row["shopify_image_url"] = next((item["image_url"] for item in listings if item.get("image_url")), None)
+        row["candidates_by_language"] = entry.get("candidates_by_language") or {}
+        rows.append(row)
+    return rows, inputs, texts is not None
+
+
+VERDICT_MEANING = {
+    "RESOLVABLE_SHOPIFY_AGREES": "one candidate in one language; the Shopify title or tags name only that "
+                                 "language; any seller-recorded language agrees (the language-apply set)",
+    "RESOLVABLE_SHOPIFY_PICKS_LANGUAGE": "several languages, but Shopify names exactly one and it has exactly one "
+                                         "candidate; report only, not applied",
+    "SELLER_LANGUAGE_ONLY": "one candidate; only the seller's recorded language agrees (no Shopify word)",
+    "SHOPIFY_CONTRADICTS": "Shopify names a different language: a person should look",
+    "SELLER_LANGUAGE_CONTRADICTS": "the seller's recorded language differs: a person should look",
+    "NO_LANGUAGE_EVIDENCE": "one candidate, but nothing in our records names a language",
+    "NOT_SINGLE_CANDIDATE": "several candidates or several languages: a person picks (see 'question')",
+    "SHOPIFY_NOT_READ": "Shopify could not be read this time",
+}
+
+
+@router.get("/language-report")
+async def library_links_language_report(request: Request,
+                                        user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Report only: how many LANGUAGE_UNKNOWN rows our own records could resolve. Writes nothing."""
+    rows, _, shopify_read = await language_rows(request, user)
     counts: dict[str, int] = defaultdict(int)
+    questions: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for row in rows:
         counts[row["verdict"]] += 1
+        if row["question"]:
+            questions[str(row.get("game") or "Unknown")][row["question"]] += 1
     return {"mode": "REPORT_ONLY", "language_unknown_rows": len(rows),
             "single_candidate_in_one_language": sum(1 for r in rows if r["single_candidate_language"]),
             "verdicts": dict(counts), "per_game": summarise_language(rows),
-            "shopify_read": texts is not None, "shopify_items_read": len(texts or {}),
+            "questions_for_a_person": {game: dict(c) for game, c in sorted(questions.items())},
+            "shopify_read": shopify_read,
+            "for_the_owner": [r for r in rows if r["verdict"] not in {"RESOLVABLE_SHOPIFY_AGREES"}],
             "rows": rows,
-            "verdict_meaning": {
-                "RESOLVABLE_SHOPIFY_AGREES": "one candidate in one language; the Shopify title or tags name only "
-                                             "that language; any seller-recorded language agrees",
-                "SELLER_LANGUAGE_ONLY": "one candidate; only the seller's recorded language agrees (no Shopify word)",
-                "SHOPIFY_CONTRADICTS": "Shopify names a different language: a person should look",
-                "SELLER_LANGUAGE_CONTRADICTS": "the seller's recorded language differs: a person should look",
-                "NO_LANGUAGE_EVIDENCE": "one candidate, but nothing in our records names a language",
-                "NOT_SINGLE_CANDIDATE": "several candidates or several languages",
-                "SHOPIFY_NOT_READ": "Shopify could not be read this time"},
+            "verdict_meaning": VERDICT_MEANING,
             "note": "Nothing was changed. Seller languages from September imports may be an import default; "
                     "'seller_language_from_import_only' marks them."}
+
+
+# --- Set the language of the RESOLVABLE_SHOPIFY_AGREES rows, then link (dry run / confirm) ---
+
+LANGUAGE_RULE = "LEGACY_LANGUAGE_FROM_SHOPIFY_20261204"
+LANGUAGE_CONFIRMATION = "SET_LANGUAGE_AND_LINK"
+SET_LANGUAGE_SQL = "select tcg.set_legacy_card_language($1,$2,$3::jsonb)"
+
+
+class _RowSkipped(Exception):
+    """Undo this row's savepoint and report it as skipped."""
+
+
+def predict_language_links(rows: list[Mapping[str, Any]], inputs: Any) -> dict[str, dict[str, Any]]:
+    """For each RESOLVABLE_SHOPIFY_AGREES row: the link the plan would make once its language is set.
+
+    All agreed languages are put in at once, so two rows that would take the
+    same printing show as duplicates here, before anything is written.
+    """
+    products, references, linked, _ = inputs
+    agreed = {r["catalogue_id"]: r for r in rows if r["verdict"] == "RESOLVABLE_SHOPIFY_AGREES"}
+    patched = [{**p, "language": agreed[str(p["id"])]["single_candidate_language"]} if str(p["id"]) in agreed else p
+               for p in products]
+    proposals = plan_links(patched, references, linked, now=datetime.now(timezone.utc))
+    out = {}
+    for entry in proposals:
+        row = agreed.get(entry["catalogue_id"])
+        if row is None:
+            continue
+        out[entry["catalogue_id"]] = {
+            "catalogue_id": entry["catalogue_id"], "game": entry.get("game"), "name": entry.get("name"),
+            "card_number": entry.get("card_number"), "language": row["single_candidate_language"],
+            "link_status": entry["status"], "target": entry.get("target"),
+            "evidence": {"rule": LANGUAGE_RULE, "link_rule": "inventory_catalogue_reference.reference_candidates",
+                         "shopify_languages": row["shopify_languages"], "shopify_title": row.get("shopify_title"),
+                         "seller_languages": row["seller_languages"],
+                         "seller_language_from_import_only": row["seller_language_from_import_only"],
+                         "matches_by_language": row["matches_by_language"]},
+        }
+    return out
+
+
+@router.get("/language-apply/report")
+async def library_links_language_apply_report(request: Request,
+                                              user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Dry run: the rows whose language would be set and the link each would get. Writes nothing."""
+    rows, inputs, shopify_read = await language_rows(request, user)
+    if not shopify_read:
+        return {"mode": "DRY_RUN", "shopify_read": False, "note": "Shopify could not be read; nothing to propose."}
+    predicted = predict_language_links(rows, inputs)
+    ready = [p for p in predicted.values() if p["link_status"] == "EXACTLY_ONE"]
+    counts: dict[str, int] = defaultdict(int)
+    for item in predicted.values():
+        counts[item["link_status"]] += 1
+    return {"mode": "DRY_RUN", "shopify_read": True, "rows": len(predicted), "link_status": dict(counts),
+            "ready_total": len(ready), "ready_ids": [p["catalogue_id"] for p in ready][:MAX_APPLY],
+            "not_ready": [p for p in predicted.values() if p["link_status"] != "EXACTLY_ONE"],
+            "apply": {"confirm": LANGUAGE_CONFIRMATION, "max_per_call": MAX_APPLY},
+            "note": "Nothing was changed. Apply sets the language and adds the link together, per row, only for "
+                    "rows still in this set; a row that cannot link keeps no language."}
+
+
+class LanguageApply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: Literal["SET_LANGUAGE_AND_LINK"]
+    catalogue_ids: list[UUID] = Field(min_length=1, max_length=MAX_APPLY)
+
+
+@router.post("/language-apply")
+async def library_links_language_apply(payload: LanguageApply, request: Request,
+                                       user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Set the language (from our own Shopify listing words) and link, in one savepoint per row."""
+    rows, inputs, shopify_read = await language_rows(request, user)
+    if not shopify_read:
+        raise HTTPException(503, "Shopify could not be read, so no language evidence is available. Try again.")
+    predicted = predict_language_links(rows, inputs)
+    verdicts = {r["catalogue_id"]: r["verdict"] for r in rows}
+    request_id = getattr(request.state, "request_id", None) or f"library-links-language-apply:{uuid4()}"
+    results = []
+    async with user_connection(request.app.state.db_pool, user.user_id, request_id) as connection:
+        await require_platform_admin(connection)
+        async with connection.transaction():
+            for cid in sorted({str(value) for value in payload.catalogue_ids}):
+                item = predicted.get(cid)
+                if item is None:
+                    results.append({"catalogue_id": cid, "status": "SKIPPED",
+                                    "reason": verdicts.get(cid, "NOT_LANGUAGE_UNKNOWN_OR_ALREADY_LINKED")})
+                    continue
+                if item["link_status"] != "EXACTLY_ONE":
+                    results.append({"catalogue_id": cid, "status": "SKIPPED", "reason": item["link_status"]})
+                    continue
+                target = item["target"]
+                source = target.get("source_url") if str(target.get("source_url") or "").startswith("https://") else None
+                evidence = {**item["evidence"], "printing": ":".join(
+                    str(target[k]) for k in ("provider", "language", "provider_id"))}
+                try:
+                    async with connection.transaction():
+                        if not await connection.fetchval(SET_LANGUAGE_SQL, UUID(cid), item["language"],
+                                                         json.dumps(evidence)):
+                            raise _RowSkipped("LANGUAGE_SET_MEANWHILE")
+                        inserted = await connection.fetchval(
+                            INSERT_SQL, UUID(cid), target["system_code"], target["provider"], target["provider_id"],
+                            target["language"], source, user.user_id,
+                            json.dumps({"source": LANGUAGE_RULE, **evidence}))
+                        if not inserted:
+                            raise _RowSkipped("PRINTING_LINKED_MEANWHILE")
+                except _RowSkipped as skipped:
+                    results.append({"catalogue_id": cid, "status": "SKIPPED", "reason": str(skipped)})
+                    continue
+                except asyncpg.PostgresError as exc:
+                    results.append({"catalogue_id": cid, "status": "REFUSED", "sqlstate": exc.sqlstate,
+                                    "reason": REFUSALS.get(str(exc.sqlstate), f"DATABASE_REFUSED_{exc.sqlstate}")})
+                    logger.warning("LIBRARY_LANGUAGE_REFUSED catalogue=%s sqlstate=%s", cid, exc.sqlstate)
+                    continue
+                results.append({"catalogue_id": cid, "status": "LANGUAGE_SET_AND_LINKED",
+                                "language": item["language"], "target": target})
+                logger.info("LIBRARY_LANGUAGE_LINK catalogue=%s language=%s printing=%s actor=%s", cid,
+                            item["language"], evidence["printing"], user.user_id)
+    counts: dict[str, int] = defaultdict(int)
+    for row in results:
+        counts[row["status"]] += 1
+    return {"mode": "APPLY", "results": results, "counts": dict(counts)}
