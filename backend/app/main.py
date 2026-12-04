@@ -99,6 +99,7 @@ from .recognition_shadow_report import router as recognition_shadow_router
 from .recognition_picks import router as recognition_picks_router
 from .recognition_scoreboard import router as recognition_scoreboard_router
 from .recognition_cardsight_api import router as recognition_cardsight_router
+from .recognition_auto_accept import router as recognition_auto_accept_router
 from .recognition_vision import close_shared_vision_http_client
 from .recognition_images import close_reference_http_client
 from .catalogue_artwork import close_artwork_tasks
@@ -166,7 +167,7 @@ def _dashboard_html() -> str:
         '<script src="/assets/founder-workspace.js" defer></script>',
         '<script src="/assets/founder-accounts.js?v=unified-founders-20261104" defer></script>',
         '<script src="/assets/catalogue-title-art.js?v=3" defer></script>',
-        '<script src="/assets/catalogue-browser.js?v=search-hint-20261129" defer></script>',
+        '<script src="/assets/catalogue-browser.js?v=guide-all-languages-20261204" defer></script>',
         '<script src="/assets/catalogue-browser-entry.js?v=ux-20261103" defer></script>',
         '<script src="/assets/workspace-shell.js?v=ux-20261103" defer></script>',
         '<script src="/assets/collector-worlds.js?v=premium-navy-20261103" defer></script>',
@@ -528,7 +529,7 @@ def create_app() -> FastAPI:
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "script-src 'self'; style-src 'self'; "
-            f"img-src 'self' data: blob: https://assets.tcgdex.net https://cards.scryfall.io https://www.pokemon-card.com https://cards.tcggraph.io https://covers.openlibrary.org https://archive.org/download/ https://*.us.archive.org/view_archive.php https://i.ebayimg.com https://onepiece-cardgame.com https://www.onepiece-cardgame.com https://*.onepiece-cardgame.com https://www.dbs-cardgame.com https://narutocardgame.gg https://cardtrader.com https://www.cardtrader.com https://upload.wikimedia.org https://images.prismic.io https://cdn.shopify.com https://*.shopifycdn.com https://*.shopifycdn.net{r2_img_origin}; "
+            f"img-src 'self' data: blob: https://assets.tcgdex.net https://cards.scryfall.io https://cards.lorcast.io https://www.pokemon-card.com https://cards.tcggraph.io https://covers.openlibrary.org https://archive.org/download/ https://*.us.archive.org/view_archive.php https://i.ebayimg.com https://onepiece-cardgame.com https://www.onepiece-cardgame.com https://*.onepiece-cardgame.com https://www.dbs-cardgame.com https://narutocardgame.gg https://cardtrader.com https://www.cardtrader.com https://upload.wikimedia.org https://images.prismic.io https://cdn.shopify.com https://*.shopifycdn.com https://*.shopifycdn.net{r2_img_origin}; "
             f"connect-src 'self' {settings.supabase_url}; "
             "font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         )
@@ -694,6 +695,7 @@ def create_app() -> FastAPI:
     app.include_router(recognition_picks_router)
     app.include_router(recognition_scoreboard_router)
     app.include_router(recognition_cardsight_router)
+    app.include_router(recognition_auto_accept_router)
     app.include_router(reference_library_router)
     app.include_router(catalogue_browser_router)
     app.include_router(catalogue_saved_router)

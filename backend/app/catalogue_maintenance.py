@@ -755,7 +755,9 @@ async def daily_pass(pool,settings):
                         expansion_limit=getattr(settings,
                                                 'cardtrader_bulk_guides_expansion_limit',15),
                         previous_cursor=cursor,
-                        previous_artwork_cursors=prior_report.get('artwork_cursors'))
+                        previous_artwork_cursors=prior_report.get('artwork_cursors'),
+                        # CardTrader is identity only (owner decision, 4 Dec 2026).
+                        write_prices=getattr(settings,'cardtrader_prices_enabled',False))
                     await receipt(pool,actor,CARDTRADER_BULK_JOB,
                                   'INCOMPLETE' if result.get('provider_failures') else 'COMPLETE',
                                   {'importer_revision':revision,**result})

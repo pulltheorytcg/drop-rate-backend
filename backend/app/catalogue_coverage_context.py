@@ -88,9 +88,11 @@ def catalogue_context(rows, publications, *, r2_enabled, guides=None, unpriced_f
             'released_references': released,
             'pricing_feed': ('CARDMARKET_DAILY_GUIDE_ALL_LANGUAGES'
                              if system in r2_first_cardmarket.GAMES else 'NONE'),
-            # The same rule as r2_first_service.scryfall_image.
+            # The same rules as r2_first_service.scryfall_image / lorcast_image.
             'artwork_feed': ('SCRYFALL' if system == 'MAGIC_THE_GATHERING'
-                             and publication['provider'] == 'mtgjson' else 'NONE'),
+                             and publication['provider'] == 'mtgjson' else
+                             'LORCAST' if system == 'DISNEY_LORCANA'
+                             and publication['provider'] == 'lorcast' else 'NONE'),
             **_measured(publication, released, guides, unpriced_finishes),
         })
     tcg_total = sum(row['stored_references'] for row in imported if row['category'] == 'TCG')

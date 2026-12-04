@@ -150,3 +150,16 @@ async def test_unexpected_category_does_not_query_or_load_any_source(merge_runti
     assert page["items"] == []
     merge_runtime.r2.assert_not_awaited()
     merge_runtime.sql.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("system_code", ["SPORTS_CARDS", "FIGURES"])
+async def test_collectible_products_never_take_the_whole_snapshot_detour(merge_runtime, monkeypatch, system_code):
+    # 4 Dec 2026: with a published snapshot, this 5,000-row query went to the
+    # whole snapshot-to-JSON fallback and passed the 12-second request limit,
+    # so Sports and Figures showed nothing. The canonical side reads SQL only.
+    snapshot = object()
+    monkeypatch.setattr(combined.catalogue_r2_live, "read", AsyncMock(return_value=snapshot))
+    await combined.browse_collectibles(object(), owner_id=OWNER, system_code=system_code, limit=40)
+    assert merge_runtime.sql.await_count == 1
+    assert merge_runtime.sql.await_args.args[3] is None
