@@ -289,12 +289,27 @@ class Settings:
     recognition_max_output_tokens: int = 3000
     recognition_reasoning_effort: str | None = None
     recognition_fast_model: str | None = None
+    # Package 24-D: "core_first" asks for a short reading and fetches detail
+    # only when the engine needs it; "full" is the single long reading.
+    recognition_reading: str = "core_first"
     recognition_fast_model_timeout_seconds: int = 20
     recognition_client_concurrency: int = 2
     recognition_per_user_max_in_flight: int = 4
     recognition_db_connections_per_scan: int = 2
     recognition_reference_downloads_per_scan: int = 24
     recognition_quick_match_enabled: bool = True
+    # Package 24-D: the instant guess searches the whole stored picture index.
+    # The thresholds are today's values (0.94 similarity, 0.10 margin).
+    recognition_quick_match_min_similarity_bps: int = 9400
+    recognition_quick_match_min_margin_bps: int = 1000
+    recognition_quick_index_enabled: bool = True
+    recognition_quick_index_max_rows: int = 100_000
+    # Package 24-D part 3. How long a scan may wait and retry when the AI
+    # reader answers "too many requests" (0 = report it at once, as before);
+    # an exhausted quota is never retried. And the answer-as-it-is-known
+    # endpoint (/recognition/resolve-stream); off = the scanner uses /resolve.
+    recognition_rate_limit_retry_seconds: int = 6
+    recognition_resolve_stream_enabled: bool = True
     # Strict scan auto-accept (owner test 4 Dec 2026, part C;
     # docs/RECOGNITION_AUTO_ACCEPT.md). OFF until the owner has seen the
     # founder replay report. Every threshold is a setting.
@@ -584,6 +599,9 @@ class Settings:
                 "TCG_RECOGNITION_REASONING_EFFORT", RECOGNITION_REASONING_EFFORTS,
             ),
             recognition_fast_model=_optional("TCG_RECOGNITION_FAST_MODEL"),
+            recognition_reading=_choice(
+                "TCG_RECOGNITION_READING", "core_first", ("core_first", "full"),
+            ),
             recognition_fast_model_timeout_seconds=_bounded_int(
                 "TCG_RECOGNITION_FAST_MODEL_TIMEOUT_SECONDS",
                 20,
@@ -616,6 +634,33 @@ class Settings:
             ),
             recognition_quick_match_enabled=_boolean(
                 "TCG_RECOGNITION_QUICK_MATCH_ENABLED", True
+            ),
+            recognition_quick_match_min_similarity_bps=_bounded_int(
+                "TCG_RECOGNITION_QUICK_MATCH_MIN_SIMILARITY_BPS",
+                9400,
+                minimum=9000,
+                maximum=10000,
+            ),
+            recognition_quick_match_min_margin_bps=_bounded_int(
+                "TCG_RECOGNITION_QUICK_MATCH_MIN_MARGIN_BPS",
+                1000,
+                minimum=500,
+                maximum=5000,
+            ),
+            recognition_quick_index_enabled=_boolean(
+                "TCG_RECOGNITION_QUICK_INDEX_ENABLED", True
+            ),
+            recognition_quick_index_max_rows=_bounded_int(
+                "TCG_RECOGNITION_QUICK_INDEX_MAX_ROWS",
+                100_000,
+                minimum=1_000,
+                maximum=250_000,
+            ),
+            recognition_rate_limit_retry_seconds=_bounded_int(
+                "TCG_RECOGNITION_RATE_LIMIT_RETRY_SECONDS", 6, minimum=0, maximum=20
+            ),
+            recognition_resolve_stream_enabled=_boolean(
+                "TCG_RECOGNITION_RESOLVE_STREAM_ENABLED", True
             ),
             recognition_auto_accept_enabled=_boolean(
                 "TCG_RECOGNITION_AUTO_ACCEPT_ENABLED", False

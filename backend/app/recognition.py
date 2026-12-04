@@ -62,10 +62,14 @@ from .recognition_speed import (
     limited_connections,
     photo_connection_slots,
     quick_match_from_hints,
+    quick_match_thresholds,
     scan_capacity,
     shared_reference_hints,
     user_scan_slot,
 )
+from . import recognition_quick_index as quick_index
+from . import recognition_vision_limits as vision_limits
+from .recognition_reading import DEFAULT_READING_MODE, scan_reader_from_settings
 from .r2_media import with_signed_mirror
 from .catalogue_display_prices import read_shared_prices
 from .recognition_learning import (
@@ -222,9 +226,12 @@ def _vision_settings_tag(settings: Any) -> str:
     tokens = getattr(settings, "recognition_max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS)
     effort = getattr(settings, "recognition_reasoning_effort", None)
     fast = getattr(settings, "recognition_fast_model", None)
+    # Package 24-D: a reading made in the non-default reading mode has its own key.
+    reading = getattr(settings, "recognition_reading", DEFAULT_READING_MODE)
+    mode = "" if reading == DEFAULT_READING_MODE else f":r{reading}"
     if (detail, tokens, effort, fast) == (DEFAULT_IMAGE_DETAIL, DEFAULT_MAX_OUTPUT_TOKENS, None, None):
-        return ""
-    return f":v{detail}-{tokens}-{effort or 'x'}-{fast or 'x'}"
+        return mode
+    return f":v{detail}-{tokens}-{effort or 'x'}-{fast or 'x'}{mode}"
 
 
 class RecognitionFeedbackRequest(BaseModel):
@@ -646,7 +653,11 @@ async def recognition_status(
         "high_value_review_minor": settings.recognition_high_value_review_minor,
         "max_image_bytes": settings.recognition_max_image_bytes,
         # Task 17c: what the scanner page uses to pace itself.
-        "scan_settings": client_scan_settings(settings),
+        "scan_settings": {
+            **client_scan_settings(settings),
+            # Package 24-D: the scanner may use /recognition/resolve-stream.
+            "resolve_stream": bool(getattr(settings, "recognition_resolve_stream_enabled", False)),
+        },
         "stores_source_image": False,
         "verified_learning_enabled": True,
         "persistent_reference_index_enabled": True,
@@ -1475,10 +1486,32 @@ async def _quick_match(request: Request, user: AuthenticatedUser, settings: Any,
             async with _db() as connection:
                 return await discover_reference_candidate_hints(connection, image.hashes)
 
+        min_similarity, min_margin = quick_match_thresholds(settings)
+        # Package 24-D: the whole stored picture index first. A copy that is
+        # not there yet (first request after a start, migration not applied)
+        # or sees nothing strong falls back to the verified reference rows.
+        if getattr(settings, "recognition_quick_index_enabled", False):
+            stored = await quick_index.stored_guess(
+                _db, _gated(None), image.hashes, min_similarity=min_similarity, min_margin=min_margin,
+                max_rows=getattr(settings, "recognition_quick_index_max_rows", quick_index.DEFAULT_MAX_ROWS))
+            if stored["match"] is not None or stored["reason"] == "NOT_UNIQUE":
+                quick_index.remember_guess(photo_key, quick_index.guess_record(
+                    reason=stored["reason"], source=quick_index.SOURCE_STORED_INDEX,
+                    match=stored["match"], found=stored["found"]))
+                if stored["match"] is None:
+                    return {"quick_match": None, "reason": stored["reason"], "final": False}
+                return jsonable_encoder({
+                    "quick_match": {**stored["match"], "state": "QUICK_MATCH_CHECKING", "confirmed": False},
+                    "reason": stored["reason"],
+                    "final": False,
+                })
+
         hints = await shared_reference_hints(photo_key, _read_hints)
-        decision = quick_match_from_hints(hints)
+        decision = quick_match_from_hints(hints, min_similarity=min_similarity, min_margin=min_margin)
         match = decision["match"]
         if match is None:
+            quick_index.remember_guess(photo_key, quick_index.guess_record(
+                reason=decision["reason"], source=quick_index.SOURCE_VERIFIED))
             return {"quick_match": None, "reason": decision["reason"], "final": False}
         async with _db() as connection:
             row = await connection.fetchrow(
@@ -1491,16 +1524,16 @@ async def _quick_match(request: Request, user: AuthenticatedUser, settings: Any,
             )
     if row is None:
         return {"quick_match": None, "reason": "CATALOGUE_ROW_UNAVAILABLE", "final": False}
-    return jsonable_encoder({
-        "quick_match": {
-            **match,
-            "state": "QUICK_MATCH_CHECKING",
-            "confirmed": False,
-            "candidate_snapshot": {**dict(row), "product_type": "CARD"},
-        },
-        "reason": decision["reason"],
-        "final": False,
-    })
+    quick = {
+        **match,
+        "source": quick_index.SOURCE_VERIFIED,
+        "state": "QUICK_MATCH_CHECKING",
+        "confirmed": False,
+        "candidate_snapshot": {**dict(row), "product_type": "CARD"},
+    }
+    quick_index.remember_guess(photo_key, quick_index.guess_record(
+        reason=decision["reason"], source=quick_index.SOURCE_VERIFIED, match=quick))
+    return jsonable_encoder({"quick_match": quick, "reason": decision["reason"], "final": False})
 
 
 @router.post("/resolve")
@@ -1537,61 +1570,14 @@ async def recognize_card(
     return result
 
 
-async def _recognize_card(
-    payload: RecognitionRequest,
-    request: Request,
-    user: AuthenticatedUser,
-    downloads: Any,
-    capacity: dict[str, int] | None = None,
-    stack: AsyncExitStack | None = None,
-    *,
-    kept: dict[str, Any] | None = None,
-) -> dict:
-    pipeline_started = time.perf_counter()
-    timings_ms: dict[str, float] = {}
+async def _open_scan_run(payload: RecognitionRequest, request: Request, user: AuthenticatedUser,
+                         settings: Any, image: Any, _db: Any, kept: dict[str, Any] | None):
+    """Start this photo's scan row (moved out of ``_recognize_card`` unchanged,
+    package 24-D, so a second reading can continue the same row).
 
-    async def _timed(name: str, awaitable):
-        started = time.perf_counter()
-        try:
-            return await awaitable
-        finally:
-            timings_ms[name] = round((time.perf_counter() - started) * 1000, 2)
-
-    settings = get_settings()
-    if not settings.openai_api_key:
-        raise HTTPException(
-            status_code=409,
-            detail="Recognition vision is not configured yet",
-        )
-    capacity = capacity or scan_capacity(settings)
-    db_connections = capacity["connections_per_scan"]
-
-    decode_started = time.perf_counter()
-    try:
-        image = decode_image_data_url(
-            payload.image_data_url,
-            max_bytes=settings.recognition_max_image_bytes,
-        )
-    except RecognitionImageError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    timings_ms["decode_image"] = round((time.perf_counter() - decode_started) * 1000, 2)
-
-    # This photo (the scan plus its quick match) holds at most C pooled
-    # connections at once, and all scans together at most the scan budget
-    # (recognition_speed.scan_capacity). The evidence lookups queue for them;
-    # none opens one inside another.
-    photo_slots = None
-    if stack is not None:
-        photo_slots = await stack.enter_async_context(
-            photo_connection_slots((user.user_id, image.sha256), db_connections)
-        )
-    _db = limited_connections(
-        lambda: user_connection(request.app.state.db_pool, user.user_id, request.state.request_id),
-        db_connections,
-        slots=photo_slots,
-        pool_budget=capacity["scan_connection_budget"],
-    )
-
+    Returns (owner_id, run_id, inventory_context, None), or
+    (None, None, None, stored result) when this photo already has a finished run.
+    """
     inventory_context: dict[str, Any] | None = None
     async with _db() as connection:
         owner = await _owner(connection)
@@ -1638,7 +1624,7 @@ async def _recognize_card(
         )
         if existing is not None:
             if existing["status"] in TERMINAL_STATUSES:
-                return jsonable_encoder(
+                return None, None, None, jsonable_encoder(
                     await _run_payload(connection, existing["id"])
                 )
             raise HTTPException(
@@ -1681,6 +1667,82 @@ async def _recognize_card(
         run_id = run["id"]
         if kept is not None:
             kept.update(owner_id=owner_id, run_id=run_id, image=image)
+    return owner_id, run_id, inventory_context, None
+
+
+async def _recognize_card(
+    payload: RecognitionRequest,
+    request: Request,
+    user: AuthenticatedUser,
+    downloads: Any,
+    capacity: dict[str, int] | None = None,
+    stack: AsyncExitStack | None = None,
+    *,
+    kept: dict[str, Any] | None = None,
+    _resume: dict[str, Any] | None = None,
+    _events: Any = None,
+) -> dict:
+    """``_events(kind, value)`` (recognition_stream.py) is told what was read
+    and which candidates were resolved, before anything is stored. It is
+    display only and cannot change the result."""
+    pipeline_started = time.perf_counter()
+    timings_ms: dict[str, float] = {}
+
+    async def _timed(name: str, awaitable):
+        started = time.perf_counter()
+        try:
+            return await awaitable
+        finally:
+            timings_ms[name] = round((time.perf_counter() - started) * 1000, 2)
+
+    settings = get_settings()
+    if not settings.openai_api_key:
+        raise HTTPException(
+            status_code=409,
+            detail="Recognition vision is not configured yet",
+        )
+    capacity = capacity or scan_capacity(settings)
+    db_connections = capacity["connections_per_scan"]
+    # Package 24-D: rate-limit retry budget and where a quota alert is written.
+    vision_limits.configure(settings, getattr(request.app.state, "db_pool", None))
+
+    decode_started = time.perf_counter()
+    try:
+        image = decode_image_data_url(
+            payload.image_data_url,
+            max_bytes=settings.recognition_max_image_bytes,
+        )
+    except RecognitionImageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    timings_ms["decode_image"] = round((time.perf_counter() - decode_started) * 1000, 2)
+
+    # This photo (the scan plus its quick match) holds at most C pooled
+    # connections at once, and all scans together at most the scan budget
+    # (recognition_speed.scan_capacity). The evidence lookups queue for them;
+    # none opens one inside another.
+    photo_slots = None
+    if stack is not None:
+        photo_slots = await stack.enter_async_context(
+            photo_connection_slots((user.user_id, image.sha256), db_connections)
+        )
+    _db = limited_connections(
+        lambda: user_connection(request.app.state.db_pool, user.user_id, request.state.request_id),
+        db_connections,
+        slots=photo_slots,
+        pool_budget=capacity["scan_connection_budget"],
+    )
+
+    reread = _resume is not None
+    if reread:
+        # Package 24-D: a second reading of the same photo continues its row.
+        owner_id, run_id, inventory_context = _resume["owner_id"], _resume["run_id"], _resume["inventory_context"]
+        pipeline_started = _resume["pipeline_started"]
+        timings_ms.update(_resume["timings_ms"])
+    else:
+        owner_id, run_id, inventory_context, stored = await _open_scan_run(
+            payload, request, user, settings, image, _db, kept)
+        if stored is not None:
+            return stored
 
     async def _read_reference_hints():
         async with _db() as connection:
@@ -1694,11 +1756,28 @@ async def _recognize_card(
         return await shared_reference_hints((user.user_id, image.sha256), _read_reference_hints)
 
     vision, first_pass_vision = vision_clients_from_settings(settings, OpenAIRecognitionVisionClient)
+    # Package 24-D: short reading first (recognition_reading.py); "full" mode
+    # and stand-in clients read exactly as before.
+    reader = scan_reader_from_settings(settings, OpenAIRecognitionVisionClient, vision, first_pass_vision)
+
+    async def _read():
+        if reread:
+            return _resume["reading"]
+        if reader.mode != "core_first":
+            return await observe_with_first_pass(
+                payload.image_data_url, primary=vision, first_pass=first_pass_vision,
+            )
+        return await reader.first(payload.image_data_url, inventory_check=payload.inventory_id is not None)
+
+    async def _read_and_tell():
+        result = await _read()
+        if _events is not None and not reread:
+            _events("reading", result.observation)
+        return result
+
     try:
         vision_result, reference_hints = await asyncio.gather(
-            _timed("vision", observe_with_first_pass(
-                payload.image_data_url, primary=vision, first_pass=first_pass_vision,
-            )),
+            _timed("vision_second" if reread else "vision", _read_and_tell()),
             _timed("reference_retrieval", _load_reference_hints()),
         )
         observation = vision_result.observation
@@ -1710,23 +1789,31 @@ async def _recognize_card(
             pipeline_started=pipeline_started,
             vision_error=exc,
         )
+        # Package 24-D: an exhausted quota and a true rate limit are two
+        # codes, and the seller reads a sentence that says what to do. The
+        # photo stays in the seller's scan queue; "Retry this photo" reads it again.
+        limit_code = vision_limits.error_code(exc)
+        seller_detail = vision_limits.seller_message(exc) or exc.detail
+        if limit_code:
+            evidence["vision_error"]["code"] = limit_code
         async with _db() as connection:
             await connection.execute(
                 """
                 update tcg.recognition_runs
                 set status='FAILED',decision='FAILED',
-                    error_code='VISION_PROVIDER_ERROR',
+                    error_code=$6,
                     error_detail=$1,decision_reasons=$2::jsonb,
                     provider_evidence=$5::jsonb,
                     completed_at=clock_timestamp(),updated_at=clock_timestamp(),
                     version=version+1
                 where id=$3 and owner_id=$4
                 """,
-                exc.detail[:1000],
-                json.dumps([exc.detail]),
+                seller_detail[:1000],
+                json.dumps([seller_detail]),
                 run_id,
                 owner_id,
                 json.dumps(evidence),
+                limit_code or "VISION_PROVIDER_ERROR",
             )
             result = await _run_payload(connection, run_id)
         return jsonable_encoder(result)
@@ -1972,13 +2059,18 @@ async def _recognize_card(
     # alongside our own evidence lookups; any failure means "no suggestion".
     cardsight_task = None
     cardsight_config = CardSightConfig.from_env()
-    if cardsight_config.active and cardsight_covered(observation, cardsight_config):
-        async with _db() as connection:
-            assist_ready = await provenance_ready(connection)
-        if assist_ready:
-            cardsight_task = cardsight_start(image.data, observation, pool=request.app.state.db_pool)
-        else:
-            logger.warning("CARDSIGHT_SKIPPED reason=PROVENANCE_NOT_READY")
+    if reread:
+        # A second reading of the same photo: CardSight was asked (or not)
+        # on the first one; it is never asked twice for one scan.
+        cardsight_task = _resume["cardsight_task"]
+    else:
+        if cardsight_config.active and cardsight_covered(observation, cardsight_config):
+            async with _db() as connection:
+                assist_ready = await provenance_ready(connection)
+            if assist_ready:
+                cardsight_task = cardsight_start(image.data, observation, pool=request.app.state.db_pool)
+            else:
+                logger.warning("CARDSIGHT_SKIPPED reason=PROVENANCE_NOT_READY")
 
     (
         provider_result,
@@ -2124,10 +2216,33 @@ async def _recognize_card(
         reference_candidates=storage_printings,
     )
     timings_ms["resolve"] = round((time.perf_counter() - resolve_started) * 1000, 2)
+    if not reread:
+        # Package 24-D: the resolved candidates may call for the detail or the
+        # long reading (no candidate; a tie effect text or traits can break).
+        # The scan then runs once more on that reading, in the same row.
+        try:
+            second = await reader.second(
+                payload.image_data_url, resolved, provider_items,
+                min_margin=settings.recognition_min_margin_bps / 10_000)
+        except RecognitionVisionError as exc:
+            logger.warning("RECOGNITION_SECOND_READING_FAILED status=%s", exc.status_code)
+            second = None                 # the short reading's result stands
+        if second is not None:
+            return await _recognize_card(
+                payload, request, user, downloads, capacity, stack, kept=kept, _events=_events,
+                _resume={"owner_id": owner_id, "run_id": run_id, "inventory_context": inventory_context,
+                         "reading": second, "cardsight_task": cardsight_task,
+                         "pipeline_started": pipeline_started,
+                         "timings_ms": {f"first_{name}": value for name, value in timings_ms.items()}})
     timings_ms["pipeline_before_persist"] = round(
         (time.perf_counter() - pipeline_started) * 1000,
         2,
     )
+    if _events is not None:
+        # The first candidate can be shown now; storing the run, the outside
+        # helper's wait and keeping the photo all come after.
+        _events("suggestion", resolved["candidates"])
+        timings_ms["suggestion_sent"] = timings_ms["pipeline_before_persist"]
 
     combined = sorted(resolved["candidates"], key=candidate_display_order)
     top = resolved.get("top")
@@ -2201,6 +2316,13 @@ async def _recognize_card(
                         "reference_downloads": downloads.to_dict(),
                         "db_connections_per_scan": db_connections,
                         "scan_capacity": capacity,
+                        # Package 24-D: was an instant guess shown for this
+                        # photo, and was it the card listed first (our own
+                        # reference data only).
+                        "instant_guess": quick_index.guess_agreement(
+                            quick_index.recall_guess((user.user_id, image.sha256)),
+                            next((item for item in combined if not item.get("hard_rejected")), None),
+                        ),
                         # Only that CardSight was consulted and whether a
                         # suggestion was shown; never what it said.
                         **({"assist": cardsight_marker} if cardsight_marker else {}),

@@ -27,6 +27,7 @@ from .inventory_intake import _find_exact_catalogue
 from .inventory_reference_values import add_shared_reference_values
 from .recognition_images import RecognitionImageError, decode_image_data_url
 from .recognition_vision import OpenAIRecognitionVisionClient, RecognitionVisionError
+from . import recognition_vision_limits as vision_limits
 from .schemas import ManualInventoryCreate
 from .settings import get_settings
 from .book_research import research_book, prepare_research_result, public_result, reviewed_candidates, catalogue_candidates
@@ -167,9 +168,12 @@ async def finish_automatic_book_scan(request, user, owner_id, run_id, observatio
     except RecognitionVisionError as exc:
         async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as db:
             await db.execute("""update tcg.recognition_runs set status='FAILED',decision='FAILED',
-                error_code='BOOK_VISION_ERROR',error_detail=$1,completed_at=now(),updated_at=now(),version=version+1
-                where id=$2 and owner_id=$3""", exc.detail, run_id, owner_id)
-        raise HTTPException(503, "Book scan could not finish. Retry this photo.") from exc
+                error_code=$4,error_detail=$1,completed_at=now(),updated_at=now(),version=version+1
+                where id=$2 and owner_id=$3""", vision_limits.seller_message(exc) or exc.detail, run_id, owner_id,
+                vision_limits.error_code(exc) or "BOOK_VISION_ERROR")
+        # Package 24-D: an exhausted quota or a rate limit says so; the photo stays with the seller.
+        raise HTTPException(503, vision_limits.seller_message(exc)
+                            or "Book scan could not finish. Retry this photo.") from exc
     evidence = {"book_route": True, "book_result": result, "vision_telemetry": telemetry,
                 "book_image_digest": hashlib.sha256(image.sha256.encode()).hexdigest()}
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as db:
@@ -217,6 +221,7 @@ async def recognize_book(payload: BookScanRequest, request: Request,
             (owner_id,idempotency_key,source_image_sha256,source_mime_type,source_size_bytes,status,ai_provider,ai_model,created_by_user_id)
             values($1,$2,$3,$4,$5,'OBSERVING','OpenAI',$6,$7) returning id""",
             owner_id,key,digest,images[0].mime_type,sum(i.size_bytes for i in images),settings.recognition_model,user.user_id)
+    vision_limits.configure(settings, getattr(request.app.state, "db_pool", None))
     try:
         response = await BookVisionClient(api_key=settings.openai_api_key, model=settings.recognition_model).observe_with_telemetry(payload.images)
         result = immediate_book_result(response.observation, run_id)
@@ -230,9 +235,12 @@ async def recognize_book(payload: BookScanRequest, request: Request,
             result = prepare_research_result(result, research, run_id)
     except RecognitionVisionError as exc:
         async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as db:
-            await db.execute("""update tcg.recognition_runs set status='FAILED',decision='FAILED',error_code='BOOK_VISION_ERROR',
-                error_detail=$1,completed_at=now(),updated_at=now(),version=version+1 where id=$2 and owner_id=$3""", exc.detail,run_id,owner_id)
-        raise HTTPException(503, "Book scan could not finish. Try again later or enter the details manually.") from exc
+            await db.execute("""update tcg.recognition_runs set status='FAILED',decision='FAILED',error_code=$4,
+                error_detail=$1,completed_at=now(),updated_at=now(),version=version+1 where id=$2 and owner_id=$3""",
+                vision_limits.seller_message(exc) or exc.detail,run_id,owner_id,
+                vision_limits.error_code(exc) or "BOOK_VISION_ERROR")
+        raise HTTPException(503, vision_limits.seller_message(exc)
+                            or "Book scan could not finish. Try again later or enter the details manually.") from exc
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as db:
         updated = await db.execute("""update tcg.recognition_runs set status=$1,decision=$1,ai_observation=$2::jsonb,
             provider_evidence=$3::jsonb,decision_reasons=$4::jsonb,completed_at=now(),updated_at=now(),version=version+1

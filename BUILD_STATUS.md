@@ -1,3 +1,68 @@
+## 4 December 2026 — Scanner: the answer is shown when it is known, and a provider limit says why (package 24-D part 3; branch `claude/funny-ride-3al5ci-pr3`, not merged; no migration)
+
+- **Problem 1:** the seller waits for the whole request. After the candidates are resolved the scan still stores the run and its candidates, waits for the outside helper (CardSight) and keeps the photo before anything is shown.
+- **Change 1: `POST /api/v1/recognition/resolve-stream`** (`recognition_stream.py`). The same scan (`_recognize_card`) sends one JSON line per stage:
+  - `reading`: what was read from the photo;
+  - `suggestion`: the first candidate the result will list, with its picture when known, in the shape of the instant guess;
+  - `final`: the run id and exactly the `/resolve` response.
+  - **Order:** `suggestion` is sent as soon as the candidates are resolved. Storing the run and candidates, the CardSight wait, keeping the photo and the photo-check record all come after it.
+  - **Display only:** a suggestion carries no score or decision. The scanner shows it as "Looks like … · checking…" on the tile that cannot be opened (part 1's provisional tile). Decisions stay review-only and are made by the same rules, in the `final` line.
+  - **Failures:** before any line, the same HTTP errors as `/resolve` (busy 429 with Retry-After, 409, 422). After a line, a `final` with `ok: false` and a plain reason. A cut connection: the scan carries on and stores its run; the same photo sent again returns that run through the existing idempotency key (409 while it is still running; the scanner waits and asks again).
+  - **Time limit:** the whole scan keeps the 55 s limit `/resolve` has, so a lost scan answers and frees its reading slot.
+  - **`/resolve` is unchanged:** same function, same contract; it does no event work.
+  - **Scanner (`scanner-stream.js`, small edits in `scanner-flow.js`):** uses the stream when the server says it is on and falls back to `/resolve` when it is missing, off, refused or cut.
+- **Problem 2:** any HTTP 429 from the AI reader became "Recognition vision rate limit reached" without reading the reply. An exhausted quota and a busy moment looked the same; the seller read "Recognition could not complete".
+- **Change 2 (`recognition_vision_limits.py`):** only the reply's `error.type` and `error.code` words are read. Nothing of the reply, the request, the photo or the key is logged or stored.
+  - **True rate limit (`VISION_RATE_LIMITED`):** wait for the provider's `Retry-After` (or 0.5 s, then 1 s) and send again, at most twice, only while it fits the retry budget and the request's own deadline. Requests in flight are halved and restored one at a time as readings succeed. The scan capacity limits are not changed; this can only send less.
+  - **Exhausted quota (`VISION_QUOTA_EXHAUSTED`):** no retry. Further requests are not sent for a minute (then one probe). One founder Action Required alert (`RECOGNITION_VISION_QUOTA_EXHAUSTED`), raised once and closed by the next successful reading.
+  - **Seller wording:** "Scanning is paused: our recognition service has reached its limit. Your photo is saved; try again shortly." The item and its photo stay in the scan queue with "Retry this photo"; the scanner does not re-read by itself while the quota is exhausted. A true rate limit that outlasts the budget reads "Scanning is busy right now…".
+  - **Where:** one gate in the shared reader client, so card scans, graded slabs (the same scan) and books all get it. The scan row's `error_code` is one of the two codes; other failures keep `VISION_PROVIDER_ERROR` / `BOOK_VISION_ERROR`.
+- **Settings (defaults):** `TCG_RECOGNITION_RESOLVE_STREAM_ENABLED` (true), `TCG_RECOGNITION_RATE_LIMIT_RETRY_SECONDS` (6; 0 = report a rate limit at once, as before).
+- **Tests:** `tests/test_recognition_stream.py` (23: order, suggestion before the stored run with a held database, cut and retry, failure after suggestion, same errors as `/resolve`, old endpoint untouched), `tests/test_recognition_vision_limits.py` (48: both 429 kinds, retry and no retry with a fake clock, concurrency, alert once and resolved, wording, item kept, books), `tests/ui/scanner-stream.cjs` (14).
+- **Not measured:** the time from scan to `suggestion` on a phone (needs production), and whether the hosting proxy passes lines through unbuffered. If it buffers, the scanner still gets the whole answer at the end, no slower than `/resolve`.
+- **Photo "saved":** the photo of a failed scan stays in the seller's scan queue on the phone. The server keeps scan photos only for scans that answered, as before.
+
+## 4 December 2026 — Scanner: a short reading first, the long fields only when the engine uses them (package 24-D part 2; branch `claude/funny-ride-3al5ci-pr2`, not merged; no migration)
+
+- **Problem:** every scan asks the AI reader for the whole card: effect text, every printed line, traits, markers, notes. Reply length is most of the wait, and for a card with a clearly printed number the engine never uses those fields.
+- **Change (`recognition_reading.py`):** the scan asks for a short **core** reading and resolves on it. A second call is made only when something would read its answer.
+  - **Core:** object type, game, language, name, English name, set code, set name, card number, rarity, finish words, art treatment, card type, cost, power, colours, printed promo/event marks, image quality, `in_sleeve_or_toploader` (new, recorded only), one yes/no "print concern", and confidences as whole percentages. Short property names; a typical reply is under 250 output tokens (test, counted at three characters a token).
+  - **Why more than the brief's list:** the hard rejections and the promo gate read art treatment and printed marks (ROUND1 and other event stamps), and the provider lookup reads card type, cost, power and colours. Leaving them out would have changed decisions.
+  - **Detail** (effect text, OCR lines, traits, attributes, markers, notes, concerns) is asked for when: the number is missing or under 0.85 confidence; the card is a One Piece DON!! card (its language is read from the print); the core notes a print concern; or the two best candidates are different cards inside the margin and the reference data has effect text or traits to compare.
+  - **The whole long reading, exactly as before,** for: books, sealed products, graded slabs, an unsure object type, "nothing in frame" with no game and no number (the book route reads notes), an inventory check, and a scan whose short reading found no candidate (same scan row, one extra call, never more than one).
+- **Which engine code reads a long field** (AST test fails when a new reader appears):
+  - `_provider_identity_fingerprint`: effect text, traits, attributes;
+  - `_round1_marker_present`, `_observed_promotion_marker`: markers, OCR lines (served by the core's marks);
+  - `resolve_candidates`, `visual_work_short_circuit_reason`: counterfeit concerns;
+  - `_don_card_language_from_print`: OCR lines, markers;
+  - `book_route`: notes.
+- **New prompt line (core and detail):** copy the printed set code and card number exactly, never correct them to a known set. The long reading's prompt is frozen by its own contract test and is unchanged.
+- **Failures:** a refused short request (HTTP 4xx other than a rate limit) falls back to the long reading and is not sent again by that process; an invalid short reply falls back once; a failed detail call leaves the short reading standing, and a print concern still forces review; rate limits, timeouts and outages are reported as before, with no second paid call.
+- **Decisions unchanged:** the same `RecognitionObservation` reaches the same `resolve_candidates`; a core-only scan of the test card stores the same decision, flags, candidates and scores as the long reading (test). No threshold, gate or CardSight rule changed.
+- **Setting:** `TCG_RECOGNITION_READING` = `core_first` (default) or `full` (today's single long request). The benchmark has a `core-first` profile to compare the two on the same photos. A non-default value is part of the scan's idempotency tag.
+- **Record:** `provider_evidence.vision_telemetry.settings.reading` (mode, reasons, the core call's time and tokens); timings `vision` and, when used, `vision_second`.
+- **Tests:** `tests/test_recognition_reading.py` (54): schema, token bound, each signal gets its data, every long-reading route, tie/no-candidate/one-second-call rules, both fallback kinds, rate limit/timeout/outage, the setting, whole scans through `_recognize_card`. Every existing recognition test passes unchanged.
+- **Not measured:** the real time and token count of a core reading, and how often real photos need the second call. Both need the AI provider and production photos; the record above collects them from the first scan.
+
+## 4 December 2026 — Scanner: an instant guess from the whole stored picture index, shown as "Looks like … · checking…" (package 24-D part 1; branch `claude/funny-ride-3al5ci`, not merged; migration `20261204200000_recognition_quick_index.sql` NOT applied)
+
+- **Problem (owner's phone test, 4 Dec):** nothing appears on the scan strip until the whole reading returns. The quick pre-check (`POST /api/v1/recognition/quick-match`) compared a photo with the newest 10,000 VERIFIED reference rows only, while the stored picture index (`tcg.recognition_provider_reference_fingerprints`) now covers most reference pictures.
+- **Change:** the quick match searches the whole stored index, every game and language it holds.
+  - **Why not a query per photo:** the comparison is a Hamming distance between 256-bit fingerprints; no ordinary index answers it, so a query per photo would read the whole table each time. Each API process instead keeps one compact copy (`recognition_quick_index.py`, numpy):
+    - built lazily by the first quick match after a start, in keyset pages of at most 2,000 rows through a new index on `(fingerprint_version, updated_at, id)`;
+    - refreshed on a version stamp (the newest `(updated_at, id)` seen): at most one page query a minute reads only rows after the stamp;
+    - memory-bounded by `TCG_RECOGNITION_QUICK_INDEX_MAX_ROWS` (ceiling 568 bytes a card; about 312 with the usual 8 fingerprints). Above the cap the answer says it searched part of the index;
+    - per process: several workers each hold their own copy; a worker still building answers "warming" and the scan carries on.
+  - **Per request, warm:** no fingerprint query; one primary-key lookup of at most 3 cards (the guess and two runners-up).
+  - **Migration (additive):** one index and two read-only functions (`recognition_quick_index_page`, `recognition_quick_index_cards`), `tcg_api` only. The planner is left only index paths; the PostgreSQL test shows zero sequential scans.
+  - **Not applied / old database:** the quick match falls back to the verified rows exactly as before, and does not ask again for five minutes.
+- **Rule for a guess:** similarity at least 0.94 and at least 0.10 ahead of every *other card* (today's thresholds, now also settings). Rows that are the same card (same game and collector number: another language, provider or parallel) do not count as each other's rival; the same picture under another number (a reprint) means no guess. A changed picture, an unreleased set and TCG Pocket rows are never shown.
+- **Scanner (`scanner-instant.js`, small edits in `scanner-flow.js`):** the strip shows "Looks like <card> · checking…" with the reference picture labelled "Checking" on a dashed tile that cannot be opened. Nothing is selected, priced or added from it. The full reading confirms it (it simply becomes the result) or replaces it ("Corrected after full check").
+- **Record:** each scan's `provider_evidence.instant_guess` says whether a guess was shown and whether the first candidate was the same card and the same printing. Our own reference data only.
+- **Decisions unchanged:** a scan with and without a guess stores the same decision, flags and candidates (test).
+- **Settings (defaults):** `TCG_RECOGNITION_QUICK_INDEX_ENABLED` (true), `TCG_RECOGNITION_QUICK_INDEX_MAX_ROWS` (100000), `TCG_RECOGNITION_QUICK_MATCH_MIN_SIMILARITY_BPS` (9400), `TCG_RECOGNITION_QUICK_MATCH_MIN_MARGIN_BPS` (1000). New dependency: `numpy`.
+- **Tests:** `tests/test_recognition_quick_index.py` (40: exact search against the scan's own measure, both thresholds at their boundary, same-card grouping, page bound, warm request reads nothing, one refresh a minute, row cap, shared build, slow build, missing function, stale and digital rows, the record, unchanged decision, the migration); `tests/recognition_quick_index_postgres.py` on PostgreSQL (new workflow `recognition-quick-index.yml`); `tests/ui/scanner-instant.cjs`.
+- **Not measured:** how often a real phone photo reaches 0.94 against a reference picture, and how far the same card's other-language picture sits from it. Both need production photos; `instant_guess` records them from the first day.
 ## 4 December 2026 — Scan auto-accept: rule revised from the replay evidence (stacked on #1270; no new migration; still OFF)
 
 - **Why:** as first built, the rule accepted 0 of 158 scans. Several blockers were structural rather than doubt about the photo:

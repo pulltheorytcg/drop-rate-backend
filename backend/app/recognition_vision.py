@@ -10,6 +10,7 @@ from typing import Any, Literal, Mapping
 
 import httpx
 from pydantic import BaseModel, Field, model_validator
+from . import recognition_vision_limits as vision_limits
 from .recognition_games import SYSTEM_BY_GAME, UNKNOWN_GAME, prompt_game_paragraph
 from .book_observation import BookObservation, BOOK_VISION_INSTRUCTIONS
 
@@ -126,11 +127,16 @@ class RecognitionVisionError(RuntimeError):
         *,
         status_code: int | None = None,
         retryable: bool = False,
+        code: str | None = None,
+        retry_after: float | None = None,
     ) -> None:
         super().__init__(detail)
         self.detail = detail
         self.status_code = status_code
         self.retryable = retryable
+        # Package 24-D: which limit a 429 was (recognition_vision_limits.py).
+        self.code = code
+        self.retry_after = retry_after
 
 
 # Generated from the registry: never a second hand-written list.
@@ -192,6 +198,8 @@ class RecognitionObservation(BaseModel):
     image_quality: Literal["GOOD", "FAIR", "POOR"]
     counterfeit_concerns: list[str] = Field(max_length=20)
     notes: list[str] = Field(max_length=20)
+    # Package 24-D: reported by the short reading only; None when not asked.
+    in_sleeve_or_toploader: bool | None = None
 
     @model_validator(mode="after")
     def normalize(self) -> "RecognitionObservation":
@@ -462,6 +470,14 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
 _book_schema = BookObservation.model_json_schema()
 OBSERVATION_SCHEMA["$defs"] = {**_book_schema.pop("$defs"), "BookObservation": _book_schema}
 
+
+# Package 24-D: one line in the short and the detail reading's instructions.
+# The long reading's text above is frozen by its contract test
+# (tests/test_recognition_vision_contract_existing_games.py) and is unchanged.
+EXACT_COPY_LINE = (
+    "Copy the printed set code and card number exactly as they are printed; "
+    "never correct them to a set or number you know."
+)
 
 VISION_INSTRUCTIONS = """
 You are the evidence-extraction stage of Drop Rate's collectible recognition system.
@@ -809,6 +825,26 @@ class OpenAIRecognitionVisionClient:
             ) from exc
 
     async def _post(self, body: dict[str, Any]) -> httpx.Response:
+        """One provider request through the process's limit gate: a true rate
+        limit is retried inside its budget, an exhausted quota is not."""
+        try:
+            return await vision_limits.GATE.send(lambda: self._send(body), timeout_seconds=self._timeout_seconds)
+        except vision_limits.VisionLimit as limit:
+            if limit.kind == vision_limits.QUOTA_EXHAUSTED:
+                raise RecognitionVisionError(
+                    "Recognition vision quota is exhausted",
+                    status_code=429,
+                    code=limit.kind,
+                ) from None
+            raise RecognitionVisionError(
+                "Recognition vision rate limit reached",
+                status_code=429,
+                retryable=True,
+                code=limit.kind,
+                retry_after=limit.retry_after,
+            ) from None
+
+    async def _send(self, body: dict[str, Any]) -> httpx.Response:
         client = self._http_client or _shared_http_client()
         return await client.post(
             f"{self._base_url}/responses",
