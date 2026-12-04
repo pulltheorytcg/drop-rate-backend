@@ -45,6 +45,7 @@ import time
 from typing import Annotated, Any, Mapping
 
 import numpy as np
+from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from PIL import Image
@@ -59,7 +60,7 @@ from .recognition_benchmark_api import PhotoUnavailable, read_kept_photo_bytes
 from .recognition_card_crop import aligned_fingerprints, alignment_base, alignment_grid, variants
 from .recognition_cardsight import provenance_ready
 from .recognition_games import SYSTEM_BY_GAME
-from .recognition_label_policy import training_label_sql
+from .recognition_label_policy import allowed_provenances, training_label_sql
 from .recognition_speed import QUICK_MATCH_MIN_MARGIN, QUICK_MATCH_MIN_SIMILARITY
 from .settings import get_settings
 
@@ -225,6 +226,9 @@ class FreePathRun(BaseModel):
     # Alignment search on the photos whose card is known (seller answer, or the AI's number at
     # >= KNOWN_AI_CONFIDENCE); other photos are skipped in this mode.
     align: bool = False
+    # Measure these owners' kept photos (tcg.benchmark_kept_photos): only the caller's own owners and
+    # those in TCG_BENCHMARK_PHOTO_OWNER_IDS are accepted. Unset: what row-level security shows.
+    owner_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=10)
 
 
 def measure_photo(index: Any, data: bytes, row: dict[str, Any]) -> dict[str, Any]:
@@ -281,11 +285,14 @@ async def free_path_run(payload: FreePathRun, request: Request,
     if _RUN_LOCK.locked():
         raise HTTPException(409, "A free-path benchmark is already running. Wait for it to finish.")
     async with _RUN_LOCK:
-        async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
-                                   readonly_snapshot=True) as connection:
-            await require_platform_admin(connection)
-            sql = photos_sql(await provenance_ready(connection))
-            rows = [dict(r) for r in await connection.fetch(sql, sorted(SELLER_CONFIRMATION_OUTCOMES))]
+        if payload.owner_ids:
+            rows = await named_owner_photos(request, user, payload.owner_ids)
+        else:
+            async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
+                                       readonly_snapshot=True) as connection:
+                await require_platform_admin(connection)
+                sql = photos_sql(await provenance_ready(connection))
+                rows = [dict(r) for r in await connection.fetch(sql, sorted(SELLER_CONFIRMATION_OUTCOMES))]
         index = await _index(request, user)
         chosen = rows[payload.offset:payload.offset + payload.limit]
         results: list[dict[str, Any]] = []
@@ -420,3 +427,40 @@ def summarise_alignment(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "elapsed_ms_p50": statistics.median([r["elapsed_ms"] for r in rows]) if rows else None,
         "alignments_per_photo": len(alignment_grid()),
     }
+
+
+# --- Named owners' kept photos (tcg.benchmark_kept_photos, migration 20261205110000) ---
+
+OWN_OWNERS_SQL = "select m.owner_id from tcg.owner_memberships m where m.user_id=$1 and m.active"
+NAMED_PHOTOS_SQL = "select * from tcg.benchmark_kept_photos($1::uuid[])"
+
+
+def allowed_owner_ids(own: set[str], settings: Any) -> set[str]:
+    """The caller's own owners plus the benchmark allow-list setting; never anyone else."""
+    return set(own) | {str(v) for v in (getattr(settings, "benchmark_photo_owner_ids", ()) or ())}
+
+
+def policy_label(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The function's row with the seller answer kept only where the label policy allows it."""
+    out = dict(row)
+    provenance = row.get("label_provenance")
+    allowed = (row.get("label_outcome") in SELLER_CONFIRMATION_OUTCOMES
+               and (provenance is None or provenance in allowed_provenances()))
+    if not allowed:
+        out["label_number"] = out["label_system"] = None
+    return out
+
+
+async def named_owner_photos(request: Request, user: AuthenticatedUser, owner_ids: list[UUID]) -> list[dict]:
+    """Kept photos of the named owners, after checking each is the caller's own or allow-listed."""
+    wanted = [str(value) for value in dict.fromkeys(owner_ids)]
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        await require_platform_admin(connection)
+        own = {str(r["owner_id"]) for r in await connection.fetch(OWN_OWNERS_SQL, user.user_id)}
+        refused = [owner for owner in wanted if owner not in allowed_owner_ids(own, get_settings())]
+        if refused:
+            raise HTTPException(403, "These owners are not yours and not in TCG_BENCHMARK_PHOTO_OWNER_IDS: "
+                                + ", ".join(refused))
+        async with connection.transaction():   # the function writes its audit event
+            rows = [dict(r) for r in await connection.fetch(NAMED_PHOTOS_SQL, [UUID(v) for v in wanted])]
+    return [policy_label(r) for r in rows]
