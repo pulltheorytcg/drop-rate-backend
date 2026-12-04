@@ -212,11 +212,16 @@ def _quota_words(body: dict[str, Any]) -> bool:
 
 def parse_identify(body: Any, *, min_confidence: str = "Medium") -> CardSightOutcome:
     """Best detection of an identify answer, or why there is none. Never raises."""
-    if not isinstance(body, dict) or body.get("success") is False:
+    if not isinstance(body, dict):
         return CardSightOutcome("FAILED", "INVALID_RESPONSE")
+    if body.get("success") is False:
+        # CardSight answered but declined (e.g. it could not read the photo).
+        return CardSightOutcome("FAILED", "PROVIDER_DECLINED")
     detections = body.get("detections")
     if not isinstance(detections, list):
         return CardSightOutcome("FAILED", "INVALID_RESPONSE")
+    if not detections:
+        return CardSightOutcome("NO_CARD", "NO_DETECTIONS")
     best: tuple[int, int, dict[str, Any]] | None = None
     for index, detection in enumerate(detections):
         if not isinstance(detection, dict):
@@ -611,6 +616,9 @@ class CardSightClient:
                     await self._set_exhausted(False, config)
                 outcome = parse_identify(body, min_confidence=config.min_confidence)
                 outcome.attempts = attempts
+                if outcome.status != "OK":
+                    # Our own classification only (fixed words); never what CardSight said.
+                    log.warning("CARDSIGHT_IDENTIFY_RESULT status=%s reason=%s", outcome.status, outcome.reason)
                 return outcome
             except asyncio.CancelledError:
                 self.breaker._probing = False

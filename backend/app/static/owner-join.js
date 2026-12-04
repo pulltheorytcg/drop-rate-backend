@@ -364,6 +364,9 @@ async function finishAuthenticatedOnboarding(session, displayName = null) {
   }
   await completeSellerRegistration(session, resolvedName);
   setAccountStep("ready");
+  // Plan 24-H part 3: the storage tick made on this page becomes this user's
+  // answer; the hub sends it to the server and acts on a yes only once recorded.
+  window.DropRateDeviceStore?.adoptSignUpTick(user.id);
   window.location.replace("/owner?welcome=1");
 }
 
@@ -675,5 +678,15 @@ byId("owner-existing-login-form").addEventListener("submit", async (event) => {
     setBusy(form, false);
   }
 });
+
+/* Plan 24-H part 3: the optional "keep my collection on this device" tick.
+   Off unless ticked; the three forms show the same box, so they move together,
+   and the answer is remembered when a form is sent (the email link may reopen
+   this page before the account exists). */
+const deviceStorageBoxes = [...document.querySelectorAll("[data-device-storage-choice]")];
+for (const box of deviceStorageBoxes) {
+  box.addEventListener("change", () => { for (const other of deviceStorageBoxes) other.checked = box.checked; });
+  box.form?.addEventListener("submit", () => window.DropRateDeviceStore?.rememberSignUpTick(box.checked), true);
+}
 
 initialise();
