@@ -589,9 +589,8 @@ window.DropRateInventory = (() => {
 
   function installListingFlow(item, sale, {saleCondition,priceInput,priceLabel,priceBasisNote,save,actions}) {
     const liveOnShopify=item.shopify_state==="PUBLISHED";
-    const oneTapCard=item.product_type==="CARD" && Boolean(window.DropRateQuickSell);
     const reviewRequest=!liveOnShopify && !(item.status==="APPROVED" && item.sale_intent==="FOR_SALE")
-      && !item.seller_approval_available && !oneTapCard;
+      && !item.seller_approval_available;
     const summary=sale.querySelector("summary"), existing=[...sale.children].filter(child=>child!==summary);
     const flow=el("div","owner-listing-flow"),nav=el("nav","owner-listing-steps");nav.setAttribute("aria-label","Listing preparation steps");
     const stages=[["condition","Item"],["preparation","Preparation"],["price","Price"],["review","Review"]];
@@ -667,7 +666,8 @@ window.DropRateInventory = (() => {
       ? "Keep this window open until your photos and preparation details are saved. Your price and current step stay in this browser session."
       : liveOnShopify ? "This copy is on sale now. Change the price on the Price step, or use Stop selling on the Review step."
       : reviewRequest ? "Your progress stays in this browser session. Save your details or submit for review when you’re ready."
-      : "Your progress stays in this browser session. Nothing is listed until you press Sell this card on the Review step.");
+      : item.seller_approval_available ? "Your progress stays in this browser session. Nothing is listed until you press List on Shopify on the Review step."
+      : "Your progress stays in this browser session.");
     function showStep(key,{focus=true,persist=true}={}){
       listingStep=stages.some(([name])=>name===key)?key:"condition";updateReview();
       for(const [name,panel]of Object.entries(panels)){panel.hidden=name!==listingStep;buttons.get(name).toggleAttribute("data-active",name===listingStep);if(name===listingStep)buttons.get(name).setAttribute("aria-current","step");else buttons.get(name).removeAttribute("aria-current");}
@@ -818,21 +818,19 @@ window.DropRateInventory = (() => {
     }
     sale.append(priceBasisNote);
     if (item.product_type === "COMIC") sale.append(renderComicPreparation(item));
-    // Plan 18 WP-A + F2: a card goes on sale in one step for sellers and
-    // founders alike, with no review request. Other item types keep the old flow.
-    const quickSell = window.DropRateQuickSell;
-    const founderSelling = Boolean(quickSell) && quickSell.isFounder() === true;
-    const sellerCard = item.product_type === "CARD" && Boolean(quickSell);
+    // 24-G: cards sell only through the Sell sheet (cardSellSection below).
+    // The listing steps here are for comics, figures and sealed.
+    const sellerCard = item.product_type === "CARD";
     let saleCondition;
-    if (["CARD", "COMIC", "FIGURE"].includes(item.product_type) && !item.grading_company && ["DRAFT", "INSPECTION"].includes(item.status)) {
+    if (["COMIC", "FIGURE"].includes(item.product_type) && !item.grading_company && ["DRAFT", "INSPECTION"].includes(item.status)) {
       const label = el("label", "", "Condition when selling"); saleCondition = el("select");
       saleCondition.setAttribute("aria-label", "Condition when selling");
-      const conditions = item.product_type === "FIGURE" ? ["","New","Like New","Very Good","Good","Fair","Damaged"] : item.product_type === "COMIC" ? ["", "Mint", "Near Mint", "Very Fine", "Fine", "Very Good", "Good", "Fair", "Poor"] : ["", "Near Mint", "Lightly Played", "Moderately Played", "Heavily Played", "Damaged"];
+      const conditions = item.product_type === "FIGURE" ? ["","New","Like New","Very Good","Good","Fair","Damaged"] : ["", "Mint", "Near Mint", "Very Fine", "Fine", "Very Good", "Good", "Fair", "Poor"];
       for (const value of conditions) {
         const option = el("option", "", value || "Choose condition"); option.value = value; saleCondition.append(option);
       }
       const saved=listingDraft(item);
-      saleCondition.value = saved?.condition || item.condition || (sellerCard && !founderSelling ? "Near Mint" : ""); label.append(saleCondition); sale.append(label);
+      saleCondition.value = saved?.condition || item.condition || ""; label.append(saleCondition); sale.append(label);
     }
     const priceLabel = el("label", "", "Your selling price (£)"), priceInput = el("input");
     priceInput.type = "number"; priceInput.min = "1"; priceInput.step = "0.01"; priceInput.inputMode = "decimal";
@@ -891,7 +889,6 @@ window.DropRateInventory = (() => {
     if(!publishedOnShopify && !approvedForSale){
       const approve=button(
         item.seller_approval_available?"List on Shopify":
-        sellerCard?"Sell this card":
         item.status==="INSPECTION"?"Update listing request":"Request listing review",
         ()=>priceAction("approval-request","POST"),"primary"
       );
@@ -905,7 +902,6 @@ window.DropRateInventory = (() => {
       if(!approvedForSale) {
         sale.append(el("p","owner-item-note",item.seller_approval_available
           ?"List on Shopify confirms that you hold this exact sealed product and want it offered for sale. Your stock stays with you and uses approved catalogue artwork."
-          :sellerCard?"Sell this card puts it on sale straight away at your price, shown with the stock picture of the card. You keep the card and post it when it sells."
           :"Your item is already saved in your collection. This request sends the selected copy for Drop Rate selling review; approval can then trigger Shopify publication."));
       }
       if(!item.shopify_sync_enabled) sale.append(el("p","owner-item-note","Shopify publishing is currently unavailable."));
@@ -1094,9 +1090,9 @@ window.DropRateInventory = (() => {
     content.insertBefore(stock, facts);
     stock.classList.add("owner-item-stock");
     // 24-G: a card sells through one sheet (price, where it lists, List it,
-    // Change price, Stop selling). Comics, figures and sealed keep the
-    // listing steps below; "Prepare for eBay" still opens them for cards.
-    if (sellerCard && !ebayPrepIntent) sale.replaceWith(cardSellSection(item, sale));
+    // Change price, Stop selling); "Prepare for eBay" shows its checklist in
+    // the same Selling section. Comics, figures and sealed keep the steps.
+    if (sellerCard) sale.replaceWith(cardSellSection(item, sale));
     else installListingFlow(item,sale,{saleCondition,priceInput,priceLabel,priceBasisNote,save,actions});
   }
 
@@ -1106,7 +1102,7 @@ window.DropRateInventory = (() => {
     section.append(el("h3", "", "Selling"), el("p", "owner-item-note owner-item-sell-status", forSale
       ? (item.store_price_minor == null ? "On sale." : `On sale at £${(item.store_price_minor / 100).toFixed(2)}.`)
       : "In your collection, not on sale."));
-    if (forSale || active(item)) {
+    if ((forSale || active(item)) && window.DropRateQuickSell?.openSheet) {
       section.append(button(forSale ? "Change price or stop selling" : "Sell", () => window.DropRateQuickSell.openSheet(item, {
         onChange: () => { if (selected?.id === item.id && dialog?.open) open(selected); },
       }), "primary owner-item-sell-open"));

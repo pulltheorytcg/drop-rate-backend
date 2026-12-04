@@ -494,43 +494,21 @@ async def selling_price(inventory_id: UUID, payload: SellingPrice, request: Requ
 async def approval_request(inventory_id: UUID, payload: ListingRequest, request: Request,
                            user: Annotated[AuthenticatedUser, Depends(require_user)],
                            access: Annotated[dict, Depends(require_owner_portal_request)]):
-    # Plan 18 WP-A: a seller's card is sold through the one-tap rules, however
-    # it was started. The old path set INSPECTION with no marker, which no
-    # founder screen listed, so the "request" went nowhere (owner's 29 Nov
-    # test). The third test showed the same dead end for a founder's own card
-    # (finding F2), so founders' cards use the one-tap rules too. Non-card
-    # items keep the listing-preparation path.
-    if True:  # all owner types
-        async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
-            row = await connection.fetchrow(
-                "select * from tcg.inventory_items where id=$1 and owner_id=$2", inventory_id, access["owner_id"])
-            kind = None if row is None else await connection.fetchval(
-                "select product_type from tcg.catalogue_products where id=$1", row["catalogue_id"])
-        if kind == "CARD":
-            from .quick_sell import SellRequest, sell  # quick_sell imports this module
-
-            try:
-                answer = await sell(inventory_id, SellRequest(version=payload.version,
-                                    store_price_minor=payload.store_price_minor,
-                                    condition=getattr(payload, "condition", None)),
-                                    request, user, access)
-            except HTTPException as exc:
-                detail = exc.detail
-                if isinstance(detail, dict) and detail.get("reasons"):
-                    raise HTTPException(exc.status_code, " ".join(str(r) for r in detail["reasons"])) from exc
-                raise
-            return {**answer, "message": SELL_MESSAGES.get(answer.get("state"), "Saved.")
-                    + ("" if answer.get("state") == "LIVE" or not answer.get("reasons")
-                       else " " + " ".join(str(r) for r in answer["reasons"]))}
+    # 24-G (4 Dec 2026): cards sell only through the Sell sheet
+    # (quick_sell.sell). The old listing form's card path is gone; a page
+    # still running the old script is told to refresh. Comics, figures and
+    # sealed keep the listing-preparation path below.
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        row = await connection.fetchrow(
+            "select * from tcg.inventory_items where id=$1 and owner_id=$2", inventory_id, access["owner_id"])
+        kind = None if row is None else await connection.fetchval(
+            "select product_type from tcg.catalogue_products where id=$1", row["catalogue_id"])
+    if kind == "CARD":
+        raise HTTPException(410, CARD_LISTING_FORM_GONE)
     return await save_selling_price(inventory_id, payload, request, user, access, approval_request=True)
 
 
-SELL_MESSAGES = {
-    "LIVE": "On sale now.",
-    "QUEUED": "Approved for sale.",
-    "CHECKING": "Drop Rate needs to look at this one first.",
-    "SEND_TO_DROP_RATE": "Send this card to Drop Rate.",
-}
+CARD_LISTING_FORM_GONE = "Please refresh the page. Cards are now sold with the Sell button."
 
 
 @router.post("/{inventory_id}/copies", status_code=201)

@@ -112,7 +112,8 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
  }
  // The selected market value is the only valuation; retail multipliers cannot prefill the selling form.
  for(const saved of [null,2000]){
-  const current={...item,product_type:'CARD',condition:'Near Mint',market_value_minor:1200,store_price_minor:saved,recommended_retail_minor:9900,
+  // 24-G: cards have no selling form (one Sell sheet); a figure still uses it.
+  const current={...item,product_type:'FIGURE',condition:'Like New',market_value_minor:1200,store_price_minor:saved,recommended_retail_minor:9900,
    reference_value:{status:'REFERENCE_ESTIMATE',market_value_minor:1200,recommended_retail_minor:9900,label:'Cardmarket guide',reason:'Cardmarket market evidence',basis:'English · Near Mint'}};
   const f=fixture(current);await f.open();
   const values=f.w.document.querySelector('.owner-item-values');

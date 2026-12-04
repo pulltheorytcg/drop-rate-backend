@@ -78,7 +78,7 @@ def test_founder_queue_lists_every_waiting_seller_item_not_only_one_tap_ones():
     assert "? 'quick_sell'" not in sc.QUEUE_SQL
 
 
-# --- the old listing form hands a seller's card to the one-tap rules ----------
+# --- 24-G: the old listing form no longer sells cards; a stale page is told to refresh ---
 
 def _old_form(monkeypatch, product_type, exists=True):
     item_id, catalogue = uuid4(), uuid4()
@@ -105,47 +105,17 @@ def _old_form(monkeypatch, product_type, exists=True):
 
 
 @pytest.mark.asyncio
-async def test_old_form_sells_a_sellers_card_through_the_one_tap_rules(monkeypatch):
+@pytest.mark.parametrize("access", [SELLER, FOUNDER])
+async def test_old_form_refuses_cards_with_a_plain_refresh_message(monkeypatch, access):
     item_id, request, user, old = _old_form(monkeypatch, "CARD")
-    sell = AsyncMock(return_value={"state": "LIVE", "item": {"status": "APPROVED"}})
+    sell = AsyncMock()
     monkeypatch.setattr(qs, "sell", sell)
     payload = api.ListingRequest(version=4, store_price_minor=200, condition="Near Mint")
-    result = await api.approval_request(item_id, payload, request, user, SELLER)
-    assert result == {"state": "LIVE", "item": {"status": "APPROVED"}, "message": "On sale now."}
-    sent = sell.await_args.args[1]
-    assert (sent.version, sent.store_price_minor, sent.condition, sent.who_posts) == (4, 200, "Near Mint", "SELF")
-    assert sell.await_args.args[4] is SELLER and not old.called
-
-
-@pytest.mark.asyncio
-async def test_old_form_sells_a_founders_own_card_the_same_way(monkeypatch):
-    # Third test, finding F2: "Request listing review" parked the founder's
-    # own card in INSPECTION where nobody could approve it.
-    item_id, request, user, old = _old_form(monkeypatch, "CARD")
-    sell = AsyncMock(return_value={"state": "LIVE", "item": {"status": "APPROVED"}})
-    monkeypatch.setattr(qs, "sell", sell)
-    payload = api.ListingRequest(version=4, store_price_minor=2000, condition="Near Mint")
-    result = await api.approval_request(item_id, payload, request, user, FOUNDER)
-    assert result["message"] == "On sale now." and sell.await_args.args[4] is FOUNDER and not old.called
-
-
-@pytest.mark.asyncio
-async def test_old_form_tells_the_seller_plainly_when_listing_is_queued(monkeypatch):
-    item_id, request, user, _ = _old_form(monkeypatch, "CARD")
-    monkeypatch.setattr(qs, "sell", AsyncMock(return_value={
-        "state": "QUEUED", "item": {}, "reasons": ["Add a photo of the front."]}))
-    result = await api.approval_request(item_id, api.SellingPrice(version=4, store_price_minor=200), request, user, SELLER)
-    assert result["message"] == "Approved for sale. Add a photo of the front."
-
-
-@pytest.mark.asyncio
-async def test_old_form_turns_one_tap_blockers_into_a_plain_message(monkeypatch):
-    item_id, request, user, _ = _old_form(monkeypatch, "CARD")
-    monkeypatch.setattr(qs, "sell", AsyncMock(side_effect=HTTPException(
-        422, {"state": "BLOCKED", "reasons": ["Only Near Mint raw cards can be sold here."]})))
     with pytest.raises(HTTPException) as error:
-        await api.approval_request(item_id, api.SellingPrice(version=4, store_price_minor=200), request, user, SELLER)
-    assert error.value.status_code == 422 and error.value.detail == "Only Near Mint raw cards can be sold here."
+        await api.approval_request(item_id, payload, request, user, access)
+    assert error.value.status_code == 410
+    assert error.value.detail == "Please refresh the page. Cards are now sold with the Sell button."
+    assert not sell.called and not old.called, "nothing is saved or listed"
 
 
 @pytest.mark.asyncio
