@@ -268,13 +268,22 @@ window.DropRateScanner = (() => {
   // recorded against: a card scan's own run, or the row the server made for a
   // slab reading. A slab's suggestions come from its label, so its choice is
   // always sent as a search choice; the server works out whether it was offered.
-  const pickRunId = item => usableRun(item) ? item.run.id : item.slabRunId || null;
+  /* Video review 4 Dec: a scan whose recognition failed (for example the AI
+     service limit) was a dead end: search was refused and Add greyed out. A
+     card the seller finds by search can always be added to a failed scan; the
+     answer is a search correction marked RECOGNITION_INCOMPLETE, so it never
+     counts as a recognition success. The photo is kept. */
+  const failedRun = item => Boolean(item.run?.id) && (item.run.decision || item.run.status) === "FAILED";
+  const correctable = item => usableRun(item) || failedRun(item);
+  const searchPickOnFailed = (item, searchSelected) => failedRun(item) && Boolean(searchSelected);
+  const pickRunId = item => correctable(item) ? item.run.id : item.slabRunId || null;
   const pickBody = (item, candidate, searchSelected, fromSearch) => {
     const body = {
       outcome: searchSelected || !usableRun(item) || !candidate.id ? "CORRECTED_BY_SEARCH"
         : candidate.catalogue_id === item.run.top_catalogue_id ? "CONFIRMED_TOP" : "CORRECTED_TO_CANDIDATE",
       selected_catalogue_id: candidate.catalogue_id,
-      notes: fromSearch ? "chosen from search" : "chosen from scan suggestions"};
+      notes: failedRun(item) ? "RECOGNITION_INCOMPLETE · chosen from search"
+        : fromSearch ? "chosen from search" : "chosen from scan suggestions"};
     // Part C: our own answer accepted without a tap. The server checks the
     // rule again and records it as ours, never as the seller's label.
     if (autoAccepted(item, candidate) && (body.outcome === "CONFIRMED_TOP" || body.outcome === "CORRECTED_BY_SEARCH"))
@@ -2048,7 +2057,7 @@ window.DropRateScanner = (() => {
         if (!top && data.candidates?.length) item.error = item.mode === "SEALED"
           ? "We don't have this sealed product in the catalogue yet. If it is not sealed, choose the correct scan type and scan it again."
           : NO_SUGGESTION_MESSAGE;
-        if (!usableRun(item)) item.error = "Recognition could not complete. Retry this photo before choosing a match.";
+        if (!usableRun(item)) item.error = "Recognition could not complete. Retry this photo, or search for the card.";
         if (item.mode === "GRADED" && detectedObject === "GRADED_CARD") item.error =
           "Graded slab detected. Confirm the label, certificate and exact printing before adding. An ungraded card price is not a slab valuation.";
         this.status(item.selected ? "Match found · tap its thumbnail to check details" : "Check the match · tap its thumbnail");
@@ -2096,10 +2105,11 @@ window.DropRateScanner = (() => {
     quickLook(photo, item, controller, epoch) {
       this.request("/api/v1/recognition/quick-match", {method: "POST", signal: controller.signal,
         body: JSON.stringify({image_data_url: photo})}).then(data => {
-        const quick = data?.quick_match;
-        if (!quick?.catalogue_id || !this.active(epoch) || !this.items.includes(item) || item.status !== "processing") return;
+        const quick = data?.quick_match, instant = window.DropRateScanInstant;
+        if (!(instant ? instant.usable(quick) : quick?.catalogue_id) || !this.active(epoch) || !this.items.includes(item) || item.status !== "processing") return;
         item.quick = quick;
-        item.guess = "Quick guess: " + quickName(quick) + " · checking…";
+        // Package 24-D: provisional wording and picture live in scanner-instant.js.
+        item.guess = instant ? instant.label(quick) : "Quick guess: " + quickName(quick) + " · checking…";
         this.render();
       }).catch(() => { /* The full reading carries on without it. */ });
     }
@@ -2107,7 +2117,8 @@ window.DropRateScanner = (() => {
     settleQuickMatch(item, top) {
       const quick = item.quick;
       if (!quick) return;
-      if (top?.catalogue_id && top.catalogue_id === quick.catalogue_id) {
+      const instant = window.DropRateScanInstant;
+      if (instant ? instant.same(quick, top) : (top?.catalogue_id && top.catalogue_id === quick.catalogue_id)) {
         item.quickOutcome = "confirmed";
         return;
       }
@@ -2286,6 +2297,8 @@ window.DropRateScanner = (() => {
       const captureLabel = node("span", "dr-scan-capture-label", "Scan photo");
       captureLabel.hidden = !captured;
       wrap.append(node("span", "dr-scan-image-placeholder", captured ? "Photo cleared" : "Loading reference image…"), image, captureLabel);
+      if (!captured && item.status === "processing" && item.quick && window.DropRateScanInstant?.showPicture(
+        image, captureLabel, item.quick, () => this.active() ? scanPreview(item) : null)) return wrap;
       if (captured || item.status === "processing") {
         const photo = this.active() ? scanPreview(item) : null;
         if (photo) {
@@ -2368,7 +2381,7 @@ window.DropRateScanner = (() => {
     ready(item) { return !book(item) && Boolean(item.requests
       || (graded(item) && !item.selected && unlistedReady(item.unlisted) && gradeValid(item) && item.status === "matched")
       || (item.selected?.catalogue_id && item.status === "matched" && !pickBlocks(item)
-      && (graded(item) ? gradeValid(item) && item.quantity === 1 : usableRun(item) && (!item.condition || conditions.includes(item.condition))))); }
+      && (graded(item) ? gradeValid(item) && item.quantity === 1 : (usableRun(item) || searchPickOnFailed(item, item.searchSelected)) && (!item.condition || conditions.includes(item.condition))))); }
 
     scanPhoto(item) {
       if (this.options.role !== "seller" || !window.DropRateScanPhotos || !item.photo) return item.photoDraft || null;
@@ -2421,7 +2434,8 @@ window.DropRateScanner = (() => {
       if (this.waiting) this.renderWaiting();
       for (const item of [...this.items].reverse()) {
         const autoAdded = Boolean(item.autoAccept) && item.status === "added";
-        const tile = button("", () => autoAdded ? this.undoAuto(item, {reopen: true}) : this.openDetails(item), "dr-scan-tile " + item.status);
+        const tile = button("", () => autoAdded ? this.undoAuto(item, {reopen: true}) : this.openDetails(item), "dr-scan-tile " + item.status
+          + (item.status === "processing" && item.quick ? " provisional" : ""));
         tile.disabled = autoAdded ? this.saving || this.editBusy : !this.editable(item);
         tile.setAttribute("aria-label", (item.status === "queued" ? "Photo queued" : item.status === "processing" ? "Recognising item" : "Review " + name(item)));
         tile.append(this.thumb(item));
@@ -2964,7 +2978,7 @@ window.DropRateScanner = (() => {
       const allowedSealed = !isSealed || (edit.item.run?.decision === "EXACT_CANDIDATE"
         && edit.selected?.catalogue_id === edit.item.run?.top_catalogue_id);
       const needsFinish = storageNeedsFinish(edit);
-      const valid = usableRun(edit.item) && edit.selected && allowedSealed && !needsFinish
+      const valid = (usableRun(edit.item) || searchPickOnFailed(edit.item, edit.searchSelected)) && edit.selected && allowedSealed && !needsFinish
         && Number.isInteger(edit.quantity) && edit.quantity >= 1 && edit.quantity <= 50;
       const missingCondition = !isSealed && !conditions.includes(edit.condition);
       const save = this.details.querySelector("[data-details-save]");
@@ -2973,8 +2987,8 @@ window.DropRateScanner = (() => {
       const waitingForPick = pickBlocks(edit.item) && edit.item.pick.state === "failed";
       save.disabled = this.editBusy || !valid || waitingForPick;
       save.textContent = "Add to collection";
-      this.details.querySelector(".dr-scan-detail-message").textContent = !usableRun(edit.item)
-        ? "Retry this photo before confirming a match." : !allowedSealed ? "This sealed product needs identity review."
+      this.details.querySelector(".dr-scan-detail-message").textContent = !usableRun(edit.item) && !searchPickOnFailed(edit.item, edit.searchSelected)
+        ? "Recognition could not complete. Retry this photo, or search for the card." : !allowedSealed ? "This sealed product needs identity review."
         : waitingForPick ? "Your choice is not saved yet. Retry it before adding."
         : !edit.selected ? "Choose a match or search for the correct card."
         : needsFinish ? "Choose the finish of your card. A photo cannot show it, so it is never guessed."
@@ -3147,9 +3161,9 @@ window.DropRateScanner = (() => {
 
     async search(query, revision, more = false) {
       const edit = this.edit, state = edit?.searchState;
-      if (!edit || !state || (!graded(edit) && !usableRun(edit.item))) {
+      if (!edit || !state || (!graded(edit) && !correctable(edit.item))) {
         const message = this.details.querySelector(".dr-scan-search-message");
-        if (message) message.textContent = "Retry the scan first so the correction has completed recognition evidence.";
+        if (message) message.textContent = "This photo did not reach Drop Rate. Retry it, then search.";
         return;
       }
       this.searchController?.abort();

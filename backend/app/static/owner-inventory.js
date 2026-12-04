@@ -416,7 +416,7 @@ window.DropRateInventory = (() => {
       }, {preserveScroll:true});
     }, "owner-primary-action");
     save.disabled = !active(item);
-    section.append(save, el("p", "owner-item-note", "Parcel measurements are for review, not an approved shipping rate. Drop Rate will confirm the COMIC_BOOK or MANGA_BOOK shipping profile."));
+    section.append(save, el("p", "owner-item-note", "Parcel measurements are for review, not an approved shipping rate. Drop Rate sets the postage for comics and manga."));
 
     const photos = el("div", "owner-comic-photo-section");
     photos.append(el("h4", "", "Photographs of your exact copy"),
@@ -895,6 +895,10 @@ window.DropRateInventory = (() => {
       approve.disabled=!active(item);
       actions.append(approve);
     }
+    // Drop Rate's packaging standard for this kind of item (postage_profiles.py).
+    if (item.postage) sale.append(el("p", "owner-item-note", item.postage.ready
+      ? `How to post it when it sells: ${item.postage.packaging} It goes by ${item.postage.service} (${item.postage.format}).`
+      : "Drop Rate hasn't set up postage for this kind of item on Shopify yet, so it can't go on sale yet. You can still save your price."));
     sale.append(actions);
     if(publishedOnShopify){
       sale.append(el("p","owner-item-note","This copy is already published on Shopify. You can still update your selling price."));

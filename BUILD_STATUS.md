@@ -7,6 +7,35 @@
   - A suggestion with only an out-of-date catalogue price (eBay sold, or Cardmarket, older than 7 days) says so by source and date. It is never shown as a value.
 - **On the 4 Dec scans:** 3 of the 13 unpriced catalogue suggestions now name "the last eBay sold price … 1 Nov 2026", matching Home.
 - **Tests:** `tests/ui/scan-result-add.cjs` (footer); `tests/test_scan_value_shown_20261204.py`.
+## 4 December 2026 — Shopify shipping weights: the September listings had none; bootstrap fixed, founder dry run and confirmed backfill (branch `fix/shopify-shipping-weight`; no migration)
+
+- **Why:** Whatnot's Shopify channel refuses products without a weight.
+- **Cause, read on the live store:**
+  - Every listing created 24–30 Sep has weight 0 lb. These came from the catalogue bootstrap (`shopify_catalogue_bootstrap`), whose `productSet` sent no measurement, and from the shared (pooled) listings later built on those products, whose pooling step deliberately leaves measurements alone.
+  - Listings from the publisher since then carry the seller's profile weight. All 39 from 29–30 Nov are 40 g, and the 10 Oct sealed listing is 15 g.
+  - The publisher's own weight write (`productVariantsBulkUpdate` with `inventoryItem.measurement.weight`) matches Shopify's documented input and works. Its read-back blocker only runs on that path.
+- **Fix:**
+  - The bootstrap sends `requiresShipping` and the weight from the seller's own active shipping profile.
+  - An item without a profile is skipped (`NO_SHIPPING_PROFILE`), never listed weightless.
+- **Founder routes:**
+  - `GET /api/v1/founder/shopify/shipping-weights/report` is a dry run: live linked variants counted by profile key and reason (`OK`, `ZERO_OR_MISSING`, `DIFFERS_FROM_PROFILE`, `NO_ACTIVE_SHIPPING_PROFILE`, `MEMBERS_DISAGREE_ON_WEIGHT`, …). It writes nothing.
+  - `POST .../apply` with `{"confirm":"SET_SHIPPING_WEIGHTS","limit":25,"after":null}` changes only the inventory item's weight and unit (`inventoryItemUpdate` measurement). It runs at most 50 per call, paced, within a 45-second budget, re-reading each item first and reading it back after. It resumes from `next_after` and logs every change.
+  - The weight comes only from the seller's own active shipping profile (the publisher's source). There is no second table, and nothing in `postage_profiles.py`.
+- **Tests:** `tests/test_shopify_weight_backfill.py`.
+## 4 December 2026 — A failed scan is no longer a dead end: a card found by search can be added (video review 4 Dec, item A; branch `fix/scan-failed-search-add`; no migration)
+
+- **Cause:** when recognition failed (26 scans in the 4 Dec test, the AI service limit), the sheet said "Search for it". Two checks then blocked the seller:
+  - the scanner refused to search because the run was not a completed recognition ("Retry the scan first so the correction has completed recognition evidence."), so Add stayed greyed out;
+  - the seller intake also refused FAILED runs.
+
+  The feedback route already accepted a search correction on a FAILED run.
+- **Fix:**
+  - On a failed scan, search works, and a card found by search can be added; the photo is kept.
+  - The answer is a search correction whose note starts `RECOGNITION_INCOMPLETE`.
+  - The intake accepts a FAILED run only with that search correction.
+  - Picture learning is skipped (`RECOGNITION_INCOMPLETE`), and a FAILED scan is never frozen into the fixed test set, so it never counts as a recognition success.
+  - A photo that never reached the server still says to retry it.
+- **Tests:** `tests/ui/scan-failed-search-add.cjs` (runs in CI); `tests/test_scan_failed_search_add_20261204.py`.
 
 ## 4 December 2026 — Scan auto-accept: rule revised from the replay evidence (stacked on #1270; no new migration; still OFF)
 
@@ -72,6 +101,16 @@
   Slabs (certificate and grade against the label), sealed items (identity review), books and failed readings keep their existing flow.
 - **Tests:** `tests/ui/scan-no-forced-details.cjs` (6 scenarios); `tests/ui/scanner-flow.cjs` now expects the folded details.
 
+## 4 December 2026 — New listings reach Whatnot's Shopify sales channel; founder dry run and confirmed catch-up (branch `feat/whatnot-shopify-publication`; no migration)
+
+- **Why:** the owner connected Whatnot's Shopify app. Its publication holds only the 463 of 548 products that existed at install (`autoPublish` false), and the publisher published new listings to the shop only.
+- **Setting:** `TCG_SHOPIFY_WHATNOT_PUBLICATION_ID`, unset by default (no change).
+- **When set:**
+  - after the shop publication, each new, relisted or joined listing is also put on the Whatnot publication (idempotent, read back);
+  - a failure never fails or undoes the listing: it is recorded with our reason code and a founder Action Required item (`WHATNOT_PUBLICATION_FAILED`);
+  - stop selling and sold already take a product off every channel through its Draft or Archived status.
+- **Founder routes** (`/api/v1/founder/shopify/whatnot-channel/report` and `/apply`): a dry run of the live products missing from Whatnot, and a confirmed, named batch of at most 50. No product, price or stock changes.
+- **Tests:** `tests/test_shopify_whatnot_channel.py`.
 ## 4 December 2026 — A recognised card shows its value with source and date, or one plain sentence saying why there is none (owner phone test 4 Dec, part A; branch `fix/scan-value-shown`, not merged; no migration)
 
 - **Evidence: owner test 4 Dec, 11:33–11:50 UTC, 49 answered One Piece scans.**
@@ -101,6 +140,35 @@
   - The result sheet shows the value with source and date for 28 of 49, and a specific reason for the other 21.
 - **Not changed:** which printing is suggested, what is saved, totals, and any price source or window.
 - **Tests:** `tests/test_scan_value_shown_20261204.py`; `tests/ui/scan-result-add.cjs` (two new scenarios).
+## 4 December 2026 — Postage for sports cards, comics, manga and Funko Pops: packaging standards, switched off until a founder confirms each kind (owner decision of 4 Dec; branch, not merged; no migration)
+
+- **Owner decision (4 Dec 2026):** sports cards use exactly the trading-card packaging; comics and figures (Funko Pops first) need a postage option so people can list them.
+- **Sports cards:** already product type `CARD`, so they resolve to `RAW_CARD` / `GRADED_CARD` through the same function as trading cards. No new branch; tests now pin it.
+- **One list of standards:** new `backend/app/postage_profiles.py`. The two card standards moved there unchanged (`quick_sell.DEFAULT_SHIPPING_PROFILES` is the same object). New: `COMIC_BOOK` (rigid mailer, Large Letter), `GRADED_COMIC` (boxed slab, Small Parcel), `MANGA_BOOK` (book wrap, Small Parcel), `FUNKO_POP_BOX` (8 x 6 x 6 inch box, Small Parcel), all Royal Mail Tracked 48, each with plain packing words shown on the item page.
+- **Keys:** a slabbed comic or manga now resolves to `GRADED_COMIC` (was `COMIC_BOOK` / `MANGA_BOOK`); a figure recorded as a standard Funko Pop resolves to `FUNKO_POP_BOX`; any other figure stays `UNSUPPORTED_FIGURE`.
+- **Switch:** `TCG_POSTAGE_SHOPIFY_READY_KEYS` (comma list, empty by default). A kind not named is refused at listing: "Drop Rate hasn't set up postage for comics on Shopify yet…". A kind named gets the standard copied to the seller's own profile once, in the listing or approval transaction; an existing row is never changed.
+- **Research:** [docs/POSTAGE_PROFILES_20261204.md](docs/POSTAGE_PROFILES_20261204.md). **Every price and size in it is UNVERIFIED:** Royal Mail's site refuses automated readers and no other source page could be opened on 4 Dec; figures are from search results. The lead must check the two Royal Mail guides and weigh one packed parcel per kind before naming it in the switch.
+- **Not built:** Shopify cannot publish figures yet (no category, collection or product type for them); eBay lists cards only; several items in one parcel; labels for boxes. Listed in the document.
+- **Tests:** `tests/test_listing_shipping.py` (card values pinned, card row written as before, sports equals cards for raw / toploader / slab, each kind's key, standards fit their Royal Mail format, the switch), `tests/test_owner_inventory_controls.py` (each kind refused until confirmed, reaches listing review once confirmed, retry copies once, switched-off profile, rollback, non-standard Funko), `tests/test_seller_checks.py` (founder queue).
+## 4 December 2026 — Scanner: an instant guess from the whole stored picture index, shown as "Looks like … · checking…" (package 24-D part 1; branch `claude/funny-ride-3al5ci`, not merged; migration `20261204200000_recognition_quick_index.sql` NOT applied)
+
+- **Problem (owner's phone test, 4 Dec):** nothing appears on the scan strip until the whole reading returns. The quick pre-check (`POST /api/v1/recognition/quick-match`) compared a photo with the newest 10,000 VERIFIED reference rows only, while the stored picture index (`tcg.recognition_provider_reference_fingerprints`) now covers most reference pictures.
+- **Change:** the quick match searches the whole stored index, every game and language it holds.
+  - **Why not a query per photo:** the comparison is a Hamming distance between 256-bit fingerprints; no ordinary index answers it, so a query per photo would read the whole table each time. Each API process instead keeps one compact copy (`recognition_quick_index.py`, numpy):
+    - built lazily by the first quick match after a start, in keyset pages of at most 2,000 rows through a new index on `(fingerprint_version, updated_at, id)`;
+    - refreshed on a version stamp (the newest `(updated_at, id)` seen): at most one page query a minute reads only rows after the stamp;
+    - memory-bounded by `TCG_RECOGNITION_QUICK_INDEX_MAX_ROWS` (ceiling 568 bytes a card; about 312 with the usual 8 fingerprints). Above the cap the answer says it searched part of the index;
+    - per process: several workers each hold their own copy; a worker still building answers "warming" and the scan carries on.
+  - **Per request, warm:** no fingerprint query; one primary-key lookup of at most 3 cards (the guess and two runners-up).
+  - **Migration (additive):** one index and two read-only functions (`recognition_quick_index_page`, `recognition_quick_index_cards`), `tcg_api` only. The planner is left only index paths; the PostgreSQL test shows zero sequential scans.
+  - **Not applied / old database:** the quick match falls back to the verified rows exactly as before, and does not ask again for five minutes.
+- **Rule for a guess:** similarity at least 0.94 and at least 0.10 ahead of every *other card* (today's thresholds, now also settings). Rows that are the same card (same game and collector number: another language, provider or parallel) do not count as each other's rival; the same picture under another number (a reprint) means no guess. A changed picture, an unreleased set and TCG Pocket rows are never shown.
+- **Scanner (`scanner-instant.js`, small edits in `scanner-flow.js`):** the strip shows "Looks like <card> · checking…" with the reference picture labelled "Checking" on a dashed tile that cannot be opened. Nothing is selected, priced or added from it. The full reading confirms it (it simply becomes the result) or replaces it ("Corrected after full check").
+- **Record:** each scan's `provider_evidence.instant_guess` says whether a guess was shown and whether the first candidate was the same card and the same printing. Our own reference data only.
+- **Decisions unchanged:** a scan with and without a guess stores the same decision, flags and candidates (test).
+- **Settings (defaults):** `TCG_RECOGNITION_QUICK_INDEX_ENABLED` (true), `TCG_RECOGNITION_QUICK_INDEX_MAX_ROWS` (100000), `TCG_RECOGNITION_QUICK_MATCH_MIN_SIMILARITY_BPS` (9400), `TCG_RECOGNITION_QUICK_MATCH_MIN_MARGIN_BPS` (1000). New dependency: `numpy`.
+- **Tests:** `tests/test_recognition_quick_index.py` (40: exact search against the scan's own measure, both thresholds at their boundary, same-card grouping, page bound, warm request reads nothing, one refresh a minute, row cap, shared build, slow build, missing function, stale and digital rows, the record, unchanged decision, the migration); `tests/recognition_quick_index_postgres.py` on PostgreSQL (new workflow `recognition-quick-index.yml`); `tests/ui/scanner-instant.cjs`.
+- **Not measured:** how often a real phone photo reaches 0.94 against a reference picture, and how far the same card's other-language picture sits from it. Both need production photos; `instant_guess` records them from the first day.
 
 ## 4 December 2026 — One Cardmarket product never prices different printings: write-time guard and an audited repair pass (plan 24-F F1 step 2; branch `fix/cardmarket-shared-products`, not merged; migration `20261204150000_cardmarket_shared_product_blocks.sql`; repair NOT run)
 
