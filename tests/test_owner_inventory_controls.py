@@ -21,12 +21,16 @@ def harness(monkeypatch):
                      "inventory_code": "INV-ONE", "status": "DRAFT", "sale_intent": "PERSONAL_COLLECTION",
                      "language": "Japanese", "condition": None, "seal_status": "SEALED",
                      "grading_company": None, "grade": None, "certificate_number": None},
-             "receipts": {}, "added": [], "writes": []}
+             "receipts": {}, "added": [], "writes": [], "profiles": set()}
     class Connection:
         async def fetchval(self, sql, *args):
             if "select product_type from tcg.catalogue_products" in sql:
                 assert args == (state["item"]["catalogue_id"],)
                 return state.get("detail", {}).get("product_type", "SEALED")
+            if "from tcg.shopify_shipping_profiles" in sql:
+                assert args[0] == owner and "active" in sql
+                state.setdefault("profile_checks", []).append(args[1])
+                return args[1] in state["profiles"]
             raise AssertionError(sql)
         async def execute(self, sql, *args):
             state["writes"].append((sql, args))
@@ -112,6 +116,7 @@ async def test_seller_approval_requests_inspection_and_never_approves_identity(h
 @pytest.mark.asyncio
 async def test_verified_sealed_seller_can_approve_with_catalogue_photo(harness):
     h=harness
+    h.state['profiles'].add(shipping_profile_key({'product_type':'SEALED','catalogue_id':h.state['item']['catalogue_id']}))
     h.state['detail']={**h.state['item'],'owner_type':'CONSIGNOR','product_type':'SEALED',
         'catalogue_identity_status':'VERIFIED','catalogue_language':'Japanese',
         'image_url':'https://cdn.shopify.com/op17.webp','name':'OP17 pack','set_name':'OP17','variant':''}
@@ -125,6 +130,7 @@ async def test_verified_sealed_seller_can_approve_with_catalogue_photo(harness):
 @pytest.mark.asyncio
 async def test_reference_only_art_cannot_be_silently_promoted_by_seller(harness):
     h=harness
+    h.state['profiles'].add(shipping_profile_key({'product_type':'SEALED','catalogue_id':h.state['item']['catalogue_id']}))
     h.state['detail']={**h.state['item'],'owner_type':'CONSIGNOR','product_type':'SEALED',
         'catalogue_identity_status':'VERIFIED','catalogue_language':'Japanese','image_url':None}
     with pytest.raises(HTTPException) as e:
@@ -220,15 +226,17 @@ def test_consignor_comic_shows_physical_photo_and_shipping_blockers_not_generic_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("condition", ["New", "Like New", "Very Good", "Good", "Fair", "Damaged"])
-async def test_figure_submission_keeps_review_gate_and_optional_packaging(harness, condition):
+async def test_figure_with_valid_condition_is_refused_because_figures_have_no_postage(harness, condition):
+    # 3 Dec 2026: the publisher needs a shipping profile for every item and
+    # none can exist for figures (UNSUPPORTED_FIGURE), so a figure sent for
+    # review could only ever be approved and then stuck. Refuse it plainly.
     h = harness
     h.state["item"].update(seal_status=None, condition=None, identity_confirmed=False)
     h.state["detail"] = {**h.state["item"], "product_type": "FIGURE", "owner_type": "CONSIGNOR"}
-    result = await api.approval_request(h.id, api.ListingRequest(version=3,store_price_minor=1200,condition=condition), h.request,h.user,h.access)
-    assert result["item"]["status"] == "INSPECTION"
-    assert h.state["item"]["condition"] == condition
-    assert h.state["item"]["seal_status"] is None
-    assert h.state["item"]["identity_confirmed"] is False
+    with pytest.raises(HTTPException) as error:
+        await api.approval_request(h.id, api.ListingRequest(version=3,store_price_minor=1200,condition=condition), h.request,h.user,h.access)
+    assert error.value.status_code == 422 and "Figures can't go on sale" in error.value.detail
+    assert h.state["item"]["status"] == "DRAFT" and h.state["item"]["condition"] is None and not h.wake
 
 
 @pytest.mark.asyncio
@@ -273,3 +281,76 @@ async def test_ambiguous_or_unsafe_artwork_is_not_guessed():
                  ["http://127.0.0.1/private"],[]]:
         connection=SimpleNamespace(fetch=AsyncMock(return_value=[{"id":catalogue,"urls":urls}]))
         assert "reference_image_url" not in (await api.add_reference_artwork(connection,[dict(item)]))[0]
+
+
+# 3 Dec 2026: an approved seller comic could never publish because the seller
+# had only a RAW_CARD shipping profile. Items with no Drop Rate default
+# postage are refused when the seller asks to list them, not approved.
+
+def _comic(h, **extra):
+    h.state["item"].update(seal_status=None, condition="Very Fine", identity_confirmed=False)
+    h.state["detail"] = {**h.state["item"], "product_type": "COMIC", "game": "Comics",
+                         "owner_type": "CONSIGNOR", **extra}
+
+
+@pytest.mark.asyncio
+async def test_comic_without_comic_postage_is_refused_and_stays_saved(harness):
+    h = harness
+    _comic(h)
+    h.state["profiles"].add("RAW_CARD")  # what one-tap selling gives a seller
+    with pytest.raises(HTTPException) as error:
+        await api.approval_request(h.id, api.SellingPrice(version=3, store_price_minor=1500), h.request, h.user, h.access)
+    assert error.value.status_code == 422
+    assert "postage for comics" in error.value.detail and "still saved" in error.value.detail
+    assert h.state["item"]["status"] == "DRAFT" and h.state["item"]["sale_intent"] == "PERSONAL_COLLECTION"
+    assert h.state["item"]["version"] == 3 and not h.wake
+
+
+@pytest.mark.asyncio
+async def test_comic_with_comic_postage_goes_to_review(harness):
+    h = harness
+    _comic(h)
+    h.state["profiles"].add("COMIC_BOOK")
+    result = await api.approval_request(h.id, api.SellingPrice(version=3, store_price_minor=1500), h.request, h.user, h.access)
+    assert result["item"]["status"] == "INSPECTION" and h.state["profile_checks"] == ["COMIC_BOOK"]
+
+
+@pytest.mark.asyncio
+async def test_manga_needs_manga_postage_not_comic_postage(harness):
+    h = harness
+    _comic(h, game="Manga")
+    h.state["profiles"].add("COMIC_BOOK")
+    with pytest.raises(HTTPException) as error:
+        await api.approval_request(h.id, api.SellingPrice(version=3, store_price_minor=1500), h.request, h.user, h.access)
+    assert "postage for manga" in error.value.detail and h.state["item"]["status"] == "DRAFT"
+
+
+@pytest.mark.asyncio
+async def test_sealed_without_its_postage_weight_is_not_self_approved(harness):
+    h = harness
+    h.state['detail'] = {**h.state['item'], 'owner_type': 'CONSIGNOR', 'product_type': 'SEALED',
+        'catalogue_identity_status': 'VERIFIED', 'catalogue_language': 'Japanese',
+        'image_url': 'https://cdn.shopify.com/op17.webp', 'name': 'OP17 pack', 'set_name': 'OP17', 'variant': ''}
+    with pytest.raises(HTTPException) as error:
+        await api.approval_request(h.id, api.SellingPrice(version=3, store_price_minor=1000), h.request, h.user, h.access)
+    assert error.value.status_code == 422 and "postage weight for this sealed product" in error.value.detail
+    assert h.state["item"]["status"] == "DRAFT" and not h.state["item"].get("identity_confirmed") and not h.wake
+
+
+@pytest.mark.asyncio
+async def test_already_approved_comic_price_change_is_not_blocked(harness):
+    h = harness
+    _comic(h)
+    h.state["item"]["status"] = "APPROVED"
+    h.state["detail"]["status"] = "APPROVED"
+    result = await api.approval_request(h.id, api.SellingPrice(version=3, store_price_minor=1800), h.request, h.user, h.access)
+    assert result["item"]["status"] == "APPROVED" and "profile_checks" not in h.state
+
+
+@pytest.mark.asyncio
+async def test_stale_version_is_refused_before_the_postage_check(harness):
+    h = harness
+    _comic(h)
+    with pytest.raises(HTTPException) as error:
+        await api.approval_request(h.id, api.SellingPrice(version=2, store_price_minor=1500), h.request, h.user, h.access)
+    assert error.value.status_code == 409 and "profile_checks" not in h.state

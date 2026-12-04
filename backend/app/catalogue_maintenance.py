@@ -39,6 +39,8 @@ from .catalogue_r2_cache import warm_reference_snapshots
 from . import catalogue_r2_live
 from . import catalogue_r2_market
 from .reference_feeds import ReferenceFeeds, ReferenceFeedError
+from .reference_fingerprint_index import index_after_reference_sync
+from .reference_library import SYNC_SOURCE_BY_SYSTEM
 from .reference_library import save_reference_set
 from .reference_applicability import DIGITAL_REFERENCE_SQL
 from .graded_asking_schedule import PASS_TIMEOUT_SECONDS as GRADED_PASS_TIMEOUT_SECONDS, graded_asking_pass
@@ -271,6 +273,10 @@ async def receipt(pool,actor,job,status,report,run_id=None):
           values($1,$2,$3,$4::jsonb,case when $3='RUNNING' then null else now() end) returning id''',job,actor,status,json.dumps(report))
 
 
+REFERENCE_SYSTEM_BY_SOURCE={**{source:system for system,source in SYNC_SOURCE_BY_SYSTEM.items()},
+    'one_piece_official':'ONE_PIECE_CARD_GAME'}
+
+
 async def sync_source(pool,actor,source,settings):
     feed=ReferenceFeeds();sets=cards=0;status='INCOMPLETE'
     discoveries=[];new_sets=0
@@ -321,6 +327,16 @@ async def sync_source(pool,actor,source,settings):
               json.dumps({'scheduled':True,'importer_revision':SOURCE_REVISIONS.get(source,1),
                 'new_sets':new_sets,'new_set_samples':discoveries,'failures':feed.failures[:30]}))
         log.warning('Daily catalogue source=%s status=%s sets=%s records=%s',source,status,sets,cards)
+    if status=='COMPLETE' and source!='cardtrader_sealed':
+        # Plan 24-C step 3: cards this import stored get the scan's stored
+        # picture fingerprint here (one small batch, newest sets first; the
+        # founder run fills the rest). Never fails the import; its own
+        # receipt is in tcg.reference_sync_runs (reference_fingerprint_index).
+        system=REFERENCE_SYSTEM_BY_SOURCE.get(source)
+        if system:
+            fingerprints=await index_after_reference_sync(pool,actor,system)
+            log.warning('Daily catalogue source=%s picture index status=%s indexed=%s reason=%s',source,
+                        fingerprints.get('status'),fingerprints.get('indexed'),fingerprints.get('reason'))
     return {'status':status,'sets':sets,'records':cards}
 
 

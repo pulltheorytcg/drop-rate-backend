@@ -19,7 +19,9 @@ def harness(monkeypatch):
     state = {
         "item": {"id": ITEM, "owner_id": OWNER, "version": 5, "status": "INSPECTION",
                  "sale_intent": "FOR_SALE", "storage_location_id": LOC,
-                 "quick_sell": json.dumps({"who_posts": "SELF"})},
+                 "quick_sell": json.dumps({"who_posts": "SELF"}),
+                 "catalogue_id": uuid4(), "grading_company": None, "grade": None,
+                 "product_type": "CARD", "game": "Pokemon"},
         "graded": False, "held": None, "profiles": set(), "update": None, "published": [],
         "settings": SimpleNamespace(shopify_seller_sync_enabled=True, shopify_publish_enabled=True),
         "rows": [],
@@ -50,9 +52,8 @@ def harness(monkeypatch):
                 key = "held" if sc.HELD_BY_DROP_RATE_CODE in (sql, *args) or "Held by Drop Rate" in sql else "dispatch"
                 state[key] = uuid4()
                 return state[key]
-            if "coalesce(grading_company" in sql:
-                return state["graded"]
             if "from tcg.shopify_shipping_profiles" in sql:
+                state.setdefault("profile_checks", []).append(args[1])
                 return args[1] in state["profiles"]
             raise AssertionError(sql)
 
@@ -127,7 +128,7 @@ async def test_card_sent_by_the_old_listing_form_can_be_confirmed(harness):
 
 @pytest.mark.asyncio
 async def test_graded_card_gets_the_slab_shipping_default(harness):
-    harness["graded"] = True
+    harness["item"].update(grading_company="PSA", grade="10")
     await sc.confirm(ITEM, sc.Decision(version=5), REQUEST, USER)
     assert harness["profiles"] == {"GRADED_CARD"}
 
@@ -177,3 +178,55 @@ async def test_queue_reports_who_posts_each_card(harness):
     data = await sc.queue(REQUEST, USER)
     assert data["count"] == 1 and data["items"][0]["who_posts"] == "DROP_RATE"
     assert data["items"][0]["scan_risk_flags"] == ["HIGH_VALUE_REVIEW"]
+
+
+# 3 Dec 2026: a seller's comic was confirmed here, got a RAW_CARD profile,
+# and then failed to publish every six hours for want of COMIC_BOOK.
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("game, key", [("Comics", "COMIC_BOOK"), ("Manga", "MANGA_BOOK")])
+async def test_comic_without_its_postage_profile_is_not_approved(harness, game, key):
+    harness["item"].update(product_type="COMIC", game=game, condition="Very Fine")
+    with pytest.raises(HTTPException) as exc:
+        await sc.confirm(ITEM, sc.Decision(version=5), REQUEST, USER)
+    assert exc.value.status_code == 409 and key in exc.value.detail
+    assert harness["update"] is None and harness["published"] == []
+    # No card profile is invented for a book.
+    assert harness["profiles"] == set()
+
+
+@pytest.mark.asyncio
+async def test_comic_with_its_postage_profile_is_approved_without_a_card_profile(harness):
+    harness["item"].update(product_type="COMIC", game="Comics")
+    harness["profiles"].add("COMIC_BOOK")
+    result = await sc.confirm(ITEM, sc.Decision(version=5), REQUEST, USER)
+    assert result["state"] == "LIVE" and harness["profiles"] == {"COMIC_BOOK"}
+    assert harness["profile_checks"] == ["COMIC_BOOK"]
+
+
+@pytest.mark.asyncio
+async def test_figure_is_never_approved_because_no_postage_can_exist(harness):
+    harness["item"].update(product_type="FIGURE", game="Figures")
+    with pytest.raises(HTTPException) as exc:
+        await sc.confirm(ITEM, sc.Decision(version=5), REQUEST, USER)
+    assert exc.value.status_code == 409 and "UNSUPPORTED_FIGURE" in exc.value.detail
+    assert harness["update"] is None and "profile_checks" not in harness
+
+
+@pytest.mark.asyncio
+async def test_sealed_needs_its_own_product_postage(harness):
+    harness["item"].update(product_type="SEALED", game="One Piece")
+    key = "SEALED_" + harness["item"]["catalogue_id"].hex.upper()
+    with pytest.raises(HTTPException) as exc:
+        await sc.confirm(ITEM, sc.Decision(version=5), REQUEST, USER)
+    assert key in exc.value.detail and harness["update"] is None
+    harness["profiles"].add(key)
+    assert (await sc.confirm(ITEM, sc.Decision(version=5), REQUEST, USER))["state"] == "LIVE"
+    assert harness["profiles"] == {key}
+
+
+def test_lock_query_reads_the_type_without_locking_the_catalogue():
+    import inspect
+    source = inspect.getsource(sc.confirm)
+    assert "join tcg.catalogue_products p on p.id=i.catalogue_id" in source
+    assert "for update of i" in source

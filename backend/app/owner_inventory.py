@@ -34,6 +34,7 @@ from .inventory_reference_media import add_shared_inventory_media, is_graded_ite
 from .book_research import add_saved_book_artwork
 from .media_resolver import resolve_storefront_media
 from .shopify_completeness import shipping_profile_key
+from .listing_shipping import missing_shipping_profile
 
 router = APIRouter(prefix="/api/v1/owner/inventory", tags=["owner-inventory"])
 ACTIVE = {"DRAFT", "INSPECTION", "APPROVED"}
@@ -405,6 +406,12 @@ async def save_selling_price(inventory_id, payload, request, user, access, *, ap
             if (context and context["product_type"] in {"CARD", "COMIC", "FIGURE"} and not context.get("grading_company")
                     and not (proposed_condition or context.get("condition"))):
                 raise HTTPException(422, "Choose the condition for this listing; your item is already saved")
+            if context and item["status"] != "APPROVED":
+                # Comics, sealed and figures have no Drop Rate default postage;
+                # refuse now rather than approve something that can never publish.
+                missing = await missing_shipping_profile(connection, access["owner_id"], dict(context))
+                if missing is not None:
+                    raise HTTPException(422, missing[1])
             if context and sealed_seller_candidate(dict(context)):
                 if not context["image_url"]:
                     raise HTTPException(422, "The exact catalogue image is being prepared. Your own photo is not required.")
