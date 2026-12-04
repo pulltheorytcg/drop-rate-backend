@@ -159,6 +159,8 @@ def _dashboard_html() -> str:
         '<script src="/assets/order-labels.js?v=1" defer></script>',
         '<script src="/assets/identity-review.js" defer></script>',
         '<script src="/assets/scanner-instant.js?v=1" defer></script>',
+        '<script src="/assets/slab-barcode-fallback.js?v=1" defer></script>',
+        '<template id="dr-slab-barcode-reader"><script src="/assets/vendor/zxing-library-0.23.0.min.js"></script></template>',
         '<script src="/assets/scanner-flow.js?v=scan-speed-20261202" defer></script>',
         '<script src="/assets/recognition-scanner.js?v=scan-speed-20261202" defer></script>',
         '<script src="/assets/reference-library.js?v=2" defer></script>',
