@@ -33,7 +33,7 @@ from uuid import uuid4
 import httpx
 from fastapi import FastAPI
 
-from app import channel_alerts, ebay_fees, ebay_refunds, ebay_sales, shopify, shopify_pipeline
+from app import channel_alerts, ebay_fees, ebay_refunds, ebay_sales, shopify, shopify_pipeline, whatnot_sales
 from app.ebay_sell_client import EbaySellApiError
 from app.shopify_client import ShopifyApiError
 
@@ -135,7 +135,10 @@ async def main():
             shopify_client_secret=SECRET, shopify_shop_domain=SHOP,
             catalogue_maintenance_actor_user_id=str(admin),
         )
-        for module in (ebay_sales, ebay_fees, ebay_refunds, shopify, shopify_pipeline, channel_alerts):
+        # whatnot_sales: the Whatnot switches are absent here, i.e. off (the default),
+        # so every scenario below also proves the Whatnot hooks then do nothing.
+        for module in (ebay_sales, ebay_fees, ebay_refunds, shopify, shopify_pipeline, channel_alerts,
+                       whatnot_sales):
             module.get_settings = lambda: settings
         ebay, store = FakeEbay(), FakeShopify()
 

@@ -35,6 +35,7 @@ from .pricing import _recalculate_one
 from .language import clean_language
 from .recognition_games import SYSTEM_BY_GAME, collector_key
 from .grading_worth import add_grading_checks, summary as grading_summary
+from .whatnot_sales import channel_status as whatnot_channel_status
 from .settings import get_settings
 from .seller_inventory_policy import ebay_listing_scope_blocker
 from .owner_inventory import add_reference_artwork
@@ -628,12 +629,13 @@ async def owner_channels(
                 {
                     "code": "WHATNOT",
                     "label": "Whatnot",
-                    "available": False,
-                    "connected": False,
-                    "connection_status": "DEVELOPER_ACCESS_REQUIRED",
-                    "connection_mode": "SELLER_OAUTH",
-                    "developer_access_required": True,
-                    "sync_enabled": False,
+                    # Drop Rate's own Whatnot account, set up by the founder in
+                    # Railway. connection_status is NOT_CONNECTED, PUBLISHING_OFF
+                    # or CONNECTED; "connected" and "sync_enabled" follow it.
+                    # Only yes/no facts leave the server, never a credential.
+                    **whatnot_channel_status(settings),
+                    "available": whatnot_channel_status(settings)["connected"],
+                    "connection_mode": "PLATFORM_MANAGED",
                     "states": [],
                 },
             ],

@@ -179,6 +179,16 @@ class Settings:
     ebay_seller_sync_enabled: bool = False
     ebay_publish_enabled: bool = False
     ebay_price_markup_bps: int = 0
+    # Whatnot sales channel (whatnot_client.py, whatnot_sales.py). Everything is
+    # off until the owner sets the credentials and the switches in Railway.
+    whatnot_api_token: str | None = None
+    whatnot_webhook_secret: str | None = None
+    whatnot_seller_id: str | None = None
+    whatnot_dimension_profile_id: str | None = None
+    whatnot_publish_enabled: bool = False
+    whatnot_seller_sync_enabled: bool = False
+    whatnot_fee_recording_enabled: bool = False
+    whatnot_price_markup_bps: int = 0
     # eBay price covers eBay's selling fees so the Store Price is what the
     # seller nets (owner decision 29 Nov 2026). Rates from eBay UK business
     # fees: Collectables final value fee 10.9% + regulatory 0.35% on item +
@@ -364,6 +374,16 @@ class Settings:
             ),
             ebay_seller_sync_enabled=_boolean("TCG_EBAY_SELLER_SYNC_ENABLED", False),
             ebay_publish_enabled=_boolean("TCG_EBAY_PUBLISH_ENABLED", False),
+            whatnot_api_token=_optional("TCG_WHATNOT_API_TOKEN"),
+            whatnot_webhook_secret=_optional("TCG_WHATNOT_WEBHOOK_SECRET"),
+            whatnot_seller_id=_optional("TCG_WHATNOT_SELLER_ID"),
+            whatnot_dimension_profile_id=_optional("TCG_WHATNOT_DIMENSION_PROFILE_ID"),
+            whatnot_publish_enabled=_boolean("TCG_WHATNOT_PUBLISH_ENABLED", False),
+            whatnot_seller_sync_enabled=_boolean("TCG_WHATNOT_SELLER_SYNC_ENABLED", False),
+            whatnot_fee_recording_enabled=_boolean("TCG_WHATNOT_FEE_RECORDING_ENABLED", False),
+            whatnot_price_markup_bps=_bounded_int(
+                "TCG_WHATNOT_PRICE_MARKUP_BPS", 0, minimum=0, maximum=10000
+            ),
             ebay_price_markup_bps=_bounded_int(
                 "TCG_EBAY_PRICE_MARKUP_BPS", 0, minimum=0, maximum=10000
             ),

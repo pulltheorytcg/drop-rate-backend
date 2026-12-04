@@ -110,7 +110,7 @@ def stand_in_tables() -> dict[str, dict[str, str]]:
 
 def helper_migrations() -> list[str]:
     return [*helper.EBAY_MIGRATIONS, helper.FULFILMENTS_MIGRATION, helper.FEE_CHECKS_MIGRATION,
-            helper.RESTORE_MIGRATION]
+            helper.RESTORE_MIGRATION, helper.WHATNOT_MIGRATION]
 
 
 def fixture_tables() -> set[str]:

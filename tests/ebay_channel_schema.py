@@ -29,6 +29,11 @@ EBAY_MIGRATIONS = (
 RESTORE_MIGRATION = "20261202120000_ebay_restore_fee_cover_price.sql"
 FULFILMENTS_MIGRATION = "20261129100000_order_item_fulfilments.sql"
 FEE_CHECKS_MIGRATION = "20261202170000_ebay_fee_checks.sql"
+# Whatnot channel: widens tcg.orders.source and replaces tcg.record_ebay_channel_result
+# (adds the WHATNOT_SOLD reason), so every eBay test runs with it applied too.
+# Railway deploys code before a migration is applied, so the tests can also be
+# run without it (EBAY_CHANNEL_WITHOUT_WHATNOT=1; see .github/workflows/whatnot-channel.yml).
+WHATNOT_MIGRATION = "20261204120000_whatnot_channel_v1.sql"
 # Exactly the restore check that is live on main (from
 # 20261103184836_optional_seller_purchase_cost.sql; the rest of that file
 # alters tables outside this fixture).
@@ -79,6 +84,9 @@ async def connect(env_name: str = "EBAY_CHANNEL_TEST_DSN"):
             await db.execute((MIGRATIONS / FULFILMENTS_MIGRATION).read_text(encoding="utf-8"))
     if not await db.fetchval("select to_regclass('tcg.ebay_fee_checks') is not null"):
         await db.execute((MIGRATIONS / FEE_CHECKS_MIGRATION).read_text(encoding="utf-8"))
+    if os.environ.get("EBAY_CHANNEL_WITHOUT_WHATNOT") != "1" and not await db.fetchval(
+            "select to_regclass('tcg.whatnot_inventory_links') is not null"):
+        await db.execute((MIGRATIONS / WHATNOT_MIGRATION).read_text(encoding="utf-8"))
     pool = await asyncpg.create_pool(dsn, min_size=1, max_size=6, init=_init_connection)
     return db, pool
 

@@ -43,7 +43,9 @@ log = logging.getLogger(__name__)
 
 PROBLEM_CODES = ("SHOPIFY_ORDER_PRICE_MISMATCH", "DELIVERY_PROBLEM", "SELLER_BALANCE_NEGATIVE",
                  # An eBay refund not yet put against the right card (ebay_refunds.py).
-                 "EBAY_REFUND_NOT_RECORDED", "EBAY_REFUND_NEEDS_REVIEW")
+                 "EBAY_REFUND_NOT_RECORDED", "EBAY_REFUND_NEEDS_REVIEW",
+                 # Whatnot cancelled an order Drop Rate recorded as a sale (whatnot_sales.py).
+                 "WHATNOT_ORDER_CANCELLED_AFTER_SALE")
 DEFAULT_MAX_MINOR = 25_000
 MAX_SEND_ATTEMPTS = 3
 AUTO_KEY_PREFIX = "auto-after-delivery:"
@@ -80,8 +82,9 @@ select a.code from tcg.action_required_items a
 where a.status='OPEN' and a.code = any($2::text[])
   and (a.metadata->>'owner_id' = $1::uuid::text
        or a.metadata->>'order_item_id' in (select oi.id::text from tcg.order_items oi where oi.owner_id=$1::uuid)
-       -- order-wide alerts (eBay refunds): every owner with a card on the order
-       or (a.code in ('EBAY_REFUND_NOT_RECORDED','EBAY_REFUND_NEEDS_REVIEW')
+       -- order-wide alerts (eBay refunds, Whatnot cancellations): every owner with a card on the order
+       or ((a.code in ('EBAY_REFUND_NOT_RECORDED','EBAY_REFUND_NEEDS_REVIEW')
+            or a.code = 'WHATNOT_ORDER_CANCELLED_AFTER_SALE')
            and a.metadata->>'order_id' in (select oi.order_id::text from tcg.order_items oi
                                            where oi.owner_id=$1::uuid)))
 limit 1

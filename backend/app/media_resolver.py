@@ -515,13 +515,17 @@ def resolve_media(
     channel: str,
     purpose: str = "LISTING",
     threshold_minor: int = DEFAULT_PHYSICAL_PHOTO_THRESHOLD_MINOR,
+    whatnot_connected: bool = False,
 ) -> dict[str, Any]:
     """One auditable, read-only media decision for an owned physical item.
 
     DROP_RATE: signed-in own-item display; use existing approved media.
     SHOPIFY: approved owned-copy photo first, then permitted exact catalogue art.
     EBAY: GB used-card contract remains exact FIRST_PARTY_CAPTURE FRONT+BACK.
-    WHATNOT: preview the decision, but never claim the channel can publish.
+    WHATNOT: preview the decision, but never claim the channel can publish,
+    unless the Whatnot adapter itself asks (``whatnot_connected=True``): then
+    stock images only, exact STOREFRONT_ALLOWED catalogue art and never a scan
+    or a photo of the copy; an item that must have its own photos is blocked.
 
     This function does NOT retrieve source images, approve rights, upload bytes,
     mutate ownership, or publish to any marketplace. Callers must apply owner
@@ -597,8 +601,13 @@ def resolve_media(
             ),
         }
     else:
+        stock_only = channel == "WHATNOT" and whatnot_connected
         storefront = resolve_storefront_media(
-            item, assets, threshold_minor=threshold_minor
+            item,
+            # Whatnot listings never see a scan or a photo of the physical copy.
+            [asset for asset in assets if _text(asset.get("scope")) != "INVENTORY_ITEM"]
+            if stock_only else assets,
+            threshold_minor=threshold_minor,
         )
         result = {
             **storefront,
@@ -607,7 +616,20 @@ def resolve_media(
                 if (url := _channel_image_url(asset.get("shopifyCdnUrl")))
             ],
         }
-        if channel == "WHATNOT":
+        if stock_only:
+            if result["complete"] and (
+                storefront["resolutionSource"] == FIRST_PARTY_CAPTURE
+                or not result["imageUrls"]
+                or len(result["imageUrls"]) != len(storefront["selectedMedia"])
+            ):
+                result["complete"] = False
+                result["blockers"] = ["Shopify-hosted HTTPS stock image for Whatnot"]
+            if not result["complete"]:
+                result["imageUrls"] = []
+                result["selectedMedia"] = []
+                result["shopifyFileIds"] = []
+            result["stockImage"] = result["complete"]
+        elif channel == "WHATNOT":
             # A future Whatnot adapter must explicitly enable its own channel.
             # A listing must never publish merely because Shopify is ready.
             result["complete"] = False
@@ -621,9 +643,9 @@ def resolve_media(
     result["purpose"] = purpose
     result["publishReady"] = bool(
         result["complete"] and purpose == "LISTING"
-        and channel in {"SHOPIFY", "EBAY"}
+        and (channel in {"SHOPIFY", "EBAY"} or (channel == "WHATNOT" and whatnot_connected))
     )
-    result["channelConnected"] = channel != "WHATNOT"
+    result["channelConnected"] = channel != "WHATNOT" or whatnot_connected
     result["actionRequiredReason"] = (
         result["blockers"][0] if result["blockers"] else None
     )
