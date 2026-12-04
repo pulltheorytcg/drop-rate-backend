@@ -227,11 +227,12 @@ async def test_library_lookup_puts_the_read_set_prefix_first():
     connection = FetchOnly()
     await reference_candidates(connection, vegeta())
     sql, args = connection.calls[0]
-    assert args[-1] == "FB05-"
+    assert args[6] == "FB05-" and args[7] == ""          # $7 partial-read prefix, $8 full-number prefix
     order = sql[sql.index("order by"):]
     assert order.index("like $7||'%'") < order.index("lower(c.name)=lower($4)")
     await reference_candidates(connection, vegeta(card_number="FB05-038", card_number_confidence=0.9))
-    assert connection.calls[1][1][-1] == ""
+    # A full number keeps its set's printings of the read name next (4 Dec: FB05-030 read for FB05-039).
+    assert connection.calls[1][1][6] == "" and connection.calls[1][1][7] == "FB05-"
 
 
 # --- 3. candidate picture 404 (Kid & Killer) ----------------------------------

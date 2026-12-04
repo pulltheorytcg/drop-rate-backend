@@ -1796,6 +1796,84 @@ async def attach_visual_evidence(
         candidate["visual_similarity_source"] = None
 
 
+# Scan test 4 Dec: a Vegeta FB05-039 read as "FB05-030" (number 0.79, name
+# 0.99). FB05-030 is Son Goku, and the right card, one digit away in the same
+# set, was never picture-compared. When a clearly read name disagrees with the
+# card the read number names, that name's printings in the same set whose
+# number is one character away are compared first and offered first. Never an
+# automatic answer: the run carries NUMBER_NAME_CONFLICT.
+NUMBER_NAME_CONFLICT = "NUMBER_NAME_CONFLICT"
+NUMBER_NAME_MIN_NAME_CONFIDENCE = 0.90
+
+
+def _printed_number(value: object) -> str:
+    return re.sub(r"\s+", "", str(value or "")).upper()
+
+
+def _number_set(number: str) -> str:
+    """The set part of a printed number: before the last hyphen, or after the slash."""
+    if "-" in number:
+        return number.rsplit("-", 1)[0]
+    if "/" in number:
+        return number.split("/", 1)[1]
+    return ""
+
+
+def _one_character_apart(left: str, right: str) -> bool:
+    if left == right or abs(len(left) - len(right)) > 1:
+        return False
+    if len(left) == len(right):
+        return sum(a != b for a, b in zip(left, right)) == 1
+    shorter, longer = sorted((left, right), key=len)
+    return any(longer[:index] + longer[index + 1:] == shorter for index in range(len(longer)))
+
+
+def _names(observation: RecognitionObservation) -> set[str]:
+    return {name.strip().casefold() for name in (observation.name_guess, observation.name_english_guess) if name.strip()}
+
+
+def _item_number(item: Mapping[str, Any]) -> str:
+    return _printed_number(item.get("base_card_id") or item.get("card_number"))
+
+
+def number_name_conflict(
+    observation: RecognitionObservation,
+    items: list[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """The same-set printings of the read name one character from the read number.
+
+    Empty unless the name is read clearly, the read number names at least one
+    card, and none of those cards carries the read name.
+    """
+    names, read = _names(observation), _printed_number(observation.card_number)
+    if (not names or not read or observation.name_confidence < NUMBER_NAME_MIN_NAME_CONFIDENCE
+            or not _number_set(read)):
+        return []
+    named = lambda item: str(item.get("name") or "").strip().casefold() in names
+    exact = [item for item in items if _item_number(item) == read]
+    if not exact or any(named(item) for item in exact):
+        return []
+    return [item for item in items
+            if named(item) and _number_set(_item_number(item)) == _number_set(read)
+            and _one_character_apart(_item_number(item), read)]
+
+
+def number_name_conflict_order(
+    observation: RecognitionObservation,
+    candidates: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], bool]:
+    """Offer the near-number printings of the read name first, when the conflict holds."""
+    snapshots = [candidate.get("candidate_snapshot") or {} for candidate in candidates]
+    near = {id(snapshot) for snapshot in number_name_conflict(observation, snapshots)}
+    if not near:
+        return candidates, False
+    ordered = sorted(
+        enumerate(candidates),
+        key=lambda pair: (bool(pair[1].get("hard_rejected")), id(snapshots[pair[0]]) not in near, pair[0]),
+    )
+    return [candidate for _, candidate in ordered], True
+
+
 def _provider_visual_shortlist(
     provider_evidence: list[dict[str, Any]],
     *,
@@ -1831,12 +1909,17 @@ async def attach_provider_visual_evidence(
     provider_evidence: list[dict[str, Any]],
     *,
     max_candidates: int = 8,
+    first: list[dict[str, Any]] | None = None,
 ) -> None:
     semaphore = asyncio.Semaphore(4)
-    selected = _provider_visual_shortlist(
+    shortlist = _provider_visual_shortlist(
         provider_evidence,
         max_candidates=max_candidates,
     )
+    # Rows that must be compared whatever their text score (number_name_conflict), at most four.
+    priority = list((first or [])[:4])
+    priority_ids = {id(item) for item in priority}
+    selected = [*priority, *[item for item in shortlist if id(item) not in priority_ids]]
     selected_ids = {id(item) for item in selected}
 
     async def one(item: dict[str, Any]) -> None:
@@ -1860,7 +1943,7 @@ async def attach_provider_visual_evidence(
             "remote_provider_image" if item["visual_similarity"] is not None else None
         )
 
-    await asyncio.gather(*[one(item) for item in _likeliest_first(selected, "identity_score")])
+    await asyncio.gather(*[one(item) for item in [*priority, *_likeliest_first(selected[len(priority):], "identity_score")]])
     for item in provider_evidence:
         if (
             id(item) not in selected_ids
