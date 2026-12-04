@@ -112,7 +112,8 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
  }
  // The selected market value is the only valuation; retail multipliers cannot prefill the selling form.
  for(const saved of [null,2000]){
-  const current={...item,product_type:'CARD',condition:'Near Mint',market_value_minor:1200,store_price_minor:saved,recommended_retail_minor:9900,
+  // 24-G: cards have no selling form (one Sell sheet); a figure still uses it.
+  const current={...item,product_type:'FIGURE',condition:'Like New',market_value_minor:1200,store_price_minor:saved,recommended_retail_minor:9900,
    reference_value:{status:'REFERENCE_ESTIMATE',market_value_minor:1200,recommended_retail_minor:9900,label:'Cardmarket guide',reason:'Cardmarket market evidence',basis:'English · Near Mint'}};
   const f=fixture(current);await f.open();
   const values=f.w.document.querySelector('.owner-item-values');
@@ -223,9 +224,10 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
    {code:'photos',label:'Front and back photos approved',complete:false,next_step:'Drop Rate needs photos of this physical copy'}]};
   const f=fixture({product_type:'CARD',ebay_preparation:preparation});
   await f.w.DropRateInventory.open(item,{prepareEbay:true});
-  assert.equal(f.w.document.querySelector('.owner-item-selling').open,true);
+  // 24-G: a card has no listing steps; the checklist sits in its Selling section.
   const checklist=f.w.document.querySelector('.owner-ebay-preparation');
-  assert.equal(f.w.document.querySelector('[data-listing-step="preparation"]').hidden,false);
+  assert.equal(f.w.document.querySelector('.owner-listing-flow'),null);
+  assert.equal(checklist.closest('.owner-item-sell-card'),f.w.document.querySelector('.owner-item-sell-card'));
   assert.equal(f.w.document.activeElement,checklist);assert.match(checklist.textContent,/1 of 2 preparation steps complete/);
   assert.equal(checklist.querySelectorAll('.complete').length,1);assert.match(checklist.textContent,/physical copy/);
   assert.equal(f.calls.filter(c=>c.method).length,0);f.finish();checks++;
@@ -787,12 +789,12 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
  }
  // Draft values resume within the same account/session; account changes cannot read them.
  {
-  const card={...item,product_type:'CARD',seal_status:null,condition:'Near Mint'};
+  const card={...item,product_type:'FIGURE',seal_status:null,condition:'Like New'};
   const f=fixture(card);await f.w.DropRateInventory.open(card,{selling:true});
   await click(f.w,'3. Price');const price=f.w.document.querySelector('[aria-label="Your selling price in pounds"]');
   price.value='12.50';price.dispatchEvent(new f.w.Event('input',{bubbles:true}));await click(f.w,'Review listing');
   assert.equal(f.w.document.querySelector('[data-listing-step="review"]').hidden,false);
-  assert.match(f.w.document.querySelector('.owner-listing-review-facts').textContent,/INV-EXACT-COPY.*Japanese.*Near Mint.*£12.50/);
+  assert.match(f.w.document.querySelector('.owner-listing-review-facts').textContent,/INV-EXACT-COPY.*Japanese.*Like New.*£12.50/);
   f.w.DropRateInventory.close();await f.w.DropRateInventory.open(card,{selling:true});
   assert.equal(f.w.document.querySelector('[aria-label="Your selling price in pounds"]').value,'12.50');
   assert.equal(f.w.document.querySelector('[data-listing-step="review"]').hidden,false);
@@ -834,7 +836,7 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
  }
  // A missing condition is brought into view, and exact-copy changes keep the listing context.
  {
-  const card={...item,product_type:'CARD',seal_status:null,condition:null};
+  const card={...item,product_type:'FIGURE',seal_status:null,condition:null};
   const other={...card,id:'11111111-2222-4333-8444-555555555555',inventory_code:'INV-OTHER-COPY'};
   const f=fixture(card);f.setHandler(async url=>({item:url.endsWith(other.id)?other:card,copies:[card,other]}));
   await f.w.DropRateInventory.open(card,{selling:true});await click(f.w,'Continue');
@@ -847,13 +849,13 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
  }
  // Saving the asking price preserves an unsubmitted condition choice in the session draft.
  {
-  const card={...item,product_type:'CARD',seal_status:null,condition:null};const f=fixture(card);let saved=false;
+  const card={...item,product_type:'FIGURE',seal_status:null,condition:null};const f=fixture(card);let saved=false;
   f.setHandler(async(url,options)=>{if(options.method==='PATCH'){saved=true;return {message:'Selling price saved.'};}return {item:{...card,version:saved?4:3,store_price_minor:saved?1250:null},copies:[card]};});
   await f.w.DropRateInventory.open(card,{selling:true});
-  const condition=f.w.document.querySelector('[aria-label="Condition when selling"]');condition.value='Lightly Played';condition.dispatchEvent(new f.w.Event('change',{bubbles:true}));
+  const condition=f.w.document.querySelector('[aria-label="Condition when selling"]');condition.value='Good';condition.dispatchEvent(new f.w.Event('change',{bubbles:true}));
   await click(f.w,'3. Price');const price=f.w.document.querySelector('[aria-label="Your selling price in pounds"]');price.value='12.50';price.dispatchEvent(new f.w.Event('input',{bubbles:true}));
   await click(f.w,'Save selling price');
-  assert.equal(f.w.document.querySelector('[aria-label="Condition when selling"]').value,'Lightly Played');
+  assert.equal(f.w.document.querySelector('[aria-label="Condition when selling"]').value,'Good');
   assert.equal(JSON.parse(f.w.sessionStorage.getItem(`drop_rate_listing_draft:seller-a:${id}`)).version,4);
   assert.deepEqual(JSON.parse(f.calls.find(c=>c.method==='PATCH').body),{version:3,store_price_minor:1250});f.finish();checks++;
  }
@@ -986,6 +988,17 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   assert.ok(doc.querySelector('.owner-listing-flow'),'comic listing steps stay');
   assert.equal(doc.querySelector('.owner-item-sell-card'),null);
   assert.equal(doc.querySelector('.owner-item-selling summary').textContent,'Sell this item');
+  f.finish();checks++;
+ }
+ // 24-G: cards use one set of words, In collection · On sale · Sold; comics keep their review label.
+ {
+  const f=fixture();
+  const say=x=>f.run(`collectionStatus(${JSON.stringify(x)})`);
+  assert.equal(say({product_type:'CARD',status:'DRAFT',sale_intent:'PERSONAL_COLLECTION'}),'In collection');
+  assert.equal(say({product_type:'CARD',status:'APPROVED',sale_intent:'FOR_SALE',shopify_state:'PUBLISHED'}),'On sale');
+  assert.equal(say({product_type:'CARD',status:'SOLD',sale_intent:'FOR_SALE'}),'Sold');
+  for(const status of ['DRAFT','INSPECTION','APPROVED'])assert.equal(say({product_type:'CARD',status,sale_intent:'FOR_SALE'}),'Not on sale yet');
+  assert.equal(say({product_type:'COMIC',status:'INSPECTION',sale_intent:'FOR_SALE'}),'Listing review');
   f.finish();checks++;
  }
  console.log(`Seller inventory: ${checks} detail, image, approval, sync, copy, guided selling, filter and isolation scenarios passed.`);

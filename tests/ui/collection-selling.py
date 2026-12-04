@@ -1,4 +1,6 @@
-"""Actual seller page/controls; intercepted API data only, no live account writes."""
+"""Actual seller page/controls; intercepted API data only, no live account writes.
+
+24-G: cards sell through the Sell sheet; the listing steps are exercised with a figure."""
 import json
 import os
 import re
@@ -32,12 +34,12 @@ def main():
                     loadOwnerOverview=loadOwnerChannels=loadOwnerInsights=loadOwnerInventory=async()=>{};
                     window.calls=[];
                     window.currentItem={id:'d715b0e9-b3c4-451b-a909-5fa233f8a0e5',catalogue_id:'cat-a',inventory_code:'INV-TEST',version:1,
-                      status:'DRAFT',sale_intent:'PERSONAL_COLLECTION',product_type:'CARD',game:'One Piece',language:'Japanese',name:'Synthetic card',set_name:'Synthetic set',condition:null,
+                      status:'DRAFT',sale_intent:'PERSONAL_COLLECTION',product_type:'FIGURE',game:'One Piece',language:'Japanese',name:'Synthetic card',set_name:'Synthetic set',condition:null,
                       market_value_minor:null,store_price_minor:null,approval_blockers:['Drop Rate selling review'],shopify_sync_enabled:true};
                     apiRequest=async(url,options={})=>{
                       calls.push({url,...options});
                       if(options.method){
-                        currentItem={...currentItem,version:2,status:'INSPECTION',sale_intent:'FOR_SALE',store_price_minor:1234,condition:'Near Mint'};
+                        currentItem={...currentItem,version:2,status:'INSPECTION',sale_intent:'FOR_SALE',store_price_minor:1234,condition:'Like New'};
                         return {message:'Listing review requested'};
                       }
                       return {item:currentItem,copies:[currentItem]};
@@ -62,7 +64,7 @@ def main():
                 assert not page.evaluate('calls.some(c=>c.method)')
                 assert 'already saved' in page.locator('.owner-item-message').inner_text()
                 assert page.locator('[data-listing-step="condition"]').is_visible()
-                page.get_by_label('Condition when selling').select_option('Near Mint')
+                page.get_by_label('Condition when selling').select_option('Like New')
                 page.get_by_role('button',name='Continue',exact=True).click()
                 assert page.locator('[data-listing-step="preparation"]').is_visible()
                 assert 'Drop Rate selling review' in page.locator('.owner-listing-readiness').inner_text()
@@ -70,14 +72,14 @@ def main():
                 assert page.get_by_label('Your selling price in pounds').input_value()=='12.34'
                 page.get_by_role('button',name='Review listing',exact=True).click()
                 assert 'INV-TEST' in page.locator('.owner-listing-review-facts').inner_text()
-                assert 'Near Mint' in page.locator('.owner-listing-review-facts').inner_text()
+                assert 'Like New' in page.locator('.owner-listing-review-facts').inner_text()
                 assert not page.evaluate('calls.some(c=>c.method)')
                 page.screenshot(path=str(OUT/f'{engine}-{width}-listing-detail.png'))
                 page.get_by_role('button',name='Request listing review',exact=True).click()
                 page.wait_for_function('calls.some(c=>c.method)')
                 writes=page.evaluate('calls.filter(c=>c.method)')
                 assert len(writes)==1 and writes[0]['url'].endswith('/approval-request')
-                assert json.loads(writes[0]['body'])=={'version':1,'store_price_minor':1234,'condition':'Near Mint'}
+                assert json.loads(writes[0]['body'])=={'version':1,'store_price_minor':1234,'condition':'Like New'}
                 assert not any('/sync' in c['url'] for c in page.evaluate('calls'))
                 assert not errors,errors
                 results.append({'engine':engine,'width':width,'passed':True});page.close()

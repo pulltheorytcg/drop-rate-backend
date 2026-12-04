@@ -34,27 +34,31 @@ async def verify_collection_selling(db,pool,request,user,access,foreign):
          patch.object(qs,'_dispatch_location',AsyncMock(return_value=place)), \
          patch.object(qs,'ensure_default_shipping_profile',AsyncMock(return_value=None)), \
          patch.dict(os.environ,{'TCG_SELLER_LISTING_CHECK_ENABLED':'false'}):
-        for identifier,payload,status in ((raw,api.ListingRequest(version=1,store_price_minor=1000,condition='Mint-ish'),422),(raw,api.ListingRequest(version=1,store_price_minor=1000,condition='Lightly Played'),422),(raw,api.ListingRequest(version=9,store_price_minor=1000,condition='Near Mint'),409),(other,api.ListingRequest(version=1,store_price_minor=1000,condition='Near Mint'),404)):
-            try:await api.approval_request(identifier,payload,request,user,access);raise AssertionError('Invalid/foreign/stale condition request accepted')
+        for identifier,payload,status in ((raw,qs.SellRequest(version=1,store_price_minor=1000,condition='Mint-ish'),422),(raw,qs.SellRequest(version=1,store_price_minor=1000,condition='Lightly Played'),422),(raw,qs.SellRequest(version=9,store_price_minor=1000,condition='Near Mint'),409),(other,qs.SellRequest(version=1,store_price_minor=1000,condition='Near Mint'),404)):
+            try:await qs.sell(identifier,payload,request,user,access);raise AssertionError('Invalid/foreign/stale condition request accepted')
             except HTTPException as e:assert e.status_code==status,str(e)
         assert await db.fetch('select * from tcg.inventory_items where id=any($1::uuid[]) order by id',[raw,other,slab,approved])==before
         # Merely recording a price must not change intent, condition or approval.
         await api.selling_price(raw,api.SellingPrice(version=1,store_price_minor=1200),request,user,access)
         row=await db.fetchrow('select * from tcg.inventory_items where id=$1',raw)
         assert row['sale_intent']=='PERSONAL_COLLECTION' and row['status']=='DRAFT' and row['condition'] is None and row['version']==2
+        # 24-G: the old listing form no longer sells cards; a stale page is told to refresh.
+        try:await api.approval_request(raw,api.ListingRequest(version=2,store_price_minor=1200),request,user,access);raise AssertionError('Card sold through the old listing form')
+        except HTTPException as e:assert e.status_code==410 and 'refresh' in str(e.detail).lower()
+        assert (await db.fetchrow('select * from tcg.inventory_items where id=$1',raw))['version']==2
         # No condition chosen: an ungraded seller card sells as Near Mint.
-        result=await api.approval_request(raw,api.ListingRequest(version=2,store_price_minor=1200),request,user,access)
+        result=await qs.sell(raw,qs.SellRequest(version=2,store_price_minor=1200),request,user,access)
         row=await db.fetchrow('select * from tcg.inventory_items where id=$1',raw)
         assert row['condition']=='Near Mint' and row['store_price_minor']==1200 and row['version']==3
         assert row['status']=='APPROVED' and row['sale_intent']=='FOR_SALE' and row['identity_confirmed']
         assert row['storage_location_id']==place
         assert source(row)['quick_sell']['identity_basis']=='SELLER_CONFIRMED_UNDER_LIMIT'
-        assert result['state']=='QUEUED' and result['message'].startswith('Approved for sale.'),'Listing was falsely reported live'
-        try:await api.approval_request(raw,api.ListingRequest(version=2,store_price_minor=1000,condition='Near Mint'),request,user,access);raise AssertionError('Stale update accepted')
+        assert result['state']=='QUEUED','Listing was falsely reported live'
+        try:await qs.sell(raw,qs.SellRequest(version=2,store_price_minor=1000,condition='Near Mint'),request,user,access);raise AssertionError('Stale update accepted')
         except HTTPException as e:assert e.status_code==409
         assert await db.fetchrow('select * from tcg.inventory_items where id=$1',raw)==row
         # A graded slab at 60 pounds is approved on the seller's word and says so.
-        result=await api.approval_request(slab,api.ListingRequest(version=1,store_price_minor=6000),request,user,access)
+        result=await qs.sell(slab,qs.SellRequest(version=1,store_price_minor=6000),request,user,access)
         row=await db.fetchrow('select * from tcg.inventory_items where id=$1',slab)
         assert row['status']=='APPROVED' and row['sale_intent']=='FOR_SALE' and row['identity_confirmed'] and row['condition'] is None
         assert source(row)['quick_sell']['identity_basis']=='SELLER_CONFIRMED_AUTO_APPROVED' and result['state']=='QUEUED'

@@ -116,9 +116,10 @@ const item={id:'d715b0e9-b3c4-451b-a909-5fa233f8a0e5',catalogue_id:'verified-op1
    assert.equal(await counter.innerText(),'1');
    await page.getByRole('button',{name:'Close item details',exact:true}).click();
    // Follow the real guided flow, then resume it without submitting a listing.
+   // 24-G: cards sell through the Sell sheet; the listing steps are walked with a figure.
    await page.evaluate(original=>{
-     window.fixtureItem={...original,version:4,product_type:'CARD',seal_status:null,condition:null,
-       name:'Monkey.D.Luffy · Japanese printing',store_price_minor:null};
+     window.fixtureItem={...original,version:4,product_type:'FIGURE',seal_status:null,condition:null,
+       name:'Monkey.D.Luffy figure · Japanese edition',store_price_minor:null};
      renderInventoryCards([window.fixtureItem]);
    },item);
    await page.evaluate(()=>window.DropRateCollection.startSelling());
@@ -126,14 +127,14 @@ const item={id:'d715b0e9-b3c4-451b-a909-5fa233f8a0e5',catalogue_id:'verified-op1
    await page.locator('[data-listing-step="condition"]').waitFor({state:'visible'});
    await page.getByRole('button',{name:'Continue',exact:true}).click();
    assert.match(await page.locator('.owner-item-message').innerText(),/Choose the condition/);
-   await page.getByRole('combobox',{name:'Condition when selling',exact:true}).selectOption('Near Mint');
+   await page.getByRole('combobox',{name:'Condition when selling',exact:true}).selectOption('Like New');
    await page.getByRole('button',{name:'Continue',exact:true}).click();
    await page.locator('[data-listing-step="preparation"]').waitFor({state:'visible'});
    assert.equal(await page.getByRole('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth+1),true,'Preparation flow overflows');
    await page.getByRole('button',{name:'Continue',exact:true}).click();
    await page.getByRole('spinbutton',{name:'Your selling price in pounds',exact:true}).fill('12.50');
    await page.getByRole('button',{name:'Review listing',exact:true}).click();
-   assert.match(await page.locator('.owner-listing-review-facts').innerText(),/Near Mint/);
+   assert.match(await page.locator('.owner-listing-review-facts').innerText(),/Like New/);
    assert.match(await page.locator('.owner-listing-review-facts').innerText(),/£12.50/);
    assert.equal(await page.getByRole('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth+1),true,'Review flow overflows');
    await page.screenshot({path:path.join(out,`guided-listing-${viewport.width}.png`)});
@@ -235,7 +236,8 @@ const item={id:'d715b0e9-b3c4-451b-a909-5fa233f8a0e5',catalogue_id:'verified-op1
    assert.equal(await page.locator('.owner-inventory-card').count(),4);
    assert.equal(await page.locator('.owner-card-quantity').innerText(),'×2');
    assert.doesNotMatch(await page.locator('.owner-inventory-card').first().innerText(),/£1.32/);
-   assert.match(await page.locator('.owner-inventory-card').first().innerText(),/Mixed availability/i);
+   // 24-G: a draft and an approved copy, both for sale and not live, are both "Not on sale yet".
+   assert.match(await page.locator('.owner-inventory-card').first().innerText(),/Not on sale yet/i);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'Raw quantities overflow');
    await page.screenshot({path:path.join(out,`raw-copy-quantities-${viewport.width}.png`),fullPage:true});
 

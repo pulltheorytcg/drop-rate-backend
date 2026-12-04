@@ -54,9 +54,12 @@ function collectionStatus(item) {
   if (item.status === "RESERVED") return "Reserved";
   if (item.status === "WITHDRAWN") return "Removed";
   if (item.sale_intent === "PERSONAL_COLLECTION") return item.shopify_state === "PUBLISHED" ? "Listing needs review" : "In collection";
-  if (item.shopify_state === "PUBLISHED") return "Listed";
+  // 24-G: one set of words for cards: In collection · On sale · Sold.
+  if (item.shopify_state === "PUBLISHED") return "On sale";
   // An approved card for sale that is not live on Shopify is not on sale:
-  // "Ready to sell" read as done (3 Dec 2026 video review).
+  // "Ready to sell" read as done (3 Dec 2026 video review). A card has no
+  // review state a seller can act on, so it never says "Listing review".
+  if (item.product_type === "CARD") return "Not on sale yet";
   return {DRAFT: "Not listed", INSPECTION: "Listing review", APPROVED: "Not on sale yet"}[item.status] || "In collection";
 }
 
