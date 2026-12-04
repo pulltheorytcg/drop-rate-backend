@@ -44,7 +44,11 @@ GAMES = {"MAGIC_THE_GATHERING": (1, "Magic Single"), "YUGIOH": (3, "Yugioh Singl
 MIN_ANCHORS = 8
 MIN_COVERAGE = 0.6
 MIN_SIZE_RATIO, MAX_SIZE_RATIO = 0.6, 1.6
-GUIDE_TTL = timedelta(days=2)
+# Cardmarket sometimes skips days: on 4 Dec 2026 the newest price-guide file
+# was still the one of 2 Dec, so a two-day life hid every Magic, Yu-Gi-Oh! and
+# Lorcana guide. Seven days matches READ_SQL's age limit; the page shows the
+# guide's date, so a late file is visible as such rather than silently gone.
+GUIDE_TTL = timedelta(days=7)
 MTG_FINISH_FIELDS = {"nonfoil": "trend", "foil": "trend-foil"}
 
 UPSERT_SQL = """insert into tcg.r2_first_cardmarket_guides
@@ -372,6 +376,6 @@ async def attach_guides(connection, items):
             quotes = json.loads(quotes)
         item.update(market_value_minor=guide["market_value_minor"], market_value_high_minor=None,
                     market_value_source=SOURCE, pricing_updated_at=guide["observed_at"],
-                    basis_condition="Raw · Cardmarket mixed-language guide", market_quotes=quotes,
+                    basis_condition="Raw · Cardmarket EU guide, all languages", market_quotes=quotes,
                     cardmarket_match_basis=guide["match_basis"])
     return items

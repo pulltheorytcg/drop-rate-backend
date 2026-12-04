@@ -769,7 +769,10 @@ async function matched(scanner, quantity = 1) {
     await f.scanner.confirmDetails(); f.scanner.showReview();
     const saveRequest=f.calls.find(call=>call.headers?.['Idempotency-Key']);
     const conditionField=f.scanner.details.querySelector('[aria-label="Condition"]');
-    assert.equal(conditionField.value,'Near Mint');assert.equal(conditionField.closest('details').open,true);
+    // Owner test 4 Dec (part B): filled in, not asked for. The details stay
+    // editable behind "Edit details", which names what will be saved.
+    assert.equal(conditionField.value,'Near Mint');assert.equal(conditionField.closest('details').open,false);
+    assert.match(conditionField.closest('details').querySelector('summary').textContent,/^Edit details · Near Mint · Japanese/);
     assert.equal([...conditionField.options].some(option=>option.value===''),true,'Not recorded stays available');
     assert.equal(JSON.parse(saveRequest.body).condition,'Near Mint','A scanned raw card is saved as Near Mint');
     assert.equal(f.scanner.find('[data-action="save"]').disabled,false);

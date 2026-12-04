@@ -254,3 +254,12 @@ def test_refresh_writes_small_batches_then_prunes_rows_not_rewritten(monkeypatch
     prune = [s for s in statements if s[0] == "execute" and "delete from" in s[1]]
     assert len(prune) == 1 and "checked_at<$2" in prune[0][1] and "any(" not in prune[0][1]
     assert prune[0][2] == ("MAGIC_THE_GATHERING", datetime(2026, 11, 28, 15, 40, tzinfo=timezone.utc))
+
+
+def test_a_late_cardmarket_file_does_not_hide_every_guide():
+    # 4 Dec 2026: Cardmarket's newest price-guide file was still the one of
+    # 2 Dec. Guides must outlive a skipped day or two and stay readable for
+    # the full seven days READ_SQL allows; the page shows the guide's date.
+    assert cm.GUIDE_TTL >= timedelta(days=7)
+    assert "observed_at>now()-interval '7 days'" in cm.READ_SQL
+    assert cm.GUIDE_TTL <= timedelta(days=7)
