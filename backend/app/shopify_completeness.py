@@ -5,6 +5,7 @@ from html.parser import HTMLParser
 from typing import Any, Mapping
 
 from .brands import brand_for_game
+from .postage_profiles import is_standard_funko_pop
 from .language import clean_language, display_title, language_code
 from .tcg_series import (
     card_series,
@@ -580,7 +581,15 @@ def shipping_profile_key(item: Mapping[str, Any]) -> str:
             return "GRADED_CARD"
         return "RAW_CARD"
     if product_type == "COMIC":
+        if _text(item.get("grading_company")) and _text(item.get("grade")):
+            # A slabbed book is a rigid case several times the weight of the
+            # book: it never goes in the raw comic's or manga's packaging.
+            return "GRADED_COMIC"
         return "MANGA_BOOK" if _is_manga(item) else "COMIC_BOOK"
+    if product_type == "FIGURE" and is_standard_funko_pop(item.get("figure_details")):
+        # Only the standard boxed Pop has a packaging standard. Larger
+        # figures stay unsupported until they have their own.
+        return "FUNKO_POP_BOX"
     if product_type in {"SEALED", "COLLECTION"}:
         catalogue_key = _text(item.get("catalogue_id")).replace("-", "").upper()
         if (

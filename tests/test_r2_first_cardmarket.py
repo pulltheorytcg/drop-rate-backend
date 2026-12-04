@@ -232,7 +232,7 @@ def test_refresh_writes_small_batches_then_prunes_rows_not_rewritten(monkeypatch
     guides = {str(1000 + n): {"trend": 1.0} for n in range(1, 1202)}
     observed = datetime(2026, 11, 28, 3, tzinfo=timezone.utc)
 
-    async def download(client, path, *, rows_key, now):
+    async def download(client, path, *, rows_key, now, max_age=None):
         return (products if "productList" in path else guides), observed
 
     class Rate:
@@ -263,3 +263,26 @@ def test_a_late_cardmarket_file_does_not_hide_every_guide():
     assert cm.GUIDE_TTL >= timedelta(days=7)
     assert "observed_at>now()-interval '7 days'" in cm.READ_SQL
     assert cm.GUIDE_TTL <= timedelta(days=7)
+
+
+def test_a_cardmarket_file_up_to_seven_days_old_is_still_accepted():
+    # 4 Dec 2026: the newest file was 2 Dec's. The shared 3-day limit would
+    # have refused it from 5 Dec 01:41 UTC; this pass accepts what it may show.
+    import inspect
+    from app import sealed_market
+    assert cm.MAX_FILE_AGE == cm.GUIDE_TTL == timedelta(days=7)
+    assert inspect.signature(sealed_market.download).parameters["max_age"].default == timedelta(days=3)
+    source = inspect.getsource(cm.refresh_r2_first_guides)
+    assert source.count("max_age=MAX_FILE_AGE") == 2
+
+
+def test_founder_can_start_one_guide_pass_and_read_its_status():
+    paths = {(route.path, method) for route in cm.router.routes for method in route.methods}
+    main = (Path(__file__).resolve().parents[1] / "backend" / "app" / "main.py").read_text(encoding="utf-8")
+    assert "app.include_router(r2_first_cardmarket_router)" in main
+    assert ("/api/v1/founder/catalogue/r2-cardmarket-guides/refresh", "POST") in paths
+    assert ("/api/v1/founder/catalogue/r2-cardmarket-guides/refresh", "GET") in paths
+    import inspect
+    source = inspect.getsource(cm.refresh_now)
+    assert "require_business_founder" in inspect.getsource(cm._founder)
+    assert "already running" in source

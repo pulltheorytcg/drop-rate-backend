@@ -17,6 +17,7 @@ from .auth import AuthenticatedUser, require_user
 from .settings import Settings, get_settings
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
 from .shopify_google_channel import sync_google_channel
+from .shopify_whatnot_channel import sync_whatnot_channel
 
 
 logger = logging.getLogger(__name__)
@@ -949,6 +950,9 @@ async def _publish_one_group(
                 "product_gid": product_id,
                 "variant_gid": variant_id,
                 "google_channel": await sync_google_channel(
+                    client, settings=settings, product_id=product_id
+                ),
+                "whatnot_channel": await sync_whatnot_channel(
                     client, settings=settings, product_id=product_id
                 ),
             }

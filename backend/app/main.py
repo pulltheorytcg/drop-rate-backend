@@ -76,8 +76,10 @@ from .lovable_market_context import router as lovable_market_context_router
 from .market_smoke import router as market_smoke_router
 from .pricing import router as pricing_router
 from .pricing_health import router as pricing_health_router
+from .shopify_whatnot_channel import router as shopify_whatnot_channel_router, use_alert_pool as use_whatnot_alert_pool
 from .cardmarket_product_sharing import router as cardmarket_product_sharing_router
 from .yugioh_pictures import router as yugioh_pictures_router
+from .r2_first_cardmarket import router as r2_first_cardmarket_router
 from .whatnot_shopify_channel import router as whatnot_shopify_channel_router
 from .live_market_refresh import run_live_market_refresh
 from .payout_preferences import router as payout_preferences_router
@@ -153,6 +155,7 @@ def _dashboard_html() -> str:
         '<script src="/assets/seller-invites.js" defer></script>',
         '<script src="/assets/order-labels.js?v=1" defer></script>',
         '<script src="/assets/identity-review.js" defer></script>',
+        '<script src="/assets/scanner-instant.js?v=1" defer></script>',
         '<script src="/assets/scanner-flow.js?v=scan-speed-20261202" defer></script>',
         '<script src="/assets/recognition-scanner.js?v=scan-speed-20261202" defer></script>',
         '<script src="/assets/reference-library.js?v=2" defer></script>',
@@ -260,6 +263,7 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.db_pool = await create_pool(settings)
+        use_whatnot_alert_pool(app.state.db_pool)
         # Request-time eBay callers charge the shared daily ledger through it.
         use_ebay_ledger_pool(app.state.db_pool)
         # DR-OPS-1: every background task below receives this separate pool and
@@ -655,8 +659,10 @@ def create_app() -> FastAPI:
     app.include_router(refunds_router)
     app.include_router(pricing_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(pricing_health_router)
+    app.include_router(shopify_whatnot_channel_router)
     app.include_router(cardmarket_product_sharing_router)
     app.include_router(yugioh_pictures_router)
+    app.include_router(r2_first_cardmarket_router)
     app.include_router(whatnot_shopify_channel_router)
     app.include_router(payout_preferences_router)
     app.include_router(owner_login_router)

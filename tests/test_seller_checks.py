@@ -230,3 +230,32 @@ def test_lock_query_reads_the_type_without_locking_the_catalogue():
     source = inspect.getsource(sc.confirm)
     assert "join tcg.catalogue_products p on p.id=i.catalogue_id" in source
     assert "for update of i" in source
+
+
+# 4 Dec 2026: once a founder has confirmed a kind on Shopify, the check
+# queue copies Drop Rate's packaging standard instead of refusing.
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("update, key", [
+    ({"product_type": "COMIC", "game": "Comics"}, "COMIC_BOOK"),
+    ({"product_type": "COMIC", "game": "Manga"}, "MANGA_BOOK"),
+    ({"product_type": "COMIC", "game": "Comics", "grading_company": "CGC", "grade": "9.8"}, "GRADED_COMIC"),
+    ({"product_type": "FIGURE", "game": "Figures",
+      "figure_details": '{"manufacturer":"Funko","product_line":"Pop! Animation"}'}, "FUNKO_POP_BOX"),
+])
+async def test_confirmed_kinds_get_the_packaging_standard_when_approved(harness, monkeypatch, update, key):
+    monkeypatch.setenv("TCG_POSTAGE_SHOPIFY_READY_KEYS", "COMIC_BOOK,MANGA_BOOK,GRADED_COMIC,FUNKO_POP_BOX")
+    harness["item"].update(update)
+    result = await sc.confirm(ITEM, sc.Decision(version=5), REQUEST, USER)
+    assert result["state"] == "LIVE" and harness["profiles"] == {key}
+
+
+@pytest.mark.asyncio
+async def test_a_kind_not_confirmed_on_shopify_is_still_refused_in_the_queue(harness, monkeypatch):
+    monkeypatch.setenv("TCG_POSTAGE_SHOPIFY_READY_KEYS", "MANGA_BOOK")
+    harness["item"].update(product_type="FIGURE", game="Figures",
+                           figure_details={"manufacturer": "Funko", "product_line": "Pop!"})
+    with pytest.raises(HTTPException) as exc:
+        await sc.confirm(ITEM, sc.Decision(version=5), REQUEST, USER)
+    assert exc.value.status_code == 409 and "FUNKO_POP_BOX" in exc.value.detail
+    assert harness["update"] is None and harness["profiles"] == set()

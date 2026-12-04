@@ -42,7 +42,7 @@ WRITE_SQL = '''insert into tcg.reference_sealed_market_prices
  where tcg.reference_sealed_market_prices.checked_at<=excluded.checked_at'''
 
 
-async def download(client, path, *, rows_key, now):
+async def download(client, path, *, rows_key, now, max_age=timedelta(days=3)):
     async with client.stream('GET', BASE+path) as response:
         response.raise_for_status()
         body=bytearray()
@@ -51,7 +51,7 @@ async def download(client, path, *, rows_key, now):
             if len(body)>32_000_000:raise ValueError('Bulk guide exceeds limit')
     payload=json.loads(body)
     stamp=_time(payload['createdAt'])
-    if not now-timedelta(days=3)<=stamp<=now+timedelta(hours=1):
+    if not now-max_age<=stamp<=now+timedelta(hours=1):
         raise ValueError('Bulk guide is not current')
     rows=payload[rows_key]
     if not isinstance(rows,list) or not 1<=len(rows)<=200000:

@@ -39,7 +39,22 @@ QUICK_MATCH_CERTAINTY = "QUICK_GUESS"
 QUICK_MATCH_RUNNER_UP_SCOPE = "RECENT_REFERENCE_WINDOW_ALL_GAMES"
 
 
-def quick_match_from_hints(hints: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def quick_match_thresholds(settings: Any) -> tuple[float, float]:
+    """(minimum similarity, minimum margin) from settings; the constants above are the defaults."""
+    return (
+        int(getattr(settings, "recognition_quick_match_min_similarity_bps",
+                    round(QUICK_MATCH_MIN_SIMILARITY * 10_000))) / 10_000,
+        int(getattr(settings, "recognition_quick_match_min_margin_bps",
+                    round(QUICK_MATCH_MIN_MARGIN * 10_000))) / 10_000,
+    )
+
+
+def quick_match_from_hints(
+    hints: Sequence[Mapping[str, Any]],
+    *,
+    min_similarity: float = QUICK_MATCH_MIN_SIMILARITY,
+    min_margin: float = QUICK_MATCH_MIN_MARGIN,
+) -> dict[str, Any]:
     """Return {"match": hint-or-None, "reason": str} for the ranked hints."""
     ranked = sorted(
         (hint for hint in hints if hint.get("catalogue_id") is not None),
@@ -51,14 +66,14 @@ def quick_match_from_hints(hints: Sequence[Mapping[str, Any]]) -> dict[str, Any]
     top_similarity = float(top.get("similarity") or 0.0)
     if str(top.get("trust_level") or "") != QUICK_MATCH_TRUST:
         return {"match": None, "reason": "TOP_MATCH_NOT_VERIFIED"}
-    if top_similarity < QUICK_MATCH_MIN_SIMILARITY:
+    if top_similarity < min_similarity:
         return {"match": None, "reason": "TOP_MATCH_TOO_WEAK"}
     runner = next(
         (hint for hint in ranked[1:] if str(hint.get("catalogue_id")) != str(top.get("catalogue_id"))),
         None,
     )
     runner_similarity = float(runner.get("similarity") or 0.0) if runner else 0.0
-    if top_similarity - runner_similarity < QUICK_MATCH_MIN_MARGIN:
+    if top_similarity - runner_similarity < min_margin:
         return {"match": None, "reason": "NOT_UNIQUE"}
     return {
         "match": {
