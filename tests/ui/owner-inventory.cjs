@@ -938,59 +938,49 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   assert.equal(opened,1);assert.equal(f.w.document.querySelector('#owner-view-inventory').classList.contains('hidden'),true);
   assert.equal(f.w.document.querySelector('#owner-view-overview').classList.contains('hidden'),false);f.finish();checks++;
  }
- // Plan 18 WP-A: a seller's card is sold in one step, Near Mint unless they say otherwise.
+ // 24-G: a card's item page has one Sell button that opens the sell sheet;
+ // no listing steps, no review request, no "Sell this card" wizard button.
  for(const founder of [false,true]){
   const card={...item,product_type:'CARD',seal_status:null,condition:null,language:'English'};const f=fixture(card);
-  f.w.DropRateQuickSell={isFounder:()=>founder};
-  f.setHandler(async(url,options)=>options.method?{state:'LIVE',item:card,message:'On sale now.'}:{item:card,copies:[card]});
+  const opened=[];f.w.DropRateQuickSell={isFounder:()=>founder,openSheet:(x,o)=>{opened.push([x.id,typeof o?.onChange]);}};
+  f.setHandler(async()=>({item:card,copies:[card]}));
   await f.open();
-  const condition=f.w.document.querySelector('[aria-label="Condition when selling"]');
-  assert.equal(condition.value,founder?'':'Near Mint');
-  // Founders get the same one-step button (plan 18 F2); only the Near Mint default differs.
-  assert.equal(Boolean(btn(f.w,'Sell this card')),true);assert.equal(Boolean(btn(f.w,'Request listing review')),false);
-  if(!founder){
-   assert.match(f.w.document.querySelector('.owner-item-dialog').textContent,/on sale straight away.*stock picture/);
-   assert.doesNotMatch(f.w.document.querySelector('.owner-item-dialog').textContent,/Drop Rate selling review; approval/);
-   f.w.document.querySelector('[aria-label="Your selling price in pounds"]').value='2.00';
-   await click(f.w,'Sell this card');const sent=f.calls.find(c=>c.method);
-   assert.ok(sent.url.endsWith('/approval-request'));
-   assert.deepEqual(JSON.parse(sent.body),{version:3,store_price_minor:200,condition:'Near Mint'});
-  }
+  const doc=f.w.document;
+  assert.equal(doc.querySelector('.owner-listing-flow'),null,'no listing steps for a card');
+  assert.equal(Boolean(btn(f.w,'Sell this card')),false);assert.equal(Boolean(btn(f.w,'Request listing review')),false);
+  assert.equal(doc.querySelector('[aria-label="Condition when selling"]'),null);
+  assert.match(doc.querySelector('.owner-item-sell-status').textContent,/In your collection, not on sale/);
+  await click(f.w,'Sell');
+  assert.deepEqual(opened,[[id,'function']]);
+  assert.equal(f.calls.filter(c=>c.method).length,0,'opening the sheet saves nothing');
   f.finish();checks++;
  }
- // 3 Dec 2026 video review: a live card's wizard says it is live and offers
- // Change price and Stop selling; no "submit for review" without that button;
- // no eBay checklist in the sell wizard while eBay publishing is off.
+ // A live card says so and opens the same sheet to change the price or stop.
  {
   const live={...item,product_type:'CARD',status:'APPROVED',sale_intent:'FOR_SALE',condition:'Near Mint',
    shopify_state:'PUBLISHED',store_price_minor:876,ebay_preparation:{completed:7,checks:Array.from({length:7},(_,i)=>({code:'c'+i,label:'Step '+i,complete:true}))}};
   const f=fixture(live);
-  const stops=[];f.w.DropRateQuickSell={isFounder:()=>false,stop:async x=>{stops.push(x.id);return {state:'IN_COLLECTION'};}};
+  const opened=[];f.w.DropRateQuickSell={isFounder:()=>false,openSheet:x=>opened.push(x.id)};
   f.run("state.ownerChannelAccount='seller-a';state.ownerChannelSummaries=[{code:'EBAY',connected:true,sync_enabled:false}];");
   await f.w.DropRateInventory.open(live,{selling:true,step:'review'});
   const doc=f.w.document;
-  const banner=doc.querySelector('.owner-listing-live');
-  assert.ok(banner,'live banner');assert.match(banner.textContent,/Live on Shopify at £8\.76/);
-  assert.match(banner.textContent,/nothing else to submit/);
-  assert.doesNotMatch(doc.querySelector('.owner-listing-draft-note').textContent,/submit for review/);
-  assert.match(doc.querySelector('.owner-listing-draft-note').textContent,/on sale now/);
+  assert.match(doc.querySelector('.owner-item-sell-status').textContent,/On sale at £8\.76/);
   assert.equal(doc.querySelector('.owner-ebay-preparation'),null,'no eBay checklist while eBay publishing is off');
-  await click(f.w,'Change price');
-  assert.equal(doc.querySelector('[data-listing-step="price"]').hidden,false);
-  await f.w.DropRateInventory.open(live,{selling:true,step:'review'});
-  await click(f.w,'Stop selling');
-  assert.deepEqual(stops,[id]);
-  assert.match(doc.querySelector('.owner-item-dialog').textContent,/Taken off sale/);
+  assert.equal(doc.querySelector('.owner-listing-flow'),null);
+  assert.equal(Boolean(btn(f.w,'Manage listing')),false);
+  await click(f.w,'Change price or stop selling');
+  assert.deepEqual(opened,[id]);
   f.finish();checks++;
  }
+ // Comics keep the listing steps until they have their own sheet.
  {
-  // A card that is not live and sells in one tap never mentions a review request.
-  const card={...item,product_type:'CARD',status:'DRAFT',sale_intent:'PERSONAL_COLLECTION',condition:'Near Mint'};
-  const f=fixture(card);f.w.DropRateQuickSell={isFounder:()=>false,stop:async()=>({})};
-  await f.w.DropRateInventory.open(card,{selling:true});
-  const note=f.w.document.querySelector('.owner-listing-draft-note').textContent;
-  assert.doesNotMatch(note,/submit for review/);assert.match(note,/Nothing is listed until you press Sell this card/);
-  assert.equal(f.w.document.querySelector('.owner-listing-live'),null);
+  const comic={...item,product_type:'COMIC',status:'DRAFT',sale_intent:'PERSONAL_COLLECTION',condition:'Near Mint',seal_status:null};
+  const f=fixture(comic);f.w.DropRateQuickSell={isFounder:()=>false,openSheet:()=>{throw new Error('cards only');}};
+  await f.w.DropRateInventory.open(comic,{selling:true});
+  const doc=f.w.document;
+  assert.ok(doc.querySelector('.owner-listing-flow'),'comic listing steps stay');
+  assert.equal(doc.querySelector('.owner-item-sell-card'),null);
+  assert.equal(doc.querySelector('.owner-item-selling summary').textContent,'Sell this item');
   f.finish();checks++;
  }
  console.log(`Seller inventory: ${checks} detail, image, approval, sync, copy, guided selling, filter and isolation scenarios passed.`);

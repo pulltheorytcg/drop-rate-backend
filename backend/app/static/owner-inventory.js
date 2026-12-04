@@ -1093,7 +1093,27 @@ window.DropRateInventory = (() => {
     content.insertBefore(values, facts);
     content.insertBefore(stock, facts);
     stock.classList.add("owner-item-stock");
-    installListingFlow(item,sale,{saleCondition,priceInput,priceLabel,priceBasisNote,save,actions});
+    // 24-G: a card sells through one sheet (price, where it lists, List it,
+    // Change price, Stop selling). Comics, figures and sealed keep the
+    // listing steps below; "Prepare for eBay" still opens them for cards.
+    if (sellerCard && !ebayPrepIntent) sale.replaceWith(cardSellSection(item, sale));
+    else installListingFlow(item,sale,{saleCondition,priceInput,priceLabel,priceBasisNote,save,actions});
+  }
+
+  function cardSellSection(item, sale) {
+    const forSale = item.sale_intent === "FOR_SALE" && ["APPROVED", "INSPECTION"].includes(item.status);
+    const section = el("section", "owner-item-section owner-item-selling owner-item-sell-card");
+    section.append(el("h3", "", "Selling"), el("p", "owner-item-note owner-item-sell-status", forSale
+      ? (item.store_price_minor == null ? "On sale." : `On sale at £${(item.store_price_minor / 100).toFixed(2)}.`)
+      : "In your collection, not on sale."));
+    if (forSale || active(item)) {
+      section.append(button(forSale ? "Change price or stop selling" : "Sell", () => window.DropRateQuickSell.openSheet(item, {
+        onChange: () => { if (selected?.id === item.id && dialog?.open) open(selected); },
+      }), "primary owner-item-sell-open"));
+    }
+    const checklist = sale.querySelector(".owner-ebay-preparation");
+    if (checklist) section.append(checklist);
+    return section;
   }
   return {image, open, close, reset: () => close(true)};
 })();

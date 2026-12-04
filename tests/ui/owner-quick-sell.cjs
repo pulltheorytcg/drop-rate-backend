@@ -37,6 +37,15 @@ function httpError(status, detail, message = 'error') {
   return error;
 }
 
+const sheetOf = f => f.w.document.querySelector('.owner-sell-sheet');
+const press = async (f, label) => {
+  const control = [...sheetOf(f).querySelectorAll('button')].find(b => b.textContent === label);
+  assert.ok(control, `sheet button ${label}`);
+  control.click();
+  await tick(6);
+};
+const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
+
 (async () => {
   let checks = 0;
 
@@ -44,11 +53,11 @@ function httpError(status, detail, message = 'error') {
     const f = fixture('CONSIGNOR');
     const base = {id: 'a', name: 'Uta', version: 3, grouped_quantity: 1};
     assert.equal(f.quick.rowButton({...base, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION'}).querySelector('button').textContent, 'Sell');
-    assert.equal(f.quick.rowButton({...base, status: 'APPROVED', sale_intent: 'FOR_SALE'}).querySelector('button').textContent, 'Stop');
-    assert.equal(f.quick.rowButton({...base, status: 'INSPECTION', sale_intent: 'FOR_SALE'}).querySelector('button').textContent, 'Stop');
+    assert.equal(f.quick.rowButton({...base, status: 'APPROVED', sale_intent: 'FOR_SALE'}).querySelector('button').textContent, 'On sale');
+    assert.equal(f.quick.rowButton({...base, status: 'INSPECTION', sale_intent: 'FOR_SALE'}).querySelector('button').textContent, 'On sale');
     assert.equal(f.quick.rowButton({...base, status: 'SOLD', sale_intent: 'FOR_SALE'}), null);
     assert.equal(f.quick.rowButton({...base, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION', grouped_quantity: 2}), null);
-    assert.equal(f.quick.rowButton({...base, status: 'APPROVED', sale_intent: 'FOR_SALE', grouped_quantity: 3}), null, 'no Stop on grouped copies');
+    assert.equal(f.quick.rowButton({...base, status: 'APPROVED', sale_intent: 'FOR_SALE', grouped_quantity: 3}), null, 'no button on grouped copies');
     f.dom.window.close(); checks++;
   }
 
@@ -60,15 +69,22 @@ function httpError(status, detail, message = 'error') {
     f.w.document.addEventListener('owner-inventory-changed', () => changed++);
     const wrap = f.quick.rowButton(item);
     f.w.document.getElementById('host').append(wrap);
-    f.responses.push({data: {state: 'LIVE', reasons: []}});
     wrap.querySelector('button').click();
     await tick();
-    assert.deepEqual(f.calls[0], {path: '/api/v1/owner/inventory/a/sell', method: 'POST',
+    assert.equal(f.calls.filter(call => call.method !== 'GET').length, 0, 'opening the sheet saves nothing');
+    assert.equal(sheetOf(f).querySelector('[data-sell-price]').value, '1.20');
+    assert.match(sheetOf(f).textContent, /In your collection, not on sale/);
+    f.responses.push({data: {state: 'LIVE', reasons: [], item: {store_price_minor: 120, version: 4, status: 'APPROVED', sale_intent: 'FOR_SALE'}}});
+    await press(f, 'List it');
+    const sent = f.calls.find(call => call.method === 'POST');
+    assert.deepEqual(sent, {path: '/api/v1/owner/inventory/a/sell', method: 'POST',
       body: {version: 3, store_price_minor: 120, condition: 'Near Mint', who_posts: 'SELF'}});
-    const result = wrap.querySelector('.owner-quick-sell-result');
-    assert.equal(result.hidden, false);
-    assert.equal(result.querySelector('strong').textContent, 'On sale');
-    assert.match(result.textContent, /eBay picks it up automatically/);
+    assert.equal(line(f).textContent, 'On sale at £1.20.');
+    assert.equal(wrap.querySelector('.owner-quick-sell-result').textContent, 'On sale at £1.20.');
+    assert.doesNotMatch(sheetOf(f).textContent, /eBay picks it up/, 'never claims eBay while it is off');
+    // The same sheet now offers Change price and Stop selling.
+    assert.deepEqual([...sheetOf(f).querySelectorAll('.owner-sell-sheet-actions button')].map(b => b.textContent),
+      ['Change price', 'Stop selling']);
     assert.equal(changed, 1);
     f.dom.window.close(); checks++;
   }
@@ -108,26 +124,34 @@ function httpError(status, detail, message = 'error') {
 
   {
     const f = fixture('CONSIGNOR');
-    const wrap = f.quick.rowButton({id: 'b', version: 7, status: 'APPROVED', sale_intent: 'FOR_SALE', grouped_quantity: 1});
-    f.responses.push({data: {state: 'IN_COLLECTION'}});
+    const wrap = f.quick.rowButton({id: 'b', version: 7, status: 'APPROVED', sale_intent: 'FOR_SALE', grouped_quantity: 1, store_price_minor: 300});
     wrap.querySelector('button').click();
     await tick();
-    assert.deepEqual(f.calls[0], {path: '/api/v1/owner/inventory/b/stop-selling', method: 'POST', body: {version: 7}});
-    assert.equal(wrap.querySelector('.owner-quick-sell-result strong').textContent, 'In your collection');
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, /On sale at £3\.00/);
+    f.responses.push({data: {state: 'IN_COLLECTION'}});
+    await press(f, 'Stop selling');
+    assert.deepEqual(f.calls.find(call => call.method === 'POST'), {path: '/api/v1/owner/inventory/b/stop-selling', method: 'POST', body: {version: 7}});
+    assert.equal(line(f).textContent, 'Taken off sale. It stays in your collection.');
+    assert.deepEqual([...sheetOf(f).querySelectorAll('.owner-sell-sheet-actions button')].map(b => b.textContent), ['List it']);
     f.dom.window.close(); checks++;
   }
 
   {
-    // No price known: the seller is asked; cancelling sends nothing.
+    // No price known: the sheet says there is no guide value; List it with
+    // no price sends nothing and says what to do.
     const f = fixture('CONSIGNOR');
     const wrap = f.quick.rowButton({id: 'c', version: 1, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION', grouped_quantity: 1});
     wrap.querySelector('button').click();
     await tick();
-    assert.equal(f.calls.length, 0);
-    f.w.prompt = () => '2.50';
-    wrap.querySelector('button').click();
-    await tick();
-    assert.equal(f.calls[0].body.store_price_minor, 250);
+    assert.match(sheetOf(f).textContent, /no guide value for this card yet\. Enter your price/);
+    await press(f, 'List it');
+    assert.equal(f.calls.filter(call => call.method === 'POST').length, 0);
+    assert.equal(line(f).textContent, 'Not on sale yet: enter a price of at least £1.');
+    sheetOf(f).querySelector('[data-sell-price]').value = '2.50';
+    f.responses.push({data: {state: 'BLOCKED', reasons: ["Add the card's language."]}});
+    await press(f, 'List it');
+    assert.equal(f.calls.find(call => call.method === 'POST').body.store_price_minor, 250);
+    assert.equal(line(f).textContent, "Not on sale yet: Add the card's language.");
     f.dom.window.close(); checks++;
   }
 
@@ -195,8 +219,10 @@ function httpError(status, detail, message = 'error') {
     const row = f.quick.rowButton({id: 'guide-1', version: 2, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION',
       name: 'Guide card', condition: 'Near Mint', shown: 177});
     f.w.document.getElementById('host').append(row);
-    f.responses.push({data: {state: 'LIVE', item: {}}});
     row.querySelector('button').click(); await tick();
+    assert.match(sheetOf(f).textContent, /Today's value: about £1\.77/);
+    f.responses.push({data: {state: 'LIVE', item: {}}});
+    await press(f, 'List it');
     const sent = f.calls.find(call => call.method === 'POST');
     assert.equal(prompted, 0); assert.equal(sent.body.store_price_minor, 177);
     checks++;
@@ -225,23 +251,37 @@ function httpError(status, detail, message = 'error') {
     const f = fixture('CONSIGNOR');
     const item = {id: 'luffy', name: 'Monkey.D.Luffy', version: 66, status: 'APPROVED', sale_intent: 'PERSONAL_COLLECTION',
       store_price_minor: 521, market_value_minor: 1066, condition: 'Near Mint', grouped_quantity: 1};
-    const asked = [];
-    f.w.prompt = (message, value) => { asked.push([message, value]); return null; };
     let row = f.quick.rowButton(item);
     row.querySelector('button').click(); await tick();
-    assert.equal(f.calls.length, 0, 'cancelling the price question sends nothing');
-    assert.match(asked[0][0], /saved price is £5\.21.*today's value is about £10\.66/);
-    assert.equal(asked[0][1], '5.21');
-    f.w.prompt = () => '10.50';
-    f.responses.push({data: {state: 'QUEUED', retrying: false, item: {store_price_minor: 1050, version: 67}, reasons: ['Not on sale yet.']}});
-    row.querySelector('button').click(); await tick();
-    assert.equal(f.calls[0].body.store_price_minor, 1050);
+    assert.equal(sheetOf(f).querySelector('[data-sell-price]').value, '5.21');
+    await press(f, 'List it');
+    assert.equal(f.calls.filter(call => call.method === 'POST').length, 0, 'a price far from today asks first');
+    const confirm = sheetOf(f).querySelector('.owner-sell-sheet-confirm');
+    assert.equal(confirm.hidden, false);
+    assert.match(confirm.textContent, /£5\.21 is far from today's value of about £10\.66/);
+    sheetOf(f).querySelector('[data-sell-price]').value = '10.50';
+    sheetOf(f).querySelector('[data-sell-price]').dispatchEvent(new f.w.Event('input'));
+    assert.equal(confirm.hidden, true, 'changing the price clears the question');
+    f.responses.push({data: {state: 'QUEUED', retrying: false, item: {store_price_minor: 1050, version: 67}, reasons: ['Not on sale yet: this copy used to share a Shopify listing.']}});
+    await press(f, 'List it');
+    assert.equal(f.calls.find(call => call.method === 'POST').body.store_price_minor, 1050);
+    assert.equal(line(f).textContent, 'Not on sale yet: this copy used to share a Shopify listing. Try List it again in a few minutes; if it keeps happening, tell Drop Rate.');
     // The collection redraws: the new row still shows what happened.
     row = f.quick.rowButton({...item, version: 67, sale_intent: 'FOR_SALE'});
     const result = row.querySelector('.owner-quick-sell-result');
     assert.equal(result.hidden, false);
-    assert.equal(result.querySelector('strong').textContent, 'Approved, but not on sale yet');
-    assert.equal(row.querySelector('button').textContent, 'Stop');
+    assert.match(result.textContent, /^Not on sale yet: this copy used to share/);
+    assert.equal(row.querySelector('button').textContent, 'On sale');
+    // Keeping a far price takes a second tap on the same price.
+    const g = fixture('CONSIGNOR');
+    g.quick.openSheet(item); await tick();
+    await press(g, 'List it');
+    assert.equal(g.calls.filter(call => call.method === 'POST').length, 0);
+    g.responses.push({data: {state: 'LIVE', item: {store_price_minor: 521}}});
+    await press(g, 'List it');
+    assert.equal(g.calls.find(call => call.method === 'POST').body.store_price_minor, 521);
+    assert.equal(line(g).textContent, 'On sale at £5.21.');
+    g.dom.window.close();
     // A saved price close to today's value is used without asking.
     assert.equal(f.quick.stalePrice({store_price_minor: 1000, market_value_minor: 1100}, 1000), false);
     assert.equal(f.quick.stalePrice({store_price_minor: 521, market_value_minor: 1066}, 521), true);
@@ -249,5 +289,73 @@ function httpError(status, detail, message = 'error') {
     f.dom.window.close(); checks++;
   }
 
-  console.log(`Owner quick sell: ${checks} Sell/Stop, retry, plain-reason, price prompt and founder check-queue groups passed.`);
+
+  // Where it lists: Shopify, eBay "not available yet" while publishing is off,
+  // Whatnot only when Drop Rate's account is connected and publishing.
+  for (const [channels, expected] of [
+    [[{code: 'EBAY', connected: true, sync_enabled: false}, {code: 'WHATNOT', connected: false, sync_enabled: false}],
+      [['Shopify', 'Lists now'], ['eBay', 'Not available yet']]],
+    [[{code: 'EBAY', connected: false}, {code: 'WHATNOT', connected: true, sync_enabled: false}],
+      [['Shopify', 'Lists now'], ['eBay', 'Not available yet']]],
+    [[{code: 'EBAY', connected: false}, {code: 'WHATNOT', connected: true, sync_enabled: true}],
+      [['Shopify', 'Lists now'], ['eBay', 'Not available yet'], ['Whatnot', 'Lists now']]],
+  ]) {
+    const f = fixture('CONSIGNOR');
+    f.responses.push({data: {channels}});
+    f.quick.openSheet({id: 'w', version: 1, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION', name: 'Nami'});
+    await tick(6);
+    assert.equal(f.calls[0].path, '/api/v1/owner/channels?limit=1&offset=0');
+    assert.deepEqual([...sheetOf(f).querySelectorAll('.owner-sell-sheet-where li')]
+      .map(li => [li.querySelector('strong').textContent, li.querySelector('span').textContent]), expected);
+    assert.equal(sheetOf(f).querySelector('h2').textContent, 'Sell Nami');
+    assert.match(sheetOf(f).textContent, /Condition: Near Mint/);
+    f.dom.window.close(); checks++;
+  }
+
+  // Change price on the same sheet; a refused change says why.
+  {
+    const f = fixture('CONSIGNOR');
+    f.run("state.ownerChannelSummaries = [{code: 'EBAY', connected: false}];");
+    const item = {id: 'p', version: 9, status: 'APPROVED', sale_intent: 'FOR_SALE', store_price_minor: 1000, market_value_minor: 1050, name: 'Zoro'};
+    f.quick.openSheet(item); await tick();
+    assert.equal(f.calls.length, 0, 'the hub channel snapshot is reused');
+    assert.equal(sheetOf(f).querySelector('[data-sell-price]').value, '10.00');
+    sheetOf(f).querySelector('[data-sell-price]').value = '11.00';
+    f.responses.push({data: {item: {id: 'p', version: 10, status: 'APPROVED', sale_intent: 'FOR_SALE', store_price_minor: 1100}}});
+    await press(f, 'Change price');
+    assert.deepEqual(f.calls[0], {path: '/api/v1/owner/inventory/p/selling-price', method: 'PATCH', body: {version: 9, store_price_minor: 1100}});
+    assert.equal(line(f).textContent, 'On sale at £11.00.');
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, /On sale at £11\.00/);
+    sheetOf(f).querySelector('[data-sell-price]').value = '12.00';
+    f.responses.push({error: httpError(409, 'Cards priced at £50 or more are checked by Drop Rate first. Stop selling this card, then sell it again at the new price.')});
+    await press(f, 'Change price');
+    assert.equal(f.calls[1].body.version, 10, 'the next change uses the new version');
+    assert.equal(f.calls[2].method, 'GET', 'a 409 re-reads the version once');
+    assert.match(line(f).textContent, /^Price not changed: Cards priced at £50 or more/);
+    // One sheet at a time.
+    f.quick.openSheet(item); await tick();
+    assert.equal(f.w.document.querySelectorAll('.owner-sell-sheet').length, 1);
+    f.quick.closeSheet();
+    assert.equal(f.w.document.querySelectorAll('.owner-sell-sheet').length, 0);
+    f.dom.window.close(); checks++;
+  }
+
+  // Every answer is one plain line.
+  {
+    const f = fixture('CONSIGNOR');
+    const one = (answer, price) => f.quick.oneLine(answer, price).text;
+    assert.equal(one({state: 'LIVE', item: {store_price_minor: 999}}), 'On sale at £9.99.');
+    assert.equal(one({state: 'CHECKING', reasons: ['Cards worth £50 or more are checked by Drop Rate before they go on sale.']}, 6000),
+      'Not on sale yet: Drop Rate checks this card first (Cards worth £50 or more are checked by Drop Rate before they go on sale). Nothing to do; it goes on sale at £60.00 after the check.');
+    assert.equal(one({state: 'SEND_TO_DROP_RATE'}), 'Not on sale yet: send the card to Drop Rate. It goes on sale when it arrives.');
+    assert.equal(one({state: 'BLOCKED', reasons: ['Only Near Mint raw cards can be listed right now.']}),
+      'Not on sale yet: Only Near Mint raw cards can be listed right now.');
+    assert.equal(one({state: 'QUEUED', retrying: true}, 500), 'Not on sale yet: Shopify is listing it now at £5.00. Nothing to do; check back in a few minutes.');
+    for (const answer of [{state: 'LIVE'}, {state: 'BLOCKED', reasons: ['x']}, {state: 'IN_COLLECTION'}]) {
+      assert.doesNotMatch(one(answer, 100), /\n/);
+    }
+    f.dom.window.close(); checks++;
+  }
+
+  console.log(`Owner quick sell: ${checks} sell sheet, retry, one-line answer, price check, channel and founder check-queue groups passed.`);
 })().catch(error => { console.error(error); process.exitCode = 1; });
