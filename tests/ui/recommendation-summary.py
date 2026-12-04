@@ -35,17 +35,18 @@ def main():
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),(engine,width,status)
                     if width in (390,1440) and status=='partial':page.locator('#owner-view-overview .owner-kpi-grid').screenshot(path=str(OUT/f'{engine}-{width}-overview.png'))
                     results.append({'engine':engine,'width':width,'case':status,'passed':True})
+                # 24-G: cards sell through the Sell sheet; the listing form's prefill is checked with a figure.
                 for case_index,(status,saved,expected) in enumerate([('AVAILABLE',None,'12.00'),('REFERENCE_ESTIMATE',None,''),('STALE',None,''),('UNAVAILABLE',None,''),('AVAILABLE',2000,'20.00')],start=1):
-                    item={'id':f'00000000-0000-4000-8000-{case_index:012d}','catalogue_id':'cat','inventory_code':'INV-SYN','name':'Synthetic card','set_name':'Synthetic set','card_number':'SYN-1','product_type':'CARD','game':'One Piece','language':'Japanese','condition':'Near Mint','status':'DRAFT','sale_intent':'PERSONAL_COLLECTION','version':1,
+                    item={'id':f'00000000-0000-4000-8000-{case_index:012d}','catalogue_id':'cat','inventory_code':'INV-SYN','name':'Synthetic figure','set_name':'Synthetic set','card_number':'SYN-1','product_type':'FIGURE','game':'One Piece','language':'Japanese','condition':'Like New','status':'DRAFT','sale_intent':'PERSONAL_COLLECTION','version':1,
                           'market_value_minor':1200 if status=='AVAILABLE' else None,'recommended_retail_minor':999999,'store_price_minor':saved,'approval_blockers':[],
-                          'reference_value':{'status':status,'market_value_minor':1200,'recommended_retail_minor':9900,'basis':'Japanese · Near Mint'}}
+                          'reference_value':{'status':status,'market_value_minor':1200,'recommended_retail_minor':9900,'basis':'Japanese · Like New'}}
                     page.evaluate('item=>{window.currentItem=item;calls=[]}',item);page.evaluate('DropRateInventory.open(currentItem,{selling:true,step:"price"})');page.wait_for_selector('[data-listing-step="price"]')
                     price=page.get_by_label('Your selling price in pounds');assert price.input_value()==expected,(status,saved,price.input_value())
                     assert page.locator('[data-recommended-retail]').count()==0
                     assert 'Market value' in page.locator('.owner-item-values').inner_text()
                     assert '£99.00' not in page.locator('.owner-item-dialog').inner_text()
                     page.get_by_role('button',name='1. Item',exact=True).click()
-                    page.get_by_label('Condition when selling').select_option('Lightly Played')
+                    page.get_by_label('Condition when selling').select_option('Good')
                     page.get_by_role('button',name='3. Price',exact=True).click()
                     if saved is None and expected:assert price.input_value()==''
                     if saved:assert price.input_value()==expected
