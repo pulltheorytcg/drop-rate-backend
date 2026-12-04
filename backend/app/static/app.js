@@ -131,38 +131,19 @@ function clearSession() {
 async function refreshSession() {
   const previous = state.session;
   const checkSession = window.PullTheoryHubSession.capture(() => state.session);
-  return window.PullTheoryHubSession.refresh(async () => {
-    try {
-      checkSession();
-      if (!previous?.refresh_token) {
-        const error = new Error("Your session has expired.");
-        error.sessionExpired = true;
-        throw error;
-      }
-      const session = await authRequest("/token?grant_type=refresh_token", {method:"POST", body:JSON.stringify({refresh_token:previous.refresh_token})});
-      checkSession();
-      if (session.user?.id && previous.user?.id && session.user.id !== previous.user.id) {
-        throw new Error("Your account changed. Please sign in again.");
-      }
-      if (!session.user && previous.user) session.user = previous.user;
-      saveSession(session);
-      return session.access_token;
-    } catch (error) {
-      checkSession();
-      // Plan 17 WP-E: this refresh token was already used (another tab, or the
-      // page before a reload). Use the newer session kept for the same account
-      // instead of signing the person out.
-      const newer = window.PullTheoryHubSession.isExpiredRefresh(error)
-        ? window.PullTheoryHubSession.recover?.(previous) : null;
-      if (newer) {
-        saveSession(newer);
-        return newer.access_token;
-      }
-      error.refreshSession = previous;
-      error.sessionExpired ||= window.PullTheoryHubSession.isExpiredRefresh(error);
-      throw error;
-    }
-  });
+  try {
+    checkSession();
+    // hub-session.js owns the refresh: one at a time across every tab, and a
+    // tab that lost the race is handed the winner's session.
+    const session = await window.PullTheoryHubSession.refresh();
+    checkSession();
+    state.session = session;
+    return session.access_token;
+  } catch (error) {
+    checkSession();
+    error.refreshSession = previous;
+    throw error;
+  }
 }
 async function apiRequest(path, options = {}, retry = true) {
   const checkSession = window.PullTheoryHubSession.capture(() => state.session);
@@ -1324,7 +1305,7 @@ function logout() {
 async function initialiseSession() {
   const notice=sessionStorage.getItem("drop-rate-signin-notice");if(notice){showMessage("login-message",notice,"error");sessionStorage.removeItem("drop-rate-signin-notice");}
   if(!window.PullTheoryHubSession.read()?.access_token && !window.location.hash.includes("access_token=")) document.body.classList.remove("hub-restoring");
-  try { state.config = await readJson(await fetch("/api/v1/public-config")); }
+  try { state.config = await readJson(await fetch("/api/v1/public-config")); window.PullTheoryHubSession.configure(state.config); }
   catch (_error) { showMessage("login-message", "The dashboard is temporarily unavailable. Please refresh shortly.", "error"); return; }
 
   loadSocialProviders();
@@ -1398,7 +1379,22 @@ byId("previous-page").addEventListener("click", () => { state.offset = Math.max(
 byId("next-page").addEventListener("click", () => { if (state.offset + PAGE_SIZE < state.total) { state.offset += PAGE_SIZE; loadInventory(); } });
 byId("refresh-button").addEventListener("click", () => reloadDashboard());
 byId("media-review-refresh").addEventListener("click", loadMediaActionRequired);
-byId("logout-button").addEventListener("click", logout);
+byId("logout-button").addEventListener("click", () => {
+  // Every tab forgets the session now; the refresh token is revoked at Supabase.
+  window.PullTheoryHubSession.signOut();
+  logout();
+});
+// Another tab renewed the session: use its tokens from now on.
+window.addEventListener("hub-session-updated", () => {
+  const current = window.PullTheoryHubSession.current();
+  if (state.session && current?.access_token && (!state.session.user?.id || !current.user?.id || state.session.user.id === current.user.id)) state.session = current;
+});
+// Another tab signed out (show sign-in) or signed in as someone else (open that account).
+window.addEventListener("hub-session-ended", event => {
+  if (!state.session) return;
+  logout();
+  if (event.detail?.reason === "switched") window.location.reload();
+});
 byId("editor-form").addEventListener("submit", saveEditor);
 byId("approve-button").addEventListener("click", approveEditingItem);
 byId("bulk-cost-button").addEventListener("click", openBulkDialog);

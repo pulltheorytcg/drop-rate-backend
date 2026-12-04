@@ -1238,24 +1238,63 @@ async function loadOwnerInventory() {
   document.dispatchEvent(new CustomEvent("hub:inventory-updated",{detail:{items:displayGroups,total:state.inventory.total,copyTotal:data.copy_total,filtered:collectionHasFilters()||state.inventory.selling}}));
 }
 
-async function reloadOwnerDashboard() {
-  showPortalMessage("Loading your account…");
+/* Plan 24-H part 2: each screen asks only for what it draws. Opening the hub
+   used to fetch all eleven answers whichever screen was shown; now a screen's
+   answers are fetched when it is first opened and kept until "refresh" or
+   sign-out. Screens not listed (Search, Scan, Settings, More, Founders) draw
+   nothing from these. Every loader fills only its own screens' elements. */
+const OWNER_VIEW_DATA = {
+  overview: ["overview", "inventory", "insights"],
+  // channels: the item sheet shows the seller's channel snapshot.
+  inventory: ["inventory", "channels"],
+  selling: ["overview", "financeSummary"],
+  sales: ["financeSummary", "sales"],
+  balance: ["financeSummary", "payouts", "payoutPreference", "stripeStatus"],
+  settlements: ["settlements"],
+  channels: ["channels"],
+  profile: ["profile"],
+};
+const OWNER_DATA_LOADERS = {
+  overview: () => loadOwnerOverview(),
+  inventory: () => loadOwnerInventory(),
+  insights: () => loadOwnerInsights(),
+  channels: () => loadOwnerChannels(),
+  financeSummary: () => loadOwnerFinanceSummary(),
+  sales: () => loadOwnerSales(),
+  settlements: () => loadOwnerSettlements(),
+  payouts: () => loadOwnerPayouts(),
+  payoutPreference: () => loadOwnerPayoutPreference(),
+  stripeStatus: () => loadOwnerStripeStatus(),
+  profile: () => loadOwnerProfile(),
+};
+const ownerDataLoaded = new Map();    // name -> the load in flight or finished, for this account
+function ownerActiveView() {
+  return document.querySelector(".owner-dashboard-content")?.getAttribute("data-active-owner-view") || "overview";
+}
+function ensureOwnerViewData(view) {
+  return Promise.all((OWNER_VIEW_DATA[view] || []).map(name => {
+    let pending = ownerDataLoaded.get(name);
+    if (!pending) {
+      pending = Promise.resolve().then(OWNER_DATA_LOADERS[name]);
+      ownerDataLoaded.set(name, pending);
+      // A failed load is tried again the next time the screen is opened.
+      pending.catch(() => { if (ownerDataLoaded.get(name) === pending) ownerDataLoaded.delete(name); });
+    }
+    return pending;
+  }));
+}
+
+/* fresh: the open screen loads again now, the others when they are next opened.
+   quiet (moving between screens): no "Loading…" line, and nothing is shown
+   for a request this account no longer owns. */
+async function reloadOwnerDashboard({fresh = true, quiet = false} = {}) {
+  if (!quiet) showPortalMessage("Loading your account…");
   try {
-    await Promise.all([
-      loadOwnerOverview(),
-      loadOwnerInventory(),
-      loadOwnerInsights(),
-      loadOwnerChannels(),
-      loadOwnerFinanceSummary(),
-      loadOwnerSales(),
-      loadOwnerSettlements(),
-      loadOwnerPayouts(),
-      loadOwnerPayoutPreference(),
-      loadOwnerStripeStatus(),
-      loadOwnerProfile(),
-    ]);
-    showPortalMessage();
+    if (fresh) ownerDataLoaded.clear();
+    await ensureOwnerViewData(ownerActiveView());
+    if (!quiet) showPortalMessage();
   } catch (error) {
+    if (quiet && (error?.code === "SESSION_CHANGED" || error?.name === "AbortError")) return;
     showPortalMessage(error.message, "error");
   }
 }
@@ -1891,6 +1930,8 @@ function activateOwnerView(view, pushHistory = true, launchCameraFromClick = fal
   if(location.pathname+location.hash!==destination) history[pushHistory?"pushState":"replaceState"]({}, document.title, destination);
   document.dispatchEvent(new CustomEvent("owner-view-changed", {detail:{view:target}}));
   window.scrollTo({top: 0, behavior: "instant"});
+  // Fetch what this screen draws, unless it is already here (plan 24-H part 2).
+  if (state.session?.access_token && state.access) reloadOwnerDashboard({fresh: false, quiet: true});
   if(target!=="inventory" && state.inventory.selling){
     state.inventory.selling=false;Object.assign(state.inventory,collectionPreviousFilters||collectionDefaults);collectionPreviousFilters=null;
     updateCollectionControls();saveCollectionView();
@@ -1969,6 +2010,8 @@ function clearSession() {
   state.payoutPreference = null;
   state.profile = null;
   state.hubOverview = null;
+  ownerDataLoaded.clear();
+  forgetSavedReads();
   collectionOwner=null;collectionPreviousFilters=null;
   Object.assign(state.inventory,collectionDefaults,{selling:false,facets:null});
   window.DropRateInventory?.reset();
@@ -1984,46 +2027,68 @@ function clearSession() {
 async function refreshSession() {
   const previous = state.session;
   const checkSession = window.PullTheoryHubSession.capture(() => state.session);
-  return window.PullTheoryHubSession.refresh(async () => {
-    try {
-      checkSession();
-      if (!previous?.refresh_token) {
-        const error = new Error("Your session has expired.");
-        error.sessionExpired = true;
-        throw error;
-      }
-      const session = await authRequest("/token?grant_type=refresh_token", {method:"POST", body:JSON.stringify({refresh_token:previous.refresh_token})});
-      checkSession();
-      if (session.user?.id && previous.user?.id && session.user.id !== previous.user.id) {
-        throw new Error("Your account changed. Please sign in again.");
-      }
-      if (!session.user && previous.user) session.user = previous.user;
-      saveSession(session);
-      return session.access_token;
-    } catch (error) {
-      checkSession();
-      // Plan 17 WP-E: this refresh token was already used (another tab, or the
-      // page before a reload). Use the newer session kept for the same account
-      // instead of signing the person out.
-      const newer = window.PullTheoryHubSession.isExpiredRefresh(error)
-        ? window.PullTheoryHubSession.recover?.(previous) : null;
-      if (newer) {
-        saveSession(newer);
-        return newer.access_token;
-      }
-      error.refreshSession = previous;
-      error.sessionExpired ||= window.PullTheoryHubSession.isExpiredRefresh(error);
-      throw error;
-    }
-  });
+  try {
+    checkSession();
+    // hub-session.js owns the refresh: one at a time across every tab, and a
+    // tab that lost the race is handed the winner's session.
+    const session = await window.PullTheoryHubSession.refresh();
+    checkSession();
+    state.session = session;
+    return session.access_token;
+  } catch (error) {
+    checkSession();
+    error.refreshSession = previous;
+    throw error;
+  }
 }
+/* Plan 24-H part 2. Safe reads the server fingerprints (http_etag.py): the
+   last answer is kept in this page's memory with its ETag and offered back in
+   If-None-Match, so an unchanged answer costs an empty 304 instead of a
+   download. Kept per account, cleared on sign-out, never written to the
+   device here ("cache: no-store" also keeps the browser's own disk cache out
+   of it). Money endpoints are not on the list and are always fetched whole. */
+const REVALIDATED_READS = new Set([
+  "/api/v1/owner/inventory", "/api/v1/owner/overview", "/api/v1/owner/profile",
+  "/api/v1/owner/channels", "/api/v1/catalogue-browser/games",
+]);
+const REVALIDATED_LIMIT = 24;
+const revalidatedReads = new Map();   // "<account> <path?query>" -> {etag, body}
+/* Settings that only change with a deploy: asked once per account per page,
+   however many parts of the scanner want them. */
+const SHARED_READS = new Set(["/api/v1/recognition/status"]);
+const sharedReads = new Map();        // "<account> <path>" -> Promise<body text>
+function requestAccount() { return state.session?.user?.id || state.session?.access_token || ""; }
+function forgetSavedReads() { revalidatedReads.clear(); sharedReads.clear(); }
+window.addEventListener("hub-session-cleared", forgetSavedReads);
+
 async function apiRequest(path, options = {}, retry = true) {
+  const method = String(options.method || "GET").toUpperCase();
+  if (method === "GET" && !options.body && !options.signal && SHARED_READS.has(path)) {
+    const key = `${requestAccount()} ${path}`;
+    let pending = sharedReads.get(key);
+    if (!pending) {
+      pending = apiFetch(path, options, retry).then(data => JSON.stringify(data));
+      sharedReads.set(key, pending);
+      pending.catch(() => { if (sharedReads.get(key) === pending) sharedReads.delete(key); });
+    }
+    // Each caller gets its own copy, as it would from its own request.
+    return JSON.parse(await pending);
+  }
+  return apiFetch(path, options, retry);
+}
+async function apiFetch(path, options = {}, retry = true) {
   const checkSession = window.PullTheoryHubSession.capture(() => state.session);
   checkSession();
   const requestOptions = {
     ...options,
     headers: {"Content-Type": "application/json", ...(options.headers || {}), Authorization: `Bearer ${state.session.access_token}`},
   };
+  const method = String(options.method || "GET").toUpperCase();
+  const revalidated = method === "GET" && REVALIDATED_READS.has(String(path).split("?")[0]);
+  const key = revalidated ? `${requestAccount()} ${path}` : null;
+  const known = revalidated ? revalidatedReads.get(key) : null;
+  if (revalidated) requestOptions.cache = "no-store";
+  if (known) requestOptions.headers["If-None-Match"] = known.etag;
   try {
     let response = await fetch(path, requestOptions);
     checkSession();
@@ -2033,8 +2098,18 @@ async function apiRequest(path, options = {}, retry = true) {
       response = await fetch(path, requestOptions);
       checkSession();
     }
+    if (known && response.status === 304) {
+      revalidatedReads.delete(key); revalidatedReads.set(key, known);   // most recently used last
+      return JSON.parse(known.body);
+    }
     const data = await readJson(response);
     checkSession();
+    const etag = revalidated ? response.headers?.get?.("ETag") : null;
+    if (etag) {
+      revalidatedReads.delete(key);
+      revalidatedReads.set(key, {etag, body: JSON.stringify(data)});
+      while (revalidatedReads.size > REVALIDATED_LIMIT) revalidatedReads.delete(revalidatedReads.keys().next().value);
+    }
     return data;
   } catch (error) { checkSession(); throw error; }
 }
@@ -2147,7 +2222,8 @@ async function openOwnerPortal() {
   activateOwnerView(["search", "inventory", "scan", "selling", "sales", "balance", "channels", "settlements", "profile", "settings", "more", "founders"].includes(hashView) ? hashView : "overview", false);
   document.body.classList.remove("hub-restoring");
   document.dispatchEvent(new Event("hub-ready"));
-  await reloadOwnerDashboard();
+  // activateOwnerView has already asked for this screen's data; wait for it.
+  await reloadOwnerDashboard({fresh: false});
   showOwnerOnboardingWelcome();
 }
 
@@ -2183,6 +2259,7 @@ async function initialise() {
   }
   try {
     state.config = await readJson(await fetch("/api/v1/public-config"));
+    window.PullTheoryHubSession.configure(state.config);
   } catch (_error) {
     window.PullTheoryHubSession.showFailure("Your workspace couldn’t load. Your session is kept; please retry.");
     return;
@@ -2385,14 +2462,41 @@ byId("owner-payout-save").addEventListener("click", saveOwnerPayoutPreference);
 byId("owner-stripe-refresh").addEventListener("click", syncOwnerStripeStatus);
 byId("owner-stripe-onboard").addEventListener("click", startOwnerStripeOnboarding);
 
-byId("owner-logout-button").addEventListener("click", () => {
+function leaveOwnerPortal() {
   clearSession();
   byId("owner-portal-view").classList.add("hidden");
   byId("owner-auth-view").classList.remove("hidden");
   byId("owner-password-input").value = "";
   showMessage();
   window.location.replace("/app");
+}
+byId("owner-logout-button").addEventListener("click", () => {
+  // Every tab forgets the session now; the refresh token is revoked at Supabase
+  // by a request that outlives this page.
+  window.PullTheoryHubSession.signOut();
+  leaveOwnerPortal();
 });
+byId("owner-signout-everywhere")?.addEventListener("click", async event => {
+  const button = event.currentTarget;
+  if (!window.confirm("Sign out of Drop Rate on every phone, tablet and computer? You will need to sign in again on each one.")) return;
+  button.disabled = true;
+  setProfileMessage("owner-signout-everywhere-message", "Signing out everywhere…");
+  try {
+    await window.PullTheoryHubSession.signOutEverywhere();
+    leaveOwnerPortal();
+  } catch (_error) {
+    button.disabled = false;
+    setProfileMessage("owner-signout-everywhere-message", "We couldn’t sign out your other devices just now. You are still signed in here; please try again.", "error");
+  }
+});
+// Another tab renewed the session: use its tokens from now on.
+window.addEventListener("hub-session-updated", () => {
+  const current = window.PullTheoryHubSession.current();
+  if (state.session && current?.access_token && (!state.session.user?.id || !current.user?.id || state.session.user.id === current.user.id)) state.session = current;
+});
+// Another tab signed out, or signed in as someone else: this tab must not keep
+// showing the old account. /app opens whichever account the device now holds.
+window.addEventListener("hub-session-ended", () => { if (state.session) leaveOwnerPortal(); });
 
 window.addEventListener("hashchange",()=>{if(state.session && !byId("owner-portal-view").classList.contains("hidden"))activateOwnerView(location.hash.slice(1)||"overview",false);});
 updateCollectionControls();

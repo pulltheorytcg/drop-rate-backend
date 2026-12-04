@@ -1,5 +1,6 @@
 const {JSDOM}=require('jsdom'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
 const base=path.join(__dirname,'../../backend/app/static'),tick=()=>new Promise(r=>setImmediate(r));
+async function until(test){for(let i=0;i<400&&!test();i++)await new Promise(r=>setTimeout(r,5));assert.ok(test(),'condition was not reached');}
 function fixture(role){
  const html=fs.readFileSync(path.join(base,role==='founder'?'index.html':'owner.html'),'utf8').replace(/<script[^>]*><\/script>/g,'');
  const dom=new JSDOM(html,{url:'https://example.test/'+(role==='founder'?'app':'owner'),runScripts:'outside-only',pretendToBeVisual:true});const w=dom.window,ctx=dom.getInternalVMContext();
@@ -70,10 +71,12 @@ function expiredSessionFixture(role,refreshResponse){
  }
  // One refresh request for simultaneous API failures; logout during refresh cannot resurrect a session.
  for(const role of ['founder','seller']){
-  const f=fixture(role);f.run(`window.refreshCalls=0;authRequest=()=>{window.refreshCalls++;return new Promise(resolve=>{window.finishRefresh=resolve;});};`);
-  const one=f.run('refreshSession()'),two=f.run('refreshSession()');await tick();assert.equal(f.w.refreshCalls,1);
-  f.w.finishRefresh({access_token:'new',refresh_token:'next',user:{id:'account'}});assert.deepEqual(await Promise.all([one,two]),['new','new']);
-  const pending=f.run('refreshSession()');await tick();f.run('clearSession()');f.w.finishRefresh({access_token:'late',refresh_token:'late'});
+  // hub-session.js owns the refresh request (plan 24-H); it waits for the cross-tab lock first.
+  const f=fixture(role);f.w.PullTheoryHubSession.configure({supabase_url:'https://auth.example.test',publishable_key:'test'});f.w.refreshCalls=0;
+  f.w.fetch=async url=>{if(url!=='https://auth.example.test/auth/v1/token?grant_type=refresh_token')throw Error(`Unexpected request: ${url}`);f.w.refreshCalls++;return new Promise(resolve=>{f.w.finishRefresh=session=>resolve({ok:true,status:200,json:async()=>session});});};
+  const one=f.run('refreshSession()'),two=f.run('refreshSession()');await until(()=>f.w.refreshCalls===1);await tick();assert.equal(f.w.refreshCalls,1);
+  f.w.finishRefresh({access_token:'new',refresh_token:'next',user:{id:'account'}});assert.deepEqual(await Promise.all([one,two]),['new','new']);assert.equal(f.run('state.session.refresh_token'),'next');
+  const pending=f.run('refreshSession()');await until(()=>f.w.refreshCalls===2);f.run('clearSession()');f.w.finishRefresh({access_token:'late',refresh_token:'late'});
   await assert.rejects(pending,/account changed/);assert.equal(f.run('state.session'),null);f.finish();checks++;
  }
  // Restore through real fetch/readJson/authRequest handling: terminal refresh failures return to sign-in.
@@ -102,7 +105,7 @@ function expiredSessionFixture(role,refreshResponse){
  for(const role of ['founder','seller'])for(const status of [400,401,403]){
   let release;
   const f=expiredSessionFixture(role,()=>new Promise(resolve=>{release=resolve;}));
-  const restore=f.run('initialise()');await tick();assert.equal(typeof release,'function');
+  const restore=f.run('initialise()');await until(()=>typeof release==='function');
   f.run(`saveSession({access_token:'replacement',refresh_token:'replacement-refresh',user:{id:'other-account'}});`);
   release({ok:false,status,json:async()=>({code:'refresh_token_not_found',message:'Refresh rejected'})});
   await restore;assert.equal(f.run('state.session.access_token'),'replacement');assert.equal(f.w.PullTheoryHubSession.read().access_token,'replacement');assert.equal(f.w.lastRoute,undefined);
