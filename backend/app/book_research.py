@@ -391,7 +391,7 @@ _scope_hides_table = False
 
 
 async def _scope_hides_ready(connection) -> bool:
-    # Until migration 20261204195000 is applied, look-ups stay exactly as before.
+    # Until migration 20261204210000 is applied, look-ups stay exactly as before.
     global _scope_hides_table
     if not _scope_hides_table:
         _scope_hides_table = bool(await connection.fetchval(

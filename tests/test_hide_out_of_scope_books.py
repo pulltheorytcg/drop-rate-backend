@@ -9,7 +9,7 @@ from app.catalogue_r2_browse import build_browse_index
 from test_catalogue_r2_browse import fixture
 
 ROOT = Path(__file__).resolve().parents[1]
-MIGRATION = ROOT / "database" / "migrations" / "20261204195000_hide_out_of_scope_books.sql"
+MIGRATION = ROOT / "database" / "migrations" / "20261204210000_hide_out_of_scope_books.sql"
 MANGA = "10000000-0000-0000-0000-000000000002"
 
 
