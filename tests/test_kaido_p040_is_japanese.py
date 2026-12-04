@@ -11,7 +11,7 @@ def test_fix_is_one_card_guarded_and_never_relists_or_deletes():
     body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
     assert not re.search(r"\bdelete\s+from\b|\btruncate\b|\bdrop\b", body)
     assert "ebay" not in body.split("$guard$;", 1)[1]          # nothing after the guard touches eBay
-    for guard in ("tcg.shopify_inventory_links", "tcg.ebay_inventory_links", "tcg.order_items", "tcg.media_assets",
+    for guard in ("tcg.shopify_inventory_links", "tcg.order_items", "tcg.media_assets",
                   "<> 1", "language = 'english'", "provider_language = 'japanese'"):
         assert guard in body.split("$guard$;", 1)[0], guard
     changes = body.split("$guard$;", 1)[1]

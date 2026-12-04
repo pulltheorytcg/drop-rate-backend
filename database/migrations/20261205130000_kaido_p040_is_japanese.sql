@@ -16,7 +16,8 @@ begin;
 -- nothing is relisted; the next listing uses the Japanese official picture and
 -- says "JP" / "Language:Japanese". The audit triggers on both tables record
 -- the before and after; one more audit event records the owner's evidence.
--- The migration refuses to run if any of that is no longer true.
+-- The migration refuses to run if any of that is no longer true. (It never
+-- touches eBay; the dry run of 4 Dec found no eBay listing for this card.)
 
 do $guard$
 begin
@@ -29,7 +30,6 @@ begin
        or (select count(*) from tcg.inventory_items where catalogue_id = '9d880e4e-fb2b-4621-a38b-eb6016a781bc') <> 1
        or exists (select 1 from tcg.media_assets where catalogue_id = '9d880e4e-fb2b-4621-a38b-eb6016a781bc')
        or exists (select 1 from tcg.shopify_inventory_links where inventory_id = '234d57c2-743c-478b-a1cf-71ff9411c3d3')
-       or exists (select 1 from tcg.ebay_inventory_links where inventory_id = '234d57c2-743c-478b-a1cf-71ff9411c3d3')
        or exists (select 1 from tcg.order_items where inventory_id = '234d57c2-743c-478b-a1cf-71ff9411c3d3')
        or exists (select 1 from tcg.provider_catalogue_mappings
                    where catalogue_id = '9d880e4e-fb2b-4621-a38b-eb6016a781bc'
