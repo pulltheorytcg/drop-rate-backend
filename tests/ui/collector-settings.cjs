@@ -70,7 +70,7 @@ function fixture(role,saved='electric',missingTools=[]){
    primary[0].focus();primary[0].dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
    assert.equal(doc.activeElement,primary[1]);
   }
-  assert.equal(doc.querySelector('.workspace-approved-logo').getAttribute('src'),'/assets/brand-assets/storefront-logo.png');
+  assert.equal(doc.querySelector('.workspace-approved-logo').getAttribute('src'),'/assets/brand-assets/storefront-logo-458.webp');
   assert.equal(doc.querySelector('.workspace-brand-caption').textContent,seller?'Seller Hub':'Founder HQ');
   assert.equal(doc.querySelector('.workspace-storefront-link').href,'https://droprate.co.uk/');
   const settingsButton=doc.querySelector(seller?'#owner-view-more [data-owner-jump="settings"]':'#seller-view-more [data-more-view="settings"]');
