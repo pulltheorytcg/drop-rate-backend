@@ -92,7 +92,8 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
   // in the result, all-language Cardmarket guides labelled as such (A1).
   {
     const f = fixture(async () => scan([card(1, {market_value_minor: 35, market_value_source: 'CARDMARKET_ESTIMATE',
-      pricing_updated_at: '2026-12-02T01:41:04Z'})], {decision: 'NEEDS_REVIEW'}));
+      pricing_updated_at: '2026-12-02T01:41:04Z'})], {decision: 'NEEDS_REVIEW',
+      ai_observation: {object_type: 'CARD', game: 'One Piece', language: 'English', name_guess: 'Card 1', card_number: 'OP10-041'}}));
     await f.scanner.recognise('data:image/jpeg;base64,AA==');
     const item = f.scanner.items[0];
     assert.equal(item.status, 'unresolved'); assert.equal(item.selected, null);
@@ -101,6 +102,17 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
     assert.match(f.scanner.dialog.querySelector('.dr-scan-total').textContent, /^(?!.*£0\.35)/, 'not totalled until chosen');
     f.scanner.openDetails(item);
     assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£0.35 · Cardmarket guide, all languages · 2 Dec 2026');
+    f.finish(); checks++;
+  }
+  // Video review 4 Dec: a suggestion whose name differs from the name read on the
+  // card shows no confident price until it is confirmed.
+  {
+    const f = fixture(async () => scan([card(1, {market_value_minor: 35, market_value_source: 'CARDMARKET_ESTIMATE'})],
+      {decision: 'NEEDS_REVIEW'}));
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');
+    f.scanner.render();
+    const tile = f.scanner.dialog.querySelector('.dr-scan-tile').textContent;
+    assert.doesNotMatch(tile, /£0\.35/); assert.match(tile, /Check match/);
     f.finish(); checks++;
   }
   // Video review 4 Dec: the review footer agrees with its rows. Money only for
