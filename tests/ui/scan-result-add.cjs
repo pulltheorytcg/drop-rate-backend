@@ -87,6 +87,35 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
     assert.equal(f.scanner.details.querySelector('[data-details-save]').disabled, false);
     f.finish(); checks++;
   }
+  // Owner test 4 Dec: every scan needed review, so the tile said only "Check
+  // match". A suggestion still to be checked shows its value on the tile and
+  // in the result, all-language Cardmarket guides labelled as such (A1).
+  {
+    const f = fixture(async () => scan([card(1, {market_value_minor: 35, market_value_source: 'CARDMARKET_ESTIMATE',
+      pricing_updated_at: '2026-12-02T01:41:04Z'})], {decision: 'NEEDS_REVIEW'}));
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');
+    const item = f.scanner.items[0];
+    assert.equal(item.status, 'unresolved'); assert.equal(item.selected, null);
+    f.scanner.render();
+    assert.match(f.scanner.dialog.querySelector('.dr-scan-tile').textContent, /Value: £0\.35 · Check match/);
+    assert.match(f.scanner.dialog.querySelector('.dr-scan-total').textContent, /^(?!.*£0\.35)/, 'not totalled until chosen');
+    f.scanner.openDetails(item);
+    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£0.35 · Cardmarket guide, all languages · 2 Dec 2026');
+    f.finish(); checks++;
+  }
+  // No value: the server's plain reason for this suggestion, said once.
+  {
+    const note = 'No current price: the last Cardmarket guide for this printing is from 29 Oct 2026, more than 7 days ago.';
+    const f = fixture(async () => scan([card(1, {market_value_minor: null, market_value_source: null, pricing_updated_at: null,
+      value_note: note})], {decision: 'NEEDS_REVIEW'}));
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');
+    f.scanner.render();
+    assert.equal(f.scanner.dialog.querySelector('.dr-scan-tile').textContent.includes('Check match'), true);
+    f.scanner.openDetails(f.scanner.items[0]);
+    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, note);
+    assert.equal(text(f).split(note).length - 1, 1, 'the reason is said once');
+    f.finish(); checks++;
+  }
   // No suggestions at all: said plainly, and Search opens with what the scan read.
   {
     const f = fixture(async () => scan([], {decision: 'NO_MATCH', top_catalogue_id: null}));
