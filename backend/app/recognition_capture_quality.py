@@ -39,6 +39,8 @@ class CaptureQualityMetrics(BaseModel):
     contrast: float | None = Field(default=None, ge=0, le=255)
     glare: float | None = Field(default=None, ge=0, le=1)
     glare_body: float | None = Field(default=None, ge=0, le=1)
+    # Plan 25: a clearly sharp number strip overruled the whole-card blur score.
+    blur_overruled: bool | None = None
     corners_found: bool | None = None
     side_ratio: float | None = Field(default=None, ge=0, le=1)
     corner_degrees: float | None = Field(default=None, ge=0, le=180)
@@ -94,6 +96,12 @@ class CaptureQuality(BaseModel):
     tap_focus: bool | None = None
     distance_path: Literal["ZOOM", "SMALL_GUIDE", "UNCHANGED"] | None = None
     resolution_code: Literal["FELL_BACK_1080P", "FALLBACK_REJECTED", "REOPENED_BEST"] | None = None
+    # Plan 25 (4 Dec 2026): the guide crop at the camera's own resolution, how the
+    # photo was taken, and the collector number's height in the photo sent.
+    crop_width: int | None = Field(default=None, ge=1, le=20000)
+    crop_height: int | None = Field(default=None, ge=1, le=20000)
+    capture_path: Literal["VIDEO_FRAME", "STILL"] | None = None
+    number_px: int | None = Field(default=None, ge=1, le=500)
 
     def stored(self) -> dict[str, Any]:
         """Compact form for the scan row: unset numbers and zero counts dropped."""

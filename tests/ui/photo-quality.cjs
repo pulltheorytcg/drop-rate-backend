@@ -116,8 +116,21 @@ const verdict = (pixels, w = W, h = H, options) => S.assessCardPhoto(pixels, w, 
   const sharp = verdict(card(W, H));
   assert.equal(sharp.ok, true, 'sharp card passes ' + JSON.stringify(sharp.metrics)); checks++;
   assert.equal(sharp.reason, null); assert.equal(sharp.hint, ''); checks++;
+  // Plan 25 (4 Dec 2026): blur limit calibrated on 109 real kept photos. Every photo
+  // the reader rated GOOD scored <= 0.30; 18 of 19 POOR scored above 0.32. A 1 px
+  // box blur here scores about 0.54, so it is now asked to retake (it was let through at 0.75).
   const mild = verdict(boxBlur(card(W, H), W, H, 1));
-  assert.equal(mild.ok, true, 'mild softness is let through ' + JSON.stringify(mild.metrics)); checks++;
+  assert.equal(mild.reason, 'BLURRY', 'mild softness is now asked to retake ' + JSON.stringify(mild.metrics)); checks++;
+  assert.ok(mild.metrics.blur > S.CAPTURE.blurLimit && sharp.metrics.blur <= S.CAPTURE.blurLimit); checks++;
+  // The limit is a setting: the server can move it without a new page; out-of-range values are ignored.
+  const saved = {...S.CAPTURE};
+  S.applyCaptureSettings({blur_limit: 0.75, output_long_edge: 5000, jpeg_quality: 'x'});
+  assert.equal(S.CAPTURE.blurLimit, 0.75); assert.equal(S.CAPTURE.outputLongEdge, saved.outputLongEdge);
+  assert.equal(S.CAPTURE.jpegQuality, saved.jpegQuality); checks++;
+  assert.equal(verdict(boxBlur(card(W, H), W, H, 1)).ok, true, 'with the old limit mild softness passes'); checks++;
+  Object.assign(S.CAPTURE, saved);
+  assert.deepEqual([S.CAPTURE.blurLimit, S.CAPTURE.numberDetailLimit, S.CAPTURE.outputLongEdge, S.CAPTURE.jpegQuality,
+                    S.CAPTURE.stillLongEdge, S.CAPTURE.anywayAfter], [0.32, 0.40, 2048, 0.92, 2560, 2]); checks++;
   const blurred = verdict(boxBlur(card(W, H), W, H, 5));
   assert.equal(blurred.reason, 'BLURRY', 'heavy blur is refused ' + JSON.stringify(blurred.metrics)); checks++;
   assert.equal(blurred.hint, 'Too blurry — hold still.'); checks++;
@@ -173,7 +186,7 @@ const verdict = (pixels, w = W, h = H, options) => S.assessCardPhoto(pixels, w, 
   // Every threshold lives in one frozen object.
   assert.ok(Object.isFrozen(S.PHOTO_CHECKS)); checks++;
   assert.deepEqual(Object.keys(S.PHOTO_HINTS).sort(), ['BLURRY', 'GLARE', 'NUMBER_UNREADABLE', 'TOO_ANGLED', 'TOO_BRIGHT', 'TOO_DARK', 'TOO_SMALL']); checks++;
-  assert.equal(S.PHOTO_CHECKS.version, 'pq2'); checks++;
+  assert.equal(S.PHOTO_CHECKS.version, 'pq3'); checks++;
 }
 
 // --- 2. corners and straightening -------------------------------------------
@@ -279,10 +292,12 @@ const meanDifference = (a, b) => { let total = 0; for (let i = 0; i < a.length; 
   const photo = shot.photo();
   const [, size] = photo.match(/base64,(\d+x\d+)$/);
   const [ow, oh] = size.split('x').map(Number);
-  assert.ok(oh <= 1500 && Math.abs(ow / oh - 63 / 88) < 0.01, 'upright 63:88 output ' + size); checks++;
+  assert.ok(oh <= 2048 && Math.abs(ow / oh - 63 / 88) < 0.01, 'upright 63:88 output ' + size); checks++;
   assert.ok(Math.abs(oh - 559) <= 8, 'no enlargement beyond the card itself: ' + size); checks++;
   const record = S.captureQualityRecord(shot, {GLARE: 1}, false);
-  assert.deepEqual(Object.keys(record).sort(), ['camera_height', 'camera_width', 'checks_version', 'final', 'photo_height', 'photo_width', 'refusals', 'straightened', 'used_anyway']); checks++;
+  assert.deepEqual(Object.keys(record).sort(), ['camera_height', 'camera_width', 'capture_path', 'checks_version', 'crop_height', 'crop_width', 'final', 'number_px', 'photo_height', 'photo_width', 'refusals', 'straightened', 'used_anyway']); checks++;
+  // Plan 25: the crop at the camera's own size, how it was taken, and the number's height in pixels.
+  assert.equal(record.capture_path, 'VIDEO_FRAME'); assert.equal(record.number_px, Math.round(oh * 0.016)); checks++;
   assert.ok(record.camera_width >= 1 && record.camera_height >= 1, 'camera frame size recorded'); checks++;
   assert.equal(record.checks_version, S.PHOTO_CHECKS.version); checks++;
   assert.equal(JSON.stringify(record.refusals), '{"GLARE":1}'); checks++;
@@ -335,11 +350,15 @@ const meanDifference = (a, b) => { let total = 0; for (let i = 0; i < a.length; 
   };
   const failing = reason => ({quality: {ok: false, reason, hint: S.PHOTO_HINTS[reason], metrics: {reason}}, checked: true, straightened: false, photo: () => 'data:image/jpeg;base64,bad'});
   const passing = {quality: {ok: true, reason: null, hint: '', metrics: {reason: null, blur: 0.2}}, checked: true, straightened: true, photo: () => 'data:image/jpeg;base64,good'};
-  // Live: refused frames show the hint and keep looking...
-  for (let i = 0; i < S.PHOTO_CHECKS.autoRefusals; i++) {
+  // Live: the first refusal shows one plain instruction and keeps looking...
+  assert.equal(scanner.photoGate(failing('BLURRY'), {auto: true}).send, false); checks++;
+  assert.equal(scanner.statusText, S.PHOTO_HINTS.BLURRY); assert.equal(anywayButton.hidden, true); checks++;
+  // ...from the second the seller may send this photo (plan 25: never trapped)...
+  for (let i = 1; i < S.PHOTO_CHECKS.autoRefusals; i++) {
     assert.equal(scanner.photoGate(failing('BLURRY'), {auto: true}).send, false); checks++;
   }
-  assert.equal(scanner.statusText, S.PHOTO_HINTS.BLURRY); assert.equal(anywayButton.hidden, true); checks++;
+  assert.equal(anywayButton.hidden, false); checks++;
+  assert.equal(scanner.statusText, S.PHOTO_HINTS.BLURRY + ' · or press Use this photo anyway.'); checks++;
   // ...and the next one is sent anyway, with the counts.
   let gate = scanner.photoGate(failing('BLURRY'), {auto: true});
   assert.equal(gate.send, true); assert.equal(gate.record.used_anyway, true); checks++;
@@ -352,7 +371,7 @@ const meanDifference = (a, b) => { let total = 0; for (let i = 0; i < a.length; 
   assert.equal(JSON.stringify(gate.record.refusals), '{"GLARE":1}'); assert.equal(gate.record.straightened, true); checks++;
   // Shutter: hint plus "Use anyway"; tapping it sends the refused photo.
   assert.equal(scanner.photoGate(failing('TOO_DARK')).send, false); checks++;
-  assert.equal(anywayButton.hidden, false); assert.match(scanner.statusText, /Too dark .*Use anyway/); checks++;
+  assert.equal(anywayButton.hidden, false); assert.match(scanner.statusText, /Too dark .*Use this photo anyway/); checks++;
   scanner.useAnyway();
   assert.equal(scanner.sent.length, 1); assert.equal(scanner.sent[0].photo, 'data:image/jpeg;base64,bad'); checks++;
   assert.equal(scanner.sent[0].options.captureQuality.used_anyway, true); assert.equal(anywayButton.hidden, true); checks++;
@@ -408,12 +427,13 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
   assert.ok(scores[1] > limit, 'slight softness still reads'); checks++;
   assert.ok(scores[2] < limit, 'an out-of-focus number strip is under the limit'); checks++;
   assert.ok(scores[0] > scores[1] && scores[1] > scores[2], 'more blur, less detail'); checks++;
-  // The old 400 px check cannot see this blur at all: that is the gap (3 Dec: 0 of 61 refused).
+  // The 400 px check could not see this blur at the old 0.75 limit (3 Dec: 0 of 61 refused);
+  // at the 4 Dec calibrated limit (0.32) it now asks for a retake.
   const reduce = 400 / sharp.height, small = new FakeCanvas(), big = new FakeCanvas();
   big.width = smeared.width; big.height = smeared.height; big.pixels = smeared.data;
   small.width = Math.round(smeared.width * reduce); small.height = 400;
   small.getContext().drawImage(big, 0, 0, big.width, big.height, 0, 0, small.width, small.height);
-  assert.equal(S.assessCardPhoto(small.pixels, small.width, small.height).ok, true, 'gross-blur check passes the same photo'); checks++;
+  assert.equal(S.assessCardPhoto(small.pixels, small.width, small.height).reason, 'BLURRY', 'the calibrated blur check now catches it'); checks++;
   // The same blur on the card reads the same at another photo size (4K crop).
   const large = numberDetail(blurredCopy(printedCard(1071), 5)); // the 720 px blur, scaled
   assert.ok(large < limit, 'out of focus at 1071 px: ' + large.toFixed(3)); checks++;
@@ -438,6 +458,10 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
     return source;
   };
   const started = process.hrtime.bigint();
+  // These synthetic cards have large plain areas, which the whole-card blur score reads as soft;
+  // test the small-print rule on its own with the old blur limit, then restore the calibrated one.
+  const savedCapture = {...S.CAPTURE};
+  S.applyCaptureSettings({blur_limit: 0.75});
   const good = S.prepareCardShot(frameOf(0), rect, {mode: 'RAW', live: true});
   assert.equal(good.quality.ok, true, JSON.stringify(good.quality)); checks++;
   assert.ok(good.quality.metrics.number_detail > limit * 1.5, JSON.stringify(good.quality.metrics)); checks++;
@@ -463,6 +487,13 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
   // A desktop upload without found corners has no known number strip: not judged.
   const upload = S.prepareCardShot(frameOf(3), {sx: 0, sy: 0, sw: SW, sh: SH}, {mode: 'RAW', upload: true});
   assert.notEqual(upload.quality.reason, 'NUMBER_UNREADABLE'); assert.notEqual(upload.quality.reason, 'TOO_SMALL'); checks++;
+  Object.assign(S.CAPTURE, savedCapture);
+  // With the calibrated limit the smeared card is refused as blurry, and a sharp number strip
+  // overrules the whole-card score on a sharp card with plain areas (never a false stop there).
+  assert.equal(S.prepareCardShot(frameOf(3), rect, {mode: 'RAW', live: true, cardSeen: true}).quality.reason, 'BLURRY'); checks++;
+  const plainButSharp = S.prepareCardShot(frameOf(0), rect, {mode: 'RAW', live: true, cardSeen: true});
+  assert.equal(plainButSharp.quality.ok, true, JSON.stringify(plainButSharp.quality.metrics));
+  assert.equal(S.captureQualityRecord(plainButSharp, {}, false).final.blur_overruled, plainButSharp.quality.metrics.blur > S.CAPTURE.blurLimit ? true : undefined); checks++;
 
   // Smallest allowed photo: a live crop under 700 px on its short edge.
   const tiny = S.prepareCardShot(frameOf(0), {sx: 250, sy: 320, sw: 404, sh: 565}, {mode: 'RAW', live: true});
@@ -530,7 +561,7 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
   // The shutter is one frame, hint plus Use anyway, as before.
   scanner = make([shotOf(0.1, 'NUMBER_UNREADABLE')]);
   scanner.capture();
-  assert.equal(scanner.taken, 1); assert.equal(anywayButton.hidden, false); assert.match(scanner.statusText, /further away.*Use anyway/); checks++;
+  assert.equal(scanner.taken, 1); assert.equal(anywayButton.hidden, false); assert.match(scanner.statusText, /further away.*Use this photo anyway/); checks++;
   scanner.useAnyway();
   assert.equal(scanner.sent.length, 1); assert.equal(scanner.sent[0].options.captureQuality.used_anyway, true); assert.equal(anywayButton.hidden, true); checks++;
 
@@ -554,7 +585,7 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
   // ...still small: Use anyway is offered, and it is re-opened once only.
   for (let i = 0; i < S.PHOTO_CHECKS.autoRefusals; i++) assert.equal(scanner.photoGate(shotOf(0.5, 'TOO_SMALL'), {auto: true}).send, false);
   assert.equal(scanner.reopened.length, 1, 're-opened once only'); assert.equal(anywayButton.hidden, false); checks++;
-  assert.match(scanner.statusText, /small picture.*Use anyway/); checks++;
+  assert.match(scanner.statusText, /small picture.*Use this photo anyway/); checks++;
   scanner.useAnyway();
   assert.equal(scanner.sent.length, 1); assert.equal(scanner.sent[0].options.captureQuality.final.reason, 'TOO_SMALL'); checks++;
   assert.equal(scanner.sent[0].options.captureQuality.used_anyway, true); assert.equal(anywayButton.hidden, true); checks++;
@@ -567,7 +598,7 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
   scanner = make([shotOf(0.5, 'TOO_SMALL')], phone);
   scanner.capture();
   assert.equal(scanner.sent.length, 0); assert.deepEqual(scanner.reopened, []); assert.equal(anywayButton.hidden, false); checks++;
-  assert.match(scanner.statusText, /small picture.*Retake, or tap Use anyway/); checks++;
+  assert.match(scanner.statusText, /small picture.*Retake, or tap Use this photo anyway/); checks++;
   scanner.useAnyway();
   assert.equal(scanner.sent.length, 1); assert.equal(scanner.sent[0].options.captureQuality.used_anyway, true); checks++;
   // ...and the existing manual limit still sends on its own, exactly as for BLURRY.
@@ -681,13 +712,13 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
     zoom: 2, zoom_max: 8, device_class: 'ANDROID', distance_path: 'ZOOM', zoom_applied: true, focus_applied: true, tap_focus: true,
     resolution_code: 'FELL_BACK_1080P', userAgent: 'Mozilla/5.0 secret', label: 'Back Triple Camera'}};
   const sent = S.captureQualityRecord(full, {}, false);
-  assert.deepEqual(sent, {checks_version: 'pq2', final: {reason: null, number_detail: 0.41}, refusals: {}, straightened: false, used_anyway: false,
-    camera_width: 2160, camera_height: 3840, photo_width: 720, photo_height: 1006, burst_frames: 5, frame_rate: 30, focus_distance: 0.235,
+  assert.deepEqual(sent, {checks_version: 'pq3', final: {reason: null, number_detail: 0.41}, refusals: {}, straightened: false, used_anyway: false,
+    camera_width: 2160, camera_height: 3840, photo_width: 720, photo_height: 1006, burst_frames: 5, number_px: 16, frame_rate: 30, focus_distance: 0.235,
     focus_distance_min: 0.1, focus_distance_max: 10, zoom: 2, zoom_max: 8, focus_mode: 'continuous', device_class: 'ANDROID', distance_path: 'ZOOM',
     resolution_code: 'FELL_BACK_1080P', zoom_applied: true, focus_applied: true, tap_focus: true}); checks++;
   assert.doesNotMatch(JSON.stringify(sent), /Mozilla|Triple/, 'never the user agent or a camera label'); checks++;
   const odd = S.captureQualityRecord({...shotOf(0.4), device: {frame_rate: -1, zoom: Infinity, focus_mode: 'auto', device_class: 'Pixel 9', zoom_applied: 'yes', zoom_code: 'NotSupportedError: x'}}, {}, false);
-  assert.deepEqual(Object.keys(odd).sort(), ['checks_version', 'final', 'photo_height', 'photo_width', 'refusals', 'straightened', 'used_anyway'], 'odd camera values are left out'); checks++;
+  assert.deepEqual(Object.keys(odd).sort(), ['checks_version', 'final', 'number_px', 'photo_height', 'photo_width', 'refusals', 'straightened', 'used_anyway'], 'odd camera values are left out'); checks++;
 
   console.log('photo quality checks passed: ' + checks);
 })().catch(error => { console.error(error); process.exit(1); });

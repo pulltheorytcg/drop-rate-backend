@@ -23,6 +23,7 @@ Run in CI by .github/workflows/shopify-order-journey.yml.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from pathlib import Path
@@ -216,7 +217,13 @@ async def main():
         await db.execute("insert into tcg.order_item_reconciliations(order_item_id,order_id,owner_id,fees_reconciled_at,"
                          "fees_source) values($1,$2,$3,now(),'SHOPIFY_ORDER_TRANSACTIONS')",
                          touched_item, touched["id"], seller)
-        print("unknown origin: logged with its app id, recorded as an ordinary Shopify order")
+        for held in (early, touched):
+            status = await db.fetchval("select status from tcg.action_required_items where dedupe_key=$1",
+                                       f"shopify_order_origin_unknown:{held['source_reference']}")
+            assert status == "OPEN", (held["source_reference"], status)
+        assert any(f"SHOPIFY_ORDER_ORIGIN_HELD" in line and f"app_id={WHATNOT_APP_ID}" in line
+                   for line in logs.lines), logs.lines
+        print("unknown origin: logged with its app id at warning, recorded as a Shopify order, money held")
 
         # 4. Adding the identifier is founder-only, audited, idempotent; it marks earlier untouched orders.
         body = channel.IdentifierRequest(field="app_id", value=str(WHATNOT_APP_ID),
@@ -230,6 +237,14 @@ async def main():
         assert added["orders_need_review"] == [str(touched["id"])], added
         assert await db.fetchval("select sales_channel from tcg.orders where id=$1", early["id"]) == "WHATNOT"
         assert await db.fetchval("select sales_channel from tcg.orders where id=$1", touched["id"]) is None
+        assert await db.fetchval("select status from tcg.action_required_items where dedupe_key=$1",
+                                 f"shopify_order_origin_unknown:{early['source_reference']}") == "RESOLVED"
+        assert await db.fetchval("select status from tcg.action_required_items where dedupe_key=$1",
+                                 f"shopify_order_origin_unknown:{touched['source_reference']}") == "OPEN"
+        await expect_http(channel.post_identifier(channel.IdentifierRequest(
+            field="app_id", value=channel.ONLINE_STORE_APP_ID, note="wrong"), request, as_admin), 422)
+        await expect_http(channel.post_identifier(channel.IdentifierRequest(
+            field="app_id", value="341262598145", note="wrong"), request, as_admin), 422)
         again = await channel.post_identifier(body, request, as_admin)
         assert again["status"] == "ALREADY_ADDED" and again["orders_marked_whatnot"] == [], again
         assert await db.fetchval("select count(*) from tcg.sales_channel_identifiers") == 1
@@ -376,6 +391,61 @@ async def main():
         assert not await db.fetchval("select exists(select 1 from tcg.orders where source_reference=$1)",
                                      str(830000000000010))
         print("cancelled pending Whatnot order: reservation released, no money rows")
+
+        # 13. A test-app order and an unknown-app order: recorded (card sold), money held until checked.
+        def hold_key(order, code):
+            return f"{code.lower()}:{order['source_reference']}"
+
+        async def hold_status(order, code):
+            return await db.fetchval("select status from tcg.action_required_items where dedupe_key=$1",
+                                     hold_key(order, code))
+
+        test_order, test_item = await sold(11, app_id=341262598145, source_name="341262598145")
+        other, other_item = await sold(12, app_id=999888777, source_name="some-other-app")
+        assert test_order["sales_channel"] is None and other["sales_channel"] is None
+        assert await hold_status(test_order, "SHOPIFY_TEST_ORDER") == "OPEN"
+        assert await hold_status(other, "SHOPIFY_ORDER_ORIGIN_UNKNOWN") == "OPEN"
+        meta = await db.fetchval("select metadata from tcg.action_required_items where dedupe_key=$1",
+                                 hold_key(test_order, "SHOPIFY_TEST_ORDER"))
+        meta = json.loads(meta) if isinstance(meta, str) else meta
+        assert meta["order_id"] == str(test_order["id"]) and meta["origin_app_name"] == "Shopify Claude Connector App"
+        for item in (test_item, other_item):
+            assert await db.fetchval("select i.status from tcg.inventory_items i join tcg.order_items oi "
+                                     "on oi.inventory_id=i.id where oi.id=$1", item) == "SOLD"
+            await delivered(item)
+        # The webhook's hold went missing: the fee import opens it again before importing anything.
+        await db.execute("delete from tcg.action_required_items where dedupe_key=$1",
+                         hold_key(test_order, "SHOPIFY_TEST_ORDER"))
+        asked.clear()
+        sale_reconciliation._reconcile_shopify_fees_once = shopify_fee_import
+        try:
+            counts = await sale_reconciliation.reconcile_sales(pool, admin, limit=500)
+        finally:
+            sale_reconciliation._reconcile_shopify_fees_once = real_import
+        assert test_order["id"] not in asked and other["id"] not in asked, asked
+        assert counts["fees_held"] >= 2, counts
+        assert await hold_status(test_order, "SHOPIFY_TEST_ORDER") == "OPEN"
+        finance._shopify_client = no_shopify
+        try:
+            await expect_http(finance._reconcile_shopify_fees_once(
+                pool=pool, user_id=admin, request_id="t", order_id=other["id"], owner_id=seller), 409)
+        finally:
+            finance._shopify_client = real_client
+        await funds_release.release_due_funds(pool, admin, limit=500)
+        assert "AVAILABLE" not in await by_status(test_item) and "AVAILABLE" not in await by_status(other_item)
+        # The founder checks the unknown order and resolves it: an ordinary sale from then on.
+        await db.execute("update tcg.action_required_items set status='RESOLVED', resolved_at=now() "
+                         "where dedupe_key=$1", hold_key(other, "SHOPIFY_ORDER_ORIGIN_UNKNOWN"))
+        asked.clear()
+        sale_reconciliation._reconcile_shopify_fees_once = shopify_fee_import
+        try:
+            await sale_reconciliation.reconcile_sales(pool, admin, limit=500)
+        finally:
+            sale_reconciliation._reconcile_shopify_fees_once = real_import
+        assert other["id"] in asked and test_order["id"] not in asked, asked
+        assert await hold_status(other, "SHOPIFY_ORDER_ORIGIN_UNKNOWN") == "RESOLVED", "never reopened"
+        print("test-app and unknown-app orders: card sold, fees and release held, hold restored by the fee "
+              "import; resolved order proceeds")
 
         print("Whatnot via Shopify PostgreSQL: channel, identifiers, fee hold, fee once, release, refunds passed")
     finally:

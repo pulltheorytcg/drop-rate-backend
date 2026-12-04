@@ -54,10 +54,38 @@ WHATNOT_HOLD_CODES = (WHATNOT_ORDER_CANCELLED,)
 # Shopify product could not be offered on Whatnot's Shopify sales channel
 # (shopify_whatnot_channel.py). The Shopify listing itself is unaffected.
 WHATNOT_PUBLICATION_FAILED = "WHATNOT_PUBLICATION_FAILED"
+# A Shopify order created by an app that is neither the Online Store nor a
+# known sales channel (whatnot_shopify_channel.origin_hold_code). While open,
+# the Shopify fee import skips the order and its 7-day release waits, so its
+# money never becomes available to pay out. Closed by the founder after checking the order, or
+# automatically when the app is added as a Whatnot identifier.
+SHOPIFY_ORDER_ORIGIN_UNKNOWN = "SHOPIFY_ORDER_ORIGIN_UNKNOWN"
+# A Shopify order created by a test or tooling app (or marked test by Shopify):
+# never treated as a real sale until a founder says so.
+SHOPIFY_TEST_ORDER = "SHOPIFY_TEST_ORDER"
+ORIGIN_HOLD_CODES = (SHOPIFY_ORDER_ORIGIN_UNKNOWN, SHOPIFY_TEST_ORDER)
 # Every open alert code that holds an order's release and its sellers' payouts.
-ORDER_HOLD_CODES = EBAY_REFUND_HOLD_CODES + WHATNOT_HOLD_CODES
+ORDER_HOLD_CODES = EBAY_REFUND_HOLD_CODES + WHATNOT_HOLD_CODES + ORIGIN_HOLD_CODES
 
 _ALERTS: dict[str, tuple[str, str, str, str]] = {
+    SHOPIFY_ORDER_ORIGIN_UNKNOWN: (
+        "HIGH",
+        "Shopify order {reference} came from an app Drop Rate does not know",
+        "The order was not placed on the Drop Rate shop and not by a known sales channel. The card is marked "
+        "sold, so it cannot sell twice, but the seller's money for it is held until you check the order.",
+        "Open the order in Shopify admin and see which app created it. If it is a Whatnot sale, add the app with "
+        "the Whatnot identifier route; if it is an ordinary sale, resolve this item; if it should not exist, "
+        "cancel the order in Shopify with restock.",
+    ),
+    SHOPIFY_TEST_ORDER: (
+        "HIGH",
+        "Shopify order {reference} is a test order",
+        "The order was created by a test or tooling app (or Shopify marked it as a test). The card is marked "
+        "sold so it cannot sell twice, but the order is not treated as a real sale: the seller's money for it "
+        "is held.",
+        "Cancel the order in Shopify admin with restock: the card goes back on sale and its money is reversed. "
+        "Resolve this item instead only if it really was a customer's sale.",
+    ),
     WHATNOT_PUBLICATION_FAILED: (
         "MEDIUM",
         "Shopify product {reference} is not on the Whatnot channel",
