@@ -22,6 +22,7 @@ from app import recognition, recognition_benchmark_api as bench_api
 from app import recognition_cardsight as rcs
 from app import recognition_evaluation, recognition_learning, recognition_shadow_report as shadow
 from app import recognition_label_policy as policy
+from app import recognition_picks as picks, recognition_scoreboard as scoreboard
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "backend" / "app"
@@ -225,6 +226,83 @@ def test_replay_export_query_in_the_doc_carries_the_label():
     assert "'label',fb.label_provenance" in doc
 
 
+# ---------------------------------------------------------------- founder scoreboard and fixed test set
+def test_scoreboard_excludes_cardsight_labels():
+    sql = scoreboard.scoreboard_sql(True)
+    assert "f.label_provenance" in sql
+    for provenance in (*CARDSIGHT_CLASSES, "SOMETHING_NEW"):
+        assert allowed_in_sql(sql, provenance) is False
+    for provenance in sorted(policy.allowed_provenances()):
+        assert allowed_in_sql(sql, provenance) is True
+    assert allowed_in_sql(sql, None) is True      # an answer from before the outside helper existed
+    # The scan's current answer is taken first and the policy applied to it afterwards, and only answers that
+    # passed are joined to the counts: an earlier allowed answer can never stand in for a later CardSight one.
+    flat = " ".join(sql.split())
+    assert flat.index("distinct on (f.run_id)") < flat.index("where (fb.label_provenance is null")
+    assert "left join counted a on a.run_id=s.id" in flat
+    assert not re.search(r"\bfb\.(outcome|selected_catalogue_id)\b", flat.split("select s.game", 1)[1]), \
+        "the counts read only the filtered answers"
+    # Before the provenance migration the helper cannot have been used, so no CardSight label can exist.
+    assert "label_provenance" not in scoreboard.scoreboard_sql(False).replace("null::text as label_provenance", "")
+    assert "{label" not in sql and "{label" not in scoreboard.scoreboard_sql(False)
+
+
+def test_scoreboard_follows_the_one_policy_flag(monkeypatch):
+    monkeypatch.setattr(policy, "TRAINING_ALLOWED_LABEL_SOURCES",
+                        policy.TRAINING_ALLOWED_LABEL_SOURCES - {"OUR_STOCK_PHOTO"})
+    assert allowed_in_sql(scoreboard.scoreboard_sql(True), "OUR_STOCK_PHOTO") is False
+    assert allowed_in_sql(scoreboard.freeze_sql(True), "OUR_STOCK_PHOTO") is False
+
+
+def test_scoreboard_computes_no_cardsight_figure_of_any_kind():
+    source = (APP / "recognition_scoreboard.py").read_text(encoding="utf-8")
+    code = source.split('"""', 2)[2]
+    # It never reads what the helper did for a scan, never names it, and never counts what it left out.
+    for forbidden in ("assist", "CARDSIGHT", "CardSight", "suggestion_shown", "consulted", "left_out", "excluded"):
+        assert forbidden not in code, forbidden
+    assert code.count("cardsight") == 1 and "from .recognition_cardsight import provenance_ready" in code
+    assert "label_provenance" not in "".join(scoreboard._Tally().report())
+    rows = [{"game": "POKEMON_TCG", "slab": False, "sleeved": False, "status": "NEEDS_REVIEW", "card_number": "1",
+             "card_number_confidence": 0.9, "whole_scan_ms": 1, "ai_reading_ms": 1, "capture_quality": None,
+             "outcome": None, "answered": False, "sel_rank": None, "first_rank": 1}]
+    report = str(scoreboard.build_scoreboard(rows)).lower()
+    assert "cardsight" not in report and "assist" not in report and "provenance" not in report
+    # A scan whose answer the policy left out looks exactly like a scan with no answer: nothing reveals the count.
+    assert scoreboard.build_scoreboard(rows)["total"]["answered"] == 0
+
+
+def test_scoreboard_and_test_set_routes_refuse_non_admins_before_reading():
+    source = (APP / "recognition_scoreboard.py").read_text(encoding="utf-8")
+    routes = source.split("@router.")[1:]
+    assert len(routes) == 3
+    for route in routes:
+        assert "await require_platform_admin(connection)" in route
+        body = route.split("await require_platform_admin(connection)", 1)[0]
+        assert "fetch" not in body and "execute" not in body, "nothing is read before the admin check"
+
+
+def test_fixed_test_set_never_takes_a_cardsight_label():
+    sql = scoreboard.freeze_sql(True)
+    assert ",f.label_provenance" in sql
+    for provenance in (*CARDSIGHT_CLASSES, "SOMETHING_NEW"):
+        assert allowed_in_sql(sql, provenance) is False
+    assert allowed_in_sql(sql, "OUR_SEARCH") and allowed_in_sql(sql, "CARDSIGHT_CORRECTED_BY_SEARCH")
+    flat = " ".join(sql.split())
+    assert flat.index("distinct on (f.run_id)") < flat.index("(l.label_provenance is null")
+    assert "label_provenance" not in scoreboard.freeze_sql(False)
+    # The benchmark applies the policy again when it reads the set (a label can change after freezing).
+    fixed = bench_api.candidates_sql(True, test_set=True)
+    assert allowed_in_sql(fixed, "CARDSIGHT_ACCEPTED") is False and "recognition_test_set_runs" in fixed
+
+
+def test_waiting_list_is_operational_and_exports_no_label_statistics():
+    source = (APP / "recognition_picks.py").read_text(encoding="utf-8")
+    code = source.split('"""', 2)[2]
+    assert "f.owner_id=$1" in picks.WAITING_SQL and "count(" not in picks.WAITING_SQL.lower()
+    for forbidden in ("assist", "CARDSIGHT", "label_provenance", "recognition_learning_examples"):
+        assert forbidden not in code, forbidden
+
+
 # Every module that reads scan labels must either be an export guarded by the
 # policy, or be listed here as operational (not training/eval) after review.
 OPERATIONAL_LABEL_READERS = {
@@ -233,10 +311,12 @@ OPERATIONAL_LABEL_READERS = {
     "quick_sell.py",           # "this is my card" for selling
     "recognition_cardsight.py",
     "recognition_label_policy.py",
+    "recognition_picks.py",    # a seller's own picked-but-not-added scans; counts and exports nothing
 }
 GUARDED_EXPORTS = {
     "recognition_benchmark_api.py", "recognition_evaluation.py", "recognition_learning.py",
     "recognition_shadow_report.py", "recognition_replay.py",
+    "recognition_scoreboard.py",   # founder scoreboard and the fixed test set (package 24-B)
 }
 
 

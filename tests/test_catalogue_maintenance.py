@@ -255,23 +255,29 @@ async def test_automatic_sync_prepares_the_stock_picture_for_every_candidate(mon
 
 @pytest.mark.asyncio
 async def test_daily_price_warm_stops_on_provider_failure_and_reuses_fx(monkeypatch):
-    conn=Connection([{'key':'r:'+str(i).zfill(32)} for i in range(81)]);pool=Pool(conn)
+    conn=Connection([{'key':'r:'+str(i).zfill(32)} for i in range(201)]);pool=Pool(conn)
     @asynccontextmanager
     async def user_connection(*args):yield conn
     receipts=[];requests=[]
     async def receipt(*args):receipts.append(args);return uuid4()
     async def refresh(*args,**kwargs):
-        requests.append((args,kwargs));return [{'market_value_minor':None,'provider_refresh_failed':True} for _ in args[3]]
+        requests.append((args,kwargs));return [{'key':k,'market_value_minor':None,'provider_refresh_failed':True} for k in args[3]]
     monkeypatch.setattr(jobs,'user_connection',user_connection);monkeypatch.setattr(jobs,'receipt',receipt)
     monkeypatch.setattr(jobs,'refresh_reference_prices',refresh)
     async def one_piece(*args,**kwargs):return {'checked':1,'priced':1,'provider_failures':0}
     monkeypatch.setattr(jobs,'refresh_one_piece_prices',one_piece)
     monkeypatch.setattr(jobs,'refresh_dragon_ball_prices',one_piece)
     monkeypatch.setattr(jobs,'refresh_pokemon_catalogue_prices',one_piece)
-    await jobs.warm_prices(pool,uuid4(),80)
-    assert len(requests)==1 and len(requests[0][0][3])==40
+    async def no_sleep(*args):return None
+    monkeypatch.setattr(jobs.asyncio,'sleep',no_sleep)
+    await jobs.warm_prices(pool,uuid4(),200)
+    # Three whole batches failing in a row is an outage: the run stops there,
+    # and the two batches set aside before it are not asked again.
+    assert len(requests)==jobs.FAILED_BATCHES_FOR_OUTAGE==3 and all(len(r[0][3])==40 for r in requests)
     assert requests[0][1]['fx_provider'] is not None
-    assert receipts[-1][3]=='INCOMPLETE' and receipts[-1][4]['provider_failures']==40
+    report=receipts[-1][4]
+    assert receipts[-1][3]=='INCOMPLETE' and report['reason']=='PROVIDER_UNAVAILABLE'
+    assert report['provider_failures']==120 and report['failed_batches_set_aside']==2
 
 
 def test_price_queue_cannot_be_blocked_by_cards_that_never_resolve():

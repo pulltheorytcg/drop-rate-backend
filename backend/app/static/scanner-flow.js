@@ -204,6 +204,22 @@ window.DropRateScanner = (() => {
     ? window.DropRateReferenceValue.text({reference_value: selected(item).shared_price}, money)
     : valueOf(item) == null ? "Value unavailable" : "Value: " + money(valueOf(item));
   const usableRun = item => item.run?.id && ["EXACT_CANDIDATE", "NEEDS_REVIEW", "NO_MATCH"].includes(item.run.decision || item.run.status);
+  // Package 24-B: a choice is saved the moment it is made. The scan row it is
+  // recorded against: a card scan's own run, or the row the server made for a
+  // slab reading. A slab's suggestions come from its label, so its choice is
+  // always sent as a search choice; the server works out whether it was offered.
+  const pickRunId = item => usableRun(item) ? item.run.id : item.slabRunId || null;
+  const pickBody = (item, candidate, searchSelected, fromSearch) => ({
+    outcome: searchSelected || !usableRun(item) || !candidate.id ? "CORRECTED_BY_SEARCH"
+      : candidate.catalogue_id === item.run.top_catalogue_id ? "CONFIRMED_TOP" : "CORRECTED_TO_CANDIDATE",
+    selected_catalogue_id: candidate.catalogue_id,
+    notes: fromSearch ? "chosen from search" : "chosen from scan suggestions"});
+  const pickKey = body => body.outcome + ":" + body.selected_catalogue_id;
+  const pickSaved = (item, body) => item.pick?.state === "saved" && item.pick.savedKey === pickKey(body);
+  // A card's choice that is not saved yet (or failed) holds back Add for that
+  // card. A slab was never held back by a missing answer record and still is not.
+  const pickBlocks = item => !graded(item) && Boolean(item.pick) && item.pick.state !== "saved";
+  const waitingText = count => count === 1 ? "1 card waiting to be added" : count + " cards waiting to be added";
   const icons = {
     photo: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" fill="currentColor"/><circle cx="8" cy="8" r="2" fill="#465050"/><path d="m4 18 5-6 3 3 4-6 5 9" fill="#465050"/></svg>',
     trash: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7"/></svg>',
@@ -1243,7 +1259,7 @@ window.DropRateScanner = (() => {
       item.error = data.conflicts?.length ? "Certificate and label disagree. Resolve this before adding the slab." : null;
     }
 
-    async slabCandidates(item, signal) {
+    async slabCandidates(item, signal, runId = null) {
       item.candidates = []; item.suggested = null;
       if (!item.searchSeed || item.searchSeed.length < 2 || item.slab?.conflicts?.length) return;
       const label = item.label || {};
@@ -1252,6 +1268,8 @@ window.DropRateScanner = (() => {
         slab_number: label.card_number.slice(0, 80), slab_name: (label.card_name || "").slice(0, 160),
         slab_set: (label.set_name || "").slice(0, 200)});
       if (["English", "Japanese", "Chinese", "Korean", "French", "German", "Italian", "Spanish"].includes(label.language)) params.set("language", label.language);
+      // With the slab's scan row named, the server keeps these suggestions as what was offered.
+      if (runId) params.set("run_id", runId);
       const data = await this.request("/api/v1/catalogue-browser/slab-suggestions?" + params, {signal});
       item.candidates = (data.items || []).filter(row => row.product_type !== "SEALED")
         .map(row => this.searchCandidate(row));
@@ -1262,6 +1280,7 @@ window.DropRateScanner = (() => {
       const epoch = this.epoch;
       item.selected = null; item.suggested = null; item.candidates = []; item.slab = null;
       item.grading_company = ""; item.grade = ""; item.certificate_number = ""; item.label = null;
+      item.slabRunId = null; item.pick = null;
       item.status = "processing"; item.guess = "Reading slab label…"; item.error = null; item.failed = false;
       if (isNew) this.items.push(item);
       this.inFlight += 1; this.status("Reading slab · you can capture the next item"); this.render();
@@ -1273,8 +1292,10 @@ window.DropRateScanner = (() => {
           body: JSON.stringify({image_data_url: photo})});
         if (!this.active(epoch) || !this.items.includes(item)) return;
         this.applySlabEvidence(item, data);
+        // The scan row the server made for this slab reading; the choice is recorded against it.
+        item.slabRunId = typeof data.recognition_run_id === "string" ? data.recognition_run_id : null;
         item.guess = "Checking label against catalogue…"; this.render();
-        await this.slabCandidates(item, controller.signal);
+        await this.slabCandidates(item, controller.signal, item.slabRunId);
         if (!this.active(epoch) || !this.items.includes(item)) return;
         item.selected = null;
         item.guess = data.observation?.card_name || "Slab needs review";
@@ -1334,6 +1355,7 @@ window.DropRateScanner = (() => {
       this.returnFocus = document.activeElement;
       this.dialog.showModal();
       document.body.classList.add("dr-scanner-open");
+      this.loadWaiting();
       if (review || (!preferCamera && this.items.some(item => item.requests))) this.showReview();
       else await this.startCamera();
     }
@@ -1851,6 +1873,7 @@ window.DropRateScanner = (() => {
       if (book(item)) { await this.recogniseBook(photo, item, false); return; }
       if (graded(item)) { await this.recogniseSlab(photo, item, false); return; }
       item.run = null; item.selected = null; item.suggested = null; item.candidates = []; item.storageNotice = null;
+      item.pick = null; item.slabRunId = null; item.searched = false;
       item.quick = null; item.quickOutcome = null; item.quickNote = null;
       item.status = "processing"; item.error = null; item.failed = false; item.guess = "Photo captured · identifying…";
       this.inFlight += 1;
@@ -2234,7 +2257,7 @@ window.DropRateScanner = (() => {
     }
     ready(item) { return !book(item) && Boolean(item.requests
       || (graded(item) && !item.selected && unlistedReady(item.unlisted) && gradeValid(item) && item.status === "matched")
-      || (item.selected?.catalogue_id && item.status === "matched"
+      || (item.selected?.catalogue_id && item.status === "matched" && !pickBlocks(item)
       && (graded(item) ? gradeValid(item) && item.quantity === 1 : usableRun(item) && (!item.condition || conditions.includes(item.condition))))); }
 
     scanPhoto(item) {
@@ -2285,6 +2308,7 @@ window.DropRateScanner = (() => {
       const totals = this.totals();
       const strip = this.find(".dr-scan-strip"); strip.replaceChildren();
       if (!this.items.length) strip.append(node("p", "dr-scan-strip-empty", "Your scans will appear here"));
+      if (this.waiting) this.renderWaiting();
       for (const item of [...this.items].reverse()) {
         const tile = button("", () => this.openDetails(item), "dr-scan-tile " + item.status);
         tile.disabled = !this.editable(item);
@@ -2360,6 +2384,9 @@ window.DropRateScanner = (() => {
           retryPhoto.disabled = this.saving; copy.append(retryPhoto);
         } else if (photoDraft?.asset) copy.append(node("p", "dr-scan-photo-note", "Scan photo saved · awaiting selling review"));
         if (item.error) copy.append(node("p", "dr-scan-item-error", item.error));
+        if (item.pick && item.pick.state !== "saved" && !item.requests) {
+          const pickHost = node("div", "dr-scan-pick-notice"); this.pickNotice(pickHost, item); copy.append(pickHost);
+        }
         body.append(copy); row.append(body); list.append(row);
       }
       const totals = this.totals();
@@ -2488,6 +2515,7 @@ window.DropRateScanner = (() => {
       for (const candidate of edit.showAllCandidates ? allCandidates : shortlist) {
         const choice = button("", () => {
           edit.selected = candidate; edit.searchSelected = false; edit.pickedFromSearch = false; this.renderDetails();
+          this.recordPick(item, candidate, {fromSearch: false});
         }, "dr-scan-alternative");
         choice.setAttribute("aria-label", name({selected: candidate}) + " · " + meta({selected: candidate}));
         choice.setAttribute("aria-pressed", String(edit.selected === candidate));
@@ -2528,6 +2556,7 @@ window.DropRateScanner = (() => {
       if (item.storageNotice) content.append(node("p", "dr-scan-review-note dr-scan-storage-notice", item.storageNotice));
       if (item.quickNote) content.append(node("p", "dr-scan-item-error dr-scan-quick-note", item.quickNote));
       if (item.error) content.append(node("p", "dr-scan-item-error", item.error));
+      const pickHost = node("div", "dr-scan-pick-notice"); content.append(pickHost); this.pickNotice(pickHost, item);
       if (!usableRun(item) && !isGraded) {
         // The one place a second AI reading of the same photo is paid for.
         const retry = button("Retry this photo", () => { this.closeDetails(); this.recognise(item.photo, item, {force: true}); });
@@ -2683,10 +2712,14 @@ window.DropRateScanner = (() => {
         && Number.isInteger(edit.quantity) && edit.quantity >= 1 && edit.quantity <= 50;
       const missingCondition = !isSealed && !conditions.includes(edit.condition);
       const save = this.details.querySelector("[data-details-save]");
-      save.disabled = this.editBusy || !valid;
+      // A choice still being saved does not lock the button: Add waits for it
+      // (confirmDetails). A choice that failed to save does, until Retry works.
+      const waitingForPick = pickBlocks(edit.item) && edit.item.pick.state === "failed";
+      save.disabled = this.editBusy || !valid || waitingForPick;
       save.textContent = "Add to collection";
       this.details.querySelector(".dr-scan-detail-message").textContent = !usableRun(edit.item)
         ? "Retry this photo before confirming a match." : !allowedSealed ? "This sealed product needs identity review."
+        : waitingForPick ? "Your choice is not saved yet. Retry it before adding."
         : !edit.selected ? "Choose a match or search for the correct card."
         : needsFinish ? "Choose the finish of your card. A photo cannot show it, so it is never guessed."
         : !valid ? "Quantity must be a whole number from 1 to 50."
@@ -2698,6 +2731,10 @@ window.DropRateScanner = (() => {
       this.editBusy = true;
       this.details.querySelectorAll("button, input, select").forEach(control => { control.disabled = true; });
       try {
+        // A choice made a moment ago may still be saving: wait for it.
+        await edit.item.pickChain;
+        if (!this.active()) return;
+        if (pickBlocks(edit.item)) throw new Error("Your choice is not saved yet. Retry it before adding.");
         if (graded(edit) && !edit.selected && unlistedReady(edit.unlisted)) {
           // No catalogue entry: save the slab from its label (plan 18 WP-C).
           Object.assign(edit.item, {selected: null, suggested: null, unlisted: {...edit.unlisted}, mode: edit.mode, quantity: 1,
@@ -2719,24 +2756,10 @@ window.DropRateScanner = (() => {
             candidate_snapshot: {...snapshot(edit.selected), variant: option.value || snapshot(edit.selected).variant || null,
               needs_choice: [], reference_key: option.reference_key}};
           edit.searchSelected = true;
-        } else if (!edit.selected.catalogue_id && graded(edit) && !usableRun(edit.item) && edit.selected.browser_key) {
-          const data = await this.request("/api/v1/catalogue-browser/select", {method: "POST",
-            body: JSON.stringify({key: edit.selected.browser_key, confirmed: true})});
-          if (!data.catalogue_id) throw new Error("This printing could not be confirmed. Please retry.");
-          edit.selected = {...edit.selected, catalogue_id: data.catalogue_id};
-        } else if (!edit.selected.catalogue_id && edit.selected.reference_selection) {
-          const data = await this.request("/api/v1/recognition/runs/" + edit.item.run.id + "/references/select", {
-            method: "POST", body: JSON.stringify(edit.selected.reference_selection),
-          });
-          if (!data.catalogue_id) throw new Error("This reference could not be confirmed. Please retry.");
-          edit.selected = {...edit.selected, catalogue_id: data.catalogue_id,
-            candidate_snapshot: {...snapshot(edit.selected), ...data.selected}};
-          edit.searchSelected = true;
         } else if (!edit.selected.catalogue_id) {
-          const data = await this.request("/api/v1/recognition/runs/" + edit.item.run.id + "/candidates/" + edit.selected.id + "/materialize", {method: "POST"});
-          const candidate = (data.candidates || []).find(row => row.id === edit.selected.id);
-          if (!candidate?.catalogue_id) throw new Error("This printing still needs Drop Rate review. Choose a catalogue match or search manually.");
-          edit.selected = candidate; edit.item.candidates = data.candidates; edit.item.run = data.run || edit.item.run;
+          const linked = await this.linkCandidate(edit.item, edit.selected, graded(edit));
+          edit.selected = linked.candidate;
+          if (linked.bySearch) edit.searchSelected = true;
         }
         if (!this.active()) return;
         Object.assign(edit.item, {selected: edit.selected, mode: edit.mode, quantity: edit.quantity, condition: graded(edit) ? null : edit.condition,
@@ -2754,6 +2777,7 @@ window.DropRateScanner = (() => {
 
     remove(item) {
       if (!this.active() || !this.removable(item)) return;
+      this.recordRemoval(item);
       this.items = this.items.filter(row => row !== item);
       item.researchController?.abort();
       this.bookResearchQueue = this.bookResearchQueue.filter(job => job.item !== item);
@@ -2765,7 +2789,7 @@ window.DropRateScanner = (() => {
         const controller = item.recognitionController; controller.abort(); this.releaseRecognition(item, controller);
       }
       item.photo = null;
-      this.closeDetails(); this.render();
+      this.closeDetails(); this.render(); this.renderWaiting();
       this.status("Scan removed");
     }
 
@@ -2893,6 +2917,7 @@ window.DropRateScanner = (() => {
         }
       };
       try {
+        edit.item.searched = true;
         const cached = state.cache.get(params.toString());
         const data = cached && Date.now() - cached.time < 60000 ? cached.data
           : await this.request("/api/v1/catalogue-browser/products?" + params, {signal: controller.signal});
@@ -2926,10 +2951,246 @@ window.DropRateScanner = (() => {
       const edit = this.edit; if (!edit || this.editBusy) return;
       const candidate = this.searchCandidate(row);
       if (!candidate.catalogue_id && !candidate.reference_selection) return;
-      // Selection remains a local draft; the explicit confirmation links the reference.
+      // The choice is saved at once (recordPick); adding to the collection
+      // still waits for the explicit Add.
       edit.selected = candidate; edit.searchSelected = true; edit.pickedFromSearch = true;
       this.searchRevision += 1; this.searchController?.abort(); clearTimeout(this.searchTimer);
       document.activeElement?.blur(); this.renderDetails();
+      this.recordPick(edit.item, candidate, {fromSearch: true});
+    }
+
+    /* Package 24-B. Saves the seller's choice for a scan the moment it is
+       made, so an answer is kept even if the card is never added. One request
+       at a time per scan, in the order chosen: the last choice wins (the
+       server supersedes the earlier one, and the same choice twice is one row). */
+    recordPick(item, candidate, {fromSearch = false} = {}) {
+      if (!this.active() || !this.items.includes(item) || item.requests || book(item) || !candidate) return null;
+      const runId = pickRunId(item);
+      if (!runId) return null;
+      // A printing whose finish must still be chosen cannot be named yet: it
+      // is recorded when Add confirms the finish, as before.
+      if (!candidate.catalogue_id && storageCandidate(candidate)) { item.pick = null; this.renderPickState(item); return null; }
+      const pick = item.pick = {candidate, fromSearch, runId, state: "saving", error: null, savedKey: null};
+      const epoch = this.epoch;
+      this.renderPickState(item);
+      const turn = (item.pickChain || Promise.resolve()).then(() => this.savePick(item, pick, epoch));
+      item.pickChain = turn.catch(() => {});
+      return turn;
+    }
+
+    async savePick(item, pick, epoch) {
+      const current = () => this.active(epoch) && this.items.includes(item) && item.pick === pick;
+      if (!current()) return;
+      const draft = this.edit?.item === item ? this.edit : null;
+      try {
+        const linked = await this.linkCandidate(item, pick.candidate, graded(draft || item));
+        if (!current()) return;
+        const searchSelected = pick.fromSearch || linked.bySearch;
+        const body = pickBody(item, linked.candidate, searchSelected, pick.fromSearch);
+        await this.saveRequest("/api/v1/recognition/runs/" + pick.runId + "/feedback", {method: "POST", body: JSON.stringify(body)});
+        if (!current()) return;
+        pick.state = "saved"; pick.savedKey = pickKey(body); pick.candidate = linked.candidate;
+        const edit = this.edit?.item === item ? this.edit : null;
+        if (edit && (edit.selected === linked.original || edit.selected === linked.candidate)) {
+          edit.selected = linked.candidate; edit.searchSelected = searchSelected; edit.pickedFromSearch = pick.fromSearch;
+        }
+        Object.assign(item, {selected: linked.candidate, searchSelected, pickedFromSearch: pick.fromSearch});
+        // A card the seller chose is ready to add; a slab still needs its grade and certificate.
+        if (!graded(item) && item.status === "unresolved") { item.status = "matched"; item.error = null; }
+      } catch (error) {
+        if (!current()) return;
+        pick.state = "failed";
+        pick.error = "Couldn't save your choice: " + String(error?.message || "the server did not answer").replace(/[.\s]+$/, "") + ".";
+      }
+      this.renderPickState(item);
+    }
+
+    retryPick(item) {
+      const pick = item.pick;
+      if (!pick || pick.state !== "failed") return null;
+      return this.recordPick(item, pick.candidate, {fromSearch: pick.fromSearch});
+    }
+
+    /* Gives a suggestion that is not a catalogue card yet its catalogue id
+       (the same server calls Add always made). bySearch: the server records
+       such a printing as a search choice. */
+    async linkCandidate(item, candidate, isGraded) {
+      if (candidate.catalogue_id) return {candidate, original: candidate, bySearch: false};
+      if (isGraded && !usableRun(item) && candidate.browser_key) {
+        const data = await this.request("/api/v1/catalogue-browser/select", {method: "POST",
+          body: JSON.stringify({key: candidate.browser_key, confirmed: true})});
+        if (!data.catalogue_id) throw new Error("This printing could not be confirmed. Please retry.");
+        return {candidate: {...candidate, catalogue_id: data.catalogue_id}, original: candidate, bySearch: false};
+      }
+      if (candidate.reference_selection) {
+        const data = await this.request("/api/v1/recognition/runs/" + item.run.id + "/references/select", {
+          method: "POST", body: JSON.stringify(candidate.reference_selection),
+        });
+        if (!data.catalogue_id) throw new Error("This reference could not be confirmed. Please retry.");
+        return {candidate: {...candidate, catalogue_id: data.catalogue_id,
+          candidate_snapshot: {...snapshot(candidate), ...data.selected}}, original: candidate, bySearch: true};
+      }
+      const data = await this.request("/api/v1/recognition/runs/" + item.run.id + "/candidates/" + candidate.id + "/materialize", {method: "POST"});
+      const made = (data.candidates || []).find(row => row.id === candidate.id);
+      if (!made?.catalogue_id) throw new Error("This printing still needs Drop Rate review. Choose a catalogue match or search manually.");
+      item.candidates = data.candidates; item.run = data.run || item.run;
+      return {candidate: made, original: candidate, bySearch: false};
+    }
+
+    /* Shows whether the choice is saved, without redrawing the sheet the seller is using. */
+    renderPickState(item) {
+      if (!this.active()) return;
+      if (this.edit?.item === item && !this.sheet.hidden && !this.details.classList.contains("is-search")
+          && this.details.querySelector("[data-details-save]")) {
+        this.pickNotice(this.details.querySelector(".dr-scan-pick-notice"), item);
+        this.updateDetailsSave();
+      }
+      this.render();
+    }
+
+    pickNotice(host, item) {
+      if (!host) return;
+      host.replaceChildren();
+      const pick = item.pick;
+      if (pick?.state === "saving") host.append(node("p", "dr-scan-photo-note dr-scan-pick-saving", "Saving your choice…"));
+      if (pick?.state !== "failed") return;
+      host.append(node("p", "dr-scan-item-error dr-scan-pick-error", pick.error));
+      const retry = button("Retry", () => this.retryPick(item), "dr-scan-text-button dr-scan-pick-retry");
+      retry.setAttribute("aria-label", "Retry saving your choice for " + name({...item, selected: pick.candidate}));
+      host.append(retry);
+    }
+
+    /* "None of these" is an answer. A scan removed with nothing chosen is
+       recorded as that; a scan whose choice is already saved keeps the choice
+       and is only taken off the waiting list. A scan the scanner had matched
+       by itself and the seller never touched records nothing. Never blocks. */
+    recordRemoval(item) {
+      if (item.status === "added" || item.requests || book(item) || !this.active()) return;
+      const runId = pickRunId(item);
+      if (!runId) return;
+      let call = null;
+      if (item.pick?.state === "saved") call = this.request("/api/v1/recognition/runs/" + runId + "/discard", {method: "POST"});
+      else if (!item.pick && !item.selected) call = this.request("/api/v1/recognition/runs/" + runId + "/feedback", {method: "POST",
+        body: JSON.stringify({outcome: "REJECTED_ALL", selected_catalogue_id: null,
+          notes: item.searched ? "none of these: scan removed after searching" : "none of these: scan removed"})});
+      call?.catch(() => { /* Removing a scan never waits for, or fails on, this record. */ });
+    }
+
+    /* Scans picked earlier (any session, any device) but never added. The
+       list always comes from the server; nothing is added without Add. */
+    waitingHosts() {
+      if (!this.waitingBoxes) {
+        const camera = node("section", "dr-scan-waiting dr-scan-waiting-camera"), review = node("section", "dr-scan-waiting dr-scan-waiting-review");
+        camera.hidden = true; review.hidden = true;
+        this.find(".dr-scan-modes").after(camera);
+        this.find(".dr-scan-review-list").before(review);
+        this.waitingBoxes = [camera, review];
+      }
+      return this.waitingBoxes;
+    }
+
+    waitingRows() {
+      const here = new Set(this.items.map(item => pickRunId(item)).filter(Boolean));
+      return (this.waiting?.items || []).filter(row => !here.has(row.run_id));
+    }
+
+    async loadWaiting() {
+      const epoch = this.epoch;
+      this.waiting ||= {items: [], canDiscard: false, busy: false, confirmDiscard: false, message: ""};
+      try {
+        const data = await this.request("/api/v1/recognition/waiting");
+        if (!this.active(epoch)) return;
+        this.waiting.items = Array.isArray(data?.items) ? data.items.filter(row => row?.run_id && row.catalogue?.id && row.feedback_id) : [];
+        this.waiting.canDiscard = data?.can_discard === true;
+      } catch (_) { /* The scanner works without the list; opening it again retries. */ }
+      if (this.active(epoch)) this.renderWaiting();
+    }
+
+    renderWaiting() {
+      const state = this.waiting;
+      if (!state) return;
+      const rows = this.waitingRows();
+      for (const host of this.waitingHosts()) {
+        host.replaceChildren();
+        // In the camera the line sits where this session's scans appear, so it gives way to them.
+        host.hidden = (!rows.length && !state.message) || (host.classList.contains("dr-scan-waiting-camera") && this.items.length > 0);
+        if (host.hidden) continue;
+        if (rows.length) {
+          host.append(node("strong", "dr-scan-waiting-count", waitingText(rows.length)));
+          const names = rows.slice(0, 3).map(row => row.catalogue.name).filter(Boolean).join(", ");
+          host.append(node("span", "dr-scan-waiting-names", names + (rows.length > 3 ? " and " + (rows.length - 3) + " more" : "")));
+          const actions = node("div", "dr-scan-waiting-actions");
+          if (state.confirmDiscard) {
+            const yes = button("Discard " + (rows.length === 1 ? "it" : "all " + rows.length), () => this.discardWaiting(), "dr-scan-waiting-discard-yes");
+            const keep = button("Keep", () => { state.confirmDiscard = false; this.renderWaiting(); }, "dr-scan-waiting-keep");
+            yes.disabled = keep.disabled = state.busy; actions.append(yes, keep);
+          } else {
+            const add = button(state.busy ? "Adding…" : "Add all", () => this.addWaiting(), "dr-scan-waiting-add");
+            add.disabled = state.busy || this.saving; actions.append(add);
+            if (state.canDiscard) {
+              const discard = button("Discard", () => { state.confirmDiscard = true; state.message = ""; this.renderWaiting(); }, "dr-scan-waiting-discard");
+              discard.disabled = state.busy || this.saving; actions.append(discard);
+            }
+          }
+          host.append(actions);
+        }
+        if (state.message) { const note = node("p", "dr-scan-waiting-message", state.message); note.setAttribute("role", "status"); host.append(note); }
+      }
+    }
+
+    async addWaiting() {
+      const state = this.waiting;
+      if (!state || state.busy || this.saving || !this.active()) return;
+      const epoch = this.epoch;
+      state.busy = true; state.message = ""; state.confirmDiscard = false; this.renderWaiting();
+      let added = 0, failed = 0, reason = "";
+      try {
+        // Read the list again first: another tab or phone may have added some.
+        await this.loadWaiting();
+        if (!this.active(epoch)) return;
+        const seller = this.options.role === "seller";
+        for (const row of this.waitingRows()) {
+          const physical = {condition: null, seal_status: null, grading_company: null, grade: null, certificate_number: null,
+            language: row.catalogue.language || null};
+          const payload = seller ? {...physical, recognition_run_id: row.run_id, selected_catalogue_id: row.catalogue.id}
+            : {...physical, catalogue_id: row.catalogue.id, identity_confirmed: false,
+              notes: "Recognition run " + row.run_id + " · confirmed in scanner review"};
+          try {
+            // The saved choice's own id is the request key, so the same
+            // waiting card can never be added twice from this list.
+            const data = await this.saveRequest(seller ? "/api/v1/owner/recognition-intake" : "/api/v1/inventory/intake", {
+              method: "POST", headers: {"Idempotency-Key": row.feedback_id}, body: JSON.stringify(payload)});
+            if (!this.active(epoch)) return;
+            if (!data.inventory?.inventory_code) throw new Error("Save confirmation was incomplete.");
+            added += 1;
+          } catch (error) {
+            if (!this.active(epoch)) return;
+            failed += 1; reason ||= error.message || "the save failed";
+          }
+        }
+        state.message = added + " added to your collection." + (failed ? " " + failed + " not added: " + String(reason).replace(/[.\s]+$/, "") + "." : "");
+      } finally {
+        if (this.active(epoch)) { state.busy = false; await this.loadWaiting(); }
+      }
+      if (!this.active(epoch) || !added) return;
+      try { await this.options.afterSave(); } catch (_) { /* The collection refreshes on its next load. */ }
+    }
+
+    async discardWaiting() {
+      const state = this.waiting;
+      if (!state || state.busy || !this.active()) return;
+      const epoch = this.epoch;
+      state.busy = true; state.message = ""; this.renderWaiting();
+      let discarded = 0, failed = 0;
+      try {
+        for (const row of this.waitingRows()) {
+          try { await this.request("/api/v1/recognition/runs/" + row.run_id + "/discard", {method: "POST"}); discarded += 1; }
+          catch (_) { if (!this.active(epoch)) return; failed += 1; }
+        }
+        state.message = discarded + " discarded. Nothing was added." + (failed ? " " + failed + " could not be discarded; try again." : "");
+      } finally {
+        if (this.active(epoch)) { state.busy = false; state.confirmDiscard = false; await this.loadWaiting(); }
+      }
     }
 
     freeze(item) {
@@ -2947,19 +3208,24 @@ window.DropRateScanner = (() => {
         return;
       }
       if (graded(item)) {
-        item.feedbackSaved = true;
+        // A slab's answer is recorded when its scan has a row (package 24-B);
+        // it never holds the slab back (feedbackOptional).
+        const runId = pickRunId(item);
+        const answer = runId ? pickBody(item, item.selected, item.searchSelected, item.pickedFromSearch || false) : null;
+        item.feedback = answer ? JSON.stringify(answer) : null; item.feedbackRunId = runId; item.feedbackOptional = true;
+        item.feedbackSaved = !answer || pickSaved(item, answer);
         item.requests = [{key: crypto.randomUUID(), body: JSON.stringify({selected_catalogue_id: item.selected.catalogue_id,
           grading_company: item.grading_company, grade: item.grade, certificate_number: item.certificate_number,
           language: card.language || null}), result: null}];
         return;
       }
-      item.feedback = JSON.stringify({outcome: item.searchSelected ? "CORRECTED_BY_SEARCH"
-        : item.selected.catalogue_id === item.run.top_catalogue_id ? "CONFIRMED_TOP" : "CORRECTED_TO_CANDIDATE",
       // A reference printing picked from the scan's own suggestions is still
       // recorded as CORRECTED_BY_SEARCH (the only outcome the server accepts
       // for it); the note says where it came from so accuracy can be measured.
-      selected_catalogue_id: item.selected.catalogue_id, notes: "Confirmed in Drop Rate scanner review · "
-        + (item.pickedFromSearch ? "chosen from search" : "chosen from scan suggestions")});
+      // A choice already saved when it was made (recordPick) is not sent again.
+      const answer = pickBody(item, item.selected, item.searchSelected, item.pickedFromSearch || false);
+      item.feedback = JSON.stringify(answer); item.feedbackRunId = item.run.id; item.feedbackOptional = false;
+      item.feedbackSaved = pickSaved(item, answer);
       const physical = {condition: isSealed ? null : item.condition || null, seal_status: isSealed ? "SEALED" : null,
         grading_company: null, grade: null, certificate_number: null, language: card.language || scanLanguage(item)};
       const payload = this.options.role === "seller"
@@ -2990,7 +3256,8 @@ window.DropRateScanner = (() => {
         try {
           message.textContent = "Adding " + name(item) + "…";
           if (!item.feedbackSaved) {
-            await this.saveRequest("/api/v1/recognition/runs/" + item.run.id + "/feedback", {method: "POST", body: item.feedback});
+            try { await this.saveRequest("/api/v1/recognition/runs/" + (item.feedbackRunId || item.run.id) + "/feedback", {method: "POST", body: item.feedback}); }
+            catch (error) { if (!item.feedbackOptional) throw error; }
             item.feedbackSaved = true;
           }
           for (const pending of item.requests) {
@@ -3030,6 +3297,7 @@ window.DropRateScanner = (() => {
       if (this.items.some(item => !item.requests && !this.ready(item))) message.textContent += " Uncertain matches remain for confirmation.";
       this.status(message.textContent);
       const photoWork = this.uploadPhotos(withPhotos, epoch);
+      this.renderWaiting();
       try { await this.options.afterSave(); }
       catch (_) { if (this.active(epoch)) message.textContent += " Refresh your collection to see the latest totals."; }
       await photoWork;

@@ -55,13 +55,19 @@ def test_no_finish_is_preselected_and_only_the_printings_own_finishes_can_be_cho
 def test_confirm_links_exactly_the_chosen_finish_through_the_catalogue_route():
     source = SCANNER.read_text(encoding="utf-8")
     confirm = source[source.index("async confirmDetails()"):source.index("    remove(item) {")]
-    branch = confirm[confirm.index("storageCandidate(edit.selected)"):confirm.index("graded(edit) && !usableRun(edit.item)")]
+    # Every other unlinked suggestion is linked by linkCandidate (also used when a choice is saved at pick time).
+    branch = confirm[confirm.index("storageCandidate(edit.selected)"):confirm.index("this.linkCandidate(")]
     assert 'throw new Error("Choose the finish of this card before adding it.")' in branch
     assert '"/api/v1/catalogue-browser/select"' in branch
     assert "JSON.stringify({key: option.reference_key, confirmed: true})" in branch
     assert "edit.searchSelected = true;" in branch
     # The storage branch runs before the provider shortcut, which would refuse it.
-    assert confirm.index("storageCandidate(edit.selected)") < confirm.index('"/materialize"')
+    assert confirm.index("storageCandidate(edit.selected)") < confirm.index("this.linkCandidate(")
+    link = source[source.index("async linkCandidate("):source.index("renderPickState(item) {")]
+    assert '"/materialize"' in link and '"/materialize"' not in confirm
+    # A choice saved at pick time never links a storage printing before its finish is chosen.
+    pick = source[source.index("    recordPick(item, candidate"):source.index("async savePick(")]
+    assert "storageCandidate(candidate)" in pick
     save = source[source.index("updateDetailsSave() {"):source.index("async confirmDetails()")]
     assert "const needsFinish = storageNeedsFinish(edit);" in save
     assert "edit.selected && allowedSealed && !needsFinish" in save

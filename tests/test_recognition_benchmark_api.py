@@ -481,3 +481,134 @@ def test_candidate_query_accepts_a_kept_photo_that_is_not_deleted():
         assert condition in sql
     assert "left join lateral" in sql
     assert "and (kept.run_id is not null or photo.id is not null)" in sql
+
+
+# --- fixed test set v1 (package 24-B, recognition_scoreboard.py) ---
+
+@pytest.fixture
+def test_set_table(monkeypatch):
+    """Whether migration 20261204130000 is applied, as the route sees it."""
+    state = {"ready": True}
+
+    async def ready(connection):
+        return state["ready"]
+
+    monkeypatch.setattr(bench_api, "pick_capture_ready", ready)
+    return state
+
+
+def candidate_fetches(world):
+    return [(sql, args) for kind, sql, args in world.statements
+            if kind == "fetch" and "tcg.recognition_feedback" in sql]
+
+
+@pytest.mark.asyncio
+async def test_fixed_test_set_reads_only_that_set_and_up_to_two_hundred_photos(monkeypatch, test_set_table):
+    world = World(monkeypatch, rows=[candidate_row(i) for i in range(30)])
+    async with world.client() as client:
+        response = await client.post(f"{BASE}/run", json={**CONFIRM, "limit": 500, "test_set": "v1"})
+    report = response.json()
+    assert response.status_code == 200
+    assert report["test_set"] == "v1" and report["photos_planned"] == 30 and report["photos_read"] == 30
+    assert any("at most 200" in note for note in report["notes"])
+    sql, args = candidate_fetches(world)[0]
+    assert args[2] == 200 and args[3] == "v1"
+    assert "from tcg.recognition_test_set_runs t where t.test_set=$4 and t.run_id=r.id" in " ".join(sql.split())
+    assert world.audits[0]["action"] == bench_api.AUDIT_STARTED and world.audits[0]["values"]["test_set"] == "v1"
+
+
+@pytest.mark.asyncio
+async def test_without_the_test_set_the_cap_stays_twenty_and_the_set_table_is_not_read(monkeypatch, test_set_table):
+    rows = [candidate_row(i) for i in range(30)]
+    world = World(monkeypatch, rows=rows)
+    async with world.client() as client:
+        capped = await client.post(f"{BASE}/run", json={**CONFIRM, "limit": 200})
+        too_many = await client.post(f"{BASE}/run", json={**CONFIRM,
+                                                          "run_ids": [str(row["run_id"]) for row in rows[:21]]})
+    assert capped.json()["photos_read"] == 20 and capped.json()["test_set"] is None
+    sql, args = candidate_fetches(world)[0]
+    assert len(args) == 3 and "recognition_test_set_runs" not in sql
+    assert too_many.status_code == 422 and "At most 20" in too_many.json()["detail"]
+    assert len(world.provider_calls) == 20, "the refused request made no paid call"
+
+
+@pytest.mark.asyncio
+async def test_more_than_twenty_named_scans_need_the_test_set_and_never_more_than_two_hundred(
+        monkeypatch, test_set_table):
+    rows = [candidate_row(i) for i in range(25)]
+    world = World(monkeypatch, rows=rows)
+    ids = [str(row["run_id"]) for row in rows]
+    async with world.client() as client:
+        named = await client.post(f"{BASE}/run", json={**CONFIRM, "run_ids": ids, "test_set": "v1"})
+        over = await client.post(f"{BASE}/run", json={**CONFIRM, "test_set": "v1",
+                                                      "run_ids": [str(uuid4()) for _ in range(201)]})
+    assert named.status_code == 200 and named.json()["photos_read"] == 25 and named.json()["run_ids"] == ids
+    assert over.status_code == 422
+    assert len(world.provider_calls) == 25
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"test_set": "v1"}, {"confirm": "yes", "test_set": "v1"},
+                                  {**CONFIRM, "test_set": "v2"}, {**CONFIRM, "test_set": "latest"},
+                                  {**CONFIRM, "test_set": ""}])
+async def test_test_set_still_needs_the_confirm_word_and_only_v1_exists(monkeypatch, test_set_table, body):
+    world = World(monkeypatch)
+    async with world.client() as client:
+        response = await client.post(f"{BASE}/run", json=body)
+    assert response.status_code == 422
+    assert world.provider_calls == [] and world.audits == [] and world.statements == []
+
+
+@pytest.mark.asyncio
+async def test_test_set_before_the_migration_or_before_freezing_is_refused_without_a_paid_call(
+        monkeypatch, test_set_table):
+    test_set_table["ready"] = False
+    world = World(monkeypatch)
+    async with world.client() as client:
+        response = await client.post(f"{BASE}/run", json={**CONFIRM, "test_set": "v1"})
+    assert response.status_code == 409 and "20261204130000" in response.json()["detail"]
+    assert world.provider_calls == [] and world.audits == [] and candidate_fetches(world) == []
+
+    test_set_table["ready"] = True
+    world = World(monkeypatch, rows=[])
+    async with world.client() as client:
+        response = await client.post(f"{BASE}/run", json={**CONFIRM, "test_set": "v1"})
+    assert response.status_code == 409 and "freeze it first" in response.json()["detail"]
+    assert world.provider_calls == [] and world.audits == []
+
+
+@pytest.mark.asyncio
+async def test_a_test_set_run_is_also_one_at_a_time_and_keeps_the_time_budget(monkeypatch, test_set_table):
+    world = World(monkeypatch, rows=[candidate_row(i) for i in range(10)])
+    world.gate = asyncio.Event()
+    async with world.client() as client:
+        first = asyncio.create_task(client.post(f"{BASE}/run", json={**CONFIRM, "limit": 2, "test_set": "v1"}))
+        while not world.provider_calls:
+            await asyncio.sleep(0.01)
+        second = await client.post(f"{BASE}/run", json={**CONFIRM, "limit": 2, "test_set": "v1"})
+        world.gate.set()
+        assert (await first).status_code == 200
+    assert second.status_code == 409 and "already running" in second.json()["detail"]
+
+    world = World(monkeypatch, rows=[candidate_row(i) for i in range(10)])
+    world.seconds_per_call = 30.0
+    async with world.client() as client:
+        response = await client.post(f"{BASE}/run", json={**CONFIRM, "limit": 10, "concurrency": 1,
+                                                          "test_set": "v1"})
+    report = response.json()
+    assert 0 < report["photos_read"] < 10 and len(report["skipped_for_time"]) == 10 - report["photos_read"]
+
+
+@pytest.mark.asyncio
+async def test_profiles_say_both_caps(monkeypatch):
+    world = World(monkeypatch)
+    async with world.client() as client:
+        body = (await client.get(f"{BASE}/profiles")).json()
+    assert (body["max_photos"], body["max_photos_fixed_test_set"]) == (20, 200)
+
+
+def test_test_set_filter_is_added_to_the_same_guarded_query():
+    plain, fixed = bench_api.candidates_sql(True), bench_api.candidates_sql(True, test_set=True)
+    assert "{test" not in plain + fixed and "{label" not in plain + fixed
+    assert fixed.replace(bench_api.TEST_SET_FILTER, "true") == plain, "nothing else about the query changes"
+    assert "(l.label_provenance is null or" in fixed and "kept.deleted_at is null" in fixed

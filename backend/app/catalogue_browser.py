@@ -32,6 +32,7 @@ from .recognition_games import SYSTEM_BY_GAME, collector_key
 from .reference_market import read_cached_reference_prices
 from .regional_catalogue_prices import attach_cached_regional_prices, attach_persisted_cardmarket_prices, regional_prices_for_reference
 from .recognition_images import reference_image_bytes
+from .recognition_picks import store_slab_candidates_safely
 from .catalogue_artwork import reference_thumbnail, reference_version
 from .book_artwork import book_cover_reference
 from .catalogue_set_artwork import resolve_set_artwork, artwork_coverage
@@ -565,7 +566,8 @@ async def slab_suggestions(request: Request, user: Annotated[AuthenticatedUser, 
                            slab_name: str = Query(default='', max_length=160),
                            slab_set: str = Query(default='', max_length=200),
                            language: str = Query(default='', max_length=80),
-                           limit: int = Query(default=40, ge=1, le=80)):
+                           limit: int = Query(default=40, ge=1, le=80),
+                           run_id: UUID | None = Query(default=None)):
     number = slab_number.strip().lstrip('#').strip()
     name, set_name = slab_name.strip(), slab_set.strip()
     if not number or not (name or set_name):
@@ -582,6 +584,11 @@ async def slab_suggestions(request: Request, user: Annotated[AuthenticatedUser, 
     duration_ms = round((time.perf_counter()-started)*1000)
     if duration_ms >= 1000:
         logger.info('SLAB_SUGGESTIONS_TIMING ms=%s candidates=%s',duration_ms,len(rows))
+    if run_id is not None:
+        # The suggestions shown for a slab scan are kept as that scan's
+        # candidates (once), so its answer can be measured. Never blocks.
+        await store_slab_candidates_safely(request.app.state.db_pool,user.user_id,str(request.state.request_id),
+                                           owner_id=access["owner_id"],run_id=run_id,rows=rows)
     return jsonable_encoder({'items':[with_artwork_path(with_signed_mirror(row)) for row in rows],
                              'slab_review_required':True,'has_more':len(rows)==limit})
 
