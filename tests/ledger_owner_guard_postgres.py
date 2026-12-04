@@ -50,6 +50,21 @@ async def main():
         await db.execute(ROLES)
         sql = MIGRATION.read_text(encoding="utf-8")
 
+        # Earlier steps of this workflow share this database. Any line they left with another
+        # owner than its order item would make the guard refuse to install: name them.
+        if not await db.fetchval(
+                "select exists(select 1 from pg_trigger where tgname='financial_ledger_order_item_owner')"):
+            stray = await db.fetch(
+                """select le.entry_type, le.source_key, le.notes, le.owner_id as line_owner, oi.owner_id as item_owner,
+                          o.source, o.source_reference
+                   from tcg.financial_ledger_entries le
+                   join tcg.order_items oi on oi.id=le.order_item_id
+                   join tcg.orders o on o.id=oi.order_id
+                   where le.owner_id is distinct from oi.owner_id""")
+            for row in stray:
+                print("PRE-EXISTING MISMATCH", dict(row))
+            assert not stray, f"{len(stray)} ledger line(s) written by earlier steps differ from their item's owner"
+
         async def owner(name):
             return await db.fetchval("insert into tcg.owners(id,display_name,owner_type,commission_bps) "
                                      "values($1,$2,'CONSIGNOR',1000) returning id", uuid4(), name)
