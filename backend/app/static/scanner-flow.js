@@ -118,7 +118,11 @@ window.DropRateScanner = (() => {
         || (candidate.name && samePrintedName(candidate.name) !== samePrintedName(observed.name_guess))) return "";
     return observed.name_english_guess.trim();
   };
-  const name = item => englishScanName(item) || snapshot(selected(item)).name || item.unlisted?.name || item.guess || "Check this match";
+  // Video review 4 Dec (item E): names and subtitles through one display
+  // formatter (display-names.js), never internal codes. Identity is unchanged.
+  const display = () => window.DropRateDisplay || null;
+  const shownName = card => (display() && card?.name ? display().name(card) : card?.name) || "";
+  const name = item => englishScanName(item) || shownName(snapshot(selected(item))) || item.unlisted?.name || item.guess || "Check this match";
   const quickName = quick => [snapshot(quick).name, snapshot(quick).card_number].filter(Boolean).join(" · ") || "a catalogue card";
   const meta = item => {
     if (book(item)) {
@@ -129,7 +133,8 @@ window.DropRateScanner = (() => {
     const observed = item.run?.ai_observation || {};
     return [card.game || observed.game, card.set_name,
       card.product_code || card.card_number || card.base_card_id || observed.card_number,
-      card.language || observed.language, card.variant || card.art_treatment].filter(Boolean).join(" · ");
+      display() ? display().language(card.language || observed.language) : card.language || observed.language,
+      (display() ? display().variant(card) : card.variant) || card.art_treatment].filter(Boolean).join(" · ");
   };
   // CardSight stopgap (server: recognition_cardsight.py): the server names one
   // of our own candidates, or one of our reference printings, as the outside
@@ -2541,8 +2546,16 @@ window.DropRateScanner = (() => {
       const save = this.find('[data-action="save"]');
       const reviewBook = this.items.find(item => book(item) && this.editable(item));
       const ready = this.items.some(item => item.status !== "added" && this.ready(item));
-      save.textContent = this.saving ? "Adding…" : done ? "View collection" : retry ? "Retry remaining saves" : !ready && reviewBook ? "Review book details" : "Add to collection";
-      save.disabled = this.saving || !this.items.length || (!done && !ready && !reviewBook);
+      // Video review 4 Dec: with 55 cards waiting, one comic scan turned the
+      // bulk button into "Review book details". The book prompt is only for a
+      // list of books; with cards waiting and none ready, the button points to
+      // each card's own one-tap Add instead of offering an action it cannot do.
+      const cardsWaiting = this.items.filter(item => !book(item) && item.status !== "added" && !item.requests).length;
+      const bookOnly = Boolean(reviewBook) && !cardsWaiting;
+      save.textContent = this.saving ? "Adding…" : done ? "View collection" : retry ? "Retry remaining saves"
+        : ready ? "Add to collection" : bookOnly ? "Review book details"
+        : cardsWaiting ? "Choose each card above" : "Add to collection";
+      save.disabled = this.saving || !this.items.length || (!done && !retry && !ready && !bookOnly);
       this.find('[data-action="back"]').disabled = this.saving;
       this.review.querySelector('[data-action="close"]').disabled = this.saving;
     }
