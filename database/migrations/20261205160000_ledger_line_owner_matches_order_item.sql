@@ -14,6 +14,12 @@
 --
 -- Rollback: drop trigger financial_ledger_order_item_owner on
 -- tcg.financial_ledger_entries; drop function tcg.enforce_ledger_order_item_owner();
+--
+-- One explicit transaction: the migration gate runs a file statement by
+-- statement without an implicit transaction, and LOCK TABLE needs one. The
+-- lock, the check, the function and the trigger install together or not at all.
+
+begin;
 
 lock table tcg.financial_ledger_entries in share row exclusive mode;
 
@@ -64,3 +70,5 @@ drop trigger if exists financial_ledger_order_item_owner on tcg.financial_ledger
 create trigger financial_ledger_order_item_owner
   before insert on tcg.financial_ledger_entries
   for each row execute function tcg.enforce_ledger_order_item_owner();
+
+commit;
