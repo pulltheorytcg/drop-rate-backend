@@ -1,3 +1,56 @@
+## 4 December 2026 — Scan to add without forced details: one tap adds the card, filled in from the scan; asked only when two printings tie (owner phone test 4 Dec, part B; branch `feat/scan-add-one-tap`, stacked on #1262, not merged; no migration)
+
+- **Owner:** "we shouldn't prompt users to review the card details and input those details, this should be automated; it should remain available if they choose, but we shouldn't force them".
+- **Where the flow made the seller review or enter details before Add worked:**
+  - A scan needing review (all 49 on 4 Dec) could only be added by opening its sheet ("Confirm match", then Add). The bulk Add skipped it.
+  - The sheet opened with "Quantity & condition" expanded.
+  - A finish a photo cannot show (storage-catalogue printings) sat inside that section.
+- **Already filled from the scan:**
+  - condition: Near Mint for a raw card;
+  - language: from the matched printing, or else the language read from the card;
+  - finish: from the matched printing;
+  - grade and grader: from the slab label hints.
+- **Changes:**
+  - **Review row:** a scan with a suggestion to check has a one-tap **Add**. It links a card-library printing if needed, then saves with the filled details. The seller's tap is recorded as their answer, as before. **Edit details** opens the sheet.
+  - **Sheet:** the details are folded behind "Edit details · Near Mint · English · Foil · 1 copy". Add is primary and works without opening them.
+  - **Finish choice:** a finish a photo cannot show stays in view as the one question.
+- **Still asked, one tap:**
+  - when the engine flags printings it cannot tell apart (`AMBIGUOUS_PRINTING`, `STORAGE_REFERENCE_AMBIGUOUS_PRINTING`): "Which printing is it?", one button per tied printing (at most 3). That printing is added, never the other.
+  - a finish a photo cannot show.
+
+  Slabs (certificate and grade against the label), sealed items (identity review), books and failed readings keep their existing flow.
+- **Tests:** `tests/ui/scan-no-forced-details.cjs` (6 scenarios); `tests/ui/scanner-flow.cjs` now expects the folded details.
+
+## 4 December 2026 — A recognised card shows its value with source and date, or one plain sentence saying why there is none (owner phone test 4 Dec, part A; branch `fix/scan-value-shown`, not merged; no migration)
+
+- **Evidence: owner test 4 Dec, 11:33–11:50 UTC, 49 answered One Piece scans.**
+  - **Answers:** every scan ended `NEEDS_REVIEW`, so nothing was pre-selected. The scan tile showed only "Check match" and never a value: 0 of 49.
+  - **Priced suggestions:** 28 of the 49 first suggestions already carried a current Cardmarket guide, dated 2 Dec:
+    - 23 from the catalogue's Cardmarket snapshot;
+    - 5 from the reference library's guide.
+
+    They showed only on the result sheet, labelled "Cardmarket price guide" without saying the guide covers all languages.
+  - **Unpriced suggestions: 21.** None of these has a current guide for that exact printing:
+    - 8 English catalogue printings (starter decks, Premium Booster reprints, one parallel) have no Cardmarket snapshot.
+    - 5 Japanese catalogue printings are waiting for a catalogue check, or have no guide.
+    - 5 CardTrader card-library printings are not linked to a price.
+    - 2 are Japanese printings whose only guide is a PokéWallet guide from 29 Oct, which is out of date.
+    - 1 is a Japanese promo with no guide.
+
+    #1258's guard changed none of them (it acts on price writes, and none has happened since 2 Dec). The PokéWallet switch-off changed none either: that 29 Oct guide was already out of date.
+- **Fix:**
+  - **Scan tile:** a suggestion still to be checked shows its value ("Value: £0.35 · Check match"). It is not counted in any total until the seller chooses it.
+  - **Result sheet:** all-language Cardmarket guides read "Cardmarket guide, all languages", with the guide's date (owner decision A1). TCGdex printing-language guides keep "Cardmarket price guide".
+  - **Plain reason:** each suggestion without a value carries one sentence in `value_note`, chosen in this order:
+    - an out-of-date guide for the same exact printing, named by its date and never shown as a value;
+    - a card-library printing not linked to a price;
+    - otherwise, "no price yet for this exact printing", never another printing or language instead.
+- **After, on the same 49 scans:**
+  - The tile shows a value for 28 of 49 (was 0).
+  - The result sheet shows the value with source and date for 28 of 49, and a specific reason for the other 21.
+- **Not changed:** which printing is suggested, what is saved, totals, and any price source or window.
+- **Tests:** `tests/test_scan_value_shown_20261204.py`; `tests/ui/scan-result-add.cjs` (two new scenarios).
+
 ## 4 December 2026 — One Cardmarket product never prices different printings: write-time guard and an audited repair pass (plan 24-F F1 step 2; branch `fix/cardmarket-shared-products`, not merged; migration `20261204150000_cardmarket_shared_product_blocks.sql`; repair NOT run)
 
 - **Cause (read-only recount of the 2 Dec report, same method, same totals):**

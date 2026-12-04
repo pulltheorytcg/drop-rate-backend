@@ -218,7 +218,10 @@ window.DropRateScanner = (() => {
     const value = String(code || "").toUpperCase();
     if (!value) return "";
     if (value.includes("EBAY") || value.includes("ASKING")) return "UK eBay asking prices";
-    if (value.includes("CARDMARKET") || value.includes("TCGDEX")) return "Cardmarket price guide";
+    // Owner decision A1 (1 Dec): the all-language Cardmarket guides show,
+    // labelled as such, as an estimate. TCGdex guides are printing-language.
+    if (value.includes("TCGDEX")) return "Cardmarket price guide";
+    if (value.includes("CARDMARKET")) return "Cardmarket guide, all languages";
     return "price guide";
   };
   const shortDate = when => {
@@ -228,12 +231,23 @@ window.DropRateScanner = (() => {
   };
   // "£4.20 · Cardmarket price guide · 3 Dec 2026", or the plain reason there is none.
   const valueLine = item => {
-    if (!graded(item) && selected(item)?.shared_price && window.DropRateReferenceValue) return priceText(item);
+    if (!graded(item) && selected(item)?.shared_price && window.DropRateReferenceValue) {
+      const shown = priceText(item), checked = shortDate(selected(item).shared_price.checked_at);
+      return shown !== "Value unavailable" && checked ? shown + " · " + checked : shown;
+    }
     const amount = valueOf(item);
-    if (amount == null) return graded(item) ? "No value yet for this grade" : "No value yet for this exact card";
+    if (amount == null) return graded(item) ? "No value yet for this grade"
+      : selected(item)?.value_note || "No value yet for this exact card";
     const picked = selected(item) || {};
     return [money(amount), graded(item) ? "" : valueSourceWords(picked.market_value_source),
       graded(item) ? "" : shortDate(picked.pricing_updated_at)].filter(Boolean).join(" · ");
+  };
+  // Owner test 4 Dec: a suggestion still to be checked shows its value too
+  // ("£0.35 · Check match"); it is not counted in any total until chosen.
+  const checkMatchText = item => {
+    if (graded(item) || !item.suggested) return "Check match";
+    const shown = priceText(item);
+    return shown && shown !== "Value unavailable" ? shown + " · Check match" : "Check match";
   };
   // Set, number, language and version as a seller reads them.
   const plainIdentity = item => {
@@ -265,6 +279,25 @@ window.DropRateScanner = (() => {
   // A card's choice that is not saved yet (or failed) holds back Add for that
   // card. A slab was never held back by a missing answer record and still is not.
   const pickBlocks = item => !graded(item) && Boolean(item.pick) && item.pick.state !== "saved";
+  /* Owner test 4 Dec (part B): details are filled from the scan, never asked
+     for. Near Mint for a raw card; language and finish come from the matched
+     printing (or the language read from the card). The seller is asked only
+     where a wrong guess would put a different product in the collection: the
+     engine found printings it cannot tell apart, or a finish a photo cannot
+     show. That question is one tap. */
+  const TIE_FLAGS = ["AMBIGUOUS_PRINTING", "STORAGE_REFERENCE_AMBIGUOUS_PRINTING"];
+  const tiedPrintings = item => {
+    const flags = Array.isArray(item.run?.risk_flags) ? item.run.risk_flags : [];
+    const top = item.suggested;
+    if (!top || !flags.some(flag => TIE_FLAGS.includes(flag))) return [];
+    const number = String(snapshot(top).card_number || "").toUpperCase();
+    const seen = new Set();
+    return (item.candidates || []).filter(candidate => {
+      const key = candidate.catalogue_id || candidate.id;
+      if (!key || seen.has(key) || String(snapshot(candidate).card_number || "").toUpperCase() !== number) return false;
+      seen.add(key); return true;
+    }).slice(0, 3);
+  };
   const waitingText = count => count === 1 ? "1 card waiting to be added" : count + " cards waiting to be added";
   const icons = {
     photo: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" fill="currentColor"/><circle cx="8" cy="8" r="2" fill="#465050"/><path d="m4 18 5-6 3 3 4-6 5 9" fill="#465050"/></svg>',
@@ -2365,7 +2398,7 @@ window.DropRateScanner = (() => {
         const card = snapshot(selected(item));
         if (!["processing", "queued"].includes(item.status)) copy.append(node("span", "", card.card_number || card.product_code || ""),
           node("span", "", book(item) ? (item.status === "added" ? "Added to collection" : researching(item.bookResult) ? "Finding publisher cover…" : item.failed ? "Tap to retry" : bookCoverVerified(item) ? "Review and add" : "Review publisher cover")
-            : item.status === "unresolved" ? (item.failed ? (graded(item) ? "Tap to enter certificate" : "Tap to retry") : "Check match") : priceText(item)));
+            : item.status === "unresolved" ? (item.failed ? (graded(item) ? "Tap to enter certificate" : "Tap to retry") : checkMatchText(item)) : priceText(item)));
         if (item.quickOutcome === "corrected" && item.status !== "processing") copy.append(node("span", "dr-scan-quick-corrected", "Corrected after full check"));
         tile.append(copy);
         const queued = node("div", "dr-scan-queued"), remove = this.removeControl(item, "dr-scan-remove-queued");
@@ -2419,8 +2452,26 @@ window.DropRateScanner = (() => {
             ? "Your photo is saved to the first copy. Other copies need their own photos."
             : "Adding confirms you can use this photo for selling. It will be saved to this copy for review."));
         }
-        const edit = button(book(item) ? "Review book details" : item.status === "unresolved" ? "Confirm match" : "Add to collection", () => this.openDetails(item));
-        edit.disabled = !this.editable(item); copy.append(edit);
+        if (this.quickAddable(item)) {
+          const tied = tiedPrintings(item);
+          if (tied.length > 1) {
+            const pick = node("div", "dr-scan-quick-choice");
+            pick.append(node("p", "dr-scan-review-note", "Which printing is it?"));
+            for (const candidate of tied) {
+              const choice = button(meta({selected: candidate}) || name({selected: candidate}), () => this.quickAdd(item, candidate), "dr-scan-primary-outline");
+              choice.dataset.quickChoice = "true"; choice.disabled = this.saving; pick.append(choice);
+            }
+            copy.append(pick);
+          } else {
+            const add = button("Add", () => this.quickAdd(item, item.suggested), "dr-scan-primary");
+            add.dataset.quickAdd = "true"; add.disabled = this.saving; copy.append(add);
+          }
+          const more = button("Edit details", () => this.openDetails(item), "dr-scan-text-button");
+          more.dataset.editDetails = "true"; more.disabled = !this.editable(item); copy.append(more);
+        } else {
+          const edit = button(book(item) ? "Review book details" : item.status === "unresolved" ? "Confirm match" : "Add to collection", () => this.openDetails(item));
+          edit.disabled = !this.editable(item); copy.append(edit);
+        }
         copy.append(this.removeControl(item));
         if (item.status === "added") copy.append(node("span", "dr-scan-added", "Added to collection"));
         if (item.photoUploading) copy.append(node("p", "dr-scan-photo-note", "Photo uploading… you can keep going."));
@@ -2454,6 +2505,38 @@ window.DropRateScanner = (() => {
       save.disabled = this.saving || !this.items.length || (!done && !ready && !reviewBook);
       this.find('[data-action="back"]').disabled = this.saving;
       this.review.querySelector('[data-action="close"]').disabled = this.saving;
+    }
+
+    /* One tap adds the suggestion with details filled from the scan. Not for
+       slabs (certificate and grade are on the label), sealed items (identity
+       review), books, a failed reading, or a finish a photo cannot show. */
+    quickAddable(item) {
+      const candidate = item.suggested;
+      return Boolean(candidate) && this.editable(item) && !book(item) && !graded(item) && item.mode !== "SEALED"
+        && item.status === "unresolved" && !item.failed && !item.requests && usableRun(item)
+        && !sealed({selected: candidate}) && !(storageCandidate(candidate) && !candidate.catalogue_id
+          && storageFinishes(candidate).length)
+        && !(item.pick && item.pick.state === "failed");
+    }
+
+    async quickAdd(item, candidate) {
+      if (this.saving || this.editBusy || !this.quickAddable(item) || !candidate) return;
+      this.editBusy = true;
+      try {
+        await item.pickChain;
+        if (!this.active() || !this.items.includes(item)) return;
+        if (pickBlocks(item) && item.pick.candidate !== candidate) item.pick = null;
+        const linked = await this.linkCandidate(item, candidate, false);
+        if (!this.active() || !this.items.includes(item)) return;
+        Object.assign(item, {selected: linked.candidate, searchSelected: Boolean(linked.bySearch), pickedFromSearch: false,
+          status: "matched", error: null, condition: item.condition,
+          quantity: Number.isInteger(item.quantity) && item.quantity >= 1 ? item.quantity : 1});
+      } catch (error) {
+        if (!this.active()) return;
+        item.error = error.message; this.editBusy = false; this.render(); return;
+      } finally { this.editBusy = false; }
+      this.render();
+      await this.saveAll([item]);
     }
 
     openDetails(item) {
@@ -2617,7 +2700,7 @@ window.DropRateScanner = (() => {
         info.append(node("span", "dr-scan-language-chip", printingLanguage + " printing"));
       }
       content.append(info);
-      if (marketValue == null && (edit.selected || isGraded)) content.append(node("p", "dr-scan-review-note", isGraded
+      if (marketValue == null && (isGraded || (edit.selected && !edit.selected.value_note))) content.append(node("p", "dr-scan-review-note", isGraded
         ? "There is no value for this grade yet. You can still add the slab."
         : "There is no value for this exact printing yet. You can still add it; a different language or grade is never used instead."));
       if (!isGraded && edit.selected?.shared_price && window.DropRateReferenceValue) content.append(node("p", "dr-scan-review-note",
@@ -2635,8 +2718,13 @@ window.DropRateScanner = (() => {
       }
       const isSealed = sealed(candidateItem);
       content.append(isSealed ? node("span", "dr-scan-type-chip", "Sealed product") : this.graderChoices());
-      const optional = node("details", "dr-scan-optional");optional.open = true;
-      optional.append(node("summary", "", isGraded ? "Grading details" : "Quantity & condition"));
+      // A slab's grade and certificate are checked against its label, so they
+      // stay in view. A raw card's details are filled in: optional to edit.
+      const optional = node("details", "dr-scan-optional"); optional.open = isGraded || Boolean(edit.detailsOpen);
+      optional.addEventListener("toggle", () => { edit.detailsOpen = optional.open; });
+      optional.append(node("summary", "", isGraded ? "Grading details" : isSealed ? "Quantity"
+        : "Edit details · " + [edit.condition || "Condition not recorded", snapshot(edit.selected).language || scanLanguage(item),
+          snapshot(edit.selected).variant, (edit.quantity || 1) + (edit.quantity === 1 ? " copy" : " copies")].filter(Boolean).join(" · ")));
       const fields = node("div", "dr-scan-detail-fields");
       const conditionLabel = node("label", "", isGraded ? "Grade" : "Condition");
       const condition = node("select"); condition.setAttribute("aria-label", isGraded ? "Grade" : "Condition");
@@ -2664,7 +2752,12 @@ window.DropRateScanner = (() => {
       quantity.value = edit.quantity; quantity.inputMode = "numeric"; quantity.setAttribute("aria-label", "Quantity");
       quantity.disabled = isGraded;
       quantity.addEventListener("input", () => { edit.quantity = Number(quantity.value); this.updateDetailsSave(); });
-      quantityLabel.append(quantity); fields.append(conditionLabel, variant, quantityLabel); optional.append(fields); content.append(optional);
+      quantityLabel.append(quantity);
+      if (finishOptions.length) {
+        // A finish a photo cannot show is the one question left: in view.
+        fields.append(conditionLabel, quantityLabel); optional.append(fields);
+        content.append(variant, optional);
+      } else { fields.append(conditionLabel, variant, quantityLabel); optional.append(fields); content.append(optional); }
       if (isGraded) {
         const certificateLabel = node("label", "", "Certificate number"), certificate = node("input");
         certificate.value = edit.certificate_number; certificate.maxLength = edit.grading_company === "TAG" ? 8 : 14;
@@ -2794,7 +2887,7 @@ window.DropRateScanner = (() => {
         : !edit.selected ? "Choose a match or search for the correct card."
         : needsFinish ? "Choose the finish of your card. A photo cannot show it, so it is never guessed."
         : !valid ? "Quantity must be a whole number from 1 to 50."
-        : missingCondition ? "Condition is optional for your collection. Confirm it when listing for sale." : "";
+        : missingCondition ? "Condition is not recorded. You can add it later when listing for sale." : "";
     }
 
     async confirmDetails() {
