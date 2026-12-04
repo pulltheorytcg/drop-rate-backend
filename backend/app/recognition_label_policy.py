@@ -24,6 +24,10 @@ Provenance classes (``tcg.recognition_feedback.label_provenance``):
 * ``CARDSIGHT_ACCEPTED`` - the seller accepted CardSight's suggestion.
 * ``CARDSIGHT_CORRECTED_BY_SEARCH`` - CardSight suggested, the seller chose a
   different card with our search. The label itself is ours (``OUR_SEARCH``).
+* ``OUR_AUTO_ACCEPT`` - our own engine's answer, accepted for the seller
+  without a tap by the strict rule in ``recognition_auto_accept`` (owner test
+  4 Dec 2026). It is our answer, not the seller's confirmation, so it never
+  trains, tests or measures the engine.
 * ``CARDSIGHT_UNRESOLVED`` - a CardSight suggestion was shown but it can no
   longer be told whether the seller accepted it (the short-lived suggestion
   expired or the server restarted). Fails closed: treated as CardSight's.
@@ -43,6 +47,7 @@ OUR_REJECTION = "OUR_REJECTION"
 CARDSIGHT_ACCEPTED = "CARDSIGHT_ACCEPTED"
 CARDSIGHT_CORRECTED_BY_SEARCH = "CARDSIGHT_CORRECTED_BY_SEARCH"
 CARDSIGHT_UNRESOLVED = "CARDSIGHT_UNRESOLVED"
+OUR_AUTO_ACCEPT = "OUR_AUTO_ACCEPT"
 
 # Label source written into exports: whose answer the label is.
 CARDSIGHT_LABEL = "CARDSIGHT"
@@ -54,6 +59,9 @@ LABEL_SOURCE_BY_PROVENANCE = {
     CARDSIGHT_CORRECTED_BY_SEARCH: OUR_SEARCH,
     CARDSIGHT_ACCEPTED: CARDSIGHT_LABEL,
     CARDSIGHT_UNRESOLVED: CARDSIGHT_LABEL,
+    # Our own answer marked as ours: excluded from every training and
+    # measuring set below, so the engine is never scored on itself.
+    OUR_AUTO_ACCEPT: OUR_AUTO_ACCEPT,
 }
 PROVENANCE_CLASSES = frozenset(LABEL_SOURCE_BY_PROVENANCE)
 

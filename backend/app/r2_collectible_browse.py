@@ -50,10 +50,12 @@ async def browse_collectibles(connection, *, owner_id, q="", system_code="", lan
         language=language, category=expected_category, set_id=set_id, provider=provider,
         product_type=product_type, owned=owned, sort=sort, limit=MAX_MERGED_ROWS, offset=0,
         **group_options)
-    # The legacy snapshot has no reviewed brand/group facts. A grouped query
-    # uses canonical SQL directly, not a full snapshot-to-JSON fallback.
-    live = None if browse_group else await catalogue_r2_live.read(connection)
-    canonical = [dict(row) for row in await catalogue_r2_live.fetch(connection, query, params, live)]
+    # Canonical SQL directly, never the published snapshot. This 5,000-row
+    # query is not an indexed page, so with a snapshot it went to the whole
+    # snapshot-to-JSON fallback, which ran past the 12-second request limit:
+    # Sports and Figures showed nothing (4 Dec 2026). The direct query reads
+    # only this system's few verified records (about 20 ms).
+    canonical = [dict(row) for row in await catalogue_r2_live.fetch(connection, query, params, None)]
     if len(canonical) + len(reference_rows) > MAX_MERGED_ROWS:
         raise HTTPException(422, "Choose a set or narrow the collectible search")
     merged = browser._sort_explicit_reference_rows([*canonical, *reference_rows], sort=sort, q=q)
