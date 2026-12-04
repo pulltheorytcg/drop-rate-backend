@@ -1,0 +1,13 @@
+/* The hub's dark theme sets light headings, labels and inputs with !important
+   (premium-hub.css). This file is linked after it. The sheet is white, so it sets its
+   own dark text with selectors that outrank those rules (live check, 4 Dec 2026:
+   the title was #f7f9fc on white). Inputs keep the hub's dark field style. */
+.owner-sell-sheet.owner-sell-sheet,.owner-sell-sheet.owner-sell-sheet :is(h2,h3,label,p,li,strong,span,.owner-sell-sheet-close){color:#10233a !important}
+.owner-sell-sheet.owner-sell-sheet :is(.owner-sell-sheet-value,.owner-sell-sheet-condition,.owner-sell-sheet-where span){color:#4a5b6c !important}
+.owner-sell-sheet.owner-sell-sheet .owner-sell-sheet-confirm{color:#7a4b05 !important}
+.owner-sell-sheet.owner-sell-sheet .owner-quick-sell-result.is-info{color:#10233a !important}
+.owner-sell-sheet.owner-sell-sheet .owner-quick-sell-result.is-success{color:#14532d !important}
+.owner-sell-sheet.owner-sell-sheet .owner-quick-sell-result.is-warning{color:#7a4b05 !important}
+.owner-sell-sheet.owner-sell-sheet .owner-quick-sell-result.is-error{color:#7f1d1d !important}
+.owner-sell-sheet.owner-sell-sheet .owner-quick-sell-button{color:#fff !important}
+.owner-sell-sheet.owner-sell-sheet .owner-quick-sell-button.is-stop{color:#10233a !important}

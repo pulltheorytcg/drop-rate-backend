@@ -36,6 +36,7 @@
     - Status words for cards.
   - The Playwright `collection-selling.py` and `journey-regressions.py` wizard checks now use a figure.
   - A comic still lists through the wizard: `comic-listing-recovery.py`, plus the comic cases in `test_owner_inventory_controls.py` and `test_seller_auto_approve.py`.
+- **Sell sheet text was invisible on the live site (found by the lead at 375×812 after #1254):** the hub's dark theme sets light headings with `!important` (`premium-hub.css`), so "Sell <card>" showed as #f7f9fc on the white sheet. The sheet's own dark text colours are now in `owner-sell-sheet.css`, linked last in `owner.html` with selectors that outrank the hub's. This covers the title, × button, labels, value and condition lines, channel names, the price question, the one-line result in every tone, and the buttons. The new `tests/ui/sell-sheet-contrast.cjs` loads every stylesheet `owner.html` links, in page order, opens the real sheet, and asserts at least 4.5:1 contrast for 19 text elements. Without the fix it fails with exactly the live colour (1.05:1). The same test confirms that a saved £8.76 against today's £5.44 asks before listing.
 - **Size:** `owner-inventory.js` −0.5 KB, `owner_inventory.py` −1.2 KB, `owner-portal.js` +0.2 KB. The large removals (desktop scan panel, about 98 KB) wait for the scanner-flow decision above.
 
 ## 4 December 2026 — One Sell sheet for cards: price, where it lists, List it, one-line result, Change price and Stop selling (package 24-G part 2; branch `feat/24g-sell-sheet`, not merged; no migration, no server change)
