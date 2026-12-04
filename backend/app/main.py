@@ -735,6 +735,6 @@ def create_app() -> FastAPI:
     app.include_router(catalogue_library_links_router)
     app.include_router(scanner_events_router)
     app.include_router(recognition_cardsight_coverage_router)
-    app.include_router(catalogue_profile_backfill_router)
     app.include_router(recognition_free_path_benchmark_router)
+    app.include_router(catalogue_profile_backfill_router)
     return app
