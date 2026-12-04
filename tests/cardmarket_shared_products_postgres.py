@@ -118,8 +118,10 @@ async def main():
         assert await db.fetchval("select quotes from tcg.reference_market_prices where provider_id='gym1-66'") == []
         block = await db.fetchrow("select * from tcg.cardmarket_product_blocks where cardmarket_product_id='274151'")
         assert block["keep_provider_id"] == "gym1-15" and block["reason"] == "NEW_SHARE_AT_WRITE"
+        await db.execute("reset role")  # the runtime role cannot read audit_events (as in production)
         assert await db.fetchval("select count(*) from tcg.audit_events where action='CARDMARKET_SHARED_PRODUCT_BLOCKED'"
                                  " and entity_id=$1", block["id"]) == 1
+        await db.execute("set role tcg_api")
         checks += 1
 
         # 2. Arceus AR1-AR3 in one batch: no card is proven, so none shows 278861.

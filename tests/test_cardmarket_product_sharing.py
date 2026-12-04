@@ -229,3 +229,15 @@ def test_apply_withholds_only_losing_rows_and_a_retry_writes_no_second_block():
     assert sorted(withheld) == ["gym1-66", "gym1-68", "gym1-69", "gym1-70", "gym1-72", "gym1-74", "gym1-98"]
     again = FakeConnection(existing_blocks=connection.blocks)
     assert asyncio.run(sharing.apply_plan(again, reference, [], actor="founder"))["blocks"] == 0
+
+
+def test_grants_snapshot_matches_the_migration():
+    """The app inserts blocks as tcg_api; the snapshot lists the migration's grants until refreshed."""
+    import json as _json
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    grants = _json.loads((root / "tests/fixtures/tcg_api_production_grants.json").read_text(encoding="utf-8"))
+    migration = (root / "database/migrations/20261204150000_cardmarket_shared_product_blocks.sql").read_text(encoding="utf-8")
+    assert "grant select, insert on tcg.cardmarket_product_blocks to tcg_api;" in migration
+    assert grants["tcg.cardmarket_product_blocks"] == "s i"
+    assert "update on tcg.cardmarket_product_blocks" not in migration and "delete on tcg.cardmarket_product_blocks" not in migration
