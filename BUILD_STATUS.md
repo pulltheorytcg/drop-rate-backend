@@ -1,3 +1,21 @@
+## 4 December 2026 — Scan auto-accept: rule revised from the replay evidence (stacked on #1270; no new migration; still OFF)
+
+- **Why:** as first built, the rule accepted 0 of 158 scans. Several blockers were structural rather than doubt about the photo:
+  - the number reader's confidence was set at 0.95, while 0.80 already separates right from wrong (67/67 right);
+  - library suggestions keep their name check in `identity_matches`, not in the name signal;
+  - two flags only mean "a library printing is involved";
+  - correctness was counted against catalogue rows only.
+- **Revised rule:**
+  - the read number must be the printing's own number at ≥ 0.80;
+  - names are checked per kind of suggestion;
+  - library printings are allowed, linked on Add, with the server re-checking the printing;
+  - structural flags are exempt;
+  - ties still never accepted;
+  - parallels and special printings need a picture match ≥ 0.90;
+  - unpriced common or uncommon cards are allowed.
+- **Replay (read-only):** 27 of 110 labelled scans accepted, all 27 correct (25 Pokémon, 2 One Piece), plus 3 of this morning's 46. Details are in `docs/RECOGNITION_AUTO_ACCEPT.md`.
+- **Tests:** `tests/test_recognition_auto_accept.py` and `tests/ui/scan-auto-accept.cjs` (library printing scenarios).
+
 ## 4 December 2026 — Strict scan auto-accept, OFF by default, with a founder replay report (owner phone test 4 Dec, part C; branch `feat/scan-auto-accept`, stacked on #1268; migration `20261204190000_recognition_auto_accept_provenance.sql`, NOT applied)
 
 - **Owner:** "we need to be able to auto confirm cards for them, this depends on our recognition system".

@@ -37,6 +37,7 @@ function fixture(scanResult, {role = 'seller', refuseFeedback = false} = {}) {
       }
       if (url.endsWith('/owner/recognition-intake') || url.endsWith('/inventory/intake')) return {inventory: {id: 'inv-1', inventory_code: 'INV-1', version: 3}};
       if (url.endsWith('/withdraw')) return {message: 'Copy withdrawn. Its history is retained.'};
+      if (url.endsWith('/references/select')) return {catalogue_id: 'linked-printing', selected: {card_number: 'OP11-092'}};
       return {};
     },
     afterSave: async () => {}, viewInventory: () => {}});
@@ -73,6 +74,27 @@ const tileText = f => f.scanner.dialog.querySelector('.dr-scan-tile').textConten
     assert.deepEqual(JSON.parse(f.of('/inv-1/withdraw')[0].body), {version: 3});
     assert.equal(item.status, 'unresolved'); assert.equal(item.selected, null); assert.equal(item.autoAccept, null);
     assert.ok(f.scanner.dialog.querySelector('[data-quick-add]'), 'then one tap, as for any scan');
+    f.finish(); checks++;
+  }
+  // A card-library printing: linked into the catalogue first, then added; the
+  // answer is the search-style one a seller's own tap records, marked ours.
+  {
+    const reference = {provider: 'Punk Records', system_code: 'ONE_PIECE_CARD_GAME', language: 'English', provider_id: 'OP11-092'};
+    const lib = card(1, {catalogue_id: null, source_kind: 'PROVIDER', reference_selection: reference});
+    const f = fixture(scan([lib], decision({catalogue_id: null, library_printing: reference}), {top_catalogue_id: null}));
+    await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    assert.deepEqual(JSON.parse(f.of('/references/select')[0].body), reference);
+    const feedback = JSON.parse(f.of('/feedback')[0].body);
+    assert.deepEqual([feedback.outcome, feedback.selected_catalogue_id, feedback.auto_accepted], ['CORRECTED_BY_SEARCH', 'linked-printing', true]);
+    assert.equal(f.scanner.items[0].status, 'added');
+    f.finish(); checks++;
+  }
+  // A library suggestion the server did not name as a library printing is not added.
+  {
+    const lib = card(1, {catalogue_id: null, source_kind: 'PROVIDER'});
+    const f = fixture(scan([lib], decision({catalogue_id: null}), {top_catalogue_id: null}));
+    await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    assert.equal(f.of('/references/select').length + f.of('/owner/recognition-intake').length, 0);
     f.finish(); checks++;
   }
   // "Tap to change" on the tile: undone, and the result opens to choose.
