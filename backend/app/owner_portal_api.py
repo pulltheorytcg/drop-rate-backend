@@ -189,6 +189,20 @@ def _owner_scan_payload_hash(payload: OwnerRecognitionIntakeRequest) -> str:
     ).hexdigest()
 
 
+SCAN_SIGNED_NOTE = "Signed: a handwritten signature was seen on the scan photo. Check it before listing."
+
+
+def _scan_saw_signature(risk_flags: object) -> bool:
+    """Video review 4 Dec: about 12 signed cards were scanned and the SIGNED_MARKER the
+    reader set (recognition_printing_order) was lost on save. It is kept on the item."""
+    if isinstance(risk_flags, str):
+        try:
+            risk_flags = json.loads(risk_flags)
+        except json.JSONDecodeError:
+            return False
+    return isinstance(risk_flags, list) and "SIGNED_MARKER" in risk_flags
+
+
 def _owner_scan_inventory_payload(row: object, catalogue: object, *, replayed: bool, valuation: dict | None = None, valuation_error: str | None = None) -> dict:
     inventory = dict(row)
     catalogue_row = dict(catalogue)
@@ -214,6 +228,8 @@ def _owner_scan_inventory_payload(row: object, catalogue: object, *, replayed: b
             "grade": inventory.get("grade"),
             "certificate_number": inventory.get("certificate_number"),
             "language": inventory.get("language"),
+            "signed_seen_by_scan": inventory.get("notes") == SCAN_SIGNED_NOTE,
+            "notes": inventory.get("notes"),
             "identity_confirmed": bool(inventory.get("identity_confirmed")),
             "market_value_minor": inventory.get("market_value_minor"),
             "recommended_retail_minor": recommended,
@@ -1533,7 +1549,7 @@ async def owner_recognition_intake(
         run = await connection.fetchrow(
             """
             select
-                r.id,r.status,r.decision,r.top_catalogue_id,
+                r.id,r.status,r.decision,r.top_catalogue_id,r.risk_flags,
                 c.id as candidate_id,c.catalogue_id,c.hard_rejected
             from tcg.recognition_runs r
             left join tcg.recognition_candidates c
@@ -1651,17 +1667,20 @@ async def owner_recognition_intake(
                 else "SELLER_CONFIRMATION_PENDING_DROP_RATE_VERIFICATION"
             ),
         }
+        signed = _scan_saw_signature(run.get("risk_flags"))
+        if signed:
+            source_record["signed_seen_by_scan"] = True
 
         inventory = await connection.fetchrow(
             """
             insert into tcg.inventory_items(
                 id,inventory_code,catalogue_id,owner_id,
                 condition,seal_status,grading_company,grade,certificate_number,language,
-                identity_confirmed,status,intake_request_key,source_record,sale_intent
+                identity_confirmed,status,intake_request_key,source_record,sale_intent,notes
             ) values(
                 $1,$2,$3,$4,
                 $5,$6,$7,$8,$9,$10,
-                $11,'DRAFT',$12,$13::jsonb,'PERSONAL_COLLECTION'
+                $11,'DRAFT',$12,$13::jsonb,'PERSONAL_COLLECTION',$14
             )
             on conflict (intake_request_key) do nothing
             returning *
@@ -1679,6 +1698,7 @@ async def owner_recognition_intake(
             verified_exact_sealed_identity,
             request_key,
             json.dumps(source_record),
+            SCAN_SIGNED_NOTE if signed else None,
         )
         if inventory is None:
             raise HTTPException(
