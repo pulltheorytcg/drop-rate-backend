@@ -174,12 +174,16 @@ function fixture(item,api={}){
   }
 
   { // The label is still being bought when the page loads: wait, then Print label.
-    let asked=0;
+    // The poll runs on 0 ms timers here, so the purchase stays "getting" until
+    // the waiting state has been checked; then two more polls and it is ready.
+    // (Without the gate a fast runner could finish all polls before the check.)
+    let asked=0,released=false;
     const f=fixture(sold({state:"GETTING",can_get:false,can_print:false}),
-      {get:()=>(++asked<3?{label:{state:"GETTING",can_get:false,can_print:false}}:{label:PRINT})});
+      {get:()=>(!released||++asked<3?{label:{state:"GETTING",can_get:false,can_print:false}}:{label:PRINT})});
     await tick();
     assert.equal(f.button().disabled,true);
     assert.equal(f.button().textContent,"Getting label…");
+    released=true;
     for(let i=0;i<8&&f.box().dataset.state!=="PRINT";i++){await new Promise(r=>setTimeout(r,5));await tick();}
     assert.equal(f.button().textContent,"Print label");
     assert.equal(f.posts(),0);
