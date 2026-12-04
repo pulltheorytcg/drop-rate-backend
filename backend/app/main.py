@@ -133,6 +133,7 @@ from .stripe_connect import router as stripe_connect_router
 from .tcggraph_media import router as tcggraph_media_router
 from .catalogue_profile_backfill import router as catalogue_profile_backfill_router
 from .missing_printings import router as missing_printings_router
+from .sale_ownership_report import router as sale_ownership_report_router
 from .recognition_free_path_benchmark import router as recognition_free_path_benchmark_router
 from .catalogue_library_links import router as catalogue_library_links_router
 from .scanner_events import router as scanner_events_router
@@ -741,4 +742,5 @@ def create_app() -> FastAPI:
     app.include_router(recognition_free_path_benchmark_router)
     app.include_router(catalogue_profile_backfill_router)
     app.include_router(missing_printings_router)
+    app.include_router(sale_ownership_report_router)
     return app
