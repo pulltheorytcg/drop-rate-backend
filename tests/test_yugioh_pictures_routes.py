@@ -107,7 +107,7 @@ def test_catalogue_shows_a_copied_picture_by_exact_printing(monkeypatch):
     asyncio.run(job.run_copy(storage, client=Client(), sleep=no_sleep))
     import app.object_storage as object_storage
     monkeypatch.setattr(object_storage, "configured_object_storage", lambda: storage)
-    monkeypatch.setitem(job._display, "loaded_at", 0.0)
+    monkeypatch.setitem(job._display, "loaded_at", None)
     printings = json.loads(storage.objects[job.PRINTINGS])
     provider_id = next(iter(printings))
     rows = [{"system_code": "YUGIOH", "provider": "ygoprodeck", "provider_id": provider_id, "image_url": None},

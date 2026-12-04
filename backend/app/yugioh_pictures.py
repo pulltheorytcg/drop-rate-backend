@@ -253,7 +253,7 @@ async def resume_if_due() -> bool:
 
 # ------------------------------------------------------------------ display
 
-_display = {"loaded_at": 0.0, "keys": {}}
+_display = {"loaded_at": None, "keys": {}}
 
 
 async def attach_pictures(items) -> None:
@@ -266,7 +266,8 @@ async def attach_pictures(items) -> None:
     storage = configured_object_storage()
     if storage is None:
         return
-    if time.monotonic() - _display["loaded_at"] > DISPLAY_REFRESH_SECONDS:
+    loaded = _display["loaded_at"]
+    if loaded is None or time.monotonic() - loaded > DISPLAY_REFRESH_SECONDS:
         _display["loaded_at"] = time.monotonic()
         try:
             raw_printings = await asyncio.to_thread(storage.read_job_state, PRINTINGS)
