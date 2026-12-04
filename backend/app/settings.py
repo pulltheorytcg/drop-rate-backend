@@ -261,6 +261,10 @@ class Settings:
     cardtrader_max_concurrency: int = 8
     cardtrader_bulk_guides_enabled: bool = False
     cardtrader_bulk_guides_apply_enabled: bool = False
+    # Owner price rule (decision of 4 Dec 2026): CardTrader identifies cards
+    # and links them to Cardmarket products; it never supplies a price. The
+    # expansion job writes no price unless this master switch is on.
+    cardtrader_prices_enabled: bool = False
     cardtrader_bulk_guides_expansion_limit: int = 15
     drop_rate_daily_model_enabled: bool = False
     drop_rate_daily_model_apply_enabled: bool = False
@@ -505,6 +509,7 @@ class Settings:
                 "TCG_CARDTRADER_BULK_GUIDES_ENABLED", False),
             cardtrader_bulk_guides_apply_enabled=_boolean(
                 "TCG_CARDTRADER_BULK_GUIDES_APPLY_ENABLED", False),
+            cardtrader_prices_enabled=_boolean("TCG_CARDTRADER_PRICES_ENABLED", False),
             cardtrader_bulk_guides_expansion_limit=_bounded_int(
                 "TCG_CARDTRADER_BULK_GUIDES_EXPANSION_LIMIT", 15,
                 minimum=1, maximum=30),
