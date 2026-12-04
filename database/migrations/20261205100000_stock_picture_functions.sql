@@ -163,7 +163,8 @@ begin
     end if;
     if p_status not in ('UPLOADED', 'PROCESSING', 'READY', 'FAILED')
        or p_file_gid is null or p_file_gid !~ '^gid://shopify/(MediaImage|GenericFile)/[0-9]{1,20}$'
-       or (p_cdn_url is not null and p_cdn_url !~ '^https://cdn\.shopify\.com/[^\s]{1,900}$')
+       or (p_cdn_url is not null and (p_cdn_url !~ '^https://cdn\.shopify\.com/[^\s]+$'
+                                      or pg_catalog.length(p_cdn_url) > 1000))
        or pg_catalog.length(coalesce(p_error, '')) > 300
        or (p_content_sha256 is not null and p_content_sha256 !~ '^[0-9a-f]{64}$')
        or pg_catalog.length(coalesce(p_note, '')) > 500 then
