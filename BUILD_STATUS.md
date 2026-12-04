@@ -7,6 +7,56 @@
   - A suggestion with only an out-of-date catalogue price (eBay sold, or Cardmarket, older than 7 days) says so by source and date. It is never shown as a value.
 - **On the 4 Dec scans:** 3 of the 13 unpriced catalogue suggestions now name "the last eBay sold price … 1 Nov 2026", matching Home.
 - **Tests:** `tests/ui/scan-result-add.cjs` (footer); `tests/test_scan_value_shown_20261204.py`.
+## 4 December 2026 — Founder tool: link legacy catalogue cards to exactly one card-library printing (video review 4 Dec, item B; branch `feat/catalogue-library-links`; no migration)
+
+- **Cause of "Value unavailable" on scanned stock cards:** 524 of the 576 catalogue cards have no VERIFIED link to a card-library printing, so they can only show their old eBay snapshot. Examples: Marco PRB02-008 and Luffy OP16-015, whose eBay prices are from 1 Nov. The library's Cardmarket guide for the same printing is never reached.
+- **Not duplicates:** the "8 near-identical rows" in search are library printings. The base and the `_p1` parallel are genuinely different printings.
+- **Dry run:** `GET /api/v1/founder/catalogue/library-links/report`. Per game it counts:
+  - exactly one printing;
+  - several;
+  - none;
+  - language unknown (listed for a person, with the languages that would match);
+  - blocked;
+  - duplicates of another row;
+  - printing already linked elsewhere;
+  - how many of the linkable rows would gain a current value.
+
+  It uses the identity rules the display prices already trust (`inventory_catalogue_reference.reference_candidates`): One Piece base only, so a "(Parallel)" row never takes the base. Price is reported, never used to choose.
+- **Apply:** `POST .../apply` with `{"confirm":"LINK_LIBRARY_PRINTINGS","catalogue_ids":[…≤50]}`. It inserts VERIFIED `DETERMINISTIC_EXACT` links only for rows still linkable to exactly one printing. No deletes, no updates. Each link is logged.
+- **Tests:** `tests/test_catalogue_library_links.py`.
+## 4 December 2026 — One display formatter: no internal codes in card names or subtitles (video review 4 Dec, item E; branch `fix/display-names`; no migration)
+
+- **Cause:** each leak came from showing a stored field as is.
+  - The catalogue browser selects a card-library row's `provider_id as variant` (needed for identity matching) and printed it as the subtitle: "428031:BT31-077.png", "kayou-t4-w8:nrz08-se-001-naruto-uzumaki".
+  - Bandai checklist names carry "(Duplicate)".
+  - Legacy catalogue names repeat the collector number: "Monkey.D.Luffy (109)", "Sabo - OP04-083 (Reprint)".
+  - Magic rarity is lowercase ("mythic").
+  - Kayou rows show the placeholder language "Unknown".
+- **Fix:** `static/display-names.js` (`window.DropRateDisplay`) formats name, variant, rarity and language for display only, and the catalogue browser and the scanner use it. Stored identity fields are unchanged, so matching and pricing are not affected.
+- **Deliberately kept:** "Printing details need review", an honest status for metadata-only rows (tested), and "Sabo (Parallel)", a real printing difference.
+- **Tests:** `tests/ui/display-names.cjs` (19 cases, no browser needed).
+## 4 December 2026 — Bulk review button never says "Review book details" while cards are waiting (video review 4 Dec, item D; branch `fix/scan-bulk-review-label`; no migration)
+
+- **Cause:** the bulk button adds only confirmed scans. When none was ready and any book scan existed, it switched to "Review book details", so in the 4 Dec test one comic scan relabelled it for 55 waiting cards.
+- **Fix:**
+  - The book prompt appears only when the list holds books alone.
+  - With cards waiting and none ready, the button reads "Choose each card above" (disabled). Each row has its own one-tap Add (#1268), and a failed scan can be added from search (#1282).
+- **Tests:** `tests/ui/scan-bulk-review-label.cjs` (CI).
+## 4 December 2026 — Scanner: "busy" instead of "No match found" when the AI service refuses; camera telemetry; chip text wraps (video review 4 Dec, item F; branch `feat/scanner-client-events`; migration `20261204230000_scanner_client_events.sql`, NOT applied)
+
+- **Busy, not "No match found":** a FAILED run whose AI call was refused (rate limit or quota) now reads "Scanning busy · photo kept", says to retry or search, and keeps the photo.
+  - The server-side wording and quota/rate-limit classification are cloud 24-D part 3's (`recognition_vision_limits.SELLER_BUSY`). When that lands, its seller message is shown as is.
+  - Every PSA Eevee run on 4 Dec was VISION_PROVIDER_ERROR in 0.3–0.7 s, and the screen called it "No match found".
+- **Camera stopped by the phone:** when the phone takes the camera away (the track ends), the scanner now stops the camera and offers Start camera. Before, it left a black view with no message.
+- **Telemetry:** we kept no client events, so the 26 s black view and "Start camera" could not be traced. The scanner now sends a fixed list of events per session, every 30 s, on page hide and when closing:
+  - `CAMERA_STARTED` and `CAMERA_STOPPED`, with a reason;
+  - `CAMERA_NO_FRAMES` after 5 s without a new frame, and `CAMERA_FRAMES_RESUMED` with its duration;
+  - `THUMB_BLANK` (photo or reference).
+
+  No images and no user or owner id: only a random session key, device class and app version. They go into `tcg.scanner_client_events` (insert for any signed-in user, read for founders only), which is purged after 30 days. The founder summary is `GET /api/v1/founder/scanner/events?hours=24`.
+- **Chip text:** the strip tile title wraps to two lines, so "Photo captured · identifying…" is no longer cut off.
+- **Tests:** `tests/test_scanner_events.py`; `tests/ui/scanner-events.cjs` (CI). The router and UI test are at the end of their lists.
+
 ## 4 December 2026 — Shopify shipping weights: the September listings had none; bootstrap fixed, founder dry run and confirmed backfill (branch `fix/shopify-shipping-weight`; no migration)
 
 - **Why:** Whatnot's Shopify channel refuses products without a weight.

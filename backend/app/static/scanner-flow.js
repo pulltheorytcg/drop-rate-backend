@@ -118,7 +118,11 @@ window.DropRateScanner = (() => {
         || (candidate.name && samePrintedName(candidate.name) !== samePrintedName(observed.name_guess))) return "";
     return observed.name_english_guess.trim();
   };
-  const name = item => englishScanName(item) || snapshot(selected(item)).name || item.unlisted?.name || item.guess || "Check this match";
+  // Video review 4 Dec (item E): names and subtitles through one display
+  // formatter (display-names.js), never internal codes. Identity is unchanged.
+  const display = () => window.DropRateDisplay || null;
+  const shownName = card => (display() && card?.name ? display().name(card) : card?.name) || "";
+  const name = item => englishScanName(item) || shownName(snapshot(selected(item))) || item.unlisted?.name || item.guess || "Check this match";
   const quickName = quick => [snapshot(quick).name, snapshot(quick).card_number].filter(Boolean).join(" · ") || "a catalogue card";
   const meta = item => {
     if (book(item)) {
@@ -129,7 +133,8 @@ window.DropRateScanner = (() => {
     const observed = item.run?.ai_observation || {};
     return [card.game || observed.game, card.set_name,
       card.product_code || card.card_number || card.base_card_id || observed.card_number,
-      card.language || observed.language, card.variant || card.art_treatment].filter(Boolean).join(" · ");
+      display() ? display().language(card.language || observed.language) : card.language || observed.language,
+      (display() ? display().variant(card) : card.variant) || card.art_treatment].filter(Boolean).join(" · ");
   };
   // CardSight stopgap (server: recognition_cardsight.py): the server names one
   // of our own candidates, or one of our reference printings, as the outside
@@ -273,6 +278,12 @@ window.DropRateScanner = (() => {
      card the seller finds by search can always be added to a failed scan; the
      answer is a search correction marked RECOGNITION_INCOMPLETE, so it never
      counts as a recognition success. The photo is kept. */
+  const SCANNER_VERSION = "scanner-20261204";
+  const serviceBusy = run => Boolean(run) && (run.decision || run.status) === "FAILED"
+    && ["VISION_PROVIDER_ERROR", "BOOK_VISION_ERROR"].includes(run.error_code)
+    && /rate limit|quota|busy|paused|429/i.test(String(run.error_detail || ""));
+  const busyMessage = run => /^Scanning\b/.test(String(run.error_detail || "")) ? String(run.error_detail)
+    : "Scanning is busy right now. Your photo is kept: retry it in a moment, or search for the card.";
   const failedRun = item => Boolean(item.run?.id) && (item.run.decision || item.run.status) === "FAILED";
   const correctable = item => usableRun(item) || failedRun(item);
   const searchPickOnFailed = (item, searchSelected) => failedRun(item) && Boolean(searchSelected);
@@ -1142,8 +1153,15 @@ window.DropRateScanner = (() => {
       this.build();
       this.setMode(this.mode);
       this.loadScanSettings();
+      /* Video review 4 Dec (item F): the camera went black for 26 s and
+         "Start camera" appeared mid-session with nothing to explain it. A
+         fixed list of camera and thumbnail events per scanner session, no
+         images and no ids beyond a random session key (scanner_events.py). */
+      this.telemetry = {session: (window.crypto?.randomUUID?.() || null), openedAt: Date.now(), events: [],
+        stallSince: null, stallReported: false, lastVideoTime: null};
+      this.telemetryTimer = window.setInterval(() => this.flushEvents(), 30000);
       this.onVisibility = () => {
-        if (document.visibilityState === "hidden") this.stopCamera();
+        if (document.visibilityState === "hidden") { this.stopCamera("page_hidden"); this.flushEvents(); }
       };
       this.onPageHide = () => this.destroy();
       document.addEventListener("visibilitychange", this.onVisibility);
@@ -1476,16 +1494,54 @@ window.DropRateScanner = (() => {
       if (userExit && wasOpen) this.options.onClose?.();
     }
 
+    /* The picture stopping (the 26 s black view): noted after 5 s without a
+       new frame, and again when frames come back, with how long it lasted. */
+    watchFrames() {
+      const t = this.telemetry;
+      if (!t || !this.stream || this.view !== "camera") return;
+      const now = Date.now(), time = this.video.currentTime;
+      if (time !== t.lastVideoTime) {
+        if (t.stallReported && t.stallSince) this.recordEvent("CAMERA_FRAMES_RESUMED", {seconds: Math.round((now - t.stallSince) / 1000)});
+        t.lastVideoTime = time; t.stallSince = null; t.stallReported = false;
+        return;
+      }
+      t.stallSince ||= now;
+      if (!t.stallReported && now - t.stallSince >= 5000) {
+        t.stallReported = true;
+        this.recordEvent("CAMERA_NO_FRAMES", {seconds: Math.round((now - t.stallSince) / 1000)});
+      }
+    }
+
+    recordEvent(event, extra = {}) {
+      const t = this.telemetry;
+      if (!t?.session || t.events.length >= 200) return;
+      t.events.push({event, at_ms: Math.min(86400000, Math.max(0, Date.now() - t.openedAt)), ...extra});
+    }
+
+    flushEvents() {
+      const t = this.telemetry;
+      if (!t?.session || !t.events.length || typeof this.options.request !== "function") return;
+      const events = t.events.splice(0, 50);
+      const device = deviceClass();
+      try {
+        Promise.resolve(this.options.request("/api/v1/scanner/events", {method: "POST", keepalive: true,
+          body: JSON.stringify({session: t.session, app_version: SCANNER_VERSION, events,
+            device_class: device === "DESKTOP" ? "desktop" : "phone"})})).catch(() => {});
+      } catch (_) { /* Telemetry never affects scanning. */ }
+    }
+
     destroy() {
       if (this.destroyed) return;
       this.destroyed = true;
+      window.clearInterval(this.telemetryTimer);
       this.epoch += 1;
       this.searchRevision += 1;
       clearTimeout(this.searchTimer);
       this.controllers.forEach(controller => controller.abort());
       this.recognitionQueue.splice(0).forEach(job => job.resolve());
       this.bookResearchQueue = [];
-      this.stopCamera();
+      this.stopCamera("closed");
+      this.flushEvents();
       this.objectUrls.forEach(url => URL.revokeObjectURL(url));
       this.objectUrls.clear();
       this.images.clear();
@@ -1497,7 +1553,9 @@ window.DropRateScanner = (() => {
       window.removeEventListener("pagehide", this.onPageHide);
     }
 
-    stopCamera() {
+    stopCamera(reason = "user") {
+      if (this.stream) this.recordEvent("CAMERA_STOPPED", {reason});
+      if (this.telemetry) { this.telemetry.stallSince = null; this.telemetry.stallReported = false; }
       this.cameraRevision += 1;
       clearInterval(this.timer);
       this.stream?.getTracks().forEach(track => track.stop());
@@ -1520,7 +1578,7 @@ window.DropRateScanner = (() => {
       const offered = bestSize ? this.cameraLimits : null;
       const long = Math.max(offered?.width?.max || 0, offered?.height?.max || 0) || 3840;
       const short = Math.min(offered?.width?.max || 0, offered?.height?.max || 0) || 2160;
-      this.stopCamera();
+      this.stopCamera("reopen");
       this.closeDetails();
       this.camera.hidden = false;
       this.review.hidden = true;
@@ -1546,6 +1604,13 @@ window.DropRateScanner = (() => {
         }
         this.stream = stream;
         this.video.srcObject = stream;
+        // A camera the phone takes away (another app, a call, the OS) used to
+        // leave a black view with no message: stop and offer Start camera.
+        stream.getVideoTracks?.()[0]?.addEventListener?.("ended", () => {
+          if (this.stream !== stream || !this.active()) return;
+          this.stopCamera("track_ended");
+          this.status("The camera stopped. Tap Start camera to carry on.");
+        });
         await this.video.play();
         if (revision !== this.cameraRevision) return;
         this.torchTrack = stream.getVideoTracks?.()[0] || null;
@@ -1568,9 +1633,11 @@ window.DropRateScanner = (() => {
         // Preserve the removal gate when returning from details/review.
         this.status(this.awaitingRemoval ? "Remove the scanned item before continuing" : this.guideMessage());
         this.timer = setInterval(() => this.tick(), 420);
+        this.recordEvent("CAMERA_STARTED", bestSize ? {reason: "reopen"} : {});
       } catch (error) {
         if (revision !== this.cameraRevision || !this.active()) return;
         this.stopCamera();
+        this.recordEvent("CAMERA_STOPPED", {reason: error?.name === "NotAllowedError" ? "permission" : "error"});
         const messages = {
           NotAllowedError: mobileScannerOnly() ? "Allow camera access in browser settings, then tap Start camera." : "Allow camera access, or choose a photo below.",
           NotFoundError: mobileScannerOnly() ? "No camera found. Check device camera access and retry." : "No camera was found on this device. Choose a photo below to scan.",
@@ -1718,6 +1785,7 @@ window.DropRateScanner = (() => {
     }
 
     tick() {
+      this.watchFrames();
       if (this.edit || this.view !== "camera" || !this.stream || !this.video.videoWidth) return;
       const analysis = this.frame();
       if (!analysis) return;
@@ -2058,6 +2126,9 @@ window.DropRateScanner = (() => {
           ? "We don't have this sealed product in the catalogue yet. If it is not sealed, choose the correct scan type and scan it again."
           : NO_SUGGESTION_MESSAGE;
         if (!usableRun(item)) item.error = "Recognition could not complete. Retry this photo, or search for the card.";
+        // Video review 4 Dec: the AI service refusing (rate limit or quota) was
+        // shown as "No match found". Say it is busy; the photo is kept.
+        if (serviceBusy(item.run)) { item.guess = "Scanning busy · photo kept"; item.error = busyMessage(item.run); }
         if (item.mode === "GRADED" && detectedObject === "GRADED_CARD") item.error =
           "Graded slab detected. Confirm the label, certificate and exact printing before adding. An ungraded card price is not a slab valuation.";
         this.status(item.selected ? "Match found · tap its thumbnail to check details" : "Check the match · tap its thumbnail");
@@ -2293,7 +2364,7 @@ window.DropRateScanner = (() => {
       captured = captured || (book(item) && !cover);
       const wrap = node("div", className);
       const image = node("img"); image.alt = captured ? "Your scanned photo" : name({...item, selected: candidate});
-      image.addEventListener("error", () => { image.hidden = true; });
+      image.addEventListener("error", () => { image.hidden = true; this.recordEvent("THUMB_BLANK", {kind: captured ? "photo" : "reference"}); });
       const captureLabel = node("span", "dr-scan-capture-label", "Scan photo");
       captureLabel.hidden = !captured;
       wrap.append(node("span", "dr-scan-image-placeholder", captured ? "Photo cleared" : "Loading reference image…"), image, captureLabel);
@@ -2554,8 +2625,16 @@ window.DropRateScanner = (() => {
       const save = this.find('[data-action="save"]');
       const reviewBook = this.items.find(item => book(item) && this.editable(item));
       const ready = this.items.some(item => item.status !== "added" && this.ready(item));
-      save.textContent = this.saving ? "Adding…" : done ? "View collection" : retry ? "Retry remaining saves" : !ready && reviewBook ? "Review book details" : "Add to collection";
-      save.disabled = this.saving || !this.items.length || (!done && !ready && !reviewBook);
+      // Video review 4 Dec: with 55 cards waiting, one comic scan turned the
+      // bulk button into "Review book details". The book prompt is only for a
+      // list of books; with cards waiting and none ready, the button points to
+      // each card's own one-tap Add instead of offering an action it cannot do.
+      const cardsWaiting = this.items.filter(item => !book(item) && item.status !== "added" && !item.requests).length;
+      const bookOnly = Boolean(reviewBook) && !cardsWaiting;
+      save.textContent = this.saving ? "Adding…" : done ? "View collection" : retry ? "Retry remaining saves"
+        : ready ? "Add to collection" : bookOnly ? "Review book details"
+        : cardsWaiting ? "Choose each card above" : "Add to collection";
+      save.disabled = this.saving || !this.items.length || (!done && !retry && !ready && !bookOnly);
       this.find('[data-action="back"]').disabled = this.saving;
       this.review.querySelector('[data-action="close"]').disabled = this.saving;
     }
