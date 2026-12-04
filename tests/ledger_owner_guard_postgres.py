@@ -102,7 +102,8 @@ async def main():
                     async with db.transaction():   # savepoint: the refusal must not abort the outer test
                         await db.execute(sql)
                 except asyncpg.CheckViolationError as exc:
-                    assert "1 ledger line(s) differ" in str(exc), exc
+                    # The bad sale line and the commission line the trigger adds for the same owner.
+                    assert "2 ledger line(s) differ" in str(exc), exc
                 else:
                     raise AssertionError("the guard must refuse to install over a mismatched line")
                 assert not await db.fetchval(
