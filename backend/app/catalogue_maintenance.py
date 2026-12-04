@@ -602,12 +602,6 @@ async def daily_pass(pool,settings):
     async with lock_session(pool) as lock:
         if not await lock.fetchval('select pg_try_advisory_lock($1)',847220092):return
         try:
-            # Before the capacity guard: a quiet source must be seen even while
-            # bulk refreshes are deferred. Its own transaction; never raises.
-            try:
-                await freshness_pass(pool,actor,datetime.now(timezone.utc))
-            except Exception as exc:
-                log.error('SOURCE_FRESHNESS_FAILED %s',type(exc).__name__)
             async with user_connection(pool,actor,str(uuid4())) as connection:
                 await require_platform_admin(connection)
                 capacity = await check_database_capacity(connection)
@@ -620,6 +614,13 @@ async def daily_pass(pool,settings):
                 runs=await connection.fetch('select distinct on(source) source,started_at,status,report from tcg.reference_sync_runs order by source,started_at desc')
                 jobs=await connection.fetch("select distinct on(job) job,started_at,status,report from tcg.catalogue_job_runs where job in ('REFERENCE_PRICES','SEALED_REFERENCE_PRICES','CATALOGUE_COVERAGE','CATALOGUE_VALUES','CARDMARKET_VALUES','POKEWALLET_PRICES','POKEWALLET_DBS_PRICES','POKEWALLET_POKEMON_PRICES','ONE_PIECE_OFFICIAL_BASE_GUIDES','CARDTRADER_EXPANSION_GUIDES','DROP_RATE_DAILY_MODEL') order by job,started_at desc")
             last={r['source']:r for r in runs};now=datetime.now(timezone.utc)
+            # R6: a founder alert when a source goes quiet. Its own transaction,
+            # once an hour; never raises. (After the capacity guard: the guard's
+            # deferral is itself logged as an error and stops all imports.)
+            try:
+                await freshness_pass(pool,actor,now)
+            except Exception as exc:
+                log.error('SOURCE_FRESHNESS_FAILED %s',type(exc).__name__)
             latest={r['job']:r for r in jobs}
             latest[TCGCSV_JOB]=last.get(TCGCSV_JOB)
             sealed_refreshed=False
