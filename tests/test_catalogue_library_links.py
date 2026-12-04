@@ -223,6 +223,9 @@ def test_resolvability_uses_only_our_records_and_flags_contradictions():
     picked = links.resolvability(several, stock, {"English"})
     assert picked["verdict"] == "RESOLVABLE_SHOPIFY_PICKS_LANGUAGE" and picked["shopify_picked_language"] == "English"
     assert picked["question"] == "LANGUAGE"
+    assert picked["suggestion"] == {"language": "English", "source": "SHOP_TITLE_UNCONFIRMED",
+                                    "label": "from the shop title, unconfirmed"}
+    assert links.resolvability(several, stock, set())["suggestion"] is None
     assert links.resolvability(several, stock, set())["verdict"] == "NOT_SINGLE_CANDIDATE"
     reprint = {**entry, "matches_by_language": {"English": 2}}
     assert links.resolvability(reprint, stock, {"English"})["question"] == "PRINTING"
@@ -328,6 +331,12 @@ def test_language_apply_sets_and_links_each_row_in_its_own_savepoint(monkeypatch
 def test_language_apply_needs_the_confirm_word():
     with pytest.raises(ValidationError):
         links.LanguageApply(confirm="LINK_LIBRARY_PRINTINGS", catalogue_ids=[IDS[0]])
+
+
+def test_the_shop_title_pick_is_never_in_the_apply_set():
+    picked = {**agreed_row("a"), "verdict": "RESOLVABLE_SHOPIFY_PICKS_LANGUAGE",
+              "matches_by_language": {"English": 1, "Japanese": 1}}
+    assert links.predict_language_links([picked], ([product("a", language=None)], {"a": REFS}, {}, [])) == {}
 
 
 def test_the_language_function_is_narrow():

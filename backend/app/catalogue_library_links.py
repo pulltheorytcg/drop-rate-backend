@@ -387,6 +387,10 @@ def resolvability(entry: Mapping[str, Any], stock: list[Mapping[str, Any]],
         "on_shopify": any(row.get("shopify_inventory_item_gid") for row in held),
         "shopify_languages": sorted(shopify_languages) if shopify_languages is not None else None,
         "question": question, "shopify_picked_language": picked,
+        # Pre-selected in the owner's one-tap list, never applied: on September bootstrap products the
+        # shop title's language word came from our own records and may be an import default.
+        "suggestion": ({"language": picked, "source": "SHOP_TITLE_UNCONFIRMED",
+                        "label": "from the shop title, unconfirmed"} if picked else None),
         "verdict": verdict,
     }
 
@@ -476,7 +480,8 @@ VERDICT_MEANING = {
     "RESOLVABLE_SHOPIFY_AGREES": "one candidate in one language; the Shopify title or tags name only that "
                                  "language; any seller-recorded language agrees (the language-apply set)",
     "RESOLVABLE_SHOPIFY_PICKS_LANGUAGE": "several languages, but Shopify names exactly one and it has exactly one "
-                                         "candidate; report only, not applied",
+                                         "candidate; report only, never applied: shown to the owner as a "
+                                         "pre-selected suggestion 'from the shop title, unconfirmed'",
     "SELLER_LANGUAGE_ONLY": "one candidate; only the seller's recorded language agrees (no Shopify word)",
     "SHOPIFY_CONTRADICTS": "Shopify names a different language: a person should look",
     "SELLER_LANGUAGE_CONTRADICTS": "the seller's recorded language differs: a person should look",
