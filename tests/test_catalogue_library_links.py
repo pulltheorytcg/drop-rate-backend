@@ -2,6 +2,8 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import json
+
 import asyncpg
 import pytest
 from pydantic import ValidationError
@@ -218,7 +220,16 @@ def test_resolvability_uses_only_our_records_and_flags_contradictions():
     assert links.resolvability(entry, [], set())["verdict"] == "NO_LANGUAGE_EVIDENCE"
     assert links.resolvability(entry, stock, None)["verdict"] == "SHOPIFY_NOT_READ"
     several = {**entry, "matches_by_language": {"English": 1, "Japanese": 1}}
-    assert links.resolvability(several, stock, {"English"})["verdict"] == "NOT_SINGLE_CANDIDATE"
+    picked = links.resolvability(several, stock, {"English"})
+    assert picked["verdict"] == "RESOLVABLE_SHOPIFY_PICKS_LANGUAGE" and picked["shopify_picked_language"] == "English"
+    assert picked["question"] == "LANGUAGE"
+    assert picked["suggestion"] == {"language": "English", "source": "SHOP_TITLE_UNCONFIRMED",
+                                    "label": "from the shop title, unconfirmed"}
+    assert links.resolvability(several, stock, set())["suggestion"] is None
+    assert links.resolvability(several, stock, set())["verdict"] == "NOT_SINGLE_CANDIDATE"
+    reprint = {**entry, "matches_by_language": {"English": 2}}
+    assert links.resolvability(reprint, stock, {"English"})["question"] == "PRINTING"
+    assert links.resolvability(reprint, stock, {"English"})["verdict"] == "NOT_SINGLE_CANDIDATE"
 
 
 def test_language_report_writes_nothing_and_reads_shopify_only():
@@ -227,3 +238,110 @@ def test_language_report_writes_nothing_and_reads_shopify_only():
     assert "readonly_snapshot=True" in report
     assert "mutation" not in report.casefold() and "insert " not in report.casefold()
     assert "nodes(ids: $ids)" in links.SHOPIFY_TITLES_QUERY
+
+
+# --- Language apply for RESOLVABLE_SHOPIFY_AGREES rows (set language and link, per row) ---
+
+def test_unknown_rows_list_their_candidates_for_a_person():
+    [entry] = plan([product("n", language=None)])
+    [candidate] = entry["candidates_by_language"]["English"]
+    assert candidate["provider_id"] == "OP07-029" and candidate["language"] == "English"
+
+
+def agreed_row(cid, language="English"):
+    return {"catalogue_id": cid, "verdict": "RESOLVABLE_SHOPIFY_AGREES", "single_candidate_language": language,
+            "shopify_languages": [language], "shopify_title": "Basil Hawkins OP07-029 English",
+            "seller_languages": [language], "seller_language_from_import_only": True,
+            "matches_by_language": {language: 1}}
+
+
+def test_prediction_puts_the_language_in_and_plans_the_link():
+    products = [product("a", language=None), product("b", language=None)]
+    inputs = (products, {"a": REFS, "b": REFS}, {}, [])
+    one = links.predict_language_links([agreed_row("a")], inputs)
+    assert one["a"]["link_status"] == "EXACTLY_ONE" and one["a"]["target"]["provider_id"] == "OP07-029"
+    assert one["a"]["evidence"]["rule"] == links.LANGUAGE_RULE
+    both = links.predict_language_links([agreed_row("a"), agreed_row("b")], inputs)
+    assert {item["link_status"] for item in both.values()} == {"DUPLICATE_OF_ANOTHER_ROW"}
+    no_profile = links.predict_language_links([agreed_row("a")], ([product("a", language=None, profile=None)],
+                                                                     {"a": REFS}, {}, []))
+    assert no_profile["a"]["link_status"] == "NO_CATALOGUE_PROFILE"
+
+
+class LanguageConnection(FakeConnection):
+    def __init__(self, language_taken=(), **kwargs):
+        super().__init__(**kwargs)
+        self.language_taken, self.languages = set(language_taken), []
+
+    async def fetchval(self, sql, *args):
+        if sql is links.SET_LANGUAGE_SQL:
+            cid = str(args[0])
+            if cid in self.refuse:
+                raise Refusal("profile required")
+            if cid in self.language_taken:
+                return False
+            self.languages.append((cid, args[1], json.loads(args[2])))
+            return True
+        return await super().fetchval(sql, *args)
+
+
+def run_language_apply(monkeypatch, ids, connection, verdicts):
+    import contextlib
+    from types import SimpleNamespace
+
+    @contextlib.asynccontextmanager
+    async def user_connection(*args, **kwargs):
+        yield connection
+
+    async def admin(_):
+        return None
+
+    async def rows(request, user):
+        number = {cid: f"OP07-0{i + 10}" for i, cid in enumerate(ids)}
+        products = [{**product(cid, language=None), "card_number": number[cid]} for cid in ids]
+        refs = {cid: [{**ref(number[cid]), "card_number": number[cid]}] for cid in ids}
+        return [agreed_row(cid) if verdicts.get(cid) == "AGREES" else
+                {**agreed_row(cid), "verdict": "NOT_SINGLE_CANDIDATE"} for cid in ids],             (products, refs, {}, []), True
+
+    monkeypatch.setattr(links, "user_connection", user_connection)
+    monkeypatch.setattr(links, "require_platform_admin", admin)
+    monkeypatch.setattr(links, "language_rows", rows)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)),
+                              state=SimpleNamespace(request_id="r"))
+    payload = links.LanguageApply(confirm="SET_LANGUAGE_AND_LINK", catalogue_ids=ids)
+    import asyncio
+    return asyncio.run(links.library_links_language_apply(payload, request, SimpleNamespace(user_id="u")))
+
+
+def test_language_apply_sets_and_links_each_row_in_its_own_savepoint(monkeypatch):
+    connection = LanguageConnection(language_taken={IDS[1]}, refuse={IDS[2]})
+    verdicts = {IDS[0]: "AGREES", IDS[1]: "AGREES", IDS[2]: "AGREES", IDS[3]: "NOT"}
+    result = run_language_apply(monkeypatch, IDS, connection, verdicts)
+    by_id = {row["catalogue_id"]: row for row in result["results"]}
+    assert by_id[IDS[0]]["status"] == "LANGUAGE_SET_AND_LINKED" and by_id[IDS[0]]["language"] == "English"
+    assert by_id[IDS[1]] == {"catalogue_id": IDS[1], "status": "SKIPPED", "reason": "LANGUAGE_SET_MEANWHILE"}
+    assert by_id[IDS[2]]["status"] == "REFUSED" and by_id[IDS[2]]["reason"] == "NO_CATALOGUE_PROFILE"
+    assert by_id[IDS[3]]["reason"] == "NOT_SINGLE_CANDIDATE"
+    [(cid, language, evidence)] = connection.languages
+    assert cid == IDS[0] and language == "English" and evidence["rule"] == links.LANGUAGE_RULE
+    assert evidence["printing"] == "Punk Records:English:OP07-010"
+    assert connection.inserted == [IDS[0]]
+
+
+def test_language_apply_needs_the_confirm_word():
+    with pytest.raises(ValidationError):
+        links.LanguageApply(confirm="LINK_LIBRARY_PRINTINGS", catalogue_ids=[IDS[0]])
+
+
+def test_the_shop_title_pick_is_never_in_the_apply_set():
+    picked = {**agreed_row("a"), "verdict": "RESOLVABLE_SHOPIFY_PICKS_LANGUAGE",
+              "matches_by_language": {"English": 1, "Japanese": 1}}
+    assert links.predict_language_links([picked], ([product("a", language=None)], {"a": REFS}, {}, [])) == {}
+
+
+def test_the_language_function_is_narrow():
+    sql = (ROOT / "database/migrations/20261205090000_legacy_card_language.sql").read_text(encoding="utf8")
+    assert "security definer" in sql and "tcg.is_platform_admin()" in sql
+    assert "and language is null" in sql and "product_type = 'CARD'" in sql
+    assert "LEGACY_CARD_LANGUAGE_SET" in sql and "revoke all on function" in sql
+    assert "grant update" not in sql.lower()
