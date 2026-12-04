@@ -970,7 +970,7 @@ window.DropRateInventory = (() => {
         block.append(action);
       }else{
         const availability=el("span","owner-item-channel-availability",channel.code==="SHOPIFY"
-          ? publishedOnShopify ? "Already live" : !item.shopify_sync_enabled ? "Publishing paused" : item.status === "INSPECTION" ? "In review" : "Preparation needed"
+          ? publishedOnShopify ? "Already live" : !item.shopify_sync_enabled ? "Publishing paused" : item.product_type === "CARD" ? "Not on sale yet" : item.status === "INSPECTION" ? "In review" : "Preparation needed"
           : "Not available yet");
         availability.setAttribute("aria-label",channel.code==="SHOPIFY" && publishedOnShopify
           ?"Already published on Shopify":"No publishing action available for "+channel.label);

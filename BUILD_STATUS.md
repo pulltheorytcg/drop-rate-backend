@@ -1,3 +1,43 @@
+## 4 December 2026 — Cards have one sell path: the old listing form's card branch is removed, and the old route answers 410 "Please refresh" (package 24-G part 3; branch `feat/24g-card-removals`, stacked on part 2, not merged; no migration)
+
+- **Removed, with proof nothing else needs it:**
+  - **The listing wizard's card branch** (`owner-inventory.js`):
+    - "Sell this card", the Near Mint default for card conditions and the card condition list are gone.
+    - The "Sell this card puts it on sale straight away" note and the "press Sell this card" footer are gone.
+    - A card's item page always shows the Selling section and the sheet. "Prepare for eBay" now opens its checklist inside that section.
+    - Callers: the item page only. Every other path into the wizard (comics, figures, sealed) is unchanged.
+  - **`POST /api/v1/owner/inventory/{id}/approval-request` for cards** (`owner_inventory.py`): it now returns **410 "Please refresh the page. Cards are now sold with the Sell button."** and saves nothing.
+    - Proof: after part 2 no script sends a card there (grep of `backend/app/static`).
+    - Comics, figures and sealed keep the route.
+    - The card path's `SELL_MESSAGES` text went with it.
+  - **INSPECTION as a seller-visible state for cards.**
+    - A card for sale that isn't live says "Not on sale yet", never "Listing review" or "In review".
+    - Live says "On sale" (was "Listed").
+    - Comics keep "Listing review".
+    - Words for cards: In collection · On sale · Sold.
+- **Kept, with the reason:**
+  - **Seller-checks panel (`seller_checks.py`):**
+    - The flag `TCG_SELLER_LISTING_CHECK_ENABLED` is not set on the live API, so it is off, and the queue is empty today.
+    - Founders still use it to confirm a "Drop Rate posts it" card has arrived, so it is a founder tool.
+  - **`POST /api/v1/inventory/{id}/sale-intent`:** the channel page's "Retry removal" uses it to take a stuck personal copy off Shopify or eBay. Sell / Stop selling do not cover that case.
+  - **Desktop scan panel and its half of `owner-recognition.js`:** removing it needs a desktop upload path inside `scanner-flow.js` capture code, which this package must not touch. It stays until that is allowed.
+  - **`media-review-queue.js`:** it is on the founder page, and founder tools stay. Comic photo review is an owner decision.
+- **Database (read-only, nothing moved):**
+  - 1 founder card is in INSPECTION.
+  - 2 founder cards are DRAFT but marked for sale at a £1 placeholder.
+  - 4 seller cards and 96 founder cards are DRAFT in personal collections.
+  - The owner has the list, with what each card needs, in the private documents folder.
+- **Tests:**
+  - `tests/test_seller_auto_approve.py`: the old form refuses cards with 410 for sellers and founders, and saves or sells nothing. Comics, sealed and unknown items keep the old path.
+  - `tests/collection_selling_postgres.py`: the card cases now go through `quick_sell.sell`, and the old form answers 410 without changing the row.
+  - `tests/ui/owner-inventory.cjs`:
+    - The wizard tests moved from cards to figures.
+    - A card's eBay checklist sits in the Selling section.
+    - Status words for cards.
+  - The Playwright `collection-selling.py` and `journey-regressions.py` wizard checks now use a figure.
+  - A comic still lists through the wizard: `comic-listing-recovery.py`, plus the comic cases in `test_owner_inventory_controls.py` and `test_seller_auto_approve.py`.
+- **Size:** `owner-inventory.js` −0.5 KB, `owner_inventory.py` −1.2 KB, `owner-portal.js` +0.2 KB. The large removals (desktop scan panel, about 98 KB) wait for the scanner-flow decision above.
+
 ## 4 December 2026 — One Sell sheet for cards: price, where it lists, List it, one-line result, Change price and Stop selling (package 24-G part 2; branch `feat/24g-sell-sheet`, not merged; no migration, no server change)
 
 - **Problem:** a card had two ways to sell. The collection tile's Sell went on sale at once (asking for a price in a browser prompt when none was known), while the item page opened a 4-step wizard (Item, Preparation, Price, Review) with "Manage listing" for live cards. The tile's result also said "eBay picks it up automatically" while eBay publishing is off.
