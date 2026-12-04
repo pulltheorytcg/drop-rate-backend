@@ -1,0 +1,30 @@
+name: Picture benchmark image (read-only one-off job)
+
+on:
+  pull_request:
+    paths:
+      - 'Dockerfile.picture-benchmark'
+      - 'requirements-benchmark.txt'
+      - 'requirements.txt'
+      - 'tools/picture_benchmark_readonly/**'
+      - 'tests/test_picture_benchmark_readonly.py'
+      - '.github/workflows/picture-benchmark-image.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the benchmark image (pinned model checked by sha256)
+        run: docker build --file Dockerfile.picture-benchmark --tag drop-rate-picture-benchmark:ci .
+      - name: Report the image size
+        run: docker image inspect drop-rate-picture-benchmark:ci --format 'image bytes {{.Size}}'
+      - name: Self-test with no network and no database (ORB recovers a known warp; the model embeds)
+        run: |
+          docker run --rm --network none drop-rate-picture-benchmark:ci \
+            python tools/picture_benchmark_readonly/picture_benchmark_readonly.py --self-test

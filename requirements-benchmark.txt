@@ -1,0 +1,4 @@
+# READ-ONLY picture benchmark job only (Dockerfile.picture-benchmark). Never installed in the API image.
+-r requirements.txt
+opencv-python-headless==4.14.0.94
+onnxruntime==1.32.0
