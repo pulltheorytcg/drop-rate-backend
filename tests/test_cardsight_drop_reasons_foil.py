@@ -11,7 +11,7 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -216,7 +216,12 @@ async def test_marker_and_log_carry_only_our_code_and_the_scan_id(caplog):
         return []
 
     caplog.set_level(logging.DEBUG)
-    run_id = uuid4()
+    # A fixed scan id with no digits: a random uuid4 contains "046" (the
+    # fixture card's number) about once in 140 runs, which made this guard
+    # fail by chance. The guard itself stays exactly as strict.
+    run_id = UUID("abcdefab-cdef-4abc-adef-abcdefabcdef")
+    for word in SAID:
+        assert word not in str(run_id)
     answers = [cs.CardSightOutcome("OK", card=card(confidence="Medium", parallel_name="Ultra Holo Zeta",
                                                    parallel_confidence="Low")),
                cs.CardSightOutcome("OK", card=card(confidence="Medium")),

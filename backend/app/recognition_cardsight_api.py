@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from .access_control import require_platform_admin
 from .auth import AuthenticatedUser, require_user
-from .cardsight import CardSightConfig, shared_client
+from .cardsight import DIAGNOSTICS, CardSightConfig, shared_client
 from .db import user_connection
 from .recognition_cardsight import crop_card_image, map_to_reference, provenance_ready
 from .recognition_games import SYSTEM_BY_GAME
@@ -76,6 +76,8 @@ async def cardsight_health(
         "games": list(config.games),
         "requests_per_second": config.requests_per_second,
         "timeout_seconds": config.timeout_seconds,
+        # Plan 24-E: counts only, since the last restart (cardsight.Diagnostics).
+        "diagnostics": DIAGNOSTICS.snapshot(),
     })
 
 
@@ -103,7 +105,8 @@ async def cardsight_test_identify(
         raise HTTPException(status_code=422, detail="The photo could not be prepared") from exc
     # A manual check works while the scanner switch is off; the allowance,
     # pacing and breaker rules still apply.
-    outcome = await shared_client().identify(cropped, mime, dataclasses.replace(config, enabled=True))
+    outcome = await shared_client().identify(cropped, mime, dataclasses.replace(config, enabled=True),
+                                             game=payload.game)
     card = outcome.card
     observation = type("Observation", (), {"game": payload.game, "language": payload.language,
                                            "object_type": "CARD"})()
@@ -126,3 +129,4 @@ async def cardsight_test_identify(
         "mapped_reference_printing": mapped,
         "note": "Shown once and not stored. Not used for training, testing or measuring any model.",
     })
+

@@ -34,7 +34,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
+from collections import Counter
+from urllib.parse import quote
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -69,6 +72,134 @@ GAME_ALIASES = {
     "yu-gi-oh!": "Yu-Gi-Oh!", "yugioh": "Yu-Gi-Oh!", "yu-gi-oh": "Yu-Gi-Oh!",
 }
 DEFAULT_GAMES = ("Pokemon", "One Piece", "Magic: The Gathering")
+
+
+# ------------------------------------------------------------ diagnostics
+# Plan 24-E (4 Dec 2026): why CardSight suggests nothing. Counts only, kept in
+# memory and shown on the founder health route; reset on restart. Never per
+# scan, never a card's name, number, set or any CardSight text: each answer is
+# reduced to fixed category words before anything is counted.
+_ONE_PIECE_CODE = re.compile(r"(?<![A-Z0-9])(OP|EB|ST|PRB)\s*-?\s*(\d{1,2})(?![0-9])")
+_MESSAGE_BUCKETS = (("IMAGE_QUALITY", ("blur", "quality", "dark", "glare", "focus", "resolution", "lighting")),
+                    ("NO_CARD", ("no card", "not detect", "could not find", "no detection")),
+                    ("NOT_SUPPORTED", ("support", "segment", "not identifiable", "unsupported")),
+                    ("MULTIPLE", ("multiple", "more than one")))
+
+
+def number_shape(value: Any) -> str:
+    text = str(value or "").strip().upper()
+    if not text:
+        return "NONE"
+    if re.fullmatch(r"\d{1,4}", text):
+        return "DIGITS_ONLY"
+    if re.fullmatch(r"[A-Z]{1,5}\d{0,3}[A-Z]?-\d{1,4}[A-Z]?", text):
+        return "SET_PREFIXED"
+    if re.fullmatch(r"[A-Z]{0,4}\d{1,4}[A-Z]?\s*/\s*[A-Z]{0,4}\d{1,4}", text):
+        return "WITH_TOTAL"
+    return "OTHER"
+
+
+def message_bucket(text: Any) -> str:
+    lowered = str(text or "").casefold()
+    for bucket, words in _MESSAGE_BUCKETS:
+        if any(word in lowered for word in words):
+            return bucket
+    return "OTHER"
+
+
+class Diagnostics:
+    """Aggregate counters per game. Fixed words only; see the comment above."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.since = time.time()
+        self.counts: dict[str, Counter] = {}
+        self.timings: dict[str, dict[str, float]] = {}
+
+    def _count(self, game: str, name: str, value: str) -> None:
+        self.counts.setdefault(game or "UNKNOWN", Counter())[f"{name}:{value}"] += 1
+
+    def _time(self, game: str, name: str, ms: float) -> None:
+        entry = self.timings.setdefault(game or "UNKNOWN", {}).setdefault(
+            name, {"count": 0, "total_ms": 0.0, "max_ms": 0.0})
+        entry["count"] += 1
+        entry["total_ms"] += ms
+        entry["max_ms"] = max(entry["max_ms"], ms)
+
+    def record(self, game: str, body: Any, call_ms: float, endpoint: str) -> None:
+        self._count(game, "endpoint", endpoint)
+        self._time(game, "our_call", call_ms)
+        if not isinstance(body, dict):
+            self._count(game, "answer", "NOT_JSON_OBJECT")
+            return
+        processing = body.get("processingTime")
+        if isinstance(processing, (int, float)) and 0 <= processing < 600_000:
+            self._time(game, "their_processing", float(processing))
+        messages = body.get("messages") if isinstance(body.get("messages"), list) else []
+        for message in messages[:10]:
+            if isinstance(message, dict):
+                self._count(game, "message", f"{str(message.get('type') or 'none')[:10]}/"
+                                             f"{message_bucket(message.get('message'))}")
+        if body.get("success") is False:
+            self._count(game, "answer", "DECLINED")
+            code = str(body.get("code") or "")
+            self._count(game, "decline_code", code if re.fullmatch(r"[A-Z0-9_]{1,40}", code) else
+                        ("NONE" if not code else "OTHER"))
+            if not messages:
+                self._count(game, "decline_messages", "NONE")
+            return
+        detections = body.get("detections") if isinstance(body.get("detections"), list) else []
+        self._count(game, "detections", str(min(len(detections), 3)) + ("+" if len(detections) > 3 else ""))
+        best, best_rank = None, -1
+        for detection in detections:
+            if isinstance(detection, dict) and isinstance(detection.get("card"), dict):
+                rank = CONFIDENCE_ORDER.get(str(detection.get("confidence") or ""), 0)
+                if rank > best_rank:
+                    best, best_rank = detection, rank
+        if best is None:
+            self._count(game, "answer", "NO_CARD")
+            return
+        card = best["card"]
+        self._count(game, "answer", "CARD" if card.get("id") else "SET_ONLY")
+        self._count(game, "tier", str(best.get("confidence") or "NONE")
+                    if best.get("confidence") in CONFIDENCE_ORDER else "NONE")
+        self._count(game, "number_shape", number_shape(card.get("number")))
+        set_text = f"{card.get('setName') or ''} {card.get('releaseName') or ''}".upper()
+        codes = {(a, int(b)) for a, b in _ONE_PIECE_CODE.findall(set_text)}
+        self._count(game, "set_text_code", "ONE" if len(codes) == 1 else ("NONE" if not codes else "SEVERAL"))
+        suggestions = card.get("suggestions") if isinstance(card.get("suggestions"), list) else []
+        self._count(game, "alternatives", "0" if not suggestions else ("1-2" if len(suggestions) <= 2 else "3+"))
+        language = ""
+        for item in card.get("fields") or []:
+            if isinstance(item, dict) and str(item.get("key") or "").upper() == "CARD_LANGUAGE":
+                language = str(item.get("value") or "").strip().casefold()[:2]
+        self._count(game, "language", language if re.fullmatch(r"[a-z]{2}", language) else "NONE")
+
+    def record_failure(self, game: str, reason: str, call_ms: float | None, endpoint: str) -> None:
+        self._count(game, "endpoint", endpoint)
+        self._count(game, "answer", "FAILED_" + (reason if re.fullmatch(r"[A-Z0-9_]{1,40}", reason) else "OTHER"))
+        if call_ms is not None:
+            self._time(game, "our_call", call_ms)
+
+    def snapshot(self) -> dict[str, Any]:
+        def summary(entry):
+            return {"count": entry["count"], "max_ms": round(entry["max_ms"]),
+                    "average_ms": round(entry["total_ms"] / entry["count"]) if entry["count"] else None}
+        return {"since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.since)),
+                "note": "Counts only, since the last restart. No card, number or CardSight text is kept.",
+                "games": {game: {"counts": dict(sorted(counts.items())),
+                                 "timings": {name: summary(entry) for name, entry in
+                                             self.timings.get(game, {}).items()}}
+                          for game, counts in self.counts.items()}}
+
+
+DIAGNOSTICS = Diagnostics()
+
+# CardSight's names for our games: checked once against /v1/catalog/segments.
+SEGMENT_NAMES = {"Pokemon": ("pokemon", "pokémon"), "One Piece": ("one piece", "onepiece", "one-piece"),
+                 "Magic: The Gathering": ("magic", "magic: the gathering", "magic the gathering", "mtg")}
 
 
 def _env(name: str, default: str = "") -> str:
@@ -402,6 +533,48 @@ class CardSightClient:
         self.allowance = Allowance()
         self.on_event = on_event
         self._usage_task: asyncio.Task | None = None
+        self._segments: dict[str, str] | None = None
+        self.segment_ids: dict[str, str] = {}
+        self._segments_checked_at = float("-inf")
+
+    async def segments(self, config: CardSightConfig) -> dict[str, str]:
+        """CardSight's segment key for each of our games, read once per process (free catalog call).
+
+        Only names in ``SEGMENT_NAMES`` that CardSight lists as identifiable are
+        used; anything else falls back to automatic detection. Retried at most
+        every 15 minutes while it cannot be read.
+        """
+        if self._segments is not None:
+            return self._segments
+        if self._clock() - self._segments_checked_at < 900:
+            return {}
+        self._segments_checked_at = self._clock()
+        try:
+            async with self._http(config, config.timeout_seconds) as client:
+                response = await client.get("/v1/catalog/segments", params={"take": 100, "is_identifiable": "true"})
+            rows = response.json().get("segments") if response.status_code == 200 else None
+        except Exception as exc:  # noqa: BLE001 - never fails a scan
+            log.warning("CARDSIGHT_SEGMENTS_UNREADABLE type=%s", type(exc).__name__)
+            return {}
+        if not isinstance(rows, list):
+            log.warning("CARDSIGHT_SEGMENTS_UNREADABLE status=%s", response.status_code)
+            return {}
+        found: dict[str, str] = {}
+        for game, names in SEGMENT_NAMES.items():
+            for row in rows:
+                if not isinstance(row, dict) or row.get("is_identifiable") is False:
+                    continue
+                if {str(row.get("name") or "").casefold(), str(row.get("shortname") or "").casefold()} & set(names):
+                    key = str(row.get("shortname") or "")
+                    key = key if re.fullmatch(r"[A-Za-z0-9-]{1,64}", key) else str(row.get("id") or "")
+                    if re.fullmatch(r"[A-Za-z0-9-]{1,64}", key):
+                        found[game] = key
+                    if re.fullmatch(r"[0-9a-fA-F-]{36}", str(row.get("id") or "")):
+                        self.segment_ids[game] = str(row["id"])
+                    break
+        self._segments = found
+        log.warning("CARDSIGHT_SEGMENTS_RESOLVED games=%s", ",".join(sorted(found)) or "NONE")
+        return found
 
     # -- events -----------------------------------------------------------
     async def _emit(self, code: str, active: bool, metadata: dict[str, Any]) -> None:
@@ -573,8 +746,13 @@ class CardSightClient:
                 return "ALLOWANCE_EXHAUSTED"
         return None
 
-    async def identify(self, image: bytes, mime_type: str, config: CardSightConfig | None = None) -> CardSightOutcome:
-        """Identify one cropped card image. Never raises (except cancellation)."""
+    async def identify(self, image: bytes, mime_type: str, config: CardSightConfig | None = None,
+                       game: str = "") -> CardSightOutcome:
+        """Identify one cropped card image. Never raises (except cancellation).
+
+        With ``game``, the call names CardSight's segment for it (24-E) when
+        CardSight lists one; otherwise CardSight detects the game itself.
+        """
         config = config or CardSightConfig.from_env()
         reason = self.skip_reason(config)
         if reason:
@@ -593,6 +771,8 @@ class CardSightClient:
         if not self.breaker.allow(config):
             return CardSightOutcome("SKIPPED", "BREAKER_OPEN")
         self._maybe_check_usage(config)
+        segment = (await self.segments(config)).get(game) if game else None
+        endpoint = "SEGMENT" if segment else "AUTO"
         attempts = 0
         failure: _Failure | None = None
         for attempt in range(config.max_retries + 1):
@@ -608,8 +788,10 @@ class CardSightClient:
                     return CardSightOutcome("SKIPPED", "INCLUDED_CALLS_USED")
                 break
             attempts += 1
+            started = self._clock()
             try:
-                body = await self._identify_once(config, image, mime_type)
+                body = await self._identify_once(config, image, mime_type, segment)
+                DIAGNOSTICS.record(game, body, (self._clock() - started) * 1000, endpoint)
                 if self.breaker.success():
                     await self._emit(EVENT_BREAKER_OPEN, False, {"state": "CLOSED"})
                 if self.allowance.exhausted:
@@ -625,6 +807,7 @@ class CardSightClient:
                 raise
             except _Failure as exc:
                 failure = exc
+                DIAGNOSTICS.record_failure(game, exc.reason, (self._clock() - started) * 1000, endpoint)
                 if exc.quota:
                     await self._set_exhausted(True, config)
                     self.breaker._probing = False
@@ -642,12 +825,14 @@ class CardSightClient:
         log.warning("CARDSIGHT_IDENTIFY_FAILED reason=%s attempts=%s", reason, attempts)
         return CardSightOutcome("FAILED", reason, attempts=attempts)
 
-    async def _identify_once(self, config: CardSightConfig, image: bytes, mime_type: str) -> Any:
+    async def _identify_once(self, config: CardSightConfig, image: bytes, mime_type: str,
+                             segment: str | None = None) -> Any:
         extension = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}[mime_type]
+        path = IDENTIFY_PATH + ("/" + quote(segment, safe="") if segment else "")
         try:
             async with self._http(config, config.timeout_seconds) as client:
                 response = await asyncio.wait_for(
-                    client.post(IDENTIFY_PATH, files={"image": (f"card.{extension}", image, mime_type)}),
+                    client.post(path, files={"image": (f"card.{extension}", image, mime_type)}),
                     config.timeout_seconds)
         except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
             raise _Failure("TIMEOUT", retryable=True) from exc
