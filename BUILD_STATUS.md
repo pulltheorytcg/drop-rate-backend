@@ -91,6 +91,16 @@
   - The result sheet shows the value with source and date for 28 of 49, and a specific reason for the other 21.
 - **Not changed:** which printing is suggested, what is saved, totals, and any price source or window.
 - **Tests:** `tests/test_scan_value_shown_20261204.py`; `tests/ui/scan-result-add.cjs` (two new scenarios).
+## 4 December 2026 — Postage for sports cards, comics, manga and Funko Pops: packaging standards, switched off until a founder confirms each kind (owner decision of 4 Dec; branch, not merged; no migration)
+
+- **Owner decision (4 Dec 2026):** sports cards use exactly the trading-card packaging; comics and figures (Funko Pops first) need a postage option so people can list them.
+- **Sports cards:** already product type `CARD`, so they resolve to `RAW_CARD` / `GRADED_CARD` through the same function as trading cards. No new branch; tests now pin it.
+- **One list of standards:** new `backend/app/postage_profiles.py`. The two card standards moved there unchanged (`quick_sell.DEFAULT_SHIPPING_PROFILES` is the same object). New: `COMIC_BOOK` (rigid mailer, Large Letter), `GRADED_COMIC` (boxed slab, Small Parcel), `MANGA_BOOK` (book wrap, Small Parcel), `FUNKO_POP_BOX` (8 x 6 x 6 inch box, Small Parcel), all Royal Mail Tracked 48, each with plain packing words shown on the item page.
+- **Keys:** a slabbed comic or manga now resolves to `GRADED_COMIC` (was `COMIC_BOOK` / `MANGA_BOOK`); a figure recorded as a standard Funko Pop resolves to `FUNKO_POP_BOX`; any other figure stays `UNSUPPORTED_FIGURE`.
+- **Switch:** `TCG_POSTAGE_SHOPIFY_READY_KEYS` (comma list, empty by default). A kind not named is refused at listing: "Drop Rate hasn't set up postage for comics on Shopify yet…". A kind named gets the standard copied to the seller's own profile once, in the listing or approval transaction; an existing row is never changed.
+- **Research:** [docs/POSTAGE_PROFILES_20261204.md](docs/POSTAGE_PROFILES_20261204.md). **Every price and size in it is UNVERIFIED:** Royal Mail's site refuses automated readers and no other source page could be opened on 4 Dec; figures are from search results. The lead must check the two Royal Mail guides and weigh one packed parcel per kind before naming it in the switch.
+- **Not built:** Shopify cannot publish figures yet (no category, collection or product type for them); eBay lists cards only; several items in one parcel; labels for boxes. Listed in the document.
+- **Tests:** `tests/test_listing_shipping.py` (card values pinned, card row written as before, sports equals cards for raw / toploader / slab, each kind's key, standards fit their Royal Mail format, the switch), `tests/test_owner_inventory_controls.py` (each kind refused until confirmed, reaches listing review once confirmed, retry copies once, switched-off profile, rollback, non-standard Funko), `tests/test_seller_checks.py` (founder queue).
 
 ## 4 December 2026 — One Cardmarket product never prices different printings: write-time guard and an audited repair pass (plan 24-F F1 step 2; branch `fix/cardmarket-shared-products`, not merged; migration `20261204150000_cardmarket_shared_product_blocks.sql`; repair NOT run)
 

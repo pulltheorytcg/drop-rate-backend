@@ -28,12 +28,19 @@ def harness(monkeypatch):
                 assert args == (state["item"]["catalogue_id"],)
                 return state.get("detail", {}).get("product_type", "SEALED")
             if "from tcg.shopify_shipping_profiles" in sql:
-                assert args[0] == owner and "active" in sql
+                assert args[0] == owner
+                if "not active" in sql:
+                    return args[1] in state.get("inactive_profiles", ())
+                if "active" not in sql:  # any row at all, before a standard is copied
+                    return args[1] in state["profiles"] or args[1] in state.get("inactive_profiles", ())
                 state.setdefault("profile_checks", []).append(args[1])
                 return args[1] in state["profiles"]
             raise AssertionError(sql)
         async def execute(self, sql, *args):
             state["writes"].append((sql, args))
+            if "insert into tcg.shopify_shipping_profiles" in sql:
+                assert args[0] == owner
+                state["profiles"].add(args[1]); state.setdefault("copied", []).append(args)
             if "insert into tcg.request_receipts" in sql:
                 state["receipts"][args[1]] = {"payload_hash": args[2], "response": args[3]}
             if "status='WITHDRAWN'" in sql:
@@ -228,14 +235,14 @@ def test_consignor_comic_shows_physical_photo_and_shipping_blockers_not_generic_
 @pytest.mark.parametrize("condition", ["New", "Like New", "Very Good", "Good", "Fair", "Damaged"])
 async def test_figure_with_valid_condition_is_refused_because_figures_have_no_postage(harness, condition):
     # 3 Dec 2026: the publisher needs a shipping profile for every item and
-    # none can exist for figures (UNSUPPORTED_FIGURE), so a figure sent for
-    # review could only ever be approved and then stuck. Refuse it plainly.
+    # none can exist for a figure that is not a standard Funko Pop
+    # (UNSUPPORTED_FIGURE), so it could only ever be approved and then stuck.
     h = harness
     h.state["item"].update(seal_status=None, condition=None, identity_confirmed=False)
     h.state["detail"] = {**h.state["item"], "product_type": "FIGURE", "owner_type": "CONSIGNOR"}
     with pytest.raises(HTTPException) as error:
         await api.approval_request(h.id, api.ListingRequest(version=3,store_price_minor=1200,condition=condition), h.request,h.user,h.access)
-    assert error.value.status_code == 422 and "Figures can't go on sale" in error.value.detail
+    assert error.value.status_code == 422 and "Only standard Funko Pop" in error.value.detail
     assert h.state["item"]["status"] == "DRAFT" and h.state["item"]["condition"] is None and not h.wake
 
 
@@ -354,3 +361,112 @@ async def test_stale_version_is_refused_before_the_postage_check(harness):
     with pytest.raises(HTTPException) as error:
         await api.approval_request(h.id, api.SellingPrice(version=2, store_price_minor=1500), h.request, h.user, h.access)
     assert error.value.status_code == 409 and "profile_checks" not in h.state
+
+
+# 4 Dec 2026: comics, graded comics, manga and standard Funko Pops have a
+# Drop Rate packaging standard. It is offered only once a founder has named
+# the kind in TCG_POSTAGE_SHOPIFY_READY_KEYS.
+
+FUNKO = {"manufacturer": "Funko", "product_line": "Pop! Animation", "edition": "Standard",
+         "franchise": "One Piece", "character": "Luffy"}
+
+
+def _figure(h, details=FUNKO):
+    h.state["item"].update(seal_status=None, condition=None, identity_confirmed=False)
+    h.state["detail"] = {**h.state["item"], "product_type": "FIGURE", "game": "Figures",
+                         "owner_type": "CONSIGNOR", "figure_details": __import__("json").dumps(details)}
+
+
+LISTABLE = [
+    ("comic", {}, "COMIC_BOOK", "200.000"),
+    ("comic", {"game": "Manga"}, "MANGA_BOOK", "300.000"),
+    ("comic", {"grading_company": "CGC", "grade": "9.8", "condition": None}, "GRADED_COMIC", "700.000"),
+    ("figure", None, "FUNKO_POP_BOX", "400.000"),
+]
+
+
+async def _list(h, kind, extra):
+    if kind == "figure":
+        _figure(h)
+        payload = api.ListingRequest(version=3, store_price_minor=1500, condition="New")
+    else:
+        _comic(h, **extra)
+        payload = api.SellingPrice(version=3, store_price_minor=1500)
+    return await api.approval_request(h.id, payload, h.request, h.user, h.access)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, extra, key, weight", LISTABLE)
+async def test_each_kind_reaches_listing_review_once_shopify_is_confirmed(harness, monkeypatch, kind, extra, key, weight):
+    monkeypatch.setenv("TCG_POSTAGE_SHOPIFY_READY_KEYS", "COMIC_BOOK, manga_book,GRADED_COMIC,FUNKO_POP_BOX")
+    h = harness
+    result = await _list(h, kind, extra)
+    assert result["item"]["status"] == "INSPECTION" and result["item"]["sale_intent"] == "FOR_SALE"
+    assert h.state["profile_checks"] == [key]
+    (copied,) = h.state["copied"]
+    assert copied[1] == key and copied[3] == weight and copied[4] == h.user.user_id and copied[-1] == "Tracked 48"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, extra, key, weight", LISTABLE)
+async def test_each_kind_is_refused_plainly_until_shopify_is_confirmed(harness, monkeypatch, kind, extra, key, weight):
+    # Another kind being ready does not open this one.
+    other = "MANGA_BOOK" if key != "MANGA_BOOK" else "COMIC_BOOK"
+    monkeypatch.setenv("TCG_POSTAGE_SHOPIFY_READY_KEYS", other)
+    h = harness
+    with pytest.raises(HTTPException) as error:
+        await _list(h, kind, extra)
+    assert error.value.status_code == 422
+    assert "on Shopify yet" in error.value.detail and "still saved" in error.value.detail
+    assert key not in error.value.detail  # plain words, no internal key
+    assert h.state["item"]["status"] == "DRAFT" and h.state["item"]["version"] == 3
+    assert "copied" not in h.state and not h.wake
+
+
+@pytest.mark.asyncio
+async def test_listing_twice_copies_the_standard_once_and_keeps_the_sellers_own_profile(harness, monkeypatch):
+    monkeypatch.setenv("TCG_POSTAGE_SHOPIFY_READY_KEYS", "COMIC_BOOK")
+    h = harness
+    await _list(h, "comic", {})
+    h.state["detail"]["status"] = "INSPECTION"
+    await api.approval_request(h.id, api.SellingPrice(version=4, store_price_minor=1600), h.request, h.user, h.access)
+    assert len(h.state["copied"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_profile_switched_off_for_the_seller_is_not_replaced_by_the_standard(harness, monkeypatch):
+    monkeypatch.setenv("TCG_POSTAGE_SHOPIFY_READY_KEYS", "COMIC_BOOK")
+    h = harness
+    h.state["inactive_profiles"] = {"COMIC_BOOK"}
+    with pytest.raises(HTTPException) as error:
+        await _list(h, "comic", {})
+    assert error.value.status_code == 422 and "switched off" in error.value.detail
+    assert "copied" not in h.state and h.state["item"]["status"] == "DRAFT"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_save_leaves_no_listing_behind_the_copied_profile(harness, monkeypatch):
+    # The copy and the status change share one transaction (one connection).
+    monkeypatch.setenv("TCG_POSTAGE_SHOPIFY_READY_KEYS", "COMIC_BOOK")
+    h = harness
+    monkeypatch.setattr(api, "_save_review_price", AsyncMock(side_effect=HTTPException(409, "changed")))
+    with pytest.raises(HTTPException):
+        await _list(h, "comic", {})
+    assert h.state["item"]["status"] == "DRAFT" and "copied" not in h.state and not h.wake
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("details", [
+    {**FUNKO, "product_line": "Pop! Jumbo"}, {**FUNKO, "edition": "10 inch"}, {**FUNKO, "scale": "6\""},
+    {**FUNKO, "product_line": "Pop! Rides"}, {**FUNKO, "edition": "2-Pack"},
+    {**FUNKO, "manufacturer": "Bandai"}, {**FUNKO, "product_line": "Vinyl Soda"}, None, "not json",
+])
+async def test_only_a_standard_funko_pop_gets_the_funko_box(harness, monkeypatch, details):
+    monkeypatch.setenv("TCG_POSTAGE_SHOPIFY_READY_KEYS", "FUNKO_POP_BOX")
+    h = harness
+    _figure(h, details)
+    with pytest.raises(HTTPException) as error:
+        await api.approval_request(h.id, api.ListingRequest(version=3, store_price_minor=1500, condition="New"),
+                                   h.request, h.user, h.access)
+    assert error.value.status_code == 422 and "Only standard Funko Pop" in error.value.detail
+    assert "copied" not in h.state and "profile_checks" not in h.state

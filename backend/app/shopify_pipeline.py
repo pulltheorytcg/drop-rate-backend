@@ -29,6 +29,7 @@ from .media_resolver import (
     resolve_storefront_media,
 )
 from .ownership import current_owner as _owner
+from .postage_profiles import PACKAGING_STANDARDS
 from .settings import get_settings
 from .seller_inventory_policy import seller_held_consignment
 from .shopify_net_postage_policy import classify_shopify_shipping
@@ -844,7 +845,7 @@ async def _founder(connection: asyncpg.Connection) -> asyncpg.Record:
 
 def _supported_shipping_profile_key(value: str) -> bool:
     key = str(value or "").strip().upper()
-    if key in {"RAW_CARD", "GRADED_CARD", "COMIC_BOOK", "MANGA_BOOK"}:
+    if key in PACKAGING_STANDARDS:
         return True
     if not key.startswith("SEALED_"):
         return False
@@ -929,8 +930,9 @@ async def create_shipping_profile(
         raise HTTPException(
             status_code=422,
             detail=(
-                "Supported shipping profile keys are RAW_CARD, GRADED_CARD, "
-                "COMIC_BOOK, MANGA_BOOK or SEALED_<32-character canonical catalogue id>"
+                "Supported shipping profile keys are RAW_CARD, GRADED_CARD, COMIC_BOOK, "
+                "GRADED_COMIC, MANGA_BOOK, FUNKO_POP_BOX or "
+                "SEALED_<32-character canonical catalogue id>"
             ),
         )
     package_gid = _validated_shipping_package_gid(payload.shipping_package_gid)
