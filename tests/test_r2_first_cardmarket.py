@@ -286,3 +286,23 @@ def test_founder_can_start_one_guide_pass_and_read_its_status():
     source = inspect.getsource(cm.refresh_now)
     assert "require_business_founder" in inspect.getsource(cm._founder)
     assert "already running" in source
+
+
+def test_a_reprint_pack_no_longer_hides_the_original_release():
+    # 24-F F2 (4 Dec 2026): Phantom Darkness (114 cards) vs a 2023 reprint
+    # pack holding 69 of its names. The original is the exact-size match.
+    original = [f"Card {i}" for i in range(20)]
+    rows = checklist("PTDN", original, 1)
+    products = {**expansion(1041, original, 100),
+                **expansion(4818, original[:14] + [f"Other {i}" for i in range(4)], 300)}
+    links, mapping = cm.unique_name_links(rows, products)
+    assert mapping == {"PTDN": 1041} and len(links) == 20
+    assert links[key(1)] == (100, "trend")
+
+
+def test_identical_twin_expansions_stay_unlinked():
+    # Two expansions with the same list and size: nothing proves which one.
+    names = [f"Card {i}" for i in range(20)]
+    products = {**expansion(1020, names, 100), **expansion(4876, names, 300)}
+    links, mapping = cm.unique_name_links(checklist("DR1", names, 1), products)
+    assert mapping == {} and links == {}

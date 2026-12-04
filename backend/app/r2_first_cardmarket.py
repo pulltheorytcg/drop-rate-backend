@@ -44,6 +44,12 @@ GAMES = {"MAGIC_THE_GATHERING": (1, "Magic Single"), "YUGIOH": (3, "Yugioh Singl
 MIN_ANCHORS = 8
 MIN_COVERAGE = 0.6
 MIN_SIZE_RATIO, MAX_SIZE_RATIO = 0.6, 1.6
+# Plan 24-F F2 (4 Dec 2026): a later reprint pack often repeats part of a
+# Yu-Gi-Oh! set's list, so the original no longer wins by 2 to 1. It is still
+# the same release when it holds almost all of the set's unique names, has
+# almost exactly its size, and no other expansion does both.
+EXACT_COVERAGE = 0.9
+EXACT_SIZE_TOLERANCE = 0.1
 # Cardmarket sometimes skips days: on 4 Dec 2026 the newest price-guide file
 # was still the one of 2 Dec, so a two-day life hid every Magic, Yu-Gi-Oh! and
 # Lorcana guide. Seven days matches READ_SQL's age limit; the page shows the
@@ -164,14 +170,24 @@ def unique_name_links(rows, products, *, min_anchors=MIN_ANCHORS):
         scores = Counter(expansion for name in unique for expansion in by_name.get(name, ()))
         if not scores:
             continue
-        ranked = scores.most_common(2)
+        ranked = scores.most_common()
         top, count = ranked[0]
         runner_up = ranked[1][1] if len(ranked) > 1 else 0
         set_size, expansion_size = sum(names.values()), sum(expansion_names[top].values())
+
+        def same_release(expansion, anchors):
+            size = sum(expansion_names[expansion].values())
+            return (anchors >= EXACT_COVERAGE * len(unique)
+                    and abs(size - set_size) <= EXACT_SIZE_TOLERANCE * set_size)
         # A clear winner that is the same release, not a reprint of part of
         # it: most of the set's unique names are in it, and it is not much
         # larger or smaller (a promo set must not borrow its main set's prices).
-        if (count >= min_anchors and count >= 2 * runner_up
+        clear = count >= 2 * runner_up
+        # Or the one expansion that matches the set's list almost exactly,
+        # while every other candidate is a different-sized reprint (24-F F2).
+        exact = (count > runner_up and same_release(top, count)
+                 and not any(same_release(other, anchors) for other, anchors in ranked[1:]))
+        if (count >= min_anchors and (clear or exact)
                 and count >= MIN_COVERAGE * len(unique)
                 and MIN_SIZE_RATIO * set_size <= expansion_size <= MAX_SIZE_RATIO * set_size):
             best[set_id] = (top, count)

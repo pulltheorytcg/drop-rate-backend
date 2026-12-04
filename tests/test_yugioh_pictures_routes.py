@@ -127,3 +127,42 @@ def test_routes_need_the_founder_and_the_confirm_word():
     assert "payload.confirm != CONFIRM_WORD" in source and job.CONFIRM_WORD == "COPY-YUGIOH-PICTURES"
     assert "await _founder(request, user)" in source
     assert "await _founder(request, user)" in inspect.getsource(job.status)
+
+
+def test_pictures_are_stored_at_catalogue_size():
+    from PIL import Image as PILImage
+    big = io.BytesIO()
+    PILImage.new("RGB", (813, 1185), (10, 120, 200)).save(big, "JPEG", quality=90)
+    webp = job.catalogue_webp(big.getvalue())
+    assert webp.startswith(b"RIFF") and webp[8:12] == b"WEBP"
+    assert PILImage.open(io.BytesIO(webp)).size == (480, 700)
+
+
+def test_storage_writes_run_in_parallel_but_fetches_stay_one_at_a_time(monkeypatch):
+    import threading
+    import time as clock
+    storage, active, peak = Storage(), [0], [0]
+    lock = threading.Lock()
+    original = storage.put_verified_media
+
+    def slow_put(data):
+        with lock:
+            active[0] += 1; peak[0] = max(peak[0], active[0])
+        clock.sleep(0.05)
+        with lock:
+            active[0] -= 1
+        return original(data)
+
+    storage.put_verified_media = slow_put
+    many = {"data": [card(10_000_000 + i, f"LOB-{i:03d}") for i in range(12)]}
+
+    class ManyClient(Client):
+        async def get(self, url):
+            self.urls.append(url)
+            if url == job.CARDINFO_URL:
+                return Response(payload=json.loads(json.dumps(many)))
+            return Response(content=jpeg(), content_type="image/jpeg")
+
+    result = asyncio.run(job.run_copy(storage, client=ManyClient(), sleep=no_sleep))
+    assert result["status"] == "COMPLETE" and len(result["copied"]) == 12
+    assert 1 < peak[0] <= job.STORE_WORKERS
