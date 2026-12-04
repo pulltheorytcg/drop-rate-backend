@@ -345,3 +345,92 @@ def test_the_language_function_is_narrow():
     assert "and language is null" in sql and "product_type = 'CARD'" in sql
     assert "LEGACY_CARD_LANGUAGE_SET" in sql and "revoke all on function" in sql
     assert "grant update" not in sql.lower()
+
+
+# --- Finish twins: one printing, two finishes priced apart (4 Dec 2026) ---
+
+def twin_products():
+    return [{**product("n", language=None), "variant": "Holofoil"}, {**product("r", language=None), "variant": "Foil"}]
+
+
+def test_finish_twins_link_to_one_printing_under_their_own_finish(monkeypatch):
+    monkeypatch.setitem(links.FINISH_KEYED, "ONE_PIECE_CARD_GAME", frozenset({"Holofoil", "Foil"}))
+    patched = [{**p, "language": "English"} for p in twin_products()]
+    plain = links.plan_links(patched, {"n": REFS, "r": REFS}, {}, now=NOW)
+    assert [e["status"] for e in plain] == ["DUPLICATE_OF_ANOTHER_ROW"] * 2
+    finished = links.plan_links(patched, {"n": REFS, "r": REFS}, {}, now=NOW, finish_keys=True)
+    assert [e["status"] for e in finished] == ["EXACTLY_ONE"] * 2
+    assert [e["target"]["variant_key"] for e in finished] == ["Holofoil", "Foil"]
+    assert {e["target"]["provider_id"] for e in finished} == {"OP07-029"}
+    # A finish already linked to another row is still caught, per finish.
+    taken = links.plan_links(patched, {"n": REFS, "r": REFS}, {("Punk Records", "OP07-029", "English", "Foil"): "x"},
+                             now=NOW, finish_keys=True)
+    assert [e["status"] for e in taken] == ["EXACTLY_ONE", "PRINTING_LINKED_TO_ANOTHER_ROW"]
+    # Without finish mode nothing changes: the plain key is variant ''.
+    assert all(e["target"] is None or e["target"]["variant_key"] == "" for e in plain)
+
+
+def test_a_three_part_linked_key_still_means_variant_blank():
+    [entry] = plan([product("a")], linked={("Punk Records", "OP07-029", "English"): "other-row"})
+    assert entry["status"] == "PRINTING_LINKED_TO_ANOTHER_ROW"
+
+
+def test_finish_twins_are_only_the_rows_that_were_duplicates(monkeypatch):
+    monkeypatch.setitem(links.FINISH_KEYED, "ONE_PIECE_CARD_GAME", frozenset({"Holofoil", "Foil"}))
+    single = {**product("s", language=None), "card_number": "OP07-030"}
+    inputs = ([*twin_products(), single], {"n": REFS, "r": REFS, "s": [{**ref("OP07-030"), "card_number": "OP07-030"}]},
+              {}, [])
+    rows = [agreed_row("n"), agreed_row("r"), agreed_row("s")]
+    finished, twins = links.finish_twins(rows, inputs)
+    assert twins == {"n", "r"}
+    assert finished["n"]["variant"] == "Holofoil" and finished["r"]["target"]["variant_key"] == "Foil"
+
+
+def test_finish_apply_inserts_the_finish_key_and_skips_non_twins(monkeypatch):
+    import asyncio, contextlib
+    from types import SimpleNamespace
+    monkeypatch.setitem(links.FINISH_KEYED, "ONE_PIECE_CARD_GAME", frozenset({"Holofoil", "Foil"}))
+    ids = {"n": IDS[0], "r": IDS[1], "s": IDS[2]}
+    products = [{**product(ids["n"], language=None), "variant": "Holofoil"},
+                {**product(ids["r"], language=None), "variant": "Foil"},
+                {**product(ids["s"], language=None), "card_number": "OP07-030"}]
+    refs = {ids["n"]: REFS, ids["r"]: REFS, ids["s"]: [{**ref("OP07-030"), "card_number": "OP07-030"}]}
+
+    class Conn(LanguageConnection):
+        async def fetchval(self, sql, *args):
+            if sql is links.INSERT_SQL:
+                self.variant_keys = getattr(self, "variant_keys", []) + [args[8]]
+            return await super().fetchval(sql, *args)
+
+    connection = Conn()
+
+    @contextlib.asynccontextmanager
+    async def user_connection(*a, **k):
+        yield connection
+
+    async def admin(_):
+        return None
+
+    async def rows(request, user):
+        return [agreed_row(v) for v in ids.values()], (products, refs, {}, []), True
+
+    monkeypatch.setattr(links, "user_connection", user_connection)
+    monkeypatch.setattr(links, "require_platform_admin", admin)
+    monkeypatch.setattr(links, "language_rows", rows)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)),
+                              state=SimpleNamespace(request_id="r"))
+    payload = links.FinishApply(confirm="SET_LANGUAGE_AND_LINK_FINISHES", catalogue_ids=list(ids.values()))
+    result = asyncio.run(links.library_links_finish_apply(payload, request, SimpleNamespace(user_id="u")))
+    by_id = {r["catalogue_id"]: r for r in result["results"]}
+    assert by_id[ids["n"]]["status"] == by_id[ids["r"]]["status"] == "LANGUAGE_SET_AND_LINKED"
+    assert by_id[ids["s"]] == {"catalogue_id": ids["s"], "status": "SKIPPED", "reason": "NOT_A_FINISH_TWIN"}
+    assert sorted(connection.variant_keys) == ["Foil", "Holofoil"]
+    assert all(evidence["rule"] == links.FINISH_RULE and evidence["finish"] in {"Holofoil", "Foil"}
+               for _, _, evidence in connection.languages)
+    with pytest.raises(ValidationError):
+        links.FinishApply(confirm="SET_LANGUAGE_AND_LINK", catalogue_ids=[IDS[0]])
+
+
+def test_pokemon_finishes_priced_apart_are_the_finish_keys():
+    assert links.FINISH_KEYED["POKEMON_TCG"] == {"Normal", "Holofoil", "Reverse Holofoil"}
+    assert "coalesce($9,'')" in links.INSERT_SQL and "provider_variant_key=coalesce($4,'')" in links.PRINTING_OWNER_SQL
