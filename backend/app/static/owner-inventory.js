@@ -1096,7 +1096,7 @@ window.DropRateInventory = (() => {
     // 24-G: a card sells through one sheet (price, where it lists, List it,
     // Change price, Stop selling). Comics, figures and sealed keep the
     // listing steps below; "Prepare for eBay" still opens them for cards.
-    if (sellerCard && !ebayPrepIntent) sale.replaceWith(cardSellSection(item, sale));
+    if (sellerCard && !ebayPrepIntent) sale.replaceWith(...cardSellSection(item, sale));
     else installListingFlow(item,sale,{saleCondition,priceInput,priceLabel,priceBasisNote,save,actions});
   }
 
@@ -1111,9 +1111,12 @@ window.DropRateInventory = (() => {
         onChange: () => { if (selected?.id === item.id && dialog?.open) open(selected); },
       }), "primary owner-item-sell-open"));
     }
+    // The eBay checklist (when asked for) and the channel status, sync
+    // buttons and listing picture stay on the item page with the sheet.
     const checklist = sale.querySelector(".owner-ebay-preparation");
     if (checklist) section.append(checklist);
-    return section;
+    const channelSection = sale.querySelector(".owner-channel-section");
+    return channelSection ? [section, channelSection] : [section];
   }
   return {image, open, close, reset: () => close(true)};
 })();

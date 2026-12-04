@@ -968,6 +968,11 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   assert.equal(doc.querySelector('.owner-ebay-preparation'),null,'no eBay checklist while eBay publishing is off');
   assert.equal(doc.querySelector('.owner-listing-flow'),null);
   assert.equal(Boolean(btn(f.w,'Manage listing')),false);
+  // Channel status and sync stay on the item page, after the Selling section.
+  const channelSection=doc.querySelector('.owner-channel-section');
+  assert.ok(channelSection,'selling channels kept');
+  assert.equal(doc.querySelector('.owner-item-sell-card').nextElementSibling,channelSection);
+  assert.match(channelSection.textContent,/Selling channels.*Published/);
   await click(f.w,'Change price or stop selling');
   assert.deepEqual(opened,[id]);
   f.finish();checks++;
