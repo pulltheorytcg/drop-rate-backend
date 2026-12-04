@@ -230,6 +230,20 @@ def client_scan_settings(settings: Any) -> dict[str, Any]:
         "max_concurrent_scans": max(1, min(wanted, cap)),
         "per_user_max_in_flight": cap,
         "quick_match": bool(getattr(settings, "recognition_quick_match_enabled", True)),
+        "capture": capture_settings(settings),
+    }
+
+
+def capture_settings(settings: Any) -> dict[str, Any]:
+    """The scanner's photo checks and photo size (plan 25 stage one); defaults are the 4 Dec calibration."""
+    return {
+        "blur_limit": int(getattr(settings, "capture_blur_limit_bps", 3200)) / 10_000,
+        "number_detail_limit": int(getattr(settings, "capture_number_detail_limit_bps", 4000)) / 10_000,
+        "output_long_edge": int(getattr(settings, "capture_output_long_edge", 2048)),
+        "jpeg_quality": int(getattr(settings, "capture_jpeg_quality_pct", 92)) / 100,
+        "still_long_edge": int(getattr(settings, "capture_still_long_edge", 2560)),
+        "use_anyway_after": int(getattr(settings, "capture_use_anyway_after", 2)),
+        "sharp_number_detail": int(getattr(settings, "capture_sharp_number_detail_bps", 6000)) / 10_000,
     }
 
 
