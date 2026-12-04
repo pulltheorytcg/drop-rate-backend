@@ -7,7 +7,8 @@ import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
+
 
 import numpy as np
 import pytest
@@ -161,3 +162,164 @@ def test_the_route_is_founder_only_read_only_and_registered_last():
     assert "app.include_router(recognition_free_path_benchmark_router)" in main  # registered; order does not matter
     sql = bench.photos_sql(True)
     assert sql.count("lab.label_provenance is null") == 2 and "k.deleted_at is null" in sql
+
+
+# --- Alignment search (4 Dec 2026) ---
+
+def smooth_card(seed):
+    """A card-like picture: large shapes, so a 16 x 16 difference hash has structure to keep."""
+    rng = np.random.default_rng(seed)
+    card = Image.new("RGB", (630, 880), (240, 235, 225))
+    draw = ImageDraw.Draw(card)
+    for _ in range(14):
+        x, y = rng.integers(0, 560), rng.integers(0, 800)
+        draw.rectangle([x, y, x + rng.integers(60, 260), y + rng.integers(60, 300)],
+                       fill=tuple(int(v) for v in rng.integers(0, 255, 3)))
+    draw.rectangle([0, 0, 629, 879], outline=(15, 15, 15), width=22)
+    return card
+
+
+def misaligned_photo(card, *, shift=0.03, rotation=2.5):
+    frame = Image.new("RGB", (card.width, card.height), (200, 190, 170))
+    frame.paste(card.rotate(rotation, resample=Image.Resampling.BILINEAR, fillcolor=(200, 190, 170)),
+                (round(shift * card.width), round(shift * card.height)))
+    buffer = io.BytesIO()
+    frame.save(buffer, format="JPEG", quality=88)
+    return buffer.getvalue()
+
+
+def test_the_alignment_grid_starts_unchanged_and_covers_shift_and_tilt():
+    grid = crop.alignment_grid()
+    assert grid[0] == (0.0, 0.0, 0.0) and len(grid) == 125
+    assert {a[2] for a in grid} == set(crop.ALIGN_ROTATIONS)
+
+
+def test_alignment_search_lines_a_misaligned_photo_up_with_its_card():
+    target, other = smooth_card(11), smooth_card(12)
+    index = index_of([("ONE_PIECE_CARD_GAME", "OP01-016", _fingerprints(target)),
+                      ("ONE_PIECE_CARD_GAME", "OP01-017", _fingerprints(other))])
+    row = {"run_id": uuid4(), "ai_game": "One Piece", "ai_number": "OP01-016", "ai_number_confidence": 0.95}
+    result = bench.measure_alignment(index, misaligned_photo(target), row)
+    assert result["known_from"] == "AI_CONFIDENT" and result["card_in_index"]
+    assert result["true_best"] < result["true_plain"]                  # alignment recovers bits
+    assert result["true_best"] < result["nearest_other_at_best"]        # and the card beats the other one
+    assert result["best_alignment"] is not None and result["elapsed_ms"] > 0
+    assert result["free_pick"]["correct"] is True
+    summary = bench.summarise_alignment([result])
+    assert summary["card_in_index"] == 1 and summary["true_beats_other_aligned"] == 1
+
+
+def test_known_card_prefers_the_seller_answer_and_needs_confidence_otherwise():
+    seller = {"label_system": "ONE_PIECE_CARD_GAME", "label_number": "OP01-017", "ai_game": "One Piece",
+              "ai_number": "OP01-016", "ai_number_confidence": 0.99}
+    assert bench.known_group(seller) == (bench.group_of("ONE_PIECE_CARD_GAME", "OP01-017"), "SELLER_ANSWER")
+    unsure = {"ai_game": "One Piece", "ai_number": "OP01-016", "ai_number_confidence": 0.5}
+    assert bench.known_group(unsure) == (None, None)
+
+
+def test_group_distance_is_zero_for_the_card_itself_and_none_when_absent():
+    card = smooth_card(11)
+    index = index_of([("ONE_PIECE_CARD_GAME", "OP01-016", _fingerprints(card))])
+    group = bench.group_of("ONE_PIECE_CARD_GAME", "OP01-016")
+    assert bench.group_distance(index, _fingerprints(card), group) == 0
+    assert bench.group_distance(index, _fingerprints(card), bench.group_of("POKEMON_TCG", "1")) is None
+
+
+# --- Named owners' kept photos: narrow cross-owner read (4 Dec 2026) ---
+
+OWN = "11111111-1111-4111-8111-111111111111"
+TEST_ACCOUNT = "22222222-2222-4222-8222-222222222222"
+CUSTOMER = "33333333-3333-4333-8333-333333333333"
+
+
+def named_run(monkeypatch, owner_ids, allow=(TEST_ACCOUNT,), rows=()):
+    calls = []
+
+    class Conn:
+        async def fetch(self, sql, *args):
+            calls.append((sql, args))
+            if sql is bench.OWN_OWNERS_SQL:
+                return [{"owner_id": OWN}]
+            return list(rows)
+
+        def transaction(self):
+            class T:
+                async def __aenter__(self):
+                    return None
+
+                async def __aexit__(self, *exc):
+                    return False
+            return T()
+
+    @contextlib.asynccontextmanager
+    async def user_connection(*args, **kwargs):
+        assert not kwargs.get("readonly_snapshot"), "the read function writes its audit event"
+        yield Conn()
+
+    async def admin(_):
+        return None
+
+    monkeypatch.setattr(bench, "user_connection", user_connection)
+    monkeypatch.setattr(bench, "require_platform_admin", admin)
+    monkeypatch.setattr(bench, "get_settings", lambda: SimpleNamespace(benchmark_photo_owner_ids=tuple(allow)))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)),
+                              state=SimpleNamespace(request_id="r"))
+    result = asyncio.run(bench.named_owner_photos(request, SimpleNamespace(user_id="u"),
+                                                  [UUID(v) for v in owner_ids]))
+    return result, calls
+
+
+def test_named_owners_must_be_the_callers_own_or_allow_listed(monkeypatch):
+    from fastapi import HTTPException
+    rows, calls = named_run(monkeypatch, [OWN, TEST_ACCOUNT])
+    assert calls[-1][0] is bench.NAMED_PHOTOS_SQL and [str(v) for v in calls[-1][1][0]] == [OWN, TEST_ACCOUNT]
+    with pytest.raises(HTTPException) as refused:
+        named_run(monkeypatch, [TEST_ACCOUNT, CUSTOMER])
+    assert refused.value.status_code == 403 and CUSTOMER in refused.value.detail
+    with pytest.raises(HTTPException):
+        named_run(monkeypatch, [TEST_ACCOUNT], allow=())          # empty setting: only your own
+
+
+def test_seller_answers_from_the_function_still_pass_the_label_policy():
+    base = {"label_number": "OP01-016", "label_system": "ONE_PIECE_CARD_GAME"}
+    kept = bench.policy_label({**base, "label_outcome": "CORRECTED_BY_SEARCH", "label_provenance": "OUR_SEARCH"})
+    assert kept["label_number"] == "OP01-016"
+    for blocked in ({"label_outcome": "CONFIRMED_TOP", "label_provenance": "CARDSIGHT_ACCEPTED"},
+                    {"label_outcome": "REJECTED_ALL", "label_provenance": None}):
+        assert bench.policy_label({**base, **blocked})["label_number"] is None
+
+
+def test_the_read_function_is_narrow_and_audited():
+    sql = (ROOT / "database/migrations/20261205140000_benchmark_kept_photo_read.sql").read_text(encoding="utf-8")
+    body = sql.lower()
+    assert "security definer" in body and "set search_path to 'pg_catalog'" in body
+    assert "tcg.is_platform_admin()" in body and "k.owner_id = any(p_owner_ids)" in body
+    assert "cardinality(p_owner_ids) > 10" in body and "k.deleted_at is null" in body
+    assert "benchmark_kept_photos_read" in body and "insert into tcg.audit_events" in body
+    assert body.count("insert into") == 1 and "update " not in body and "delete from" not in body
+    assert "revoke all on function tcg.benchmark_kept_photos(uuid[]) from public" in body
+    assert "url" not in body.replace("no link or url", "")
+
+
+def test_the_allow_list_setting_reads_uuids_and_refuses_anything_else(monkeypatch):
+    from app import settings as settings_module
+    monkeypatch.setenv("TCG_BENCHMARK_PHOTO_OWNER_IDS", f" {TEST_ACCOUNT.upper()} ,{TEST_ACCOUNT}")
+    assert settings_module._uuid_list("TCG_BENCHMARK_PHOTO_OWNER_IDS") == (TEST_ACCOUNT,)
+    monkeypatch.setenv("TCG_BENCHMARK_PHOTO_OWNER_IDS", "not-a-uuid")
+    with pytest.raises(RuntimeError):
+        settings_module._uuid_list("TCG_BENCHMARK_PHOTO_OWNER_IDS")
+    monkeypatch.delenv("TCG_BENCHMARK_PHOTO_OWNER_IDS")
+    assert settings_module._uuid_list("TCG_BENCHMARK_PHOTO_OWNER_IDS") == ()
+
+
+def test_no_storage_key_or_link_reaches_the_report(monkeypatch):
+    target, other = smooth_card(11), smooth_card(12)
+    index = index_of([("ONE_PIECE_CARD_GAME", "OP01-016", _fingerprints(target)),
+                      ("ONE_PIECE_CARD_GAME", "OP01-017", _fingerprints(other))])
+    row = {"run_id": uuid4(), "owner_id": TEST_ACCOUNT, "object_key": "acct/scan-photos/secret.jpg", "sha256": "0" * 64,
+           "size_bytes": 1, "ai_game": "One Piece", "ai_number": "OP01-016", "ai_number_confidence": 0.95,
+           "source_fingerprints": [], "label_number": None, "label_system": None}
+    result = bench.measure_alignment(index, misaligned_photo(target), row)
+    measured = bench.measure_photo(index, misaligned_photo(target), row)
+    text = json.dumps([result, measured], default=str)
+    assert "secret.jpg" not in text and "scan-photos" not in text and "http" not in text
