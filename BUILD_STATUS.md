@@ -1,3 +1,17 @@
+## 4 December 2026 — Scanner: "busy" instead of "No match found" when the AI service refuses; camera telemetry; chip text wraps (video review 4 Dec, item F; branch `feat/scanner-client-events`; migration `20261204230000_scanner_client_events.sql`, NOT applied)
+
+- **Busy, not "No match found":** a FAILED run whose AI call was refused (rate limit or quota) now reads "Scanning busy · photo kept", says to retry or search, and keeps the photo.
+  - The server-side wording and quota/rate-limit classification are cloud 24-D part 3's (`recognition_vision_limits.SELLER_BUSY`). When that lands, its seller message is shown as is.
+  - Every PSA Eevee run on 4 Dec was VISION_PROVIDER_ERROR in 0.3–0.7 s, and the screen called it "No match found".
+- **Camera stopped by the phone:** when the phone takes the camera away (the track ends), the scanner now stops the camera and offers Start camera. Before, it left a black view with no message.
+- **Telemetry:** we kept no client events, so the 26 s black view and "Start camera" could not be traced. The scanner now sends a fixed list of events per session, in batches of 20, on page hide and when closing:
+  - `CAMERA_STARTED` and `CAMERA_STOPPED`, with a reason;
+  - `CAMERA_NO_FRAMES` after 5 s without a new frame, and `CAMERA_FRAMES_RESUMED` with its duration;
+  - `THUMB_BLANK` (photo or reference).
+
+  No images and no user or owner id: only a random session key, device class and app version. They go into `tcg.scanner_client_events` (insert for any signed-in user, read for founders only), which is purged after 30 days. The founder summary is `GET /api/v1/founder/scanner/events?hours=24`.
+- **Chip text:** the strip tile title wraps to two lines, so "Photo captured · identifying…" is no longer cut off.
+- **Tests:** `tests/test_scanner_events.py`; `tests/ui/scanner-events.cjs` (CI). The router and UI test are at the end of their lists.
 ## 4 December 2026 — Scan value figures agree: one count for rows, footer and strip; an out-of-date price is named, as on Home (video review 4 Dec, item C; branch `fix/scan-value-counts`; no migration)
 
 - **Cause:** two code paths. Review rows (and, since #1262, tiles) show the suggestion's value. `totals()` priced only confirmed cards, counted every unconfirmed scan as "without a market value" (in copies, compared against the number of scans), and showed "Market value unavailable" whenever nothing was confirmed. Home values added copies and shows an out-of-date price as "Out of date: £2.32". The scan sheet ignored out-of-date catalogue prices and said "No value yet".
