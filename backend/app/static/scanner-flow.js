@@ -269,11 +269,18 @@ window.DropRateScanner = (() => {
   // slab reading. A slab's suggestions come from its label, so its choice is
   // always sent as a search choice; the server works out whether it was offered.
   const pickRunId = item => usableRun(item) ? item.run.id : item.slabRunId || null;
-  const pickBody = (item, candidate, searchSelected, fromSearch) => ({
-    outcome: searchSelected || !usableRun(item) || !candidate.id ? "CORRECTED_BY_SEARCH"
-      : candidate.catalogue_id === item.run.top_catalogue_id ? "CONFIRMED_TOP" : "CORRECTED_TO_CANDIDATE",
-    selected_catalogue_id: candidate.catalogue_id,
-    notes: fromSearch ? "chosen from search" : "chosen from scan suggestions"});
+  const pickBody = (item, candidate, searchSelected, fromSearch) => {
+    const body = {
+      outcome: searchSelected || !usableRun(item) || !candidate.id ? "CORRECTED_BY_SEARCH"
+        : candidate.catalogue_id === item.run.top_catalogue_id ? "CONFIRMED_TOP" : "CORRECTED_TO_CANDIDATE",
+      selected_catalogue_id: candidate.catalogue_id,
+      notes: fromSearch ? "chosen from search" : "chosen from scan suggestions"};
+    // Part C: our own answer accepted without a tap. The server checks the
+    // rule again and records it as ours, never as the seller's label.
+    if (autoAccepted(item, candidate) && body.outcome === "CONFIRMED_TOP")
+      return {...body, auto_accepted: true, notes: "accepted automatically"};
+    return body;
+  };
   const pickKey = body => body.outcome + ":" + body.selected_catalogue_id;
   const pickSaved = (item, body) => item.pick?.state === "saved" && item.pick.savedKey === pickKey(body);
   // A card's choice that is not saved yet (or failed) holds back Add for that
@@ -286,6 +293,12 @@ window.DropRateScanner = (() => {
      engine found printings it cannot tell apart, or a finish a photo cannot
      show. That question is one tap. */
   const TIE_FLAGS = ["AMBIGUOUS_PRINTING", "STORAGE_REFERENCE_AMBIGUOUS_PRINTING"];
+  /* Owner test 4 Dec (part C): a scan the server's strict rule accepts
+     (recognition_auto_accept.py; OFF unless switched on) is added without a
+     tap and shown as "Added automatically · tap to change", with one-tap
+     undo. Only our own first suggestion, only a raw card, only a seller. */
+  const autoAccepted = (item, candidate) => Boolean(item.autoAccept && candidate?.id)
+    && String(candidate.id) === String(item.autoAccept.candidateId);
   const tiedPrintings = item => {
     const flags = Array.isArray(item.run?.risk_flags) ? item.run.risk_flags : [];
     const top = item.suggested;
@@ -2024,6 +2037,11 @@ window.DropRateScanner = (() => {
         item.selected = item.mode !== "GRADED" && item.run.decision === "EXACT_CANDIDATE" && ownTop?.catalogue_id === item.run.top_catalogue_id
           && ownTop?.catalogue_id && (!assisted || assisted === ownTop) ? ownTop : null;
         item.status = item.selected ? "matched" : "unresolved";
+        const auto = data.auto_accept;
+        item.autoAccept = auto?.apply === true && this.options.role === "seller" && item.mode === "RAW"
+          && ownTop && ownTop === top && String(ownTop.id) === String(auto.candidate_id)
+          && ownTop.catalogue_id && String(ownTop.catalogue_id) === String(auto.catalogue_id)
+          && !sealed({selected: ownTop}) ? {candidateId: ownTop.id, pending: true} : null;
         item.guess = englishScanName(item) || observed.name_guess || "No match found";
         this.settleQuickMatch(item, top);
         if (!top && data.candidates?.length) item.error = item.mode === "SEALED"
@@ -2043,6 +2061,7 @@ window.DropRateScanner = (() => {
         this.releaseRecognition(item, controller);
         this.settle(item, "Recognition failed");
         if (this.active(epoch)) this.render();
+        if (this.active(epoch) && item.autoAccept?.pending) this.autoAdd(item);
       }
     }
 
@@ -2389,8 +2408,9 @@ window.DropRateScanner = (() => {
       if (!this.items.length) strip.append(node("p", "dr-scan-strip-empty", "Your scans will appear here"));
       if (this.waiting) this.renderWaiting();
       for (const item of [...this.items].reverse()) {
-        const tile = button("", () => this.openDetails(item), "dr-scan-tile " + item.status);
-        tile.disabled = !this.editable(item);
+        const autoAdded = Boolean(item.autoAccept) && item.status === "added";
+        const tile = button("", () => autoAdded ? this.undoAuto(item, {reopen: true}) : this.openDetails(item), "dr-scan-tile " + item.status);
+        tile.disabled = autoAdded ? this.saving || this.editBusy : !this.editable(item);
         tile.setAttribute("aria-label", (item.status === "queued" ? "Photo queued" : item.status === "processing" ? "Recognising item" : "Review " + name(item)));
         tile.append(this.thumb(item));
         const copy = node("span", "dr-scan-tile-copy");
@@ -2398,7 +2418,8 @@ window.DropRateScanner = (() => {
         const card = snapshot(selected(item));
         if (!["processing", "queued"].includes(item.status)) copy.append(node("span", "", card.card_number || card.product_code || ""),
           node("span", "", book(item) ? (item.status === "added" ? "Added to collection" : researching(item.bookResult) ? "Finding publisher cover…" : item.failed ? "Tap to retry" : bookCoverVerified(item) ? "Review and add" : "Review publisher cover")
-            : item.status === "unresolved" ? (item.failed ? (graded(item) ? "Tap to enter certificate" : "Tap to retry") : checkMatchText(item)) : priceText(item)));
+            : item.status === "unresolved" ? (item.failed ? (graded(item) ? "Tap to enter certificate" : "Tap to retry") : checkMatchText(item))
+            : item.autoAccept && item.status === "added" ? "Added automatically · tap to change" : priceText(item)));
         if (item.quickOutcome === "corrected" && item.status !== "processing") copy.append(node("span", "dr-scan-quick-corrected", "Corrected after full check"));
         tile.append(copy);
         const queued = node("div", "dr-scan-queued"), remove = this.removeControl(item, "dr-scan-remove-queued");
@@ -2473,7 +2494,11 @@ window.DropRateScanner = (() => {
           edit.disabled = !this.editable(item); copy.append(edit);
         }
         copy.append(this.removeControl(item));
-        if (item.status === "added") copy.append(node("span", "dr-scan-added", "Added to collection"));
+        if (item.status === "added") copy.append(node("span", "dr-scan-added", item.autoAccept ? "Added automatically" : "Added to collection"));
+        if (item.status === "added" && item.autoAccept) {
+          const undo = button("Undo", () => this.undoAuto(item), "dr-scan-text-button");
+          undo.dataset.autoUndo = "true"; undo.disabled = this.saving || this.editBusy; copy.append(undo);
+        }
         if (item.photoUploading) copy.append(node("p", "dr-scan-photo-note", "Photo uploading… you can keep going."));
         else if (item.photoPending) {
           copy.append(node("p", "dr-scan-item-error", "Item added. " + (item.photoError || "Its photo still needs saving.")));
@@ -2517,6 +2542,46 @@ window.DropRateScanner = (() => {
         && !sealed({selected: candidate}) && !(storageCandidate(candidate) && !candidate.catalogue_id
           && storageFinishes(candidate).length)
         && !(item.pick && item.pick.state === "failed");
+    }
+
+    async autoAdd(item) {
+      if (!item.autoAccept?.pending || !this.items.includes(item) || item.requests || item.status === "added") return;
+      if (this.saving || this.editBusy) return; // picked up when the current save ends (saveAll)
+      const candidate = (item.candidates || []).find(row => String(row.id) === String(item.autoAccept.candidateId));
+      if (!candidate?.catalogue_id) { item.autoAccept = null; this.render(); return; }
+      item.autoAccept.pending = false;
+      Object.assign(item, {selected: candidate, searchSelected: false, pickedFromSearch: false, status: "matched", error: null,
+        quantity: Number.isInteger(item.quantity) && item.quantity >= 1 ? item.quantity : 1});
+      await this.saveAll([item]);
+      // Refused by the server's own check (or any failure): it becomes an
+      // ordinary scan to choose, and nothing was added.
+      if (item.status === "save-error" && !(item.requests || []).some(pending => pending.result)) {
+        Object.assign(item, {status: "unresolved", selected: null, requests: null, feedback: null, feedbackSaved: false,
+          autoAccept: null, error: null, saveRefused: false});
+        this.render();
+      }
+    }
+
+    /* One tap undoes an automatic add: the copy is withdrawn (its history is
+       kept) and the scan goes back to "choose the card". */
+    async undoAuto(item, {reopen = false} = {}) {
+      const saved = (item.requests || []).map(pending => pending.result?.inventory).filter(row => row?.id);
+      if (!item.autoAccept || item.status !== "added" || !saved.length || this.saving || this.editBusy) return false;
+      this.editBusy = true; this.render();
+      try {
+        for (const copy of saved) {
+          await this.saveRequest("/api/v1/owner/inventory/" + encodeURIComponent(copy.id) + "/withdraw",
+            {method: "POST", body: JSON.stringify({version: copy.version})});
+        }
+        Object.assign(item, {status: "unresolved", selected: null, requests: null, feedback: null, feedbackSaved: false,
+          autoAccept: null, autoUndone: true, error: null, pick: null, photoDraft: null});
+        this.status("Undone · choose the right card");
+      } catch (error) {
+        item.error = "Not undone: " + (error.message || "please try again.");
+        return false;
+      } finally { this.editBusy = false; this.render(); }
+      if (reopen) this.openDetails(item);
+      return true;
     }
 
     async quickAdd(item, candidate) {
@@ -3457,6 +3522,7 @@ window.DropRateScanner = (() => {
       }
       if (!this.active(epoch)) return;
       this.saving = false; this.render();
+      for (const waiting of this.items.filter(row => row.autoAccept?.pending)) setTimeout(() => this.autoAdd(waiting), 0);
       message.textContent = failed ? added + " added · " + failed + " not added: the reason is shown on " + (failed === 1 ? "that item" : "each item")
           + ". Retry the remaining saves, or remove a scan you don't want; their details are locked to prevent duplicate copies."
         : added + " added to your collection. Listing for sale is a separate action.";
