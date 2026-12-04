@@ -97,7 +97,8 @@ async def main():
              patch.object(api,'request_shopify_sync',return_value=True), \
              patch.object(intent,'request_shopify_sync',return_value=True), \
              patch.object(intent,'withdraw_shopify_for_inventory',AsyncMock(return_value=[])), \
-             patch.object(intent,'withdraw_ebay_for_inventory',AsyncMock(return_value=None)):
+             patch.object(intent,'withdraw_ebay_for_inventory',AsyncMock(return_value=None)), \
+             patch.object(intent,'withdraw_whatnot_for_inventory',AsyncMock(return_value=None)):
             detail=await api.details(item,request,user,access)
             assert len(detail['copies'])==1 and detail['copies'][0]['inventory_code']=='INV-A'
             assert detail['item']['reference_image_url'].endswith('/product_pack.webp')

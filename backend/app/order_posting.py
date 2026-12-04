@@ -229,6 +229,14 @@ def _check_sold_line(row: Any) -> None:
         if not row["ebay_order_id"] or str(row["ebay_order_id"]) != str(row["source_reference"]):
             raise HTTPException(409, "This sale is not linked to its eBay order yet. Drop Rate will check it.")
         return
+    if row["source"] == "WHATNOT":
+        # Whatnot sales: same checks; the Whatnot order link is checked by
+        # _check_whatnot_link (a separate read, only for Whatnot lines).
+        if row["order_status"] != "PAID":
+            raise HTTPException(409, "This order is cancelled, refunded or under review, so it should not be posted.")
+        if row["physical_status"] != "SOLD":
+            raise HTTPException(409, "This card is not recorded as sold.")
+        return
     if row["source"] != "SHOPIFY" or row["order_status"] != "PAID":
         raise HTTPException(409, "This order is cancelled, refunded or under review, so it should not be posted.")
     if row["physical_status"] != "SOLD":
@@ -236,6 +244,16 @@ def _check_sold_line(row: Any) -> None:
     if not row["shopify_order_id"] or not row["shopify_line_item_id"] \
             or str(row["shopify_order_id"]) != str(row["source_reference"]):
         raise HTTPException(409, "This sale is not linked to its Shopify order yet. Drop Rate will check it.")
+
+
+async def _check_whatnot_link(connection: Any, row: Any) -> None:
+    """A Whatnot line must be linked to exactly the Whatnot order it was recorded from."""
+
+    linked = await connection.fetchval(
+        "select whatnot_order_id from tcg.whatnot_order_item_links where order_item_id=$1 and owner_id=$2",
+        row["order_item_id"], row["owner_id"])
+    if not linked or str(linked) != str(row["source_reference"]):
+        raise HTTPException(409, "This sale is not linked to its Whatnot order yet. Drop Rate will check it.")
 
 
 async def record_posted(pool: Any, user_id: UUID, request_id: str, order_item_id: UUID,
@@ -251,8 +269,12 @@ async def record_posted(pool: Any, user_id: UUID, request_id: str, order_item_id
             raise HTTPException(409, "Drop Rate posts this card for you, so there is nothing to do here.")
         posted_at = _posted_at(payload.posted_on, row["placed_at"])
         order_reference, line_reference = row["shopify_order_id"], row["shopify_line_item_id"]
-        ebay, remote = row["source"] == "EBAY", None
-        if ebay:
+        # "ebay" here means "not a Shopify order": no Shopify fulfilment is read.
+        ebay, remote = row["source"] in {"EBAY", "WHATNOT"}, None
+        if row["source"] == "WHATNOT":
+            # Tracking for a Whatnot sale is typed in; nothing is sent to Whatnot.
+            await _check_whatnot_link(connection, row)
+        elif ebay:
             # The uploaded eBay label carries the tracking number; no Shopify read.
             from .order_labels import posting_label
             remote = await posting_label(connection, order_item_id, payload.tracking_number, founder=founder)

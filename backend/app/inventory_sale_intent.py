@@ -4,6 +4,7 @@ import json
 from typing import Annotated, Any
 from uuid import UUID
 
+import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 
@@ -15,6 +16,8 @@ from .ebay_sell_client import EbaySellApiError
 from .ownership import current_owner as _owner
 from .schemas import InventorySaleIntentChange
 from .shopify_pipeline import withdraw_shopify_for_inventory
+from .whatnot_client import WhatnotApiError
+from .whatnot_sales import withdraw_whatnot_for_inventory
 
 
 router = APIRouter(prefix="/api/v1", tags=["inventory"])
@@ -219,6 +222,21 @@ async def change_inventory_sale_intent(
             }
         )
 
+    # Whatnot: no query and no call while its stock switch is off.
+    whatnot_status = "NOT_LIVE"
+    try:
+        await withdraw_whatnot_for_inventory(
+            request.app.state.db_pool, [str(inventory_id)], reason="PERSONAL_COLLECTION")
+    except (WhatnotApiError, asyncpg.PostgresError):
+        whatnot_status = "ERROR"
+        withdrawal_errors.append(
+            {
+                "channel": "WHATNOT",
+                "retryable": True,
+                "message": "Whatnot withdrawal failed; retry required",
+            }
+        )
+
     shopify_results = await withdraw_shopify_for_inventory(
         request.app.state.db_pool,
         [str(inventory_id)],
@@ -245,6 +263,7 @@ async def change_inventory_sale_intent(
         "paused_marketplace_memberships": len(paused_memberships),
         "channels": {
             "ebay": ebay_status,
+            "whatnot": whatnot_status,
             "shopify": shopify_results,
         },
         "action_required": bool(withdrawal_errors),

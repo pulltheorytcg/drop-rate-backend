@@ -46,6 +46,7 @@ from .ebay_sales import router as ebay_sales_router
 from .ebay_fees import router as ebay_fees_router
 from .ebay_refunds import router as ebay_refunds_router
 from .ebay_oauth import router as ebay_oauth_router
+from .whatnot_sales import router as whatnot_sales_router
 from .imports import router as imports_router
 from .import_enrichment import router as import_enrichment_router
 from .import_review import router as import_review_router
@@ -316,6 +317,12 @@ def create_app() -> FastAPI:
             from .funds_release import run_funds_release_loop
             maintenance_tasks.append(asyncio.create_task(run_funds_release_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
+        # Whatnot channel: re-read missed orders every five minutes. Started only
+        # when the stock switch is on (TCG_WHATNOT_SELLER_SYNC_ENABLED, default
+        # off), so with it off nothing here touches Whatnot or its tables.
+        from .whatnot_sales import run_whatnot_reconciliation_loop, sync_enabled as whatnot_sync_enabled
+        if whatnot_sync_enabled(settings):
+            maintenance_tasks.append(asyncio.create_task(run_whatnot_reconciliation_loop(job_db)))
         # CardSight stopgap: its short-lived suggestions are purged on a
         # schedule (memory only; never kept past 24 h). Cheap; always on.
         from .recognition_cardsight import run_suggestion_purge_loop
@@ -639,6 +646,7 @@ def create_app() -> FastAPI:
     app.include_router(ebay_fees_router)
     app.include_router(ebay_refunds_router)
     app.include_router(ebay_oauth_router)
+    app.include_router(whatnot_sales_router)
     app.include_router(refunds_router)
     app.include_router(pricing_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(pricing_health_router)

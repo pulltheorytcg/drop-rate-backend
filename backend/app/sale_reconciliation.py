@@ -20,6 +20,11 @@ confirmed as nil here too. Its fee is confirmed by ``ebay_fees.py`` from
 eBay's order record, never by the Shopify fee import. The 7-day release still
 waits for both, and for delivery, and never touches refunded or cancelled orders.
 
+Whatnot sales: handled as eBay sales are. Postage is confirmed as nil here (the
+buyer pays Whatnot for postage and nothing is deducted from the seller); the
+fee is confirmed by ``whatnot_fees.py`` from Whatnot's financial report, never
+by the Shopify fee import.
+
 Sellers only (founder sales keep their manual routes). Runs as the configured
 system admin; idempotent.
 """
@@ -44,12 +49,12 @@ select oi.id as order_item_id, oi.order_id, oi.owner_id, o.source,
        rec.fees_reconciled_at is not null as fees_done,
        rec.shipping_cost_reconciled_at is not null as postage_done
 from tcg.order_items oi
-join tcg.orders o on o.id=oi.order_id and o.source in ('SHOPIFY','EBAY')
+join tcg.orders o on o.id=oi.order_id and o.source in ('SHOPIFY','EBAY','WHATNOT')
 join tcg.owners w on w.id=oi.owner_id and w.owner_type='CONSIGNOR'
 left join tcg.order_item_reconciliations rec on rec.order_item_id=oi.id
 where (rec.order_item_id is null or rec.shipping_cost_reconciled_at is null
-       -- eBay fees are confirmed by ebay_fees.py, not here: an eBay line is
-       -- only picked up while its postage is unconfirmed.
+       -- eBay and Whatnot fees are confirmed by ebay_fees.py / whatnot_fees.py,
+       -- not here: those lines are only picked up while postage is unconfirmed.
        or (o.source='SHOPIFY' and rec.fees_reconciled_at is null))
   and o.placed_at > now() - interval '120 days'
 order by o.placed_at, oi.id

@@ -81,7 +81,7 @@ async def owner_finance_summary(
             """
             select
               count(*) filter (
-                where o.source in ('SHOPIFY','EBAY')
+                where o.source in ('SHOPIFY','EBAY','WHATNOT')
                   and (
                     rec.fees_reconciled_at is null
                     or rec.shipping_cost_reconciled_at is null
@@ -269,12 +269,12 @@ async def owner_sales(
                 filter (where le.funds_status='AVAILABLE'),0)::bigint
                 as available_minor,
               case
-                when o.source in ('SHOPIFY','EBAY')
+                when o.source in ('SHOPIFY','EBAY','WHATNOT')
                   then rec.fees_reconciled_at is not null
                 else true
               end as fees_reconciled,
               case
-                when o.source in ('SHOPIFY','EBAY')
+                when o.source in ('SHOPIFY','EBAY','WHATNOT')
                   then rec.shipping_cost_reconciled_at is not null
                 else true
               end as shipping_cost_reconciled
@@ -342,14 +342,14 @@ async def owner_settlements(
                 count(*)::int as item_count,
                 bool_and(
                   case
-                    when o.source in ('SHOPIFY','EBAY')
+                    when o.source in ('SHOPIFY','EBAY','WHATNOT')
                       then rec.fees_reconciled_at is not null
                     else true
                   end
                 ) as fees_reconciled,
                 bool_and(
                   case
-                    when o.source in ('SHOPIFY','EBAY')
+                    when o.source in ('SHOPIFY','EBAY','WHATNOT')
                       then rec.shipping_cost_reconciled_at is not null
                     else true
                   end
