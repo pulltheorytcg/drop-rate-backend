@@ -192,6 +192,8 @@ class RecognitionObservation(BaseModel):
     image_quality: Literal["GOOD", "FAIR", "POOR"]
     counterfeit_concerns: list[str] = Field(max_length=20)
     notes: list[str] = Field(max_length=20)
+    # Package 24-D: reported by the short reading only; None when not asked.
+    in_sleeve_or_toploader: bool | None = None
 
     @model_validator(mode="after")
     def normalize(self) -> "RecognitionObservation":
@@ -462,6 +464,14 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
 _book_schema = BookObservation.model_json_schema()
 OBSERVATION_SCHEMA["$defs"] = {**_book_schema.pop("$defs"), "BookObservation": _book_schema}
 
+
+# Package 24-D: one line in the short and the detail reading's instructions.
+# The long reading's text above is frozen by its contract test
+# (tests/test_recognition_vision_contract_existing_games.py) and is unchanged.
+EXACT_COPY_LINE = (
+    "Copy the printed set code and card number exactly as they are printed; "
+    "never correct them to a set or number you know."
+)
 
 VISION_INSTRUCTIONS = """
 You are the evidence-extraction stage of Drop Rate's collectible recognition system.

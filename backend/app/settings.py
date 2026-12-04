@@ -285,6 +285,9 @@ class Settings:
     recognition_max_output_tokens: int = 3000
     recognition_reasoning_effort: str | None = None
     recognition_fast_model: str | None = None
+    # Package 24-D: "core_first" asks for a short reading and fetches detail
+    # only when the engine needs it; "full" is the single long reading.
+    recognition_reading: str = "core_first"
     recognition_fast_model_timeout_seconds: int = 20
     recognition_client_concurrency: int = 2
     recognition_per_user_max_in_flight: int = 4
@@ -575,6 +578,9 @@ class Settings:
                 "TCG_RECOGNITION_REASONING_EFFORT", RECOGNITION_REASONING_EFFORTS,
             ),
             recognition_fast_model=_optional("TCG_RECOGNITION_FAST_MODEL"),
+            recognition_reading=_choice(
+                "TCG_RECOGNITION_READING", "core_first", ("core_first", "full"),
+            ),
             recognition_fast_model_timeout_seconds=_bounded_int(
                 "TCG_RECOGNITION_FAST_MODEL_TIMEOUT_SECONDS",
                 20,

@@ -1,3 +1,25 @@
+## 4 December 2026 — Scanner: a short reading first, the long fields only when the engine uses them (package 24-D part 2; branch `claude/funny-ride-3al5ci-pr2`, not merged; no migration)
+
+- **Problem:** every scan asks the AI reader for the whole card: effect text, every printed line, traits, markers, notes. Reply length is most of the wait, and for a card with a clearly printed number the engine never uses those fields.
+- **Change (`recognition_reading.py`):** the scan asks for a short **core** reading and resolves on it. A second call is made only when something would read its answer.
+  - **Core:** object type, game, language, name, English name, set code, set name, card number, rarity, finish words, art treatment, card type, cost, power, colours, printed promo/event marks, image quality, `in_sleeve_or_toploader` (new, recorded only), one yes/no "print concern", and confidences as whole percentages. Short property names; a typical reply is under 250 output tokens (test, counted at three characters a token).
+  - **Why more than the brief's list:** the hard rejections and the promo gate read art treatment and printed marks (ROUND1 and other event stamps), and the provider lookup reads card type, cost, power and colours. Leaving them out would have changed decisions.
+  - **Detail** (effect text, OCR lines, traits, attributes, markers, notes, concerns) is asked for when: the number is missing or under 0.85 confidence; the card is a One Piece DON!! card (its language is read from the print); the core notes a print concern; or the two best candidates are different cards inside the margin and the reference data has effect text or traits to compare.
+  - **The whole long reading, exactly as before,** for: books, sealed products, graded slabs, an unsure object type, "nothing in frame" with no game and no number (the book route reads notes), an inventory check, and a scan whose short reading found no candidate (same scan row, one extra call, never more than one).
+- **Which engine code reads a long field** (AST test fails when a new reader appears):
+  - `_provider_identity_fingerprint`: effect text, traits, attributes;
+  - `_round1_marker_present`, `_observed_promotion_marker`: markers, OCR lines (served by the core's marks);
+  - `resolve_candidates`, `visual_work_short_circuit_reason`: counterfeit concerns;
+  - `_don_card_language_from_print`: OCR lines, markers;
+  - `book_route`: notes.
+- **New prompt line (core and detail):** copy the printed set code and card number exactly, never correct them to a known set. The long reading's prompt is frozen by its own contract test and is unchanged.
+- **Failures:** a refused short request (HTTP 4xx other than a rate limit) falls back to the long reading and is not sent again by that process; an invalid short reply falls back once; a failed detail call leaves the short reading standing, and a print concern still forces review; rate limits, timeouts and outages are reported as before, with no second paid call.
+- **Decisions unchanged:** the same `RecognitionObservation` reaches the same `resolve_candidates`; a core-only scan of the test card stores the same decision, flags, candidates and scores as the long reading (test). No threshold, gate or CardSight rule changed.
+- **Setting:** `TCG_RECOGNITION_READING` = `core_first` (default) or `full` (today's single long request). The benchmark has a `core-first` profile to compare the two on the same photos. A non-default value is part of the scan's idempotency tag.
+- **Record:** `provider_evidence.vision_telemetry.settings.reading` (mode, reasons, the core call's time and tokens); timings `vision` and, when used, `vision_second`.
+- **Tests:** `tests/test_recognition_reading.py` (54): schema, token bound, each signal gets its data, every long-reading route, tie/no-candidate/one-second-call rules, both fallback kinds, rate limit/timeout/outage, the setting, whole scans through `_recognize_card`. Every existing recognition test passes unchanged.
+- **Not measured:** the real time and token count of a core reading, and how often real photos need the second call. Both need the AI provider and production photos; the record above collects them from the first scan.
+
 ## 4 December 2026 — Scanner: an instant guess from the whole stored picture index, shown as "Looks like … · checking…" (package 24-D part 1; branch `claude/funny-ride-3al5ci`, not merged; migration `20261204200000_recognition_quick_index.sql` NOT applied)
 
 - **Problem (owner's phone test, 4 Dec):** nothing appears on the scan strip until the whole reading returns. The quick pre-check (`POST /api/v1/recognition/quick-match`) compared a photo with the newest 10,000 VERIFIED reference rows only, while the stored picture index (`tcg.recognition_provider_reference_fingerprints`) now covers most reference pictures.
