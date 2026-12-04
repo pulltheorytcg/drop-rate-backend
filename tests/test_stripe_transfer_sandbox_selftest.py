@@ -122,9 +122,20 @@ class FakeStripe:
         *,
         funding_status: str = "succeeded",
         fail_transfer: bool = False,
+        country: str = "GB",
+        lands: str = "available",
+        late_reads: int = 0,
     ) -> None:
         self.funding_status = funding_status
         self.fail_transfer = fail_transfer
+        self.country = country
+        # Where a succeeded funding payment lands: "available" (optionally only
+        # after `late_reads` more balance reads) or "pending".
+        self.lands = lands
+        self.late_reads = late_reads
+        self.unsettled = 0
+        self.pending = 0
+        self.funding_id: str | None = None
         self.available = 50_000
         self.calls: list[tuple[str, str, dict[str, str], str | None]] = []
         self._replays: dict[str, httpx.Response] = {}
@@ -157,19 +168,53 @@ class FakeStripe:
                     "payouts_enabled": True,
                 },
             )
+        if method == "GET" and path == "/v1/account":
+            return httpx.Response(200, json={"id": "acct_platform", "country": self.country})
         if method == "GET" and path == "/v1/balance":
+            if self.unsettled and self.late_reads <= 0:
+                self.available += self.unsettled
+                self.unsettled = 0
+            self.late_reads -= 1
             return httpx.Response(
-                200, json={"available": [{"currency": "gbp", "amount": self.available}]}
+                200,
+                json={
+                    "available": [{"currency": "gbp", "amount": self.available}],
+                    "pending": [{"currency": "gbp", "amount": self.pending}],
+                },
+            )
+        if method == "GET" and path == f"/v1/payment_intents/{self.funding_id}":
+            settled = self.lands == "available" and not self.unsettled
+            return httpx.Response(
+                200,
+                json={
+                    "id": self.funding_id,
+                    "latest_charge": {
+                        "id": "ch_fake",
+                        "balance_transaction": {
+                            "status": "available" if settled else "pending",
+                            "currency": "gbp",
+                            "amount": 10_000,
+                            "net": 9_830,
+                            "available_on": 1_765_000_000,
+                        },
+                    },
+                },
             )
         if method == "POST" and path == "/v1/payment_intents":
             amount = int(form["amount"])
             succeeded = self.funding_status == "succeeded"
             if succeeded:
-                self.available += amount
+                if self.lands == "pending":
+                    self.pending += amount
+                elif self.late_reads:
+                    self.unsettled += amount
+                else:
+                    self.available += amount
+            self.funding_id = self._id("pi")
             return httpx.Response(
                 200,
                 json={
-                    "id": self._id("pi"),
+                    "id": self.funding_id,
                     "object": "payment_intent",
                     "amount": amount,
                     "amount_received": amount if succeeded else 0,
@@ -197,7 +242,10 @@ class FakeStripe:
             return httpx.Response(200, json={"id": self._id("trr"), "amount": amount})
         if method == "POST" and path == "/v1/refunds":
             pi = form["payment_intent"]
-            self.available -= 10_000
+            if self.lands == "pending":
+                self.pending -= 10_000
+            else:
+                self.available -= 10_000
             return httpx.Response(
                 200,
                 json={
@@ -222,6 +270,7 @@ def fake_stripe(monkeypatch: pytest.MonkeyPatch):
             return real_async_client(*args, **client_kwargs)
 
         monkeypatch.setattr(stripe_client_module.httpx, "AsyncClient", factory)
+        monkeypatch.setattr(selftest, "BALANCE_WAIT_SECONDS", 0)
         monkeypatch.setenv("TCG_STRIPE_SANDBOX_TRANSFER_SELFTEST", "true")
         monkeypatch.setenv("TCG_STRIPE_SANDBOX_RECIPIENT_ACCOUNT_ID", RECIPIENT)
         monkeypatch.setattr(
@@ -269,7 +318,8 @@ def test_full_run_funds_with_payment_intent_and_passes(fake_stripe, capsys) -> N
     assert not any(p.startswith(("/v1/charges", "/v1/tokens")) for _, p, _, _ in fake.calls)
 
     _, funding_form, funding_key = posts[0]
-    assert funding_form["payment_method"] == "pm_card_bypassPending"
+    # A GB platform: the international available-balance test card.
+    assert funding_form["payment_method"] == "pm_card_bypassPendingInternational"
     assert funding_form["payment_method_types[0]"] == "card"
     assert funding_form["confirm"] == "true"
     assert funding_form["amount"] == "10000"
@@ -341,3 +391,56 @@ def test_skipped_when_flag_is_off(fake_stripe, monkeypatch: pytest.MonkeyPatch, 
     asyncio.run(selftest._run())
     assert json.loads(capsys.readouterr().out) == {"stripe_transfer_sandbox_selftest": "SKIPPED"}
     assert fake.calls == []
+
+
+def test_us_platform_funds_with_the_us_available_balance_card(fake_stripe, capsys) -> None:
+    fake = fake_stripe(country="US")
+    asyncio.run(selftest._run())
+    assert '"PASS"' in capsys.readouterr().out
+    assert _posts(fake)[0][1]["payment_method"] == "pm_card_bypassPending"
+
+
+def test_payment_method_choice_follows_platform_country() -> None:
+    choose = stripe_client_module.sandbox_available_balance_payment_method
+    assert choose("US") == "pm_card_bypassPending"
+    assert choose("gb") == "pm_card_bypassPendingInternational"
+    assert choose(None) == "pm_card_bypassPendingInternational"
+
+
+def test_funding_refuses_any_other_payment_method() -> None:
+    client = StripeConnectClient(secret_key="sk_test_example")
+    with pytest.raises(ValueError, match="available-balance test payment method"):
+        asyncio.run(
+            client.create_test_available_balance_payment_intent(
+                amount_minor=10000,
+                currency="gbp",
+                idempotency_key="drop-rate:test:funding:123",
+                payment_method="pm_card_visa",
+            )
+        )
+
+
+def test_balance_that_arrives_a_moment_late_still_passes(fake_stripe, capsys) -> None:
+    fake = fake_stripe(late_reads=2)
+    asyncio.run(selftest._run())
+    assert '"PASS"' in capsys.readouterr().out
+    balance_reads = [path for method, path, _, _ in fake.calls if path == "/v1/balance"]
+    assert len(balance_reads) == 3  # before; not there on the first look; there on the second
+
+
+def test_funding_left_pending_reports_balances_and_is_refunded(fake_stripe) -> None:
+    fake = fake_stripe(lands="pending")
+    with pytest.raises(RuntimeError) as failure:
+        asyncio.run(selftest._run())
+    message = str(failure.value)
+    assert "did not make enough GBP available" in message
+    assert "platform_country=GB" in message
+    assert "payment_method=pm_card_bypassPendingInternational" in message
+    assert "available={'gbp': 50000}" in message and "pending={'gbp': 10000}" in message
+    assert "balance_transaction=status:pending currency:gbp amount:10000" in message
+    # No transfer was attempted, and the £100 funding was refunded in cleanup.
+    posts = _posts(fake)
+    assert [path for path, _, _ in posts] == ["/v1/payment_intents", "/v1/refunds"]
+    assert posts[1][1]["payment_intent"] == fake.funding_id and posts[1][2].endswith(":cleanup")
+    balance_reads = [path for method, path, _, _ in fake.calls if path == "/v1/balance"]
+    assert len(balance_reads) == 1 + selftest.BALANCE_CHECKS
