@@ -317,6 +317,7 @@ OPERATIONAL_LABEL_READERS = {
     "recognition_cardsight.py",
     "recognition_label_policy.py",
     "recognition_picks.py",    # a seller's own picked-but-not-added scans; counts and exports nothing
+    "recognition_cardsight_coverage.py",  # founder coverage check: which sets scans were kept as; no CardSight answer
 }
 GUARDED_EXPORTS = {
     "recognition_benchmark_api.py", "recognition_evaluation.py", "recognition_learning.py",
