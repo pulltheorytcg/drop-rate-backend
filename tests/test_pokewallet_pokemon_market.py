@@ -411,7 +411,7 @@ async def test_scheduler_is_opt_in_hourly_and_replays_trial_when_enabled(monkeyp
     monkeypatch.setattr(jobs,'receipt',noop)
     pool=SimpleNamespace(acquire=acquire)
     settings=SimpleNamespace(catalogue_maintenance_actor_user_id=str(uuid4()),
-        pokewallet_api_key='pk_live_test_fixture',pokewallet_pricing_apply_enabled=True,
+        pokewallet_enabled=True,pokewallet_api_key='pk_live_test_fixture',pokewallet_pricing_apply_enabled=True,
         pokewallet_pricing_request_limit=10,
         pokewallet_pokemon_enabled=False,pokewallet_pokemon_apply_enabled=False)
     await jobs.daily_pass(pool,settings)
