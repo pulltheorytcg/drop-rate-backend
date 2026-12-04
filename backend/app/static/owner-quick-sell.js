@@ -205,13 +205,15 @@
   }
 
   // Shopify always; eBay always named, "not available yet" while publishing
-  // is off; Whatnot only when Drop Rate's account is connected and publishing.
+  // is off. Whatnot: Sell never uses the direct Whatnot API, so it never says
+  // "Lists now". When Whatnot's Shopify sales channel is set up, the card is
+  // sent there with the Shopify listing and goes live once activated on Whatnot.
   function whereLines(channels) {
     const find = code => channels.find(row => row.code === code) || {};
     const ebay = find("EBAY"), whatnot = find("WHATNOT");
     const rows = [["Shopify", "Lists now"]];
     rows.push(["eBay", ebay.connected && ebay.sync_enabled ? "Picks it up from Shopify" : "Not available yet"]);
-    if (whatnot.connected && whatnot.sync_enabled) rows.push(["Whatnot", "Lists now"]);
+    if (whatnot.via_shopify_sales_channel) rows.push(["Whatnot", "Sent with Shopify · live once activated"]);
     return rows;
   }
 

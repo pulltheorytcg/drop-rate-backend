@@ -353,6 +353,12 @@ async def _founder_location(connection: asyncpg.Connection, owner_id: UUID, requ
     )
     if len(rows) == 1:
         return rows[0]["id"]
+    if not rows:
+        # Owner rule (4 Dec 2026): a founder presses the same Sell button as a
+        # seller. A founder who has never set a storage location gets the same
+        # default a seller gets ("I post it myself") instead of a refusal; a
+        # founder with locations keeps choosing as before.
+        return await _dispatch_location(connection, owner_id)
     if rows:
         # Plan 18 F2: do not stop the sale to ask. Use the place most of this
         # founder's stock for sale is already kept; it can be changed later.
@@ -456,7 +462,11 @@ async def sell(
                 # later Stop and Sell cannot read it as already confirmed.
                 basis = SELLER_BASIS_UNDER_LIMIT
             target = "INSPECTION" if check_reason else "APPROVED"
-            if not founder and target == "APPROVED":
+            if target == "APPROVED" and (not founder or not await connection.fetchval(
+                    "select exists(select 1 from tcg.shopify_shipping_profiles where owner_id=$1 and active)",
+                    owner_id)):
+                # A founder with no shipping profile at all gets the seller's standard
+                # default (owner rule, 4 Dec 2026); existing founder profiles are untouched.
                 await ensure_default_shipping_profile(connection, owner_id, user.user_id, graded=_graded(item))
 
         quick_sell = {

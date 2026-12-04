@@ -33,6 +33,9 @@ on:
       - 'tests/shopify_order_journey_postgres.py'
       - 'backend/app/whatnot_shopify_channel.py'
       - 'tests/whatnot_shopify_channel_postgres.py'
+      - 'tests/sale_ownership_postgres.py'
+      - 'backend/app/sale_ownership_report.py'
+      - 'tests/ledger_owner_guard_postgres.py'
       - '.github/workflows/shopify-order-journey.yml'
 permissions:
   contents: read
@@ -95,5 +98,13 @@ jobs:
           SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test
       - name: Whatnot sales through Whatnot's Shopify app are recorded as Whatnot and wait for Whatnot's fee
         run: PYTHONPATH=backend python tests/whatnot_shopify_channel_postgres.py
+        env:
+          SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test
+      - name: Two owners with identical cards on one pooled product are each credited for their own copy
+        run: PYTHONPATH=backend python tests/sale_ownership_postgres.py
+        env:
+          SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test
+      - name: A ledger line for an order item must carry that item's owner (guard migration)
+        run: PYTHONPATH=backend python tests/ledger_owner_guard_postgres.py
         env:
           SHOPIFY_ORDER_JOURNEY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/shopify_order_journey_test

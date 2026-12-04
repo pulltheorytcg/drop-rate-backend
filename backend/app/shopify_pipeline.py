@@ -3254,6 +3254,14 @@ async def _select_order_units(
     order_reference: str,
     line_specs: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+    # Allocation rule, approved by the owner on 4 Dec 2026 ("sale ownership
+    # allocation rule"): when several owners have the same card for sale
+    # together (same printing, language, condition and price, so one pooled
+    # Shopify product), the copy listed first sells first: copies are taken in
+    # allocation_priority, linked_at, inventory_id order below. The sale and
+    # its money go to that copy's owner, and a refund for a damaged card
+    # reverses that same copy (_process_refund, by allocation_index). Proved by
+    # tests/sale_ownership_postgres.py; do not change without the owner.
     selected_units: list[dict[str, Any]] = []
     for spec in line_specs:
         line = spec["line"]
@@ -3403,6 +3411,78 @@ async def _split_managed_lines(
     kept = [spec for spec in line_specs if spec["variant_gid"] in managed]
     skipped = [spec["line_reference"] for spec in line_specs if spec["variant_gid"] not in managed]
     return kept, [spec["variant_gid"] for spec in kept], skipped
+
+
+UNMANAGED_LINE_CODE = "SHOPIFY_UNMANAGED_ORDER_LINE"
+
+
+async def flag_unmanaged_lines(
+    connection: asyncpg.Connection,
+    *,
+    payload: dict[str, Any],
+    order_reference: str,
+    specs: list[dict[str, Any]],
+    unmanaged: list[str],
+    whole_order: bool,
+) -> int:
+    """One founder Action Required item per paid line Drop Rate does not manage. Never raises.
+
+    Such a line (a product made by hand in Shopify, a listing created on
+    another channel, anything without a Drop Rate link) cannot be credited to
+    any owner. It used to be skipped silently; now the order and the line are
+    recorded on the founder's item (product, SKU, quantity, price and the
+    channel the order came from) and listed by the sale ownership report.
+    Written in a savepoint as the configured system admin.
+    """
+
+    by_reference = {spec["line_reference"]: spec for spec in specs}
+    origin_source = payload.get("source_name")
+    origin_app = payload.get("app_id")
+    order_number = str(payload.get("name") or payload.get("order_number") or "").strip() or order_reference
+    flagged = 0
+    for line_reference in unmanaged:
+        spec = by_reference.get(line_reference)
+        if spec is None:
+            continue
+        line = spec["line"]
+        sku = str(line.get("sku") or "").strip() or None
+        title = " ".join(str(line.get("title") or line.get("name") or "").split())[:200] or None
+        logger.warning(
+            "SHOPIFY_UNMANAGED_ORDER_LINE order=%s line=%s sku=%r product=%s variant=%s quantity=%s "
+            "source_name=%r app_id=%s whole_order=%s",
+            order_reference, line_reference, sku, line.get("product_id"), spec["variant_gid"],
+            spec["quantity"], origin_source, origin_app, whole_order)
+        try:
+            async with connection.transaction():
+                if whole_order:
+                    # Nothing set the actor yet; a recorded order already runs as an admin.
+                    await _set_shopify_actor(connection, None)
+                await flag_order_for_founder(
+                    connection,
+                    code=UNMANAGED_LINE_CODE,
+                    order_reference=order_reference,
+                    dedupe_suffix=line_reference,
+                    title=f"Shopify order {order_number}: a sold line Drop Rate does not manage"
+                          + (f" (SKU {sku})" if sku else ""),
+                    detail=("A buyer paid for something with no Drop Rate listing behind it (made by hand in "
+                            "Shopify, or listed on another channel). No owner was credited and no stock "
+                            "changed in Drop Rate." + (" No other line of this order is Drop Rate's either."
+                                                       if whole_order else "")),
+                    recommended_action=("Find who owns the item, then fulfil or refund it in Shopify. If it "
+                                        "should be in Drop Rate, list it there so future sales are credited."),
+                    metadata={"shopify_line_item_id": line_reference, "sku": sku, "title": title,
+                              "shopify_product_id": str(line.get("product_id") or "") or None,
+                              "shopify_variant_gid": spec["variant_gid"], "quantity": spec["quantity"],
+                              "unit_price_minor": spec["unit_price_minor"], "order_number": order_number,
+                              "origin_source_name": str(origin_source) if origin_source is not None else None,
+                              "origin_app_id": str(origin_app) if origin_app is not None else None,
+                              "whole_order": whole_order},
+                )
+            flagged += 1
+        except Exception as exc:  # noqa: BLE001 - an alert must never stop the order being recorded
+            logger.error("SHOPIFY_UNMANAGED_LINE_ALERT_FAILED order=%s line=%s type=%s",
+                         order_reference, line_reference, type(exc).__name__)
+    return flagged
 
 
 def _order_entity_id(order_reference: str) -> UUID:
@@ -3745,9 +3825,15 @@ async def _process_paid_order(
         payload,
         event_label="paid order",
     )
+    all_specs = list(line_specs)
     line_specs, variant_gids, unmanaged_lines = await _split_managed_lines(connection, line_specs)
     if not line_specs:
-        return {"status": "IGNORED", "action": "UNMANAGED_ORDER", "order_reference": order_reference}
+        # Not a single line Drop Rate manages: no order is recorded and nobody is
+        # credited, but the sale is never silent (owner requirement, 4 Dec 2026).
+        await flag_unmanaged_lines(connection, payload=payload, order_reference=order_reference,
+                                   specs=all_specs, unmanaged=unmanaged_lines, whole_order=True)
+        return {"status": "IGNORED", "action": "UNMANAGED_ORDER", "order_reference": order_reference,
+                "unmanaged_lines": unmanaged_lines}
 
     scopes = await _resolve_order_scopes(connection, variant_gids=variant_gids)
     actor_user_id = scopes[0]["created_by_user_id"]
@@ -3957,6 +4043,9 @@ async def _process_paid_order(
             "inventory_code": link["inventory_code"],
             **({"price_mismatch": unit["price_mismatch"]} if unit.get("price_mismatch") else {}),
         })
+    if unmanaged_lines:
+        await flag_unmanaged_lines(connection, payload=payload, order_reference=order_reference,
+                                   specs=all_specs, unmanaged=unmanaged_lines, whole_order=False)
     return {
         "status": "PROCESSED",
         "action": "PAID_ORDER_RECORDED",

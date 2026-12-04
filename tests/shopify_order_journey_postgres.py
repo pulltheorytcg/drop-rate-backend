@@ -285,19 +285,29 @@ async def main():
         assert paid["action"] == "PAID_ORDER_RECORDED" and paid["unmanaged_lines"] == ["77700001"], paid
         assert [i["inventory_id"] for i in paid["items"]] == [str(item_e)]
         assert (await journey.card_state(item_e))["status"] == "SOLD"
-        print("E mixed basket: our card recorded and taken off sale; the other item skipped")
+        unmanaged = await db.fetch(founder_alerts, "SHOPIFY_UNMANAGED_ORDER_LINE")
+        assert len(unmanaged) == 1 and unmanaged[0]["owner_id"] == journey.founder, unmanaged
+        assert unmanaged[0]["metadata"]["shopify_line_item_id"] == "77700001"
+        assert unmanaged[0]["metadata"]["whole_order"] is False
+        print("E mixed basket: our card recorded and taken off sale; the other item credited to nobody, "
+              "founder alerted")
 
         # F. Nothing in the order is ours: ignored (HTTP 200), nothing written.
         before = await journey.counts()
         foreign = dict(order_payload(6), line_items=[{
             "id": 77700002, "variant_id": 99999002, "product_id": 99999003, "quantity": 1,
             "price": "3.00", "total_discount": "0.00"}])
-        for topic in ("orders/create", "orders/paid"):
-            ignored = await webhook(db, topic, foreign, f"wh-f-{topic}")
-            assert ignored == {"status": "IGNORED", "action": "UNMANAGED_ORDER",
-                               "order_reference": str(foreign["id"])}, ignored
+        created = await webhook(db, "orders/create", foreign, "wh-f-orders/create")
+        assert created == {"status": "IGNORED", "action": "UNMANAGED_ORDER",
+                           "order_reference": str(foreign["id"])}, created
+        ignored = await webhook(db, "orders/paid", foreign, "wh-f-orders/paid")
+        assert ignored == {"status": "IGNORED", "action": "UNMANAGED_ORDER",
+                           "order_reference": str(foreign["id"]), "unmanaged_lines": ["77700002"]}, ignored
         assert await journey.counts() == before
-        print("F unmanaged order: ignored, nothing written")
+        whole = [a for a in await db.fetch(founder_alerts, "SHOPIFY_UNMANAGED_ORDER_LINE")
+                 if a["metadata"]["shopify_line_item_id"] == "77700002"]
+        assert len(whole) == 1 and whole[0]["metadata"]["whole_order"] is True, whole
+        print("F unmanaged order: no order, no money, nobody credited; founder alerted with the line")
 
         # G. A second sale of a card that already sold still fails loudly (never 'unmanaged'),
         # and the founder is alerted outside the rolled-back transaction.
