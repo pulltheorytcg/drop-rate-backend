@@ -2541,8 +2541,16 @@ window.DropRateScanner = (() => {
       const save = this.find('[data-action="save"]');
       const reviewBook = this.items.find(item => book(item) && this.editable(item));
       const ready = this.items.some(item => item.status !== "added" && this.ready(item));
-      save.textContent = this.saving ? "Adding…" : done ? "View collection" : retry ? "Retry remaining saves" : !ready && reviewBook ? "Review book details" : "Add to collection";
-      save.disabled = this.saving || !this.items.length || (!done && !ready && !reviewBook);
+      // Video review 4 Dec: with 55 cards waiting, one comic scan turned the
+      // bulk button into "Review book details". The book prompt is only for a
+      // list of books; with cards waiting and none ready, the button points to
+      // each card's own one-tap Add instead of offering an action it cannot do.
+      const cardsWaiting = this.items.filter(item => !book(item) && item.status !== "added" && !item.requests).length;
+      const bookOnly = Boolean(reviewBook) && !cardsWaiting;
+      save.textContent = this.saving ? "Adding…" : done ? "View collection" : retry ? "Retry remaining saves"
+        : ready ? "Add to collection" : bookOnly ? "Review book details"
+        : cardsWaiting ? "Choose each card above" : "Add to collection";
+      save.disabled = this.saving || !this.items.length || (!done && !retry && !ready && !bookOnly);
       this.find('[data-action="back"]').disabled = this.saving;
       this.review.querySelector('[data-action="close"]').disabled = this.saving;
     }
