@@ -291,6 +291,16 @@ class Settings:
     recognition_db_connections_per_scan: int = 2
     recognition_reference_downloads_per_scan: int = 24
     recognition_quick_match_enabled: bool = True
+    # Strict scan auto-accept (owner test 4 Dec 2026, part C;
+    # docs/RECOGNITION_AUTO_ACCEPT.md). OFF until the owner has seen the
+    # founder replay report. Every threshold is a setting.
+    recognition_auto_accept_enabled: bool = False
+    recognition_auto_accept_max_value_minor: int = 2_000
+    recognition_auto_accept_min_number_confidence_bps: int = 8000
+    recognition_auto_accept_min_name_confidence_bps: int = 9500
+    recognition_auto_accept_min_language_confidence_bps: int = 9500
+    recognition_auto_accept_min_visual_bps: int = 9000
+    recognition_auto_accept_min_visual_gap_bps: int = 800
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -601,6 +611,27 @@ class Settings:
             ),
             recognition_quick_match_enabled=_boolean(
                 "TCG_RECOGNITION_QUICK_MATCH_ENABLED", True
+            ),
+            recognition_auto_accept_enabled=_boolean(
+                "TCG_RECOGNITION_AUTO_ACCEPT_ENABLED", False
+            ),
+            recognition_auto_accept_max_value_minor=_bounded_int(
+                "TCG_RECOGNITION_AUTO_ACCEPT_MAX_VALUE_MINOR", 2_000, minimum=0, maximum=50_000
+            ),
+            recognition_auto_accept_min_number_confidence_bps=_bounded_int(
+                "TCG_RECOGNITION_AUTO_ACCEPT_MIN_NUMBER_CONFIDENCE_BPS", 8000, minimum=8000, maximum=10000
+            ),
+            recognition_auto_accept_min_name_confidence_bps=_bounded_int(
+                "TCG_RECOGNITION_AUTO_ACCEPT_MIN_NAME_CONFIDENCE_BPS", 9500, minimum=8000, maximum=10000
+            ),
+            recognition_auto_accept_min_language_confidence_bps=_bounded_int(
+                "TCG_RECOGNITION_AUTO_ACCEPT_MIN_LANGUAGE_CONFIDENCE_BPS", 9500, minimum=8000, maximum=10000
+            ),
+            recognition_auto_accept_min_visual_bps=_bounded_int(
+                "TCG_RECOGNITION_AUTO_ACCEPT_MIN_VISUAL_BPS", 9000, minimum=5000, maximum=10000
+            ),
+            recognition_auto_accept_min_visual_gap_bps=_bounded_int(
+                "TCG_RECOGNITION_AUTO_ACCEPT_MIN_VISUAL_GAP_BPS", 800, minimum=100, maximum=5000
             ),
         )
 

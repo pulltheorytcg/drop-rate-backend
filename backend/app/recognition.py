@@ -7,6 +7,7 @@ import logging
 import time
 
 import asyncpg
+from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -36,6 +37,9 @@ from .recognition_engine import (
     visual_work_short_circuit_reason,
 )
 from .recognition_pipeline import complete_visual_evidence
+from .recognition_auto_accept import (
+    AUTO_ACCEPT, KEPT_SQL as AUTO_ACCEPT_KEPT_SQL, kept_is_printing, payload_decision as auto_accept_decision,
+)
 from .recognition_games import MANUAL_ENTRY_GAMES
 from .recognition_r2_reference import (
     NOT_AVAILABLE_REASON as STORAGE_NOT_AVAILABLE_REASON,
@@ -227,6 +231,9 @@ class RecognitionFeedbackRequest(BaseModel):
     outcome: Literal["CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH", "REJECTED_ALL"]
     selected_catalogue_id: UUID | None = None
     notes: str = Field(default="", max_length=2000)
+    # The scanner accepted this answer without a tap (recognition_auto_accept).
+    # Re-checked here; recorded as OUR_AUTO_ACCEPT, never a training label.
+    auto_accepted: bool = False
 
 
 def same_answer(previous: Any, outcome: str, selected_catalogue_id: UUID | None) -> bool:
@@ -317,7 +324,27 @@ def _candidate_review_payload(candidate: dict[str, Any]) -> dict[str, Any]:
             "CARDMARKET_BULK_SINGLES", "CARDMARKET_CATALOGUE",
         } else "AVAILABLE"
     )
+    candidate["value_note"] = _value_note(candidate)
     return candidate
+
+
+def _value_note(candidate: dict[str, Any]) -> str | None:
+    """One plain sentence when a suggestion has no value to show.
+
+    Never a price: only why there is none. A different printing, language or
+    an out-of-date guide is never shown in its place.
+    """
+    if candidate.get("market_value_minor") is not None or candidate.get("shared_price"):
+        return None
+    stale = candidate.get("last_price_at")
+    if isinstance(stale, datetime):
+        return ("No current price: the last Cardmarket guide for this printing is from "
+                f"{stale.day} {stale:%b %Y}, more than 7 days ago.")
+    if candidate.get("source_kind") == "PROVIDER" and not candidate.get("reference_selection"):
+        return ("No price yet: this card is from our card library and is not linked to a "
+                "price for this exact printing yet.")
+    return ("No price yet for this exact printing. A different printing or language is "
+            "never used instead.")
 
 
 def _needs_choice(candidates: list[dict[str, Any]]) -> dict[str, Any]:
@@ -444,7 +471,8 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
             price.pricing_source_count,
             price.pricing_observation_count,
             price.pricing_newest_observation_at,
-            price.pricing_algorithm_version
+            price.pricing_algorithm_version,
+            last_price.pricing_updated_at as last_price_at
         from tcg.recognition_candidates rc
         left join lateral (
             select m.catalogue_id
@@ -526,6 +554,23 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
          and ref_catalogue.quotes->0->'reference_identity'=jsonb_build_object(
              'name',reference.name,'set_id',reference.set_id,
              'card_number',reference.card_number,'set_name',reference.set_name)
+        -- Owner test 4 Dec: a scan with no current guide says plainly why.
+        -- Only the newest guide for the same exact printing that is older
+        -- than the 7-day window counts; it is never shown as a value.
+        left join lateral (
+            select max(t.pricing_updated_at) as pricing_updated_at from (
+                select m.pricing_updated_at from tcg.reference_market_prices m
+                where (m.provider,m.system_code,m.language,m.provider_id)=
+                      (reference.provider,reference.system_code,reference.language,reference.provider_id)
+                  and m.market_value_minor>0
+                union all
+                select b.pricing_updated_at from tcg.reference_catalogue_prices b
+                where (b.provider,b.system_code,b.language,b.provider_id)=
+                      (reference.provider,reference.system_code,reference.language,reference.provider_id)
+                  and b.market_value_minor>0
+            ) t
+            having max(t.pricing_updated_at)<now()-interval '7 days'
+        ) last_price on true
         left join lateral (
             select
                 v.market_value_minor,
@@ -577,6 +622,9 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
             CARDSIGHT_SUGGESTIONS.get(run_id, run.get("owner_id")), payload_candidates)
         if assist is not None:
             result["assist_suggestion"] = assist
+    # Owner test 4 Dec, part C: strict auto-accept, OFF unless switched on.
+    result["auto_accept"] = await auto_accept_decision(
+        connection, run=run, candidates=payload_candidates, assist=result.get("assist_suggestion"))
     return result
 
 
@@ -880,6 +928,11 @@ async def record_recognition_feedback(
     request: Request,
     user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> dict:
+    # Our first suggestion: a catalogue card (CONFIRMED_TOP) or a card-library
+    # printing linked into the catalogue on Add (recorded as CORRECTED_BY_SEARCH,
+    # as for a seller's own tap on it).
+    if payload.auto_accepted and payload.outcome not in {"CONFIRMED_TOP", "CORRECTED_BY_SEARCH"}:
+        raise HTTPException(status_code=422, detail="Only our first suggestion can be accepted automatically")
     if payload.outcome in {"CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH"}:
         if payload.selected_catalogue_id is None:
             raise HTTPException(
@@ -1019,6 +1072,16 @@ async def record_recognition_feedback(
                     return jsonable_encoder(result)
 
             label_provenance = None
+            if payload.auto_accepted:
+                # Never trust the browser: the rule is checked again here.
+                decision = (await _run_payload(connection, run_id))["auto_accept"]
+                same_card = decision["catalogue_id"] == str(payload.selected_catalogue_id)
+                if not same_card and decision.get("library_printing"):
+                    kept = await connection.fetchrow(AUTO_ACCEPT_KEPT_SQL, [payload.selected_catalogue_id])
+                    same_card = kept_is_printing(dict(kept) if kept else None, decision["library_printing"])
+                if not (decision["apply"] and same_card):
+                    raise HTTPException(status_code=409,
+                                        detail="This scan can't be added automatically. Choose the card yourself.")
             if await provenance_ready(connection):
                 # Where the confirmed answer came from (CardSight stopgap,
                 # recognition_label_policy.py), and our own engine's guess
@@ -1031,6 +1094,8 @@ async def record_recognition_feedback(
                     selected_catalogue_id=payload.selected_catalogue_id,
                     provider_evidence=run["provider_evidence"],
                 )
+                if payload.auto_accepted:
+                    label_provenance = AUTO_ACCEPT
                 engine_top_candidate_id = await connection.fetchval(
                     """
                     select c.id from tcg.recognition_candidates c

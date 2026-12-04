@@ -75,7 +75,12 @@ def test_migration_classes_match_the_policy():
     sql = (ROOT / "database" / "migrations" / "20261203090000_recognition_label_provenance.sql").read_text(
         encoding="utf-8")
     listed = set(re.findall(r"'((?:OUR|CARDSIGHT)_[A-Z_]+)'", sql.split("label_provenance_check")[2]))
-    assert listed == set(policy.PROVENANCE_CLASSES)
+    # 4 Dec: OUR_AUTO_ACCEPT was added by its own migration (scan auto-accept).
+    assert listed == set(policy.PROVENANCE_CLASSES) - {"OUR_AUTO_ACCEPT"}
+    latest = (ROOT / "database" / "migrations" / "20261204190000_recognition_auto_accept_provenance.sql").read_text(
+        encoding="utf-8")
+    assert set(re.findall(r"'((?:OUR|CARDSIGHT)_[A-Z_]+)'", latest.split("label_provenance_check")[2])) == set(
+        policy.PROVENANCE_CLASSES)
     assert "drop table" not in sql.lower() and "delete from" not in sql.lower()
     # Nothing CardSight said is given a column.
     assert not re.search(r"add column[^;]*(cardsight_card|cardsight_name|cardsight_number|raw)", sql, re.I)
@@ -317,6 +322,7 @@ GUARDED_EXPORTS = {
     "recognition_benchmark_api.py", "recognition_evaluation.py", "recognition_learning.py",
     "recognition_shadow_report.py", "recognition_replay.py",
     "recognition_scoreboard.py",   # founder scoreboard and the fixed test set (package 24-B)
+    "recognition_auto_accept.py",  # founder auto-accept replay: truth only through the policy
 }
 
 

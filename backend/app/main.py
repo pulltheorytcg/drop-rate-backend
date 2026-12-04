@@ -99,6 +99,7 @@ from .recognition_shadow_report import router as recognition_shadow_router
 from .recognition_picks import router as recognition_picks_router
 from .recognition_scoreboard import router as recognition_scoreboard_router
 from .recognition_cardsight_api import router as recognition_cardsight_router
+from .recognition_auto_accept import router as recognition_auto_accept_router
 from .recognition_vision import close_shared_vision_http_client
 from .recognition_images import close_reference_http_client
 from .catalogue_artwork import close_artwork_tasks
@@ -693,6 +694,7 @@ def create_app() -> FastAPI:
     app.include_router(recognition_picks_router)
     app.include_router(recognition_scoreboard_router)
     app.include_router(recognition_cardsight_router)
+    app.include_router(recognition_auto_accept_router)
     app.include_router(reference_library_router)
     app.include_router(catalogue_browser_router)
     app.include_router(catalogue_saved_router)
