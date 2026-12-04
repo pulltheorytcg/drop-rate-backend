@@ -209,7 +209,9 @@ def main():
                   scanner.destroy();window.reads=[];window.lookups=[];
                   state.session={access_token:'fixture-token',user:{id:'seller-b'}};
                   window.scanner=new DropRateScanner.Scanner({role:'seller',session:()=>state.session,
-                    request:(url,opts)=>new Promise(resolve=>(url.endsWith('/recognize')?reads:lookups).push({url,opts,resolve})),
+                    // The waiting-list fetch on open (24-B) answers at once; reads and lookups stay held.
+                    request:(url,opts)=>url.endsWith('/api/v1/recognition/waiting')?Promise.resolve({items:[],can_discard:false})
+                      :new Promise(resolve=>(url.endsWith('/recognize')?reads:lookups).push({url,opts,resolve})),
                     openBooks:opts=>DropRateBooks.open(opts),afterSave:async()=>{},viewInventory:()=>{}});
                   Object.defineProperty(scanner.video,'srcObject',{configurable:true,writable:true,value:null});
                   Object.defineProperty(scanner.video,'videoWidth',{value:1920});Object.defineProperty(scanner.video,'videoHeight',{value:1080});
