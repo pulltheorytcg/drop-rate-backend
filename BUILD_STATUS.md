@@ -1,3 +1,21 @@
+## 4 December 2026 — Founder tool: link legacy catalogue cards to exactly one card-library printing (video review 4 Dec, item B; branch `feat/catalogue-library-links`; no migration)
+
+- **Cause of "Value unavailable" on scanned stock cards:** 524 of the 576 catalogue cards have no VERIFIED link to a card-library printing, so they can only show their old eBay snapshot. Examples: Marco PRB02-008 and Luffy OP16-015, whose eBay prices are from 1 Nov. The library's Cardmarket guide for the same printing is never reached.
+- **Not duplicates:** the "8 near-identical rows" in search are library printings. The base and the `_p1` parallel are genuinely different printings.
+- **Dry run:** `GET /api/v1/founder/catalogue/library-links/report`. Per game it counts:
+  - exactly one printing;
+  - several;
+  - none;
+  - language unknown (listed for a person, with the languages that would match);
+  - blocked;
+  - duplicates of another row;
+  - printing already linked elsewhere;
+  - how many of the linkable rows would gain a current value.
+
+  It uses the identity rules the display prices already trust (`inventory_catalogue_reference.reference_candidates`): One Piece base only, so a "(Parallel)" row never takes the base. Price is reported, never used to choose.
+- **Apply:** `POST .../apply` with `{"confirm":"LINK_LIBRARY_PRINTINGS","catalogue_ids":[…≤50]}`. It inserts VERIFIED `DETERMINISTIC_EXACT` links only for rows still linkable to exactly one printing. No deletes, no updates. Each link is logged.
+- **Tests:** `tests/test_catalogue_library_links.py`.
+
 ## 4 December 2026 — Shopify shipping weights: the September listings had none; bootstrap fixed, founder dry run and confirmed backfill (branch `fix/shopify-shipping-weight`; no migration)
 
 - **Why:** Whatnot's Shopify channel refuses products without a weight.
