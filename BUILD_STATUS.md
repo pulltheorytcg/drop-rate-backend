@@ -1,3 +1,10 @@
+## 4 December 2026 — Japanese DON!! cards are never read as English, and a scan's translation no longer titles a different card (plan 24-F, F5 item 2; branch, not merged; no migration)
+
+- **Cause (read-only, production):** on 2 Dec seven DON!! scans were confirmed as the English "DON!! Card (Egghead)" row. The reader said "English" at 0.99 on all of them, although on three its own OCR lines held the katakana ドン!!; Japanese DON!! cards also print "DON!! CARD" and the turn bonus in English and have no card number. Only one scan showed the printed "EN" mark.
+- **Change (`recognition_vision.py`):** for a One Piece DON!! card only, the language comes from the print: Japanese script means Japanese, the "EN" mark means English, neither (or both) means Unknown. The existing language gate then rejects the English row. Other cards are untouched (their effect text can say ドン!! in Japanese).
+- **The "DON!! Card" with a Thousand Sunny picture:** no such stored row exists. `scanner-flow.js` titled any Japanese suggestion with the scan's English translation, so the Japanese Thousand Sunny ST01-017 suggestion showed as "DON!! Card". The translation now titles a suggestion only when its printed name is the scanned name.
+- **Tests:** `tests/test_one_piece_don_card_language.py` (8 near misses), a case in `tests/ui/scanner-flow.cjs`.
+
 ## 4 December 2026 — Cards have one sell path: the old listing form's card branch is removed, and the old route answers 410 "Please refresh" (package 24-G part 3; branch `feat/24g-card-removals`, stacked on part 2, not merged; no migration)
 
 - **Removed, with proof nothing else needs it:**
