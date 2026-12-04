@@ -93,7 +93,12 @@ async function matched(scanner, quantity = 1) {
     s.openDetails(item);
     assert.match(s.details.textContent,/Xerneas/);
     assert.match(s.details.textContent,/Korean printing/);
-    assert.match(s.details.textContent,/No verified GBP value/);
+    // 24-G: no suggestion is said plainly, with a search that starts from what was read.
+    assert.match(s.details.textContent,/We couldn't recognise this card\. Search for it/);
+    assert.doesNotMatch(s.details.textContent,/does not match|RAW/);
+    s.details.querySelector('[data-scan-search]').click();
+    assert.equal(s.details.querySelector('.dr-scan-search-input').value,'Xerneas 042/063');
+    s.closeDetails();
     assert.doesNotMatch(s.details.textContent,/English · Holofoil/);
     f.finish();checks++;
   }
@@ -201,7 +206,7 @@ async function matched(scanner, quantity = 1) {
     assert.equal(item.selected,null);assert.equal(s.totals().value,null);
     assert.equal(f.calls.length,1,'Auto does not silently buy a second vision call');
     s.openDetails(item);
-    assert.match(s.details.textContent,/No verified value is available here for this grader/);
+    assert.match(s.details.textContent,/There is no value for this grade yet/);
     assert.doesNotMatch(s.details.textContent,/£15\.00/);
     assert.match(s.details.textContent,/Graded slab detected/);
     f.finish();checks++;
@@ -746,7 +751,7 @@ async function matched(scanner, quantity = 1) {
     const confirm=f.scanner.details.querySelector('[data-details-save]');
     assert.equal(confirm.textContent,'Add to collection');
     assert.equal(f.calls.length,1,'No write before explicit confirmation');
-    assert.match(f.scanner.details.textContent,/Value unavailable/);
+    assert.match(f.scanner.details.textContent,/No value yet for this exact card/);
     await f.scanner.confirmDetails(); f.scanner.showReview();
     const saveRequest=f.calls.find(call=>call.headers?.['Idempotency-Key']);
     const conditionField=f.scanner.details.querySelector('[aria-label="Condition"]');
