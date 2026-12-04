@@ -443,8 +443,13 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
   assert.ok(good.quality.metrics.number_detail > limit * 1.5, JSON.stringify(good.quality.metrics)); checks++;
   assert.equal(good.quality.metrics.corners_found, false); assert.equal(good.straightened, false);
   assert.deepEqual(good.size, {width: 720, height: 1006}); checks++;
-  const bad = S.prepareCardShot(frameOf(3), rect, {mode: 'RAW', live: true});
+  // cardSeen: the live presence check saw a card in the guide (auto-capture always has).
+  const bad = S.prepareCardShot(frameOf(3), rect, {mode: 'RAW', live: true, cardSeen: true});
   assert.equal(bad.quality.reason, 'NUMBER_UNREADABLE', JSON.stringify(bad.quality.metrics)); checks++;
+  // No card seen and no corners (a book, comic or box in Auto mode): the small print is measured, never refused.
+  const notCard = S.prepareCardShot(frameOf(3), rect, {mode: 'RAW', live: true});
+  assert.equal(notCard.quality.metrics.corners_found, false);
+  assert.ok(notCard.quality.metrics.number_detail < limit); assert.equal(notCard.quality.ok, true, JSON.stringify(notCard.quality)); checks++;
   assert.equal(bad.quality.hint, 'Hold the phone a little further away and keep it still'); checks++;
   assert.match(bad.photo(), /base64,720x1006$/, 'the refused photo is kept for Use anyway'); checks++;
   const record = S.captureQualityRecord(bad, {NUMBER_UNREADABLE: 2}, true);
@@ -540,18 +545,46 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
   scanner.capture({auto: true});
   assert.equal(scanner.sent.length, 1); assert.equal(scanner.taken, 1); assert.equal(scanner.sent[0].options.captureQuality, null); checks++;
 
-  // Small picture, live: not sent; the stream is re-opened once at its best size...
-  scanner = make([shotOf(0.5, 'TOO_SMALL')]);
+  // Small picture on a phone, live: not sent; the stream is re-opened once at its best size...
+  const phone = {cameraInfo: {device_class: 'ANDROID'}};
+  scanner = make([shotOf(0.5, 'TOO_SMALL')], phone);
   scanner.capture({auto: true}); await settle();
   assert.equal(scanner.sent.length, 0); assert.deepEqual(scanner.reopened, [{bestSize: true}]); checks++;
   assert.equal(scanner.statusText, 'Camera is giving a small picture. Hold steady'); assert.equal(anywayButton.hidden, true); checks++;
-  // ...and if it is still small it is never sent by itself, however long: Use anyway is offered.
-  for (let i = 0; i < S.PHOTO_CHECKS.autoRefusals + 3; i++) assert.equal(scanner.photoGate(shotOf(0.5, 'TOO_SMALL'), {auto: true}).send, false);
+  // ...still small: Use anyway is offered, and it is re-opened once only.
+  for (let i = 0; i < S.PHOTO_CHECKS.autoRefusals; i++) assert.equal(scanner.photoGate(shotOf(0.5, 'TOO_SMALL'), {auto: true}).send, false);
   assert.equal(scanner.reopened.length, 1, 're-opened once only'); assert.equal(anywayButton.hidden, false); checks++;
   assert.match(scanner.statusText, /small picture.*Use anyway/); checks++;
   scanner.useAnyway();
   assert.equal(scanner.sent.length, 1); assert.equal(scanner.sent[0].options.captureQuality.final.reason, 'TOO_SMALL'); checks++;
   assert.equal(scanner.sent[0].options.captureQuality.used_anyway, true); assert.equal(anywayButton.hidden, true); checks++;
+  // ...and live never waits for ever: past the auto limit it is sent by itself, recorded as such.
+  scanner = make([], phone); scanner.sizeReopened = true;
+  let small;
+  for (let i = 0; i <= S.PHOTO_CHECKS.autoRefusals; i++) small = scanner.photoGate(shotOf(0.5, 'TOO_SMALL'), {auto: true});
+  assert.equal(small.send, true); assert.equal(small.record.used_anyway, true); assert.equal(small.record.refusals.TOO_SMALL, S.PHOTO_CHECKS.autoRefusals + 1); checks++;
+  // The shutter on a phone: never dropped and never re-opens the camera; hint plus a working Use anyway, like BLURRY.
+  scanner = make([shotOf(0.5, 'TOO_SMALL')], phone);
+  scanner.capture();
+  assert.equal(scanner.sent.length, 0); assert.deepEqual(scanner.reopened, []); assert.equal(anywayButton.hidden, false); checks++;
+  assert.match(scanner.statusText, /small picture.*Retake, or tap Use anyway/); checks++;
+  scanner.useAnyway();
+  assert.equal(scanner.sent.length, 1); assert.equal(scanner.sent[0].options.captureQuality.used_anyway, true); checks++;
+  // ...and the existing manual limit still sends on its own, exactly as for BLURRY.
+  scanner = make([shotOf(0.5, 'TOO_SMALL')], phone);
+  for (let i = 0; i < S.PHOTO_CHECKS.manualRefusals; i++) { scanner.capture(); assert.equal(scanner.sent.length, 0); }
+  scanner.capture();
+  assert.equal(scanner.sent.length, 1); assert.equal(scanner.taken, S.PHOTO_CHECKS.manualRefusals + 1); checks++;
+  const blurryPresses = make([shotOf(0, 'BLURRY')], phone);
+  for (let i = 0; i <= S.PHOTO_CHECKS.manualRefusals; i++) blurryPresses.capture();
+  assert.equal(blurryPresses.sent.length, 1, 'TOO_SMALL and BLURRY share the shutter limit'); checks++;
+  // Desktop webcam: the hint is shown and the photo is still sent, live and on the shutter.
+  for (const auto of [true, false]) {
+    scanner = make([shotOf(0.5, 'TOO_SMALL')], {cameraInfo: {device_class: 'DESKTOP'}});
+    scanner.capture({auto}); await settle();
+    assert.equal(scanner.sent.length, 1, 'desktop sends (auto=' + auto + ')'); assert.deepEqual(scanner.reopened, []); checks++;
+    assert.equal(scanner.sent[0].options.captureQuality.final.reason, 'TOO_SMALL'); assert.equal(scanner.statusText, 'Camera is giving a small picture. Hold steady'); checks++;
+  }
   // "Tap" is said only where this camera can focus on a tap.
   scanner = make([]); scanner.tapFocus = true;
   scanner.photoGate(shotOf(0, 'BLURRY'), {auto: true}); assert.match(scanner.statusText, /tap the card to focus/); checks++;

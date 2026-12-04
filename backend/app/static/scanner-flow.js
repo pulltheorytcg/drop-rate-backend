@@ -828,7 +828,10 @@ window.DropRateScanner = (() => {
   // gives today's JPEG unchanged unless the card was straightened. Only raw
   // cards are checked: slabs, sealed products and books keep today's photo.
   // `live` marks a camera frame (not an upload): only those can be too small.
-  const prepareCardShot = (source, rect, {mode = "RAW", upload = false, live = false} = {}) => {
+  // `cardSeen`: the live presence check saw a card in the guide. The small
+  // print is only refused on a card (corners found, or seen in the guide):
+  // Auto mode also takes books and other items with no number strip.
+  const prepareCardShot = (source, rect, {mode = "RAW", upload = false, live = false, cardSeen = false} = {}) => {
     const C = PHOTO_CHECKS;
     const canvasOf = (width, height) => {
       const canvas = document.createElement("canvas");
@@ -905,7 +908,8 @@ window.DropRateScanner = (() => {
       const small = live && Math.min(shot.size.width, shot.size.height) < C.minShortEdge;
       // An uploaded file is advice-only on other pages and is not always the
       // photo sent: its small print is measured but never refused, no size kept.
-      const unreadable = !upload && typeof metrics.number_detail === "number" && metrics.number_detail < C.numberDetailLimit;
+      const unreadable = !upload && (Boolean(found) || cardSeen)
+        && typeof metrics.number_detail === "number" && metrics.number_detail < C.numberDetailLimit;
       if (upload) shot.size = null;
       shot.quality = photoVerdict(quality.reason || (geometry.angled ? "TOO_ANGLED" : null)
         || (small ? "TOO_SMALL" : null) || (unreadable ? "NUMBER_UNREADABLE" : null), metrics);
@@ -1376,7 +1380,7 @@ window.DropRateScanner = (() => {
       this.stream?.getTracks().forEach(track => track.stop());
       this.stream = null;
       this.torchTrack = null; this.torchOn = false;
-      this.burst = null; this.tapFocus = false; clearTimeout(this.focusTimer);
+      this.burst = null; this.tapFocus = false; this.cardInGuide = false; clearTimeout(this.focusTimer);
       this.find('[data-action="torch"]').hidden = true;
       this.video.srcObject = null;
       this.autoArmed = false;
@@ -1594,6 +1598,7 @@ window.DropRateScanner = (() => {
       if (this.edit || this.view !== "camera" || !this.stream || !this.video.videoWidth) return;
       const analysis = this.frame();
       if (!analysis) return;
+      this.cardInGuide = Boolean(analysis.present);
       // Frames are being scored: let them finish, unless the card has gone.
       if (this.burst) { if (analysis.present) return; this.burst = null; }
       if (!analysis.present) {
@@ -1681,28 +1686,38 @@ window.DropRateScanner = (() => {
       const reason = shot.quality.reason, hint = photoHint(reason, this.tapFocus) || shot.quality.hint;
       check.refusals[reason] = (check.refusals[reason] || 0) + 1;
       check.attempts += 1;
-      // A small picture is the stream's fault, not the seller's: ask the
-      // camera once for its largest size. If it is still small the live
-      // scan never sends it by itself; "Use anyway" does.
+      // A small picture is the stream's fault, not the seller's.
       if (reason === "TOO_SMALL" && !upload) {
-        if (!this.sizeReopened) {
+        // A desktop webcam is what it is: say so, and send.
+        if ((this.cameraInfo?.device_class || deviceClass()) === "DESKTOP") {
+          const record = captureQualityRecord(shot, check.refusals, true);
+          this.resetPhotoCheck();
+          this.status(hint);
+          return {send: true, record};
+        }
+        // Live: ask the camera once for its largest size. Never on the
+        // shutter: re-opening the camera would drop the press and its
+        // "Use anyway"; the shutter is handled like any other refusal below.
+        if (auto && !this.sizeReopened) {
           this.sizeReopened = true;
           Promise.resolve(this.startCamera({bestSize: true})).catch(() => {});
           this.status(hint);
           return {send: false};
         }
-        if (auto) {
-          check.pending = {shot, retryItem: null, epoch: this.epoch, upload: false, auto: true};
-          this.find(".dr-scan-use-anyway").hidden = false;
-          this.status(hint + " · or tap Use anyway.");
-          return {send: false};
-        }
       }
+      // Never blocks: past the limit the photo is sent, recorded as such.
       const limit = auto ? PHOTO_CHECKS.autoRefusals : PHOTO_CHECKS.manualRefusals;
       if (check.attempts > limit) {
         const record = captureQualityRecord(shot, check.refusals, true);
         this.resetPhotoCheck();
         return {send: true, record};
+      }
+      // Still small after the re-open: the seller may send it sooner.
+      if (auto && reason === "TOO_SMALL" && !upload) {
+        check.pending = {shot, retryItem: null, epoch: this.epoch, upload: false, auto: true};
+        this.find(".dr-scan-use-anyway").hidden = false;
+        this.status(hint + " · or tap Use anyway.");
+        return {send: false};
       }
       if (auto) { this.status(hint); return {send: false}; }
       check.pending = {shot, retryItem, epoch: this.epoch, upload};
@@ -1733,13 +1748,13 @@ window.DropRateScanner = (() => {
       if (this.burst) { if (auto) return; this.burst = null; }
       // Live raw cards: the sharpest of a few frames, not the first still one.
       if (auto && this.mode === "RAW") { this.captureBurst(); return; }
-      try { this.sendShot(this.takeShot(), {auto}); } catch (error) { this.status(error.message); }
+      try { this.sendShot(this.takeShot({cardSeen: Boolean(this.cardInGuide)}), {auto}); } catch (error) { this.status(error.message); }
     }
 
     // Today's guide crop (≤ 1500 px), checked on the phone first and
     // straightened when the card's corners are certain.
-    takeShot() {
-      const shot = prepareCardShot(this.video, this.crop(), {mode: this.mode, live: true});
+    takeShot({cardSeen = false} = {}) {
+      const shot = prepareCardShot(this.video, this.crop(), {mode: this.mode, live: true, cardSeen});
       shot.device = this.cameraInfo || null;
       return shot;
     }
@@ -1763,7 +1778,8 @@ window.DropRateScanner = (() => {
           // Anything that ends this card's turn ends the burst: nothing is sent.
           if (this.burst !== token || revision !== this.cameraRevision || !this.active(epoch) || !this.stream
             || this.edit || this.mode !== "RAW" || this.view !== "camera" || this.awaitingRemoval || this.atCapacity()) return;
-          best = pickBestShot([best, this.takeShot()]);
+          // Auto-capture only fires once a card is present in the guide.
+          best = pickBestShot([best, this.takeShot({cardSeen: true})]);
           frames += 1;
         }
         best.burstFrames = frames;

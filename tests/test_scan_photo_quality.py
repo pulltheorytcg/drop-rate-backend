@@ -176,7 +176,7 @@ def test_scanner_sends_the_record_only_with_card_scans():
     assert "body.capture_quality = item.captureQuality" in shared
     assert '"/api/v1/grading-certificates/scan"' in shared
     assert "capture_quality" not in shared[shared.index("async recogniseSlab("):shared.index("async lookupSlab(")]
-    assert "prepareCardShot(this.video, this.crop(), {mode: this.mode, live: true})" in shared
+    assert "prepareCardShot(this.video, this.crop(), {mode: this.mode, live: true, cardSeen})" in shared
     assert 'data-action="anyway"' in shared and "Use anyway" in shared
     for page in ("owner-recognition.js", "recognition-scanner.js"):
         assert "capture_quality:" in (STATIC / page).read_text(encoding="utf-8")
