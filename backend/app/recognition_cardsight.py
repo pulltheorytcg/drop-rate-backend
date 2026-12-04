@@ -160,6 +160,17 @@ def reset_provenance_capability(value: bool | None = None) -> None:
 
 
 # ---------------------------------------------------------------- the image
+def cardsight_max_side() -> int:
+    """TCG_CARDSIGHT_IMAGE_MAX_SIDE (default 1024, today's size). Raise only once CardSight
+    confirms its API takes larger images; they may train on what we send."""
+    try:
+        from .settings import get_settings
+
+        return int(getattr(get_settings(), "cardsight_image_max_side", CROP_MAX_SIDE))
+    except Exception:  # noqa: BLE001 - settings unavailable (tests): today's size
+        return CROP_MAX_SIDE
+
+
 def crop_card_image(data: bytes) -> tuple[bytes, str]:
     """The card only: re-encoded JPEG, no metadata, centre card-shaped crop, <= 1024 px.
 
@@ -177,9 +188,10 @@ def crop_card_image(data: bytes) -> tuple[bytes, str]:
     box_w, box_h = min(width, box_w * CROP_MARGIN), min(height, box_h * CROP_MARGIN)
     left, top = (width - box_w) / 2, (height - box_h) / 2
     image = image.crop((round(left), round(top), round(left + box_w), round(top + box_h)))
-    image.thumbnail((CROP_MAX_SIDE, CROP_MAX_SIDE))
+    side = cardsight_max_side()
+    image.thumbnail((side, side))
     out = io.BytesIO()
-    image.save(out, format="JPEG", quality=88)  # no exif/icc passed: none written
+    image.save(out, format="JPEG", quality=88 if side <= CROP_MAX_SIDE else 92)  # no exif/icc passed: none written
     return out.getvalue(), "image/jpeg"
 
 
