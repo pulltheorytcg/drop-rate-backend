@@ -40,6 +40,7 @@ from . import catalogue_r2_live
 from . import catalogue_r2_market
 from .reference_feeds import ReferenceFeeds, ReferenceFeedError
 from .reference_fingerprint_index import index_after_reference_sync
+from .source_freshness import check_and_alert as check_source_freshness
 from .reference_library import SYNC_SOURCE_BY_SYSTEM
 from .reference_library import save_reference_set
 from .reference_applicability import DIGITAL_REFERENCE_SQL
@@ -572,11 +573,38 @@ async def record_coverage_safely(pool,actor):
         log.error('CATALOGUE_COVERAGE_RECEIPT_FAILED type=%s',type(exc).__name__)
 
 
+# Hour (UTC) of the last source-freshness check in this process.
+_freshness_checked_hour=None
+
+
+async def freshness_pass(pool,actor,now):
+    """R6 item 3: a founder alert when a source goes quiet. Once an hour; never raises."""
+    global _freshness_checked_hour
+    hour=hourly_slot(now)
+    if _freshness_checked_hour==hour:return None
+    try:
+        async with user_connection(pool,actor,str(uuid4())) as connection:
+            await require_platform_admin(connection)
+            report=await check_source_freshness(connection,now=now,sources=list(SOURCES),actor_user_id=actor)
+        _freshness_checked_hour=hour
+        if report['stale']:
+            log.warning('SOURCE_FRESHNESS %s',json.dumps(report,sort_keys=True))
+        return report
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.error('SOURCE_FRESHNESS_FAILED type=%s',type(exc).__name__)
+        return None
+
+
 async def daily_pass(pool,settings):
     actor=UUID(settings.catalogue_maintenance_actor_user_id)
     async with lock_session(pool) as lock:
         if not await lock.fetchval('select pg_try_advisory_lock($1)',847220092):return
         try:
+            # Before the capacity guard: a quiet source must be seen even while
+            # bulk refreshes are deferred. Its own transaction; never raises.
+            await freshness_pass(pool,actor,datetime.now(timezone.utc))
             async with user_connection(pool,actor,str(uuid4())) as connection:
                 await require_platform_admin(connection)
                 capacity = await check_database_capacity(connection)
