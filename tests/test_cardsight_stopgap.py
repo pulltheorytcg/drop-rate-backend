@@ -486,7 +486,7 @@ async def test_identify_for_scan_is_none_when_off_or_game_not_covered(monkeypatc
     class Spy:
         on_event = None
 
-        async def identify(self, *args):
+        async def identify(self, *args, **kwargs):
             calls.append(args)
             return cs.CardSightOutcome("OK")
 
