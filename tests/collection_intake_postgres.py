@@ -151,7 +151,11 @@ async def main():
                 assert all(r.status_code==201 for r in slabs),[r.text for r in slabs]
                 assert len({r.json()['inventory']['id'] for r in slabs})==1
                 assert all(r.json()['inventory']['sale_intent']=='PERSONAL_COLLECTION' for r in slabs)
-                assert (await client.post(slabpath,json=graded,headers=headers(ub,uuid4()))).status_code==409
+                other=await client.post(slabpath,json=graded,headers=headers(ub,uuid4()))
+                assert other.status_code==409 and other.json()['detail']=={'code':'SLAB_ALREADY_IN_STOCK','message':'This slab is already in Drop Rate stock under another account.'},other.text
+                mine=await client.post(slabpath,json={**graded,'certificate_number':'1234-5678'},headers=headers(ua,uuid4()))
+                assert mine.status_code==409 and mine.json()['detail']['code']=='SLAB_ALREADY_IN_STOCK',mine.text
+                assert mine.json()['detail']['message'].startswith('This slab is already in Drop Rate stock in this collection (INV-'),mine.text
                 founder=await client.post('/api/v1/inventory/intake',json={'catalogue_id':str(card)},headers=headers(uf,uuid4()))
                 assert founder.status_code==201,founder.text
                 assert founder.json()['inventory']['sale_intent']=='PERSONAL_COLLECTION'

@@ -142,6 +142,11 @@ _DON_CARD = re.compile(r"\bdon\s*!!\s*card\b|^\s*don\s*!!\s*$|ドン\s*[!！]{2}
 _JAPANESE_SCRIPT = re.compile(r"[぀-ヿ㐀-鿿ｦ-ﾟ]")
 
 
+# Answer fields added after the plan 23 contract fixture. Each is optional when
+# parsing (an older answer without it still parses) and none feeds card identity.
+LATER_OBSERVATION_FIELDS: list[str] = []
+
+
 class RecognitionObservation(BaseModel):
     object_type: Literal["CARD", "GRADED_CARD", "SEALED_PRODUCT", "BOOK", "NONE", "UNKNOWN"] = "CARD"
     book: BookObservation | None = None
@@ -192,6 +197,12 @@ class RecognitionObservation(BaseModel):
     image_quality: Literal["GOOD", "FAIR", "POOR"]
     counterfeit_concerns: list[str] = Field(max_length=20)
     notes: list[str] = Field(max_length=20)
+    # A graded slab's label, read for the certificate look-up (scan test 4 Dec):
+    # the certificate used to be readable only from free-text markers.
+    grader: Literal["PSA", "ACE", "CGC", "BGS", "BVG", "BCCG", "TAG", "Unknown"] = "Unknown"
+    certificate_number: str = Field(default="", max_length=40)
+    certificate_number_confidence: float = Field(default=0.0, ge=0, le=1)
+    grade: str = Field(default="", max_length=40)
 
     @model_validator(mode="after")
     def normalize(self) -> "RecognitionObservation":
@@ -207,8 +218,10 @@ class RecognitionObservation(BaseModel):
             "card_type_text",
             "art_treatment_text",
             "finish_text",
+            "grade",
         ):
             setattr(self, field_name, " ".join(getattr(self, field_name).strip().split()))
+        self.certificate_number = "".join(self.certificate_number.split())
         self.colors = [
             " ".join(str(value).strip().split())[:80]
             for value in self.colors
@@ -297,6 +310,7 @@ _CONFIDENCE_FIELDS = (
     "card_type_confidence",
     "art_treatment_confidence",
     "finish_confidence",
+    "certificate_number_confidence",
 )
 
 _STRING_LIMITS = {
@@ -311,6 +325,8 @@ _STRING_LIMITS = {
     "card_type_text": 120,
     "art_treatment_text": 160,
     "finish_text": 160,
+    "certificate_number": 40,
+    "grade": 40,
 }
 
 _LIST_LIMITS = {
@@ -409,6 +425,10 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
         "image_quality": {"type": "string", "enum": ["GOOD", "FAIR", "POOR"]},
         "counterfeit_concerns": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
         "notes": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+        "grader": {"type": "string", "enum": ["PSA", "ACE", "CGC", "BGS", "BVG", "BCCG", "TAG", "Unknown"]},
+        "certificate_number": {"type": "string", "maxLength": 40},
+        "certificate_number_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "grade": {"type": "string", "maxLength": 40},
     },
     "required": [
         "object_type",
@@ -457,8 +477,13 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
         "image_quality",
         "counterfeit_concerns",
         "notes",
+        "grader",
+        "certificate_number",
+        "certificate_number_confidence",
+        "grade",
     ],
 }
+LATER_OBSERVATION_FIELDS += ["grader", "certificate_number", "certificate_number_confidence", "grade"]
 _book_schema = BookObservation.model_json_schema()
 OBSERVATION_SCHEMA["$defs"] = {**_book_schema.pop("$defs"), "BookObservation": _book_schema}
 
@@ -518,6 +543,11 @@ For Yu-Gi-Oh!, transcribe the printed set code (e.g. LOB-EN001) as card_number,
 not the eight-digit gameplay passcode; preserve edition, region and rarity clues.
 For Riftbound preserve the complete printed set/card identifier and art markers.
 For Lorcana preserve collector number, set code, subtitle and language clues.
+For GRADED_CARD, also transcribe the grading label: grader is the grading company
+named on the label (or Unknown), certificate_number is the label's certificate or
+serial number digits exactly as printed, and grade is the grade as printed (for
+example "GEM MT 10" or "10"). Never infer a certificate from a barcode you cannot
+read. For every other object type use grader=Unknown, empty strings and 0.
 For Naruto preserve Kayou wave/tier/rarity codes and distinguish legacy Bandai
 from the upcoming game. For Dragon Ball distinguish Masters from Fusion World.
 For Pokemon, distinguish English vs Japanese, collector number, set clues, rarity

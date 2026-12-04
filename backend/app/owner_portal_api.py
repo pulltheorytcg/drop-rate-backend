@@ -51,6 +51,33 @@ BRAND_SQL = brand_sql("p")
 VISIBLE_STATUSES = ("DRAFT", "INSPECTION", "APPROVED", "RESERVED", "SOLD", "WITHDRAWN")
 OWNER_SCAN_SOURCE = "OWNER_SCAN"
 OWNER_GRADED_SCAN_SOURCE = "OWNER_GRADED_CERTIFICATE_SCAN"
+
+# Scan test 4 Dec: a slab already in stock was refused with a bare 409 and the
+# phone let the seller press Add again and again (twelve refusals). The answer is
+# now one clear, final message with a stable code the scanner treats as "not
+# saved, do not retry". Whose stock it is is named only when it is this owner's.
+SLAB_ALREADY_IN_STOCK = "SLAB_ALREADY_IN_STOCK"
+
+
+def slab_already_in_stock(existing: dict | None, owner_id: object) -> HTTPException:
+    if existing and str(existing.get("owner_id")) == str(owner_id):
+        code = existing.get("inventory_code")
+        message = "This slab is already in Drop Rate stock in this collection" + (f" ({code})." if code else ".")
+    else:
+        message = "This slab is already in Drop Rate stock under another account."
+    return HTTPException(status_code=409, detail={"code": SLAB_ALREADY_IN_STOCK, "message": message})
+
+
+EXISTING_CERTIFICATE_SQL = """
+select i.owner_id, i.inventory_code
+from tcg.inventory_items i
+where i.grading_company is not null and i.certificate_number is not null
+  and upper(btrim(i.grading_company)) = upper(btrim($1))
+  and regexp_replace(btrim(i.certificate_number), '[[:space:]-]+', '', 'g')
+      = regexp_replace(btrim($2), '[[:space:]-]+', '', 'g')
+order by (i.owner_id = $3) desc
+limit 1
+"""
 GAME_BY_SYSTEM = {system_code: game for game, system_code in SYSTEM_BY_GAME.items()}
 
 
@@ -1296,6 +1323,14 @@ async def owner_graded_certificate_intake(
                 _owner_scan_inventory_payload(existing, catalogue, replayed=True)
             )
 
+        # Rows this connection may see; a slab held by an account it cannot see
+        # is still refused by the unique index below, with the same answer.
+        already = await connection.fetchrow(
+            EXISTING_CERTIFICATE_SQL, payload.grading_company, payload.certificate_number, owner_id,
+        )
+        if already is not None:
+            raise slab_already_in_stock(dict(already), owner_id)
+
         catalogue = await connection.fetchrow(
             "select * from tcg.catalogue_products where id=$1",
             payload.selected_catalogue_id,
@@ -1377,6 +1412,8 @@ async def owner_graded_certificate_intake(
                 json.dumps(source_record),
             )
         except asyncpg.UniqueViolationError as exc:
+            if getattr(exc, "constraint_name", None) == "inventory_items_grader_certificate_unique":
+                raise slab_already_in_stock(None, owner_id) from exc
             raise HTTPException(
                 status_code=409,
                 detail="This grading certificate is already linked to an inventory item",

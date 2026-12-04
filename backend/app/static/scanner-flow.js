@@ -187,11 +187,25 @@ window.DropRateScanner = (() => {
   const scanLanguage = item => scanLanguages.includes(item.run?.ai_observation?.language) ? item.run.ai_observation.language : null;
   const graded = item => item.mode === "GRADED";
   const graders = ["PSA", "BGS", "CGC", "TAG", "ACE", "BVG", "BCCG"];
+  /* A slab's label as the reader saw it. The reader's own label fields come
+     first (grader, certificate_number, grade); the free text is the fallback.
+     Scan test 4 Dec: "Certification number 113437109" and "GEM MT 10" were
+     read but dropped, because the patterns only knew "certificate" and
+     "grading label: 10". */
+  const SLAB_GRADE_WORDS = /(?:gem\s*mi?n?t|gem\s*mt|mint|nm-mt|pristine|near\s*mint|excellent|grading\s+label\s*:)\s*(\d{1,2}(?:\.5)?)\b/i;
   const slabLabelHints = observation => {
-    const markers = (observation?.visible_markers || []).join(" | ");
-    const company = graders.find(grader => new RegExp(`\\b${grader}\\b`, "i").test(markers)) || "";
-    const certificate = markers.match(/certificate\s*(?:number)?\s*[:#]?\s*(\d{7,10})\b/i)?.[1] || "";
-    const grade = markers.match(/grading\s+label\s*:\s*(?:gem mint|mint|nm-mt|pristine|near mint|excellent)?\s*(\d{1,2}(?:\.5)?)\b/i)?.[1] || "";
+    const markers = observation?.visible_markers || [];
+    const text = [...markers, ...(observation?.ocr_lines || [])].join(" | ");
+    // A grader named by the free text only counts in a label/grade marker: "Portgas D. Ace" is not ACE.
+    const labelMarkers = markers.filter(marker => /label|grad|slab|cert/i.test(marker)).join(" | ");
+    const company = (graders.includes(observation?.grader) ? observation.grader : "")
+      || graders.find(grader => new RegExp(`\\b${grader}\\b`, "i").test(labelMarkers)) || "";
+    const read = String(observation?.certificate_number || "").replace(/[\s-]+/g, "");
+    const certificate = (/^[A-Za-z0-9]{4,14}$/.test(read) && Number(observation?.certificate_number_confidence || 0) >= 0.5 ? read : "")
+      || text.match(/certif\w*\s*(?:number|no\.?|#)?\s*[:#]?\s*(\d{4,14})\b/i)?.[1] || "";
+    const printed = String(observation?.grade || "");
+    const grade = printed.match(SLAB_GRADE_WORDS)?.[1] || printed.match(/^\D*?(\d{1,2}(?:\.5)?)\s*$/)?.[1]
+      || text.match(SLAB_GRADE_WORDS)?.[1] || "";
     return {company, certificate, grade};
   };
   const gradeOptions = company => {
@@ -1188,6 +1202,8 @@ window.DropRateScanner = (() => {
   // hide a save that did happen, so those keep the request locked.
   function refusedSave(error) {
     const status = Number(error?.status);
+    // A slab already in stock is a final answer, not a conflict that may hide a save.
+    if (status === 409 && error?.detail?.code === "SLAB_ALREADY_IN_STOCK") return true;
     return status >= 400 && status < 500 && ![408, 409, 425, 429].includes(status);
   }
 
@@ -1409,16 +1425,9 @@ window.DropRateScanner = (() => {
       try {
         // Slab labels: an official QR link, or the printed barcode of the
         // certificate number (PSA: Code 128 / Code 39). Free, on the phone.
-        if (!this.qrDetector && "BarcodeDetector" in globalThis) {
-          const supported = await BarcodeDetector.getSupportedFormats();
-          const formats = SLAB_CODE_FORMATS.filter(format => supported.includes(format));
-          if (formats.length) this.qrDetector = new BarcodeDetector({formats});
-        } else if (!this.qrDetector) {
-          // iPhone Safari: the self-hosted pure-JS reader, loaded only now (slab-barcode-fallback.js).
-          this.qrDetector = (await globalThis.DropRateSlabBarcode?.fallbackDetector?.()) || null;
-        }
-        if (this.qrDetector) {
-          const picked = pickSlabCode(await this.qrDetector.detect(this.video));
+        const detector = await this.slabCodeDetector();
+        if (detector) {
+          const picked = pickSlabCode(await detector.detect(this.video));
           raw = picked?.raw; codeFormat = picked?.format || null;
         }
       } catch (_) { /* Label capture remains available when codes are unsupported. */ }
@@ -1438,6 +1447,78 @@ window.DropRateScanner = (() => {
       } catch (_) {
         if (this.active() && revision === this.cameraRevision) { this.captureBusy = false; this.capture(); }
       } finally { this.captureBusy = false; if (this.active()) this.render(); }
+    }
+
+    /* The label-code reader: the browser's own, or on iPhone Safari the
+       self-hosted pure-JS reader, loaded only when a slab needs it. */
+    async slabCodeDetector() {
+      if (this.qrDetector) return this.qrDetector;
+      if ("BarcodeDetector" in globalThis) {
+        const supported = await BarcodeDetector.getSupportedFormats();
+        const formats = SLAB_CODE_FORMATS.filter(format => supported.includes(format));
+        if (formats.length) this.qrDetector = new BarcodeDetector({formats});
+      } else {
+        this.qrDetector = (await globalThis.DropRateSlabBarcode?.fallbackDetector?.()) || null;
+      }
+      return this.qrDetector;
+    }
+
+    /* Read the label's QR or barcode once from the captured photo itself. */
+    async readSlabCodeFromPhoto(photo) {
+      if (!photo) return null;
+      const detector = await this.slabCodeDetector();
+      if (!detector) return null;
+      const image = new Image(); image.src = photo; await image.decode();
+      return pickSlabCode(await detector.detect(image));
+    }
+
+    /* Scan test 4 Dec: a slab scanned in Auto was recognised but its
+       certificate was never looked up. Now the certificate comes from the
+       reader's label fields or, failing that, the label's QR or barcode read
+       once from the same photo, and the official look-up runs by itself. PSA is
+       checked automatically; other graders (ACE included) stay a manual check
+       with the official page for that number. Nothing is chosen or saved. */
+    async autoSlabCertificate(item, photo, epoch) {
+      const current = () => this.active(epoch) && this.items.includes(item) && graded(item) && !item.requests;
+      item.slabLookup = "reading";
+      try {
+        if (!item.certificate_number) {
+          const code = await this.readSlabCodeFromPhoto(photo).catch(() => null);
+          if (!current()) return;
+          if (code?.raw) {
+            const parsed = await this.request("/api/v1/grading-certificates/qr/resolve", {method: "POST",
+              body: JSON.stringify({qr_value: code.raw, grader_hint: /^https?:\/\//i.test(code.raw) ? null : (item.grading_company || "PSA"),
+                code_format: code.format || null})});
+            if (!current()) return;
+            if (parsed?.certificate_number) {
+              item.certificate_number = parsed.certificate_number;
+              if (graders.includes(parsed.provider)) item.grading_company = parsed.provider;
+            }
+          }
+        }
+        if (!item.grading_company || !item.certificate_number) { item.slabLookup = "none"; return; }
+        item.slabLookup = "checking"; this.render();
+        const data = await this.request("/api/v1/grading-certificates/lookup", {method: "POST",
+          body: JSON.stringify({grader: item.grading_company, certificate_number: item.certificate_number})});
+        if (!current()) return;
+        if (!data?.provider || !data?.certificate_number) { item.slabLookup = "failed"; return; }
+        const label = item.label || {}, readGrade = item.grade;
+        this.applySlabEvidence(item, {...data, conflicts: [],
+          normalized_provider: data.provider, normalized_certificate: data.certificate_number,
+          observation: {card_name: label.card_name, card_number: label.card_number, set_name: label.set_name,
+            language: label.language, grade: readGrade}});
+        item.slabRecord = {verified: data.verified === true, provider: data.provider, certificate: data.certificate_number,
+          subject: data.subject || "", grade: data.display_grade || data.grade || "", url: data.verification_url || ""};
+        item.slabLookup = "done";
+        item.error = item.slabRecord.verified
+          ? `${data.provider} certificate ${data.certificate_number} verified: ${item.slabRecord.subject || "graded card"}`
+            + (item.slabRecord.grade ? ` · grade ${item.slabRecord.grade}` : "") + ". Check the printing before adding."
+          : `${data.provider} certificate ${data.certificate_number} read from the label. Check it on the official ${data.provider} page before adding.`;
+      } catch (_) {
+        if (current()) item.slabLookup = "failed";
+      } finally {
+        if (this.active(epoch)) this.render();
+      }
     }
 
     manualSlab(parsed = {}) {
@@ -2273,8 +2354,10 @@ window.DropRateScanner = (() => {
         // Video review 4 Dec: the AI service refusing (rate limit or quota) was
         // shown as "No match found". Say it is busy; the photo is kept.
         if (serviceBusy(item.run)) { item.guess = "Scanning busy · photo kept"; item.error = busyMessage(item.run); }
-        if (item.mode === "GRADED" && detectedObject === "GRADED_CARD") item.error =
-          "Graded slab detected. Confirm the label, certificate and exact printing before adding. An ungraded card price is not a slab valuation.";
+        if (item.mode === "GRADED" && detectedObject === "GRADED_CARD") {
+          item.error = "Graded slab detected. Confirm the label, certificate and exact printing before adding. An ungraded card price is not a slab valuation.";
+          this.autoSlabCertificate(item, photo, epoch);
+        }
         this.status(item.selected ? "Match found · tap its thumbnail to check details" : "Check the match · tap its thumbnail");
       } catch (error) {
         if (!this.active(epoch) || !this.items.includes(item)) return;
