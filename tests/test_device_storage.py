@@ -190,7 +190,12 @@ def test_the_migration_is_additive_append_only_audited_and_later_than_everything
     assert "tcg.audit_events" in sql and "user_id = tcg.current_user_id()" in sql
     assert not re.search(r"\b(drop|truncate|delete from|alter table (?!tcg\.device_storage_consents))", sql.split("begin;", 1)[1].replace(
         "revoke update, delete, truncate", ""), re.I)
-    assert MIGRATION.name == max(path.name for path in MIGRATION.parent.glob("*.sql"))
+    # Later than every migration that existed when it was written (the last
+    # one then was 20261204090000), and its version is unique. Not "the newest
+    # file": a later migration landing on main must not break this test.
+    versions = [path.name.split("_", 1)[0] for path in MIGRATION.parent.glob("*.sql")]
+    assert versions.count(MIGRATION.name.split("_", 1)[0]) == 1
+    assert MIGRATION.name > "20261204090000_retire_unread_automation_outbox_writers.sql"
     grants = json.loads((ROOT / "tests/fixtures/tcg_api_production_grants.json").read_text())
     assert grants["tcg.device_storage_consents"] == "s i"
 
