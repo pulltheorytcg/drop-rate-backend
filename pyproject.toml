@@ -13,6 +13,7 @@ dependencies = [
   "PyJWT[crypto]==2.10.1",
   "pydantic==2.11.4",
   "httpx==0.28.1",
+  "anthropic==2.17.0",
   "boto3==1.40.64",
   "ijson==3.6.0",
 ]

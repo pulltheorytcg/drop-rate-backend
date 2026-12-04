@@ -26,7 +26,16 @@ from .db import user_connection
 from .inventory_intake import _find_exact_catalogue
 from .inventory_reference_values import add_shared_reference_values
 from .recognition_images import RecognitionImageError, decode_image_data_url
-from .recognition_vision import OpenAIRecognitionVisionClient, RecognitionVisionError
+from .recognition_vision import (
+    OpenAIRecognitionVisionClient,
+    RecognitionVisionError,
+    anthropic_reader,
+    vision_configured,
+    vision_model,
+    vision_provider,
+    vision_provider_label,
+    with_fallback,
+)
 from .schemas import ManualInventoryCreate
 from .settings import get_settings
 from .book_research import research_book, prepare_research_result, public_result, reviewed_candidates, catalogue_candidates
@@ -46,6 +55,21 @@ class BookVisionClient(OpenAIRecognitionVisionClient):
 
     def parse_observation(self, parsed):
         return BookObservation.model_validate(parsed)
+
+
+def book_vision_client(settings, **extra):
+    """The book reader for the configured provider (OpenAI unless set to Claude).
+
+    Book research (the web search for the publisher cover) stays on OpenAI.
+    """
+    from .recognition_vision_anthropic import AnthropicBookVisionClient
+
+    if vision_provider(settings) == "anthropic":
+        primary = anthropic_reader(settings, AnthropicBookVisionClient, **extra)
+    else:
+        primary = BookVisionClient(api_key=settings.openai_api_key, model=settings.recognition_model, **extra)
+    return with_fallback(primary, settings, openai_factory=BookVisionClient,
+                         anthropic_class=AnthropicBookVisionClient, **extra)
 
 
 def valid_book_barcode(value: str) -> bool:
@@ -159,8 +183,7 @@ async def finish_automatic_book_scan(request, user, owner_id, run_id, observatio
         if book_observation is None:
             # Compatibility recovery for the exact NONE/UNKNOWN failures seen
             # on the phone. Fresh BOOK results already contain all evidence.
-            response = await BookVisionClient(api_key=settings.openai_api_key, model=settings.recognition_model,
-                                            timeout_seconds=20).observe_with_telemetry(photo)
+            response = await book_vision_client(settings, timeout_seconds=20).observe_with_telemetry(photo)
             book_observation = response.observation
             telemetry = {**telemetry, "book_fallback": response.telemetry.to_dict()}
         result = immediate_book_result(book_observation, run_id)
@@ -189,7 +212,8 @@ async def recognize_book(payload: BookScanRequest, request: Request,
                          user: Annotated[AuthenticatedUser, Depends(require_user)],
                          access: Annotated[dict, Depends(require_owner_portal_request)]):
     settings = get_settings()
-    if not settings.openai_api_key:
+    # Book research (publisher cover search) stays on OpenAI, so both keys are needed.
+    if not settings.openai_api_key or not vision_configured(settings):
         raise HTTPException(409, "Book scanning is not configured. You can enter the details manually.")
     try:
         images, digest = scan_digest(payload, settings)
@@ -197,7 +221,7 @@ async def recognize_book(payload: BookScanRequest, request: Request,
         raise HTTPException(422, str(exc)) from exc
     # Five-minute receipt slots permit provider-failure retries, not unbounded
     # force_refresh calls. An owner-wide lock makes limits safe across replicas.
-    key = f"book-scan:v4:{settings.recognition_model}:{digest}:{int(payload.defer_research)}:{int(time.time())//300}"
+    key = f"book-scan:v4:{vision_model(settings)}:{digest}:{int(payload.defer_research)}:{int(time.time())//300}"
     owner_id = access["owner_id"]
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as db:
         await db.execute("select pg_advisory_xact_lock(hashtextextended($1,0))", f"book-scan:{owner_id}")
@@ -215,10 +239,11 @@ async def recognize_book(payload: BookScanRequest, request: Request,
             raise HTTPException(429, "Book scanning limit reached. Try later or enter your book manually.")
         run_id = await db.fetchval("""insert into tcg.recognition_runs
             (owner_id,idempotency_key,source_image_sha256,source_mime_type,source_size_bytes,status,ai_provider,ai_model,created_by_user_id)
-            values($1,$2,$3,$4,$5,'OBSERVING','OpenAI',$6,$7) returning id""",
-            owner_id,key,digest,images[0].mime_type,sum(i.size_bytes for i in images),settings.recognition_model,user.user_id)
+            values($1,$2,$3,$4,$5,'OBSERVING',$8,$6,$7) returning id""",
+            owner_id,key,digest,images[0].mime_type,sum(i.size_bytes for i in images),vision_model(settings),user.user_id,
+            vision_provider_label(settings))
     try:
-        response = await BookVisionClient(api_key=settings.openai_api_key, model=settings.recognition_model).observe_with_telemetry(payload.images)
+        response = await book_vision_client(settings).observe_with_telemetry(payload.images)
         result = immediate_book_result(response.observation, run_id)
         if result["status"] == "NEEDS_REVIEW" and result["research"]["status"] == "PENDING":
             tentative = {key: field.value for key, field in response.observation.fields

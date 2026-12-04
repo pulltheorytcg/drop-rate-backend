@@ -105,6 +105,10 @@ from .recognition_vision import (
     RecognitionVisionError,
     observe_with_first_pass,
     vision_clients_from_settings,
+    vision_configured,
+    vision_model,
+    vision_provider,
+    vision_provider_label,
 )
 from .settings import get_settings
 from .recognition_scan_photos import schedule_keep as schedule_scan_photo_keep
@@ -219,7 +223,14 @@ def _vision_settings_tag(settings: Any) -> str:
 
     Empty with today's settings, so existing keys (and replays) are unchanged;
     a reading made with other settings is never replayed as if it were today's.
+    A Claude reading has its own suffix, so it never replays an OpenAI one.
     """
+    if vision_provider(settings) == "anthropic":
+        return (
+            f":anthropic-{getattr(settings, 'recognition_anthropic_max_tokens', 'x')}"
+            f"-{getattr(settings, 'recognition_anthropic_effort', None) or 'x'}"
+            f"-{getattr(settings, 'recognition_anthropic_thinking', 'default')}"
+        )
     detail = getattr(settings, "recognition_image_detail", DEFAULT_IMAGE_DETAIL)
     tokens = getattr(settings, "recognition_max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS)
     effort = getattr(settings, "recognition_reasoning_effort", None)
@@ -659,10 +670,10 @@ async def recognition_status(
 ) -> dict:
     settings = get_settings()
     return {
-        "configured": bool(settings.openai_api_key),
+        "configured": vision_configured(settings),
         "engine_version": ENGINE_VERSION,
-        "vision_provider": "OpenAI",
-        "vision_model": settings.recognition_model,
+        "vision_provider": vision_provider_label(settings),
+        "vision_model": vision_model(settings),
         "supported_games": list(SYSTEM_BY_GAME),
         "manual_entry_games": list(MANUAL_ENTRY_GAMES),
         "coverage_is_not_accuracy": True,
@@ -1613,7 +1624,7 @@ async def _recognize_card(
             timings_ms[name] = round((time.perf_counter() - started) * 1000, 2)
 
     settings = get_settings()
-    if not settings.openai_api_key:
+    if not vision_configured(settings):
         raise HTTPException(
             status_code=409,
             detail="Recognition vision is not configured yet",
@@ -1671,7 +1682,7 @@ async def _recognize_card(
             inventory_context = dict(row)
 
         idempotency_key = (
-            f"recognition:{ENGINE_VERSION}:{settings.recognition_model}:"
+            f"recognition:{ENGINE_VERSION}:{vision_model(settings)}:"
             f"{payload.inventory_id or 'unassigned'}:{image.sha256}"
             f"{_vision_settings_tag(settings)}"
         )
@@ -1705,7 +1716,7 @@ async def _recognize_card(
             await register_runtime_model(
                 connection,
                 engine_version=ENGINE_VERSION,
-                vision_model=settings.recognition_model,
+                vision_model=vision_model(settings),
                 actor_user_id=user.user_id,
             )
         run = await connection.fetchrow(
@@ -1717,7 +1728,7 @@ async def _recognize_card(
                 created_by_user_id
             ) values(
                 $1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,
-                'OBSERVING','OpenAI',$10,$11
+                'OBSERVING',$12,$10,$11
             )
             returning id
             """,
@@ -1730,8 +1741,9 @@ async def _recognize_card(
             image.width,
             image.height,
             json.dumps(encode_fingerprints(image.hashes)),
-            settings.recognition_model,
+            vision_model(settings),
             user.user_id,
+            vision_provider_label(settings),
         )
         run_id = run["id"]
         if kept is not None:
