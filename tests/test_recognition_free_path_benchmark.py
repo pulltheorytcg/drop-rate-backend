@@ -161,3 +161,64 @@ def test_the_route_is_founder_only_read_only_and_registered_last():
     assert "app.include_router(recognition_free_path_benchmark_router)" in main  # registered; order does not matter
     sql = bench.photos_sql(True)
     assert sql.count("lab.label_provenance is null") == 2 and "k.deleted_at is null" in sql
+
+
+# --- Alignment search (4 Dec 2026) ---
+
+def smooth_card(seed):
+    """A card-like picture: large shapes, so a 16 x 16 difference hash has structure to keep."""
+    rng = np.random.default_rng(seed)
+    card = Image.new("RGB", (630, 880), (240, 235, 225))
+    draw = ImageDraw.Draw(card)
+    for _ in range(14):
+        x, y = rng.integers(0, 560), rng.integers(0, 800)
+        draw.rectangle([x, y, x + rng.integers(60, 260), y + rng.integers(60, 300)],
+                       fill=tuple(int(v) for v in rng.integers(0, 255, 3)))
+    draw.rectangle([0, 0, 629, 879], outline=(15, 15, 15), width=22)
+    return card
+
+
+def misaligned_photo(card, *, shift=0.03, rotation=2.5):
+    frame = Image.new("RGB", (card.width, card.height), (200, 190, 170))
+    frame.paste(card.rotate(rotation, resample=Image.Resampling.BILINEAR, fillcolor=(200, 190, 170)),
+                (round(shift * card.width), round(shift * card.height)))
+    buffer = io.BytesIO()
+    frame.save(buffer, format="JPEG", quality=88)
+    return buffer.getvalue()
+
+
+def test_the_alignment_grid_starts_unchanged_and_covers_shift_and_tilt():
+    grid = crop.alignment_grid()
+    assert grid[0] == (0.0, 0.0, 0.0) and len(grid) == 125
+    assert {a[2] for a in grid} == set(crop.ALIGN_ROTATIONS)
+
+
+def test_alignment_search_lines_a_misaligned_photo_up_with_its_card():
+    target, other = smooth_card(11), smooth_card(12)
+    index = index_of([("ONE_PIECE_CARD_GAME", "OP01-016", _fingerprints(target)),
+                      ("ONE_PIECE_CARD_GAME", "OP01-017", _fingerprints(other))])
+    row = {"run_id": uuid4(), "ai_game": "One Piece", "ai_number": "OP01-016", "ai_number_confidence": 0.95}
+    result = bench.measure_alignment(index, misaligned_photo(target), row)
+    assert result["known_from"] == "AI_CONFIDENT" and result["card_in_index"]
+    assert result["true_best"] < result["true_plain"]                  # alignment recovers bits
+    assert result["true_best"] < result["nearest_other_at_best"]        # and the card beats the other one
+    assert result["best_alignment"] is not None and result["elapsed_ms"] > 0
+    assert result["free_pick"]["correct"] is True
+    summary = bench.summarise_alignment([result])
+    assert summary["card_in_index"] == 1 and summary["true_beats_other_aligned"] == 1
+
+
+def test_known_card_prefers_the_seller_answer_and_needs_confidence_otherwise():
+    seller = {"label_system": "ONE_PIECE_CARD_GAME", "label_number": "OP01-017", "ai_game": "One Piece",
+              "ai_number": "OP01-016", "ai_number_confidence": 0.99}
+    assert bench.known_group(seller) == (bench.group_of("ONE_PIECE_CARD_GAME", "OP01-017"), "SELLER_ANSWER")
+    unsure = {"ai_game": "One Piece", "ai_number": "OP01-016", "ai_number_confidence": 0.5}
+    assert bench.known_group(unsure) == (None, None)
+
+
+def test_group_distance_is_zero_for_the_card_itself_and_none_when_absent():
+    card = smooth_card(11)
+    index = index_of([("ONE_PIECE_CARD_GAME", "OP01-016", _fingerprints(card))])
+    group = bench.group_of("ONE_PIECE_CARD_GAME", "OP01-016")
+    assert bench.group_distance(index, _fingerprints(card), group) == 0
+    assert bench.group_distance(index, _fingerprints(card), bench.group_of("POKEMON_TCG", "1")) is None
