@@ -7,6 +7,7 @@ import logging
 import time
 
 import asyncpg
+from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -317,7 +318,27 @@ def _candidate_review_payload(candidate: dict[str, Any]) -> dict[str, Any]:
             "CARDMARKET_BULK_SINGLES", "CARDMARKET_CATALOGUE",
         } else "AVAILABLE"
     )
+    candidate["value_note"] = _value_note(candidate)
     return candidate
+
+
+def _value_note(candidate: dict[str, Any]) -> str | None:
+    """One plain sentence when a suggestion has no value to show.
+
+    Never a price: only why there is none. A different printing, language or
+    an out-of-date guide is never shown in its place.
+    """
+    if candidate.get("market_value_minor") is not None or candidate.get("shared_price"):
+        return None
+    stale = candidate.get("last_price_at")
+    if isinstance(stale, datetime):
+        return ("No current price: the last Cardmarket guide for this printing is from "
+                f"{stale.day} {stale:%b %Y}, more than 7 days ago.")
+    if candidate.get("source_kind") == "PROVIDER" and not candidate.get("reference_selection"):
+        return ("No price yet: this card is from our card library and is not linked to a "
+                "price for this exact printing yet.")
+    return ("No price yet for this exact printing. A different printing or language is "
+            "never used instead.")
 
 
 def _needs_choice(candidates: list[dict[str, Any]]) -> dict[str, Any]:
@@ -444,7 +465,8 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
             price.pricing_source_count,
             price.pricing_observation_count,
             price.pricing_newest_observation_at,
-            price.pricing_algorithm_version
+            price.pricing_algorithm_version,
+            last_price.pricing_updated_at as last_price_at
         from tcg.recognition_candidates rc
         left join lateral (
             select m.catalogue_id
@@ -526,6 +548,23 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
          and ref_catalogue.quotes->0->'reference_identity'=jsonb_build_object(
              'name',reference.name,'set_id',reference.set_id,
              'card_number',reference.card_number,'set_name',reference.set_name)
+        -- Owner test 4 Dec: a scan with no current guide says plainly why.
+        -- Only the newest guide for the same exact printing that is older
+        -- than the 7-day window counts; it is never shown as a value.
+        left join lateral (
+            select max(t.pricing_updated_at) as pricing_updated_at from (
+                select m.pricing_updated_at from tcg.reference_market_prices m
+                where (m.provider,m.system_code,m.language,m.provider_id)=
+                      (reference.provider,reference.system_code,reference.language,reference.provider_id)
+                  and m.market_value_minor>0
+                union all
+                select b.pricing_updated_at from tcg.reference_catalogue_prices b
+                where (b.provider,b.system_code,b.language,b.provider_id)=
+                      (reference.provider,reference.system_code,reference.language,reference.provider_id)
+                  and b.market_value_minor>0
+            ) t
+            having max(t.pricing_updated_at)<now()-interval '7 days'
+        ) last_price on true
         left join lateral (
             select
                 v.market_value_minor,
