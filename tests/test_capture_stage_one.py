@@ -31,7 +31,7 @@ def base_env(monkeypatch):
 def test_the_scanner_is_told_the_calibrated_capture_settings(monkeypatch):
     base_env(monkeypatch)
     capture = recognition_speed.client_scan_settings(Settings.from_env())["capture"]
-    assert capture == {"blur_limit": 0.32, "number_detail_limit": 0.4, "output_long_edge": 2048, "jpeg_quality": 0.92,
+    assert capture == {"blur_limit": 0.32, "number_detail_limit": 0.4, "output_long_edge": 2800, "jpeg_quality": 0.92,
                        "still_long_edge": 2560, "use_anyway_after": 2, "sharp_number_detail": 0.6}
 
 
