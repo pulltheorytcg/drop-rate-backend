@@ -1,0 +1,104 @@
+"""The printing offered first follows what the reader described (scan test 4 Dec 2026).
+
+Fixtures are tonight's four cards: candidate names and the reader's own words
+(runs b888d3e5, 63d2cfb9, c86d34a3, 3990a3e6). No photos.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import plan23_resolver_scenarios as scenario
+from app import recognition_printing_order as order
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def catalogue(name, number, variant="Foil"):
+    return {"source_kind": "CATALOGUE", "hard_rejected": False, "provider_id": None,
+            "candidate_snapshot": {"name": name, "card_number": number, "variant": variant}}
+
+
+def library(name, number, provider_id):
+    return {"source_kind": "PROVIDER", "hard_rejected": False, "provider_id": provider_id,
+            "candidate_snapshot": {"name": name, "base_card_id": number}}
+
+
+def read(art, markers, **overrides):
+    return scenario.observation(**{"art_treatment_text": art, "visible_markers": markers, "finish_text": "", **overrides})
+
+
+ACE = [catalogue("Portgas.D.Ace - OP07-119 (Reprint)", "OP07-119"),
+       catalogue("Portgas.D.Ace (119) (Parallel)", "OP07-119"),
+       library("Portgas.D.Ace", "OP07-119", "OP07-119"),
+       library("Portgas.D.Ace", "OP07-119", "OP07-119_p1"),
+       library("Sabo", "OP07-118", "OP07-118")]
+ACE_READ = read("Full-card artwork with decorative gold-colored border and gold-colored name lettering.",
+                ["特 / SPECIAL attribute icon", "Circled 2 at bottom right", "Black circular sticker marked 33 over the artwork"],
+                name_guess="Portgas.D.Ace", card_number="OP07-119")
+SHANKS = [catalogue("Shanks (OP01-120) (Reprint)", "OP01-120"), library("Shanks", "OP01-120", "OP01-120"),
+          library("Shanks", "OP01-120", "OP01-120_p1")]
+SHANKS_READ = read("Full-card artwork with a gold-colored decorative border.",
+                   ['Large black handwritten inscription appearing to read "Minato." across the center'],
+                   name_guess="Shanks", card_number="OP01-120")
+LIM = [catalogue("Lim (022) (Parallel)", "OP09-022"), library("Lim", "OP09-022", "OP09-022")]
+LIM_READ = read("Full-card character portrait with map-like background",
+                ["4 LIFE", "Large black signature-like marking across the portrait"], name_guess="Lim", card_number="OP09-022")
+VIVI = [catalogue("Nefeltari Vivi - 001 (Alternate Art)", "EB03-001"), library("Nefeltari Vivi", "EB03-001", "EB03-001")]
+VIVI_READ = read("Full-card character artwork with decorative background",
+                 ['Black handwritten marking reading approximately "Minato." across the artwork'],
+                 name_guess="Nefeltari Vivi", card_number="EB03-001")
+
+
+def names(rows):
+    return [(r["candidate_snapshot"]["name"], r.get("provider_id")) for r in rows]
+
+
+def test_described_special_art_puts_the_parallel_first_and_the_other_sets_reprint_after_it():
+    ordered, flags = order.order_by_description(ACE_READ, ACE)
+    assert [order.printing_kind(r) for r in ordered[:4]] == ["PARALLEL", "PARALLEL", "REPRINT", "BASE"]
+    assert ordered[4]["candidate_snapshot"]["name"] == "Sabo"                       # other cards keep their place
+    assert flags == ["PRINTING_FROM_DESCRIPTION"]
+
+
+def test_tonights_signed_cards_keep_a_special_printing_first_and_are_flagged_signed():
+    # Shanks: the library parallel goes ahead of the other set's catalogue reprint.
+    ordered, flags = order.order_by_description(SHANKS_READ, SHANKS)
+    assert ordered[0]["provider_id"] == "OP01-120_p1" and flags == ["SIGNED_MARKER", "PRINTING_FROM_DESCRIPTION"]
+    # Lim and Vivi: the special catalogue row is already first, so only the signature is flagged.
+    for reading, rows in ((LIM_READ, LIM), (VIVI_READ, VIVI)):
+        ordered, flags = order.order_by_description(reading, rows)
+        assert ordered is rows and flags == ["SIGNED_MARKER"]
+
+
+def test_a_plain_frame_puts_the_base_printing_first():
+    plain = read("Standard frame; artwork inside the art box", ["Circled 2 at bottom right"],
+                 name_guess="Portgas.D.Ace", card_number="OP07-119")
+    ordered, flags = order.order_by_description(plain, ACE)
+    assert order.printing_kind(ordered[0]) == "BASE" and ordered[0]["provider_id"] == "OP07-119"
+    assert flags == ["PRINTING_FROM_DESCRIPTION"]
+
+
+def test_nothing_changes_when_the_first_suggestion_has_a_single_kind_of_printing():
+    rows = [library("Sabo", "OP07-118", "OP07-118"), library("Sanji", "OP07-064", "OP07-064")]
+    ordered, flags = order.order_by_description(ACE_READ, rows)
+    assert ordered is rows and flags == []
+
+
+def test_a_description_that_agrees_with_the_first_suggestion_changes_nothing():
+    plain = read("Standard frame", [], name_guess="Portgas.D.Ace", card_number="OP07-119")
+    rows = [ACE[2], ACE[0], ACE[1]]                                                  # base already first
+    ordered, flags = order.order_by_description(plain, rows)
+    assert ordered is rows and flags == []
+
+
+def test_rejected_candidates_and_other_numbers_never_move():
+    rows = [dict(ACE[0], hard_rejected=True), *ACE[1:]]
+    ordered, _ = order.order_by_description(ACE_READ, rows)
+    assert ordered[0]["hard_rejected"] is True
+
+
+def test_the_path_is_never_auto_accepted():
+    source = (ROOT / "backend" / "app" / "recognition_auto_accept.py").read_text(encoding="utf-8")
+    assert '"PRINTING_FROM_DESCRIPTION" in flags' in source
+    recognition = (ROOT / "backend" / "app" / "recognition.py").read_text(encoding="utf-8")
+    assert "combined, printing_flags = order_by_description(observation, combined)" in recognition

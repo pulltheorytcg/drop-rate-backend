@@ -23,6 +23,7 @@ from .cardtrader_recognition import discover_one_piece_cardtrader_sealed_candida
 from .auth import AuthenticatedUser, require_user
 from .reference_library import reference_candidates
 from .reference_applicability import is_digital_pocket
+from .recognition_printing_order import order_by_description
 from .db import user_connection
 from .ownership import current_owner as _owner
 from .recognition_engine import (
@@ -2212,6 +2213,11 @@ async def _recognize_card(
                                "that name's printings one character away are offered first."]
     top = resolved.get("top")
     runner = resolved.get("runner_up")
+    # The first suggestion's printings in the order the reader's description supports (never auto-accepted).
+    combined, printing_flags = order_by_description(observation, combined)
+    if printing_flags:
+        resolved["risk_flags"] = [*(resolved.get("risk_flags") or []),
+                                  *[flag for flag in printing_flags if flag not in (resolved.get("risk_flags") or [])]]
 
     cardsight_suggestion = cardsight_marker = None
     if cardsight_task is not None:

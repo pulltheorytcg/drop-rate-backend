@@ -164,6 +164,9 @@ def assess(*, run: dict[str, Any], candidates: list[dict[str, Any]], thresholds:
     if "NUMBER_NAME_CONFLICT" in flags:
         # The read name and the read number disagree: a person chooses (4 Dec scan test).
         blockers.append("NUMBER_NAME_CONFLICT")
+    if "PRINTING_FROM_DESCRIPTION" in flags:
+        # The printing was chosen from the reader's description of the art (4 Dec): a person confirms.
+        blockers.append("PRINTING_FROM_DESCRIPTION")
 
     # The number read from the card is this printing's number, read clearly.
     # (On the labelled scans a read at >= 0.80 was right 67 times out of 67.)
