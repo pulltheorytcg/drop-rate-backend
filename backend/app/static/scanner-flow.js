@@ -12,7 +12,8 @@ window.DropRateScanner = (() => {
      whole-catalogue search for every character. Mirror of the server's
      catalogue_browser.search_hint: an incomplete query is answered here with
      a hint and no request at all. */
-  const SEARCH_DEBOUNCE_MS = 400, SEARCH_TIMEOUT_MS = 8000;
+  const SEARCH_DEBOUNCE_MS = 400, SEARCH_TIMEOUT_MS = 8000, SEARCH_STILL_MS = 1500;
+  const SEARCH_STILL = "Still searching… a name with many cards takes a few seconds. Typing the card number is faster.";
   const SEARCH_FULL_NUMBER = "Type the full card number, for example EB01-003.";
   const SEARCH_MORE_LETTERS = "Type at least 3 letters, or the full card number.";
   const SEARCH_SLOW = "Search is taking too long. Try the full card number, for example EB01-003.";
@@ -1794,6 +1795,10 @@ window.DropRateScanner = (() => {
       const long = Math.max(offered?.width?.max || 0, offered?.height?.max || 0) || 3840;
       const short = Math.min(offered?.width?.max || 0, offered?.height?.max || 0) || 2160;
       this.stopCamera("reopen");
+      // Video review 4 Dec (9:41): after the save list the view was black with
+      // "Start camera" while the camera was in fact opening (stopCamera shows the
+      // button). It is shown again only if opening fails or the camera stops.
+      this.find(".dr-scan-camera-resume").hidden = true;
       this.closeDetails();
       this.camera.hidden = false;
       this.review.hidden = true;
@@ -3593,6 +3598,9 @@ window.DropRateScanner = (() => {
       // Never leave "Searching…" up for ever: give up after a few seconds and offer Retry.
       let timedOut = false;
       const timer = setTimeout(() => { timedOut = true; controller.abort(); }, SEARCH_TIMEOUT_MS);
+      // Video review 4 Dec: a name search ("Luffy") showed "Searching…" and empty
+      // boxes for three seconds, and he gave up. Say that it is still working.
+      const slow = setTimeout(() => { if (message.textContent === "Searching…") message.textContent = SEARCH_STILL; }, SEARCH_STILL_MS);
       const failed = text => {
         message.textContent = text;
         results.querySelectorAll(".dr-scan-search-skeleton").forEach(element => element.remove());
@@ -3626,10 +3634,13 @@ window.DropRateScanner = (() => {
           results.append(load);
         }
       } catch (error) {
-        const current = this.active() && this.edit === edit && revision === this.searchRevision;
+        const current = this.active() && this.edit === edit && revision === this.searchRevision
+          && this.searchController === controller;
+        // Our own newer search or Back changes the revision (not current). Any other
+        // abort, by the browser or the network, must not leave "Searching…" up.
         if (timedOut && current) failed(SEARCH_SLOW);
-        else if (error.name !== "AbortError" && current) failed(error.message || SEARCH_SLOW);
-      } finally { clearTimeout(timer); this.controllers.delete(controller); }
+        else if (current) failed(error.name === "AbortError" ? SEARCH_SLOW : error.message || SEARCH_SLOW);
+      } finally { clearTimeout(timer); clearTimeout(slow); this.controllers.delete(controller); }
     }
 
     async chooseSearch(row) {
