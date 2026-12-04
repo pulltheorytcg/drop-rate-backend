@@ -1,0 +1,36 @@
+name: Stock picture functions
+on:
+  pull_request:
+    paths:
+      - 'backend/app/stock_listing_image.py'
+      - 'database/migrations/*stock_picture_functions.sql'
+      - 'tests/*stock_picture_functions*'
+      - 'tests/test_stock_listing_image.py'
+      - '.github/workflows/stock-picture-functions.yml'
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: disposable-ci-only
+          POSTGRES_DB: stock_picture_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --requirement requirements.txt pytest
+      - run: PYTHONPATH=backend python -m pytest -q tests/test_stock_listing_image.py
+      - run: PYTHONPATH=backend python tests/stock_picture_functions_postgres.py
+        env:
+          STOCK_PICTURE_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/stock_picture_test
