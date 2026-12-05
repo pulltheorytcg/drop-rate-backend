@@ -131,3 +131,14 @@ LONG = "x" * 40
                                                ("a" * 31, "a" * 31, False)])
 def test_the_key_check(given, expected, ok):
     assert service.key_ok(given, expected) is ok
+
+
+def test_step_e_reads_the_name_script():
+    assert shadow.name_script("モンキー・D・ルフィ") == "JAPANESE"
+    assert shadow.name_script("Monkey.D.Luffy | LEADER") == "LATIN"
+    assert shadow.name_script("孫悟空") is None            # Han alone: Chinese or Japanese, unsure
+    assert shadow.name_script("OP") is None and shadow.name_script("") is None
+    assert shadow.name_script("Luffy ルフィ") == "JAPANESE"
+    record = shadow.shadow_record(strip_text="", name_text="ナミ", prefixes={}, candidates={},
+                                  paid_number=None, ms_ocr=1.0, ms_total=1.0)
+    assert record["name_script"] == "JAPANESE"
