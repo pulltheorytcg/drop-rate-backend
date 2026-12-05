@@ -115,10 +115,12 @@ def described_event(observation: RecognitionObservation) -> tuple[bool, bool]:
 def event_role(candidate: dict[str, Any]) -> str | None:
     """WINNER (winner/finalist/champion/top/judge printing), PARTICIPATION, or None (not said)."""
     card = _card(candidate)
-    # A label read from the official picture (reference_event_labels) is the surest source.
+    # A winner-type label read from the official picture (reference_event_labels) is the surest
+    # source. A PARTICIPATION label is not: it only means a stamp was seen and no winner word was
+    # read (pass 2, 5 Dec 2026, read FINALIST card EB01-003_p3 as participation). Alone it counts as
+    # "not said", so it never puts a row ahead of a sibling whose role is unknown; it still sorts
+    # against known winner rows, which move on their own label.
     labelled = str(card.get("event_role") or "").upper()
-    if labelled == "PARTICIPATION":
-        return "PARTICIPATION"
     if labelled in {"FINALIST", "CHAMPION", "TOP", "JUDGE", "WINNER"}:
         return "WINNER"
     text = " ".join(str(card.get(key) or "") for key in ("name", "variant", "set_name", "art_treatment", "event_label"))
