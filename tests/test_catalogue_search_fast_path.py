@@ -188,3 +188,18 @@ console.log(JSON.stringify(cases.map(q=>searchHint(q))));
     out = subprocess.run(["node", "-e", script, str(STATIC / "scanner-flow.js"), json.dumps(cases)],
                          check=True, capture_output=True, text=True).stdout
     assert json.loads(out) == [search_hint(q) or "" for q in cases]
+
+
+def test_a_bounded_name_search_computes_its_reference_cards_once():
+    """5 Dec 2026: "Luffy" across all games took 8.0 s with the inlined CTE; materialized, 298 ms."""
+    from uuid import UUID
+    from app.catalogue_browser import product_query
+    options = dict(owner_id=UUID(int=1), q="Luffy", system_code="", language="", category="", set_id="",
+                   provider=None, product_type="CARD", owned="all", sort="newest", keys=None, limit=30, offset=0,
+                   shared_prices={})
+    bounded, _ = product_query(**options, bound_reference_text=True)
+    assert bounded.startswith("\nwith reference_base as materialized (") and "/*bounded-text*/" in bounded
+    plain, _ = product_query(**options)
+    assert plain.startswith("\nwith reference_base as not materialized (")     # every other page keeps pushdown
+    number, _ = product_query(**{**options, "q": "OP15-024"}, bound_reference_text=True)
+    assert "as not materialized (" in number or "/*bounded-text*/" in number
