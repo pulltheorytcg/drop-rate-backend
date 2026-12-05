@@ -90,10 +90,12 @@ async def run_backfill(pool: Any, actor: UUID, *, apply: bool, settings: Any = N
         if apply and images:
             async with user_connection(pool, actor, request_id) as connection:
                 await require_platform_admin(connection)
+                errors: list[str] = []
                 media_ids = await save_grader_photos(
                     connection, inventory_id=row["id"], record=record, card_name=str(row["name"] or ""),
-                    card_number=str(row["card_number"] or ""), grade=str(row["grade"] or ""))
+                    card_number=str(row["card_number"] or ""), grade=str(row["grade"] or ""), errors=errors)
             entry["saved"] = len(media_ids)
+            entry["errors"] = errors
             entry["prepared"] = [
                 (await prepare_listing_photo(pool, media_id=media_id, actor_user_id=actor,
                                              request_id=request_id))["state"]
@@ -101,7 +103,8 @@ async def run_backfill(pool: Any, actor: UUID, *, apply: bool, settings: Any = N
         log.info("SLAB_GRADER_BACKFILL mode=%s grader=%s cert=%s card=%r outcome=%s images=%s existing=%s%s",
                  "APPLY" if apply else "DRY_RUN", entry["grader"], entry["certificate"], str(row["name"] or ""),
                  entry["outcome"], ",".join(entry["images"]) or "-", entry["existing_grader_rows"],
-                 f" saved={entry['saved']} prepared={','.join(entry['prepared'])}" if "saved" in entry else "")
+                 f" saved={entry['saved']} prepared={','.join(entry['prepared'])} errors={' | '.join(entry['errors']) or '-'}"
+                 if "saved" in entry else "")
         entry["card_name"] = str(row["name"] or "")
         slabs.append(entry)
     counts = Counter(entry["outcome"] for entry in slabs)

@@ -95,9 +95,17 @@ def photo_row(record: Any, *, card_name: str, card_number: str, grade: str) -> d
     return rows[0] if rows else None
 
 
+def error_text(exc: BaseException) -> str:
+    """The database's own message (e.g. 'slab grader photo: not allowed for this account'), never DETAIL."""
+    message = " ".join(str(getattr(exc, "message", None) or exc).split())
+    return f"{type(exc).__name__}: {message[:200]}"
+
+
 async def save_grader_photos(connection: Any, *, inventory_id: Any, record: Any, card_name: str,
-                             card_number: str, grade: str) -> list[str]:
-    """Save (or promote) the grader photos as the slab's listing pictures. Never raises; the ids saved."""
+                             card_number: str, grade: str, errors: list[str] | None = None) -> list[str]:
+    """Save (or promote) the grader photos as the slab's listing pictures. Never raises; the ids saved.
+
+    A failure's message is logged and, when ``errors`` is given, added to it for the founder's screen."""
     saved: list[str] = []
     for row in photo_rows(record, card_name=card_name, card_number=card_number, grade=grade):
         try:
@@ -106,7 +114,10 @@ async def save_grader_photos(connection: Any, *, inventory_id: Any, record: Any,
                     SAVE_SQL, inventory_id, row["provider"], row["certificate"], row["side"], row["url"],
                     row["source_reference"], row["alt_text"], row["media_language"], row["rights_basis"])
         except Exception as exc:  # noqa: BLE001 - the add stands without the photo
-            log.warning("SLAB_GRADER_PHOTO_SAVE_FAILED side=%s type=%s", row["side"], type(exc).__name__)
+            text = error_text(exc)
+            log.warning("SLAB_GRADER_PHOTO_SAVE_FAILED side=%s error=%s", row["side"], text)
+            if errors is not None:
+                errors.append(f"{row['side']}: {text}")
             continue
         if media_id:
             saved.append(str(media_id))

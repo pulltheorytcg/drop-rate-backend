@@ -173,7 +173,9 @@
     const body = table.createTBody();
     for (const item of items) {
       const row = body.insertRow();
-      const result = item.saved === undefined ? "" : `${item.saved} saved · ${(item.prepared || []).join(", ") || "—"}`;
+      const errors = Array.isArray(item.errors) ? item.errors.filter(Boolean) : [];
+      const result = item.saved === undefined ? ""
+        : `${item.saved} saved · ${(item.prepared || []).join(", ") || "—"}` + (errors.length ? ` · ${errors.join("; ")}` : "");
       for (const value of [item.grader, item.certificate, item.card_name, SLAB_OUTCOMES[item.outcome] || item.outcome,
         (item.images || []).join(", ") || "—", String(item.existing_grader_rows ?? 0), result]) {
         row.insertCell().textContent = value == null ? "" : String(value);
