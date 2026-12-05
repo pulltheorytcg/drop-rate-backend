@@ -66,6 +66,10 @@
 .dr-scan-strip { display: flex; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 8px 18px; min-height: 86px; }
 .dr-scan-strip::-webkit-scrollbar { display: none; }
 .dr-scan-queued { display:flex; align-items:center; flex:0 0 214px; width:214px; border:1px solid #28d7eb55; border-radius:12px; background:#071b3fe8; overflow:hidden; }
+/* Video review 4 Dec: strip cards drew over each other ("Nami (R Promo) ).Garp ST29-0(atch").
+   Each card paints only inside its own box, and its text lines are clipped. */
+.dr-scan-queued { contain: layout paint; isolation: isolate; position: relative; }
+.dr-scan-tile-copy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .dr-scanner .dr-scan-queued .dr-scan-tile { flex:1; min-width:0; border:0; border-radius:0; background:transparent; backdrop-filter:none; }
 .dr-scanner .dr-scan-remove-queued { display:grid; place-items:center; flex:0 0 44px; width:44px; height:52px; min-height:44px; padding:0; border:0; border-left:1px solid #ffffff18; border-radius:0; background:transparent; color:#d7e3f2; touch-action:manipulation; }
 .dr-scanner .dr-scan-remove-queued:active:not(:disabled) { background:#ffffff18; color:#fff; }
