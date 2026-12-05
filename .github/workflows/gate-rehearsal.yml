@@ -1,0 +1,38 @@
+name: Migration gate rehearsal
+on:
+  pull_request:
+    paths:
+      - 'scripts/rehearse_pending_migrations.py'
+      - 'tests/migration_statements.py'
+      - 'tests/gate_rehearsal_postgres.py'
+      - 'tests/test_gate_rehearsal.py'
+      - '.github/workflows/supabase-migrations.yml'
+      - '.github/workflows/gate-rehearsal.yml'
+permissions:
+  contents: read
+jobs:
+  rehearsal-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: disposable-gate-rehearsal-only
+          POSTGRES_DB: gate_rehearsal_test
+          PGUSER: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --quiet -r requirements-dev.txt
+      - name: Replay the 5 Dec fill failure, a good fill, a RUNNING catalogue job and CONCURRENTLY
+        run: python tests/gate_rehearsal_postgres.py
+        env:
+          GATE_REHEARSAL_TEST_DSN: postgresql://postgres:disposable-gate-rehearsal-only@127.0.0.1:5432/gate_rehearsal_test
