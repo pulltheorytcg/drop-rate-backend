@@ -142,3 +142,31 @@ def test_step_e_reads_the_name_script():
     record = shadow.shadow_record(strip_text="", name_text="ナミ", prefixes={}, candidates={},
                                   paid_number=None, ms_ocr=1.0, ms_total=1.0)
     assert record["name_script"] == "JAPANESE"
+
+
+def test_the_reader_listens_on_ipv4_and_ipv6():
+    """5 Dec 2026: bound to "::" with IPV6_V6ONLY, Railway's IPv4 health check was refused."""
+    import socket
+    sock = service.dual_stack_socket(0)
+    try:
+        port = sock.getsockname()[1]
+        for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+            if family == socket.AF_INET6 and sock.family != socket.AF_INET6:
+                continue
+            with socket.socket(family, socket.SOCK_STREAM) as client:
+                client.settimeout(2)
+                client.connect((host, port))
+    finally:
+        sock.close()
+
+
+def test_health_is_200_whenever_the_engine_is_loaded_whatever_the_key(monkeypatch):
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(service, "engine", lambda: object())
+    monkeypatch.setenv("OCR_READER_SECRET", "${{secret(48)}}")
+    with TestClient(service.build_app()) as client:
+        response = client.get("/healthz")
+    assert response.status_code == 200 and response.json() == {"ok": True, "key_configured": False}
+    monkeypatch.setattr(service, "engine", lambda: None)
+    with TestClient(service.build_app()) as client:
+        assert client.get("/healthz").status_code == 503
