@@ -12,6 +12,9 @@ window.DropRateScanner = (() => {
      whole-catalogue search for every character. Mirror of the server's
      catalogue_browser.search_hint: an incomplete query is answered here with
      a hint and no request at all. */
+  // Plan 25 step (c): live pre-read pacing and vote (3 of the last 5 frames agree).
+  const PRE_READ_GAP_MS = 400, PRE_READ_WINDOW = 5, PRE_READ_AGREE = 3, PRE_READ_MAX_WIDTH = 1200;
+  const PRE_READ_BAND = [0.80, 1.03];   // the number band, as shares of the guide's height
   const SEARCH_DEBOUNCE_MS = 400, SEARCH_TIMEOUT_MS = 8000, SEARCH_STILL_MS = 1500;
   const SEARCH_STILL = "Still searching… a name with many cards takes a few seconds. Typing the card number is faster.";
   const SEARCH_FULL_NUMBER = "Type the full card number, for example EB01-003.";
@@ -1381,6 +1384,8 @@ window.DropRateScanner = (() => {
         const limit = Math.round(Number(settings.max_concurrent_scans));
         if (Number.isFinite(limit)) this.scanLimit = Math.min(6, Math.max(1, limit));
         this.quickMatch = settings.quick_match === true;
+        // Plan 25 step (c): live number pre-read, founder accounts only (the route refuses others).
+        this.preReadOn = settings.live_pre_read === true;
         applyCaptureSettings(settings.capture);
         if (!this.destroyed) this.drainRecognition();
       }).catch(() => { /* Keep the safe defaults: two at a time, no quick match. */ });
@@ -1449,7 +1454,7 @@ window.DropRateScanner = (() => {
         ['RAW', 'GRADED', 'SEALED'].map(mode => '<button type="button" data-mode="' + mode + '" aria-pressed="false">' + ({RAW:'Auto',GRADED:'Graded',SEALED:'Sealed'})[mode] + '</button>').join('') +
         (this.options.openBooks ? '<button type="button" data-mode="COMIC" aria-pressed="false">COMICS / MANGA</button>' : '') + '</nav>' +
         '<button type="button" class="dr-scan-certificate" data-action="certificate" hidden>Enter certificate</button>' +
-        '<div class="dr-scan-guide" aria-hidden="true"></div><p class="dr-scan-status" role="status">Place a card or book inside the guide</p>' +
+        '<div class="dr-scan-guide" aria-hidden="true"></div><p class="dr-scan-preread" role="status" hidden></p><p class="dr-scan-status" role="status">Place a card or book inside the guide</p>' +
         '<button type="button" class="dr-scan-use-anyway" data-action="anyway" hidden>Use this photo anyway</button>' +
         '<button type="button" class="dr-scan-camera-resume" data-action="resume">Start camera</button>' +
         '<div class="dr-scan-settings" hidden><label><input type="checkbox" checked> Auto-scan</label>' +
@@ -2071,12 +2076,73 @@ window.DropRateScanner = (() => {
       return {...detected, fingerprint};
     }
 
+    /* Plan 25 step (c), founder accounts only: while a card is in the guide, the number
+       strip is cut from the camera picture about 2.5 times a second and read on the server.
+       A number counts only when 3 of the last 5 frames agree on the same valid number;
+       the guide then turns green and shows it. Display only: nothing is stored or added. */
+    preReadTick(present) {
+      if (!this.preReadOn || this.view !== "camera" || !this.stream || !this.video.videoWidth) return;
+      if (!present) {
+        if (this.preReadVotes?.length || this.preReadNumber) this.preReadReset();
+        return;
+      }
+      const now = Date.now();
+      if (this.preReadBusy || now - (this.preReadAt || 0) < PRE_READ_GAP_MS) return;
+      const strip = this.preReadStrip();
+      if (!strip) return;
+      this.preReadBusy = true; this.preReadAt = now;
+      const epoch = this.epoch;
+      this.request("/api/v1/recognition/pre-read", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({strip})}).then(data => {
+        if (!this.active(epoch) || data?.busy) return;
+        const votes = this.preReadVotes = [...(this.preReadVotes || []), data?.number || null].slice(-PRE_READ_WINDOW);
+        const counts = {};
+        votes.forEach(number => { if (number) counts[number] = (counts[number] || 0) + 1; });
+        const agreed = Object.keys(counts).find(number => counts[number] >= PRE_READ_AGREE) || null;
+        if (agreed && agreed !== this.preReadNumber) this.preReadShow(agreed);
+      }).catch(error => {
+        // A refusal (not a founder, switched off) stops it for this session; anything else is retried.
+        if ([401, 403, 404, 422].includes(error?.status)) this.preReadOn = false;
+      }).finally(() => { this.preReadBusy = false; });
+    }
+
+    preReadStrip() {
+      try {
+        const crop = this.crop(), video = this.video;
+        const top = crop.sy + crop.sh * PRE_READ_BAND[0];
+        const bottom = Math.min(video.videoHeight, crop.sy + crop.sh * PRE_READ_BAND[1]);
+        if (!(crop.sw > 0 && bottom > top)) return null;
+        const scale = Math.min(1, PRE_READ_MAX_WIDTH / crop.sw);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(crop.sw * scale); canvas.height = Math.round((bottom - top) * scale);
+        const context = canvas.getContext("2d");
+        if (!context) return null;
+        context.drawImage(video, crop.sx, top, crop.sw, bottom - top, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL("image/jpeg", 0.85);
+      } catch (_) { return null; }
+    }
+
+    preReadShow(number) {
+      this.preReadNumber = number;
+      this.find(".dr-scan-guide").classList.add("is-read");
+      const chip = this.find(".dr-scan-preread");
+      chip.textContent = "Number read: " + number; chip.hidden = false;
+    }
+
+    preReadReset() {
+      this.preReadVotes = []; this.preReadNumber = null;
+      this.find(".dr-scan-guide")?.classList.remove("is-read");
+      const chip = this.find(".dr-scan-preread");
+      if (chip) { chip.hidden = true; chip.textContent = ""; }
+    }
+
     tick() {
       this.watchFrames();
       if (this.edit || this.view !== "camera" || !this.stream || !this.video.videoWidth) return;
       const analysis = this.frame();
       if (!analysis) return;
       this.cardInGuide = Boolean(analysis.present);
+      this.preReadTick(Boolean(analysis.present));
       // Frames are being scored: let them finish, unless the card has gone.
       if (this.burst) { if (analysis.present) return; this.burst = null; }
       if (!analysis.present) {

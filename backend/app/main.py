@@ -101,6 +101,7 @@ from .recognition import router as recognition_router
 from .recognition_benchmark_api import router as recognition_benchmark_router
 from .recognition_shadow_report import router as recognition_shadow_router
 from .recognition_picks import router as recognition_picks_router
+from .live_pre_read import router as live_pre_read_router
 from .recognition_scoreboard import router as recognition_scoreboard_router
 from .recognition_cardsight_api import router as recognition_cardsight_router
 from .recognition_cardsight_coverage import router as recognition_cardsight_coverage_router
@@ -711,6 +712,7 @@ def create_app() -> FastAPI:
     app.include_router(recognition_benchmark_router)
     app.include_router(recognition_shadow_router)
     app.include_router(recognition_picks_router)
+    app.include_router(live_pre_read_router)
     app.include_router(recognition_scoreboard_router)
     app.include_router(recognition_cardsight_router)
     app.include_router(recognition_auto_accept_router)

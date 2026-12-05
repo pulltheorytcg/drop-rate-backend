@@ -231,6 +231,10 @@ def client_scan_settings(settings: Any) -> dict[str, Any]:
         "per_user_max_in_flight": cap,
         "quick_match": bool(getattr(settings, "recognition_quick_match_enabled", True)),
         "capture": capture_settings(settings),
+        # Plan 25 step (c): the scanner tries the live number pre-read; the route itself
+        # answers founder accounts only, and the scanner stops on any refusal.
+        "live_pre_read": bool(getattr(settings, "live_pre_read_enabled", False)
+                              and getattr(settings, "ocr_reader_url", None)),
     }
 
 
