@@ -59,7 +59,11 @@ def test_the_shadow_is_off_unless_flag_url_and_key_are_all_set(monkeypatch):
         shadow.schedule_shadow(tasks, request, SimpleNamespace(user_id="u"), kept)
     assert calls == []
     monkeypatch.setattr(shadow, "get_settings", lambda: SimpleNamespace(
-        ocr_shadow_enabled=True, ocr_reader_url="http://ocr", ocr_reader_secret="k"))
+        ocr_shadow_enabled=True, ocr_reader_url="http://ocr", ocr_reader_secret="${{secret(48)}}"))
+    shadow.schedule_shadow(tasks, request, SimpleNamespace(user_id="u"), kept)
+    assert calls == []                                         # an unexpanded template is no key
+    monkeypatch.setattr(shadow, "get_settings", lambda: SimpleNamespace(
+        ocr_shadow_enabled=True, ocr_reader_url="http://ocr", ocr_reader_secret="z" * 40))
     shadow.schedule_shadow(tasks, request, SimpleNamespace(user_id="u"), kept)
     assert len(calls) == 1 and calls[0][1]["data"] == b"jpeg" and calls[0][1]["run_id"] == "run"
     shadow.schedule_shadow(tasks, request, SimpleNamespace(user_id="u"), {})      # no new run: nothing
@@ -108,14 +112,22 @@ def test_the_service_refuses_without_the_key_and_cuts_the_guide_strip():
     body = {"image_b64": base64.b64encode(buffer.getvalue()).decode(), "cuts": [{"name": "strip", "fill": 0.86}]}
     assert service.handle_read(body, "wrong", "k")[0] == 401
     assert service.handle_read(body, "k", None)[0] == 401            # no configured key: nothing is read
-    assert service.handle_read({**body, "image_b64": "not base64!"}, "k", "k") == (400, {"error": "BAD_IMAGE"})
-    assert service.handle_read({**body, "cuts": [{"name": "everything"}]}, "k", "k") == (400, {"error": "BAD_CUT"})
+    key = "y" * 40
+    assert service.handle_read({**body, "image_b64": "not base64!"}, key, key) == (400, {"error": "BAD_IMAGE"})
+    assert service.handle_read({**body, "cuts": [{"name": "everything"}]}, key, key) == (400, {"error": "BAD_CUT"})
+    assert service.handle_read(body, "${{secret(48)}}", "${{secret(48)}}")[0] == 401
     strip = service.cut(photo, "strip", 0.86)
     card_w = 1463 * 0.86
     assert strip.width == round(round(card_w) * service.STRIP_UPSCALE) or abs(strip.width - card_w * 2.5) < 4
     assert service.cut(photo, "photo", 0.86) is photo
 
 
-@pytest.mark.parametrize("given,expected,ok", [("k", "k", True), ("k", "K", False), (None, "k", False), ("k", "", False)])
+LONG = "x" * 40
+
+
+@pytest.mark.parametrize("given,expected,ok", [(LONG, LONG, True), (LONG, LONG.upper(), False), (None, LONG, False),
+                                               ("k", "", False), ("k", "k", False),            # too short
+                                               ("${{secret(48)}}", "${{secret(48)}}", False),  # unexpanded template
+                                               ("a" * 31, "a" * 31, False)])
 def test_the_key_check(given, expected, ok):
     assert service.key_ok(given, expected) is ok
