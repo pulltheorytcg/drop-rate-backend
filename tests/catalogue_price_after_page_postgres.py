@@ -140,6 +140,10 @@ def legacy(query: str) -> str:
     # Only the CTE body differs; a bound reference filter is carried over.
     found = re.search(r"where \(s\.release_date is null or s\.release_date<=current_date\)(.*?)\n\), links as", new_source, re.S)
     extra = found.group(1) if found else ''
+    # 5 Dec 2026: a text-bounded name search computes its reference cards once
+    # (materialized); the rows must be the same as the inlined legacy statement's.
+    new_source = new_source.replace("\nwith reference_base as materialized (",
+                                    "\nwith reference_base as not materialized (", 1)
     assert (new_source.replace(extra, '', 1) if extra else new_source) == browser.SOURCE_CTE
     old_source = LEGACY_SOURCE_CTE
     if extra:
