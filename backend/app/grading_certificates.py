@@ -256,9 +256,9 @@ def provider_verification_url(provider: GradingProvider, certificate: str) -> st
     if provider is GradingProvider.ACE:
         return f"{ACE_CERT_URL}/{certificate}"
     if provider is GradingProvider.CGC:
-        # CGC exposes a public cert verification tool but does not document a
-        # stable cert-specific deep-link/API contract for server automation.
-        return CGC_CERT_URL
+        # CGC's own per-certificate page, for a person to open (5 Dec 2026). CGC's terms forbid
+        # automated access, so the app never reads it; it is only the link the seller checks.
+        return f"{CGC_CERT_URL}{certificate}/0_0/"
     if provider in {GradingProvider.BGS, GradingProvider.BVG, GradingProvider.BCCG}:
         # Beckett explicitly exposes a public graded-card lookup page. Keep the
         # certificate as data in our result, but do not invent undocumented
