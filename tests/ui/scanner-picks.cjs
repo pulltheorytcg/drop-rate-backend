@@ -26,7 +26,10 @@ function fixture(role, request, options = {}) {
   const calls = [];
   let saves = 0;
   const scanner = new w.DropRateScanner.Scanner({role, session: () => session.value,
-    request: async (url, o) => { calls.push({url,...o}); return request(url, o); },
+    // The phone's stage timings (#1332) are posted on the next frame: answered at once and
+    // kept out of the counted calls, as in scanner-flow.cjs (#1344).
+    request: async (url, o) => { if (String(url).endsWith('/client-timing')) return {};
+      calls.push({url,...o}); return request(url, o); },
     afterSave: async () => { saves += 1; }, viewInventory: () => {}, ...options});
   scanner.startCamera = async () => {};
   return {dom, w, scanner, calls, afterSaves: () => saves, finish: () => { scanner.destroy(); dom.window.close(); }};
