@@ -52,3 +52,18 @@ def test_the_route_is_registered():
     assert "from .live_pre_read import router as live_pre_read_router" in main
     assert "app.include_router(live_pre_read_router)" in main
     assert any(getattr(r, "path", "") == "/api/v1/recognition/pre-read" for r in pre_read.router.routes)
+
+
+def test_step_g_capture_waits_coaches_then_captures_and_never_holds_the_shutter():
+    assert "PRE_READ_COACH_MS = 3000, PRE_READ_HOLD_MS = 6000" in JS
+    assert JS.count("if (this.preReadHolds()) return;") == 2           # the two automatic capture paths only
+    start = JS.index("    preReadHolds() {")
+    body = JS[start:JS.index("    }", start)]
+    assert "!this.preReadOn" in body and 'this.mode !== "RAW"' in body and "this.preReadNumber" in body
+    assert "waited >= PRE_READ_HOLD_MS) return false" in body          # never trapped: captures after 6 s
+    capture = JS[JS.index("    capture({auto = false} = {}) {"):]
+    capture = capture[:capture.index("\n    }\n")]
+    assert capture and "preReadHolds" not in capture                    # the shutter path is not held
+    for cause in ("NO_STRIP_TEXT", "UNREADABLE", "NOT_VALID_NUMBER"):
+        assert cause + ":" in JS
+    assert '"cause": silence_cause(text, reads, snapped, True)' in SOURCE

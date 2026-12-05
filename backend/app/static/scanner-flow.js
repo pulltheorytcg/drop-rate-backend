@@ -15,6 +15,14 @@ window.DropRateScanner = (() => {
   // Plan 25 step (c): live pre-read pacing and vote (3 of the last 5 frames agree).
   const PRE_READ_GAP_MS = 400, PRE_READ_WINDOW = 5, PRE_READ_AGREE = 3, PRE_READ_MAX_WIDTH = 1200;
   const PRE_READ_BAND = [0.80, 1.03];   // the number band, as shares of the guide's height
+  // Plan 25 step (g): wait for the number, then coach, then capture anyway (never trap the seller).
+  const PRE_READ_COACH_MS = 3000, PRE_READ_HOLD_MS = 6000;
+  const COACHING = Object.freeze({
+    NO_STRIP_TEXT: "Move a little closer · keep the card number inside the guide",
+    UNREADABLE: "Hold still · the card number is blurred",
+    NOT_VALID_NUMBER: "Tilt the card slightly away from the light · glare on the number",
+  });
+  const coachingText = cause => COACHING[cause] || "Hold still inside the guide";
   const SEARCH_DEBOUNCE_MS = 400, SEARCH_TIMEOUT_MS = 8000, SEARCH_STILL_MS = 1500;
   const SEARCH_STILL = "Still searching… a name with many cards takes a few seconds. Typing the card number is faster.";
   const SEARCH_FULL_NUMBER = "Type the full card number, for example EB01-003.";
@@ -2083,9 +2091,10 @@ window.DropRateScanner = (() => {
     preReadTick(present) {
       if (!this.preReadOn || this.view !== "camera" || !this.stream || !this.video.videoWidth) return;
       if (!present) {
-        if (this.preReadVotes?.length || this.preReadNumber) this.preReadReset();
+        if (this.preReadVotes?.length || this.preReadNumber || this.preReadSince) this.preReadReset();
         return;
       }
+      this.preReadSince ||= Date.now();
       const now = Date.now();
       if (this.preReadBusy || now - (this.preReadAt || 0) < PRE_READ_GAP_MS) return;
       const strip = this.preReadStrip();
@@ -2095,6 +2104,7 @@ window.DropRateScanner = (() => {
       this.request("/api/v1/recognition/pre-read", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({strip})}).then(data => {
         if (!this.active(epoch) || data?.busy) return;
+        this.preReadCause = data?.cause || null;
         const votes = this.preReadVotes = [...(this.preReadVotes || []), data?.number || null].slice(-PRE_READ_WINDOW);
         const counts = {};
         votes.forEach(number => { if (number) counts[number] = (counts[number] || 0) + 1; });
@@ -2130,7 +2140,7 @@ window.DropRateScanner = (() => {
     }
 
     preReadReset() {
-      this.preReadVotes = []; this.preReadNumber = null;
+      this.preReadVotes = []; this.preReadNumber = null; this.preReadSince = null; this.preReadCause = null;
       this.find(".dr-scan-guide")?.classList.remove("is-read");
       const chip = this.find(".dr-scan-preread");
       if (chip) { chip.hidden = true; chip.textContent = ""; }
@@ -2186,6 +2196,7 @@ window.DropRateScanner = (() => {
             : "Clear the guide briefly, then place your item inside");
           return;
         }
+        if (this.preReadHolds()) return;
         this.autoArmed = true;
         if (this.mode === "GRADED" && !this.qrBusy) this.captureSlabQr();
         else if (this.mode !== "GRADED") this.capture({auto: true});
@@ -2207,8 +2218,20 @@ window.DropRateScanner = (() => {
         this.status("Item detected · hold steady inside the guide");
         return;
       }
+      if (this.preReadHolds()) return;
       if (this.mode === "GRADED" && !this.qrBusy) this.captureSlabQr();
       else if (this.mode !== "GRADED") this.capture({auto: true});
+    }
+
+    /* Plan 25 step (g), founder accounts only (the live pre-read flag): automatic capture waits
+       up to 3 s for the number to be read, then coaches from what the last frames showed for up
+       to 3 s more, then captures anyway. The shutter button is never held. */
+    preReadHolds() {
+      if (!this.preReadOn || this.mode !== "RAW" || this.preReadNumber || !this.preReadSince) return false;
+      const waited = Date.now() - this.preReadSince;
+      if (waited >= PRE_READ_HOLD_MS) return false;
+      this.status(waited < PRE_READ_COACH_MS ? "Reading the card number…" : coachingText(this.preReadCause));
+      return true;
     }
 
     resetPhotoCheck() {
