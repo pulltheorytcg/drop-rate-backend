@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -255,8 +255,10 @@ def test_every_reason_has_plain_words_and_a_next_step_and_no_cost_or_ids_reach_t
     for code, (message, next_step) in labels.REASONS.items():
         assert message and next_step and code == code.upper()
         assert "shopify_" not in message and "gid://" not in message
+    # A fixed id: a random one could itself contain "9871" (it did once in CI, PR #1341).
     view = labels.label_view(_row("PURCHASED", shopify_label_gid="gid://shopify/ShippingLabel/1",
-                                  price_ceiling_minor=500, charged_minor=9871))
+                                  price_ceiling_minor=500, charged_minor=9871,
+                                  id=UUID("00000000-0000-4000-8000-000000000001")))
     assert "gid://" not in str(view) and "9871" not in str(view) and "ceiling" not in str(view)
 
 
