@@ -97,6 +97,16 @@ jobs:
       - name: Show local and remote migration history
         run: supabase migration list --db-url "${SUPABASE_POOLER_URL}"
 
+      # 5 Dec 2026: a pending migration that passed CI failed here on a check constraint. Every
+      # pending migration is first run on production inside one transaction and rolled back
+      # (5 s lock / 60 s statement limits, 3 minutes in all, never while a catalogue job runs).
+      # A failed rehearsal stops this job, so apply never starts; in apply mode a skipped
+      # rehearsal stops it too.
+      - name: Rehearse pending migrations (one transaction, rolled back)
+        env:
+          GATE_MODE: ${{ inputs.mode }}
+        run: python scripts/rehearse_pending_migrations.py supabase/migrations --mode "${GATE_MODE}"
+
       - name: Preview pending migrations
         run: supabase db push --dry-run --db-url "${SUPABASE_POOLER_URL}"
 
