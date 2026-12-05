@@ -92,48 +92,75 @@ def test_a_slab_already_in_stock_is_a_final_answer_on_the_phone():
     assert 'error?.detail?.code === "SLAB_ALREADY_IN_STOCK"' in refused
 
 
-def test_the_server_names_whose_stock_only_for_the_same_owner():
+def test_the_server_refuses_only_the_same_sellers_own_slab():
     same = owner_portal_api.slab_already_in_stock({"owner_id": "a", "inventory_code": "INV-1"}, "a")
-    other = owner_portal_api.slab_already_in_stock({"owner_id": "b", "inventory_code": "INV-2"}, "a")
-    hidden = owner_portal_api.slab_already_in_stock(None, "a")
-    assert same.status_code == other.status_code == hidden.status_code == 409
+    unknown = owner_portal_api.slab_already_in_stock(None, "a")
+    assert same.status_code == unknown.status_code == 409
     assert same.detail == {"code": "SLAB_ALREADY_IN_STOCK",
                            "message": "This slab is already in Drop Rate stock in this collection (INV-1)."}
-    other_message = ("This exact slab is already listed for sale on Drop Rate by another seller. One certificate "
-                     "can only be listed once. If you bought it from them, it can be added once their listing is "
-                     "sold or withdrawn.")
-    assert other.detail == hidden.detail == {"code": "SLAB_ALREADY_IN_STOCK", "message": other_message}
-    assert "INV-2" not in json.dumps(other.detail)
+    assert unknown.detail["message"] == "This slab is already in Drop Rate stock in this collection."
 
 
-def test_another_sellers_slab_is_named_by_grader_and_certificate_and_founders_see_the_holder():
-    """5 Dec 2026: ACE 590532 was refused for the test account; it is the main store's own slab."""
-    other = owner_portal_api.slab_already_in_stock({"owner_id": "b", "inventory_code": "INV-2"}, "a",
-                                                   grading_company="ace", certificate_number=" 590532 ")
-    assert other.detail["message"].startswith("This exact slab (ACE 590532) is already listed for sale on Drop Rate")
-    assert "It is held by" not in other.detail["message"]
-    founder = owner_portal_api.slab_already_in_stock({"owner_id": "b"}, "a", grading_company="ACE",
-                                                     certificate_number="590532", holder_name="Drop Rate main store")
-    assert founder.detail["message"].endswith("It is held by Drop Rate main store.")
-    same = owner_portal_api.slab_already_in_stock({"owner_id": "a", "inventory_code": "INV-1"}, "a",
-                                                  grading_company="ACE", certificate_number="590532",
-                                                  holder_name="ignored")
-    assert same.detail["message"] == "This slab is already in Drop Rate stock in this collection (INV-1)."
-
-
-def test_only_active_stock_blocks_a_certificate():
+def test_only_the_sellers_own_active_stock_blocks_a_certificate():
+    """Owner decision, 5 Dec 2026: duplicates are allowed across accounts; a sold or withdrawn slab never blocks."""
     sql = owner_portal_api.EXISTING_CERTIFICATE_SQL
-    assert "i.status in ('DRAFT', 'INSPECTION', 'APPROVED', 'RESERVED')" in sql
-    migration = (ROOT / "database/migrations/20261205180000_slab_certificate_unique_while_active.sql").read_text(
+    assert "and i.owner_id = $3" in sql and "i.status in ('DRAFT', 'INSPECTION', 'APPROVED', 'RESERVED')" in sql
+    migration = (ROOT / "database/migrations/20261205180000_slab_certificate_unique_per_seller.sql").read_text(
         encoding="utf-8")
-    assert "status in ('DRAFT', 'INSPECTION', 'APPROVED', 'RESERVED')" in migration
-    assert "create unique index inventory_items_grader_certificate_unique" in migration
-    assert "SOLD" not in migration.split("create unique index")[1] and "WITHDRAWN" not in migration.split(
-        "create unique index")[1]
-    # The raw-card and product paths carry no cross-account block (owner rule, 5 Dec 2026).
+    index = migration.split("create unique index")[1]
+    assert "owner_id," in index and "status in ('DRAFT', 'INSPECTION', 'APPROVED', 'RESERVED')" in index
+    assert "\nbegin;\n" in migration and migration.rstrip().endswith("commit;")
     api = (ROOT / "backend/app/owner_portal_api.py").read_text(encoding="utf-8")
-    assert api.count("EXISTING_CERTIFICATE_SQL") == 2      # defined once, used only by the graded intake
-    unique_on_catalogue = [line for line in (ROOT / "database/migrations").glob("*.sql")
-                           if "unique index" in line.read_text(encoding="utf-8").lower()
-                           and "inventory_items (catalogue_id" in line.read_text(encoding="utf-8").lower()]
-    assert unique_on_catalogue == []
+    assert "another seller" not in api and "under another account" not in api
+    assert "check_cross_account_certificate" in api
+    # Raw cards and products: no unique index on catalogue_id anywhere (two owners may add the same card).
+    for path in (ROOT / "database/migrations").glob("*.sql"):
+        text = path.read_text(encoding="utf-8").lower()
+        assert not ("unique index" in text and "inventory_items (catalogue_id" in text), path.name
+
+
+def test_a_slab_in_another_account_is_flagged_and_alerted_not_refused(monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from uuid import uuid4
+    from app import slab_certificate_alerts as alerts
+
+    executed, raised = [], []
+
+    class Connection:
+        async def fetch(self, sql, *args):
+            assert "i.owner_id <> $2" in sql
+            return [{"inventory_code": "INV-MAIN"}]
+
+        async def execute(self, sql, *args):
+            executed.append((sql, args))
+
+    @asynccontextmanager
+    async def connection(*_args, **_kwargs):
+        yield Connection()
+
+    async def fake_alert(pool, code, reference, *, metadata=None):
+        raised.append((code, reference, metadata))
+        return True
+
+    monkeypatch.setattr(alerts, "_actor", lambda: uuid4())
+    monkeypatch.setattr(alerts, "user_connection", connection)
+    monkeypatch.setattr(alerts, "raise_channel_alert", fake_alert)
+    flagged = asyncio.run(alerts.check_cross_account_certificate(
+        object(), inventory_id=uuid4(), owner_id=uuid4(), inventory_code="INV-NEW", grading_company="ACE",
+        certificate_number="590532", label="ACE 590532"))
+    assert flagged and "CERTIFICATE_ALSO_IN_OTHER_ACCOUNT" in executed[0][1][1]
+    assert raised == [("CERTIFICATE_ALSO_IN_OTHER_ACCOUNT", "ACE 590532: INV-NEW also in INV-MAIN",
+                       {"new_inventory_code": "INV-NEW", "other_inventory_codes": ["INV-MAIN"]})]
+    from app import channel_alerts
+    assert "CERTIFICATE_ALSO_IN_OTHER_ACCOUNT" in channel_alerts._ALERTS
+
+
+def test_a_failed_check_never_affects_the_add(monkeypatch):
+    import asyncio
+    from uuid import uuid4
+    from app import slab_certificate_alerts as alerts
+    monkeypatch.setattr(alerts, "_actor", lambda: None)
+    assert asyncio.run(alerts.check_cross_account_certificate(
+        object(), inventory_id=uuid4(), owner_id=uuid4(), inventory_code="INV", grading_company="PSA",
+        certificate_number="1", label="PSA 1")) is False

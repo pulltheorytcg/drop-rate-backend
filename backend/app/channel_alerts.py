@@ -66,8 +66,21 @@ SHOPIFY_TEST_ORDER = "SHOPIFY_TEST_ORDER"
 ORIGIN_HOLD_CODES = (SHOPIFY_ORDER_ORIGIN_UNKNOWN, SHOPIFY_TEST_ORDER)
 # Every open alert code that holds an order's release and its sellers' payouts.
 ORDER_HOLD_CODES = EBAY_REFUND_HOLD_CODES + WHATNOT_HOLD_CODES + ORIGIN_HOLD_CODES
+# A slab added by one account whose certificate is in another account's active
+# stock (slab_certificate_alerts.py). Duplicates are allowed (owner, 5 Dec 2026);
+# the founders are told, the seller is not stopped.
+CERTIFICATE_ALSO_IN_OTHER_ACCOUNT = "CERTIFICATE_ALSO_IN_OTHER_ACCOUNT"
 
 _ALERTS: dict[str, tuple[str, str, str, str]] = {
+    CERTIFICATE_ALSO_IN_OTHER_ACCOUNT: (
+        "MEDIUM",
+        "Slab {reference}",
+        "A seller added a slab whose grader and certificate are already in another account's active stock. "
+        "Nothing was refused: duplicates are allowed. One certificate is one physical slab, so one of the two "
+        "items may be a mistake or a sale between sellers not yet recorded.",
+        "Compare the two items (their inventory codes are in the title). Withdraw the one that should not be "
+        "for sale, or resolve this item if both are right.",
+    ),
     SHOPIFY_ORDER_ORIGIN_UNKNOWN: (
         "HIGH",
         "Shopify order {reference} came from an app Drop Rate does not know",
