@@ -88,6 +88,13 @@ class GradingSlabScanRequest(BaseModel):
     image_data_url: str = Field(min_length=100, max_length=12_000_000)
 
 
+class GradingCertificateByNumberRequest(BaseModel):
+    certificate_number: str = Field(min_length=4, max_length=40)
+    card_number: str = Field(default="", max_length=80)
+    card_name: str = Field(default="", max_length=160)
+    grader: str | None = Field(default=None, max_length=40)
+
+
 class GradingQrResolveRequest(BaseModel):
     qr_value: str = Field(min_length=1, max_length=2048)
     grader_hint: str | None = Field(default=None, max_length=40)
@@ -433,6 +440,151 @@ async def lookup_psa_certificate(
             await client.aclose()
 
 
+# ACE publishes each certificate on a server-rendered public page (owner slab test, 5 Dec 2026:
+# ACE 590532 was read as grader "Unknown" and never looked up). The page sits behind Cloudflare
+# bot cookies, so it is fetched like a browser would, once per certificate, with a 5 s limit;
+# any failure falls back quietly to the manual official page.
+ACE_TIMEOUT_S = 5.0
+ACE_IMAGE_HOST = "https://collectible-images.ams3.cdn.digitaloceanspaces.com/public/collectible"
+ACE_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                  "Chrome/131.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml",
+    "Accept-Language": "en-GB,en;q=0.8",
+}
+_ACE_CACHE: dict[str, tuple[float, GradingCertificateResult | None]] = {}
+_ACE_CACHE_FOUND_S = 6 * 3600
+_ACE_CACHE_MISS_S = 15 * 60
+_ACE_CACHE_MAX = 512
+_ACE_SUBGRADES = ("Surface", "Centering", "Edges", "Corners")
+
+
+def _html_text(fragment: str) -> str:
+    import html as _html  # noqa: PLC0415
+    text = re.sub(r"<!--.*?-->|<[^>]+>", " ", fragment, flags=re.S)
+    return " ".join(_html.unescape(text).split())
+
+
+def parse_ace_certificate_page(certificate: str, page: str) -> GradingCertificateResult | None:
+    """The certificate record on ACE's public page, or None when the page holds no record."""
+    details = {_html_text(term): _html_text(value) for term, value in re.findall(
+        r"<dt[^>]*>(.*?)</dt>\s*<dd[^>]*>(.*?)</dd>", page, flags=re.S)}
+    name, number = details.get("Name"), details.get("Number")
+    if not name or not number:
+        return None
+    subgrades = {}
+    for label in _ACE_SUBGRADES:
+        found = re.search(rf"<h5[^>]*>\s*{label}\s*</h5>\s*<div[^>]*>(.*?)</div>", page, flags=re.S)
+        value = _html_text(found.group(1)) if found else ""
+        if re.fullmatch(r"\d{1,2}(?:\.5)?", value):
+            subgrades[label.lower()] = value
+    grade = description = None
+    block = re.search(r">\s*Grade\s*</h3>\s*<div[^>]*>\s*<h5[^>]*>(.*?)</h5>\s*<div[^>]*>(.*?)</div>", page, flags=re.S)
+    if block:
+        description, value = _html_text(block.group(1)) or None, _html_text(block.group(2))
+        grade = value if re.fullmatch(r"\d{1,2}(?:\.5)?", value) else None
+    image = f"{ACE_IMAGE_HOST}/{certificate}/{certificate}_front.webp"
+    front = image if image in page else None
+    back_image = f"{ACE_IMAGE_HOST}/{certificate}/{certificate}_back.webp"
+    return GradingCertificateResult(
+        provider=GradingProvider.ACE, certificate_number=certificate,
+        status=CertificateLookupStatus.VERIFIED, automated=True, verified=True,
+        source="ACE_PUBLIC_CERTIFICATE_PAGE",
+        verification_url=provider_verification_url(GradingProvider.ACE, certificate),
+        fetched_at=datetime.now(timezone.utc),
+        year=details.get("Release Year") or None, set_brand=details.get("Set") or None,
+        subject=name, card_number=number, variety=details.get("Additional Information") or None,
+        grade=grade, grade_description=description, language_printing=details.get("Language") or None,
+        subgrades=subgrades, front_image_url=front, back_image_url=back_image if back_image in page else None,
+        warnings=[] if front else ["GRADED_SLAB_MEDIA_INCOMPLETE"])
+
+
+async def lookup_ace_certificate(
+    certificate: str, *, client: httpx.AsyncClient | None = None,
+) -> GradingCertificateResult | None:
+    """ACE's public record for one certificate; None when it cannot be read. Never raises."""
+    now = time.monotonic()
+    cached = _ACE_CACHE.get(certificate)
+    if cached and cached[0] > now:
+        return cached[1]
+    owns_client = client is None
+    if client is None:
+        client = httpx.AsyncClient(timeout=httpx.Timeout(ACE_TIMEOUT_S), follow_redirects=True,
+                                   limits=httpx.Limits(max_connections=2, max_keepalive_connections=1))
+    result: GradingCertificateResult | None = None
+    keep = _ACE_CACHE_MISS_S
+    try:
+        response = await client.get(f"{ACE_CERT_URL}/{certificate}", headers=ACE_HEADERS,
+                                     timeout=ACE_TIMEOUT_S)
+        if response.status_code == 200 and len(response.content) <= 2_000_000:
+            result = parse_ace_certificate_page(certificate, response.text)
+            keep = _ACE_CACHE_FOUND_S if result else _ACE_CACHE_MISS_S
+    except Exception as exc:  # noqa: BLE001 - a failed look-up keeps the manual route
+        logger.info("ACE_CERT_LOOKUP_FAILED type=%s", type(exc).__name__)
+        return None
+    finally:
+        if owns_client:
+            await client.aclose()
+    if len(_ACE_CACHE) >= _ACE_CACHE_MAX:
+        _ACE_CACHE.pop(next(iter(_ACE_CACHE)))
+    _ACE_CACHE[certificate] = (now + keep, result)
+    return result
+
+
+def _name_key(value: Any) -> str:
+    return evidence_key(value)
+
+
+def certificate_agrees(result: GradingCertificateResult, *, card_number: str, card_name: str) -> bool:
+    """A record counts only when its number and its name both match what was read from the slab."""
+    if result.status is not CertificateLookupStatus.VERIFIED:
+        return False
+    if not card_numbers_agree(card_number, result.card_number or ""):
+        return False
+    read, record = _name_key(card_name), _name_key(result.subject)
+    return bool(read and record and (read == record or read in record or record in read))
+
+
+async def lookup_certificate_by_number(
+    certificate_number: str, *, card_number: str, card_name: str, grader: str | None = None,
+    settings: Settings | None = None, client: httpx.AsyncClient | None = None,
+) -> tuple[GradingCertificateResult | None, bool, list[str]]:
+    """(record, agrees, providers tried) for a certificate read from a slab.
+
+    With the grader known, that grader's record is returned whether or not it agrees. With the
+    grader unknown, PSA (API) and then ACE (public page) are tried and a record is returned only
+    when its number and name match the slab; a record that does not match is a different card.
+    """
+    tried: list[str] = []
+    if grader:
+        provider = normalize_grading_provider(grader)
+        certificate = normalize_certificate_number(provider, certificate_number)
+        tried.append(provider.value)
+        try:
+            record = await lookup_grading_certificate(provider.value, certificate, settings=settings, client=client)
+        except (CertificateProviderConfigurationError, CertificateProviderUpstreamError):
+            return None, False, tried
+        if record.status is not CertificateLookupStatus.VERIFIED:
+            return record, False, tried
+        return record, certificate_agrees(record, card_number=card_number, card_name=card_name), tried
+    raw = re.sub(r"[\s-]+", "", str(certificate_number or ""))
+    effective = settings or get_settings()
+    if PSA_CERT_PATTERN.fullmatch(raw) and effective.psa_public_api_token:
+        tried.append("PSA")
+        try:
+            record = await lookup_psa_certificate(raw, token=effective.psa_public_api_token, client=client)
+            if certificate_agrees(record, card_number=card_number, card_name=card_name):
+                return record, True, tried
+        except (CertificateProviderConfigurationError, CertificateProviderUpstreamError):
+            pass
+    if GENERIC_CERT_PATTERN.fullmatch(raw):
+        tried.append("ACE")
+        record = await lookup_ace_certificate(raw, client=client)
+        if record and certificate_agrees(record, card_number=card_number, card_name=card_name):
+            return record, True, tried
+    return None, False, tried
+
+
 async def lookup_grading_certificate(
     grader: str,
     certificate_number: str,
@@ -450,6 +602,14 @@ async def lookup_grading_certificate(
             token=effective_settings.psa_public_api_token,
             client=client,
         )
+
+    if provider is GradingProvider.ACE:
+        record = await lookup_ace_certificate(certificate, client=client)
+        if record is not None:
+            return record
+        manual = manual_provider_result(provider, certificate)
+        manual.warnings.append("PROVIDER_LOOKUP_UNAVAILABLE")
+        return manual
 
     return manual_provider_result(provider, certificate)
 
@@ -922,3 +1082,70 @@ async def grading_certificate_lookup(
         user.user_id,
     )
     return result
+
+
+# Our own stock as a hint (5 Dec 2026): the same certificate already held in any account names the
+# catalogue printing it was added as. Read as the system admin (every account), returned only as
+# catalogue ids whose number agrees with the slab, and used by the scanner only to break a tie.
+STOCK_HINT_SQL = """
+select distinct i.catalogue_id::text as catalogue_id
+from tcg.inventory_items i
+join tcg.catalogue_products c on c.id = i.catalogue_id
+where i.status in ('DRAFT', 'INSPECTION', 'APPROVED', 'RESERVED', 'SOLD')
+  and i.certificate_number is not null
+  and regexp_replace(btrim(i.certificate_number), '[[:space:]-]+', '', 'g') = $1
+  and ($2::text is null or upper(btrim(i.grading_company)) = upper($2))
+  and upper(regexp_replace(btrim(c.card_number), '[[:space:]]+', '', 'g'))
+      = upper(regexp_replace(btrim($3), '[[:space:]]+', '', 'g'))
+limit 5
+"""
+
+
+async def stock_catalogue_hint(pool: Any, request_id: str, *, certificate: str, grader: str | None,
+                               card_number: str) -> list[str]:
+    """Catalogue ids our stock holds this certificate as (number must agree). Never raises."""
+    if not card_number:
+        return []
+    try:
+        from .channel_alerts import _actor  # noqa: PLC0415
+        actor = _actor()
+        if actor is None:
+            return []
+        async with user_connection(pool, actor, f"slab-stock-hint:{request_id}") as connection:
+            rows = await connection.fetch(STOCK_HINT_SQL, certificate, grader, card_number)
+        return [str(row["catalogue_id"]) for row in rows]
+    except Exception as exc:  # noqa: BLE001 - a hint, never a failure
+        logger.info("SLAB_STOCK_HINT_SKIPPED type=%s", type(exc).__name__)
+        return []
+
+
+@router.post("/lookup-by-certificate")
+async def grading_certificate_lookup_by_number(
+    payload: GradingCertificateByNumberRequest,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict[str, Any]:
+    """The official record for a certificate read from a slab, with or without the grader.
+
+    Owner slab test 5 Dec 2026 (ACE 590532 read as grader "Unknown"): with no grader the
+    certificate was never looked up. Nothing is chosen or saved here; a matching record is the
+    slab's identity for the scanner to show first, never an automatic add.
+    """
+    await _require_active_owner(request, user)
+    certificate = re.sub(r"[\s-]+", "", payload.certificate_number)
+    try:
+        record, agrees, tried = await lookup_certificate_by_number(
+            certificate, card_number=payload.card_number, card_name=payload.card_name, grader=payload.grader)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if record is not None:
+        record.display_grade = grade_value(record.provider.value, record.grade)
+    hint_grader = record.provider.value if record is not None else (payload.grader or None)
+    hint = await stock_catalogue_hint(request.app.state.db_pool, str(request.state.request_id),
+                                      certificate=record.certificate_number if record else certificate,
+                                      grader=hint_grader, card_number=payload.card_number)
+    logger.info("grading_certificate_by_number tried=%s found=%s agrees=%s stock_hint=%s user_id=%s",
+                ",".join(tried) or "-", record.provider.value if record else "-", agrees, len(hint), user.user_id)
+    return {"result": record.model_dump(mode="json") if record is not None else None, "agrees": agrees,
+            "tried": tried, "stock_catalogue_ids": hint,
+            "requires_human_confirmation": True, "auto_mutates_inventory": False}

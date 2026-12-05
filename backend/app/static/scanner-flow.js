@@ -220,6 +220,37 @@ window.DropRateScanner = (() => {
      read but dropped, because the patterns only knew "certificate" and
      "grading label: 10". */
   const SLAB_GRADE_WORDS = /(?:gem\s*mi?n?t|gem\s*mt|mint|nm-mt|pristine|near\s*mint|excellent|grading\s+label\s*:)\s*(\d{1,2}(?:\.5)?)\b/i;
+  const SLAB_GRADE_FIRST = /^\s*(\d{1,2}(?:\.5)?)\s+(?:gem\s*mi?n?t|gem\s*mt|mint|nm-mt|pristine|near\s*mint|excellent)\b/i;
+  /* A slab's printing (owner slab test 5 Dec): the certificate record's edition text ("One Piece
+     Film Red Premium Card Collection") and the label's own words prefer the printing whose name or
+     set carries them; a printing our stock already holds this certificate as breaks a tie only.
+     Same number and name only; nothing is selected for the seller. */
+  const EDITION_NOISE = /\b(?:one\s+piece|pok[eé]mon|dragon\s+ball(?:\s+super)?|fusion\s+world|magic|card\s+game|tcg|english|japanese|edition)\b/gi;
+  const editionKeys = texts => [...new Set(texts.flatMap(text => String(text || "").split(/\s*[|/]\s*/))
+    .map(text => nameKey(String(text).replace(EDITION_NOISE, " "))).filter(key => key.length >= 6))];
+  const slabPrintingOrder = (candidates, {cardNumber, cardName, editions = [], stockIds = []}) => {
+    const keys = editionKeys(editions), stock = new Set(stockIds.map(String));
+    const number = nameKey(cardNumber), name = nameKey(cardName);
+    const same = candidate => {
+      const card = candidate?.candidate_snapshot || {};
+      const candidateName = nameKey(String(card.name || "").replace(/\s*\(.*$/, ""));
+      return number && nameKey(card.card_number || card.base_card_id) === number
+        && (!name || !candidateName || candidateName === name || candidateName.includes(name) || name.includes(candidateName));
+    };
+    const carries = candidate => {
+      const card = candidate?.candidate_snapshot || {};
+      const text = nameKey([card.name, card.variant, card.set_name].join(" "));
+      return keys.some(key => text.includes(key));
+    };
+    // Stock only breaks a tie between rows that carry the edition words; alone it moves nothing.
+    const tier = candidate => carries(candidate) ? (stock.has(String(candidate.catalogue_id)) ? 0 : 1) : 2;
+    const group = candidates.map((candidate, index) => ({candidate, index})).filter(entry => same(entry.candidate));
+    if (!keys.length || group.length < 2) return candidates;
+    const ordered = [...group].sort((a, b) => tier(a.candidate) - tier(b.candidate) || a.index - b.index);
+    const result = [...candidates];
+    group.forEach((slot, position) => { result[slot.index] = ordered[position].candidate; });
+    return result;
+  };
   const slabLabelHints = observation => {
     const markers = observation?.visible_markers || [];
     const text = [...markers, ...(observation?.ocr_lines || [])].join(" | ");
@@ -231,8 +262,9 @@ window.DropRateScanner = (() => {
     const certificate = (/^[A-Za-z0-9]{4,14}$/.test(read) && Number(observation?.certificate_number_confidence || 0) >= 0.5 ? read : "")
       || text.match(/certif\w*\s*(?:number|no\.?|#)?\s*[:#]?\s*(\d{4,14})\b/i)?.[1] || "";
     const printed = String(observation?.grade || "");
-    const grade = printed.match(SLAB_GRADE_WORDS)?.[1] || printed.match(/^\D*?(\d{1,2}(?:\.5)?)\s*$/)?.[1]
-      || text.match(SLAB_GRADE_WORDS)?.[1] || "";
+    // Owner slab test 5 Dec: "10 GEM MINT" (number first, as ACE prints it) was not taken.
+    const grade = printed.match(SLAB_GRADE_WORDS)?.[1] || printed.match(SLAB_GRADE_FIRST)?.[1]
+      || printed.match(/^\D*?(\d{1,2}(?:\.5)?)\s*$/)?.[1] || text.match(SLAB_GRADE_WORDS)?.[1] || "";
     return {company, certificate, grade};
   };
   const gradeOptions = company => {
@@ -1625,13 +1657,27 @@ window.DropRateScanner = (() => {
             }
           }
         }
-        if (!item.grading_company || !item.certificate_number) { item.slabLookup = "none"; return; }
+        if (!item.certificate_number) { item.slabLookup = "none"; return; }
+        /* Owner slab test 5 Dec (ACE 590532 read with grader "Unknown"): the certificate is looked
+           up by its number even without the grader. The server tries the official records and
+           returns one only when its number and name match the slab; that record is the identity.
+           It is shown first, never chosen for the seller. */
         item.slabLookup = "checking"; this.render();
-        const data = await this.request("/api/v1/grading-certificates/lookup", {method: "POST",
-          body: JSON.stringify({grader: item.grading_company, certificate_number: item.certificate_number})});
-        if (!current()) return;
-        if (!data?.provider || !data?.certificate_number) { item.slabLookup = "failed"; return; }
         const label = item.label || {}, readGrade = item.grade;
+        const found = await this.request("/api/v1/grading-certificates/lookup-by-certificate", {method: "POST",
+          body: JSON.stringify({certificate_number: item.certificate_number, grader: item.grading_company || null,
+            card_number: label.card_number || "", card_name: label.card_name || ""})});
+        if (!current()) return;
+        const data = found?.result || null;
+        if (!data?.provider || !data?.certificate_number) {
+          item.slabLookup = item.grading_company ? "failed" : "none"; return;
+        }
+        if (found.agrees) {
+          item.candidates = slabPrintingOrder(item.candidates || [], {cardNumber: data.card_number || label.card_number,
+            cardName: data.subject || label.card_name, editions: [data.variety, ...(item.labelEditions || [])],
+            stockIds: found.stock_catalogue_ids || []});
+          item.suggested = item.candidates[0] || null;
+        }
         this.applySlabEvidence(item, {...data, conflicts: [],
           normalized_provider: data.provider, normalized_certificate: data.certificate_number,
           observation: {card_name: label.card_name, card_number: label.card_number, set_name: label.set_name,
@@ -2540,6 +2586,10 @@ window.DropRateScanner = (() => {
           item.certificate_number = hints.certificate;
           item.label = {card_name: observed.name_english_guess || observed.name_guess,
             card_number: observed.card_number, set_name: observed.set_name_guess, language: observed.language};
+          // The label's product / edition lines ("ONE PIECE FILM RED", "PREMIUM CARD COLLECTION").
+          item.labelEditions = (observed.visible_markers || [])
+            .map(marker => String(marker).match(/^\s*grading\s+label\s*:\s*(.+)$/i)?.[1] || "")
+            .filter(text => text && !/\d{5,}|^\W*\d{1,2}(?:\.5)?\b/.test(text));
           // Vision transcription is never certificate-provider verification.
           item.slab = {verified: false, conflicts: [], observation: {source: "vision_label_only"}};
         }
