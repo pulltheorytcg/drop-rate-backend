@@ -199,7 +199,7 @@ async def run_retry(pool: Any, actor: UUID, *, now: datetime | None = None, sett
                     result = "SAVE_FAILED"
             async with user_connection(pool, actor, request_id) as connection:
                 await connection.execute(RECORD_SQL, row["id"], json.dumps(next_state(state, result, now, looked_up=True)))
-            log.info("SLAB_GRADER_RETRY grader=%s cert=%s card=%r outcome=%s attempt=%s",
+            log.warning("SLAB_GRADER_RETRY grader=%s cert=%s card=%r outcome=%s attempt=%s",
                      row["grader"], row["certificate"], str(row["name"] or ""), result, int(state.get("attempts") or 0) + 1)
             row["outcome"] = result
         report["looked_up"] = lookups
