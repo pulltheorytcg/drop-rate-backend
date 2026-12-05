@@ -94,10 +94,101 @@ def printing_kind(candidate: dict[str, Any]) -> str:
     return "BASE"
 
 
+# 5 Dec 2026, run 1f452254 (Kid & Killer EB01-003, the Regionals participation card): the reader
+# read "REGIONALS" with no winner text, but a generic "Promotion card" row tied at 1.00 with the
+# named "(Offline Regional Participation Pack ...)" row and came first. Event printings of one
+# number: participation first unless the card says WINNER / FINALIST / CHAMPION / TOP n / JUDGE.
+_EVENT_STAMP = re.compile(r"regionals?|championship|treasure\s*cup|store\s*(?:tournament|championship)|flagship"
+                          r"|premier\s*tournament|nationals?|world\s*finals?|celebration", re.IGNORECASE)
+_WINNER_TEXT = re.compile(r"\bwinner\b|finalist|\bchampion\b|\btop\s*\d+|\bjudge\b|\b(?:1st|2nd|3rd)\s*place",
+                          re.IGNORECASE)
+_PARTICIPATION = re.compile(r"participa", re.IGNORECASE)
+_GENERIC_SET = re.compile(r"^\s*(?:promotion\s*cards?|promo(?:tion)?s?)\s*$", re.IGNORECASE)
+
+
+def described_event(observation: RecognitionObservation) -> tuple[bool, bool]:
+    """(an event stamp is printed on the card, winner/finalist-type text is printed on it)."""
+    text = " ".join([_described(observation), *observation.ocr_lines])
+    return bool(_EVENT_STAMP.search(text)), bool(_WINNER_TEXT.search(text))
+
+
+def event_role(candidate: dict[str, Any]) -> str | None:
+    """WINNER (winner/finalist/champion/top/judge printing), PARTICIPATION, or None (not said)."""
+    card = _card(candidate)
+    text = " ".join(str(card.get(key) or "") for key in ("name", "variant", "set_name", "art_treatment"))
+    if _WINNER_TEXT.search(text):
+        return "WINNER"
+    if _PARTICIPATION.search(text):
+        return "PARTICIPATION"
+    return None
+
+
+def generic_printing(candidate: dict[str, Any]) -> bool:
+    """A row that names nothing about its printing: the bare card name in a generic promotion set."""
+    card = _card(candidate)
+    name = str(card.get("name") or "")
+    return _base_name(name) == re.sub(r"[^0-9a-z]", "", name.casefold()) and bool(
+        _GENERIC_SET.match(str(card.get("set_name") or "")))
+
+
+def order_event_printings(
+    observation: RecognitionObservation, candidates: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], bool]:
+    """Within the first suggestion's number and name: the event role the card shows first, and a
+    named printing ahead of a generic one on an exact score tie. Returns (candidates, changed)."""
+    viable = [candidate for candidate in candidates if not candidate.get("hard_rejected")]
+    if not viable:
+        return candidates, False
+    event, winner = described_event(observation)
+    def number(candidate):
+        card = _card(candidate)
+        return collector_key(card.get("card_number") or card.get("base_card_id"))
+    first = viable[0]
+    key = (number(first), _base_name(_card(first).get("name")))
+    if not key[0] or not key[1]:
+        return candidates, False
+    group = [c for c in viable if (number(c), _base_name(_card(c).get("name"))) == key]
+    if len(group) < 2:
+        return candidates, False
+    if event:
+        wanted, unwanted = ("WINNER", "PARTICIPATION") if winner else ("PARTICIPATION", "WINNER")
+        role_rank = {wanted: 0, None: 1, unwanted: 2}
+    else:
+        role_rank = {"PARTICIPATION": 0, None: 0, "WINNER": 0}
+    role_sorted = sorted(group, key=lambda c: role_rank.get(event_role(c), 1))   # stable
+    position = {id(c): i for i, c in enumerate(role_sorted)}
+    def score(c):
+        return round(float(c.get("score") or 0.0), 4)
+    first_of_tie: dict[tuple, int] = {}
+    for c in role_sorted:
+        first_of_tie.setdefault((role_rank.get(event_role(c), 1), score(c)), position[id(c)])
+    # Exact ties sit together at their first slot, a generic row after the named ones; nothing else moves.
+    ordered_group = sorted(role_sorted, key=lambda c: (
+        role_rank.get(event_role(c), 1), first_of_tie[(role_rank.get(event_role(c), 1), score(c))],
+        1 if generic_printing(c) else 0, position[id(c)]))
+    if [id(c) for c in ordered_group] == [id(c) for c in group]:
+        return candidates, False
+    slots = iter(ordered_group)
+    in_group = {id(c) for c in group}
+    return [next(slots) if id(c) in in_group else c for c in candidates], True
+
+
 def order_by_description(
     observation: RecognitionObservation, candidates: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Reorder the first suggestion's printings by what the reader described; return new flags."""
+    """Reorder the first suggestion's printings by what the reader described, then by the event
+    stamp it read; return new flags."""
+    ordered, flags = _order_by_art(observation, candidates)
+    ordered, changed = order_event_printings(observation, ordered)
+    if changed and PRINTING_FROM_DESCRIPTION not in flags:
+        flags = [*flags, PRINTING_FROM_DESCRIPTION]
+    return ordered, flags
+
+
+def _order_by_art(
+    observation: RecognitionObservation, candidates: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Reorder the first suggestion's printings by the art the reader described; return new flags."""
     flags = [SIGNED_MARKER] if described_signature(observation) else []
     viable = [candidate for candidate in candidates if not candidate.get("hard_rejected")]
     if not viable:

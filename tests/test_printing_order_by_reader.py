@@ -143,3 +143,54 @@ def test_a_read_pre_release_stamp_keeps_the_pre_release_row_first():
     assert ordered is RAGE and flags == []
     assert order.printing_kind(dbs("x", "BT24-007", "PROVIDER", "428024:BT24-007_PR02.png")) == "PRERELEASE"
     assert order.printing_kind(dbs("x", "BT18-025", "PROVIDER", "428018:BT18-025.png")) == "BASE"
+
+
+# 5 Dec 2026, run 1f452254: Kid & Killer EB01-003, the Regionals participation card. The reader read
+# "REGIONALS" and no winner text; a generic "Promotion card" row tied at 1.00 with the named
+# participation row and was shown first.
+def scored(candidate, score, set_name=None):
+    candidate = {**candidate, "score": score}
+    if set_name is not None:
+        candidate["candidate_snapshot"] = {**candidate["candidate_snapshot"], "set_name": set_name}
+    return candidate
+
+
+KID_GENERIC = scored(catalogue("Kid & Killer", "EB01-003", "EB01-003_p2"), 1.0, "Promotion card")
+KID_PARTICIPATION = scored(catalogue("Kid & Killer (Offline Regional Participation Pack 2025 Vol.2)", "EB01-003"),
+                           1.0, "One Piece Promotion Cards")
+KID = [scored(library("Kid & Killer", "EB01-003", "EB01-003_p1"), 0.9793),
+       scored(library("Kid & Killer", "EB01-003", "EB01-003_p3"), 0.9787),
+       KID_GENERIC, KID_PARTICIPATION,
+       scored(library("Kid & Killer", "EB01-003", "EB01-003"), 0.9795)]
+KID_READ = read("Full-card artwork with REGIONALS event logo",
+                ["REGIONALS", "ONE PIECE CARD GAME", "Circled 2 at bottom right"],
+                name_guess="Kid & Killer", card_number="EB01-003",
+                ocr_lines=["4", "5000", "REGIONALS", "ONE PIECE CARD GAME", "Kid & Killer", "EB01-003"])
+
+
+def test_a_regionals_card_without_winner_text_offers_the_participation_printing_first():
+    ordered, flags = order.order_by_description(KID_READ, KID)
+    names = [c["candidate_snapshot"]["name"] for c in ordered]
+    assert names[0] == "Kid & Killer (Offline Regional Participation Pack 2025 Vol.2)"
+    assert ordered.index(KID_PARTICIPATION) < ordered.index(KID_GENERIC)
+    assert order.PRINTING_FROM_DESCRIPTION in flags
+
+
+def test_winner_text_puts_the_winner_printing_first_and_participation_last():
+    winner = scored(catalogue("Kid & Killer (Regional Winner Pack)", "EB01-003"), 1.0, "One Piece Promotion Cards")
+    read_winner = read("Full-card artwork with REGIONALS event logo", ["REGIONALS", "WINNER"],
+                       name_guess="Kid & Killer", card_number="EB01-003", ocr_lines=["REGIONALS", "WINNER", "EB01-003"])
+    ordered, _ = order.order_by_description(read_winner, [KID_PARTICIPATION, KID_GENERIC, winner])
+    assert ordered[0] is winner and ordered[-1] is KID_PARTICIPATION
+
+
+def test_championship_is_an_event_not_a_winner_and_a_generic_row_never_wins_an_exact_tie():
+    assert order.described_event(read("", ["STORE CHAMPIONSHIP"])) == (True, False)
+    assert order.described_event(read("", ["TREASURE CUP", "TOP 8"])) == (True, True)
+    assert order.generic_printing(KID_GENERIC) and not order.generic_printing(KID_PARTICIPATION)
+    # No event read: only an exact tie moves, and the named row goes ahead of the generic one.
+    plain = read("Standard artwork", [], name_guess="Kid & Killer", card_number="EB01-003")
+    ordered, _ = order.order_by_description(plain, [KID_GENERIC, KID_PARTICIPATION])
+    assert ordered == [KID_PARTICIPATION, KID_GENERIC]
+    lower = scored(KID_PARTICIPATION, 0.95)
+    assert order.order_by_description(plain, [KID_GENERIC, lower])[0] == [KID_GENERIC, lower]
