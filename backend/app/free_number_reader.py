@@ -146,6 +146,26 @@ def name_key(value: object) -> str:
     return re.sub(r"[^0-9a-z぀-ヿ㐀-鿿]", "", str(value or "").casefold())
 
 
+_KANA = re.compile(r"[぀-ヿ]")
+_HAN = re.compile(r"[㐀-鿿]")
+_LATIN = re.compile(r"[A-Za-z]")
+SCRIPT_MIN_CHARACTERS = 2
+
+
+def name_script(text: str) -> str | None:
+    """Step (e): the script of the name printed on the card, "JAPANESE" or "LATIN", or None when unsure.
+
+    Kana is decisive for Japanese (Chinese printings use Han without kana). Latin wins only
+    with no kana and no Han at all; anything else, or too little text, is left unsure."""
+    text = str(text or "")
+    kana, han, latin = len(_KANA.findall(text)), len(_HAN.findall(text)), len(_LATIN.findall(text))
+    if kana >= SCRIPT_MIN_CHARACTERS:
+        return "JAPANESE"
+    if latin >= 3 and kana == 0 and han == 0:
+        return "LATIN"
+    return None
+
+
 def name_agrees(text: str, names: Iterable[str]) -> bool:
     """One of the number's names is printed on the card (spacing and punctuation ignored)."""
     haystack = name_key(text)
@@ -164,6 +184,7 @@ def shadow_record(*, strip_text: str, name_text: str, prefixes: Mapping[str, Seq
             "snapped": bool(snapped), "snapped_number": snapped, "snap_distance": distance,
             "name_agrees": names_ok, "embedding_top3": None,   # picture signal: not measured in stage 0 yet
             "would_accept": bool(snapped and names_ok), "paid_number": paid_number,
+            "name_script": name_script(name_text),
             "agrees_with_paid": agrees, "ms_ocr": ms_ocr, "ms_total": round(ms_total, 1), "error": None}
 
 
