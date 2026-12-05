@@ -129,11 +129,11 @@ def test_within_number_and_ocr_summaries():
          "embed_printing": "OP01-017", "orb_printing": "OP01-017_p1", "orb_sure_printing": "OP01-017_p1",
          "embed_printing_parallel": False, "orb_printing_parallel": True,
          "label_printings": ["OP01-017_p1"], "label_parallel": True,
-         "ocr": {"tesseract": {"number_strip": True, "number_card": False, "number_either": True,
-                               "name_found": True, "ms": 300.0, "ms_card": 900.0}, "rapidocr": None}},
+         "ocr": {"rapidocr": {"number_strip": True, "number_card": False, "number_either": True,
+                              "name_found": True, "ms": 300.0, "ms_card": 900.0}}},
         {"class": "holo_foil", "embedding_rank": 2, "orb_rerank_rank": 1, "printings_in_number": 1,
-         "ocr": {"tesseract": {"number_strip": False, "number_card": False, "number_either": False,
-                               "name_found": False, "ms": 500.0, "ms_card": 800.0}, "rapidocr": None}},
+         "ocr": {"rapidocr": {"number_strip": False, "number_card": False, "number_either": False,
+                              "name_found": False, "ms": 500.0, "ms_card": 800.0}}},
     ]
     within = job.within_number_summary(rows)
     assert within["photos_with_several_printings"] == 1 and within["exact_truth_photos"] == 1
@@ -141,9 +141,9 @@ def test_within_number_and_ocr_summaries():
     assert (within["embedding_kind"], within["orb_kind"]) == (0, 1)
     assert within["embedding_agrees_with_orb_sure"] == 0
     ocr = job.ocr_summary(rows)
-    assert ocr["tesseract"]["photos"] == 2 and ocr["tesseract"]["number_exact_either"] == 1
-    assert ocr["tesseract"]["share_number_exact"] == 0.5 and ocr["tesseract"]["ms_p50"] == 400.0
-    assert ocr["rapidocr"]["photos"] == 0
+    assert ocr["rapidocr"]["photos"] == 2 and ocr["rapidocr"]["number_exact_either"] == 1
+    assert ocr["rapidocr"]["share_number_exact"] == 0.5 and ocr["rapidocr"]["ms_p50"] == 400.0
+    assert "tesseract" not in ocr                     # run 2: 1 of 71; dropped
     assert job.within_number_pick({"a": 0.2, "b": 0.9}) == "b" and job.within_number_pick({}) is None
 
 
@@ -157,3 +157,41 @@ def test_the_image_carries_both_free_ocr_engines():
 def test_the_job_never_logs_reference_picture_urls():
     source = (Path(__file__).resolve().parents[1] / "tools" / "picture_benchmark_readonly" / "picture_benchmark_readonly.py").read_text(encoding="utf-8")
     assert 'for noisy in ("httpx", "httpcore"):' in source and "setLevel(logging.WARNING)" in source
+
+
+def test_run3_reads_numbers_under_the_games_set_code_pattern():
+    shapes = job.number_shapes(["OP05-119", "OP05-001", "EB01-003", "P-041", "ST22-005"])
+    assert shapes["prefixes"]["OP05"] == [3] and not shapes["fractions"]
+    # O/0 and I/1 confusions are fixed by position; unknown prefixes are not invented.
+    assert job.restricted_numbers("Luffy | OPO5-1I9 | x", shapes) == ["OP05-119"]
+    assert job.restricted_numbers("EBO1 - OO3", shapes) == ["EB01-003"]
+    assert job.restricted_numbers("XP-O41", shapes) == ["P-041"]
+    assert job.restricted_numbers("ZZ99-123", shapes) == []
+    pokemon = job.number_shapes(["078/066", "001/165"])
+    assert job.restricted_numbers("O78 / O66", pokemon) == ["078/066"]
+
+
+def test_run3_snaps_to_the_nearest_valid_number_of_the_read_name():
+    valid = {"OP05-119", "OP05-060", "P-041"}
+    assert job.snap_number(["OP05-118"], valid) == ("OP05-119", 1)
+    assert job.snap_number(["OP09-999"], valid) == (None, None)            # too far
+    assert job.snap_number(["OP05-0"], {"OP05-060", "OP05-001"})[0] is None  # tied: no answer
+    names = {"monkeydluffy": {"OP05-119"}, "ace": {"OP02-013"}}
+    assert job.names_in_text("Monkey.D.Luffy  LEADER", names) == ["monkeydluffy"]
+    assert job.names_in_text("race", names) == []                          # short Latin names never match noise
+
+
+def test_run3_cuts_the_strip_from_the_guide_frame_and_summarises_by_size():
+    from PIL import Image
+    photo = Image.new("RGB", (1463, 2048))
+    strip = job.guide_strip(photo, 1.0)
+    assert strip.width == round(1463 * job.STRIP_UPSCALE) and strip.height > 0
+    assert job.guide_card(photo, 0.72).size[0] == round(1463 * 0.72)
+    rows = [{"photo_long_edge": 2048, "known_from": "SELLER_ANSWER",
+             "number_reader": {"restricted_exact": True, "snapped_right": True, "name_found": True,
+                               "fills_exact": [1.0], "ms": 400.0}},
+            {"photo_long_edge": 1500, "known_from": "AI_CONFIDENT",
+             "number_reader": {"no_read": True, "fills_exact": [], "ms": 300.0}}]
+    summary = job.number_reader_summary(rows)
+    assert summary["large_photos"]["restricted_exact"] == 1 and summary["small_photos"]["no_read"] == 1
+    assert summary["all"]["share_valid_after_snap"] == 0.5 and summary["all"]["restricted_exact_fill_1.0"] == 1
