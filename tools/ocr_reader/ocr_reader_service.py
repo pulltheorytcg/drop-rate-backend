@@ -167,8 +167,11 @@ def build_app():
         engine()
 
     @api.get("/healthz")
-    async def health() -> dict:
-        return {"ok": engine() is not None, "key_configured": key_usable(os.environ.get("OCR_READER_SECRET"))}
+    async def health():
+        # 200 whenever the engine is loaded, whatever the key; the key state is in the body.
+        loaded = engine() is not None
+        return JSONResponse({"ok": loaded, "key_configured": key_usable(os.environ.get("OCR_READER_SECRET"))},
+                            status_code=200 if loaded else 503)
 
     @api.post("/v1/read")
     async def read(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
@@ -220,9 +223,29 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report["ok"] else 1
     import uvicorn  # noqa: PLC0415
-    uvicorn.run(build_app(), host=os.environ.get("OCR_READER_HOST", "::"), port=int(os.environ.get("PORT", "8080")), log_level="info",
-                access_log=False)
+    port = int(os.environ.get("PORT", "8080"))
+    # 5 Dec 2026: bound to "::", asyncio sets IPV6_V6ONLY, so Railway's IPv4 health check was
+    # refused while private networking (IPv6) would have worked. One dual-stack socket serves both.
+    config = uvicorn.Config(build_app(), log_level="info", access_log=True)
+    uvicorn.Server(config).run(sockets=[dual_stack_socket(port)])
     return 0
+
+
+def dual_stack_socket(port: int):
+    """A listening socket on every IPv6 and IPv4 address (IPV6_V6ONLY off); IPv4 only if IPv6 is absent."""
+    import socket  # noqa: PLC0415
+    try:
+        sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("::", port))
+    except OSError:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("0.0.0.0", port))
+    sock.listen(128)
+    sock.set_inheritable(True)
+    return sock
 
 
 if __name__ == "__main__":

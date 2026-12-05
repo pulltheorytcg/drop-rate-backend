@@ -27,3 +27,12 @@ jobs:
         run: |
           docker run --rm --network none drop-rate-ocr-reader:ci \
             python tools/ocr_reader/ocr_reader_service.py --self-test
+      - name: Health check over IPv4, as Railway's checker does (200 with no key configured)
+        run: |
+          docker run -d --name ocr --publish 127.0.0.1:8080:8080 drop-rate-ocr-reader:ci
+          for i in $(seq 1 60); do
+            if curl --silent --fail http://127.0.0.1:8080/healthz; then echo; docker logs ocr | tail -5; exit 0; fi
+            sleep 2
+          done
+          docker logs ocr | tail -30
+          exit 1
