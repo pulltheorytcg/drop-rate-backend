@@ -94,7 +94,11 @@ async def exercise(client, db, headers, ua, ub, uf, owner_a, owner_b):
         copy = await db.fetchrow('select * from tcg.inventory_items where id=$1',UUID(slab.json()['inventory']['id']))
         assert copy['grading_company'] == company and copy['grade'] == grade and copy['certificate_number'] == 'MANGA-0001'
         assert copy['status'] == 'DRAFT' and copy['market_value_minor'] is None
-        assert (await client.post(path,json=graded_manga,headers=headers(ub,uuid4()))).status_code == 409
+        # Another account may add the same graded manga (founders alerted); the same seller may not.
+        other_manga = await client.post(path,json=graded_manga,headers=headers(ub,uuid4()))
+        assert other_manga.status_code == 201,other_manga.text
+        assert (await client.post(path,json=graded_manga,headers=headers(ua,uuid4()))).status_code == 409
+        await db.execute('delete from tcg.inventory_items where id=$1',UUID(other_manga.json()['inventory']['id']))
     # Restricted SQL role also rejects self-verification and invalid physical fields.
     for statement, args, error in [
         ("update tcg.inventory_items set condition='Lightly Played' where id=$1",[row['id']],asyncpg.CheckViolationError),
