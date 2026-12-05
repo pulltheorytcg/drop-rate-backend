@@ -1,0 +1,121 @@
+"""Plan 25 stage 0 (5 Dec 2026): the free number reader runs as a shadow through an internal service."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import importlib.util
+import io
+import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app import free_number_reader as shadow
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("ocr_reader_service", ROOT / "tools" / "ocr_reader" / "ocr_reader_service.py")
+service = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(service)
+
+PREFIXES = {"OP05": [3], "EB01": [3], "P": [3], "BT18": [3]}
+
+
+def test_reads_are_held_to_real_set_codes_and_snapped():
+    assert shadow.restricted_numbers("Luffy | OPO5-1I9", PREFIXES) == ["OP05-119"]
+    assert shadow.restricted_numbers("ZZ99-123", PREFIXES) == []
+    assert shadow.restricted_numbers("O78 / O66", PREFIXES) == ["078/066"]
+    assert shadow.snap_number(["OP05-118"], {"OP05-119", "OP05-060"}) == ("OP05-119", 1)
+    assert shadow.snap_number(["OP05-0"], {"OP05-060", "OP05-001"})[0] is None      # tie: no answer
+    assert shadow.bare("op05-0119") == shadow.bare("OP05-119")
+
+
+def test_would_accept_needs_a_snapped_number_and_the_name():
+    candidates = {"OP05-119": {"Monkey.D.Luffy"}, "OP05-118": {"Kaido"}}
+    accepted = shadow.shadow_record(strip_text="OPO5-1I9", name_text="Monkey.D.Luffy", prefixes=PREFIXES,
+                                    candidates=candidates, paid_number="OP05-119", ms_ocr=300.0, ms_total=450.0)
+    assert accepted["snapped_number"] == "OP05-119" and accepted["name_agrees"] and accepted["would_accept"]
+    assert accepted["agrees_with_paid"] is True and accepted["embedding_top3"] is None
+    other_name = shadow.shadow_record(strip_text="OP05-119", name_text="Nami", prefixes=PREFIXES,
+                                      candidates=candidates, paid_number="OP05-118", ms_ocr=1.0, ms_total=2.0)
+    assert other_name["snapped"] and not other_name["name_agrees"] and not other_name["would_accept"]
+    assert other_name["agrees_with_paid"] is False
+    silent = shadow.shadow_record(strip_text="", name_text="", prefixes=PREFIXES, candidates={},
+                                  paid_number=None, ms_ocr=1.0, ms_total=2.0)
+    assert silent["free_number"] is None and not silent["would_accept"] and silent["agrees_with_paid"] is None
+
+
+def test_the_shadow_is_off_unless_flag_url_and_key_are_all_set(monkeypatch):
+    calls = []
+    tasks = SimpleNamespace(add_task=lambda *a, **k: calls.append((a, k)))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=object())),
+                              state=SimpleNamespace(request_id="r"))
+    kept = {"owner_id": "o", "run_id": "run", "image": SimpleNamespace(data=b"jpeg")}
+    for flags in ({"ocr_shadow_enabled": False, "ocr_reader_url": "http://ocr", "ocr_reader_secret": "k"},
+                  {"ocr_shadow_enabled": True, "ocr_reader_url": None, "ocr_reader_secret": "k"},
+                  {"ocr_shadow_enabled": True, "ocr_reader_url": "http://ocr", "ocr_reader_secret": None}):
+        monkeypatch.setattr(shadow, "get_settings", lambda flags=flags: SimpleNamespace(**flags))
+        shadow.schedule_shadow(tasks, request, SimpleNamespace(user_id="u"), kept)
+    assert calls == []
+    monkeypatch.setattr(shadow, "get_settings", lambda: SimpleNamespace(
+        ocr_shadow_enabled=True, ocr_reader_url="http://ocr", ocr_reader_secret="k"))
+    shadow.schedule_shadow(tasks, request, SimpleNamespace(user_id="u"), kept)
+    assert len(calls) == 1 and calls[0][1]["data"] == b"jpeg" and calls[0][1]["run_id"] == "run"
+    shadow.schedule_shadow(tasks, request, SimpleNamespace(user_id="u"), {})      # no new run: nothing
+    assert len(calls) == 1
+
+
+def test_a_reader_failure_is_recorded_and_never_raises(monkeypatch):
+    written = []
+
+    class Connection:
+        async def execute(self, sql, *args):
+            written.append((sql, args))
+
+    @asynccontextmanager
+    async def fake_connection(*_args, **_kwargs):
+        yield Connection()
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("READER_HTTP_503")
+
+    monkeypatch.setattr(shadow, "user_connection", fake_connection)
+    monkeypatch.setattr(shadow, "_read", broken)
+    monkeypatch.setattr(shadow, "get_settings", lambda: SimpleNamespace())
+    asyncio.run(shadow.run_shadow(object(), "u", "r", owner_id="o", run_id="run", data=b"x"))
+    assert len(written) == 1 and "free_reader_shadow" in written[0][0]
+    record = json.loads(written[0][1][0])
+    assert record["error"] == "READER_HTTP_503" and record["version"] == shadow.SHADOW_VERSION
+
+
+def test_the_api_image_still_carries_no_ocr_library():
+    api = (ROOT / "requirements.txt").read_text(encoding="utf-8").lower()
+    assert "onnxruntime" not in api and "opencv" not in api and "rapidocr" not in api
+    for path in (ROOT / "backend" / "app").glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        assert "import rapidocr" not in text and "from rapidocr" not in text, path.name
+    dockerfile = (ROOT / "Dockerfile.ocr-reader").read_text(encoding="utf-8")
+    assert "requirements-ocr-reader.txt" in dockerfile and "COPY backend" not in dockerfile
+    assert "rapidocr-onnxruntime==1.4.4" in dockerfile
+
+
+def test_the_service_refuses_without_the_key_and_cuts_the_guide_strip():
+    from PIL import Image
+    photo = Image.new("RGB", (1463, 2048), (255, 255, 255))
+    buffer = io.BytesIO()
+    photo.save(buffer, format="JPEG")
+    body = {"image_b64": base64.b64encode(buffer.getvalue()).decode(), "cuts": [{"name": "strip", "fill": 0.86}]}
+    assert service.handle_read(body, "wrong", "k")[0] == 401
+    assert service.handle_read(body, "k", None)[0] == 401            # no configured key: nothing is read
+    assert service.handle_read({**body, "image_b64": "not base64!"}, "k", "k") == (400, {"error": "BAD_IMAGE"})
+    assert service.handle_read({**body, "cuts": [{"name": "everything"}]}, "k", "k") == (400, {"error": "BAD_CUT"})
+    strip = service.cut(photo, "strip", 0.86)
+    card_w = 1463 * 0.86
+    assert strip.width == round(round(card_w) * service.STRIP_UPSCALE) or abs(strip.width - card_w * 2.5) < 4
+    assert service.cut(photo, "photo", 0.86) is photo
+
+
+@pytest.mark.parametrize("given,expected,ok", [("k", "k", True), ("k", "K", False), (None, "k", False), ("k", "", False)])
+def test_the_key_check(given, expected, ok):
+    assert service.key_ok(given, expected) is ok

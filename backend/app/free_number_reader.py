@@ -1,0 +1,253 @@
+"""Free number reader, stage 0: shadow only (Plan 25, architecture decision 5 Dec 2026).
+
+After a scan's answer has been sent, the photo is read by the internal OCR
+reader service (no OCR library is in this API image). The read is checked
+against the real set codes of every game, snapped to the nearest valid
+collector number, and the name printed on the card is checked against that
+number's names. The result is written onto the scan run as
+``provider_evidence.free_reader_shadow``. Nothing is shown to the seller and
+nothing in the scan depends on it: a timeout or an error is logged and the scan
+is untouched. The seller's Right/Wrong tap or answer stays in
+the feedback table (this module never reads it) and is joined to this record when
+it is scored.
+
+The accept gate it records (would_accept) is: a snapped valid number AND the
+card's name agreeing with that number. The picture signal (embedding top three
+within the number's set) is not measured here yet and is recorded as null.
+
+On by default (lead, 5 Dec: the shadow log is the one flag on in production), but inert
+until TCG_OCR_READER_URL and TCG_OCR_READER_SECRET are set; TCG_OCR_SHADOW_ENABLED=false turns it off.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import re
+import time
+from collections import defaultdict
+from typing import Any, Iterable, Mapping, Sequence
+
+from .db import user_connection
+from .settings import get_settings
+
+log = logging.getLogger(__name__)
+
+SHADOW_VERSION = "fr1"
+READ_TIMEOUT_SECONDS = 12.0
+STRIP_FILL = 0.86            # best single cut in benchmark run 3 (32 of 71 exact)
+SNAP_MAX_DISTANCE = 2
+PREFIX_CACHE_SECONDS = 3600
+
+_TO_DIGIT = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "|": "1", "!": "1", "T": "7",
+                           "Z": "2", "S": "5", "B": "8", "G": "6", "A": "4"})
+_TO_LETTER = str.maketrans({"0": "O", "1": "I", "5": "S", "8": "B", "2": "Z", "6": "G", "4": "A"})
+_LOOSE_PREFIXED = re.compile(r"([A-Z0-9|!]{1,6})\s*[-‐-―−~=_]\s*([A-Z0-9|!]{2,4})")
+_LOOSE_FRACTION = re.compile(r"([0-9OIlSBZ|]{1,3})\s*/\s*([0-9OIlSBZ|]{2,3})")
+
+PREFIXES_SQL = """
+select distinct substring(upper(card_number) from '^([A-Z]{1,5}[0-9]{0,3}[A-Z]?)-[0-9]') as prefix,
+       length(substring(card_number from '-([0-9]{2,4})[A-Za-z]?$')) as digits
+from tcg.reference_cards
+where card_number ~ '^[A-Za-z]{1,5}[0-9]{0,3}[A-Za-z]?-[0-9]{2,4}[A-Za-z]?$'
+"""
+CANDIDATES_SQL = """
+select distinct upper(card_number) as card_number, name
+from tcg.reference_cards
+where upper(card_number) like $1
+limit 2000
+"""
+FRACTION_SQL = """
+select distinct card_number, name from tcg.reference_cards where card_number = any($1::text[]) limit 500
+"""
+RUN_SQL = "select ai_observation from tcg.recognition_runs where id=$1 and owner_id=$2"
+RECORD_SQL = """
+update tcg.recognition_runs
+set provider_evidence=coalesce(provider_evidence,'{}'::jsonb) || jsonb_build_object('free_reader_shadow',$1::jsonb)
+where id=$2 and owner_id=$3
+"""
+
+_prefix_cache: dict[str, Any] = {"at": 0.0, "shapes": None}
+
+
+def enabled(settings: Any = None) -> bool:
+    settings = settings or get_settings()
+    return bool(getattr(settings, "ocr_shadow_enabled", False) and getattr(settings, "ocr_reader_url", None)
+                and getattr(settings, "ocr_reader_secret", None))
+
+
+# --- Reading rules (pure) ----------------------------------------------------------------------
+
+def _prefix_fits(raw: str, prefix: str) -> bool:
+    if len(raw) != len(prefix):
+        return False
+    return all((got.translate(_TO_DIGIT) if want.isdigit() else got.translate(_TO_LETTER)) == want
+               for got, want in zip(raw, prefix))
+
+
+def restricted_numbers(text: str, prefixes: Mapping[str, Sequence[int]], *, fractions: bool = True) -> list[str]:
+    """Collector numbers read under the real set prefixes; digits forced after the hyphen."""
+    cleaned = str(text or "").upper().replace("−", "-")
+    found: list[str] = []
+    for match in _LOOSE_PREFIXED.finditer(cleaned):
+        raw_prefix, suffix = match.group(1), match.group(2).translate(_TO_DIGIT)
+        if not suffix.isdigit():
+            continue
+        for start in range(len(raw_prefix)):
+            fits = [p for p in prefixes if _prefix_fits(raw_prefix[start:], p)]
+            if fits:
+                for prefix in fits:
+                    for length in prefixes[prefix]:
+                        if len(suffix) >= length and f"{prefix}-{suffix[:length]}" not in found:
+                            found.append(f"{prefix}-{suffix[:length]}")
+                break
+    if fractions:
+        for match in _LOOSE_FRACTION.finditer(cleaned):
+            left, right = match.group(1).translate(_TO_DIGIT), match.group(2).translate(_TO_DIGIT)
+            if left.isdigit() and right.isdigit() and f"{left}/{right}" not in found:
+                found.append(f"{left}/{right}")
+    return found
+
+
+def _edit_distance(a: str, b: str) -> int:
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
+
+
+def bare(number: object) -> str:
+    """A number for comparison: letters, digits and '/', leading zeros of each digit run dropped."""
+    # Zeros are dropped per digit run before the separators go ("OP05-0119" and "OP05-119" agree).
+    text = re.sub(r"\d+", lambda m: str(int(m.group(0))), str(number or "").upper())
+    return re.sub(r"[^0-9A-Z/]", "", text)
+
+
+def snap_number(reads: Sequence[str], valid: Iterable[str]) -> tuple[str | None, int | None]:
+    """The valid number nearest to any read (at most SNAP_MAX_DISTANCE); None when tied or too far."""
+    best: dict[str, int] = {}
+    for read in reads:
+        for number in dict.fromkeys(str(v) for v in valid if v):
+            distance = _edit_distance(re.sub(r"[^0-9A-Z/]", "", read.upper()),
+                                      re.sub(r"[^0-9A-Z/]", "", number.upper()))
+            if distance <= SNAP_MAX_DISTANCE and distance < best.get(number, 99):
+                best[number] = distance
+    if not best:
+        return None, None
+    low = min(best.values())
+    winners = [n for n, d in best.items() if d == low]
+    return (winners[0], low) if len(winners) == 1 else (None, low)
+
+
+def name_key(value: object) -> str:
+    return re.sub(r"[^0-9a-z぀-ヿ㐀-鿿]", "", str(value or "").casefold())
+
+
+def name_agrees(text: str, names: Iterable[str]) -> bool:
+    """One of the number's names is printed on the card (spacing and punctuation ignored)."""
+    haystack = name_key(text)
+    return any(len(key) >= (2 if not key.isascii() else 3) and key in haystack for key in map(name_key, names))
+
+
+def shadow_record(*, strip_text: str, name_text: str, prefixes: Mapping[str, Sequence[int]],
+                  candidates: Mapping[str, set[str]], paid_number: str | None, ms_ocr: float | None,
+                  ms_total: float) -> dict[str, Any]:
+    """The stored shadow result, from the reader's text and the valid numbers near the read."""
+    reads = restricted_numbers(strip_text, prefixes)
+    snapped, distance = snap_number(reads, candidates) if reads else (None, None)
+    names_ok = bool(snapped) and name_agrees(name_text + " " + strip_text, candidates.get(snapped, ()))
+    agrees = None if not (snapped and paid_number) else bare(snapped) == bare(paid_number)
+    return {"version": SHADOW_VERSION, "free_number": reads[0] if reads else None, "reads": reads[:5],
+            "snapped": bool(snapped), "snapped_number": snapped, "snap_distance": distance,
+            "name_agrees": names_ok, "embedding_top3": None,   # picture signal: not measured in stage 0 yet
+            "would_accept": bool(snapped and names_ok), "paid_number": paid_number,
+            "agrees_with_paid": agrees, "ms_ocr": ms_ocr, "ms_total": round(ms_total, 1), "error": None}
+
+
+# --- Database and the reader service --------------------------------------------------------------
+
+async def _prefixes(connection: Any) -> dict[str, list[int]]:
+    now = time.monotonic()
+    if _prefix_cache["shapes"] is not None and now - _prefix_cache["at"] < PREFIX_CACHE_SECONDS:
+        return _prefix_cache["shapes"]
+    shapes: dict[str, set[int]] = defaultdict(set)
+    for row in await connection.fetch(PREFIXES_SQL):
+        if row["prefix"] and row["digits"]:
+            shapes[row["prefix"]].add(int(row["digits"]))
+    _prefix_cache.update(at=now, shapes={k: sorted(v) for k, v in shapes.items()})
+    return _prefix_cache["shapes"]
+
+
+async def _candidates(connection: Any, reads: Sequence[str]) -> dict[str, set[str]]:
+    """Valid numbers (with their names) in the same set as each read, for the snap and the name check."""
+    out: dict[str, set[str]] = defaultdict(set)
+    prefixed = {r.split("-", 1)[0] for r in reads if "-" in r}
+    for prefix in list(prefixed)[:3]:
+        for row in await connection.fetch(CANDIDATES_SQL, f"{prefix}-%"):
+            out[row["card_number"]].add(str(row["name"] or ""))
+    fractions = [r for r in reads if "/" in r][:3]
+    if fractions:
+        for row in await connection.fetch(FRACTION_SQL, fractions):
+            out[row["card_number"]].add(str(row["name"] or ""))
+    return dict(out)
+
+
+async def _read(data: bytes, settings: Any) -> dict[str, Any]:
+    import httpx  # noqa: PLC0415
+    body = {"image_b64": base64.b64encode(data).decode("ascii"),
+            "cuts": [{"name": "strip", "fill": STRIP_FILL}, {"name": "name", "fill": STRIP_FILL}]}
+    async with httpx.AsyncClient(timeout=READ_TIMEOUT_SECONDS) as client:
+        response = await client.post(str(settings.ocr_reader_url).rstrip("/") + "/v1/read", json=body,
+                                     headers={"X-OCR-Reader-Key": str(settings.ocr_reader_secret)})
+    if response.status_code != 200:
+        raise RuntimeError(f"READER_HTTP_{response.status_code}")
+    return response.json()
+
+
+async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run_id: Any,
+                     data: bytes) -> None:
+    """Read, judge and record. Never raises; never touches the scan's answer."""
+    began = time.perf_counter()
+    settings = get_settings()
+    record: dict[str, Any]
+    try:
+        reply = await _read(data, settings)
+        reads = reply.get("reads") or {}
+        strip = reads.get(f"strip@{STRIP_FILL}") or {}
+        name = reads.get(f"name@{STRIP_FILL}") or {}
+        strip_text, name_text = " | ".join(strip.get("lines") or []), " | ".join(name.get("lines") or [])
+        async with user_connection(pool, user_id, request_id) as connection:
+            prefixes = await _prefixes(connection)
+            observation = await connection.fetchval(RUN_SQL, run_id, owner_id)
+            observation = json.loads(observation) if isinstance(observation, str) else (observation or {})
+            candidates = await _candidates(connection, restricted_numbers(strip_text, prefixes))
+        record = shadow_record(strip_text=strip_text, name_text=name_text, prefixes=prefixes,
+                               candidates=candidates, paid_number=(observation or {}).get("card_number"),
+                               ms_ocr=strip.get("ms"), ms_total=(time.perf_counter() - began) * 1000)
+    except Exception as exc:  # noqa: BLE001 - shadow only
+        record = {"version": SHADOW_VERSION, "error": type(exc).__name__ if not isinstance(exc, RuntimeError)
+                  else str(exc)[:40], "ms_total": round((time.perf_counter() - began) * 1000, 1)}
+        log.warning("FREE_READER_SHADOW_FAILED run_id=%s code=%s", run_id, record["error"])
+    try:
+        async with user_connection(pool, user_id, request_id) as connection:
+            await connection.execute(RECORD_SQL, json.dumps(record), run_id, owner_id)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("FREE_READER_SHADOW_NOT_RECORDED run_id=%s code=%s", run_id, type(exc).__name__)
+
+
+def schedule_shadow(background_tasks: Any, request: Any, user: Any, kept: dict[str, Any]) -> None:
+    """Queue the shadow read after the answer is sent, for a run made by this request. Never raises."""
+    try:
+        if background_tasks is None or not kept or not kept.get("run_id") or not enabled():
+            return
+        image = kept.get("image")
+        if image is None or not getattr(image, "data", None):
+            return
+        background_tasks.add_task(run_shadow, request.app.state.db_pool, user.user_id,
+                                  str(request.state.request_id), owner_id=kept["owner_id"],
+                                  run_id=kept["run_id"], data=image.data)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("FREE_READER_SHADOW_NOT_SCHEDULED code=%s", type(exc).__name__)
