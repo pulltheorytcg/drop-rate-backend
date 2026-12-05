@@ -81,8 +81,20 @@ def test_each_call_logs_psas_status_and_its_own_fields_only(caplog):
     _lookup({"GetByCertNumber": (200, {"IsValidRequest": True, "ServerMessage": "Request successful", **CERT_ANSWER})})
     line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("PSA_CERT_LOOKUP"))
     assert line == ("PSA_CERT_LOOKUP cert=113437109 http=200 is_valid_request=True "
-                    "server_message='Request successful' has_psacert=True")
+                    "server_message='Request successful' message='' has_psacert=True")
     assert TOKEN not in caplog.text and "EEVEE" not in caplog.text
+
+
+def test_the_lookup_line_reaches_the_railway_log_and_names_psas_refusal(caplog):
+    # The app sets no log level, so only WARNING and above reach the Railway log (5 Dec 2026: no line seen).
+    caplog.set_level(logging.WARNING)
+    with pytest.raises(CertificateProviderUpstreamError):
+        _lookup({"GetByCertNumber": (401, {"Message": "Authorization has been denied for this request."})})
+    record = next(r for r in caplog.records if r.getMessage().startswith("PSA_CERT_LOOKUP"))
+    assert record.levelno == logging.WARNING
+    assert "http=401" in record.getMessage()
+    assert "message='Authorization has been denied for this request.'" in record.getMessage()
+    assert TOKEN not in caplog.text and "authorization: bearer" not in caplog.text.lower()
 
 
 def test_a_matching_psa_record_gets_its_images_from_the_images_call_and_failures_are_named():
