@@ -135,6 +135,74 @@
   artNext.addEventListener("click",()=>reviewArtwork(Math.min(20,artOffset+5)));
   artGame.addEventListener("change",()=>{artEpoch++;artOffset=0;artResults.replaceChildren();
     artStatus.textContent="Select Review 5 printings to inspect the exact image sources.";artNext.disabled=false;artBusy=false;artRun.disabled=false;});
+  // Owner decision 5 Dec 2026: a PSA/ACE slab's own grader photo is its first listing picture.
+  // Check is a dry run; Apply saves the photos of matching slabs only and publishes nothing.
+  const slabPanel = node("section", "founder-control-group");
+  slabPanel.setAttribute("aria-label", "Slab grader photos");
+  slabPanel.append(node("h2", "", "Slab grader photos"),
+    node("p", "muted", "Use each PSA or ACE slab's own grader photo as its first listing picture. Check first: nothing changes until you apply, and nothing is published."));
+  const slabControls = node("div", "founder-coverage-actions");
+  const slabCheck = node("button", "ghost-button", "Check");
+  const slabApply = node("button", "ghost-button", "Apply to matches");
+  slabCheck.type = slabApply.type = "button"; slabApply.disabled = true;
+  slabControls.append(slabCheck, slabApply);
+  const slabStatus = node("p", "muted", "Check every slab against its grader's record.");
+  slabStatus.setAttribute("role", "status");
+  const slabResults = node("div", "founder-slab-grader-results");
+  slabPanel.append(slabControls, slabStatus, slabResults);
+  tools.append(slabPanel);
+  let slabEpoch = 0, slabBusy = false, slabMatches = 0;
+  const SLAB_OUTCOMES = {MATCH: "Matches", RECORD_IS_ANOTHER_CARD: "Record is another card", NO_RECORD: "No record found",
+    NOT_CHECKED_NO_PSA_TOKEN: "Not checked (PSA token not set)", MATCH_NO_IMAGE: "Matches, no grader photo"};
+  function slabTable(items) {
+    const table = document.createElement("table"); table.className = "founder-slab-grader-table";
+    const head = table.createTHead().insertRow();
+    for (const label of ["Grader", "Cert", "Card", "Outcome", "Sides", "Existing rows", "Result"]) {
+      const cell = document.createElement("th"); cell.scope = "col"; cell.textContent = label; head.append(cell);
+    }
+    const body = table.createTBody();
+    for (const item of items) {
+      const row = body.insertRow();
+      const result = item.saved === undefined ? "" : `${item.saved} saved · ${(item.prepared || []).join(", ") || "—"}`;
+      for (const value of [item.grader, item.certificate, item.card_name, SLAB_OUTCOMES[item.outcome] || item.outcome,
+        (item.images || []).join(", ") || "—", String(item.existing_grader_rows ?? 0), result]) {
+        row.insertCell().textContent = value == null ? "" : String(value);
+      }
+    }
+    return table;
+  }
+  async function runSlabs(apply) {
+    if (entry.hidden || slabBusy) return;
+    if (apply) {
+      if (!slabMatches) return;
+      const noun = slabMatches === 1 ? "slab" : "slabs";
+      if (!window.confirm(`Use the grader photo as the first listing picture for ${slabMatches} matching ${noun}? Nothing is published; the next listing sync picks the pictures up.`)) return;
+    }
+    const epoch = ++slabEpoch;
+    slabBusy = true; slabCheck.disabled = slabApply.disabled = true;
+    slabStatus.textContent = apply ? "Saving the grader photos…" : "Checking each slab against its grader's record…";
+    try {
+      const data = await apiRequest("/api/v1/founder/slab-grader-photos/backfill" + (apply ? "?apply=true" : ""), {method: "POST"});
+      if (epoch !== slabEpoch || entry.hidden) return;
+      const items = Array.isArray(data.items) ? data.items : [];
+      slabResults.replaceChildren(slabTable(items));
+      slabMatches = apply ? 0 : items.filter(item => item.outcome === "MATCH" && (item.images || []).length).length;
+      slabStatus.textContent = apply
+        ? `Applied: ${items.filter(item => item.saved).length} slab(s) saved. Nothing was published; the next listing sync uses them.`
+        : `Checked ${items.length} slab(s): ${slabMatches} match with a grader photo. Nothing has changed.`;
+    } catch (error) {
+      if (epoch === slabEpoch && !entry.hidden) {slabMatches = 0; slabStatus.textContent = `Could not ${apply ? "apply" : "check"}: ${error.message}`;}
+    } finally {
+      if (epoch === slabEpoch) {slabBusy = false; slabCheck.disabled = false; slabApply.disabled = slabMatches === 0;}
+    }
+  }
+  function clearSlabs() {
+    slabEpoch += 1; slabBusy = false; slabMatches = 0; slabResults.replaceChildren();
+    slabCheck.disabled = false; slabApply.disabled = true;
+    slabStatus.textContent = "Check every slab against its grader's record.";
+  }
+  slabCheck.addEventListener("click", () => runSlabs(false));
+  slabApply.addEventListener("click", () => runSlabs(true));
   let coverageEpoch = 0, coverageLoaded = false, coveragePending = false;
   const count = value => Number.isInteger(value) ? value.toLocaleString("en-GB") : "Not measured";
   async function loadCoverage() {
@@ -184,13 +252,13 @@
   });
   document.addEventListener("hub:access-verified", event => {
     entry.hidden = event.detail.access.business_allowed !== true;
-    if (entry.hidden) clearCoverage();
+    if (entry.hidden) {clearCoverage(); clearSlabs();}
   });
   document.addEventListener("hub:founder-access", event => {
     entry.hidden = !event.detail.allowed;
-    if (entry.hidden) clearCoverage();
+    if (entry.hidden) {clearCoverage(); clearSlabs();}
     if (!event.detail.allowed && !panel.classList.contains("hidden")) activateOwnerView("settings", false);
   });
-  window.addEventListener("hub-session-cleared", () => {entry.hidden = true; clearCoverage(); artEpoch++; artOffset=0; artResults.replaceChildren(); artStatus.textContent="Sign in to review artwork."; panel.classList.add("hidden");});
+  window.addEventListener("hub-session-cleared", () => {entry.hidden = true; clearCoverage(); clearSlabs(); artEpoch++; artOffset=0; artResults.replaceChildren(); artStatus.textContent="Sign in to review artwork."; panel.classList.add("hidden");});
 })();
 
