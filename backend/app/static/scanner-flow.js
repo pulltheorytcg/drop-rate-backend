@@ -299,6 +299,24 @@ window.DropRateScanner = (() => {
     const shown = priceText(item);
     return shown && shown !== "Value unavailable" && shown !== WITHHELD_PRICE ? shown + " · Check match" : "Check match";
   };
+  /* Video review 4 Dec: the screen asked "Is this your card?" with no warning
+     when the first suggestion was weak. Tonight, a first suggestion from the
+     card library or with a number other than the one read caught 14 of the 15
+     wrong first suggestions (and 15 of 67 right ones); the engine's
+     art-treatment flag caught 7 of 15 but was on 42 of 67 right ones, so it is
+     not used. A photo the reader rated POOR is also said plainly. */
+  const doubtNumberKey = value => String(value || "").toUpperCase().replace(/[^A-Z0-9/]/g, "").replace(/\d+/g, digits => String(Number(digits)));
+  const suggestionDoubts = (item, candidate) => {
+    if (!candidate || book(item) || graded(item) || item.status === "added") return [];
+    const card = snapshot(candidate), observed = item.run?.ai_observation || {};
+    const own = card.card_number || card.product_code || card.base_card_id || "";
+    const read = String(observed.card_number || "").trim();
+    const doubts = [];
+    if (candidate.source_kind === "PROVIDER" && !candidate.catalogue_id) doubts.push("it comes from our card library, not a checked catalogue card");
+    if (own && read && doubtNumberKey(own) !== doubtNumberKey(read)) doubts.push("its number (" + own + ") is not the number read from your card (" + read + ")");
+    if (observed.image_quality === "POOR") doubts.push("your photo was unclear, so a retake may read it better");
+    return doubts;
+  };
   // Set, number, language and version as a seller reads them.
   const plainIdentity = item => {
     const card = snapshot(selected(item));
@@ -3191,6 +3209,11 @@ window.DropRateScanner = (() => {
       const title = node("h2", "", cardLike ? "Is this your card?" : "Is this your item?"); title.id = "dr-scan-details-title";
       const close = button("×", () => this.closeDetails()); close.setAttribute("aria-label", "Close scan details");
       heading.append(title, close); this.details.append(heading);
+      const doubts = edit.selected && edit.selected === item.suggested && !item.selected ? suggestionDoubts(item, edit.selected) : [];
+      if (doubts.length) {
+        const warning = node("p", "dr-scan-doubt", "Check this one: " + doubts.join("; ") + ". The other choices are just below.");
+        warning.setAttribute("role", "note"); this.details.append(warning);
+      }
       const content = node("div", "dr-scan-details-content");
       const pair = node("div", "dr-scan-photo-pair");
       for (const [label, captured] of [["Your Picture", true],
@@ -3237,7 +3260,10 @@ window.DropRateScanner = (() => {
       search.append(node("small", "", "Search for it")); matches.append(search);
       const allCandidates = item.candidates || [];
       const bestScore = Number(allCandidates[0]?.score || 0);
-      const shortlist = allCandidates.filter(candidate => candidate === edit.selected || Number(candidate.score || 0) >= bestScore - 0.10).slice(0, 3);
+      // A doubtful first suggestion always shows the next choices, however their scores compare.
+      const doubtful = Boolean(suggestionDoubts(item, item.suggested).length) && !item.selected;
+      const shortlist = allCandidates.filter(candidate => candidate === edit.selected || doubtful
+        || Number(candidate.score || 0) >= bestScore - 0.10).slice(0, 3);
       for (const candidate of edit.showAllCandidates ? allCandidates : shortlist) {
         const choice = button("", () => {
           edit.selected = candidate; edit.searchSelected = false; edit.pickedFromSearch = false; this.renderDetails();
