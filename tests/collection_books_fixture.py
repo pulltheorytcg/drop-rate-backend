@@ -72,7 +72,12 @@ async def exercise(client, db, headers, ua, ub, uf, owner_a, owner_b):
     graded = {**payload,'condition':None,'grading_company':'CGC','grade':'9.8','certificate_number':'BOOK-0001'}
     slab = await client.post(path,json=graded,headers=headers(ua,uuid4()))
     assert slab.status_code == 201 and slab.json()['inventory']['grade'] == '9.8',slab.text
-    assert (await client.post(path,json=graded,headers=headers(ub,uuid4()))).status_code == 409
+    # Owner decision, 5 Dec 2026: another account may add the same slab (the founders are alerted);
+    # only the same seller adding it twice is refused.
+    other_slab = await client.post(path,json=graded,headers=headers(ub,uuid4()))
+    assert other_slab.status_code == 201,other_slab.text
+    assert (await client.post(path,json=graded,headers=headers(ua,uuid4()))).status_code == 409
+    await db.execute('delete from tcg.inventory_items where id=$1',UUID(other_slab.json()['inventory']['id']))
     for extra in [dict(condition='Near Mint'),dict(seal_status='SEALED'),dict(grade='11'),dict(certificate_number=None),dict(language='Japanese')]:
         response = await client.post(path,json={**graded,**extra},headers=headers(ua,uuid4()))
         assert response.status_code == 422,response.text
