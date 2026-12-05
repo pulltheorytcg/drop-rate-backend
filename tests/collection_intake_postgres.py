@@ -51,7 +51,7 @@ async def main():
           add column latest_pricing_snapshot_id uuid;
           alter table tcg.inventory_items alter column currency set default 'GBP';
           alter table tcg.inventory_items add constraint fixture_grade_pair check((grading_company is null and grade is null and certificate_number is null) or (grading_company is not null and grade is not null));
-          create table tcg.recognition_runs(id uuid primary key,owner_id uuid,status text,decision text,top_catalogue_id uuid);
+          create table tcg.recognition_runs(id uuid primary key,owner_id uuid,status text,decision text,top_catalogue_id uuid,risk_flags jsonb not null default '[]'::jsonb);
           create table tcg.recognition_candidates(id uuid default gen_random_uuid(),run_id uuid,catalogue_id uuid,rank int,hard_rejected bool default false);
           create table tcg.recognition_feedback(id uuid default gen_random_uuid(),owner_id uuid,run_id uuid,outcome text,selected_catalogue_id uuid,created_at timestamptz default now());
           create table tcg.catalogue_product_profiles(catalogue_id uuid,collectible_type text,identity_status text);
