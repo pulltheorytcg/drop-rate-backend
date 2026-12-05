@@ -65,6 +65,7 @@ from .shopify_pipeline import publish_inventory_to_shopify, reconcile_shopify_pr
 from .stock_listing_image import ensure_stock_image
 from .shopify_client import ShopifyMediaScopeRequired
 from .shopify_graded_photo_audit import audit_published_graded_media
+from .slab_grader_retry import run_retry as run_slab_grader_retry
 
 log=logging.getLogger(__name__)
 SOURCES=('cardtrader_sealed','tcgdex','punk','one_piece_official','dragon_ball_masters','dragon_ball_fusion','naruto_kayou','naruto_bandai')
@@ -1015,6 +1016,10 @@ async def shopify_pass(pool,settings):
                 graded_audit_failed=True
                 graded_audit['failure_type']=type(exc).__name__
                 log.error('SHOPIFY_GRADED_MEDIA_AUDIT_FAILED type=%s',type(exc).__name__)
+            # Owner direction 5 Dec 2026: no slab's grader photo is a silent dead end. Each slab's outcome
+            # is recorded, PSA/ACE slabs are looked up again once a day for 7 days (self-spaced, inside
+            # PSA's limit) and the founders see "Slabs that need a grader photo". Never raises.
+            grader_photos=await run_slab_grader_retry(pool,actor,settings=settings)
             prices=await reconcile_shopify_product_prices(pool,limit=25,request_id=str(uuid4()))
             if candidates or prices['candidate_count'] or previous is None or previous<datetime.now(timezone.utc)-timedelta(hours=1):
                 status='INCOMPLETE' if publication_failures or publication_incomplete or graded_audit_failed or prices.get('failed_count') or prices.get('retry_required_count') else 'COMPLETE'
@@ -1022,7 +1027,8 @@ async def shopify_pass(pool,settings):
                     'publication_failures':publication_failures,'publication_incomplete':publication_incomplete,
                     'publication_needs_review':publication_needs_review,
                     'price_candidates':prices['candidate_count'],'prices_synced':prices['synced_count'],
-                    'price_failures':prices.get('failed_count',0),'graded_media_audit':graded_audit,'heartbeat':True})
+                    'price_failures':prices.get('failed_count',0),'graded_media_audit':graded_audit,
+                    'slab_grader_photos':grader_photos,'heartbeat':True})
                 log.warning('Automatic Shopify sync candidates=%s needs_review=%s prices=%s status=%s',
                             len(candidates),publication_needs_review,prices['synced_count'],status)
         finally:await lock.execute('select pg_advisory_unlock($1)',847220093)

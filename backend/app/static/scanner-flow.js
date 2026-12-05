@@ -214,6 +214,7 @@ window.DropRateScanner = (() => {
   const scanLanguage = item => scanLanguages.includes(item.run?.ai_observation?.language) ? item.run.ai_observation.language : null;
   const graded = item => item.mode === "GRADED";
   const graders = ["PSA", "BGS", "CGC", "TAG", "ACE", "BVG", "BCCG"];
+  const MANUAL_GRADERS = ["BGS", "BVG", "BCCG", "CGC", "TAG"];
   /* A slab's label as the reader saw it. The reader's own label fields come
      first (grader, certificate_number, grade); the free text is the fallback.
      Scan test 4 Dec: "Certification number 113437109" and "GEM MT 10" were
@@ -1688,7 +1689,11 @@ window.DropRateScanner = (() => {
         item.error = item.slabRecord.verified
           ? `${data.provider} certificate ${data.certificate_number} verified: ${item.slabRecord.subject || "graded card"}`
             + (item.slabRecord.grade ? ` · grade ${item.slabRecord.grade}` : "") + ". Check the printing before adding."
-          : `${data.provider} certificate ${data.certificate_number} read from the label. Check it on the official ${data.provider} page before adding.`;
+          : MANUAL_GRADERS.includes(data.provider)
+            // Beckett, TAG and CGC do not allow automatic look-ups (5 Dec 2026): say so plainly.
+            ? `${data.provider} certificates can only be checked by hand: open the official ${data.provider} page for `
+              + `${data.certificate_number}. This slab's listing will need your own front and back photos of the slab.`
+            : `${data.provider} certificate ${data.certificate_number} read from the label. Check it on the official ${data.provider} page before adding.`;
       } catch (_) {
         if (current()) item.slabLookup = "failed";
       } finally {
