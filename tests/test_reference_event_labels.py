@@ -66,3 +66,32 @@ def test_the_scan_reads_labels_and_the_scanner_shows_them():
         "combined, printing_flags = order_by_description(observation, combined)")
     js = (ROOT / "backend/app/static/scanner-flow.js").read_text(encoding="utf-8")
     assert "card.event_label," in js
+
+
+def test_a_participation_label_alone_never_puts_a_row_ahead_of_an_unknown_sibling():
+    # Pass 2, 5 Dec 2026: FINALIST card EB01-003_p3 was read as participation (the winner word was
+    # missed). A participation label is "stamp seen, no winner word read", so it does not outrank
+    # a sibling nobody has labelled, whatever the reader saw.
+    stamp_only = scenario.observation(art_treatment_text="REGIONALS event logo", visible_markers=["REGIONALS"],
+                                      finish_text="", name_guess="Kid & Killer", card_number="EB01-003",
+                                      ocr_lines=["REGIONALS", "EB01-003"])
+    winner_read = scenario.observation(art_treatment_text="REGIONALS event logo, FINALIST", finish_text="",
+                                       visible_markers=["REGIONALS", "FINALIST"], name_guess="Kid & Killer",
+                                       card_number="EB01-003", ocr_lines=["REGIONALS", "FINALIST", "EB01-003"])
+    unknown = library("EB01-003_p3", 0.99)
+    labelled = labels.with_labels([library("EB01-003_p2", 0.97)], {"EB01-003_p2": ("PARTICIPATION", "Regionals")})[0]
+    for read in (stamp_only, winner_read):
+        ordered, flags = order.order_by_description(read, [unknown, labelled])
+        assert ordered == [unknown, labelled] and order.PRINTING_FROM_DESCRIPTION not in flags
+    assert order.event_role(labelled) is None
+
+
+def test_a_participation_label_still_sorts_against_a_known_winner_row():
+    stamp_only = scenario.observation(art_treatment_text="REGIONALS event logo", visible_markers=["REGIONALS"],
+                                      finish_text="", name_guess="Kid & Killer", card_number="EB01-003",
+                                      ocr_lines=["REGIONALS", "EB01-003"])
+    winner = labels.with_labels([library("EB01-003_p4", 0.99)], {"EB01-003_p4": ("CHAMPION", "Event Champion")})[0]
+    plain = labels.with_labels([library("EB01-003_p2", 0.97)], {"EB01-003_p2": ("PARTICIPATION", "Regionals")})[0]
+    unknown = library("EB01-003_p3", 0.96)
+    ordered, _ = order.order_by_description(stamp_only, [winner, plain, unknown])
+    assert ordered == [plain, unknown, winner]              # the winner row moves; plain and unknown keep their order
