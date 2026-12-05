@@ -54,7 +54,7 @@ const waitingRow = (n, extra = {}) => ({run_id:'wait-run-'+n,feedback_id:'000000
     const answers = posts(f, '/feedback');
     assert.equal(answers.length, 1, 'The choice is sent when it is made');
     assert.equal(answers[0].url, '/api/v1/recognition/runs/run-1/feedback');
-    assert.deepEqual(JSON.parse(answers[0].body), {outcome:'CORRECTED_TO_CANDIDATE',selected_catalogue_id:'card-2',notes:'chosen from scan suggestions'});
+    assert.deepEqual(JSON.parse(answers[0].body), {outcome:'CORRECTED_TO_CANDIDATE',selected_catalogue_id:'card-2',notes:'chosen from scan suggestions (option 2)'});
     assert.equal(intakes(f).length, 0, 'Choosing never adds to the collection');
     assert.equal(item.pick.state, 'saved'); assert.equal(item.selected.catalogue_id, 'card-2'); assert.equal(item.status, 'matched');
     assert.equal(f.scanner.details.querySelector('[data-details-save]').disabled, false);
