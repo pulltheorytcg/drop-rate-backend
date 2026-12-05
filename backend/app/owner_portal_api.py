@@ -8,10 +8,11 @@ import asyncpg
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .slab_certificate_alerts import check_cross_account_certificate
 from .access_control import require_owner_portal_request
 from .auth import AuthenticatedUser, require_user
 from .brands import brand_sql
@@ -60,11 +61,10 @@ SLAB_ALREADY_IN_STOCK = "SLAB_ALREADY_IN_STOCK"
 
 
 def slab_already_in_stock(existing: dict | None, owner_id: object) -> HTTPException:
-    if existing and str(existing.get("owner_id")) == str(owner_id):
-        code = existing.get("inventory_code")
-        message = "This slab is already in Drop Rate stock in this collection" + (f" ({code})." if code else ".")
-    else:
-        message = "This slab is already in Drop Rate stock under another account."
+    """The same seller adding the same slab twice (owner decision, 5 Dec 2026: another account's slab is
+    never refused; duplicates across accounts are allowed and only alert the founders)."""
+    code = (existing or {}).get("inventory_code")
+    message = "This slab is already in Drop Rate stock in this collection" + (f" ({code})." if code else ".")
     return HTTPException(status_code=409, detail={"code": SLAB_ALREADY_IN_STOCK, "message": message})
 
 
@@ -72,10 +72,13 @@ EXISTING_CERTIFICATE_SQL = """
 select i.owner_id, i.inventory_code
 from tcg.inventory_items i
 where i.grading_company is not null and i.certificate_number is not null
+  -- 5 Dec 2026 (owner): only this seller's own active stock blocks a certificate; another account's
+  -- never does, and a sold or withdrawn slab can be added again.
+  and i.owner_id = $3
+  and i.status in ('DRAFT', 'INSPECTION', 'APPROVED', 'RESERVED')
   and upper(btrim(i.grading_company)) = upper(btrim($1))
   and regexp_replace(btrim(i.certificate_number), '[[:space:]-]+', '', 'g')
       = regexp_replace(btrim($2), '[[:space:]-]+', '', 'g')
-order by (i.owner_id = $3) desc
 limit 1
 """
 GAME_BY_SYSTEM = {system_code: game for game, system_code in SYSTEM_BY_GAME.items()}
@@ -1263,6 +1266,7 @@ async def owner_graded_certificate_intake(
     user: Annotated[AuthenticatedUser, Depends(require_user)],
     access: Annotated[dict, Depends(require_owner_portal_request)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=96)],
+    background_tasks: BackgroundTasks = None,
 ) -> dict:
     """Create seller-owned DRAFT inventory from a human-confirmed slab/certificate flow."""
 
@@ -1428,7 +1432,8 @@ async def owner_graded_certificate_intake(
                 json.dumps(source_record),
             )
         except asyncpg.UniqueViolationError as exc:
-            if getattr(exc, "constraint_name", None) == "inventory_items_grader_certificate_unique":
+            if getattr(exc, "constraint_name", None) in {"inventory_items_grader_certificate_per_owner_unique",
+                                                         "inventory_items_grader_certificate_unique"}:
                 raise slab_already_in_stock(None, owner_id) from exc
             raise HTTPException(
                 status_code=409,
@@ -1468,6 +1473,15 @@ async def owner_graded_certificate_intake(
             "verified": bool(provider_result and provider_result.verified),
             "requires_drop_rate_review": True,
         }
+        # Owner decision, 5 Dec 2026: another account may hold the same slab. Nothing is refused; after the
+        # answer is sent the founders are alerted and the new item is flagged (slab_certificate_alerts.py).
+        if background_tasks is not None:
+            background_tasks.add_task(
+                check_cross_account_certificate, request.app.state.db_pool, inventory_id=inventory_id,
+                owner_id=owner_id, inventory_code=inventory["inventory_code"],
+                grading_company=payload.grading_company, certificate_number=payload.certificate_number,
+                label=" ".join(part for part in (str(payload.grading_company or "").strip().upper(),
+                                                 " ".join(str(payload.certificate_number or "").split())) if part))
         return jsonable_encoder(response)
 
 
