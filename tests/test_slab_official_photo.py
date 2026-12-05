@@ -220,8 +220,26 @@ def test_the_slab_add_saves_the_photos_then_copies_them_in_the_background():
     assert not api._inventory_image_direct_browser_allowed(FRONT)
 
 
-def test_the_backfill_is_a_dry_run_unless_asked_and_publishes_nothing():
-    source = (ROOT / "backend/scripts/backfill_slab_grader_photos.py").read_text(encoding="utf-8")
-    assert '"--apply", action="store_true"' in source and "readonly_snapshot=not apply" in source
-    assert "if apply and images:" in source and '"published_to_channels": 0' in source
-    assert "publish_inventory_to_shopify" not in source and "ebay" not in source.lower().replace("ebay switch", "")
+def test_the_backfill_runs_on_railway_as_a_founder_route_dry_run_unless_asked():
+    import inspect
+    from app import slab_grader_backfill as backfill
+    from app.access_control import require_platform_admin_request
+    main = (ROOT / "backend/app/main.py").read_text(encoding="utf-8")
+    assert "app.include_router(slab_grader_backfill_router)" in main       # registered (order not asserted)
+    routes = {route.path: route for route in backfill.router.routes}
+    route = routes["/api/v1/founder/slab-grader-photos/backfill"]
+    assert route.methods == {"POST"}
+    assert any(dep.call is require_platform_admin_request for dep in route.dependant.dependencies)
+    apply_param = inspect.signature(backfill.slab_grader_photo_backfill).parameters["apply"].default
+    assert apply_param.default is False
+    source = inspect.getsource(backfill)
+    assert "readonly_snapshot=not apply" in source and "if apply and images:" in source
+    assert '"published_to_channels": 0' in source and "publish_inventory_to_shopify" not in source
+    # The log names the certificate and card name only: never a token, a URL or image bytes.
+    log_line = source[source.index('log.info("SLAB_GRADER_BACKFILL'):source.index('entry["card_name"]')]
+    assert "token" not in log_line.lower() and "url" not in log_line.lower() and "data" not in log_line
+    assert backfill.outcome(None, False, [], "PSA", False) == "NOT_CHECKED_NO_PSA_TOKEN"
+    assert backfill.outcome(None, False, ["ACE"], "ACE", False) == "NO_RECORD"
+    assert backfill.outcome(ACE, False, ["ACE"], "ACE", False) == "RECORD_IS_ANOTHER_CARD"
+    assert backfill.outcome(ACE.model_copy(update={"front_image_url": None}), True, [], "ACE", False) == "MATCH_NO_IMAGE"
+    assert backfill.outcome(ACE, True, ["ACE"], "ACE", False) == "MATCH"
