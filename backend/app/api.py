@@ -105,6 +105,8 @@ INVENTORY_IMAGE_EXACT_HOSTS = {
     "www.cardtrader.com",
     "www.dbs-cardgame.com",
     "narutocardgame.gg",
+    # ACE's own certificate images (owner slab test 5 Dec 2026): proxied, never loaded directly.
+    "collectible-images.ams3.cdn.digitaloceanspaces.com",
 }
 INVENTORY_IMAGE_ALLOWED_SUFFIXES = (
     ".shopifycdn.com",

@@ -661,7 +661,11 @@ function inventoryImageFigure(item) {
     badge.classList.add("needs-slab");
     figure.dataset.imageState = "graded-reference-only";
   } else if (physicalSlabImage) {
-    badge.textContent = graded ? "Physical slab image" : "Physical item image";
+    // 5 Dec 2026: the grader's own image of this certificate (ACE page, PSA API) says where it came from.
+    const officialGrader = ["PSA", "ACE"].includes(String(item.card_image_source_provider || "").toUpperCase())
+      && String(item.card_image_source_provider).toUpperCase() === String(item.grading_company || "").toUpperCase();
+    badge.textContent = graded && officialGrader ? `Official ${item.grading_company.toUpperCase()} slab photo`
+      : graded ? "Physical slab image" : "Physical item image";
     figure.dataset.imageState = "physical-item";
   } else {
     badge.textContent = item.card_image_approval_status === "APPROVED"
