@@ -185,3 +185,34 @@ def test_step_h_every_silence_has_a_cause():
     assert cause("") == "NO_STRIP_TEXT" and cause(" | ") == "NO_STRIP_TEXT"
     assert set(shadow.SILENCE_CAUSES) >= {"NO_STRIP_TEXT", "UNREADABLE", "NOT_VALID_NUMBER", "NO_SECOND_SIGNAL",
                                           "READER_ERROR"}
+
+
+def test_the_apis_real_request_body_is_accepted_by_the_service(monkeypatch):
+    """5 Dec 2026, first wired scan: the reader answered 422 to every read (route annotations unresolved)."""
+    from fastapi.testclient import TestClient
+    from PIL import Image
+
+    class FakeEngine:
+        def __call__(self, _array):
+            return [([[0, 0], [1, 0], [1, 1], [0, 1]], "OPO5-1I9", 0.9)], None
+
+    monkeypatch.setattr(service, "engine", lambda: FakeEngine())
+    key = "k" * 40
+    monkeypatch.setenv("OCR_READER_SECRET", key)
+    photo = io.BytesIO()
+    Image.new("RGB", (1463, 2048), (255, 255, 255)).save(photo, format="JPEG")
+    body = shadow.read_request_body(photo.getvalue())
+    with TestClient(service.build_app()) as client:
+        response = client.post("/v1/read", json=body, headers={"X-OCR-Reader-Key": key})
+        assert response.status_code == 200, response.text
+        reads = response.json()["reads"]
+        assert set(reads) == {f"strip@{shadow.STRIP_FILL}", f"name@{shadow.STRIP_FILL}"}
+        assert reads[f"strip@{shadow.STRIP_FILL}"]["lines"] == ["OPO5-1I9"]
+        assert client.post("/v1/read", json=body, headers={"X-OCR-Reader-Key": "wrong"}).status_code == 401
+
+
+def test_a_rejected_request_logs_field_names_only():
+    class Response:
+        def json(self):
+            return {"detail": [{"loc": ["query", "request"], "msg": "Field required", "input": "x" * 999}]}
+    assert shadow.rejected_fields(Response()) == "query.request"

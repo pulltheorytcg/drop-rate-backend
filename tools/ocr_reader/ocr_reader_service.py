@@ -32,6 +32,12 @@ import time
 from typing import Any
 
 import numpy as np
+# Module-level on purpose (5 Dec 2026): with postponed annotations FastAPI resolves a route's
+# "Request" from these globals. Imported inside build_app it could not, took `request` for a
+# required query parameter and answered 422 to every read.
+from fastapi import FastAPI, Header, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 log = logging.getLogger("ocr_reader")
 
@@ -158,13 +164,18 @@ def handle_read(body: dict, given_key: str | None, expected_key: str | None) -> 
 
 
 def build_app():
-    from fastapi import FastAPI, Header, Request  # noqa: PLC0415
-    from fastapi.responses import JSONResponse  # noqa: PLC0415
     api = FastAPI(title="ocr-reader (internal)", docs_url=None, redoc_url=None, openapi_url=None)
 
     @api.on_event("startup")
     async def _load() -> None:
         engine()
+
+    @api.exception_handler(RequestValidationError)
+    async def _rejected(_request, exc: RequestValidationError):
+        # Field locations only: never values, never image data.
+        fields = ",".join(".".join(str(p) for p in (e.get("loc") or [])) for e in exc.errors()[:5])
+        log.warning("OCR_READ_REJECTED fields=%s", fields or "-")
+        return JSONResponse({"error": "BAD_REQUEST", "fields": fields}, status_code=422)
 
     @api.get("/healthz")
     async def health():
