@@ -90,6 +90,8 @@
 .dr-scanner img { position: relative; display: block; width: 100%; height: 100%; object-fit: contain; background: var(--scan-surface); }
 .dr-scan-strip-empty { align-self: center; text-align: center; width: 100%; font-size: 13px; color: #fff; text-shadow: 0 1px 4px var(--scan-navy); }
 .dr-scanner .dr-scan-total { text-align: right; padding: 0 18px 9px; font-size: 13px; }
+/* Video review 4 Dec: a weak first suggestion says so before "Is this your card?" is answered. */
+.dr-scanner .dr-scan-doubt { margin: 8px 16px 0; padding: 10px 12px; border-radius: 10px; background: #fff4e5; color: #6b3a00; font-size: 13px; line-height: 1.35; }
 .dr-scan-controls { display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: center; padding: 0 15px; min-height: 88px; }
 .dr-scanner .dr-scan-gallery { justify-self: start; width: 48px; height: 48px; border-radius: 50%; background: #071b3fd9; border: 1px solid #28d7eb66; font-size: 29px; }
 .dr-scan-gallery svg :is(circle, path) { fill: var(--scan-navy); }
@@ -379,5 +381,3 @@
 .dr-scanner .dr-scan-score button { flex: 1; min-height: 44px; border-radius: 22px; font-size: 13px; font-weight: 650; border: 1px solid var(--scan-accent); background: transparent; color: var(--scan-accent); }
 .dr-scanner .dr-scan-score button[aria-pressed="true"] { background: var(--scan-accent); color: #fff; }
 .dr-scanner .dr-scan-score-done { margin: 6px 0; font-size: 12px; color: var(--scan-accent); }
-/* Video review 4 Dec: a weak first suggestion says so before "Is this your card?" is answered. */
-.dr-scanner .dr-scan-doubt { margin: 8px 16px 0; padding: 10px 12px; border-radius: 10px; background: #fff4e5; color: #6b3a00; font-size: 13px; line-height: 1.35; }
