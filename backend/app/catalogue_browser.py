@@ -896,6 +896,15 @@ def product_query(*, owner_id, q="", system_code="", language="", set_id="", pro
     if reference_number_filter:
         source_cte = source_cte.replace('where (s.release_date is null or s.release_date<=current_date)',
             'where (s.release_date is null or s.release_date<=current_date)' + reference_number_filter, 1)
+        if reference_number_filter.startswith(REFERENCE_TEXT_FILTER):
+            # 5 Dec 2026: "Luffy" across all games took 8.0 s (7.6 s in exact_links): with the
+            # CTE inlined, PostgreSQL drove the link join from the 141 verified mappings and
+            # re-scanned every reference set's cards with the text test 18,740 times (1.4M
+            # buffers). The text-bounded set is small (233 rows for "Luffy"), so it is computed
+            # once: 298 ms on production, same rows. Only this already-bounded name search;
+            # every other page keeps the inlined CTE its filters are pushed into.
+            source_cte = source_cte.replace("with reference_base as not materialized (",
+                                            "with reference_base as materialized (", 1)
     if shared_prices:
         shared_param = bind(json.dumps(jsonable_encoder(list(shared_prices.values()))))
         source_cte += f""", shared_display as (
