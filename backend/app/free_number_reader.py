@@ -8,7 +8,8 @@ number's names. The result is written onto the scan run as
 ``provider_evidence.free_reader_shadow``. Nothing is shown to the seller and
 nothing in the scan depends on it: a timeout or an error is logged and the scan
 is untouched. The seller's Right/Wrong tap or answer stays in
-``tcg.recognition_feedback`` and is joined to this record when it is scored.
+the feedback table (this module never reads it) and is joined to this record when
+it is scored.
 
 The accept gate it records (would_accept) is: a snapped valid number AND the
 card's name agreeing with that number. The picture signal (embedding top three
