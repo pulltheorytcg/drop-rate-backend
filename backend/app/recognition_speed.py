@@ -243,7 +243,7 @@ def capture_settings(settings: Any) -> dict[str, Any]:
         "jpeg_quality": int(getattr(settings, "capture_jpeg_quality_pct", 92)) / 100,
         "still_long_edge": int(getattr(settings, "capture_still_long_edge", 2560)),
         "use_anyway_after": int(getattr(settings, "capture_use_anyway_after", 2)),
-        "sharp_number_detail": int(getattr(settings, "capture_sharp_number_detail_bps", 6000)) / 10_000,
+        "sharp_number_detail": int(getattr(settings, "capture_sharp_number_detail_bps", 4000)) / 10_000,
     }
 
 

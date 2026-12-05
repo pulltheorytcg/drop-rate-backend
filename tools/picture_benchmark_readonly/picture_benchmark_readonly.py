@@ -16,6 +16,11 @@ holo/foil, alternate art/parallel):
 3. a diagnostic for five photos: the homography that maps the reference onto
    the photo, as shift, fill, rotation and keystone, to show the true size of
    real-capture misalignment.
+4. run 3 (5 Dec): the collector number read free from the number strip cut
+   out of the scanner's guide crop (not an outline finder), upscaled, read by
+   RapidOCR under the game's set-code pattern, then snapped to the valid
+   numbers of the name read on the card; exact, valid-after-snap and ms, by
+   photo size (tonight's 2048 px captures apart) and by the truth's source.
 
 The whole-card gradient hash was measured by #1311 (2 of 31) and is not
 repeated here; its nearest wrong cards are put into the gallery as hard
@@ -83,7 +88,15 @@ CARD_MIN_AREA = 0.20            # a found card covers at least this share of the
 CARD_ASPECT = (0.60, 0.84)      # width / height of a standard card, with slack
 NUMBER_STRIP = 0.14             # bottom share of the card where collector numbers are printed
 NAME_BAND = 0.20                # top share of the card (most names)
-OCR_ENGINES = ("tesseract", "rapidocr")
+OCR_ENGINES = ("rapidocr",)     # run 2: Tesseract read 1 of 71 numbers; dropped (lead, 5 Dec)
+# Run 3 (5 Dec): the photo sent is the scanner's guide crop (5:7, card-shaped), so the
+# card is cut from it directly, centred, at a few fills, instead of hunting an outline
+# (which found 5 of 71). Run 2's homography: the card filled 67-76% of the photo width.
+GUIDE_FILLS = (1.0, 0.86, 0.72)
+GUIDE_STRIP = (0.80, 1.03)      # the number band, as shares of the card's height (a little below the card too)
+STRIP_UPSCALE = 2.5
+SNAP_MAX_DISTANCE = 2
+LARGE_PHOTO_EDGE = 2000         # tonight's (4 Dec evening) captures are 1463 x 2048; older ones 1071 px wide
 
 # Rarities printed with foil or holo treatment (One Piece and Pokemon spellings in tcg.reference_cards).
 FOIL_RARITIES = {"superrare", "secretrare", "leader", "special", "sr", "sec", "l", "sp card", "spカード",
@@ -172,6 +185,130 @@ def extract_numbers(text: str) -> list[str]:
         if token not in found:
             found.append(token)
     return found
+
+
+# Characters OCR confuses, mapped into the class the position needs.
+_TO_DIGIT = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "|": "1", "!": "1", "T": "7",
+                           "Z": "2", "S": "5", "B": "8", "G": "6", "A": "4"})
+_TO_LETTER = str.maketrans({"0": "O", "1": "I", "5": "S", "8": "B", "2": "Z", "6": "G", "4": "A"})
+_LOOSE_PREFIXED = re.compile(r"([A-Z0-9|!]{1,6})\s*[-\u2010-\u2015\u2212~=_]\s*([A-Z0-9|!]{2,4})")
+_LOOSE_FRACTION = re.compile(r"([0-9OIlSBZ|]{1,3})\s*/\s*([0-9OIlSBZ|]{2,3})")
+
+
+def number_shapes(numbers: Iterable[str]) -> dict[str, Any]:
+    """A game's valid collector numbers as reading rules: set prefixes and their suffix lengths."""
+    prefixes: dict[str, set[int]] = defaultdict(set)
+    fractions = False
+    for number in numbers:
+        text = str(number or "").upper().strip()
+        prefixed = re.fullmatch(r"([A-Z]{1,5}[0-9]{0,3}[A-Z]?)-([0-9]{2,4})[A-Z]?", text)
+        if prefixed:
+            prefixes[prefixed.group(1)].add(len(prefixed.group(2)))
+        elif re.fullmatch(r"[0-9]{1,3}/[0-9]{2,3}", text):
+            fractions = True
+    return {"prefixes": {k: sorted(v) for k, v in prefixes.items()}, "fractions": fractions}
+
+
+def _prefix_fits(raw: str, prefix: str) -> bool:
+    """``raw`` reads as ``prefix`` once each character is put in the class (letter/digit) the prefix needs."""
+    if len(raw) != len(prefix):
+        return False
+    for got, want in zip(raw, prefix):
+        fixed = got.translate(_TO_DIGIT) if want.isdigit() else got.translate(_TO_LETTER)
+        if fixed != want:
+            return False
+    return True
+
+
+def restricted_numbers(text: str, shapes: Mapping[str, Any]) -> list[str]:
+    """Collector numbers read under the game's set-code pattern: only real set prefixes, digits forced after the hyphen."""
+    cleaned = str(text or "").upper().replace("\u2212", "-")
+    found: list[str] = []
+    prefixes = shapes.get("prefixes") or {}
+    for match in _LOOSE_PREFIXED.finditer(cleaned):
+        raw_prefix, raw_suffix = match.group(1), match.group(2)
+        suffix = raw_suffix.translate(_TO_DIGIT)
+        if not suffix.isdigit():
+            continue
+        # The prefix may carry stray characters in front ("XOP05"): try its endings too.
+        for start in range(len(raw_prefix)):
+            tail = raw_prefix[start:]
+            fits = [p for p in prefixes if _prefix_fits(tail, p)]
+            if fits:
+                for prefix in fits:
+                    for length in prefixes[prefix]:
+                        if len(suffix) >= length:
+                            token = f"{prefix}-{suffix[:length]}"
+                            if token not in found:
+                                found.append(token)
+                break
+    if shapes.get("fractions"):
+        for match in _LOOSE_FRACTION.finditer(cleaned):
+            left, right = match.group(1).translate(_TO_DIGIT), match.group(2).translate(_TO_DIGIT)
+            if left.isdigit() and right.isdigit():
+                token = f"{left}/{right}"
+                if token not in found:
+                    found.append(token)
+    return found
+
+
+def _edit_distance(a: str, b: str) -> int:
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
+
+
+def _bare(number: str) -> str:
+    return re.sub(r"[^0-9A-Z/]", "", str(number or "").upper())
+
+
+def names_in_text(text: str, names_to_numbers: Mapping[str, set[str]]) -> list[str]:
+    """Catalogue names (name keys) that appear in OCR text: the longest few, to keep short names from matching noise."""
+    haystack = name_key(text)
+    hits = [key for key in names_to_numbers
+            if len(key) >= (2 if not key.isascii() else 4) and key in haystack]
+    return sorted(hits, key=len, reverse=True)[:3]
+
+
+def snap_number(reads: Sequence[str], valid: Iterable[str]) -> tuple[str | None, int | None]:
+    """The valid number nearest to any read (edit distance, at most SNAP_MAX_DISTANCE); None when tied or too far."""
+    best: dict[str, int] = {}
+    valid = list(dict.fromkeys(str(v) for v in valid if v))
+    for read in reads:
+        for number in valid:
+            distance = _edit_distance(_bare(read), _bare(number))
+            if distance <= SNAP_MAX_DISTANCE and distance < best.get(number, 99):
+                best[number] = distance
+    if not best:
+        return None, None
+    low = min(best.values())
+    winners = [n for n, d in best.items() if d == low]
+    return (winners[0], low) if len(winners) == 1 else (None, low)
+
+
+def guide_card(image, fill: float):
+    """The card as the scanner's guide crop frames it: centred, ``fill`` of the photo's width, card-shaped."""
+    width, height = image.size
+    card_w = width * fill
+    card_h = min(height, card_w * 88 / 63)
+    left, top = (width - card_w) / 2, (height - card_h) / 2
+    return image.crop((round(left), round(top), round(left + card_w), round(top + card_h)))
+
+
+def guide_strip(image, fill: float):
+    """The collector-number band of the guide-framed card, upscaled for reading."""
+    from PIL import Image  # noqa: PLC0415
+    width, height = image.size
+    card_w = width * fill
+    card_h = min(height, card_w * 88 / 63)
+    left, top = (width - card_w) / 2, (height - card_h) / 2
+    band = image.crop((round(left), round(top + card_h * GUIDE_STRIP[0]),
+                       round(left + card_w), round(min(height, top + card_h * GUIDE_STRIP[1]))))
+    return band.resize((round(band.width * STRIP_UPSCALE), round(band.height * STRIP_UPSCALE)), Image.LANCZOS)
 
 
 def name_key(value: object) -> str:
@@ -276,6 +413,33 @@ def ocr_summary(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                        "ms_p50": statistics.median(times) if times else None,
                        "ms_p90": sorted(times)[max(0, math.ceil(0.9 * len(times)) - 1)] if times else None}
     return out
+
+
+NUMBER_READER_KEYS = ("raw_exact", "restricted_exact", "snapped_right", "snapped_wrong", "name_found", "no_read")
+
+
+def number_reader_summary(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Run 3: the number read from the guide-cut strip, all photos, by photo size and by where the truth came from."""
+    def block(rows):
+        rows = [r["number_reader"] for r in rows if r.get("number_reader")]
+        if not rows:
+            return {"photos": 0}
+        out: dict[str, Any] = {"photos": len(rows)}
+        for key in NUMBER_READER_KEYS:
+            out[key] = sum(1 for r in rows if r.get(key))
+        out["share_restricted_exact"] = round(out["restricted_exact"] / len(rows), 3)
+        out["share_valid_after_snap"] = round(out["snapped_right"] / len(rows), 3)
+        for fill in GUIDE_FILLS:
+            out[f"restricted_exact_fill_{fill}"] = sum(1 for r in rows if fill in (r.get("fills_exact") or []))
+        times = [r["ms"] for r in rows if r.get("ms") is not None]
+        out["ms_p50"] = statistics.median(times) if times else None
+        out["ms_p90"] = sorted(times)[max(0, math.ceil(0.9 * len(times)) - 1)] if times else None
+        return out
+    large = [r for r in results if (r.get("photo_long_edge") or 0) >= LARGE_PHOTO_EDGE]
+    small = [r for r in results if (r.get("photo_long_edge") or 0) < LARGE_PHOTO_EDGE]
+    return {"all": block(results), "large_photos": block(large), "small_photos": block(small),
+            "seller_answer": block([r for r in results if r.get("known_from") == "SELLER_ANSWER"]),
+            "ai_confident": block([r for r in results if r.get("known_from") == "AI_CONFIDENT"])}
 
 
 def gallery_rows(references: Sequence[Mapping[str, Any]], true_groups: set[int], hard_groups: set[int],
@@ -465,12 +629,18 @@ def self_test() -> dict[str, Any]:
     reads = {engine: readers.read(engine, printed, strip=True) for engine in OCR_ENGINES}
     numbers = {engine: (extract_numbers(found[0]) if found else None) for engine, found in reads.items()}
     ocr_ok = any(found and "OP05-119" in found for found in numbers.values())
+    # Run 3: the same number printed near the bottom of a guide-shaped photo, read from the guide strip.
+    framed = Image.new("RGB", (500, 700), (255, 255, 255))
+    ImageDraw.Draw(framed).text((260, 600), "OPO5-1I9", fill=(0, 0, 0), font=ImageFont.load_default(size=36))
+    strip_read = readers.read("rapidocr", guide_strip(framed, 1.0), strip=True)
+    guide_numbers = restricted_numbers(strip_read[0], number_shapes(["OP05-119", "OP05-001"])) if strip_read else []
+    ocr_ok = ocr_ok and "OP05-119" in guide_numbers
     ok = (inliers >= ORB_MIN_INLIERS and geometry is not None
           and abs(geometry["rotation_deg"] - expected["rotation_deg"]) < 1.5 and same > other
           and crop is not None and ocr_ok)
     return {"mode": "SELF_TEST", "ok": bool(ok), "orb_inliers": inliers, "found": geometry, "expected": expected,
             "embedding_same_card": round(same, 3), "embedding_other": round(other, 3),
-            "card_found": crop is not None, "ocr_numbers": numbers,
+            "card_found": crop is not None, "ocr_numbers": numbers, "guide_strip_numbers": guide_numbers,
             "ocr_ms": {engine: (round(found[1], 1) if found else None) for engine, found in reads.items()}}
 
 
@@ -536,6 +706,18 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
                           | _ai_systems(known)) - {""})
         async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
             references = [dict(r) for r in await connection.fetch(READ_SQL["references"], systems)]
+
+        # Run 3: each game's valid numbers (reading rules) and the numbers each name carries (for the snap).
+        numbers_by_system: dict[str, set[str]] = defaultdict(set)
+        names_by_system: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+        for ref in references:
+            number = str(ref.get("card_number") or "").strip()
+            if number:
+                numbers_by_system[str(ref["system_code"])].add(number)
+                key = name_key(ref.get("name"))
+                if key:
+                    names_by_system[str(ref["system_code"])][key].add(number)
+        shapes_by_system = {system: number_shapes(numbers) for system, numbers in numbers_by_system.items()}
 
         async def fetch_page(after_updated_at, after_id, page_limit):
             async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
@@ -668,6 +850,7 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
             names = {str(r.get("name") or "") for r in base_rows}
             upright = card if card is not None else photo
             ocr: dict[str, Any] = {}
+            card_read = None
             for engine in OCR_ENGINES:
                 strip_read = readers.read(engine, number_strip(upright), strip=True)
                 card_read = readers.read(engine, upright, strip=False)
@@ -680,7 +863,36 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
                                "number_either": hit(strip_read[0]) or hit(card_read[0]),
                                "name_found": name_found(card_read[0], names),
                                "ms": round(strip_read[1], 1), "ms_card": round(card_read[1], 1)}
+            # (4) run 3: the number strip cut from the guide frame, upscaled, read under the game's pattern,
+            # then snapped to the valid numbers of the name read on the card.
+            def right(number):
+                return quick_index.card_group(system, number, "") == group
+            card_text = card_read[0] if (ocr.get("rapidocr") and card_read is not None) else ""
+            raw, restricted, fills_exact, reader_ms = [], [], [], 0.0
+            shapes = shapes_by_system.get(system, {"prefixes": {}, "fractions": False})
+            for fill in GUIDE_FILLS:
+                strip_text = readers.read("rapidocr", guide_strip(photo, fill), strip=True)
+                if strip_text is None:
+                    continue
+                reader_ms += strip_text[1]
+                found_raw = extract_numbers(strip_text[0])
+                found = restricted_numbers(strip_text[0], shapes)
+                raw += [n for n in found_raw if n not in raw]
+                restricted += [n for n in found if n not in restricted]
+                if any(right(n) for n in found):
+                    fills_exact.append(fill)
+            read_names = names_in_text(card_text, names_by_system.get(system, {}))
+            valid = set().union(*(names_by_system[system][k] for k in read_names)) if read_names else set()
+            snapped, distance = snap_number(restricted or raw, valid) if valid else (None, None)
+            if snapped is None and valid and len(valid) == 1 and not (restricted or raw):
+                snapped, distance = next(iter(valid)), None          # the name alone names one number
+            number_reader = {
+                "raw_exact": any(right(n) for n in raw), "restricted_exact": any(right(n) for n in restricted),
+                "snapped_right": bool(snapped and right(snapped)), "snapped_wrong": bool(snapped and not right(snapped)),
+                "snap_distance": distance, "name_found": bool(read_names), "no_read": not (raw or restricted),
+                "fills_exact": fills_exact, "ms": round(reader_ms, 1)}
             results.append({
+                "number_reader": number_reader, "photo_long_edge": max(photo.size),
                 "class": photo_class(base_rows, sure), "class_source": "ORB_PRINTING" if sure else "BASE_PRINTING",
                 "known_from": source, "true_in_gallery": group in embed_scores,
                 "embedding_rank": group_rank(embed_scores, group),
@@ -710,11 +922,14 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
                 "random_sample": random_gallery, "seed": RANDOM_SEED,
                 "note": "Ranks are against this gallery, not all 59k pictures; the full library is harder."},
             "picture_index": "ready" if index is not None else why,
-            "summary": summarise(results), "homography_diagnostic": diagnostics,
+            "summary": summarise(results), "number_reader": number_reader_summary(results),
+            "number_reader_rule": {"fills": GUIDE_FILLS, "strip": GUIDE_STRIP, "upscale": STRIP_UPSCALE,
+                                   "snap_max_distance": SNAP_MAX_DISTANCE, "large_photo_edge": LARGE_PHOTO_EDGE,
+                                   "note": "Truth is the seller's answer, else the reader's number at 0.85+ confidence."},
+            "homography_diagnostic": diagnostics,
             "failures": dict(failures), "wall_clock_s": round(time.perf_counter() - started, 1),
             "model": {"name": "DINOv2 ViT-S/14 (onnx-community/dinov2-small, fp32)", "sha256": MODEL_SHA256},
-            "ocr_engines": {"tesseract": "Tesseract (apt tesseract-ocr, eng), number strip --psm 6, card --psm 11",
-                            "rapidocr": "RapidOCR 1.4.4 (PP-OCRv4 det + rec, ONNX, CPU)"},
+            "ocr_engines": {"rapidocr": "RapidOCR 1.4.4 (PP-OCRv4 det + rec, ONNX, CPU)"},
             "printing_labels": len(labels),
             "note": "Read-only. No AI call. Wrote nothing except the photo function's own audit event.",
         }

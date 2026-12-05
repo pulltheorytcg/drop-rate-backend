@@ -32,7 +32,7 @@ def test_the_scanner_is_told_the_calibrated_capture_settings(monkeypatch):
     base_env(monkeypatch)
     capture = recognition_speed.client_scan_settings(Settings.from_env())["capture"]
     assert capture == {"blur_limit": 0.32, "number_detail_limit": 0.4, "output_long_edge": 2800, "jpeg_quality": 0.92,
-                       "still_long_edge": 2560, "use_anyway_after": 2, "sharp_number_detail": 0.6}
+                       "still_long_edge": 2560, "use_anyway_after": 2, "sharp_number_detail": 0.4}
 
 
 def test_capture_settings_are_settings_not_constants(monkeypatch):
@@ -97,3 +97,19 @@ def test_scanner_wiring_for_stage_one():
     assert 'if (!shot.quality.ok) return null;' in js and "if (!(k >= 1.05)) return null;" in js
     # Every scan records the native crop, the capture path and the number height.
     assert "record.crop_width = shot.crop.width" in js and "record.number_px = numberPx" in js
+
+
+def test_refused_frames_keep_their_own_scores_pq5():
+    """5 Dec 2026: only refusal counts were kept, so blur refusals could not be checked afterwards."""
+    from app.recognition_capture_quality import CaptureQuality
+    quality = CaptureQuality.model_validate({
+        "checks_version": "pq5", "final": {"blur": 0.27, "number_detail": 0.82},
+        "refusals": {"BLURRY": 1},
+        "refused_frames": [{"reason": "BLURRY", "blur": 0.34, "number_detail": 0.31, "contrast": 40.5, "glare": 0.0}]})
+    stored = quality.stored()
+    assert stored["refused_frames"][0]["reason"] == "BLURRY" and stored["refused_frames"][0]["blur"] == 0.34
+    import pytest
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        CaptureQuality.model_validate({"checks_version": "pq5",
+                                       "refused_frames": [{"reason": "BLURRY"}] * 11})

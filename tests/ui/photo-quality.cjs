@@ -186,7 +186,7 @@ const verdict = (pixels, w = W, h = H, options) => S.assessCardPhoto(pixels, w, 
   // Every threshold lives in one frozen object.
   assert.ok(Object.isFrozen(S.PHOTO_CHECKS)); checks++;
   assert.deepEqual(Object.keys(S.PHOTO_HINTS).sort(), ['BLURRY', 'GLARE', 'NUMBER_UNREADABLE', 'TOO_ANGLED', 'TOO_BRIGHT', 'TOO_DARK', 'TOO_SMALL']); checks++;
-  assert.equal(S.PHOTO_CHECKS.version, 'pq4'); checks++;
+  assert.equal(S.PHOTO_CHECKS.version, 'pq5'); checks++;
 }
 
 // --- 2. corners and straightening -------------------------------------------
@@ -714,7 +714,7 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
     zoom: 2, zoom_max: 8, device_class: 'ANDROID', distance_path: 'ZOOM', zoom_applied: true, focus_applied: true, tap_focus: true,
     resolution_code: 'FELL_BACK_1080P', userAgent: 'Mozilla/5.0 secret', label: 'Back Triple Camera'}};
   const sent = S.captureQualityRecord(full, {}, false);
-  assert.deepEqual(sent, {checks_version: 'pq4', final: {reason: null, number_detail: 0.41}, refusals: {}, straightened: false, used_anyway: false,
+  assert.deepEqual(sent, {checks_version: 'pq5', final: {reason: null, number_detail: 0.41}, refusals: {}, straightened: false, used_anyway: false,
     camera_width: 2160, camera_height: 3840, photo_width: 720, photo_height: 1006, burst_frames: 5, frame_rate: 30, focus_distance: 0.235,
     focus_distance_min: 0.1, focus_distance_max: 10, zoom: 2, zoom_max: 8, focus_mode: 'continuous', device_class: 'ANDROID', distance_path: 'ZOOM',
     resolution_code: 'FELL_BACK_1080P', zoom_applied: true, focus_applied: true, tap_focus: true}); checks++;
