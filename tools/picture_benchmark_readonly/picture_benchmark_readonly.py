@@ -1037,6 +1037,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         logging.getLogger(noisy).setLevel(logging.WARNING)
     if args.self_test:
         report = self_test()
+    elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "EVENT_LABELS":
+        # 5 Dec 2026: read-only dry run of the event label on each One Piece "Promotion card" picture.
+        import event_labels_dryrun  # noqa: PLC0415 - same folder
+        report = asyncio.run(event_labels_dryrun.run())
     else:
         report = asyncio.run(run(max(0, min(args.random_gallery, 20000)), max(1, min(args.limit, 500))))
     print(json.dumps(report, ensure_ascii=False, default=str))
