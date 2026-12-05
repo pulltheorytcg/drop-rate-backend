@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .access_control import require_platform_admin
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
-from .free_number_reader import _candidates, _prefixes, restricted_numbers, snap_number
+from .free_number_reader import _candidates, _prefixes, restricted_numbers, silence_cause, snap_number
 from .settings import get_settings
 
 log = logging.getLogger(__name__)
@@ -119,5 +119,7 @@ async def recognition_pre_read(
         reads = restricted_numbers(text, prefixes)
         candidates = await _candidates(connection, reads) if reads else {}
     snapped, distance = snap_number(reads, candidates) if candidates else (None, None)
+    # Step (g): why no number yet, for the scanner's coaching line (the name is not needed here).
     return {"number": snapped, "reads": reads[:3], "snap_distance": distance,
+            "cause": silence_cause(text, reads, snapped, True),
             "ms_ocr": photo.get("ms"), "ms": round((time.perf_counter() - began) * 1000, 1)}
