@@ -243,14 +243,32 @@ async def _candidates(connection: Any, reads: Sequence[str]) -> dict[str, set[st
     return dict(out)
 
 
+def read_request_body(data: bytes) -> dict[str, Any]:
+    """The exact body sent to the reader's /v1/read (tests post it to the service itself)."""
+    return {"image_b64": base64.b64encode(data).decode("ascii"),
+            "cuts": [{"name": "strip", "fill": STRIP_FILL}, {"name": "name", "fill": STRIP_FILL}]}
+
+
+def rejected_fields(response: Any) -> str:
+    """For a 422: the rejected field locations only (never values or image data)."""
+    try:
+        detail = response.json().get("detail")
+        if isinstance(detail, list):
+            return ",".join(".".join(str(p) for p in (item.get("loc") or [])) for item in detail[:5]) or "-"
+        return str(detail or response.json().get("error") or "-")[:60]
+    except Exception:  # noqa: BLE001
+        return "-"
+
+
 async def _read(data: bytes, settings: Any) -> dict[str, Any]:
     import httpx  # noqa: PLC0415
-    body = {"image_b64": base64.b64encode(data).decode("ascii"),
-            "cuts": [{"name": "strip", "fill": STRIP_FILL}, {"name": "name", "fill": STRIP_FILL}]}
     async with httpx.AsyncClient(timeout=READ_TIMEOUT_SECONDS) as client:
-        response = await client.post(str(settings.ocr_reader_url).rstrip("/") + "/v1/read", json=body,
+        response = await client.post(str(settings.ocr_reader_url).rstrip("/") + "/v1/read",
+                                     json=read_request_body(data),
                                      headers={"X-OCR-Reader-Key": str(settings.ocr_reader_secret)})
     if response.status_code != 200:
+        if response.status_code == 422:
+            log.warning("FREE_READER_REJECTED fields=%s", rejected_fields(response))
         raise RuntimeError(f"READER_HTTP_{response.status_code}")
     return response.json()
 
