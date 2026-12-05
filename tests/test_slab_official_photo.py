@@ -243,3 +243,40 @@ def test_the_backfill_runs_on_railway_as_a_founder_route_dry_run_unless_asked():
     assert backfill.outcome(ACE, False, ["ACE"], "ACE", False) == "RECORD_IS_ANOTHER_CARD"
     assert backfill.outcome(ACE.model_copy(update={"front_image_url": None}), True, [], "ACE", False) == "MATCH_NO_IMAGE"
     assert backfill.outcome(ACE, True, ["ACE"], "ACE", False) == "MATCH"
+
+
+FIX = (ROOT / "database/migrations/20261205220000_slab_grader_photo_save_fix.sql").read_text(encoding="utf-8")
+
+
+def test_the_save_fix_lets_a_grader_photo_sit_beside_the_sellers_photo_and_never_changes_a_tier():
+    # Apply on 5 Dec 2026 saved 0: UniqueViolation (one live item photo per side) and RaiseError from the
+    # media_asset_identity_immutable trigger (a row's rights_tier cannot change).
+    normal = FIX.split("\ncreate unique index media_assets_inventory_live_side_uidx")[1].split(";")[0]
+    assert "not (source_type = 'OFFICIAL_PROVIDER' and coalesce(capture_context, '') = 'GRADED_SLAB')" in normal
+    assert "approval_status <> 'REJECTED'" in normal and "shopify_file_status <> 'FAILED'" in normal
+    grader = FIX.split("\ncreate unique index if not exists media_assets_inventory_grader_live_side_uidx")[1].split(";")[0]
+    assert "source_type = 'OFFICIAL_PROVIDER'" in grader and "source_status <> 'REVOKED'" in grader
+    function = FIX.split("create or replace function tcg.save_slab_grader_photo(")[1].split("$$;")[0]
+    update = function.split("update tcg.media_assets")[1].split(";")[0]
+    assert "rights_tier" not in update and "source_status = 'REVOKED'" in update
+    assert "revoked_by_user_id = v_user" in update and "revocation_reason" in update
+    assert "case when v_ready then v_old.shopify_file_gid end" in function       # keeps the ready Shopify file
+    assert "if found and v_old.rights_tier = 'STOREFRONT_ALLOWED' then" in function
+    assert "\nbegin;\n" in FIX and FIX.rstrip().endswith("commit;")
+
+
+def test_a_save_failure_is_readable_in_the_log_and_on_the_founders_screen():
+    class RaiseError(Exception):
+        message = "slab grader photo: not allowed for this account"
+        detail = "secret row text"
+    assert photo.error_text(RaiseError()) == "RaiseError: slab grader photo: not allowed for this account"
+
+    class Failing(_Connection):
+        async def fetchval(self, sql, *args):
+            raise RaiseError()
+    errors = []
+    saved = asyncio.run(photo.save_grader_photos(Failing(), inventory_id="i", record=ACE, card_name=CATALOGUE_NAME,
+                                                 card_number="OP01-017", grade="10", errors=errors))
+    assert saved == [] and errors == ["FRONT: RaiseError: slab grader photo: not allowed for this account"]
+    js = (ROOT / "backend/app/static/founder-dashboard.js").read_text(encoding="utf-8")
+    assert 'errors.length ? ` · ${errors.join("; ")}` : ""' in js
