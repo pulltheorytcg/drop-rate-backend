@@ -34,6 +34,13 @@ _RULES = (("FINALIST", re.compile(r"finalist", re.IGNORECASE)),
           ("TOP", re.compile(r"\btop\s*\d+", re.IGNORECASE)),
           ("JUDGE", re.compile(r"\bjudge\b", re.IGNORECASE)),
           ("WINNER", re.compile(r"\bwinner\b", re.IGNORECASE)))
+# Pass 2 (5 Dec 2026): the whole-picture read found 56 labels in 516 and missed EB01-003_p2 and _p3, whose
+# event logos sit small on the artwork. The logo areas are cut out and read again at 2.5x: both top
+# corners, and the band above the name (where the REGIONALS / FINALIST / CHAMPION logos are printed).
+LOGO_AREAS = {"top_left": (0.0, 0.0, 0.40, 0.22), "top_right": (0.60, 0.0, 1.0, 0.22),
+              "above_name": (0.0, 0.45, 1.0, 0.82)}
+LOGO_UPSCALE = 2.5
+CHECK_IDS = ("EB01-003_p2", "EB01-003_p3", "EB01-003_p4")
 LABELS = ("PARTICIPATION", "FINALIST", "CHAMPION", "TOP", "JUDGE", "WINNER", "NO_EVENT_TEXT", "UNREADABLE",
           "NOT_FETCHED")
 
@@ -53,6 +60,17 @@ def classify(lines: Sequence[str]) -> tuple[str, str | None]:
     if event:
         return "PARTICIPATION", event.group(0).title()
     return "NO_EVENT_TEXT", None
+
+
+def logo_crops(image):
+    """The logo areas of an official picture, each enlarged LOGO_UPSCALE times."""
+    from PIL import Image  # noqa: PLC0415
+    width, height = image.size
+    crops = []
+    for left, top, right, bottom in LOGO_AREAS.values():
+        crop = image.crop((round(left * width), round(top * height), round(right * width), round(bottom * height)))
+        crops.append(crop.resize((round(crop.width * LOGO_UPSCALE), round(crop.height * LOGO_UPSCALE)), Image.LANCZOS))
+    return crops
 
 
 def proposed_label(label: str, event: str | None) -> str | None:
@@ -112,6 +130,10 @@ async def run() -> dict[str, Any]:
                     image.load()
                     read = readers.read("rapidocr", image, strip=False)
                     readers_lines = [text for _, text in readers.last_boxes] if read else []
+                    # Pass 2: the logo areas, enlarged (event logos are small on the artwork).
+                    for crop in logo_crops(image.convert("RGB")):
+                        if readers.read("rapidocr", crop, strip=False):
+                            readers_lines += [text for _, text in readers.last_boxes]
             except Exception:  # noqa: BLE001 - one bad picture must not stop the run
                 readers_lines = []
             label, event = classify(readers_lines)
@@ -119,5 +141,9 @@ async def run() -> dict[str, Any]:
                      "display": proposed_label(label, event)})
     missing = [str(p["image_url"]) for p in pictures if str(p["image_url"]) not in fetched]
     report = summarise(rows, bench.fetch_failures_by_host(missing, bench._FETCH_OUTCOMES))
+    # The known answers (checked by eye on 5 Dec): _p2 plain REGIONALS, _p3 FINALIST, _p4 CHAMPION.
+    report["check"] = {row["provider_id"]: row["label"] for row in rows
+                       if row["provider_id"] in CHECK_IDS and row["language"] == "English"}
+    report["pass"] = "WHOLE_PICTURE_PLUS_LOGO_CROPS_2_5X"
     report["wall_clock_s"] = round(time.perf_counter() - started, 1)
     return report
