@@ -446,10 +446,13 @@ async def lookup_psa_certificate(
         root = data if isinstance(data, dict) else {}
         valid_request = _pick(root, "IsValidRequest", "isValidRequest")
         server_message = " ".join(str(_pick(root, "ServerMessage", "serverMessage") or "").split())[:200]
-        # Status and PSA's own two fields only: never the token, the headers or the rest of the body.
-        logger.info("PSA_CERT_LOOKUP cert=%s http=%s is_valid_request=%s server_message=%r has_psacert=%s",
-                    certificate, response.status_code, valid_request, server_message,
-                    isinstance(root.get("PSACert"), dict))
+        # A refused request answers with ASP.NET's {"Message": "..."} rather than ServerMessage.
+        message = " ".join(str(_pick(root, "Message", "message", "error_description", "error") or "").split())[:200]
+        # Status and PSA's own message fields only: never the token, the headers or the rest of the body.
+        # WARNING, not INFO: the app sets no log level, so INFO lines never reach the Railway log (5 Dec 2026).
+        logger.warning("PSA_CERT_LOOKUP cert=%s http=%s is_valid_request=%s server_message=%r message=%r has_psacert=%s",
+                       certificate, response.status_code, valid_request, server_message, message,
+                       isinstance(root.get("PSACert"), dict))
         lowered = server_message.casefold()
         if response.status_code in {401, 403}:
             raise CertificateProviderUpstreamError("PSA refused the API token", "PSA_AUTH_FAILED")
@@ -549,7 +552,7 @@ async def lookup_ace_certificate(
             result = parse_ace_certificate_page(certificate, response.text)
             keep = _ACE_CACHE_FOUND_S if result else _ACE_CACHE_MISS_S
     except Exception as exc:  # noqa: BLE001 - a failed look-up keeps the manual route
-        logger.info("ACE_CERT_LOOKUP_FAILED type=%s", type(exc).__name__)
+        logger.warning("ACE_CERT_LOOKUP_FAILED type=%s", type(exc).__name__)
         return None
     finally:
         if owns_client:
@@ -645,12 +648,12 @@ async def psa_certificate_images(
     try:
         response = await client.get(f"{PSA_API_BASE}/cert/GetImagesByCertNumber/{certificate}",
                                     headers={"Authorization": f"bearer {token}", "Accept": "application/json"})
-        logger.info("PSA_CERT_IMAGES cert=%s http=%s", certificate, response.status_code)
+        logger.warning("PSA_CERT_IMAGES cert=%s http=%s", certificate, response.status_code)
         if response.status_code != 200:
             return None, None
         data = response.json()
     except Exception as exc:  # noqa: BLE001 - images are optional
-        logger.info("PSA_CERT_IMAGES cert=%s error=%s", certificate, type(exc).__name__)
+        logger.warning("PSA_CERT_IMAGES cert=%s error=%s", certificate, type(exc).__name__)
         return None, None
     finally:
         if owns_client:

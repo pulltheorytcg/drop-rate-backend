@@ -236,7 +236,7 @@ def test_the_backfill_runs_on_railway_as_a_founder_route_dry_run_unless_asked():
     assert "readonly_snapshot=not apply" in source and "if apply and images:" in source
     assert '"published_to_channels": 0' in source and "publish_inventory_to_shopify" not in source
     # The log names the certificate and card name only: never a token, a URL or image bytes.
-    log_line = source[source.index('log.info("SLAB_GRADER_BACKFILL'):source.index('entry["card_name"]')]
+    log_line = source[source.index('log.warning("SLAB_GRADER_BACKFILL'):source.index('entry["card_name"]')]
     assert "token" not in log_line.lower() and "url" not in log_line.lower() and "data" not in log_line
     assert backfill.outcome(None, False, [], "PSA", False) == "NOT_CHECKED_NO_PSA_TOKEN"
     assert backfill.outcome(None, False, ["ACE"], "ACE", False) == "NO_RECORD"

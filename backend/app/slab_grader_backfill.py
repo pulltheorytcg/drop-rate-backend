@@ -104,7 +104,7 @@ async def run_backfill(pool: Any, actor: UUID, *, apply: bool, settings: Any = N
                 (await prepare_listing_photo(pool, media_id=media_id, actor_user_id=actor,
                                              request_id=request_id))["state"]
                 for media_id in media_ids]
-        log.info("SLAB_GRADER_BACKFILL mode=%s grader=%s cert=%s card=%r outcome=%s images=%s existing=%s%s",
+        log.warning("SLAB_GRADER_BACKFILL mode=%s grader=%s cert=%s card=%r outcome=%s images=%s existing=%s%s",
                  "APPLY" if apply else "DRY_RUN", entry["grader"], entry["certificate"], str(row["name"] or ""),
                  entry["outcome"], ",".join(entry["images"]) or "-", entry["existing_grader_rows"],
                  f" saved={entry['saved']} prepared={','.join(entry['prepared'])} errors={' | '.join(entry['errors']) or '-'}"
