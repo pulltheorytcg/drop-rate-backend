@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1
+# Internal free OCR reader (Plan 25, 5 Dec 2026). A private Railway service: no public domain.
+# It reads text on card photos with RapidOCR and returns text and timings; it writes nothing.
+# Railway service name: ocr-reader. Private networking only. Every read needs OCR_READER_SECRET.
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+ENV PORT=8080
+
+WORKDIR /app
+
+COPY requirements-ocr-reader.txt /app/
+RUN pip install --no-cache-dir --requirement /app/requirements-ocr-reader.txt \
+    && pip install --no-cache-dir --no-deps rapidocr-onnxruntime==1.4.4
+
+COPY tools/ocr_reader /app/tools/ocr_reader
+
+EXPOSE 8080
+CMD ["python", "tools/ocr_reader/ocr_reader_service.py"]

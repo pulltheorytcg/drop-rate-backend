@@ -1,0 +1,214 @@
+"""Internal free OCR reader (Plan 25, architecture decision 5 Dec 2026).
+
+A small private service: it reads text on a card photo with RapidOCR (PP-OCRv4,
+ONNX, CPU) and returns the text lines and how long each read took. It knows
+nothing about cards, prices or accounts, writes nothing, and keeps nothing.
+The API decides what the text means (game pattern, valid numbers, names).
+
+Runs as its own Railway service on private networking only (no public domain).
+Every request but the health check needs the shared key in X-OCR-Reader-Key;
+with no key configured, every read is refused.
+
+Routes:
+    GET  /healthz        engine loaded or not (no key needed, no data)
+    POST /v1/read        {"image_b64": ..., "cuts": [{"name": "strip", "fill": 0.86}, {"name": "name"}]}
+
+Usage:
+    python tools/ocr_reader/ocr_reader_service.py --self-test     # no network: reads a printed number
+    python tools/ocr_reader/ocr_reader_service.py                 # the service, on $PORT (default 8080)
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+import hmac
+import io
+import json
+import logging
+import os
+import sys
+import time
+from typing import Any
+
+import numpy as np
+
+log = logging.getLogger("ocr_reader")
+
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_PIXELS = 30_000_000
+STRIP = (0.80, 1.03)        # number band, as shares of the card's height (benchmark run 3)
+NAME_BAND = (0.0, 0.20)     # name band at the top of the card
+STRIP_UPSCALE = 2.5
+CUT_NAMES = ("strip", "name", "photo")
+_engine: Any = None
+
+
+def engine():
+    """RapidOCR, loaded once (None when it cannot load)."""
+    global _engine
+    if _engine is None:
+        try:
+            from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
+            _engine = RapidOCR()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("OCR_ENGINE_UNAVAILABLE type=%s", type(exc).__name__)
+            _engine = False
+    return _engine or None
+
+
+def card_box(size: tuple[int, int], fill: float) -> tuple[float, float, float, float]:
+    """The card as the scanner's guide crop frames it: centred, ``fill`` of the width, card-shaped."""
+    width, height = size
+    card_w = width * fill
+    card_h = min(height, card_w * 88 / 63)
+    left, top = (width - card_w) / 2, (height - card_h) / 2
+    return left, top, card_w, card_h
+
+
+def cut(image, name: str, fill: float):
+    """A strip, the name band, or the whole photo, ready for reading."""
+    from PIL import Image  # noqa: PLC0415
+    if name == "photo":
+        return image
+    left, top, card_w, card_h = card_box(image.size, fill)
+    low, high = STRIP if name == "strip" else NAME_BAND
+    band = image.crop((round(left), round(top + card_h * low), round(left + card_w),
+                       round(min(image.size[1], top + card_h * high))))
+    if name == "strip":
+        band = band.resize((round(band.width * STRIP_UPSCALE), round(band.height * STRIP_UPSCALE)), Image.LANCZOS)
+    return band
+
+
+def read_image(image) -> tuple[list[str], float]:
+    """Text lines and milliseconds for one image."""
+    reader = engine()
+    if reader is None:
+        raise RuntimeError("OCR_ENGINE_UNAVAILABLE")
+    began = time.perf_counter()
+    result, _ = reader(np.asarray(image.convert("RGB")))
+    return [str(line[1]) for line in (result or [])], round((time.perf_counter() - began) * 1000, 1)
+
+
+def decode(image_b64: str):
+    from PIL import Image  # noqa: PLC0415
+    try:
+        data = base64.b64decode(image_b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("BAD_IMAGE") from exc
+    if not data or len(data) > MAX_IMAGE_BYTES:
+        raise ValueError("IMAGE_SIZE")
+    Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+    try:
+        image = Image.open(io.BytesIO(data))
+        image.load()
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("BAD_IMAGE") from exc
+    return image.convert("RGB")
+
+
+def parse_cuts(raw: Any) -> list[tuple[str, float]]:
+    cuts = raw if isinstance(raw, list) and raw else [{"name": "strip", "fill": 0.86}]
+    out = []
+    for item in cuts[:4]:
+        if not isinstance(item, dict) or item.get("name") not in CUT_NAMES:
+            raise ValueError("BAD_CUT")
+        fill = float(item.get("fill", 0.86))
+        if not 0.5 <= fill <= 1.0:
+            raise ValueError("BAD_CUT")
+        out.append((str(item["name"]), fill))
+    return out
+
+
+def key_ok(given: str | None, expected: str | None) -> bool:
+    """Constant-time key check; no configured key means no reads at all."""
+    return bool(expected) and bool(given) and hmac.compare_digest(str(given), str(expected))
+
+
+def handle_read(body: dict, given_key: str | None, expected_key: str | None) -> tuple[int, dict]:
+    if not key_ok(given_key, expected_key):
+        return 401, {"error": "UNAUTHORISED"}
+    try:
+        image = decode(str(body.get("image_b64") or ""))
+        cuts = parse_cuts(body.get("cuts"))
+    except (ValueError, TypeError) as exc:
+        return 400, {"error": str(exc) if str(exc) in {"BAD_IMAGE", "IMAGE_SIZE", "BAD_CUT"} else "BAD_REQUEST"}
+    began = time.perf_counter()
+    reads = {}
+    try:
+        for name, fill in cuts:
+            lines, ms = read_image(cut(image, name, fill))
+            reads[f"{name}@{fill}" if name != "photo" else name] = {"lines": lines, "ms": ms}
+    except RuntimeError as exc:
+        return 503, {"error": str(exc)}
+    return 200, {"reads": reads, "ms": round((time.perf_counter() - began) * 1000, 1),
+                 "engine": "RapidOCR 1.4.4 (PP-OCRv4, ONNX, CPU)"}
+
+
+def build_app():
+    from fastapi import FastAPI, Header, Request  # noqa: PLC0415
+    from fastapi.responses import JSONResponse  # noqa: PLC0415
+    api = FastAPI(title="ocr-reader (internal)", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @api.on_event("startup")
+    async def _load() -> None:
+        engine()
+
+    @api.get("/healthz")
+    async def health() -> dict:
+        return {"ok": engine() is not None, "key_configured": bool(os.environ.get("OCR_READER_SECRET"))}
+
+    @api.post("/v1/read")
+    async def read(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
+        raw = await request.body()
+        if len(raw) > MAX_IMAGE_BYTES * 2:
+            return JSONResponse({"error": "IMAGE_SIZE"}, status_code=413)
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        import asyncio  # noqa: PLC0415
+        status, payload = await asyncio.to_thread(handle_read, body, x_ocr_reader_key,
+                                                  os.environ.get("OCR_READER_SECRET"))
+        return JSONResponse(payload, status_code=status)
+
+    return api
+
+
+def self_test() -> dict[str, Any]:
+    """No network: a guide-shaped photo with a printed number is read through the strip cut."""
+    from PIL import Image, ImageDraw, ImageFont  # noqa: PLC0415
+    photo = Image.new("RGB", (500, 700), (255, 255, 255))
+    ImageDraw.Draw(photo).text((260, 600), "OP05-119", fill=(0, 0, 0), font=ImageFont.load_default(size=36))
+    buffer = io.BytesIO()
+    photo.save(buffer, format="JPEG", quality=92)
+    body = {"image_b64": base64.b64encode(buffer.getvalue()).decode(), "cuts": [{"name": "strip", "fill": 1.0}]}
+    status, payload = handle_read(body, "k", "k")
+    refused, _ = handle_read(body, "wrong", "k")
+    unset, _ = handle_read(body, "k", None)
+    text = " ".join((payload.get("reads") or {}).get("strip@1.0", {}).get("lines", []))
+    # The digits must be read; O/0 in the prefix is the API's game-pattern job.
+    ok = status == 200 and "0P05-119" in text.upper().replace("O", "0")
+    return {"mode": "SELF_TEST", "ok": bool(ok and refused == 401 and unset == 401), "status": status,
+            "text": text, "refused_wrong_key": refused, "refused_no_key": unset}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Internal free OCR reader")
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s %(message)s")
+    if args.self_test:
+        report = self_test()
+        print(json.dumps(report, ensure_ascii=False))
+        return 0 if report["ok"] else 1
+    import uvicorn  # noqa: PLC0415
+    uvicorn.run(build_app(), host="0.0.0.0", port=int(os.environ.get("PORT", "8080")), log_level="info",
+                access_log=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

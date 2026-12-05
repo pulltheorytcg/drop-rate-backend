@@ -1,0 +1,29 @@
+name: OCR reader image (internal service)
+
+on:
+  pull_request:
+    paths:
+      - 'Dockerfile.ocr-reader'
+      - 'requirements-ocr-reader.txt'
+      - 'tools/ocr_reader/**'
+      - 'tests/test_ocr_reader*.py'
+      - '.github/workflows/ocr-reader-image.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the OCR reader image
+        run: docker build --file Dockerfile.ocr-reader --tag drop-rate-ocr-reader:ci .
+      - name: Report the image size
+        run: docker image inspect drop-rate-ocr-reader:ci --format 'image bytes {{.Size}}'
+      - name: Self-test with no network (reads a printed number; refuses a wrong or missing key)
+        run: |
+          docker run --rm --network none drop-rate-ocr-reader:ci \
+            python tools/ocr_reader/ocr_reader_service.py --self-test

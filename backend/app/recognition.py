@@ -118,6 +118,7 @@ from .recognition_vision import (
 from .settings import get_settings
 from .recognition_scan_photos import schedule_keep as schedule_scan_photo_keep
 from .recognition_capture_quality import CaptureQuality, schedule_record as schedule_capture_quality
+from .free_number_reader import schedule_shadow as schedule_free_reader_shadow
 from .cardsight import CardSightConfig
 from .recognition_cardsight import (
     SUGGESTIONS as CARDSIGHT_SUGGESTIONS,
@@ -1598,6 +1599,8 @@ async def recognize_card(
         ) from exc
     schedule_scan_photo_keep(background_tasks, request, user, kept, result)
     schedule_capture_quality(background_tasks, request, user, kept, payload.capture_quality)
+    # Plan 25 stage 0: the free reader's shadow read, after the answer is sent (off by default).
+    schedule_free_reader_shadow(background_tasks, request, user, kept)
     return result
 
 
