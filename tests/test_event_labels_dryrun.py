@@ -38,3 +38,11 @@ def test_the_dry_run_reads_only_and_counts_every_label():
     assert report["labels"]["FINALIST"] == 1 and report["labels"]["NO_EVENT_TEXT"] == 1
     assert report["labels_by_language"]["Japanese"] == {"NO_EVENT_TEXT": 1}
     assert len(report["proposed"]) == 2 and report["fetch_failures_by_host"] == {"x": {"HTTP_429": 1}}
+
+
+def test_pass_two_reads_the_logo_areas_enlarged_and_reports_the_known_check():
+    from PIL import Image
+    crops = job.logo_crops(Image.new("RGB", (600, 838)))
+    assert len(crops) == 3 and crops[0].size == (round(240 * job.LOGO_UPSCALE), round(184 * job.LOGO_UPSCALE))
+    source = (FOLDER / "event_labels_dryrun.py").read_text(encoding="utf-8")
+    assert 'report["check"]' in source and job.CHECK_IDS == ("EB01-003_p2", "EB01-003_p3", "EB01-003_p4")
