@@ -79,7 +79,15 @@ def test_provider_aliases_and_certificate_normalization() -> None:
 
 @pytest.mark.asyncio
 async def test_non_psa_providers_fail_closed_to_official_manual_verification() -> None:
-    ace = await lookup_grading_certificate("ACE", "590532", settings=_settings())
+    import httpx
+    from app import grading_certificates
+    grading_certificates._ACE_CACHE.clear()
+    # ACE's public page is read automatically since 5 Dec 2026; when it cannot be read the
+    # manual official page is offered as before.
+    unreachable = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(503)))
+    ace = await lookup_grading_certificate("ACE", "590532", settings=_settings(), client=unreachable)
+    await unreachable.aclose()
+    grading_certificates._ACE_CACHE.clear()
     cgc = await lookup_grading_certificate("CGC", "1234567999", settings=_settings())
     bgs = await lookup_grading_certificate("BGS", "0018479833", settings=_settings())
 
@@ -87,7 +95,8 @@ async def test_non_psa_providers_fail_closed_to_official_manual_verification() -
         assert result.status is CertificateLookupStatus.MANUAL_VERIFICATION_REQUIRED
         assert result.verified is False
         assert result.automated is False
-        assert result.warnings == ["PROVIDER_MACHINE_ACCESS_NOT_APPROVED"]
+        assert result.warnings[0] == "PROVIDER_MACHINE_ACCESS_NOT_APPROVED"
+    assert ace.warnings == ["PROVIDER_MACHINE_ACCESS_NOT_APPROVED", "PROVIDER_LOOKUP_UNAVAILABLE"]
 
     assert ace.verification_url == "https://acegrading.com/cert/590532"
     assert cgc.verification_url == "https://www.cgccards.com/certlookup/"

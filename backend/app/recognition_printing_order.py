@@ -181,6 +181,63 @@ def order_event_printings(
     return [next(slots) if id(c) in in_group else c for c in candidates], True
 
 
+# Owner slab test 5 Dec 2026 (ACE 590532, Nico Robin OP01-017): the grading label read "ONE PIECE
+# FILM RED" / "PREMIUM CARD COLLECTION", yet a Parallel library row came first and the catalogue's
+# "Nico Robin (Premium Card Collection -ONE PIECE FILM RED Edition-)" second. On a slab, the
+# label's product / edition words strongly prefer the printing whose name or set carries them.
+_LABEL_MARKER = re.compile(r"^\s*grading\s+label\s*:\s*(.+)$", re.IGNORECASE)
+_LABEL_GRADE = re.compile(r"\b(?:gem\s*mi?n?t|gem\s*mt|mint|pristine|near\s*mint|nm|ex|vg|good|fair|poor|authentic|"
+                          r"black\s*label)\b|^\W*\d{1,2}(?:\.5)?\W*$", re.IGNORECASE)
+
+
+def label_edition_keys(observation: RecognitionObservation) -> list[str]:
+    """Product / edition phrases from a slab's grading label, as comparison keys (game words removed)."""
+    from .slab_evidence import evidence_key, slab_label_set_words  # noqa: PLC0415
+    if str(getattr(observation, "object_type", "") or "") != "GRADED_CARD":
+        return []
+    name_key = evidence_key(getattr(observation, "name_english_guess", "") or observation.name_guess)
+    keys = []
+    for marker in observation.visible_markers:
+        found = _LABEL_MARKER.match(str(marker))
+        if not found or _LABEL_GRADE.search(found.group(1)) or re.search(r"\d{5,}", found.group(1)):
+            continue
+        key = evidence_key(slab_label_set_words(found.group(1)))
+        if len(key) >= 6 and key != name_key and key not in keys:
+            keys.append(key)
+    return keys
+
+
+def order_label_edition(
+    observation: RecognitionObservation, candidates: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], bool]:
+    """Within the first suggestion's number and name, rows that carry the label's edition words first."""
+    from .slab_evidence import evidence_key  # noqa: PLC0415
+    keys = label_edition_keys(observation)
+    viable = [candidate for candidate in candidates if not candidate.get("hard_rejected")]
+    if not keys or not viable:
+        return candidates, False
+    def number(candidate):
+        card = _card(candidate)
+        return collector_key(card.get("card_number") or card.get("base_card_id"))
+    key = (number(viable[0]), _base_name(_card(viable[0]).get("name")))
+    if not key[0] or not key[1]:
+        return candidates, False
+    group = [c for c in viable if (number(c), _base_name(_card(c).get("name"))) == key]
+    def carries(candidate):
+        card = _card(candidate)
+        text = evidence_key(" ".join(str(card.get(k) or "") for k in ("name", "variant", "set_name", "art_treatment")))
+        return any(phrase in text for phrase in keys)
+    carrying = [c for c in group if carries(c)]
+    if not carrying or len(carrying) == len(group):
+        return candidates, False
+    ordered_group = carrying + [c for c in group if not carries(c)]
+    if [id(c) for c in ordered_group] == [id(c) for c in group]:
+        return candidates, False
+    slots = iter(ordered_group)
+    in_group = {id(c) for c in group}
+    return [next(slots) if id(c) in in_group else c for c in candidates], True
+
+
 def order_by_description(
     observation: RecognitionObservation, candidates: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -188,6 +245,8 @@ def order_by_description(
     stamp it read; return new flags."""
     ordered, flags = _order_by_art(observation, candidates)
     ordered, changed = order_event_printings(observation, ordered)
+    ordered, edition_changed = order_label_edition(observation, ordered)
+    changed = changed or edition_changed
     if changed and PRINTING_FROM_DESCRIPTION not in flags:
         flags = [*flags, PRINTING_FROM_DESCRIPTION]
     return ordered, flags

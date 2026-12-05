@@ -225,13 +225,67 @@ async function matched(scanner, quantity = 1) {
     assert.equal(item.selected,null);assert.equal(s.totals().value,null);
     // 4 Dec: the label's certificate is looked up by itself (an official look-up, not a vision call).
     await new Promise(resolve=>setTimeout(resolve,0));
-    const lookups=f.calls.filter(call=>call.url==='/api/v1/grading-certificates/lookup');
+    const lookups=f.calls.filter(call=>call.url==='/api/v1/grading-certificates/lookup-by-certificate');
     assert.equal(f.calls.length-lookups.length,1,'Auto does not silently buy a second vision call');
-    assert.equal(lookups.length,1);assert.deepEqual(JSON.parse(lookups[0].body),{grader:'PSA',certificate_number:'62398872'});
+    assert.equal(lookups.length,1);assert.deepEqual(JSON.parse(lookups[0].body),{certificate_number:'62398872',
+      grader:'PSA',card_number:'019/189',card_name:'Charizard V'});
     s.openDetails(item);
     assert.match(s.details.textContent,/There is no value for this grade yet/);
     assert.doesNotMatch(s.details.textContent,/£15\.00/);
     assert.match(s.details.textContent,/Graded slab detected/);
+    f.finish();checks++;
+  }
+  // Owner slab test 5 Dec (run ca3f9a74): ACE 590532 read with grader "Unknown". The certificate is
+  // looked up by number; the matching record fills grader and grade, and the printing that carries
+  // the record's edition text comes first (our stock's printing breaks the tie). Nothing is chosen.
+  {
+    const card=(id,name,extra={})=>({id,rank:0,source_kind:extra.catalogue_id?'CATALOGUE':'PROVIDER',
+      catalogue_id:extra.catalogue_id||null,provider_id:extra.provider_id||null,
+      candidate_snapshot:{name,card_number:'OP01-017',language:'English',product_type:'CARD',...extra.snapshot}});
+    const parallel=card('c1','Nico Robin',{provider_id:'OP01-017_p2',snapshot:{art_treatment:'Parallel'}});
+    const premium=card('c2','Nico Robin (Premium Card Collection -ONE PIECE FILM RED Edition-)',
+      {catalogue_id:'6101ebc8',snapshot:{set_name:'One Piece Promotion Cards',variant:'Foil'}});
+    const base=card('c3','Nico Robin',{provider_id:'OP01-017',snapshot:{art_treatment:'Base'}});
+    const other=card('c4','Nico Robin',{catalogue_id:'33a04aa1',snapshot:{set_name:'Other Product Card'}});
+    [parallel,premium,base,other].forEach((entry,index)=>{entry.rank=index+1;});
+    const slabRun={id:'ca3f9a74',decision:'NEEDS_REVIEW',ai_observation:{object_type:'GRADED_CARD',
+      object_type_confidence:0.99,name_guess:'Nico Robin',name_english_guess:'Nico Robin',language:'English',
+      card_number:'OP01-017',set_name_guess:'ROMANCE DAWN',grader:'Unknown',grade:'10 GEM MINT',
+      certificate_number:'590532',certificate_number_confidence:0.86,
+      visible_markers:['Grading label: ONE PIECE FILM RED','Grading label: PREMIUM CARD COLLECTION','Grading label: 10 GEM MINT']}};
+    const record={provider:'ACE',certificate_number:'590532',status:'VERIFIED',verified:true,automated:true,
+      source:'ACE_PUBLIC_CERTIFICATE_PAGE',verification_url:'https://acegrading.com/cert/590532',subject:'Nico Robin',
+      card_number:'OP01-017',set_brand:'Romance Dawn',variety:'One Piece Film Red Premium Card Collection',
+      grade:'10',display_grade:'10',grade_description:'GEM MINT',language_printing:'English'};
+    const f=fixture('seller',async url=>url==='/api/v1/grading-certificates/lookup-by-certificate'
+      ?{result:record,agrees:true,tried:['ACE'],stock_catalogue_ids:['6101ebc8']}
+      :{run:slabRun,candidates:[parallel,premium,base,other]});
+    const s=f.scanner;await s.recognise('photo');const item=s.items[0];
+    assert.equal(item.mode,'GRADED');assert.equal(item.grading_company,'');assert.equal(item.grade,'10');
+    await tick();await tick();
+    const lookups=f.calls.filter(call=>call.url==='/api/v1/grading-certificates/lookup-by-certificate');
+    assert.equal(lookups.length,1);assert.deepEqual(JSON.parse(lookups[0].body),{certificate_number:'590532',
+      grader:null,card_number:'OP01-017',card_name:'Nico Robin'});
+    assert.equal(item.grading_company,'ACE');assert.equal(item.grade,'10');assert.equal(item.certificate_number,'590532');
+    assert.equal(item.suggested.catalogue_id,'6101ebc8');
+    assert.equal(item.candidates.map(entry=>entry.id).join(),'c2,c1,c3,c4');
+    assert.equal(item.selected,null);assert.equal(item.slabLookup,'done');
+    assert.match(item.error,/ACE certificate 590532 verified: Nico Robin/);
+    f.finish();checks++;
+  }
+  // A record that does not match the slab is not used, and with no edition words the stock hint moves nothing.
+  {
+    const a={id:'a',rank:1,source_kind:'PROVIDER',candidate_snapshot:{name:'Nico Robin',card_number:'OP01-017',product_type:'CARD'}};
+    const b={id:'b',rank:2,source_kind:'CATALOGUE',catalogue_id:'stock-1',candidate_snapshot:{name:'Nico Robin',card_number:'OP01-017',product_type:'CARD'}};
+    const slabRun={id:'r2',decision:'NEEDS_REVIEW',ai_observation:{object_type:'GRADED_CARD',object_type_confidence:0.99,
+      name_guess:'Nico Robin',language:'English',card_number:'OP01-017',grader:'Unknown',grade:'10',
+      certificate_number:'590532',certificate_number_confidence:0.9,visible_markers:[]}};
+    const f=fixture('seller',async url=>url==='/api/v1/grading-certificates/lookup-by-certificate'
+      ?{result:null,agrees:false,tried:['ACE'],stock_catalogue_ids:['stock-1']}
+      :{run:slabRun,candidates:[a,b]});
+    const s=f.scanner;await s.recognise('photo');const item=s.items[0];await tick();await tick();
+    assert.equal(item.grading_company,'');assert.equal(item.slabLookup,'none');
+    assert.equal(item.candidates.map(entry=>entry.id).join(),'a,b');assert.equal(item.selected,null);
     f.finish();checks++;
   }
   // The default Auto tab must retain a verified sealed candidate for review,
