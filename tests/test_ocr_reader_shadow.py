@@ -170,3 +170,18 @@ def test_health_is_200_whenever_the_engine_is_loaded_whatever_the_key(monkeypatc
     monkeypatch.setattr(service, "engine", lambda: None)
     with TestClient(service.build_app()) as client:
         assert client.get("/healthz").status_code == 503
+
+
+def test_step_h_every_silence_has_a_cause():
+    candidates = {"OP05-119": {"Monkey.D.Luffy"}}
+    def cause(strip, name=""):
+        return shadow.shadow_record(strip_text=strip, name_text=name, prefixes=PREFIXES, candidates=candidates,
+                                    paid_number=None, ms_ocr=1.0, ms_total=1.0)["silence_cause"]
+    assert cause("OP05-119", "Monkey.D.Luffy") is None                 # would accept
+    assert cause("OP05-119", "Nami") == "NO_SECOND_SIGNAL"
+    assert cause("OP05-450") == "NOT_VALID_NUMBER"                     # real set code, no such number near
+    assert cause("ZZ99-123") == "NOT_VALID_NUMBER"                     # number-shaped, no real set code
+    assert cause("Leader | Strike") == "UNREADABLE"
+    assert cause("") == "NO_STRIP_TEXT" and cause(" | ") == "NO_STRIP_TEXT"
+    assert set(shadow.SILENCE_CAUSES) >= {"NO_STRIP_TEXT", "UNREADABLE", "NOT_VALID_NUMBER", "NO_SECOND_SIGNAL",
+                                          "READER_ERROR"}
