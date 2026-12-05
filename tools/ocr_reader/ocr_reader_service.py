@@ -205,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report["ok"] else 1
     import uvicorn  # noqa: PLC0415
-    uvicorn.run(build_app(), host="0.0.0.0", port=int(os.environ.get("PORT", "8080")), log_level="info",
+    uvicorn.run(build_app(), host=os.environ.get("OCR_READER_HOST", "::"), port=int(os.environ.get("PORT", "8080")), log_level="info",
                 access_log=False)
     return 0
 
