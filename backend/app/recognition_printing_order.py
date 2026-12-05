@@ -115,7 +115,13 @@ def described_event(observation: RecognitionObservation) -> tuple[bool, bool]:
 def event_role(candidate: dict[str, Any]) -> str | None:
     """WINNER (winner/finalist/champion/top/judge printing), PARTICIPATION, or None (not said)."""
     card = _card(candidate)
-    text = " ".join(str(card.get(key) or "") for key in ("name", "variant", "set_name", "art_treatment"))
+    # A label read from the official picture (reference_event_labels) is the surest source.
+    labelled = str(card.get("event_role") or "").upper()
+    if labelled == "PARTICIPATION":
+        return "PARTICIPATION"
+    if labelled in {"FINALIST", "CHAMPION", "TOP", "JUDGE", "WINNER"}:
+        return "WINNER"
+    text = " ".join(str(card.get(key) or "") for key in ("name", "variant", "set_name", "art_treatment", "event_label"))
     if _WINNER_TEXT.search(text):
         return "WINNER"
     if _PARTICIPATION.search(text):
