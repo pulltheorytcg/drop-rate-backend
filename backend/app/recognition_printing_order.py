@@ -42,6 +42,12 @@ _PARALLEL_ROW = re.compile(r"\bparallel\b|alternate art|alt[-\s]?art|\bsp\b|spec
 _REPRINT_ROW = re.compile(r"\breprint\b", re.IGNORECASE)
 _PROVIDER_PARALLEL = re.compile(r"_p\d+$", re.IGNORECASE)
 _PROVIDER_REPRINT = re.compile(r"_r\d+$", re.IGNORECASE)
+# Video review 4 Dec: "Pre-Release Cards" rows came first for six Dragon Ball cards
+# (Rage Shenron, Vegeta Lone Saiyan Warrior, Omega Shenron, Mijorin, Sarta, Trunks)
+# though no pre-release stamp was read. Such a printing comes first only when the
+# reader read the stamp; otherwise it is offered after the card's other printings.
+_PRERELEASE_ROW = re.compile(r"pre[-\s]?release", re.IGNORECASE)
+_PROVIDER_PRERELEASE = re.compile(r"_PR\d*(?:\.[a-z]+)?$", re.IGNORECASE)
 _SUFFIX = re.compile(r"\s*(?:\([^()]*\)|\[[^\[\]]*\]|-\s+.*)\s*$")
 
 
@@ -70,11 +76,17 @@ def _card(candidate: dict[str, Any]) -> dict[str, Any]:
     return candidate.get("candidate_snapshot") or {}
 
 
+def described_prerelease(observation: RecognitionObservation) -> bool:
+    return bool(_PRERELEASE_ROW.search(" ".join([_described(observation), *observation.ocr_lines])))
+
+
 def printing_kind(candidate: dict[str, Any]) -> str:
-    """BASE, PARALLEL (parallel / SP / alternate art) or REPRINT."""
+    """BASE, PARALLEL (parallel / SP / alternate art), REPRINT or PRERELEASE."""
     card = _card(candidate)
     text = " ".join(str(card.get(key) or "") for key in ("name", "variant", "art_treatment"))
     provider_id = str(candidate.get("provider_id") or card.get("provider_id") or "")
+    if _PROVIDER_PRERELEASE.search(provider_id) or _PRERELEASE_ROW.search(f"{text} {card.get('set_name') or ''}"):
+        return "PRERELEASE"
     if _PROVIDER_PARALLEL.search(provider_id) or _PARALLEL_ROW.search(text):
         return "PARALLEL"
     if _PROVIDER_REPRINT.search(provider_id) or _REPRINT_ROW.search(text):
@@ -102,6 +114,7 @@ def order_by_description(
         return candidates, flags
     special = described_special(observation)
     rank = ({"PARALLEL": 0, "REPRINT": 1, "BASE": 2} if special else {"BASE": 0, "PARALLEL": 1, "REPRINT": 2})
+    rank["PRERELEASE"] = -1 if described_prerelease(observation) else 3
     ordered_group = sorted(group, key=lambda candidate: rank[printing_kind(candidate)])
     slots = iter(ordered_group)
     in_group = {id(candidate) for candidate in group}
