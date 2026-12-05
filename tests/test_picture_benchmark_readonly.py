@@ -195,3 +195,24 @@ def test_run3_cuts_the_strip_from_the_guide_frame_and_summarises_by_size():
     summary = job.number_reader_summary(rows)
     assert summary["large_photos"]["restricted_exact"] == 1 and summary["small_photos"]["no_read"] == 1
     assert summary["all"]["share_valid_after_snap"] == 0.5 and summary["all"]["restricted_exact_fill_1.0"] == 1
+
+
+def test_run4_locates_the_number_box_and_counts_fetch_failures_by_host():
+    from PIL import Image
+    right = lambda n: n == "OP05-119"  # noqa: E731
+    boxes = [([[0, 0], [10, 0], [10, 5], [0, 5]], "Luffy"),
+             ([[700, 1900], [900, 1900], [900, 1940], [700, 1940]], "OP05-119")]
+    found = job.number_box(boxes, (1463, 2048), right)
+    assert found["y"] == round(1920 / 2048, 3) and found["h_px"] == 40.0
+    assert job.number_box(boxes[:1], (1463, 2048), right) is None
+    strip = job.guide_strip_fixed(Image.new("RGB", (1463, 2048)), 0.86)
+    assert strip.width == job.FIXED_STRIP_WIDTH
+    rows = [{"photo_long_edge": 2048, "number_box": {**found, "inside_strip": True},
+             "number_reader": {"fixed_width_exact": True, "fills_exact": [0.86]}},
+            {"photo_long_edge": 1500, "number_box": None, "number_reader": {"fills_exact": []}}]
+    summary = job.position_summary(rows)
+    assert summary["large_photos"]["number_box_found"] == 1 and summary["large_photos"]["inside_strip_0.86"] == 1
+    assert summary["large_photos"]["fixed_width_exact"] == 1 and summary["small_photos"]["number_box_found"] == 0
+    counts = job.fetch_failures_by_host(["https://a.example/x.png", "https://a.example/y.png", "https://b.example/z"],
+                                        {"https://a.example/x.png": "HTTP_429", "https://a.example/y.png": "ReadTimeout"})
+    assert counts == {"a.example": {"HTTP_429": 1, "ReadTimeout": 1}, "b.example": {"UNKNOWN": 1}}

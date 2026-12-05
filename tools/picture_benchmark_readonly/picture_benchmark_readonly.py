@@ -96,7 +96,11 @@ GUIDE_FILLS = (1.0, 0.86, 0.72)
 GUIDE_STRIP = (0.80, 1.03)      # the number band, as shares of the card's height (a little below the card too)
 STRIP_UPSCALE = 2.5
 SNAP_MAX_DISTANCE = 2
-LARGE_PHOTO_EDGE = 2000         # tonight's (4 Dec evening) captures are 1463 x 2048; older ones 1071 px wide
+LARGE_PHOTO_EDGE = 2000
+# Run 4 (5 Dec): large photos read worse than small (51% vs 69%). Two tests: where the
+# number's text box really sits (from the whole-photo read), and the 0.86 strip scaled to
+# a fixed width instead of a fixed factor (RapidOCR's detector shrinks inputs over ~2000 px).
+FIXED_STRIP_WIDTH = 1600         # tonight's (4 Dec evening) captures are 1463 x 2048; older ones 1071 px wide
 
 # Rarities printed with foil or holo treatment (One Piece and Pokemon spellings in tcg.reference_cards).
 FOIL_RARITIES = {"superrare", "secretrare", "leader", "special", "sr", "sec", "l", "sp card", "spカード",
@@ -309,6 +313,50 @@ def guide_strip(image, fill: float):
     band = image.crop((round(left), round(top + card_h * GUIDE_STRIP[0]),
                        round(left + card_w), round(min(height, top + card_h * GUIDE_STRIP[1]))))
     return band.resize((round(band.width * STRIP_UPSCALE), round(band.height * STRIP_UPSCALE)), Image.LANCZOS)
+
+
+def guide_strip_fixed(image, fill: float, width: int = FIXED_STRIP_WIDTH):
+    """The same number band as ``guide_strip``, resized to a fixed width whatever the photo size."""
+    from PIL import Image  # noqa: PLC0415
+    band = guide_strip(image, fill)
+    return band.resize((width, max(1, round(band.height * width / band.width))), Image.LANCZOS)
+
+
+def number_box(boxes: Sequence[tuple[Any, str]], size: tuple[int, int], is_right) -> dict[str, float] | None:
+    """Where the true number's text box sits in the photo: centre and height as shares, height in px."""
+    width, height = size
+    for box, text in boxes:
+        if not any(is_right(n) for n in extract_numbers(text)):
+            continue
+        ys = [float(point[1]) for point in box]
+        xs = [float(point[0]) for point in box]
+        return {"y": round((min(ys) + max(ys)) / 2 / height, 3), "x": round((min(xs) + max(xs)) / 2 / width, 3),
+                "h_share": round((max(ys) - min(ys)) / height, 4), "h_px": round(max(ys) - min(ys), 1)}
+    return None
+
+
+def position_summary(results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Run 4: the number box's position and the fixed-width strip, large vs small photos."""
+    def quantiles(values):
+        values = sorted(values)
+        if not values:
+            return None
+        pick = lambda q: values[min(len(values) - 1, max(0, math.ceil(q * len(values)) - 1))]  # noqa: E731
+        return {"p10": pick(0.1), "p50": statistics.median(values), "p90": pick(0.9)}
+    out: dict[str, Any] = {}
+    for label, rows in (("large_photos", [r for r in results if (r.get("photo_long_edge") or 0) >= LARGE_PHOTO_EDGE]),
+                        ("small_photos", [r for r in results if (r.get("photo_long_edge") or 0) < LARGE_PHOTO_EDGE])):
+        located = [r["number_box"] for r in rows if r.get("number_box")]
+        reader = [r.get("number_reader") or {} for r in rows]
+        out[label] = {
+            "photos": len(rows), "number_box_found": len(located),
+            "y_centre": quantiles([b["y"] for b in located]), "x_centre": quantiles([b["x"] for b in located]),
+            "height_px": quantiles([b["h_px"] for b in located]),
+            "inside_strip_0.86": sum(1 for b in located if b.get("inside_strip")),
+            "fixed_width_exact": sum(1 for r in reader if r.get("fixed_width_exact")),
+            "factor_exact_0.86": sum(1 for r in reader if 0.86 in (r.get("fills_exact") or [])),
+        }
+    return out
 
 
 def name_key(value: object) -> str:
@@ -563,6 +611,7 @@ class Readers:
     def __init__(self):
         self.tesseract = None
         self.rapid = None
+        self.last_boxes: list[tuple[Any, str]] = []   # run 4: the text boxes of the last RapidOCR read
         try:
             import pytesseract  # noqa: PLC0415 - only the benchmark image has it
             pytesseract.get_tesseract_version()
@@ -590,6 +639,7 @@ class Readers:
             if self.rapid is None:
                 return None
             result, _ = self.rapid(np.asarray(image.convert("RGB")))
+            self.last_boxes = [(line[0], str(line[1])) for line in (result or [])]
             text = " | ".join(str(line[1]) for line in (result or []))
         return text, (time.perf_counter() - began) * 1000
 
@@ -646,6 +696,18 @@ def self_test() -> dict[str, Any]:
 
 # --- The run (database, storage, outside picture reads) ---
 
+_FETCH_OUTCOMES: dict[str, str] = {}   # url -> "HTTP_<status>" / exception type, for failures only
+
+
+def fetch_failures_by_host(urls: Iterable[str], outcomes: Mapping[str, str]) -> dict[str, dict[str, int]]:
+    """Failed reference-picture fetches counted by host and by what went wrong (no URLs are reported)."""
+    out: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for url in urls:
+        host = url.split("://", 1)[-1].split("/", 1)[0]
+        out[host][outcomes.get(url, "UNKNOWN")] += 1
+    return {host: dict(reasons) for host, reasons in out.items()}
+
+
 async def _fetch_pictures(urls: Sequence[str]) -> dict[str, bytes]:
     import httpx  # noqa: PLC0415
     out: dict[str, bytes] = {}
@@ -658,8 +720,10 @@ async def _fetch_pictures(urls: Sequence[str]) -> dict[str, bytes]:
                     response = await client.get(url)
                     if response.status_code == 200 and response.content:
                         out[url] = response.content
-                except httpx.HTTPError:
-                    pass
+                    else:
+                        _FETCH_OUTCOMES[url] = f"HTTP_{response.status_code}"
+                except httpx.HTTPError as exc:
+                    _FETCH_OUTCOMES[url] = type(exc).__name__
         await asyncio.gather(*(one(url) for url in urls))
     return out
 
@@ -751,6 +815,9 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
         pictures = await _fetch_pictures([str(r["image_url"]) for r in gallery])
         if len(pictures) < len(gallery):
             failures["REFERENCE_PICTURE_NOT_FETCHED"] += len(gallery) - len(pictures)
+            # Run 3 lost 1,201 (run 2: 5); the stored links all loaded afterwards. Which host, and how.
+            failures["NOT_FETCHED_BY_HOST"] = fetch_failures_by_host(
+                [str(r["image_url"]) for r in gallery if str(r["image_url"]) not in pictures], _FETCH_OUTCOMES)
         gallery = [r for r in gallery if str(r["image_url"]) in pictures]
 
         embedder = Embedder()
@@ -851,9 +918,11 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
             upright = card if card is not None else photo
             ocr: dict[str, Any] = {}
             card_read = None
+            card_boxes: list = []
             for engine in OCR_ENGINES:
                 strip_read = readers.read(engine, number_strip(upright), strip=True)
                 card_read = readers.read(engine, upright, strip=False)
+                card_boxes = list(readers.last_boxes)
                 if strip_read is None or card_read is None:
                     ocr[engine] = None
                     continue
@@ -881,6 +950,18 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
                 restricted += [n for n in found if n not in restricted]
                 if any(right(n) for n in found):
                     fills_exact.append(fill)
+            fixed_read = readers.read("rapidocr", guide_strip_fixed(photo, 0.86), strip=True)
+            fixed_exact = bool(fixed_read and any(right(n) for n in restricted_numbers(fixed_read[0], shapes)))
+            located = None
+            if card is None and ocr.get("rapidocr"):
+                # The whole-photo read above ran on the photo itself: its boxes are in photo space.
+                located = number_box(card_boxes, photo.size, right)
+                if located is not None:
+                    w, h = photo.size
+                    card_h = min(h, w * 0.86 * 88 / 63)
+                    top = (h - card_h) / 2
+                    band = (top + card_h * GUIDE_STRIP[0], top + card_h * GUIDE_STRIP[1])
+                    located["inside_strip"] = band[0] <= located["y"] * h <= band[1]
             read_names = names_in_text(card_text, names_by_system.get(system, {}))
             valid = set().union(*(names_by_system[system][k] for k in read_names)) if read_names else set()
             snapped, distance = snap_number(restricted or raw, valid) if valid else (None, None)
@@ -890,9 +971,9 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
                 "raw_exact": any(right(n) for n in raw), "restricted_exact": any(right(n) for n in restricted),
                 "snapped_right": bool(snapped and right(snapped)), "snapped_wrong": bool(snapped and not right(snapped)),
                 "snap_distance": distance, "name_found": bool(read_names), "no_read": not (raw or restricted),
-                "fills_exact": fills_exact, "ms": round(reader_ms, 1)}
+                "fills_exact": fills_exact, "ms": round(reader_ms, 1), "fixed_width_exact": fixed_exact}
             results.append({
-                "number_reader": number_reader, "photo_long_edge": max(photo.size),
+                "number_reader": number_reader, "photo_long_edge": max(photo.size), "number_box": located,
                 "class": photo_class(base_rows, sure), "class_source": "ORB_PRINTING" if sure else "BASE_PRINTING",
                 "known_from": source, "true_in_gallery": group in embed_scores,
                 "embedding_rank": group_rank(embed_scores, group),
@@ -923,6 +1004,7 @@ async def run(random_gallery: int, limit: int) -> dict[str, Any]:
                 "note": "Ranks are against this gallery, not all 59k pictures; the full library is harder."},
             "picture_index": "ready" if index is not None else why,
             "summary": summarise(results), "number_reader": number_reader_summary(results),
+            "number_position": position_summary(results),
             "number_reader_rule": {"fills": GUIDE_FILLS, "strip": GUIDE_STRIP, "upscale": STRIP_UPSCALE,
                                    "snap_max_distance": SNAP_MAX_DISTANCE, "large_photo_edge": LARGE_PHOTO_EDGE,
                                    "note": "Truth is the seller's answer, else the reader's number at 0.85+ confidence."},
