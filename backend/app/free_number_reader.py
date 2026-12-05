@@ -72,8 +72,11 @@ _prefix_cache: dict[str, Any] = {"at": 0.0, "shapes": None}
 
 def enabled(settings: Any = None) -> bool:
     settings = settings or get_settings()
+    key = str(getattr(settings, "ocr_reader_secret", None) or "")
+    # A real key only: 32+ characters and not an unexpanded ${{...}} template (5 Dec 2026).
+    usable = len(key) >= 32 and "${{" not in key and "}}" not in key
     return bool(getattr(settings, "ocr_shadow_enabled", False) and getattr(settings, "ocr_reader_url", None)
-                and getattr(settings, "ocr_reader_secret", None))
+                and usable)
 
 
 # --- Reading rules (pure) ----------------------------------------------------------------------

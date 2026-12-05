@@ -120,9 +120,21 @@ def parse_cuts(raw: Any) -> list[tuple[str, float]]:
     return out
 
 
+MIN_KEY_LENGTH = 32
+
+
+def key_usable(expected: str | None) -> bool:
+    """A configured key that is a real secret: 32+ characters and not an unexpanded template.
+
+    5 Dec 2026: Railway expands ${{secret(...)}} only in templates; in a service variable the
+    literal text stays, and that text is public in the PR. Such a key reads nothing."""
+    key = str(expected or "")
+    return len(key) >= MIN_KEY_LENGTH and "${{" not in key and "}}" not in key
+
+
 def key_ok(given: str | None, expected: str | None) -> bool:
-    """Constant-time key check; no configured key means no reads at all."""
-    return bool(expected) and bool(given) and hmac.compare_digest(str(given), str(expected))
+    """Constant-time key check; no usable configured key means no reads at all."""
+    return key_usable(expected) and bool(given) and hmac.compare_digest(str(given), str(expected))
 
 
 def handle_read(body: dict, given_key: str | None, expected_key: str | None) -> tuple[int, dict]:
@@ -156,7 +168,7 @@ def build_app():
 
     @api.get("/healthz")
     async def health() -> dict:
-        return {"ok": engine() is not None, "key_configured": bool(os.environ.get("OCR_READER_SECRET"))}
+        return {"ok": engine() is not None, "key_configured": key_usable(os.environ.get("OCR_READER_SECRET"))}
 
     @api.post("/v1/read")
     async def read(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
@@ -185,13 +197,16 @@ def self_test() -> dict[str, Any]:
     buffer = io.BytesIO()
     photo.save(buffer, format="JPEG", quality=92)
     body = {"image_b64": base64.b64encode(buffer.getvalue()).decode(), "cuts": [{"name": "strip", "fill": 1.0}]}
-    status, payload = handle_read(body, "k", "k")
-    refused, _ = handle_read(body, "wrong", "k")
-    unset, _ = handle_read(body, "k", None)
+    key = "self-test-" + "k" * 40
+    status, payload = handle_read(body, key, key)
+    refused, _ = handle_read(body, "wrong", key)
+    unset, _ = handle_read(body, key, None)
+    template, _ = handle_read(body, "${{secret(48)}}", "${{secret(48)}}")
     text = " ".join((payload.get("reads") or {}).get("strip@1.0", {}).get("lines", []))
     # The digits must be read; O/0 in the prefix is the API's game-pattern job.
     ok = status == 200 and "0P05-119" in text.upper().replace("O", "0")
-    return {"mode": "SELF_TEST", "ok": bool(ok and refused == 401 and unset == 401), "status": status,
+    return {"mode": "SELF_TEST", "ok": bool(ok and refused == 401 and unset == 401 and template == 401),
+            "status": status, "refused_template_key": template,
             "text": text, "refused_wrong_key": refused, "refused_no_key": unset}
 
 
