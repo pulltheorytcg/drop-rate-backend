@@ -24,11 +24,16 @@ function fixture(role = 'seller', request = async () => ({}), options = {}) {
   w.fetch = async () => ({ok:false});
   w.eval(priceSource); w.eval(source);
   const session = {value:{access_token:'test-token',user:{id:'account-a'}}};
-  const calls = [];
+  const calls = [], timings = [];
+  // The phone's stage timings (#1332) are posted on the next frame, so they would land in
+  // `calls` (and in a test's own request queue) at a varying moment. They are kept apart.
   const scanner = new w.DropRateScanner.Scanner({role, session: () => session.value,
-    request: async (url, options) => { calls.push({url,...options}); return request(url, options); },
+    request: async (url, options) => {
+      if (String(url).endsWith('/client-timing')) { timings.push({url,...options}); return {}; }
+      calls.push({url,...options}); return request(url, options);
+    },
     afterSave: async () => {}, viewInventory: () => { scanner.inventoryOpened = true; }, ...options});
-  return {dom, w, scanner, calls, session, finish: () => { scanner.destroy(); dom.window.close(); }};
+  return {dom, w, scanner, calls, timings, session, finish: () => { scanner.destroy(); dom.window.close(); }};
 }
 
 function result(overrides = {}) {
