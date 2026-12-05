@@ -67,7 +67,7 @@ async def main():
           create policy own_feedback on tcg.recognition_feedback to tcg_api using(owner_id in(select id from tcg.owners));
           alter table tcg.request_receipts enable row level security;
           create policy own_receipts on tcg.request_receipts to tcg_api using(owner_id in(select id from tcg.owners)) with check(owner_id in(select id from tcg.owners));''')
-        for name in ('202609230016_harden_inventory_physical_state.sql','202609240005_inventory_physical_state_separation.sql','20261001034809_unique_graded_certificate.sql'):
+        for name in ('202609230016_harden_inventory_physical_state.sql','202609240005_inventory_physical_state_separation.sql','20261001034809_unique_graded_certificate.sql','20261205180000_slab_certificate_unique_while_active.sql'):
             await db.execute((ROOT/'database/migrations'/name).read_text())
         await prepare_books(db, ROOT)
         guard=await db.fetchval("select pg_get_functiondef('tcg.validate_inventory_condition_state()'::regprocedure)")
@@ -152,10 +152,18 @@ async def main():
                 assert len({r.json()['inventory']['id'] for r in slabs})==1
                 assert all(r.json()['inventory']['sale_intent']=='PERSONAL_COLLECTION' for r in slabs)
                 other=await client.post(slabpath,json=graded,headers=headers(ub,uuid4()))
-                assert other.status_code==409 and other.json()['detail']=={'code':'SLAB_ALREADY_IN_STOCK','message':'This slab is already in Drop Rate stock under another account.'},other.text
+                assert other.status_code==409 and other.json()['detail']['code']=='SLAB_ALREADY_IN_STOCK',other.text
+                assert other.json()['detail']['message'].startswith('This exact slab (PSA 12345678) is already listed for sale on Drop Rate by another seller.'),other.text
                 mine=await client.post(slabpath,json={**graded,'certificate_number':'1234-5678'},headers=headers(ua,uuid4()))
                 assert mine.status_code==409 and mine.json()['detail']['code']=='SLAB_ALREADY_IN_STOCK',mine.text
                 assert mine.json()['detail']['message'].startswith('This slab is already in Drop Rate stock in this collection (INV-'),mine.text
+                # 5 Dec 2026: only active stock blocks a certificate. Withdrawn, the same slab can be added by another seller.
+                held=await db.fetchrow("select id,status from tcg.inventory_items where certificate_number='12345678'")
+                await db.execute("update tcg.inventory_items set status='WITHDRAWN' where id=$1",held['id'])
+                resold=await client.post(slabpath,json=graded,headers=headers(ub,uuid4()))
+                assert resold.status_code==201,resold.text
+                await db.execute("delete from tcg.inventory_items where id=$1",UUID(resold.json()['inventory']['id']))
+                await db.execute("update tcg.inventory_items set status=$2 where id=$1",held['id'],held['status'])
                 founder=await client.post('/api/v1/inventory/intake',json={'catalogue_id':str(card)},headers=headers(uf,uuid4()))
                 assert founder.status_code==201,founder.text
                 assert founder.json()['inventory']['sale_intent']=='PERSONAL_COLLECTION'

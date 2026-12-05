@@ -59,12 +59,26 @@ OWNER_GRADED_SCAN_SOURCE = "OWNER_GRADED_CERTIFICATE_SCAN"
 SLAB_ALREADY_IN_STOCK = "SLAB_ALREADY_IN_STOCK"
 
 
-def slab_already_in_stock(existing: dict | None, owner_id: object) -> HTTPException:
+def slab_label(grading_company: object, certificate_number: object) -> str:
+    """"ACE 590532": the grader and the certificate as the seller typed them, spacing tidied."""
+    company = str(grading_company or "").strip().upper()
+    certificate = " ".join(str(certificate_number or "").split())
+    return " ".join(part for part in (company, certificate) if part)
+
+
+def slab_already_in_stock(existing: dict | None, owner_id: object, *, grading_company: object = None,
+                          certificate_number: object = None, holder_name: str | None = None) -> HTTPException:
     if existing and str(existing.get("owner_id")) == str(owner_id):
         code = existing.get("inventory_code")
         message = "This slab is already in Drop Rate stock in this collection" + (f" ({code})." if code else ".")
     else:
-        message = "This slab is already in Drop Rate stock under another account."
+        # 5 Dec 2026 (owner): say plainly why, and when it can be added.
+        label = slab_label(grading_company, certificate_number)
+        message = (f"This exact slab{f' ({label})' if label else ''} is already listed for sale on Drop Rate by "
+                   "another seller. One certificate can only be listed once. If you bought it from them, it can be "
+                   "added once their listing is sold or withdrawn.")
+        if holder_name:   # platform admins only: whose stock it is
+            message += f" It is held by {holder_name}."
     return HTTPException(status_code=409, detail={"code": SLAB_ALREADY_IN_STOCK, "message": message})
 
 
@@ -72,6 +86,8 @@ EXISTING_CERTIFICATE_SQL = """
 select i.owner_id, i.inventory_code
 from tcg.inventory_items i
 where i.grading_company is not null and i.certificate_number is not null
+  -- Only active stock blocks a certificate; a sold or withdrawn slab can be added again (5 Dec 2026).
+  and i.status in ('DRAFT', 'INSPECTION', 'APPROVED', 'RESERVED')
   and upper(btrim(i.grading_company)) = upper(btrim($1))
   and regexp_replace(btrim(i.certificate_number), '[[:space:]-]+', '', 'g')
       = regexp_replace(btrim($2), '[[:space:]-]+', '', 'g')
@@ -79,6 +95,22 @@ order by (i.owner_id = $3) desc
 limit 1
 """
 GAME_BY_SYSTEM = {system_code: game for game, system_code in SYSTEM_BY_GAME.items()}
+SLAB_HOLDER_SQL = """
+select case when tcg.is_platform_admin()
+            then (select coalesce(nullif(btrim(o.display_name), ''), o.username) from tcg.owners o where o.id = $1)
+       end
+"""
+
+
+async def _slab_holder_for_admin(connection, existing: dict, owner_id: object) -> str | None:
+    """For platform admins only: the display name of the account holding another account's slab."""
+    if not existing or str(existing.get("owner_id")) == str(owner_id):
+        return None
+    try:
+        name = await connection.fetchval(SLAB_HOLDER_SQL, existing.get("owner_id"))
+    except Exception:  # noqa: BLE001 - the refusal stands without the name
+        return None
+    return str(name) if name else None
 
 
 class OwnerProfileUpdate(BaseModel):
@@ -1345,7 +1377,9 @@ async def owner_graded_certificate_intake(
             EXISTING_CERTIFICATE_SQL, payload.grading_company, payload.certificate_number, owner_id,
         )
         if already is not None:
-            raise slab_already_in_stock(dict(already), owner_id)
+            holder = await _slab_holder_for_admin(connection, dict(already), owner_id)
+            raise slab_already_in_stock(dict(already), owner_id, grading_company=payload.grading_company,
+                                        certificate_number=payload.certificate_number, holder_name=holder)
 
         catalogue = await connection.fetchrow(
             "select * from tcg.catalogue_products where id=$1",
@@ -1429,7 +1463,8 @@ async def owner_graded_certificate_intake(
             )
         except asyncpg.UniqueViolationError as exc:
             if getattr(exc, "constraint_name", None) == "inventory_items_grader_certificate_unique":
-                raise slab_already_in_stock(None, owner_id) from exc
+                raise slab_already_in_stock(None, owner_id, grading_company=payload.grading_company,
+                                            certificate_number=payload.certificate_number) from exc
             raise HTTPException(
                 status_code=409,
                 detail="This grading certificate is already linked to an inventory item",
