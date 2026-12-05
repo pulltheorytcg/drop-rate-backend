@@ -13,6 +13,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .slab_certificate_alerts import check_cross_account_certificate
+from .slab_official_photo import save_official_slab_photo
 from .access_control import require_owner_portal_request
 from .auth import AuthenticatedUser, require_user
 from .brands import brand_sql
@@ -1459,6 +1460,15 @@ async def owner_graded_certificate_intake(
         if inventory is None:
             raise HTTPException(status_code=409, detail="Graded inventory creation could not be verified")
 
+        # Owner slab test 5 Dec 2026: the grader's own image of this certificate (ACE page, PSA API)
+        # becomes the slab's photo, marked with its source; owner display only, never a listing image.
+        slab_photo = {"saved": False, "reason": "NO_VERIFIED_RECORD"}
+        if provider_result is not None and provider_result.verified:
+            slab_photo = await save_official_slab_photo(
+                connection, owner_id=owner_id, inventory_id=inventory_id, user_id=user.user_id,
+                record=provider_result, card_name=str(catalogue["name"] or ""),
+                card_number=str(catalogue["card_number"] or ""), grade=str(effective_grade or ""))
+
         response = _owner_scan_inventory_payload(
             inventory,
             catalogue,
@@ -1473,6 +1483,7 @@ async def owner_graded_certificate_intake(
             "verified": bool(provider_result and provider_result.verified),
             "requires_drop_rate_review": True,
         }
+        response["slab_photo"] = slab_photo
         # Owner decision, 5 Dec 2026: another account may hold the same slab. Nothing is refused; after the
         # answer is sent the founders are alerted and the new item is flagged (slab_certificate_alerts.py).
         if background_tasks is not None:
