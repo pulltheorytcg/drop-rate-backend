@@ -163,7 +163,10 @@
   tools.append(slabPanel);
   let slabEpoch = 0, slabBusy = false, slabMatches = 0;
   const SLAB_OUTCOMES = {MATCH: "Matches", RECORD_IS_ANOTHER_CARD: "Record is another card", NO_RECORD: "No record found",
-    NOT_CHECKED_NO_PSA_TOKEN: "Not checked (PSA token not set)", MATCH_NO_IMAGE: "Matches, no grader photo"};
+    NOT_CHECKED_NO_PSA_TOKEN: "Not checked (PSA token not set)", MATCH_NO_IMAGE: "Matches, no grader photo",
+    PSA_AUTH_FAILED: "PSA refused the API token", PSA_RATE_LIMITED: "PSA daily limit reached",
+    PSA_INVALID_REQUEST: "PSA says the request is invalid", PSA_UNAVAILABLE: "PSA unavailable",
+    PSA_INVALID_RESPONSE: "PSA answer could not be read"};
   function slabTable(items) {
     const table = document.createElement("table"); table.className = "founder-slab-grader-table";
     const head = table.createTHead().insertRow();

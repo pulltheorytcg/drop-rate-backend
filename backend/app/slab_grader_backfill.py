@@ -45,9 +45,13 @@ order by i.created_at, i.id
 """
 
 
-def outcome(record: Any, agrees: bool, tried: list[str], grader: str, psa_configured: bool) -> str:
+def outcome(record: Any, agrees: bool, tried: list[str], grader: str, psa_configured: bool,
+            failures: list[str] | None = None) -> str:
     if grader == "PSA" and not psa_configured:
         return "NOT_CHECKED_NO_PSA_TOKEN"
+    # A refused token, PSA's daily limit or an invalid request is its own outcome, never "no record".
+    if failures:
+        return failures[0]
     if record is None:
         return "NO_RECORD"
     if not agrees:
@@ -73,15 +77,15 @@ async def run_backfill(pool: Any, actor: UUID, *, apply: bool, settings: Any = N
         await require_platform_admin(connection)
         rows = [dict(row) for row in await connection.fetch(SLABS_SQL)]
     for row in rows:
-        record, agrees, tried = (None, False, [])
+        record, agrees, tried, failures = (None, False, [], [])
         if row["grader"] == "ACE" or psa_configured:
             try:
                 record, agrees, tried = await lookup_certificate_by_number(
                     row["certificate"], card_number=str(row["card_number"] or ""),
-                    card_name=str(row["name"] or ""), grader=row["grader"], settings=settings)
+                    card_name=str(row["name"] or ""), grader=row["grader"], settings=settings, failures=failures)
             except ValueError:
                 record, agrees = None, False
-        result = outcome(record, agrees, tried, row["grader"], psa_configured)
+        result = outcome(record, agrees, tried, row["grader"], psa_configured, failures)
         images = photo_rows(record, card_name=str(row["name"] or ""), card_number=str(row["card_number"] or ""),
                             grade=str(row["grade"] or "")) if result == "MATCH" else []
         entry = {"inventory_code": row["inventory_code"], "grader": row["grader"], "certificate": row["certificate"],

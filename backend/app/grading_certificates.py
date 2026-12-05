@@ -60,7 +60,18 @@ class CertificateProviderConfigurationError(RuntimeError):
 
 
 class CertificateProviderUpstreamError(RuntimeError):
-    pass
+    """The provider could not answer. ``code`` says why (PSA_AUTH_FAILED, PSA_RATE_LIMITED, ...)."""
+
+    def __init__(self, message: str, code: str = "PROVIDER_UNAVAILABLE") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def clean_psa_token(token: str | None) -> str:
+    """The token as PSA expects it: owners often paste it with spaces, quotes or a leading "Bearer "."""
+    text = str(token or "").strip().strip("\"'").strip()
+    text = re.sub(r"^bearer\s+", "", text, flags=re.IGNORECASE)
+    return text.strip()
 
 
 _PROVIDER_ALIASES = {
@@ -313,10 +324,16 @@ def normalize_psa_response(certificate: str, data: Any) -> GradingCertificateRes
     message = str(_pick(root, "ServerMessage", "serverMessage") or "").strip()
     lowered = message.casefold()
 
-    if valid_request is True and "request successful" in lowered:
-        status = CertificateLookupStatus.VERIFIED
-    elif valid_request is True and "no data found" in lowered:
+    # PSA's documented GetByCertNumber answer is {"PSACert": {...}}; some answers also carry
+    # IsValidRequest / ServerMessage. A PSACert with its number is the record unless PSA itself
+    # says the request was invalid.
+    has_cert = bool(_pick(payload, "CertNumber", "cert_number") and _pick(payload, "Subject", "subject", "CardGrade"))
+    if "no data found" in lowered:
         status = CertificateLookupStatus.NOT_FOUND
+    elif valid_request is False:
+        status = CertificateLookupStatus.INVALID_CERTIFICATE
+    elif (valid_request is True and "request successful" in lowered) or has_cert:
+        status = CertificateLookupStatus.VERIFIED
     else:
         status = CertificateLookupStatus.INVALID_CERTIFICATE
 
@@ -394,6 +411,7 @@ async def lookup_psa_certificate(
     token: str | None,
     client: httpx.AsyncClient | None = None,
 ) -> GradingCertificateResult:
+    token = clean_psa_token(token)
     if not token:
         raise CertificateProviderConfigurationError(
             "PSA Public API token is not configured"
@@ -416,24 +434,35 @@ async def lookup_psa_certificate(
                 },
             )
         except (httpx.TimeoutException, httpx.RequestError) as exc:
+            logger.warning("PSA_CERT_LOOKUP cert=%s http=- error=%s", certificate, type(exc).__name__)
             raise CertificateProviderUpstreamError(
-                "PSA certificate provider is unavailable"
+                "PSA certificate provider is unavailable", "PSA_UNAVAILABLE"
             ) from exc
 
-        if response.status_code in {401, 403, 429} or response.status_code >= 500:
-            raise CertificateProviderUpstreamError(
-                "PSA certificate provider is unavailable"
-            )
-        if response.status_code != 200:
-            raise CertificateProviderUpstreamError(
-                "PSA certificate lookup failed"
-            )
         try:
             data = response.json()
-        except ValueError as exc:
-            raise CertificateProviderUpstreamError(
-                "PSA returned an invalid response"
-            ) from exc
+        except ValueError:
+            data = None
+        root = data if isinstance(data, dict) else {}
+        valid_request = _pick(root, "IsValidRequest", "isValidRequest")
+        server_message = " ".join(str(_pick(root, "ServerMessage", "serverMessage") or "").split())[:200]
+        # Status and PSA's own two fields only: never the token, the headers or the rest of the body.
+        logger.info("PSA_CERT_LOOKUP cert=%s http=%s is_valid_request=%s server_message=%r has_psacert=%s",
+                    certificate, response.status_code, valid_request, server_message,
+                    isinstance(root.get("PSACert"), dict))
+        lowered = server_message.casefold()
+        if response.status_code in {401, 403}:
+            raise CertificateProviderUpstreamError("PSA refused the API token", "PSA_AUTH_FAILED")
+        if response.status_code == 429 or "limit" in lowered or "too many" in lowered:
+            raise CertificateProviderUpstreamError("PSA's daily call limit was reached", "PSA_RATE_LIMITED")
+        if response.status_code >= 500:
+            raise CertificateProviderUpstreamError("PSA certificate provider is unavailable", "PSA_UNAVAILABLE")
+        if response.status_code == 404:
+            return normalize_psa_response(certificate, {"ServerMessage": "No data found"})
+        if response.status_code != 200:
+            raise CertificateProviderUpstreamError("PSA certificate lookup failed", f"PSA_HTTP_{response.status_code}")
+        if data is None:
+            raise CertificateProviderUpstreamError("PSA returned an invalid response", "PSA_INVALID_RESPONSE")
         return normalize_psa_response(certificate, data)
     finally:
         if owns_client:
@@ -539,7 +568,9 @@ def certificate_agrees(result: GradingCertificateResult, *, card_number: str, ca
     """A record counts only when its number and its name both match what was read from the slab."""
     if result.status is not CertificateLookupStatus.VERIFIED:
         return False
-    if not card_numbers_agree(card_number, result.card_number or ""):
+    # Either side may omit the denominator: PSA prints Eevee as "078" where the catalogue has "078/066".
+    if not (card_numbers_agree(card_number, result.card_number or "")
+            or card_numbers_agree(result.card_number or "", card_number)):
         return False
     read, record = _name_key(card_name), _name_key(result.subject)
     return bool(read and record and (read == record or read in record or record in read))
@@ -548,6 +579,7 @@ def certificate_agrees(result: GradingCertificateResult, *, card_number: str, ca
 async def lookup_certificate_by_number(
     certificate_number: str, *, card_number: str, card_name: str, grader: str | None = None,
     settings: Settings | None = None, client: httpx.AsyncClient | None = None,
+    failures: list[str] | None = None,
 ) -> tuple[GradingCertificateResult | None, bool, list[str]]:
     """(record, agrees, providers tried) for a certificate read from a slab.
 
@@ -562,11 +594,26 @@ async def lookup_certificate_by_number(
         tried.append(provider.value)
         try:
             record = await lookup_grading_certificate(provider.value, certificate, settings=settings, client=client)
-        except (CertificateProviderConfigurationError, CertificateProviderUpstreamError):
+        except CertificateProviderConfigurationError:
+            if failures is not None:
+                failures.append(f"{provider.value}_NOT_CONFIGURED")
+            return None, False, tried
+        except CertificateProviderUpstreamError as exc:
+            if failures is not None:
+                failures.append(exc.code)
             return None, False, tried
         if record.status is not CertificateLookupStatus.VERIFIED:
+            if failures is not None and record.status is CertificateLookupStatus.INVALID_CERTIFICATE \
+                    and provider is GradingProvider.PSA:
+                failures.append("PSA_INVALID_REQUEST")
             return record, False, tried
-        return record, certificate_agrees(record, card_number=card_number, card_name=card_name), tried
+        agrees = certificate_agrees(record, card_number=card_number, card_name=card_name)
+        if agrees and provider is GradingProvider.PSA and not record.front_image_url:
+            # GetByCertNumber has no pictures: one more call, only for a record that matches the card.
+            front, back = await psa_certificate_images(
+                certificate, token=(settings or get_settings()).psa_public_api_token, client=client)
+            record = record.model_copy(update={"front_image_url": front, "back_image_url": back})
+        return record, agrees, tried
     raw = re.sub(r"[\s-]+", "", str(certificate_number or ""))
     effective = settings or get_settings()
     if PSA_CERT_PATTERN.fullmatch(raw) and effective.psa_public_api_token:
@@ -583,6 +630,44 @@ async def lookup_certificate_by_number(
         if record and certificate_agrees(record, card_number=card_number, card_name=card_name):
             return record, True, tried
     return None, False, tried
+
+
+async def psa_certificate_images(
+    certificate: str, *, token: str | None, client: httpx.AsyncClient | None = None,
+) -> tuple[str | None, str | None]:
+    """PSA's own front and back images of a certificate (GetImagesByCertNumber). Never raises."""
+    token = clean_psa_token(token)
+    if not token:
+        return None, None
+    owns_client = client is None
+    if client is None:
+        client = httpx.AsyncClient(timeout=httpx.Timeout(8.0), follow_redirects=False)
+    try:
+        response = await client.get(f"{PSA_API_BASE}/cert/GetImagesByCertNumber/{certificate}",
+                                    headers={"Authorization": f"bearer {token}", "Accept": "application/json"})
+        logger.info("PSA_CERT_IMAGES cert=%s http=%s", certificate, response.status_code)
+        if response.status_code != 200:
+            return None, None
+        data = response.json()
+    except Exception as exc:  # noqa: BLE001 - images are optional
+        logger.info("PSA_CERT_IMAGES cert=%s error=%s", certificate, type(exc).__name__)
+        return None, None
+    finally:
+        if owns_client:
+            await client.aclose()
+    images = data if isinstance(data, list) else []
+    front = back = None
+    for image in images:
+        if not isinstance(image, dict):
+            continue
+        url = str(_pick(image, "ImageURL", "imageURL", "ImageUrl") or "")
+        if not url.startswith("https://"):
+            continue
+        if _pick(image, "IsFrontImage", "isFrontImage") is True:
+            front = front or url
+        else:
+            back = back or url
+    return front, back
 
 
 async def lookup_grading_certificate(
