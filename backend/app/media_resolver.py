@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
@@ -213,6 +215,48 @@ def _inventory_capture_candidates(
     return candidates
 
 
+OFFICIAL_GRADER_PHOTO = "OFFICIAL_GRADER_PHOTO"
+_GRADER_PHOTO_PROVIDERS = frozenset({"PSA", "ACE"})
+
+
+def grader_listing_photos(
+    item: Mapping[str, Any],
+    assets: list[Mapping[str, Any]],
+) -> dict[str, Mapping[str, Any]]:
+    """The grader's own photos of this exact slab that may be its listing pictures, by side.
+
+    Owner decision 5 Dec 2026: for a PSA or ACE slab, the grader's photo (saved only when the grader's
+    verified record matched the chosen card, slab_official_photo.py) is the first listing picture. It
+    must be this item's own row, for this item's grader and certificate, STOREFRONT_ALLOWED and ready
+    in Shopify. Never a scan: the database accepts only the grader's own image URL for such a row.
+    """
+    if _text(item.get("product_type")) != "CARD" or not (_text(item.get("grading_company")) and _text(item.get("grade"))):
+        return {}
+    provider = _text(item.get("grading_company")).upper()
+    certificate = re.sub(r"[\s-]+", "", _text(item.get("certificate_number")))
+    inventory_id = _text(item.get("id"))
+    if provider not in _GRADER_PHOTO_PROVIDERS or len(certificate) < 6 or not inventory_id:
+        return {}
+    return _latest_by_side([
+        asset for asset in assets
+        if _base_ready(asset)
+        and _text(asset.get("scope")) == "INVENTORY_ITEM"
+        and _text(asset.get("inventory_id")) == inventory_id
+        and _text(asset.get("source_type")) == "OFFICIAL_PROVIDER"
+        and _text(asset.get("rights_tier")) == STOREFRONT_ALLOWED
+        and _text(asset.get("capture_context")) == "GRADED_SLAB"
+        and _text(asset.get("source_provider")).upper() == provider
+        and certificate in _text(asset.get("provider_asset_id"))
+        and _text(asset.get("side")) in {"FRONT", "BACK"}
+    ])
+
+
+def _slab_photo_rule_only(policy: Mapping[str, Any]) -> bool:
+    """The photo rule applies only because this is a slab (and its value): a grader photo can meet it."""
+    return all(reason == "graded card" or str(reason).startswith("value at or above")
+               for reason in policy.get("reasons") or [])
+
+
 def _physical_photo_diagnostics(item, assets):
     """Explain existing technical/permission gates without a publisher-copyright veto."""
     reasons = []
@@ -367,7 +411,22 @@ def resolve_storefront_media(
     rights_tier: str | None = None
     selection_reason = ""
 
-    if policy["physicalPhotosRequired"]:
+    grader = grader_listing_photos(item, assets) if policy["physicalPhotosRequired"] else {}
+    if grader.get("FRONT") is not None and _slab_photo_rule_only(policy):
+        # Owner decision 5 Dec 2026: the grader's photo of this slab first, the stock card picture
+        # second, then the grader's back and any photos the seller took of the slab.
+        ordered = [grader["FRONT"], canonical_front, grader.get("BACK"), physical_front, physical_back]
+        selected = []
+        for asset in ordered:
+            if asset is not None and all(asset is not chosen for chosen in selected):
+                selected.append(asset)
+        source = OFFICIAL_GRADER_PHOTO
+        rights_tier = STOREFRONT_ALLOWED
+        selection_reason = (
+            "The grader's own photo of this slab is the first listing picture (its verified certificate "
+            "record matched this card), with the stock card picture second."
+        )
+    elif policy["physicalPhotosRequired"]:
         required_sides = list(policy.get("requiredSides") or ["FRONT", "BACK"])
         by_side = {"FRONT": physical_front, "BACK": physical_back}
         for required_side in required_sides:
@@ -539,7 +598,10 @@ def resolve_media(
         raise ValueError("Unsupported media purpose")
 
     graded_item = bool(_text(item.get("grading_company")) or _text(item.get("grade")))
-    if channel == "EBAY" and not graded_item:
+    # Owner decision 5 Dec 2026: a slab with a ready grader photo lists on eBay with the same ordered
+    # pictures as Shopify (grader photo, stock picture, ...). Without one, the physical-only rule below.
+    grader_ready = graded_item and grader_listing_photos(item, assets).get("FRONT") is not None
+    if channel == "EBAY" and (not graded_item or grader_ready):
         # Owner decision 29 Nov 2026: raw cards may list on eBay with the same
         # media Shopify uses (an approved photo of the exact copy first, else
         # exact STOREFRONT_ALLOWED catalogue art). The listing description says
@@ -556,7 +618,9 @@ def resolve_media(
                 inventory_id and owner_id
                 and _text(asset.get("inventory_id")) == inventory_id
                 and _text(asset.get("owner_id")) == owner_id
-                and _text(asset.get("source_type")) in _FIRST_PARTY_SOURCES
+                and (_text(asset.get("source_type")) in _FIRST_PARTY_SOURCES
+                     or (grader_ready and _text(asset.get("source_type")) == "OFFICIAL_PROVIDER"
+                         and _text(asset.get("capture_context")) == "GRADED_SLAB"))
             )
         ]
         storefront = resolve_storefront_media(
@@ -575,7 +639,8 @@ def resolve_media(
             result["complete"] = False
             result["blockers"] = ["Shopify-hosted HTTPS image for eBay"]
         result["stockImage"] = (
-            result["complete"] and storefront["resolutionSource"] != FIRST_PARTY_CAPTURE
+            result["complete"]
+            and storefront["resolutionSource"] not in {FIRST_PARTY_CAPTURE, OFFICIAL_GRADER_PHOTO}
         )
     elif channel == "EBAY":
         by_side = _ebay_physical_candidates(item, assets)

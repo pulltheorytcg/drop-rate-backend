@@ -23,6 +23,7 @@ from .language import clean_language
 from .media_resolver import (
     DEFAULT_PHYSICAL_PHOTO_THRESHOLD_MINOR,
     FIRST_PARTY_CAPTURE,
+    OFFICIAL_GRADER_PHOTO,
     STOREFRONT_ALLOWED,
     physical_photo_policy,
     resolve_media,
@@ -2778,7 +2779,13 @@ async def publish_inventory_to_shopify(
                 )
 
         media_file_ids = set(launch["mediaReadiness"].get("shopifyFileIds") or [])
-        for file_id in sorted(media_file_ids):
+        # Owner decision 5 Dec 2026: a slab's grader photo is its first picture, the stock picture
+        # second. Those are attached in the resolver's order and the first is made the main picture;
+        # every other listing keeps the previous attach order.
+        grader_first = launch["mediaReadiness"].get("resolutionSource") == OFFICIAL_GRADER_PHOTO
+        ordered_file_ids = (list(dict.fromkeys(launch["mediaReadiness"].get("shopifyFileIds") or []))
+                            if grader_first else sorted(media_file_ids))
+        for file_id in ordered_file_ids:
             await shopify.attach_file_to_product(
                 file_id=file_id,
                 product_id=product_id,
@@ -2810,6 +2817,10 @@ async def publish_inventory_to_shopify(
                     "SHOPIFY_STALE_MEDIA_REMOVED inventory_id=%s product=%s count=%s",
                     inventory_id, product_id, len(stale),
                 )
+        if grader_first and ordered_file_ids:
+            current = [media["id"] for media in await shopify.product_media_images(product_id)]
+            if current and current[0] != ordered_file_ids[0]:
+                await shopify.move_product_media_first(product_id=product_id, media_id=ordered_file_ids[0])
 
         updated_variant = await shopify.update_variant(
             product_id=product_id,

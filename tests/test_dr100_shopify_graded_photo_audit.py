@@ -145,7 +145,12 @@ def test_sql_proves_exact_owned_first_party_slab_not_certificate_or_raw_referenc
     assert "m.rights_status='VERIFIED'" in sql
     assert "m.shopify_file_status='READY'" in sql
     assert "m.revoked_at is null" in sql
-    assert sql.count("m.shopify_file_status='READY'")==2
+    # Owner decision 5 Dec 2026: the third check is the grader's own photo (PSA/ACE, STOREFRONT_ALLOWED).
+    assert sql.count("m.shopify_file_status='READY'")==3
+    grader=sql.split("as back_ready,")[1].split("as grader_photo_ready")[0]
+    assert "m.source_type='OFFICIAL_PROVIDER' and m.rights_tier='STOREFRONT_ALLOWED'" in grader
+    assert "upper(btrim(m.source_provider))=upper(btrim(i.grading_company))" in grader
+    assert "in m.provider_asset_id)>0" in grader and "INTERNAL_REFERENCE_ONLY" not in grader
     assert "l.test_mode=false" in sql
     assert "l.sync_state='PUBLISHED'" in sql
     assert "i.status='APPROVED' and i.sale_intent='FOR_SALE'" in sql

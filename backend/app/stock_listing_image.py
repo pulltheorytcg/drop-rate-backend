@@ -15,8 +15,10 @@ screen let anyone fix that. This module makes the picture ready at Sell time:
   shown for another (CLAUDE.md §9);
 * the seller's scan photo is never touched or published;
 * a picture a person rejected stays rejected;
-* graded slabs are left alone: their own photos are the customer-facing
-  evidence (CLAUDE.md §10) and the owner has not asked to change that;
+* graded slabs get the stock picture too (owner decision 5 Dec 2026): it is
+  their second listing picture, after the grader's own photo of the slab; a
+  slab without a ready grader photo still needs the seller's photos, and the
+  stock picture alone never lists a slab (media_resolver);
 * a picture under Google's 500x500 minimum is enlarged (same picture, at most
   2x, see ``listing_image_size``) before it goes to Shopify, so new listings
   can be offered to Google (owner decision 2 Dec 2026); if it cannot be, for
@@ -334,7 +336,7 @@ async def ensure_stock_image(connection, *, inventory_id: UUID, owner_id: UUID, 
         if row is None:
             return _answer(SKIPPED)
         item = dict(row)
-        if item["product_type"] != "CARD" or _text(item.get("grading_company")) or _text(item.get("grade")):
+        if item["product_type"] != "CARD":
             return _answer(SKIPPED)
         language = clean_language(item.get("language")) or clean_language(item.get("catalogue_language"))
         catalogue_language = clean_language(item.get("catalogue_language"))
