@@ -175,6 +175,29 @@ def name_agrees(text: str, names: Iterable[str]) -> bool:
     return any(len(key) >= (2 if not key.isascii() else 3) and key in haystack for key in map(name_key, names))
 
 
+SILENCE_CAUSES = ("NO_STRIP_TEXT", "UNREADABLE", "NOT_VALID_NUMBER", "NO_SECOND_SIGNAL", "READER_ERROR")
+
+
+def silence_cause(strip_text: str, reads: Sequence[str], snapped: str | None, names_ok: bool) -> str | None:
+    """Why the free path stayed silent (owner, 5 Dec: silences must fall to 1 in 10-20); None when it would accept.
+
+    NO_STRIP_TEXT: nothing read in the number strip. UNREADABLE: text, but nothing number-shaped.
+    NOT_VALID_NUMBER: number-shaped, but no real set code or no valid number near it.
+    NO_SECOND_SIGNAL: a valid number, but the printed name does not agree with it."""
+    if snapped and names_ok:
+        return None
+    if snapped:
+        return "NO_SECOND_SIGNAL"
+    if reads:
+        return "NOT_VALID_NUMBER"
+    text = str(strip_text or "").upper()
+    if not text.strip(" |"):
+        return "NO_STRIP_TEXT"
+    if _LOOSE_PREFIXED.search(text) or _LOOSE_FRACTION.search(text):
+        return "NOT_VALID_NUMBER"
+    return "UNREADABLE"
+
+
 def shadow_record(*, strip_text: str, name_text: str, prefixes: Mapping[str, Sequence[int]],
                   candidates: Mapping[str, set[str]], paid_number: str | None, ms_ocr: float | None,
                   ms_total: float) -> dict[str, Any]:
@@ -188,6 +211,7 @@ def shadow_record(*, strip_text: str, name_text: str, prefixes: Mapping[str, Seq
             "name_agrees": names_ok, "embedding_top3": None,   # picture signal: not measured in stage 0 yet
             "would_accept": bool(snapped and names_ok), "paid_number": paid_number,
             "name_script": name_script(name_text),
+            "silence_cause": silence_cause(strip_text, reads, snapped, names_ok),
             "agrees_with_paid": agrees, "ms_ocr": ms_ocr, "ms_total": round(ms_total, 1), "error": None}
 
 
@@ -252,7 +276,8 @@ async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any,
                                candidates=candidates, paid_number=(observation or {}).get("card_number"),
                                ms_ocr=strip.get("ms"), ms_total=(time.perf_counter() - began) * 1000)
     except Exception as exc:  # noqa: BLE001 - shadow only
-        record = {"version": SHADOW_VERSION, "error": type(exc).__name__ if not isinstance(exc, RuntimeError)
+        record = {"version": SHADOW_VERSION, "would_accept": False, "silence_cause": "READER_ERROR",
+                  "error": type(exc).__name__ if not isinstance(exc, RuntimeError)
                   else str(exc)[:40], "ms_total": round((time.perf_counter() - began) * 1000, 1)}
         log.warning("FREE_READER_SHADOW_FAILED run_id=%s code=%s", run_id, record["error"])
     try:
