@@ -24,6 +24,7 @@ from .auth import AuthenticatedUser, require_user
 from .reference_library import reference_candidates
 from .reference_applicability import is_digital_pocket
 from .recognition_printing_order import order_by_description
+from .reference_event_labels import attach_event_labels
 from .db import user_connection
 from .ownership import current_owner as _owner
 from .recognition_don_cards import only_don_rows
@@ -2220,6 +2221,12 @@ async def _recognize_card(
     top = resolved.get("top")
     runner = resolved.get("runner_up")
     # The first suggestion's printings in the order the reader's description supports (never auto-accepted).
+    # Event printing labels read from the official pictures (FINALIST / CHAMPION / ...), when known.
+    try:
+        async with _db() as connection:
+            combined = await attach_event_labels(connection, combined)
+    except Exception as exc:  # noqa: BLE001 - labels only refine the order and the display
+        logger.warning("EVENT_LABELS_SKIPPED code=%s", type(exc).__name__)
     combined, printing_flags = order_by_description(observation, combined)
     if printing_flags:
         resolved["risk_flags"] = [*(resolved.get("risk_flags") or []),

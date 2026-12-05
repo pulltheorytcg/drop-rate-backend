@@ -159,6 +159,8 @@ window.DropRateScanner = (() => {
     return [card.game || observed.game, card.set_name,
       selected(item) ? cardNumber(card) : observed.card_number,
       display() ? display().language(card.language || observed.language) : card.language || observed.language,
+      // Plan 25 (5 Dec): "Regionals Finalist" etc., read from the official picture, when known.
+      card.event_label,
       (display() ? display().variant(card) : card.variant) || card.art_treatment].filter(Boolean).join(" · ");
   };
   // CardSight stopgap (server: recognition_cardsight.py): the server names one
