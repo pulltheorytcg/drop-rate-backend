@@ -101,6 +101,10 @@ def test_the_server_refuses_only_the_same_sellers_own_slab():
     assert unknown.detail["message"] == "This slab is already in Drop Rate stock in this collection."
 
 
+def api_text():
+    return (ROOT / "backend/app/owner_portal_api.py").read_text(encoding="utf-8")
+
+
 def test_only_the_sellers_own_active_stock_blocks_a_certificate():
     """Owner decision, 5 Dec 2026: duplicates are allowed across accounts; a sold or withdrawn slab never blocks."""
     sql = owner_portal_api.EXISTING_CERTIFICATE_SQL
@@ -109,6 +113,9 @@ def test_only_the_sellers_own_active_stock_blocks_a_certificate():
         encoding="utf-8")
     index = migration.split("create unique index")[1]
     assert "owner_id," in index and "status in ('DRAFT', 'INSPECTION', 'APPROVED', 'RESERVED')" in index
+    assert index.lstrip().startswith("inventory_items_grader_certificate_per_owner_unique")
+    assert "drop index if exists tcg.inventory_items_grader_certificate_unique;" in migration
+    assert '"inventory_items_grader_certificate_per_owner_unique"' in api_text()
     assert "\nbegin;\n" in migration and migration.rstrip().endswith("commit;")
     api = (ROOT / "backend/app/owner_portal_api.py").read_text(encoding="utf-8")
     assert "another seller" not in api and "under another account" not in api

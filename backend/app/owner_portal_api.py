@@ -1432,7 +1432,8 @@ async def owner_graded_certificate_intake(
                 json.dumps(source_record),
             )
         except asyncpg.UniqueViolationError as exc:
-            if getattr(exc, "constraint_name", None) == "inventory_items_grader_certificate_unique":
+            if getattr(exc, "constraint_name", None) in {"inventory_items_grader_certificate_per_owner_unique",
+                                                         "inventory_items_grader_certificate_unique"}:
                 raise slab_already_in_stock(None, owner_id) from exc
             raise HTTPException(
                 status_code=409,
