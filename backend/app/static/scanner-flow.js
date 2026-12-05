@@ -124,6 +124,19 @@ window.DropRateScanner = (() => {
   const shownName = card => (display() && card?.name ? display().name(card) : card?.name) || "";
   const name = item => englishScanName(item) || shownName(snapshot(selected(item))) || item.unlisted?.name || item.guess || "Check this match";
   const quickName = quick => [snapshot(quick).name, snapshot(quick).card_number].filter(Boolean).join(" · ") || "a catalogue card";
+  /* Video review 4 Dec: the line under a suggested card showed the number
+     the reader guessed ("No. FB05-030" under a different Vegeta, "No. P-159"
+     under a P-007 picture), so a wrong card looked right. A card's line now
+     shows only that card's own number; the read number is shown separately,
+     and only when it differs (readNumberNote). */
+  const cardNumber = card => card.card_number || card.product_code || card.base_card_id || "";
+  const numberKey = value => String(value || "").toUpperCase().replace(/[^A-Z0-9/]/g, "").replace(/\d+/g, digits => String(Number(digits)));
+  const readNumberNote = item => {
+    const chosen = selected(item), read = String(item.run?.ai_observation?.card_number || "").trim();
+    if (!chosen || !read || book(item)) return "";
+    const own = cardNumber(snapshot(chosen));
+    return own && numberKey(own) !== numberKey(read) ? "Read from your card: " + read : "";
+  };
   const meta = item => {
     if (book(item)) {
       const fields = item.bookResult?.fields || {};
@@ -132,7 +145,7 @@ window.DropRateScanner = (() => {
     const card = snapshot(selected(item));
     const observed = item.run?.ai_observation || {};
     return [card.game || observed.game, card.set_name,
-      card.product_code || card.card_number || card.base_card_id || observed.card_number,
+      selected(item) ? cardNumber(card) : observed.card_number,
       display() ? display().language(card.language || observed.language) : card.language || observed.language,
       (display() ? display().variant(card) : card.variant) || card.art_treatment].filter(Boolean).join(" · ");
   };
@@ -272,7 +285,7 @@ window.DropRateScanner = (() => {
   const plainIdentity = item => {
     const card = snapshot(selected(item));
     const observed = item.run?.ai_observation || {};
-    const number = card.card_number || card.product_code || observed.card_number;
+    const number = selected(item) ? cardNumber(card) : observed.card_number;
     const language = card.language || observed.language;
     return [card.set_name, number ? "No. " + number : "",
       language && language !== "English" ? language : "", card.variant || card.art_treatment].filter(Boolean).join(" · ");
@@ -2829,6 +2842,7 @@ window.DropRateScanner = (() => {
       for (const item of [...this.items].reverse()) {
         const row = node("article", "dr-scan-review-item " + item.status);
         row.append(node("h3", "", item.status === "queued" ? "Photo queued" : item.status === "processing" ? "Recognising…" : name(item)), node("p", "dr-scan-card-meta", meta(item)));
+        if (readNumberNote(item)) row.append(node("p", "dr-scan-result-read", readNumberNote(item)));
         const body = node("div", "dr-scan-review-body"); body.append(this.thumb(item, "dr-scan-review-thumb"));
         const copy = node("div", "dr-scan-review-copy");
         copy.append(node("strong", "dr-scan-card-value", priceText(item)));
@@ -3155,6 +3169,8 @@ window.DropRateScanner = (() => {
       answer.append(node("h3", "dr-scan-result-name", name(lead)));
       if (edit.selected) answer.append(node("strong", "dr-scan-result-value", valueLine(lead)),
         node("p", "dr-scan-result-identity", plainIdentity(lead)));
+      const readNote = edit.selected ? readNumberNote(lead) : "";
+      if (readNote) answer.append(node("p", "dr-scan-result-read", readNote));
       content.append(answer);
       const noSuggestion = !(item.candidates || []).length && !edit.selected && !book(item);
       if (noSuggestion && !graded(edit)) {
