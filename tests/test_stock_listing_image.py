@@ -256,10 +256,8 @@ async def test_no_trusted_catalogue_picture_means_no_listing_picture(db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", [
-    {"grading_company": "PSA", "grade": "10"}, {"grade": "9"}, {"product_type": "COMIC"}, {"product_type": "SEALED"},
-])
-async def test_slabs_and_other_item_types_are_left_alone(db, change):
+@pytest.mark.parametrize("change", [{"product_type": "COMIC"}, {"product_type": "SEALED"}])
+async def test_other_item_types_are_left_alone(db, change):
     db["item"].update(change)
     client = Shopify()
     assert (await _ensure(db, client))["state"] == "SKIPPED"
@@ -598,12 +596,14 @@ async def test_shopify_failure_reason_is_recorded_on_the_row(db):
 
 
 @pytest.mark.asyncio
-async def test_graded_slab_with_a_missing_stock_file_is_still_left_alone(db):
-    db["item"].update(grading_company="PSA", grade="10")
-    db["assets"] = [_stuck()]
-    client = MissingFileShopify()
-    assert (await _ensure(db, client))["state"] == "SKIPPED"
-    assert not client.asked and not client.created
+async def test_a_slab_gets_its_stock_picture_too_for_the_second_listing_picture(db):
+    # Owner decision 5 Dec 2026: a slab lists with the grader's photo first and the stock picture
+    # second, so the stock picture is prepared for slabs like any card (media_resolver decides use).
+    for change in ({"grading_company": "PSA", "grade": "10"}, {"grade": "9"}):
+        db["item"].update(change)
+        client = Shopify()
+        answer = await _ensure(db, client)
+        assert answer["state"] != "SKIPPED"
 
 
 @pytest.mark.asyncio

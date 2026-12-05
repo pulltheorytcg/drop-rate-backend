@@ -13,7 +13,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .slab_certificate_alerts import check_cross_account_certificate
-from .slab_official_photo import save_official_slab_photo
+from .slab_official_photo import prepare_listing_photos, save_official_slab_photo
 from .access_control import require_owner_portal_request
 from .auth import AuthenticatedUser, require_user
 from .brands import brand_sql
@@ -1460,8 +1460,8 @@ async def owner_graded_certificate_intake(
         if inventory is None:
             raise HTTPException(status_code=409, detail="Graded inventory creation could not be verified")
 
-        # Owner slab test 5 Dec 2026: the grader's own image of this certificate (ACE page, PSA API)
-        # becomes the slab's photo, marked with its source; owner display only, never a listing image.
+        # Owner decisions 5 Dec 2026: the grader's own photo of this slab (ACE page, PSA API) is saved with
+        # its source as the slab's listing picture, only when the record matches the chosen card.
         slab_photo = {"saved": False, "reason": "NO_VERIFIED_RECORD"}
         if provider_result is not None and provider_result.verified:
             slab_photo = await save_official_slab_photo(
@@ -1483,7 +1483,13 @@ async def owner_graded_certificate_intake(
             "verified": bool(provider_result and provider_result.verified),
             "requires_drop_rate_review": True,
         }
-        response["slab_photo"] = slab_photo
+        response["slab_photo"] = {key: value for key, value in slab_photo.items() if key != "media_ids"}
+        # Owner decision 5 Dec 2026: the grader photo is the slab's listing picture. After the answer is
+        # sent, it is copied to our object store and its Shopify file is made from that copy.
+        if background_tasks is not None and slab_photo.get("media_ids"):
+            background_tasks.add_task(
+                prepare_listing_photos, request.app.state.db_pool, media_ids=slab_photo["media_ids"],
+                actor_user_id=user.user_id, request_id=str(request.state.request_id))
         # Owner decision, 5 Dec 2026: another account may hold the same slab. Nothing is refused; after the
         # answer is sent the founders are alerted and the new item is flagged (slab_certificate_alerts.py).
         if background_tasks is not None:

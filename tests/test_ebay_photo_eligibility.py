@@ -57,8 +57,7 @@ def publisher_sql(*, graded: bool) -> str:
         and "from tcg.media_assets" in node.value
     )
     return (query.replace("tcg.media_assets", "ebay_photo_test.media_assets")
-            .replace("$1", "'seller'").replace("$2", "'copy'")
-            .replace("$3", "true" if graded else "false").replace("$4", "'cat'"))
+            .replace("$1", "'seller'").replace("$2", "'copy'").replace("$3", "'cat'"))
 
 
 def readiness_sql() -> str:
@@ -89,12 +88,13 @@ def test_publisher_query_is_scoped_to_this_owners_copy_and_this_card(tmp_path, g
         for row in rows
     )
     assert {"front", "back"} <= urls
-    # Raw cards may use the card's catalogue art (owner decision 29 Nov 2026);
-    # graded slabs never even load it.
-    assert ("reference-art" in urls) is (not graded)
+    # Raw cards may use the card's catalogue art (owner decision 29 Nov 2026). A slab
+    # loads it too (owner decision 5 Dec 2026): the resolver uses it only second,
+    # after the slab's ready grader photo (test_slab_official_photo).
+    assert "reference-art" in urls
 
 
-def test_graded_publisher_query_never_loads_catalogue_art(tmp_path):
+def test_a_slab_without_photos_loads_only_the_stock_art_and_the_resolver_refuses_it(tmp_path):
     setup = CATALOGUE_SETUP + """
     delete from ebay_photo_test.media_assets
     where source_type in ('FOUNDER_UPLOAD','CONSIGNOR_UPLOAD');
@@ -103,8 +103,11 @@ def test_graded_publisher_query_never_loads_catalogue_art(tmp_path):
         tmp_path, [publisher_sql(graded=True)], setup=setup, inspect="select 1"
     )
     assert result["results"][0]["ok"], result
-    assert all(row["scope"] == "INVENTORY_ITEM" for row in result["results"][0]["rows"])
-    assert all(row["rights_tier"] != "STOREFRONT_ALLOWED" for row in result["results"][0]["rows"])
+    rows = result["results"][0]["rows"]
+    # Only the stock art and reference-only rows are left; without a grader photo the
+    # resolver still needs the seller's front and back (test_universal_media_resolver).
+    assert all(row["scope"] == "INVENTORY_ITEM" or row["catalogue_id"] == "cat" for row in rows)
+    assert not any(row["scope"] == "INVENTORY_ITEM" and row["rights_tier"] == "STOREFRONT_ALLOWED" for row in rows)
 
 
 def test_founder_photo_readiness_agrees_with_publisher(tmp_path):

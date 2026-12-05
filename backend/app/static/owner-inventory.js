@@ -59,7 +59,7 @@ window.DropRateInventory = (() => {
         item.card_image_rights_tier === "FIRST_PARTY_CAPTURE" &&
         ["FOUNDER_UPLOAD","CONSIGNOR_UPLOAD"].includes(item.card_image_source_type)) return "PHYSICAL_PHOTO";
     if (item.card_image_capture_context === "GRADED_SLAB" &&
-        item.card_image_rights_tier === "INTERNAL_REFERENCE_ONLY" &&
+        ["INTERNAL_REFERENCE_ONLY", "STOREFRONT_ALLOWED"].includes(item.card_image_rights_tier) &&
         item.card_image_source_type === "OFFICIAL_PROVIDER" &&
         ["PSA","ACE","BGS","CGC"].includes(String(item.card_image_source_provider || "").toUpperCase()) &&
         String(item.card_image_source_provider || "").toUpperCase() === String(item.grading_company || "").toUpperCase())
@@ -703,7 +703,9 @@ window.DropRateInventory = (() => {
     const slabKind = slabMediaKind(item);
     figure.append(image(item, "owner-item-art"), el("figcaption", "", gradedImage
       ? (slabKind === "PHYSICAL_PHOTO" ? "Your slab photo" : slabKind === "CERTIFICATE_REFERENCE"
-          ? `${safeText(item.card_image_source_provider, "Grading service")} certificate slab image · private reference, not listing media`
+          ? (item.card_image_rights_tier === "STOREFRONT_ALLOWED"
+            ? `${safeText(item.card_image_source_provider, "Grading service")} photo of this slab · used as its listing picture`
+            : `${safeText(item.card_image_source_provider, "Grading service")} certificate slab image · private reference, not listing media`)
           : slabKind === "CERTIFICATE_RAW_REFERENCE"
           ? `${safeText(item.card_image_source_provider, "Grading service")} certificate card image · not a slab photo or listing media`
           : slabKind === "CARD_ART_REFERENCE"

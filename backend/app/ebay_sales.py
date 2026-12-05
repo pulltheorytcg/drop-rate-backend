@@ -622,7 +622,9 @@ async def _load_listing_plan(
               and side in ('FRONT','BACK')
               and (
                 (scope='INVENTORY_ITEM' and owner_id=$1 and inventory_id=$2)
-                or ($3::boolean = false and scope='CANONICAL_CARD' and catalogue_id=$4)
+                -- A slab's stock picture is loaded too (owner decision 5 Dec 2026): it is only used
+                -- second, after the slab's ready grader photo; the resolver decides.
+                or (scope='CANONICAL_CARD' and catalogue_id=$3)
               )
             order by scope,
                      case side when 'FRONT' then 1 when 'BACK' then 2 else 3 end,
@@ -630,12 +632,12 @@ async def _load_listing_plan(
             """,
             owner["id"],
             inventory_id,
-            graded,
             row["catalogue_id"],
         )
         # The shared deterministic media resolver applies every rights, owner,
-        # exact-identity and approval check (the same one Shopify uses). Graded
-        # slabs only ever receive this owner's approved physical photos.
+        # exact-identity and approval check (the same one Shopify uses). A slab gets
+        # its ready grader photo first (then the stock picture), else this owner's
+        # approved physical front and back photos.
         media_decision = resolve_media(
             row, [dict(media) for media in media_rows],
             channel="EBAY", purpose="LISTING",

@@ -113,7 +113,7 @@ def test_media_sql_enforces_exact_owner_first_party_rights_and_staff_approval():
         "ma.inventory_id=i.id and ma.owner_id=i.owner_id",
         "ma.rights_tier='FIRST_PARTY_CAPTURE'",
         "ma.source_type in ('FOUNDER_UPLOAD','CONSIGNOR_UPLOAD')",
-        "ma.rights_tier='INTERNAL_REFERENCE_ONLY'",
+        "ma.rights_tier in ('INTERNAL_REFERENCE_ONLY','STOREFRONT_ALLOWED')",
         "ma.source_type='OFFICIAL_PROVIDER'",
         "upper(btrim(ma.source_provider))=upper(btrim(i.grading_company))",
         "position(btrim(i.certificate_number) in ma.source_reference)>0",

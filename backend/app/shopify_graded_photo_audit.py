@@ -5,7 +5,8 @@ front/back images are ready for commercial storefront use. Only verified,
 owner/item-scoped FIRST_PARTY_CAPTURE media can close this requirement.
 
 We never use general raw card images or PSA/ACE certificate images that are
-licensed as INTERNAL_REFERENCE_ONLY. This emits owner-visible Action Required
+licensed as INTERNAL_REFERENCE_ONLY. Since 5 Dec 2026 (owner decision) a PSA/ACE
+grader photo saved as the slab's STOREFRONT_ALLOWED listing picture meets it. This emits owner-visible Action Required
 items without unpublishing live products or altering founder review overrides.
 """
 from __future__ import annotations
@@ -46,7 +47,23 @@ select i.id, i.owner_id, i.version, i.grading_company, i.grade,
            and m.approval_status='APPROVED' and m.rights_status='VERIFIED'
            and m.source_status='ACTIVE' and m.revoked_at is null
            and m.shopify_file_status='READY' and m.shopify_file_gid is not null
-       ) as back_ready
+       ) as back_ready,
+       -- Owner decision 5 Dec 2026: the grader's own photo of this slab (PSA/ACE, its verified
+       -- record matched the card) is the slab's listing picture and meets the slab photo rule.
+       exists (
+         select 1 from tcg.media_assets m
+         where m.inventory_id=i.id and m.owner_id=i.owner_id
+           and m.scope='INVENTORY_ITEM' and m.capture_context='GRADED_SLAB'
+           and m.side='FRONT' and m.media_kind='IMAGE'
+           and m.source_type='OFFICIAL_PROVIDER' and m.rights_tier='STOREFRONT_ALLOWED'
+           and upper(btrim(m.source_provider))=upper(btrim(i.grading_company))
+           and upper(btrim(i.grading_company)) in ('PSA','ACE')
+           and length(regexp_replace(btrim(coalesce(i.certificate_number,'')),'[[:space:]-]+','','g'))>=6
+           and position(regexp_replace(btrim(i.certificate_number),'[[:space:]-]+','','g') in m.provider_asset_id)>0
+           and m.approval_status='APPROVED' and m.rights_status='VERIFIED'
+           and m.source_status='ACTIVE' and m.revoked_at is null
+           and m.shopify_file_status='READY' and m.shopify_file_gid is not null
+       ) as grader_photo_ready
 from tcg.inventory_items i
 join tcg.owners o on o.id=i.owner_id and o.active
 join tcg.shopify_inventory_links l
@@ -94,7 +111,7 @@ async def audit_published_graded_media(connection, *, actor_user_id: UUID,
         )
         previous=found["status"] if found else None
         front=bool(item["front_ready"]);back=bool(item["back_ready"])
-        if front and back:
+        if (front and back) or bool(item.get("grader_photo_ready")):
             report["ready"]+=1
             if previous=="OPEN":
                 await resolve_action_required(

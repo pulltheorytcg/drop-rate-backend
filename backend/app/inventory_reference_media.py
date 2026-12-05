@@ -24,7 +24,7 @@ join tcg.media_assets ma on (
      (ma.rights_tier='FIRST_PARTY_CAPTURE'
        and ma.source_type in ('FOUNDER_UPLOAD','CONSIGNOR_UPLOAD'))
      -- Private, authenticated owner collection display; never a Shopify/eBay licence.
-     or (ma.rights_tier='INTERNAL_REFERENCE_ONLY'
+     or (ma.rights_tier in ('INTERNAL_REFERENCE_ONLY','STOREFRONT_ALLOWED')
        and ma.source_type='OFFICIAL_PROVIDER'
        and ma.capture_context='GRADED_SLAB'
        and upper(btrim(ma.source_provider))=upper(btrim(i.grading_company))
@@ -51,7 +51,7 @@ where i.id=any($1::uuid[]) and ma.side='FRONT' and ma.media_kind='IMAGE'
  and ma.approval_status='APPROVED' and ma.revoked_at is null
  and coalesce(nullif(btrim(ma.shopify_cdn_url),''),nullif(btrim(ma.public_source_url),'')) is not null
 order by i.id,case when ma.scope='INVENTORY_ITEM' and ma.rights_tier='FIRST_PARTY_CAPTURE' then 0
- when ma.scope='INVENTORY_ITEM' and ma.rights_tier='INTERNAL_REFERENCE_ONLY'
+ when ma.scope='INVENTORY_ITEM' and ma.rights_tier in ('INTERNAL_REFERENCE_ONLY','STOREFRONT_ALLOWED')
   and ma.capture_context='GRADED_SLAB' then 1
  else 3 end,
  case when ma.approval_status='APPROVED' then 0 else 1 end,
@@ -89,7 +89,8 @@ def _is_private_certificate_reference(item, asset):
     return (is_graded_item(item)
             and asset.get('scope') == 'INVENTORY_ITEM'
             and asset.get('capture_context') == 'GRADED_SLAB'
-            and asset.get('rights_tier') == 'INTERNAL_REFERENCE_ONLY'
+            # Since 5 Dec 2026 (owner decision) a grader photo may also be the slab's listing picture.
+            and asset.get('rights_tier') in {'INTERNAL_REFERENCE_ONLY', 'STOREFRONT_ALLOWED'}
             and asset.get('source_type') == 'OFFICIAL_PROVIDER'
             and asset.get('approval_status') == 'APPROVED'
             and str(asset.get('source_provider') or '').strip().upper()
@@ -146,7 +147,8 @@ async def add_shared_inventory_media(connection, items):
         item['reference_image_status'] = (
             ('GRADER_CERTIFICATE_RAW_REFERENCE' if asset.get('capture_context') == 'RAW_UNSLEEVED'
              else 'GRADER_CERTIFICATE_REFERENCE')
-                if graded and asset and asset.get('rights_tier') == 'INTERNAL_REFERENCE_ONLY'
+                if graded and asset and asset.get('source_type') == 'OFFICIAL_PROVIDER'
+                and asset.get('rights_tier') in {'INTERNAL_REFERENCE_ONLY', 'STOREFRONT_ALLOWED'}
             else 'GRADED_CARD_ART_REFERENCE' if graded and asset and asset.get('scope') in {'CANONICAL_CARD','CANONICAL_PRODUCT'}
             else 'COPY_PHOTO' if asset and asset['scope'] == 'INVENTORY_ITEM'
             else 'AVAILABLE' if asset or item.get('reference_image_url')

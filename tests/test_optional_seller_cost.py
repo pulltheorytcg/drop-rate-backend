@@ -57,7 +57,7 @@ async def test_ebay_readiness_preserves_nullable_cost_and_photo_requirement(monk
         async def fetch(self,sql,*params):
             # Raw card: this owner's copy photos plus the card's catalogue art
             # (owner decision 29 Nov 2026); the resolver applies rights rules.
-            assert 'tcg.media_assets' in sql and params==(owner,inventory,False,None)
+            assert 'tcg.media_assets' in sql and params==(owner,inventory,None)
             assert "scope='INVENTORY_ITEM' and owner_id=$1 and inventory_id=$2" in sql
             return [dict(
                 side=side,
