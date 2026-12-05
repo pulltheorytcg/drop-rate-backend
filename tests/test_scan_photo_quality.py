@@ -271,7 +271,7 @@ def test_new_reasons_count_as_refusals_and_absent_camera_fields_are_not_stored()
 def test_scanner_capture_side_wiring():
     js = (STATIC / "scanner-flow.js").read_text(encoding="utf-8")
     css = (STATIC / "scanner-flow.css").read_text(encoding="utf-8")
-    assert 'version: "pq4"' in js
+    assert 'version: "pq5"' in js
     # Focus and zoom are asked for, and a refusal is caught.
     assert 'apply({advanced: [{focusMode: "continuous"}]})' in js and "{advanced: [{zoom: target}]}" in js
     assert 'this.video.addEventListener("click", event => this.focusAt(event))' in js
@@ -284,3 +284,9 @@ def test_scanner_capture_side_wiring():
     # The slab path is untouched: no photo checks, no record, no burst.
     slab = js[js.index("async captureSlabQr("):js.index("async lookupSlab(")]
     assert "prepareCardShot" not in slab and "captureBurst" not in slab and "capture_quality" not in slab
+
+
+def test_pq5_number_strip_is_the_sharpness_gate_and_refused_frames_are_logged():
+    js = (Path(__file__).resolve().parents[1] / "backend/app/static/scanner-flow.js").read_text(encoding="utf-8")
+    assert "sharpNumberDetail: 0.40};" in js                   # the strip's own limit overrules whole-card blur
+    assert "(check.frames ||= []).push(frame);" in js and "record.refused_frames = frames.slice(-10);" in js

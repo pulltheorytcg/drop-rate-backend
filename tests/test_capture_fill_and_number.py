@@ -79,7 +79,7 @@ def test_the_number_line_is_measured_not_estimated():
     assert measured == {"line": 18, "blank": None}
     record = JS[JS.index("const captureQualityRecord"):]
     assert "const numberPx = Math.round(shot.numberPx || 0);" in record
-    assert "NUMBER_HEIGHT_SHARE" not in JS and 'version: "pq4"' in JS
+    assert "NUMBER_HEIGHT_SHARE" not in JS and 'version: "pq5"' in JS
 
 
 def test_the_photo_keeps_up_to_2800_px_by_default_and_stays_a_setting(monkeypatch):

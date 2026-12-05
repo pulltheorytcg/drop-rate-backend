@@ -63,6 +63,18 @@ class CaptureQualityRefusals(BaseModel):
     NUMBER_UNREADABLE: int = Field(default=0, ge=0, le=1000)
 
 
+class RefusedFrame(BaseModel):
+    """One frame the phone refused, with its own scores (pq5, 5 Dec 2026)."""
+
+    model_config = _STRICT
+
+    reason: QualityReason
+    blur: float | None = Field(default=None, ge=0, le=1)
+    number_detail: float | None = Field(default=None, ge=0, le=10)
+    contrast: float | None = Field(default=None, ge=0, le=255)
+    glare: float | None = Field(default=None, ge=0, le=1)
+
+
 class CaptureQuality(BaseModel):
     model_config = _STRICT
 
@@ -102,6 +114,7 @@ class CaptureQuality(BaseModel):
     crop_height: int | None = Field(default=None, ge=1, le=20000)
     capture_path: Literal["VIDEO_FRAME", "STILL"] | None = None
     number_px: int | None = Field(default=None, ge=1, le=500)
+    refused_frames: list[RefusedFrame] | None = Field(default=None, max_length=10)
 
     def stored(self) -> dict[str, Any]:
         """Compact form for the scan row: unset numbers and zero counts dropped."""

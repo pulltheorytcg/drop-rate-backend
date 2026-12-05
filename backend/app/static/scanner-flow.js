@@ -550,7 +550,7 @@ window.DropRateScanner = (() => {
      own review still catch. The seller is never blocked: "Use anyway", and a
      few refusals of the same card in a row, always send the photo. */
   const PHOTO_CHECKS = Object.freeze({
-    version: "pq4",
+    version: "pq5",
     analysisLongEdge: 400,      // every check runs on a copy at most this big
     outputLongEdge: 2800,       // never enlarged; 2800 lets a card filling ~90% of a 4K frame keep its pixels (2048 until 4 Dec 2026 evening)
     cardAspect: 63 / 88,        // standard trading card
@@ -624,7 +624,10 @@ window.DropRateScanner = (() => {
      change them (scan settings, TCG_CAPTURE_*) without a new page. */
   const CAPTURE = {blurLimit: PHOTO_CHECKS.blurLimit, numberDetailLimit: PHOTO_CHECKS.numberDetailLimit,
     outputLongEdge: PHOTO_CHECKS.outputLongEdge, jpegQuality: 0.92, stillLongEdge: 2560, anywayAfter: 2,
-    sharpNumberDetail: 0.60};
+    // pq5 (5 Dec, lead-approved): with a measured number strip, the strip decides sharpness.
+    // The whole-card blur score refused sharp cards (accepted photos scored 0.20-0.39, GOOD and
+    // POOR overlapping, against a 0.32 limit); it now decides only when no strip is found.
+    sharpNumberDetail: 0.40};
   const CAPTURE_LIMITS = {blur_limit: ["blurLimit", 0.1, 1], number_detail_limit: ["numberDetailLimit", 0, 2],
     output_long_edge: ["outputLongEdge", 1000, 3000], jpeg_quality: ["jpegQuality", 0.7, 0.98],
     still_long_edge: ["stillLongEdge", 1000, 4000], use_anyway_after: ["anywayAfter", 1, 6],
@@ -1236,7 +1239,7 @@ window.DropRateScanner = (() => {
   };
 
   // What the scan row keeps: our own reason codes and rounded numbers only.
-  const captureQualityRecord = (shot, refusals, usedAnyway) => {
+  const captureQualityRecord = (shot, refusals, usedAnyway, frames = null) => {
     const round = (value, places) => typeof value === "number" && Number.isFinite(value)
       ? Math.round(value * 10 ** places) / 10 ** places : undefined;
     const m = shot.quality.metrics || {};
@@ -1251,6 +1254,8 @@ window.DropRateScanner = (() => {
     PHOTO_REASONS.forEach(reason => { if (refusals?.[reason]) counts[reason] = Math.min(1000, refusals[reason]); });
     const record = {checks_version: PHOTO_CHECKS.version, final, refusals: counts,
       straightened: Boolean(shot.straightened), used_anyway: Boolean(usedAnyway)};
+    // pq5: each refused frame's own scores (the last ten), so a refusal can be checked later.
+    if (Array.isArray(frames) && frames.length) record.refused_frames = frames.slice(-10);
     const camera = shot.camera || {};
     const whole = (value, high) => Number.isInteger(value) && value >= 1 && value <= high;
     if (whole(camera.width, 10000) && whole(camera.height, 10000)) {
@@ -1320,7 +1325,7 @@ window.DropRateScanner = (() => {
       this.mode = ["RAW", "GRADED", "SEALED", ...(options.openBooks ? ["COMIC"] : [])].includes(options.mode) ? options.mode : "RAW";
       this.auto = true;
       // On-phone photo checks for the card in front of the camera now.
-      this.photoCheck = {refusals: {}, attempts: 0, pending: null};
+      this.photoCheck = {refusals: {}, attempts: 0, pending: null, frames: []};
       // Auto capture requires an observed EMPTY guide before it can arm.
       // This prevents a static textured desk/background from triggering on
       // startup, even if camera exposure briefly resembles a card.
@@ -2123,7 +2128,7 @@ window.DropRateScanner = (() => {
     }
 
     resetPhotoCheck() {
-      this.photoCheck = {refusals: {}, attempts: 0, pending: null};
+      this.photoCheck = {refusals: {}, attempts: 0, pending: null, frames: []};
       const control = this.dialog?.querySelector(".dr-scan-use-anyway");
       if (control) control.hidden = true;
     }
@@ -2134,18 +2139,25 @@ window.DropRateScanner = (() => {
     photoGate(shot, {auto = false, retryItem = null, upload = false} = {}) {
       const check = this.photoCheck;
       if (shot.quality.ok) {
-        const record = shot.checked ? captureQualityRecord(shot, check.refusals, false) : null;
+        const record = shot.checked ? captureQualityRecord(shot, check.refusals, false, check.frames) : null;
         this.resetPhotoCheck();
         return {send: true, record};
       }
       const reason = shot.quality.reason, hint = photoHint(reason, this.tapFocus) || shot.quality.hint;
       check.refusals[reason] = (check.refusals[reason] || 0) + 1;
       check.attempts += 1;
+      const scored = shot.quality.metrics || {}, keep = (value, places) => typeof value === "number" && Number.isFinite(value)
+        ? Math.round(value * 10 ** places) / 10 ** places : undefined;
+      const frame = {reason, blur: keep(scored.blur, 4), number_detail: keep(scored.number_detail, 3),
+        contrast: keep(scored.contrast, 1), glare: keep(scored.glare, 4)};
+      Object.keys(frame).forEach(key => frame[key] === undefined && delete frame[key]);
+      (check.frames ||= []).push(frame);
+      if (check.frames.length > 10) check.frames.shift();
       // A small picture is the stream's fault, not the seller's.
       if (reason === "TOO_SMALL" && !upload) {
         // A desktop webcam is what it is: say so, and send.
         if ((this.cameraInfo?.device_class || deviceClass()) === "DESKTOP") {
-          const record = captureQualityRecord(shot, check.refusals, true);
+          const record = captureQualityRecord(shot, check.refusals, true, check.frames);
           this.resetPhotoCheck();
           this.status(hint);
           return {send: true, record};
@@ -2163,7 +2175,7 @@ window.DropRateScanner = (() => {
       // Never blocks: past the limit the photo is sent, recorded as such.
       const limit = auto ? PHOTO_CHECKS.autoRefusals : PHOTO_CHECKS.manualRefusals;
       if (check.attempts > limit) {
-        const record = captureQualityRecord(shot, check.refusals, true);
+        const record = captureQualityRecord(shot, check.refusals, true, check.frames);
         this.resetPhotoCheck();
         return {send: true, record};
       }
@@ -2195,7 +2207,7 @@ window.DropRateScanner = (() => {
       if (this.atCapacity()) { this.status("Your scan queue is full · review a few items before continuing"); return; }
       const {shot, retryItem, upload} = pending;
       if (retryItem && (!this.items.includes(retryItem) || !this.editable(retryItem))) { this.resetPhotoCheck(); return; }
-      const record = captureQualityRecord(shot, this.photoCheck.refusals, true);
+      const record = captureQualityRecord(shot, this.photoCheck.refusals, true, this.photoCheck.frames);
       this.resetPhotoCheck();
       let photo;
       try { photo = shot.photo(); } catch (error) { this.status(error.message); return; }
