@@ -111,11 +111,11 @@ def test_scan_speed_settings_read_their_variables(monkeypatch):
             settings.recognition_reasoning_effort, settings.recognition_fast_model) == ("low", 1500, "low", "fast-model")
     # Pool of 5 (today): the pool, not the setting, limits a seller to two.
     assert {k: v for k, v in recognition_speed.client_scan_settings(settings).items() if k != "capture"} == {
-        "max_concurrent_scans": 2, "per_user_max_in_flight": 2, "quick_match": False}
+        "max_concurrent_scans": 2, "per_user_max_in_flight": 2, "quick_match": False, "live_pre_read": False}
     assert recognition._vision_settings_tag(settings) == ":vlow-1500-low-fast-model"
     monkeypatch.setenv("TCG_DB_POOL_MAX", "12")
     assert {k: v for k, v in recognition_speed.client_scan_settings(Settings.from_env()).items() if k != "capture"} == {
-        "max_concurrent_scans": 4, "per_user_max_in_flight": 4, "quick_match": False}
+        "max_concurrent_scans": 4, "per_user_max_in_flight": 4, "quick_match": False, "live_pre_read": False}
 
 
 def test_client_is_never_told_more_than_the_per_user_cap():

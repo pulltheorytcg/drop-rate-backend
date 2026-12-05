@@ -319,6 +319,8 @@ class Settings:
     ocr_shadow_enabled: bool = True     # inert until the reader URL and key are set
     ocr_reader_url: str | None = None
     ocr_reader_secret: str | None = None
+    # Plan 25 step (c): live number pre-read in the scanner, founder accounts only. Off by default.
+    live_pre_read_enabled: bool = False
     # Scanner capture (plan 25 stage one, 4 Dec 2026). Basis points / pixels / percent.
     capture_blur_limit_bps: int = 3200
     capture_number_detail_limit_bps: int = 4000
@@ -674,6 +676,7 @@ class Settings:
             ocr_shadow_enabled=_boolean("TCG_OCR_SHADOW_ENABLED", True),
             ocr_reader_url=_optional("TCG_OCR_READER_URL"),
             ocr_reader_secret=_optional("TCG_OCR_READER_SECRET"),
+            live_pre_read_enabled=_boolean("TCG_LIVE_PRE_READ_ENABLED", False),
             recognition_auto_accept_enabled=_boolean(
                 "TCG_RECOGNITION_AUTO_ACCEPT_ENABLED", False
             ),

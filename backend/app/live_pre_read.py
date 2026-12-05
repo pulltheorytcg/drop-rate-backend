@@ -1,0 +1,123 @@
+"""Live pre-read of the collector number (Plan 25, architecture decision 5 Dec 2026, step c).
+
+While the seller frames a card, the scanner sends the number strip it cuts
+from the camera picture a few times a second. This route has the internal OCR
+reader read it, holds the read to the real set codes, and snaps it to a valid
+number in the same set. The scanner accepts a number only when three frames
+agree, then turns the guide green and shows it.
+
+Founder accounts only (platform admin), behind TCG_LIVE_PRE_READ_ENABLED, which
+is off by default. Nothing is stored and nothing is added to stock: the number
+is only shown. A busy or failing reader answers "no number" and the scanner
+carries on as before.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import logging
+import time
+from collections import defaultdict, deque
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from .access_control import require_platform_admin
+from .auth import AuthenticatedUser, require_user
+from .db import user_connection
+from .free_number_reader import _candidates, _prefixes, restricted_numbers, snap_number
+from .settings import get_settings
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/v1/recognition", tags=["recognition"])
+
+MAX_STRIP_BYTES = 400_000
+PER_USER_PER_SECOND = 4
+READ_TIMEOUT_SECONDS = 3.0
+_recent: dict[str, deque] = defaultdict(deque)
+
+
+class PreReadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    strip: str = Field(min_length=32, max_length=600_000)   # data:image/jpeg;base64,...
+
+
+def enabled(settings: Any = None) -> bool:
+    settings = settings or get_settings()
+    return bool(getattr(settings, "live_pre_read_enabled", False) and getattr(settings, "ocr_reader_url", None)
+                and getattr(settings, "ocr_reader_secret", None))
+
+
+def allow(user_key: str, now: float | None = None) -> bool:
+    """At most PER_USER_PER_SECOND reads a second per user (in this process)."""
+    now = time.monotonic() if now is None else now
+    window = _recent[user_key]
+    while window and now - window[0] >= 1.0:
+        window.popleft()
+    if len(window) >= PER_USER_PER_SECOND:
+        return False
+    window.append(now)
+    return True
+
+
+def strip_bytes(value: str) -> bytes:
+    head, _, body = value.partition(",")
+    if not head.startswith("data:image/jpeg;base64") or not body:
+        raise ValueError("BAD_STRIP")
+    try:
+        data = base64.b64decode(body, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("BAD_STRIP") from exc
+    if not data or len(data) > MAX_STRIP_BYTES:
+        raise ValueError("BAD_STRIP")
+    return data
+
+
+async def _read_strip(data: bytes, settings: Any) -> dict[str, Any]:
+    import httpx  # noqa: PLC0415
+    body = {"image_b64": base64.b64encode(data).decode("ascii"), "cuts": [{"name": "photo"}]}
+    async with httpx.AsyncClient(timeout=READ_TIMEOUT_SECONDS) as client:
+        response = await client.post(str(settings.ocr_reader_url).rstrip("/") + "/v1/read", json=body,
+                                     headers={"X-OCR-Reader-Key": str(settings.ocr_reader_secret)})
+    if response.status_code != 200:
+        raise RuntimeError(f"READER_HTTP_{response.status_code}")
+    return response.json()
+
+
+@router.post("/pre-read")
+async def recognition_pre_read(
+    payload: PreReadRequest,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict:
+    """One strip frame: the snapped valid number, or none. Founder accounts only; nothing is stored."""
+    settings = get_settings()
+    if not enabled(settings):
+        raise HTTPException(status_code=404, detail="Live number reading is not switched on")
+    try:
+        data = strip_bytes(payload.strip)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="The number strip could not be read") from exc
+    if not allow(str(user.user_id)):
+        return {"number": None, "reads": [], "busy": True}
+    began = time.perf_counter()
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        await require_platform_admin(connection)
+        try:
+            reply = await asyncio.wait_for(_read_strip(data, settings), READ_TIMEOUT_SECONDS + 0.5)
+        except Exception as exc:  # noqa: BLE001 - the scanner simply carries on
+            log.warning("LIVE_PRE_READ_FAILED code=%s", type(exc).__name__ if not isinstance(exc, RuntimeError)
+                        else str(exc)[:40])
+            return {"number": None, "reads": [], "busy": False}
+        photo = (reply.get("reads") or {}).get("photo") or {}
+        text = " | ".join(photo.get("lines") or [])
+        prefixes = await _prefixes(connection)
+        reads = restricted_numbers(text, prefixes)
+        candidates = await _candidates(connection, reads) if reads else {}
+    snapped, distance = snap_number(reads, candidates) if candidates else (None, None)
+    return {"number": snapped, "reads": reads[:3], "snap_distance": distance,
+            "ms_ocr": photo.get("ms"), "ms": round((time.perf_counter() - began) * 1000, 1)}
