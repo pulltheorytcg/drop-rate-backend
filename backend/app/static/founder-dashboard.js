@@ -149,7 +149,17 @@
   const slabStatus = node("p", "muted", "Check every slab against its grader's record.");
   slabStatus.setAttribute("role", "status");
   const slabResults = node("div", "founder-slab-grader-results");
-  slabPanel.append(slabControls, slabStatus, slabResults);
+  // An in-page confirm: the browser's own confirm() is suppressed in some embedded browsers.
+  const slabConfirm = node("div", "founder-coverage-actions founder-slab-grader-confirm");
+  slabConfirm.hidden = true;
+  slabConfirm.setAttribute("role", "group");
+  slabConfirm.setAttribute("aria-label", "Confirm applying grader photos");
+  const slabConfirmText = node("p", "");
+  const slabYes = node("button", "ghost-button", "Yes, apply");
+  const slabNo = node("button", "ghost-button", "Cancel");
+  slabYes.type = slabNo.type = "button";
+  slabConfirm.append(slabConfirmText, slabYes, slabNo);
+  slabPanel.append(slabControls, slabConfirm, slabStatus, slabResults);
   tools.append(slabPanel);
   let slabEpoch = 0, slabBusy = false, slabMatches = 0;
   const SLAB_OUTCOMES = {MATCH: "Matches", RECORD_IS_ANOTHER_CARD: "Record is another card", NO_RECORD: "No record found",
@@ -171,13 +181,19 @@
     }
     return table;
   }
+  function askSlabApply() {
+    if (entry.hidden || slabBusy || !slabMatches) return;
+    const noun = slabMatches === 1 ? "slab" : "slabs";
+    slabConfirmText.textContent = `Apply to ${slabMatches} ${noun}? The grader photo becomes the first listing picture. Nothing is published; the next listing sync picks the pictures up.`;
+    slabConfirm.hidden = false; slabApply.disabled = true; slabYes.focus();
+  }
+  function closeSlabConfirm() {
+    slabConfirm.hidden = true; slabApply.disabled = slabBusy || slabMatches === 0;
+  }
   async function runSlabs(apply) {
     if (entry.hidden || slabBusy) return;
-    if (apply) {
-      if (!slabMatches) return;
-      const noun = slabMatches === 1 ? "slab" : "slabs";
-      if (!window.confirm(`Use the grader photo as the first listing picture for ${slabMatches} matching ${noun}? Nothing is published; the next listing sync picks the pictures up.`)) return;
-    }
+    if (apply && !slabMatches) return;
+    slabConfirm.hidden = true;
     const epoch = ++slabEpoch;
     slabBusy = true; slabCheck.disabled = slabApply.disabled = true;
     slabStatus.textContent = apply ? "Saving the grader photos…" : "Checking each slab against its grader's record…";
@@ -197,12 +213,14 @@
     }
   }
   function clearSlabs() {
-    slabEpoch += 1; slabBusy = false; slabMatches = 0; slabResults.replaceChildren();
+    slabEpoch += 1; slabBusy = false; slabMatches = 0; slabResults.replaceChildren(); slabConfirm.hidden = true;
     slabCheck.disabled = false; slabApply.disabled = true;
     slabStatus.textContent = "Check every slab against its grader's record.";
   }
   slabCheck.addEventListener("click", () => runSlabs(false));
-  slabApply.addEventListener("click", () => runSlabs(true));
+  slabApply.addEventListener("click", askSlabApply);
+  slabYes.addEventListener("click", () => runSlabs(true));
+  slabNo.addEventListener("click", () => {closeSlabConfirm(); slabApply.focus();});
   let coverageEpoch = 0, coverageLoaded = false, coveragePending = false;
   const count = value => Number.isInteger(value) ? value.toLocaleString("en-GB") : "Not measured";
   async function loadCoverage() {

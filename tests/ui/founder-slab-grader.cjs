@@ -1,6 +1,7 @@
 // Founders page: "Slab grader photos" card (owner decision 5 Dec 2026). Check is a dry run through the
 // app's own authenticated client; Apply is enabled only after a check found matches, asks for
-// confirmation naming the count, and sends apply=true. Values are shown as text, never as HTML.
+// confirmation inside the card naming the count (the browser's confirm() is suppressed in embedded
+// browsers, so it is never used), and sends apply=true. Values are shown as text, never as HTML.
 const {JSDOM} = require('jsdom');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -13,10 +14,10 @@ function fixture(answer) {
     <section id="owner-view-settings"><button class="workspace-back">Back</button></section>
     <section id="owner-view-founders" class="hidden"><div class="business-heading"><h1>x</h1><p>y</p></div>
       <div id="business-content"></div></section></main>`, {url: 'https://example.test/owner#founders', runScripts: 'outside-only'});
-  const w = dom.window, calls = [], confirms = [];
+  const w = dom.window, calls = [];
   w.DropRateWorkspace = {icon: () => w.document.createElement('span')};
   w.activateOwnerView = () => {};
-  w.confirm = message => { confirms.push(message); return w.confirmAnswer !== false; };
+  w.confirm = () => { throw new Error('window.confirm must not be used'); };
   w.apiRequest = async (url, options = {}) => {
     calls.push({url, method: options.method || 'GET'});
     if (url.startsWith('/api/v1/catalogue-browser/coverage')) throw new Error('not in this test');
@@ -25,8 +26,9 @@ function fixture(answer) {
   w.eval(source);
   w.document.dispatchEvent(new w.CustomEvent('hub:founder-access', {detail: {allowed: true}}));
   const panel = w.document.querySelector('[aria-label="Slab grader photos"]');
-  const [check, apply] = panel.querySelectorAll('button');
-  return {dom, w, calls, confirms, panel, check, apply, status: panel.querySelector('[role="status"]')};
+  const [check, apply, yes, cancel] = panel.querySelectorAll('button');
+  const confirmBox = panel.querySelector('[aria-label="Confirm applying grader photos"]');
+  return {dom, w, calls, panel, check, apply, yes, cancel, confirmBox, status: panel.querySelector('[role="status"]')};
 }
 
 const ITEMS = [
@@ -56,11 +58,18 @@ const ITEMS = [
     assert.match(f.status.textContent, /Checked 3 slab\(s\): 1 match with a grader photo\. Nothing has changed\./);
     assert.equal(f.apply.disabled, false);
 
-    f.w.confirmAnswer = false; f.apply.click(); await tick();
-    assert.match(f.confirms[0], /for 1 matching slab\?/);
+    assert.equal(f.confirmBox.hidden, true);
+    f.apply.click(); await tick();
+    assert.equal(f.confirmBox.hidden, false);
+    assert.match(f.confirmBox.textContent, /^Apply to 1 slab\? .*Nothing is published/);
+    assert.deepEqual([f.yes.textContent, f.cancel.textContent], ['Yes, apply', 'Cancel']);
+    assert.equal(f.apply.disabled, true, 'one confirm at a time');
+    f.cancel.click(); await tick();
+    assert.equal(f.confirmBox.hidden, true); assert.equal(f.apply.disabled, false);
     assert.equal(f.calls.filter(call => call.url.endsWith('?apply=true')).length, 0, 'cancel sends nothing');
 
-    f.w.confirmAnswer = true; f.apply.click(); await tick(); await tick();
+    f.apply.click(); await tick(); f.yes.click(); await tick(); await tick();
+    assert.equal(f.confirmBox.hidden, true);
     const applied = f.calls.filter(call => call.url.endsWith('?apply=true'));
     assert.equal(applied.length, 1); assert.equal(applied[0].method, 'POST');
     assert.match(f.status.textContent, /Applied: 1 slab\(s\) saved\. Nothing was published/);
