@@ -9,9 +9,11 @@
 --
 -- Guarded: the table must exist (20261205170000); only rows matching a library row
 -- are written; an existing label is never overwritten (on conflict do nothing).
--- source = 'ocr_dry_run_20261205'.
+-- source = 'OFFICIAL_PICTURE_OCR' (the table's check allows only OFFICIAL_PICTURE_OCR and
+-- FOUNDER; the first gate run of this file failed on a run-tag source and wrote nothing). The
+-- run is this file: deployment c0d6ac21, 5 Dec 2026. These are the first OFFICIAL_PICTURE_OCR rows.
 --
--- Rollback: delete from tcg.reference_card_event_labels where source = 'ocr_dry_run_20261205';
+-- Rollback: delete from tcg.reference_card_event_labels where source = 'OFFICIAL_PICTURE_OCR';
 
 begin;
 
@@ -23,7 +25,7 @@ begin
 end $$;
 
 insert into tcg.reference_card_event_labels (provider, system_code, language, provider_id, event_role, label, source)
-select r.provider, r.system_code, r.language, r.provider_id, p.event_role, p.label, 'ocr_dry_run_20261205'
+select r.provider, r.system_code, r.language, r.provider_id, p.event_role, p.label, 'OFFICIAL_PICTURE_OCR'
 from (values
   ('EB01-003_p4', 'English', 'CHAMPION', 'Event Champion'),
   ('EB01-043_p3', 'English', 'CHAMPION', 'Event Champion'),
