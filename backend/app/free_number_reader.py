@@ -49,6 +49,8 @@ _LOOSE_FRACTION = re.compile(r"([0-9OIlSBZ|]{1,3})\s*/\s*([0-9OIlSBZ|]{2,3})")
 # A set code and number with only a space between ("OP05 119"); used for reading only, never to
 # call a silence NOT_VALID_NUMBER, and only where the set code is a real one.
 _SPACED_PREFIXED = re.compile(r"(?<![A-Z0-9])([A-Z][A-Z0-9|!]{0,5})\s+([0-9OIlSBZ|]{2,4})(?![0-9])")
+# A set code run straight into its number ("P040", "OP05119"): one word, split at a real set code.
+_JOINED_WORD = re.compile(r"(?<![A-Z0-9])([A-Z][A-Z0-9|!]{2,9})(?![A-Z0-9])")
 
 # Recall step 1 (6 Dec 2026): valid numbers are the union of the card library and our catalogue, in
 # every language (190 catalogue numbers, e.g. Korean-print 064/083 and 032/063, are not in the library).
@@ -127,6 +129,15 @@ def restricted_numbers(text: str, prefixes: Mapping[str, Sequence[int]], *, frac
             for length in prefixes[prefix]:
                 if len(suffix) == length and f"{prefix}-{suffix}" not in found:
                     found.append(f"{prefix}-{suffix}")
+    for match in _JOINED_WORD.finditer(cleaned):
+        word = match.group(1)
+        for prefix, lengths in prefixes.items():
+            rest = word[len(prefix):]
+            # The number part must be mostly real digits, so ordinary words are never read as numbers.
+            if (len(rest) in lengths and _prefix_fits(word[:len(prefix)], prefix)
+                    and rest.translate(_TO_DIGIT).isdigit() and sum(c.isdigit() for c in rest) * 2 > len(rest)
+                    and f"{prefix}-{rest.translate(_TO_DIGIT)}" not in found):
+                found.append(f"{prefix}-{rest.translate(_TO_DIGIT)}")
     if fractions:
         for match in _LOOSE_FRACTION.finditer(cleaned):
             left, right = match.group(1).translate(_TO_DIGIT), match.group(2).translate(_TO_DIGIT)

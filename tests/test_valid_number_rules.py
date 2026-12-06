@@ -63,3 +63,35 @@ def test_valid_numbers_come_from_the_card_library_and_the_catalogue():
     record = fr.shadow_record(strip_text="064/083", name_text="Goomy", prefixes=PREFIXES, candidates=out,
                               paid_number=None, ms_ocr=1.0, ms_total=2.0)
     assert record["would_accept"] and record["snapped_number"] == "064/083"
+
+
+def test_a_set_code_run_into_its_number_is_read_but_words_are_not():
+    assert fr.restricted_numbers("P040 | Kaido", PREFIXES) == ["P-040"]
+    assert fr.restricted_numbers("OP05119", PREFIXES) == ["OP05-119"]
+    assert fr.restricted_numbers("PIZZA PLAYS POSO", PREFIXES) == []          # letters that look like digits
+    assert fr.restricted_numbers("FP045", PREFIXES) == ["FP-045"]
+
+
+# Overnight 6-7 Dec, step 1: the four correct reads lost at 19:55, each with the forms the library keeps.
+LOST_AT_1955 = [
+    ("Latias", "019/064", {"019/64": {"ラティアスex", "サマヨール"}, "19/64": {"Flareon", "Kingdra"}}, "ラティアスex"),
+    ("Forretress", "005/071", {"005/71": {"フォレトス"}}, "フォレトス"),
+    ("Goomy", "064/083", {"064/083": {"Goomy"}, "64/83": {"Maintenance"}}, "Goomy"),
+    ("Tauros", "067/083", {"067/83": {"ケンタロス"}, "67/83": {"Poké Ball"}}, "ケンタロス"),
+]
+
+
+def test_the_four_correct_reads_lost_at_1955_now_give_a_valid_number():
+    for card, read, library, printed_name in LOST_AT_1955:
+        assert fr.restricted_numbers(read, PREFIXES) == [read], card
+        snapped, distance = fr.snap_number([read], library)
+        assert snapped is not None and distance == 0 and fr.bare(snapped) == fr.bare(read), card
+        record = fr.shadow_record(strip_text=read, name_text=printed_name, prefixes=PREFIXES, candidates=library,
+                                  paid_number=None, ms_ocr=1.0, ms_total=2.0)
+        assert record["silence_cause"] != "NOT_VALID_NUMBER", card
+        assert record["would_accept"], card
+
+
+def test_a_near_miss_with_two_valid_numbers_equally_close_is_not_snapped():
+    assert fr.snap_number(["019/065"], {"019/64", "019/66"}) == (None, 1)
+
