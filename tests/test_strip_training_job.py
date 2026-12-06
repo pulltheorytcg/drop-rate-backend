@@ -1,0 +1,81 @@
+"""One-off strip training job (Plan 25 step d; owner yes 6 Dec 2026): its safety rules, without running it."""
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("strip_training_job", ROOT / "tools/strip_training_job/strip_training_job.py")
+job = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = job
+spec.loader.exec_module(job)
+DOCKERFILE = (ROOT / "Dockerfile.strip-training").read_text(encoding="utf-8")
+SOURCE = (ROOT / "tools/strip_training_job/strip_training_job.py").read_text(encoding="utf-8")
+
+
+def test_it_does_nothing_unless_switched_on(monkeypatch, tmp_path):
+    monkeypatch.delenv("TCG_STRIP_JOB_ENABLED", raising=False)
+    monkeypatch.setenv("TCG_STRIP_DATA_DIR", str(tmp_path))
+    assert job.main([]) == 0 and not any(tmp_path.iterdir())
+
+
+def test_a_finished_run_is_not_repeated(monkeypatch, tmp_path):
+    monkeypatch.setenv("TCG_STRIP_JOB_ENABLED", "yes")
+    monkeypatch.setenv("TCG_STRIP_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("TCG_STRIP_JOB_MODE", "pilot")
+    (tmp_path / "done-pilot.json").write_text("{}")
+    monkeypatch.setattr(job, "read_manifest_rows", lambda: pytest.fail("must not start again"))
+    assert job.main([]) == 0
+
+
+def test_the_time_limits_cannot_be_raised_past_the_owners_cap():
+    full = job.plan_for({"TCG_STRIP_JOB_MODE": "full", "TCG_STRIP_JOB_MAX_TRAIN_HOURS": "99",
+                         "TCG_STRIP_JOB_MAX_TOTAL_HOURS": "99", "TCG_STRIP_JOB_EPOCHS": "500"})
+    assert full["train_s"] == 12 * 3600 and full["total_s"] == 14 * 3600 and full["epochs"] == job.MAX_EPOCHS
+    pilot = job.plan_for({})
+    assert pilot["mode"] == "pilot" and pilot["epochs"] == 1 and pilot["train_s"] == 2 * 3600
+    assert pilot["total_s"] == 4 * 3600
+    with pytest.raises(SystemExit):
+        job.plan_for({"TCG_STRIP_JOB_MODE": "forever"})
+    # The watchdog kills the whole job at the total limit; each step has its own limit too.
+    assert "start_watchdog(plan[\"total_s\"])" in SOURCE and "os.killpg(os.getpgrp(), signal.SIGKILL)" in SOURCE
+    assert "train_budget = min(plan[\"train_s\"], left() - FINISH_RESERVE_S)" in SOURCE
+
+
+def test_the_library_is_read_read_only():
+    assert job.is_read_only(job.MANIFEST_SQL)
+    assert not job.is_read_only("select 1; delete from tcg.reference_cards")
+    assert "readonly_snapshot=True" in SOURCE
+    assert "tcg.reference_cards" in job.MANIFEST_SQL and "recognition" not in job.MANIFEST_SQL
+
+
+def test_only_the_model_and_the_report_are_uploaded():
+    upload = SOURCE[SOURCE.index("def upload("):SOURCE.index("def main(")]
+    assert 'put_verified_file(model, category="exports"' in upload and "put_job_state(" in upload
+    assert upload.count("storage.put_") == 2                      # nothing else: no pictures, no crops
+    assert "pictures" not in upload and "crops" not in upload
+
+
+def test_shards_share_the_pictures_and_merge_their_labels(tmp_path):
+    rows = [{"system_code": "ONE_PIECE_CARD_GAME", "language": "English", "provider_id": f"OP01-{n:03d}",
+             "card_number": f"OP01-{n:03d}", "image_url": f"https://en.onepiece-cardgame.com/{n}.png"} for n in range(1, 31)]
+    manifest, shards, counts = job.write_manifests(rows, tmp_path, 3)
+    assert counts == {"ONE_PIECE_CARD_GAME": 30} and len(shards) == 3
+    assert sum(len(s.read_text().splitlines()) - 1 for s in shards) == 30
+    assert all((s.parent / "pictures").resolve() == (tmp_path / "pictures").resolve() for s in shards)
+    (shards[1].parent / "rec_gt_train.txt").write_text("train/ONE_PIECE_CARD_GAME/x_00.jpg\tOP01-002\n")
+    assert job.merge_labels(tmp_path, shards) == {"train": 1, "val": 0}
+    assert (tmp_path / "rec_gt_train.txt").read_text() == "shards/1/train/ONE_PIECE_CARD_GAME/x_00.jpg\tOP01-002\n"
+
+
+def test_training_is_a_cpu_fine_tune_from_the_published_weights():
+    overrides = job.training_overrides(Path("/data"), Path("/data/runs/pilot"), 1, 2000)
+    assert "Global.use_gpu=False" in overrides and "Global.epoch_num=1" in overrides
+    assert any(o.startswith("Global.pretrained_model=") for o in overrides)
+    assert job.best_accuracy("... best metric, acc: 0.81, x\n... best metric, acc: 0.9375, y") == 0.9375
+    assert "PADDLEOCR_COMMIT=2172c14bf65ceacf37a839ebbe61117a6339a865" in DOCKERFILE
+    assert "5f1044f65356ce2a431e27bb127936c16667c697263333cb8630f3f980dabc8c" in DOCKERFILE
+    assert "restart policy NEVER" in DOCKERFILE

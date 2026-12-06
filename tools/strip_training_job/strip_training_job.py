@@ -1,0 +1,331 @@
+"""One-off Railway job: build the number-strip training set and fine-tune the free number reader.
+
+Plan 25 step (d), owner yes 6 Dec 2026 (pilot about $0.80; full run capped at 12 h of training and
+$12 in all). It runs once and exits; Railway restart policy NEVER.
+
+1. Reads the card-library manifest READ-ONLY (number and public picture link; no seller data).
+2. Fetches the pictures and builds the strip set on the job volume (tools/strip_training_set), in
+   parallel shards; resumable, so a re-run continues where it stopped.
+3. Fine-tunes PaddleOCR's PP-OCRv4 English recogniser on CPU, from the published weights.
+4. Exports the model to ONNX (what RapidOCR, the reader we run, loads).
+5. Uploads ONLY the model and report.json to the app's private object store, then exits.
+
+Limits (Plan 25): internal use only; the pictures and crops stay on the job volume and are never
+uploaded or republished; labels come from the card library only, never CardSight, never a seller's
+answer, never the paid reader. The time limits are enforced here, not only by whoever starts it.
+Nothing runs unless TCG_STRIP_JOB_ENABLED=yes, and a finished run is not repeated.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Sequence
+from uuid import UUID, uuid4
+
+log = logging.getLogger("strip_training_job")
+
+ROOT = Path(__file__).resolve().parents[2]
+BUILDER = ROOT / "tools" / "strip_training_set" / "build_strip_set.py"
+TRAIN_PYTHON = os.environ.get("TCG_STRIP_TRAIN_PYTHON", "/opt/train/bin/python")
+PADDLEOCR = Path(os.environ.get("TCG_STRIP_PADDLEOCR_DIR", "/opt/PaddleOCR"))
+PRETRAINED = Path(os.environ.get("TCG_STRIP_PRETRAINED", "/opt/models/en_PP-OCRv4_rec_train/best_accuracy"))
+
+GAMES = ("ONE_PIECE_CARD_GAME", "DRAGON_BALL_SUPER_FUSION_WORLD", "POKEMON_TCG")
+PER_GAME_LIMIT = 5000
+AUGMENT = 12
+MODES = {"pilot": {"epochs": 1, "train_hours": 2.0, "total_hours": 4.0},
+         "full": {"epochs": 10, "train_hours": 12.0, "total_hours": 14.0}}
+HARD_MAX_TRAIN_HOURS = 12.0          # owner cap: never more training than this, whatever a variable says
+HARD_MAX_TOTAL_HOURS = 14.0
+FINISH_RESERVE_S = 30 * 60           # kept back from training for export, report and upload
+MAX_EPOCHS = 20
+MAX_BUILD_WORKERS = 8
+
+MANIFEST_SQL = """
+select c.system_code, c.language, c.provider_id, c.card_number, c.image_url
+from tcg.reference_cards c
+where c.system_code = any($1::text[])
+  and c.image_url like 'https://%'
+  and c.image_url not like '%/preview_%'
+  and c.card_number ~ '^([A-Za-z]{1,5}[0-9]{0,3}[A-Za-z]?-[0-9]{2,4}[A-Za-z]?|[0-9]{1,3}/[0-9]{2,3})$'
+order by c.system_code, c.provider_id, c.language
+"""
+
+
+def is_read_only(sql: str) -> bool:
+    """Only a plain SELECT, with no statement that writes."""
+    text = " ".join(sql.split()).lower()
+    return text.startswith("select ") and not re.search(
+        r"\b(insert|update|delete|merge|truncate|alter|create|drop|grant|revoke|copy|call|do)\b", text)
+
+
+def _hours(environ: dict[str, str], name: str, default: float, cap: float) -> float:
+    try:
+        value = float(environ.get(name, "") or default)
+    except ValueError:
+        value = default
+    return max(0.05, min(value, cap))
+
+
+def plan_for(environ: dict[str, str] | None = None) -> dict[str, Any]:
+    """The run's mode, epochs and time limits, clamped to the owner's caps."""
+    environ = environ if environ is not None else dict(os.environ)
+    mode = environ.get("TCG_STRIP_JOB_MODE", "pilot").strip().lower()
+    if mode not in MODES:
+        raise SystemExit(f"TCG_STRIP_JOB_MODE must be one of {sorted(MODES)}")
+    base = MODES[mode]
+    train = _hours(environ, "TCG_STRIP_JOB_MAX_TRAIN_HOURS", base["train_hours"], HARD_MAX_TRAIN_HOURS)
+    total = _hours(environ, "TCG_STRIP_JOB_MAX_TOTAL_HOURS", base["total_hours"], HARD_MAX_TOTAL_HOURS)
+    try:
+        epochs = int(environ.get("TCG_STRIP_JOB_EPOCHS", "") or base["epochs"])
+    except ValueError:
+        epochs = base["epochs"]
+    try:
+        workers = int(environ.get("TCG_STRIP_BUILD_WORKERS", "") or 6)
+    except ValueError:
+        workers = 6
+    return {"mode": mode, "epochs": max(1, min(epochs, MAX_EPOCHS)), "train_s": train * 3600,
+            "total_s": min(total, HARD_MAX_TOTAL_HOURS) * 3600, "workers": max(1, min(workers, MAX_BUILD_WORKERS)),
+            "data_dir": Path(environ.get("TCG_STRIP_DATA_DIR", "/data")),
+            "force": environ.get("TCG_STRIP_JOB_FORCE", "").strip().lower() == "yes"}
+
+
+def start_watchdog(total_s: float) -> threading.Timer:
+    """Kill the whole job (and every child) at the total deadline, whatever it is doing."""
+    def stop() -> None:
+        log.error("STRIP_JOB_DEADLINE total_s=%s: stopping", int(total_s))
+        try:
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+        finally:
+            os._exit(3)
+    timer = threading.Timer(total_s, stop)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+# ------------------------------------------------------------------ manifest (read-only)
+async def read_manifest_rows() -> list[dict[str, Any]]:
+    """The card library's numbered pictures, through the app's read-only snapshot connection."""
+    sys.path.insert(0, str(ROOT / "backend"))
+    from app.db import create_pool, user_connection  # noqa: PLC0415
+    from app.settings import get_settings  # noqa: PLC0415
+
+    assert is_read_only(MANIFEST_SQL)
+    actor_text = os.environ.get("TCG_STRIP_ACTOR_USER_ID", "").strip()
+    if not actor_text:
+        raise SystemExit("Set TCG_STRIP_ACTOR_USER_ID to the founder's user id (as for the picture benchmark).")
+    pool = await create_pool(get_settings(), min_size=1, max_size=1, context="strip_training_job",
+                             application_name="strip-training-job")
+    try:
+        async with user_connection(pool, UUID(actor_text), f"strip-training-job:{uuid4()}",
+                                   readonly_snapshot=True) as connection:
+            return [dict(row) for row in await connection.fetch(MANIFEST_SQL, list(GAMES))]
+    finally:
+        await pool.close()
+
+
+def write_manifests(rows: Sequence[dict[str, Any]], data: Path, workers: int) -> tuple[Path, list[Path], dict]:
+    """The sampled manifest (same rule as the builder: up to PER_GAME_LIMIT a game, fixed seed) and
+    one shard per build worker."""
+    sys.path.insert(0, str(BUILDER.parent))
+    import build_strip_set as builder  # noqa: PLC0415 - standard library only at import
+
+    header = "system_code\tlanguage\tprovider_id\tcard_number\timage_url"
+    lines = [header] + ["\t".join(str(row[k] or "") for k in ("system_code", "language", "provider_id",
+                                                             "card_number", "image_url")) for row in rows]
+    cards = builder.read_manifest(lines)
+    rng, grouped = random.Random(builder.SEED), defaultdict(list)
+    for card in cards:
+        grouped[card.system].append(card)
+    chosen = [c for system in sorted(grouped) for c in rng.sample(grouped[system], min(PER_GAME_LIMIT, len(grouped[system])))]
+    by_key = {f"{c.system}\t{c.language}\t{c.provider_id}": c for c in chosen}
+    keep = [line for line in lines[1:] if "\t".join(line.split("\t")[:3]) in by_key]
+    data.mkdir(parents=True, exist_ok=True)
+    manifest = data / "manifest.tsv"
+    manifest.write_text("\n".join([header, *keep]) + "\n", encoding="utf-8")
+    shards = []
+    for k in range(workers):
+        path = data / "shards" / f"{k}" / "manifest.tsv"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = [line for i, line in enumerate(keep) if i % workers == k]
+        path.write_text("\n".join([header, *part]) + "\n", encoding="utf-8")
+        link = path.parent / "pictures"
+        if not link.exists():
+            link.symlink_to(data / "pictures", target_is_directory=True)
+        shards.append(path)
+    counts = {system: len([c for c in chosen if c.system == system]) for system in sorted(grouped)}
+    return manifest, shards, counts
+
+
+def merge_labels(data: Path, shards: Sequence[Path]) -> dict[str, int]:
+    """One train and one val label file, with each shard's image paths made relative to the data folder."""
+    totals = {}
+    for split in ("train", "val"):
+        merged = []
+        for shard in shards:
+            source = shard.parent / f"rec_gt_{split}.txt"
+            if source.exists():
+                prefix = shard.parent.relative_to(data).as_posix()
+                merged += [f"{prefix}/{line}" for line in source.read_text(encoding="utf-8").splitlines() if line.strip()]
+        (data / f"rec_gt_{split}.txt").write_text("\n".join(merged) + ("\n" if merged else ""), encoding="utf-8")
+        totals[split] = len(merged)
+    return totals
+
+
+# ------------------------------------------------------------------ training
+def training_overrides(data: Path, run_dir: Path, epochs: int, steps_per_epoch: int) -> list[str]:
+    """PaddleOCR -o overrides on configs/rec/PP-OCRv4/en_PP-OCRv4_rec.yml for a CPU fine-tune."""
+    return [
+        "Global.use_gpu=False", "Global.distributed=False", f"Global.epoch_num={epochs}",
+        f"Global.save_model_dir={run_dir}", f"Global.pretrained_model={PRETRAINED}",
+        "Global.save_epoch_step=1", "Global.print_batch_step=50", "Global.use_visualdl=False",
+        f"Global.eval_batch_step=[0,{max(steps_per_epoch, 1)}]",
+        "Optimizer.lr.learning_rate=0.0002", "Optimizer.lr.warmup_epoch=0",
+        f"Train.dataset.data_dir={data}", f"Train.dataset.label_file_list=['{data / 'rec_gt_train.txt'}']",
+        "Train.loader.num_workers=4", "Train.sampler.first_bs=64",
+        f"Eval.dataset.data_dir={data}", f"Eval.dataset.label_file_list=['{data / 'rec_gt_val.txt'}']",
+        "Eval.loader.num_workers=2",
+    ]
+
+
+def run_limited(command: Sequence[str], seconds: float, log_file: Path, cwd: Path | None = None) -> str:
+    """Run one step in its own process group; stop it at the time limit. Returns DONE, FAILED or TIMED_OUT."""
+    with log_file.open("a", encoding="utf-8") as out:
+        process = subprocess.Popen(list(command), cwd=cwd, stdout=out, stderr=subprocess.STDOUT,
+                                   start_new_session=True, env={**os.environ, "OMP_NUM_THREADS": "1"}
+                                   if "build_strip_set" in " ".join(command) else None)
+        try:
+            return "DONE" if process.wait(timeout=max(1.0, seconds)) == 0 else "FAILED"
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+            return "TIMED_OUT"
+
+
+def best_accuracy(train_log: str) -> float | None:
+    """The best validation accuracy PaddleOCR logged ("best metric, acc: 0.93...")."""
+    found = re.findall(r"best metric,\s*acc:\s*([0-9.]+)", train_log)
+    return float(found[-1]) if found else None
+
+
+def upload(model: Path | None, report: dict[str, Any], mode: str) -> dict[str, Any]:
+    """Only the model file and the report go to the private object store; nothing else ever does."""
+    sys.path.insert(0, str(ROOT / "backend"))
+    from app.object_storage import configured_object_storage  # noqa: PLC0415
+
+    storage = configured_object_storage()
+    if storage is None:
+        raise SystemExit("The private object store is not configured (TCG_OBJECT_STORE_* variables).")
+    if model is not None:
+        report["model"] = storage.put_verified_file(model, category="exports", content_type="application/octet-stream")
+    storage.put_job_state(f"strip-reader-{mode}", json.dumps(report, indent=2, default=str).encode("utf-8"))
+    return report
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(message)s")
+    if os.environ.get("TCG_STRIP_JOB_ENABLED", "").strip().lower() != "yes":
+        log.warning("STRIP_JOB_OFF: set TCG_STRIP_JOB_ENABLED=yes to run; exiting without doing anything")
+        return 0
+    plan = plan_for()
+    data, mode = plan["data_dir"], plan["mode"]
+    marker = data / f"done-{mode}.json"
+    if marker.exists() and not plan["force"]:
+        log.warning("STRIP_JOB_ALREADY_DONE mode=%s (%s); set TCG_STRIP_JOB_FORCE=yes to run it again", mode, marker)
+        return 0
+    began = time.monotonic()
+    start_watchdog(plan["total_s"])
+    left = lambda: plan["total_s"] - (time.monotonic() - began)  # noqa: E731
+    report: dict[str, Any] = {"mode": mode, "started_at": datetime.now(timezone.utc).isoformat(), "plan": {
+        k: (str(v) if isinstance(v, Path) else v) for k, v in plan.items()},
+        "limits": "Internal training only. Pictures never uploaded or republished. Labels from the card library only."}
+    logs = data / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+
+    rows = asyncio.run(read_manifest_rows())
+    manifest, shards, chosen = write_manifests(rows, data, plan["workers"])
+    report["manifest"] = {"library_rows": len(rows), "chosen": chosen}
+
+    # Fetch once (polite, per host), then cut the strips in parallel shards.
+    step = time.monotonic()
+    fetch = run_limited([TRAIN_PYTHON, str(BUILDER), "--manifest", str(manifest), "--out", str(data),
+                         "--augment", str(AUGMENT), "--fetch-only"], left() - FINISH_RESERVE_S, logs / "fetch.log")
+    report["fetch"] = {"status": fetch, "seconds": round(time.monotonic() - step)}
+    step = time.monotonic()
+    processes = [subprocess.Popen([TRAIN_PYTHON, str(BUILDER), "--manifest", str(shard), "--out", str(shard.parent),
+                                   "--augment", str(AUGMENT), "--skip-fetch"],
+                                  stdout=(logs / f"build-{k}.log").open("a"), stderr=subprocess.STDOUT,
+                                  env={**os.environ, "OMP_NUM_THREADS": "1"}) for k, shard in enumerate(shards)]
+    for process in processes:
+        try:
+            process.wait(timeout=max(1.0, left() - FINISH_RESERVE_S))
+        except subprocess.TimeoutExpired:
+            process.kill()
+    labels = merge_labels(data, shards)
+    report["build"] = {"seconds": round(time.monotonic() - step), **labels}
+    if not labels.get("train"):
+        report["status"] = "NO_TRAINING_DATA"
+        upload(None, report, mode)
+        return 2
+
+    # Fine-tune, stopped at the training limit (and always leaving time to export and upload).
+    run_dir = data / "runs" / mode
+    batch = 64
+    steps = max(1, labels["train"] // batch)
+    train_budget = min(plan["train_s"], left() - FINISH_RESERVE_S)
+    step = time.monotonic()
+    status = run_limited([TRAIN_PYTHON, "tools/train.py", "-c", "configs/rec/PP-OCRv4/en_PP-OCRv4_rec.yml", "-o",
+                          *training_overrides(data, run_dir, plan["epochs"], steps)],
+                         train_budget, logs / f"train-{mode}.log", cwd=PADDLEOCR)
+    train_seconds = time.monotonic() - step
+    train_log = (logs / f"train-{mode}.log").read_text(encoding="utf-8", errors="replace")
+    report["train"] = {"status": status, "seconds": round(train_seconds), "epochs": plan["epochs"],
+                       "train_images": labels["train"], "best_val_accuracy": best_accuracy(train_log),
+                       "images_per_second": round(labels["train"] * plan["epochs"] / train_seconds, 1)
+                       if status == "DONE" and train_seconds > 0 else None}
+
+    # Export the best weights (the latest if training was stopped) to ONNX for RapidOCR.
+    weights = run_dir / "best_accuracy" if (run_dir / "best_accuracy.pdparams").exists() else run_dir / "latest"
+    model = None
+    if weights.with_suffix(".pdparams").exists():
+        inference = data / "export" / mode
+        shutil.rmtree(inference, ignore_errors=True)
+        exported = run_limited([TRAIN_PYTHON, "tools/export_model.py", "-c", "configs/rec/PP-OCRv4/en_PP-OCRv4_rec.yml",
+                                "-o", f"Global.pretrained_model={weights}", f"Global.save_inference_dir={inference}",
+                                "Global.use_gpu=False", "Global.distributed=False"],
+                               min(1200, left() - 300), logs / "export.log", cwd=PADDLEOCR)
+        onnx = data / f"strip-reader-{mode}.onnx"
+        converted = run_limited([TRAIN_PYTHON, "-m", "paddle2onnx.command", "--model_dir", str(inference),
+                                 "--model_filename", "inference.pdmodel", "--params_filename", "inference.pdiparams",
+                                 "--save_file", str(onnx), "--opset_version", "11"],
+                                min(900, left() - 240), logs / "export.log") if exported == "DONE" else "SKIPPED"
+        report["export"] = {"paddle": exported, "onnx": converted}
+        model = onnx if converted == "DONE" and onnx.exists() else None
+    report["status"] = "DONE" if status == "DONE" and model else ("TIMED_OUT" if status == "TIMED_OUT" else "INCOMPLETE")
+    report["finished_at"] = datetime.now(timezone.utc).isoformat()
+    report["seconds"] = round(time.monotonic() - began)
+    upload(model, report, mode)
+    marker.write_text(json.dumps({"status": report["status"], "finished_at": report["finished_at"]}), encoding="utf-8")
+    log.warning("STRIP_JOB_FINISHED mode=%s status=%s seconds=%s", mode, report["status"], report["seconds"])
+    return 0 if report["status"] == "DONE" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
