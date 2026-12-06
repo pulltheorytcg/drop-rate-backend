@@ -147,3 +147,15 @@ def test_a_card_matching_both_name_and_number_keeps_the_slip_rejected():
     result = scenario.run(masters(), [cell(0, card_number="BT18-061"), cell(1)], {})
     rejected = [c for c in result["candidates"] if c["candidate_snapshot"]["card_number"] == "BT18-051"]
     assert rejected and rejected[0]["hard_rejected"] is True
+
+
+def test_a_bracketed_suffix_on_the_stored_name_is_not_a_conflict():
+    """Phone test 6 Dec 2026: P-040 is stored as "Kaido (Event Pack Vol. 9)"; the read "Kaido"
+    made a false conflict that put P-010 Kaido (one digit away) ahead of P-040."""
+    read = observation(game="One Piece", name_guess="Kaido", card_number="P-040", card_number_confidence=0.95)
+    items = [{"provider_id": "P-040", "base_card_id": "P-040", "name": "Kaido (Event Pack Vol. 9)"},
+             {"provider_id": "P-010", "base_card_id": "P-010", "name": "Kaido"}]
+    assert engine.number_name_conflict(read, items) == []
+    # A genuinely different name on the read number still raises the conflict.
+    items[0]["name"] = "Monkey.D.Luffy (Event Pack Vol. 9)"
+    assert [item["provider_id"] for item in engine.number_name_conflict(read, items)] == ["P-010"]

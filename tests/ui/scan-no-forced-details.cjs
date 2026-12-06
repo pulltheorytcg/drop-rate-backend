@@ -36,6 +36,10 @@ function fixture(scanResult) {
       if (url.endsWith('/feedback')) return {};
       if (url.endsWith('/owner/recognition-intake')) return {inventory: {id: 'inv-1', inventory_code: 'INV-1', version: 1}};
       if (url.endsWith('/references/select')) return {catalogue_id: 'linked-printing', selected: {card_number: 'OP07-029'}};
+      if (url.endsWith('/materialize')) {
+        const id = decodeURIComponent(url.split('/candidates/')[1].split('/')[0]);
+        return {candidates: scanResult.candidates.map(row => row.id === id ? {...row, catalogue_id: 'made-' + id} : row)};
+      }
       return {};
     },
     afterSave: async () => {}, viewInventory: () => {}});
@@ -96,9 +100,48 @@ const scan = (candidates, run = {}) => ({run: {id: 'run-1', decision: 'NEEDS_REV
     assert.equal(f.scanner.dialog.querySelector('[data-quick-add]'), null, 'no blind Add when two printings tie');
     const choices = [...f.scanner.dialog.querySelectorAll('[data-quick-choice]')];
     assert.equal(choices.length, 2);
-    assert.match(f.scanner.dialog.textContent, /Which printing is it\?/);
+    assert.match(f.scanner.dialog.textContent, /Which version is it\?/);
+    assert.equal(f.scanner.dialog.querySelectorAll('[data-quick-choice] .dr-scan-version-thumb').length, 2, 'each version shows its artwork');
     choices[1].click(); await settle();
     assert.equal(f.saves()[0].selected_catalogue_id, 'card-2-parallel', 'the printing the seller tapped, never the other');
+    f.finish(); checks++;
+  }
+  // Phone test 6 Dec: card-library versions of the read number (no tie flag, no card_number of their
+  // own, scores all but equal) are offered side by side by artwork; a tap links the one tapped.
+  {
+    const version = (n, providerId, treatment, score) => ({id: `lib-${n}`, catalogue_id: null, rank: n, score,
+      source_kind: 'PROVIDER', provider: 'Punk Records', provider_id: providerId, image_url: `https://example.test/${providerId}.png`,
+      candidate_snapshot: {name: 'Shanks', game: 'One Piece', base_card_id: 'OP06-007', art_treatment: treatment,
+        language: 'English', product_type: 'CARD'}});
+    const base = card(4, {score: 1.0, candidate_snapshot: {name: 'Shanks', game: 'One Piece', set_name: 'Wings of the Captain',
+      card_number: 'OP06-007', language: 'English', variant: 'Foil', product_type: 'CARD'}});
+    const far = card(5, {score: 0.80, catalogue_id: 'card-far', candidate_snapshot: {name: 'Shanks', game: 'One Piece',
+      card_number: 'OP06-007', language: 'English', variant: 'Promo', product_type: 'CARD'}});
+    const other = card(6, {score: 0.99, catalogue_id: 'card-other', candidate_snapshot: {name: 'Shanks', game: 'One Piece',
+      card_number: 'OP01-120', language: 'English', variant: 'Foil', product_type: 'CARD'}});
+    const result = scan([version(1, 'OP06-007_p1', 'Parallel', 0.979), version(2, 'OP06-007_r1', 'Reprint', 0.980), base, far, other],
+      {top_catalogue_id: 'card-4'});
+    const f = fixture(result);
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');
+    f.scanner.showReview();
+    assert.equal(f.scanner.dialog.querySelector('[data-quick-add]'), null, 'no blind Add between versions');
+    const choices = [...f.scanner.dialog.querySelectorAll('[data-quick-choice]')];
+    assert.deepEqual(choices.map(choice => choice.querySelector('.dr-scan-version-label').textContent), ['Parallel', 'Reprint', 'Foil'],
+      'same number, within the score band; the far version and the other number are left out');
+    assert.equal(choices.filter(choice => choice.querySelector('.dr-scan-version-thumb')).length, 3);
+    assert.equal(f.saves().length, 0, 'nothing is added until the seller taps');
+    choices[1].click(); await settle();
+    assert.ok(f.calls.some(call => call.url.endsWith('/candidates/lib-2/materialize')), 'the tapped library version is linked');
+    assert.equal(f.saves()[0].selected_catalogue_id, 'made-lib-2', 'the version the seller tapped, never another');
+    f.finish(); checks++;
+  }
+  // A pre-selected exact match with no tie flag keeps its one-tap Add.
+  {
+    const f = fixture(scan([card(1), card(2, {catalogue_id: 'card-2-other', score: 0.949})],
+      {decision: 'EXACT_CANDIDATE', top_catalogue_id: 'card-1'}));
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');
+    f.scanner.showReview();
+    assert.equal(f.scanner.dialog.querySelectorAll('[data-quick-choice]').length, 0);
     f.finish(); checks++;
   }
   // A card-library printing is linked first, then added, still one tap.

@@ -1832,6 +1832,17 @@ def _names(observation: RecognitionObservation) -> set[str]:
     return {name.strip().casefold() for name in (observation.name_guess, observation.name_english_guess) if name.strip()}
 
 
+def _item_names(item: Mapping[str, Any]) -> set[str]:
+    """The item's name, and the same name without a bracketed suffix.
+
+    Phone test 6 Dec 2026: the catalogue's "Kaido (Event Pack Vol. 9)" did not count as
+    "Kaido", so a false number/name conflict put P-010 Kaido ahead of the read P-040.
+    """
+    raw = " ".join(str(item.get("name") or "").split())
+    bare = " ".join(re.sub(r"\([^()]*\)", " ", raw).split())
+    return {name.casefold() for name in (raw, bare) if name}
+
+
 def _item_number(item: Mapping[str, Any]) -> str:
     return _printed_number(item.get("base_card_id") or item.get("card_number"))
 
@@ -1849,7 +1860,7 @@ def number_name_conflict(
     if (not names or not read or observation.name_confidence < NUMBER_NAME_MIN_NAME_CONFIDENCE
             or not _number_set(read)):
         return []
-    named = lambda item: str(item.get("name") or "").strip().casefold() in names
+    named = lambda item: bool(_item_names(item) & names)
     exact = [item for item in items if _item_number(item) == read]
     if not exact or any(named(item) for item in exact):
         return []
