@@ -50,6 +50,23 @@ def is_one_piece(game: dict[str, Any]) -> bool:
     return "one piece" in text
 
 
+# CardTrader's One Piece blueprints carry no language: on CardTrader the language is chosen per
+# copy for sale, so one blueprint (one DON!! design) stands for every language it was printed in.
+# Such rows are saved as language 'Unknown', which the scanner already offers for any scan language
+# (reference_library.reference_candidates: language in (scan language, 'Unknown')) and which a
+# seller's stock never takes over (one-tap selling asks for the card's language). A set CardTrader
+# names as one language's own release (for example "Chinese Exclusives") gets that language, so its
+# DON!! cards are only offered to scans read in that language.
+SET_LANGUAGE_WORDS = (("chinese", "Chinese"), ("japanese", "Japanese"), ("korean", "Korean"))
+
+
+def set_language(expansion: dict[str, Any]) -> str:
+    """The language a CardTrader set's own name gives it, or 'Unknown'."""
+    words = " " + re.sub(r"[^a-z]+", " ", str(expansion.get("name") or "").casefold()) + " "
+    found = {language for word, language in SET_LANGUAGE_WORDS if f" {word} " in words}
+    return next(iter(found)) if len(found) == 1 else "Unknown"
+
+
 def don_row(blueprint: dict[str, Any], expansion: dict[str, Any]) -> dict[str, Any] | None:
     """A library row for one DON!! blueprint, or None when the blueprint is not a DON!! card."""
     name = " ".join(str(blueprint.get("name") or "").split())
@@ -62,7 +79,9 @@ def don_row(blueprint: dict[str, Any], expansion: dict[str, Any]) -> dict[str, A
     if version and version.casefold() not in name.casefold():
         name = f"{name} ({version})"
     language = LANGUAGES.get(str(_property_value(blueprint, "one_piece_language", "language") or "").casefold(),
-                             "Unknown")
+                             "Unknown") or "Unknown"
+    if language == "Unknown":
+        language = set_language(expansion)
     return {"provider_id": provider_id, "language": language, "name": name[:300], "card_number": "",
             "rarity": DON_RARITY, "finish": version or None,
             "image_url": _cardtrader_image_url(blueprint.get("image_url")),
