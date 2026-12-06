@@ -50,13 +50,28 @@ CUT_NAMES = ("strip", "name", "photo")
 _engine: Any = None
 
 
+def detector_options() -> dict[str, Any]:
+    """How large the text detector looks (6 Dec 2026).
+
+    RapidOCR's default enlarges a picture until its SHORTEST side is 736 px, so a 1200x100 number
+    strip was read at about 8800x736 (detection alone took about 3 s per strip on a laptop, and the
+    shadow reads took 2-3 s). Limiting the LONGEST side to 960 px makes detection about 30x faster;
+    the text itself is still read from the full-size picture. Overridable for the benchmark:
+    OCR_DET_LIMIT_SIDE_LEN (pixels) and OCR_DET_LIMIT_TYPE ("max" or "min"; "min" with 736 is the
+    old behaviour)."""
+    side = os.environ.get("OCR_DET_LIMIT_SIDE_LEN", "960").strip()
+    kind = os.environ.get("OCR_DET_LIMIT_TYPE", "max").strip().lower()
+    return {"det_limit_side_len": int(side) if side.isdigit() and 320 <= int(side) <= 4096 else 960,
+            "det_limit_type": kind if kind in {"max", "min"} else "max"}
+
+
 def engine():
     """RapidOCR, loaded once (None when it cannot load)."""
     global _engine
     if _engine is None:
         try:
             from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
-            _engine = RapidOCR()
+            _engine = RapidOCR(**detector_options())
         except Exception as exc:  # noqa: BLE001
             log.warning("OCR_ENGINE_UNAVAILABLE type=%s", type(exc).__name__)
             _engine = False
@@ -160,7 +175,7 @@ def handle_read(body: dict, given_key: str | None, expected_key: str | None) -> 
     except RuntimeError as exc:
         return 503, {"error": str(exc)}
     return 200, {"reads": reads, "ms": round((time.perf_counter() - began) * 1000, 1),
-                 "engine": "RapidOCR 1.4.4 (PP-OCRv4, ONNX, CPU)"}
+                 "engine": "RapidOCR 1.4.4 (PP-OCRv4, ONNX, CPU)", "detector": detector_options()}
 
 
 def build_app():
