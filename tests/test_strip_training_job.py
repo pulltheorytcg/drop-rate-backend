@@ -65,7 +65,6 @@ def test_shards_share_the_pictures_and_merge_their_labels(tmp_path):
     manifest, shards, counts = job.write_manifests(rows, tmp_path, 3)
     assert counts == {"ONE_PIECE_CARD_GAME": 30} and len(shards) == 3
     assert sum(len(s.read_text().splitlines()) - 1 for s in shards) == 30
-    assert all((s.parent / "pictures").resolve() == (tmp_path / "pictures").resolve() for s in shards)
     (shards[1].parent / "rec_gt_train.txt").write_text("train/ONE_PIECE_CARD_GAME/x_00.jpg\tOP01-002\n")
     assert job.merge_labels(tmp_path, shards) == {"train": 1, "val": 0}
     assert (tmp_path / "rec_gt_train.txt").read_text() == "shards/1/train/ONE_PIECE_CARD_GAME/x_00.jpg\tOP01-002\n"
@@ -79,3 +78,13 @@ def test_training_is_a_cpu_fine_tune_from_the_published_weights():
     assert "PADDLEOCR_COMMIT=2172c14bf65ceacf37a839ebbe61117a6339a865" in DOCKERFILE
     assert "5f1044f65356ce2a431e27bb127936c16667c697263333cb8630f3f980dabc8c" in DOCKERFILE
     assert "restart policy NEVER" in DOCKERFILE
+
+
+def test_the_job_fits_a_5_gb_volume():
+    """6 Dec 2026: the Railway volume is 5 GB. Pictures are cut CHUNK at a time and deleted once cut,
+    only the latest and best checkpoints are kept, and the job stops cleanly when the disk is nearly full."""
+    assert '"--chunk", str(CHUNK), "--discard-pictures"' in SOURCE and '"STRIP_FETCH_PER_HOST": "1"' in SOURCE
+    assert "--fetch-only" not in SOURCE                             # no stage that keeps every picture
+    overrides = job.training_overrides(Path("/data"), Path("/data/runs/full"), 10, 2000)
+    assert "Global.save_epoch_step=11" in overrides                 # no per-epoch checkpoint copies
+    assert "shutil.disk_usage(data).free < MIN_FREE_FOR_TRAINING" in SOURCE and 'report["status"] = "LOW_DISK"' in SOURCE

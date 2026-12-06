@@ -60,3 +60,42 @@ def test_the_limits_are_stated_and_the_output_never_lands_in_the_repo():
     assert "never CardSight, never a seller's answer, never the paid reader" in " ".join(source.split())
     assert "is not there (is the external drive plugged in?)" in source
     assert 'det_limit_type="max"' in source
+
+
+def test_a_small_disk_keeps_crops_not_pictures_and_stops_cleanly(tmp_path, monkeypatch):
+    """6 Dec 2026 (Railway volume 5 GB): each picture is deleted once cut; a re-run neither fetches nor
+    cuts it again; a number not found is remembered; the build stops when free space runs low."""
+    pytest.importorskip("numpy")
+    from PIL import Image
+    lines = ["system_code	language	provider_id	card_number	image_url",
+             "ONE_PIECE_CARD_GAME	English	OP17-072	OP17-072	https://en.onepiece-cardgame.com/x.png",
+             "ONE_PIECE_CARD_GAME	English	OP17-073	OP17-073	https://en.onepiece-cardgame.com/y.png"]
+    found, missing = build.read_manifest(lines)
+    for card in (found, missing):
+        path = build.picture_path(tmp_path, card)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (600, 840), (30, 120, 60)).save(path, "PNG")
+
+    class Engine:                       # reads the number on the first picture, nothing on the second
+        calls = 0
+
+        def __call__(self, image, use_cls=False):
+            Engine.calls += 1
+            if Engine.calls > 1:
+                return [], None
+            return [([[100, 50], [300, 50], [300, 80], [100, 80]], "OP17-072", 0.9)], None
+
+    report = build.build([found, missing], tmp_path, augment_count=2, engine=Engine(), discard_pictures=True)
+    assert not build.picture_path(tmp_path, found).exists() and build.crop_path(tmp_path, found).exists()
+    assert not build.picture_path(tmp_path, missing).exists() and build.no_number_path(tmp_path, missing).exists()
+    game = report["games"]["ONE_PIECE_CARD_GAME"]
+    assert game["found"] == 1 and game["number_not_found"] == 1
+    # The final pass rebuilds the labels from the crops alone (no pictures, no reader).
+    again = build.build([found, missing], tmp_path, augment_count=2, engine=object(), discard_pictures=True)
+    assert again["games"]["ONE_PIECE_CARD_GAME"]["found"] == 1 and (again["train_images"] + again["val_images"]) == 3
+    monkeypatch.setattr(build, "MIN_FREE_BYTES", 10 ** 18)
+    with pytest.raises(build.LowDisk):
+        build.check_disk(tmp_path)
+    source = (ROOT / "tools/strip_training_set/build_strip_set.py").read_text(encoding="utf-8")
+    assert "crop_path(out, card).exists() or no_number_path(out, card).exists()" in source    # never fetched again
+    assert 'report["stopped"] = f"LOW_DISK: {exc}"' in source and 'return 3 if "stopped" in report else 0' in source
