@@ -708,6 +708,16 @@ async def owner_channels(
     )
 
 
+def search_printing_key(language: object, card_number: object, printing_id: object) -> tuple[str, str, str]:
+    """One printing in card search: language, card number (letters and digits only) and printing id.
+
+    A catalogue row made from a library printing keeps that printing id as its variant (OP12-118_p1),
+    so the two compare equal; so does one printing offered by two library providers.
+    """
+    number = "".join(character for character in str(card_number or "").upper() if character.isalnum())
+    return (str(language or "").strip().casefold(), number, str(printing_id or "").strip().casefold())
+
+
 @router.get("/catalogue-search")
 async def owner_catalogue_search(
     request: Request,
@@ -923,6 +933,13 @@ async def owner_catalogue_search(
                 str(item["id"]) for item in canonical_items if item.get("id")
             }
             seen_reference_keys: set[tuple[str, str, str, str]] = set()
+            # 6 Dec 2026: a card searched by number showed the same printing up to three times
+            # (a catalogue row made from a library printing but never linked to it, and the same
+            # printing from two providers), each with the same picture. Only one row per printing.
+            shown_printings = {
+                search_printing_key(item.get("language"), item.get("card_number"), item.get("variant"))
+                for item in items if item.get("variant")
+            }
             for row in reference_rows:
                 mapped_id = row["mapped_catalogue_id"]
                 if mapped_id is not None and str(mapped_id) in seen_catalogue_ids:
@@ -936,6 +953,10 @@ async def owner_catalogue_search(
                 if reference_key in seen_reference_keys:
                     continue
                 seen_reference_keys.add(reference_key)
+                printing = search_printing_key(row["language"], row["card_number"], row["provider_id"])
+                if printing in shown_printings:
+                    continue
+                shown_printings.add(printing)
                 item = dict(row)
                 item["id"] = mapped_id
                 item["game"] = GAME_BY_SYSTEM.get(item["system_code"], item["system_code"])
@@ -966,6 +987,9 @@ async def owner_catalogue_search(
                 }
                 for item in canonical_items[canonical_budget:]:
                     if item.get("id") and str(item["id"]) in selected_catalogue_ids:
+                        continue
+                    if item.get("variant") and search_printing_key(
+                            item.get("language"), item.get("card_number"), item.get("variant")) in shown_printings:
                         continue
                     items.append(item)
                     if item.get("id"):

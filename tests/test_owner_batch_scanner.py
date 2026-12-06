@@ -204,3 +204,22 @@ def test_batch_recognised_results_use_reference_thumbnail_when_available() -> No
     assert "if (selected?.image_url)" in source
     assert "ownerScanLoadCandidateImage(image, item.runId, selected.id)" in source
     assert "ownerBatchPopulateThumb(image, item)" in source
+
+
+def test_one_printing_is_shown_once_in_card_search() -> None:
+    # 6 Dec 2026: "OP12-118" showed the same printing up to three times, each with the same picture:
+    # a catalogue row made from a library printing (variant = printing id) and the library row itself,
+    # and the same printing from two library providers.
+    import sys
+    sys.path.insert(0, str(ROOT / "backend"))
+    from app.owner_portal_api import search_printing_key
+
+    catalogue = search_printing_key("English", "OP12-118", "OP12-118_p1")
+    assert catalogue == search_printing_key("english", "op12-118", "op12-118_P1")
+    assert catalogue != search_printing_key("Japanese", "OP12-118", "OP12-118_p1")  # another language stays
+    assert catalogue != search_printing_key("English", "OP12-118", "OP12-118_p2")  # another printing stays
+
+    api = OWNER_API.read_text()
+    block = api[api.index('@router.get("/catalogue-search")'):api.index('@router.get("/inventory")')]
+    assert "printing in shown_printings" in block and "shown_printings.add(printing)" in block
+    assert block.count("search_printing_key(") >= 3  # catalogue rows, library rows, catalogue backfill
