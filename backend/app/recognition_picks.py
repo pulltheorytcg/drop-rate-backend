@@ -33,11 +33,12 @@ import hashlib
 import json
 import logging
 import time
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
+from pydantic import BaseModel, ConfigDict
 
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
@@ -224,6 +225,44 @@ async def recognition_discard(
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         owner = await _owner(connection)
         return jsonable_encoder(await discard_waiting_scan(connection, owner["id"], run_id))
+
+
+# ---------------------------------------------------------------- score taps
+class ScoreTap(BaseModel):
+    """The seller's one-tap score of our first suggestion (phone test 6 Dec 2026)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tap: Literal["RIGHT", "WRONG"]
+
+
+# Kept on the scan beside its answer, never instead of it: the answer is still the
+# seller's pick. Merged like client_ms, so later evidence writes keep it; the last tap wins.
+SCORE_TAP_SQL = """
+update tcg.recognition_runs
+set provider_evidence=coalesce(provider_evidence,'{}'::jsonb)
+    || jsonb_build_object('score_tap', jsonb_build_object(
+         'tap',$1::text,'at',to_char(clock_timestamp() at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"')))
+where id=$2 and owner_id=$3
+returning id
+"""
+
+
+@router.post("/runs/{run_id}/score", status_code=202)
+async def recognition_score_tap(
+    run_id: UUID,
+    payload: ScoreTap,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict:
+    """Keep "Right" / "Wrong" for this owner's scan, so a test session can be counted."""
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        owner = await _owner(connection)
+        kept = await connection.fetchval(SCORE_TAP_SQL, payload.tap, run_id, owner["id"])
+    if kept is None:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    log.warning("SCAN_SCORE_TAP run=%s tap=%s", run_id, payload.tap)
+    return {"kept": True, "tap": payload.tap}
 
 
 @router.post("/runs/{run_id}/client-timing", status_code=202)
