@@ -36,8 +36,11 @@ def detail(number=1):
 
 
 class FakeClient:
-    def __init__(self, *, error=None, details=None, compact_details=None):
+    def __init__(self, *, error=None, details=None, compact_details=None, gtin_details=None):
         self.calls = []
+        # The GTIN fallback search (6 Dec 2026) is recorded apart; it finds nothing new by default.
+        self.gtin_calls = []
+        self.gtin_details = gtin_details or []
         self.error = error
         self.details = details or [detail(i) for i in range(1, 5)]
         self.compact_details = compact_details or []
@@ -46,6 +49,9 @@ class FakeClient:
 
     async def search_items(self, **kwargs):
         await self._before_browse_request()
+        if kwargs.get("gtin"):
+            self.gtin_calls.append(kwargs)
+            return {"itemSummaries": [{"itemId": d["itemId"]} for d in self.gtin_details]}
         self.calls.append(("search", kwargs))
         self.started.set()
         if self.release is not None:
@@ -796,3 +802,45 @@ async def test_identity_edit_during_provider_io_discards_old_listing_context(mon
     assert result["reason"] == "EDITION_CHANGED"
     assert result["status"] == "UNAVAILABLE"
     assert result["items"] == []
+
+
+# --- GTIN fallback (6 Dec 2026): a listing with the ISBN only in its item specifics ---
+
+@pytest.mark.asyncio
+async def test_with_no_exact_keyword_match_one_gtin_search_finds_a_catalogue_linked_listing():
+    rejected = {**detail(1), "title": "+Anima Volume 2 Paperback"}  # conflicts: another volume
+    client = FakeClient(details=[rejected, detail(2)], gtin_details=[rejected, detail(2)])
+    # The keyword search only returns the rejected listing; the GTIN search also returns listing 2.
+    original = client.search_items
+
+    async def search_items(**kwargs):
+        response = await original(**kwargs)
+        if not kwargs.get("gtin"):
+            response["itemSummaries"] = response["itemSummaries"][:1]
+        return response
+    client.search_items = search_items
+    svc = service(client)
+    result = await svc.get(context.edition_target(ROW), diagnostics=True)
+    assert result["status"] == "AVAILABLE" and result["item_count"] == 1
+    assert client.gtin_calls == [{"gtin": "9781427800022", "limit": 50, "item_location_country": "GB",
+                                  "fixed_price_only": True}]
+    assert result["diagnostics"]["search_mode"] == "ISBN_KEYWORD_OR_THEN_GTIN"
+    # The listing already rejected after the keyword search is not read again.
+    assert [c for c in client.calls if c[0] == "detail"].count(("detail", rejected["itemId"])) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_gtin_search_when_the_keyword_search_already_found_exact_listings():
+    client = FakeClient(gtin_details=[detail(9)])
+    result = await service(client).get(context.edition_target(ROW), diagnostics=True)
+    assert result["status"] == "AVAILABLE" and client.gtin_calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_gtin_search_stays_inside_the_seven_call_limit():
+    bad = [{**detail(i), "title": "+Anima Volume 2 Paperback"} for i in range(1, 10)]
+    client = FakeClient(details=bad, gtin_details=[detail(9)])
+    svc = service(client)
+    result = await svc.get(context.edition_target(ROW), diagnostics=True)
+    assert result["diagnostics"]["lookup_call_slots_used"] <= 7
+    assert svc.calls_used == len(client.calls) + len(client.gtin_calls) <= 7

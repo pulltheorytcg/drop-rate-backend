@@ -853,15 +853,37 @@ class BookListingContextService:
                         candidates = [pinned_item_id]
                         diagnostic["candidate_count"] = 1
                     items = []
-                    for item_id in candidates:
-                        if budget.remaining <= 0:
-                            diagnostic["lookup_limit_reached"] = True
-                            break
-                        item = await self._read_candidate(target, item_id, diagnostic, budget)
-                        if item:
-                            items.append(item)
-                            if len(items) == MAX_ITEMS:
+
+                    async def read_all(item_ids):
+                        for item_id in item_ids:
+                            if budget.remaining <= 0:
+                                diagnostic["lookup_limit_reached"] = True
                                 break
+                            item = await self._read_candidate(target, item_id, diagnostic, budget)
+                            if item:
+                                items.append(item)
+                                if len(items) == MAX_ITEMS:
+                                    break
+
+                    await read_all(candidates)
+                    # 6 Dec 2026: a keyword search mostly matches titles, so a listing that carries
+                    # the ISBN only in its item specifics or eBay catalogue product was missed (eBay's
+                    # own site search found one). With no exact listing yet, one more search by eBay's
+                    # GTIN filter; every candidate still passes the same detail checks above.
+                    if pinned_item_id is None and not items and budget.remaining > 0:
+                        budget.take()
+                        payload = await self.client.search_items(gtin=target.isbn, limit=MAX_SUMMARIES,
+                            item_location_country="GB", fixed_price_only=True)
+                        diagnostic["search_count"] = 2
+                        diagnostic["search_mode"] = "ISBN_KEYWORD_OR_THEN_GTIN"
+                        rows = payload.get("itemSummaries", [])
+                        if not isinstance(rows, list):
+                            raise ValueError("INVALID_SEARCH_SHAPE")
+                        tried = {c["item_id"] for c in diagnostic["candidates"] if isinstance(c, dict) and c.get("item_id")}
+                        more, more_summaries = _summary_candidates(rows, target)
+                        diagnostic["search_summaries"] += more_summaries
+                        diagnostic["candidate_count"] += min(len(rows), MAX_SUMMARIES)
+                        await read_all([item_id for item_id in more if item_id not in tried])
                     items = [item for item in items if not item["ends_at"] or _date(item["ends_at"]) > self.utcnow()]
                     if items:
                         expires = min([now + timedelta(seconds=SUCCESS_TTL)] +
