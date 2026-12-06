@@ -61,7 +61,7 @@ from .whatnot_client import (
     NOT_CONFIGURED,
     WhatnotApiError,
     WhatnotClient,
-    decimal_id,
+    whatnot_id,
     whatnot_client,
 )
 
@@ -365,7 +365,7 @@ async def _find_prior_product(client: WhatnotClient, sku: str) -> str | None:
     if len(matches) > 1:
         raise WhatnotApiError(CONFLICT, detail="More than one Whatnot product carries this Drop Rate item code")
     if matches:
-        return decimal_id(matches[0].get("id"), "product id")
+        return whatnot_id(matches[0].get("id"), "product id")
     if not complete:
         raise WhatnotApiError(
             CONFLICT, detail="An earlier Whatnot attempt for this item could not be ruled out; check Whatnot")
@@ -465,7 +465,7 @@ async def _publish(pool: Any, settings: Any, inventory_id: UUID, expected_versio
                 raise WhatnotApiError(CONFLICT, detail="Whatnot product does not carry this Drop Rate item code")
             await client.update_product(product_id, payload)
         else:
-            product_id = decimal_id((await client.create_product(payload)).get("id"), "product id")
+            product_id = whatnot_id((await client.create_product(payload)).get("id"), "product id")
         await _save_remote_ids(pool, user_id, request_id, link_id, product_id, None)
         variant = await _single_variant(client, product_id)
         if variant_id and str(variant["id"]) != str(variant_id):
@@ -721,8 +721,8 @@ def order_lines(order_id: str, items: list[dict[str, Any]]) -> list[dict[str, An
         if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity != 1:
             raise ValueError("Drop Rate lists one physical card per Whatnot product")
         try:
-            product_id = decimal_id(item.get("product_id"), "product id")
-            order_item_id = decimal_id(item.get("id"), "order item id")
+            product_id = whatnot_id(item.get("product_id"), "product id")
+            order_item_id = whatnot_id(item.get("id"), "order item id")
         except WhatnotApiError as exc:
             raise ValueError("Whatnot order item has no usable product or item id") from exc
         price = money_minor(item.get("unit_price"))
@@ -774,7 +774,7 @@ async def _recorded_orders(pool: Any, whatnot_order_ids: list[str]) -> dict[str,
 async def _apply_order(pool: Any, client: WhatnotClient, order: dict[str, Any]) -> dict[str, Any]:
     from .ebay_sales import _zero_shopify_for_ebay_sale, withdraw_ebay_for_inventory
 
-    order_id = decimal_id(order.get("id"), "order id")
+    order_id = whatnot_id(order.get("id"), "order id")
     status = str(order.get("status") or "")
     if status in WAITING_STATUSES:
         return {"action": "ORDER_PENDING", "order_id": None, "inventory_ids": []}
@@ -928,7 +928,7 @@ async def whatnot_webhook(request: Request) -> Response:
     if topic in ORDER_TOPICS:
         data = payload.get("data")
         try:
-            order_id = decimal_id(data.get("id") if isinstance(data, dict) else None, "order id")
+            order_id = whatnot_id(data.get("id") if isinstance(data, dict) else None, "order id")
         except WhatnotApiError as exc:
             raise HTTPException(status_code=400, detail="Whatnot order webhook has no order id") from exc
     try:
@@ -1020,7 +1020,7 @@ async def reconcile_whatnot_orders(pool: Any) -> dict[str, int]:
     by_id: dict[str, str] = {}
     for order in orders:
         try:
-            by_id[decimal_id(order.get("id"), "order id")] = str(order.get("status") or "")
+            by_id[whatnot_id(order.get("id"), "order id")] = str(order.get("status") or "")
         except WhatnotApiError:
             counts["failed"] += 1
     counts["orders_seen"] = len(by_id)

@@ -167,3 +167,19 @@ def test_list_variants_accepts_a_base64_variant_id():
 
     rows = asyncio.run(Fake(api_token="t").list_variants("UHJvZA=="))
     assert rows[0]["sku"] == "INV-A"
+
+
+def test_stored_whatnot_ids_accept_the_same_safe_set_as_the_client():
+    import re as _re
+    from app.whatnot_client import _WHATNOT_ID_RE
+    root = __import__("pathlib").Path(__file__).resolve().parents[1]
+    sql = (root / "database/migrations/20261206140000_whatnot_id_format.sql").read_text(encoding="utf-8")
+    patterns = {line.split("~ '", 1)[1].split("'", 1)[0] for line in sql.splitlines()
+                if line.startswith("  check (")}
+    assert patterns == {_WHATNOT_ID_RE.pattern}
+    for constraint in ("whatnot_inventory_links_whatnot_product_id_check", "whatnot_inventory_links_whatnot_variant_id_check",
+                       "whatnot_order_item_links_whatnot_order_id_check", "whatnot_order_item_links_whatnot_order_item_id_check",
+                       "whatnot_order_item_links_whatnot_product_id_check", "whatnot_webhook_events_whatnot_order_id_check"):
+        assert sql.count(f"add constraint {constraint}") == 1
+    sales = (root / "backend/app/whatnot_sales.py").read_text(encoding="utf-8")
+    assert "decimal_id" not in sales

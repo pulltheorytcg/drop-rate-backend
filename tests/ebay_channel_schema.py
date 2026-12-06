@@ -40,6 +40,8 @@ WHATNOT_SHOPIFY_MIGRATION = "20261204170000_whatnot_shopify_sales_channel.sql"
 # A ledger line for an order item must carry that item's owner (trigger on
 # tcg.financial_ledger_entries): every eBay and Whatnot journey runs with it on.
 LEDGER_OWNER_GUARD_MIGRATION = "20261205160000_ledger_line_owner_matches_order_item.sql"
+# Whatnot's real id format (6 Dec 2026): the stored Whatnot id checks accept the client's safe set.
+WHATNOT_ID_FORMAT_MIGRATION = "20261206140000_whatnot_id_format.sql"
 # Exactly the restore check that is live on main (from
 # 20261103184836_optional_seller_purchase_cost.sql; the rest of that file
 # alters tables outside this fixture).
@@ -93,6 +95,7 @@ async def connect(env_name: str = "EBAY_CHANNEL_TEST_DSN"):
     if os.environ.get("EBAY_CHANNEL_WITHOUT_WHATNOT") != "1" and not await db.fetchval(
             "select to_regclass('tcg.whatnot_inventory_links') is not null"):
         await db.execute((MIGRATIONS / WHATNOT_MIGRATION).read_text(encoding="utf-8"))
+        await db.execute((MIGRATIONS / WHATNOT_ID_FORMAT_MIGRATION).read_text(encoding="utf-8"))
     if not await db.fetchval("select to_regclass('tcg.sales_channel_identifiers') is not null"):
         await db.execute((MIGRATIONS / WHATNOT_SHOPIFY_MIGRATION).read_text(encoding="utf-8"))
     if not await db.fetchval("select exists(select 1 from pg_trigger where tgname='financial_ledger_order_item_owner')"):
