@@ -43,10 +43,12 @@ SEED = 20261206
 BAND = (0.80, 1.0)            # the bottom of the card, where the printed number sits on every game we scan
 AUGMENTATIONS = 12
 VAL_SHARE = 10                # percent of card numbers kept for validation
-FETCH_CONCURRENCY_PER_HOST = 2
+FETCH_CONCURRENCY_PER_HOST = max(1, min(2, int(os.environ.get("STRIP_FETCH_PER_HOST", "2") or 2)))
 FETCH_PAUSE_S = 0.2
 FETCH_TIMEOUT_S = 20.0
 MAX_PICTURE_BYTES = 6_000_000
+# 6 Dec 2026 (Railway volume 5 GB): stop cleanly when the disk is nearly full.
+MIN_FREE_BYTES = 300 * 1024 * 1024
 USER_AGENT = "Mozilla/5.0 (DropRate internal training set; one fetch per picture)"
 NUMBER = re.compile(r"^([A-Za-z]{1,5}[0-9]{0,3}[A-Za-z]?-[0-9]{2,4}[A-Za-z]?|[0-9]{1,3}/[0-9]{2,3})$")
 
@@ -171,6 +173,26 @@ def picture_path(out: Path, card: Card) -> Path:
     return out / "pictures" / card.system / card.key
 
 
+def crop_path(out: Path, card: Card) -> Path:
+    return out / "crops" / card.system / f"{card.key}.png"
+
+
+def no_number_path(out: Path, card: Card) -> Path:
+    """Marker: this picture was read and its number was not found (the picture itself may be gone)."""
+    return out / "crops" / card.system / f"{card.key}.none"
+
+
+class LowDisk(RuntimeError):
+    """Free space on the output disk fell below MIN_FREE_BYTES."""
+
+
+def check_disk(out: Path) -> None:
+    import shutil  # noqa: PLC0415
+    free = shutil.disk_usage(out).free
+    if free < MIN_FREE_BYTES:
+        raise LowDisk(f"free space {free // (1024 * 1024)} MB is below {MIN_FREE_BYTES // (1024 * 1024)} MB")
+
+
 async def fetch_all(cards: Sequence[Card], out: Path) -> Counter:
     """Fetch each picture once (skipped when already on disk), politely per host."""
     import httpx  # noqa: PLC0415
@@ -180,9 +202,10 @@ async def fetch_all(cards: Sequence[Card], out: Path) -> Counter:
                                  follow_redirects=True) as client:
         async def one(card: Card) -> None:
             target = picture_path(out, card)
-            if target.exists():
-                counts["already_fetched"] += 1
+            if target.exists() or crop_path(out, card).exists() or no_number_path(out, card).exists():
+                counts["already_fetched"] += 1          # on disk, or already cut (and its picture discarded)
                 return
+            check_disk(out)
             host = card.url.split("://", 1)[-1].split("/", 1)[0]
             async with gates[host]:
                 await asyncio.sleep(FETCH_PAUSE_S)
@@ -203,8 +226,12 @@ async def fetch_all(cards: Sequence[Card], out: Path) -> Counter:
     return counts
 
 
-def build(cards: Sequence[Card], out: Path, *, augment_count: int, engine=None) -> dict[str, Any]:
-    """Find, cut and vary each fetched picture's number; write PaddleOCR label files and the report."""
+def build(cards: Sequence[Card], out: Path, *, augment_count: int, engine=None,
+          discard_pictures: bool = False) -> dict[str, Any]:
+    """Find, cut and vary each fetched picture's number; write PaddleOCR label files and the report.
+
+    discard_pictures: delete each full picture once its crop and variants are written (or its number
+    was not found), so only the small crops stay on a small disk; a re-run reuses the crops."""
     from PIL import Image  # noqa: PLC0415
     if engine is None:
         from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
@@ -218,10 +245,14 @@ def build(cards: Sequence[Card], out: Path, *, augment_count: int, engine=None) 
         game = per_game[card.system]
         game["cards"] += 1
         source = picture_path(out, card)
-        if not source.exists():
+        crop_file = crop_path(out, card)
+        if no_number_path(out, card).exists():
+            game["number_not_found"] += 1
+            continue
+        if not source.exists() and not crop_file.exists():
             game["not_fetched"] += 1
             continue
-        crop_file = out / "crops" / card.system / f"{card.key}.png"
+        check_disk(out)
         try:
             if crop_file.exists():
                 crop = Image.open(crop_file).convert("RGB")
@@ -233,6 +264,10 @@ def build(cards: Sequence[Card], out: Path, *, augment_count: int, engine=None) 
                     found = best_box(result, card.number)
                     if found is None:
                         game["number_not_found"] += 1
+                        if discard_pictures:
+                            no_number_path(out, card).parent.mkdir(parents=True, exist_ok=True)
+                            no_number_path(out, card).touch()
+                            source.unlink(missing_ok=True)
                         continue
                     crop = crop_number(band, found[0], found[2])
                 crop_file.parent.mkdir(parents=True, exist_ok=True)
@@ -251,6 +286,8 @@ def build(cards: Sequence[Card], out: Path, *, augment_count: int, engine=None) 
                 image.save(path, "JPEG", quality=92)
             labels[split].append(f"{path.relative_to(out).as_posix()}\t{label_key(card.number)}")
         game["images"] += len(variants)
+        if discard_pictures:
+            source.unlink(missing_ok=True)
         if index % 500 == 0:
             log.info("build progress %s/%s", index, len(cards))
     for split, lines in labels.items():
@@ -272,6 +309,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--augment", type=int, default=AUGMENTATIONS)
     parser.add_argument("--fetch-only", action="store_true")
     parser.add_argument("--skip-fetch", action="store_true")
+    parser.add_argument("--chunk", type=int, default=0,
+                        help="fetch and cut this many cards at a time (0 = all at once)")
+    parser.add_argument("--discard-pictures", action="store_true",
+                        help="delete each full picture once its crop is written (small disks)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(message)s")
     for noisy in ("httpx", "httpcore"):
@@ -290,13 +331,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             grouped[card.system].append(card)
         cards = [c for group in grouped.values() for c in rng.sample(group, min(args.limit, len(group)))]
     began = time.perf_counter()
-    fetched = Counter() if args.skip_fetch else asyncio.run(fetch_all(cards, args.out))
-    report = {"fetch": dict(fetched)}
-    if not args.fetch_only:
-        report.update(build(cards, args.out, augment_count=args.augment))
+    fetched: Counter = Counter()
+    report: dict[str, Any] = {}
+    try:
+        step = args.chunk if args.chunk > 0 else max(1, len(cards))
+        for start in range(0, len(cards), step):
+            part = cards[start:start + step]
+            if not args.skip_fetch:
+                fetched.update(asyncio.run(fetch_all(part, args.out)))
+            if not args.fetch_only and args.chunk > 0:
+                build(part, args.out, augment_count=args.augment, discard_pictures=args.discard_pictures)
+        if not args.fetch_only:
+            # One last pass over every card writes the label files and the report from the crops.
+            report.update(build(cards, args.out, augment_count=args.augment, discard_pictures=args.discard_pictures))
+    except LowDisk as exc:
+        report["stopped"] = f"LOW_DISK: {exc}"
+        log.error("STRIP_SET_LOW_DISK %s", exc)
+    report["fetch"] = dict(fetched)
     report["wall_clock_s"] = round(time.perf_counter() - began, 1)
     print(json.dumps(report, indent=2))
-    return 0
+    return 3 if "stopped" in report else 0
 
 
 if __name__ == "__main__":

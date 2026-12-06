@@ -53,6 +53,10 @@ HARD_MAX_TOTAL_HOURS = 14.0
 FINISH_RESERVE_S = 30 * 60           # kept back from training for export, report and upload
 MAX_EPOCHS = 20
 MAX_BUILD_WORKERS = 8
+CHUNK = 100                          # cards fetched and cut at a time per shard, pictures then deleted
+MIN_FREE_FOR_TRAINING = 1024 ** 3    # 1 GB: two checkpoints, the export and the logs
+# 6 Dec 2026: the Railway volume is 5 GB. Full pictures (about 0.3-0.6 MB each, 15,000 of them) would
+# not fit, so each is deleted once its crop and variants are written; about 1 GB of crops stays.
 
 MANIFEST_SQL = """
 select c.system_code, c.language, c.provider_id, c.card_number, c.image_url
@@ -163,12 +167,15 @@ def write_manifests(rows: Sequence[dict[str, Any]], data: Path, workers: int) ->
         path.parent.mkdir(parents=True, exist_ok=True)
         part = [line for i, line in enumerate(keep) if i % workers == k]
         path.write_text("\n".join([header, *part]) + "\n", encoding="utf-8")
-        link = path.parent / "pictures"
-        if not link.exists():
-            link.symlink_to(data / "pictures", target_is_directory=True)
         shards.append(path)
     counts = {system: len([c for c in chosen if c.system == system]) for system in sorted(grouped)}
     return manifest, shards, counts
+
+
+def disk_report(data: Path) -> dict[str, int]:
+    """Megabytes used and free on the job volume, for the report."""
+    usage = shutil.disk_usage(data)
+    return {"used_mb": usage.used // (1024 * 1024), "free_mb": usage.free // (1024 * 1024)}
 
 
 def merge_labels(data: Path, shards: Sequence[Path]) -> dict[str, int]:
@@ -192,7 +199,8 @@ def training_overrides(data: Path, run_dir: Path, epochs: int, steps_per_epoch: 
     return [
         "Global.use_gpu=False", "Global.distributed=False", f"Global.epoch_num={epochs}",
         f"Global.save_model_dir={run_dir}", f"Global.pretrained_model={PRETRAINED}",
-        "Global.save_epoch_step=1", "Global.print_batch_step=50", "Global.use_visualdl=False",
+        # Only latest and best_accuracy are kept (each about 100 MB): no per-epoch copies on a 5 GB volume.
+        f"Global.save_epoch_step={epochs + 1}", "Global.print_batch_step=50", "Global.use_visualdl=False",
         f"Global.eval_batch_step=[0,{max(steps_per_epoch, 1)}]",
         "Optimizer.lr.learning_rate=0.0002", "Optimizer.lr.warmup_epoch=0",
         f"Train.dataset.data_dir={data}", f"Train.dataset.label_file_list=['{data / 'rec_gt_train.txt'}']",
@@ -263,27 +271,36 @@ def main(argv: Sequence[str] | None = None) -> int:
     manifest, shards, chosen = write_manifests(rows, data, plan["workers"])
     report["manifest"] = {"library_rows": len(rows), "chosen": chosen}
 
-    # Fetch once (polite, per host), then cut the strips in parallel shards.
-    step = time.monotonic()
-    fetch = run_limited([TRAIN_PYTHON, str(BUILDER), "--manifest", str(manifest), "--out", str(data),
-                         "--augment", str(AUGMENT), "--fetch-only"], left() - FINISH_RESERVE_S, logs / "fetch.log")
-    report["fetch"] = {"status": fetch, "seconds": round(time.monotonic() - step)}
+    # Each shard fetches and cuts its cards CHUNK at a time and deletes each full picture once cut
+    # (one fetch per host per shard), so the volume holds crops, not pictures.
     step = time.monotonic()
     processes = [subprocess.Popen([TRAIN_PYTHON, str(BUILDER), "--manifest", str(shard), "--out", str(shard.parent),
-                                   "--augment", str(AUGMENT), "--skip-fetch"],
+                                   "--augment", str(AUGMENT), "--chunk", str(CHUNK), "--discard-pictures"],
                                   stdout=(logs / f"build-{k}.log").open("a"), stderr=subprocess.STDOUT,
-                                  env={**os.environ, "OMP_NUM_THREADS": "1"}) for k, shard in enumerate(shards)]
+                                  env={**os.environ, "OMP_NUM_THREADS": "1", "STRIP_FETCH_PER_HOST": "1"})
+                 for k, shard in enumerate(shards)]
+    codes = []
     for process in processes:
         try:
-            process.wait(timeout=max(1.0, left() - FINISH_RESERVE_S))
+            codes.append(process.wait(timeout=max(1.0, left() - FINISH_RESERVE_S)))
         except subprocess.TimeoutExpired:
             process.kill()
+            codes.append("TIMED_OUT")
     labels = merge_labels(data, shards)
-    report["build"] = {"seconds": round(time.monotonic() - step), **labels}
+    report["build"] = {"seconds": round(time.monotonic() - step), "shard_exit_codes": codes, **labels,
+                       "disk": disk_report(data)}
+    if 3 in codes:
+        report["build"]["stopped"] = "LOW_DISK: a shard stopped with less than 300 MB free"
     if not labels.get("train"):
         report["status"] = "NO_TRAINING_DATA"
         upload(None, report, mode)
         return 2
+
+    if shutil.disk_usage(data).free < MIN_FREE_FOR_TRAINING:
+        report["status"] = "LOW_DISK"
+        log.error("STRIP_JOB_LOW_DISK free=%s before training", shutil.disk_usage(data).free)
+        upload(None, report, mode)
+        return 3
 
     # Fine-tune, stopped at the training limit (and always leaving time to export and upload).
     run_dir = data / "runs" / mode
@@ -321,6 +338,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     report["status"] = "DONE" if status == "DONE" and model else ("TIMED_OUT" if status == "TIMED_OUT" else "INCOMPLETE")
     report["finished_at"] = datetime.now(timezone.utc).isoformat()
     report["seconds"] = round(time.monotonic() - began)
+    report["disk"] = disk_report(data)
     upload(model, report, mode)
     marker.write_text(json.dumps({"status": report["status"], "finished_at": report["finished_at"]}), encoding="utf-8")
     log.warning("STRIP_JOB_FINISHED mode=%s status=%s seconds=%s", mode, report["status"], report["seconds"])
