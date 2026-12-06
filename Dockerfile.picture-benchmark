@@ -32,5 +32,7 @@ PY
 
 COPY backend /app/backend
 COPY tools/picture_benchmark_readonly /app/tools/picture_benchmark_readonly
+# The free reader service's own code, run in-process by the recall replay (no network, no key).
+COPY tools/ocr_reader /app/tools/ocr_reader
 
 CMD ["python", "tools/picture_benchmark_readonly/picture_benchmark_readonly.py"]
