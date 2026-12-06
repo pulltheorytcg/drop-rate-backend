@@ -38,7 +38,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
@@ -263,6 +263,47 @@ async def recognition_score_tap(
         raise HTTPException(status_code=404, detail="Scan not found")
     log.warning("SCAN_SCORE_TAP run=%s tap=%s", run_id, payload.tap)
     return {"kept": True, "tap": payload.tap}
+
+
+class VersionChoice(BaseModel):
+    """The "Which version?" row on a scan (test 6 Dec 2026): how many versions it showed, and which
+    one the seller tapped (1-based, in the order shown) with its label. Shown alone, then with the pick."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    shown: int = Field(ge=2, le=4)
+    picked: int | None = Field(default=None, ge=1, le=4)
+    label: str | None = Field(default=None, max_length=60)
+
+
+# Kept beside score_tap; merged, the last write wins (shown first, then shown with the pick).
+VERSION_CHOICE_SQL = """
+update tcg.recognition_runs
+set provider_evidence=coalesce(provider_evidence,'{}'::jsonb)
+    || jsonb_build_object('version_choice', $1::jsonb)
+where id=$2 and owner_id=$3
+returning id
+"""
+
+
+@router.post("/runs/{run_id}/version-choice", status_code=202)
+async def recognition_version_choice(
+    run_id: UUID,
+    payload: VersionChoice,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict:
+    """Keep that "Which version?" was shown on this owner's scan, and what was picked."""
+    if payload.picked is not None and payload.picked > payload.shown:
+        raise HTTPException(status_code=422, detail="The pick must be one of the versions shown")
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        owner = await _owner(connection)
+        kept = await connection.fetchval(VERSION_CHOICE_SQL, json.dumps(payload.model_dump(mode="json")),
+                                         run_id, owner["id"])
+    if kept is None:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    log.warning("SCAN_VERSION_CHOICE run=%s shown=%d picked=%s", run_id, payload.shown, payload.picked)
+    return {"kept": True}
 
 
 @router.post("/runs/{run_id}/client-timing", status_code=202)

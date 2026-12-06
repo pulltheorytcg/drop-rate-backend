@@ -135,6 +135,9 @@ const scan = (candidates, run = {}) => ({run: {id: 'run-1', decision: 'NEEDS_REV
     const linked = f.calls.filter(call => call.url.endsWith('/references/select')).map(call => JSON.parse(call.body).provider_id);
     assert.deepEqual(linked, ['OP06-007_r1'], 'the tapped library version is linked, never another');
     assert.equal(f.saves()[0].selected_catalogue_id, 'linked-printing');
+    const counted = f.calls.filter(call => call.url.endsWith('/version-choice')).map(call => JSON.parse(call.body));
+    assert.deepEqual(counted[0], {shown: 3, picked: null, label: null}, 'the row is counted when shown');
+    assert.deepEqual(counted.at(-1), {shown: 3, picked: 2, label: 'Reprint'}, 'and the pick, by position and label');
     f.finish(); checks++;
   }
   // A pre-selected exact match with no tie flag keeps its one-tap Add.
