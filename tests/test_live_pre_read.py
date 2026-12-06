@@ -40,7 +40,7 @@ def test_strips_are_small_jpegs_and_reads_are_rate_limited():
 
 
 def test_the_scanner_votes_three_of_five_and_stops_on_a_refusal():
-    assert "PRE_READ_WINDOW = 5, PRE_READ_AGREE = 3" in JS
+    assert "PRE_READ_WINDOW = 5, PRE_READ_AGREE = 3, PRE_READ_AGREE_EXACT = 2" in JS
     assert "this.preReadOn = settings.live_pre_read === true;" in JS
     assert "[401, 403, 404, 422].includes(error?.status)" in JS and "this.preReadOn = false" in JS
     assert "this.preReadTick(Boolean(analysis.present));" in JS
@@ -55,7 +55,7 @@ def test_the_route_is_registered():
 
 
 def test_step_g_capture_waits_coaches_then_captures_and_never_holds_the_shutter():
-    assert "PRE_READ_COACH_MS = 3000, PRE_READ_HOLD_MS = 6000" in JS
+    assert "PRE_READ_COACH_MS = 5000, PRE_READ_HOLD_MS = 6000" in JS
     assert JS.count("if (this.preReadHolds()) return;") == 2           # the two automatic capture paths only
     start = JS.index("    preReadHolds() {")
     body = JS[start:JS.index("    }", start)]

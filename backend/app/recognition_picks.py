@@ -236,10 +236,18 @@ async def recognition_client_timing(
     """Keep the phone's own stage timings with this owner's run (capture_quality.client_ms)."""
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         owner = await _owner(connection)
-        kept = await connection.fetchval(
-            CLIENT_TIMING_SQL, json.dumps(payload.model_dump(mode="json")), run_id, owner["id"])
+        timing = payload.model_dump(mode="json")
+        if timing.get("pre_read") is None:
+            timing.pop("pre_read", None)          # only founder scans with a green guide carry one
+        kept = await connection.fetchval(CLIENT_TIMING_SQL, json.dumps(timing), run_id, owner["id"])
     if kept is None:
         raise HTTPException(status_code=404, detail="Scan not found")
+    if payload.pre_read is not None:
+        # Plan 25 (6 Dec 2026): one line per live pre-read lock, so a phone test shows whether a
+        # 2-read exact lock was ever wrong (compare the number with the run's saved answer).
+        lock = payload.pre_read
+        log.warning("LIVE_PRE_READ_LOCK run=%s number=%s agree=%d exact=%s frames=%d lock_ms=%d",
+                    run_id, lock.number, lock.agree, lock.exact, lock.frames, lock.lock_ms)
     return {"kept": True}
 
 
