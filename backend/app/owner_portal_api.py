@@ -1729,7 +1729,8 @@ async def owner_recognition_intake(
             verified_exact_sealed_identity,
             request_key,
             json.dumps(source_record),
-            SCAN_SIGNED_NOTE if signed else None,
+            # 6 Dec 2026: notes is NOT NULL (default ''); None here failed every unsigned scan since #1345.
+            SCAN_SIGNED_NOTE if signed else "",
         )
         if inventory is None:
             raise HTTPException(
