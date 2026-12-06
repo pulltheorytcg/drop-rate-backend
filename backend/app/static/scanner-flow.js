@@ -36,6 +36,9 @@ window.DropRateScanner = (() => {
   });
   const coachingText = cause => COACHING[cause] || "Hold still inside the guide";
   const SEARCH_DEBOUNCE_MS = 400, SEARCH_TIMEOUT_MS = 8000, SEARCH_STILL_MS = 1500;
+  // Night video 6 Dec: a search answer redrew the list as he tapped, and a different card was saved.
+  // A touch that starts this soon after the list was redrawn is not taken as a choice.
+  const SEARCH_SETTLE_MS = 350;
   const SEARCH_STILL = "Still searching… a name with many cards takes a few seconds. Typing the card number is faster.";
   const SEARCH_FULL_NUMBER = "Type the full card number, for example EB01-003.";
   const SEARCH_MORE_LETTERS = "Type at least 3 letters, or the full card number.";
@@ -382,7 +385,10 @@ window.DropRateScanner = (() => {
     const read = String(observed.card_number || "").trim();
     const doubts = [];
     if (candidate.source_kind === "PROVIDER" && !candidate.catalogue_id) doubts.push("it comes from our card library, not a checked catalogue card");
-    if (own && read && doubtNumberKey(own) !== doubtNumberKey(read)) doubts.push("its number (" + own + ") is not the number read from your card (" + read + ")");
+    // Night video 6 Dec: a catalogue "58" is the card read as "58/102" (Base Set Pikachu); same number.
+    const sameNumber = (a, b) => doubtNumberKey(a) === doubtNumberKey(b)
+      || (!/\//.test(a) && /\//.test(b) && doubtNumberKey(a) === doubtNumberKey(b.split("/")[0]));
+    if (own && read && !sameNumber(own, read)) doubts.push("its number (" + own + ") is not the number read from your card (" + read + ")");
     // 6 Dec 2026: a printing in another language than the card reads (e.g. Korean read, Japanese printing).
     const readLanguage = String(observed.language || "").trim(), ownLanguage = String(card.language || "").trim();
     if (readLanguage && ownLanguage && !/^unknown$/i.test(readLanguage) && readLanguage.toLowerCase() !== ownLanguage.toLowerCase())
@@ -3989,6 +3995,10 @@ window.DropRateScanner = (() => {
       bar.append(input, clear);
       const scroll = node("div", "dr-scan-search-scroll");
       scroll.append(node("div", "dr-scan-search-filters"), node("p", "dr-scan-search-message"), node("div", "dr-scan-search-games"), node("div", "dr-scan-search-results"));
+      scroll.querySelector(".dr-scan-search-results").addEventListener("pointerdown", () => {
+        const drawn = this.edit?.searchState?.drawnAt || 0;
+        this.searchTouchTooSoon = Date.now() - drawn < SEARCH_SETTLE_MS ? Date.now() : 0;
+      }, true);
       this.details.append(header, bar, scroll);
       this.refreshSearch = refresh;
       this.searchFilters(); refresh(true); input.focus();
@@ -4079,12 +4089,17 @@ window.DropRateScanner = (() => {
         message.textContent = state.rows.length ? state.rows.length + " matches · compare artwork, number and language"
           : data.search_hint || "No results. Try the exact card number or clear filters.";
         for (const row of state.rows) {
-          const candidate = this.searchCandidate(row), choice = button("", () => this.chooseSearch(row), "dr-scan-search-result");
+          const candidate = this.searchCandidate(row), choice = button("", () => {
+            // A touch that began as the list changed under it: ignored, the seller taps again.
+            if (this.searchTouchTooSoon && Date.now() - this.searchTouchTooSoon < 1500) { this.searchTouchTooSoon = 0; return; }
+            this.chooseSearch(row);
+          }, "dr-scan-search-result");
           choice.append(this.thumb({selected: candidate}, "dr-scan-search-art", candidate));
           const copy = node("span"); copy.append(node("strong", "", row.name), node("small", "", meta({selected: candidate})),
             node("small", "", graded(edit) ? "Choose grader in details" : priceText({selected: candidate})));
           choice.append(copy); results.append(choice);
         }
+        state.drawnAt = Date.now();
         if (data.has_more) {
           const load = button("Load more", () => { load.disabled = true; this.search(query, revision, true); }, "dr-scan-search-more");
           results.append(load);
