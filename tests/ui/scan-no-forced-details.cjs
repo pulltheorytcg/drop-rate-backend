@@ -140,6 +140,24 @@ const scan = (candidates, run = {}) => ({run: {id: 'run-1', decision: 'NEEDS_REV
     assert.deepEqual(counted.at(-1), {shown: 3, picked: 2, label: 'Reprint'}, 'and the pick, by position and label');
     f.finish(); checks++;
   }
+  // Test 6 Dec (21:17): the "Is this your card?" sheet asks the same question and counts it too.
+  {
+    const version = (n, providerId, treatment, score) => ({id: `lib-${n}`, catalogue_id: null, rank: n, score,
+      source_kind: 'PROVIDER', provider: 'Punk Records', provider_id: providerId, image_url: `https://example.test/${providerId}.png`,
+      reference_selection: {provider: 'Punk Records', system_code: 'ONE_PIECE_CARD_GAME', language: 'English', provider_id: providerId},
+      candidate_snapshot: {name: 'Kuzan', game: 'One Piece', base_card_id: 'OP02-121', art_treatment: treatment,
+        language: 'English', product_type: 'CARD'}});
+    const f = fixture(scan([version(1, 'OP02-121_p1', 'Parallel', 0.98), version(2, 'OP02-121', 'Base', 0.979)],
+      {top_catalogue_id: null}));
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');
+    f.scanner.openDetails(f.scanner.items[0]); await settle();
+    const counted = () => f.calls.filter(call => call.url.endsWith('/version-choice')).map(call => JSON.parse(call.body));
+    assert.match(f.scanner.details.textContent, /Which version is it\? Check the artwork/);
+    assert.deepEqual(counted()[0], {shown: 2, picked: null, label: null}, 'shown in the sheet is counted');
+    f.scanner.details.querySelectorAll('.dr-scan-alternative')[1].click(); await settle();
+    assert.deepEqual(counted().at(-1), {shown: 2, picked: 2, label: 'Base'}, 'and the version picked in the sheet');
+    f.finish(); checks++;
+  }
   // A pre-selected exact match with no tie flag keeps its one-tap Add.
   {
     const f = fixture(scan([card(1), card(2, {catalogue_id: 'card-2-other', score: 0.949})],

@@ -54,20 +54,29 @@ def names(rows):
 
 
 def test_described_special_art_puts_the_parallel_first_and_the_other_sets_reprint_after_it():
-    ordered, flags = order.order_by_description(ACE_READ, ACE)
+    # An explicit marker read on the card ("Parallel", "alt art", "SP", "manga") puts the special printing first.
+    marked = read("Parallel artwork", ["Circled 2 at bottom right"], name_guess="Portgas.D.Ace", card_number="OP07-119")
+    ordered, flags = order.order_by_description(marked, ACE)
     assert [order.printing_kind(r) for r in ordered[:4]] == ["PARALLEL", "PARALLEL", "REPRINT", "BASE"]
     assert ordered[4]["candidate_snapshot"]["name"] == "Sabo"                       # other cards keep their place
     assert flags == ["PRINTING_FROM_DESCRIPTION"]
 
 
-def test_tonights_signed_cards_keep_a_special_printing_first_and_are_flagged_signed():
-    # Shanks: the library parallel goes ahead of the other set's catalogue reprint.
+def test_gold_border_or_full_card_art_alone_no_longer_decides():
+    """Test 6 Dec 2026 (21:17): these descriptions put the parallel first for Kyros, Kuzan and Silvers
+    Rayleigh, but the cards were plain printings (4 of 5). The plain printing comes first."""
+    ordered, _ = order.order_by_description(ACE_READ, ACE)
+    assert order.printing_kind(ordered[0]) == "BASE"
+    assert not order.described_special(ACE_READ) and not order.described_special(SHANKS_READ)
+
+
+def test_signed_cards_are_flagged_signed_and_shown_plain_first_without_a_marker():
+    # 6 Dec 2026: without an explicit marker the plain printing comes first; the signature is still flagged.
     ordered, flags = order.order_by_description(SHANKS_READ, SHANKS)
-    assert ordered[0]["provider_id"] == "OP01-120_p1" and flags == ["SIGNED_MARKER", "PRINTING_FROM_DESCRIPTION"]
-    # Lim and Vivi: the special catalogue row is already first, so only the signature is flagged.
+    assert order.printing_kind(ordered[0]) == "BASE" and flags[0] == "SIGNED_MARKER"
     for reading, rows in ((LIM_READ, LIM), (VIVI_READ, VIVI)):
         ordered, flags = order.order_by_description(reading, rows)
-        assert ordered is rows and flags == ["SIGNED_MARKER"]
+        assert order.printing_kind(ordered[0]) == "BASE" and flags == ["SIGNED_MARKER", "PRINTING_FROM_DESCRIPTION"]
 
 
 def test_a_plain_frame_puts_the_base_printing_first():

@@ -1942,6 +1942,37 @@ def lift_language_only(observation: RecognitionObservation, ranked: list[dict[st
     return lifted + [item for item in ranked if id(item) not in chosen]
 
 
+CLEAR_NUMBER_CONFIDENCE = 0.95
+
+
+def prefer_read_number(observation: RecognitionObservation, ranked: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A number read clearly comes first: its printings are shown before cards with other numbers.
+
+    Test 6 Dec 2026 (21:17): Mega Manectric ex 032/063 was read at 0.97, but the picture match put the
+    same-name 077/63 first. The printings that carry the read number are marked read_number_match;
+    candidate_display_order shows them first. Nothing else changes (never exact by itself).
+    """
+    read = collector_key(observation.card_number)
+    if not read or observation.card_number_confidence < CLEAR_NUMBER_CONFIDENCE:
+        return ranked
+    def carries(item):
+        card = item.get("candidate_snapshot") or {}
+        number = card.get("card_number") or card.get("base_card_id")
+        return collector_key(number) == read or _bare_numerator_match(observation.card_number, number)
+    viable = [item for item in ranked if not item["hard_rejected"]]
+    order = sorted(viable, key=lambda item: (-float(item.get("score") or 0)))
+    first_match = next((i for i, item in enumerate(order) if carries(item)), None)
+    if not first_match:                     # none carries it, or one already comes first: nothing to change
+        return ranked
+    for item in viable:
+        if carries(item):
+            item["read_number_match"] = True
+    for item in viable:
+        if not carries(item):
+            item.setdefault("read_number_match", False)
+    return ranked
+
+
 def lift_number_slips(observation: RecognitionObservation, ranked: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Offer, for review, a card whose printed name was read clearly but whose number was misread.
 
@@ -2600,6 +2631,8 @@ def candidate_display_order(item: Mapping[str, Any]) -> tuple:
         bool(item.get("hard_rejected")),
         # 6 Dec 2026: the number and name read match only a printing in another language: first, for review.
         not item.get("language_conflict"),
+        # 6 Dec 2026 (21:17): the printings carrying a clearly read number before other numbers.
+        not item.get("read_number_match"),
         -float(item.get("score") or 0),
         storage("set_code", "match"),
         storage("visual", "provisional_match"),
@@ -2707,6 +2740,7 @@ def resolve_candidates(
     )
     ranked = lift_number_slips(observation, ranked)
     ranked = lift_language_only(observation, ranked)
+    ranked = prefer_read_number(observation, ranked)
     viable = [item for item in ranked if not item["hard_rejected"]]
     provider_only = _provider_only_candidates(
         observation,
