@@ -30,7 +30,7 @@ import random
 import re
 import time
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -77,6 +77,9 @@ OUTCOME_UNKNOWN = "WHATNOT_WRITE_OUTCOME_UNKNOWN"
 _STATUS_REASONS = {401: UNAUTHENTICATED, 403: FORBIDDEN, 404: NOT_FOUND, 409: CONFLICT,
                    400: VALIDATION, 405: VALIDATION, 422: VALIDATION, 429: RATE_LIMITED}
 _ID_RE = re.compile(r"^[1-9][0-9]{0,18}$")  # the documented pattern of every decimal id
+# Real ids are not always that pattern (6 Dec 2026: a live variant id failed it), so the ids we only
+# pass back to Whatnot are checked against a safe set and URL-encoded in a path instead.
+_WHATNOT_ID_RE = re.compile(r"^[A-Za-z0-9_:=+/-]{1,200}$")
 _SLUG_RE = re.compile(r"^[a-z0-9-]{1,60}$")
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,120}$")
 
@@ -96,13 +99,46 @@ class WhatnotApiError(RuntimeError):
         super().__init__(":".join(str(part) for part in (reason, status_code, problem_type) if part))
 
 
+def id_shape(value: object) -> str:
+    """What an id looks like, never the id itself: its type, length and kinds of characters."""
+
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return f"type {type(value).__name__}"
+    text = str(value)
+    kinds = [name for name, test in (("digits", str.isdigit), ("lower", str.islower), ("upper", str.isupper))
+             if any(test(ch) for ch in text)]
+    others = sorted({ch for ch in text if not ch.isalnum()})
+    others_text = "".join(ch if ch.isprintable() and ch.isascii() else "?" for ch in others[:8])
+    return f"{type(value).__name__}, {len(text)} chars, {'+'.join(kinds) or 'no letters or digits'}" + (
+        f", other characters {others_text!r}" if others else "")
+
+
 def decimal_id(value: object, what: str) -> str:
-    """A Whatnot decimal id exactly as documented, or WHATNOT_INVALID_RESPONSE."""
+    """A Whatnot decimal id exactly as documented, or WHATNOT_INVALID_RESPONSE. Used where the id is
+    stored in our tables, whose checks expect the documented decimal form."""
 
     text = str(value).strip() if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
     if not _ID_RE.fullmatch(text):
-        raise WhatnotApiError(INVALID_RESPONSE, detail=f"Whatnot returned an invalid {what}")
+        raise WhatnotApiError(INVALID_RESPONSE,
+                              detail=f"Whatnot returned an invalid {what} ({id_shape(value)})")
     return text
+
+
+def whatnot_id(value: object, what: str) -> str:
+    """Any Whatnot id we only pass back to Whatnot: a safe set of characters, or WHATNOT_INVALID_RESPONSE.
+    The error names the id's shape, never its value."""
+
+    text = str(value).strip() if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+    if not _WHATNOT_ID_RE.fullmatch(text):
+        raise WhatnotApiError(INVALID_RESPONSE,
+                              detail=f"Whatnot returned an invalid {what} ({id_shape(value)})")
+    return text
+
+
+def path_id(value: object, what: str) -> str:
+    """A checked id, URL-encoded for use as one path segment."""
+
+    return quote(whatnot_id(value, what), safe="")
 
 
 def _problem_type(response: httpx.Response) -> str | None:
@@ -306,7 +342,7 @@ class WhatnotClient:
                                       replay_safe=False)
         if not isinstance(product, dict):
             raise WhatnotApiError(INVALID_RESPONSE)
-        decimal_id(product.get("id"), "product id")
+        whatnot_id(product.get("id"), "product id")
         return product
 
     async def get_product(self, product_id: str) -> dict[str, Any]:
@@ -314,7 +350,7 @@ class WhatnotClient:
         https://developers.whatnot.com/api-reference/tag/products/get/products/product_id
         """
 
-        product = await self._request("GET", f"/products/{decimal_id(product_id, 'product id')}")
+        product = await self._request("GET", f"/products/{path_id(product_id, 'product id')}")
         if not isinstance(product, dict) or str(product.get("id") or "") != str(product_id):
             raise WhatnotApiError(INVALID_RESPONSE, detail="Whatnot returned a different product")
         return product
@@ -325,7 +361,7 @@ class WhatnotClient:
         https://developers.whatnot.com/api-reference/tag/products/patch/products/product_id
         """
 
-        product = await self._request("PATCH", f"/products/{decimal_id(product_id, 'product id')}",
+        product = await self._request("PATCH", f"/products/{path_id(product_id, 'product id')}",
                                       json_body=payload)
         if not isinstance(product, dict):
             raise WhatnotApiError(INVALID_RESPONSE)
@@ -363,11 +399,11 @@ class WhatnotClient:
         """
 
         rows, complete = await self._pages(
-            f"/products/{decimal_id(product_id, 'product id')}/variants", max_pages=2)
+            f"/products/{path_id(product_id, 'product id')}/variants", max_pages=2)
         if not complete:
             raise WhatnotApiError(INVALID_RESPONSE, detail="Whatnot product has too many variants")
         for row in rows:
-            decimal_id(row.get("id"), "variant id")
+            whatnot_id(row.get("id"), "variant id")
         return rows
 
     async def update_variant(self, product_id: str, patch: dict[str, Any]) -> dict[str, Any]:
@@ -379,7 +415,7 @@ class WhatnotClient:
         """
 
         result = await self._request(
-            "PATCH", f"/products/{decimal_id(product_id, 'product id')}/variants",
+            "PATCH", f"/products/{path_id(product_id, 'product id')}/variants",
             json_body={"variants": [patch], "allow_partial_updates": False}, expected=(207, 200))
         variants = result.get("variants") if isinstance(result, dict) else None
         if result.get("errors") if isinstance(result, dict) else True:
@@ -402,7 +438,7 @@ class WhatnotClient:
             raise ValueError("quantity must be a non-negative integer")
         if not idempotency_key or len(idempotency_key) > 255:
             raise ValueError("idempotency_key must be 1-255 characters")
-        body = {"items": [{"variant_id": decimal_id(variant_id, "variant id"), "quantity": quantity,
+        body = {"items": [{"variant_id": whatnot_id(variant_id, "variant id"), "quantity": quantity,
                            "idempotency_key": idempotency_key}]}
         result = await self._request("POST", "/inventory/set", json_body=body, expected=(207, 200))
         results = result.get("results") if isinstance(result, dict) else None
@@ -422,7 +458,7 @@ class WhatnotClient:
         https://developers.whatnot.com/api-reference/tag/merchandising/get/merchandising/products/product_id
         """
 
-        result = await self._request("GET", f"/merchandising/products/{decimal_id(product_id, 'product id')}")
+        result = await self._request("GET", f"/merchandising/products/{path_id(product_id, 'product id')}")
         if not isinstance(result, dict) or "reserved_for_live" not in result:
             raise WhatnotApiError(INVALID_RESPONSE)
         return result
@@ -436,7 +472,7 @@ class WhatnotClient:
         """
 
         result = await self._request(
-            "POST", f"/merchandising/products/{decimal_id(product_id, 'product id')}",
+            "POST", f"/merchandising/products/{path_id(product_id, 'product id')}",
             json_body={"transaction_type": "buy_it_now", "reserve_for_live": False})
         if not isinstance(result, dict):
             raise WhatnotApiError(INVALID_RESPONSE)
@@ -451,7 +487,7 @@ class WhatnotClient:
         https://developers.whatnot.com/api-reference/tag/orders/get/orders/order_id
         """
 
-        order = await self._request("GET", f"/orders/{decimal_id(order_id, 'order id')}")
+        order = await self._request("GET", f"/orders/{path_id(order_id, 'order id')}")
         if not isinstance(order, dict) or str(order.get("id") or "") != str(order_id):
             raise WhatnotApiError(INVALID_RESPONSE, detail="Whatnot returned a different order")
         return order
@@ -462,7 +498,7 @@ class WhatnotClient:
         https://developers.whatnot.com/api-reference/tag/orders/get/orders/order_id/items
         """
 
-        rows, complete = await self._pages(f"/orders/{decimal_id(order_id, 'order id')}/items", max_pages=4)
+        rows, complete = await self._pages(f"/orders/{path_id(order_id, 'order id')}/items", max_pages=4)
         if not complete:
             raise WhatnotApiError(INVALID_RESPONSE, detail="Whatnot order has too many items")
         return rows

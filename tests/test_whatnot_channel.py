@@ -213,7 +213,7 @@ def test_invalid_pages_ids_and_batch_results_are_refused():
     cases = {
         "page": (lambda c: c.list_recent_orders(max_pages=1), httpx.Response(200, json={"data": "x"})),
         "cursor": (lambda c: c.list_recent_orders(max_pages=2), httpx.Response(200, json={"data": [], "next_cursor": 5})),
-        "variant id": (lambda c: c.list_variants("5"), httpx.Response(200, json={"data": [{"id": "abc"}], "next_cursor": None})),
+        "variant id": (lambda c: c.list_variants("5"), httpx.Response(200, json={"data": [{"id": "a b"}], "next_cursor": None})),
         "product id": (lambda c: c.create_product({}), httpx.Response(201, json={"id": "../1"})),
         "batch": (lambda c: c.update_variant("5", {"id": "6"}), httpx.Response(207, json={"variants": [{"id": "7"}], "errors": []})),
         "inventory": (lambda c: c.set_inventory("6", 0, "k"), httpx.Response(207, json={"results": [{"variant_id": "8"}]})),

@@ -39,7 +39,7 @@ from .access_control import require_platform_admin, require_platform_admin_reque
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .settings import get_settings
-from .whatnot_client import NOT_CONFIGURED, WhatnotApiError, decimal_id, whatnot_client
+from .whatnot_client import NOT_CONFIGURED, WhatnotApiError, whatnot_client, whatnot_id
 
 log = logging.getLogger(__name__)
 
@@ -136,7 +136,7 @@ async def scan(request: Request, user: Annotated[AuthenticatedUser, Depends(requ
         page = await client.list_products_page(cursor=cursor)
         rows = []
         for product in page["data"]:
-            product_id = decimal_id(product.get("id"), "product id")
+            product_id = whatnot_id(product.get("id"), "product id")
             state = await _product_state(client, product_id, live)
             if state["state"] == NOT_OURS:
                 rows.append({"product_id": product_id, "state": NOT_OURS})
@@ -165,7 +165,7 @@ async def apply(payload: ApplyRequest, request: Request,
     results: list[dict[str, Any]] = []
     for raw in payload.product_ids:
         try:
-            product_id = decimal_id(raw, "product id")
+            product_id = whatnot_id(raw, "product id")
         except WhatnotApiError:
             raise HTTPException(422, "A product id is not a Whatnot product id.") from None
         try:

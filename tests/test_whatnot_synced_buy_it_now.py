@@ -131,3 +131,39 @@ def test_a_missing_token_is_a_clear_503(monkeypatch):
     with pytest.raises(HTTPException) as refused:
         wn._client()
     assert refused.value.status_code == 503 and "TCG_WHATNOT_API_TOKEN" in refused.value.detail
+
+
+# --- Whatnot's real id format (6 Dec 2026: a live variant id failed the documented decimal pattern) ---
+
+def test_real_whatnot_ids_are_accepted_and_put_in_a_path_encoded():
+    from app.whatnot_client import path_id, whatnot_id
+    for value in ("12345", "UHJvZHVjdFZhcmlhbnROb2RlOjEyMzQ1Njc4OTAxMjM0NTY3ODk=", "a1b2_c3-d4", "Node:123/x+y"):
+        assert whatnot_id(value, "variant id") == value
+    assert path_id("Node:123/x+y=", "product id") == "Node%3A123%2Fx%2By%3D"
+    for bad in ("", "has space", "../../etc", "x" * 201, None, True, 1.5):
+        with pytest.raises(WhatnotApiError):
+            whatnot_id(bad, "variant id")
+
+
+def test_an_invalid_id_is_described_by_its_shape_never_its_value():
+    from app.whatnot_client import decimal_id, whatnot_id
+    secret = "abc DEF 123!"
+    with pytest.raises(WhatnotApiError) as failed:
+        whatnot_id(secret, "variant id")
+    assert secret not in failed.value.detail and "abc" not in failed.value.detail
+    assert "12 chars" in failed.value.detail and "digits+lower+upper" in failed.value.detail
+    with pytest.raises(WhatnotApiError) as decimal:
+        decimal_id("UHJvZHVjdA==", "variant id")
+    assert "UHJvZHVjdA" not in decimal.value.detail and "12 chars" in decimal.value.detail
+
+
+def test_list_variants_accepts_a_base64_variant_id():
+    from app.whatnot_client import WhatnotClient
+
+    class Fake(WhatnotClient):
+        async def _pages(self, path, *, max_pages, reverse=None):
+            assert path == "/products/UHJvZA%3D%3D/variants"
+            return [{"id": "VmFyaWFudDoxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=", "sku": "INV-A"}], True
+
+    rows = asyncio.run(Fake(api_token="t").list_variants("UHJvZA=="))
+    assert rows[0]["sku"] == "INV-A"
