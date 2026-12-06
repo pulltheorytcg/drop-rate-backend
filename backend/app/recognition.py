@@ -240,6 +240,16 @@ def _vision_settings_tag(settings: Any) -> str:
     return f":v{detail}-{tokens}-{effort or 'x'}-{fast or 'x'}"
 
 
+# Owner decision, 6 Dec 2026: Korean cards are "not fully supported, maybe just recognised". The
+# scanner names them; they have no catalogue, prices or listing, and are never added to stock.
+KOREAN_RECOGNISE_ONLY = "KOREAN_RECOGNISE_ONLY"
+KOREAN_NOT_FOR_SALE = "Korean cards are recognised only: they can't be added for sale yet."
+
+
+def korean_recognise_only(language: object) -> bool:
+    return str(language or "").strip().casefold() == "korean"
+
+
 class RecognitionFeedbackRequest(BaseModel):
     outcome: Literal["CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH", "REJECTED_ALL"]
     selected_catalogue_id: UUID | None = None
@@ -2243,6 +2253,12 @@ async def _recognize_card(
         resolved["reasons"] = [*(resolved.get("reasons") or []),
                                "The number and name match a printing in another language than the one read; "
                                "check the card's language before adding."]
+    if korean_recognise_only(observation.language):
+        # Owner, 6 Dec 2026: Korean cards are recognised only. They are named, never added for sale.
+        resolved["risk_flags"] = [*(resolved.get("risk_flags") or []), KOREAN_RECOGNISE_ONLY]
+        if resolved.get("decision") == "EXACT_CANDIDATE":
+            resolved["decision"] = "NEEDS_REVIEW"
+        resolved["reasons"] = [*(resolved.get("reasons") or []), KOREAN_NOT_FOR_SALE]
     top = resolved.get("top")
     runner = resolved.get("runner_up")
     # The first suggestion's printings in the order the reader's description supports (never auto-accepted).
