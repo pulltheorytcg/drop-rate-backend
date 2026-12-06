@@ -341,6 +341,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 fetched.update(asyncio.run(fetch_all(part, args.out)))
             if not args.fetch_only and args.chunk > 0:
                 build(part, args.out, augment_count=args.augment, discard_pictures=args.discard_pictures)
+            # One line per chunk: the training job's heartbeat shows each shard's latest line.
+            log.info("cards %s/%s done in %ss fetched=%s errors=%s", min(start + step, len(cards)), len(cards),
+                     round(time.perf_counter() - began), fetched.get("fetched", 0) + fetched.get("already_fetched", 0),
+                     sum(v for k, v in fetched.items() if k.startswith("fetch_")))
         if not args.fetch_only:
             # One last pass over every card writes the label files and the report from the crops.
             report.update(build(cards, args.out, augment_count=args.augment, discard_pictures=args.discard_pictures))
