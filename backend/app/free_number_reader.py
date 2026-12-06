@@ -36,7 +36,9 @@ log = logging.getLogger(__name__)
 SHADOW_VERSION = "fr1"
 READ_TIMEOUT_SECONDS = 12.0
 STRIP_FILL = 0.86            # best single cut in benchmark run 3 (32 of 71 exact)
-SNAP_MAX_DISTANCE = 2
+# Recall step 1 (6 Dec 2026): snap a read only one character away, and only to the one valid number
+# that close (a number written two ways counts once). Distance 2 snapped real misreads onto other cards.
+SNAP_MAX_DISTANCE = 1
 PREFIX_CACHE_SECONDS = 3600
 
 _TO_DIGIT = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "|": "1", "!": "1", "T": "7",
@@ -44,21 +46,35 @@ _TO_DIGIT = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "|"
 _TO_LETTER = str.maketrans({"0": "O", "1": "I", "5": "S", "8": "B", "2": "Z", "6": "G", "4": "A"})
 _LOOSE_PREFIXED = re.compile(r"([A-Z0-9|!]{1,6})\s*[-‐-―−~=_]\s*([A-Z0-9|!]{2,4})")
 _LOOSE_FRACTION = re.compile(r"([0-9OIlSBZ|]{1,3})\s*/\s*([0-9OIlSBZ|]{2,3})")
+# A set code and number with only a space between ("OP05 119"); used for reading only, never to
+# call a silence NOT_VALID_NUMBER, and only where the set code is a real one.
+_SPACED_PREFIXED = re.compile(r"(?<![A-Z0-9])([A-Z][A-Z0-9|!]{0,5})\s+([0-9OIlSBZ|]{2,4})(?![0-9])")
 
+# Recall step 1 (6 Dec 2026): valid numbers are the union of the card library and our catalogue, in
+# every language (190 catalogue numbers, e.g. Korean-print 064/083 and 032/063, are not in the library).
 PREFIXES_SQL = """
 select distinct substring(upper(card_number) from '^([A-Z]{1,5}[0-9]{0,3}[A-Z]?)-[0-9]') as prefix,
        length(substring(card_number from '-([0-9]{2,4})[A-Za-z]?$')) as digits
-from tcg.reference_cards
+from (select card_number from tcg.reference_cards
+      union all
+      select card_number from tcg.catalogue_products where product_type = 'CARD') numbers
 where card_number ~ '^[A-Za-z]{1,5}[0-9]{0,3}[A-Za-z]?-[0-9]{2,4}[A-Za-z]?$'
 """
 CANDIDATES_SQL = """
 select distinct upper(card_number) as card_number, name
-from tcg.reference_cards
-where upper(card_number) like $1
+from (select card_number, name from tcg.reference_cards where upper(card_number) like $1
+      union all
+      select card_number, name from tcg.catalogue_products
+      where product_type = 'CARD' and upper(card_number) like $1) numbers
 limit 2000
 """
 FRACTION_SQL = """
-select distinct card_number, name from tcg.reference_cards where card_number = any($1::text[]) limit 500
+select distinct card_number, name
+from (select card_number, name from tcg.reference_cards where card_number = any($1::text[])
+      union all
+      select card_number, name from tcg.catalogue_products
+      where product_type = 'CARD' and card_number = any($1::text[])) numbers
+limit 500
 """
 RUN_SQL = "select ai_observation from tcg.recognition_runs where id=$1 and owner_id=$2"
 RECORD_SQL = """
@@ -104,6 +120,13 @@ def restricted_numbers(text: str, prefixes: Mapping[str, Sequence[int]], *, frac
                         if len(suffix) >= length and f"{prefix}-{suffix[:length]}" not in found:
                             found.append(f"{prefix}-{suffix[:length]}")
                 break
+    for match in _SPACED_PREFIXED.finditer(cleaned):
+        raw_prefix, suffix = match.group(1), match.group(2).translate(_TO_DIGIT)
+        fits = [p for p in prefixes if _prefix_fits(raw_prefix, p)] if suffix.isdigit() else []
+        for prefix in fits:
+            for length in prefixes[prefix]:
+                if len(suffix) == length and f"{prefix}-{suffix}" not in found:
+                    found.append(f"{prefix}-{suffix}")
     if fractions:
         for match in _LOOSE_FRACTION.finditer(cleaned):
             left, right = match.group(1).translate(_TO_DIGIT), match.group(2).translate(_TO_DIGIT)
@@ -130,7 +153,10 @@ def bare(number: object) -> str:
 
 
 def snap_number(reads: Sequence[str], valid: Iterable[str]) -> tuple[str | None, int | None]:
-    """The valid number nearest to any read (at most SNAP_MAX_DISTANCE); None when tied or too far."""
+    """The valid number nearest to any read (at most SNAP_MAX_DISTANCE); None when tied or too far.
+
+    An exact read (zero padding, case, spaces and hyphens ignored) always wins. A read one character
+    away is snapped only when exactly one valid number is that close."""
     best: dict[str, int] = {}
     for read in reads:
         for number in dict.fromkeys(str(v) for v in valid if v):
