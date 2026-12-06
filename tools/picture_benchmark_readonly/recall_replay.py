@@ -156,7 +156,7 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
     import picture_signal  # noqa: PLC0415 - same folder
     import version_art_replay  # noqa: PLC0415 - same folder (the art region)
     assert bench.statements_are_reads([ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
-                                       picture_signal.REFS_SQL])
+                                       picture_signal.REFS_SQL, picture_signal.NAME_REFS_SQL])
     embedder = None
     actor_text = os.environ.get("TCG_BENCHMARK_ACTOR_USER_ID", "").strip()
     if not actor_text:
@@ -197,6 +197,7 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                 failures[str(exc) or "PHOTO_UNAVAILABLE"] += 1
                 continue
             began = time.perf_counter()
+            name_text = ""                          # never a previous scan's name
             try:
                 strip_text, name_text, ms_ocr = read_in_process(service, data, fr.read_request_body)
                 reads = fr.restricted_numbers(strip_text, prefixes)
@@ -227,6 +228,22 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                     row.update(picture_signal.measure(card, refs, pictures, embedder, version_art_replay.art_crop, truth))
                 except Exception as exc:  # noqa: BLE001 - the picture part never stops the replay
                     failures[f"PICTURE_ERROR_{type(exc).__name__}"] += 1
+            elif picture_signal.candidate_names(name_text):
+                # Step 5: no valid number, but a name: the picture among the cards with that name.
+                try:
+                    from PIL import Image  # noqa: PLC0415
+                    names = picture_signal.candidate_names(name_text)
+                    async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                        refs = [dict(r) for r in await connection.fetch(picture_signal.NAME_REFS_SQL, names)]
+                    if refs:
+                        pictures = await bench._fetch_pictures([r["image_url"] for r in refs[:picture_signal.MAX_REFERENCES]])
+                        embedder = embedder or bench.Embedder()
+                        with Image.open(io.BytesIO(data)) as raw:
+                            card = bench.guide_card(raw.convert("RGB"), version_art_replay.GUIDE_FILL)
+                        measured = picture_signal.measure(card, refs, pictures, embedder, version_art_replay.art_crop, truth)
+                        row.update({f"name_{k}": v for k, v in measured.items()})
+                except Exception as exc:  # noqa: BLE001
+                    failures[f"NAME_ROUTE_ERROR_{type(exc).__name__}"] += 1
             rows.append(row)
             if not verdict["right"]:
                 # Every miss, with what the strip said: the cause of each silence is visible from one run.
@@ -251,7 +268,19 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
     picture["coverage_line"] = (
         f"With the picture as second signal ({chosen}): answered {at['accepted']} of {held_scans} held-out scans, "
         f"{at['right']} right, {at['wrong']} wrong." if at else "Picture second signal: no threshold kept wrong answers under 2%.")
-    return {"mode": "RECALL_REPLAY", "picture_second_signal": picture, "ok": True, "seconds": round(time.perf_counter() - started, 1),
+    tuning_all = picture_signal.combined_grid([r for r in rows if not r["held_out"]])
+    held_all = picture_signal.combined_grid([r for r in rows if r["held_out"]])
+    chosen_all = picture_signal.choose(tuning_all, WRONG_ACCEPT_GATE)
+    at_all = held_all.get(chosen_all) if chosen_all else None
+    with_name_route = {
+        "chosen_on_tuning": chosen_all, "held_out_at_chosen": at_all,
+        "scans_tried": sum(1 for r in rows if r.get("name_references") is not None),
+        "coverage_line": (f"Name, picture and name+picture together ({chosen_all}): right first on {at_all['right']} "
+                          f"of {sum(1 for r in rows if r['held_out'])} held-out scans "
+                          f"({round(100 * (at_all['right_first_of_all'] or 0))}%), {at_all['wrong']} wrong."
+                          if at_all else "Name+picture route: no threshold kept wrong answers under 2%."),
+        "tuning": tuning_all, "held_out": held_all}
+    return {"mode": "RECALL_REPLAY", "picture_second_signal": picture, "with_name_route": with_name_route, "ok": True, "seconds": round(time.perf_counter() - started, 1),
             "reader_rules": fr.SHADOW_VERSION, "photos_with_answer": len(rows), "answers": answer_counts, "failures": dict(failures),
             **summarise(rows), "misses": misses[:MAX_MISSES_SHOWN],
             "limits": "Read-only. Kept photos never leave the job. Answers through the label policy only."}
