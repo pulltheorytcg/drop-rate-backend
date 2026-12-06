@@ -175,9 +175,13 @@ returning id
 RECORD_SQL = """
 update tcg.recognition_runs
 set provider_evidence=coalesce(provider_evidence,'{}'::jsonb)
-    || jsonb_build_object('capture_quality',$1::jsonb)
+    || jsonb_build_object('capture_quality',
+         coalesce(provider_evidence->'capture_quality','{}'::jsonb) || $1::jsonb)
 where id=$2 and owner_id=$3
 """
+# Phone test 6 Dec 2026: this record is written after the answer is sent, and the phone's
+# client_ms (with the pre-read lock) often lands first. It merges, so client_ms survives
+# (it was replaced in 33 of 34 scans).
 
 
 async def record_capture_quality(pool: Any, user_id: Any, request_id: str, *, owner_id: Any,

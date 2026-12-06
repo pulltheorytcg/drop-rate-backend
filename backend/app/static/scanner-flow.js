@@ -15,6 +15,9 @@ window.DropRateScanner = (() => {
   // Plan 25 step (c): live pre-read pacing and vote (3 of the last 5 frames agree, or 2 when
   // every agreeing read was an exact library number: 0 wrong in 80 reads on 6 Dec 2026).
   const PRE_READ_GAP_MS = 400, PRE_READ_WINDOW = 5, PRE_READ_AGREE = 3, PRE_READ_AGREE_EXACT = 2, PRE_READ_MAX_WIDTH = 1200;
+  // 6 Dec 2026: a read counts as exact only when the reader is also sure of it (an exact library
+  // number can still be the wrong card: 50/102 was read for a 5/12). No confidence: not exact.
+  const PRE_READ_EXACT_MIN_CONFIDENCE = 0.90;
   const PRE_READ_BAND = [0.80, 1.03];   // the number band, as shares of the guide's height
   // Plan 25 step (g): wait for the number, then coach, then capture anyway (never trap the seller).
   // 6 Dec 2026: coach after 5 s (a read takes about 1.2 s at min/480), still capture at 6 s.
@@ -2162,7 +2165,8 @@ window.DropRateScanner = (() => {
         if (!this.active(epoch) || data?.busy) return;
         this.preReadCause = data?.cause || null;
         this.preReadFrames = (this.preReadFrames || 0) + 1;
-        const vote = {number: data?.number || null, exact: Boolean(data?.number) && data?.snap_distance === 0};
+        const vote = {number: data?.number || null, exact: Boolean(data?.number) && data?.snap_distance === 0
+          && typeof data?.confidence === "number" && data.confidence >= PRE_READ_EXACT_MIN_CONFIDENCE};
         const votes = this.preReadVotes = [...(this.preReadVotes || []), vote].slice(-PRE_READ_WINDOW);
         const tally = {};
         votes.forEach(({number, exact}) => {
