@@ -14,7 +14,8 @@ A fixed third of the scans (by a hash of the run id) is HELD OUT: quote that set
 tuning set, as the result. Precision gate: wrong accepts under 2% of accepts on the held-out set.
 
 Printed: accepted, accepted-and-right, wrong accepts, number read right anywhere, silence by
-cause, all per game and per split, plus a one-line coverage figure for the owner. Writes
+cause, all per game and per split, plus a one-line coverage figure for the owner, and every miss
+with the first 80 characters the number strip read. Writes
 nothing; photos never leave the job.
 """
 from __future__ import annotations
@@ -34,6 +35,8 @@ from uuid import UUID, uuid4
 MAX_SCANS = 600
 HOLD_OUT_SHARE = 3                 # one scan in three is held out
 WRONG_ACCEPT_GATE = 0.02
+STRIP_TEXT_SHOWN = 80              # card text only (number band), never a photo
+MAX_MISSES_SHOWN = 150
 
 TRUTH_SQL = """
 select a.run_id, a.outcome, a.label_provenance, cp.card_number as truth_number, cp.name as truth_name,
@@ -182,14 +185,16 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
             verdict = judge(record, truth)
             rows.append({**verdict, "held_out": held_out(run_id),
                          "game": truth.get("truth_system") or truth.get("truth_game")})
-            if verdict["wrong_accept"] or (verdict["number_read_right"] and not verdict["accepted"]):
+            if not verdict["right"]:
+                # Every miss, with what the strip said: the cause of each silence is visible from one run.
                 misses.append({"run": run_id[:8], "held_out": held_out(run_id), "game": rows[-1]["game"],
                                "truth": truth.get("truth_number"), "snapped": record.get("snapped_number"),
                                "reads": (record.get("reads") or [])[:3], "cause": verdict["cause"],
-                               "wrong_accept": verdict["wrong_accept"]})
+                               "wrong_accept": verdict["wrong_accept"],
+                               "strip_text": str(record.get("strip_text") or "")[:STRIP_TEXT_SHOWN]})
     finally:
         await pool.close()
     return {"mode": "RECALL_REPLAY", "ok": True, "seconds": round(time.perf_counter() - started, 1),
             "reader_rules": fr.SHADOW_VERSION, "photos_with_answer": len(rows), "failures": dict(failures),
-            **summarise(rows), "wrong_accepts_and_lost_right_reads": misses[:80],
+            **summarise(rows), "misses": misses[:MAX_MISSES_SHOWN],
             "limits": "Read-only. Kept photos never leave the job. Answers through the label policy only."}
