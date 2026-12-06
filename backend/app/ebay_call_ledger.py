@@ -23,7 +23,14 @@ BOOK_JOB = "BOOK_LISTING_CONTEXT_V1"
 MARKET_ADAPTER_JOB = "MARKET_ADAPTER_ACTIVE_V1"
 PROVIDER_PROBE_JOB = "PROVIDER_PROBE_V1"
 UK_EU_PROBE_JOB = "UK_EU_MARKET_PROBE_V1"
-JOBS = frozenset({BOOK_JOB, MARKET_ADAPTER_JOB, PROVIDER_PROBE_JOB, UK_EU_PROBE_JOB})
+BOOK_ASKING_JOB = "BOOK_ASKING_PRICE_V1"
+JOBS = frozenset({BOOK_JOB, MARKET_ADAPTER_JOB, PROVIDER_PROBE_JOB, UK_EU_PROBE_JOB, BOOK_ASKING_JOB})
+# Lead decision (6 Dec 2026): the new price lines (comics and manga, then Naruto, sports, figures)
+# share at most 500 Browse calls a day, so the Pokemon / One Piece / Dragon Ball refresh keeps the rest.
+NEW_LINE_JOBS = frozenset({BOOK_ASKING_JOB})
+NEW_LINE_DAILY_CAP = 500
+NEW_LINES_USED_TODAY_SQL = """select coalesce(sum(requests),0)::integer from tcg.reference_asking_runs
+ where budget_day=(clock_timestamp() at time zone 'UTC')::date and report->>'job' = any($1::text[])"""
 
 USED_TODAY_SQL = """select coalesce(sum(requests),0)::integer from tcg.reference_asking_runs
  where budget_day=(clock_timestamp() at time zone 'UTC')::date"""
@@ -71,6 +78,9 @@ async def reserve_on(connection, actor, job, *, now=None):
             remaining = MAX_DAILY - int(await connection.fetchval(USED_TODAY_SQL))
             if remaining < 1:
                 raise LedgerRefused("DAILY_BROWSE_BUDGET_EXHAUSTED")
+            if job in NEW_LINE_JOBS and int(await connection.fetchval(
+                    NEW_LINES_USED_TODAY_SQL, sorted(NEW_LINE_JOBS))) >= NEW_LINE_DAILY_CAP:
+                raise LedgerRefused("NEW_LINES_DAILY_CAP")
             # Calls held for the asked-for claim are not for these callers.
             if remaining - held_back(remaining, now) < 1:
                 raise LedgerRefused("HELD_FOR_ASKED_FOR")

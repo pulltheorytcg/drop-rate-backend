@@ -17,7 +17,11 @@ async def exercise(db,pool,actor,other):
         create table tcg.comic_printing_details(catalogue_id uuid primary key,system_code text,series_title text,
           issue_number text,volume_identifier text,printing_number int,release_year int,cover_code text,
           cover_artist text,barcode_gtin text,identity_status text,attributes jsonb);
-        grant select,update on tcg.comic_printing_details to tcg_api;''')
+        grant select,update on tcg.comic_printing_details to tcg_api;
+        create table tcg.book_asking_prices(catalogue_id uuid primary key,isbn text,status text,item_count int,
+          asking_low_minor bigint,asking_median_minor bigint,asking_high_minor bigint,currency text default 'GBP',
+          listings jsonb default '[]',checked_at timestamptz,expires_at timestamptz);
+        grant select on tcg.book_asking_prices to tcg_api;''')
     cat,a,b,special=[uuid4() for _ in range(4)]
     await db.execute("insert into tcg.catalogue_products values($1,'COMIC','Marvel Comics','Fixture Hero #1','Fixture Hero (2022)','1','Cover A Printing 1','','English')",cat)
     await db.execute("insert into tcg.catalogue_product_profiles(catalogue_id,identity_status,system_code,collectible_type) values($1,'VERIFIED','MARVEL_COMICS','COMIC')",cat)

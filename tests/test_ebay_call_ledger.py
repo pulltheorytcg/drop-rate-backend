@@ -27,8 +27,9 @@ MORNING = datetime(2026, 12, 2, 9, tzinfo=timezone.utc)
 class Connection:
     """The ledger table as the helper sees it, including the daily trigger."""
 
-    def __init__(self, used=0, *, admin=True, capacity=True, trigger_error=None):
+    def __init__(self, used=0, *, admin=True, capacity=True, trigger_error=None, new_lines_used=0):
         self.used, self.admin, self.capacity, self.trigger_error = used, admin, capacity, trigger_error
+        self.new_lines_used = new_lines_used
         self.rows, self.config, self.committed, self.open = {}, {}, [], None
 
     @asynccontextmanager
@@ -56,6 +57,9 @@ class Connection:
     async def fetchval(self, sql, *args):
         if sql is ledger.USED_TODAY_SQL:
             return self.used
+        if sql is ledger.NEW_LINES_USED_TODAY_SQL:
+            assert list(args[0]) == sorted(ledger.NEW_LINE_JOBS)
+            return self.new_lines_used
         assert sql is ledger.RESERVE_SQL
         if self.trigger_error:
             raise self.trigger_error
@@ -373,10 +377,23 @@ def test_every_browse_caller_is_a_known_one_with_a_reservation():
              for path in (ROOT / folder).rglob("*.py") if path.name != "ebay_call_ledger.py"
              and re.search(r"(?<![\w`])EbayOfficialClient\(", path.read_text(encoding="utf-8"))]
     # Every place a Browse client is built: reserving callers, or no Browse use at all.
+    # book_asking.py builds the book listing service's client with the ledger's BOOK_ASKING_JOB hook.
     assert sorted(built) == [
-        "backend/app/book_ebay_context.py", "backend/app/ebay_sell_client.py",
+        "backend/app/book_asking.py", "backend/app/book_ebay_context.py", "backend/app/ebay_sell_client.py",
         "backend/app/graded_asking_schedule.py", "backend/app/market_adapter_config.py",
         "backend/app/market_provider_probe.py", "backend/app/reference_asking_schedule.py",
         "backend/scripts/backfill_reference_asking.py", "backend/scripts/probe_uk_eu_market.py"]
+    book_asking = (ROOT / "backend/app/book_asking.py").read_text(encoding="utf-8")
+    assert "ledger_hook(BOOK_ASKING_JOB" in book_asking and "before_browse_request=service.reserve_call" in book_asking
     sell = (ROOT / "backend/app/ebay_sell_client.py").read_text(encoding="utf-8")
     assert "_application_client.application_token()" in sell and not CALL.search(sell)
+
+
+def test_the_new_price_lines_share_500_calls_a_day_and_never_touch_the_rest():
+    assert ledger.BOOK_ASKING_JOB in ledger.NEW_LINE_JOBS and ledger.NEW_LINE_DAILY_CAP == 500
+    assert ledger.BOOK_JOB not in ledger.NEW_LINE_JOBS
+    assert refused(ledger.reserve_on(Connection(used=100, new_lines_used=500), ACTOR, ledger.BOOK_ASKING_JOB,
+                                     now=MORNING)) == "NEW_LINES_DAILY_CAP"
+    assert run(ledger.reserve_on(Connection(used=100, new_lines_used=499), ACTOR, ledger.BOOK_ASKING_JOB, now=MORNING))
+    # Other callers are not held back by the new lines' cap.
+    assert run(ledger.reserve_on(Connection(used=100, new_lines_used=500), ACTOR, ledger.BOOK_JOB, now=MORNING))
