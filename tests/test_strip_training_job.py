@@ -76,7 +76,8 @@ def test_training_is_a_cpu_fine_tune_from_the_published_weights():
     assert any(o.startswith("Global.pretrained_model=") for o in overrides)
     assert job.best_accuracy("... best metric, acc: 0.81, x\n... best metric, acc: 0.9375, y") == 0.9375
     assert "PADDLEOCR_COMMIT=2172c14bf65ceacf37a839ebbe61117a6339a865" in DOCKERFILE
-    assert "5f1044f65356ce2a431e27bb127936c16667c697263333cb8630f3f980dabc8c" in DOCKERFILE
+    assert "5f1044f65356ce2a431e27bb127936c16667c697263333cb8630f3f980dabc8c" in (ROOT / "tools/strip_training_job/fetch_weights.py").read_text(encoding="utf-8")
+    assert "python /opt/fetch_weights.py" in DOCKERFILE and "urlretrieve" not in DOCKERFILE
     assert "restart policy NEVER" in DOCKERFILE
 
 

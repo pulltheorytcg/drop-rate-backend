@@ -33,19 +33,14 @@ RUN git clone --branch release/2.8 https://github.com/PaddlePaddle/PaddleOCR.git
     && git -C /opt/PaddleOCR checkout --detach "$PADDLEOCR_COMMIT" \
     && /opt/train/bin/pip install --no-cache-dir --requirement /opt/PaddleOCR/requirements.txt "numpy<2.0"
 
-# The published English PP-OCRv4 recogniser weights (Apache-2.0) to start from.
+# The published English PP-OCRv4 recogniser weights (Apache-2.0) to start from: read timeouts,
+# resumable retries, a fallback host and the pinned sha256 (fetch_weights.py). Set the build
+# argument STRIP_WEIGHTS_MIRROR_URL to try a copy we host first.
+ARG STRIP_WEIGHTS_MIRROR_URL=""
+COPY tools/strip_training_job/fetch_weights.py /opt/fetch_weights.py
 RUN mkdir -p /opt/models \
-    && python - <<'PY'
-import hashlib, os, tarfile, urllib.request
-url = "https://paddleocr.bj.bcebos.com/PP-OCRv4/english/en_PP-OCRv4_rec_train.tar"
-want = "5f1044f65356ce2a431e27bb127936c16667c697263333cb8630f3f980dabc8c"
-path, _ = urllib.request.urlretrieve(url, "/tmp/rec.tar")
-assert hashlib.sha256(open(path, "rb").read()).hexdigest() == want, "weights checksum mismatch"
-with tarfile.open(path) as archive:
-    archive.extractall("/opt/models", filter="data")
-os.remove(path)
-assert os.path.exists("/opt/models/en_PP-OCRv4_rec_train/best_accuracy.pdparams")
-PY
+    && STRIP_WEIGHTS_MIRROR_URL="$STRIP_WEIGHTS_MIRROR_URL" python /opt/fetch_weights.py \
+    && rm /opt/fetch_weights.py
 
 COPY backend /app/backend
 COPY tools/strip_training_set /app/tools/strip_training_set
