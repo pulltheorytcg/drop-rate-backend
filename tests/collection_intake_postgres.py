@@ -51,7 +51,7 @@ async def main():
           add column latest_pricing_snapshot_id uuid;
           alter table tcg.inventory_items alter column currency set default 'GBP';
           alter table tcg.inventory_items add constraint fixture_grade_pair check((grading_company is null and grade is null and certificate_number is null) or (grading_company is not null and grade is not null));
-          create table tcg.recognition_runs(id uuid primary key,owner_id uuid,status text,decision text,top_catalogue_id uuid,risk_flags jsonb not null default '[]'::jsonb);
+          create table tcg.recognition_runs(id uuid primary key,owner_id uuid,status text,decision text,top_catalogue_id uuid,risk_flags jsonb not null default '[]'::jsonb,ai_observation jsonb);
           create table tcg.recognition_candidates(id uuid default gen_random_uuid(),run_id uuid,catalogue_id uuid,rank int,hard_rejected bool default false);
           create table tcg.recognition_feedback(id uuid default gen_random_uuid(),owner_id uuid,run_id uuid,outcome text,selected_catalogue_id uuid,created_at timestamptz default now());
           create table tcg.catalogue_product_profiles(catalogue_id uuid,collectible_type text,identity_status text);
@@ -130,6 +130,12 @@ async def main():
                 assert await db.fetchval('select count(*) from tcg.inventory_items')==before+1
                 for data,k in (({**payload,'language':'English'},uuid4()),({**payload,'recognition_run_id':str(rejected)},uuid4()),({**payload,'condition':'Near Mint'},key)):
                     r=await client.post(endpoint,json=data,headers=headers(ua,k));assert r.status_code in (409,422),r.text
+                # 6 Dec 2026: a card read as Korean is recognised only, never added.
+                korean=uuid4()
+                await db.execute("insert into tcg.recognition_runs(id,owner_id,status,decision,top_catalogue_id,ai_observation) values($1,$2,'EXACT_CANDIDATE','EXACT_CANDIDATE',$3,'{\"language\":\"Korean\"}'::jsonb)",korean,a,card)
+                await db.execute('insert into tcg.recognition_candidates(run_id,catalogue_id,rank,hard_rejected) values($1,$2,1,false)',korean,card)
+                r=await client.post(endpoint,json={**payload,'recognition_run_id':str(korean)},headers=headers(ua,uuid4()))
+                assert r.status_code==409 and 'Korean' in r.text,r.text
                 # A ruled-out suggestion confirmed as the engine's own answer stays refused.
                 r=await client.post(endpoint,json={**payload,'recognition_run_id':str(rejected)},headers=headers(ua,uuid4()))
                 assert r.status_code==422 and 'rejected recognition candidate' in r.text,r.text

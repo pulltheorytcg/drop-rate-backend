@@ -1581,6 +1581,7 @@ async def owner_recognition_intake(
             """
             select
                 r.id,r.status,r.decision,r.top_catalogue_id,r.risk_flags,
+                r.ai_observation->>'language' as read_language,
                 c.id as candidate_id,c.catalogue_id,c.hard_rejected
             from tcg.recognition_runs r
             left join tcg.recognition_candidates c
@@ -1601,6 +1602,10 @@ async def owner_recognition_intake(
             )
         if run["status"] not in {"EXACT_CANDIDATE", "NEEDS_REVIEW", "NO_MATCH", "FAILED"}:
             raise HTTPException(status_code=409, detail="Recognition run is not ready for confirmation")
+        # Owner, 6 Dec 2026: a card read as Korean is recognised only, never added (not as another language either).
+        from .recognition import KOREAN_NOT_FOR_SALE, korean_recognise_only  # noqa: PLC0415
+        if korean_recognise_only(run["read_language"]):
+            raise HTTPException(status_code=409, detail=KOREAN_NOT_FOR_SALE)
 
         feedback = await connection.fetchrow(
             """
