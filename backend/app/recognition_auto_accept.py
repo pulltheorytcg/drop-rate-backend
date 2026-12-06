@@ -406,7 +406,7 @@ async def auto_accept_replay(
     thresholds = Thresholds(**{**asdict(thresholds), **overrides})
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         runs = [dict(row) for row in await connection.fetch(
-            REPLAY_RUNS_SQL.replace("{label_filter}", training_label_sql("l")),
+            REPLAY_RUNS_SQL.replace("{label_filter}", training_label_sql("l", run_column="l.run_id")),
             datetime.now(timezone.utc) - timedelta(days=recent_days))]
         ids = [row["id"] for row in runs]
         candidates = [dict(row) for row in await connection.fetch(REPLAY_CANDIDATES_SQL, ids)] if ids else []

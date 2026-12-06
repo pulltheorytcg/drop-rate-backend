@@ -243,7 +243,7 @@ def test_scoreboard_excludes_cardsight_labels():
     # The scan's current answer is taken first and the policy applied to it afterwards, and only answers that
     # passed are joined to the counts: an earlier allowed answer can never stand in for a later CardSight one.
     flat = " ".join(sql.split())
-    assert flat.index("distinct on (f.run_id)") < flat.index("where (fb.label_provenance is null")
+    assert flat.index("distinct on (f.run_id)") < flat.index("fb.label_provenance is null")
     assert "left join counted a on a.run_id=s.id" in flat
     assert not re.search(r"\bfb\.(outcome|selected_catalogue_id)\b", flat.split("select s.game", 1)[1]), \
         "the counts read only the filtered answers"

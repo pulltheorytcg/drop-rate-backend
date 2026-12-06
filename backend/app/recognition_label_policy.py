@@ -74,6 +74,13 @@ TRAINING_ALLOWED_LABEL_SOURCES: frozenset[str] = frozenset({
     OUR_REJECTION,
 })
 
+# Scans whose saved answer is known to be wrong: never a training, test or measuring label.
+# 56875b17: a Base Set Pikachu 58/102 saved as a McDonald's 2014 5/12 (video review 6 Dec 2026;
+# the right card was never offered because the catalogue keeps it as "58").
+EXCLUDED_LABEL_RUN_IDS: frozenset[str] = frozenset({
+    "56875b17-1878-44ca-999f-1856b2809202",
+})
+
 # Our engine's accuracy is reported only on these (never on CardSight's).
 SHADOW_REPORT_LABEL_SOURCES = frozenset({OUR_SEARCH, OUR_MODEL_SUGGESTION, OUR_STOCK_PHOTO})
 
@@ -106,19 +113,27 @@ def allowed_provenances(allowed: frozenset[str] | None = None) -> tuple[str, ...
     return tuple(sorted(p for p, source in LABEL_SOURCE_BY_PROVENANCE.items() if source in allowed))
 
 
-def training_label_sql(alias: str = "f", allowed: frozenset[str] | None = None) -> str:
+def training_label_sql(alias: str = "f", allowed: frozenset[str] | None = None,
+                       run_column: str | None = None) -> str:
     """SQL condition on a ``tcg.recognition_feedback`` alias: label may train/test.
 
     Built from the constants above only (never from input). NULL provenance is
     a pre-CardSight label and is allowed. Needs migration
     20261203090000_recognition_label_provenance (see ``provenance_ready``).
+    ``run_column`` (for example "l.run_id" or "r.id") also leaves out the scans in
+    ``EXCLUDED_LABEL_RUN_IDS``.
     """
     if not alias.isidentifier():
         raise ValueError("alias must be an SQL identifier")
     values = ",".join(f"'{p}'" for p in allowed_provenances(allowed))
-    if not values:
-        return f"({alias}.label_provenance is null)"
-    return f"({alias}.label_provenance is null or {alias}.label_provenance in ({values}))"
+    condition = (f"({alias}.label_provenance is null)" if not values
+                 else f"({alias}.label_provenance is null or {alias}.label_provenance in ({values}))")
+    if run_column is None:
+        return condition
+    if not all(part.isidentifier() for part in run_column.split(".")) or run_column.count(".") > 1:
+        raise ValueError("run_column must be an SQL column reference")
+    excluded = ",".join(f"'{run_id}'" for run_id in sorted(EXCLUDED_LABEL_RUN_IDS))
+    return f"({condition} and {run_column}::text not in ({excluded}))" if excluded else condition
 
 
 # Keys of tcg.recognition_runs.provider_evidence that describe CardSight's part

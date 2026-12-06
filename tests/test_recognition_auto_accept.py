@@ -172,7 +172,7 @@ def test_replay_counts_against_the_sellers_kept_card_only():
 
 def test_replay_reads_truth_only_through_the_label_policy():
     source = (ROOT / "backend/app/recognition_auto_accept.py").read_text(encoding="utf8")
-    assert 'REPLAY_RUNS_SQL.replace("{label_filter}", training_label_sql("l"))' in source
+    assert 'REPLAY_RUNS_SQL.replace("{label_filter}", training_label_sql("l", run_column="l.run_id"))' in source
     assert "require_platform_admin_request" in source
     migration = (ROOT / "database/migrations/20261204190000_recognition_auto_accept_provenance.sql").read_text()
     assert "'OUR_AUTO_ACCEPT'" in migration and "drop table" not in migration.lower()

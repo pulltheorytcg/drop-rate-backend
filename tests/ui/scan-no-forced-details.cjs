@@ -111,6 +111,7 @@ const scan = (candidates, run = {}) => ({run: {id: 'run-1', decision: 'NEEDS_REV
   {
     const version = (n, providerId, treatment, score) => ({id: `lib-${n}`, catalogue_id: null, rank: n, score,
       source_kind: 'PROVIDER', provider: 'Punk Records', provider_id: providerId, image_url: `https://example.test/${providerId}.png`,
+      reference_selection: {provider: 'Punk Records', system_code: 'ONE_PIECE_CARD_GAME', language: 'English', provider_id: providerId},
       candidate_snapshot: {name: 'Shanks', game: 'One Piece', base_card_id: 'OP06-007', art_treatment: treatment,
         language: 'English', product_type: 'CARD'}});
     const base = card(4, {score: 1.0, candidate_snapshot: {name: 'Shanks', game: 'One Piece', set_name: 'Wings of the Captain',
@@ -131,8 +132,9 @@ const scan = (candidates, run = {}) => ({run: {id: 'run-1', decision: 'NEEDS_REV
     assert.equal(choices.filter(choice => choice.querySelector('.dr-scan-version-thumb')).length, 3);
     assert.equal(f.saves().length, 0, 'nothing is added until the seller taps');
     choices[1].click(); await settle();
-    assert.ok(f.calls.some(call => call.url.endsWith('/candidates/lib-2/materialize')), 'the tapped library version is linked');
-    assert.equal(f.saves()[0].selected_catalogue_id, 'made-lib-2', 'the version the seller tapped, never another');
+    const linked = f.calls.filter(call => call.url.endsWith('/references/select')).map(call => JSON.parse(call.body).provider_id);
+    assert.deepEqual(linked, ['OP06-007_r1'], 'the tapped library version is linked, never another');
+    assert.equal(f.saves()[0].selected_catalogue_id, 'linked-printing');
     f.finish(); checks++;
   }
   // A pre-selected exact match with no tie flag keeps its one-tap Add.
@@ -142,6 +144,18 @@ const scan = (candidates, run = {}) => ({run: {id: 'run-1', decision: 'NEEDS_REV
     await f.scanner.recognise('data:image/jpeg;base64,AA==');
     f.scanner.showReview();
     assert.equal(f.scanner.dialog.querySelectorAll('[data-quick-choice]').length, 0);
+    f.finish(); checks++;
+  }
+  // Video review 6 Dec 2026: a provider row that can never be saved (a live listing with no
+  // catalogue card and no saved library printing) is not offered at all.
+  {
+    const listing = {id: 'live-1', catalogue_id: null, rank: 1, score: 0.99, source_kind: 'PROVIDER', provider: 'CardTrader',
+      provider_id: '299418', candidate_snapshot: {name: 'Basil Hawkins', game: 'One Piece', card_number: 'OP07-029',
+        language: 'English', art_treatment: 'Secret Rare', product_type: 'CARD'}};
+    const f = fixture(scan([listing, card(2)], {top_catalogue_id: 'card-2'}));
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');
+    assert.deepEqual(f.scanner.items[0].candidates.map(candidate => candidate.id), ['candidate-2']);
+    assert.equal(f.scanner.items[0].suggested.id, 'candidate-2');
     f.finish(); checks++;
   }
   // A card-library printing is linked first, then added, still one tap.

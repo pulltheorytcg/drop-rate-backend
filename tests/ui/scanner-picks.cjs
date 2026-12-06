@@ -53,9 +53,12 @@ const waitingRow = (n, extra = {}) => ({run_id:'wait-run-'+n,feedback_id:'000000
       : url.endsWith('/feedback') ? {} : url.endsWith('/waiting') ? {items:[]} : {inventory:{inventory_code:'INV-1'}});
     await f.scanner.recognise('data:image/jpeg;base64,AA=='); const item = f.scanner.items[0];
     assert.equal(item.status, 'unresolved'); assert.equal(item.selected, null);
-    f.scanner.openDetails(item); tile(f, 1).click(); await item.pickChain;
+    f.scanner.openDetails(item); tile(f, 1).click(); await settle();
+    // Video review 6 Dec 2026: a tap settles briefly (taps between versions are one answer).
+    assert.equal(posts(f, '/feedback').length, 0); assert.equal(item.pick.state, 'pending');
+    f.scanner.flushPick(item); await item.pickChain;            // what the settle timer does
     const answers = posts(f, '/feedback');
-    assert.equal(answers.length, 1, 'The choice is sent when it is made');
+    assert.equal(answers.length, 1, 'The choice is sent once it settles');
     assert.equal(answers[0].url, '/api/v1/recognition/runs/run-1/feedback');
     assert.deepEqual(JSON.parse(answers[0].body), {outcome:'CORRECTED_TO_CANDIDATE',selected_catalogue_id:'card-2',notes:'chosen from scan suggestions (option 2)'});
     assert.equal(intakes(f).length, 0, 'Choosing never adds to the collection');
@@ -73,14 +76,27 @@ const waitingRow = (n, extra = {}) => ({run_id:'wait-run-'+n,feedback_id:'000000
   {
     const f = fixture('seller', async url => url.endsWith('/resolve') ? reviewRun() : {});
     await f.scanner.recognise('photo'); const item = f.scanner.items[0];
-    f.scanner.openDetails(item); tile(f, 0).click(); await item.pickChain; f.scanner.closeDetails();
+    f.scanner.openDetails(item); tile(f, 0).click(); f.scanner.closeDetails(); await item.pickChain;   // closing saves it
     assert.deepEqual(JSON.parse(posts(f, '/feedback')[0].body).outcome, 'CONFIRMED_TOP');
     assert.equal(item.selected.catalogue_id, 'card-1'); assert.equal(f.scanner.ready(item), true);
     assert.equal(intakes(f).length, 0);
     f.finish(); checks += 1;
   }
 
-  // Pick, then pick another: both are sent in order (the server keeps the last as current); Add sends neither again.
+  // Video review 6 Dec 2026: pick, then quickly pick another: one answer, the last; Add sends it once.
+  {
+    const f = fixture('seller', async url => url.endsWith('/resolve') ? reviewRun()
+      : url.endsWith('/feedback') ? {} : {inventory:{inventory_code:'INV-3'}});
+    await f.scanner.recognise('photo'); const item = f.scanner.items[0];
+    f.scanner.openDetails(item); tile(f, 1).click(); await settle(); tile(f, 2).click(); await settle(); tile(f, 1).click(); await settle();
+    assert.equal(posts(f, '/feedback').length, 0, 'nothing is sent while the seller is still choosing');
+    await f.scanner.confirmDetails();
+    assert.deepEqual(posts(f, '/feedback').map(call => JSON.parse(call.body).selected_catalogue_id), ['card-2'], 'one answer: the last choice');
+    assert.equal(JSON.parse(intakes(f)[0].body).selected_catalogue_id, 'card-2');
+    f.finish(); checks += 1;
+  }
+
+  // Pick, then pick another after the first was sent: both are sent in order (the server keeps the last as current); Add sends neither again.
   {
     const gates = [];
     const f = fixture('seller', async url => {
@@ -89,8 +105,8 @@ const waitingRow = (n, extra = {}) => ({run_id:'wait-run-'+n,feedback_id:'000000
       return {inventory:{inventory_code:'INV-2'}};
     });
     await f.scanner.recognise('photo'); const item = f.scanner.items[0];
-    f.scanner.openDetails(item); tile(f, 1).click(); await settle();
-    tile(f, 2).click(); await settle();
+    f.scanner.openDetails(item); tile(f, 1).click(); f.scanner.flushPick(item); await settle();
+    tile(f, 2).click(); f.scanner.flushPick(item); await settle();
     assert.equal(posts(f, '/feedback').length, 1, 'One request at a time per scan');
     gates.shift()({}); await settle();
     assert.equal(posts(f, '/feedback').length, 2);
@@ -112,7 +128,7 @@ const waitingRow = (n, extra = {}) => ({run_id:'wait-run-'+n,feedback_id:'000000
       return {inventory:{inventory_code:'INV-3'}};
     });
     await f.scanner.recognise('photo'); const item = f.scanner.items[0];
-    f.scanner.openDetails(item); tile(f, 1).click(); await item.pickChain;
+    f.scanner.openDetails(item); tile(f, 1).click(); f.scanner.flushPick(item); await item.pickChain;
     assert.equal(item.pick.state, 'failed');
     assert.equal(f.scanner.edit.selected.catalogue_id, 'card-2', 'The choice stays on screen');
     const notice = f.scanner.details.querySelector('.dr-scan-pick-error');
@@ -170,7 +186,7 @@ const waitingRow = (n, extra = {}) => ({run_id:'wait-run-'+n,feedback_id:'000000
   {
     const f = fixture('seller', async url => url.endsWith('/resolve') ? reviewRun() : {});
     await f.scanner.recognise('photo'); const item = f.scanner.items[0];
-    f.scanner.openDetails(item); tile(f, 1).click(); await item.pickChain;
+    f.scanner.openDetails(item); tile(f, 1).click(); f.scanner.flushPick(item); await item.pickChain;
     f.scanner.remove(item); await settle();
     assert.equal(posts(f, '/feedback').length, 1, 'The saved choice is not replaced by a rejection');
     assert.deepEqual(posts(f, '/discard').map(call => call.url), ['/api/v1/recognition/runs/run-1/discard']);
@@ -311,7 +327,7 @@ const waitingRow = (n, extra = {}) => ({run_id:'wait-run-'+n,feedback_id:'000000
     assert.equal(item.slabRunId, 'slab-run-1'); assert.equal(item.selected, null, 'A slab is never chosen for the seller');
     const suggestions = f.calls.find(call => call.url.includes('/slab-suggestions?'));
     assert.match(suggestions.url, /run_id=slab-run-1/);
-    f.scanner.openDetails(item); tile(f, 1).click(); await item.pickChain;
+    f.scanner.openDetails(item); tile(f, 1).click(); f.scanner.flushPick(item); await item.pickChain;
     assert.deepEqual(f.calls.filter(call => call.method === 'POST').map(call => call.url).slice(1),
       ['/api/v1/catalogue-browser/select', '/api/v1/recognition/runs/slab-run-1/feedback']);
     assert.deepEqual(JSON.parse(posts(f, '/feedback')[0].body), {outcome:'CORRECTED_BY_SEARCH',selected_catalogue_id:'eevee-ref',notes:'chosen from scan suggestions'});

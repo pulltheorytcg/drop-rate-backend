@@ -195,7 +195,7 @@ def candidates_sql(provenance_ready: bool, test_set: bool = False) -> str:
     sql = CANDIDATES_SQL.replace("{test_set_filter}", TEST_SET_FILTER if test_set else "true")
     if provenance_ready:
         return (sql.replace("{label_column}", ",f.label_provenance")
-                .replace("{label_filter}", training_label_sql("l")))
+                .replace("{label_filter}", training_label_sql("l", run_column="r.id")))
     return sql.replace("{label_column}", "").replace("{label_filter}", "true")
 
 # tcg_api may not insert into tcg.audit_events (only triggers and tcg_auditor
