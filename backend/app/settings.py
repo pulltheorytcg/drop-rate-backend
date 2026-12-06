@@ -65,6 +65,19 @@ def _uuid_list(name: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(values))
 
 
+def _lenient_uuid_list(name: str) -> tuple[str, ...]:
+    """Comma-separated UUIDs; a mistyped entry is skipped, never a reason to refuse start-up."""
+    from uuid import UUID
+
+    values = []
+    for part in os.getenv(name, "").split(","):
+        try:
+            values.append(str(UUID(part.strip())))
+        except ValueError:
+            continue
+    return tuple(dict.fromkeys(values))
+
+
 def _choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
     value = os.getenv(name, "").strip().casefold() or default
     if value not in allowed:
@@ -321,6 +334,9 @@ class Settings:
     ocr_reader_secret: str | None = None
     # Plan 25 step (c): live number pre-read in the scanner, founder accounts only. Off by default.
     live_pre_read_enabled: bool = False
+    # 6 Dec 2026: owners (besides founders) who get the live pre-read, e.g. the owner's test
+    # seller account. TCG_LIVE_PRE_READ_OWNER_IDS, comma-separated owner ids; empty = founders only.
+    live_pre_read_owner_ids: tuple[str, ...] = ()
     # Scanner capture (plan 25 stage one, 4 Dec 2026). Basis points / pixels / percent.
     capture_blur_limit_bps: int = 3200
     capture_number_detail_limit_bps: int = 4000
@@ -677,6 +693,7 @@ class Settings:
             ocr_reader_url=_optional("TCG_OCR_READER_URL"),
             ocr_reader_secret=_optional("TCG_OCR_READER_SECRET"),
             live_pre_read_enabled=_boolean("TCG_LIVE_PRE_READ_ENABLED", False),
+            live_pre_read_owner_ids=_lenient_uuid_list("TCG_LIVE_PRE_READ_OWNER_IDS"),
             recognition_auto_accept_enabled=_boolean(
                 "TCG_RECOGNITION_AUTO_ACCEPT_ENABLED", False
             ),

@@ -664,11 +664,13 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
     return result
 
 
-async def _founder_scanner(request: Request, user: AuthenticatedUser) -> bool:
-    """Is this a founder account (the live pre-read is founder-only)? False on any error."""
+async def _founder_scanner(request: Request, user: AuthenticatedUser, settings: Any = None) -> bool:
+    """Founder or listed test account (live_pre_read.pre_read_allowed)? False on any error."""
+    from .live_pre_read import pre_read_allowed  # noqa: PLC0415 - one rule for the flag and the route
+
     try:
         async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
-            return bool(await connection.fetchval("select tcg.is_platform_admin()"))
+            return await pre_read_allowed(connection, settings)
     except Exception:  # noqa: BLE001 - the scanner simply runs without the pre-read
         return False
 
@@ -682,7 +684,7 @@ async def recognition_status(
     scan_settings = client_scan_settings(settings)
     # Phone test 6 Dec 2026: a seller account was told to try the founder-only pre-read,
     # was refused (403) and stopped. Only founder accounts are told to try it.
-    if scan_settings.get("live_pre_read") and not await _founder_scanner(request, _user):
+    if scan_settings.get("live_pre_read") and not await _founder_scanner(request, _user, settings):
         scan_settings["live_pre_read"] = False
     return {
         "configured": bool(settings.openai_api_key),

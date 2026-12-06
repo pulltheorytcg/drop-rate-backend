@@ -24,7 +24,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from .access_control import require_platform_admin
+from .ownership import current_owner
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .free_number_reader import _candidates, _prefixes, restricted_numbers, silence_cause, snap_number
@@ -82,6 +82,25 @@ def number_confidence(lines: list[str], scores: list[Any], prefixes: Any) -> flo
     return round(min(found), 3) if found else None
 
 
+async def pre_read_allowed(connection: Any, settings: Any = None) -> bool:
+    """Founder accounts, and owners listed in TCG_LIVE_PRE_READ_OWNER_IDS (6 Dec 2026).
+
+    The owner tests on a seller account; listing its owner id gives it the live pre-read.
+    Every other seller is unchanged. False on any error.
+    """
+    settings = settings or get_settings()
+    try:
+        if await connection.fetchval("select tcg.is_platform_admin()"):
+            return True
+        listed = {str(owner_id).lower() for owner_id in (getattr(settings, "live_pre_read_owner_ids", ()) or ())}
+        if not listed:
+            return False
+        owner = await current_owner(connection)
+        return str(owner["id"]).lower() in listed
+    except Exception:  # noqa: BLE001 - no membership, or the database is busy: not allowed
+        return False
+
+
 def strip_bytes(value: str) -> bytes:
     head, _, body = value.partition(",")
     if not head.startswith("data:image/jpeg;base64") or not body:
@@ -124,7 +143,8 @@ async def recognition_pre_read(
         return {"number": None, "reads": [], "busy": True}
     began = time.perf_counter()
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
-        await require_platform_admin(connection)
+        if not await pre_read_allowed(connection, settings):
+            raise HTTPException(status_code=403, detail="Live number reading is for founder and listed test accounts")
         try:
             reply = await asyncio.wait_for(_read_strip(data, settings), READ_TIMEOUT_SECONDS + 0.5)
         except Exception as exc:  # noqa: BLE001 - the scanner simply carries on
