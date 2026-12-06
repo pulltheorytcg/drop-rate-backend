@@ -79,7 +79,9 @@ function fixture(answer) {
 
   // Second section: printing questions for cards with a language.
   const g = fixture((url, body) => {
-    if (url.endsWith('/printing-report')) return {mode: 'REPORT_ONLY', no_library_printing: 27, rows: [
+    if (url.endsWith('/printing-report')) return {mode: 'REPORT_ONLY', no_library_printing: 27,
+      missing: [{catalogue_id: 'm1', game: 'One Piece', language: 'English', name: '<i>Luffy</i>', card_number: 'P', set_name: 'Promotion Cards'}],
+      rows: [
       {catalogue_id: 'p1', game: 'One Piece', language: 'English', name: 'Basil Hawkins', card_number: 'OP07-029',
        candidates: [
          {provider: 'Punk Records', provider_id: 'OP07-029', name: 'Basil Hawkins', card_number: 'OP07-029', set_name: 'OP-07', rarity: 'SR', exact_match: true},
@@ -95,6 +97,9 @@ function fixture(answer) {
   const picks = [...printPanel.querySelectorAll('.founder-language-card .founder-language-choice')];
   assert.equal(picks.length, 2);
   assert.ok(picks[0].classList.contains('suggested') && !picks[1].classList.contains('suggested'));
+  const missingItems = [...printPanel.querySelectorAll('.founder-language-missing li')].map(li => li.textContent);
+  assert.deepEqual(missingItems, ['<i>Luffy</i> · number P · Promotion Cards · English · One Piece']);
+  assert.equal(printPanel.querySelector('.founder-language-missing i'), null, 'text, never HTML');
   picks[1].click(); await tick(); await tick();
   assert.deepEqual([g.calls.at(-1).url, g.calls.at(-1).method], ['/api/v1/founder/catalogue/library-links/printing-answer', 'POST']);
   assert.deepEqual(g.calls.at(-1).body, {catalogue_id: 'p1', provider: 'Punk Records', provider_id: 'OP07-029_p1'});

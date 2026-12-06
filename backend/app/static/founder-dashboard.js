@@ -390,6 +390,20 @@
       const rows = (Array.isArray(data.rows) ? data.rows : []).filter(row => row && row.catalogue_id);
       const list = document.createDocumentFragment();
       for (const row of rows) list.append(printCard(row));
+      // Cards with no library printing at their number (a missing printing or a mistyped number,
+      // such as a promo recorded as "P"): listed so they are seen; nothing to tap until it is fixed.
+      const missingRows = (Array.isArray(data.missing) ? data.missing : []).filter(row => row && row.catalogue_id);
+      if (missingRows.length) {
+        const box = node("section", "founder-language-card");
+        box.append(node("strong", "", "No library printing at this number yet"));
+        const items = node("ul", "founder-language-missing");
+        for (const row of missingRows) {
+          items.append(node("li", "", [row.name, row.card_number ? `number ${row.card_number}` : "no number",
+            row.set_name, row.language, row.game].filter(Boolean).join(" · ")));
+        }
+        box.append(items);
+        list.append(box);
+      }
       printList.replaceChildren(list);
       const missing = Number.isInteger(data.no_library_printing) ? data.no_library_printing : 0;
       printStatus.textContent = `${rows.length} card(s) to pick. ${missing} more have no library printing at their number yet. Nothing has changed.`;
