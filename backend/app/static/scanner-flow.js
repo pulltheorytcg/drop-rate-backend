@@ -2957,11 +2957,14 @@ window.DropRateScanner = (() => {
       const queued = this.items.filter(item => item.status === "queued"
         || (item.status === "processing" && item.waitingForSlot)).length;
       const added = this.items.filter(item => item.status === "added").length;
-      const ready = this.items.filter(item => !waiting(item) && item.status !== "added" && this.ready(item)).length;
+      // 6 Dec 2026: a save that failed was counted as "ready" (it still has its requests). It is
+      // counted, and shown, as not added until a retry succeeds.
+      const notAdded = this.items.filter(item => item.status === "save-error").length;
+      const ready = this.items.filter(item => !waiting(item) && !["added", "save-error"].includes(item.status) && this.ready(item)).length;
       const reading = this.items.filter(waiting).length - queued;
-      const toCheck = this.items.length - reading - queued - added - ready;
+      const toCheck = this.items.length - reading - queued - added - ready - notAdded;
       return reading + " reading" + (queued ? " · " + queued + " waiting" : "") + " · " + toCheck + " to check · "
-        + ready + " ready" + (added ? " · " + added + " added" : "");
+        + ready + " ready" + (added ? " · " + added + " added" : "") + (notAdded ? " · " + notAdded + " not added" : "");
     }
 
     /* Video review 4 Dec: the rows showed a suggestion's value while the
@@ -3075,7 +3078,8 @@ window.DropRateScanner = (() => {
         if (!["processing", "queued"].includes(item.status)) copy.append(node("span", "", card.card_number || card.product_code || ""),
           node("span", "", book(item) ? (item.status === "added" ? "Added to collection" : researching(item.bookResult) ? "Finding publisher cover…" : item.failed ? "Tap to retry" : bookCoverVerified(item) ? "Review and add" : "Review publisher cover")
             : item.status === "unresolved" ? (item.failed ? (graded(item) ? "Tap to enter certificate" : "Tap to retry") : checkMatchText(item))
-            : item.autoAccept && item.status === "added" ? "Added automatically · tap to change" : priceText(item)));
+            : item.autoAccept && item.status === "added" ? "Added automatically · tap to change"
+            : item.status === "save-error" ? "Not added · tap to see why" : priceText(item)));
         if (item.quickOutcome === "corrected" && item.status !== "processing") copy.append(node("span", "dr-scan-quick-corrected", "Corrected after full check"));
         tile.append(copy);
         const queued = node("div", "dr-scan-queued"), remove = this.removeControl(item, "dr-scan-remove-queued");
