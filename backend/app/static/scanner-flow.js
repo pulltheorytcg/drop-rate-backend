@@ -24,6 +24,9 @@ window.DropRateScanner = (() => {
   const PRE_READ_COACH_MS = 5000, PRE_READ_HOLD_MS = 6000;
   // Phone test 6 Dec 2026: drop a reply after 2.5 s; the card counts as gone after 3 checks (~1.3 s).
   const PRE_READ_TIMEOUT_MS = 2500, PRE_READ_ABSENT_TICKS = 3, PRE_READ_SMALL_WIDTH = 800;
+  // Video review 6 Dec (evening): cards were held 2-3 s and taken with the shutter. Two strips may be
+  // read at once, and a photo taken before its lock keeps reading for 2 s.
+  const PRE_READ_MAX_IN_FLIGHT = 2, PRE_READ_GRACE_MS = 2000;
   // Video review 6 Dec 2026: taps between versions within this time are one answer.
   const PICK_SETTLE_MS = 2500;
   const COACHING = Object.freeze({
@@ -369,6 +372,10 @@ window.DropRateScanner = (() => {
     const doubts = [];
     if (candidate.source_kind === "PROVIDER" && !candidate.catalogue_id) doubts.push("it comes from our card library, not a checked catalogue card");
     if (own && read && doubtNumberKey(own) !== doubtNumberKey(read)) doubts.push("its number (" + own + ") is not the number read from your card (" + read + ")");
+    // 6 Dec 2026: a printing in another language than the card reads (e.g. Korean read, Japanese printing).
+    const readLanguage = String(observed.language || "").trim(), ownLanguage = String(card.language || "").trim();
+    if (readLanguage && ownLanguage && !/^unknown$/i.test(readLanguage) && readLanguage.toLowerCase() !== ownLanguage.toLowerCase())
+      doubts.push("it is the " + ownLanguage + " printing, and your card reads as " + readLanguage);
     if (observed.image_quality === "POOR") doubts.push("your photo was unclear, so a retake may read it better");
     return doubts;
   };
@@ -2192,21 +2199,28 @@ window.DropRateScanner = (() => {
       if (!this.preReadOn || this.view !== "camera" || !this.stream || !this.video.videoWidth) return;
       const stats = this.preReadStats ||= {sent: 0, answered: 0, no_strip: 0, timeouts: 0, refused: 0};
       const now = Date.now();
+      // A photo taken before its number locked keeps reading for a moment (video review, evening).
+      if (this.preReadPending && now > this.preReadPending.until) this.preReadFinish();
       if (present) { this.preReadAbsent = 0; this.preReadSince ||= now; }
       else {
         this.preReadAbsent = (this.preReadAbsent || 0) + 1;
-        if (this.preReadAbsent >= PRE_READ_ABSENT_TICKS && (this.preReadVotes?.length || this.preReadNumber || this.preReadSince)) this.preReadReset();
+        if (this.preReadAbsent >= PRE_READ_ABSENT_TICKS) {
+          if (this.preReadPending) this.preReadFinish();
+          else if (this.preReadVotes?.length || this.preReadNumber || this.preReadSince) this.preReadReset();
+        }
       }
-      if (this.preReadBusy) {
-        if (now - (this.preReadAt || 0) > PRE_READ_TIMEOUT_MS) this.preReadController?.abort();
-        return;
-      }
-      if (now - (this.preReadAt || 0) < PRE_READ_GAP_MS) return;
+      // Up to PRE_READ_MAX_IN_FLIGHT strips at once (a card held 2-3 s gets several reads), each
+      // dropped after PRE_READ_TIMEOUT_MS.
+      const inFlight = this.preReadInFlight ||= [];
+      inFlight.forEach(sent => { if (now - sent.at > PRE_READ_TIMEOUT_MS) sent.controller?.abort(); });
+      if (inFlight.length >= PRE_READ_MAX_IN_FLIGHT || now - (this.preReadAt || 0) < PRE_READ_GAP_MS) return;
       const strip = this.preReadStrip();
       if (!strip) { stats.no_strip += 1; return; }
-      this.preReadBusy = true; this.preReadAt = now; stats.sent += 1;
+      this.preReadAt = now; stats.sent += 1;
       const epoch = this.epoch, round = this.preReadRound || 0;
-      const controller = this.preReadController = typeof AbortController === "function" ? new AbortController() : null;
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const sent = {at: now, controller};
+      inFlight.push(sent);
       this.request("/api/v1/recognition/pre-read", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({strip}), ...(controller ? {signal: controller.signal} : {})}).then(data => {
         if (!this.active(epoch) || data?.busy) return;
@@ -2229,6 +2243,7 @@ window.DropRateScanner = (() => {
           this.preReadLock = {number: agreed, agree: tally[agreed].count, exact: tally[agreed].exact,
             frames: this.preReadFrames, lock_ms: Math.max(0, Math.min(600000, Date.now() - (this.preReadSince || Date.now())))};
           this.preReadShow(agreed);
+          if (this.preReadPending) this.preReadFinish();         // the photo already taken gets this lock
         }
       }).catch(error => {
         if (error?.name === "AbortError") { stats.timeouts += 1; return; }
@@ -2236,15 +2251,37 @@ window.DropRateScanner = (() => {
         // not take (422, e.g. too large) is not a refusal: the next strips are cut smaller.
         if (error?.status === 422) { stats.refused += 1; this.preReadSmall = true; return; }
         if ([401, 403, 404].includes(error?.status)) this.preReadOn = false;
-      }).finally(() => { if (this.preReadController === controller) this.preReadController = null; this.preReadBusy = false; });
+      }).finally(() => {
+        const index = (this.preReadInFlight || []).indexOf(sent);
+        if (index >= 0) this.preReadInFlight.splice(index, 1);
+      });
     }
 
-    // After each capture the next card starts clean (its own vote, lock, wait and counts).
-    preReadAfterCapture() {
-      const stats = this.preReadStats;
+    /* A photo was taken (automatic or the shutter). With its number already locked, the lock and
+       the counts go with it and the next card starts clean. Without one, the same card keeps being
+       read for PRE_READ_GRACE_MS: a lock reached then still goes with that photo (the shutter is
+       never held). The counts always go with the photo. */
+    preReadAfterCapture(item) {
+      if (this.preReadPending) this.preReadFinish();
+      if (!item?.timing) return;
+      const locked = this.preReadNumber && this.preReadLock?.number === this.preReadNumber;
+      if (!this.preReadOn || locked) { this.preReadPending = {item, until: 0}; this.preReadFinish(); return; }
+      this.preReadPending = {item, until: Date.now() + PRE_READ_GRACE_MS};
+    }
+
+    preReadFinish() {
+      const pending = this.preReadPending;
+      this.preReadPending = null;
+      const timing = pending?.item?.timing;
+      if (timing) {
+        const lock = this.preReadNumber && this.preReadLock?.number === this.preReadNumber ? this.preReadLock : null;
+        if (lock && !timing.sent) timing.preRead = {...lock};
+        const stats = this.preReadStats;
+        if (!timing.sent && (stats || this.preReadOn)) timing.preReadStats = {
+          on: Boolean(this.preReadOn), sent: 0, answered: 0, no_strip: 0, timeouts: 0, refused: 0, ...(stats || {})};
+      }
       this.preReadStats = null;
       if (this.preReadVotes?.length || this.preReadNumber || this.preReadSince) this.preReadReset();
-      return stats ? {...stats, on: Boolean(this.preReadOn)} : (this.preReadOn ? {on: true, sent: 0, answered: 0, no_strip: 0, timeouts: 0, refused: 0} : null);
     }
 
     preReadStrip() {
@@ -2594,10 +2631,7 @@ window.DropRateScanner = (() => {
       if (photo !== item.photo || !item.timing) {
         item.timing = {captured: Date.now()};
         // The live pre-read's lock for this photo, if the guide was green (founder scans only).
-        const lock = this.preReadNumber && this.preReadLock?.number === this.preReadNumber ? this.preReadLock : null;
-        if (lock) item.timing.preRead = {...lock};
-        const preReadStats = this.preReadAfterCapture();
-        if (preReadStats) item.timing.preReadStats = preReadStats;
+        this.preReadAfterCapture(item);
       }
       item.photo = photo; item.status = "queued"; item.error = null; item.guess = "Queued · waiting to read";
       item.researchController?.abort();
@@ -3563,7 +3597,9 @@ window.DropRateScanner = (() => {
         other.dataset.notThisCard = "true"; content.append(other);
       }
       const choices = node("section", "dr-scan-choices"); choices.hidden = !showChoices;
-      choices.append(node("p", "dr-scan-results-label", "Closest matches · check the artwork"));
+      // Video review 6 Dec (evening): the same question as the save list when versions of one number are offered.
+      choices.append(node("p", "dr-scan-results-label", versionChoices(item).length > 1
+        ? "Which version is it? Check the artwork" : "Closest matches · check the artwork"));
       content.append(choices);
       const photoDraft = this.scanPhoto(item);
       if (photoDraft) {

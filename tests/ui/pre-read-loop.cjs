@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../../backend/app/static/scanner-flow.js'), 'utf8').replace(/\r\n/g, '\n');
 let checks = 0;
 
-const constants = ['const PRE_READ_GAP_MS', 'const PRE_READ_EXACT_MIN_CONFIDENCE', 'const PRE_READ_COACH_MS', 'const PRE_READ_TIMEOUT_MS']
+const constants = ['const PRE_READ_GAP_MS', 'const PRE_READ_EXACT_MIN_CONFIDENCE', 'const PRE_READ_COACH_MS', 'const PRE_READ_TIMEOUT_MS', 'const PRE_READ_MAX_IN_FLIGHT']
   .map(start => { const at = source.indexOf(start); assert.ok(at >= 0, start); return source.slice(at, source.indexOf(';', at) + 1); }).join('\n');
 const slice = (start, end) => { const at = source.indexOf(start); return source.slice(at, source.indexOf(end, at)); };
 const methods = slice('    preReadTick(present) {', '\n    preReadStrip() {') + '\n'
@@ -57,7 +57,10 @@ async function run(s, ticks, present = () => true) {
       card = number;
       await run(s, 6, i => i % 2 === 0);                      // present only every other check
       assert.equal(s.preReadNumber, number, `scan ${number}: locked although the detector flickered`);
-      const stats = s.preReadAfterCapture();                    // the photo is taken
+      const item = {timing: {}};
+      s.preReadAfterCapture(item);                              // the photo is taken, number already locked
+      const stats = item.timing.preReadStats;
+      assert.equal(item.timing.preRead.number, number, 'the lock goes with its own photo');
       sent.push(stats.sent);
       assert.equal(stats.on, true); assert.ok(stats.answered >= 2);
       assert.equal(s.preReadNumber, null, 'the next card starts clean');
@@ -71,7 +74,9 @@ async function run(s, ticks, present = () => true) {
     let first = true;
     const {s} = scanner(call => { if (first) { first = false; return; } setImmediate(() => call.resolve({number: null})); });
     await run(s, 10);
-    const stats = s.preReadAfterCapture();
+    const item = {timing: {}};
+    s.preReadAfterCapture(item); s.preReadFinish();
+    const stats = item.timing.preReadStats;
     assert.equal(stats.timeouts, 1); assert.ok(stats.sent >= 3, `kept sending after the slow reply (${stats.sent})`);
     checks += 1;
   }
@@ -85,8 +90,10 @@ async function run(s, ticks, present = () => true) {
       else call.resolve({number: null});
     }));
     await run(s, 4);
-    assert.equal(s.preReadOn, true); assert.deepEqual(s.strips.slice(0, 2), ['full', 'small']);
-    assert.equal(s.preReadAfterCapture().refused, 1);
+    assert.equal(s.preReadOn, true); assert.ok(s.strips.includes('small'));
+    const item = {timing: {}};
+    s.preReadAfterCapture(item); s.preReadFinish();
+    assert.equal(item.timing.preReadStats.refused, 1);
     checks += 1;
   }
 
@@ -102,9 +109,37 @@ async function run(s, ticks, present = () => true) {
   {
     const {s, pending} = scanner(() => {});
     await run(s, 1);                                            // frame for card A, still waiting
-    s.preReadAfterCapture();                                    // card A photographed
+    s.preReadAfterCapture({timing: {}}); s.preReadFinish();     // card A photographed, its grace over
     pending[0].resolve({number: 'OP01-001', snap_distance: 0, confidence: 0.99}); await flush();
     assert.deepEqual(s.preReadVotes, [], 'the late reply is not counted for card B');
+    checks += 1;
+  }
+
+  // Video review 6 Dec (evening): the shutter pressed after 2-3 s, before any lock. The card keeps
+  // being read for 2 s, and a lock reached then goes with that photo; two strips are read at once.
+  {
+    const answer = {number: 'OP01-077', snap_distance: 0, confidence: 0.95};
+    const {s, pending} = scanner(() => {});
+    await run(s, 2);
+    assert.equal(pending.length, 2, 'a second strip goes out while the first is still being read');
+    const item = {timing: {}};
+    s.preReadAfterCapture(item);                                // shutter pressed: no lock yet
+    assert.equal(item.timing.preRead, undefined);
+    pending[0].resolve(answer); pending[1].resolve(answer); await flush();
+    assert.equal(item.timing.preRead.number, 'OP01-077', 'the lock reached just after the shutter goes with that photo');
+    assert.ok(item.timing.preReadStats.answered >= 2);
+    assert.equal(s.preReadNumber, null, 'and the next card starts clean');
+    checks += 1;
+  }
+  // No lock within the grace: the photo still gets its counts, never a lock.
+  {
+    const {s} = scanner(call => setImmediate(() => call.resolve({number: null, cause: 'UNREADABLE'})));
+    await run(s, 3);
+    const item = {timing: {}};
+    s.preReadAfterCapture(item);
+    await run(s, 6);                                            // more than 2 s pass
+    assert.equal(item.timing.preRead, undefined); assert.ok(item.timing.preReadStats.sent >= 3);
+    assert.equal(item.timing.preReadStats.on, true);
     checks += 1;
   }
 

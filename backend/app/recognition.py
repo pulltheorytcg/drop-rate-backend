@@ -2235,6 +2235,14 @@ async def _recognize_card(
         resolved["reasons"] = [*(resolved.get("reasons") or []),
                                "The read name does not match the card with the read number; "
                                "that name's printings one character away are offered first."]
+    if any(candidate.get("language_conflict") for candidate in combined):
+        # 6 Dec 2026: the number and name agree with a printing in another language (never exact).
+        resolved["risk_flags"] = [*(resolved.get("risk_flags") or []), "LANGUAGE_CONFLICT"]
+        if resolved.get("decision") == "EXACT_CANDIDATE":
+            resolved["decision"] = "NEEDS_REVIEW"
+        resolved["reasons"] = [*(resolved.get("reasons") or []),
+                               "The number and name match a printing in another language than the one read; "
+                               "check the card's language before adding."]
     top = resolved.get("top")
     runner = resolved.get("runner_up")
     # The first suggestion's printings in the order the reader's description supports (never auto-accepted).
