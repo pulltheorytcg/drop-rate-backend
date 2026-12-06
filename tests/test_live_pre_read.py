@@ -55,7 +55,7 @@ def test_the_route_is_registered():
 
 
 def test_step_g_capture_waits_coaches_then_captures_and_never_holds_the_shutter():
-    assert "PRE_READ_COACH_MS = 5000, PRE_READ_HOLD_MS = 6000" in JS
+    assert "PRE_READ_COACH_MS = 3000, PRE_READ_HOLD_MS = 6000" in JS
     assert JS.count("if (this.preReadHolds()) return;") == 2           # the two automatic capture paths only
     start = JS.index("    preReadHolds() {")
     body = JS[start:JS.index("    }", start)]

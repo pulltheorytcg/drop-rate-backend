@@ -21,7 +21,8 @@ window.DropRateScanner = (() => {
   const PRE_READ_BAND = [0.80, 1.03];   // the number band, as shares of the guide's height
   // Plan 25 step (g): wait for the number, then coach, then capture anyway (never trap the seller).
   // 6 Dec 2026: coach after 5 s (a read takes about 1.2 s at min/480), still capture at 6 s.
-  const PRE_READ_COACH_MS = 5000, PRE_READ_HOLD_MS = 6000;
+  // Overnight 6-7 Dec, step 4: coaching shows after about 3 s without a lock (never blocks capture).
+  const PRE_READ_COACH_MS = 3000, PRE_READ_HOLD_MS = 6000;
   // Phone test 6 Dec 2026: drop a reply after 2.5 s; the card counts as gone after 3 checks (~1.3 s).
   const PRE_READ_TIMEOUT_MS = 2500, PRE_READ_ABSENT_TICKS = 3, PRE_READ_SMALL_WIDTH = 800;
   // Video review 6 Dec (evening): cards were held 2-3 s and taken with the shutter. Two strips may be
@@ -2215,6 +2216,11 @@ window.DropRateScanner = (() => {
     preReadTick(present) {
       if (!this.preReadOn || this.view !== "camera" || !this.stream || !this.video.videoWidth) return;
       const stats = this.preReadStats ||= {sent: 0, answered: 0, no_strip: 0, timeouts: 0, refused: 0};
+      // Overnight 6-7 Dec, step 4: at 22:06 frames went out and were answered (6-49 a scan) but only one
+      // scan locked. These say why: answers with a valid number, exact ones, the best agreement, the
+      // silence causes, reply times, the time to the first number, and the distinct numbers read.
+      stats.numbered ??= 0; stats.exact ??= 0; stats.best_agree ??= 0; stats.causes ??= {};
+      stats.reply_ms ??= []; stats.numbers ??= [];
       const now = Date.now();
       // A photo taken before its number locked keeps reading for a moment (video review, evening).
       if (this.preReadPending && now > this.preReadPending.until) this.preReadFinish();
@@ -2242,6 +2248,15 @@ window.DropRateScanner = (() => {
         body: JSON.stringify({strip}), ...(controller ? {signal: controller.signal} : {})}).then(data => {
         if (!this.active(epoch) || data?.busy) return;
         stats.answered += 1;
+        if (stats.reply_ms.length < 60) stats.reply_ms.push(Math.max(0, Date.now() - sent.at));
+        if (data?.number) {
+          stats.numbered += 1;
+          stats.first_number_ms ??= Math.max(0, Date.now() - (this.preReadSince || sent.at));
+          if (!stats.numbers.includes(String(data.number)) && stats.numbers.length < 5) stats.numbers.push(String(data.number).slice(0, 32));
+        } else if (data?.cause) {
+          const cause = String(data.cause).slice(0, 32);
+          if (cause in stats.causes || Object.keys(stats.causes).length < 8) stats.causes[cause] = (stats.causes[cause] || 0) + 1;
+        }
         if (round !== (this.preReadRound || 0)) return;          // a reply for the card before: not this one's vote
         this.preReadCause = data?.cause || null;
         this.preReadFrames = (this.preReadFrames || 0) + 1;
@@ -2254,6 +2269,8 @@ window.DropRateScanner = (() => {
           const entry = tally[number] ||= {count: 0, exact: true};
           entry.count += 1; entry.exact &&= exact;
         });
+        if (vote.exact) stats.exact += 1;
+        stats.best_agree = Math.max(stats.best_agree, ...Object.values(tally).map(entry => entry.count), 0);
         const agreed = Object.keys(tally).find(number => tally[number].count >= PRE_READ_AGREE
           || (tally[number].exact && tally[number].count >= PRE_READ_AGREE_EXACT)) || null;
         if (agreed && agreed !== this.preReadNumber) {
@@ -2294,8 +2311,12 @@ window.DropRateScanner = (() => {
         const lock = this.preReadNumber && this.preReadLock?.number === this.preReadNumber ? this.preReadLock : null;
         if (lock && !timing.sent) timing.preRead = {...lock};
         const stats = this.preReadStats;
-        if (!timing.sent && (stats || this.preReadOn)) timing.preReadStats = {
-          on: Boolean(this.preReadOn), sent: 0, answered: 0, no_strip: 0, timeouts: 0, refused: 0, ...(stats || {})};
+        if (!timing.sent && (stats || this.preReadOn)) {
+          const {reply_ms: replies = [], ...rest} = stats || {};
+          const sorted = [...replies].sort((a, b) => a - b);
+          timing.preReadStats = {on: Boolean(this.preReadOn), sent: 0, answered: 0, no_strip: 0, timeouts: 0, refused: 0,
+            ...rest, ...(sorted.length ? {reply_ms_p50: sorted[Math.floor(sorted.length / 2)]} : {})};
+        }
       }
       this.preReadStats = null;
       if (this.preReadVotes?.length || this.preReadNumber || this.preReadSince) this.preReadReset();
