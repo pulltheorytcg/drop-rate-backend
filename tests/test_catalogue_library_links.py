@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import asyncio
 import json
 
 import asyncpg
@@ -630,3 +631,55 @@ def test_the_printing_answer_route_links_one_row_and_names_refusals(monkeypatch)
     assert run_printing_answer(monkeypatch, Conn(taken={IDS[0]}), "OP07-029")["reason"] == "PRINTING_LINKED_MEANWHILE"
     not_listed = run_printing_answer(monkeypatch, Conn(), "OP99-001")
     assert not_listed == {"mode": "APPLY", "catalogue_id": IDS[0], "status": "SKIPPED", "reason": "NOT_A_CANDIDATE"}
+
+
+# --- Name-based choices for cards with no number (DON!!, 6 Dec 2026) ---
+
+def don_product(pid, name="DON!! Card (Gol.D.Roger) (Gold)"):
+    return {**product(pid, name=name), "card_number": None, "rarity": "DON!!", "set_name": "Carrying On His Will"}
+
+
+def don_ref(provider_id, name, language="Unknown"):
+    return {"provider": "CardTrader", "system_code": "ONE_PIECE_CARD_GAME", "language": language,
+            "provider_id": provider_id, "set_id": "1", "name": name, "card_number": "", "rarity": "DON!!",
+            "image_url": "https://img.test/d.jpg", "source_url": "https://api.cardtrader.com/x", "set_name": "OP-13"}
+
+
+def test_name_words_drop_the_generic_words():
+    assert links.name_words("DON!! Card (Gol.D.Roger) (Gold)") == ["gol", "gold", "roger"]
+    assert links.name_words("DON!! Card (Egghead)") == ["egghead"]
+
+
+class NameConnection:
+    def __init__(self, held, rows):
+        self.held, self.rows, self.asked = set(held), rows, []
+
+    async def fetch(self, sql, *args):
+        if sql is links.HELD_SQL:
+            return [{"catalogue_id": i} for i in args[0] if str(i) in self.held]
+        assert sql is links.NAMELESS_SQL
+        self.asked.append(args)
+        return self.rows
+
+
+def test_a_held_card_with_no_number_gets_name_matched_choices_in_its_language_or_unknown():
+    inputs = ([don_product(IDS[0]), don_product(IDS[1])], {}, {}, [IDS[0], IDS[1]])
+    connection = NameConnection(held={IDS[0]}, rows=[don_ref("900", "DON!! (Gol.D.Roger | Gold Foil)")])
+    asyncio.run(links.add_name_references(connection, inputs))
+    [(system, languages, rarity, patterns)] = connection.asked  # only the held card is looked up
+    assert (system, languages, rarity) == ("ONE_PIECE_CARD_GAME", ["English", "Unknown"], "DON!!")
+    assert patterns == ["%gol%", "%gold%", "%roger%"]
+    rows = {r["catalogue_id"]: r for r in links.printing_questions(inputs)}
+    assert rows[IDS[1]]["candidates"] == []  # not held: never looked up
+    [choice] = rows[IDS[0]]["candidates"]
+    assert (choice["provider_id"], choice["language"], choice["by_name"]) == ("900", "Unknown", True)
+    answer = links.predict_printing_answer(inputs, IDS[0], "CardTrader", "900")
+    assert answer["status"] == "LINK" and answer["target"]["language"] == "Unknown"
+    assert answer["evidence"]["matched_by"] == "NAME_WORDS"
+
+
+def test_unknown_language_rows_are_only_offered_for_cards_with_no_number():
+    # A numbered card never takes an Unknown-language row as a choice.
+    numbered = product(IDS[0], name="Basil Hawkins (Alt)")
+    [row] = links.printing_questions(([numbered], {IDS[0]: REFS + [{**ref("OP07-029_x", "Unknown")}]}, {}, [IDS[0]]))
+    assert all(c["language"] == "English" for c in row["candidates"])

@@ -844,6 +844,47 @@ async def library_links_language_answer(payload: LanguageAnswer, request: Reques
 PRINTING_RULE = "LEGACY_PRINTING_FROM_OWNER_20261206"
 PRINTING_QUESTION_STATUSES = {"SEVERAL", "NONE"}
 
+# Cards with no collector number (One Piece DON!! cards: "DON!! Card (Gol.D.Roger) (Gold)") cannot be
+# found by number. For a stock card with no number, the choices are the library rows of the same game
+# that also have no number, the same rarity when the card names one, in the card's language or
+# 'Unknown' (CardTrader's DON!! rows: the language is set per copy), and whose name contains every
+# word of three or more letters in the card's name except the generic ones (6 Dec 2026).
+NAME_STOP_WORDS = frozenset({"don", "card", "cards", "the", "and", "foil"})
+NAMELESS_SQL = """select r.provider,r.system_code,r.language,r.provider_id,r.set_id,r.name,r.card_number,
+       r.rarity,r.image_url,r.source_url,s.name as set_name
+from tcg.reference_cards r join tcg.reference_sets s using(provider,system_code,language,set_id)
+where r.system_code=$1 and r.language=any($2::text[]) and coalesce(btrim(r.card_number),'')=''
+  and ($3::text is null or r.rarity=$3) and lower(r.name) like all($4::text[])
+order by s.name, r.name, r.provider_id limit 40"""
+HELD_SQL = "select distinct catalogue_id from tcg.inventory_items where catalogue_id=any($1::uuid[])"
+
+
+def name_words(name: object) -> list[str]:
+    """The words a number-less card's library row must contain (letters and digits, 3+ long)."""
+    return sorted({w for w in re.findall(r"[a-z0-9]+", str(name or "").casefold())
+                   if len(w) >= 3 and w not in NAME_STOP_WORDS})
+
+
+async def add_name_references(connection: Any, inputs: Any, only: set[str] | None = None) -> None:
+    """Add name-matched library rows (marked by_name) for the held stock cards that have no number."""
+    products, references, _, _ = inputs
+    numberless = [p for p in products if not catalogue_number_key(p) and clean_language(p.get("language"))
+                  and catalogue_system(p) and name_words(p.get("name"))
+                  and (only is None or str(p["id"]) in only)]
+    if not numberless:
+        return
+    held = {str(r["catalogue_id"]) for r in await connection.fetch(HELD_SQL, [p["id"] for p in numberless])}
+    for product in numberless:
+        cid = str(product["id"])
+        if cid not in held:
+            continue
+        rarity = str(product.get("rarity") or "").strip() or None
+        rows = await connection.fetch(NAMELESS_SQL, catalogue_system(product),
+                                      [clean_language(product.get("language")), "Unknown"],
+                                      rarity if rarity == "DON!!" else None,
+                                      [f"%{w}%" for w in name_words(product.get("name"))])
+        references.setdefault(cid, []).extend({**dict(r), "by_name": True} for r in rows)
+
 
 def printing_questions(inputs: Any) -> list[dict[str, Any]]:
     """Rows with a language whose printing a person must pick, with the printings at their number."""
@@ -858,11 +899,14 @@ def printing_questions(inputs: Any) -> list[dict[str, Any]]:
         exact = {_key(r) for r in reference_candidates(product, references.get(entry["catalogue_id"], []), language)}
         choices = {}
         for r in references.get(entry["catalogue_id"], []):
-            if r["system_code"] == system and str(r["language"]) == language:
+            by_name = bool(r.get("by_name"))
+            if r["system_code"] == system and (str(r["language"]) == language
+                                               or (by_name and str(r["language"]) == "Unknown")):
                 choices.setdefault(_key(r), {
                     "provider": r["provider"], "provider_id": r["provider_id"], "language": r["language"],
                     "name": r.get("name"), "set_name": r.get("set_name"), "card_number": r.get("card_number"),
-                    "rarity": r.get("rarity"), "image_url": r.get("image_url"), "exact_match": _key(r) in exact})
+                    "rarity": r.get("rarity"), "image_url": r.get("image_url"), "exact_match": _key(r) in exact,
+                    "by_name": by_name})
         rows.append({"catalogue_id": entry["catalogue_id"], "game": entry.get("game"), "name": entry.get("name"),
                      "set_name": entry.get("set_name"), "card_number": entry.get("card_number"),
                      "rarity": product.get("rarity"), "variant": product.get("variant"), "language": language,
@@ -878,11 +922,13 @@ def predict_printing_answer(inputs: Any, catalogue_id: str, provider: str, provi
     row = next((r for r in printing_questions(inputs) if r["catalogue_id"] == catalogue_id), None)
     if row is None:
         return {"status": "NOT_A_PRINTING_QUESTION"}
-    if not any(c["provider"] == provider and c["provider_id"] == provider_id for c in row["candidates"]):
+    choice = next((c for c in row["candidates"] if c["provider"] == provider and c["provider_id"] == provider_id),
+                  None)
+    if choice is None:
         return {"status": "NOT_A_CANDIDATE"}
     product = next(p for p in products if str(p["id"]) == catalogue_id)
     ref = next(r for r in references.get(catalogue_id, []) if str(r["provider"]) == provider
-               and str(r["provider_id"]) == provider_id and str(r["language"]) == row["language"])
+               and str(r["provider_id"]) == provider_id and str(r["language"]) == str(choice["language"]))
     key = (str(ref["provider"]), str(ref["provider_id"]), str(ref["language"]))
     linked4 = {(k if len(k) == 4 else (*k, "")): owner for k, owner in linked.items()}
     owner = linked4.get((*key, ""))
@@ -899,9 +945,8 @@ def predict_printing_answer(inputs: Any, catalogue_id: str, provider: str, provi
                                          "language": ref["language"], "provider_id": ref["provider_id"],
                                          "source_url": ref.get("source_url"), "variant_key": ""},
             "evidence": {"answered_by": "OWNER_ONE_TAP", "question": row["status"],
-                         "exact_match": next(c["exact_match"] for c in row["candidates"]
-                                             if c["provider"] == provider and c["provider_id"] == provider_id),
-                         "choices": len(row["candidates"])}}
+                         "exact_match": choice["exact_match"], "matched_by": "NAME_WORDS" if choice.get("by_name")
+                         else "NUMBER", "choices": len(row["candidates"])}}
 
 
 @router.get("/printing-report")
@@ -913,6 +958,7 @@ async def library_links_printing_report(request: Request,
                                readonly_snapshot=True) as connection:
         await require_platform_admin(connection)
         inputs = await load_inputs(connection)
+        await add_name_references(connection, inputs)
         rows = printing_questions(inputs)
         stock_rows = [dict(r) for r in await connection.fetch(
             STOCK_SQL, [UUID(r["catalogue_id"]) for r in rows])] if rows else []
@@ -956,6 +1002,7 @@ async def library_links_printing_answer(payload: PrintingAnswer, request: Reques
                                readonly_snapshot=True) as connection:
         await require_platform_admin(connection)
         inputs = await load_inputs(connection)
+        await add_name_references(connection, inputs, only={cid})
     answer = predict_printing_answer(inputs, cid, payload.provider, payload.provider_id)
     if answer["status"] != "LINK":
         return {"mode": "APPLY", "catalogue_id": cid, "status": "SKIPPED", "reason": answer["status"]}
