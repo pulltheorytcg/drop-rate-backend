@@ -12,11 +12,13 @@ window.DropRateScanner = (() => {
      whole-catalogue search for every character. Mirror of the server's
      catalogue_browser.search_hint: an incomplete query is answered here with
      a hint and no request at all. */
-  // Plan 25 step (c): live pre-read pacing and vote (3 of the last 5 frames agree).
-  const PRE_READ_GAP_MS = 400, PRE_READ_WINDOW = 5, PRE_READ_AGREE = 3, PRE_READ_MAX_WIDTH = 1200;
+  // Plan 25 step (c): live pre-read pacing and vote (3 of the last 5 frames agree, or 2 when
+  // every agreeing read was an exact library number: 0 wrong in 80 reads on 6 Dec 2026).
+  const PRE_READ_GAP_MS = 400, PRE_READ_WINDOW = 5, PRE_READ_AGREE = 3, PRE_READ_AGREE_EXACT = 2, PRE_READ_MAX_WIDTH = 1200;
   const PRE_READ_BAND = [0.80, 1.03];   // the number band, as shares of the guide's height
   // Plan 25 step (g): wait for the number, then coach, then capture anyway (never trap the seller).
-  const PRE_READ_COACH_MS = 3000, PRE_READ_HOLD_MS = 6000;
+  // 6 Dec 2026: coach after 5 s (a read takes about 1.2 s at min/480), still capture at 6 s.
+  const PRE_READ_COACH_MS = 5000, PRE_READ_HOLD_MS = 6000;
   const COACHING = Object.freeze({
     NO_STRIP_TEXT: "Move a little closer · keep the card number inside the guide",
     UNREADABLE: "Hold still · the card number is blurred",
@@ -2139,8 +2141,9 @@ window.DropRateScanner = (() => {
 
     /* Plan 25 step (c), founder accounts only: while a card is in the guide, the number
        strip is cut from the camera picture about 2.5 times a second and read on the server.
-       A number counts only when 3 of the last 5 frames agree on the same valid number;
-       the guide then turns green and shows it. Display only: nothing is stored or added. */
+       A number counts only when 3 of the last 5 frames agree on the same valid number (2 when
+       every agreeing read was an exact library number); the guide then turns green and shows it.
+       Display only: nothing is added. The lock rides along with the photo's client timing. */
     preReadTick(present) {
       if (!this.preReadOn || this.view !== "camera" || !this.stream || !this.video.videoWidth) return;
       if (!present) {
@@ -2158,11 +2161,22 @@ window.DropRateScanner = (() => {
         body: JSON.stringify({strip})}).then(data => {
         if (!this.active(epoch) || data?.busy) return;
         this.preReadCause = data?.cause || null;
-        const votes = this.preReadVotes = [...(this.preReadVotes || []), data?.number || null].slice(-PRE_READ_WINDOW);
-        const counts = {};
-        votes.forEach(number => { if (number) counts[number] = (counts[number] || 0) + 1; });
-        const agreed = Object.keys(counts).find(number => counts[number] >= PRE_READ_AGREE) || null;
-        if (agreed && agreed !== this.preReadNumber) this.preReadShow(agreed);
+        this.preReadFrames = (this.preReadFrames || 0) + 1;
+        const vote = {number: data?.number || null, exact: Boolean(data?.number) && data?.snap_distance === 0};
+        const votes = this.preReadVotes = [...(this.preReadVotes || []), vote].slice(-PRE_READ_WINDOW);
+        const tally = {};
+        votes.forEach(({number, exact}) => {
+          if (!number) return;
+          const entry = tally[number] ||= {count: 0, exact: true};
+          entry.count += 1; entry.exact &&= exact;
+        });
+        const agreed = Object.keys(tally).find(number => tally[number].count >= PRE_READ_AGREE
+          || (tally[number].exact && tally[number].count >= PRE_READ_AGREE_EXACT)) || null;
+        if (agreed && agreed !== this.preReadNumber) {
+          this.preReadLock = {number: agreed, agree: tally[agreed].count, exact: tally[agreed].exact,
+            frames: this.preReadFrames, lock_ms: Math.max(0, Math.min(600000, Date.now() - (this.preReadSince || Date.now())))};
+          this.preReadShow(agreed);
+        }
       }).catch(error => {
         // A refusal (not a founder, switched off) stops it for this session; anything else is retried.
         if ([401, 403, 404, 422].includes(error?.status)) this.preReadOn = false;
@@ -2194,6 +2208,7 @@ window.DropRateScanner = (() => {
 
     preReadReset() {
       this.preReadVotes = []; this.preReadNumber = null; this.preReadSince = null; this.preReadCause = null;
+      this.preReadFrames = 0; this.preReadLock = null;
       this.find(".dr-scan-guide")?.classList.remove("is-read");
       const chip = this.find(".dr-scan-preread");
       if (chip) { chip.hidden = true; chip.textContent = ""; }
@@ -2277,8 +2292,8 @@ window.DropRateScanner = (() => {
     }
 
     /* Plan 25 step (g), founder accounts only (the live pre-read flag): automatic capture waits
-       up to 3 s for the number to be read, then coaches from what the last frames showed for up
-       to 3 s more, then captures anyway. The shutter button is never held. */
+       up to 5 s for the number to be read, then coaches from what the last frames showed for up
+       to 1 s more, then captures anyway. The shutter button is never held. */
     preReadHolds() {
       if (!this.preReadOn || this.mode !== "RAW" || this.preReadNumber || !this.preReadSince) return false;
       const waited = Date.now() - this.preReadSince;
@@ -2511,7 +2526,12 @@ window.DropRateScanner = (() => {
       // photo keeps the one it had.
       if (photo !== item.photo || captureQuality) item.captureQuality = captureQuality || null;
       // Timing marks for this photo's own reading (client_ms, sent once per run).
-      if (photo !== item.photo || !item.timing) item.timing = {captured: Date.now()};
+      if (photo !== item.photo || !item.timing) {
+        item.timing = {captured: Date.now()};
+        // The live pre-read's lock for this photo, if the guide was green (founder scans only).
+        const lock = this.preReadNumber && this.preReadLock?.number === this.preReadNumber ? this.preReadLock : null;
+        if (lock) item.timing.preRead = {...lock};
+      }
       item.photo = photo; item.status = "queued"; item.error = null; item.guess = "Queued · waiting to read";
       item.researchController?.abort();
       this.bookResearchQueue = this.bookResearchQueue.filter(job => job.item !== item);
@@ -3168,6 +3188,7 @@ window.DropRateScanner = (() => {
         if (!this.active()) return;
         const body = {capture_to_request: span(t.captured, t.requested), request_to_response: span(t.requested, t.answered),
           response_to_render: span(t.answered, Date.now()), quick_shown_at: t.quickShown ? span(t.captured, t.quickShown) : null};
+        if (t.preRead) body.pre_read = t.preRead;
         this.request("/api/v1/recognition/runs/" + encodeURIComponent(runId) + "/client-timing", {method: "POST",
           body: JSON.stringify(body)}).catch(() => { /* Timing never affects scanning. */ });
       };

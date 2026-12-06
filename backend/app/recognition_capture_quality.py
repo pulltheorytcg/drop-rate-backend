@@ -125,6 +125,24 @@ class CaptureQuality(BaseModel):
         return {key: value for key, value in data.items() if key in kept or value is not None}
 
 
+class PreReadLock(BaseModel):
+    """The live pre-read's lock for this photo (Plan 25, 6 Dec 2026), founder scans only.
+
+    The number shown in the green guide, how many matching reads locked it
+    (2 only when every one was an exact library number, else 3), whether they
+    were exact, how many frames were read before it, and how long it took.
+    Kept so a phone test shows whether a 2-read lock was ever wrong.
+    """
+
+    model_config = _STRICT
+
+    number: str = Field(min_length=1, max_length=32)
+    agree: int = Field(ge=2, le=5)
+    exact: bool
+    frames: int = Field(ge=0, le=500)
+    lock_ms: int = Field(ge=0, le=600_000)
+
+
 class ClientTiming(BaseModel):
     """How long the seller waited, by stage, as the phone measured it (scan test 4 Dec 2026).
 
@@ -139,6 +157,7 @@ class ClientTiming(BaseModel):
     request_to_response: int = Field(ge=0, le=600_000)
     response_to_render: int = Field(ge=0, le=600_000)
     quick_shown_at: int | None = Field(default=None, ge=0, le=600_000)
+    pre_read: PreReadLock | None = None
 
 
 # Merged into the run's capture record as capture_quality.client_ms (the record

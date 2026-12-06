@@ -100,3 +100,40 @@ def test_the_route_stores_the_numbers_for_the_callers_own_run(monkeypatch):
     assert seen["sql"] == CLIENT_TIMING_SQL and seen["args"][1:] == (run_id, owner_id)
     assert json.loads(seen["args"][0]) == {"capture_to_request": 90, "request_to_response": 20000,
                                            "response_to_render": 40, "quick_shown_at": 400}
+
+
+def test_a_pre_read_lock_is_kept_with_the_timing_and_logged_once(monkeypatch, caplog):
+    """Plan 25 (6 Dec 2026): a 2-read exact lock can be checked against the scan's saved answer."""
+    owner_id, run_id, seen = uuid4(), uuid4(), {}
+
+    class Connection:
+        async def fetchval(self, sql, *args):
+            seen["args"] = args
+            return run_id
+
+    class Scope:
+        async def __aenter__(self):
+            return Connection()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def owner(connection):
+        return {"id": owner_id}
+
+    monkeypatch.setattr(recognition_picks, "user_connection", lambda *a, **k: Scope())
+    monkeypatch.setattr(recognition_picks, "_owner", owner)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)),
+                              state=SimpleNamespace(request_id="r"))
+    lock = {"number": "OP01-080", "agree": 2, "exact": True, "frames": 3, "lock_ms": 2500}
+    payload = ClientTiming(capture_to_request=90, request_to_response=20000, response_to_render=40, pre_read=lock)
+    with caplog.at_level("WARNING"):
+        asyncio.run(recognition_picks.recognition_client_timing(run_id, payload, request,
+                                                               SimpleNamespace(user_id=uuid4())))
+    assert json.loads(seen["args"][0])["pre_read"] == lock
+    lines = [r.getMessage() for r in caplog.records if "LIVE_PRE_READ_LOCK" in r.getMessage()]
+    assert lines == [f"LIVE_PRE_READ_LOCK run={run_id} number=OP01-080 agree=2 exact=True frames=3 lock_ms=2500"]
+    for bad in ({**lock, "agree": 1}, {**lock, "number": ""}, {**lock, "extra": 1}, {**lock, "lock_ms": -1}):
+        with pytest.raises(ValidationError):
+            ClientTiming.model_validate({"capture_to_request": 1, "request_to_response": 1,
+                                         "response_to_render": 1, "pre_read": bad})
