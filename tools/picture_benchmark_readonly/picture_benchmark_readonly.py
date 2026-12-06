@@ -620,7 +620,13 @@ class Readers:
             log.warning("OCR_ENGINE_UNAVAILABLE engine=tesseract")
         try:
             from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415 - PP-OCRv4 det + rec, ONNX
-            self.rapid = RapidOCR()
+            # Same detector setting as the reader service (OCR_DET_LIMIT_SIDE_LEN / OCR_DET_LIMIT_TYPE),
+            # so a run measures what the service does; "min" + 736 measures the old default.
+            side = os.environ.get("OCR_DET_LIMIT_SIDE_LEN", "960").strip()
+            kind = os.environ.get("OCR_DET_LIMIT_TYPE", "max").strip().lower()
+            self.rapid = RapidOCR(det_limit_side_len=int(side) if side.isdigit() else 960,
+                                  det_limit_type=kind if kind in {"max", "min"} else "max")
+            log.warning("RAPIDOCR_DETECTOR side=%s type=%s", side, kind)
         except Exception:  # noqa: BLE001
             log.warning("OCR_ENGINE_UNAVAILABLE engine=rapidocr")
 
