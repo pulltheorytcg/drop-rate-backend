@@ -242,7 +242,7 @@
   tools.append(langPanel);
   let langEpoch = 0, langBusy = false, langLeft = 0;
   const LANG_REASONS = {LANGUAGE_SET_MEANWHILE: "already answered", PRINTING_LINKED_MEANWHILE: "that printing was linked to another card meanwhile",
-    NOT_LANGUAGE_UNKNOWN_OR_ALREADY_LINKED: "already answered", NOT_A_CANDIDATE: "that printing is no longer a match",
+    NOT_LANGUAGE_UNKNOWN_OR_ALREADY_LINKED: "already answered", NOT_A_PRINTING_QUESTION: "already answered", NOT_A_CANDIDATE: "that printing is no longer a match",
     DUPLICATE_OF_ANOTHER_ROW: "another card already takes that printing", PRINTING_LINKED_TO_ANOTHER_ROW: "another card already takes that printing",
     PRINTING_LINKED_UNDER_A_FINISH: "that printing is linked under a finish", NO_CATALOGUE_PROFILE: "this card needs a catalogue profile first",
     PROFILE_SYSTEM_MISMATCH: "this card is filed under another game"};
@@ -256,7 +256,7 @@
     img.referrerPolicy = "no-referrer";
     return img;
   }
-  async function answerCard(card, row, body, label) {
+  async function answerCard(card, row, body, label, route = "language-answer") {
     if (entry.hidden || card.dataset.busy === "1") return;
     const epoch = langEpoch;
     card.dataset.busy = "1";
@@ -264,13 +264,15 @@
     const result = card.querySelector(".founder-language-result");
     result.textContent = "Saving…";
     try {
-      const data = await apiRequest("/api/v1/founder/catalogue/library-links/language-answer",
+      const data = await apiRequest(`/api/v1/founder/catalogue/library-links/${route}`,
         {method: "POST", body: JSON.stringify({catalogue_id: row.catalogue_id, ...body})});
       if (epoch !== langEpoch || entry.hidden) return;
-      if (data.status === "LANGUAGE_SET_AND_LINKED" || data.status === "LANGUAGE_SET") {
+      if (data.status === "LANGUAGE_SET_AND_LINKED" || data.status === "LANGUAGE_SET" || data.status === "LINKED") {
         result.textContent = data.status === "LANGUAGE_SET" ? `Saved: ${data.language} (no printing linked)` : `Saved: ${label}`;
-        card.classList.add("answered"); langLeft = Math.max(0, langLeft - 1);
-        langStatus.textContent = `${langLeft} card(s) left to answer.`;
+        card.classList.add("answered");
+        if (route === "language-answer") {
+          langLeft = Math.max(0, langLeft - 1); langStatus.textContent = `${langLeft} card(s) left to answer.`;
+        }
         return;
       }
       result.textContent = `Not saved: ${LANG_REASONS[data.reason] || String(data.reason || data.status || "unknown").replace(/_/g, " ").toLowerCase()}.`;
@@ -342,8 +344,62 @@
   function clearLanguages() {
     langEpoch += 1; langBusy = false; langLeft = 0; langList.replaceChildren(); langLoad.disabled = false;
     langStatus.textContent = "Show the cards waiting for a language.";
+    printEpoch += 1; printBusy = false; printList.replaceChildren(); printLoad.disabled = false;
+    printStatus.textContent = "Cards whose language is known but whose printing needs picking.";
   }
   langLoad.addEventListener("click", loadLanguages);
+  // Second section: cards with a language but no single matching printing. Choices are the library
+  // printings at the card's own number in its own language; one tap links one.
+  const printLoad = node("button", "ghost-button", "Show printing questions");
+  printLoad.type = "button";
+  const printStatus = node("p", "muted", "Cards whose language is known but whose printing needs picking.");
+  printStatus.setAttribute("role", "status");
+  const printList = node("div", "founder-language-list");
+  langPanel.append(node("h3", "", "Which printing?"), printLoad, printStatus, printList);
+  let printEpoch = 0, printBusy = false;
+  function printCard(row) {
+    const card = node("article", "founder-language-card");
+    const title = [row.name, row.card_number].filter(Boolean).join(" · ") || "Unnamed card";
+    const head = node("div", "founder-language-head");
+    const copy = node("div", "");
+    copy.append(node("strong", "", title), node("small", "muted",
+      [row.game, row.language, row.set_name, row.rarity, row.shopify_title].filter(Boolean).join(" · ")));
+    head.append(langPicture(row.shopify_image_url, `Shop picture of ${title}`), copy);
+    card.append(head);
+    for (const candidate of row.candidates || []) {
+      const label = [candidate.name, candidate.card_number, candidate.set_name, candidate.rarity].filter(Boolean).join(" · ");
+      const button = node("button", "ghost-button founder-language-choice");
+      button.type = "button";
+      button.append(langPicture(candidate.image_url, `Library picture: ${label}`), node("span", "founder-language-label", label));
+      if (candidate.exact_match) {button.classList.add("suggested"); button.append(node("small", "muted", " (name, set and rarity match)"));}
+      button.addEventListener("click", () => answerCard(card, row,
+        {provider: candidate.provider, provider_id: candidate.provider_id}, label, "printing-answer"));
+      card.append(button);
+    }
+    card.append(node("p", "muted founder-language-result"));
+    return card;
+  }
+  async function loadPrintings() {
+    if (entry.hidden || printBusy) return;
+    const epoch = ++printEpoch;
+    printBusy = true; printLoad.disabled = true;
+    printStatus.textContent = "Loading the cards whose printing needs picking…";
+    try {
+      const data = await apiRequest("/api/v1/founder/catalogue/library-links/printing-report");
+      if (epoch !== printEpoch || entry.hidden) return;
+      const rows = (Array.isArray(data.rows) ? data.rows : []).filter(row => row && row.catalogue_id);
+      const list = document.createDocumentFragment();
+      for (const row of rows) list.append(printCard(row));
+      printList.replaceChildren(list);
+      const missing = Number.isInteger(data.no_library_printing) ? data.no_library_printing : 0;
+      printStatus.textContent = `${rows.length} card(s) to pick. ${missing} more have no library printing at their number yet. Nothing has changed.`;
+    } catch (error) {
+      if (epoch === printEpoch && !entry.hidden) printStatus.textContent = `Could not load the cards: ${error.message}`;
+    } finally {
+      if (epoch === printEpoch) {printBusy = false; printLoad.disabled = false;}
+    }
+  }
+  printLoad.addEventListener("click", loadPrintings);
   let coverageEpoch = 0, coverageLoaded = false, coveragePending = false;
   const count = value => Number.isInteger(value) ? value.toLocaleString("en-GB") : "Not measured";
   async function loadCoverage() {

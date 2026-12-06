@@ -828,3 +828,153 @@ async def library_links_language_answer(payload: LanguageAnswer, request: Reques
     logger.info("LIBRARY_LANGUAGE_ANSWER catalogue=%s language=%s link=none actor=%s", cid, payload.language,
                 user.user_id)
     return {"mode": "APPLY", "catalogue_id": cid, "status": "LANGUAGE_SET", "language": payload.language}
+
+
+# --- The owner's one-tap printing answers for rows with a language but no single match (6 Dec 2026) ---
+#
+# A legacy stock card with a language links automatically only when exactly one library printing
+# passes the identity rule (number, name, set, rarity). Rows with several such printings (SEVERAL),
+# or none because a name, set or rarity is written differently (NONE), are shown to the owner with
+# every library printing at the card's own number in the card's own language. One tap links one.
+# The server checks the tapped printing is one of those, in that language and game, and keeps the
+# other link rules: a printing linked to another row or under a finish is refused, and a row the
+# mapping trigger would refuse (no catalogue profile, another game) is predicted, not attempted.
+# Rows with no library printing at that number are counted for the missing-printings work.
+
+PRINTING_RULE = "LEGACY_PRINTING_FROM_OWNER_20261206"
+PRINTING_QUESTION_STATUSES = {"SEVERAL", "NONE"}
+
+
+def printing_questions(inputs: Any) -> list[dict[str, Any]]:
+    """Rows with a language whose printing a person must pick, with the printings at their number."""
+    products, references, linked, _ = inputs
+    by_id = {str(p["id"]): p for p in products}
+    rows = []
+    for entry in plan_links(products, references, linked, now=datetime.now(timezone.utc)):
+        if entry["status"] not in PRINTING_QUESTION_STATUSES:
+            continue
+        product = by_id[entry["catalogue_id"]]
+        language, system = clean_language(product.get("language")), catalogue_system(product)
+        exact = {_key(r) for r in reference_candidates(product, references.get(entry["catalogue_id"], []), language)}
+        choices = {}
+        for r in references.get(entry["catalogue_id"], []):
+            if r["system_code"] == system and str(r["language"]) == language:
+                choices.setdefault(_key(r), {
+                    "provider": r["provider"], "provider_id": r["provider_id"], "language": r["language"],
+                    "name": r.get("name"), "set_name": r.get("set_name"), "card_number": r.get("card_number"),
+                    "rarity": r.get("rarity"), "image_url": r.get("image_url"), "exact_match": _key(r) in exact})
+        rows.append({"catalogue_id": entry["catalogue_id"], "game": entry.get("game"), "name": entry.get("name"),
+                     "set_name": entry.get("set_name"), "card_number": entry.get("card_number"),
+                     "rarity": product.get("rarity"), "variant": product.get("variant"), "language": language,
+                     "status": entry["status"],
+                     "candidates": sorted(choices.values(), key=lambda c: (not c["exact_match"],
+                                                                           str(c["set_name"]), str(c["provider_id"])))})
+    return rows
+
+
+def predict_printing_answer(inputs: Any, catalogue_id: str, provider: str, provider_id: str) -> dict[str, Any]:
+    """The owner's printing for one row, checked against the row's own choices and every link rule."""
+    products, references, linked, _ = inputs
+    row = next((r for r in printing_questions(inputs) if r["catalogue_id"] == catalogue_id), None)
+    if row is None:
+        return {"status": "NOT_A_PRINTING_QUESTION"}
+    if not any(c["provider"] == provider and c["provider_id"] == provider_id for c in row["candidates"]):
+        return {"status": "NOT_A_CANDIDATE"}
+    product = next(p for p in products if str(p["id"]) == catalogue_id)
+    ref = next(r for r in references.get(catalogue_id, []) if str(r["provider"]) == provider
+               and str(r["provider_id"]) == provider_id and str(r["language"]) == row["language"])
+    key = (str(ref["provider"]), str(ref["provider_id"]), str(ref["language"]))
+    linked4 = {(k if len(k) == 4 else (*k, "")): owner for k, owner in linked.items()}
+    owner = linked4.get((*key, ""))
+    if owner and owner != catalogue_id:
+        return {"status": "PRINTING_LINKED_TO_ANOTHER_ROW", "linked_row": owner}
+    under_finish = next((o for k, o in linked4.items() if k[:3] == key and k[3] and o != catalogue_id), None)
+    if under_finish:
+        return {"status": "PRINTING_LINKED_UNDER_A_FINISH", "linked_row": under_finish}
+    if not product.get("profile_system_code"):
+        return {"status": "NO_CATALOGUE_PROFILE"}
+    if product["profile_system_code"] != ref["system_code"]:
+        return {"status": "PROFILE_SYSTEM_MISMATCH"}
+    return {"status": "LINK", "target": {"provider": ref["provider"], "system_code": ref["system_code"],
+                                         "language": ref["language"], "provider_id": ref["provider_id"],
+                                         "source_url": ref.get("source_url"), "variant_key": ""},
+            "evidence": {"answered_by": "OWNER_ONE_TAP", "question": row["status"],
+                         "exact_match": next(c["exact_match"] for c in row["candidates"]
+                                             if c["provider"] == provider and c["provider_id"] == provider_id),
+                         "choices": len(row["candidates"])}}
+
+
+@router.get("/printing-report")
+async def library_links_printing_report(request: Request,
+                                        user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Report only: stock cards with a language whose printing a person picks, with the choices."""
+    request_id = getattr(request.state, "request_id", None) or f"library-links-printing:{uuid4()}"
+    async with user_connection(request.app.state.db_pool, user.user_id, request_id,
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        inputs = await load_inputs(connection)
+        rows = printing_questions(inputs)
+        stock_rows = [dict(r) for r in await connection.fetch(
+            STOCK_SQL, [UUID(r["catalogue_id"]) for r in rows])] if rows else []
+    held: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in stock_rows:
+        held[str(row["catalogue_id"])].append(row)
+    rows = [r for r in rows if held.get(r["catalogue_id"])]
+    gids = sorted({str(s["shopify_inventory_item_gid"]) for s in stock_rows if s.get("shopify_inventory_item_gid")})
+    texts = await shopify_texts(gids) if gids else {}
+    for row in rows:
+        listings = [texts[str(s["shopify_inventory_item_gid"])] for s in held[row["catalogue_id"]]
+                    if texts and str(s.get("shopify_inventory_item_gid")) in texts]
+        row["shopify_title"] = next((i["title"] for i in listings if i.get("title")), None)
+        row["shopify_image_url"] = next((i["image_url"] for i in listings if i.get("image_url")), None)
+    to_pick = [r for r in rows if r["candidates"]]
+    missing = [r for r in rows if not r["candidates"]]
+    per_game: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for row in rows:
+        per_game[str(row.get("game") or "Unknown")]["to_pick" if row["candidates"] else "no_library_printing"] += 1
+    return {"mode": "REPORT_ONLY", "stock_rows": len(rows), "to_pick": len(to_pick),
+            "no_library_printing": len(missing), "per_game": {k: dict(v) for k, v in sorted(per_game.items())},
+            "rows": to_pick, "missing": missing, "shopify_read": texts is not None,
+            "note": "Nothing was changed. Choices are the library printings at the card's own number in its own "
+                    "language; exact_match marks the ones that also pass the name, set and rarity rule."}
+
+
+class PrintingAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    catalogue_id: UUID
+    provider: str = Field(min_length=1, max_length=80)
+    provider_id: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/printing-answer")
+async def library_links_printing_answer(payload: PrintingAnswer, request: Request,
+                                        user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """The owner's one-tap printing for one card: one VERIFIED link, in its own savepoint."""
+    cid = str(payload.catalogue_id)
+    request_id = getattr(request.state, "request_id", None) or f"library-links-printing-answer:{uuid4()}"
+    async with user_connection(request.app.state.db_pool, user.user_id, request_id,
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        inputs = await load_inputs(connection)
+    answer = predict_printing_answer(inputs, cid, payload.provider, payload.provider_id)
+    if answer["status"] != "LINK":
+        return {"mode": "APPLY", "catalogue_id": cid, "status": "SKIPPED", "reason": answer["status"]}
+    target = answer["target"]
+    source = target["source_url"] if str(target.get("source_url") or "").startswith("https://") else None
+    printing = ":".join(str(target[k]) for k in ("provider", "language", "provider_id"))
+    evidence = {**answer["evidence"], "rule": PRINTING_RULE, "printing": printing}
+    async with user_connection(request.app.state.db_pool, user.user_id, request_id) as connection:
+        await require_platform_admin(connection)
+        try:
+            async with connection.transaction():
+                inserted = await connection.fetchval(
+                    INSERT_SQL, payload.catalogue_id, target["system_code"], target["provider"], target["provider_id"],
+                    target["language"], source, user.user_id, json.dumps({"source": PRINTING_RULE, **evidence}), "")
+        except asyncpg.PostgresError as exc:
+            logger.warning("LIBRARY_PRINTING_REFUSED catalogue=%s sqlstate=%s", cid, exc.sqlstate)
+            return {"mode": "APPLY", "catalogue_id": cid, "status": "REFUSED", "sqlstate": exc.sqlstate,
+                    "reason": REFUSALS.get(str(exc.sqlstate), f"DATABASE_REFUSED_{exc.sqlstate}")}
+    if not inserted:
+        return {"mode": "APPLY", "catalogue_id": cid, "status": "SKIPPED", "reason": "PRINTING_LINKED_MEANWHILE"}
+    logger.info("LIBRARY_PRINTING_ANSWER catalogue=%s printing=%s actor=%s", cid, printing, user.user_id)
+    return {"mode": "APPLY", "catalogue_id": cid, "status": "LINKED", "target": target}

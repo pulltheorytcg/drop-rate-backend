@@ -544,3 +544,89 @@ def test_the_answer_route_refuses_half_a_printing_and_unknown_languages(monkeypa
     skipped = run_answer(monkeypatch, LanguageConnection(), language="English", provider="Punk Records",
                          provider_id="OP07-029_p1")
     assert skipped["status"] == "SKIPPED" and skipped["reason"] == "NOT_A_CANDIDATE"
+
+
+# --- The owner's one-tap printing answers (6 Dec 2026) ---
+
+def printing_inputs(products, refs=None, linked=None):
+    return (products, {p["id"]: (REFS if refs is None else refs) for p in products}, linked or {},
+            [p["id"] for p in products])
+
+
+def test_rows_with_no_single_match_list_every_printing_at_their_number_in_their_language():
+    # Name written differently: no exact match (NONE), but both printings at OP07-029 are offered.
+    renamed = product(IDS[0], name="Basil Hawkins (Alt)")
+    japanese = ref("OP07-029", "Japanese")
+    [row] = links.printing_questions(printing_inputs([renamed], REFS + [japanese]))
+    assert row["status"] == "NONE" and row["language"] == "English"
+    assert {(c["provider_id"], c["exact_match"]) for c in row["candidates"]} == {
+        ("OP07-029", False), ("OP07-029_p1", False), ("OP07-029_r1", False)}
+    assert all(c["language"] == "English" for c in row["candidates"]), "never another language"
+    # A row that links by itself, or has no language, is not a printing question.
+    assert links.printing_questions(printing_inputs([product(IDS[1])])) == []
+    assert links.printing_questions(printing_inputs([product(IDS[1], language=None)])) == []
+    # No library printing at that number: listed with no choices (the missing-printings list).
+    [missing] = links.printing_questions(printing_inputs([product(IDS[2])], refs=[]))
+    assert missing["candidates"] == []
+
+
+def test_a_printing_answer_links_only_a_listed_printing_and_keeps_the_link_rules():
+    renamed = product(IDS[0], name="Basil Hawkins (Alt)")
+    ok = links.predict_printing_answer(printing_inputs([renamed]), IDS[0], "Punk Records", "OP07-029_p1")
+    assert ok["status"] == "LINK" and ok["target"]["provider_id"] == "OP07-029_p1"
+    assert ok["target"]["language"] == "English" and ok["evidence"]["answered_by"] == "OWNER_ONE_TAP"
+    assert links.predict_printing_answer(printing_inputs([renamed]), IDS[0], "Punk Records",
+                                         "OP99-001")["status"] == "NOT_A_CANDIDATE"
+    taken = {("Punk Records", "OP07-029_p1", "English"): "99999999-9999-4999-8999-999999999999"}
+    assert links.predict_printing_answer(printing_inputs([renamed], linked=taken), IDS[0], "Punk Records",
+                                         "OP07-029_p1")["status"] == "PRINTING_LINKED_TO_ANOTHER_ROW"
+    finish = {("Punk Records", "OP07-029_p1", "English", "Foil"): "99999999-9999-4999-8999-999999999999"}
+    assert links.predict_printing_answer(printing_inputs([renamed], linked=finish), IDS[0], "Punk Records",
+                                         "OP07-029_p1")["status"] == "PRINTING_LINKED_UNDER_A_FINISH"
+    no_profile = {**renamed, "profile_system_code": None}
+    assert links.predict_printing_answer(printing_inputs([no_profile]), IDS[0], "Punk Records",
+                                         "OP07-029")["status"] == "NO_CATALOGUE_PROFILE"
+    assert links.predict_printing_answer(printing_inputs([product(IDS[0])]), IDS[0], "Punk Records",
+                                         "OP07-029")["status"] == "NOT_A_PRINTING_QUESTION"
+
+
+def run_printing_answer(monkeypatch, connection, provider_id):
+    import asyncio, contextlib
+    from types import SimpleNamespace
+
+    @contextlib.asynccontextmanager
+    async def user_connection(*args, **kwargs):
+        yield connection
+
+    async def admin(_):
+        return None
+
+    async def load_inputs(_):
+        return printing_inputs([product(IDS[0], name="Basil Hawkins (Alt)")])
+
+    monkeypatch.setattr(links, "user_connection", user_connection)
+    monkeypatch.setattr(links, "require_platform_admin", admin)
+    monkeypatch.setattr(links, "load_inputs", load_inputs)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)),
+                              state=SimpleNamespace(request_id="r"))
+    payload = links.PrintingAnswer(catalogue_id=IDS[0], provider="Punk Records", provider_id=provider_id)
+    return asyncio.run(links.library_links_printing_answer(payload, request, SimpleNamespace(user_id="u")))
+
+
+def test_the_printing_answer_route_links_one_row_and_names_refusals(monkeypatch):
+    class Conn(FakeConnection):
+        async def fetchval(self, sql, *args):
+            assert sql is links.INSERT_SQL
+            self.metadata = json.loads(args[7])
+            return await super().fetchval(sql, *args)
+
+    connection = Conn()
+    result = run_printing_answer(monkeypatch, connection, "OP07-029_p1")
+    assert result["status"] == "LINKED" and connection.inserted == [IDS[0]]
+    assert connection.metadata["rule"] == links.PRINTING_RULE
+    assert connection.metadata["printing"] == "Punk Records:English:OP07-029_p1"
+    refused = run_printing_answer(monkeypatch, Conn(refuse={IDS[0]}), "OP07-029")
+    assert refused["status"] == "REFUSED" and refused["reason"] == "NO_CATALOGUE_PROFILE"
+    assert run_printing_answer(monkeypatch, Conn(taken={IDS[0]}), "OP07-029")["reason"] == "PRINTING_LINKED_MEANWHILE"
+    not_listed = run_printing_answer(monkeypatch, Conn(), "OP99-001")
+    assert not_listed == {"mode": "APPLY", "catalogue_id": IDS[0], "status": "SKIPPED", "reason": "NOT_A_CANDIDATE"}
