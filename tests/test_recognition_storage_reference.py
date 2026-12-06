@@ -77,6 +77,12 @@ def test_pokemon_and_one_piece_resolve_exactly_as_on_unchanged_main():
         actual = dict(now[name])
         # The one addition: an always-empty question list for these games.
         assert actual.pop("needs_choice") == [], name
+        if name == "one_piece_language_mismatch":
+            # 6 Dec 2026 (evening video review): a printing hidden only by its language is offered
+            # for review (language_conflict), never exact; before, the scan said no match.
+            assert expected["decision"] == "NO_MATCH" and actual["decision"] == "NEEDS_REVIEW"
+            assert actual["top"]["language_conflict"] is True and actual["top"]["hard_rejected"] is False
+            continue
         assert json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True), name
 
 

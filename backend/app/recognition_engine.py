@@ -1909,6 +1909,39 @@ def _number_slip(read: str, printed: str) -> bool:
                 and sum(a != b for a, b in zip(read, printed)) <= 2)
 
 
+LANGUAGE_CONFLICT = "LANGUAGE_CONFLICT"
+LANGUAGE_ONLY_MIN_NUMBER_CONFIDENCE = 0.80
+
+
+def lift_language_only(observation: RecognitionObservation, ranked: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Offer first, for review, the card whose number and name were read but whose language differs.
+
+    Test 6 Dec 2026: Korean Goomy 064/083 and Tauros 067/083 matched the catalogue's Japanese
+    printings by number and English name, but "language mismatch" alone hid them; Kaido P-040 (read
+    alike by both readers) exists only in Japanese and was pushed out of the list. Such a printing is
+    kept and put first, marked language_conflict: never exact, never auto-accepted, the seller decides.
+    """
+    read, names = collector_key(observation.card_number), _names(observation)
+    if not read or not names or observation.card_number_confidence < LANGUAGE_ONLY_MIN_NUMBER_CONFIDENCE:
+        return ranked
+    def number(item):
+        card = item.get("candidate_snapshot") or {}
+        return collector_key(card.get("card_number") or card.get("base_card_id"))
+    def named(item):
+        return bool(_item_names(item.get("candidate_snapshot") or {}) & names)
+    if any(not item["hard_rejected"] and number(item) == read and named(item) for item in ranked):
+        return ranked                                   # a printing in the read language already agrees
+    lifted = [item for item in ranked
+              if item["hard_rejected"] and list(item.get("rejection_reasons") or []) == ["language mismatch"]
+              and number(item) == read and named(item)]
+    for item in lifted:
+        item.update(hard_rejected=False, rejection_reasons=[], language_conflict=True)
+    if not lifted:
+        return ranked
+    chosen = {id(item) for item in lifted}
+    return lifted + [item for item in ranked if id(item) not in chosen]
+
+
 def lift_number_slips(observation: RecognitionObservation, ranked: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Offer, for review, a card whose printed name was read clearly but whose number was misread.
 
@@ -2565,6 +2598,8 @@ def candidate_display_order(item: Mapping[str, Any]) -> tuple:
     language = ((item.get("signals") or {}).get("language") or {}).get("match")
     return (
         bool(item.get("hard_rejected")),
+        # 6 Dec 2026: the number and name read match only a printing in another language: first, for review.
+        not item.get("language_conflict"),
         -float(item.get("score") or 0),
         storage("set_code", "match"),
         storage("visual", "provisional_match"),
@@ -2671,6 +2706,7 @@ def resolve_candidates(
         )
     )
     ranked = lift_number_slips(observation, ranked)
+    ranked = lift_language_only(observation, ranked)
     viable = [item for item in ranked if not item["hard_rejected"]]
     provider_only = _provider_only_candidates(
         observation,

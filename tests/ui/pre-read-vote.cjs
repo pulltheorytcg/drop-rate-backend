@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../../backend/app/static/scanner-flow.js'), 'utf8').replace(/\r\n/g, '\n');
 let checks = 0;
 
-const constants = ['const PRE_READ_GAP_MS', 'const PRE_READ_EXACT_MIN_CONFIDENCE', 'const PRE_READ_COACH_MS', 'const PRE_READ_TIMEOUT_MS'].map(start => {
+const constants = ['const PRE_READ_GAP_MS', 'const PRE_READ_EXACT_MIN_CONFIDENCE', 'const PRE_READ_COACH_MS', 'const PRE_READ_TIMEOUT_MS', 'const PRE_READ_MAX_IN_FLIGHT'].map(start => {
   const at = source.indexOf(start);
   return source.slice(at, source.indexOf(';', at) + 1);
 }).join('\n');
@@ -74,7 +74,8 @@ async function run(answers) {
 
   // The lock goes with the photo's client timing, and only when the guide is green for that number.
   const recognise = source.slice(source.indexOf('    async recognise(photo'), source.indexOf('return new Promise', source.indexOf('    async recognise(photo')));
-  assert.match(recognise, /this\.preReadLock\?\.number === this\.preReadNumber/); checks += 1;
+  assert.match(recognise, /this\.preReadAfterCapture\(item\);/); checks += 1;
+  assert.match(source, /if \(lock && !timing\.sent\) timing\.preRead = \{\.\.\.lock\};/);   // only the photo's own lock
   assert.match(source, /if \(t\.preRead\) body\.pre_read = t\.preRead;/); checks += 1;
   console.log(`pre-read vote: ${checks} checks passed`);
 })().catch(error => { console.error(error); process.exit(1); });
