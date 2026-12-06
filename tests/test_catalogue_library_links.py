@@ -450,3 +450,97 @@ def test_a_leftover_finish_twin_stays_a_twin_after_its_sibling_is_linked(monkeyp
     assert finished["r"]["link_status"] == "EXACTLY_ONE" and finished["r"]["target"]["variant_key"] == "Foil"
     # The plain language apply would skip it rather than link it without its finish.
     assert links.predict_language_links([agreed_row("r")], inputs)["r"]["link_status"] == "PRINTING_LINKED_UNDER_A_FINISH"
+
+
+# --- The owner's one-tap answers (6 Dec 2026) ---
+
+OWNER_REFS = REFS
+
+
+def owner_inputs(language=None, linked=None):
+    return ([product(IDS[0], language=language)], {IDS[0]: OWNER_REFS}, linked or {}, [IDS[0]])
+
+
+def test_an_owner_answer_links_only_one_of_the_rows_own_candidates():
+    answer = links.predict_owner_answer(owner_inputs(), IDS[0], "English", "Punk Records", "OP07-029")
+    assert answer["status"] == "LINK"
+    assert answer["item"]["language"] == "English" and answer["item"]["target"]["language"] == "English"
+    assert answer["item"]["target"]["provider_id"] == "OP07-029"
+    assert answer["item"]["evidence"]["answered_by"] == "OWNER_ONE_TAP"
+    # The parallel is never a candidate of the base row, so the owner cannot link it by mistake.
+    assert links.predict_owner_answer(owner_inputs(), IDS[0], "English", "Punk Records",
+                                      "OP07-029_p1")["status"] == "NOT_A_CANDIDATE"
+    # The same printing under another language than its own is not a candidate either.
+    assert links.predict_owner_answer(owner_inputs(), IDS[0], "Korean", "Punk Records",
+                                      "OP07-029")["status"] == "NOT_A_CANDIDATE"
+
+
+def test_an_owner_answer_keeps_every_other_link_rule():
+    taken = {("Punk Records", "OP07-029", "English"): "99999999-9999-4999-8999-999999999999"}
+    assert links.predict_owner_answer(owner_inputs(linked=taken), IDS[0], "English", "Punk Records",
+                                      "OP07-029")["status"] == "PRINTING_LINKED_TO_ANOTHER_ROW"
+    no_profile = ([product(IDS[0], language=None, profile=None)], {IDS[0]: OWNER_REFS}, {}, [IDS[0]])
+    assert links.predict_owner_answer(no_profile, IDS[0], "English", "Punk Records",
+                                      "OP07-029")["status"] == "NO_CATALOGUE_PROFILE"
+
+
+def test_a_language_alone_links_nothing_and_an_answered_card_is_not_asked_again():
+    assert links.predict_owner_answer(owner_inputs(), IDS[0], "English", None, None)["status"] == "LANGUAGE_ONLY"
+    assert links.predict_owner_answer(owner_inputs("English"), IDS[0], "Japanese", None,
+                                      None)["status"] == "NOT_LANGUAGE_UNKNOWN_OR_ALREADY_LINKED"
+
+
+def run_answer(monkeypatch, connection, **body):
+    import asyncio, contextlib
+    from types import SimpleNamespace
+
+    @contextlib.asynccontextmanager
+    async def user_connection(*args, **kwargs):
+        yield connection
+
+    async def admin(_):
+        return None
+
+    async def load_inputs(_):
+        return owner_inputs()
+
+    monkeypatch.setattr(links, "user_connection", user_connection)
+    monkeypatch.setattr(links, "require_platform_admin", admin)
+    monkeypatch.setattr(links, "load_inputs", load_inputs)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)),
+                              state=SimpleNamespace(request_id="r"))
+    payload = links.LanguageAnswer(catalogue_id=IDS[0], **body)
+    return asyncio.run(links.library_links_language_answer(payload, request, SimpleNamespace(user_id="u")))
+
+
+def test_the_answer_route_sets_the_language_and_links_with_the_owner_rule(monkeypatch):
+    connection = LanguageConnection()
+    result = run_answer(monkeypatch, connection, language="English", provider="Punk Records", provider_id="OP07-029")
+    assert result["status"] == "LANGUAGE_SET_AND_LINKED" and result["language"] == "English"
+    [(cid, language, evidence)] = connection.languages
+    assert (cid, language, evidence["rule"]) == (IDS[0], "English", links.OWNER_RULE)
+    assert evidence["printing"] == "Punk Records:English:OP07-029"
+    assert connection.inserted == [IDS[0]]
+
+
+def test_the_answer_route_sets_a_language_alone_without_a_link(monkeypatch):
+    connection = LanguageConnection()
+    result = run_answer(monkeypatch, connection, language="English")
+    assert result == {"mode": "APPLY", "catalogue_id": IDS[0], "status": "LANGUAGE_SET", "language": "English"}
+    [(cid, language, evidence)] = connection.languages
+    assert language == "English" and evidence["rule"] == links.OWNER_RULE and "printing" not in evidence
+    assert connection.inserted == []
+    taken = LanguageConnection(language_taken={IDS[0]})
+    assert run_answer(monkeypatch, taken, language="English")["reason"] == "LANGUAGE_SET_MEANWHILE"
+
+
+def test_the_answer_route_refuses_half_a_printing_and_unknown_languages(monkeypatch):
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as refused:
+        run_answer(monkeypatch, LanguageConnection(), language="English", provider="Punk Records")
+    assert refused.value.status_code == 422
+    with pytest.raises(ValidationError):
+        links.LanguageAnswer(catalogue_id=IDS[0], language="Klingon")
+    skipped = run_answer(monkeypatch, LanguageConnection(), language="English", provider="Punk Records",
+                         provider_id="OP07-029_p1")
+    assert skipped["status"] == "SKIPPED" and skipped["reason"] == "NOT_A_CANDIDATE"

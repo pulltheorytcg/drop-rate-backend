@@ -226,6 +226,124 @@
   slabApply.addEventListener("click", askSlabApply);
   slabYes.addEventListener("click", () => runSlabs(true));
   slabNo.addEventListener("click", () => {closeSlabConfirm(); slabApply.focus();});
+  // Owner one-tap language answers (6 Dec 2026): stock cards whose language our own records cannot
+  // settle. One tap answers one card: a printing (its language is set and that printing linked) or a
+  // language alone. Each tap saves that card only; nothing is published and no price is used to choose.
+  const langPanel = node("section", "founder-control-group");
+  langPanel.setAttribute("aria-label", "Card language answers");
+  langPanel.append(node("h2", "", "Card language answers"),
+    node("p", "muted", "Stock cards with no recorded language. Tap the printing that matches the card in your hand, or just its language. Each tap saves that card only."));
+  const langLoad = node("button", "ghost-button", "Show cards");
+  langLoad.type = "button";
+  const langStatus = node("p", "muted", "Show the cards waiting for a language.");
+  langStatus.setAttribute("role", "status");
+  const langList = node("div", "founder-language-list");
+  langPanel.append(langLoad, langStatus, langList);
+  tools.append(langPanel);
+  let langEpoch = 0, langBusy = false, langLeft = 0;
+  const LANG_REASONS = {LANGUAGE_SET_MEANWHILE: "already answered", PRINTING_LINKED_MEANWHILE: "that printing was linked to another card meanwhile",
+    NOT_LANGUAGE_UNKNOWN_OR_ALREADY_LINKED: "already answered", NOT_A_CANDIDATE: "that printing is no longer a match",
+    DUPLICATE_OF_ANOTHER_ROW: "another card already takes that printing", PRINTING_LINKED_TO_ANOTHER_ROW: "another card already takes that printing",
+    PRINTING_LINKED_UNDER_A_FINISH: "that printing is linked under a finish", NO_CATALOGUE_PROFILE: "this card needs a catalogue profile first",
+    PROFILE_SYSTEM_MISMATCH: "this card is filed under another game"};
+  const LANG_ONLY = ["English", "Japanese", "Chinese", "Korean"];
+  const httpsUrl = value => typeof value === "string" && /^https:\/\//.test(value) ? value : null;
+  function langPicture(url, alt) {
+    const src = httpsUrl(url);
+    if (!src) return node("span", "founder-language-picture muted", "No picture");
+    const img = document.createElement("img");
+    img.className = "founder-language-picture"; img.src = src; img.alt = alt; img.loading = "lazy";
+    img.referrerPolicy = "no-referrer";
+    return img;
+  }
+  async function answerCard(card, row, body, label) {
+    if (entry.hidden || card.dataset.busy === "1") return;
+    const epoch = langEpoch;
+    card.dataset.busy = "1";
+    for (const button of card.querySelectorAll("button")) button.disabled = true;
+    const result = card.querySelector(".founder-language-result");
+    result.textContent = "Saving…";
+    try {
+      const data = await apiRequest("/api/v1/founder/catalogue/library-links/language-answer",
+        {method: "POST", body: JSON.stringify({catalogue_id: row.catalogue_id, ...body})});
+      if (epoch !== langEpoch || entry.hidden) return;
+      if (data.status === "LANGUAGE_SET_AND_LINKED" || data.status === "LANGUAGE_SET") {
+        result.textContent = data.status === "LANGUAGE_SET" ? `Saved: ${data.language} (no printing linked)` : `Saved: ${label}`;
+        card.classList.add("answered"); langLeft = Math.max(0, langLeft - 1);
+        langStatus.textContent = `${langLeft} card(s) left to answer.`;
+        return;
+      }
+      result.textContent = `Not saved: ${LANG_REASONS[data.reason] || String(data.reason || data.status || "unknown").replace(/_/g, " ").toLowerCase()}.`;
+    } catch (error) {
+      if (epoch === langEpoch && !entry.hidden) result.textContent = `Not saved: ${error.message}`;
+    } finally {
+      if (epoch === langEpoch) {
+        card.dataset.busy = "";
+        if (!card.classList.contains("answered")) for (const button of card.querySelectorAll("button")) button.disabled = false;
+      }
+    }
+  }
+  function langCard(row) {
+    const card = node("article", "founder-language-card");
+    const title = [row.name, row.card_number].filter(Boolean).join(" · ") || "Unnamed card";
+    const head = node("div", "founder-language-head");
+    const copy = node("div", "");
+    copy.append(node("strong", "", title), node("small", "muted", [row.game, row.shopify_title].filter(Boolean).join(" · ")));
+    head.append(langPicture(row.shopify_image_url, `Shop picture of ${title}`), copy);
+    card.append(head);
+    const suggestion = row.suggestion && row.suggestion.language;
+    const byLanguage = row.candidates_by_language || {};
+    for (const language of Object.keys(byLanguage)) {
+      for (const candidate of byLanguage[language] || []) {
+        const label = [language, candidate.set_name, candidate.rarity].filter(Boolean).join(" · ");
+        const button = node("button", "ghost-button founder-language-choice");
+        button.type = "button";
+        button.append(langPicture(candidate.image_url, `Library picture: ${label}`), node("span", "founder-language-label", label));
+        if (suggestion === language) {
+          button.classList.add("suggested");
+          button.append(node("small", "muted", " (from the shop title, unconfirmed)"));
+        }
+        button.addEventListener("click", () => answerCard(card, row,
+          {language, provider: candidate.provider, provider_id: candidate.provider_id}, label));
+        card.append(button);
+      }
+    }
+    const only = node("div", "founder-coverage-actions");
+    only.append(node("small", "muted", "No printing fits? Language only:"));
+    for (const language of LANG_ONLY) {
+      const button = node("button", "ghost-button", language); button.type = "button";
+      button.addEventListener("click", () => answerCard(card, row, {language}, language));
+      only.append(button);
+    }
+    card.append(only, node("p", "muted founder-language-result"));
+    return card;
+  }
+  async function loadLanguages() {
+    if (entry.hidden || langBusy) return;
+    const epoch = ++langEpoch;
+    langBusy = true; langLoad.disabled = true;
+    langStatus.textContent = "Loading the cards waiting for a language…";
+    try {
+      const data = await apiRequest("/api/v1/founder/catalogue/library-links/language-report");
+      if (epoch !== langEpoch || entry.hidden) return;
+      const rows = (Array.isArray(data.for_the_owner) ? data.for_the_owner : []).filter(row => row && row.catalogue_id);
+      const list = document.createDocumentFragment();
+      for (const row of rows) list.append(langCard(row));
+      langList.replaceChildren(list);
+      langLeft = rows.length;
+      langStatus.textContent = rows.length ? `${rows.length} card(s) to answer. Nothing has changed yet.`
+        : "No cards are waiting for a language.";
+    } catch (error) {
+      if (epoch === langEpoch && !entry.hidden) langStatus.textContent = `Could not load the cards: ${error.message}`;
+    } finally {
+      if (epoch === langEpoch) {langBusy = false; langLoad.disabled = false;}
+    }
+  }
+  function clearLanguages() {
+    langEpoch += 1; langBusy = false; langLeft = 0; langList.replaceChildren(); langLoad.disabled = false;
+    langStatus.textContent = "Show the cards waiting for a language.";
+  }
+  langLoad.addEventListener("click", loadLanguages);
   let coverageEpoch = 0, coverageLoaded = false, coveragePending = false;
   const count = value => Number.isInteger(value) ? value.toLocaleString("en-GB") : "Not measured";
   async function loadCoverage() {
@@ -275,13 +393,13 @@
   });
   document.addEventListener("hub:access-verified", event => {
     entry.hidden = event.detail.access.business_allowed !== true;
-    if (entry.hidden) {clearCoverage(); clearSlabs();}
+    if (entry.hidden) {clearCoverage(); clearSlabs(); clearLanguages();}
   });
   document.addEventListener("hub:founder-access", event => {
     entry.hidden = !event.detail.allowed;
-    if (entry.hidden) {clearCoverage(); clearSlabs();}
+    if (entry.hidden) {clearCoverage(); clearSlabs(); clearLanguages();}
     if (!event.detail.allowed && !panel.classList.contains("hidden")) activateOwnerView("settings", false);
   });
-  window.addEventListener("hub-session-cleared", () => {entry.hidden = true; clearCoverage(); clearSlabs(); artEpoch++; artOffset=0; artResults.replaceChildren(); artStatus.textContent="Sign in to review artwork."; panel.classList.add("hidden");});
+  window.addEventListener("hub-session-cleared", () => {entry.hidden = true; clearCoverage(); clearSlabs(); clearLanguages(); artEpoch++; artOffset=0; artResults.replaceChildren(); artStatus.textContent="Sign in to review artwork."; panel.classList.add("hidden");});
 })();
 

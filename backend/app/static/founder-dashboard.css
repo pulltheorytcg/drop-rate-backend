@@ -64,3 +64,13 @@
   .premium-hub #owner-view-founders .business-seller-grid {grid-template-columns:1fr}
   .premium-hub #owner-view-founders .business-table-wrap {overflow-x:auto}
 }
+
+/* Card language answers (6 Dec 2026): one card per row, a tap per printing. */
+.founder-language-list {display:grid;gap:12px;margin-top:12px}
+.founder-language-card {display:grid;gap:8px;padding:12px;border:1px solid rgba(127,127,127,.25);border-radius:12px}
+.founder-language-card.answered {opacity:.6}
+.founder-language-head {display:flex;gap:12px;align-items:center}
+.founder-language-picture {width:64px;height:auto;max-height:90px;object-fit:contain;border-radius:6px;flex:none}
+.founder-language-choice {display:flex;gap:10px;align-items:center;text-align:left;min-height:48px}
+.founder-language-choice .founder-language-picture {width:44px}
+.founder-language-choice.suggested {outline:2px solid currentColor}

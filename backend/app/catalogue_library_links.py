@@ -743,3 +743,88 @@ async def library_links_finish_apply(payload: FinishApply, request: Request,
     verdicts = {r["catalogue_id"]: r["verdict"] for r in rows}
     return await _apply_language_links(request, user, payload.catalogue_ids, finished, verdicts,
                                        rule=FINISH_RULE, only=twins)
+
+
+# --- The owner's one-tap answers for the rows our records cannot settle (6 Dec 2026) ---
+#
+# The founder list shows each LANGUAGE_UNKNOWN stock card (the language report's "for_the_owner"
+# rows) with its shop picture and the library printings it could be, per language. One tap answers
+# one card: either a printing (sets the card's language and links that printing, as the language
+# apply does, one savepoint) or a language alone (sets the language, links nothing; the normal link
+# tool can link it later). The answer is the owner's own: the rule names it, and the chosen printing
+# must be one of the row's own candidates in that language, checked again on the server.
+
+OWNER_RULE = "LEGACY_LANGUAGE_FROM_OWNER_20261206"
+
+
+class LanguageAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    catalogue_id: UUID
+    language: Literal["English", "Japanese", "Chinese", "Korean", "French", "German", "Italian", "Spanish",
+                      "Portuguese"]
+    provider: str | None = Field(default=None, min_length=1, max_length=80)
+    provider_id: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+def predict_owner_answer(inputs: Any, catalogue_id: str, language: str, provider: str | None,
+                         provider_id: str | None) -> dict[str, Any]:
+    """The owner's answer for one row, judged on the current plan. Pure: decides nothing else.
+
+    Returns {"status": ...}. LINK means the chosen printing will link (the plan, run with only that
+    printing as the row's reference, says EXACTLY_ONE, so duplicates, a printing linked elsewhere and
+    the database's own refusals are predicted as for every other link). LANGUAGE_ONLY means the
+    language is set and nothing is linked.
+    """
+    products, references, linked, _ = inputs
+    plan = {e["catalogue_id"]: e for e in plan_links(products, references, linked, now=datetime.now(timezone.utc))}
+    entry = plan.get(catalogue_id)
+    if entry is None or entry["status"] != "LANGUAGE_UNKNOWN":
+        return {"status": "NOT_LANGUAGE_UNKNOWN_OR_ALREADY_LINKED"}
+    evidence = {"answered_by": "OWNER_ONE_TAP", "matches_by_language": entry.get("matches_by_language") or {}}
+    if provider_id is None:
+        return {"status": "LANGUAGE_ONLY", "evidence": evidence}
+    choices = entry.get("candidates_by_language", {}).get(language) or []
+    if not any(c["provider"] == provider and c["provider_id"] == provider_id for c in choices):
+        return {"status": "NOT_A_CANDIDATE"}
+    chosen = [r for r in references.get(catalogue_id, []) if str(r["provider"]) == provider
+              and str(r["provider_id"]) == provider_id and str(r["language"]) == language]
+    patched_products = [{**p, "language": language} if str(p["id"]) == catalogue_id else p for p in products]
+    patched_refs = {**references, catalogue_id: chosen}
+    [one] = [e for e in plan_links(patched_products, patched_refs, linked, now=datetime.now(timezone.utc))
+             if e["catalogue_id"] == catalogue_id]
+    if one["status"] != "EXACTLY_ONE":
+        return {"status": one["status"]}
+    return {"status": "LINK", "item": {
+        "catalogue_id": catalogue_id, "language": language, "link_status": "EXACTLY_ONE", "target": one["target"],
+        "evidence": {**evidence, "link_rule": "inventory_catalogue_reference.reference_candidates"}}}
+
+
+@router.post("/language-answer")
+async def library_links_language_answer(payload: LanguageAnswer, request: Request,
+                                        user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """The owner's one-tap answer for one card: a printing (language + link) or a language alone."""
+    cid = str(payload.catalogue_id)
+    if (payload.provider is None) != (payload.provider_id is None):
+        raise HTTPException(422, "Name both the printing's provider and its id, or neither.")
+    request_id = getattr(request.state, "request_id", None) or f"library-links-language-answer:{uuid4()}"
+    async with user_connection(request.app.state.db_pool, user.user_id, request_id,
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        inputs = await load_inputs(connection)
+    answer = predict_owner_answer(inputs, cid, payload.language, payload.provider, payload.provider_id)
+    if answer["status"] == "LINK":
+        result = await _apply_language_links(request, user, [payload.catalogue_id], {cid: answer["item"]}, {},
+                                             rule=OWNER_RULE)
+        return {**result["results"][0], "mode": "APPLY"}
+    if answer["status"] != "LANGUAGE_ONLY":
+        return {"mode": "APPLY", "catalogue_id": cid, "status": "SKIPPED", "reason": answer["status"]}
+    evidence = {**answer["evidence"], "rule": OWNER_RULE}
+    async with user_connection(request.app.state.db_pool, user.user_id, request_id) as connection:
+        await require_platform_admin(connection)
+        done = await connection.fetchval(SET_LANGUAGE_SQL, payload.catalogue_id, payload.language,
+                                         json.dumps(evidence))
+    if not done:
+        return {"mode": "APPLY", "catalogue_id": cid, "status": "SKIPPED", "reason": "LANGUAGE_SET_MEANWHILE"}
+    logger.info("LIBRARY_LANGUAGE_ANSWER catalogue=%s language=%s link=none actor=%s", cid, payload.language,
+                user.user_id)
+    return {"mode": "APPLY", "catalogue_id": cid, "status": "LANGUAGE_SET", "language": payload.language}
