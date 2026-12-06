@@ -241,6 +241,7 @@ async function matched(scanner, quantity = 1) {
   {
     const card=(id,name,extra={})=>({id,rank:0,source_kind:extra.catalogue_id?'CATALOGUE':'PROVIDER',
       catalogue_id:extra.catalogue_id||null,provider_id:extra.provider_id||null,
+      reference_selection:extra.catalogue_id?null:{provider:'Punk Records',system_code:'ONE_PIECE_CARD_GAME',language:'English',provider_id:extra.provider_id},
       candidate_snapshot:{name,card_number:'OP01-017',language:'English',product_type:'CARD',...extra.snapshot}});
     const parallel=card('c1','Nico Robin',{provider_id:'OP01-017_p2',snapshot:{art_treatment:'Parallel'}});
     const premium=card('c2','Nico Robin (Premium Card Collection -ONE PIECE FILM RED Edition-)',
@@ -275,7 +276,7 @@ async function matched(scanner, quantity = 1) {
   }
   // A record that does not match the slab is not used, and with no edition words the stock hint moves nothing.
   {
-    const a={id:'a',rank:1,source_kind:'PROVIDER',candidate_snapshot:{name:'Nico Robin',card_number:'OP01-017',product_type:'CARD'}};
+    const a={id:'a',rank:1,source_kind:'PROVIDER',reference_selection:{provider:'Punk Records',system_code:'ONE_PIECE_CARD_GAME',language:'English',provider_id:'OP01-017'},candidate_snapshot:{name:'Nico Robin',card_number:'OP01-017',product_type:'CARD'}};
     const b={id:'b',rank:2,source_kind:'CATALOGUE',catalogue_id:'stock-1',candidate_snapshot:{name:'Nico Robin',card_number:'OP01-017',product_type:'CARD'}};
     const slabRun={id:'r2',decision:'NEEDS_REVIEW',ai_observation:{object_type:'GRADED_CARD',object_type_confidence:0.99,
       name_guess:'Nico Robin',language:'English',card_number:'OP01-017',grader:'Unknown',grade:'10',

@@ -194,6 +194,17 @@ def _set_total_only_mismatch(observed: object, candidate: object) -> bool:
     )
 
 
+def _bare_numerator_match(observed: object, candidate: object) -> bool:
+    """A printed "58/102" against a catalogue number kept without its set total ("58").
+
+    Video review 6 Dec 2026: Base Set Pikachu is stored as "58", so the read "58/102"
+    never offered it and a McDonald's Pikachu was saved instead.
+    """
+    left = _FRACTION.fullmatch(str(observed or "").strip())
+    right = str(candidate or "").strip()
+    return bool(left and right.isdecimal() and int(right) == int(left.group(1)))
+
+
 def catalogue_number_key(value: object) -> str:
     """Number key the catalogue lookup compares in SQL (see CATALOGUE_NUMBER_KEY_SQL).
 
@@ -972,6 +983,14 @@ def score_candidate(
             number_confidence = 0.92
             ocr_conflict = True
             add_identity("card_number", 0.92, 0.92)
+        elif _bare_numerator_match(observation.card_number, candidate.get("card_number")):
+            # The catalogue keeps this card's number without its set total: offered for review,
+            # never exact (the name and the picture decide between sets sharing that number).
+            number_match = True
+            number_source = "catalogue_number_without_total"
+            number_confidence = min(observation.card_number_confidence, 0.80)
+            ocr_conflict = True
+            add_identity("card_number", SET_TOTAL_NUMBER_CREDIT, observation.card_number_confidence)
         elif set_total_tolerated:
             # The set total alone disagrees and the printed name agrees: offer
             # the card for review (never exact: OCR conflict, number unresolved).
@@ -1443,6 +1462,10 @@ async def load_catalogue_candidates(
     if number:
         params.append(number)
         identity_filters.append(f"{CATALOGUE_NUMBER_KEY_SQL}=${len(params)}")
+        if "/" in number and number.split("/", 1)[0].isdecimal():
+            # The same card kept without its set total ("58" for "58/102"); see _bare_numerator_match.
+            params.append(number.split("/", 1)[0])
+            identity_filters.append(f"{CATALOGUE_NUMBER_KEY_SQL}=${len(params)}")
     if normalized_name:
         params.append(normalized_name)
         identity_filters.append(
@@ -1864,6 +1887,11 @@ def number_name_conflict(
     exact = [item for item in items if _item_number(item) == read]
     if not exact or any(named(item) for item in exact):
         return []
+    # Video review 6 Dec 2026: a number read below LOW_NUMBER_CONFIDENCE is not evidence of the
+    # set or the digits (BT18-097 Bulma read as BT19-107 at 0.48; FB07-010 Son Goku : DA read as
+    # FB06-119 at 0.43), so every printing of the clearly read name is offered first.
+    if observation.card_number_confidence < LOW_NUMBER_CONFIDENCE:
+        return [item for item in items if named(item) and _item_number(item) and _item_number(item) != read]
     return [item for item in items
             if named(item) and _number_set(_item_number(item)) == _number_set(read)
             and _one_character_apart(_item_number(item), read)]
@@ -1871,6 +1899,8 @@ def number_name_conflict(
 
 NUMBER_SLIP_MIN_NAME_CONFIDENCE = 0.95
 NUMBER_SLIP_MAX_NUMBER_CONFIDENCE = 0.95
+# Below this the read number is a guess: the clearly read name decides what is offered (never taken).
+LOW_NUMBER_CONFIDENCE = 0.50
 
 
 def _number_slip(read: str, printed: str) -> bool:
@@ -1890,12 +1920,14 @@ def lift_number_slips(observation: RecognitionObservation, ranked: list[dict[str
     agrees with both the read name and the read number.
     """
     names, read = _names(observation), _printed_number(observation.card_number)
+    guessed = observation.card_number_confidence < LOW_NUMBER_CONFIDENCE
+    name_floor = NUMBER_NAME_MIN_NAME_CONFIDENCE if guessed else NUMBER_SLIP_MIN_NAME_CONFIDENCE
     # A number read at 0.95 or more is trusted (tonight's misreads were read at 0.57 to 0.90).
-    if (not names or not read or observation.name_confidence < NUMBER_SLIP_MIN_NAME_CONFIDENCE
+    if (not names or not read or observation.name_confidence < name_floor
             or observation.card_number_confidence >= NUMBER_SLIP_MAX_NUMBER_CONFIDENCE):
         return ranked
     def named(item):
-        return str((item.get("candidate_snapshot") or {}).get("name") or "").strip().casefold() in names
+        return bool(_item_names(item.get("candidate_snapshot") or {}) & names)
     def number(item):
         return _printed_number((item.get("candidate_snapshot") or {}).get("card_number"))
     if any(not item["hard_rejected"] and named(item) and number(item) == read for item in ranked):
@@ -1903,7 +1935,7 @@ def lift_number_slips(observation: RecognitionObservation, ranked: list[dict[str
     lifted = False
     for item in ranked:
         if (item["hard_rejected"] and list(item.get("rejection_reasons") or []) == ["collector number mismatch"]
-                and named(item) and _number_slip(read, number(item))):
+                and named(item) and (_number_slip(read, number(item)) or (guessed and number(item)))):
             item.update(hard_rejected=False, rejection_reasons=[], number_name_conflict=True)
             card_signal = (item.get("signals") or {}).get("card_number")
             if isinstance(card_signal, dict):

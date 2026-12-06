@@ -105,7 +105,7 @@ order by k.created_at desc,k.run_id
 def photos_sql(provenance: bool) -> str:
     if provenance:
         return (PHOTOS_SQL.replace("{label_column}", ",f.label_provenance")
-                .replace("{label_filter}", training_label_sql("lab")))
+                .replace("{label_filter}", training_label_sql("lab", run_column="r.id")))
     return PHOTOS_SQL.replace("{label_column}", "").replace("{label_filter}", "true")
 
 

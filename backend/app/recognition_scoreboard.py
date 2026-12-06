@@ -121,7 +121,7 @@ def scoreboard_sql(provenance_ready: bool) -> str:
     """The scoreboard query; with label provenance, only answers the policy lets measure a model."""
     if provenance_ready:
         return (SCOREBOARD_SQL.replace("{label_provenance}", "f.label_provenance")
-                .replace("{label_filter}", training_label_sql("fb")))
+                .replace("{label_filter}", training_label_sql("fb", run_column="fb.run_id")))
     # Before migration 20261203090000 the outside helper was never called: every answer is ours.
     return SCOREBOARD_SQL.replace("{label_provenance}", "null::text").replace("{label_filter}", "true")
 
@@ -354,7 +354,7 @@ on conflict (test_set,run_id) do nothing
 def freeze_sql(provenance_ready: bool) -> str:
     if provenance_ready:
         return (FREEZE_SQL.replace("{label_column}", ",f.label_provenance")
-                .replace("{label_filter}", training_label_sql("l")))
+                .replace("{label_filter}", training_label_sql("l", run_column="r.id")))
     return FREEZE_SQL.replace("{label_column}", "").replace("{label_filter}", "true")
 
 

@@ -39,6 +39,7 @@ const guess = (extra = {}) => ({quick_match: {source: 'STORED_PICTURE_INDEX', ca
 const result = (name, number, extra = {}) => ({
   run: {id: 'run-1', decision: 'NEEDS_REVIEW', top_catalogue_id: null},
   candidates: [{id: 'cand-1', catalogue_id: null, source_kind: 'PROVIDER', provider: 'cardtrader', provider_id: 'ref-1', rank: 1,
+    reference_selection: {provider: 'cardtrader', system_code: 'ONE_PIECE_CARD_GAME', language: 'English', provider_id: 'ref-1'},
     candidate_snapshot: {name, game: 'One Piece', card_number: number, language: 'English', product_type: 'CARD'}, ...extra}],
 });
 

@@ -78,7 +78,7 @@ def shadow_sql(provenance_ready: bool) -> str:
         return (SHADOW_SQL.replace("{label_provenance}", "f.label_provenance")
                 .replace("{engine_top_catalogue}", "f.engine_top_catalogue_id")
                 .replace("{engine_top_candidate}", "f.engine_top_candidate_id")
-                .replace("{label_filter}", training_label_sql("l", SHADOW_REPORT_LABEL_SOURCES)))
+                .replace("{label_filter}", training_label_sql("l", SHADOW_REPORT_LABEL_SOURCES, run_column="l.run_id")))
     # Before migration 20261203090000 CardSight was never called: every label is ours.
     return (SHADOW_SQL.replace("{label_provenance}", "null::text")
             .replace("{engine_top_catalogue}", "null::uuid")

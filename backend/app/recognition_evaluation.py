@@ -266,7 +266,7 @@ async def load_recognition_evaluation_examples(
     if await provenance_ready(connection):
         label_filter = (
             "and exists (select 1 from tcg.recognition_feedback f "
-            "where f.id=e.feedback_id and " + training_label_sql("f") + ")"
+            "where f.id=e.feedback_id and " + training_label_sql("f", run_column="f.run_id") + ")"
         )
     rows = await connection.fetch(
         """

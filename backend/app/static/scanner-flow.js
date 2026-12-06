@@ -22,6 +22,8 @@ window.DropRateScanner = (() => {
   // Plan 25 step (g): wait for the number, then coach, then capture anyway (never trap the seller).
   // 6 Dec 2026: coach after 5 s (a read takes about 1.2 s at min/480), still capture at 6 s.
   const PRE_READ_COACH_MS = 5000, PRE_READ_HOLD_MS = 6000;
+  // Video review 6 Dec 2026: taps between versions within this time are one answer.
+  const PICK_SETTLE_MS = 2500;
   const COACHING = Object.freeze({
     NO_STRIP_TEXT: "Move a little closer · keep the card number inside the guide",
     UNREADABLE: "Hold still · the card number is blurred",
@@ -2652,8 +2654,12 @@ window.DropRateScanner = (() => {
           // Vision transcription is never certificate-provider verification.
           item.slab = {verified: false, conflicts: [], observation: {source: "vision_label_only"}};
         }
+        // Video review 6 Dec 2026: a provider row with no catalogue card and no saved library
+        // printing (a live CardTrader listing) can never be saved ("not backed by the persisted
+        // reference library"), so it is not offered.
         item.candidates = (data.candidates || []).filter(candidate => !candidate.hard_rejected
-          && (candidate.catalogue_id || candidate.source_kind === "PROVIDER")
+          && (candidate.catalogue_id || (candidate.source_kind === "PROVIDER"
+            && (Boolean(candidate.reference_selection) || storageCandidate(candidate))))
           && !(item.storageNotice && storageCandidate(candidate)))
           .sort((a, b) => Number(a.rank || 9999) - Number(b.rank || 9999));
         item.candidates = item.candidates.filter(candidate => item.mode === "SEALED"
@@ -3369,6 +3375,7 @@ window.DropRateScanner = (() => {
       if (this.saving || this.editBusy || !this.quickAddable(item) || !candidate) return;
       this.editBusy = true;
       try {
+        this.flushPick(item);
         await item.pickChain;
         if (!this.active() || !this.items.includes(item)) return;
         if (pickBlocks(item) && item.pick.candidate !== candidate) item.pick = null;
@@ -3419,6 +3426,7 @@ window.DropRateScanner = (() => {
 
     closeDetails() {
       if (this.editBusy) return;
+      if (this.edit?.item) this.flushPick(this.edit.item);
       this.edit = null; this.searchRevision += 1; clearTimeout(this.searchTimer);
       this.searchController?.abort();
       this.sheet.hidden = true; this.camera.inert = false; this.review.inert = false;
@@ -3530,7 +3538,9 @@ window.DropRateScanner = (() => {
       for (const candidate of edit.showAllCandidates ? allCandidates : shortlist) {
         const choice = button("", () => {
           edit.selected = candidate; edit.searchSelected = false; edit.pickedFromSearch = false; this.renderDetails();
-          this.recordPick(item, candidate, {fromSearch: false});
+          // Video review 6 Dec 2026: flipping between versions wrote one answer per tap (5 for one
+          // scan). A tap here waits briefly; the last choice is saved once (at the latest on Add or close).
+          this.recordPick(item, candidate, {fromSearch: false, settle: true});
         }, "dr-scan-alternative");
         choice.setAttribute("aria-label", name({selected: candidate}) + " · " + meta({selected: candidate}));
         choice.setAttribute("aria-pressed", String(edit.selected === candidate));
@@ -3760,7 +3770,8 @@ window.DropRateScanner = (() => {
       this.editBusy = true;
       this.details.querySelectorAll("button, input, select").forEach(control => { control.disabled = true; });
       try {
-        // A choice made a moment ago may still be saving: wait for it.
+        // A choice made a moment ago may still be settling or saving: save it now and wait for it.
+        this.flushPick(edit.item);
         await edit.item.pickChain;
         if (!this.active()) return;
         if (pickBlocks(edit.item)) throw new Error("Your choice is not saved yet. Retry it before adding.");
@@ -4001,19 +4012,35 @@ window.DropRateScanner = (() => {
        made, so an answer is kept even if the card is never added. One request
        at a time per scan, in the order chosen: the last choice wins (the
        server supersedes the earlier one, and the same choice twice is one row). */
-    recordPick(item, candidate, {fromSearch = false} = {}) {
+    recordPick(item, candidate, {fromSearch = false, settle = false} = {}) {
       if (!this.active() || !this.items.includes(item) || item.requests || book(item) || !candidate) return null;
       const runId = pickRunId(item);
       if (!runId) return null;
+      clearTimeout(item.pickTimer); item.pickTimer = null;
       // A printing whose finish must still be chosen cannot be named yet: it
       // is recorded when Add confirms the finish, as before.
       if (!candidate.catalogue_id && storageCandidate(candidate)) { item.pick = null; this.renderPickState(item); return null; }
-      const pick = item.pick = {candidate, fromSearch, runId, state: "saving", error: null, savedKey: null};
-      const epoch = this.epoch;
+      const pick = item.pick = {candidate, fromSearch, runId, state: settle ? "pending" : "saving", error: null, savedKey: null};
       this.renderPickState(item);
+      if (settle) { item.pickTimer = setTimeout(() => this.flushPick(item), PICK_SETTLE_MS); return null; }
+      return this.sendPick(item, pick);
+    }
+
+    sendPick(item, pick) {
+      const epoch = this.epoch;
       const turn = (item.pickChain || Promise.resolve()).then(() => this.savePick(item, pick, epoch));
       item.pickChain = turn.catch(() => {});
       return turn;
+    }
+
+    // Saves a choice still settling (one answer for a run of taps). Returns the pick chain.
+    flushPick(item) {
+      clearTimeout(item?.pickTimer); if (item) item.pickTimer = null;
+      const pick = item?.pick;
+      if (pick?.state === "pending" && this.active() && this.items.includes(item)) {
+        pick.state = "saving"; this.renderPickState(item); this.sendPick(item, pick);
+      }
+      return item?.pickChain;
     }
 
     async savePick(item, pick, epoch) {
@@ -4276,6 +4303,10 @@ window.DropRateScanner = (() => {
     async saveAll(onlyItems = null) {
       if (this.saving || !this.active() || !this.items.length) return;
       if (this.items.every(item => item.status === "added")) { this.close(); this.options.viewInventory(); return; }
+      // Choices still settling are saved first, so they are added with the rest.
+      const settling = this.items.filter(item => item.pick?.state === "pending");
+      if (settling.length) await Promise.all(settling.map(item => this.flushPick(item)));
+      if (this.saving || !this.active()) return;
       const targets = (onlyItems || this.items).filter(item => this.items.includes(item)
         && item.status !== "added" && this.ready(item));
       if (!targets.length) {
