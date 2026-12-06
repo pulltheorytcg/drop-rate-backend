@@ -31,7 +31,7 @@ const PAGE2 = {rows: [
     if (url.includes('/scan')) return url.includes('cursor=c2') ? PAGE2 : PAGE1;
     return {mode: 'APPLY', stopped: !!stopAt, results: body.product_ids.map(id => id === stopAt
       ? {product_id: id, status: 'STOPPED', reason: 'WHATNOT_REQUEST_REJECTED', status_code: 422, problem_type: 'field-not-editable'}
-      : {product_id: id, status: 'BUY_IT_NOW_LIVE', sku: 'x', price: '1'})};
+      : {product_id: id, status: 'BUY_IT_NOW_SET', sku: 'x', price: '1'})};
   };
   w.eval(source);
   w.document.dispatchEvent(new w.CustomEvent('hub:founder-access', {detail: {allowed: true}}));
@@ -46,15 +46,15 @@ const PAGE2 = {rows: [
   assert.match(panel.textContent, /Held back \(same SKU twice\): 3/);
   assert.equal(panel.querySelector('tbody b'), null, 'text, never HTML');
   one.click(); await tick();
-  assert.match(panel.querySelector('[aria-label="Confirm making Whatnot listings buy-it-now"]').textContent, /^Make 1 listing buy-it-now and live on Whatnot \(<b>Nami<\/b>, 2\.00 GBP\)\?/);
+  assert.match(panel.querySelector('[aria-label="Confirm making Whatnot listings buy-it-now"]').textContent, /^Set 1 listing to Buy It Now on Whatnot \(<b>Nami<\/b>, 2\.00 GBP\)\? It then still needs activating in Seller Hub\./);
   no.click(); await tick();
   assert.equal(calls.filter(c => c.method === 'POST').length, 0, 'cancel sends nothing');
   one.click(); await tick(); yes.click(); await tick(4);
   assert.deepEqual(calls.at(-1).body, {confirm: 'MAKE_BUY_IT_NOW', product_ids: ['1']});
-  assert.match(status.textContent, /^1 listing\(s\) now buy-it-now and live; 0 skipped\./);
+  assert.match(status.textContent, /^1 listing\(s\) set to Buy It Now; activate them in Seller Hub's Inactive tab\. 0 skipped\./);
   stopAt = '5';
   all.click(); await tick();
-  assert.match(panel.textContent, /Make 1 listing/);  // only the remaining ready one
+  assert.match(panel.textContent, /Set 1 listing/);  // only the remaining ready one
   yes.click(); await tick(4);
   assert.match(status.textContent, /Stopped at product 5: WHATNOT_REQUEST_REJECTED \(422\) field-not-editable\./);
   assert.doesNotMatch(source, /innerHTML/);
