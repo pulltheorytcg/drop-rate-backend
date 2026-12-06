@@ -3179,12 +3179,14 @@ window.DropRateScanner = (() => {
             const pick = node("div", "dr-scan-quick-choice");
             pick.append(node("p", "dr-scan-review-note", "Which version is it? Tap the one that matches your card."));
             const versions = node("div", "dr-scan-version-row");
-            for (const candidate of tied) {
-              const choice = button("", () => this.quickAdd(item, candidate), "dr-scan-version-choice");
+            this.sendVersionChoice(item, tied.length, null);
+            tied.forEach((candidate, index) => {
+              const choice = button("", () => { this.sendVersionChoice(item, tied.length, index + 1, versionLabel(candidate)); this.quickAdd(item, candidate); },
+                "dr-scan-version-choice");
               choice.append(this.thumb(item, "dr-scan-version-thumb", candidate), node("span", "dr-scan-version-label", versionLabel(candidate)));
               choice.setAttribute("aria-label", name({selected: candidate}) + " · " + versionLabel(candidate) + " · " + (meta({selected: candidate}) || ""));
               choice.dataset.quickChoice = "true"; choice.disabled = this.saving; versions.append(choice);
-            }
+            });
             pick.append(versions); copy.append(pick);
           } else {
             const add = button("Add", () => this.quickAdd(item, item.suggested), "dr-scan-primary");
@@ -3305,6 +3307,17 @@ window.DropRateScanner = (() => {
       const chosen = item.selected, first = item.suggested;
       return item.status === "added" && Boolean(chosen) && Boolean(first) && chosen !== first
         && !(chosen.catalogue_id && chosen.catalogue_id === first.catalogue_id) && String(chosen.id) !== String(first.id);
+    }
+
+    /* Test 6 Dec 2026: the "Which version?" row is counted on the scan (shown once, then the pick),
+       so a test shows how often it appeared and what was chosen. Never affects scanning. */
+    sendVersionChoice(item, shown, picked, label = null) {
+      const runId = item.run?.id;
+      if (!runId || (picked == null && item.versionShownSent === shown)) return;
+      if (picked == null) item.versionShownSent = shown;
+      const body = {shown, picked, label: label ? String(label).slice(0, 60) : null};
+      this.request("/api/v1/recognition/runs/" + encodeURIComponent(runId) + "/version-choice", {method: "POST",
+        body: JSON.stringify(body)}).catch(() => { /* Counting never affects scanning. */ });
     }
 
     sendScoreTap(item, tap) {

@@ -134,8 +134,8 @@ def snap_number(reads: Sequence[str], valid: Iterable[str]) -> tuple[str | None,
     best: dict[str, int] = {}
     for read in reads:
         for number in dict.fromkeys(str(v) for v in valid if v):
-            distance = _edit_distance(re.sub(r"[^0-9A-Z/]", "", read.upper()),
-                                      re.sub(r"[^0-9A-Z/]", "", number.upper()))
+            # 6 Dec 2026: compared without leading zeros, so a read "005/071" is the library's "005/71".
+            distance = _edit_distance(bare(read), bare(number))
             if distance <= SNAP_MAX_DISTANCE and distance < best.get(number, 99):
                 best[number] = distance
     if not best:
@@ -229,6 +229,20 @@ async def _prefixes(connection: Any) -> dict[str, list[int]]:
     return _prefix_cache["shapes"]
 
 
+def fraction_variants(read: str) -> list[str]:
+    """The ways a "N/T" number is stored: each part as read, without leading zeros, and as 3 digits.
+
+    Phone test 6 Dec 2026: Japanese and Korean Pokémon reads "005/071" and "019/064" were correct
+    but called NOT_VALID_NUMBER, because the library keeps "005/71" and "019/64". Exact text
+    matches keep the lookup on the index.
+    """
+    left, _, right = str(read or "").partition("/")
+    if not (left.isdigit() and right.isdigit()):
+        return [read]
+    forms = lambda part: dict.fromkeys([part, str(int(part)), str(int(part)).zfill(3)])
+    return [f"{a}/{b}" for a in forms(left) for b in forms(right)]
+
+
 async def _candidates(connection: Any, reads: Sequence[str]) -> dict[str, set[str]]:
     """Valid numbers (with their names) in the same set as each read, for the snap and the name check."""
     out: dict[str, set[str]] = defaultdict(set)
@@ -238,7 +252,8 @@ async def _candidates(connection: Any, reads: Sequence[str]) -> dict[str, set[st
             out[row["card_number"]].add(str(row["name"] or ""))
     fractions = [r for r in reads if "/" in r][:3]
     if fractions:
-        for row in await connection.fetch(FRACTION_SQL, fractions):
+        variants = list(dict.fromkeys(v for read in fractions for v in fraction_variants(read)))
+        for row in await connection.fetch(FRACTION_SQL, variants):
             out[row["card_number"]].add(str(row["name"] or ""))
     return dict(out)
 

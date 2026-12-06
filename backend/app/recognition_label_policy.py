@@ -121,7 +121,8 @@ def training_label_sql(alias: str = "f", allowed: frozenset[str] | None = None,
     a pre-CardSight label and is allowed. Needs migration
     20261203090000_recognition_label_provenance (see ``provenance_ready``).
     ``run_column`` (for example "l.run_id" or "r.id") also leaves out the scans in
-    ``EXCLUDED_LABEL_RUN_IDS``.
+    ``EXCLUDED_LABEL_RUN_IDS`` and search answers in another language than the one read
+    (``language_mismatch_sql``).
     """
     if not alias.isidentifier():
         raise ValueError("alias must be an SQL identifier")
@@ -133,7 +134,25 @@ def training_label_sql(alias: str = "f", allowed: frozenset[str] | None = None,
     if not all(part.isidentifier() for part in run_column.split(".")) or run_column.count(".") > 1:
         raise ValueError("run_column must be an SQL column reference")
     excluded = ",".join(f"'{run_id}'" for run_id in sorted(EXCLUDED_LABEL_RUN_IDS))
-    return f"({condition} and {run_column}::text not in ({excluded}))" if excluded else condition
+    if excluded:
+        condition = f"{condition} and {run_column}::text not in ({excluded})"
+    return f"({condition} and not {language_mismatch_sql(alias, run_column)})"
+
+
+def language_mismatch_sql(alias: str, run_column: str) -> str:
+    """A search answer whose card is in another language than the one read on the scan.
+
+    Phone test 6 Dec 2026: five Korean Pokémon cards (not in the catalogue) were saved through
+    search as the same number in English or Japanese. The card is right for stock, but it is not
+    what the photo shows, so it never trains, tests or measures. An unknown read language never
+    excludes; a card with no language recorded counts as English (the catalogue's default).
+    """
+    return ("(" f"{alias}.outcome='CORRECTED_BY_SEARCH' and exists ("
+            "select 1 from tcg.recognition_runs lm_run "
+            f"join tcg.catalogue_products lm_card on lm_card.id={alias}.selected_catalogue_id "
+            f"where lm_run.id={run_column} "
+            "and nullif(lower(lm_run.ai_observation->>'language'),'unknown') is not null "
+            "and lower(lm_run.ai_observation->>'language')<>lower(coalesce(lm_card.language,'English'))))")
 
 
 # Keys of tcg.recognition_runs.provider_evidence that describe CardSight's part
