@@ -7,6 +7,7 @@ on:
       - 'requirements-benchmark.txt'
       - 'requirements.txt'
       - 'tools/picture_benchmark_readonly/**'
+      - 'tools/ocr_reader/**'
       - 'tests/test_picture_benchmark_readonly.py'
       - '.github/workflows/picture-benchmark-image.yml'
   workflow_dispatch:
@@ -28,3 +29,7 @@ jobs:
         run: |
           docker run --rm --network none drop-rate-picture-benchmark:ci \
             python tools/picture_benchmark_readonly/picture_benchmark_readonly.py --self-test
+      - name: The recall replay reads a photo with the free reader's own code, offline
+        run: |
+          docker run --rm --network none --workdir /app/tools/picture_benchmark_readonly drop-rate-picture-benchmark:ci \
+            python -c "import io, recall_replay as r; from PIL import Image, ImageDraw, ImageFont; from app.free_number_reader import read_request_body; im = Image.new('RGB', (630, 880), 'white'); ImageDraw.Draw(im).text((60, 800), 'OP05-119', fill='black', font=ImageFont.load_default(size=48)); b = io.BytesIO(); im.save(b, 'JPEG'); s, n, ms = r.read_in_process(r._reader_service(), b.getvalue(), read_request_body); print('strip read:', repr(s), ms)"
