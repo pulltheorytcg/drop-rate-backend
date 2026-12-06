@@ -20,7 +20,7 @@ def test_off_by_default_and_needs_the_reader():
 
 
 def test_founder_accounts_only_and_nothing_is_stored():
-    assert "await require_platform_admin(connection)" in SOURCE
+    assert "if not await pre_read_allowed(connection, settings):" in SOURCE        # founders + listed test owners
     assert "insert into" not in SOURCE.lower() and "update tcg." not in SOURCE.lower()
 
 
