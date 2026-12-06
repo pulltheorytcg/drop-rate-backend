@@ -154,7 +154,11 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
     from app.settings import get_settings  # noqa: PLC0415
     import picture_benchmark_readonly as bench  # noqa: PLC0415
 
-    assert bench.statements_are_reads([ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL])
+    import picture_signal  # noqa: PLC0415 - same folder
+    import version_art_replay  # noqa: PLC0415 - same folder (the art region)
+    assert bench.statements_are_reads([ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
+                                       picture_signal.REFS_SQL])
+    embedder = None
     actor_text = os.environ.get("TCG_BENCHMARK_ACTOR_USER_ID", "").strip()
     if not actor_text:
         raise SystemExit("Set TCG_BENCHMARK_ACTOR_USER_ID to the founder's user id (a platform admin).")
@@ -206,8 +210,25 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                 failures[f"ERROR_{type(exc).__name__}"] += 1
                 record = {"would_accept": False, "silence_cause": "READER_ERROR", "reads": []}
             verdict = judge(record, truth)
-            rows.append({**verdict, "held_out": held_out(run_id),
-                         "game": truth.get("truth_system") or truth.get("truth_game")})
+            row = {**verdict, "held_out": held_out(run_id), "game": truth.get("truth_system") or truth.get("truth_game"),
+                   "name_ok": bool(record.get("would_accept")),
+                   "number_right": bool(record.get("snapped_number"))
+                   and number_key(record.get("snapped_number")) == number_key(truth.get("truth_number"))}
+            if record.get("snapped_number"):
+                # Step 2: the picture among the cards that carry the number read.
+                try:
+                    from PIL import Image  # noqa: PLC0415
+                    forms = picture_signal.number_forms(record["snapped_number"], fr.fraction_variants)
+                    async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                        refs = [dict(r) for r in await connection.fetch(picture_signal.REFS_SQL, forms)]
+                    pictures = await bench._fetch_pictures([r["image_url"] for r in refs[:picture_signal.MAX_REFERENCES]])
+                    embedder = embedder or bench.Embedder()
+                    with Image.open(io.BytesIO(data)) as raw:
+                        card = bench.guide_card(raw.convert("RGB"), version_art_replay.GUIDE_FILL)
+                    row.update(picture_signal.measure(card, refs, pictures, embedder, version_art_replay.art_crop, truth))
+                except Exception as exc:  # noqa: BLE001 - the picture part never stops the replay
+                    failures[f"PICTURE_ERROR_{type(exc).__name__}"] += 1
+            rows.append(row)
             if not verdict["right"]:
                 # Every miss, with what the strip said: the cause of each silence is visible from one run.
                 misses.append({"run": run_id[:8], "held_out": held_out(run_id), "game": rows[-1]["game"],
@@ -217,7 +238,21 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                                "strip_text": str(record.get("strip_text") or "")[:STRIP_TEXT_SHOWN]})
     finally:
         await pool.close()
-    return {"mode": "RECALL_REPLAY", "ok": True, "seconds": round(time.perf_counter() - started, 1),
+    tuning_grid = picture_signal.grid([r for r in rows if not r["held_out"]])
+    held_grid = picture_signal.grid([r for r in rows if r["held_out"]])
+    chosen = picture_signal.choose(tuning_grid, WRONG_ACCEPT_GATE)
+    picture = {"chosen_on_tuning": chosen, "held_out_at_chosen": held_grid.get(chosen) if chosen else None,
+               "held_out_name_only": held_grid["name_only"],
+               "scans_with_valid_number": sum(1 for r in rows if r.get("references") is not None),
+               "truth_among_references": sum(1 for r in rows if r.get("truth_among_references")),
+               "truth_by_name_only": sum(1 for r in rows if r.get("truth_by_name")),
+               "tuning": tuning_grid, "held_out": held_grid}
+    at = picture["held_out_at_chosen"]
+    held_scans = sum(1 for r in rows if r["held_out"])
+    picture["coverage_line"] = (
+        f"With the picture as second signal ({chosen}): answered {at['accepted']} of {held_scans} held-out scans, "
+        f"{at['right']} right, {at['wrong']} wrong." if at else "Picture second signal: no threshold kept wrong answers under 2%.")
+    return {"mode": "RECALL_REPLAY", "picture_second_signal": picture, "ok": True, "seconds": round(time.perf_counter() - started, 1),
             "reader_rules": fr.SHADOW_VERSION, "photos_with_answer": len(rows), "answers": answer_counts, "failures": dict(failures),
             **summarise(rows), "misses": misses[:MAX_MISSES_SHOWN],
             "limits": "Read-only. Kept photos never leave the job. Answers through the label policy only."}
