@@ -503,7 +503,7 @@ def test_order_lines_use_ids_and_money_never_the_title():
     {"unit_price": {"amount": "15.00", "currency": "USD"}}, {"unit_price": {"amount": "15.005", "currency": "GBP"}},
     {"unit_price": {"amount": "0.00", "currency": "GBP"}}, {"unit_price": {"amount": "NaN", "currency": "GBP"}},
     {"unit_price": {"amount": "-15.00", "currency": "GBP"}}, {"unit_price": None}, {"unit_price": "15.00"},
-    {"product_id": None}, {"product_id": "abc"}, {"id": ""}, {"order_id": "71"},
+    {"product_id": None}, {"product_id": "a b"}, {"id": ""}, {"order_id": "71"},
 ])
 def test_invalid_order_lines_are_refused(bad):
     with pytest.raises(ValueError):
