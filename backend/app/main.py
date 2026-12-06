@@ -139,6 +139,7 @@ from .slab_grader_backfill import router as slab_grader_backfill_router
 from .don_cards_cardtrader import router as don_cards_cardtrader_router
 from .one_piece_japanese_official import router as one_piece_japanese_official_router
 from .whatnot_synced_buy_it_now import router as whatnot_synced_buy_it_now_router
+from .book_asking import router as book_asking_router
 from .recognition_free_path_benchmark import router as recognition_free_path_benchmark_router
 from .catalogue_library_links import router as catalogue_library_links_router
 from .scanner_events import router as scanner_events_router
@@ -753,4 +754,5 @@ def create_app() -> FastAPI:
     app.include_router(don_cards_cardtrader_router)
     app.include_router(one_piece_japanese_official_router)
     app.include_router(whatnot_synced_buy_it_now_router)
+    app.include_router(book_asking_router)
     return app

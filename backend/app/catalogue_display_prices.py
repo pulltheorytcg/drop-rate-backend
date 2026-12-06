@@ -172,6 +172,10 @@ lookups use its number-key index in batches, retaining every parallel candidate.
     return result
 
 
+BOOK_ASKING_SQL = """select catalogue_id,asking_median_minor,asking_high_minor,item_count,checked_at
+from tcg.book_asking_prices where catalogue_id=any($1::uuid[]) and status='AVAILABLE' and expires_at>$2"""
+
+
 async def read_book_prices(connection, rows=None, *, now):
     """Shared raw book reference with its exact condition, never a graded quote."""
     from .book_market import attach_book_printings
@@ -183,6 +187,8 @@ async def read_book_prices(connection, rows=None, *, now):
     await attach_book_printings(connection,products)
     if not products: return {}
     snapshots=[dict(r) for r in await connection.fetch(REFERENCE_VALUES_SQL,[p['catalogue_id'] for p in products],now)]
+    asking={str(r['catalogue_id']):dict(r) for r in await connection.fetch(BOOK_ASKING_SQL,
+        [p['catalogue_id'] for p in products],now)}
     result={}
     for product in products:
         choices=[]
@@ -191,7 +197,21 @@ async def read_book_prices(connection, rows=None, *, now):
             value=resolve_reference_value(dict(product,condition=row.get('basis_condition')), [row],now=now)
             if value['status']=='AVAILABLE':
                 choices.append((row.get('basis_condition')=='Near Mint',value['checked_at'],value))
-        if not choices: continue
+        if not choices:
+            # No sold reference: an exact-ISBN eBay UK asking price, labelled as asking (6 Dec 2026).
+            ask=asking.get(str(product['catalogue_id']))
+            if ask:
+                key='c:'+str(product['catalogue_id'])
+                checked=ask['checked_at'].isoformat() if hasattr(ask['checked_at'],'isoformat') else ask['checked_at']
+                value={'status':'ASKING_REFERENCE','label':'eBay asking, not sold','basis':'eBay UK asking',
+                       'market_value_minor':ask['asking_median_minor'],'checked_at':checked,
+                       'listing_count':ask['item_count'],'physical_valuation_eligible':False,
+                       'recommended_retail_minor':None,
+                       'reason':'Middle of up to three current eBay UK listings for this exact ISBN; not a sold price.'}
+                result[key]=dict(key=key,market_value_minor=ask['asking_median_minor'],
+                    market_value_high_minor=ask['asking_high_minor'],pricing_updated_at=checked,
+                    basis_condition=None,market_value_source='SHARED_BOOK_ASKING',shared_price=value)
+            continue
         value=max(choices,key=lambda c:c[:2])[2]
         value=dict(value,status='CONDITION_REFERENCE',label='Book sold reference',physical_valuation_eligible=False,
                    recommended_retail_minor=None)
