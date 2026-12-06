@@ -7,13 +7,13 @@ const assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../../backend/app/static/scanner-flow.js'), 'utf8').replace(/\r\n/g, '\n');
 let checks = 0;
 
-const constants = ['const PRE_READ_GAP_MS', 'const PRE_READ_EXACT_MIN_CONFIDENCE', 'const PRE_READ_COACH_MS'].map(start => {
+const constants = ['const PRE_READ_GAP_MS', 'const PRE_READ_EXACT_MIN_CONFIDENCE', 'const PRE_READ_COACH_MS', 'const PRE_READ_TIMEOUT_MS'].map(start => {
   const at = source.indexOf(start);
   return source.slice(at, source.indexOf(';', at) + 1);
 }).join('\n');
 const start = source.indexOf('    preReadTick(present) {');
 const method = source.slice(start, source.indexOf('\n    preReadStrip() {', start));
-const make = new Function(`${constants}\nreturn ({${method}});`);
+const make = new Function(`${constants}\nreturn new (class {${method}})();`);
 assert.match(constants, /PRE_READ_AGREE_EXACT = 2/); checks += 1;
 assert.match(constants, /PRE_READ_COACH_MS = 5000, PRE_READ_HOLD_MS = 6000/); checks += 1;
 

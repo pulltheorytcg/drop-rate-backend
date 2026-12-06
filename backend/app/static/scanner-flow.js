@@ -22,6 +22,8 @@ window.DropRateScanner = (() => {
   // Plan 25 step (g): wait for the number, then coach, then capture anyway (never trap the seller).
   // 6 Dec 2026: coach after 5 s (a read takes about 1.2 s at min/480), still capture at 6 s.
   const PRE_READ_COACH_MS = 5000, PRE_READ_HOLD_MS = 6000;
+  // Phone test 6 Dec 2026: drop a reply after 2.5 s; the card counts as gone after 3 checks (~1.3 s).
+  const PRE_READ_TIMEOUT_MS = 2500, PRE_READ_ABSENT_TICKS = 3, PRE_READ_SMALL_WIDTH = 800;
   // Video review 6 Dec 2026: taps between versions within this time are one answer.
   const PICK_SETTLE_MS = 2500;
   const COACHING = Object.freeze({
@@ -2179,22 +2181,37 @@ window.DropRateScanner = (() => {
        A number counts only when 3 of the last 5 frames agree on the same valid number (2 when
        every agreeing read was an exact library number); the guide then turns green and shows it.
        Display only: nothing is added. The lock rides along with the photo's client timing. */
+    /* Phone test 6 Dec 2026 (iPhone, Safari): 4 frames were sent for 33 scans. Frames went out only
+       while the card detector saw a card, one missed detection reset the vote, a slow reply held the
+       next frame back, a capture left the last card's number in place, and a 422 switched the
+       pre-read off. Now a frame goes out every PRE_READ_GAP_MS while the camera is live and no
+       sheet is open; a reply slower than PRE_READ_TIMEOUT_MS is dropped; the vote resets only after
+       the card has been gone for PRE_READ_ABSENT_TICKS checks, and after every capture. Counts per
+       scan ride along with the photo's client timing (pre_read_stats). */
     preReadTick(present) {
       if (!this.preReadOn || this.view !== "camera" || !this.stream || !this.video.videoWidth) return;
-      if (!present) {
-        if (this.preReadVotes?.length || this.preReadNumber || this.preReadSince) this.preReadReset();
+      const stats = this.preReadStats ||= {sent: 0, answered: 0, no_strip: 0, timeouts: 0, refused: 0};
+      const now = Date.now();
+      if (present) { this.preReadAbsent = 0; this.preReadSince ||= now; }
+      else {
+        this.preReadAbsent = (this.preReadAbsent || 0) + 1;
+        if (this.preReadAbsent >= PRE_READ_ABSENT_TICKS && (this.preReadVotes?.length || this.preReadNumber || this.preReadSince)) this.preReadReset();
+      }
+      if (this.preReadBusy) {
+        if (now - (this.preReadAt || 0) > PRE_READ_TIMEOUT_MS) this.preReadController?.abort();
         return;
       }
-      this.preReadSince ||= Date.now();
-      const now = Date.now();
-      if (this.preReadBusy || now - (this.preReadAt || 0) < PRE_READ_GAP_MS) return;
+      if (now - (this.preReadAt || 0) < PRE_READ_GAP_MS) return;
       const strip = this.preReadStrip();
-      if (!strip) return;
-      this.preReadBusy = true; this.preReadAt = now;
-      const epoch = this.epoch;
+      if (!strip) { stats.no_strip += 1; return; }
+      this.preReadBusy = true; this.preReadAt = now; stats.sent += 1;
+      const epoch = this.epoch, round = this.preReadRound || 0;
+      const controller = this.preReadController = typeof AbortController === "function" ? new AbortController() : null;
       this.request("/api/v1/recognition/pre-read", {method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({strip})}).then(data => {
+        body: JSON.stringify({strip}), ...(controller ? {signal: controller.signal} : {})}).then(data => {
         if (!this.active(epoch) || data?.busy) return;
+        stats.answered += 1;
+        if (round !== (this.preReadRound || 0)) return;          // a reply for the card before: not this one's vote
         this.preReadCause = data?.cause || null;
         this.preReadFrames = (this.preReadFrames || 0) + 1;
         const vote = {number: data?.number || null, exact: Boolean(data?.number) && data?.snap_distance === 0
@@ -2214,9 +2231,20 @@ window.DropRateScanner = (() => {
           this.preReadShow(agreed);
         }
       }).catch(error => {
-        // A refusal (not a founder, switched off) stops it for this session; anything else is retried.
-        if ([401, 403, 404, 422].includes(error?.status)) this.preReadOn = false;
-      }).finally(() => { this.preReadBusy = false; });
+        if (error?.name === "AbortError") { stats.timeouts += 1; return; }
+        // A refusal (not allowed, switched off) stops it for this session. A strip the server could
+        // not take (422, e.g. too large) is not a refusal: the next strips are cut smaller.
+        if (error?.status === 422) { stats.refused += 1; this.preReadSmall = true; return; }
+        if ([401, 403, 404].includes(error?.status)) this.preReadOn = false;
+      }).finally(() => { if (this.preReadController === controller) this.preReadController = null; this.preReadBusy = false; });
+    }
+
+    // After each capture the next card starts clean (its own vote, lock, wait and counts).
+    preReadAfterCapture() {
+      const stats = this.preReadStats;
+      this.preReadStats = null;
+      if (this.preReadVotes?.length || this.preReadNumber || this.preReadSince) this.preReadReset();
+      return stats ? {...stats, on: Boolean(this.preReadOn)} : (this.preReadOn ? {on: true, sent: 0, answered: 0, no_strip: 0, timeouts: 0, refused: 0} : null);
     }
 
     preReadStrip() {
@@ -2225,7 +2253,7 @@ window.DropRateScanner = (() => {
         const top = crop.sy + crop.sh * PRE_READ_BAND[0];
         const bottom = Math.min(video.videoHeight, crop.sy + crop.sh * PRE_READ_BAND[1]);
         if (!(crop.sw > 0 && bottom > top)) return null;
-        const scale = Math.min(1, PRE_READ_MAX_WIDTH / crop.sw);
+        const scale = Math.min(1, (this.preReadSmall ? PRE_READ_SMALL_WIDTH : PRE_READ_MAX_WIDTH) / crop.sw);
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(crop.sw * scale); canvas.height = Math.round((bottom - top) * scale);
         const context = canvas.getContext("2d");
@@ -2244,6 +2272,7 @@ window.DropRateScanner = (() => {
 
     preReadReset() {
       this.preReadVotes = []; this.preReadNumber = null; this.preReadSince = null; this.preReadCause = null;
+      this.preReadRound = (this.preReadRound || 0) + 1;
       this.preReadFrames = 0; this.preReadLock = null;
       this.find(".dr-scan-guide")?.classList.remove("is-read");
       const chip = this.find(".dr-scan-preread");
@@ -2567,6 +2596,8 @@ window.DropRateScanner = (() => {
         // The live pre-read's lock for this photo, if the guide was green (founder scans only).
         const lock = this.preReadNumber && this.preReadLock?.number === this.preReadNumber ? this.preReadLock : null;
         if (lock) item.timing.preRead = {...lock};
+        const preReadStats = this.preReadAfterCapture();
+        if (preReadStats) item.timing.preReadStats = preReadStats;
       }
       item.photo = photo; item.status = "queued"; item.error = null; item.guess = "Queued · waiting to read";
       item.researchController?.abort();
@@ -3227,6 +3258,7 @@ window.DropRateScanner = (() => {
         const body = {capture_to_request: span(t.captured, t.requested), request_to_response: span(t.requested, t.answered),
           response_to_render: span(t.answered, Date.now()), quick_shown_at: t.quickShown ? span(t.captured, t.quickShown) : null};
         if (t.preRead) body.pre_read = t.preRead;
+        if (t.preReadStats) body.pre_read_stats = t.preReadStats;
         this.request("/api/v1/recognition/runs/" + encodeURIComponent(runId) + "/client-timing", {method: "POST",
           body: JSON.stringify(body)}).catch(() => { /* Timing never affects scanning. */ });
       };

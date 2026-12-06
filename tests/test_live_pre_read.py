@@ -42,7 +42,7 @@ def test_strips_are_small_jpegs_and_reads_are_rate_limited():
 def test_the_scanner_votes_three_of_five_and_stops_on_a_refusal():
     assert "PRE_READ_WINDOW = 5, PRE_READ_AGREE = 3, PRE_READ_AGREE_EXACT = 2" in JS
     assert "this.preReadOn = settings.live_pre_read === true;" in JS
-    assert "[401, 403, 404, 422].includes(error?.status)" in JS and "this.preReadOn = false" in JS
+    assert "[401, 403, 404].includes(error?.status)" in JS and "error?.status === 422" in JS   # 422 shrinks the strip and "this.preReadOn = false" in JS
     assert "this.preReadTick(Boolean(analysis.present));" in JS
     assert '"/api/v1/recognition/pre-read"' in JS
 

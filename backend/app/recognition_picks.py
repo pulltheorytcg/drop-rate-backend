@@ -277,7 +277,9 @@ async def recognition_client_timing(
         owner = await _owner(connection)
         timing = payload.model_dump(mode="json")
         if timing.get("pre_read") is None:
-            timing.pop("pre_read", None)          # only founder scans with a green guide carry one
+            timing.pop("pre_read", None)
+        if timing.get("pre_read_stats") is None:
+            timing.pop("pre_read_stats", None)          # only founder scans with a green guide carry one
         kept = await connection.fetchval(CLIENT_TIMING_SQL, json.dumps(timing), run_id, owner["id"])
     if kept is None:
         raise HTTPException(status_code=404, detail="Scan not found")
