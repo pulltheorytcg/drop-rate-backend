@@ -39,9 +39,9 @@ def test_full_card_art_is_the_plain_layout_outside_one_piece():
     assert ordered[0]["provider_id"] == "583007:FB07-010" and "PRINTING_FROM_DESCRIPTION" in flags
     assert not order.described_special(fw)
     one_piece = read("One Piece", "Full-card artwork with decorative background", name_guess="Lim", card_number="OP09-022")
-    assert order.described_special(one_piece)                     # unchanged: the 4 Dec alt arts
-    gold = read("Dragon Ball Super Fusion World", "Gold-colored border", name_guess="Son Goku : DA", card_number="FB07-010")
-    assert order.described_special(gold)                          # an explicit marker counts everywhere
+    assert not order.described_special(one_piece)                 # 21:17 test: not reliable on One Piece either
+    marked = read("Dragon Ball Super Fusion World", "Parallel art", name_guess="Son Goku : DA", card_number="FB07-010")
+    assert order.described_special(marked)                        # an explicit marker counts everywhere
 
 
 def test_a_search_answer_in_another_language_never_trains():

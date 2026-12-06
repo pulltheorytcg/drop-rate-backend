@@ -32,16 +32,14 @@ from .recognition_vision import RecognitionObservation
 PRINTING_FROM_DESCRIPTION = "PRINTING_FROM_DESCRIPTION"
 SIGNED_MARKER = "SIGNED_MARKER"
 
+# Only an explicit marker read on the card makes a special printing come first. Test 6 Dec 2026
+# (21:17): "full-card art" and "gold border" put the parallel first for Kyros, Kuzan and Silvers
+# Rayleigh, but the cards were the plain printings (4 of 5 One Piece cards); on Fusion World and
+# Masters full-card art is the normal layout. The "Which version?" row shows the rest by artwork.
 _SPECIAL_ART = re.compile(
-    r"gold(?:en)?[-\s]?(?:colou?red)?\s*(?:border|frame|name|letter|foil)"
-    r"|textured|parallel|alternate[-\s]?art|alt[-\s]?art|\bsp\b|special card|manga",
+    r"textured|parallel|alternate[-\s]?art|alt[-\s]?art|\bsp\b|special card|manga",
     re.IGNORECASE,
 )
-# Art across the whole card is a special printing only where the plain card frames its art in a
-# box (One Piece). On Dragon Ball Fusion World and Masters it is the normal layout: test 6 Dec 2026,
-# "Full-card artwork behind the rules text" put FB07-010_p1 ahead of the plain Son Goku : DA.
-_FRAMELESS_ART = re.compile(r"full[-\s]?(?:card|art)", re.IGNORECASE)
-_FRAMED_ART_GAMES = frozenset({"One Piece"})
 _SIGNATURE = re.compile(r"signature|signed|autograph|handwritten (?:inscription|name|marking|text)", re.IGNORECASE)
 _PARALLEL_ROW = re.compile(r"\bparallel\b|alternate art|alt[-\s]?art|\bsp\b|special|manga", re.IGNORECASE)
 _REPRINT_ROW = re.compile(r"\breprint\b", re.IGNORECASE)
@@ -61,9 +59,7 @@ def _described(observation: RecognitionObservation) -> str:
 
 
 def described_special(observation: RecognitionObservation) -> bool:
-    text = _described(observation)
-    return bool(_SPECIAL_ART.search(text)
-                or (observation.game in _FRAMED_ART_GAMES and _FRAMELESS_ART.search(text)))
+    return bool(_SPECIAL_ART.search(_described(observation)))
 
 
 def described_signature(observation: RecognitionObservation) -> bool:

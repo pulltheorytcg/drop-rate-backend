@@ -3591,15 +3591,19 @@ window.DropRateScanner = (() => {
       }
       // "Not this card": the closest three, then search. Shown at once when
       // nothing is chosen yet.
-      const showChoices = !edit.selected || edit.showAlternatives;
+      // Test 6 Dec 2026 (21:17): versions of one number are shown at once, not behind "Not this card".
+      const sheetVersions = versionChoices(item);
+      const showChoices = !edit.selected || edit.showAlternatives || sheetVersions.length > 1;
       if (edit.selected && !edit.showAlternatives) {
         const other = button("Not this card", () => { edit.showAlternatives = true; this.renderDetails(); }, "dr-scan-not-this");
         other.dataset.notThisCard = "true"; content.append(other);
       }
       const choices = node("section", "dr-scan-choices"); choices.hidden = !showChoices;
       // Video review 6 Dec (evening): the same question as the save list when versions of one number are offered.
-      choices.append(node("p", "dr-scan-results-label", versionChoices(item).length > 1
+      choices.append(node("p", "dr-scan-results-label", sheetVersions.length > 1
         ? "Which version is it? Check the artwork" : "Closest matches · check the artwork"));
+      // Test 6 Dec 2026 (21:17): sellers answer here, so the version question is counted here too.
+      if (sheetVersions.length > 1 && showChoices) this.sendVersionChoice(item, sheetVersions.length, null);
       content.append(choices);
       const photoDraft = this.scanPhoto(item);
       if (photoDraft) {
@@ -3618,6 +3622,9 @@ window.DropRateScanner = (() => {
         || Number(candidate.score || 0) >= bestScore - 0.10).slice(0, 3);
       for (const candidate of edit.showAllCandidates ? allCandidates : shortlist) {
         const choice = button("", () => {
+          const versionIndex = sheetVersions.indexOf(candidate);
+          if (sheetVersions.length > 1 && versionIndex >= 0)
+            this.sendVersionChoice(item, sheetVersions.length, versionIndex + 1, versionLabel(candidate));
           edit.selected = candidate; edit.searchSelected = false; edit.pickedFromSearch = false; this.renderDetails();
           // Video review 6 Dec 2026: flipping between versions wrote one answer per tap (5 for one
           // scan). A tap here waits briefly; the last choice is saved once (at the latest on Add or close).

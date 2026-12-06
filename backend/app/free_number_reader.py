@@ -142,6 +142,11 @@ def snap_number(reads: Sequence[str], valid: Iterable[str]) -> tuple[str | None,
         return None, None
     low = min(best.values())
     winners = [n for n, d in best.items() if d == low]
+    # Test 6 Dec 2026 (21:17): the library keeps one number in two forms ("019/64" and "19/64"); that
+    # is one card number, not a tie. The form written like the read is returned, else the first.
+    if len(winners) > 1 and len({bare(n) for n in winners}) == 1:
+        written = [n for n in winners if any(re.sub(r"\s", "", r.upper()) == n.upper() for r in reads)]
+        return (written or sorted(winners))[0], low
     return (winners[0], low) if len(winners) == 1 else (None, low)
 
 
@@ -212,7 +217,10 @@ def shadow_record(*, strip_text: str, name_text: str, prefixes: Mapping[str, Seq
             "would_accept": bool(snapped and names_ok), "paid_number": paid_number,
             "name_script": name_script(name_text),
             "silence_cause": silence_cause(strip_text, reads, snapped, names_ok),
-            "agrees_with_paid": agrees, "ms_ocr": ms_ocr, "ms_total": round(ms_total, 1), "error": None}
+            "agrees_with_paid": agrees, "ms_ocr": ms_ocr, "ms_total": round(ms_total, 1), "error": None,
+            # 6 Dec 2026: what the strip said (first 120 characters), to see why a read is not a valid
+            # number (Dragon Ball Super Masters BT numbers are never read).
+            "strip_text": str(strip_text or "")[:120]}
 
 
 # --- Database and the reader service --------------------------------------------------------------
