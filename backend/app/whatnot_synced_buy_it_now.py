@@ -7,10 +7,14 @@ product:
 
     POST /merchandising/products/{id} {"transaction_type": "buy_it_now", "reserve_for_live": false}
 
-"A buy-it-now product that is not reserved for live is listed for sale on the profile shop"
-(https://developers.whatnot.com/api-reference/tag/merchandising/post/merchandising/products/product_id):
-there is no separate Activate call. The price is not sent, so the variant keeps its price (Whatnot:
-"It is the buy-it-now price, or the auction start price when the product is sold at auction").
+The price is not sent, so the variant keeps its price (Whatnot: "It is the buy-it-now price, or the
+auction start price when the product is sold at auction").
+
+NOT ACTIVATION (6 Dec 2026, found in production): after this call the Shopify-synced listings stay on
+Seller Hub's Inactive tab, as Buy It Now. Whatnot's published Seller API has no activate call and no
+active/inactive field (checked against openapi.json), so this tool cannot activate them or see
+whether they are active. Each must be activated in Seller Hub. The result says BUY_IT_NOW_SET, never
+"live".
 
 Which products: a Whatnot product is changed only when
 * it has exactly one variant whose SKU is one of ours that is live for sale on Shopify now
@@ -181,14 +185,15 @@ async def apply(payload: ApplyRequest, request: Request,
                         exc.reason, exc.status_code, exc.problem_type)
             results.append({"product_id": product_id, "status": "STOPPED", **_failure(exc)})
             return {"mode": "APPLY", "stopped": True, "results": results}
-        live_now = str(after.get("transaction_type") or "").lower() == "buy_it_now" and after.get(
+        # Format and reserve read back; whether Seller Hub shows it active is not in the API.
+        set_now = str(after.get("transaction_type") or "").lower() == "buy_it_now" and after.get(
             "reserved_for_live") is False
-        if not live_now:
+        if not set_now:
             results.append({"product_id": product_id, "status": "STOPPED", "reason": "NOT_BUY_IT_NOW_AFTER_CALL",
                             "format": after.get("transaction_type"),
                             "reserved_for_live": after.get("reserved_for_live")})
             return {"mode": "APPLY", "stopped": True, "results": results}
         log.info("WHATNOT_BIN_APPLIED product=%s sku=%s actor=%s", product_id, before.get("sku"), user.user_id)
-        results.append({"product_id": product_id, "status": "BUY_IT_NOW_LIVE", "sku": before.get("sku"),
+        results.append({"product_id": product_id, "status": "BUY_IT_NOW_SET", "sku": before.get("sku"),
                         "price": before.get("price")})
     return {"mode": "APPLY", "stopped": False, "results": results}
