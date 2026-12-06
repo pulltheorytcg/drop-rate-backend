@@ -78,6 +78,16 @@ from (select card_number, name from tcg.reference_cards where card_number = any(
       where product_type = 'CARD' and card_number = any($1::text[])) numbers
 limit 500
 """
+# Recall step 2: the reference pictures of the cards carrying the number read (every stored form).
+REFS_SQL = """
+select distinct on (image_url) card_number, name, language, provider_id, image_url
+from tcg.reference_cards
+where upper(card_number) = any($1::text[]) and image_url like 'https://%'
+order by image_url, provider_id
+limit 40
+"""
+PICTURE_MAX_REFERENCES = 12
+PICK_TIMEOUT_SECONDS = 15.0
 RUN_SQL = "select ai_observation from tcg.recognition_runs where id=$1 and owner_id=$2"
 RECORD_SQL = """
 update tcg.recognition_runs
@@ -279,6 +289,36 @@ def shadow_record(*, strip_text: str, name_text: str, prefixes: Mapping[str, Seq
             "strip_text": str(strip_text or "")[:120]}
 
 
+def number_forms(number: str) -> list[str]:
+    """The stored forms of one number to look up (fractions with and without zero padding)."""
+    number = str(number or "").upper()
+    return list(dict.fromkeys(fraction_variants(number) if "/" in number else [number]))
+
+
+def picture_verdict(reply: Mapping[str, Any], refs: Sequence[Mapping[str, Any]], *, margin: float,
+                    floor: float) -> dict[str, Any]:
+    """The picture's answer among the same-number cards (recall step 2).
+
+    One card with that number: accepted when the whole-card similarity clears ``floor``.
+    Several: the art region's best is accepted when it leads the next by ``margin``."""
+    scores = [s for s in (reply.get("scores") or []) if "whole" in s and 0 <= int(s.get("index", -1)) < len(refs)]
+    if not scores:
+        return {"picture_references": 0, "picture_accepts": False, "picture_pick": None}
+    art = sorted(scores, key=lambda s: (-float(s["art"]), int(s["index"])))
+    whole = sorted(scores, key=lambda s: (-float(s["whole"]), int(s["index"])))
+    if len(scores) == 1:
+        top, lead, accepts = whole[0], None, float(whole[0]["whole"]) >= floor
+    else:
+        top, lead = art[0], float(art[0]["art"]) - float(art[1]["art"])
+        accepts = lead >= margin
+    ref = refs[int(top["index"])]
+    return {"picture_references": len(scores), "picture_accepts": bool(accepts),
+            "picture_margin": round(lead, 4) if lead is not None else None,
+            "picture_whole_top": round(float(whole[0]["whole"]), 4),
+            "picture_pick": {"provider_id": ref.get("provider_id"), "name": ref.get("name"),
+                             "card_number": ref.get("card_number"), "language": ref.get("language")}}
+
+
 # --- Database and the reader service --------------------------------------------------------------
 
 async def _prefixes(connection: Any) -> dict[str, list[int]]:
@@ -352,6 +392,45 @@ async def _read(data: bytes, settings: Any) -> dict[str, Any]:
     return response.json()
 
 
+async def _pick(data: bytes, urls: Sequence[str], settings: Any) -> dict[str, Any]:
+    import httpx  # noqa: PLC0415
+    async with httpx.AsyncClient(timeout=PICK_TIMEOUT_SECONDS) as client:
+        response = await client.post(str(settings.ocr_reader_url).rstrip("/") + "/v1/pick",
+                                     json={"image_b64": base64.b64encode(data).decode("ascii"), "fill": STRIP_FILL,
+                                           "reference_urls": list(urls)},
+                                     headers={"X-OCR-Reader-Key": str(settings.ocr_reader_secret)})
+    if response.status_code != 200:
+        raise RuntimeError(f"PICK_HTTP_{response.status_code}")
+    return response.json()
+
+
+async def add_picture_signal(record: dict[str, Any], data: bytes, connection_factory, settings: Any) -> dict[str, Any]:
+    """Recall step 2 on a shadow record with a valid number: ask the picture, and let it answer when
+    the name did not. Never raises; a failure is recorded and leaves the record as it was."""
+    if not (getattr(settings, "ocr_picture_signal_enabled", False) and record.get("snapped_number")):
+        return record
+    began = time.perf_counter()
+    try:
+        async with connection_factory() as connection:
+            refs = [dict(r) for r in await connection.fetch(REFS_SQL, number_forms(record["snapped_number"]))]
+        refs = refs[:PICTURE_MAX_REFERENCES]
+        if not refs:
+            return {**record, "picture_references": 0, "picture_accepts": False}
+        reply = await _pick(data, [r["image_url"] for r in refs], settings)
+        verdict = picture_verdict(reply, refs, margin=settings.ocr_picture_margin_bps / 10000,
+                                  floor=settings.ocr_picture_floor_bps / 10000)
+    except Exception as exc:  # noqa: BLE001 - shadow only
+        return {**record, "picture_error": type(exc).__name__ if not isinstance(exc, RuntimeError) else str(exc)[:40]}
+    out = {**record, **verdict, "ms_picture": round((time.perf_counter() - began) * 1000, 1)}
+    if verdict["picture_accepts"] and not record.get("would_accept"):
+        out["would_accept"] = True
+        out["accepted_by"] = "PICTURE"
+        out["silence_cause"] = None
+    elif record.get("would_accept"):
+        out["accepted_by"] = "NAME"
+    return out
+
+
 async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run_id: Any,
                      data: bytes) -> None:
     """Read, judge and record. Never raises; never touches the scan's answer."""
@@ -372,6 +451,7 @@ async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any,
         record = shadow_record(strip_text=strip_text, name_text=name_text, prefixes=prefixes,
                                candidates=candidates, paid_number=(observation or {}).get("card_number"),
                                ms_ocr=strip.get("ms"), ms_total=(time.perf_counter() - began) * 1000)
+        record = await add_picture_signal(record, data, lambda: user_connection(pool, user_id, request_id), settings)
     except Exception as exc:  # noqa: BLE001 - shadow only
         record = {"version": SHADOW_VERSION, "would_accept": False, "silence_cause": "READER_ERROR",
                   "error": type(exc).__name__ if not isinstance(exc, RuntimeError)

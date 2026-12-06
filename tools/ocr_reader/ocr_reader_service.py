@@ -192,6 +192,31 @@ def handle_read(body: dict, given_key: str | None, expected_key: str | None) -> 
                  "engine": "RapidOCR 1.4.4 (PP-OCRv4, ONNX, CPU)", "detector": detector_options()}
 
 
+def handle_pick(body: dict, given_key: str | None, expected_key: str | None, *, pick_fn=None) -> tuple[int, dict]:
+    """Recall step 2 (6 Dec 2026): the photo's card against reference pictures of one card number."""
+    if not key_ok(given_key, expected_key):
+        return 401, {"error": "UNAUTHORISED"}
+    urls = body.get("reference_urls")
+    if not isinstance(urls, list) or not urls or not all(isinstance(u, str) for u in urls):
+        return 400, {"error": "BAD_REFERENCES"}
+    try:
+        image = decode(str(body.get("image_b64") or ""))
+        fill = float(body.get("fill", 0.86))
+        if not 0.5 <= fill <= 1.0:
+            raise ValueError("BAD_CUT")
+    except (ValueError, TypeError) as exc:
+        return 400, {"error": str(exc) if str(exc) in {"BAD_IMAGE", "IMAGE_SIZE", "BAD_CUT"} else "BAD_REQUEST"}
+    if pick_fn is None:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import picture_pick  # noqa: PLC0415 - same folder
+        if picture_pick.embedder() is None:
+            return 503, {"error": "PICTURE_MODEL_UNAVAILABLE"}
+        pick_fn = picture_pick.pick
+    left, top, card_w, card_h = card_box(image.size, fill)
+    card = image.crop((round(left), round(top), round(left + card_w), round(top + card_h)))
+    return 200, pick_fn(card, urls)
+
+
 def build_app():
     api = FastAPI(title="ocr-reader (internal)", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -229,6 +254,22 @@ def build_app():
                                                   os.environ.get("OCR_READER_SECRET"))
         return JSONResponse(payload, status_code=status)
 
+    @api.post("/v1/pick")
+    async def pick(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
+        raw = await request.body()
+        if len(raw) > MAX_IMAGE_BYTES * 2:
+            return JSONResponse({"error": "IMAGE_SIZE"}, status_code=413)
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        import asyncio  # noqa: PLC0415
+        status, payload = await asyncio.to_thread(handle_pick, body, x_ocr_reader_key,
+                                                  os.environ.get("OCR_READER_SECRET"))
+        return JSONResponse(payload, status_code=status)
+
     return api
 
 
@@ -248,9 +289,42 @@ def self_test() -> dict[str, Any]:
     text = " ".join((payload.get("reads") or {}).get("strip@1.0", {}).get("lines", []))
     # The digits must be read; O/0 in the prefix is the API's game-pattern job.
     ok = status == 200 and "0P05-119" in text.upper().replace("O", "0")
+    picked = pick_self_test(key)
+    ok = ok and picked.get("ok", False)
     return {"mode": "SELF_TEST", "ok": bool(ok and refused == 401 and unset == 401 and template == 401),
+            "pick": picked,
             "status": status, "refused_template_key": template,
             "text": text, "refused_wrong_key": refused, "refused_no_key": unset}
+
+
+def pick_self_test(key: str) -> dict[str, Any]:
+    """No network: the pinned model loads, and a card is closer to its own picture than to another."""
+    from PIL import Image, ImageDraw  # noqa: PLC0415
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import picture_pick  # noqa: PLC0415
+    if picture_pick.embedder() is None:
+        return {"ok": False, "error": "PICTURE_MODEL_UNAVAILABLE"}
+    rng = np.random.default_rng(11)
+    def card(seed_colour):
+        image = Image.new("RGB", (630, 880), seed_colour)
+        draw = ImageDraw.Draw(image)
+        for _ in range(30):
+            x, y = (int(v) for v in rng.integers(0, 560, 2))
+            draw.ellipse([x, y, x + 70, y + 70], fill=tuple(int(c) for c in rng.integers(0, 255, 3)))
+        return image
+    own, other = card((240, 200, 40)), card((30, 60, 200))
+    blobs = {}
+    for name, image in (("https://ref.test/own.png", own), ("https://ref.test/other.png", other)):
+        buffer = io.BytesIO(); image.save(buffer, "PNG"); blobs[name] = buffer.getvalue()
+    photo = Image.new("RGB", (700, 1000), (90, 90, 90)); photo.paste(own.resize((602, 841)), (49, 79))
+    buffer = io.BytesIO(); photo.save(buffer, "JPEG", quality=90)
+    body = {"image_b64": base64.b64encode(buffer.getvalue()).decode(), "fill": 0.86,
+            "reference_urls": list(blobs)}
+    status, payload = handle_pick(body, key, key, pick_fn=lambda image, urls: picture_pick.pick(
+        image, urls, fetch_fn=blobs.get))
+    scores = {s["index"]: s for s in payload.get("scores") or []}
+    ok = status == 200 and scores.get(0, {}).get("whole", 0) > scores.get(1, {}).get("whole", 1)
+    return {"ok": bool(ok), "status": status, "scores": payload.get("scores"), "ms": payload.get("ms")}
 
 
 def main(argv: list[str] | None = None) -> int:
