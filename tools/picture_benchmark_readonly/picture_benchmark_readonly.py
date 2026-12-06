@@ -1047,6 +1047,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 5 Dec 2026: read-only dry run of the event label on each One Piece "Promotion card" picture.
         import event_labels_dryrun  # noqa: PLC0415 - same folder
         report = asyncio.run(event_labels_dryrun.run())
+    elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "VERSION_ART_REPLAY":
+        # 6 Dec 2026: read-only replay of choosing the version of a card number by picture (Plan 25 (f)).
+        import version_art_replay  # noqa: PLC0415 - same folder
+        report = asyncio.run(version_art_replay.run(max(1, min(args.limit, version_art_replay.MAX_RUNS))))
     else:
         report = asyncio.run(run(max(0, min(args.random_gallery, 20000)), max(1, min(args.limit, 500))))
     print(json.dumps(report, ensure_ascii=False, default=str))
