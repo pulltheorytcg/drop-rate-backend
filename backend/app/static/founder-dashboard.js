@@ -372,6 +372,7 @@
       button.type = "button";
       button.append(langPicture(candidate.image_url, `Library picture: ${label}`), node("span", "founder-language-label", label));
       if (candidate.exact_match) {button.classList.add("suggested"); button.append(node("small", "muted", " (name, set and rarity match)"));}
+      if (candidate.by_name) button.append(node("small", "muted", " (matched by name: this card has no number)"));
       button.addEventListener("click", () => answerCard(card, row,
         {provider: candidate.provider, provider_id: candidate.provider_id}, label, "printing-answer"));
       card.append(button);

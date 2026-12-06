@@ -85,7 +85,9 @@ function fixture(answer) {
       {catalogue_id: 'p1', game: 'One Piece', language: 'English', name: 'Basil Hawkins', card_number: 'OP07-029',
        candidates: [
          {provider: 'Punk Records', provider_id: 'OP07-029', name: 'Basil Hawkins', card_number: 'OP07-029', set_name: 'OP-07', rarity: 'SR', exact_match: true},
-         {provider: 'Punk Records', provider_id: 'OP07-029_p1', name: 'Basil Hawkins', card_number: 'OP07-029', set_name: 'OP-07', rarity: 'SR', exact_match: false}]}]};
+         {provider: 'Punk Records', provider_id: 'OP07-029_p1', name: 'Basil Hawkins', card_number: 'OP07-029', set_name: 'OP-07', rarity: 'SR', exact_match: false}]},
+      {catalogue_id: 'd1', game: 'One Piece', language: 'English', name: 'DON!! Card (Egghead)', card_number: null,
+       candidates: [{provider: 'CardTrader', provider_id: '900', language: 'Unknown', name: 'DON!! (Egghead)', card_number: '', set_name: 'OP-14', rarity: 'DON!!', exact_match: false, by_name: true}]}]};
     return {status: 'LINKED'};
   });
   const printPanel = g.panel;
@@ -93,9 +95,10 @@ function fixture(answer) {
   loadPrint.click(); await tick(); await tick();
   assert.equal(g.calls.at(-1).url, '/api/v1/founder/catalogue/library-links/printing-report');
   const statuses = [...printPanel.querySelectorAll('[role="status"]')].map(s => s.textContent);
-  assert.match(statuses[1], /^1 card\(s\) to pick\. 27 more have no library printing at their number yet\. Nothing has changed\./);
+  assert.match(statuses[1], /^2 card\(s\) to pick\. 27 more have no library printing at their number yet\. Nothing has changed\./);
   const picks = [...printPanel.querySelectorAll('.founder-language-card .founder-language-choice')];
-  assert.equal(picks.length, 2);
+  assert.equal(picks.length, 3);
+  assert.match(picks[2].textContent, /DON!! \(Egghead\) · OP-14 · DON!! \(matched by name: this card has no number\)/);
   assert.ok(picks[0].classList.contains('suggested') && !picks[1].classList.contains('suggested'));
   const missingItems = [...printPanel.querySelectorAll('.founder-language-missing li')].map(li => li.textContent);
   assert.deepEqual(missingItems, ['<i>Luffy</i> · number P · Promotion Cards · English · One Piece']);
@@ -103,7 +106,8 @@ function fixture(answer) {
   picks[1].click(); await tick(); await tick();
   assert.deepEqual([g.calls.at(-1).url, g.calls.at(-1).method], ['/api/v1/founder/catalogue/library-links/printing-answer', 'POST']);
   assert.deepEqual(g.calls.at(-1).body, {catalogue_id: 'p1', provider: 'Punk Records', provider_id: 'OP07-029_p1'});
-  assert.ok(picks.every(b => b.disabled), 'a picked card cannot be tapped again');
+  assert.ok(picks.slice(0, 2).every(b => b.disabled), 'a picked card cannot be tapped again');
+  assert.equal(picks[2].disabled, false, 'other cards stay tappable');
   assert.match(printPanel.querySelector('.founder-language-card .founder-language-result').textContent, /^Saved: Basil Hawkins · OP07-029 · OP-07 · SR$/);
   g.dom.window.close();
   console.log('PASS founder language answers: list on request, one tap per card, printing or language only, printing questions, text-only, https pictures');
