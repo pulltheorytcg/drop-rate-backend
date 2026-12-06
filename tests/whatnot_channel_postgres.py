@@ -497,7 +497,7 @@ async def main():
             assert await alerts("WHATNOT_ORDER_NOT_RECORDED", reference) == 1, reference
         assert (await state(two))["status"] == "APPROVED" and (await state(two))["sales"] == 0
         body, headers = whatnot.webhook(double)
-        junk = json.dumps({"type": "orders.created", "data": {"id": "not-a-number"}, "seller_id": SELLER_ID}).encode()
+        junk = json.dumps({"type": "orders.created", "data": {"id": "not a valid id"}, "seller_id": SELLER_ID}).encode()
         from whatnot_fake import sign
         headers["webhook-signature"] = sign(junk, webhook_id=headers["webhook-id"],
                                             timestamp=headers["webhook-timestamp"])
