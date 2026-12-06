@@ -77,7 +77,7 @@ def test_the_reader_sends_a_confidence_for_each_line(monkeypatch):
     assert lines == ["OP01-080", "Animal"] and scores == [0.97, 0.0] and ms >= 0
     assert service.read_image(Image.new("RGB", (60, 20)))[0] == ["OP01-080", "Animal"]   # old shape kept
     source = (ROOT / "tools/ocr_reader/ocr_reader_service.py").read_text(encoding="utf-8")
-    assert '{"lines": lines, "scores": scores, "ms": ms}' in source
+    assert '"lines": lines, "scores": scores, "ms": ms,' in source        # recall step 3 adds "px" after these
 
 
 def test_the_pre_read_confidence_is_the_lowest_over_the_number_lines():
