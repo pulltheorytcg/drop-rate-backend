@@ -457,17 +457,47 @@ window.DropRateScanner = (() => {
      undo. Only our own first suggestion, only a raw card, only a seller. */
   const autoAccepted = (item, candidate) => Boolean(item.autoAccept && candidate?.id)
     && String(candidate.id) === String(item.autoAccept.candidateId);
+  /* The card number a printing carries: a catalogue card's own, or a card-library printing's
+     base card (Punk Records "OP06-007_p1", Bandai "428018:BT18-025.png"). */
+  const printingNumber = candidate => {
+    const card = snapshot(candidate);
+    const direct = String(card.card_number || card.base_card_id || "").trim();
+    if (direct) return direct.toUpperCase();
+    const id = String(candidate?.provider_id || card.provider_id || "").replace(/^\d+[:/]/, "")
+      .replace(/\.(?:png|jpe?g|webp)$/i, "").replace(/_[pr]\d+$/i, "");
+    return /\d/.test(id) ? id.toUpperCase() : "";
+  };
+  /* Phone test 6 Dec 2026: six scans had the right number but another version (base,
+     parallel, reprint) first; picture scores were all but equal (0.96-1.00), so the order
+     was a coin toss. Versions of the suggested number within this score band are shown
+     together, with their artwork, for one tap. Nothing is chosen for the seller. */
+  const VERSION_SCORE_BAND = 0.06;
+  const versionLabel = candidate => {
+    const card = snapshot(candidate);
+    return String(card.art_treatment || card.variant || card.rarity || card.set_name || "Standard");
+  };
   const tiedPrintings = item => {
     const flags = Array.isArray(item.run?.risk_flags) ? item.run.risk_flags : [];
     const top = item.suggested;
-    if (!top || !flags.some(flag => TIE_FLAGS.includes(flag))) return [];
-    const number = String(snapshot(top).card_number || "").toUpperCase();
+    const number = top ? printingNumber(top) : "";
+    if (!number) return [];
+    const tieFlag = flags.some(flag => TIE_FLAGS.includes(flag));
+    if (!tieFlag && item.selected) return [];
+    const topScore = Number(top.score);
     const seen = new Set();
     return (item.candidates || []).filter(candidate => {
       const key = candidate.catalogue_id || candidate.id;
-      if (!key || seen.has(key) || String(snapshot(candidate).card_number || "").toUpperCase() !== number) return false;
+      if (!key || seen.has(key) || printingNumber(candidate) !== number) return false;
+      const score = Number(candidate.score);
+      if (!tieFlag && Number.isFinite(topScore) && Number.isFinite(score) && topScore - score > VERSION_SCORE_BAND) return false;
       seen.add(key); return true;
-    }).slice(0, 3);
+    }).slice(0, 4);
+  };
+  /* Offered only when the versions can be told apart by their label as well as their art:
+     two records both saying "Foil" are not a question the seller can answer. */
+  const versionChoices = item => {
+    const tied = tiedPrintings(item);
+    return new Set(tied.map(versionLabel)).size > 1 ? tied : [];
   };
   const waitingText = count => count === 1 ? "1 card waiting to be added" : count + " cards waiting to be added";
   const icons = {
@@ -3112,15 +3142,18 @@ window.DropRateScanner = (() => {
           score.append(right, wrong); copy.append(score);
         } else if (item.score === "right" && item.pick?.state === "saved") copy.append(node("p", "dr-scan-score-done", "Scored: right"));
         if (this.quickAddable(item)) {
-          const tied = tiedPrintings(item);
+          const tied = versionChoices(item);
           if (tied.length > 1) {
             const pick = node("div", "dr-scan-quick-choice");
-            pick.append(node("p", "dr-scan-review-note", "Which printing is it?"));
+            pick.append(node("p", "dr-scan-review-note", "Which version is it? Tap the one that matches your card."));
+            const versions = node("div", "dr-scan-version-row");
             for (const candidate of tied) {
-              const choice = button(meta({selected: candidate}) || name({selected: candidate}), () => this.quickAdd(item, candidate), "dr-scan-primary-outline");
-              choice.dataset.quickChoice = "true"; choice.disabled = this.saving; pick.append(choice);
+              const choice = button("", () => this.quickAdd(item, candidate), "dr-scan-version-choice");
+              choice.append(this.thumb(item, "dr-scan-version-thumb", candidate), node("span", "dr-scan-version-label", versionLabel(candidate)));
+              choice.setAttribute("aria-label", name({selected: candidate}) + " · " + versionLabel(candidate) + " · " + (meta({selected: candidate}) || ""));
+              choice.dataset.quickChoice = "true"; choice.disabled = this.saving; versions.append(choice);
             }
-            copy.append(pick);
+            pick.append(versions); copy.append(pick);
           } else {
             const add = button("Add", () => this.quickAdd(item, item.suggested), "dr-scan-primary");
             add.dataset.quickAdd = "true"; add.disabled = this.saving; copy.append(add);
