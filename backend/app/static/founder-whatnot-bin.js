@@ -14,13 +14,13 @@
     if (text) el.textContent = text;
     return el;
   };
-  const STATES = {READY: "Ready", ALREADY_BUY_IT_NOW: "Already buy-it-now", NOT_AN_AUCTION: "Not an auction (left as is)",
+  const STATES = {READY: "Ready", ALREADY_BUY_IT_NOW: "Already Buy It Now (active or not)", NOT_AN_AUCTION: "Not an auction (left as is)",
     NO_PRICE: "No price", NO_STOCK: "No stock", HELD_BACK: "Held back (same SKU twice)", MERCHANDISING_UNREAD: "Not read"};
   const panel = node("section", "founder-control-group");
   panel.setAttribute("aria-label", "Whatnot synced listings");
   panel.hidden = true;
   panel.append(node("h2", "", "Whatnot: make synced listings buy-it-now"),
-    node("p", "muted", "The Shopify-synced Auctions on Whatnot become Buy It Now, not reserved for live, at their current price. Check first: it only reads. Applying makes each listing live on Whatnot at once."));
+    node("p", "muted", "The Shopify-synced Auctions on Whatnot become Buy It Now, not reserved for live, at their current price. Check first: it only reads. Whatnot's API cannot activate listings: after applying, activate them in Seller Hub (Inactive tab)."));
   const controls = node("div", "founder-coverage-actions");
   const check = node("button", "ghost-button", "Check");
   const one = node("button", "ghost-button", "Apply to 1");
@@ -32,7 +32,7 @@
   confirmBox.setAttribute("role", "group");
   confirmBox.setAttribute("aria-label", "Confirm making Whatnot listings buy-it-now");
   const confirmText = node("p", "");
-  const yes = node("button", "ghost-button", "Yes, make them live");
+  const yes = node("button", "ghost-button", "Yes, set Buy It Now");
   const no = node("button", "ghost-button", "Cancel");
   yes.type = no.type = "button";
   confirmBox.append(confirmText, yes, no);
@@ -103,8 +103,8 @@
     if (!allowed || busy || !ids.length) return;
     pending = ids;
     confirmText.textContent = ids.length === 1
-      ? `Make 1 listing buy-it-now and live on Whatnot (${ready[0].title || ready[0].sku}, ${ready[0].price || "its price"})?`
-      : `Make ${ids.length} listings buy-it-now and live on Whatnot at their current prices? The run stops at the first refusal.`;
+      ? `Set 1 listing to Buy It Now on Whatnot (${ready[0].title || ready[0].sku}, ${ready[0].price || "its price"})? It then still needs activating in Seller Hub.`
+      : `Set ${ids.length} listings to Buy It Now on Whatnot at their current prices? They then still need activating in Seller Hub. The run stops at the first refusal.`;
     confirmBox.hidden = false; one.disabled = all.disabled = true; yes.focus();
   }
   async function runApply() {
@@ -123,11 +123,11 @@
           if (r.status === "STOPPED") stopped = r; else done.push(r);
         }
       }
-      const live = done.filter(r => r.status === "BUY_IT_NOW_LIVE");
+      const set = done.filter(r => r.status === "BUY_IT_NOW_SET");
       const liveIds = new Set(done.map(r => r.product_id));
       ready = ready.filter(r => !liveIds.has(r.product_id));
       results.replaceChildren(table(done, [["Product", "product_id"], ["SKU", "sku"], ["Result", "status"], ["Reason", "reason"], ["Price", "price"]]));
-      status.textContent = `${live.length} listing(s) now buy-it-now and live; ${done.length - live.length} skipped.` + (stopped
+      status.textContent = `${set.length} listing(s) set to Buy It Now; activate them in Seller Hub's Inactive tab. ${done.length - set.length} skipped.` + (stopped
         ? ` Stopped at product ${stopped.product_id}: ${stopped.reason}${stopped.status_code ? " (" + stopped.status_code + ")" : ""}${stopped.problem_type ? " " + stopped.problem_type : ""}${stopped.detail ? " · " + stopped.detail : ""}.`
         : "");
     } catch (error) {

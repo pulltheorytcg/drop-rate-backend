@@ -94,7 +94,7 @@ def test_apply_changes_each_ready_product_and_reads_it_back(monkeypatch):
     payload = wn.ApplyRequest(confirm="MAKE_BUY_IT_NOW", product_ids=["11", "13", "14"])
     result = run(monkeypatch, client, lambda req, user: wn.apply(payload, req, user))
     assert [(r["product_id"], r["status"]) for r in result["results"]] == [
-        ("11", "BUY_IT_NOW_LIVE"), ("13", "SKIPPED"), ("14", "BUY_IT_NOW_LIVE")]
+        ("11", "BUY_IT_NOW_SET"), ("13", "SKIPPED"), ("14", "BUY_IT_NOW_SET")]
     assert client.posted == ["11", "14"] and result["stopped"] is False
 
 
