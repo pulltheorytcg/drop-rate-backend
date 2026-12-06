@@ -27,3 +27,11 @@ Software from other projects that this repository ships, unchanged, with its lic
   revision 8b1f705a3a7f6f062f6bdd21986c1583d3ef105d, sha256
   f22797eabf810a75e41de68d378541ebea372122b25c4ce3ef25ff618250c20a. Downloaded at image build time; not
   stored in this repository.
+
+One-off strip training job (Dockerfile.strip-training; not part of the API image):
+- PaddlePaddle 2.6.2 (CPU), Apache License 2.0; paddle2onnx 1.3.1, Apache License 2.0.
+- PaddleOCR release/2.8 at commit 2172c14bf65ceacf37a839ebbe61117a6339a865, Apache License 2.0, cloned at image build
+  time, with its requirements.
+- PP-OCRv4 English recognition weights (en_PP-OCRv4_rec_train.tar, PaddleOCR, Apache License 2.0), sha256
+  5f1044f65356ce2a431e27bb127936c16667c697263333cb8630f3f980dabc8c. Downloaded at image build time; not stored
+  in this repository. The fine-tuned model is kept in our private object store only.

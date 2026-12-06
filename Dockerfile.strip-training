@@ -1,0 +1,54 @@
+# syntax=docker/dockerfile:1
+# ONE-OFF strip training job (Plan 25 step d; owner yes 6 Dec 2026): NOT a production worker.
+# Railway service name to use: strip-training-oneoff. 8 vCPU / 8 GB, a 20 GB volume at /data,
+# no public domain, no cron, restart policy NEVER. It does nothing unless TCG_STRIP_JOB_ENABLED=yes,
+# reads the card library read-only, keeps pictures on the volume, and uploads only the model and
+# report.json to the private object store. Hard limits are inside the job (12 h training, 14 h in all).
+# Start command: python tools/strip_training_job/strip_training_job.py
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONPATH=/app/backend
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends git libgl1 libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+# 1. The app's own environment: the read-only manifest and the private upload use the app's code.
+COPY requirements.txt /app/
+RUN pip install --no-cache-dir --requirement /app/requirements.txt
+
+# 2. A separate training environment (PaddlePaddle 2.6 needs numpy 1.x; the app uses numpy 2).
+COPY requirements-strip-training.txt /app/
+RUN python -m venv /opt/train \
+    && /opt/train/bin/pip install --no-cache-dir --requirement /app/requirements-strip-training.txt \
+    && /opt/train/bin/pip install --no-cache-dir --no-deps rapidocr-onnxruntime==1.4.4
+
+# PaddleOCR (Apache-2.0) for training and export: release/2.8, pinned to this commit.
+ARG PADDLEOCR_COMMIT=2172c14bf65ceacf37a839ebbe61117a6339a865
+RUN git clone --branch release/2.8 https://github.com/PaddlePaddle/PaddleOCR.git /opt/PaddleOCR \
+    && git -C /opt/PaddleOCR checkout --detach "$PADDLEOCR_COMMIT" \
+    && /opt/train/bin/pip install --no-cache-dir --requirement /opt/PaddleOCR/requirements.txt "numpy<2.0"
+
+# The published English PP-OCRv4 recogniser weights (Apache-2.0) to start from.
+RUN mkdir -p /opt/models \
+    && python - <<'PY'
+import hashlib, os, tarfile, urllib.request
+url = "https://paddleocr.bj.bcebos.com/PP-OCRv4/english/en_PP-OCRv4_rec_train.tar"
+want = "5f1044f65356ce2a431e27bb127936c16667c697263333cb8630f3f980dabc8c"
+path, _ = urllib.request.urlretrieve(url, "/tmp/rec.tar")
+assert hashlib.sha256(open(path, "rb").read()).hexdigest() == want, "weights checksum mismatch"
+with tarfile.open(path) as archive:
+    archive.extractall("/opt/models", filter="data")
+os.remove(path)
+assert os.path.exists("/opt/models/en_PP-OCRv4_rec_train/best_accuracy.pdparams")
+PY
+
+COPY backend /app/backend
+COPY tools/strip_training_set /app/tools/strip_training_set
+COPY tools/strip_training_job /app/tools/strip_training_job
+
+CMD ["python", "tools/strip_training_job/strip_training_job.py"]
