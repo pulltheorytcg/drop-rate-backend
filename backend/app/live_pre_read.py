@@ -64,6 +64,24 @@ def allow(user_key: str, now: float | None = None) -> bool:
     return True
 
 
+def number_confidence(lines: list[str], scores: list[Any], prefixes: Any) -> float | None:
+    """The OCR engine's lowest confidence over the lines that gave a number read (6 Dec 2026).
+
+    None when the reader sent no scores (an older reader) or no single line held a number:
+    the scanner then treats the read as not exact, so it needs 3 agreeing reads, never 2.
+    """
+    if not scores or len(scores) != len(lines):
+        return None
+    found = []
+    for line, score in zip(lines, scores):
+        if restricted_numbers(line, prefixes):
+            try:
+                found.append(float(score))
+            except (TypeError, ValueError):
+                return None
+    return round(min(found), 3) if found else None
+
+
 def strip_bytes(value: str) -> bytes:
     head, _, body = value.partition(",")
     if not head.startswith("data:image/jpeg;base64") or not body:
@@ -117,9 +135,10 @@ async def recognition_pre_read(
         text = " | ".join(photo.get("lines") or [])
         prefixes = await _prefixes(connection)
         reads = restricted_numbers(text, prefixes)
+        confidence = number_confidence(list(photo.get("lines") or []), list(photo.get("scores") or []), prefixes)
         candidates = await _candidates(connection, reads) if reads else {}
     snapped, distance = snap_number(reads, candidates) if candidates else (None, None)
     # Step (g): why no number yet, for the scanner's coaching line (the name is not needed here).
-    return {"number": snapped, "reads": reads[:3], "snap_distance": distance,
+    return {"number": snapped, "reads": reads[:3], "snap_distance": distance, "confidence": confidence,
             "cause": silence_cause(text, reads, snapped, True),
             "ms_ocr": photo.get("ms"), "ms": round((time.perf_counter() - began) * 1000, 1)}

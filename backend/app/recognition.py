@@ -664,11 +664,26 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
     return result
 
 
+async def _founder_scanner(request: Request, user: AuthenticatedUser) -> bool:
+    """Is this a founder account (the live pre-read is founder-only)? False on any error."""
+    try:
+        async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+            return bool(await connection.fetchval("select tcg.is_platform_admin()"))
+    except Exception:  # noqa: BLE001 - the scanner simply runs without the pre-read
+        return False
+
+
 @router.get("/status")
 async def recognition_status(
+    request: Request,
     _user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> dict:
     settings = get_settings()
+    scan_settings = client_scan_settings(settings)
+    # Phone test 6 Dec 2026: a seller account was told to try the founder-only pre-read,
+    # was refused (403) and stopped. Only founder accounts are told to try it.
+    if scan_settings.get("live_pre_read") and not await _founder_scanner(request, _user):
+        scan_settings["live_pre_read"] = False
     return {
         "configured": bool(settings.openai_api_key),
         "engine_version": ENGINE_VERSION,
@@ -682,7 +697,7 @@ async def recognition_status(
         "high_value_review_minor": settings.recognition_high_value_review_minor,
         "max_image_bytes": settings.recognition_max_image_bytes,
         # Task 17c: what the scanner page uses to pace itself.
-        "scan_settings": client_scan_settings(settings),
+        "scan_settings": scan_settings,
         "stores_source_image": False,
         "verified_learning_enabled": True,
         "persistent_reference_index_enabled": True,

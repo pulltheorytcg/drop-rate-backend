@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../../backend/app/static/scanner-flow.js'), 'utf8').replace(/\r\n/g, '\n');
 let checks = 0;
 
-const constants = ['const PRE_READ_GAP_MS', 'const PRE_READ_COACH_MS'].map(start => {
+const constants = ['const PRE_READ_GAP_MS', 'const PRE_READ_EXACT_MIN_CONFIDENCE', 'const PRE_READ_COACH_MS'].map(start => {
   const at = source.indexOf(start);
   return source.slice(at, source.indexOf(';', at) + 1);
 }).join('\n');
@@ -41,7 +41,9 @@ async function run(answers) {
 }
 
 (async () => {
-  const exact = {number: 'OP01-080', snap_distance: 0};
+  const exact = {number: 'OP01-080', snap_distance: 0, confidence: 0.95};
+  const unsure = {number: 'OP01-080', snap_distance: 0, confidence: 0.70};   // exact number, reader not sure
+  const unrated = {number: 'OP01-080', snap_distance: 0};                     // an older reader: no confidence
   const near = {number: 'OP01-080', snap_distance: 1};
   const none = {number: null, cause: 'NOT_VALID_NUMBER'};
 
@@ -56,12 +58,19 @@ async function run(answers) {
   assert.deepEqual(shown, ['OP01-080']); assert.equal(s.preReadLock.exact, false);
   assert.equal(s.preReadLock.agree, 3); assert.equal(s.preReadLock.frames, 4); checks += 1;
 
-  ({s, shown} = await run([exact, none, {number: 'OP01-081', snap_distance: 0}]));   // two different numbers
+  ({s, shown} = await run([exact, none, {number: 'OP01-081', snap_distance: 0, confidence: 0.95}]));   // two different numbers
   assert.deepEqual(shown, []); checks += 1;
   ({s, shown} = await run([{number: 'OP01-080'}, {number: 'OP01-080'}]));             // no distance: not exact
   assert.deepEqual(shown, []); checks += 1;
   ({s, shown} = await run([exact, none, none, none, none, exact]));                   // first read left the window
   assert.deepEqual(shown, []); checks += 1;
+
+  ({s, shown} = await run([exact, unsure]));               // 6 Dec: an unsure read never makes a 2-read lock
+  assert.deepEqual(shown, []); checks += 1;
+  ({s, shown} = await run([unrated, unrated]));
+  assert.deepEqual(shown, []); checks += 1;
+  ({s, shown} = await run([exact, unsure, unsure]));       // 3 agree: locks, marked not exact
+  assert.deepEqual(shown, ['OP01-080']); assert.equal(s.preReadLock.exact, false); assert.equal(s.preReadLock.agree, 3); checks += 1;
 
   // The lock goes with the photo's client timing, and only when the guide is green for that number.
   const recognise = source.slice(source.indexOf('    async recognise(photo'), source.indexOf('return new Promise', source.indexOf('    async recognise(photo')));

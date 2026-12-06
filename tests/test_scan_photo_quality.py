@@ -135,7 +135,7 @@ async def test_record_is_stored_on_the_new_scan_row_after_the_answer(monkeypatch
     assert calls == [(USER, "req-1")]                       # as the seller, under their own access
     sql, args = recorder.statements[0]
     assert "provider_evidence=coalesce(provider_evidence,'{}'::jsonb)" in sql
-    assert "jsonb_build_object('capture_quality',$1::jsonb)" in sql
+    assert "coalesce(provider_evidence->'capture_quality','{}'::jsonb) || $1::jsonb" in sql   # merges: keeps client_ms
     assert "where id=$2 and owner_id=$3" in sql
     assert json.loads(args[0]) == payload.capture_quality.stored()
     assert args[1:] == (RUN, OWNER)

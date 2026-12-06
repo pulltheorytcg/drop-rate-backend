@@ -87,7 +87,7 @@ async def test_status_endpoint_serves_the_manual_entry_list_from_the_registry(mo
         openai_api_key="k", recognition_model="m", recognition_exact_threshold_bps=9400,
         recognition_min_margin_bps=800, recognition_high_value_review_minor=50_000,
         recognition_max_image_bytes=1))
-    status = await recognition.recognition_status(SimpleNamespace())
+    status = await recognition.recognition_status(SimpleNamespace(), SimpleNamespace())
     assert status["supported_games"] == list(games.SYSTEM_BY_GAME)
     assert status["manual_entry_games"] == list(games.MANUAL_ENTRY_GAMES)
     assert "Magic: The Gathering" in status["manual_entry_games"]

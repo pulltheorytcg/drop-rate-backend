@@ -101,14 +101,27 @@ def cut(image, name: str, fill: float):
     return band
 
 
-def read_image(image) -> tuple[list[str], float]:
-    """Text lines and milliseconds for one image."""
+def read_image_scored(image) -> tuple[list[str], list[float], float]:
+    """Text lines, the engine's confidence for each line (0-1), and milliseconds for one image."""
     reader = engine()
     if reader is None:
         raise RuntimeError("OCR_ENGINE_UNAVAILABLE")
     began = time.perf_counter()
     result, _ = reader(np.asarray(image.convert("RGB")))
-    return [str(line[1]) for line in (result or [])], round((time.perf_counter() - began) * 1000, 1)
+    lines = [str(line[1]) for line in (result or [])]
+    scores = []
+    for line in result or []:
+        try:
+            scores.append(round(float(line[2]), 3))
+        except (IndexError, TypeError, ValueError):
+            scores.append(0.0)
+    return lines, scores, round((time.perf_counter() - began) * 1000, 1)
+
+
+def read_image(image) -> tuple[list[str], float]:
+    """Text lines and milliseconds for one image."""
+    lines, _scores, ms = read_image_scored(image)
+    return lines, ms
 
 
 def decode(image_b64: str):
@@ -170,8 +183,9 @@ def handle_read(body: dict, given_key: str | None, expected_key: str | None) -> 
     reads = {}
     try:
         for name, fill in cuts:
-            lines, ms = read_image(cut(image, name, fill))
-            reads[f"{name}@{fill}" if name != "photo" else name] = {"lines": lines, "ms": ms}
+            lines, scores, ms = read_image_scored(cut(image, name, fill))
+            # 6 Dec 2026: "scores" is added beside "lines" (same order); older callers ignore it.
+            reads[f"{name}@{fill}" if name != "photo" else name] = {"lines": lines, "scores": scores, "ms": ms}
     except RuntimeError as exc:
         return 503, {"error": str(exc)}
     return 200, {"reads": reads, "ms": round((time.perf_counter() - began) * 1000, 1),
