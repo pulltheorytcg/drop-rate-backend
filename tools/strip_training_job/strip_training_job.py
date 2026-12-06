@@ -55,6 +55,13 @@ MAX_EPOCHS = 20
 MAX_BUILD_WORKERS = 8
 CHUNK = 100                          # cards fetched and cut at a time per shard, pictures then deleted
 MIN_FREE_FOR_TRAINING = 1024 ** 3    # 1 GB: two checkpoints, the export and the logs
+# 6 Dec 2026: the first pilot printed nothing after "Starting Container" and then sat at 0 CPU. Every
+# step now says when it starts and ends on stdout, a heartbeat every HEARTBEAT_S says what is running
+# (with each shard's or training's latest log line and the disk free), a failed step prints its log's
+# tail, and the library read has a time limit.
+HEARTBEAT_S = 60
+MANIFEST_TIMEOUT_S = 300
+LOG_TAIL_LINES = 40
 # 6 Dec 2026: the Railway volume is 5 GB. Full pictures (about 0.3-0.6 MB each, 15,000 of them) would
 # not fit, so each is deleted once its crop and variants are written; about 1 GB of crops stays.
 
@@ -119,6 +126,66 @@ def start_watchdog(total_s: float) -> threading.Timer:
     timer.daemon = True
     timer.start()
     return timer
+
+
+# ------------------------------------------------------------------ what is running (stdout)
+_now: dict[str, Any] = {"step": "starting", "since": time.monotonic(), "logs": [], "data": None}
+
+
+def say(message: str) -> None:
+    print(f"{datetime.now(timezone.utc).strftime('%H:%M:%S')} STRIP_JOB {message}", flush=True)
+
+
+def last_line(path: Path) -> str:
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - 4096))
+            lines = [line for line in handle.read().decode("utf-8", "replace").splitlines() if line.strip()]
+        return lines[-1][:200] if lines else "-"
+    except OSError:
+        return "-"
+
+
+def log_tail(path: Path, lines: int = LOG_TAIL_LINES) -> str:
+    try:
+        return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
+    except OSError:
+        return "(no log)"
+
+
+def begin_step(name: str, logs: Sequence[Path] = ()) -> float:
+    _now.update(step=name, since=time.monotonic(), logs=list(logs))
+    say(f"STEP_START {name}")
+    return time.monotonic()
+
+
+def step_end(name: str, began: float, outcome: object, failed_log: Path | None = None) -> None:
+    say(f"STEP_END {name} outcome={outcome} seconds={round(time.monotonic() - began)}")
+    if failed_log is not None:
+        say(f"LOG_TAIL {failed_log.name} (last {LOG_TAIL_LINES} lines):\n{log_tail(failed_log)}")
+
+
+def heartbeat_line() -> str:
+    data = _now.get("data")
+    free = f"{shutil.disk_usage(data).free // (1024 * 1024)}MB" if data and Path(data).exists() else "?"
+    parts = [f"HEARTBEAT step={_now['step']} for={round(time.monotonic() - _now['since'])}s disk_free={free}"]
+    for path in _now.get("logs") or []:
+        parts.append(f"  {path.name}: {last_line(path)}")
+    return "\n".join(parts)
+
+
+def start_heartbeat() -> threading.Thread:
+    def beat() -> None:
+        while True:
+            time.sleep(HEARTBEAT_S)
+            try:
+                say(heartbeat_line())
+            except Exception as exc:  # noqa: BLE001 - the heartbeat never stops the job
+                say(f"HEARTBEAT error={type(exc).__name__}")
+    thread = threading.Thread(target=beat, name="strip-heartbeat", daemon=True)
+    thread.start()
+    return thread
 
 
 # ------------------------------------------------------------------ manifest (read-only)
@@ -204,9 +271,10 @@ def training_overrides(data: Path, run_dir: Path, epochs: int, steps_per_epoch: 
         f"Global.eval_batch_step=[0,{max(steps_per_epoch, 1)}]",
         "Optimizer.lr.learning_rate=0.0002", "Optimizer.lr.warmup_epoch=0",
         f"Train.dataset.data_dir={data}", f"Train.dataset.label_file_list=['{data / 'rec_gt_train.txt'}']",
-        "Train.loader.num_workers=4", "Train.sampler.first_bs=64",
+        # Shared memory off: Paddle's loader workers hang silently on a container's small /dev/shm.
+        "Train.loader.num_workers=4", "Train.loader.use_shared_memory=False", "Train.sampler.first_bs=64",
         f"Eval.dataset.data_dir={data}", f"Eval.dataset.label_file_list=['{data / 'rec_gt_val.txt'}']",
-        "Eval.loader.num_workers=2",
+        "Eval.loader.num_workers=2", "Eval.loader.use_shared_memory=False",
     ]
 
 
@@ -266,14 +334,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         "limits": "Internal training only. Pictures never uploaded or republished. Labels from the card library only."}
     logs = data / "logs"
     logs.mkdir(parents=True, exist_ok=True)
+    _now["data"] = data
+    say(f"START mode={mode} epochs={plan['epochs']} train_h={plan['train_s'] / 3600:.1f} "
+        f"total_h={plan['total_s'] / 3600:.1f} workers={plan['workers']}")
+    start_heartbeat()
 
-    rows = asyncio.run(read_manifest_rows())
+    began_step = begin_step("manifest")
+    try:
+        rows = asyncio.run(asyncio.wait_for(read_manifest_rows(), MANIFEST_TIMEOUT_S))
+    except asyncio.TimeoutError:
+        step_end("manifest", began_step, f"TIMED_OUT after {MANIFEST_TIMEOUT_S}s")
+        report["status"] = "MANIFEST_TIMED_OUT"
+        upload(None, report, mode)
+        return 4
     manifest, shards, chosen = write_manifests(rows, data, plan["workers"])
     report["manifest"] = {"library_rows": len(rows), "chosen": chosen}
+    step_end("manifest", began_step, f"rows={len(rows)} chosen={chosen}")
 
     # Each shard fetches and cuts its cards CHUNK at a time and deletes each full picture once cut
     # (one fetch per host per shard), so the volume holds crops, not pictures.
-    step = time.monotonic()
+    build_logs = [logs / f"build-{k}.log" for k in range(len(shards))]
+    step_mark = begin_step("build", build_logs)
     processes = [subprocess.Popen([TRAIN_PYTHON, str(BUILDER), "--manifest", str(shard), "--out", str(shard.parent),
                                    "--augment", str(AUGMENT), "--chunk", str(CHUNK), "--discard-pictures"],
                                   stdout=(logs / f"build-{k}.log").open("a"), stderr=subprocess.STDOUT,
@@ -287,8 +368,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             process.kill()
             codes.append("TIMED_OUT")
     labels = merge_labels(data, shards)
-    report["build"] = {"seconds": round(time.monotonic() - step), "shard_exit_codes": codes, **labels,
+    report["build"] = {"seconds": round(time.monotonic() - step_mark), "shard_exit_codes": codes, **labels,
                        "disk": disk_report(data)}
+    failed_shard = next((build_logs[k] for k, code in enumerate(codes) if code != 0), None)
+    step_end("build", step_mark, f"codes={codes} train={labels.get('train')} val={labels.get('val')}", failed_shard)
     if 3 in codes:
         report["build"]["stopped"] = "LOW_DISK: a shard stopped with less than 300 MB free"
     if not labels.get("train"):
@@ -307,11 +390,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     batch = 64
     steps = max(1, labels["train"] // batch)
     train_budget = min(plan["train_s"], left() - FINISH_RESERVE_S)
-    step = time.monotonic()
+    step_mark = begin_step("train", [logs / f"train-{mode}.log"])
     status = run_limited([TRAIN_PYTHON, "tools/train.py", "-c", "configs/rec/PP-OCRv4/en_PP-OCRv4_rec.yml", "-o",
                           *training_overrides(data, run_dir, plan["epochs"], steps)],
                          train_budget, logs / f"train-{mode}.log", cwd=PADDLEOCR)
-    train_seconds = time.monotonic() - step
+    train_seconds = time.monotonic() - step_mark
+    step_end("train", step_mark, status, None if status == "DONE" else logs / f"train-{mode}.log")
     train_log = (logs / f"train-{mode}.log").read_text(encoding="utf-8", errors="replace")
     report["train"] = {"status": status, "seconds": round(train_seconds), "epochs": plan["epochs"],
                        "train_images": labels["train"], "best_val_accuracy": best_accuracy(train_log),
@@ -324,6 +408,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if weights.with_suffix(".pdparams").exists():
         inference = data / "export" / mode
         shutil.rmtree(inference, ignore_errors=True)
+        step_mark = begin_step("export", [logs / "export.log"])
         exported = run_limited([TRAIN_PYTHON, "tools/export_model.py", "-c", "configs/rec/PP-OCRv4/en_PP-OCRv4_rec.yml",
                                 "-o", f"Global.pretrained_model={weights}", f"Global.save_inference_dir={inference}",
                                 "Global.use_gpu=False", "Global.distributed=False"],
@@ -334,12 +419,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                                  "--save_file", str(onnx), "--opset_version", "11"],
                                 min(900, left() - 240), logs / "export.log") if exported == "DONE" else "SKIPPED"
         report["export"] = {"paddle": exported, "onnx": converted}
+        step_end("export", step_mark, f"paddle={exported} onnx={converted}",
+                 None if converted == "DONE" else logs / "export.log")
         model = onnx if converted == "DONE" and onnx.exists() else None
     report["status"] = "DONE" if status == "DONE" and model else ("TIMED_OUT" if status == "TIMED_OUT" else "INCOMPLETE")
     report["finished_at"] = datetime.now(timezone.utc).isoformat()
     report["seconds"] = round(time.monotonic() - began)
     report["disk"] = disk_report(data)
+    step_mark = begin_step("upload")
     upload(model, report, mode)
+    step_end("upload", step_mark, report["status"])
     marker.write_text(json.dumps({"status": report["status"], "finished_at": report["finished_at"]}), encoding="utf-8")
     log.warning("STRIP_JOB_FINISHED mode=%s status=%s seconds=%s", mode, report["status"], report["seconds"])
     return 0 if report["status"] == "DONE" else 1

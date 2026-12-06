@@ -89,3 +89,27 @@ def test_the_job_fits_a_5_gb_volume():
     overrides = job.training_overrides(Path("/data"), Path("/data/runs/full"), 10, 2000)
     assert "Global.save_epoch_step=11" in overrides                 # no per-epoch checkpoint copies
     assert "shutil.disk_usage(data).free < MIN_FREE_FOR_TRAINING" in SOURCE and 'report["status"] = "LOW_DISK"' in SOURCE
+
+
+def test_every_step_is_said_on_stdout_with_a_heartbeat_and_a_failed_steps_log_tail(tmp_path, capsys):
+    """6 Dec 2026: the first pilot printed nothing after "Starting Container", then sat at 0 CPU."""
+    shard_log = tmp_path / "build-0.log"
+    shard_log.write_text("x\n2026 INFO cards 300/2500 done in 90s fetched=300 errors=2\n", encoding="utf-8")
+    job._now["data"] = tmp_path
+    began = job.begin_step("build", [shard_log])
+    beat = job.heartbeat_line()
+    assert "HEARTBEAT step=build" in beat and "disk_free=" in beat and "cards 300/2500" in beat
+    failed = tmp_path / "train-pilot.log"
+    failed.write_text("\n".join(f"line {i}" for i in range(100)), encoding="utf-8")
+    job.step_end("train", began, "FAILED", failed)
+    out = capsys.readouterr().out
+    assert "STRIP_JOB STEP_START build" in out and "STRIP_JOB STEP_END train outcome=FAILED" in out
+    assert "line 99" in out and "line 59" not in out                  # the last 40 lines only
+    assert job.last_line(tmp_path / "missing.log") == "-"
+
+
+def test_the_library_read_has_a_time_limit_and_the_loaders_avoid_shared_memory():
+    assert job.MANIFEST_TIMEOUT_S <= 600 and "asyncio.wait_for(read_manifest_rows(), MANIFEST_TIMEOUT_S)" in SOURCE
+    overrides = job.training_overrides(Path("/data"), Path("/data/runs/pilot"), 1, 100)
+    assert "Train.loader.use_shared_memory=False" in overrides and "Eval.loader.use_shared_memory=False" in overrides
+    assert job.HEARTBEAT_S == 60 and "start_heartbeat()" in SOURCE
