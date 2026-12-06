@@ -174,6 +174,10 @@ async def reference_candidates(connection, observation):
     system = SYSTEM_BY_GAME.get(observation.game)
     if not system or (not observation.card_number and not observation.name_guess):
         return []
+    # A DON!! card has no number and its printings are named "DON!! Card (Egghead)": the library's
+    # DON!! rows (rarity DON!!, from CardTrader, 6 Dec 2026) are found by that, not by the exact name.
+    from .recognition_don_cards import is_don_card  # noqa: PLC0415
+    don_card = is_don_card(observation)
     rows = await connection.fetch("""
         select c.*,s.name as set_name,s.release_date
         from tcg.reference_cards c
@@ -181,7 +185,8 @@ async def reference_candidates(connection, observation):
         where c.system_code=$1 and c.language in ($2,'Unknown')
           and (($3<>'' and (c.number_key=$3 or
                   ($6 and split_part(c.number_key,':/:',1)=$3)))
-               or ($4<>'' and lower(c.name)=lower($4)))
+               or ($4<>'' and lower(c.name)=lower($4))
+               or ($9 and c.rarity='DON!!'))
           and (s.release_date is null or s.release_date<=current_date)
           -- TCG Pocket is a digital game: never a candidate for a photo of a
           -- physical card (3 Dec 2026: Pocket rows were suggested for 19 of
@@ -200,7 +205,7 @@ async def reference_candidates(connection, observation):
         limit 50
     """,system,observation.language,number_key(observation.card_number),observation.name_guess,observation.set_name_guess,
         system=='POKEMON_TCG' and '/' not in observation.card_number,
-        set_number_prefix(observation.card_number), full_number_set_prefix(observation.card_number))
+        set_number_prefix(observation.card_number), full_number_set_prefix(observation.card_number), don_card)
     output=[]
     for row in rows:
         card=dict(row)

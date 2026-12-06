@@ -414,6 +414,84 @@
     }
   }
   printLoad.addEventListener("click", loadPrintings);
+  // Handover item 5 (6 Dec 2026): One Piece DON!! cards from CardTrader into the card library.
+  // Check is a dry run; Add saves library rows only, after an in-page confirm.
+  const donPanel = node("section", "founder-control-group");
+  donPanel.setAttribute("aria-label", "DON!! cards from CardTrader");
+  donPanel.append(node("h2", "", "DON!! cards"),
+    node("p", "muted", "Add One Piece DON!! cards and their pictures from CardTrader to the card library, so DON!! scans can match. Check first: nothing changes until you add."));
+  const donControls = node("div", "founder-coverage-actions");
+  const donCheck = node("button", "ghost-button", "Check");
+  const donAdd = node("button", "ghost-button", "Add to library");
+  donCheck.type = donAdd.type = "button"; donAdd.disabled = true;
+  donControls.append(donCheck, donAdd);
+  const donConfirm = node("div", "founder-coverage-actions");
+  donConfirm.hidden = true;
+  donConfirm.setAttribute("role", "group");
+  donConfirm.setAttribute("aria-label", "Confirm adding DON!! cards");
+  const donConfirmText = node("p", "");
+  const donYes = node("button", "ghost-button", "Yes, add");
+  const donNo = node("button", "ghost-button", "Cancel");
+  donYes.type = donNo.type = "button";
+  donConfirm.append(donConfirmText, donYes, donNo);
+  const donStatus = node("p", "muted", "Check CardTrader's DON!! cards against the library.");
+  donStatus.setAttribute("role", "status");
+  const donResults = node("div", "founder-don-results");
+  donPanel.append(donControls, donConfirm, donStatus, donResults);
+  tools.append(donPanel);
+  let donEpoch = 0, donBusy = false, donNew = 0, donTotal = 0;
+  function donTable(sets) {
+    const table = document.createElement("table"); table.className = "founder-slab-grader-table";
+    const head = table.createTHead().insertRow();
+    for (const label of ["Set", "Language", "DON!! cards", "Already in library", "New", "With picture"]) {
+      const cell = document.createElement("th"); cell.scope = "col"; cell.textContent = label; head.append(cell);
+    }
+    const body = table.createTBody();
+    for (const set of sets) {
+      const row = body.insertRow();
+      for (const value of [set.set, set.language, set.don_cards, set.already_in_library, set.new, set.with_picture]) {
+        row.insertCell().textContent = value == null ? "" : String(value);
+      }
+    }
+    return table;
+  }
+  async function runDon(apply) {
+    if (entry.hidden || donBusy) return;
+    const epoch = ++donEpoch;
+    donBusy = true; donCheck.disabled = donAdd.disabled = true; donConfirm.hidden = true;
+    donStatus.textContent = apply ? "Adding DON!! cards to the library…" : "Reading CardTrader's One Piece sets (about a minute)…";
+    try {
+      const data = apply
+        ? await apiRequest("/api/v1/founder/library/don-cards/apply", {method: "POST",
+            headers: {"Content-Type": "application/json"}, body: JSON.stringify({confirm: "ADD_DON_CARDS"})})
+        : await apiRequest("/api/v1/founder/library/don-cards/report");
+      if (epoch !== donEpoch || entry.hidden) return;
+      donResults.replaceChildren(donTable(Array.isArray(data.per_set) ? data.per_set : []));
+      if (apply) {
+        donNew = 0; donTotal = 0;
+        donStatus.textContent = `Added: ${data.added ?? 0} new DON!! card(s); ${data.now_in_library ?? 0} now in the library. Nothing was published.`;
+      } else {
+        donNew = Number(data.new) || 0; donTotal = Number(data.don_cards) || 0;
+        donStatus.textContent = `CardTrader has ${donTotal} DON!! card(s) in ${data.sets ?? 0} set(s); ${data.already_in_library ?? 0} already in the library, ${donNew} new. Nothing has changed.`;
+      }
+    } catch (error) {
+      if (epoch === donEpoch && !entry.hidden) {donTotal = 0; donStatus.textContent = `Could not ${apply ? "add" : "check"}: ${error.message}`;}
+    } finally {
+      if (epoch === donEpoch) {donBusy = false; donCheck.disabled = false; donAdd.disabled = donTotal === 0;}
+    }
+  }
+  function clearDon() {
+    donEpoch += 1; donBusy = false; donNew = 0; donTotal = 0; donResults.replaceChildren(); donConfirm.hidden = true;
+    donCheck.disabled = false; donAdd.disabled = true; donStatus.textContent = "Check CardTrader's DON!! cards against the library.";
+  }
+  donCheck.addEventListener("click", () => runDon(false));
+  donAdd.addEventListener("click", () => {
+    if (entry.hidden || donBusy || !donTotal) return;
+    donConfirmText.textContent = `Add ${donTotal} DON!! card(s) (${donNew} new) to the card library? Library rows only; nothing is published.`;
+    donConfirm.hidden = false; donAdd.disabled = true; donYes.focus();
+  });
+  donYes.addEventListener("click", () => runDon(true));
+  donNo.addEventListener("click", () => {donConfirm.hidden = true; donAdd.disabled = donTotal === 0; donAdd.focus();});
   let coverageEpoch = 0, coverageLoaded = false, coveragePending = false;
   const count = value => Number.isInteger(value) ? value.toLocaleString("en-GB") : "Not measured";
   async function loadCoverage() {
@@ -463,13 +541,13 @@
   });
   document.addEventListener("hub:access-verified", event => {
     entry.hidden = event.detail.access.business_allowed !== true;
-    if (entry.hidden) {clearCoverage(); clearSlabs(); clearLanguages();}
+    if (entry.hidden) {clearCoverage(); clearSlabs(); clearDon(); clearLanguages();}
   });
   document.addEventListener("hub:founder-access", event => {
     entry.hidden = !event.detail.allowed;
-    if (entry.hidden) {clearCoverage(); clearSlabs(); clearLanguages();}
+    if (entry.hidden) {clearCoverage(); clearSlabs(); clearDon(); clearLanguages();}
     if (!event.detail.allowed && !panel.classList.contains("hidden")) activateOwnerView("settings", false);
   });
-  window.addEventListener("hub-session-cleared", () => {entry.hidden = true; clearCoverage(); clearSlabs(); clearLanguages(); artEpoch++; artOffset=0; artResults.replaceChildren(); artStatus.textContent="Sign in to review artwork."; panel.classList.add("hidden");});
+  window.addEventListener("hub-session-cleared", () => {entry.hidden = true; clearCoverage(); clearSlabs(); clearDon(); clearLanguages(); artEpoch++; artOffset=0; artResults.replaceChildren(); artStatus.textContent="Sign in to review artwork."; panel.classList.add("hidden");});
 })();
 
