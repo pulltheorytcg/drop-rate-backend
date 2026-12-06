@@ -139,10 +139,9 @@ def read_in_process(service: Any, data: bytes, body_for) -> tuple[str, str, floa
     status, reply = service.handle_read(body_for(data), key, key)
     if status != 200:
         raise RuntimeError(f"READER_{status}_{reply.get('error')}")
-    from app.free_number_reader import STRIP_FILL  # noqa: PLC0415
-    reads = reply.get("reads") or {}
-    strip, name = reads.get(f"strip@{STRIP_FILL}") or {}, reads.get(f"name@{STRIP_FILL}") or {}
-    return " | ".join(strip.get("lines") or []), " | ".join(name.get("lines") or []), strip.get("ms")
+    from app.free_number_reader import texts_from_reply  # noqa: PLC0415 - the production rule for every cut
+    texts = texts_from_reply(reply)
+    return texts["strip_text"], texts["name_text"], texts["ms_ocr"]
 
 
 async def run(limit: int = MAX_SCANS) -> dict[str, Any]:

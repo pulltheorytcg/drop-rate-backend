@@ -206,7 +206,8 @@ def test_the_apis_real_request_body_is_accepted_by_the_service(monkeypatch):
         response = client.post("/v1/read", json=body, headers={"X-OCR-Reader-Key": key})
         assert response.status_code == 200, response.text
         reads = response.json()["reads"]
-        assert set(reads) == {f"strip@{shadow.STRIP_FILL}", f"name@{shadow.STRIP_FILL}"}
+        assert set(reads) == {f"strip@{shadow.STRIP_FILL}", f"name@{shadow.STRIP_FILL}", f"lower@{shadow.STRIP_FILL}"}
+        assert reads[f"strip@{shadow.STRIP_FILL}"]["px"][1] > 0                  # recall step 3: strip height
         assert reads[f"strip@{shadow.STRIP_FILL}"]["lines"] == ["OPO5-1I9"]
         assert client.post("/v1/read", json=body, headers={"X-OCR-Reader-Key": "wrong"}).status_code == 401
 
