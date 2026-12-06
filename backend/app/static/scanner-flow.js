@@ -3108,6 +3108,8 @@ window.DropRateScanner = (() => {
         const row = node("article", "dr-scan-review-item " + item.status);
         row.append(node("h3", "", item.status === "queued" ? "Photo queued" : item.status === "processing" ? "Recognising…" : name(item)), node("p", "dr-scan-card-meta", meta(item)));
         if (readNumberNote(item)) row.append(node("p", "dr-scan-result-read", readNumberNote(item)));
+        // Phone test 6 Dec 2026: scoring sits at the top of the result, never below the photo choice.
+        if (this.scoreShown(item)) row.append(this.scoreRow(item));
         const body = node("div", "dr-scan-review-body"); body.append(this.thumb(item, "dr-scan-review-thumb"));
         const copy = node("div", "dr-scan-review-copy");
         copy.append(node("strong", "dr-scan-card-value", priceText(item)));
@@ -3130,17 +3132,6 @@ window.DropRateScanner = (() => {
             ? "Your photo is saved to the first copy. Other copies need their own photos."
             : "Adding confirms you can use this photo for selling. It will be saved to this copy for review."));
         }
-        if (this.scoreable(item) || (item.score === "wrong" && item.status !== "added" && !item.requests)) {
-          const score = node("div", "dr-scan-score");
-          const right = button("Right", () => this.scoreRight(item), "dr-scan-score-right");
-          const wrong = button("Wrong", () => this.scoreWrong(item), "dr-scan-score-wrong");
-          right.dataset.score = "right"; wrong.dataset.score = "wrong";
-          right.disabled = this.saving || !this.scoreable(item); wrong.disabled = this.saving;
-          right.setAttribute("aria-pressed", String(item.score === "right")); wrong.setAttribute("aria-pressed", String(item.score === "wrong"));
-          right.setAttribute("aria-label", "Right: " + name({...item, selected: item.suggested}) + " is this card");
-          wrong.setAttribute("aria-label", "Wrong: show other choices for this scan");
-          score.append(right, wrong); copy.append(score);
-        } else if (item.score === "right" && item.pick?.state === "saved") copy.append(node("p", "dr-scan-score-done", "Scored: right"));
         if (this.quickAddable(item)) {
           const tied = versionChoices(item);
           if (tied.length > 1) {
@@ -3242,17 +3233,67 @@ window.DropRateScanner = (() => {
         && usableRun(item) && !(item.pick && item.pick.state === "saved");
     }
 
-    scoreRight(item) {
-      if (!this.scoreable(item) || this.saving) return;
-      item.score = "right";
-      this.recordPick(item, item.suggested, {fromSearch: false});
+    /* Phone test 6 Dec 2026: Right / Wrong was only in the review list, so a seller who opens
+       results from the tile never saw it, and it vanished once an answer was saved. It is now at
+       the top of every result that shows a suggested card, on any account, also after Add, and
+       each tap is kept on the scan (/score) apart from the answer. */
+    scoreShown(item) {
+      return Boolean(item.suggested) && !book(item) && !graded(item) && usableRun(item) && !item.failed;
+    }
+
+    scoreRow(item) {
+      const score = node("div", "dr-scan-score");
+      const ask = node("p", "dr-scan-score-ask", item.scoreState === "failed" ? "Score not saved · tap again"
+        : item.score ? "Scored: " + item.score + (item.scoreState === "saved" ? " · saved" : "") : "Was the first suggestion right?");
+      const right = button("Right", () => this.scoreRight(item), "dr-scan-score-right");
+      const wrong = button("Wrong", () => this.scoreWrong(item), "dr-scan-score-wrong");
+      right.dataset.score = "right"; wrong.dataset.score = "wrong";
+      right.disabled = this.saving || Boolean(item.requests) || this.addedOther(item);
+      wrong.disabled = this.saving || Boolean(item.requests);
+      right.setAttribute("aria-pressed", String(item.score === "right")); wrong.setAttribute("aria-pressed", String(item.score === "wrong"));
+      right.setAttribute("aria-label", "Right: " + name({...item, selected: item.suggested}) + " is this card");
+      wrong.setAttribute("aria-label", "Wrong: " + name({...item, selected: item.suggested}) + " is not this card");
+      const buttons = node("div", "dr-scan-score-buttons"); buttons.append(right, wrong);
+      score.append(ask, buttons);
+      return score;
+    }
+
+    // Added as another card than our first suggestion: "Right" would contradict the answer.
+    addedOther(item) {
+      const chosen = item.selected, first = item.suggested;
+      return item.status === "added" && Boolean(chosen) && Boolean(first) && chosen !== first
+        && !(chosen.catalogue_id && chosen.catalogue_id === first.catalogue_id) && String(chosen.id) !== String(first.id);
+    }
+
+    sendScoreTap(item, tap) {
+      const runId = item.run?.id;
+      if (!runId) return;
+      item.scoreState = "saving";
+      this.request("/api/v1/recognition/runs/" + encodeURIComponent(runId) + "/score", {method: "POST", body: JSON.stringify({tap})})
+        .then(() => { item.scoreState = "saved"; }, () => { item.scoreState = "failed"; })
+        .finally(() => { if (this.active()) this.refreshScore(item); });
+    }
+
+    refreshScore(item) {
       this.render();
+      if (this.edit?.item === item && !this.sheet.hidden && !this.details.classList.contains("is-search")) this.renderDetails();
+    }
+
+    scoreRight(item) {
+      if (!this.scoreShown(item) || this.saving || item.requests || this.addedOther(item)) return;
+      item.score = "right";
+      this.sendScoreTap(item, "RIGHT");
+      if (this.scoreable(item)) this.recordPick(item, item.suggested, {fromSearch: false});
+      this.refreshScore(item);
     }
 
     scoreWrong(item) {
-      if (book(item) || item.status === "added" || item.requests) return;
+      if (!this.scoreShown(item) || item.requests) return;
       item.score = "wrong";
-      this.openDetails(item);
+      this.sendScoreTap(item, "WRONG");
+      if (item.status === "added") { this.refreshScore(item); return; }
+      if (!(this.edit?.item === item && !this.sheet.hidden)) this.openDetails(item);
+      if (this.edit?.item === item) { this.edit.showAlternatives = true; this.renderDetails(); }
     }
 
     /* One tap adds the suggestion with details filled from the scan. Not for
@@ -3425,6 +3466,8 @@ window.DropRateScanner = (() => {
       const title = node("h2", "", cardLike ? "Is this your card?" : "Is this your item?"); title.id = "dr-scan-details-title";
       const close = button("×", () => this.closeDetails()); close.setAttribute("aria-label", "Close scan details");
       heading.append(title, close); this.details.append(heading);
+      // Phone test 6 Dec 2026: the sheet a result tile opens is where sellers answer; score it here, first.
+      if (cardLike && this.scoreShown(item)) this.details.append(this.scoreRow(item));
       const doubts = edit.selected && edit.selected === item.suggested && !item.selected ? suggestionDoubts(item, edit.selected) : [];
       if (doubts.length) {
         const warning = node("p", "dr-scan-doubt", "Check this one: " + doubts.join("; ") + ". The other choices are just below.");

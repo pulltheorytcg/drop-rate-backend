@@ -36,8 +36,14 @@ def test_right_saves_the_first_suggestion_as_the_answer_and_wrong_opens_the_choi
     assert "this.openDetails(item)" in wrong and "recordPick" not in wrong
     scoreable = _section("    scoreable(item) {", "    scoreRight(item) {")
     assert "item.suggested" in scoreable and "!graded(item)" in scoreable and "!book(item)" in scoreable
+    # Phone test 6 Dec 2026: one score row, at the top of the review row and of the details sheet.
+    score_row = _section("    scoreRow(item) {", "    addedOther(item) {")
+    assert 'button("Right", () => this.scoreRight(item)' in score_row and 'button("Wrong", () => this.scoreWrong(item)' in score_row
     row = _section("renderReview() {", "quickAddable(item) {")
-    assert 'button("Right", () => this.scoreRight(item)' in row and 'button("Wrong", () => this.scoreWrong(item)' in row
+    assert "row.append(this.scoreRow(item))" in row
+    assert row.index("row.append(this.scoreRow(item))") < row.index('const body = node("div", "dr-scan-review-body")')
+    details = _section("    renderDetails() {", '    const content = node("div", "dr-scan-details-content");'.strip())
+    assert "this.details.append(this.scoreRow(item))" in details
 
 
 def test_the_phone_marks_each_stage_and_sends_them_once_after_drawing():
@@ -137,3 +143,42 @@ def test_a_pre_read_lock_is_kept_with_the_timing_and_logged_once(monkeypatch, ca
         with pytest.raises(ValidationError):
             ClientTiming.model_validate({"capture_to_request": 1, "request_to_response": 1,
                                          "response_to_render": 1, "pre_read": bad})
+
+
+def test_a_score_tap_is_kept_on_the_scan_apart_from_the_answer(monkeypatch, caplog):
+    """Phone test 6 Dec 2026: a Right tap was saved only as an ordinary answer, so taps could not be counted."""
+    from app.recognition_picks import SCORE_TAP_SQL, ScoreTap
+
+    owner_id, run_id, seen = uuid4(), uuid4(), {}
+
+    class Connection:
+        async def fetchval(self, sql, *args):
+            seen["sql"], seen["args"] = sql, args
+            return run_id
+
+    class Scope:
+        async def __aenter__(self):
+            return Connection()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def owner(connection):
+        return {"id": owner_id}
+
+    monkeypatch.setattr(recognition_picks, "user_connection", lambda *a, **k: Scope())
+    monkeypatch.setattr(recognition_picks, "_owner", owner)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)),
+                              state=SimpleNamespace(request_id="r"))
+    with caplog.at_level("WARNING"):
+        result = asyncio.run(recognition_picks.recognition_score_tap(run_id, ScoreTap(tap="WRONG"), request,
+                                                                    SimpleNamespace(user_id=uuid4())))
+    assert result == {"kept": True, "tap": "WRONG"}
+    assert seen["sql"] == SCORE_TAP_SQL and seen["args"] == ("WRONG", run_id, owner_id)
+    assert "coalesce(provider_evidence,'{}'::jsonb)" in SCORE_TAP_SQL and "'score_tap'" in SCORE_TAP_SQL
+    assert "where id=$2 and owner_id=$3" in SCORE_TAP_SQL
+    assert f"SCAN_SCORE_TAP run={run_id} tap=WRONG" in caplog.text
+    for bad in ({"tap": "MAYBE"}, {"tap": "RIGHT", "extra": 1}, {}):
+        with pytest.raises(ValidationError):
+            ScoreTap.model_validate(bad)
+    assert "/api/v1/recognition/runs/{run_id}/score" in {route.path for route in recognition_picks.router.routes}
