@@ -182,3 +182,16 @@ def test_a_score_tap_is_kept_on_the_scan_apart_from_the_answer(monkeypatch, capl
         with pytest.raises(ValidationError):
             ScoreTap.model_validate(bad)
     assert "/api/v1/recognition/runs/{run_id}/score" in {route.path for route in recognition_picks.router.routes}
+
+
+def test_pre_read_counts_ride_along_with_the_timing():
+    """Phone test 6 Dec 2026: 4 pre-read frames for 33 scans; each photo now says how the pre-read ran."""
+    stats = {"on": True, "sent": 9, "answered": 8, "no_strip": 0, "timeouts": 1, "refused": 0}
+    timing = ClientTiming.model_validate({"capture_to_request": 1, "request_to_response": 1, "response_to_render": 1,
+                                          "pre_read_stats": stats})
+    assert timing.pre_read_stats.model_dump() == stats
+    for bad in ({**stats, "sent": -1}, {**stats, "extra": 1}, {k: v for k, v in stats.items() if k != "on"}):
+        with pytest.raises(ValidationError):
+            ClientTiming.model_validate({"capture_to_request": 1, "request_to_response": 1, "response_to_render": 1,
+                                         "pre_read_stats": bad})
+    assert "if (t.preReadStats) body.pre_read_stats = t.preReadStats;" in JS

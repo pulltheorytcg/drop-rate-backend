@@ -143,6 +143,20 @@ class PreReadLock(BaseModel):
     lock_ms: int = Field(ge=0, le=600_000)
 
 
+class PreReadStats(BaseModel):
+    """How the live pre-read ran for this photo (phone test 6 Dec 2026): frames sent and answered,
+    frames with no strip to cut, replies dropped as too slow, strips the server refused (422)."""
+
+    model_config = _STRICT
+
+    on: bool
+    sent: int = Field(ge=0, le=10_000)
+    answered: int = Field(ge=0, le=10_000)
+    no_strip: int = Field(ge=0, le=10_000)
+    timeouts: int = Field(ge=0, le=10_000)
+    refused: int = Field(ge=0, le=10_000)
+
+
 class ClientTiming(BaseModel):
     """How long the seller waited, by stage, as the phone measured it (scan test 4 Dec 2026).
 
@@ -158,6 +172,7 @@ class ClientTiming(BaseModel):
     response_to_render: int = Field(ge=0, le=600_000)
     quick_shown_at: int | None = Field(default=None, ge=0, le=600_000)
     pre_read: PreReadLock | None = None
+    pre_read_stats: PreReadStats | None = None
 
 
 # Merged into the run's capture record as capture_quality.client_ms (the record
