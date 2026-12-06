@@ -42,6 +42,7 @@ from .reference_feeds import ReferenceFeeds, ReferenceFeedError
 from .reference_fingerprint_index import index_after_reference_sync, run_daily_index
 from .missing_printings import open_entries as open_missing_printings, sources_first
 from .source_freshness import check_and_alert as check_source_freshness
+from .unpriced_other_lines import check_and_alert as check_unpriced_lines
 from .reference_library import SYNC_SOURCE_BY_SYSTEM
 from .reference_library import save_reference_set
 from .reference_applicability import DIGITAL_REFERENCE_SQL
@@ -589,6 +590,18 @@ async def freshness_pass(pool,actor,now):
             await require_platform_admin(connection)
             report=await check_source_freshness(connection,now=now,sources=list(SOURCES),actor_user_id=actor)
         _freshness_checked_hour=hour
+        # Lead decision 6 Dec 2026: stock in Naruto, sports cards or figures with no price is shown
+        # to a founder (no price source is built for those lines until stock exists). Own transaction.
+        try:
+            async with user_connection(pool,actor,str(uuid4())) as connection:
+                await require_platform_admin(connection)
+                unpriced=await check_unpriced_lines(connection,now=now,actor_user_id=actor)
+            if unpriced['unpriced']:
+                log.warning('STOCK_LINE_NOT_PRICED %s',json.dumps(unpriced,sort_keys=True))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.error('STOCK_LINE_NOT_PRICED_FAILED type=%s',type(exc).__name__)
         if report['stale']:
             log.warning('SOURCE_FRESHNESS %s',json.dumps(report,sort_keys=True))
         return report
