@@ -80,7 +80,9 @@ def test_summarise_splits_games_causes_and_the_gate():
     assert held["by_game"]["POKEMON"]["scans"] == 2
     assert out["tuning"]["wrong_accept_rate"] == 1.0          # the tuning set is never the quoted result
     assert out["gate_ok"] is True
-    assert out["coverage_line"].startswith("Free reader on 3 held-out scans: answered 1 (33%), 1 right, 0 wrong")
+    assert out["headline"] == {"right_first_of_all_held_out": 0.333, "right": 1, "of": 3, "wrong": 0,
+                               "target_ladder": (0.90, 0.95, 0.967)}
+    assert out["coverage_line"].startswith("Free reader right first on 1 of 3 held-out scans (33%; target 90%), 0 wrong")
     bad = replay.summarise(rows + [_row(True, "POKEMON", True, False)])
     assert bad["held_out"]["wrong_accept_rate"] == 0.5 and bad["gate_ok"] is False
     assert replay.summarise([])["held_out"]["scans"] == 0

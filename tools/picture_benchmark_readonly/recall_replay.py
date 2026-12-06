@@ -34,7 +34,8 @@ from uuid import UUID, uuid4
 
 MAX_SCANS = 600
 HOLD_OUT_SHARE = 3                 # one scan in three is held out
-WRONG_ACCEPT_GATE = 0.02
+WRONG_ACCEPT_GATE = 0.02            # wrong accepts at most 2% of accepts (held-out)
+TARGET_LADDER = (0.90, 0.95, 0.967)  # owner: 9 in 10, then 19 in 20, then 29 in 30 (Plan 25 "Target ladder")
 STRIP_TEXT_SHOWN = 80              # card text only (number band), never a photo
 MAX_MISSES_SHOWN = 150
 
@@ -77,7 +78,10 @@ def judge(record: Mapping[str, Any], truth: Mapping[str, Any]) -> dict[str, Any]
 def _tally(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     accepted = sum(r["accepted"] for r in rows)
     wrong = sum(r["wrong_accept"] for r in rows)
-    return {"scans": len(rows), "accepted": accepted, "accepted_right": sum(r["right"] for r in rows),
+    right = sum(r["right"] for r in rows)
+    return {"scans": len(rows), "accepted": accepted, "accepted_right": right,
+            # Owner, 6 Dec: the headline is right first out of ALL scans, with no paid call (target 90%, 95%...).
+            "right_first_of_all": round(right / len(rows), 3) if rows else None,
             "wrong_accepts": wrong,
             "wrong_accept_rate": round(wrong / accepted, 3) if accepted else None,
             "number_read_right": sum(r["number_read_right"] for r in rows),
@@ -95,11 +99,14 @@ def summarise(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         out[split] = {**_tally(chosen), "by_game": {g: _tally(v) for g, v in sorted(games.items())}}
     held = out["held_out"]
     rate = held["wrong_accept_rate"]
-    out["gate_ok"] = rate is None or rate < WRONG_ACCEPT_GATE
+    out["gate_ok"] = rate is None or rate <= WRONG_ACCEPT_GATE
+    out["headline"] = {"right_first_of_all_held_out": held["right_first_of_all"],
+                       "right": held["accepted_right"], "of": held["scans"], "wrong": held["wrong_accepts"],
+                       "target_ladder": TARGET_LADDER}
     out["coverage_line"] = (
-        f"Free reader on {held['scans']} held-out scans: answered {held['accepted']} "
-        f"({round(100 * held['accepted'] / held['scans']) if held['scans'] else 0}%), "
-        f"{held['accepted_right']} right, {held['wrong_accepts']} wrong; "
+        f"Free reader right first on {held['accepted_right']} of {held['scans']} held-out scans "
+        f"({round(100 * held['accepted_right'] / held['scans']) if held['scans'] else 0}%; target 90%), "
+        f"{held['wrong_accepts']} wrong; answered {held['accepted']}; "
         f"number read right on {held['number_read_right']}.")
     return out
 
