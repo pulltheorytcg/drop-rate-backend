@@ -125,3 +125,15 @@ def test_a_don_scan_now_reaches_the_library_rows_and_keeps_only_them():
     assert captured["args"][-1] is False
     rows = [{"name": "DON!! Card (Egghead)", "rarity": "DON!!"}, {"name": "Nami", "rarity": "C"}]
     assert only_don_rows(RecognitionObservation.model_validate(base), rows) == rows[:1]
+
+
+def test_a_set_named_for_one_language_gives_its_don_cards_that_language():
+    chinese = {"id": 4001, "name": "Chinese Exclusives"}
+    assert don.don_row({"id": 9, "name": "DON!! Card"}, chinese)["language"] == "Chinese"
+    assert don.set_language({"name": "Japanese Promos"}) == "Japanese"
+    # Ordinary sets stay Unknown: the language is chosen per copy on CardTrader.
+    assert don.set_language({"name": "Romance Dawn"}) == "Unknown"
+    assert don.set_language({"name": "Chinese and Japanese Mix"}) == "Unknown"
+    # A blueprint that names its own language keeps it.
+    blueprint = {"id": 10, "name": "DON!! Card", "properties_hash": {"one_piece_language": "en"}}
+    assert don.don_row(blueprint, chinese)["language"] == "English"
