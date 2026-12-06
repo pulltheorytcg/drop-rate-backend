@@ -339,6 +339,23 @@ class WhatnotClient:
 
         return await self._pages("/products", max_pages=max_pages)
 
+    async def list_products_page(self, *, cursor: str | None = None) -> dict[str, Any]:
+        """One page of GET /products, oldest first: {"data": [Product], "next_cursor": str | None}.
+        https://developers.whatnot.com/api-reference/tag/products/get/products
+        """
+
+        params: dict[str, Any] = {"limit": PAGE_LIMIT, "reverse": "false"}
+        if cursor:
+            params["cursor"] = cursor
+        page = await self._request("GET", "/products", params=params)
+        data = page.get("data") if isinstance(page, dict) else None
+        if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+            raise WhatnotApiError(INVALID_RESPONSE, detail="Whatnot returned an invalid page")
+        next_cursor = page.get("next_cursor")
+        if next_cursor is not None and (not isinstance(next_cursor, str) or not next_cursor or len(next_cursor) > 2048):
+            raise WhatnotApiError(INVALID_RESPONSE, detail="Whatnot returned an invalid cursor")
+        return {"data": data, "next_cursor": next_cursor}
+
     async def list_variants(self, product_id: str) -> list[dict[str, Any]]:
         """GET /products/{product_id}/variants -> page of ProductVariant {id, sku, external_id, price
         {amount, currency} | null, inventory {available_quantity}, ...}.
