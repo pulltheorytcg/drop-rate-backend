@@ -105,6 +105,9 @@ LANES = {
 # Threads one read may use: the CPUs shared by the scan slots (pre-read and pick reads are small).
 THREADS = _env_int("OCR_THREADS", max(1, CPUS // max(1, LANES["scan"][0])), 1, 16)
 _stats: dict[str, Any] = {"in_flight": 0, "busy_refusals": 0, "by_lane": {}}
+_timing = {"busy": False}
+STRIP_FILL_DEFAULT = 0.86          # the API's STRIP_FILL (app.free_number_reader)
+LANE_COUNTS = {"done": 0, "busy": 0, "wait_ms_total": 0.0, "wait_ms_max": 0.0, "work_ms_total": 0.0, "work_ms_max": 0.0}
 
 
 def detector_options() -> dict[str, Any]:
@@ -197,6 +200,69 @@ def read_image_scored(image) -> tuple[list[str], list[float], float]:
         except (IndexError, TypeError, ValueError):
             scores.append(0.0)
     return lines, scores, round((time.perf_counter() - began) * 1000, 1)
+
+
+def cpu_facts() -> dict[str, Any]:
+    """What CPU the reader really has: the cgroup quota and throttling, the CPUs it may run on, the model."""
+    def read(path: str) -> str | None:
+        try:
+            return open(path, encoding="ascii", errors="replace").read().strip()
+        except OSError:
+            return None
+    model = None
+    info = read("/proc/cpuinfo") or ""
+    for line in info.splitlines():
+        if line.startswith("model name"):
+            model = line.split(":", 1)[1].strip()
+            break
+    try:
+        usable = len(os.sched_getaffinity(0))
+    except AttributeError:
+        usable = None
+    return {"cpu_max": read("/sys/fs/cgroup/cpu.max"), "cpu_stat": read("/sys/fs/cgroup/cpu.stat"),
+            "os_cpu_count": os.cpu_count(), "usable_cpus": usable, "cpu_limit": CPUS, "threads": THREADS,
+            "model": model}
+
+
+def timing_probe(image, thread_options=(1, 2, 4, 0), repeats: int = 2) -> dict[str, Any]:
+    """7 Dec 2026 (calm reads took 4-9 s on 4 vCPU against 1.4-2.6 s on 1 vCPU the day before): time one
+    photo's strip and lower reads with fresh engines at each thread count (0 = ONNX Runtime's default),
+    split into the cut (crop and enlarge) and RapidOCR's own detect / classify / recognise times, plus the
+    shared engine as it runs now, and the cgroup throttling before and after. Diagnostic only."""
+    from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
+    before = cpu_facts()
+    out: dict[str, Any] = {"cuts": {}, "engines": {}}
+    cuts = {}
+    for name in ("strip", "lower"):
+        began = time.perf_counter()
+        band = cut(image, name, STRIP_FILL_DEFAULT)
+        out["cuts"][name] = {"ms_cut": round((time.perf_counter() - began) * 1000, 1), "size": list(band.size)}
+        cuts[name] = np.asarray(band.convert("RGB"))
+
+    def measure(reader) -> dict[str, Any]:
+        parts = {}
+        for name, array in cuts.items():
+            runs = []
+            for _ in range(max(1, repeats)):
+                began = time.perf_counter()
+                result, elapse = reader(array)
+                runs.append({"ms": round((time.perf_counter() - began) * 1000, 1), "boxes": len(result or []),
+                             "det_cls_rec_s": [round(float(x), 3) for x in (elapse or [])]})
+            parts[name] = runs
+        return parts
+    shared = engine()
+    if shared is not None:
+        out["engines"]["shared"] = measure(shared)
+    for threads in thread_options:
+        options = {**detector_options()}
+        if threads:
+            options.update(intra_op_num_threads=int(threads), inter_op_num_threads=1)
+        began = time.perf_counter()
+        fresh = RapidOCR(**options)
+        load_ms = round((time.perf_counter() - began) * 1000, 1)
+        out["engines"][f"threads_{threads or 'default'}"] = {"load_ms": load_ms, **measure(fresh)}
+        del fresh
+    return {**out, "cpu_before": before, "cpu_after": cpu_facts()}
 
 
 def read_image(image) -> tuple[list[str], float]:
@@ -321,20 +387,32 @@ class Lanes:
         """(status, payload): fn's answer in a worker thread, or 503 BUSY when no slot came free in time."""
         import asyncio  # noqa: PLC0415
         slot = self.slots[lane]
+        counts = _stats["by_lane"].setdefault(lane, dict(LANE_COUNTS))
+        began = time.perf_counter()
         try:
             await asyncio.wait_for(slot.acquire(), self.waits[lane])
         except asyncio.TimeoutError:
             _stats["busy_refusals"] += 1
-            counts = _stats["by_lane"].setdefault(lane, {"done": 0, "busy": 0})
             counts["busy"] += 1
             return 503, {"error": "BUSY", "lane": lane}
+        # 7 Dec 2026 (live-speed check diagnosis): queue wait and work time, apart, per request and per lane.
+        waited = (time.perf_counter() - began) * 1000
         _stats["in_flight"] += 1
+        started = time.perf_counter()
         try:
-            return await asyncio.to_thread(fn, *args)
+            status, payload = await asyncio.to_thread(fn, *args)
         finally:
+            worked = (time.perf_counter() - started) * 1000
             _stats["in_flight"] -= 1
-            _stats["by_lane"].setdefault(lane, {"done": 0, "busy": 0})["done"] += 1
+            counts["done"] += 1
+            counts["wait_ms_total"] = round(counts["wait_ms_total"] + waited, 1)
+            counts["wait_ms_max"] = round(max(counts["wait_ms_max"], waited), 1)
+            counts["work_ms_total"] = round(counts["work_ms_total"] + worked, 1)
+            counts["work_ms_max"] = round(max(counts["work_ms_max"], worked), 1)
             slot.release()
+        if isinstance(payload, dict):
+            payload = {**payload, "lane": lane, "lane_wait_ms": round(waited, 1), "lane_work_ms": round(worked, 1)}
+        return status, payload
 
 
 def stats() -> dict[str, Any]:
@@ -354,7 +432,8 @@ def stats() -> dict[str, Any]:
             "in_flight": _stats["in_flight"], "busy_refusals": _stats["busy_refusals"],
             "by_lane": _stats["by_lane"], "cpus": CPUS, "threads": THREADS,
             "lanes": {name: list(value) for name, value in LANES.items()},
-            "deployment": os.environ.get("RAILWAY_DEPLOYMENT_ID")}
+            "deployment": os.environ.get("RAILWAY_DEPLOYMENT_ID"),
+            "cpu_stat": cpu_facts().get("cpu_stat")}                     # cgroup throttling (nr_throttled...)
 
 
 def build_app():
@@ -379,6 +458,26 @@ def build_app():
         return JSONResponse({"ok": loaded, "key_configured": key_usable(os.environ.get("OCR_READER_SECRET")),
                              "deployment": os.environ.get("RAILWAY_DEPLOYMENT_ID")},
                             status_code=200 if loaded else 503)
+
+    @api.post("/v1/timing")
+    async def read_timing(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
+        """Diagnostic: time one photo's reads at several thread counts (key needed; one at a time)."""
+        if not key_ok(x_ocr_reader_key, os.environ.get("OCR_READER_SECRET")):
+            return JSONResponse({"error": "UNAUTHORISED"}, status_code=401)
+        try:
+            body = json.loads(await request.body() or b"{}")
+            image = decode(str(body.get("image_b64") or ""))
+            threads = [int(t) for t in (body.get("threads") or [1, 2, 4, 0])][:5]
+        except (ValueError, TypeError):
+            return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        import asyncio  # noqa: PLC0415
+        if _timing["busy"]:
+            return JSONResponse({"error": "BUSY"}, status_code=409)
+        _timing["busy"] = True
+        try:
+            return JSONResponse(await asyncio.to_thread(timing_probe, image, threads))
+        finally:
+            _timing["busy"] = False
 
     @api.get("/v1/stats")
     async def read_stats(x_ocr_reader_key: str | None = Header(default=None)):

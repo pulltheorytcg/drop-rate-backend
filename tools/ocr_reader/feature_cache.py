@@ -6,11 +6,13 @@ library picture's features are computed once and kept on the reader's volume:
 
     <OCR_FEATURE_DIR>/<sha1(url)[:2]>/<sha1(url)>.npz
         whole, art   DINOv2 ViT-S/14 vectors (float16, normalised), exactly what picture_pick.embed gives
-        pts          ORB keypoint positions (float32, N x 2), at the replay-validated settings (1500 features)
+        pts          ORB keypoint positions (float16, N x 2; float32 in files written before 7 Dec 14:00), at
+                     the replay-validated settings (1500 features). The pictures are at most 800 px on the long
+                     edge (picture_pick.ORB_LONG_EDGE), where float16 is exact to 0.5 px, against RANSAC's 5 px.
         desc         ORB descriptors (uint8, N x 32)
 
-One file per picture (about 55 KB; about 3.7 GB for the 68k library pictures) on a ~5 GB volume mounted
-at /data. Recently used entries also stay in memory (an LRU of MEMORY_ENTRIES).
+One file per picture (about 55 KB; about 3.7 GB for the 68k library pictures) on the 5,000 MB volume
+mounted at /data (Railway's plan maximum). Recently used entries also stay in memory (an LRU of MEMORY_ENTRIES).
 
 What is stored: only features computed from the library's own reference pictures (the image URLs of
 tcg.reference_cards that the API sends). A seller's photo is never stored: its features are computed in
@@ -90,7 +92,7 @@ class FeatureStore:
                 if int(data["format"]) != FORMAT:
                     raise ValueError("FORMAT")
                 entry = {"whole": data["whole"].astype(np.float32), "art": data["art"].astype(np.float32),
-                         "pts": data["pts"], "desc": data["desc"] if data["desc"].size else None}
+                         "pts": data["pts"].astype(np.float32), "desc": data["desc"] if data["desc"].size else None}
         except FileNotFoundError:
             with self.lock:
                 self.counts["misses"] += 1
@@ -112,7 +114,7 @@ class FeatureStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         buffer = io.BytesIO()
         np.savez_compressed(buffer, format=np.int16(FORMAT), whole=np.asarray(whole, np.float16),
-                            art=np.asarray(art, np.float16), pts=pts, desc=np.asarray(desc, np.uint8))
+                            art=np.asarray(art, np.float16), pts=pts.astype(np.float16), desc=np.asarray(desc, np.uint8))
         temporary = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
         temporary.write_bytes(buffer.getvalue())
         os.replace(temporary, path)
