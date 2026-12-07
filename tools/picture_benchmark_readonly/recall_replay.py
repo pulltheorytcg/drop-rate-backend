@@ -15,7 +15,7 @@ tuning set, as the result. Precision gate: wrong accepts under 2% of accepts on 
 
 Printed: accepted, accepted-and-right, wrong accepts, number read right anywhere, silence by
 cause, all per game and per split, plus a one-line coverage figure for the owner, and every miss
-with the first 80 characters the number strip read. Writes
+with the first 200 characters the number strip read. Writes
 nothing; photos never leave the job.
 """
 from __future__ import annotations
@@ -36,7 +36,7 @@ MAX_SCANS = 600
 HOLD_OUT_SHARE = 3                 # one scan in three is held out
 WRONG_ACCEPT_GATE = 0.02            # wrong accepts at most 2% of accepts (held-out)
 TARGET_LADDER = (0.90, 0.95, 0.967)  # owner: 9 in 10, then 19 in 20, then 29 in 30 (Plan 25 "Target ladder")
-STRIP_TEXT_SHOWN = 80              # card text only (number band), never a photo
+STRIP_TEXT_SHOWN = 200             # card text only (number band), never a photo
 MAX_MISSES_SHOWN = 150
 
 # 7 Dec 2026: answers are read through the audited platform-admin function, like the photos. Read as

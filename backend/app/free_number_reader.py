@@ -116,14 +116,28 @@ def _prefix_fits(raw: str, prefix: str) -> bool:
                for got, want in zip(raw, prefix))
 
 
+NEAR_PREFIX_MIN_LENGTH = 4
+
+
 def _prefix_one_off(raw: str, prefix: str) -> bool:
     """The read set code is the real one but for exactly one LETTER ("F007" for FB07). A wrong digit
-    is never guessed: it names another set ("OPC9" could be OP08 or OP09)."""
-    if len(raw) != len(prefix):
+    is never guessed: it names another set ("OPC9" could be OP08 or OP09).
+
+    Step 1 replay (7 Dec 2026): "06-007302" became OR-007, "##05-039" OR-039 and "B78-01BUC" BT8-018,
+    each a real set code but the wrong card. A guess now needs a code of at least 4 characters that
+    starts with a real letter as read; short or digit-led reads are never filled in."""
+    if len(raw) != len(prefix) or len(raw) < NEAR_PREFIX_MIN_LENGTH or not raw[0].isalpha():
         return False
     misses = [want for got, want in zip(raw, prefix)
               if (got.translate(_TO_DIGIT) if want.isdigit() else got.translate(_TO_LETTER)) != want]
     return len(misses) == 1 and misses[0].isalpha()
+
+
+def _whole_line(text: str, match: re.Match) -> bool:
+    """The match is the whole of its line (lines are joined with " | " by the reader)."""
+    start = text.rfind("|", 0, match.start()) + 1
+    end = text.find("|", match.end())
+    return text[start:end if end >= 0 else len(text)].strip() == match.group(0).strip()
 
 
 def restricted_numbers(text: str, prefixes: Mapping[str, Sequence[int]], *, fractions: bool = True) -> list[str]:
@@ -134,12 +148,19 @@ def restricted_numbers(text: str, prefixes: Mapping[str, Sequence[int]], *, frac
     cleaned = str(text or "").upper().replace("−", "-")
     found: list[str] = []
     for match in _LOOSE_PREFIXED.finditer(cleaned):
-        raw_prefix = match.group(1)
-        leading = re.match(r"\d+", match.group(2).translate(_TO_DIGIT))
+        raw_prefix, raw_suffix = match.group(1), match.group(2)
+        leading = re.match(r"\d+", raw_suffix.translate(_TO_DIGIT))
         suffix = leading.group(0) if leading else ""
         if len(suffix) < 2:
             continue
-        exact = [(start, [p for p in prefixes if _prefix_fits(raw_prefix[start:], p)]) for start in range(len(raw_prefix))]
+        # Step 1 replay (7 Dec 2026): effect text "CHARACTER -2000 power" was read as R-200. A short code
+        # is never cut from the end of a longer word, and a number never loses a real digit.
+        exact = [(start, [p for p in prefixes if _prefix_fits(raw_prefix[start:], p)
+                          and not (start and raw_prefix[start - 1].isalpha() and len(p) < 3)])
+                 for start in range(len(raw_prefix))]
+        exact = [(start, [p for p in fits if all(len(raw_suffix) <= n or not raw_suffix[n].isdigit()
+                                                 for n in prefixes[p] if len(suffix) >= n)])
+                 for start, fits in exact]
         exact = [(start, fits) for start, fits in exact if fits]
         if not exact:
             near = [p for p in prefixes if _prefix_one_off(raw_prefix, p)]
@@ -153,7 +174,8 @@ def restricted_numbers(text: str, prefixes: Mapping[str, Sequence[int]], *, frac
                 break
     for match in _SPACED_PREFIXED.finditer(cleaned):
         raw_prefix, suffix = match.group(1), match.group(2).translate(_TO_DIGIT)
-        fits = [p for p in prefixes if _prefix_fits(raw_prefix, p)] if suffix.isdigit() else []
+        fits = [p for p in prefixes if _prefix_fits(raw_prefix, p)
+                and (len(p) > 1 or _whole_line(cleaned, match))] if suffix.isdigit() else []
         for prefix in fits:
             for length in prefixes[prefix]:
                 if len(suffix) == length and f"{prefix}-{suffix}" not in found:
@@ -161,6 +183,8 @@ def restricted_numbers(text: str, prefixes: Mapping[str, Sequence[int]], *, frac
     for match in _JOINED_WORD.finditer(cleaned):
         word = match.group(1)
         for prefix, lengths in prefixes.items():
+            if len(prefix) == 1 and not _whole_line(cleaned, match):
+                continue          # "P040" alone on its line, never a word in effect text
             rest = word[len(prefix):]
             # The number part must be mostly real digits, so ordinary words are never read as numbers.
             if (len(rest) in lengths and _prefix_fits(word[:len(prefix)], prefix)
