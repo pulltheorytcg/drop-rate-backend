@@ -144,7 +144,9 @@ def test_the_pilot_takes_a_few_hundred_cards_a_game_cut_ones_first_in_their_own_
 def test_the_training_environment_is_checked_when_the_image_is_built():
     """7 Dec 2026: the pilot built its set, then training failed at once: libgomp.so.1 missing for paddle."""
     assert "libgomp1" in DOCKERFILE
-    assert "import paddle; paddle.utils.run_check(); import tools.program, ppocr.data, paddle2onnx" in DOCKERFILE
+    assert "paddle.set_device('cpu')" in DOCKERFILE and "paddle.matmul" in DOCKERFILE
+    assert "import tools.program, ppocr.data, paddle2onnx" in DOCKERFILE
+    assert "run_check" not in DOCKERFILE.split("paddle.set_device")[1]     # run_check segfaulted on the builder
 
 
 def test_the_training_venv_has_setuptools_for_paddle():

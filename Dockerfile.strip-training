@@ -35,8 +35,10 @@ RUN git clone --branch release/2.8 https://github.com/PaddlePaddle/PaddleOCR.git
 
 # 7 Dec 2026: the first pilot built its set, then training failed at once (libgomp.so.1 missing for
 # paddle). Everything training and export import is loaded here, so a missing library fails the build.
+# paddle.utils.run_check() itself segfaulted in zlib (inflateReset2) on Railway's builder, so the check
+# is a small CPU tensor op in the same process as OpenCV and PaddleOCR instead.
 RUN cd /opt/PaddleOCR \
-    && /opt/train/bin/python -c "import paddle; paddle.utils.run_check(); import tools.program, ppocr.data, paddle2onnx; print('training environment ok')"
+    && /opt/train/bin/python -c "import cv2, paddle; paddle.set_device('cpu'); x = paddle.to_tensor([[1.0, 2.0], [3.0, 4.0]]); assert float(paddle.matmul(x, x).sum()) == 54.0; import tools.program, ppocr.data, paddle2onnx; print('training environment ok', paddle.__version__, cv2.__version__)"
 
 # The published English PP-OCRv4 recogniser weights (Apache-2.0) to start from: read timeouts,
 # resumable retries, a fallback host and the pinned sha256 (fetch_weights.py). Set the build
