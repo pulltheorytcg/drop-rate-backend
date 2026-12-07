@@ -120,6 +120,7 @@ from .settings import get_settings
 from .recognition_scan_photos import schedule_keep as schedule_scan_photo_keep
 from .recognition_capture_quality import CaptureQuality, schedule_record as schedule_capture_quality
 from .free_number_reader import schedule_shadow as schedule_free_reader_shadow
+from . import free_first
 from .cardsight import CardSightConfig
 from .recognition_cardsight import (
     SUGGESTIONS as CARDSIGHT_SUGGESTIONS,
@@ -672,6 +673,23 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
     result["auto_accept"] = await auto_accept_decision(
         connection, run=run, candidates=payload_candidates, assist=result.get("assist_suggestion"))
     return result
+
+
+async def _start_free_first(payload: Any, request: Request, user: AuthenticatedUser, settings: Any):
+    """The free reader's read for this photo, started beside the paid reader; None when no branch is on,
+    the account is not a founder/test account, or anything fails."""
+    try:
+        if not free_first.wanted(settings) or not await _founder_scanner(request, user, settings):
+            return None
+        data = free_first.photo_bytes(getattr(payload, "image_data_url", ""))
+        if data is None:
+            return None
+        from .free_number_reader import free_read  # noqa: PLC0415
+        return asyncio.create_task(free_read(request.app.state.db_pool, user.user_id,
+                                             str(request.state.request_id), data, settings))
+    except Exception as exc:  # noqa: BLE001 - the scan goes on as before
+        logger.warning("FREE_FIRST_NOT_STARTED code=%s", type(exc).__name__)
+        return None
 
 
 async def _founder_scanner(request: Request, user: AuthenticatedUser, settings: Any = None) -> bool:
@@ -1609,15 +1627,24 @@ async def recognize_card(
     # privately after the answer is sent (recognition_scan_photos.py), never
     # before, and a failure there never touches the scan.
     kept: dict[str, Any] = {}
+    # Overnight part 2 (7 Dec 2026): a free-reader branch that passed the replay gate reads beside the
+    # paid reader and may put its card first (free_first.py). Off by default, founder/test accounts only.
+    free_task = None
     try:
         async with user_scan_slot(user.user_id, capacity["per_user_max_in_flight"]):
+            # Started once this scan has its reading slot (never on a 429 retry).
+            free_task = await _start_free_first(payload, request, user, settings)
             with reference_download_budget(
                 getattr(settings, "recognition_reference_downloads_per_scan", 24)
             ) as downloads:
                 async with AsyncExitStack() as stack:
                     result = await _recognize_card(payload, request, user, downloads, capacity, stack,
                                                    kept=kept)
-    except ScanSlotsFull as exc:
+    except BaseException as exc:
+        if free_task is not None:
+            free_task.cancel()
+        if not isinstance(exc, ScanSlotsFull):
+            raise
         # Nothing was read, stored or charged: the scanner waits and sends
         # this photo again (it keeps its place in the queue).
         raise HTTPException(
@@ -1625,6 +1652,11 @@ async def recognize_card(
             detail="Too many scans are being read at once. This one will start in a moment.",
             headers={"Retry-After": "2"},
         ) from exc
+    if free_task is not None:
+        record = await free_first.wait(free_task)
+        if record is not None:
+            result = free_first.apply(result, record, settings)
+            kept["free_record"] = record
     schedule_scan_photo_keep(background_tasks, request, user, kept, result)
     schedule_capture_quality(background_tasks, request, user, kept, payload.capture_quality)
     # Plan 25 stage 0: the free reader's shadow read, after the answer is sent (off by default).
