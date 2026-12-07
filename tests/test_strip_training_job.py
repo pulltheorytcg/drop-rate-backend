@@ -139,3 +139,9 @@ def test_the_pilot_takes_a_few_hundred_cards_a_game_cut_ones_first_in_their_own_
     assert job.plan_for({"TCG_STRIP_JOB_MODE": "pilot"})["per_game"] == job.PILOT_PER_GAME == 300
     assert job.plan_for({"TCG_STRIP_JOB_MODE": "full"})["per_game"] == job.PER_GAME_LIMIT
     assert job.plan_for({"TCG_STRIP_JOB_MODE": "pilot", "TCG_STRIP_JOB_PER_GAME": "9"})["per_game"] == 50
+
+
+def test_the_training_environment_is_checked_when_the_image_is_built():
+    """7 Dec 2026: the pilot built its set, then training failed at once: libgomp.so.1 missing for paddle."""
+    assert "libgomp1" in DOCKERFILE
+    assert "import paddle; paddle.utils.run_check(); import tools.program, ppocr.data, paddle2onnx" in DOCKERFILE
