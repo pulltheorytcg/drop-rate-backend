@@ -153,7 +153,7 @@ window.DropRateScanner = (() => {
   };
   // Video review 4 Dec (item E): names and subtitles through one display
   // formatter (display-names.js), never internal codes. Identity is unchanged.
-  const display = () => window.DropRateDisplay || null;
+  const display = () => (typeof window !== "undefined" && window.DropRateDisplay) || null;
   /* Phone test 7 Dec 2026 (video review): sheets showed library ids ("428023:BT23-048.png", "583901:FP-045",
      "OP12-118_p2") as the version. Every variant shown goes through the display formatter: ids are
      never shown, and a One Piece "_p2" / "_r1" reads "Parallel 2" / "Reprint". */

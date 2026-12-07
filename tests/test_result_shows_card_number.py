@@ -23,7 +23,10 @@ def _helpers() -> str:
     first = JS[start:end] + "  const book = item => item.mode === \"COMIC\";\n"
     helpers = JS[JS.index("  const cardNumber = card =>"):JS.index("  const meta = item =>")]
     plain = JS[JS.index("  const plainIdentity = item =>"):JS.index("  // What the scan read, to start a search with")]
-    return first + helpers + plain
+    # 7 Dec 2026: variants are shown through the display formatter (shownVariant); without it, raw.
+    shown_start = JS.index("  const display = () =>")
+    shown_end = JS.index("  };\n", JS.index("  const shownVariant = card =>")) + len("  };\n")
+    return first + JS[shown_start:shown_end] + helpers + plain
 
 
 def _run(expression: str):
