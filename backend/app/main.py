@@ -359,7 +359,7 @@ def create_app() -> FastAPI:
         # 7 Dec 2026: free-reader watch (reader-error alert, live-speed check after deploys). Off by default.
         if settings.free_reader_watch_enabled and settings.catalogue_maintenance_actor_user_id and settings.ocr_reader_url:
             from .free_reader_speed_check import run_watch_loop
-            maintenance_tasks.append(asyncio.create_task(run_watch_loop(app.state.db_pool, settings)))
+            maintenance_tasks.append(asyncio.create_task(run_watch_loop(job_db, settings)))
         # Kept scan photos: hourly retention cleanup (TCG_SCAN_PHOTO_CLEANUP_ENABLED, default on).
         from .recognition_scan_photos import cleanup_enabled as scan_photo_cleanup_enabled
         if settings.catalogue_maintenance_actor_user_id and scan_photo_cleanup_enabled():

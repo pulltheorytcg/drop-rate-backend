@@ -143,6 +143,7 @@ def test_read_only_sql_founder_routes_and_the_watch_is_off_by_default():
     main = (ROOT / "backend/app/main.py").read_text(encoding="utf-8")
     assert "app.include_router(free_reader_speed_check_router)" in main
     assert "if settings.free_reader_watch_enabled and settings.catalogue_maintenance_actor_user_id" in main
+    assert "run_watch_loop(job_db, settings)" in main                     # background work on the job pool
     source = (ROOT / "backend/app/free_reader_speed_check.py").read_text(encoding="utf-8")
     assert "recognition_runs" not in source.split("ERROR_RATE_SQL")[0]       # no scan rows are made or read for photos
     assert 'storage.put_job_state, STATE_NAME' in source and "QUIET_S" in source
