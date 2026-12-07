@@ -156,10 +156,13 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
     from app.settings import get_settings  # noqa: PLC0415
     import picture_benchmark_readonly as bench  # noqa: PLC0415
 
+    import ceiling  # noqa: PLC0415 - same folder (overnight part 2, section A)
     import picture_signal  # noqa: PLC0415 - same folder
     import version_art_replay  # noqa: PLC0415 - same folder (the art region)
     assert bench.statements_are_reads([ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
-                                       picture_signal.REFS_SQL, picture_signal.NAME_REFS_SQL])
+                                       picture_signal.REFS_SQL, picture_signal.NAME_REFS_SQL, ceiling.GALLERY_SQL])
+    photo_vecs: dict[str, Any] = {}
+    gallery_rows: list[dict] = []
     embedder = None
     actor_text = os.environ.get("TCG_BENCHMARK_ACTOR_USER_ID", "").strip()
     if not actor_text:
@@ -192,6 +195,8 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                          "dropped_by_label_policy": sum(1 for r in answers if not answer_allowed(r))}
         async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
             prefixes = await fr._prefixes(connection)
+            games = sorted({str(t.get("truth_system")) for t in truths.values() if t.get("truth_system")})
+            gallery_rows = [dict(r) for r in await connection.fetch(ceiling.GALLERY_SQL, games, ceiling.GALLERY_PER_GAME)]
         for run_id in sorted(k for k in latest if k in truths)[:limit]:
             photo, truth = latest[run_id], truths[run_id]
             try:
@@ -200,7 +205,7 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                 failures[str(exc) or "PHOTO_UNAVAILABLE"] += 1
                 continue
             began = time.perf_counter()
-            name_text = ""                          # never a previous scan's name
+            name_text = strip_text = ""             # never a previous scan's text
             try:
                 strip_text, name_text, ms_ocr = read_in_process(service, data, fr.read_request_body)
                 reads = fr.restricted_numbers(strip_text, prefixes)
@@ -248,6 +253,17 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                         row.update({f"name_{k}": v for k, v in measured.items()})
                 except Exception as exc:  # noqa: BLE001
                     failures[f"NAME_ROUTE_ERROR_{type(exc).__name__}"] += 1
+            # Section A: what the reader read, and the photo's card embedding, for the ceiling table.
+            row.update(strip_text=strip_text, name_text=name_text, truth_name=truth.get("truth_name"),
+                       truth_picture=next(iter(u for u in (truth.get("truth_image_urls") or []) if u), None))
+            try:
+                from PIL import Image  # noqa: PLC0415
+                embedder = embedder or bench.Embedder()
+                with Image.open(io.BytesIO(data)) as raw:
+                    photo_vecs[run_id] = embedder.embed(bench.guide_card(raw.convert("RGB"), version_art_replay.GUIDE_FILL))
+            except Exception as exc:  # noqa: BLE001
+                failures[f"CEILING_EMBED_ERROR_{type(exc).__name__}"] += 1
+            row["run_full"] = run_id
             rule, margin, floor = PRODUCTION_PICTURE
             if not row["accepted"] and row.get("references") and picture_signal.picture_accepts(row, margin, floor, rule):
                 right = bool(row.get("number_right")) and picture_signal.picture_right(row)
@@ -263,6 +279,37 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                                "strip_text": str(record.get("strip_text") or "")[:STRIP_TEXT_SHOWN]})
     finally:
         await pool.close()
+    # Section A: the ceiling table.
+    ceiling_table: dict[str, Any] = {}
+    try:
+        from PIL import Image  # noqa: PLC0415
+        embedder = embedder or bench.Embedder()
+        urls = sorted({g["image_url"] for g in gallery_rows} | {r["truth_picture"] for r in rows if r.get("truth_picture")})
+        blobs = await bench._fetch_pictures(urls)
+        vecs: dict[str, Any] = {}
+        for url, blob in blobs.items():
+            try:
+                with Image.open(io.BytesIO(blob)) as raw:
+                    vecs[url] = embedder.embed(raw.convert("RGB"))
+            except Exception:  # noqa: BLE001
+                continue
+        gallery = [(g["system_code"], vecs[g["image_url"]]) for g in gallery_rows if g["image_url"] in vecs]
+        for row in rows:
+            row["signals"] = ceiling.signals(row, fr.name_agrees)
+            photo, truth_vec = photo_vecs.get(row["run_full"]), vecs.get(row.get("truth_picture") or "")
+            if photo is not None and truth_vec is not None:
+                same_game = [v for game, v in gallery if game == row.get("game")]
+                place = ceiling.rank(photo, truth_vec, same_game)
+                nearest = max(gallery, key=lambda gv: float(photo @ gv[1]), default=None)
+                row["signals"].update(P1=place == 1, P5=place <= 5, P20=place <= 20,
+                                      G=nearest is not None and nearest[0] == row.get("game"))
+        ceiling_table = {**ceiling.table(rows), "gallery_pictures": len(gallery),
+                         "gallery_per_game": ceiling.GALLERY_PER_GAME}
+    except Exception as exc:  # noqa: BLE001 - the table never stops the replay
+        failures[f"CEILING_ERROR_{type(exc).__name__}"] += 1
+    for row in rows:
+        for key in ("strip_text", "name_text", "truth_picture", "run_full", "signals"):
+            row.pop(key, None)
     tuning_grid = picture_signal.grid([r for r in rows if not r["held_out"]])
     held_grid = picture_signal.grid([r for r in rows if r["held_out"]])
     chosen = picture_signal.choose(tuning_grid, WRONG_ACCEPT_GATE)
@@ -292,7 +339,7 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                           f"({round(100 * (at_all['right_first_of_all'] or 0))}%), {at_all['wrong']} wrong."
                           if at_all else "Name+picture route: no threshold kept wrong answers under 2%."),
         "tuning": tuning_all, "held_out": held_all}
-    return {"mode": "RECALL_REPLAY", "picture_second_signal": picture, "with_name_route": with_name_route, "ok": True, "seconds": round(time.perf_counter() - started, 1),
+    return {"mode": "RECALL_REPLAY", "ceiling_table": ceiling_table, "picture_second_signal": picture, "with_name_route": with_name_route, "ok": True, "seconds": round(time.perf_counter() - started, 1),
             "reader_rules": fr.SHADOW_VERSION, "photos_with_answer": len(rows), "answers": answer_counts, "failures": dict(failures),
             **summarise(rows), "misses": misses[:MAX_MISSES_SHOWN],
             "limits": "Read-only. Kept photos never leave the job. Answers through the label policy only."}
