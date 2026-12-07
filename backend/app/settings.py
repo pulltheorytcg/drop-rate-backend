@@ -347,6 +347,10 @@ class Settings:
     ocr_free_first_number_name: bool = False
     # 7 Dec 2026 (#1444): on a scan nothing else answered, numbers from any strip variant, picture decides.
     ocr_free_first_variant_picture: bool = False
+    # 7 Dec 2026 (phone test): the picture check on the paid answer (paid_picture_check.py), off by
+    # default. The version margin (art-region lead, basis points) is set from VERSION_ART_REPLAY.
+    paid_picture_check_enabled: bool = False
+    paid_picture_version_margin_bps: int = 300
     # 7 Dec 2026 (phone test): the free-reader watch (free_reader_speed_check.py): reader-error alert and
     # the live-speed check after each API or reader deploy. Off by default.
     free_reader_watch_enabled: bool = False
@@ -718,6 +722,9 @@ class Settings:
             ocr_free_first_number_picture=_boolean("TCG_FREE_FIRST_NUMBER_PICTURE", False),
             ocr_free_first_number_name=_boolean("TCG_FREE_FIRST_NUMBER_NAME", False),
             ocr_free_first_variant_picture=_boolean("TCG_FREE_FIRST_VARIANT_PICTURE", False),
+            paid_picture_check_enabled=_boolean("TCG_PAID_PICTURE_CHECK_ENABLED", False),
+            paid_picture_version_margin_bps=_bounded_int("TCG_PAID_PICTURE_VERSION_MARGIN_BPS", 300,
+                                                         minimum=50, maximum=5000),
             free_reader_watch_enabled=_boolean("TCG_FREE_READER_WATCH_ENABLED", False),
             korean_collection_enabled=_boolean("TCG_KOREAN_COLLECTION_ENABLED", False),
             ocr_picture_margin_bps=_bounded_int("TCG_OCR_PICTURE_MARGIN_BPS", 800, minimum=100, maximum=5000),
