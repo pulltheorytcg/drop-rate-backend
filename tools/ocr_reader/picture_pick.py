@@ -6,12 +6,14 @@ ViT-S/14 (the same pinned ONNX model as the picture benchmark), on the whole car
 region (the part that differs between versions), and returns the similarities. The API decides.
 
 Reference pictures are fetched here: https only, a size cap and a time limit each, at most
-MAX_REFERENCES. Nothing is stored.
+MAX_REFERENCES. With OCR_FEATURE_CACHE on, reference features come from the reader's volume
+(feature_cache.py) and only missing pictures are fetched.
 """
 from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import os
 import time
 import urllib.request
@@ -37,6 +39,7 @@ ORB_FEATURES = 1500
 ORB_LONG_EDGE = 800
 ORB_RATIO = 0.8
 
+log = logging.getLogger("ocr_reader.picture")
 _session: dict[str, Any] = {}
 
 
@@ -129,14 +132,31 @@ def fetch(url: str, opener=urllib.request.urlopen) -> bytes | None:
         return None
 
 
+def reference_features(picture, model=None, embed_fn=embed) -> tuple[np.ndarray, np.ndarray, Any, Any]:
+    """One reference picture's features: whole and art vectors, ORB keypoints and descriptors."""
+    keypoints, descriptors = orb_prepare(picture)
+    return embed_fn(picture, model), embed_fn(art_crop(picture), model), keypoints, descriptors
+
+
 def pick(card, urls: list[str], *, model=None, embed_fn=embed, fetch_fn=fetch,
-         orb_fn=None) -> dict[str, Any]:
-    """Similarities of the photo's card to each reference picture: whole card and art region."""
+         orb_fn=None, cache=None) -> dict[str, Any]:
+    """Similarities of the photo's card to each reference picture: whole card and art region.
+
+    7 Dec 2026 (feature cache): with OCR_FEATURE_CACHE on, a reference whose features are on the volume
+    is not downloaded at all; one that is not is downloaded as before (PICK_CACHE_MISS) and stored."""
     from PIL import Image  # noqa: PLC0415
+    import feature_cache  # noqa: PLC0415 - same folder
     began = time.perf_counter()
     urls = [str(u) for u in urls[:MAX_REFERENCES]]
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        blobs = list(pool.map(fetch_fn, urls))
+    store = cache if cache is not None else feature_cache.store()
+    entries = [store.get(url) if store is not None else None for url in urls]
+    missing = [index for index, entry in enumerate(entries) if entry is None]
+    blobs: dict[int, bytes | None] = {}
+    if missing:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            blobs = dict(zip(missing, pool.map(fetch_fn, [urls[index] for index in missing])))
+    if store is not None and missing:
+        log.warning("PICK_CACHE_MISS references=%s of=%s", len(missing), len(urls))
     fetched_ms = round((time.perf_counter() - began) * 1000, 1)
     # 7 Dec 2026 (Fable): where the picture time goes, for the live-speed check: downloads, the picture
     # model (DINOv2 embeddings) and ORB feature matching, each in ms.
@@ -144,25 +164,81 @@ def pick(card, urls: list[str], *, model=None, embed_fn=embed, fetch_fn=fetch,
     mark = time.perf_counter()
     whole_vec, art_vec = embed_fn(card, model), embed_fn(art_crop(card), model)
     spent["embed"] += time.perf_counter() - mark
-    if orb_fn is None:
-        photo_orb = orb_prepare(card)
-        orb_fn = lambda picture: orb_inliers(orb_prepare(picture), photo_orb)  # noqa: E731
+    photo_orb: list = []
+
+    def photo_features():
+        if not photo_orb:
+            photo_orb.append(orb_prepare(card))
+        return photo_orb[0]
     scores = []
-    for index, (url, blob) in enumerate(zip(urls, blobs)):
+    for index, url in enumerate(urls):
+        entry = entries[index]
+        try:
+            if entry is not None:
+                whole, art = float(entry["whole"] @ whole_vec), float(entry["art"] @ art_vec)
+                mark = time.perf_counter()
+                orb = int(orb_inliers(feature_cache.orb_reference(entry), photo_features()))
+                spent["orb"] += time.perf_counter() - mark
+                scores.append({"index": index, "whole": round(whole, 4), "art": round(art, 4), "orb": orb, "cached": True})
+                continue
+            blob = blobs.get(index)
+            if blob is None:
+                scores.append({"index": index, "error": "NOT_FETCHED"})
+                continue
+            with Image.open(io.BytesIO(blob)) as raw:
+                picture = raw.convert("RGB")
+            mark = time.perf_counter()
+            if store is not None and orb_fn is None:
+                ref_whole, ref_art, keypoints, descriptors = reference_features(picture, model, embed_fn)
+                spent["embed"] += time.perf_counter() - mark
+                mark = time.perf_counter()
+                orb = int(orb_inliers((keypoints, descriptors), photo_features()))
+                spent["orb"] += time.perf_counter() - mark
+                try:
+                    store.put(url, ref_whole, ref_art, keypoints, descriptors)    # the store tops itself up
+                except OSError as exc:
+                    log.warning("PICK_CACHE_NOT_STORED type=%s", type(exc).__name__)
+            else:
+                ref_whole, ref_art = embed_fn(picture, model), embed_fn(art_crop(picture), model)
+                spent["embed"] += time.perf_counter() - mark
+                mark = time.perf_counter()
+                orb = int(orb_fn(picture)) if orb_fn is not None else int(orb_inliers(orb_prepare(picture), photo_features()))
+                spent["orb"] += time.perf_counter() - mark
+            scores.append({"index": index, "whole": round(float(ref_whole @ whole_vec), 4),
+                           "art": round(float(ref_art @ art_vec), 4), "orb": orb})
+        except Exception:  # noqa: BLE001
+            scores.append({"index": index, "error": "BAD_PICTURE"})
+    return {"scores": scores, "ms_fetch": fetched_ms, "ms_embed": round(spent["embed"] * 1000, 1),
+            "ms_orb": round(spent["orb"] * 1000, 1), "ms": round((time.perf_counter() - began) * 1000, 1),
+            "cache_hits": len(urls) - len(missing) if store is not None else None,
+            "cache_misses": len(missing) if store is not None else None}
+
+
+def build_features(urls: list[str], *, model=None, embed_fn=embed, fetch_fn=fetch, cache=None,
+                   busy=lambda: False, pause_s: float = 0.5) -> dict[str, int]:
+    """Fill the store for these pictures, one at a time, skipping those already stored; waits while
+    ``busy()`` (a scan read is in flight), so building never slows a seller's scan."""
+    from PIL import Image  # noqa: PLC0415
+    import feature_cache  # noqa: PLC0415
+    store = cache if cache is not None else feature_cache.store()
+    out = {"stored": 0, "already": 0, "not_fetched": 0, "bad": 0}
+    if store is None:
+        return {**out, "off": 1}
+    for url in urls:
+        while busy():
+            time.sleep(pause_s)
+        if store.has(url):
+            out["already"] += 1
+            continue
+        blob = fetch_fn(url)
         if blob is None:
-            scores.append({"index": index, "error": "NOT_FETCHED"})
+            out["not_fetched"] += 1
             continue
         try:
             with Image.open(io.BytesIO(blob)) as raw:
                 picture = raw.convert("RGB")
-            mark = time.perf_counter()
-            whole, art = float(embed_fn(picture, model) @ whole_vec), float(embed_fn(art_crop(picture), model) @ art_vec)
-            spent["embed"] += time.perf_counter() - mark
-            mark = time.perf_counter()
-            orb = int(orb_fn(picture))
-            spent["orb"] += time.perf_counter() - mark
-            scores.append({"index": index, "whole": round(whole, 4), "art": round(art, 4), "orb": orb})
+            store.put(url, *reference_features(picture, model, embed_fn))
+            out["stored"] += 1
         except Exception:  # noqa: BLE001
-            scores.append({"index": index, "error": "BAD_PICTURE"})
-    return {"scores": scores, "ms_fetch": fetched_ms, "ms_embed": round(spent["embed"] * 1000, 1),
-            "ms_orb": round(spent["orb"] * 1000, 1), "ms": round((time.perf_counter() - began) * 1000, 1)}
+            out["bad"] += 1
+    return out
