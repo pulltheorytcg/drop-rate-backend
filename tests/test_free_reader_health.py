@@ -61,3 +61,53 @@ def test_founders_page_loads_the_card():
     html = (ROOT / "backend/app/static/owner.html").read_text(encoding="utf-8")
     assert '<script src="/assets/founder-free-reader.js?v=' in html
     assert "founder-free-reader.cjs" in (ROOT / "tests/ui/package.json").read_text(encoding="utf-8")
+
+
+
+MIGRATION = (ROOT / "database/migrations/20261207150000_free_reader_health_counts.sql").read_text(encoding="utf-8")
+
+
+def test_the_card_counts_every_account_through_the_platform_admin_function():
+    """7 Dec 2026: read as the founder, row-level security showed only the founder's own accounts, so the
+    card said "Today: 0 scans" after 33 scans on the test seller account."""
+    assert frh.COUNTS_SQL == "select * from tcg.free_reader_health_counts($1, $2)"
+    sql = MIGRATION.lower()
+    assert "security definer" in sql and "if not tcg.is_platform_admin() then" in sql and "stable" in sql
+    assert "interval '31 days'" in sql and "grant execute on function tcg.free_reader_health_counts" in sql
+    body = sql[sql.index("return query"):]
+    for word in ("insert", "update", "delete", "merge", "truncate"):
+        assert not re.search(rf"{word}", body), word
+    for column in (*frh.COUNTS, "reader_errors", "live_answered", "silence_causes", "last_scan_at"):
+        assert column in sql, column
+    assert MIGRATION.count("(") == MIGRATION.count(")")
+
+
+def test_until_the_migration_is_applied_the_card_falls_back_and_says_so():
+    import asyncio
+    import asyncpg
+
+    class Connection:
+        def transaction(self):
+            class Savepoint:
+                async def __aenter__(self_inner):
+                    return self_inner
+
+                async def __aexit__(self_inner, *exc):
+                    return False
+            return Savepoint()
+
+        async def fetchrow(self, sql, *args):
+            raise asyncpg.UndefinedFunctionError("function tcg.free_reader_health_counts does not exist")
+    assert asyncio.run(frh.counts(Connection(), datetime(2026, 12, 7, tzinfo=timezone.utc),
+                                  datetime(2026, 12, 8, tzinfo=timezone.utc))) is None
+    source = (ROOT / "backend/app/free_reader_health.py").read_text(encoding="utf-8")
+    assert 'scope = "FOUNDER_ACCOUNTS_ONLY"' in source and '"scope": scope' in source
+    row = {key: 1 for key in frh.COUNTS} | {"silence_causes": {}, "live_answered": 3}
+
+    class Row(dict):
+        def keys(self):
+            return super().keys()
+    out = frh.summary(Row(row), datetime(2026, 12, 7, tzinfo=timezone.utc), datetime(2026, 12, 8, tzinfo=timezone.utc))
+    assert out["live_answered"] == 3
+    speed = (ROOT / "backend/app/free_reader_speed_check.py").read_text(encoding="utf-8")
+    assert "every = await counts(connection, now_utc - timedelta(seconds=ALERT_WINDOW_S), now_utc)" in speed
