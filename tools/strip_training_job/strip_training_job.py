@@ -66,6 +66,11 @@ MIN_FREE_FOR_TRAINING = 1024 ** 3    # 1 GB: two checkpoints, the export and the
 # (with each shard's or training's latest log line and the disk free), a failed step prints its log's
 # tail, and the library read has a time limit.
 HEARTBEAT_S = 60
+# 7 Dec 2026: the pilot's training died at 29 s with no Python error (8 GB service; batch 96 with
+# multi-scale up to 320x64 and 4 loader workers). Smaller batches and fewer workers.
+TRAIN_BATCH = 32
+TRAIN_WORKERS = 2
+LAST_EXIT: dict[str, Any] = {"code": None}
 MANIFEST_TIMEOUT_S = 300
 LOG_TAIL_LINES = 40
 # 6 Dec 2026: the Railway volume is 5 GB. Full pictures (about 0.3-0.6 MB each, 15,000 of them) would
@@ -289,6 +294,27 @@ def merge_labels(data: Path, shards: Sequence[Path]) -> dict[str, int]:
 
 
 # ------------------------------------------------------------------ training
+def validate_labels(data: Path) -> dict[str, int]:
+    """Keep only well-formed label lines: "<image path>\t<label>", a non-empty label, an image that exists.
+    7 Dec 2026: PaddleOCR stopped with "list index out of range" right after reading rec_gt_train.txt,
+    which is what a line without its tab does."""
+    dropped = {}
+    for split in ("train", "val"):
+        path = data / f"rec_gt_{split}.txt"
+        if not path.exists():
+            continue
+        kept, bad = [], 0
+        for line in path.read_text(encoding="utf-8").splitlines():
+            parts = line.split("\t")
+            if len(parts) == 2 and parts[0].strip() and parts[1].strip() and (data / parts[0]).exists():
+                kept.append(line)
+            else:
+                bad += 1
+        path.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+        dropped[split] = bad
+    return dropped
+
+
 def training_overrides(data: Path, run_dir: Path, epochs: int, steps_per_epoch: int) -> list[str]:
     """PaddleOCR -o overrides on configs/rec/PP-OCRv4/en_PP-OCRv4_rec.yml for a CPU fine-tune."""
     return [
@@ -300,7 +326,9 @@ def training_overrides(data: Path, run_dir: Path, epochs: int, steps_per_epoch: 
         "Optimizer.lr.learning_rate=0.0002", "Optimizer.lr.warmup_epoch=0",
         f"Train.dataset.data_dir={data}", f"Train.dataset.label_file_list=['{data / 'rec_gt_train.txt'}']",
         # Shared memory off: Paddle's loader workers hang silently on a container's small /dev/shm.
-        "Train.loader.num_workers=4", "Train.loader.use_shared_memory=False", "Train.sampler.first_bs=64",
+        f"Train.loader.num_workers={TRAIN_WORKERS}", "Train.loader.use_shared_memory=False",
+        f"Train.loader.batch_size_per_card={TRAIN_BATCH}", f"Train.sampler.first_bs={TRAIN_BATCH}",
+        "Eval.loader.batch_size_per_card=64",
         f"Eval.dataset.data_dir={data}", f"Eval.dataset.label_file_list=['{data / 'rec_gt_val.txt'}']",
         "Eval.loader.num_workers=2", "Eval.loader.use_shared_memory=False",
     ]
@@ -313,8 +341,12 @@ def run_limited(command: Sequence[str], seconds: float, log_file: Path, cwd: Pat
                                    start_new_session=True, env={**os.environ, "OMP_NUM_THREADS": "1"}
                                    if "build_strip_set" in " ".join(command) else None)
         try:
-            return "DONE" if process.wait(timeout=max(1.0, seconds)) == 0 else "FAILED"
+            # The exit code is kept for the STEP_END line: a negative code is the signal (-9: killed,
+            # usually out of memory), which leaves no Python error in the log.
+            LAST_EXIT["code"] = process.wait(timeout=max(1.0, seconds))
+            return "DONE" if LAST_EXIT["code"] == 0 else "FAILED"
         except subprocess.TimeoutExpired:
+            LAST_EXIT["code"] = "timeout"
             os.killpg(process.pid, signal.SIGTERM)
             try:
                 process.wait(timeout=60)
@@ -396,8 +428,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             process.kill()
             codes.append("TIMED_OUT")
     labels = merge_labels(data, shards)
+    dropped = validate_labels(data)
+    labels = {split: max(0, labels.get(split, 0) - dropped.get(split, 0)) for split in labels}
     report["build"] = {"seconds": round(time.monotonic() - step_mark), "shard_exit_codes": codes, **labels,
-                       "disk": disk_report(data)}
+                       "dropped_label_lines": dropped, "disk": disk_report(data)}
     failed_shard = next((build_logs[k] for k, code in enumerate(codes) if code != 0), None)
     step_end("build", step_mark, f"codes={codes} train={labels.get('train')} val={labels.get('val')}", failed_shard)
     if 3 in codes:
@@ -415,15 +449,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # Fine-tune, stopped at the training limit (and always leaving time to export and upload).
     run_dir = data / "runs" / mode
-    batch = 64
-    steps = max(1, labels["train"] // batch)
+    steps = max(1, labels["train"] // TRAIN_BATCH)
     train_budget = min(plan["train_s"], left() - FINISH_RESERVE_S)
     step_mark = begin_step("train", [logs / f"train-{mode}.log"])
     status = run_limited([TRAIN_PYTHON, "tools/train.py", "-c", "configs/rec/PP-OCRv4/en_PP-OCRv4_rec.yml", "-o",
                           *training_overrides(data, run_dir, plan["epochs"], steps)],
                          train_budget, logs / f"train-{mode}.log", cwd=PADDLEOCR)
     train_seconds = time.monotonic() - step_mark
-    step_end("train", step_mark, status, None if status == "DONE" else logs / f"train-{mode}.log")
+    step_end("train", step_mark, f"{status} exit={LAST_EXIT['code']}", None if status == "DONE" else logs / f"train-{mode}.log")
     train_log = (logs / f"train-{mode}.log").read_text(encoding="utf-8", errors="replace")
     report["train"] = {"status": status, "seconds": round(train_seconds), "epochs": plan["epochs"],
                        "train_images": labels["train"], "best_val_accuracy": best_accuracy(train_log),

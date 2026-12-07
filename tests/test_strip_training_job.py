@@ -160,3 +160,21 @@ def test_only_a_finished_run_is_marked_done():
     """7 Dec 2026: an INCOMPLETE pilot wrote done-pilot.json and the next start refused to run."""
     tail = SOURCE.split("upload(model, report, mode)")[-1]
     assert 'if report["status"] == "DONE":' in tail and tail.index('if report["status"] == "DONE":') < tail.index("marker.write_text")
+
+
+def test_bad_label_lines_are_dropped_before_training(tmp_path):
+    """7 Dec 2026: training stopped with "list index out of range" right after reading the label file."""
+    (tmp_path / "shards/0/crops").mkdir(parents=True)
+    (tmp_path / "shards/0/crops/a.png").write_bytes(b"png")
+    (tmp_path / "rec_gt_train.txt").write_text(
+        "shards/0/crops/a.png\tOP01-001\nshards/0/crops/a.png OP01-001\nshards/0/crops/missing.png\tOP01-002\n"
+        "shards/0/crops/a.png\t\n", encoding="utf-8")
+    assert job.validate_labels(tmp_path) == {"train": 3}
+    assert (tmp_path / "rec_gt_train.txt").read_text(encoding="utf-8") == "shards/0/crops/a.png\tOP01-001\n"
+
+
+def test_training_uses_small_batches_and_reports_the_exit_code():
+    overrides = job.training_overrides(Path("/data"), Path("/data/runs/pilot"), 1, 100)
+    assert "Train.loader.batch_size_per_card=32" in overrides and "Train.loader.num_workers=2" in overrides
+    assert "Train.sampler.first_bs=32" in overrides
+    assert "exit={LAST_EXIT['code']}" in SOURCE and 'LAST_EXIT["code"] = process.wait(' in SOURCE
