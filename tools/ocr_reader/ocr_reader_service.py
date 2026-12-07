@@ -69,6 +69,18 @@ STRIP_UPSCALE = 2.5
 # Recall step 3 (6 Dec 2026): the lower part of the card, wider than the strip, for numbers the fixed
 # strip misses (DBS Masters bottom left, cards framed a little high or low). Enlarged like the strip.
 LOWER_BAND = (0.60, 1.04)
+# 7 Dec 2026 (LOWER_CUT_SIZES on 123 kept scans): the lower cut at 1.5x kept the numbers (main 45 right /
+# 2 wrong against 46 / 3 at 2.5x; phone test 17 / 0 both) and halved its time (p50 1.66 -> 0.75 s).
+# OCR_LOWER_UPSCALE sets it; 2.5 (as before) until the recall replay gate and a live-speed check pass.
+def _lower_upscale() -> float:
+    try:
+        value = float(os.environ.get("OCR_LOWER_UPSCALE", "") or 2.5)
+    except ValueError:
+        return 2.5
+    return value if 1.0 <= value <= 4.0 else 2.5
+
+
+LOWER_UPSCALE = _lower_upscale()
 # Overnight part 2, section D (7 Dec 2026): the number strip read three ways and at two sizes, so a read
 # can be accepted when two variants agree: as is, contrast-equalised, glare-reduced, and larger.
 STRIP_VARIANTS = ("strip_eq", "strip_deglare", "strip_big")
@@ -189,7 +201,9 @@ def cut(image, name: str, fill: float):
     low, high = {"strip": STRIP, "lower": LOWER_BAND}.get(name, STRIP if name in STRIP_VARIANTS else NAME_BAND)
     band = image.crop((round(left), round(top + card_h * low), round(left + card_w),
                        round(min(image.size[1], top + card_h * high))))
-    if name in ("strip", "lower", "strip_eq", "strip_deglare"):
+    if name == "lower":
+        band = band.resize((round(band.width * LOWER_UPSCALE), round(band.height * LOWER_UPSCALE)), Image.LANCZOS)
+    elif name in ("strip", "strip_eq", "strip_deglare"):
         band = band.resize((round(band.width * STRIP_UPSCALE), round(band.height * STRIP_UPSCALE)), Image.LANCZOS)
     elif name == "strip_big":
         band = band.resize((round(band.width * STRIP_BIG_UPSCALE), round(band.height * STRIP_BIG_UPSCALE)), Image.LANCZOS)
@@ -367,8 +381,8 @@ def handle_read(body: dict, given_key: str | None, expected_key: str | None) -> 
             lines, scores, ms = read_image_scored(band)
             # 6 Dec 2026: "scores" is added beside "lines" (same order); older callers ignore it.
             # "px": the band's size in the photo before enlarging (recall step 3: strip height per scan).
-            scale = (STRIP_BIG_UPSCALE if name == "strip_big"
-                     else STRIP_UPSCALE if name in ("strip", "lower", "strip_eq", "strip_deglare") else 1.0)
+            scale = (STRIP_BIG_UPSCALE if name == "strip_big" else LOWER_UPSCALE if name == "lower"
+                     else STRIP_UPSCALE if name in ("strip", "strip_eq", "strip_deglare") else 1.0)
             reads[f"{name}@{fill}" if name != "photo" else name] = {
                 "lines": lines, "scores": scores, "ms": ms,
                 "px": [round(band.width / scale), round(band.height / scale)]}
@@ -467,7 +481,7 @@ def stats() -> dict[str, Any]:
             "lanes": {name: list(value) for name, value in LANES.items()},
             "deployment": os.environ.get("RAILWAY_DEPLOYMENT_ID"),
             "cpu_stat": cpu_facts().get("cpu_stat"),                     # cgroup throttling (nr_throttled...)
-            "thread_settings": thread_settings()}
+            "thread_settings": thread_settings(), "lower_upscale": LOWER_UPSCALE}
 
 
 def build_app():
