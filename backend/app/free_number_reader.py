@@ -337,7 +337,7 @@ PICTURE_RULE = "distinct_orb"
 
 
 def picture_verdict(reply: Mapping[str, Any], refs: Sequence[Mapping[str, Any]], *, margin: float,
-                    floor: float) -> dict[str, Any]:
+                    floor: float, one_card_versions: bool = False) -> dict[str, Any]:
     """The picture's answer among the same-number cards (recall step 2, rule "distinct + ORB").
 
     One card with that number: accepted when the whole-card similarity clears ``floor``.
@@ -351,8 +351,19 @@ def picture_verdict(reply: Mapping[str, Any], refs: Sequence[Mapping[str, Any]],
     art = sorted(scores, key=lambda s: (-float(s["art"]), int(s["index"])))
     whole = sorted(scores, key=lambda s: (-float(s["whole"]), int(s["index"])))
     same_card = orb_agrees = None
+    one_card = len(scores) > 1 and len({name_key(refs[int(s["index"])].get("name")) for s in scores}) == 1
     if len(scores) == 1:
         top, lead, accepts = whole[0], None, float(whole[0]["whole"]) >= floor
+    elif one_card and one_card_versions:
+        # Speed check 7 Dec 2026 (behind TCG_OCR_PICTURE_ONE_CARD_VERSIONS): every reference is one card's
+        # printings. The card is accepted on the one-card floor; no version is chosen here.
+        top, lead, accepts = whole[0], None, float(whole[0]["whole"]) >= floor
+        ref = refs[int(top["index"])]
+        return {"picture_references": len(scores), "picture_accepts": bool(accepts), "picture_rule": "one_card_versions",
+                "picture_top2_same_card": True, "picture_orb_agrees": None, "picture_margin": None,
+                "picture_whole_top": round(float(top["whole"]), 4), "picture_versions": len(scores),
+                "picture_pick": {"provider_id": None, "name": ref.get("name"),
+                                 "card_number": ref.get("card_number"), "language": ref.get("language")}}
     else:
         top, lead = art[0], float(art[0]["art"]) - float(art[1]["art"])
         same_card = name_key(refs[int(art[0]["index"])].get("name")) == name_key(refs[int(art[1]["index"])].get("name"))
@@ -527,7 +538,8 @@ async def add_picture_signal(record: dict[str, Any], data: bytes, connection_fac
             return {**record, "picture_references": 0, "picture_accepts": False}
         reply = await _pick(data, [r["image_url"] for r in refs], settings)
         verdict = picture_verdict(reply, refs, margin=settings.ocr_picture_margin_bps / 10000,
-                                  floor=settings.ocr_picture_floor_bps / 10000)
+                                  floor=settings.ocr_picture_floor_bps / 10000,
+                                  one_card_versions=getattr(settings, "ocr_picture_one_card_versions", False))
     except Exception as exc:  # noqa: BLE001 - shadow only
         return {**record, "picture_error": type(exc).__name__ if not isinstance(exc, RuntimeError) else str(exc)[:40]}
     out = {**record, **verdict, "ms_picture": round((time.perf_counter() - began) * 1000, 1),

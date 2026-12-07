@@ -87,13 +87,18 @@ def best(scores: Mapping[int, float]) -> tuple[int | None, float | None, float |
 #   unique         only a number with exactly one printing in our data (one picture: the floor)
 #   distinct       as "any", but never between versions of one card (top two share a name: abstain)
 #   distinct_orb   "distinct", and ORB feature matching must pick the same picture
-RULES = ("any", "unique", "distinct", "distinct_orb")
+#   one_card_versions  "distinct_orb", but when every reference is one card (its printings only), the
+#                  card is accepted on the one-card floor (best whole similarity) and no version is
+#                  chosen (speed check 7 Dec 2026: four locked numbers held back this way)
+RULES = ("any", "unique", "distinct", "distinct_orb", "one_card_versions")
 
 
 def picture_accepts(row: Mapping[str, Any], margin: float, floor: float, rule: str = "any") -> bool:
     if not row.get("references"):
         return False
     if row["references"] == 1:
+        return (row.get("whole_top") or 0) >= floor
+    if rule == "one_card_versions" and row.get("all_same_name"):
         return (row.get("whole_top") or 0) >= floor
     if rule == "unique":
         return False
@@ -104,8 +109,12 @@ def picture_accepts(row: Mapping[str, Any], margin: float, floor: float, rule: s
     return (row.get("art_margin") or 0) >= margin
 
 
-def picture_right(row: Mapping[str, Any]) -> bool:
-    """The picture's pick is the seller's card (for one reference: that reference)."""
+def picture_right(row: Mapping[str, Any], rule: str = "any") -> bool:
+    """The picture's pick is the seller's card (for one reference: that reference). Under
+    "one_card_versions" on one card's printings, no version is chosen: the card is right when its
+    number is."""
+    if rule == "one_card_versions" and row.get("all_same_name") and (row.get("references") or 0) > 1:
+        return True
     return bool(row.get("art_pick_truth") if (row.get("references") or 0) > 1 else row.get("whole_pick_truth"))
 
 
@@ -126,7 +135,7 @@ def grid(rows: Sequence[Mapping[str, Any]], rule: str = "any") -> dict[str, Any]
                     right += bool(r.get("number_right"))
                 elif picture_accepts(r, margin, floor, rule):
                     accepted += 1
-                    right += bool(r.get("number_right")) and picture_right(r)
+                    right += bool(r.get("number_right")) and picture_right(r, rule)
             out[f"margin_{margin}_floor_{floor}"] = {
                 "accepted": accepted, "right": right, "wrong": accepted - right,
                 "wrong_rate": round((accepted - right) / accepted, 3) if accepted else None}
@@ -184,7 +193,7 @@ def wrong_picks(rows: Sequence[Mapping[str, Any]], key: str | None, rule: str) -
     for r in rows:
         if r.get("name_ok") or not picture_accepts(r, margin, floor, rule):
             continue
-        if r.get("number_right") and picture_right(r):
+        if r.get("number_right") and picture_right(r, rule):
             continue
         picked = name_key(r.get("pick_name"))
         truth_key = name_key(r.get("truth_name"))
@@ -234,6 +243,7 @@ def measure(card, refs: Sequence[Mapping[str, Any]], pictures: Mapping[str, byte
     art_pick, art_top, art_margin = best(art)
     order = sorted(art, key=lambda i: (-art[i], i))
     top2_same = len(order) > 1 and name_key(refs[order[0]].get("name")) == name_key(refs[order[1]].get("name"))
+    all_same = len(whole) > 1 and len({name_key(refs[i].get("name")) for i in whole}) == 1
     orb_pick = best(inliers)[0] if inliers else None
     picked_at = art_pick if len(whole) > 1 else whole_pick
     pick = refs[picked_at] if picked_at is not None else {}
@@ -241,6 +251,6 @@ def measure(card, refs: Sequence[Mapping[str, Any]], pictures: Mapping[str, byte
             "truth_by_name": not (truth.get("truth_provider_ids") or truth.get("truth_image_urls")),
             "whole_top": whole_top, "whole_margin": whole_margin, "art_margin": art_margin,
             "whole_pick_truth": truth_at.get(whole_pick), "art_pick_truth": truth_at.get(art_pick),
-            "top2_same_name": top2_same, "orb_agrees": orb_pick is not None and orb_pick == art_pick,
+            "top2_same_name": top2_same, "all_same_name": all_same, "orb_agrees": orb_pick is not None and orb_pick == art_pick,
             "pick_name": pick.get("name"), "pick_number": pick.get("card_number"),
             "truth_name": truth.get("truth_name")}
