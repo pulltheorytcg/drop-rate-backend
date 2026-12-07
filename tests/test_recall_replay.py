@@ -79,7 +79,9 @@ def test_summarise_splits_games_causes_and_the_gate():
     assert out["tuning"]["wrong_accept_rate"] == 1.0          # the tuning set is never the quoted result
     assert out["gate_ok"] is True
     assert out["headline"] == {"right_first_of_all_held_out": 0.333, "right": 1, "of": 3, "wrong": 0,
-                               "target_ladder": (0.90, 0.95, 0.967)}
+                               "target_ladder": (0.90, 0.95, 0.967),
+                               "current_photos_held_out": {"right": 0, "of": 0, "wrong": 0},
+                               "old_photos_held_out": {"right": 0, "of": 0, "wrong": 0}}
     assert out["coverage_line"].startswith("Free reader right first on 1 of 3 held-out scans (33%; target 90%), 0 wrong")
     bad = replay.summarise(rows + [_row(True, "POKEMON", True, False)])
     assert bad["held_out"]["wrong_accept_rate"] == 0.5 and bad["gate_ok"] is False
@@ -149,3 +151,22 @@ def test_a_catalogue_number_without_the_set_size_is_the_same_number():
     verdict = replay.judge({"would_accept": True, "snapped_number": "58/102", "reads": ["58/102"]}, {"truth_number": "58"})
     assert verdict["right"] and not verdict["wrong_accept"]
 
+
+
+def test_every_headline_is_split_by_photo_size():
+    """7 Dec 2026: uploads were ~1,000 px on 2-3 Dec and 2,356 px from 5 Dec; the headline says both."""
+    import io
+    from PIL import Image
+    def photo(w, h):
+        buffer = io.BytesIO(); Image.new("RGB", (w, h)).save(buffer, "JPEG"); return buffer.getvalue()
+    assert replay.photo_era(photo(1683, 2356)) == "current" and replay.photo_era(photo(721, 1009)) == "old"
+    assert replay.photo_era(b"not a picture") is None
+    rows = [{**_row(True, "ONE_PIECE_CARD_GAME", True, True), "photo_era": "current"},
+            {**_row(True, "ONE_PIECE_CARD_GAME", False, False, "UNREADABLE"), "photo_era": "old"},
+            {**_row(False, "POKEMON", True, True), "photo_era": "old"}]
+    out = replay.summarise(rows)
+    assert out["headline"]["current_photos_held_out"] == {"right": 1, "of": 1, "wrong": 0}
+    assert out["headline"]["old_photos_held_out"] == {"right": 0, "of": 1, "wrong": 0}
+    assert out["by_photo_size"]["old"]["all"]["by_game"]["POKEMON"]["accepted_right"] == 1
+    source = (ROOT / "tools/picture_benchmark_readonly/recall_replay.py").read_text(encoding="utf-8")
+    assert '"photo_era": photo_era(data)' in source
