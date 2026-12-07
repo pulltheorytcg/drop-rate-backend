@@ -24,7 +24,6 @@ from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .inventory_intake import (
     create_inventory_intake, _create_inventory_intake,
-    _find_exact_catalogue, _manual_identity_key,
 )
 from .physical_state import CARD_CONDITIONS
 from .slab_evidence import slab_candidate_rank, slab_candidate_supported
@@ -1380,6 +1379,34 @@ def reference_product(item: dict) -> ManualCatalogueCreate:
         raise HTTPException(422, "This reference printing needs catalogue review before it can be added") from exc
 
 
+# 7 Dec 2026: a library printing becomes its catalogue card in the database, with the finish in
+# "variant" (or "Unknown") and the printing id in identity_key, the profile and a VERIFIED mapping
+# (migration 20261207080000). reference_product() put the provider id in variant, which no price job
+# can read; it remains only for the R2 partitions, whose identity key is the R2 reference key.
+MATERIALIZE_PRINTING_SQL = "select tcg.materialize_reference_printing($1,$2,$3,$4,$5::jsonb)"
+
+
+def is_library_printing(item: dict) -> bool:
+    return (item.get("source_kind") == "REFERENCE" and item.get("product_type") == "CARD"
+            and not item.get("catalogue_id") and bool(item.get("provider")) and bool(item.get("provider_id")))
+
+
+async def materialize_library_printing(connection, item: dict, source: str) -> str:
+    try:
+        catalogue_id = await connection.fetchval(
+            MATERIALIZE_PRINTING_SQL, item["provider"], item["system_code"], item["language"],
+            item["provider_id"], json.dumps({"source": source}))
+    except asyncpg.InsufficientPrivilegeError as exc:
+        raise HTTPException(403, "Owner access is required to add this card") from exc
+    except asyncpg.NoDataFoundError as exc:
+        raise HTTPException(404, "Product is not available in the released catalogue") from exc
+    except (asyncpg.CheckViolationError, asyncpg.RaiseError) as exc:
+        raise HTTPException(409, "This printing was changed concurrently. Search again.") from exc
+    if catalogue_id is None:
+        raise HTTPException(409, "This printing was changed concurrently. Search again.")
+    return str(catalogue_id)
+
+
 class CatalogueSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     key: str = Field(min_length=3, max_length=80)
@@ -1413,21 +1440,10 @@ async def select_product(payload: CatalogueSelection, request: Request,
             return {"catalogue_id": str(item["catalogue_id"])}
         if item["system_code"] not in GAME_BY_SYSTEM:
             raise HTTPException(422, "This card system needs catalogue review")
-        product = reference_product(item)
-        catalogue = await _find_exact_catalogue(connection, product)
-        if catalogue is None:
-            catalogue = await connection.fetchrow("""
-                insert into tcg.catalogue_products(identity_key,product_type,game,name,set_name,card_number,variant,rarity,language)
-                values($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict(identity_key) do nothing returning *
-                """, _manual_identity_key(product), product.product_type, product.game, product.name,
-                product.set_name, product.card_number, product.variant, product.rarity, product.language)
-            if catalogue is None:
-                catalogue = await _find_exact_catalogue(connection, product)
-        if catalogue is None:
-            raise HTTPException(409, "This printing was changed concurrently. Search again.")
-        # Match existing manual browse intake: profile/identity approval remains
-        # founder-only. Do not create or alter a profile through seller access.
-        return {"catalogue_id": str(catalogue["id"])}
+        if not is_library_printing(item):
+            raise HTTPException(422, "This card needs catalogue review")
+        # Profile/identity approval remains founder-only (the profile is NEEDS_REVIEW).
+        return {"catalogue_id": await materialize_library_printing(connection, item, "SLAB_SELECTION")}
 
 
 @router.post("/intake", status_code=201)
@@ -1463,4 +1479,9 @@ async def intake(payload: BrowseIntake, request: Request, user: Annotated[Authen
         row = await connection.fetchrow(SOURCE_CTE + "select * from entries where key=$2", access["owner_id"], payload.key)
         if row is None:
             raise HTTPException(404, "Product is not available in the released catalogue")
-    return await create_inventory_intake(intake_payload(dict(row), payload), request, user, idempotency_key)
+        item = dict(row)
+        if is_library_printing(item):
+            # Validate the physical fields first, then make (or find) the printing's catalogue card.
+            intake_payload(item, payload)
+            item["catalogue_id"] = await materialize_library_printing(connection, item, "CATALOGUE_BROWSE_INTAKE")
+    return await create_inventory_intake(intake_payload(item, payload), request, user, idempotency_key)

@@ -1,0 +1,36 @@
+name: Library variant finish
+on:
+  pull_request:
+    paths:
+      - 'database/migrations/*library_variant_finish*.sql'
+      - 'backend/app/inventory_finish.py'
+      - 'backend/app/catalogue_browser.py'
+      - 'tests/*library_variant_finish*'
+      - '.github/workflows/library-variant-finish.yml'
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: disposable-ci-only
+          POSTGRES_DB: library_variant_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --requirement requirements.txt pytest
+      - run: PYTHONPATH=backend python -m pytest -q tests/test_library_variant_finish.py
+      - run: PYTHONPATH=backend python tests/library_variant_finish_postgres.py
+        env:
+          LIBRARY_VARIANT_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/library_variant_test

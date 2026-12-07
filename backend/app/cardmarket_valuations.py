@@ -55,7 +55,7 @@ BANDAI_REFERENCES_SQL = '''select p.id as catalogue_id,r.provider,r.system_code,
  on p.product_type='CARD'
  and (r.language='English' or (r.language='Japanese' and p.game='One Piece' and r.provider='Punk Records'))
  and ((p.game='One Piece' and r.system_code='ONE_PIECE_CARD_GAME' and r.provider in ('Punk Records','Bandai Official'))
-   or (p.game='Dragon Ball Super' and r.system_code='DRAGON_BALL_SUPER_MASTERS' and r.provider='Bandai Official')
+   or (p.game in ('Dragon Ball Super','Dragon Ball Super Masters') and r.system_code='DRAGON_BALL_SUPER_MASTERS' and r.provider='Bandai Official')
    or (p.game='Dragon Ball Super Fusion World' and r.system_code='DRAGON_BALL_SUPER_FUSION_WORLD' and r.provider='Bandai Official'))
  and upper(replace(p.card_number,' ',''))=r.card_number
  join tcg.reference_sets s on (s.provider,s.system_code,s.language,s.set_id)=
@@ -233,8 +233,9 @@ def _one_piece_base_beside_its_parallels(system,candidates):
 def bandai_guide_values(product,references,*,now):
     from . import dragon_ball_market as db
     from .one_piece_market import SOURCE as BULK_SOURCE,normalized,release_identity
+    # Library-made Masters cards carry the game name 'Dragon Ball Super Masters' (7 Dec 2026).
     systems={'One Piece':'ONE_PIECE_CARD_GAME','Dragon Ball Super':db.MASTERS,
-             'Dragon Ball Super Fusion World':db.FUSION}
+             'Dragon Ball Super Masters':db.MASTERS,'Dragon Ball Super Fusion World':db.FUSION}
     system=systems.get(product.get('game'))
     if not system or _text(product.get('language')) not in {'','unknown','english'}:
         return []
