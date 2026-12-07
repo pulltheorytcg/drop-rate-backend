@@ -1,9 +1,11 @@
 """One card's printings (speed check 7 Dec 2026): four numbers were locked but never accepted.
 
 Rayleigh OP08-118, Nappa FP-046, Pikachu 58/102 and Goku FB07-010: every reference picture was a printing
-of one card, and the picture rule "distinct + ORB" refuses on purpose between versions of one card. Behind
-TCG_OCR_PICTURE_ONE_CARD_VERSIONS (off), such a number is accepted on the one-card floor with no version
-chosen; the replay measures it as rule "one_card_versions" before it is switched on.
+of one card, and the picture rule "distinct + ORB" refuses on purpose between versions of one card.
+Lead's conditions (7 Dec): "right" is the right PRINTING; the number-alone route stays closed. Behind
+TCG_OCR_PICTURE_ONE_CARD_VERSIONS (off), the card is accepted when it clears the one-card floor AND its
+version is decided as today (art margin + ORB). The replay measures it ("one_card_version") and the
+version-left-open alternative ("one_card_open") side by side before anything is switched on.
 """
 from __future__ import annotations
 
@@ -22,47 +24,68 @@ NAPPA = [{"name": "Nappa", "provider_id": "583901:FP-046", "card_number": "FP-04
          {"name": "Nappa", "provider_id": "583901:FP-046_p1", "card_number": "FP-046"}]
 
 
-def reply(*wholes):
-    return {"scores": [{"index": i, "whole": w, "art": w - 0.1, "orb": 5} for i, w in enumerate(wholes)]}
+def reply(*rows):
+    return {"scores": [{"index": i, "whole": w, "art": a, "orb": o} for i, (w, a, o) in enumerate(rows)]}
+
+
+CLEAR = reply((0.81, 0.78, 25), (0.70, 0.60, 3))     # art lead 0.18, ORB picks 0, whole over the floor
+
+
+def verdict(r, refs=NAPPA, on=True):
+    return fr.picture_verdict(r, refs, margin=0.08, floor=0.50, one_card_versions=on)
 
 
 def test_off_the_versions_of_one_card_are_refused_as_before():
-    out = fr.picture_verdict(reply(0.81, 0.79), NAPPA, margin=0.08, floor=0.50)
+    out = verdict(CLEAR, on=False)
     assert out["picture_accepts"] is False and out["picture_top2_same_card"] is True
 
 
-def test_on_one_cards_printings_accept_the_card_on_the_floor_without_a_version():
-    out = fr.picture_verdict(reply(0.81, 0.79), NAPPA, margin=0.08, floor=0.50, one_card_versions=True)
-    assert out["picture_accepts"] is True and out["picture_rule"] == "one_card_versions"
-    assert out["picture_pick"]["provider_id"] is None and out["picture_pick"]["name"] == "Nappa"
-    low = fr.picture_verdict(reply(0.42, 0.40), NAPPA, margin=0.08, floor=0.50, one_card_versions=True)
-    assert low["picture_accepts"] is False                      # a different card's photo stays silent
+def test_on_the_card_and_its_version_are_decided_as_today():
+    out = verdict(CLEAR)
+    assert out["picture_accepts"] is True and out["picture_rule"] == "one_card_version"
+    assert out["picture_pick"]["provider_id"] == "583901:FP-046" and out["picture_margin"] == 0.18
+
+
+def test_on_an_unclear_version_a_disagreeing_orb_or_a_low_picture_stays_silent():
+    assert verdict(reply((0.81, 0.78, 25), (0.80, 0.74, 3)))["picture_accepts"] is False     # lead 0.04
+    assert verdict(reply((0.81, 0.78, 2), (0.70, 0.60, 30)))["picture_accepts"] is False     # ORB picks 1
+    assert verdict(reply((0.45, 0.78, 25), (0.40, 0.60, 3)))["picture_accepts"] is False     # under the floor
 
 
 def test_different_cards_keep_the_production_rule_when_on():
     refs = [NAPPA[0], {"name": "Vegeta", "provider_id": "x", "card_number": "FP-046"}]
-    on = fr.picture_verdict(reply(0.81, 0.79), refs, margin=0.08, floor=0.50, one_card_versions=True)
-    off = fr.picture_verdict(reply(0.81, 0.79), refs, margin=0.08, floor=0.50)
-    assert on == off and on["picture_accepts"] is False
+    r = reply((0.81, 0.78, 25), (0.79, 0.75, 3))
+    assert verdict(r, refs) == verdict(r, refs, on=False)
 
 
-def test_the_paid_order_picks_the_version():
+def test_the_picked_printing_is_shown_first():
     rows = [{"rank": 1, "provider_id": "583901:FP-046_p1", "hard_rejected": False,
              "candidate_snapshot": {"name": "Nappa", "card_number": "FP-046"}},
             {"rank": 2, "provider_id": "583901:FP-046", "hard_rejected": False,
              "candidate_snapshot": {"name": "Nappa", "card_number": "FP-046"}}]
-    record = {"snapped_number": "FP-046", "accepted_by": "PICTURE",
-              "picture_pick": {"provider_id": None, "name": "Nappa", "card_number": "FP-046"}}
-    assert free_first.choose(record, rows) is rows[0]
+    record = {"snapped_number": "FP-046", "accepted_by": "PICTURE", "picture_pick": verdict(CLEAR)["picture_pick"]}
+    assert free_first.choose(record, rows) is rows[1]
 
 
-def test_the_replay_measures_the_rule_and_counts_the_card_right_on_its_number():
-    row = {"references": 2, "whole_top": 0.8, "all_same_name": True, "top2_same_name": True, "art_margin": 0.01,
-           "orb_agrees": False, "art_pick_truth": False, "number_right": True}
-    assert "one_card_versions" in ps.RULES
-    assert ps.picture_accepts(row, 0.08, 0.5, "one_card_versions") and not ps.picture_accepts(row, 0.08, 0.5, "distinct_orb")
-    assert ps.picture_right(row, "one_card_versions") and not ps.picture_right(row)
-    assert not ps.picture_accepts({**row, "whole_top": 0.4}, 0.08, 0.5, "one_card_versions")
+def row(**over):
+    return {"references": 2, "whole_top": 0.8, "all_same_name": True, "top2_same_name": True, "art_margin": 0.2,
+            "orb_agrees": True, "art_pick_truth": True, "truth_by_name": False, "number_right": True, **over}
+
+
+def test_the_replay_scores_the_printing_for_the_version_rule():
+    assert {"one_card_version", "one_card_open"} <= set(ps.RULES)
+    assert ps.picture_accepts(row(), 0.08, 0.5, "one_card_version") and ps.picture_right(row(), "one_card_version")
+    assert not ps.picture_right(row(art_pick_truth=False), "one_card_version")        # wrong version = wrong
+    assert not ps.picture_right(row(truth_by_name=True), "one_card_version")          # printing unknown
+    assert not ps.picture_accepts(row(art_margin=0.02), 0.08, 0.5, "one_card_version")
+    assert not ps.picture_accepts(row(orb_agrees=False), 0.08, 0.5, "one_card_version")
+
+
+def test_the_replay_scores_the_card_for_the_version_left_open():
+    unclear = row(art_margin=0.0, orb_agrees=False, art_pick_truth=False)
+    assert ps.picture_accepts(unclear, 0.08, 0.5, "one_card_open") and ps.picture_right(unclear, "one_card_open")
+    assert not ps.picture_accepts(row(whole_top=0.4), 0.08, 0.5, "one_card_open")
+    assert not ps.picture_accepts(unclear, 0.08, 0.5, "distinct_orb")          # today's rule unchanged
 
 
 def test_the_setting_is_off_by_default():

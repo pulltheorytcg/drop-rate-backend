@@ -340,8 +340,8 @@ class Settings:
     ocr_picture_signal_enabled: bool = False
     ocr_picture_margin_bps: int = 800
     ocr_picture_floor_bps: int = 5000      # replay 7 Dec 2026, rule "distinct + ORB"
-    # Speed check 7 Dec 2026: one card's printings only -> the card on the one-card floor, no version
-    # chosen. Off until RECALL_REPLAY's rule "one_card_versions" passes the gate.
+    # Speed check 7 Dec 2026: one card's printings only -> the card on the one-card floor with its version
+    # decided as today (art margin + ORB). Off until RECALL_REPLAY's "one_card_version" passes the gate.
     ocr_picture_one_card_versions: bool = False
     # Overnight part 2, section C (7 Dec 2026): a free-reader branch that passed the replay gate may
     # show its card first (founder and listed test accounts; free_first.py). One setting per branch,
