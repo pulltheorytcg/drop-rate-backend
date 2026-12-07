@@ -671,6 +671,41 @@ async function matched(scanner, quantity = 1) {
     for (let i = 0; i < 6; i++) s.tick(); assert.equal(captured, 2);
     f.finish(); checks += 1;
   }
+  // Phone test 7 Dec 2026 (Kakuna twice, 2 s apart): the same card back within 4 s is not captured again.
+  {
+    const f = fixture('seller', async()=>({})); const s = f.scanner; s.setMode('RAW');
+    s.stream = {getTracks: () => []}; s.view = 'camera';
+    Object.defineProperty(s.video, 'videoWidth', {value: 1920});
+    let present = false, captured = 0, fill = 100;
+    s.frame = () => ({present, fingerprint: new Uint8Array(560).fill(fill)});
+    s.capture = () => { captured += 1; s.awaitingRemoval = true; s.stableFrames = 0; s.lastCapture = {at: Date.now(), fingerprint: s.previous}; };
+    s.stableFrames = 0; s.presenceFrames = 0; s.absenceFrames = 0;
+    for (let i = 0; i < 4; i++) s.tick();
+    present = true; for (let i = 0; i < 6; i++) s.tick(); assert.equal(captured, 1);
+    const away = () => { present = false; s.tick(); s.tick(); s.tick(); present = true; };
+    away(); for (let i = 0; i < 6; i++) s.tick();
+    assert.equal(captured, 1, 'the same card back within 4 s is the same scan');
+    assert.match(s.find('.dr-scan-status')?.textContent || s.lastStatus || '', /Same card as the last scan/);
+    assert.equal(s.awaitingRemoval, true);
+    fill = 160; away(); for (let i = 0; i < 6; i++) s.tick();
+    assert.equal(captured, 2, 'a different card is captured at once');
+    s.lastCapture.at = Date.now() - 5000; fill = 160; away(); for (let i = 0; i < 6; i++) s.tick();
+    assert.equal(captured, 3, 'after 4 s the same card may be scanned again (a second copy)');
+    f.finish(); checks += 1;
+  }
+  // Phone test 7 Dec 2026: the bar and the end sheet count the same scans, and a removed scan is shown.
+  {
+    const f = fixture('seller', async()=>result()); const s = f.scanner;
+    await matched(s, 1);
+    const ready = s.items[0];
+    s.items.push({id: 'x1', status: 'matched', selected: null, quantity: 1}, {id: 'x2', status: 'added', selected: ready.selected, quantity: 1});
+    const gone = {id: 'x3', status: 'matched', selected: null, quantity: 1}; s.items.push(gone); s.remove(gone);
+    assert.equal(s.items.length, 3);
+    assert.match(s.progress(), /1 to check · 1 ready · 1 added · 1 removed$/);
+    s.showReview();
+    assert.match(s.find('.dr-scan-review-count').textContent, /^2 identified scans · 1 to review · 1 removed/);
+    f.finish(); checks += 1;
+  }
   // Session changes and logout discard pending recognition, release camera and stop further writes.
   {
     const pending = deferred(); const f = fixture('seller', () => pending.promise);
