@@ -144,6 +144,7 @@ from .inventory_finish import router as inventory_finish_router
 from .picture_feature_build import router as picture_feature_build_router
 from .korean_collection import router as korean_scan_rows_router
 from .missing_pictures import router as missing_pictures_router
+from .coverage import router as coverage_router
 from .printing_pick import router as printing_pick_router
 from .free_reader_speed_check import router as free_reader_speed_check_router
 from .whatnot_synced_buy_it_now import router as whatnot_synced_buy_it_now_router
@@ -783,6 +784,7 @@ def create_app() -> FastAPI:
             return _JSONResponse({"detail": KOREAN_KEEP_NOT_SELL}, status_code=409)
         raise exc
     app.include_router(missing_pictures_router)
+    app.include_router(coverage_router)
     app.include_router(printing_pick_router)
     app.include_router(free_reader_speed_check_router)
     app.include_router(whatnot_synced_buy_it_now_router)
