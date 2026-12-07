@@ -24,10 +24,8 @@ job = _load("picture_benchmark_readonly")
 
 def test_queries_only_read():
     from app import free_number_reader as fr
-    from app.recognition_label_policy import training_label_sql
-    truth_sql = replay.TRUTH_SQL.replace("{label_filter}", training_label_sql("a", run_column="a.run_id"))
-    assert "{label_filter}" not in truth_sql
-    assert job.statements_are_reads([truth_sql, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL])
+    assert replay.ANSWERS_SQL == "select * from tcg.benchmark_kept_answers($1::uuid[])"
+    assert job.statements_are_reads([replay.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL])
 
 
 @pytest.mark.parametrize("a,b", [("019/064", "19/64"), ("op05-007", "OP05-7"), ("BT23-048", "bt23 048".replace(" ", "-")),
@@ -116,3 +114,29 @@ def test_mode_and_reader_code_are_in_the_benchmark_image():
     dockerfile = (ROOT / "Dockerfile.picture-benchmark").read_text(encoding="utf-8")
     assert "COPY tools/ocr_reader /app/tools/ocr_reader" in dockerfile
     assert (ROOT / "tools/ocr_reader/ocr_reader_service.py").exists()
+
+
+def test_answers_come_through_the_audited_function_and_the_label_policy():
+    """7 Dec 2026: read as the founder, row-level security showed 4 of 106 answers."""
+    base = {"run_id": "11111111-1111-1111-1111-111111111111", "truth_number": "OP08-118", "truth_language": "English",
+            "read_language": "English", "outcome": "CONFIRMED_TOP", "label_provenance": "OUR_MODEL_SUGGESTION"}
+    assert replay.answer_allowed(base)
+    assert replay.answer_allowed({**base, "outcome": "CORRECTED_BY_SEARCH", "label_provenance": "OUR_SEARCH"})
+    assert replay.answer_allowed({**base, "outcome": "CORRECTED_TO_CANDIDATE"})
+    assert not replay.answer_allowed({**base, "label_provenance": "CARDSIGHT_ACCEPTED"})          # never CardSight's
+    assert not replay.answer_allowed({**base, "label_provenance": "OUR_AUTO_ACCEPT"})             # never our own answer
+    assert not replay.answer_allowed({**base, "run_id": "56875b17-1878-44ca-999f-1856b2809202"})   # known wrong
+    assert not replay.answer_allowed({**base, "outcome": "CORRECTED_BY_SEARCH", "label_provenance": "OUR_SEARCH",
+                                      "read_language": "Japanese"})                                # wrong-language search
+    assert replay.answer_allowed({**base, "outcome": "CORRECTED_BY_SEARCH", "label_provenance": "OUR_SEARCH",
+                                  "read_language": "unknown"})
+    assert not replay.answer_allowed({**base, "truth_number": None})
+
+
+def test_the_answers_function_is_narrow_and_audited():
+    sql = (ROOT / "database/migrations/20261207030000_benchmark_kept_answers.sql").read_text(encoding="utf-8").lower()
+    assert "security definer" in sql and "set search_path to 'pg_catalog'" in sql and "tcg.is_platform_admin()" in sql
+    assert "r.owner_id = any(p_owner_ids)" in sql and "cardinality(p_owner_ids) > 10" in sql and "k.deleted_at is null" in sql
+    assert "benchmark_kept_answers_read" in sql and sql.count("insert into") == 1
+    assert "update " not in sql and "delete from" not in sql
+    assert "revoke all on function tcg.benchmark_kept_answers(uuid[]) from public" in sql
