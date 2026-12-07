@@ -94,6 +94,12 @@ update tcg.recognition_runs
 set provider_evidence=coalesce(provider_evidence,'{}'::jsonb) || jsonb_build_object('free_reader_shadow',$1::jsonb)
 where id=$2 and owner_id=$3
 """
+# 7 Dec 2026: when the free answer was shown first, the row says so (founders' health card).
+LIVE_SQL = """
+update tcg.recognition_runs
+set provider_evidence=coalesce(provider_evidence,'{}'::jsonb) || jsonb_build_object('free_reader_live',$1::jsonb)
+where id=$2 and owner_id=$3
+"""
 
 _prefix_cache: dict[str, Any] = {"at": 0.0, "shapes": None}
 
@@ -539,7 +545,10 @@ async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any,
         log.warning("FREE_READER_SHADOW_FAILED run_id=%s code=%s", run_id, record["error"])
     try:
         async with user_connection(pool, user_id, request_id) as connection:
+            live = record.pop("live", None) if isinstance(record, dict) else None
             await connection.execute(RECORD_SQL, json.dumps(record), run_id, owner_id)
+            if live:
+                await connection.execute(LIVE_SQL, json.dumps(live), run_id, owner_id)
     except Exception as exc:  # noqa: BLE001
         log.warning("FREE_READER_SHADOW_NOT_RECORDED run_id=%s code=%s", run_id, type(exc).__name__)
 

@@ -31,6 +31,16 @@ log = logging.getLogger(__name__)
 
 FREE_FIRST_EXTRA_WAIT_S = 2.0
 BRANCH_SETTING = {"PICTURE": "ocr_free_first_number_picture", "NAME": "ocr_free_first_number_name"}
+BRANCH_NAME = {"PICTURE": "number_picture", "NAME": "number_name"}
+
+
+def live_marker(note: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What the scan row keeps when the free answer was shown first (provider_evidence.free_reader_live),
+    so the founders' health card counts live answers; None when nothing was shown first."""
+    if not note or not note.get("shown_first"):
+        return None
+    return {"used": True, "branch": BRANCH_NAME.get(str(note.get("by")), str(note.get("by")).lower()),
+            "candidate_id": note.get("candidate_id")}
 
 
 def wanted(settings: Any) -> bool:
