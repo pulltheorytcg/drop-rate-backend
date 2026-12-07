@@ -10,8 +10,11 @@ What a tap can say about the free reader: the tap judges the answer the seller s
 the paid reader's. So a free answer counts as right or wrong by tap only when it agrees with the paid
 reader; a free answer that disagrees, or has no tap, is "not judged".
 
-Live answers: no scan records a live free-reader answer yet (only the shadow record exists), so
-``live_answered`` is reported as None with a note, never as 0.
+Every account (7 Dec 2026): the counts come from tcg.free_reader_health_counts (migration
+20261207150000), a platform-admin function that sees every account's scans. Read as the founder's own
+connection, row-level security showed only the founder's own accounts, so the card said "Today: 0 scans"
+after 33 scans on the test seller account. Until that migration is applied the card falls back to the old
+read and says it covers the founder's own accounts only. Live answers come from free_reader_live.
 
 Windows use the UK day (Europe/London): today, and the last 7 days including today. Read only: one
 SELECT on tcg.recognition_runs; nothing is written.
@@ -67,6 +70,7 @@ select
       group by 1) c), '{}'::jsonb) as silence_causes
 from runs
 """
+COUNTS_SQL = "select * from tcg.free_reader_health_counts($1, $2)"
 COUNTS = ("scans", "shadow_ran", "free_answered", "free_silent", "free_errors", "free_agrees_with_paid",
           "free_right_by_tap", "free_wrong_by_tap", "tapped", "tapped_right", "tapped_wrong", "paid_called",
           "paid_fallback")
@@ -87,14 +91,26 @@ def windows(now: datetime) -> dict[str, tuple[datetime, datetime]]:
 def summary(row: Any, start: datetime, end: datetime) -> dict[str, Any]:
     out = {key: int(row[key] or 0) for key in COUNTS}
     judged = out["free_right_by_tap"] + out["free_wrong_by_tap"]
+    live = row["live_answered"] if "live_answered" in row.keys() else None
     out.update(
         from_utc=start.isoformat(), to_utc=end.isoformat(),
-        live_answered=None, live_note=LIVE_NOTE,
+        live_answered=int(live) if live is not None else None,
+        live_note=LIVE_NOTE if live is None else "Scans where the free answer was shown first.",
         free_not_judged=out["free_answered"] - judged,
         free_right_rate=round(out["free_right_by_tap"] / judged, 3) if judged else None,
         silence_causes=dict(row["silence_causes"] or {}),
     )
     return out
+
+
+async def counts(connection: Any, start: datetime, end: datetime) -> Any:
+    """Every account's counts, or None when the function is not there yet (then the caller falls back)."""
+    import asyncpg  # noqa: PLC0415
+    try:
+        async with connection.transaction():         # a savepoint: a missing function leaves the read usable
+            return await connection.fetchrow(COUNTS_SQL, start, end)
+    except asyncpg.UndefinedFunctionError:
+        return None
 
 
 router = APIRouter(prefix="/api/v1/founder/recognition", tags=["recognition"],
@@ -110,8 +126,13 @@ async def free_reader_health(request: Request, user: Annotated[AuthenticatedUser
     async with user_connection(request.app.state.db_pool, user.user_id, request_id,
                                readonly_snapshot=True) as connection:
         await require_platform_admin(connection)
+        scope = "ALL_ACCOUNTS"
         for name, (start, end) in windows(now).items():
-            out[name] = summary(await connection.fetchrow(HEALTH_SQL, start, end), start, end)
-    return {"mode": "READ_ONLY", "timezone": "Europe/London", **out,
+            row = await counts(connection, start, end)
+            if row is None:                          # migration 20261207150000 not applied yet
+                scope = "FOUNDER_ACCOUNTS_ONLY"
+                row = await connection.fetchrow(HEALTH_SQL, start, end)
+            out[name] = summary(row, start, end)
+    return {"mode": "READ_ONLY", "timezone": "Europe/London", "scope": scope, **out,
             "note": "A free answer is right or wrong by tap only when it agrees with the paid reader (the tap "
                     "judges the answer shown, which is the paid one); others are not judged."}

@@ -44,7 +44,7 @@ import math
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Awaitable, Callable, Mapping, Sequence
 from uuid import UUID, uuid4
 
@@ -538,9 +538,18 @@ async def watch_once(pool: Any, settings: Any, actor: UUID) -> dict[str, Any]:
     """One watch step: the error alert, then the after-deploy check if due. Returns what it did."""
     done: dict[str, Any] = {}
     async with user_connection(pool, actor, f"free-reader-watch:{uuid4()}", readonly_snapshot=True) as connection:
-        row = await connection.fetchrow(ERROR_RATE_SQL, ALERT_WINDOW_S)
-        last_scan = await connection.fetchval(LAST_SCAN_SQL)
-    scans, errors = int(row["scans"] or 0), int(row["errors"] or 0)
+        # Every account's scans (tcg.free_reader_health_counts, 7 Dec 2026); the actor's own until applied.
+        from .free_reader_health import counts  # noqa: PLC0415
+        now_utc = datetime.now(timezone.utc)
+        every = await counts(connection, now_utc - timedelta(seconds=ALERT_WINDOW_S), now_utc)
+        if every is not None:
+            scans, errors = int(every["shadow_ran"] or 0), int(every["reader_errors"] or 0)
+            day = await counts(connection, now_utc - timedelta(days=1), now_utc)
+            last_scan = day["last_scan_at"] if day is not None else None
+        else:
+            row = await connection.fetchrow(ERROR_RATE_SQL, ALERT_WINDOW_S)
+            last_scan = await connection.fetchval(LAST_SCAN_SQL)
+            scans, errors = int(row["scans"] or 0), int(row["errors"] or 0)
     done["alert"] = alert_due(scans, errors)
     await write_alert(pool, actor, done["alert"], {"scans": scans, "errors": errors, "window_s": ALERT_WINDOW_S})
     last = None
