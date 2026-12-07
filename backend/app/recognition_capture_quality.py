@@ -106,6 +106,11 @@ class CaptureQuality(BaseModel):
     focus_distance_max: float | None = Field(default=None, ge=0, le=1000)
     zoom: float | None = Field(default=None, ge=0, le=1000)
     zoom_max: float | None = Field(default=None, ge=0, le=1000)
+    # 7 Dec 2026: the zoom range and which back camera (a class from the label; never the label itself
+    # or the deviceId), and whether the capture trial selected a lens.
+    zoom_min: float | None = Field(default=None, ge=0, le=1000)
+    camera_lens: Literal["TRIPLE", "DUAL_WIDE", "DUAL", "WIDE", "ULTRA_WIDE", "TELEPHOTO", "OTHER"] | None = None
+    lens_code: Literal["SELECTED", "ALREADY", "NOT_FOUND", "FAILED"] | None = None
     device_class: Literal["IPHONE", "ANDROID", "DESKTOP"] | None = None
     # What we asked the camera for and whether it took it.
     zoom_applied: bool | None = None

@@ -652,7 +652,7 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
   await camera.configureCamera(2);
   assert.deepEqual(track.applied, [{advanced: [{focusMode: 'continuous'}]}, {advanced: [{zoom: 2}]}]); checks++;
   assert.deepEqual({...camera.cameraInfo}, {camera_width: 2160, camera_height: 3840, frame_rate: 30, focus_mode: 'continuous', focus_distance: 0.12,
-    focus_distance_min: 0.1, focus_distance_max: 10, zoom: 2, zoom_max: 8, device_class: 'ANDROID', focus_applied: true, tap_focus: true,
+    focus_distance_min: 0.1, focus_distance_max: 10, zoom: 2, zoom_max: 8, zoom_min: 1, device_class: 'ANDROID', focus_applied: true, tap_focus: true,
     zoom_applied: true, distance_path: 'ZOOM'}); checks++;
   assert.equal(camera.dialog.dataset.guide, undefined, 'zoom keeps the full guide'); assert.equal(camera.tapFocus, true); checks++;
   // Slabs, sealed and books keep the camera's own zoom; back to raw cards zooms again.
@@ -754,6 +754,18 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
     const gated = S.captureQualityRecord({...shotOf(0.5), gate: {cue: 'READY', sharp_bottom: 151.27, sharp_guide: 402.31, fill: 0.9345,
       ready: true, taken: 'READY', waited_ms: 1800, extra: 'x'}}, {}, false);
     assert.deepEqual(gated.gate, {cue: 'READY', sharp_bottom: 151.3, sharp_guide: 402.3, fill: 0.935, ready: true, taken: 'READY', waited_ms: 1800}); checks++;
+    // 7 Dec 2026: the back camera as a class (never the label), the zoom range, the trial's lens choice.
+    assert.equal(S.lensClass('Back Triple Camera'), 'TRIPLE'); assert.equal(S.lensClass('Back Dual Wide Camera'), 'DUAL_WIDE');
+    assert.equal(S.lensClass('Back Camera'), 'WIDE'); assert.equal(S.lensClass('Back Ultra Wide Camera'), 'ULTRA_WIDE');
+    assert.equal(S.lensClass('Back Telephoto Camera'), 'TELEPHOTO'); assert.equal(S.lensClass('camera2 0, facing back'), 'OTHER');
+    assert.equal(S.lensClass(''), undefined); checks++;
+    const lensed = S.captureQualityRecord({...shotOf(0.5), device: {camera_lens: 'TRIPLE', lens_code: 'SELECTED', zoom_min: 1, label: 'Back Triple Camera', deviceId: 'abc'}}, {}, false);
+    assert.equal(lensed.camera_lens, 'TRIPLE'); assert.equal(lensed.lens_code, 'SELECTED'); assert.equal(lensed.zoom_min, 1);
+    assert.doesNotMatch(JSON.stringify(lensed), /Back Triple|abc/, 'never the label or the device id'); checks++;
+    const withLens = S.gateSettings({bottom_min: 0, guide_min: 0, fill_max: 1.03, fill_min: 0.7, ready_ms: 300, auto_anyway_ms: 4000,
+      relative: 0.9, window: 6, zoom: 3.5, lens: 'virtual'});
+    assert.equal(withLens.zoom, 3.5); assert.equal(withLens.lens, 'virtual');
+    assert.equal(S.gateSettings({...withLens, lens: 'fisheye'}).lens, 'default'); checks++;
     const odd = S.captureQualityRecord({...shotOf(0.5), gate: {cue: 'Smile', sharp_bottom: -1, fill: 9, taken: 'x'}}, {}, false);
     assert.equal(odd.gate, undefined, 'nothing out of bounds is sent'); checks++;
   }
