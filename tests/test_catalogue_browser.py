@@ -1,3 +1,4 @@
+import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import uuid4
@@ -252,24 +253,25 @@ def test_slab_selection_accepts_only_a_key_and_explicit_confirmation(extra):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('existing', [False,True])
-async def test_slab_reference_selection_creates_no_inventory_or_approved_profile(monkeypatch,existing):
+async def test_slab_reference_selection_creates_no_inventory_or_approved_profile(monkeypatch):
+    # 7 Dec 2026: the printing becomes its catalogue card in the database function (finish or
+    # 'Unknown' in variant, never the provider id; NEEDS_REVIEW profile; VERIFIED mapping).
     catalogue_id=uuid4(); owner_id=uuid4(); calls=[]
     record={'catalogue_id':None,'product_type':'CARD','game':'One Piece','name':'Buggy','set_name':'OP16',
       'card_number':'OP16-041','provider_id':'OP16-041_p1','rarity':'Leader','language':'English',
-      'system_code':'ONE_PIECE_CARD_GAME','set_id':'569116','provider':'Bandai Official'}
+      'system_code':'ONE_PIECE_CARD_GAME','set_id':'569116','provider':'Bandai Official','source_kind':'REFERENCE'}
     class Connection:
         async def fetchrow(self,sql,*args):
             calls.append((sql,args))
-            if 'from entries where key=$2' in sql:
-                assert args==(owner_id,'r:123');assert 's.release_date<=current_date' in sql
-                return record
-            assert 'insert into tcg.catalogue_products' in sql
-            assert args[2:] == ('One Piece','Buggy','OP16','OP16-041','OP16-041_p1','Leader','English')
-            return {'id':catalogue_id}
-        async def fetch(self,sql,*args):
-            calls.append((sql,args));assert 'from tcg.catalogue_products' in sql
-            return [{'id':catalogue_id}] if existing else []
+            assert 'from entries where key=$2' in sql
+            assert args==(owner_id,'r:123');assert 's.release_date<=current_date' in sql
+            return record
+        async def fetchval(self,sql,*args):
+            calls.append((sql,args))
+            assert sql=='select tcg.materialize_reference_printing($1,$2,$3,$4,$5::jsonb)'
+            assert args[:4]==('Bandai Official','ONE_PIECE_CARD_GAME','English','OP16-041_p1')
+            assert json.loads(args[4])=={'source':'SLAB_SELECTION'}
+            return catalogue_id
     @asynccontextmanager
     async def connection(*args): yield Connection()
     monkeypatch.setattr(browser,'user_connection',connection)
@@ -277,8 +279,8 @@ async def test_slab_reference_selection_creates_no_inventory_or_approved_profile
     selected=await browser.select_product(browser.CatalogueSelection(key='r:123',confirmed=True),request,
         SimpleNamespace(user_id=uuid4()),{'owner_id':owner_id})
     assert selected=={'catalogue_id':str(catalogue_id)}
-    assert len(calls)==(2 if existing else 3)
-    assert all('insert into tcg.inventory' not in sql and 'insert into tcg.catalogue_product_profiles' not in sql for sql,_ in calls)
+    assert len(calls)==2
+    assert all('insert into' not in sql for sql,_ in calls), 'no direct catalogue or inventory insert'
 
 
 @pytest.mark.asyncio
