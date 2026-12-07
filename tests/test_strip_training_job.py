@@ -145,3 +145,10 @@ def test_the_training_environment_is_checked_when_the_image_is_built():
     """7 Dec 2026: the pilot built its set, then training failed at once: libgomp.so.1 missing for paddle."""
     assert "libgomp1" in DOCKERFILE
     assert "import paddle; paddle.utils.run_check(); import tools.program, ppocr.data, paddle2onnx" in DOCKERFILE
+
+
+def test_the_training_venv_has_setuptools_for_paddle():
+    """7 Dec 2026: the build check failed: paddle.utils.cpp_extension imports setuptools (none in a 3.12 venv)."""
+    reqs = (ROOT / "requirements-strip-training.txt").read_text(encoding="utf-8")
+    assert "setuptools==" in reqs and "wheel==" in reqs
+    assert reqs.index("setuptools==") < reqs.index("paddlepaddle==")
