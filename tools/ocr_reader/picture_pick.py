@@ -40,6 +40,22 @@ ORB_RATIO = 0.8
 _session: dict[str, Any] = {}
 
 
+def _cpu_limit() -> int:
+    """The container's CPU limit (cgroup v2), else OCR_THREADS, else 1: never the host's core count."""
+    try:
+        return max(1, int(os.environ.get("OCR_THREADS", "") or 0)) if os.environ.get("OCR_THREADS") else _cgroup_cpus()
+    except ValueError:
+        return _cgroup_cpus()
+
+
+def _cgroup_cpus() -> int:
+    try:
+        quota, period = open("/sys/fs/cgroup/cpu.max", encoding="ascii").read().split()[:2]
+        return max(1, int(int(quota) / int(period))) if quota != "max" else max(1, min(4, os.cpu_count() or 1))
+    except (OSError, ValueError):
+        return 1
+
+
 def embedder():
     """The pinned model, loaded once (None when it is missing or not the pinned file)."""
     if "model" not in _session:
@@ -48,7 +64,9 @@ def embedder():
             if MODEL_PATH.exists() and hashlib.sha256(MODEL_PATH.read_bytes()).hexdigest() == MODEL_SHA256:
                 import onnxruntime as ort  # noqa: PLC0415
                 options = ort.SessionOptions()
-                options.intra_op_num_threads = max(1, min(4, (os.cpu_count() or 2) - 1))
+                # 7 Dec 2026: the container's CPU limit, not the host's cores (os.cpu_count on Railway).
+                options.intra_op_num_threads = max(1, min(4, _cpu_limit()))
+                options.inter_op_num_threads = 1
                 session = ort.InferenceSession(str(MODEL_PATH), options, providers=["CPUExecutionProvider"])
                 _session["model"] = (session, session.get_inputs()[0].name)
         except Exception:  # noqa: BLE001 - no picture signal; reading still works

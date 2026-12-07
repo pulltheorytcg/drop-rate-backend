@@ -27,7 +27,7 @@ def test_the_old_behaviour_can_be_measured_and_bad_values_fall_back(monkeypatch)
 
 def test_the_engine_and_the_benchmark_use_the_setting():
     source = (ROOT / "tools/ocr_reader/ocr_reader_service.py").read_text(encoding="utf-8")
-    assert "_engine = RapidOCR(**detector_options())" in source
+    assert "_engine = RapidOCR(**detector_options(), intra_op_num_threads=THREADS, inter_op_num_threads=1)" in source
     assert '"detector": detector_options()' in source
     bench = (ROOT / "tools/picture_benchmark_readonly/picture_benchmark_readonly.py").read_text(encoding="utf-8")
     assert 'os.environ.get("OCR_DET_LIMIT_SIDE_LEN", "960")' in bench and "det_limit_type=" in bench

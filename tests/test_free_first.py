@@ -159,12 +159,18 @@ def test_variant_branch_reads_every_way_and_lets_the_picture_decide(monkeypatch)
     """#1444's replay: held-out +2, 0 wrong at the production pair (distinct + ORB, 0.08 / 0.50)."""
     from app import free_number_reader as fr
     import contextlib
+    # Phone test 7 Dec 2026: the main read never carries the variant cuts; they are a second, late read.
     body = fr.read_request_body(b"jpg", variants=True)
-    assert [c["name"] for c in body["cuts"]][-3:] == list(fr.VARIANT_CUTS)
-    assert len(fr.read_request_body(b"jpg")["cuts"]) == 3                          # off: the request is as before
+    assert [c["name"] for c in body["cuts"]] == list(fr.VARIANT_CUTS) and body["lane"] == "scan"
+    assert [c["name"] for c in fr.read_request_body(b"jpg")["cuts"]] == ["strip", "name", "lower"]
     F = fr.STRIP_FILL
-    reply = {"reads": {f"strip@{F}": {"lines": ["OPC9-118EE"]}, f"strip_eq@{F}": {"lines": ["OP08-118"]},
-                       f"strip_big@{F}": {"lines": ["OP08-183"]}}}
+    reply = {"reads": {f"strip@{F}": {"lines": ["OPC9-118EE"]}}}
+    late_reads = []
+
+    async def late(data, settings, variants=False):
+        late_reads.append(variants)
+        return {"reads": {f"strip_eq@{F}": {"lines": ["OP08-118"]}, f"strip_big@{F}": {"lines": ["OP08-183"]}}}
+    monkeypatch.setattr(fr, "_read", late)
     refs = {"OP08-118": [{"card_number": "OP08-118", "name": "Silvers Rayleigh", "provider_id": "r1", "image_url": "https://x/r1"}],
             "OP08-183": [{"card_number": "OP08-183", "name": "Somebody", "provider_id": "s1", "image_url": "https://x/s1"}]}
 
@@ -190,11 +196,12 @@ def test_variant_branch_reads_every_way_and_lets_the_picture_decide(monkeypatch)
     silent = {"would_accept": False, "silence_cause": "NOT_VALID_NUMBER", "snapped_number": None}
     out = asyncio.run(fr.add_variant_picture(dict(silent), reply, b"jpg", connect, VARIANT_ON, prefixes))
     assert out["would_accept"] and out["accepted_by"] == "VARIANT_PICTURE" and out["snapped_number"] == "OP08-118"
-    assert out["variant_numbers"] == 2
+    assert out["variant_numbers"] == 2 and late_reads == [True]                    # one late read, variants only
     off = SimpleNamespace(**{**vars(VARIANT_ON), "ocr_free_first_variant_picture": False})
     assert asyncio.run(fr.add_variant_picture(dict(silent), reply, b"jpg", connect, off, prefixes)) == silent
     answered = {**silent, "would_accept": True, "accepted_by": "NAME"}
     assert asyncio.run(fr.add_variant_picture(dict(answered), reply, b"jpg", connect, VARIANT_ON, prefixes)) == answered
+    assert late_reads == [True]                                                     # off or answered: no late read
     shown = free_first.apply({"run": {"id": "r"}, "candidates": [cand(1, "OP08-118", "Silvers Rayleigh", "r1")]}, out,
                              SimpleNamespace(**vars(OFF), ocr_free_first_variant_picture=True))
     assert shown["free_reader"]["shown_first"] and free_first.live_marker(shown["free_reader"])["branch"] == "variant_picture"
