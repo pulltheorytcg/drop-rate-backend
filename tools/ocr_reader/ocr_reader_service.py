@@ -416,18 +416,6 @@ def build_app():
                                           os.environ.get("OCR_READER_SECRET"))
         return JSONResponse(payload, status_code=status)
 
-    # 7 Dec 2026 (feature cache, feature_cache.py): reads in flight, so a bulk build never slows a scan.
-    @api.middleware("http")
-    async def _count_reads(request, call_next):
-        reading = request.url.path in ("/v1/read", "/v1/pick")
-        if reading:
-            _reads["in_flight"] += 1
-        try:
-            return await call_next(request)
-        finally:
-            if reading:
-                _reads["in_flight"] -= 1
-
     @api.post("/v1/features/build")
     async def features_build(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
         """Fill the feature store for up to 500 reference picture URLs, in the background, one at a time,
@@ -455,7 +443,8 @@ def build_app():
             began = time.perf_counter()
             _build.update(state="RUNNING", urls=len(urls), result=None)
             try:
-                result = picture_pick.build_features(urls, busy=lambda: _reads["in_flight"] > 0)
+                # Reads in flight in any lane (scan, pre-read, pick): a bulk build never slows a scan.
+                result = picture_pick.build_features(urls, busy=lambda: _stats["in_flight"] > 0)
                 _build.update(state="DONE", result=result, seconds=round(time.perf_counter() - began, 1))
             except Exception as exc:  # noqa: BLE001
                 _build.update(state="FAILED", result={"error": type(exc).__name__})
@@ -470,12 +459,11 @@ def build_app():
         import feature_cache  # noqa: PLC0415
         cache = feature_cache.store()
         return JSONResponse({"enabled": cache is not None, "store": cache.stats() if cache else None,
-                             "build": _build_status(), "reads_in_flight": _reads["in_flight"]})
+                             "build": _build_status(), "reads_in_flight": _stats["in_flight"]})
 
     return api
 
 
-_reads = {"in_flight": 0}
 _build: dict[str, Any] = {"state": "IDLE"}
 
 

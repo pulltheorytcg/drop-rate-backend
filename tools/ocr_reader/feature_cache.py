@@ -12,7 +12,12 @@ library picture's features are computed once and kept on the reader's volume:
 One file per picture (about 55 KB; about 3.7 GB for the 68k library pictures) on a ~5 GB volume mounted
 at /data. Recently used entries also stay in memory (an LRU of MEMORY_ENTRIES).
 
-Switched by OCR_FEATURE_CACHE=on (default off: everything is as before). With it on, a picture that is
+What is stored: only features computed from the library's own reference pictures (the image URLs of
+tcg.reference_cards that the API sends). A seller's photo is never stored: its features are computed in
+memory for the one pick and dropped. No picture file is kept, only the numbers above.
+
+Switched by OCR_FEATURE_CACHE=on (default off: everything is as before). An empty, missing, unmounted
+or unwritable volume, or a damaged file, falls back to the download, never to an error. With it on, a picture that is
 not in the store is downloaded as before, logged as PICK_CACHE_MISS, and stored (so the store tops itself
 up); POST /v1/features/build fills it in bulk from a list of URLs, one picture at a time, and only while
 no scan read is in flight. A volume means the reader runs as ONE replica (it already does: its lanes and
@@ -131,17 +136,33 @@ class FeatureStore:
 _store: dict[str, FeatureStore | None] = {}
 
 
+def usable_root(root: Path) -> Path | None:
+    """The feature directory when its volume is there and writable, else None (then every pick
+    downloads, exactly as without the cache). The volume's mount point (the directory's parent, /data)
+    must already exist: it is never created, so an unmounted volume is never mistaken for one."""
+    root = Path(root)
+    if not root.parent.is_dir():
+        log.warning("PICK_CACHE_UNAVAILABLE reason=no_volume path=%s", root.parent)
+        return None
+    try:
+        root.mkdir(exist_ok=True)
+        probe = root / f".write-check-{os.getpid()}"
+        probe.write_bytes(b"ok")
+        probe.unlink()
+    except OSError as exc:
+        log.warning("PICK_CACHE_UNAVAILABLE reason=not_writable type=%s", type(exc).__name__)
+        return None
+    return root
+
+
 def store() -> FeatureStore | None:
-    """The process's store when OCR_FEATURE_CACHE is on (None when off or the directory is unusable)."""
+    """The process's store when OCR_FEATURE_CACHE is on and its volume is usable (None otherwise)."""
     if "store" not in _store:
         _store["store"] = None
         if enabled():
-            try:
-                root = directory()
-                root.mkdir(parents=True, exist_ok=True)
+            root = usable_root(directory())
+            if root is not None:
                 _store["store"] = FeatureStore(root)
-            except OSError as exc:
-                log.warning("PICK_CACHE_UNAVAILABLE type=%s", type(exc).__name__)
     return _store["store"]
 
 

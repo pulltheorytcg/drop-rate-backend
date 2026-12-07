@@ -111,7 +111,7 @@ def test_the_bulk_build_skips_stored_pictures_and_waits_while_a_scan_is_read(tmp
 def test_the_reader_routes_and_the_founder_build_job():
     service = (ROOT / "tools/ocr_reader/ocr_reader_service.py").read_text(encoding="utf-8")
     assert '@api.post("/v1/features/build")' in service and '@api.get("/v1/features/status")' in service
-    assert 'busy=lambda: _reads["in_flight"] > 0' in service and "key_ok(x_ocr_reader_key" in service
+    assert 'busy=lambda: _stats["in_flight"] > 0' in service and "key_ok(x_ocr_reader_key" in service
     from app import picture_feature_build as pfb
     from app.access_control import require_platform_admin_request
     assert pfb.URLS_SQL.strip().lower().startswith("select") and "image_url > $1" in pfb.URLS_SQL
@@ -160,3 +160,85 @@ def test_the_founder_job_pages_urls_batch_by_batch_and_resumes(monkeypatch):
     calls.clear()
     done = asyncio.run(pfb.run_build(None, "actor", object(), sleep=no_sleep, call_reader=call_reader))
     assert done["status"] == "DONE" and done["sent"] == 7 and calls[0] == ("POST", "/v1/features/build", 1)
+
+
+# --- The disk can never make a scan fail: every bad state falls back to today's download ---------------
+
+def _fresh_store(monkeypatch, environ):
+    monkeypatch.setattr(feature_cache, "_store", {})
+    for name in ("OCR_FEATURE_CACHE", "OCR_FEATURE_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    return feature_cache.store()
+
+
+def _pick_downloads(monkeypatch, cache=None):
+    fake_orb(monkeypatch)
+    blobs = {"https://x/red": png((210, 20, 20))}
+    fetched = []
+
+    def fetch(url):
+        fetched.append(url)
+        return blobs.get(url)
+    out = picture_pick.pick(Image.new("RGB", (63, 88), (210, 20, 20)), list(blobs), embed_fn=embed, fetch_fn=fetch,
+                            cache=cache)
+    return out, fetched
+
+
+def test_cache_on_with_no_volume_mounted_downloads_as_today(tmp_path, monkeypatch):
+    missing = tmp_path / "data"                               # /data does not exist: not mounted
+    assert _fresh_store(monkeypatch, {"OCR_FEATURE_CACHE": "on", "OCR_FEATURE_DIR": str(missing / "features")}) is None
+    assert not missing.exists()                               # never created on the container's own disk
+    out, fetched = _pick_downloads(monkeypatch)
+    assert fetched == ["https://x/red"] and out["scores"][0]["orb"] == 9 and out["cache_hits"] is None
+
+
+def test_an_empty_volume_downloads_and_fills_itself(tmp_path, monkeypatch):
+    (tmp_path / "data").mkdir()
+    store = _fresh_store(monkeypatch, {"OCR_FEATURE_CACHE": "on", "OCR_FEATURE_DIR": str(tmp_path / "data" / "features")})
+    assert store is not None and not list((tmp_path / "data" / "features").rglob("*.npz"))
+    out, fetched = _pick_downloads(monkeypatch, store)
+    assert fetched == ["https://x/red"] and out["cache_misses"] == 1 and store.has("https://x/red")
+
+
+def test_an_unwritable_volume_downloads_as_today(tmp_path, monkeypatch):
+    (tmp_path / "data").mkdir()
+
+    def refuse(self, *args, **kwargs):
+        raise PermissionError("read-only")
+    monkeypatch.setattr(Path, "write_bytes", refuse)
+    assert _fresh_store(monkeypatch, {"OCR_FEATURE_CACHE": "on", "OCR_FEATURE_DIR": str(tmp_path / "data" / "features")}) is None
+
+
+def test_a_damaged_file_is_a_miss_downloaded_and_rebuilt(tmp_path, monkeypatch):
+    store = feature_cache.FeatureStore(tmp_path)
+    bad = store.path("https://x/red")
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_bytes(b"not an npz")
+    out, fetched = _pick_downloads(monkeypatch, store)
+    assert fetched == ["https://x/red"] and out["scores"][0]["orb"] == 9 and store.counts["errors"] == 1
+    assert feature_cache.FeatureStore(tmp_path).get("https://x/red") is not None     # rebuilt from the download
+
+
+def test_a_disk_that_fills_up_never_fails_the_pick(tmp_path, monkeypatch):
+    store = feature_cache.FeatureStore(tmp_path)
+
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(store, "put", full)
+    out, fetched = _pick_downloads(monkeypatch, store)
+    assert fetched == ["https://x/red"] and "error" not in out["scores"][0]
+
+
+def test_only_reference_pictures_are_stored_never_the_sellers_photo(tmp_path, monkeypatch):
+    store = feature_cache.FeatureStore(tmp_path)
+    stored = []
+    real_put = store.put
+    monkeypatch.setattr(store, "put", lambda url, *a, **k: (stored.append(url), real_put(url, *a, **k)))
+    _pick_downloads(monkeypatch, store)
+    assert stored == ["https://x/red"] and len(list(tmp_path.rglob("*.npz"))) == 1     # the reference only
+    with np.load(next(tmp_path.rglob("*.npz"))) as data:
+        assert set(data.files) == {"format", "whole", "art", "pts", "desc"}             # numbers, no picture
+    from app import free_number_reader as fr
+    assert "from tcg.reference_cards" in fr.REFS_SQL                                    # the URLs picks send
