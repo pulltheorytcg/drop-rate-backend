@@ -42,7 +42,7 @@ def test_the_time_limits_cannot_be_raised_past_the_owners_cap():
         job.plan_for({"TCG_STRIP_JOB_MODE": "forever"})
     # The watchdog kills the whole job at the total limit; each step has its own limit too.
     assert "start_watchdog(plan[\"total_s\"])" in SOURCE and "os.killpg(os.getpgrp(), signal.SIGKILL)" in SOURCE
-    assert "train_budget = min(plan[\"train_s\"], left() - FINISH_RESERVE_S)" in SOURCE
+    assert "train_budget = min(plan[\"train_s\"], left() - FINISH_RESERVE_S - COMPARE_RESERVE_S)" in SOURCE
 
 
 def test_the_library_is_read_read_only():
@@ -212,3 +212,76 @@ def test_the_lean_config_trains_at_one_size_without_extra_pictures_or_workers():
     assert out["Eval"]["loader"]["batch_size_per_card"] == 32 and out["Eval"]["loader"]["num_workers"] == 0
     assert out["Global"] == {"max_text_length": 25}
     assert "COPY tools/strip_training_job /app/tools/strip_training_job" in DOCKERFILE
+
+
+def test_step6_compares_the_trained_reader_with_rapidocr_on_the_held_out_strips(tmp_path):
+    """7 Dec 2026: the pilot's report had no RapidOCR baseline or time per strip, which step 6 needs."""
+    sys.path.insert(0, str(ROOT / "tools" / "strip_training_job"))
+    import numpy as np  # noqa: PLC0415
+    import compare_strips as cs  # noqa: PLC0415
+
+    chars = ["blank", "0", "1", "-", "O", "P", " "]
+    steps = np.zeros((7, len(chars)))
+    for t, k in enumerate([4, 4, 0, 5, 1, 1, 0]):                 # O O _ P 0 0 _ -> "OP0"
+        steps[t, k] = 1.0
+    assert cs.ctc_decode(steps, chars) == "OP0"
+    assert cs.label_key("op01-0O2") == "OP01-002" and cs.right("OP01 002", "OP01-002") is False
+
+    folder = tmp_path / "train" / "ONE_PIECE_CARD_GAME"
+    folder.mkdir(parents=True)
+    for name in ("a_00.jpg", "a_01.jpg", "b_00.jpg", "b_01.jpg"):
+        (folder / name).write_bytes(b"x")
+    (tmp_path / "rec_gt_val.txt").write_text(
+        "".join(f"train/ONE_PIECE_CARD_GAME/{n}\t{'OP01-001' if n[0] == 'a' else 'OP01-002'}\n"
+                for n in ("a_00.jpg", "a_01.jpg", "b_00.jpg", "b_01.jpg"))
+        + "train/ONE_PIECE_CARD_GAME/missing_00.jpg\tOP01-003\n", encoding="utf-8")
+    rows = cs.read_labels(tmp_path, "rec_gt_val.txt", 0)
+    assert len(rows) == 4                                              # the missing picture is left out
+    labels = {path.name: label for path, label in rows}
+    readers = {"rapidocr_rec": lambda image: "OP01-001" if image == "a_00.jpg" else "",
+               "trained": lambda image: labels[image]}
+    result = cs.compare(rows, readers, lambda path: path.name)
+    assert result["all"]["trained"]["exact_pct"] == 100.0 and result["all"]["rapidocr_rec"]["exact_pct"] == 25.0
+    assert result["clean"]["rapidocr_rec"]["exact_pct"] == 50.0 and result["clean_strips"] == 2
+    verdict = cs.step6(result, True)
+    assert verdict["beats_rapidocr_by_points"] == 75.0 and verdict["accuracy_ok"] and verdict["passes"]
+    assert cs.step6(result, False)["passes"] is False                 # over the storage cap
+    result["all"]["trained"]["exact_pct"] = 29.0
+    assert cs.step6(result, True)["passes"] is False                  # under 5 points better
+    assert cs.STEP6_MARGIN_POINTS == 5.0 and cs.STEP6_MAX_SECONDS == 0.5
+
+
+def test_the_job_runs_the_comparison_after_export_and_can_run_it_alone():
+    assert job.plan_for({"TCG_STRIP_JOB_COMPARE_ONLY": "yes"})["compare_only"] is True
+    assert job.plan_for({})["compare_only"] is False
+    assert 'report["compare"] = run_compare(' in SOURCE and 'f"{mode}-compare")' in SOURCE
+    assert '"--dict", str(PADDLEOCR / "ppocr" / "utils" / "en_dict.txt")' in SOURCE
+
+
+def test_training_uses_every_cpu_and_keeps_a_checkpoint_every_100_steps(tmp_path):
+    """7 Dec 2026: the second pilot ran Paddle's math on one thread (14.8 s a batch of 16) and was
+    stopped at its 2 h limit at step 480 of 634 with no checkpoint, so nothing was exported."""
+    env = job.thread_env(8)
+    assert env["FLAGS_paddle_num_threads"] == "8" and env["OMP_NUM_THREADS"] == "8" and env["MKL_NUM_THREADS"] == "8"
+    assert "FLAGS_use_mkldnn" not in env and job.thread_env(8, True)["FLAGS_use_mkldnn"] == "1"
+    assert job.plan_for({})["threads"] == 8 and job.plan_for({"TCG_STRIP_TRAIN_THREADS": "64"})["threads"] == 16
+    assert job.plan_for({"TCG_STRIP_TRAIN_THREADS": "x"})["threads"] == 8 and job.plan_for({})["mkldnn"] is False
+    assert "cwd=PADDLEOCR, env=train_env)" in SOURCE and 'run_limited([TRAIN_PYTHON, "-c", THREAD_PROBE]' in SOURCE
+
+    overrides = job.training_overrides(tmp_path, tmp_path / "runs" / "pilot", 1, 634)
+    assert "Global.eval_batch_step=[0,100]" in overrides
+    assert "Global.eval_batch_step=[0,40]" in job.training_overrides(tmp_path, tmp_path / "r", 1, 40)
+    assert any(o.endswith("rec_gt_val_eval.txt']") and o.startswith("Eval.dataset.label_file_list") for o in overrides)
+    assert "left() - FINISH_RESERVE_S - COMPARE_RESERVE_S" in SOURCE
+
+    (tmp_path / "rec_gt_val.txt").write_text("".join(f"train/G/c{k}_00.jpg\tN{k}\n" for k in range(1000)), encoding="utf-8")
+    first = job.eval_subset(tmp_path, 640).read_text(encoding="utf-8").splitlines()
+    assert len(first) == 640 and job.eval_subset(tmp_path, 640).read_text(encoding="utf-8").splitlines() == first
+
+    log_text = ("PADDLE_THREADS {'FLAGS_paddle_num_threads': 8} omp 8 cpus 8 usable 8\n"
+                "epoch: [1/1], global_step: 470, lr: 0.0002, acc: 0.84, avg_batch_cost: 14.80, ips: 1.08 samples/s\n"
+                "cur metric, acc: 0.8\nepoch: [1/1], global_step: 480, avg_batch_cost: 2.10, ips: 7.61 samples/s\n")
+    progress = job.training_progress(log_text)
+    assert progress["last_global_step"] == 480 and progress["last_avg_batch_cost_s"] == 2.1
+    assert progress["last_images_per_second"] == 7.61 and progress["evaluations"] == 1
+    assert progress["paddle_threads_line"].startswith("PADDLE_THREADS")
