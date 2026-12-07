@@ -177,7 +177,7 @@ def _dashboard_html() -> str:
         '<script src="/assets/founder-labels.js?v=1" defer></script>',
         '<script src="/assets/dashboard-shell.js?v=orders-20261129" defer></script>',
         '<script src="/assets/seller-invites.js" defer></script>',
-        '<script src="/assets/order-labels.js?v=1" defer></script>',
+        '<script src="/assets/order-labels.js?v=2" defer></script>',
         '<script src="/assets/identity-review.js" defer></script>',
         '<script src="/assets/scanner-instant.js?v=1" defer></script>',
         '<script src="/assets/slab-barcode-fallback.js?v=1" defer></script>',

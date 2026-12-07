@@ -44,7 +44,7 @@
     return date && !Number.isNaN(date.getTime())
       ? date.toLocaleDateString("en-GB", {weekday: "short", day: "numeric", month: "short", timeZone: "UTC"}) : "";
   };
-  const labelPath = (orderItemId) => `/api/v1/fulfilment/to-ship/${encodeURIComponent(orderItemId)}/label`;
+  const labelPath = (orderItemId) => `/api/v1/fulfilment/to-ship/${encodeURIComponent(orderItemId)}/uploaded-label`;
   const adminPath = (orderItemId) => `/api/v1/fulfilment/admin/${encodeURIComponent(orderItemId)}/label`;
 
   function forgetLinks() {

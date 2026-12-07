@@ -441,7 +441,10 @@ async def founder_remove_label(order_item_id: UUID, request: Request,
     return {"state": "REMOVED"}
 
 
-@router.get("/to-ship/{order_item_id}/label")
+# Its own path (8 Dec 2026): GET /to-ship/{id}/label is the Shopify-label status route
+# (shipping_labels.py, registered first), which shadowed this one, so an uploaded eBay label
+# could never be opened.
+@router.get("/to-ship/{order_item_id}/uploaded-label")
 async def open_label(order_item_id: UUID, request: Request,
                      user: Annotated[AuthenticatedUser, Depends(require_user)]) -> Response:
     """Stream the label to the seller who owns this sold line, or to a founder. Never cached."""

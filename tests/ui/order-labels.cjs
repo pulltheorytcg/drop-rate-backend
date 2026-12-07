@@ -48,7 +48,7 @@ function seller(items,{labelResponse}={}){
   };
   w.fetch=async(url,options={})=>{
     calls.fetch.push({url:String(url),options});
-    if(String(url).endsWith("/label"))return labelResponse();
+    if(String(url).endsWith("/uploaded-label"))return labelResponse();
     return {ok:true,status:200,json:async()=>({})};
   };
   run(fs.readFileSync(path.join(root,"owner-portal.js"),"utf8").replace(/\ninitialise\(\);\s*$/,""));
@@ -121,14 +121,14 @@ const blobResponse=(w)=>({ok:true,status:200,blob:async()=>new w.Blob(["%PDF-1.7
     const mark=f.list().querySelector(".owner-dispatch-mark-posted");
     assert.equal(mark.textContent,"Mark as posted");
     assert.equal(f.list().querySelector(".owner-dispatch-posting-form input").hidden,true);
-    assert.equal(f.calls.fetch.filter(c=>c.url.endsWith("/label")).length,0,"the label is not fetched until asked for");
+    assert.equal(f.calls.fetch.filter(c=>c.url.endsWith("/uploaded-label")).length,0,"the label is not fetched until asked for");
 
     // Print label: the tab opens during the tap, then is pointed at the file itself.
     print.click();
     assert.equal(f.calls.opened.length,1,"tab must open synchronously so phones do not block it");
     await settle();
-    const call=f.calls.fetch.find(c=>c.url.endsWith("/label"));
-    assert.equal(call.url,`/api/v1/fulfilment/to-ship/${ITEM}/label`);
+    const call=f.calls.fetch.find(c=>c.url.endsWith("/uploaded-label"));
+    assert.equal(call.url,`/api/v1/fulfilment/to-ship/${ITEM}/uploaded-label`);
     assert.equal(call.options.headers.Authorization,"Bearer seller-token");
     assert.equal(call.options.cache,"no-store");
     assert.equal(f.calls.opened[0].tab.replaced,"blob:https://drop-rate.test/label-1");
