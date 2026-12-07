@@ -10,8 +10,16 @@ Every request but the health check needs the shared key in X-OCR-Reader-Key;
 with no key configured, every read is refused.
 
 Routes:
-    GET  /healthz        engine loaded or not (no key needed, no data)
-    POST /v1/read        {"image_b64": ..., "cuts": [{"name": "strip", "fill": 0.86}, {"name": "name"}]}
+    GET  /healthz        engine loaded or not, and the deployment id (no key needed, no data)
+    POST /v1/read        {"image_b64": ..., "cuts": [{"name": "strip", "fill": 0.86}, {"name": "name"}],
+                          "lane": "scan" | "pre_read"}
+    GET  /v1/stats       process CPU seconds, memory, reads in flight, busy refusals (key needed)
+
+Load (phone test 7 Dec 2026): with one CPU, several scans in flight and the pre-read frames, every
+read queued past the API's time limit. Reads now run in lanes with a fixed number of slots each
+(scan reads, pre-read frames, picture picks); a read that cannot start within its lane's short wait
+is refused at once with 503 BUSY, so the API falls through to the paid answer instead of piling up.
+ONNX Runtime is given the container's CPU limit as its thread count, not the host's core count.
 
 Usage:
     python tools/ocr_reader/ocr_reader_service.py --self-test     # no network: reads a printed number
@@ -58,6 +66,47 @@ MAX_CUTS = 8
 _engine: Any = None
 
 
+def cpu_limit() -> int:
+    """The container's CPU limit (cgroup v2 cpu.max, then v1), else the visible CPUs; at least 1.
+    os.cpu_count() reports the host's cores on Railway, which made ONNX Runtime start far too many threads."""
+    try:
+        quota, period = open("/sys/fs/cgroup/cpu.max", encoding="ascii").read().split()[:2]
+        if quota != "max":
+            return max(1, int(int(quota) / int(period)))
+    except (OSError, ValueError):
+        pass
+    try:
+        quota = int(open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", encoding="ascii").read())
+        period = int(open("/sys/fs/cgroup/cpu/cpu.cfs_period_us", encoding="ascii").read())
+        if quota > 0:
+            return max(1, quota // period)
+    except (OSError, ValueError):
+        pass
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except AttributeError:
+        return max(1, os.cpu_count() or 1)
+
+
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    try:
+        return max(low, min(high, int(os.environ.get(name, "") or default)))
+    except ValueError:
+        return default
+
+
+CPUS = cpu_limit()
+# Lanes: (slots, seconds a read may wait for a slot before it is refused BUSY). Overridable for tuning.
+LANES = {
+    "scan": (_env_int("OCR_SCAN_SLOTS", max(1, CPUS // 2), 1, 16), float(os.environ.get("OCR_SCAN_WAIT_S", "") or 1.0)),
+    "pre_read": (_env_int("OCR_PRE_READ_SLOTS", 1, 1, 8), float(os.environ.get("OCR_PRE_READ_WAIT_S", "") or 0.3)),
+    "pick": (_env_int("OCR_PICK_SLOTS", 1, 1, 8), float(os.environ.get("OCR_PICK_WAIT_S", "") or 1.0)),
+}
+# Threads one read may use: the CPUs shared by the scan slots (pre-read and pick reads are small).
+THREADS = _env_int("OCR_THREADS", max(1, CPUS // max(1, LANES["scan"][0])), 1, 16)
+_stats: dict[str, Any] = {"in_flight": 0, "busy_refusals": 0, "by_lane": {}}
+
+
 def detector_options() -> dict[str, Any]:
     """How large the text detector looks (6 Dec 2026).
 
@@ -79,7 +128,7 @@ def engine():
     if _engine is None:
         try:
             from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
-            _engine = RapidOCR(**detector_options())
+            _engine = RapidOCR(**detector_options(), intra_op_num_threads=THREADS, inter_op_num_threads=1)
         except Exception as exc:  # noqa: BLE001
             log.warning("OCR_ENGINE_UNAVAILABLE type=%s", type(exc).__name__)
             _engine = False
@@ -255,8 +304,62 @@ def handle_pick(body: dict, given_key: str | None, expected_key: str | None, *, 
     return 200, pick_fn(card, urls)
 
 
+def lane_of(body: Any) -> str:
+    lane = body.get("lane") if isinstance(body, dict) else None
+    return lane if lane in ("scan", "pre_read") else "scan"
+
+
+class Lanes:
+    """A fixed number of slots per lane; a read that cannot start within the lane's wait is refused."""
+
+    def __init__(self, lanes: dict[str, tuple[int, float]] = LANES):
+        import asyncio  # noqa: PLC0415
+        self.slots = {name: asyncio.Semaphore(count) for name, (count, _) in lanes.items()}
+        self.waits = {name: wait for name, (_, wait) in lanes.items()}
+
+    async def run(self, lane: str, fn, *args):
+        """(status, payload): fn's answer in a worker thread, or 503 BUSY when no slot came free in time."""
+        import asyncio  # noqa: PLC0415
+        slot = self.slots[lane]
+        try:
+            await asyncio.wait_for(slot.acquire(), self.waits[lane])
+        except asyncio.TimeoutError:
+            _stats["busy_refusals"] += 1
+            counts = _stats["by_lane"].setdefault(lane, {"done": 0, "busy": 0})
+            counts["busy"] += 1
+            return 503, {"error": "BUSY", "lane": lane}
+        _stats["in_flight"] += 1
+        try:
+            return await asyncio.to_thread(fn, *args)
+        finally:
+            _stats["in_flight"] -= 1
+            _stats["by_lane"].setdefault(lane, {"done": 0, "busy": 0})["done"] += 1
+            slot.release()
+
+
+def stats() -> dict[str, Any]:
+    """The process's own figures for the live-speed check (no request data)."""
+    rss_mb = peak = None
+    try:
+        rss_mb = int(open("/proc/self/statm", encoding="ascii").read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2**20
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        import resource  # noqa: PLC0415  (Linux; absent on Windows)
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024      # kilobytes on Linux
+    except ImportError:
+        pass
+    return {"cpu_s": round(time.process_time(), 3), "wall_s": round(time.monotonic(), 3),
+            "rss_mb": round(rss_mb, 1) if rss_mb is not None else None, "rss_peak_mb": round(peak, 1) if peak is not None else None,
+            "in_flight": _stats["in_flight"], "busy_refusals": _stats["busy_refusals"],
+            "by_lane": _stats["by_lane"], "cpus": CPUS, "threads": THREADS,
+            "lanes": {name: list(value) for name, value in LANES.items()},
+            "deployment": os.environ.get("RAILWAY_DEPLOYMENT_ID")}
+
+
 def build_app():
     api = FastAPI(title="ocr-reader (internal)", docs_url=None, redoc_url=None, openapi_url=None)
+    lanes = Lanes()
 
     @api.on_event("startup")
     async def _load() -> None:
@@ -273,8 +376,15 @@ def build_app():
     async def health():
         # 200 whenever the engine is loaded, whatever the key; the key state is in the body.
         loaded = engine() is not None
-        return JSONResponse({"ok": loaded, "key_configured": key_usable(os.environ.get("OCR_READER_SECRET"))},
+        return JSONResponse({"ok": loaded, "key_configured": key_usable(os.environ.get("OCR_READER_SECRET")),
+                             "deployment": os.environ.get("RAILWAY_DEPLOYMENT_ID")},
                             status_code=200 if loaded else 503)
+
+    @api.get("/v1/stats")
+    async def read_stats(x_ocr_reader_key: str | None = Header(default=None)):
+        if not key_ok(x_ocr_reader_key, os.environ.get("OCR_READER_SECRET")):
+            return JSONResponse({"error": "UNAUTHORISED"}, status_code=401)
+        return JSONResponse(stats())
 
     @api.post("/v1/read")
     async def read(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
@@ -287,9 +397,8 @@ def build_app():
             return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
-        import asyncio  # noqa: PLC0415
-        status, payload = await asyncio.to_thread(handle_read, body, x_ocr_reader_key,
-                                                  os.environ.get("OCR_READER_SECRET"))
+        status, payload = await lanes.run(lane_of(body), handle_read, body, x_ocr_reader_key,
+                                          os.environ.get("OCR_READER_SECRET"))
         return JSONResponse(payload, status_code=status)
 
     @api.post("/v1/pick")
@@ -303,9 +412,8 @@ def build_app():
             return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
-        import asyncio  # noqa: PLC0415
-        status, payload = await asyncio.to_thread(handle_pick, body, x_ocr_reader_key,
-                                                  os.environ.get("OCR_READER_SECRET"))
+        status, payload = await lanes.run("pick", handle_pick, body, x_ocr_reader_key,
+                                          os.environ.get("OCR_READER_SECRET"))
         return JSONResponse(payload, status_code=status)
 
     return api

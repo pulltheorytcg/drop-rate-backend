@@ -420,12 +420,15 @@ VARIANT_MAX_REFERENCES = 24
 def read_request_body(data: bytes, variants: bool = False) -> dict[str, Any]:
     """The exact body sent to the reader's /v1/read (tests post it to the service itself).
 
-    Recall step 3 (6 Dec 2026): the lower part of the card is read too, for numbers the strip misses."""
-    cuts = [{"name": "strip", "fill": STRIP_FILL}, {"name": "name", "fill": STRIP_FILL},
-            {"name": "lower", "fill": STRIP_FILL}]
+    Recall step 3 (6 Dec 2026): the lower part of the card is read too, for numbers the strip misses.
+    Phone test 7 Dec 2026: the variant cuts are never part of the main read. ``variants=True`` is the
+    second, late read (the variant cuts only), sent only when the main read left the scan silent."""
     if variants:
-        cuts += [{"name": name, "fill": STRIP_FILL} for name in VARIANT_CUTS]
-    return {"image_b64": base64.b64encode(data).decode("ascii"), "cuts": cuts}
+        cuts = [{"name": name, "fill": STRIP_FILL} for name in VARIANT_CUTS]
+    else:
+        cuts = [{"name": "strip", "fill": STRIP_FILL}, {"name": "name", "fill": STRIP_FILL},
+                {"name": "lower", "fill": STRIP_FILL}]
+    return {"image_b64": base64.b64encode(data).decode("ascii"), "cuts": cuts, "lane": "scan"}
 
 
 def variant_texts(reply: Mapping[str, Any]) -> dict[str, str]:
@@ -545,6 +548,9 @@ async def add_variant_picture(record: dict[str, Any], reply: Mapping[str, Any], 
         return record
     began = time.perf_counter()
     try:
+        # Phone test 7 Dec 2026: the variant cuts come from a second, late read, only for this silent scan.
+        late = await _read(data, settings, variants=True)
+        reply = {**reply, "reads": {**(reply.get("reads") or {}), **(late.get("reads") or {})}}
         way_reads = {name: restricted_numbers(text, prefixes) for name, text in variant_texts(reply).items()}
         all_reads = list(dict.fromkeys(r for reads in way_reads.values() for r in reads))
         if not all_reads:
@@ -584,7 +590,7 @@ async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, setti
     ``progress["reader_replied"]`` is set once the reader has answered (free_first.wait uses it)."""
     began = time.perf_counter()
     settings = settings or get_settings()
-    reply = await _read(data, settings, variants=bool(getattr(settings, "ocr_free_first_variant_picture", False)))
+    reply = await _read(data, settings)
     if progress is not None:
         progress["reader_replied"] = True
     async with user_connection(pool, user_id, request_id) as connection:

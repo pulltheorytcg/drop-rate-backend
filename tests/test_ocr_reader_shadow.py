@@ -166,7 +166,7 @@ def test_health_is_200_whenever_the_engine_is_loaded_whatever_the_key(monkeypatc
     monkeypatch.setenv("OCR_READER_SECRET", "${{secret(48)}}")
     with TestClient(service.build_app()) as client:
         response = client.get("/healthz")
-    assert response.status_code == 200 and response.json() == {"ok": True, "key_configured": False}
+    assert response.status_code == 200 and {k: v for k, v in response.json().items() if k != "deployment"} == {"ok": True, "key_configured": False}
     monkeypatch.setattr(service, "engine", lambda: None)
     with TestClient(service.build_app()) as client:
         assert client.get("/healthz").status_code == 503

@@ -116,7 +116,8 @@ def strip_bytes(value: str) -> bytes:
 
 async def _read_strip(data: bytes, settings: Any) -> dict[str, Any]:
     import httpx  # noqa: PLC0415
-    body = {"image_b64": base64.b64encode(data).decode("ascii"), "cuts": [{"name": "photo"}]}
+    # 7 Dec 2026: the pre-read lane, so frames never queue behind whole-photo scan reads (and vice versa).
+    body = {"image_b64": base64.b64encode(data).decode("ascii"), "cuts": [{"name": "photo"}], "lane": "pre_read"}
     async with httpx.AsyncClient(timeout=READ_TIMEOUT_SECONDS) as client:
         response = await client.post(str(settings.ocr_reader_url).rstrip("/") + "/v1/read", json=body,
                                      headers={"X-OCR-Reader-Key": str(settings.ocr_reader_secret)})
