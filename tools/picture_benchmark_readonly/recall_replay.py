@@ -39,17 +39,22 @@ TARGET_LADDER = (0.90, 0.95, 0.967)  # owner: 9 in 10, then 19 in 20, then 29 in
 STRIP_TEXT_SHOWN = 80              # card text only (number band), never a photo
 MAX_MISSES_SHOWN = 150
 
-TRUTH_SQL = """
-select a.run_id, a.outcome, a.label_provenance, cp.card_number as truth_number, cp.name as truth_name,
-       cp.game as truth_game, cp.language as truth_language, pr.system_code as truth_system
-from (select distinct on (f.run_id) f.run_id, f.selected_catalogue_id, f.outcome, f.label_provenance
-      from tcg.recognition_feedback f
-      where f.run_id = any($1::uuid[])
-      order by f.run_id, f.created_at desc, f.id desc) a
-join tcg.catalogue_products cp on cp.id = a.selected_catalogue_id
-left join tcg.catalogue_product_profiles pr on pr.catalogue_id = cp.id
-where a.selected_catalogue_id is not null and {label_filter}
-"""
+# 7 Dec 2026: answers are read through the audited platform-admin function, like the photos. Read as
+# the founder's own connection, row-level security showed only the founder's runs: 4 of 106 answers.
+ANSWERS_SQL = "select * from tcg.benchmark_kept_answers($1::uuid[])"
+
+
+def answer_allowed(row: Mapping[str, Any]) -> bool:
+    """The label policy (app.recognition_label_policy, the one place that decides it): our own answers
+    only, never the excluded runs, never a search answer in another language than the card was read."""
+    from app.recognition_label_policy import EXCLUDED_LABEL_RUN_IDS, training_allowed  # noqa: PLC0415
+    if not row.get("truth_number") or str(row.get("run_id")) in EXCLUDED_LABEL_RUN_IDS:
+        return False
+    if not training_allowed(row.get("label_provenance"), row.get("outcome")):
+        return False
+    read = str(row.get("read_language") or "").strip().lower()
+    card = str(row.get("truth_language") or "English").strip().lower()
+    return not (row.get("outcome") == "CORRECTED_BY_SEARCH" and read and read != "unknown" and read != card)
 
 
 def number_key(value: object) -> str:
@@ -137,18 +142,17 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
     from app.db import create_pool, user_connection  # noqa: PLC0415
     from app.recognition_benchmark_api import PhotoUnavailable, read_kept_photo_bytes  # noqa: PLC0415
     from app.recognition_free_path_benchmark import allowed_owner_ids  # noqa: PLC0415
-    from app.recognition_label_policy import training_label_sql  # noqa: PLC0415
     from app.settings import get_settings  # noqa: PLC0415
     import picture_benchmark_readonly as bench  # noqa: PLC0415
 
-    truth_sql = TRUTH_SQL.replace("{label_filter}", training_label_sql("a", run_column="a.run_id"))
-    assert bench.statements_are_reads([truth_sql, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL])
+    assert bench.statements_are_reads([ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL])
     actor_text = os.environ.get("TCG_BENCHMARK_ACTOR_USER_ID", "").strip()
     if not actor_text:
         raise SystemExit("Set TCG_BENCHMARK_ACTOR_USER_ID to the founder's user id (a platform admin).")
     actor, settings, started = UUID(actor_text), get_settings(), time.perf_counter()
     service = _reader_service()
     failures: Counter = Counter()
+    answer_counts: dict[str, int] = {}
     rows: list[dict[str, Any]] = []
     misses: list[dict[str, Any]] = []
     pool = await create_pool(settings, min_size=1, max_size=2, context="recall_replay",
@@ -166,9 +170,12 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
             run_id = str(photo.get("run_id") or "")
             if run_id and (run_id not in latest or str(photo.get("kept_at")) > str(latest[run_id].get("kept_at"))):
                 latest[run_id] = photo
+        async with user_connection(pool, actor, request_id) as connection:   # the function audits itself
+            answers = [dict(r) for r in await connection.fetch(ANSWERS_SQL, [UUID(o) for o in owners])]
+        truths = {str(r["run_id"]): r for r in answers if answer_allowed(r) and str(r["run_id"]) in latest}
+        answer_counts = {"answers_read": len(answers), "kept_photo_runs": len(latest),
+                         "dropped_by_label_policy": sum(1 for r in answers if not answer_allowed(r))}
         async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
-            truths = {str(r["run_id"]): dict(r) for r in
-                      await connection.fetch(truth_sql, [UUID(k) for k in latest])}
             prefixes = await fr._prefixes(connection)
         for run_id in sorted(k for k in latest if k in truths)[:limit]:
             photo, truth = latest[run_id], truths[run_id]
@@ -202,6 +209,6 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
     finally:
         await pool.close()
     return {"mode": "RECALL_REPLAY", "ok": True, "seconds": round(time.perf_counter() - started, 1),
-            "reader_rules": fr.SHADOW_VERSION, "photos_with_answer": len(rows), "failures": dict(failures),
+            "reader_rules": fr.SHADOW_VERSION, "photos_with_answer": len(rows), "answers": answer_counts, "failures": dict(failures),
             **summarise(rows), "misses": misses[:MAX_MISSES_SHOWN],
             "limits": "Read-only. Kept photos never leave the job. Answers through the label policy only."}
