@@ -1051,6 +1051,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 6 Dec 2026: read-only replay of choosing the version of a card number by picture (Plan 25 (f)).
         import version_art_replay  # noqa: PLC0415 - same folder
         report = asyncio.run(version_art_replay.run(max(1, min(args.limit, version_art_replay.MAX_RUNS))))
+    elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "LOWER_CUT_SIZES":
+        # 7 Dec 2026: read-only measurement of smaller lower cuts (time against numbers kept).
+        import lower_cut_sizes  # noqa: PLC0415 - same folder
+        report = asyncio.run(lower_cut_sizes.run())
     elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "RECALL_REPLAY":
         # 6 Dec 2026: read-only recall replay of the free reader on every scan with an answer (Plan 25, step 0).
         import recall_replay  # noqa: PLC0415 - same folder
