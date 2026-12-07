@@ -96,3 +96,11 @@ def test_sharpness_and_the_found_cards_fill():
     quad = op.find_card(photo)
     shares = op.fill(quad, (1000, 1400))
     assert abs(shares["card_width_share"] - 0.70) < 0.03 and abs(shares["card_height_share"] - 0.70) < 0.03
+
+
+def test_number_seen_ignores_zero_padding():
+    """CAPTURE_MEASURES, 7 Dec 2026: catalogue 005/71, 019/64, 046/80; the cards print 005/071, 019/064, 046/080."""
+    assert op.number_seen(["005/071"], "005/71") and op.number_seen(["019/064"], "019/64")
+    assert op.number_seen(["046/080"], "046/80") and op.number_seen(["58/102"], "58")
+    assert not op.number_seen(["046/080"], "044/80") and not op.number_seen(["130/187"], "136/187")
+    assert op.number_seen(["OP10-111"], "OP10-111") and not op.number_seen(["OP10-118"], "OP10-111")

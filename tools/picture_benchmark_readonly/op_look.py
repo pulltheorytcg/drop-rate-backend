@@ -53,7 +53,12 @@ THUMB = 900
 
 
 def text_key(text: str) -> str:
-    return re.sub(r"[\s\-/|]+", "", str(text or "")).upper().replace("O", "0")
+    """Upper case, every O as 0, zero padding dropped from each digit run, then no spaces, hyphens or
+    slashes. 7 Dec 2026: the catalogue keeps some numbers unpadded ("005/71") while the card prints
+    "005/071"; without dropping the padding first, 10 of 14 Pokemon "misses" were read numbers."""
+    text = str(text or "").upper().replace("O", "0")
+    text = re.sub(r"\d+", lambda found: str(int(found.group(0))), text)
+    return re.sub(r"[\s\-/|]+", "", text)
 
 
 def number_seen(lines: Sequence[str], truth: str) -> bool:
