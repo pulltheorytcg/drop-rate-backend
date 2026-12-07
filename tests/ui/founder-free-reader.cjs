@@ -54,6 +54,26 @@ const day = (over = {}) => ({scans: 40, shadow_ran: 10, free_answered: 3, free_s
   assert.match(items[1], /^Last 7 days: 598 scans;.*not judged\);.*Reader errors: 1\.$/);
   assert.equal(panel.querySelector('li b'), null, 'text, never HTML');
   assert.equal(panel.querySelectorAll('[role="status"]')[0].textContent, 'Shadow only: live answers are not recorded yet.');
+  // 7 Dec 2026: download one measurement export by key with the page's own session; the zip is saved.
+  {
+    const fetched = [], saved = [];
+    w.eval(`var state = {session: {access_token: 'token-1'}};`);
+    w.fetch = async (url, options) => { fetched.push({url, auth: options.headers.Authorization});
+      return {ok: true, status: 200, blob: async () => new w.Blob(['zip'])}; };
+    w.URL.createObjectURL = () => 'blob:1'; w.URL.revokeObjectURL = () => {};
+    w.HTMLAnchorElement.prototype.click = function () { saved.push(this.download); };
+    const input = panel.querySelector('input[aria-label="Export key"]');
+    const button = [...panel.querySelectorAll('button')].find(b => b.textContent === 'Download export');
+    const statusLine = panel.querySelector('.founder-export-status');
+    input.value = 'drop-rate/private-media/' + 'a'.repeat(64) + '.webp'; button.click(); await tick();
+    assert.equal(fetched.length, 0); assert.equal(statusLine.textContent, 'That is not an export key.');
+    input.value = ' drop-rate/exports/' + 'ab'.repeat(32) + '.zip '; button.click(); await tick(); await tick(); await tick();
+    assert.deepEqual(fetched, [{url: '/api/v1/founder/exports/drop-rate/exports/' + 'ab'.repeat(32) + '.zip', auth: 'Bearer token-1'}]);
+    assert.deepEqual(saved, ['export-' + 'ab'.repeat(6) + '.zip']); assert.equal(statusLine.textContent, 'Saved.');
+    w.fetch = async () => ({ok: false, status: 404});
+    button.click(); await tick(); await tick();
+    assert.equal(statusLine.textContent, 'Could not download: not found');
+  }
   w.document.dispatchEvent(new w.CustomEvent('hub:founder-access', {detail: {allowed: false}}));
   assert.equal(panel.hidden, true); assert.equal(panel.querySelectorAll('li').length, 0);
   assert.doesNotMatch(source, /innerHTML/);
