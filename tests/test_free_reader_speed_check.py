@@ -193,7 +193,7 @@ def test_the_reader_timing_probe_is_founder_only_and_times_each_thread_count():
     paths = {(route.path, tuple(sorted(route.methods))) for route in sc.router.routes}
     assert ("/api/v1/founder/recognition/free-reader-speed-check/reader-timing", ("POST",)) in paths
     reader = (ROOT / "tools/ocr_reader/ocr_reader_service.py").read_text(encoding="utf-8")
-    assert '@api.post("/v1/timing")' in reader and "def timing_probe(image, thread_options=(1, 2, 4, 0)" in reader
+    assert '@api.post("/v1/timing")' in reader and "def timing_probe(image, thread_options=(1, 2, 4)" in reader
     assert '"cpu_max": read("/sys/fs/cgroup/cpu.max"), "cpu_stat": read("/sys/fs/cgroup/cpu.stat")' in reader
     timing = reader.split('@api.post("/v1/timing")')[1][:900]
     assert "key_ok(x_ocr_reader_key" in timing and '_timing["busy"]' in timing

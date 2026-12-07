@@ -39,7 +39,19 @@ import sys
 import time
 from typing import Any
 
-import numpy as np
+# 7 Dec 2026 (reader-timing probe): the host shows 48 CPUs (AMD EPYC) while the container may use 4
+# (cgroup cpu.max 400000/100000). Any thread pool left at its default sizes itself to 48 threads, blows
+# through the quota and gets the whole container CFS-throttled (271 of 1,000 periods, 925 s throttled):
+# one OCR read is 0.2-0.4 s capped, 4-8 s on default threads. So every numeric library is told its
+# thread count here, BEFORE numpy, OpenCV or ONNX Runtime is imported: BLAS/OpenMP/MKL/numexpr = 1 (the
+# small matrix work here gains nothing from threads), OpenCV = 1 (set after import, below), ONNX Runtime
+# sessions = their own explicit counts (RapidOCR: THREADS; the picture model: OCR_PICK_THREADS).
+PINNED_ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+              "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS")
+for _name in PINNED_ENV:
+    os.environ[_name] = os.environ.get("OCR_LIBRARY_THREADS", "1")
+
+import numpy as np  # noqa: E402 - after the thread pins above, on purpose
 # Module-level on purpose (5 Dec 2026): with postponed annotations FastAPI resolves a route's
 # "Request" from these globals. Imported inside build_app it could not, took `request` for a
 # required query parameter and answered 422 to every read.
@@ -104,6 +116,26 @@ LANES = {
 }
 # Threads one read may use: the CPUs shared by the scan slots (pre-read and pick reads are small).
 THREADS = _env_int("OCR_THREADS", max(1, CPUS // max(1, LANES["scan"][0])), 1, 16)
+OPENCV_THREADS = _env_int("OCR_OPENCV_THREADS", 1, 1, 16)
+
+
+def pin_opencv() -> int | None:
+    """OpenCV's own pool (ORB, resizing, RapidOCR's preprocessing): sized here, never to the host."""
+    try:
+        import cv2  # noqa: PLC0415
+        cv2.setNumThreads(OPENCV_THREADS)
+        return int(cv2.getNumThreads())
+    except Exception:  # noqa: BLE001 - OpenCV missing: nothing to pin
+        return None
+
+
+def thread_settings() -> dict[str, Any]:
+    """Every thread pool's size, for /v1/stats: none may be left at the host's default."""
+    return {"onnx_ocr_intra": THREADS, "onnx_ocr_inter": 1,
+            "onnx_picture_intra": _env_int("OCR_PICK_THREADS", 2, 1, 16), "onnx_picture_inter": 1,
+            "opencv": pin_opencv(), "env": {name: os.environ.get(name) for name in PINNED_ENV}}
+
+
 _stats: dict[str, Any] = {"in_flight": 0, "busy_refusals": 0, "by_lane": {}}
 _timing = {"busy": False}
 STRIP_FILL_DEFAULT = 0.86          # the API's STRIP_FILL (app.free_number_reader)
@@ -130,6 +162,7 @@ def engine():
     global _engine
     if _engine is None:
         try:
+            pin_opencv()                     # before the first OpenCV call RapidOCR makes
             from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
             _engine = RapidOCR(**detector_options(), intra_op_num_threads=THREADS, inter_op_num_threads=1)
         except Exception as exc:  # noqa: BLE001
@@ -224,7 +257,7 @@ def cpu_facts() -> dict[str, Any]:
             "model": model}
 
 
-def timing_probe(image, thread_options=(1, 2, 4, 0), repeats: int = 2) -> dict[str, Any]:
+def timing_probe(image, thread_options=(1, 2, 4), repeats: int = 2) -> dict[str, Any]:
     """7 Dec 2026 (calm reads took 4-9 s on 4 vCPU against 1.4-2.6 s on 1 vCPU the day before): time one
     photo's strip and lower reads with fresh engines at each thread count (0 = ONNX Runtime's default),
     split into the cut (crop and enlarge) and RapidOCR's own detect / classify / recognise times, plus the
@@ -433,7 +466,8 @@ def stats() -> dict[str, Any]:
             "by_lane": _stats["by_lane"], "cpus": CPUS, "threads": THREADS,
             "lanes": {name: list(value) for name, value in LANES.items()},
             "deployment": os.environ.get("RAILWAY_DEPLOYMENT_ID"),
-            "cpu_stat": cpu_facts().get("cpu_stat")}                     # cgroup throttling (nr_throttled...)
+            "cpu_stat": cpu_facts().get("cpu_stat"),                     # cgroup throttling (nr_throttled...)
+            "thread_settings": thread_settings()}
 
 
 def build_app():

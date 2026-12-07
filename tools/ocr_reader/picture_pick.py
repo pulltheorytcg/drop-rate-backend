@@ -51,6 +51,13 @@ def _cpu_limit() -> int:
         return _cgroup_cpus()
 
 
+def _pick_threads() -> int:
+    try:
+        return max(1, min(16, int(os.environ.get("OCR_PICK_THREADS", "") or 2)))
+    except ValueError:
+        return 2
+
+
 def _cgroup_cpus() -> int:
     try:
         quota, period = open("/sys/fs/cgroup/cpu.max", encoding="ascii").read().split()[:2]
@@ -67,8 +74,9 @@ def embedder():
             if MODEL_PATH.exists() and hashlib.sha256(MODEL_PATH.read_bytes()).hexdigest() == MODEL_SHA256:
                 import onnxruntime as ort  # noqa: PLC0415
                 options = ort.SessionOptions()
-                # 7 Dec 2026: the container's CPU limit, not the host's cores (os.cpu_count on Railway).
-                options.intra_op_num_threads = max(1, min(4, _cpu_limit()))
+                # 7 Dec 2026: an explicit count, never the host's 48 cores (CFS throttling); it runs beside
+                # the OCR sessions, so 2 by default (OCR_PICK_THREADS), never more than the CPU limit.
+                options.intra_op_num_threads = max(1, min(_pick_threads(), _cpu_limit()))
                 options.inter_op_num_threads = 1
                 session = ort.InferenceSession(str(MODEL_PATH), options, providers=["CPUExecutionProvider"])
                 _session["model"] = (session, session.get_inputs()[0].name)
