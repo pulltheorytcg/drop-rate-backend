@@ -161,15 +161,15 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
         raise SystemExit("The private object store is not configured.")
     state = os.environ.get("TCG_TRAINED_STRIP_JOB_STATE", "strip-reader-pilot-export").strip()
     report = json.loads(storage.read_job_state(state) or b"{}")
-    record = report.get("model") or {}
-    if not str(record.get("key") or "").startswith(f"{storage.config.prefix}/exports/"):
+    model_record = report.get("model") or {}
+    if not str(model_record.get("key") or "").startswith(f"{storage.config.prefix}/exports/"):
         raise SystemExit(f"No exported model named in job state {state!r}.")
-    body = storage.client.get_object(Bucket=storage.config.bucket, Key=record["key"])["Body"]
+    body = storage.client.get_object(Bucket=storage.config.bucket, Key=model_record["key"])["Body"]
     try:
         data = body.read(MAX_MODEL_BYTES + 1)
     finally:
         body.close()
-    verify_model(data, record)
+    verify_model(data, model_record)
     with tempfile.NamedTemporaryFile(suffix=".onnx", delete=False) as handle:
         handle.write(data)
         model_path = handle.name
@@ -254,6 +254,6 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
             os.unlink(model_path)
         except OSError:
             pass
-    return {"mode": "TRAINED_STRIP_READER", "job_state": state, "model_sha256": record.get("sha256"),
+    return {"mode": "TRAINED_STRIP_READER", "job_state": state, "model_sha256": model_record.get("sha256"), "model_verified": True,
             "scans": len(rows), "failures": dict(failures), "seconds": round(time.perf_counter() - began, 1),
             "result": summary(rows, line_ms), "ok": bool(rows)}
