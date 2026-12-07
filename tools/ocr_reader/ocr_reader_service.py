@@ -46,7 +46,10 @@ MAX_PIXELS = 30_000_000
 STRIP = (0.80, 1.03)        # number band, as shares of the card's height (benchmark run 3)
 NAME_BAND = (0.0, 0.20)     # name band at the top of the card
 STRIP_UPSCALE = 2.5
-CUT_NAMES = ("strip", "name", "photo")
+# Recall step 3 (6 Dec 2026): the lower part of the card, wider than the strip, for numbers the fixed
+# strip misses (DBS Masters bottom left, cards framed a little high or low). Enlarged like the strip.
+LOWER_BAND = (0.60, 1.04)
+CUT_NAMES = ("strip", "name", "photo", "lower")
 _engine: Any = None
 
 
@@ -93,10 +96,10 @@ def cut(image, name: str, fill: float):
     if name == "photo":
         return image
     left, top, card_w, card_h = card_box(image.size, fill)
-    low, high = STRIP if name == "strip" else NAME_BAND
+    low, high = {"strip": STRIP, "lower": LOWER_BAND}.get(name, NAME_BAND)
     band = image.crop((round(left), round(top + card_h * low), round(left + card_w),
                        round(min(image.size[1], top + card_h * high))))
-    if name == "strip":
+    if name in ("strip", "lower"):
         band = band.resize((round(band.width * STRIP_UPSCALE), round(band.height * STRIP_UPSCALE)), Image.LANCZOS)
     return band
 
@@ -183,9 +186,14 @@ def handle_read(body: dict, given_key: str | None, expected_key: str | None) -> 
     reads = {}
     try:
         for name, fill in cuts:
-            lines, scores, ms = read_image_scored(cut(image, name, fill))
+            band = cut(image, name, fill)
+            lines, scores, ms = read_image_scored(band)
             # 6 Dec 2026: "scores" is added beside "lines" (same order); older callers ignore it.
-            reads[f"{name}@{fill}" if name != "photo" else name] = {"lines": lines, "scores": scores, "ms": ms}
+            # "px": the band's size in the photo before enlarging (recall step 3: strip height per scan).
+            scale = STRIP_UPSCALE if name in ("strip", "lower") else 1.0
+            reads[f"{name}@{fill}" if name != "photo" else name] = {
+                "lines": lines, "scores": scores, "ms": ms,
+                "px": [round(band.width / scale), round(band.height / scale)]}
     except RuntimeError as exc:
         return 503, {"error": str(exc)}
     return 200, {"reads": reads, "ms": round((time.perf_counter() - began) * 1000, 1),

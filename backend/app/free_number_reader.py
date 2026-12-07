@@ -387,9 +387,32 @@ async def _candidates(connection: Any, reads: Sequence[str]) -> dict[str, set[st
 
 
 def read_request_body(data: bytes) -> dict[str, Any]:
-    """The exact body sent to the reader's /v1/read (tests post it to the service itself)."""
+    """The exact body sent to the reader's /v1/read (tests post it to the service itself).
+
+    Recall step 3 (6 Dec 2026): the lower part of the card is read too, for numbers the strip misses."""
     return {"image_b64": base64.b64encode(data).decode("ascii"),
-            "cuts": [{"name": "strip", "fill": STRIP_FILL}, {"name": "name", "fill": STRIP_FILL}]}
+            "cuts": [{"name": "strip", "fill": STRIP_FILL}, {"name": "name", "fill": STRIP_FILL},
+                     {"name": "lower", "fill": STRIP_FILL}]}
+
+
+def texts_from_reply(reply: Mapping[str, Any], prefixes: Mapping[str, Sequence[int]] | None = None) -> dict[str, Any]:
+    """The number text (strip lines, then the lower part's lines the strip did not have), the name text,
+    timings, the strip's height in photo pixels, and which cut gave a number."""
+    reads = reply.get("reads") or {}
+    strip = reads.get(f"strip@{STRIP_FILL}") or {}
+    name = reads.get(f"name@{STRIP_FILL}") or {}
+    lower = reads.get(f"lower@{STRIP_FILL}") or {}
+    strip_lines = [str(x) for x in strip.get("lines") or []]
+    extra = [str(x) for x in lower.get("lines") or [] if str(x) not in strip_lines]
+    number_from = None
+    if prefixes is not None:
+        if restricted_numbers(" | ".join(strip_lines), prefixes):
+            number_from = "strip"
+        elif restricted_numbers(" | ".join(extra), prefixes):
+            number_from = "lower"
+    return {"strip_text": " | ".join(strip_lines + extra), "name_text": " | ".join(name.get("lines") or []),
+            "ms_ocr": round(float(strip.get("ms") or 0) + float(lower.get("ms") or 0), 1) if strip or lower else None,
+            "strip_px": strip.get("px"), "number_from": number_from}
 
 
 def rejected_fields(response: Any) -> str:
@@ -463,18 +486,17 @@ async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any,
     record: dict[str, Any]
     try:
         reply = await _read(data, settings)
-        reads = reply.get("reads") or {}
-        strip = reads.get(f"strip@{STRIP_FILL}") or {}
-        name = reads.get(f"name@{STRIP_FILL}") or {}
-        strip_text, name_text = " | ".join(strip.get("lines") or []), " | ".join(name.get("lines") or [])
         async with user_connection(pool, user_id, request_id) as connection:
             prefixes = await _prefixes(connection)
+            texts = texts_from_reply(reply, prefixes)
+            strip_text, name_text = texts["strip_text"], texts["name_text"]
             observation = await connection.fetchval(RUN_SQL, run_id, owner_id)
             observation = json.loads(observation) if isinstance(observation, str) else (observation or {})
             candidates = await _candidates(connection, restricted_numbers(strip_text, prefixes))
         record = shadow_record(strip_text=strip_text, name_text=name_text, prefixes=prefixes,
                                candidates=candidates, paid_number=(observation or {}).get("card_number"),
-                               ms_ocr=strip.get("ms"), ms_total=(time.perf_counter() - began) * 1000)
+                               ms_ocr=texts["ms_ocr"], ms_total=(time.perf_counter() - began) * 1000)
+        record.update(strip_px=texts["strip_px"], number_from=texts["number_from"])
         record = await add_picture_signal(record, data, lambda: user_connection(pool, user_id, request_id), settings)
     except Exception as exc:  # noqa: BLE001 - shadow only
         record = {"version": SHADOW_VERSION, "would_accept": False, "silence_cause": "READER_ERROR",

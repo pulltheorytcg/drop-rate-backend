@@ -98,7 +98,7 @@ def test_read_in_process_uses_the_reader_services_own_handler():
                                    f"name@{STRIP_FILL}": {"lines": ["Luffy"]}}}
     strip, name, ms = replay.read_in_process(Service, b"jpeg", read_request_body)
     assert (strip, name, ms) == ("OP05-119 | x", "Luffy", 12.0)
-    assert seen["same_key"] and [c["name"] for c in seen["body"]["cuts"]] == ["strip", "name"]
+    assert seen["same_key"] and [c["name"] for c in seen["body"]["cuts"]] == ["strip", "name", "lower"]
 
     class Broken:
         @staticmethod
