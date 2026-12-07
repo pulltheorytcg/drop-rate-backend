@@ -244,6 +244,7 @@ async def add_shared_reference_values(connection, items: list[dict], *, now: dat
                     recommended_retail_minor=None,
                     reason='Shared near-mint reference. Record this copy’s condition before valuing it.')
     await add_asking_values(connection, items, by_catalogue, now=now)
+    await apply_one_market_price(connection, items, now=now)
     from .inventory_catalogue_reference import add_catalogue_references
     await add_catalogue_references(connection, items, now=now)
     return items
@@ -350,6 +351,48 @@ async def add_asking_values(connection, items, by_catalogue, *, now):
             item["pricing_method"] = ASKING
             item["pricing_limitation"] = value["reason"]
             item.pop("catalogue_reference", None)
+    return items
+
+
+async def apply_one_market_price(connection, items, *, now):
+    """Owner rule 7 Dec 2026 (market_price.py), behind TCG_ONE_MARKET_PRICE: eBay asking from 3+
+    distinct sellers, else Cardmarket, else no value, for raw copies. Response fields only."""
+    from . import market_price
+    if not market_price.enabled():
+        return items
+    cards = []
+    for item in items:
+        reference = item.get("reference_value") or {}
+        snapshot = (reference.get("market_value_minor") if reference.get("method") == GUIDE
+                    and reference.get("status") in {"AVAILABLE", "REFERENCE_ESTIMATE"} else None)
+        cards.append({"catalogue_id": item.get("catalogue_id"), "product_type": item.get("product_type"),
+                      "variant": item.get("variant"), "condition": item.get("condition"),
+                      "grading_company": item.get("grading_company"), "grade": item.get("grade"),
+                      "seal_status": item.get("seal_status"), "cardmarket_snapshot_minor": snapshot})
+    decisions = await market_price.market_prices(connection, cards, now=now)
+    for index, decision in decisions.items():
+        item = items[index]
+        if decision["source"] is None:
+            continue  # nothing better than what the copy already shows
+        language = clean_language(item.get("language")) or clean_language(item.get("catalogue_language"))
+        asking = decision["source"] == market_price.EBAY_ASKING
+        value = {"version": "SHARED_CATALOGUE_V1", "status": "REFERENCE_ESTIMATE", "currency": "GBP",
+                 "market_value_minor": decision["market_value_minor"], "recommended_retail_minor": None,
+                 "last_known_minor": None, "snapshot_id": None,
+                 "checked_at": decision["checked_at"] or item.get("pricing_updated_at"),
+                 "method": ASKING if asking else GUIDE, "basis": f"{language} · Near Mint · {item.get('variant')}",
+                 "label": decision["label"], "source_label": decision["label"],
+                 "seller_count": decision["seller_count"], "rule": "ONE_MARKET_PRICE_V1",
+                 "reason": ("Middle of current UK eBay asking prices from independent sellers, delivered."
+                            if asking else "Cardmarket guide for this exact printing, converted to GBP.")
+                           + " Not a sale price or a valuation of this copy's condition."}
+        item["reference_value"] = value
+        item["market_value_minor"] = value["market_value_minor"]
+        item["recommended_retail_minor"] = None
+        item["pricing_updated_at"] = value["checked_at"]
+        item["pricing_method"] = value["method"]
+        item["pricing_limitation"] = value["reason"]
+        item.pop("catalogue_reference", None)
     return items
 
 

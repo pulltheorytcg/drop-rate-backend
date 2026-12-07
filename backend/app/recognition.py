@@ -410,6 +410,42 @@ def _storage_catalogue_notice(evidence: Any) -> str | None:
     return None
 
 
+ONE_PRICE_SOURCES = {"EBAY_ASKING": "DROP_RATE_UK_ASKING_MARKET_V1", "CARDMARKET": "CARDMARKET_ESTIMATE"}
+
+
+async def _apply_one_market_price(connection, candidates):
+    """Owner rule 7 Dec 2026 (market_price.py), behind TCG_ONE_MARKET_PRICE: the scan result shows
+    the same market price as the collection: eBay asking from 3+ distinct sellers, else
+    Cardmarket, else what the candidate already had. Display only; nothing is written."""
+    from . import market_price
+    rows = [dict(row) for row in candidates]
+    if not market_price.enabled():
+        return rows
+    ids = list(dict.fromkeys(str(row["catalogue_id"]) for row in rows if row.get("catalogue_id")))
+    if not ids:
+        return rows
+    products = {str(p["id"]): dict(p) for p in await connection.fetch(
+        "select id,product_type,variant from tcg.catalogue_products where id=any($1::uuid[])", ids)}
+    cards = []
+    for row in rows:
+        product = products.get(str(row.get("catalogue_id")), {})
+        snapshot = row.get("market_value_minor") if row.get("market_value_source") == "CARDMARKET_ESTIMATE" else None
+        cards.append({"catalogue_id": row.get("catalogue_id"), "product_type": product.get("product_type"),
+                      "variant": product.get("variant"), "cardmarket_snapshot_minor": snapshot})
+    for index, decision in (await market_price.market_prices(connection, cards)).items():
+        if decision["source"] is None:
+            continue
+        row = rows[index]
+        row["market_value_minor"] = decision["market_value_minor"]
+        row["market_value_source"] = ONE_PRICE_SOURCES[decision["source"]]
+        row["market_value_label"] = decision["label"]
+        # The sell prefill reads retail first: a retail figure from another source must not win.
+        row["recommended_retail_minor"] = None
+        if decision["checked_at"]:
+            row["pricing_updated_at"] = decision["checked_at"]
+    return rows
+
+
 async def _add_shared_candidate_prices(connection, candidates):
     """Attach exact canonical display guides without pricing a physical copy.
 
@@ -640,6 +676,7 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
         run_id,
     )
     candidates = await _add_shared_candidate_prices(connection, candidates)
+    candidates = await _apply_one_market_price(connection, candidates)
     feedback = await connection.fetch(
         """
         select
