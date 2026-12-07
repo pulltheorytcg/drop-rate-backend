@@ -12,12 +12,14 @@ runs on every scan, the scan row keeps the paid reader's top card (so a Right ta
 option 1", never a confirmation of the paid answer), nothing is added, priced or listed, and the
 auto-accept never fires on a reordered answer (it needs the paid top card shown first).
 
-The free read runs beside the paid read. If it has not finished FREE_FIRST_EXTRA_WAIT_S after the
-paid answer is ready, or fails in any way, the answer is sent exactly as before (section E3).
-Phone test 7 Dec 2026: the free reader may only make a scan faster, never slower. The paid read starts
-first (the account check runs inside the free task), and the extra wait is given only when the reader
-has already replied (the free read is in its database or picture step). A reader that has not answered
-when the paid answer is ready, slow, hung or down, adds 0 s.
+What the seller sees (phone test 7 Dec 2026; Fable's rule, checked by tests/test_free_first.py):
+  1. the paid read starts at once, in parallel with the free read (the account check runs inside the
+     free task, never in front of the paid read);
+  2. the free answer is shown first only if a live branch accepted it AND it was ready before the paid
+     answer arrived;
+  3. otherwise the paid answer is shown as soon as it arrives: there is no extra wait
+     (FREE_FIRST_EXTRA_WAIT_S is 0), and a free read still running is cancelled;
+  4. so a slow, hung or down reader adds 0 s to any scan.
 Turning both settings off leaves the scanner exactly as it was on 6 December.
 """
 from __future__ import annotations
@@ -35,7 +37,7 @@ from .free_number_reader import bare, enabled as reader_enabled, name_agrees, na
 
 log = logging.getLogger(__name__)
 
-FREE_FIRST_EXTRA_WAIT_S = 2.0
+FREE_FIRST_EXTRA_WAIT_S = 0.0     # 7 Dec 2026: was 2 s; the free reader may only make a scan faster
 BRANCH_SETTING = {"PICTURE": "ocr_free_first_number_picture", "NAME": "ocr_free_first_number_name",
                   "VARIANT_PICTURE": "ocr_free_first_variant_picture"}
 BRANCH_NAME = {"PICTURE": "number_picture", "NAME": "number_name", "VARIANT_PICTURE": "variant_picture"}
@@ -80,15 +82,16 @@ def progress_of(task: "asyncio.Task | None") -> dict[str, Any]:
 
 
 async def wait(task: "asyncio.Task", seconds: float = FREE_FIRST_EXTRA_WAIT_S) -> dict[str, Any] | None:
-    """The free reader's record, or None when it is late or failed (then it is cancelled).
+    """The free reader's record if it is ready when the paid answer is, else None (then it is cancelled).
 
-    No extra wait at all when the reader has not replied yet (a tracked task without reader_replied):
-    a slow, hung or down reader never delays the paid answer."""
+    With the default (0 s) nothing waits. A tracked task whose reader has not replied is never waited
+    for, whatever ``seconds`` says."""
     progress = _progress.get(task)
-    if progress is not None and not task.done() and not progress.get("reader_replied"):
+    if not task.done() and (seconds <= 0 or (progress is not None and not progress.get("reader_replied"))):
         task.cancel()
-        progress["outcome"] = "NOT_READY"
-        log.warning("FREE_FIRST_NOT_READY extra_wait_s=0")
+        if progress is not None:
+            progress["outcome"] = "LATE" if progress.get("reader_replied") else "NOT_READY"
+        log.warning("FREE_FIRST_NOT_READY replied=%s", bool(progress and progress.get("reader_replied")))
         return None
     try:
         return await asyncio.wait_for(asyncio.shield(task), timeout=seconds)

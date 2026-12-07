@@ -85,8 +85,8 @@ def test_a_late_or_failed_free_read_is_ignored():
 
 
 @pytest.mark.parametrize("free", ["slow", "down", "accepts"])
-def test_the_scan_answer_falls_through_when_the_free_reader_is_slow_or_down(monkeypatch, free):
-    """Section E3: reader down or slower than the wait: the paid answer goes out with no error."""
+def test_the_paid_answer_shows_as_soon_as_it_arrives_when_the_free_reader_is_slow_or_down(monkeypatch, free):
+    """Reader down or not ready: the paid answer goes out unchanged, with no error."""
     async def paid(*args, **kwargs):
         return {"run": {"id": "run-1", "top_catalogue_id": "cat1"}, "candidates": [dict(c) for c in PAID["candidates"]]}
 
@@ -239,35 +239,58 @@ def _scan_with(monkeypatch, *, free_read, founder_delay=0.0, paid_s=0.2):
     return out, took, marks["paid_started"], shadow
 
 
-def test_a_hung_reader_adds_nothing_to_the_paid_answer(monkeypatch):
-    """Phone test 7 Dec 2026 (Fable): the free reader may only make a scan faster, never slower. A reader
-    that never answers adds 0 s (no 2 s extra wait), and the shadow records it instead of reading again."""
+def test_rule_4_a_hung_reader_adds_nothing_to_the_paid_answer(monkeypatch):
+    """What the seller sees, rule 4 (Fable, 7 Dec 2026): the free reader may only make a scan faster, never
+    slower. A reader that never answers adds 0 s, and the shadow records it instead of reading again."""
     async def hung(*args, progress=None, **kwargs):
         await asyncio.sleep(3600)
     out, took, paid_started, shadow = _scan_with(monkeypatch, free_read=hung, paid_s=0.2)
-    assert free_first.FREE_FIRST_EXTRA_WAIT_S == 2.0                   # the real wait, not shortened
+    assert free_first.FREE_FIRST_EXTRA_WAIT_S == 0.0                   # the real setting: no extra wait
     assert took < 0.2 + 0.15, f"a hung reader added {took - 0.2:.2f} s"
     assert sorted(out["candidates"], key=lambda c: c["rank"])[0]["id"] == "c1" and "free_reader" not in out
     failed = shadow["free_record"]
     assert failed["from_live_failure"] and failed["silence_cause"] == "READER_LATE" and failed["error"] == "NOT_READY"
 
 
-def test_the_paid_read_starts_at_once_even_when_the_account_check_is_slow(monkeypatch):
+def test_rule_1_the_paid_read_starts_at_once_even_when_the_account_check_is_slow(monkeypatch):
     async def hung(*args, progress=None, **kwargs):
         await asyncio.sleep(3600)
     _out, took, paid_started, _shadow = _scan_with(monkeypatch, free_read=hung, founder_delay=0.5, paid_s=0.2)
     assert paid_started < 0.05 and took < 0.35
 
 
-def test_a_reader_that_replied_gets_the_extra_wait_and_its_answer_shows(monkeypatch):
-    async def replied(*args, progress=None, **kwargs):
+ACCEPTED = {"would_accept": True, "accepted_by": "PICTURE", "snapped_number": "P-040",
+            "picture_pick": {"provider_id": "P-040", "name": "Kaido"}}
+
+
+def test_rule_2_an_accepted_free_answer_ready_before_the_paid_one_is_shown_first(monkeypatch):
+    async def quick(*args, progress=None, **kwargs):
         progress["reader_replied"] = True
-        await asyncio.sleep(0.4)                       # the picture step, after the paid answer at 0.2 s
-        return {"would_accept": True, "accepted_by": "PICTURE", "snapped_number": "P-040",
-                "picture_pick": {"provider_id": "P-040", "name": "Kaido"}}
-    out, took, _paid, shadow = _scan_with(monkeypatch, free_read=replied, paid_s=0.2)
-    assert out["free_reader"]["shown_first"] and 0.35 < took < 0.2 + 2.0
-    assert shadow["free_record"]["would_accept"] is True
+        await asyncio.sleep(0.05)                      # ready at 0.05 s; the paid answer comes at 0.2 s
+        return dict(ACCEPTED)
+    out, took, _paid, shadow = _scan_with(monkeypatch, free_read=quick, paid_s=0.2)
+    assert out["free_reader"]["shown_first"] and sorted(out["candidates"], key=lambda c: c["rank"])[0]["id"] == "c2"
+    assert took < 0.35 and shadow["free_record"]["would_accept"] is True
+
+
+def test_rule_3_a_free_answer_still_coming_when_the_paid_one_arrives_is_not_waited_for(monkeypatch):
+    async def replied_late(*args, progress=None, **kwargs):
+        progress["reader_replied"] = True
+        await asyncio.sleep(0.4)                       # the picture step ends after the paid answer at 0.2 s
+        return dict(ACCEPTED)
+    out, took, _paid, shadow = _scan_with(monkeypatch, free_read=replied_late, paid_s=0.2)
+    assert "free_reader" not in out and sorted(out["candidates"], key=lambda c: c["rank"])[0]["id"] == "c1"
+    assert took < 0.35, f"waited {took - 0.2:.2f} s for the free answer"
+    assert shadow["free_record"]["silence_cause"] == "READER_LATE" and shadow["free_record"]["error"] == "LATE"
+
+
+def test_rule_2_an_answer_no_live_branch_accepted_is_never_shown_first(monkeypatch):
+    async def silent(*args, progress=None, **kwargs):
+        progress["reader_replied"] = True
+        return {"would_accept": False, "silence_cause": "UNREADABLE"}
+    out, took, _paid, _shadow = _scan_with(monkeypatch, free_read=silent, paid_s=0.2)
+    assert out["free_reader"]["shown_first"] is False and out["free_reader"]["reason"] == "NOT_ACCEPTED"
+    assert sorted(out["candidates"], key=lambda c: c["rank"])[0]["id"] == "c1"
 
 
 def test_a_failed_live_read_is_recorded_by_the_shadow_without_a_second_read(monkeypatch):
