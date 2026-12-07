@@ -22,7 +22,8 @@ def test_the_setting_is_off_by_default_and_off_means_recognise_only():
     assert {f.name: f.default for f in dataclasses.fields(Settings)}["korean_collection_enabled"] is False
     assert 'korean_collection_enabled=_boolean("TCG_KOREAN_COLLECTION_ENABLED", False)' in (APP / "settings.py").read_text(encoding="utf-8")
     intake = (APP / "owner_portal_api.py").read_text(encoding="utf-8")
-    assert "if read_korean and not korean_collection_on(get_settings()):" in intake
+    assert "if read_korean and not korean_collection_on():" in intake
+    assert kc.enabled() is False                                           # unset environment: off
     assert "raise HTTPException(status_code=409, detail=KOREAN_NOT_FOR_SALE)" in intake
     recognition = (APP / "recognition.py").read_text(encoding="utf-8")
     assert "KOREAN_COLLECTION_ONLY if keep else KOREAN_RECOGNISE_ONLY" in recognition

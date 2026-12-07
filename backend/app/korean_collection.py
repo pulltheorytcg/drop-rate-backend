@@ -53,8 +53,13 @@ def is_korean(value: object) -> bool:
     return str(value or "").strip().casefold() in KOREAN_LANGUAGES
 
 
-def enabled(settings: Any) -> bool:
-    return bool(getattr(settings, "korean_collection_enabled", False))
+def enabled(settings: Any = None) -> bool:
+    """TCG_KOREAN_COLLECTION_ENABLED. With no settings object, read from the environment directly (the
+    intake must not need every other API setting to answer this one question)."""
+    if settings is not None:
+        return bool(getattr(settings, "korean_collection_enabled", False))
+    import os  # noqa: PLC0415
+    return os.environ.get("TCG_KOREAN_COLLECTION_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def twin_identity_key(printing: Mapping[str, Any]) -> str:

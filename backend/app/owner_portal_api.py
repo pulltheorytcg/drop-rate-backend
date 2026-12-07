@@ -1632,7 +1632,7 @@ async def owner_recognition_intake(
         from .korean_collection import enabled as korean_collection_on  # noqa: PLC0415
         from .recognition import KOREAN_NOT_FOR_SALE, korean_recognise_only  # noqa: PLC0415
         read_korean = korean_recognise_only(run["read_language"])
-        if read_korean and not korean_collection_on(get_settings()):
+        if read_korean and not korean_collection_on():
             raise HTTPException(status_code=409, detail=KOREAN_NOT_FOR_SALE)
 
         feedback = await connection.fetchrow(
