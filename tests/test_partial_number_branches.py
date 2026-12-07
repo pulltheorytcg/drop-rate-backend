@@ -41,19 +41,27 @@ def test_number_parts_and_fit():
     assert pn.fits_partial("OP08-118", partial) and not pn.fits_partial("OP09-118", partial)
 
 
-def test_branch4_needs_exactly_one_named_number_that_fits():
+def test_branch4_keeps_cards_fitting_the_partial_whose_name_appears_in_the_text():
     refs = [{"card_number": "OP08-118", "name": "Silvers Rayleigh"}, {"card_number": "OP08-118", "name": "Silvers Rayleigh"},
-            {"card_number": "OP02-085", "name": "Silvers Rayleigh"}]
-    assert pn.branch4(refs, {"codes": {"OP08"}, "digits": set()}) == "OP08-118"
-    assert pn.branch4(refs, {"codes": set(), "digits": {"118"}}) == "OP08-118"
-    assert pn.branch4(refs, {"codes": {"OP08", "OP02"}, "digits": set()}) is None        # two numbers left
-    assert pn.branch4(refs, {"codes": {"BT18"}, "digits": set()}) is None                # none fits
+            {"card_number": "OP08-119", "name": "Kaido"}, {"card_number": "OP02-085", "name": "Silvers Rayleigh"}]
+    text = "Former Roger Pirates Silvers Rayleigh 7000 | OPC9-118EE"
+    assert pn.branch4(refs, {"codes": {"OP08"}, "digits": set()}, text, fr.name_agrees) == ("OP08-118", "ONE_CARD")
+    assert pn.branch4(refs, {"codes": set(), "digits": {"118"}}, text, fr.name_agrees) == ("OP08-118", "ONE_CARD")
+    assert pn.branch4(refs, {"codes": {"OP08", "OP02"}, "digits": set()}, text, fr.name_agrees) == (None, "2_NUMBERS")
+    assert pn.branch4(refs, {"codes": {"OP08"}, "digits": set()}, "Shanks", fr.name_agrees) == (None, "NO_NAME_MATCH")
+
+
+def test_gallery_reason_says_why_branch5_abstained():
+    refs = [{"card_number": f"OP08-{i:03d}"} for i in range(1, 80)]
+    assert pn.gallery_reason(refs, {"codes": {"OP08"}, "digits": set()}) == "TOO_MANY_79"
+    assert pn.gallery_reason(refs[:10], {"codes": {"OP08"}, "digits": set()}) == "GALLERY_10"
+    assert pn.gallery_reason([], {"codes": {"OP08"}, "digits": set()}) == "NO_CANDIDATES"
 
 
 def test_branch5_gallery_needs_both_parts_when_both_were_read_and_stays_small():
-    refs = [{"card_number": f"OP08-{i:03d}"} for i in range(1, 40)] + [{"card_number": "OP09-118"}]
+    refs = [{"card_number": f"OP08-{i:03d}"} for i in range(1, 80)] + [{"card_number": "OP09-118"}]
     assert [r["card_number"] for r in pn.gallery(refs, {"codes": {"OP08"}, "digits": {"18"}})] == ["OP08-018"]
-    assert pn.gallery(refs, {"codes": {"OP08"}, "digits": set()}) == []                  # 39 cards: too many
+    assert pn.gallery(refs, {"codes": {"OP08"}, "digits": set()}) == []                  # 79 cards: too many
     assert len(pn.gallery(refs, {"codes": set(), "digits": {"118"}})) == 1
 
 

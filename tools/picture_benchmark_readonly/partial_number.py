@@ -14,7 +14,13 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
-MAX_GALLERY = 30
+# Replay 7 Dec (#1440 first run): branch 4 never left one card and branch 5 tried 11 galleries. The name
+# was looked up as a whole OCR line (it rarely is one), and a set code alone or digits alone names more
+# than 30 cards. Now: candidates come from the partial number (numbers and names, no pictures, up to
+# CANDIDATE_LIMIT); branch 4 keeps those whose name appears in what was read; branch 5 trusts a
+# gallery of up to MAX_GALLERY pictures (measured; the grid says whether it is safe).
+MAX_GALLERY = 60
+CANDIDATE_LIMIT = 600
 
 # Set codes and digits read: a card must fit both when both were read, else the one that was.
 # MAX_GALLERY + 1 rows at most, enough to tell a gallery that is too large to trust.
@@ -27,7 +33,7 @@ where image_url like 'https://%'
        or ltrim(split_part(split_part(upper(card_number), '/', 1), '-', 2), '0') = any($2::text[])
        or (position('-' in card_number) = 0 and ltrim(split_part(card_number, '/', 1), '0') = any($2::text[])))
 order by image_url, provider_id
-limit 31
+limit $3
 """
 
 
@@ -61,11 +67,18 @@ def fits_partial(number: object, partial: Mapping[str, set[str]]) -> bool:
     return bool(code and code in partial["codes"]) or bool(digits and digits in partial["digits"])
 
 
-def branch4(name_refs: Iterable[Mapping[str, Any]], partial: Mapping[str, set[str]]) -> str | None:
-    """The one card number left among the named cards once the partial number is applied."""
-    numbers = {str(r.get("card_number") or "").upper() for r in name_refs if fits_partial(r.get("card_number"), partial)}
-    numbers.discard("")
-    return next(iter(numbers)) if len(numbers) == 1 else None
+def branch4(refs: Iterable[Mapping[str, Any]], partial: Mapping[str, set[str]], text: str,
+            name_agrees) -> tuple[str | None, str]:
+    """The one card number left among the cards fitting the partial number whose name appears in what
+    was read; with the reason when there is none."""
+    named = [r for r in refs if fits_partial(r.get("card_number"), partial)
+             and name_agrees(text, [str(r.get("name") or "")])]
+    numbers = {str(r.get("card_number") or "").upper() for r in named} - {""}
+    if not numbers:
+        return None, "NO_NAME_MATCH"
+    if len(numbers) > 1:
+        return None, f"{len(numbers)}_NUMBERS"
+    return next(iter(numbers)), "ONE_CARD"
 
 
 def gallery(refs: Sequence[Mapping[str, Any]], partial: Mapping[str, set[str]]) -> list[Mapping[str, Any]]:
@@ -79,6 +92,13 @@ def gallery(refs: Sequence[Mapping[str, Any]], partial: Mapping[str, set[str]]) 
         return code_ok or digits_ok
     kept = [r for r in refs if fits(r.get("card_number"))]
     return kept if 0 < len(kept) <= MAX_GALLERY else []
+
+
+def gallery_reason(refs: Sequence[Mapping[str, Any]], partial: Mapping[str, set[str]]) -> str:
+    kept = gallery(refs, partial)
+    if kept:
+        return f"GALLERY_{len(kept)}"
+    return "NO_CANDIDATES" if not refs else f"TOO_MANY_{len(refs)}"
 
 
 def route_grid(rows: Sequence[Mapping[str, Any]], prefix: str, accepts, right_of, margins, floors) -> dict:

@@ -165,6 +165,7 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                                        picture_signal.REFS_SQL, picture_signal.NAME_REFS_SQL, ceiling.GALLERY_SQL,
                                        partial_number.PARTIAL_REFS_SQL])
     photo_vecs: dict[str, Any] = {}
+    partial_diagnosis: list[dict[str, Any]] = []
     fixture_scans: list[dict[str, Any]] = []
     gallery_rows: list[dict] = []
     embedder = None
@@ -279,14 +280,27 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                 try:
                     partial = partial_number.extract(strip_text, prefixes, fr._prefix_fits)
                     if partial["codes"] or partial["digits"]:
-                        names = picture_signal.candidate_names(name_text)
                         async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
-                            name_refs = [dict(r) for r in await connection.fetch(picture_signal.NAME_REFS_SQL, names)] if names else []
                             part_refs = [dict(r) for r in await connection.fetch(
-                                partial_number.PARTIAL_REFS_SQL, sorted(partial["codes"]), sorted(partial["digits"]))]
-                        b4 = partial_number.branch4(name_refs, partial)
+                                partial_number.PARTIAL_REFS_SQL, sorted(partial["codes"]), sorted(partial["digits"]),
+                                partial_number.CANDIDATE_LIMIT)]
+                        b4, b4_reason = partial_number.branch4(part_refs, partial, f"{name_text} | {strip_text}",
+                                                               fr.name_agrees)
                         if b4:
                             row.update(b4_number=b4, b4_right=same_number(b4, truth.get("truth_number")))
+                        b5_reason = partial_number.gallery_reason(part_refs, partial)
+                        partial_diagnosis.append({
+                            "run": run_id[:8], "held_out": row["held_out"], "game": row.get("game"),
+                            "truth": truth.get("truth_number"), "codes": sorted(partial["codes"]),
+                            "digits": sorted(partial["digits"]), "candidates": len(part_refs),
+                            "truth_in_candidates": any(same_number(r.get("card_number"), truth.get("truth_number"))
+                                                       for r in part_refs),
+                            "branch4": b4_reason, "branch5": b5_reason})
+                    else:
+                        partial_diagnosis.append({"run": run_id[:8], "held_out": row["held_out"], "game": row.get("game"),
+                                                  "truth": truth.get("truth_number"), "branch4": "NO_PARTIAL",
+                                                  "branch5": "NO_PARTIAL"})
+                    if partial["codes"] or partial["digits"]:
                         refs5 = partial_number.gallery(part_refs, partial)
                         if refs5:
                             from PIL import Image  # noqa: PLC0415
@@ -365,7 +379,9 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                                            "held_out_at_chosen": held5.get(chosen5) if chosen5 else None,
                                            "tuning_at_chosen": tuning5.get(chosen5) if chosen5 else None,
                                            "galleries_tried": sum(1 for r in rows if r.get("p5_references")),
-                                           "tuning": tuning5, "held_out": held5}}
+                                           "tuning": tuning5, "held_out": held5},
+        # Why each silent scan did or did not reach branches 4 and 5 (partial found, candidates, reason).
+        "diagnosis": partial_diagnosis[:120]}
     tuning_grid = picture_signal.grid([r for r in rows if not r["held_out"]])
     held_grid = picture_signal.grid([r for r in rows if r["held_out"]])
     chosen = picture_signal.choose(tuning_grid, WRONG_ACCEPT_GATE)
