@@ -20,6 +20,7 @@ nothing; photos never leave the job.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib.util
 import io
@@ -159,6 +160,7 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
 
     import ceiling  # noqa: PLC0415 - same folder (overnight part 2, section A)
     import partial_number  # noqa: PLC0415 - same folder (branches 4 and 5)
+    import strip_variants  # noqa: PLC0415 - same folder (section D)
     import picture_signal  # noqa: PLC0415 - same folder
     import version_art_replay  # noqa: PLC0415 - same folder (the art region)
     assert bench.statements_are_reads([ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
@@ -313,6 +315,25 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                             row.update({f"p5_{k}": v for k, v in measured.items()})
                 except Exception as exc:  # noqa: BLE001 - measurement never stops the replay
                     failures[f"PARTIAL_ERROR_{type(exc).__name__}"] += 1
+            # Section D: the strip read four ways; a number is taken when two ways agree.
+            try:
+                texts = strip_variants.read_variants(service, data, fr.STRIP_FILL,
+                                                     lambda raw: base64.b64encode(raw).decode("ascii"))
+                way_reads = {name: fr.restricted_numbers(text, prefixes) for name, text in texts.items()}
+                all_reads = list(dict.fromkeys(r for reads in way_reads.values() for r in reads))
+                async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                    way_candidates = await fr._candidates(connection, all_reads) if all_reads else {}
+                snapped = {name: (fr.snap_number(reads, way_candidates)[0] if reads and way_candidates else None)
+                           for name, reads in way_reads.items()}
+                two = strip_variants.agreed(snapped, fr.bare)
+                want = truth.get("truth_number")
+                row.update(v_measured=True,
+                           v_plain_right=same_number(snapped.get("strip"), want),
+                           v_any_right=any(same_number(n, want) for n in snapped.values() if n),
+                           v_agreed=two, v_agreed_right=bool(two) and same_number(two, want),
+                           v_right_by_way={name: same_number(n, want) for name, n in snapped.items() if n})
+            except Exception as exc:  # noqa: BLE001 - measurement never stops the replay
+                failures[f"VARIANTS_ERROR_{type(exc).__name__}"] += 1
             rows.append(row)
             # Section E1: the CI gate's frozen fixture. Card text and public card data only: what the
             # reader read, the library numbers and names near the read, the true number and the
@@ -414,7 +435,11 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
     ci_fixture = {"version": 1, "reader_rules": fr.SHADOW_VERSION, "prefixes": prefixes,
                   "baseline_right": sum(1 for s in fixture_scans if s["expected"]["right"]),
                   "scans": fixture_scans}
-    return {"mode": "RECALL_REPLAY", "ci_fixture": ci_fixture, "partial_branches": partial_branches, "ceiling_table": ceiling_table, "picture_second_signal": picture, "with_name_route": with_name_route, "ok": True, "seconds": round(time.perf_counter() - started, 1),
+    strip_reads = strip_variants.summary(rows)
+    for row in rows:
+        for key in ("v_measured", "v_plain_right", "v_any_right", "v_agreed", "v_agreed_right", "v_right_by_way"):
+            row.pop(key, None)
+    return {"mode": "RECALL_REPLAY", "strip_reads": strip_reads, "ci_fixture": ci_fixture, "partial_branches": partial_branches, "ceiling_table": ceiling_table, "picture_second_signal": picture, "with_name_route": with_name_route, "ok": True, "seconds": round(time.perf_counter() - started, 1),
             "reader_rules": fr.SHADOW_VERSION, "photos_with_answer": len(rows), "answers": answer_counts, "failures": dict(failures),
             **summarise(rows), "misses": misses[:MAX_MISSES_SHOWN],
             "limits": "Read-only. Kept photos never leave the job. Answers through the label policy only."}

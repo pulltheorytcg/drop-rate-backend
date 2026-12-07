@@ -49,7 +49,12 @@ STRIP_UPSCALE = 2.5
 # Recall step 3 (6 Dec 2026): the lower part of the card, wider than the strip, for numbers the fixed
 # strip misses (DBS Masters bottom left, cards framed a little high or low). Enlarged like the strip.
 LOWER_BAND = (0.60, 1.04)
-CUT_NAMES = ("strip", "name", "photo", "lower")
+# Overnight part 2, section D (7 Dec 2026): the number strip read three ways and at two sizes, so a read
+# can be accepted when two variants agree: as is, contrast-equalised, glare-reduced, and larger.
+STRIP_VARIANTS = ("strip_eq", "strip_deglare", "strip_big")
+STRIP_BIG_UPSCALE = 4.0
+CUT_NAMES = ("strip", "name", "photo", "lower", *STRIP_VARIANTS)
+MAX_CUTS = 8
 _engine: Any = None
 
 
@@ -96,12 +101,36 @@ def cut(image, name: str, fill: float):
     if name == "photo":
         return image
     left, top, card_w, card_h = card_box(image.size, fill)
-    low, high = {"strip": STRIP, "lower": LOWER_BAND}.get(name, NAME_BAND)
+    low, high = {"strip": STRIP, "lower": LOWER_BAND}.get(name, STRIP if name in STRIP_VARIANTS else NAME_BAND)
     band = image.crop((round(left), round(top + card_h * low), round(left + card_w),
                        round(min(image.size[1], top + card_h * high))))
-    if name in ("strip", "lower"):
+    if name in ("strip", "lower", "strip_eq", "strip_deglare"):
         band = band.resize((round(band.width * STRIP_UPSCALE), round(band.height * STRIP_UPSCALE)), Image.LANCZOS)
+    elif name == "strip_big":
+        band = band.resize((round(band.width * STRIP_BIG_UPSCALE), round(band.height * STRIP_BIG_UPSCALE)), Image.LANCZOS)
+    if name == "strip_eq":
+        band = equalised(band)
+    elif name == "strip_deglare":
+        band = deglared(band)
     return band
+
+
+def equalised(image):
+    """Local contrast evened out (CLAHE on the lightness), for faint or low-contrast print."""
+    import cv2  # noqa: PLC0415
+    from PIL import Image  # noqa: PLC0415
+    lab = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2LAB)
+    lab[:, :, 0] = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(lab[:, :, 0])
+    return Image.fromarray(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB))
+
+
+def deglared(image):
+    """Highlights pulled down (sleeves and foil): bright pixels compressed, the rest kept."""
+    from PIL import Image  # noqa: PLC0415
+    array = np.asarray(image.convert("RGB")).astype(np.float32)
+    bright = array > 200
+    array[bright] = 200 + (array[bright] - 200) * 0.25
+    return Image.fromarray(np.clip(array * (255.0 / 215.0), 0, 255).astype(np.uint8))
 
 
 def read_image_scored(image) -> tuple[list[str], list[float], float]:
@@ -147,7 +176,7 @@ def decode(image_b64: str):
 def parse_cuts(raw: Any) -> list[tuple[str, float]]:
     cuts = raw if isinstance(raw, list) and raw else [{"name": "strip", "fill": 0.86}]
     out = []
-    for item in cuts[:4]:
+    for item in cuts[:MAX_CUTS]:
         if not isinstance(item, dict) or item.get("name") not in CUT_NAMES:
             raise ValueError("BAD_CUT")
         fill = float(item.get("fill", 0.86))
@@ -190,7 +219,8 @@ def handle_read(body: dict, given_key: str | None, expected_key: str | None) -> 
             lines, scores, ms = read_image_scored(band)
             # 6 Dec 2026: "scores" is added beside "lines" (same order); older callers ignore it.
             # "px": the band's size in the photo before enlarging (recall step 3: strip height per scan).
-            scale = STRIP_UPSCALE if name in ("strip", "lower") else 1.0
+            scale = (STRIP_BIG_UPSCALE if name == "strip_big"
+                     else STRIP_UPSCALE if name in ("strip", "lower", "strip_eq", "strip_deglare") else 1.0)
             reads[f"{name}@{fill}" if name != "photo" else name] = {
                 "lines": lines, "scores": scores, "ms": ms,
                 "px": [round(band.width / scale), round(band.height / scale)]}
@@ -299,8 +329,11 @@ def self_test() -> dict[str, Any]:
     ok = status == 200 and "0P05-119" in text.upper().replace("O", "0")
     picked = pick_self_test(key)
     ok = ok and picked.get("ok", False)
+    # Section D: every strip variant cuts and reads (the contrast one needs OpenCV in the image).
+    variants = {name: bool(read_image_scored(cut(photo, name, 1.0))[0] is not None) for name in STRIP_VARIANTS}
+    ok = ok and all(variants.values())
     return {"mode": "SELF_TEST", "ok": bool(ok and refused == 401 and unset == 401 and template == 401),
-            "pick": picked,
+            "pick": picked, "variants": variants,
             "status": status, "refused_template_key": template,
             "text": text, "refused_wrong_key": refused, "refused_no_key": unset}
 
