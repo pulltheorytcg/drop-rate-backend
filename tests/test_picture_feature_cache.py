@@ -169,6 +169,53 @@ def test_the_founder_job_pages_urls_batch_by_batch_and_resumes(monkeypatch):
     calls.clear()
     done = asyncio.run(pfb.run_build(None, "actor", object(), sleep=no_sleep, call_reader=call_reader))
     assert done["status"] == "DONE" and done["sent"] == 7 and calls[0] == ("POST", "/v1/features/build", 1)
+    # 7 Dec 2026: pressing build after a finished pass starts a new pass from the first URL, so pictures
+    # the reader could not fetch are tried again (stored ones are skipped by the reader).
+    calls.clear()
+    again = asyncio.run(pfb.run_build(None, "actor", object(), sleep=no_sleep, call_reader=call_reader))
+    assert again["pass"] == 2 and again["pass_sent"] == 7 and again["sent"] == 14 and len(calls) == 6
+    # from_start restarts a pass that stopped part way.
+    saved.update(status="STOPPED", after=library[3])
+    restarted = asyncio.run(pfb.run_build(None, "actor", object(), sleep=no_sleep, call_reader=call_reader,
+                                          max_batches=1, from_start=True))
+    assert restarted["pass"] == 3 and restarted["after"] == library[2]
+
+
+def test_each_pass_counts_what_the_reader_could_not_fetch(monkeypatch):
+    from app import picture_feature_build as pfb
+    import contextlib
+    library = [f"https://x/{i}" for i in range(4)]
+    saved = {}
+
+    class Connection:
+        async def fetch(self, sql, after, limit):
+            return [{"image_url": u} for u in library if u > after][:limit]
+
+    @contextlib.asynccontextmanager
+    async def connect(*args, **kwargs):
+        yield Connection()
+
+    async def no_admin(connection):
+        return None
+
+    async def load():
+        return dict(saved) or {"after": "", "sent": 0, "batches": 0}
+
+    async def save(state):
+        saved.clear(); saved.update(state)
+
+    async def call_reader(method, path, body=None):
+        return (202, {}) if method == "POST" else (200, {"build": {"state": "DONE", "result": {"stored": 1, "not_fetched": 1}}})
+
+    async def no_sleep(_s):
+        return None
+    for name, value in (("user_connection", connect), ("require_platform_admin", no_admin), ("load_state", load),
+                        ("save_state", save), ("BATCH", 2)):
+        monkeypatch.setattr(pfb, name, value)
+    state = asyncio.run(pfb.run_build(None, "actor", object(), sleep=no_sleep, call_reader=call_reader))
+    assert state["status"] == "DONE" and state["not_fetched"] == 2
+    source = (ROOT / "backend/app/picture_feature_build.py").read_text(encoding="utf-8")
+    assert "from_start: bool = False" in source and '"from_start": from_start' in source
 
 
 # --- The disk can never make a scan fail: every bad state falls back to today's download ---------------
