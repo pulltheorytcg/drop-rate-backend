@@ -724,6 +724,10 @@ window.DropRateCatalogue = (() => {
       }
       const publisherReference=row.source_kind==="SEALED_REFERENCE"&&row.provider==="Kayou Official";
       const missingPokemonSource=row.source_kind==="REFERENCE"&&row.provider==="TCGdex"&&row.system_code==="POKEMON_TCG";
+      // Sports cards and figures have no lawful official picture source yet (7 Dec 2026): say so
+      // rather than a generic "unavailable"; card lines keep their own wording.
+      const noLinePicture=row.system_code==="SPORTS_CARDS"||row.system_code==="FIGURES"||row.product_type==="FIGURE";
+      const unavailable=noLinePicture?"No official picture for this line yet":"Image unavailable";
       const referencePath=row.reference_image_path?.startsWith('/api/v1/catalogue-browser/reference-image?')?row.reference_image_path+(cls==="dr-browse-detail-image"?"":"&size=grid"):null;
       // A seller's own approved physical photo is available only via the
       // authenticated owner route. Never expose it as shared catalogue art.
@@ -731,7 +735,7 @@ window.DropRateCatalogue = (() => {
         /^\/api\/v1\/owner\/inventory\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/image$/i.test(row.owner_inventory_image_path)
         ?row.owner_inventory_image_path:null;
       const protectedPath=ownerPhotoPath||referencePath;
-      const placeholder=node("span","dr-browse-image-placeholder",(urls.length||protectedPath)?(ownerPhotoPath?"Loading your saved photo…":"Loading image…"):publisherReference?"Verified Kayou product · Packaging photo pending":missingPokemonSource?"Card image not yet available · Reference only":"Artwork unavailable");
+      const placeholder=node("span","dr-browse-image-placeholder",(urls.length||protectedPath)?(ownerPhotoPath?"Loading your saved photo…":"Loading image…"):publisherReference?"Verified Kayou product · Packaging photo pending":missingPokemonSource?"Card image not yet available · Reference only":noLinePicture?"No official picture for this line yet":"Artwork unavailable");
       if(publisherReference&&!urls.length)wrap.classList.add("dr-browse-publisher-photo-pending");
       if(missingPokemonSource&&!urls.length)wrap.classList.add("dr-browse-reference-photo-pending");
       wrap.append(placeholder);
@@ -752,13 +756,13 @@ window.DropRateCatalogue = (() => {
         });
         photo.addEventListener("error",()=>{
           if(!current() || listingImage!==photo)return;
-          clearListing();placeholder.hidden=false;placeholder.textContent="Image unavailable";listingFallback();
+          clearListing();placeholder.hidden=false;placeholder.textContent=unavailable;listingFallback();
         });
         wrap.append(photo);photo.src=item.image_url;
       };
       wrap.setListingContext=data=>{
         listingData=window.DropRateBookEbay?.validate(row,data);attempted=new Set();clearListing();
-        if(exhausted){placeholder.hidden=false;placeholder.textContent="Image unavailable";listingFallback();}
+        if(exhausted){placeholder.hidden=false;placeholder.textContent=unavailable;listingFallback();}
       };
       if(urls.length||protectedPath){
         const image=node("img");image.alt=decode(row.name);image.loading="lazy";image.decoding="async";image.referrerPolicy="no-referrer";
@@ -773,7 +777,7 @@ window.DropRateCatalogue = (() => {
         const directProviderFirst=new Set(["POKEMON_TCG","DRAGON_BALL_SUPER_MASTERS","DRAGON_BALL_SUPER_FUSION_WORLD"]).has(row.system_code);
         const useReferenceFirst=Boolean(ownerPhotoPath||(referencePath&&!row.r2_image_url&&!directProviderFirst));
         let proxyTried=useReferenceFirst;
-        const fallback=()=>{if(!this.active() || epoch!==this.artworkEpoch)return;if(urls.length)image.src=urls.shift();else {image.remove();exhausted=true;placeholder.textContent=missingPokemonSource?"Card image not yet available · Reference only":"Image unavailable";placeholder.hidden=false;if(missingPokemonSource)wrap.classList.add("dr-browse-reference-photo-pending");listingFallback();}};
+        const fallback=()=>{if(!this.active() || epoch!==this.artworkEpoch)return;if(urls.length)image.src=urls.shift();else {image.remove();exhausted=true;placeholder.textContent=missingPokemonSource?"Card image not yet available · Reference only":unavailable;placeholder.hidden=false;if(missingPokemonSource)wrap.classList.add("dr-browse-reference-photo-pending");listingFallback();}};
         image.addEventListener("error",()=>{
           if(!proxyTried && protectedPath){
             proxyTried=true;this.loadReferenceImage(image,protectedPath,fallback);
