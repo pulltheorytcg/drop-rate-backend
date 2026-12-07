@@ -477,7 +477,8 @@ def reader_peaks(before: Mapping[str, Any] | None, samples: Sequence[Mapping[str
             "rss_peak_mb": round(max([*rss, float(after.get("rss_peak_mb") or 0)]), 1),
             "in_flight_peak": max([int(s.get("in_flight") or 0) for s in [before, *samples, after]]),
             "busy_refusals": int(after.get("busy_refusals") or 0) - int(before.get("busy_refusals") or 0),
-            "threads": after.get("threads"), "cpus": after.get("cpus")}
+            "threads": after.get("threads"), "cpus": after.get("cpus"),
+            "thread_settings": after.get("thread_settings"), "cpu_stat": after.get("cpu_stat")}
 
 
 async def reader_stats(settings: Any) -> dict[str, Any] | None:
@@ -656,7 +657,7 @@ async def reader_timing(request: Request, user: Annotated[AuthenticatedUser, Dep
     async with httpx.AsyncClient(timeout=180.0) as client:
         response = await client.post(str(settings.ocr_reader_url).rstrip("/") + "/v1/timing",
                                      json={"image_b64": base64.b64encode(photos[0]["data"]).decode("ascii"),
-                                           "threads": [1, 2, 4, 0]},
+                                           "threads": [1, 2, 4]},          # never the default: it throttles
                                      headers={"X-OCR-Reader-Key": str(settings.ocr_reader_secret)})
     if response.status_code != 200:
         raise HTTPException(status_code=502, detail=f"The reader answered {response.status_code}")
