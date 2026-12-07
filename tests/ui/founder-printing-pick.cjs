@@ -15,7 +15,9 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
     calls.push(url);
     return {mode: 'READ_ONLY', count: 1, items: [{name: 'Sanji <b>x</b>', card_number: 'OP06-119', set_name: 'PRB02 - One Piece Card the Best Vol. 2',
       language: 'Japanese', linked_printing: 'OP06-119', held: 5,
-      printings: [{printing: 'OP06-119_p3', set_name: 'PRB-02'}, {printing: 'OP06-119_r1', set_name: 'PRB-02'}]}]};
+      printings: [{printing: 'OP06-119_p3', set_name: 'PRB-02'}, {printing: 'OP06-119_r1', set_name: 'PRB-02'}]},
+      {name: 'Kid & Killer', card_number: 'EB01-003', set_name: 'Memorial Collection', language: 'English',
+       reason: 'LISTED_KEEPS_PRINTING_CODE', linked_printing: 'EB01-003_p2', held: 1, printings: [], listed_on: ['Shopify']}]};
   };
   w.eval(source);
   assert.equal(w.document.querySelector('[aria-label="Needs a printing pick"]'), null, 'nothing before founder access');
@@ -26,7 +28,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   panel.querySelector('button').click(); await tick(); await tick();
   assert.deepEqual(calls, ['/api/v1/founder/library/needs-printing-pick']);
   const items = [...panel.querySelectorAll('li')].map(li => li.textContent);
-  assert.deepEqual(items, ['Sanji <b>x</b> OP06-119 · PRB02 - One Piece Card the Best Vol. 2 · Japanese: linked to OP06-119; 5 held. Choose from: OP06-119_p3 (PRB-02), OP06-119_r1 (PRB-02).']);
+  assert.deepEqual(items, ['Sanji <b>x</b> OP06-119 · PRB02 - One Piece Card the Best Vol. 2 · Japanese: linked to OP06-119; 5 held. Choose from: OP06-119_p3 (PRB-02), OP06-119_r1 (PRB-02).',
+    'Kid & Killer EB01-003 · Memorial Collection · English: listed on Shopify; still shows the printing code EB01-003_p2. 1 held. Pick its finish once the listing allows it.']);
   assert.equal(panel.querySelector('li b'), null, 'text, never HTML');
   assert.equal(panel.querySelector('[role="status"]').textContent, '1 card(s) need a printing pick.');
   w.document.dispatchEvent(new w.CustomEvent('hub:founder-access', {detail: {allowed: false}}));

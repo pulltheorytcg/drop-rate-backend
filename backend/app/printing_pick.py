@@ -23,6 +23,7 @@ from .db import user_connection
 
 PICK_SQL = """
 select p.id as catalogue_id, p.game, p.name, p.set_name, p.card_number, p.language,
+       'REVIEW_LINK'::text as reason,
        m.source_provider as provider, m.provider_id as linked_printing,
        (select count(*) from tcg.inventory_items i where i.catalogue_id = p.id)::int as held,
        coalesce((select jsonb_agg(jsonb_build_object('printing', r2.provider_id, 'set_name', s2.name)
@@ -43,6 +44,35 @@ order by p.game, p.card_number, p.name
 limit 200
 """
 
+# 7 Dec 2026 (migration 20261207090000): a card that still holds a library provider id in
+# "variant" because a copy is live on a channel was left out of the finish backfill, so no live
+# listing's identity changed. A person picks its finish once the listing allows it.
+LIVE_LEGACY_SQL = """
+select p.id as catalogue_id, p.game, p.name, p.set_name, p.card_number, p.language,
+       'LISTED_KEEPS_PRINTING_CODE'::text as reason,
+       r.provider, r.provider_id as linked_printing,
+       (select count(*) from tcg.inventory_items i where i.catalogue_id = p.id)::int as held,
+       '[]'::jsonb as printings,
+       array_remove(array[
+         case when exists(select 1 from tcg.inventory_items i join tcg.shopify_inventory_links l on l.inventory_id = i.id
+                           where i.catalogue_id = p.id) then 'Shopify' end,
+         case when exists(select 1 from tcg.inventory_items i join tcg.ebay_inventory_links l on l.inventory_id = i.id
+                           where i.catalogue_id = p.id) then 'eBay' end,
+         case when exists(select 1 from tcg.inventory_items i join tcg.whatnot_inventory_links l on l.inventory_id = i.id
+                           where i.catalogue_id = p.id) then 'Whatnot' end], null) as listed_on
+from tcg.catalogue_products p
+join tcg.reference_cards r on r.provider_id = p.variant and r.language = p.language
+where p.product_type = 'CARD'
+  and exists (select 1 from tcg.inventory_items i where i.catalogue_id = p.id
+                and (i.sale_intent = 'FOR_SALE' or i.status in ('SOLD','RESERVED')
+                     or exists(select 1 from tcg.shopify_inventory_links l where l.inventory_id = i.id)
+                     or exists(select 1 from tcg.ebay_inventory_links l where l.inventory_id = i.id)
+                     or exists(select 1 from tcg.whatnot_inventory_links l where l.inventory_id = i.id)
+                     or exists(select 1 from tcg.listing_inventory_members l where l.inventory_id = i.id)))
+order by p.game, p.card_number, p.name
+limit 200
+"""
+
 router = APIRouter(prefix="/api/v1/founder/library", tags=["reference-library"],
                    dependencies=[Depends(require_platform_admin_request)])
 
@@ -55,5 +85,7 @@ async def needs_printing_pick(request: Request, user: Annotated[AuthenticatedUse
                                readonly_snapshot=True) as connection:
         await require_platform_admin(connection)
         rows = [dict(row) for row in await connection.fetch(PICK_SQL)]
+        rows += [dict(row) for row in await connection.fetch(LIVE_LEGACY_SQL)]
     return {"mode": "READ_ONLY", "count": len(rows), "items": rows,
-            "note": "A card with a REVIEW link gets no price until a person picks its exact printing."}
+            "note": "A card with a REVIEW link, or one still holding a printing code while listed, gets no "
+                    "price until a person picks its exact printing or finish."}
