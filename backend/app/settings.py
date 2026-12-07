@@ -337,6 +337,11 @@ class Settings:
     ocr_picture_signal_enabled: bool = False
     ocr_picture_margin_bps: int = 800
     ocr_picture_floor_bps: int = 5000      # replay 7 Dec 2026, rule "distinct + ORB"
+    # Overnight part 2, section C (7 Dec 2026): a free-reader branch that passed the replay gate may
+    # show its card first (founder and listed test accounts; free_first.py). One setting per branch,
+    # off by default; off leaves the scanner exactly as on 6 December.
+    ocr_free_first_number_picture: bool = False
+    ocr_free_first_number_name: bool = False
     # Plan 25 step (c): live number pre-read in the scanner, founder accounts only. Off by default.
     live_pre_read_enabled: bool = False
     # 6 Dec 2026: owners (besides founders) who get the live pre-read, e.g. the owner's test
@@ -698,6 +703,8 @@ class Settings:
             ocr_reader_url=_optional("TCG_OCR_READER_URL"),
             ocr_reader_secret=_optional("TCG_OCR_READER_SECRET"),
             ocr_picture_signal_enabled=_boolean("TCG_OCR_PICTURE_SIGNAL_ENABLED", False),
+            ocr_free_first_number_picture=_boolean("TCG_FREE_FIRST_NUMBER_PICTURE", False),
+            ocr_free_first_number_name=_boolean("TCG_FREE_FIRST_NUMBER_NAME", False),
             ocr_picture_margin_bps=_bounded_int("TCG_OCR_PICTURE_MARGIN_BPS", 800, minimum=100, maximum=5000),
             ocr_picture_floor_bps=_bounded_int("TCG_OCR_PICTURE_FLOOR_BPS", 5000, minimum=3000, maximum=9900),
             live_pre_read_enabled=_boolean("TCG_LIVE_PRE_READ_ENABLED", False),

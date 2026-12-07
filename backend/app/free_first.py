@@ -1,0 +1,119 @@
+"""Free reader first (overnight part 2, sections B, C and E, 7 Dec 2026).
+
+When a free-reader branch has passed the replay gate (held-out: 0 wrong and at least 2 added; whole
+set: under 2% wrong), its answer may be SHOWN FIRST. Each branch has its own setting, off by default:
+
+  TCG_FREE_FIRST_NUMBER_PICTURE  number read + picture picks one card of that number (distinct + ORB)
+  TCG_FREE_FIRST_NUMBER_NAME     number read + the printed name agrees with that number's card
+
+What changes, and only for founder and listed test accounts: the order of the suggestions in this
+scan's answer. The card the free reader names is moved first. Nothing else: the paid reader still
+runs on every scan, the scan row keeps the paid reader's top card (so a Right tap records "chose
+option 1", never a confirmation of the paid answer), nothing is added, priced or listed, and the
+auto-accept never fires on a reordered answer (it needs the paid top card shown first).
+
+The free read runs beside the paid read. If it has not finished FREE_FIRST_EXTRA_WAIT_S after the
+paid answer is ready, or fails in any way, the answer is sent exactly as before (section E3).
+Turning both settings off leaves the scanner exactly as it was on 6 December.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import json
+import logging
+from typing import Any, Mapping
+
+from .free_number_reader import bare, enabled as reader_enabled, name_agrees, name_key
+
+log = logging.getLogger(__name__)
+
+FREE_FIRST_EXTRA_WAIT_S = 2.0
+BRANCH_SETTING = {"PICTURE": "ocr_free_first_number_picture", "NAME": "ocr_free_first_number_name"}
+
+
+def wanted(settings: Any) -> bool:
+    """Any free-first branch is on and the reader is configured."""
+    return any(bool(getattr(settings, name, False)) for name in BRANCH_SETTING.values()) and reader_enabled(settings)
+
+
+def photo_bytes(image_data_url: str) -> bytes | None:
+    header, _, encoded = str(image_data_url or "").partition(",")
+    if not header.startswith("data:image/") or ";base64" not in header:
+        return None
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return data or None
+
+
+async def wait(task: "asyncio.Task", seconds: float = FREE_FIRST_EXTRA_WAIT_S) -> dict[str, Any] | None:
+    """The free reader's record, or None when it is late or failed (then it is cancelled)."""
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout=seconds)
+    except asyncio.TimeoutError:
+        task.cancel()
+        log.warning("FREE_FIRST_LATE extra_wait_s=%s", seconds)
+    except Exception as exc:  # noqa: BLE001 - the paid answer goes out unchanged
+        log.warning("FREE_FIRST_FAILED code=%s", type(exc).__name__)
+    return None
+
+
+def _snapshot(candidate: Mapping[str, Any]) -> dict[str, Any]:
+    snap = candidate.get("candidate_snapshot") or {}
+    if isinstance(snap, str):
+        try:
+            snap = json.loads(snap)
+        except ValueError:
+            snap = {}
+    return snap if isinstance(snap, dict) else {}
+
+
+def _number(candidate: Mapping[str, Any]) -> str:
+    snap = _snapshot(candidate)
+    return str(snap.get("card_number") or snap.get("base_card_id") or "")
+
+
+def choose(record: Mapping[str, Any], candidates: list[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    """The suggestion the free reader names, from this scan's own suggestions; None when it is not
+    among them or the choice is not one card."""
+    number = record.get("snapped_number")
+    if not number:
+        return None
+    same_number = sorted((c for c in candidates if not c.get("hard_rejected") and bare(_number(c)) == bare(number)),
+                         key=lambda c: float(c.get("rank") or 9999))
+    if record.get("accepted_by") == "PICTURE":
+        pick = record.get("picture_pick") or {}
+        exact = [c for c in same_number if pick.get("provider_id") and str(c.get("provider_id")) == str(pick["provider_id"])]
+        if exact:
+            return exact[0]
+        named = [c for c in same_number if name_key(_snapshot(c).get("name")) == name_key(pick.get("name"))]
+        return named[0] if named else None
+    if record.get("accepted_by") == "NAME":
+        text = f"{record.get('name_text') or ''} | {record.get('strip_text') or ''}"
+        named = [c for c in same_number if name_agrees(text, [str(_snapshot(c).get("name") or "")])]
+        cards = {name_key(_snapshot(c).get("name")) for c in named}
+        return named[0] if len(cards) == 1 else None       # one card; its versions keep the paid order
+    return None
+
+
+def apply(result: dict[str, Any], record: Mapping[str, Any], settings: Any) -> dict[str, Any]:
+    """The answer with the free reader's card first when its branch is on; otherwise unchanged
+    (with a note of what the free reader would have done)."""
+    by = record.get("accepted_by")
+    note: dict[str, Any] = {"accepted": bool(record.get("would_accept")), "by": by, "shown_first": False}
+    if not record.get("would_accept") or not by or not getattr(settings, BRANCH_SETTING.get(by, ""), False):
+        note["reason"] = "NOT_ACCEPTED" if not record.get("would_accept") else "BRANCH_OFF"
+        return {**result, "free_reader": note}
+    candidates = list(result.get("candidates") or [])
+    chosen = choose(record, candidates)
+    if chosen is None:
+        note["reason"] = "NOT_AMONG_SUGGESTIONS"
+        return {**result, "free_reader": note}
+    lowest = min(float(c.get("rank") or 0) for c in candidates) if candidates else 0
+    reordered = [{**c, "rank": lowest - 1, "free_first": True} if c is chosen else c for c in candidates]
+    note.update(shown_first=True, candidate_id=str(chosen.get("id")))
+    log.warning("FREE_FIRST_SHOWN by=%s run=%s", by, (result.get("run") or {}).get("id"))
+    return {**result, "candidates": reordered, "free_reader": note}

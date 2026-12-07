@@ -316,7 +316,9 @@ def shadow_record(*, strip_text: str, name_text: str, prefixes: Mapping[str, Seq
             "agrees_with_paid": agrees, "ms_ocr": ms_ocr, "ms_total": round(ms_total, 1), "error": None,
             # 6 Dec 2026: what the strip said (first 120 characters), to see why a read is not a valid
             # number (Dragon Ball Super Masters BT numbers are never read).
-            "strip_text": str(strip_text or "")[:120]}
+            "strip_text": str(strip_text or "")[:120],
+            # 7 Dec 2026: the name band too, so a live "number + name" answer can name its card.
+            "name_text": str(name_text or "")[:120]}
 
 
 def number_forms(number: str) -> list[str]:
@@ -471,7 +473,9 @@ async def _pick(data: bytes, urls: Sequence[str], settings: Any) -> dict[str, An
 async def add_picture_signal(record: dict[str, Any], data: bytes, connection_factory, settings: Any) -> dict[str, Any]:
     """Recall step 2 on a shadow record with a valid number: ask the picture, and let it answer when
     the name did not. Never raises; a failure is recorded and leaves the record as it was."""
-    if not (getattr(settings, "ocr_picture_signal_enabled", False) and record.get("snapped_number")):
+    picture_on = getattr(settings, "ocr_picture_signal_enabled", False) or getattr(
+        settings, "ocr_free_first_number_picture", False)
+    if not (picture_on and record.get("snapped_number")):
         return record
     began = time.perf_counter()
     try:
@@ -495,26 +499,39 @@ async def add_picture_signal(record: dict[str, Any], data: bytes, connection_fac
     return out
 
 
+async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, settings: Any = None) -> dict[str, Any]:
+    """The free reader's whole answer for one photo: read, valid number, name, picture. Raises on a
+    reader or database failure (callers decide: the shadow records it, the live path ignores it)."""
+    began = time.perf_counter()
+    settings = settings or get_settings()
+    reply = await _read(data, settings)
+    async with user_connection(pool, user_id, request_id) as connection:
+        prefixes = await _prefixes(connection)
+        texts = texts_from_reply(reply, prefixes)
+        strip_text, name_text = texts["strip_text"], texts["name_text"]
+        candidates = await _candidates(connection, restricted_numbers(strip_text, prefixes))
+    record = shadow_record(strip_text=strip_text, name_text=name_text, prefixes=prefixes,
+                           candidates=candidates, paid_number=None,
+                           ms_ocr=texts["ms_ocr"], ms_total=(time.perf_counter() - began) * 1000)
+    record.update(strip_px=texts["strip_px"], number_from=texts["number_from"])
+    if record.get("would_accept"):
+        record["accepted_by"] = "NAME"
+    return await add_picture_signal(record, data, lambda: user_connection(pool, user_id, request_id), settings)
+
+
 async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run_id: Any,
-                     data: bytes) -> None:
-    """Read, judge and record. Never raises; never touches the scan's answer."""
+                     data: bytes, record: dict[str, Any] | None = None) -> None:
+    """Read (or take the live path's read), judge and record. Never raises; never touches the answer."""
     began = time.perf_counter()
     settings = get_settings()
-    record: dict[str, Any]
     try:
-        reply = await _read(data, settings)
+        record = dict(record) if record is not None else await free_read(pool, user_id, request_id, data, settings)
         async with user_connection(pool, user_id, request_id) as connection:
-            prefixes = await _prefixes(connection)
-            texts = texts_from_reply(reply, prefixes)
-            strip_text, name_text = texts["strip_text"], texts["name_text"]
             observation = await connection.fetchval(RUN_SQL, run_id, owner_id)
-            observation = json.loads(observation) if isinstance(observation, str) else (observation or {})
-            candidates = await _candidates(connection, restricted_numbers(strip_text, prefixes))
-        record = shadow_record(strip_text=strip_text, name_text=name_text, prefixes=prefixes,
-                               candidates=candidates, paid_number=(observation or {}).get("card_number"),
-                               ms_ocr=texts["ms_ocr"], ms_total=(time.perf_counter() - began) * 1000)
-        record.update(strip_px=texts["strip_px"], number_from=texts["number_from"])
-        record = await add_picture_signal(record, data, lambda: user_connection(pool, user_id, request_id), settings)
+        observation = json.loads(observation) if isinstance(observation, str) else (observation or {})
+        paid = (observation or {}).get("card_number")
+        record.update(paid_number=paid, agrees_with_paid=None if not (record.get("snapped_number") and paid)
+                      else bare(record["snapped_number"]) == bare(paid))
     except Exception as exc:  # noqa: BLE001 - shadow only
         record = {"version": SHADOW_VERSION, "would_accept": False, "silence_cause": "READER_ERROR",
                   "error": type(exc).__name__ if not isinstance(exc, RuntimeError)
@@ -537,6 +554,6 @@ def schedule_shadow(background_tasks: Any, request: Any, user: Any, kept: dict[s
             return
         background_tasks.add_task(run_shadow, request.app.state.db_pool, user.user_id,
                                   str(request.state.request_id), owner_id=kept["owner_id"],
-                                  run_id=kept["run_id"], data=image.data)
+                                  run_id=kept["run_id"], data=image.data, record=kept.get("free_record"))
     except Exception as exc:  # noqa: BLE001
         log.warning("FREE_READER_SHADOW_NOT_SCHEDULED code=%s", type(exc).__name__)
