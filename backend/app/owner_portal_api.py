@@ -1606,6 +1606,7 @@ async def owner_recognition_intake(
             select
                 r.id,r.status,r.decision,r.top_catalogue_id,r.risk_flags,
                 r.ai_observation->>'language' as read_language,
+                r.ai_observation->>'name_english_guess' as read_english_name,
                 c.id as candidate_id,c.catalogue_id,c.hard_rejected
             from tcg.recognition_runs r
             left join tcg.recognition_candidates c
@@ -1627,8 +1628,11 @@ async def owner_recognition_intake(
         if run["status"] not in {"EXACT_CANDIDATE", "NEEDS_REVIEW", "NO_MATCH", "FAILED"}:
             raise HTTPException(status_code=409, detail="Recognition run is not ready for confirmation")
         # Owner, 6 Dec 2026: a card read as Korean is recognised only, never added (not as another language either).
+        # 7 Dec 2026, with TCG_KOREAN_COLLECTION_ENABLED: kept as its own Korean item (korean_collection.py).
+        from .korean_collection import enabled as korean_collection_on  # noqa: PLC0415
         from .recognition import KOREAN_NOT_FOR_SALE, korean_recognise_only  # noqa: PLC0415
-        if korean_recognise_only(run["read_language"]):
+        read_korean = korean_recognise_only(run["read_language"])
+        if read_korean and not korean_collection_on(get_settings()):
             raise HTTPException(status_code=409, detail=KOREAN_NOT_FOR_SALE)
 
         feedback = await connection.fetchrow(
@@ -1674,6 +1678,15 @@ async def owner_recognition_intake(
         )
         if catalogue is None:
             raise HTTPException(status_code=404, detail="Catalogue product not found")
+        korean_twin_of = None
+        if read_korean:
+            # The seller confirmed the printing (often the Japanese one with the same number and name);
+            # the item is its Korean twin: no picture, no price, never for sale.
+            if catalogue["product_type"] != "CARD":
+                raise HTTPException(status_code=422, detail="Only Korean cards can be kept; choose the card's printing.")
+            from .korean_collection import korean_twin  # noqa: PLC0415
+            korean_twin_of = catalogue["id"]
+            catalogue = await korean_twin(connection, dict(catalogue), run["read_english_name"])
         verified_exact_sealed_identity = False
         if (
             catalogue["product_type"] in {"SEALED", "COLLECTION"}
@@ -1712,7 +1725,8 @@ async def owner_recognition_intake(
 
         inventory_id = uuid4()
         inventory_code = f"INV-{inventory_id.hex.upper()}"
-        physical_language = _collection_language(payload.language, catalogue["language"])
+        physical_language = ("Korean" if korean_twin_of is not None
+                             else _collection_language(payload.language, catalogue["language"]))
         source_record = {
             "source": OWNER_SCAN_SOURCE,
             "recognition_run_id": str(payload.recognition_run_id),
@@ -1730,6 +1744,8 @@ async def owner_recognition_intake(
         signed = _scan_saw_signature(run.get("risk_flags"))
         if signed:
             source_record["signed_seen_by_scan"] = True
+        if korean_twin_of is not None:
+            source_record["korean_twin_of"] = str(korean_twin_of)
 
         inventory = await connection.fetchrow(
             """
@@ -1747,7 +1763,7 @@ async def owner_recognition_intake(
             """,
             inventory_id,
             inventory_code,
-            payload.selected_catalogue_id,
+            catalogue["id"],                  # the selected printing, or its Korean twin (7 Dec 2026)
             owner_id,
             payload.condition,
             payload.seal_status,

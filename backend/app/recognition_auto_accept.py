@@ -167,6 +167,9 @@ def assess(*, run: dict[str, Any], candidates: list[dict[str, Any]], thresholds:
     if "KOREAN_RECOGNISE_ONLY" in flags:
         # Korean cards are recognised only (owner, 6 Dec 2026): never added, so never accepted.
         blockers.append("KOREAN_RECOGNISE_ONLY")
+    if "KOREAN_COLLECTION_ONLY" in flags:
+        # 7 Dec 2026: Korean cards may be kept, but the seller adds each one (its Korean twin) by hand.
+        blockers.append("KOREAN_COLLECTION_ONLY")
     if "LANGUAGE_CONFLICT" in flags:
         # The printing is in another language than the one read (6 Dec 2026): a person checks.
         blockers.append("LANGUAGE_CONFLICT")

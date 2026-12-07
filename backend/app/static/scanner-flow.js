@@ -167,6 +167,20 @@ window.DropRateScanner = (() => {
      number ("Korean Tauros 067/083"), never offered as the Japanese printing, never added. */
   const KOREAN_NOT_FOR_SALE = "Korean cards are recognised only: they can't be added for sale yet.";
   const koreanOnly = item => String(item?.run?.ai_observation?.language || "").trim().toLowerCase() === "korean";
+  /* Owner, 7 Dec 2026: Korean cards CAN be kept in a collection; selling stays off. The server says so
+     with the KOREAN_COLLECTION_ONLY flag (TCG_KOREAN_COLLECTION_ENABLED); without it Korean stays
+     recognise-only. Either way a Korean card shows no price and never another language's picture. */
+  const KOREAN_KEEP_NOT_SELL = "Korean cards can be kept in your collection but not sold on Drop Rate yet";
+  const KOREAN_NO_PRICE = "No price yet · Korean";
+  const koreanKeepable = item => koreanOnly(item)
+    && (Array.isArray(item?.run?.risk_flags) ? item.run.risk_flags : []).includes("KOREAN_COLLECTION_ONLY");
+  const koreanBlocked = item => koreanOnly(item) && !koreanKeepable(item);
+  /* Phone test 7 Dec 2026: a Korean scan showed the Japanese printing's picture. A Korean scan shows
+     a picture only when the printing itself is Korean; otherwise a placeholder labelled Korean. */
+  const KOREAN_NO_PICTURE = "Korean card · no picture yet";
+  const KOREAN_CANNOT_ADD = "Korean cards can't be added yet";
+  const koreanPrinting = candidate => String(snapshot(candidate || {}).language || candidate?.language || "")
+    .trim().toLowerCase() === "korean";
   const koreanName = item => {
     if (!koreanOnly(item)) return "";
     const observed = item.run.ai_observation || {}, card = snapshot(selected(item));
@@ -322,7 +336,7 @@ window.DropRateScanner = (() => {
     && certificateValid(item)
     && !item.slab?.conflicts?.length;
   // A raw reference valuation is never a quote for a different grader/grade.
-  const valueOf = item => graded(item) ? item.savedGradedValue ?? null : selected(item)?.market_value_minor ?? null;
+  const valueOf = item => koreanOnly(item) ? null : graded(item) ? item.savedGradedValue ?? null : selected(item)?.market_value_minor ?? null;
   // Catalogue guides and historical quotes remain labelled display evidence;
   // valueOf deliberately excludes historical amounts from scan totals.
   /* Video review 4 Dec: a wrong card's price was shown with confidence (Black
@@ -340,7 +354,7 @@ window.DropRateScanner = (() => {
     return Boolean(read.length && shown) && !read.some(key => shown.includes(key) || key.includes(shown));
   };
   const WITHHELD_PRICE = "Price shown once you confirm the card";
-  const priceText = item => priceWithheld(item) ? WITHHELD_PRICE
+  const priceText = item => koreanOnly(item) ? KOREAN_NO_PRICE : priceWithheld(item) ? WITHHELD_PRICE
     : !graded(item) && selected(item)?.shared_price && window.DropRateReferenceValue
     ? window.DropRateReferenceValue.text({reference_value: selected(item).shared_price}, money)
     : valueOf(item) == null ? "Value unavailable" : "Value: " + money(valueOf(item));
@@ -350,6 +364,7 @@ window.DropRateScanner = (() => {
   const NO_SUGGESTION_MESSAGE = "We couldn't recognise this card. Search for it";
   // Overnight 6-7 Dec, step 7: a Korean card with nothing to suggest is named, never "couldn't recognise".
   const KOREAN_NO_SUGGESTION = "Korean cards are not sold on Drop Rate yet.";
+  const KOREAN_SEARCH_TO_KEEP = "Search for this card to keep it in your collection as Korean. Korean cards can't be sold on Drop Rate yet.";
   // Where a value comes from, in words a seller knows; never a feed code.
   const valueSourceWords = code => {
     const value = String(code || "").toUpperCase();
@@ -368,6 +383,7 @@ window.DropRateScanner = (() => {
   };
   // "£4.20 · Cardmarket price guide · 3 Dec 2026", or the plain reason there is none.
   const valueLine = item => {
+    if (koreanOnly(item)) return KOREAN_NO_PRICE;           // never another language's price
     if (priceWithheld(item)) return WITHHELD_PRICE;
     if (!graded(item) && selected(item)?.shared_price && window.DropRateReferenceValue) {
       const shown = priceText(item), checked = shortDate(selected(item).shared_price.checked_at);
@@ -2866,7 +2882,7 @@ window.DropRateScanner = (() => {
           && !sealed({selected: ownTop}) ? {candidateId: ownTop.id, pending: true} : null;
         item.guess = englishScanName(item) || observed.name_guess || "No match found";
         this.settleQuickMatch(item, top);
-        if (!top && data.candidates?.length) item.error = koreanOnly(item) ? KOREAN_NO_SUGGESTION : item.mode === "SEALED"
+        if (!top && data.candidates?.length) item.error = koreanOnly(item) ? (koreanKeepable(item) ? KOREAN_SEARCH_TO_KEEP : KOREAN_NO_SUGGESTION) : item.mode === "SEALED"
           ? "We don't have this sealed product in the catalogue yet. If it is not sealed, choose the correct scan type and scan it again."
           : NO_SUGGESTION_MESSAGE;
         if (!usableRun(item)) item.error = "Recognition could not complete. Retry this photo, or search for the card.";
@@ -3110,6 +3126,12 @@ window.DropRateScanner = (() => {
       const cover = book(item) && bookCover(item);
       if (cover) candidate = {reference_image_path: cover};
       captured = captured || (book(item) && !cover);
+      if (!captured && item.status !== "processing" && koreanOnly(item) && !koreanPrinting(candidate)) {
+        const art = node("div", className + " dr-scan-korean-art");
+        art.append(node("span", "dr-scan-image-placeholder dr-scan-korean-placeholder", KOREAN_NO_PICTURE));
+        art.setAttribute("role", "img"); art.setAttribute("aria-label", KOREAN_NO_PICTURE);
+        return art;
+      }
       const wrap = node("div", className);
       const image = node("img"); image.alt = captured ? "Your scanned photo" : name({...item, selected: candidate});
       image.addEventListener("error", () => { image.hidden = true; this.recordEvent("THUMB_BLANK", {kind: captured ? "photo" : "reference"}); });
@@ -3167,7 +3189,7 @@ window.DropRateScanner = (() => {
         if (!item.selected) {
           if (item.status === "processing" || item.status === "queued") continue;
           toCheck += 1;
-          if (!graded(item) && item.suggested && (item.suggested.market_value_minor != null || item.suggested.shared_price)) toCheckValued += 1;
+          if (!graded(item) && !koreanOnly(item) && item.suggested && (item.suggested.market_value_minor != null || item.suggested.shared_price)) toCheckValued += 1;
           continue;
         }
         copies += item.quantity;
@@ -3200,7 +3222,7 @@ window.DropRateScanner = (() => {
         ? "Check the pending save before removing this scan" : item.status === "added" ? "Remove from this queue; your collection copy stays saved" : "Remove from scan queue";
       return control;
     }
-    ready(item) { return !book(item) && !koreanOnly(item) && Boolean(item.requests
+    ready(item) { return !book(item) && !koreanBlocked(item) && Boolean(item.requests
       || (graded(item) && !item.selected && unlistedReady(item.unlisted) && gradeValid(item) && item.status === "matched")
       || (item.selected?.catalogue_id && item.status === "matched" && !pickBlocks(item)
       && (graded(item) ? gradeValid(item) && item.quantity === 1 : (usableRun(item) || searchPickOnFailed(item, item.searchSelected)) && (!item.condition || conditions.includes(item.condition))))); }
@@ -3266,7 +3288,8 @@ window.DropRateScanner = (() => {
         const card = snapshot(selected(item));
         if (!["processing", "queued"].includes(item.status)) copy.append(node("span", "", card.card_number || card.product_code || ""),
           node("span", "", book(item) ? (item.status === "added" ? "Added to collection" : researching(item.bookResult) ? "Finding publisher cover…" : item.failed ? "Tap to retry" : bookCoverVerified(item) ? "Review and add" : "Review publisher cover")
-            : koreanOnly(item) && item.status !== "added" ? "Recognised only · not for sale"
+            : koreanBlocked(item) && item.status !== "added" ? "Recognised only · not for sale"
+            : koreanKeepable(item) && item.status !== "added" ? "Korean · keep only, not for sale"
             : item.status === "unresolved" ? (item.failed ? (graded(item) ? "Tap to enter certificate" : "Tap to retry") : checkMatchText(item))
             : item.autoAccept && item.status === "added" ? "Added automatically · tap to change"
             : item.status === "save-error" ? "Not added · tap to see why" : priceText(item)));
@@ -3347,6 +3370,10 @@ window.DropRateScanner = (() => {
           }
           const more = button("Edit details", () => this.openDetails(item), "dr-scan-text-button");
           more.dataset.editDetails = "true"; more.disabled = !this.editable(item); copy.append(more);
+        } else if (koreanBlocked(item) && item.status !== "added") {
+          // 7 Dec 2026: no Add that cannot add. The reason is said below the card; the details stay viewable.
+          const view = button("View details", () => this.openDetails(item), "dr-scan-text-button");
+          view.dataset.koreanDetails = "true"; view.disabled = !this.editable(item); copy.append(view);
         } else {
           const edit = button(book(item) ? "Review book details" : item.status === "unresolved" ? "Confirm match" : "Add to collection", () => this.openDetails(item));
           edit.disabled = !this.editable(item); copy.append(edit);
@@ -3364,7 +3391,8 @@ window.DropRateScanner = (() => {
           retryPhoto.disabled = this.saving; copy.append(retryPhoto);
         } else if (photoDraft?.asset) copy.append(node("p", "dr-scan-photo-note", "Scan photo saved · awaiting selling review"));
         if (item.error) copy.append(node("p", "dr-scan-item-error", item.error));
-        if (koreanOnly(item)) copy.append(node("p", "dr-scan-review-note dr-scan-korean-note", KOREAN_NOT_FOR_SALE));
+        if (koreanOnly(item)) copy.append(node("p", "dr-scan-review-note dr-scan-korean-note",
+          koreanKeepable(item) ? KOREAN_KEEP_NOT_SELL : KOREAN_NOT_FOR_SALE));
         if (item.pick && item.pick.state !== "saved" && !item.requests) {
           const pickHost = node("div", "dr-scan-pick-notice"); this.pickNotice(pickHost, item); copy.append(pickHost);
         }
@@ -3393,8 +3421,10 @@ window.DropRateScanner = (() => {
       // each card's own one-tap Add instead of offering an action it cannot do.
       const cardsWaiting = this.items.filter(item => !book(item) && item.status !== "added" && !item.requests).length;
       const bookOnly = Boolean(reviewBook) && !cardsWaiting;
+      const koreanWaiting = this.items.filter(item => koreanBlocked(item) && item.status !== "added" && !item.requests).length;
       save.textContent = this.saving ? "Adding…" : done ? "View collection" : retry ? "Retry remaining saves"
         : ready ? "Add to collection" : bookOnly ? "Review book details"
+        : cardsWaiting && koreanWaiting === cardsWaiting ? KOREAN_CANNOT_ADD
         : cardsWaiting ? "Choose each card above" : "Add to collection";
       save.disabled = this.saving || !this.items.length || (!done && !retry && !ready && !bookOnly);
       this.find('[data-action="back"]').disabled = this.saving;
@@ -3510,7 +3540,7 @@ window.DropRateScanner = (() => {
        review), books, a failed reading, or a finish a photo cannot show. */
     quickAddable(item) {
       const candidate = item.suggested;
-      return Boolean(candidate) && !koreanOnly(item) && this.editable(item) && !book(item) && !graded(item) && item.mode !== "SEALED"
+      return Boolean(candidate) && !koreanBlocked(item) && this.editable(item) && !book(item) && !graded(item) && item.mode !== "SEALED"
         && item.status === "unresolved" && !item.failed && !item.requests && usableRun(item)
         && !sealed({selected: candidate}) && !(storageCandidate(candidate) && !candidate.catalogue_id
           && storageFinishes(candidate).length)
@@ -3705,7 +3735,7 @@ window.DropRateScanner = (() => {
       const noSuggestion = !(item.candidates || []).length && !edit.selected && !book(item);
       if (noSuggestion && !graded(edit) && koreanOnly(item)) {
         const missing = node("div", "dr-scan-no-suggestion dr-scan-korean-note");
-        missing.append(node("p", "", KOREAN_NO_SUGGESTION)); content.append(missing);
+        missing.append(node("p", "", koreanKeepable(item) ? KOREAN_SEARCH_TO_KEEP : KOREAN_NO_SUGGESTION)); content.append(missing);
       } else if (noSuggestion && !graded(edit)) {
         const missing = node("div", "dr-scan-no-suggestion");
         missing.append(node("p", "", NO_SUGGESTION_MESSAGE));
@@ -3881,7 +3911,10 @@ window.DropRateScanner = (() => {
       const footer = node("footer", "dr-scan-details-footer");
       const remove = button("⌫", () => this.remove(item), "dr-scan-delete"); remove.setAttribute("aria-label", "Remove this scan");
       remove.innerHTML = icons.trash;
-      content.append(node("p", "dr-scan-review-note", "Add confirms this is your item. You can set up selling later."));
+      // 7 Dec 2026 (video review): never "Add confirms" beside an Add that cannot add.
+      if (!koreanBlocked(item)) content.append(node("p", "dr-scan-review-note", koreanKeepable(item)
+        ? "Add keeps this card in your collection as Korean. It can't be sold on Drop Rate yet."
+        : "Add confirms this is your item. You can set up selling later."));
       const save = button("Add to collection", () => this.confirmDetails(), "dr-scan-primary"); save.dataset.detailsSave = "true";
       footer.append(remove, save); this.details.append(footer); this.updateDetailsSave();
       content.scrollTop = edit.detailScroll;
@@ -3972,8 +4005,9 @@ window.DropRateScanner = (() => {
       // A choice still being saved does not lock the button: Add waits for it
       // (confirmDetails). A choice that failed to save does, until Retry works.
       const waitingForPick = pickBlocks(edit.item) && edit.item.pick.state === "failed";
-      const korean = koreanOnly(edit.item);
+      const korean = koreanBlocked(edit.item);
       save.disabled = this.editBusy || !valid || waitingForPick || korean;
+      save.hidden = korean;                 // 7 Dec 2026: the reason is shown instead of a dead Add
       save.textContent = "Add to collection";
       this.details.querySelector(".dr-scan-detail-message").textContent = korean ? KOREAN_NOT_FOR_SALE
         : !usableRun(edit.item) && !searchPickOnFailed(edit.item, edit.searchSelected)

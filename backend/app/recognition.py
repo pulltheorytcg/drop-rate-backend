@@ -2300,11 +2300,15 @@ async def _recognize_card(
                                "The number and name match a printing in another language than the one read; "
                                "check the card's language before adding."]
     if korean_recognise_only(observation.language):
-        # Owner, 6 Dec 2026: Korean cards are recognised only. They are named, never added for sale.
-        resolved["risk_flags"] = [*(resolved.get("risk_flags") or []), KOREAN_RECOGNISE_ONLY]
+        # Owner, 6 Dec 2026: Korean cards are recognised only (named, never added). 7 Dec 2026, with
+        # TCG_KOREAN_COLLECTION_ENABLED: kept in a collection as Korean, never sold, never priced.
+        from .korean_collection import KOREAN_COLLECTION_ONLY, KOREAN_KEEP_NOT_SELL, enabled as korean_on  # noqa: PLC0415
+        keep = korean_on(get_settings())
+        resolved["risk_flags"] = [*(resolved.get("risk_flags") or []),
+                                  KOREAN_COLLECTION_ONLY if keep else KOREAN_RECOGNISE_ONLY]
         if resolved.get("decision") == "EXACT_CANDIDATE":
             resolved["decision"] = "NEEDS_REVIEW"
-        resolved["reasons"] = [*(resolved.get("reasons") or []), KOREAN_NOT_FOR_SALE]
+        resolved["reasons"] = [*(resolved.get("reasons") or []), KOREAN_KEEP_NOT_SELL if keep else KOREAN_NOT_FOR_SALE]
     top = resolved.get("top")
     runner = resolved.get("runner_up")
     # The first suggestion's printings in the order the reader's description supports (never auto-accepted).
