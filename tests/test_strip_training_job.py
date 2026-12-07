@@ -154,3 +154,9 @@ def test_the_training_venv_has_setuptools_for_paddle():
     reqs = (ROOT / "requirements-strip-training.txt").read_text(encoding="utf-8")
     assert "setuptools==" in reqs and "wheel==" in reqs
     assert reqs.index("setuptools==") < reqs.index("paddlepaddle==")
+
+
+def test_only_a_finished_run_is_marked_done():
+    """7 Dec 2026: an INCOMPLETE pilot wrote done-pilot.json and the next start refused to run."""
+    tail = SOURCE.split("upload(model, report, mode)")[-1]
+    assert 'if report["status"] == "DONE":' in tail and tail.index('if report["status"] == "DONE":') < tail.index("marker.write_text")
