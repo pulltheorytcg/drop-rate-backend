@@ -1063,6 +1063,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 7 Dec 2026 (Fable S2/S3): one-digit neighbours of fraction reads; what limits the name band.
         import limits_replay  # noqa: PLC0415 - same folder
         report = asyncio.run(limits_replay.run())
+    elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "JP_NAMES":
+        # 7 Dec 2026: Japanese card names read with RapidOCR's Japanese recogniser, today's beside it.
+        import jp_names  # noqa: PLC0415 - same folder
+        report = asyncio.run(jp_names.run())
     elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "RECALL_REPLAY":
         # 6 Dec 2026: read-only recall replay of the free reader on every scan with an answer (Plan 25, step 0).
         import recall_replay  # noqa: PLC0415 - same folder
