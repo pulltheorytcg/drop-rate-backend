@@ -33,6 +33,14 @@ MAX_REFERENCES = 12
 MAX_REFERENCE_BYTES = 6 * 1024 * 1024
 FETCH_TIMEOUT_S = 6.0
 USER_AGENT = "DropRate-reader/1.0 (internal)"
+# Picture-cache fill, 7 Dec 2026: en.onepiece-cardgame.com answers in ~1 s and sends 70-240 KB/s, so a
+# 2.8 MB card took 11.5 s and timed out at 6 s (never stored), and one download at a time made 0.4
+# pictures a second. The bulk build (never a scan) downloads a few at once, waits longer, retries once;
+# pictures are still embedded one at a time.
+BUILD_FETCHES = max(1, min(6, int(os.environ.get("OCR_FEATURE_BUILD_FETCHES", "") or 3)))
+BUILD_FETCH_TIMEOUT_S = 20.0
+BUILD_RETRY_PAUSE_S = 1.0
+TRIM_EVERY = 200                  # hand freed heap back to the system every so many pictures (Linux)
 # ORB feature matching as the second check (7 Dec 2026 replay: "distinct + ORB" was the only rule with
 # no wrong accepts on the held-out scans). Same settings as the picture benchmark.
 ORB_FEATURES = 1500
@@ -128,12 +136,12 @@ def orb_inliers(reference, photo) -> int:
     return int(mask.sum()) if mask is not None else 0
 
 
-def fetch(url: str, opener=urllib.request.urlopen) -> bytes | None:
+def fetch(url: str, opener=urllib.request.urlopen, timeout: float = FETCH_TIMEOUT_S) -> bytes | None:
     if not str(url).startswith("https://"):
         return None
     try:
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with opener(request, timeout=FETCH_TIMEOUT_S) as response:
+        with opener(request, timeout=timeout) as response:
             data = response.read(MAX_REFERENCE_BYTES + 1)
         return data if 0 < len(data) <= MAX_REFERENCE_BYTES else None
     except Exception:  # noqa: BLE001 - a missing picture is just left out
@@ -222,34 +230,72 @@ def pick(card, urls: list[str], *, model=None, embed_fn=embed, fetch_fn=fetch,
             "cache_misses": len(missing) if store is not None else None}
 
 
-def build_features(urls: list[str], *, model=None, embed_fn=embed, fetch_fn=fetch, cache=None,
-                   busy=lambda: False, pause_s: float = 0.5) -> dict[str, int]:
-    """Fill the store for these pictures, one at a time, skipping those already stored; waits while
-    ``busy()`` (a scan read is in flight), so building never slows a seller's scan."""
+def build_fetch(url: str, opener=urllib.request.urlopen, sleep=time.sleep) -> bytes | None:
+    """A bulk-build download: the longer timeout, and one retry after a pause."""
+    for attempt in range(2):
+        data = fetch(url, opener, BUILD_FETCH_TIMEOUT_S)
+        if data is not None or not str(url).startswith("https://"):
+            return data
+        if attempt == 0:
+            sleep(BUILD_RETRY_PAUSE_S)
+    return None
+
+
+def trim_heap() -> bool:
+    """glibc's malloc_trim: decoded multi-megabyte pictures leave freed heap the process keeps."""
+    try:
+        import ctypes  # noqa: PLC0415
+        return bool(ctypes.CDLL("libc.so.6").malloc_trim(0))
+    except Exception:  # noqa: BLE001 - not Linux/glibc: nothing to do
+        return False
+
+
+def build_features(urls: list[str], *, model=None, embed_fn=embed, fetch_fn=build_fetch, cache=None,
+                   busy=lambda: False, pause_s: float = 0.5, fetches: int = BUILD_FETCHES,
+                   trim=trim_heap) -> dict[str, int]:
+    """Fill the store for these pictures, skipping those already stored: ``fetches`` downloads at a
+    time, embedded one at a time; waits while ``busy()`` (a scan read is in flight), so building never
+    slows a seller's scan."""
     from PIL import Image  # noqa: PLC0415
     import feature_cache  # noqa: PLC0415
     store = cache if cache is not None else feature_cache.store()
     out = {"stored": 0, "already": 0, "not_fetched": 0, "bad": 0}
     if store is None:
         return {**out, "off": 1}
-    for url in urls:
-        while busy():
-            time.sleep(pause_s)
-        if store.has(url):
-            out["already"] += 1
-            continue
-        if store.full():                              # 7 Dec 2026: stop cleanly at the disk limit
-            out["stopped"] = "DISK_FULL"
-            break
-        blob = fetch_fn(url)
-        if blob is None:
-            out["not_fetched"] += 1
-            continue
-        try:
-            with Image.open(io.BytesIO(blob)) as raw:
-                picture = raw.convert("RGB")
-            store.put(url, *reference_features(picture, model, embed_fn))
-            out["stored"] += 1
-        except Exception:  # noqa: BLE001
-            out["bad"] += 1
+    fetches = max(1, int(fetches))
+    pending = list(urls)
+    with ThreadPoolExecutor(max_workers=fetches) as pool:
+        while pending:
+            while busy():
+                time.sleep(pause_s)
+            if store.full():                          # 7 Dec 2026: stop cleanly at the disk limit
+                out["stopped"] = "DISK_FULL"
+                break
+            batch, pending = pending[:fetches], pending[fetches:]
+            todo = []
+            for url in batch:
+                if store.has(url):
+                    out["already"] += 1
+                else:
+                    todo.append(url)
+            for url, blob in zip(todo, pool.map(fetch_fn, todo)):
+                if blob is None:
+                    out["not_fetched"] += 1
+                    continue
+                while busy():
+                    time.sleep(pause_s)
+                try:
+                    with Image.open(io.BytesIO(blob)) as raw:
+                        picture = raw.convert("RGB")
+                    store.put(url, *reference_features(picture, model, embed_fn))
+                    out["stored"] += 1
+                    if out["stored"] % TRIM_EVERY == 0:
+                        trim()
+                except feature_cache.StoreFull:
+                    out["stopped"] = "DISK_FULL"
+                    pending = []
+                    break
+                except Exception:  # noqa: BLE001
+                    out["bad"] += 1
+                del blob
     return out
