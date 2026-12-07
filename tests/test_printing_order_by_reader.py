@@ -202,4 +202,7 @@ def test_championship_is_an_event_not_a_winner_and_a_generic_row_never_wins_an_e
     ordered, _ = order.order_by_description(plain, [KID_GENERIC, KID_PARTICIPATION])
     assert ordered == [KID_PARTICIPATION, KID_GENERIC]
     lower = scored(KID_PARTICIPATION, 0.95)
-    assert order.order_by_description(plain, [KID_GENERIC, lower])[0] == [KID_GENERIC, lower]
+    assert order.order_event_printings(plain, [KID_GENERIC, lower]) == ([KID_GENERIC, lower], False)
+    # 7 Dec 2026: the generic row's variant is the library's EB01-003_p2, a parallel; a plain read puts
+    # the plain printing first by its art (not by the event), as for Bonney, Shanks and Kuzan.
+    assert order.order_by_description(plain, [KID_GENERIC, lower])[0] == [lower, KID_GENERIC]
