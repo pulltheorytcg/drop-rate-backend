@@ -407,3 +407,9 @@
 
 /* 6 Dec 2026: a card whose save failed is marked, never shown as ready. */
 .dr-scan-tile.save-error { border-color: #e5484d; box-shadow: inset 0 0 0 1px #e5484d; }
+
+/* 7 Dec 2026: one tap to set an Unknown finish (finish-pick.js). */
+.dr-scan-finish-pick { margin-top: 6px; }
+.dr-scan-finish-pick p { margin: 2px 0; font-size: 13px; }
+.dr-scan-finish-pick-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.dr-scan-finish-pick-buttons button { min-height: 36px; padding: 0 12px; }

@@ -756,6 +756,13 @@ window.DropRateInventory = (() => {
       list.append(pair);
     }
     facts.append(list); content.append(facts);
+    // 7 Dec 2026 (#1464): a card in finish "Unknown" is never priced; one tap sets its finish.
+    if (active(item) && window.DropRateFinishPick?.needed(item)) {
+      const finish = el("section", "owner-item-section owner-item-finish");
+      finish.append(window.DropRateFinishPick.render(item, {className: "owner-finish-pick", request: apiRequest,
+        onDone: async () => { const fresh = await apiRequest(`/api/v1/owner/inventory/${encodeURIComponent(item.id)}`); render(fresh); }}));
+      content.append(finish);
+    }
 
     const values = el("section", "owner-item-values");
     const displayedValue = (item.reference_value || item.catalogue_reference) ? window.DropRateReferenceValue.text(item, formatMoney)

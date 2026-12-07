@@ -320,3 +320,7 @@ body.premium-hub .owner-comic-review-status button{justify-self:start;min-height
 .owner-grading-listings a{color:#1b4f9c;overflow-wrap:anywhere;}
 .owner-grading-checked{display:block;margin-top:8px;font-size:.7rem;}
 @media (max-width:640px){.owner-grading-table{display:block;overflow-x:auto;}}
+
+/* 7 Dec 2026: one tap to set an Unknown finish (finish-pick.js). */
+.owner-finish-pick-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.owner-finish-pick-buttons button { min-height: 40px; padding: 0 14px; }

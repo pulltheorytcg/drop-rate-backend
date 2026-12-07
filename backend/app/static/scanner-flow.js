@@ -3353,6 +3353,10 @@ window.DropRateScanner = (() => {
         }
         copy.append(this.removeControl(item));
         if (item.status === "added") copy.append(node("span", "dr-scan-added", item.autoAccept ? "Added automatically" : "Added to collection"));
+        if (item.status === "added" && item.finishPick && window.DropRateFinishPick?.needed(item.finishPick)) {
+          copy.append(window.DropRateFinishPick.render(item.finishPick, {className: "dr-scan-finish-pick",
+            request: (url, options) => this.request(url, options), onDone: () => { item.finishPick = null; }}));
+        }
         if (item.status === "added" && item.autoAccept) {
           const undo = button("Undo", () => this.undoAuto(item), "dr-scan-text-button");
           undo.dataset.autoUndo = "true"; undo.disabled = this.saving || this.editBusy; copy.append(undo);
@@ -4569,6 +4573,10 @@ window.DropRateScanner = (() => {
             if (!this.active(epoch)) return;
             if (!data.inventory?.inventory_code) throw new Error("Save confirmation was incomplete. Retry to check this same request.");
             pending.result = data; added += 1;
+            // 7 Dec 2026 (#1464): a card added in finish "Unknown" gets a one-tap finish question.
+            const savedCard = data.catalogue || {};
+            item.finishPick = String(savedCard.variant || "").trim() === "Unknown" && data.inventory?.id
+              ? {inventory_id: data.inventory.id, variant: "Unknown", game: savedCard.game} : null;
             if (graded(item)) item.savedGradedValue = data.valuation?.market_value_minor ?? data.inventory.market_value_minor ?? null;
           }
           item.status = "added"; item.error = null;
