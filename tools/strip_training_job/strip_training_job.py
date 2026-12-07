@@ -150,6 +150,7 @@ def plan_for(environ: dict[str, str] | None = None) -> dict[str, Any]:
             "data_dir": Path(environ.get("TCG_STRIP_DATA_DIR", "/data")),
             "force": environ.get("TCG_STRIP_JOB_FORCE", "").strip().lower() == "yes",
             "compare_only": environ.get("TCG_STRIP_JOB_COMPARE_ONLY", "").strip().lower() == "yes",
+            "export_only": environ.get("TCG_STRIP_JOB_EXPORT_ONLY", "").strip().lower() == "yes",
             "threads": train_threads(environ),
             "mkldnn": environ.get("TCG_STRIP_TRAIN_MKLDNN", "").strip().lower() == "yes"}
 
@@ -423,6 +424,54 @@ def best_accuracy(train_log: str) -> float | None:
     return float(found[-1]) if found else None
 
 
+# 7 Dec 2026: the pilot trained (val acc 0.872), then the Paddle export died with SIGABRT "free(): invalid
+# pointer" in inflateReset2: two zlib copies in one process (OpenCV's wheel bundles its own; Paddle uses
+# the system's). The export now runs in its own process with the system zlib preloaded, so every library
+# uses that one copy, and one thread for OpenMP; if that still fails it is tried once more without the
+# preload. TCG_STRIP_JOB_EXPORT_ONLY=yes runs only export, ONNX conversion and the step-6 comparison from
+# the saved checkpoint: no build, no training.
+SYSTEM_ZLIB_CANDIDATES = ("/lib/x86_64-linux-gnu/libz.so.1", "/usr/lib/x86_64-linux-gnu/libz.so.1",
+                          "/lib/aarch64-linux-gnu/libz.so.1", "/usr/lib/libz.so.1")
+
+
+def export_envs(base: dict[str, str] | None = None) -> list[tuple[str, dict[str, str]]]:
+    """The environments the Paddle export is tried in, in order: system zlib preloaded, then plain."""
+    base = dict(base if base is not None else os.environ)
+    base.update(OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+    zlib = next((path for path in SYSTEM_ZLIB_CANDIDATES if Path(path).exists()), None)
+    tries = []
+    if zlib:
+        preload = " ".join(x for x in (zlib, base.get("LD_PRELOAD", "")) if x)
+        tries.append((f"system_zlib:{zlib}", {**base, "LD_PRELOAD": preload}))
+    tries.append(("plain", base))
+    return tries
+
+
+def export_onnx(weights: Path, data: Path, mode: str, logs: Path, seconds: float) -> dict[str, Any]:
+    """Paddle inference export (each environment of export_envs until one works), then paddle2onnx."""
+    inference = data / "export" / mode
+    onnx = data / f"strip-reader-{mode}.onnx"
+    attempts = []
+    exported = "SKIPPED"
+    for name, env in export_envs():
+        shutil.rmtree(inference, ignore_errors=True)
+        exported = run_limited([TRAIN_PYTHON, "tools/export_model.py", "-c", BASE_CONFIG,
+                                "-o", f"Global.pretrained_model={weights}", f"Global.save_inference_dir={inference}",
+                                "Global.use_gpu=False", "Global.distributed=False"],
+                               min(1200.0, seconds), logs / "export.log", cwd=PADDLEOCR, env=env)
+        attempts.append({"env": name, "status": exported, "exit": LAST_EXIT["code"]})
+        if exported == "DONE" and (inference / "inference.pdmodel").exists():
+            break
+    converted = "SKIPPED"
+    if exported == "DONE":
+        converted = run_limited([TRAIN_PYTHON, "-m", "paddle2onnx.command", "--model_dir", str(inference),
+                                 "--model_filename", "inference.pdmodel", "--params_filename", "inference.pdiparams",
+                                 "--save_file", str(onnx), "--opset_version", "11"],
+                                min(900.0, seconds), logs / "export.log", env=export_envs()[0][1])
+    return {"paddle": exported, "onnx": converted, "attempts": attempts,
+            "model": onnx if converted == "DONE" and onnx.exists() else None}
+
+
 def run_compare(data: Path, mode: str, model: Path, storage_ok: bool | None, seconds: float, logs: Path) -> dict[str, Any]:
     """Step 6: the trained reader against RapidOCR on the held-out strips (compare_strips.py)."""
     out = data / f"compare-{mode}.json"
@@ -486,6 +535,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         upload(None, {"mode": f"{mode}-compare", "finished_at": datetime.now(timezone.utc).isoformat(),
                       "compare": result, "disk": disk_report(data)}, f"{mode}-compare")
         return 0 if result.get("step6") else 1
+    if plan["export_only"]:
+        # The checkpoint a run saved is on the volume: export, convert and compare only (no retraining).
+        logs = data / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        _now["data"] = data
+        run_dir = data / "runs" / mode
+        weights = run_dir / "best_accuracy" if (run_dir / "best_accuracy.pdparams").exists() else run_dir / "latest"
+        if not weights.with_suffix(".pdparams").exists():
+            log.error("STRIP_JOB_EXPORT_NOTHING_TO_EXPORT weights=%s", weights)
+            return 5
+        step_mark = begin_step("export", [logs / "export.log"])
+        export = export_onnx(weights, data, mode, logs, 1800.0)
+        step_end("export", step_mark, f"paddle={export['paddle']} onnx={export['onnx']}",
+                 None if export["onnx"] == "DONE" else logs / "export.log")
+        model = export.pop("model")
+        report = {"mode": f"{mode}-export", "weights": str(weights), "export": export,
+                  "train_log_best_val_accuracy": best_accuracy((logs / f"train-{mode}.log").read_text(
+                      encoding="utf-8", errors="replace")) if (logs / f"train-{mode}.log").exists() else None}
+        if model is not None:
+            report["compare"] = run_compare(data, mode, model, None, COMPARE_LIMIT_S, logs)
+        report.update(status="DONE" if model is not None else "EXPORT_FAILED",
+                      finished_at=datetime.now(timezone.utc).isoformat(), disk=disk_report(data))
+        step_mark = begin_step("upload")
+        upload(model, report, f"{mode}-export")
+        step_end("upload", step_mark, report["status"])
+        log.warning("STRIP_JOB_EXPORT_FINISHED mode=%s status=%s step6=%s", mode, report["status"],
+                    (report.get("compare") or {}).get("step6"))
+        return 0 if model is not None else 1
     if marker.exists() and not plan["force"]:
         log.warning("STRIP_JOB_ALREADY_DONE mode=%s (%s); set TCG_STRIP_JOB_FORCE=yes to run it again", mode, marker)
         return 0
@@ -578,22 +655,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     weights = run_dir / "best_accuracy" if (run_dir / "best_accuracy.pdparams").exists() else run_dir / "latest"
     model = None
     if weights.with_suffix(".pdparams").exists():
-        inference = data / "export" / mode
-        shutil.rmtree(inference, ignore_errors=True)
         step_mark = begin_step("export", [logs / "export.log"])
-        exported = run_limited([TRAIN_PYTHON, "tools/export_model.py", "-c", "configs/rec/PP-OCRv4/en_PP-OCRv4_rec.yml",
-                                "-o", f"Global.pretrained_model={weights}", f"Global.save_inference_dir={inference}",
-                                "Global.use_gpu=False", "Global.distributed=False"],
-                               min(1200, left() - 300), logs / "export.log", cwd=PADDLEOCR, env=train_env)
-        onnx = data / f"strip-reader-{mode}.onnx"
-        converted = run_limited([TRAIN_PYTHON, "-m", "paddle2onnx.command", "--model_dir", str(inference),
-                                 "--model_filename", "inference.pdmodel", "--params_filename", "inference.pdiparams",
-                                 "--save_file", str(onnx), "--opset_version", "11"],
-                                min(900, left() - 240), logs / "export.log") if exported == "DONE" else "SKIPPED"
-        report["export"] = {"paddle": exported, "onnx": converted}
-        step_end("export", step_mark, f"paddle={exported} onnx={converted}",
-                 None if converted == "DONE" else logs / "export.log")
-        model = onnx if converted == "DONE" and onnx.exists() else None
+        export = export_onnx(weights, data, mode, logs, max(60.0, left() - 300))
+        model = export.pop("model")
+        report["export"] = export
+        step_end("export", step_mark, f"paddle={export['paddle']} onnx={export['onnx']}",
+                 None if export["onnx"] == "DONE" else logs / "export.log")
     if model is not None and left() > FINISH_RESERVE_S / 2:
         storage_ok = "stopped" not in report.get("build", {})
         report["compare"] = run_compare(data, mode, model, storage_ok, min(COMPARE_LIMIT_S, left() - 600), logs)

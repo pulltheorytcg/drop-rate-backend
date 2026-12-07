@@ -285,3 +285,22 @@ def test_training_uses_every_cpu_and_keeps_a_checkpoint_every_100_steps(tmp_path
     assert progress["last_global_step"] == 480 and progress["last_avg_batch_cost_s"] == 2.1
     assert progress["last_images_per_second"] == 7.61 and progress["evaluations"] == 1
     assert progress["paddle_threads_line"].startswith("PADDLE_THREADS")
+
+
+def test_export_runs_apart_with_the_system_zlib_and_can_run_alone(tmp_path, monkeypatch):
+    """7 Dec 2026: the pilot trained (val acc 0.872), then the Paddle export died with SIGABRT
+    "free(): invalid pointer" in inflateReset2 (two zlib copies). Export-only mode, from the saved checkpoint."""
+    zlib = tmp_path / "libz.so.1"
+    zlib.write_bytes(b"")
+    monkeypatch.setattr(job, "SYSTEM_ZLIB_CANDIDATES", (str(tmp_path / "missing"), str(zlib)))
+    tries = job.export_envs({"PATH": "/bin"})
+    assert [name for name, _ in tries] == [f"system_zlib:{zlib}", "plain"]
+    assert tries[0][1]["LD_PRELOAD"] == str(zlib) and "LD_PRELOAD" not in tries[1][1]
+    assert all(env["OMP_NUM_THREADS"] == "1" for _, env in tries)
+    monkeypatch.setattr(job, "SYSTEM_ZLIB_CANDIDATES", (str(tmp_path / "missing"),))
+    assert [name for name, _ in job.export_envs({})] == ["plain"]
+    assert job.plan_for({"TCG_STRIP_JOB_EXPORT_ONLY": "yes"})["export_only"] is True
+    assert job.plan_for({})["export_only"] is False
+    assert 'export = export_onnx(weights, data, mode, logs, 1800.0)' in SOURCE        # no build, no training
+    assert 'upload(model, report, f"{mode}-export")' in SOURCE
+    assert SOURCE.index('if plan["export_only"]:') < SOURCE.index('start_watchdog(plan["total_s"])')
