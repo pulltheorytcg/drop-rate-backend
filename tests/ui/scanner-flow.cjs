@@ -98,11 +98,11 @@ async function matched(scanner, quantity = 1) {
     s.openDetails(item);
     assert.match(s.details.textContent,/Xerneas/);
     assert.match(s.details.textContent,/Korean printing/);
-    // 24-G: no suggestion is said plainly, with a search that starts from what was read.
-    assert.match(s.details.textContent,/We couldn't recognise this card\. Search for it/);
-    assert.doesNotMatch(s.details.textContent,/does not match|RAW/);
-    s.details.querySelector('[data-scan-search]').click();
-    assert.equal(s.details.querySelector('.dr-scan-search-input').value,'Xerneas 042/063');
+    // Owner 6 Dec + overnight step 7: a Korean card is recognised only. With nothing to suggest it is
+    // said plainly, never "couldn't recognise", and no search offers to add it as another language.
+    assert.match(s.details.textContent,/Korean cards are not sold on Drop Rate yet\./);
+    assert.doesNotMatch(s.details.textContent,/couldn't recognise|does not match|RAW/);
+    assert.equal(s.details.querySelector('[data-scan-search]'),null);
     s.closeDetails();
     assert.doesNotMatch(s.details.textContent,/English · Holofoil/);
     f.finish();checks++;
