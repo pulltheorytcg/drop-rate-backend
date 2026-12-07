@@ -37,7 +37,19 @@ USER_AGENT = "DropRate-reader/1.0 (internal)"
 # 2.8 MB card took 11.5 s and timed out at 6 s (never stored), and one download at a time made 0.4
 # pictures a second. The bulk build (never a scan) downloads a few at once, waits longer, retries once;
 # pictures are still embedded one at a time.
-BUILD_FETCHES = max(1, min(6, int(os.environ.get("OCR_FEATURE_BUILD_FETCHES", "") or 3)))
+def _build_fetches(default: int = 3) -> int:
+    """OCR_FEATURE_BUILD_FETCHES, 1-6; a malformed value logs a warning and keeps 3 (7 Dec 2026: a typo
+    never stops the reader starting)."""
+    raw = os.environ.get("OCR_FEATURE_BUILD_FETCHES", "").strip()
+    if not raw:
+        return default
+    if raw.isdigit():
+        return max(1, min(6, int(raw)))
+    logging.getLogger("ocr_reader.picture").warning("SETTING_INVALID_FALLBACK name=OCR_FEATURE_BUILD_FETCHES fallback=%s", default)
+    return default
+
+
+BUILD_FETCHES = _build_fetches()
 BUILD_FETCH_TIMEOUT_S = 20.0
 BUILD_RETRY_PAUSE_S = 1.0
 TRIM_EVERY = 200                  # hand freed heap back to the system every so many pictures (Linux)
