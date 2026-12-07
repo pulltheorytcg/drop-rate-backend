@@ -457,7 +457,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     step_mark = begin_step("upload")
     upload(model, report, mode)
     step_end("upload", step_mark, report["status"])
-    marker.write_text(json.dumps({"status": report["status"], "finished_at": report["finished_at"]}), encoding="utf-8")
+    # 7 Dec 2026: an INCOMPLETE pilot wrote this marker and the next start refused to run. Only a run
+    # that finished (trained and exported) is marked done; anything else simply runs again (crops kept).
+    if report["status"] == "DONE":
+        marker.write_text(json.dumps({"status": report["status"], "finished_at": report["finished_at"]}),
+                          encoding="utf-8")
+    elif marker.exists() and plan["force"]:
+        marker.unlink()
     log.warning("STRIP_JOB_FINISHED mode=%s status=%s seconds=%s", mode, report["status"], report["seconds"])
     return 0 if report["status"] == "DONE" else 1
 
