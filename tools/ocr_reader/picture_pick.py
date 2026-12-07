@@ -238,6 +238,9 @@ def build_features(urls: list[str], *, model=None, embed_fn=embed, fetch_fn=fetc
         if store.has(url):
             out["already"] += 1
             continue
+        if store.full():                              # 7 Dec 2026: stop cleanly at the disk limit
+            out["stopped"] = "DISK_FULL"
+            break
         blob = fetch_fn(url)
         if blob is None:
             out["not_fetched"] += 1

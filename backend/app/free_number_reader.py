@@ -532,7 +532,8 @@ async def add_picture_signal(record: dict[str, Any], data: bytes, connection_fac
         return {**record, "picture_error": type(exc).__name__ if not isinstance(exc, RuntimeError) else str(exc)[:40]}
     out = {**record, **verdict, "ms_picture": round((time.perf_counter() - began) * 1000, 1),
            # Where the picture time went (reader's own figures; the live-speed check reports them).
-           **{f"ms_pick_{part}": reply.get(f"ms_{part}") for part in ("fetch", "embed", "orb")}}
+           **{f"ms_pick_{part}": reply.get(f"ms_{part}") for part in ("fetch", "embed", "orb")},
+           "pick_cache_hits": reply.get("cache_hits"), "pick_cache_misses": reply.get("cache_misses")}
     if verdict["picture_accepts"] and not record.get("would_accept"):
         out["would_accept"] = True
         out["accepted_by"] = "PICTURE"
