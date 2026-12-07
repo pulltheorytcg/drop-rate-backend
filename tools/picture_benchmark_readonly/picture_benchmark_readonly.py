@@ -1051,6 +1051,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 6 Dec 2026: read-only replay of choosing the version of a card number by picture (Plan 25 (f)).
         import version_art_replay  # noqa: PLC0415 - same folder
         report = asyncio.run(version_art_replay.run(max(1, min(args.limit, version_art_replay.MAX_RUNS))))
+    elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "OP_MISS_PICTURES":
+        # 7 Dec 2026: the cuts of One Piece scans whose number is never found, as one private zip.
+        import op_miss_pictures  # noqa: PLC0415 - same folder
+        report = asyncio.run(op_miss_pictures.run())
     elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "RECALL_REPLAY":
         # 6 Dec 2026: read-only recall replay of the free reader on every scan with an answer (Plan 25, step 0).
         import recall_replay  # noqa: PLC0415 - same folder
