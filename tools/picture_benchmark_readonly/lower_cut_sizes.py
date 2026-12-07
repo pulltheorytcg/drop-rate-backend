@@ -9,6 +9,12 @@ each size: the scans where strip + that lower cut snap to the right number (prod
 strip's number first, else the lower lines the strip did not have), the wrong numbers, the scans only
 the lower cut saved, and the lower cut's milliseconds (p50/p95). Main set and the 7 Dec phone test
 apart, and by game. Nothing is written anywhere; nothing here is live.
+
+Corner cuts (One Piece, measured on the frozen CI fixture of 7 Dec: 7 of 41 One Piece numbers read
+right; 26 scans had no number text at all, 8 had it garbled, e.g. "OP07##2", "OP13-1880"). The One Piece
+number sits small at the bottom right. Text detection is capped at 960 px on the longest side, so a
+full-width strip gives each digit about half the pixels a right-hand corner cut does. The corner cuts
+are read like the lower cut (in place of it), for every game.
 """
 from __future__ import annotations
 
@@ -19,24 +25,29 @@ from collections import Counter, defaultdict
 from typing import Any, Mapping, Sequence
 from uuid import UUID, uuid4
 
-# (name, top, bottom as shares of the card's height, enlargement). "now" is production's lower cut.
-SIZES: tuple[tuple[str, float, float, float], ...] = (
+# (name, top, bottom as shares of the card's height, enlargement[, left, right as shares of its
+# width]). "now" is production's lower cut.
+SIZES: tuple[tuple, ...] = (
     ("now", 0.60, 1.04, 2.5),
     ("now_x1.5", 0.60, 1.04, 1.5),
     ("now_x1", 0.60, 1.04, 1.0),
     ("from70_x2.5", 0.70, 1.04, 2.5),
     ("from70_x1.5", 0.70, 1.04, 1.5),
     ("from76_x1.5", 0.76, 1.04, 1.5),
+    ("corner_right_x2.5", 0.84, 1.03, 2.5, 0.45, 1.0),
+    ("corner_right_x1.5", 0.84, 1.03, 1.5, 0.45, 1.0),
+    ("corner_left_x2.5", 0.84, 1.03, 2.5, 0.0, 0.55),
 )
 PHONE_TEST_FROM = "2026-12-07T00:00:00+00:00"
 MAX_SCANS = 600
 
 
-def band(service: Any, image, fill: float, top: float, bottom: float, scale: float):
-    """The reader's own crop (service.card_box), with this size's band and enlargement."""
+def band(service: Any, image, fill: float, top: float, bottom: float, scale: float,
+         start: float = 0.0, end: float = 1.0):
+    """The reader's own crop (service.card_box), with this size's band, sides and enlargement."""
     from PIL import Image  # noqa: PLC0415
     left, card_top, card_w, card_h = service.card_box(image.size, fill)
-    out = image.crop((round(left), round(card_top + card_h * top), round(left + card_w),
+    out = image.crop((round(left + card_w * start), round(card_top + card_h * top), round(left + card_w * end),
                       round(min(image.size[1], card_top + card_h * bottom))))
     if scale != 1.0:
         out = out.resize((round(out.width * scale), round(out.height * scale)), Image.LANCZOS)
@@ -143,8 +154,8 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
             try:
                 strip_lines, _, strip_ms = service.read_image_scored(service.cut(image, "strip", fr.STRIP_FILL))
                 texts, per_size = {}, {}
-                for name, top, bottom, scale in SIZES:
-                    lines, _, ms = service.read_image_scored(band(service, image, fr.STRIP_FILL, top, bottom, scale))
+                for name, top, bottom, scale, *sides in SIZES:
+                    lines, _, ms = service.read_image_scored(band(service, image, fr.STRIP_FILL, top, bottom, scale, *sides))
                     text, source = number_text(strip_lines, lines, prefixes, fr.restricted_numbers)
                     texts[name] = text
                     per_size[name] = {"ms": ms, "lines": len(lines), "source": source}
@@ -166,6 +177,7 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                          "strip_right": recall_replay.same_number(strip_snap, want), "sizes": per_size})
     finally:
         await pool.close()
-    return {"mode": "LOWER_CUT_SIZES", "sizes": [dict(zip(("name", "top", "bottom", "scale"), s)) for s in SIZES],
+    return {"mode": "LOWER_CUT_SIZES", "sizes": [dict(zip(("name", "top", "bottom", "scale", "left", "right"), s))
+                                                 for s in SIZES],
             "scans": len(rows), "failures": dict(failures), "seconds": round(time.perf_counter() - began, 1),
             "result": summary(rows), "ok": bool(rows)}

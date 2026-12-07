@@ -23,7 +23,9 @@ def test_production_lower_cut_is_the_first_size_measured():
     service = (ROOT / "tools/ocr_reader/ocr_reader_service.py").read_text(encoding="utf-8")
     assert "LOWER_BAND = (0.60, 1.04)" in service and "STRIP_UPSCALE = 2.5" in service
     assert sizes.SIZES[0] == ("now", 0.60, 1.04, 2.5)
-    assert all(0.5 <= top < bottom <= 1.05 and 1.0 <= scale <= 2.5 for _, top, bottom, scale in sizes.SIZES)
+    assert all(0.5 <= top < bottom <= 1.05 and 1.0 <= scale <= 2.5 for _, top, bottom, scale, *_ in sizes.SIZES)
+    corners = [s for s in sizes.SIZES if len(s) == 6]
+    assert corners and all(0.0 <= s[4] < s[5] <= 1.0 for s in corners)
 
 
 def test_band_crops_the_card_and_enlarges_by_the_size():
@@ -38,6 +40,7 @@ def test_band_crops_the_card_and_enlarges_by_the_size():
     assert sizes.band(Service, image, 0.86, 0.60, 1.0, 1.0).size == (100, 80)
     assert sizes.band(Service, image, 0.86, 0.75, 1.0, 2.0).size == (200, 100)
     assert sizes.band(Service, image, 0.86, 0.60, 1.04, 1.0).size == (100, 80)   # never past the photo
+    assert sizes.band(Service, image, 0.86, 0.80, 1.0, 2.0, 0.5, 1.0).size == (100, 80)   # the right half
 
 
 def test_number_text_follows_production_strip_first_then_new_lower_lines():
