@@ -356,13 +356,17 @@ def picture_verdict(reply: Mapping[str, Any], refs: Sequence[Mapping[str, Any]],
         top, lead, accepts = whole[0], None, float(whole[0]["whole"]) >= floor
     elif one_card and one_card_versions:
         # Speed check 7 Dec 2026 (behind TCG_OCR_PICTURE_ONE_CARD_VERSIONS): every reference is one card's
-        # printings. The card is accepted on the one-card floor; no version is chosen here.
-        top, lead, accepts = whole[0], None, float(whole[0]["whole"]) >= floor
+        # printings. The card clears the one-card floor AND the version is decided as today (the art region
+        # leads the next printing by the margin, ORB agrees); replay rule "one_card_version".
+        top, lead = art[0], float(art[0]["art"]) - float(art[1]["art"])
+        orb_best = max(scores, key=lambda s: (int(s.get("orb") or 0), -int(s["index"])))
+        orb_agrees = int(orb_best.get("orb") or 0) > 0 and int(orb_best["index"]) == int(top["index"])
+        accepts = float(whole[0]["whole"]) >= floor and lead >= margin and orb_agrees
         ref = refs[int(top["index"])]
-        return {"picture_references": len(scores), "picture_accepts": bool(accepts), "picture_rule": "one_card_versions",
-                "picture_top2_same_card": True, "picture_orb_agrees": None, "picture_margin": None,
-                "picture_whole_top": round(float(top["whole"]), 4), "picture_versions": len(scores),
-                "picture_pick": {"provider_id": None, "name": ref.get("name"),
+        return {"picture_references": len(scores), "picture_accepts": bool(accepts), "picture_rule": "one_card_version",
+                "picture_top2_same_card": True, "picture_orb_agrees": orb_agrees, "picture_margin": round(lead, 4),
+                "picture_whole_top": round(float(whole[0]["whole"]), 4), "picture_versions": len(scores),
+                "picture_pick": {"provider_id": ref.get("provider_id"), "name": ref.get("name"),
                                  "card_number": ref.get("card_number"), "language": ref.get("language")}}
     else:
         top, lead = art[0], float(art[0]["art"]) - float(art[1]["art"])

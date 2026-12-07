@@ -87,10 +87,16 @@ def best(scores: Mapping[int, float]) -> tuple[int | None, float | None, float |
 #   unique         only a number with exactly one printing in our data (one picture: the floor)
 #   distinct       as "any", but never between versions of one card (top two share a name: abstain)
 #   distinct_orb   "distinct", and ORB feature matching must pick the same picture
-#   one_card_versions  "distinct_orb", but when every reference is one card (its printings only), the
-#                  card is accepted on the one-card floor (best whole similarity) and no version is
-#                  chosen (speed check 7 Dec 2026: four locked numbers held back this way)
-RULES = ("any", "unique", "distinct", "distinct_orb", "one_card_versions")
+# Speed check 7 Dec 2026 (four locked numbers held back: every reference was one card's printings).
+# Both are "distinct_orb" elsewhere; when every reference is one card (lead, 7 Dec: "right" is the right
+# PRINTING, a wrong version shown first is wrong):
+#   one_card_version  the version is decided as today: the art region leads by the margin, ORB agrees,
+#                     and the card clears the floor; right only when that printing is the seller's
+#                     (scans whose truth is known by name only cannot show the printing: never right)
+#   one_card_open     the card clears the floor and is shown with its version left open (no printing
+#                     pre-picked; needs the scanner to show the choices): right when the number is
+RULES = ("any", "unique", "distinct", "distinct_orb", "one_card_version", "one_card_open")
+ONE_CARD_RULES = ("one_card_version", "one_card_open")
 
 
 def picture_accepts(row: Mapping[str, Any], margin: float, floor: float, rule: str = "any") -> bool:
@@ -98,8 +104,10 @@ def picture_accepts(row: Mapping[str, Any], margin: float, floor: float, rule: s
         return False
     if row["references"] == 1:
         return (row.get("whole_top") or 0) >= floor
-    if rule == "one_card_versions" and row.get("all_same_name"):
-        return (row.get("whole_top") or 0) >= floor
+    if rule in ONE_CARD_RULES and row.get("all_same_name"):
+        if (row.get("whole_top") or 0) < floor:
+            return False
+        return rule == "one_card_open" or (bool(row.get("orb_agrees")) and (row.get("art_margin") or 0) >= margin)
     if rule == "unique":
         return False
     if rule in ("distinct", "distinct_orb") and row.get("top2_same_name"):
@@ -110,11 +118,11 @@ def picture_accepts(row: Mapping[str, Any], margin: float, floor: float, rule: s
 
 
 def picture_right(row: Mapping[str, Any], rule: str = "any") -> bool:
-    """The picture's pick is the seller's card (for one reference: that reference). Under
-    "one_card_versions" on one card's printings, no version is chosen: the card is right when its
-    number is."""
-    if rule == "one_card_versions" and row.get("all_same_name") and (row.get("references") or 0) > 1:
-        return True
+    """The picture's pick is the seller's card (for one reference: that reference). On one card's
+    printings: "one_card_open" shows no version (right when the number is); "one_card_version" is right
+    only when its art pick is the seller's printing, known by the printing itself."""
+    if rule in ONE_CARD_RULES and row.get("all_same_name") and (row.get("references") or 0) > 1:
+        return rule == "one_card_open" or (bool(row.get("art_pick_truth")) and not row.get("truth_by_name"))
     return bool(row.get("art_pick_truth") if (row.get("references") or 0) > 1 else row.get("whole_pick_truth"))
 
 
