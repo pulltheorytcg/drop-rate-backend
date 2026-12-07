@@ -76,6 +76,11 @@ TRAIN_WORKERS = 0
 EVAL_BATCH = 32
 BASE_CONFIG = "configs/rec/PP-OCRv4/en_PP-OCRv4_rec.yml"
 LEAN_CONFIG_SCRIPT = Path(__file__).resolve().parent / "lean_config.py"
+# 7 Dec 2026: step 6 of the overnight instructions compares the trained reader with RapidOCR on the
+# held-out strips (exact number, time per strip, storage). compare_strips.py does it on the volume
+# after export; TCG_STRIP_JOB_COMPARE_ONLY=yes runs only that on a finished run's model and strips.
+COMPARER = Path(__file__).resolve().parent / "compare_strips.py"
+COMPARE_LIMIT_S = 30 * 60
 LAST_EXIT: dict[str, Any] = {"code": None}
 MANIFEST_TIMEOUT_S = 300
 LOG_TAIL_LINES = 40
@@ -133,7 +138,8 @@ def plan_for(environ: dict[str, str] | None = None) -> dict[str, Any]:
             "per_game": max(50, min(per_game, PER_GAME_LIMIT)),
             "total_s": min(total, HARD_MAX_TOTAL_HOURS) * 3600, "workers": max(1, min(workers, MAX_BUILD_WORKERS)),
             "data_dir": Path(environ.get("TCG_STRIP_DATA_DIR", "/data")),
-            "force": environ.get("TCG_STRIP_JOB_FORCE", "").strip().lower() == "yes"}
+            "force": environ.get("TCG_STRIP_JOB_FORCE", "").strip().lower() == "yes",
+            "compare_only": environ.get("TCG_STRIP_JOB_COMPARE_ONLY", "").strip().lower() == "yes"}
 
 
 def start_watchdog(total_s: float) -> threading.Timer:
@@ -368,6 +374,21 @@ def best_accuracy(train_log: str) -> float | None:
     return float(found[-1]) if found else None
 
 
+def run_compare(data: Path, mode: str, model: Path, storage_ok: bool | None, seconds: float, logs: Path) -> dict[str, Any]:
+    """Step 6: the trained reader against RapidOCR on the held-out strips (compare_strips.py)."""
+    out = data / f"compare-{mode}.json"
+    out.unlink(missing_ok=True)
+    storage = {True: "yes", False: "no"}.get(storage_ok, "unknown")
+    step_mark = begin_step("compare", [logs / "compare.log"])
+    status = run_limited([TRAIN_PYTHON, str(COMPARER), "--data", str(data), "--model", str(model),
+                          "--dict", str(PADDLEOCR / "ppocr" / "utils" / "en_dict.txt"),
+                          "--storage-ok", storage, "--out", str(out)],
+                         max(60.0, seconds), logs / "compare.log", cwd=PADDLEOCR)
+    result = json.loads(out.read_text(encoding="utf-8")) if status == "DONE" and out.exists() else {"status": status}
+    step_end("compare", step_mark, f"{status} step6={result.get('step6')}", None if status == "DONE" else logs / "compare.log")
+    return result
+
+
 def upload(model: Path | None, report: dict[str, Any], mode: str) -> dict[str, Any]:
     """Only the model file and the report go to the private object store; nothing else ever does."""
     sys.path.insert(0, str(ROOT / "backend"))
@@ -390,6 +411,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     plan = plan_for()
     data, mode = plan["data_dir"], plan["mode"]
     marker = data / f"done-{mode}.json"
+    if plan["compare_only"]:
+        # A finished run's model and held-out strips are on the volume: compare only, report apart.
+        logs = data / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        _now["data"] = data
+        model = data / f"strip-reader-{mode}.onnx"
+        if not model.exists() or not (data / "rec_gt_val.txt").exists():
+            log.error("STRIP_JOB_COMPARE_NOTHING_TO_COMPARE model=%s", model)
+            return 5
+        result = run_compare(data, mode, model, None, COMPARE_LIMIT_S, logs)
+        upload(None, {"mode": f"{mode}-compare", "finished_at": datetime.now(timezone.utc).isoformat(),
+                      "compare": result, "disk": disk_report(data)}, f"{mode}-compare")
+        return 0 if result.get("step6") else 1
     if marker.exists() and not plan["force"]:
         log.warning("STRIP_JOB_ALREADY_DONE mode=%s (%s); set TCG_STRIP_JOB_FORCE=yes to run it again", mode, marker)
         return 0
@@ -494,6 +528,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         step_end("export", step_mark, f"paddle={exported} onnx={converted}",
                  None if converted == "DONE" else logs / "export.log")
         model = onnx if converted == "DONE" and onnx.exists() else None
+    if model is not None and left() > FINISH_RESERVE_S / 2:
+        storage_ok = "stopped" not in report.get("build", {})
+        report["compare"] = run_compare(data, mode, model, storage_ok, min(COMPARE_LIMIT_S, left() - 600), logs)
     report["status"] = "DONE" if status == "DONE" and model else ("TIMED_OUT" if status == "TIMED_OUT" else "INCOMPLETE")
     report["finished_at"] = datetime.now(timezone.utc).isoformat()
     report["seconds"] = round(time.monotonic() - began)

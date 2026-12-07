@@ -212,3 +212,47 @@ def test_the_lean_config_trains_at_one_size_without_extra_pictures_or_workers():
     assert out["Eval"]["loader"]["batch_size_per_card"] == 32 and out["Eval"]["loader"]["num_workers"] == 0
     assert out["Global"] == {"max_text_length": 25}
     assert "COPY tools/strip_training_job /app/tools/strip_training_job" in DOCKERFILE
+
+
+def test_step6_compares_the_trained_reader_with_rapidocr_on_the_held_out_strips(tmp_path):
+    """7 Dec 2026: the pilot's report had no RapidOCR baseline or time per strip, which step 6 needs."""
+    sys.path.insert(0, str(ROOT / "tools" / "strip_training_job"))
+    import numpy as np  # noqa: PLC0415
+    import compare_strips as cs  # noqa: PLC0415
+
+    chars = ["blank", "0", "1", "-", "O", "P", " "]
+    steps = np.zeros((7, len(chars)))
+    for t, k in enumerate([4, 4, 0, 5, 1, 1, 0]):                 # O O _ P 0 0 _ -> "OP0"
+        steps[t, k] = 1.0
+    assert cs.ctc_decode(steps, chars) == "OP0"
+    assert cs.label_key("op01-0O2") == "OP01-002" and cs.right("OP01 002", "OP01-002") is False
+
+    folder = tmp_path / "train" / "ONE_PIECE_CARD_GAME"
+    folder.mkdir(parents=True)
+    for name in ("a_00.jpg", "a_01.jpg", "b_00.jpg", "b_01.jpg"):
+        (folder / name).write_bytes(b"x")
+    (tmp_path / "rec_gt_val.txt").write_text(
+        "".join(f"train/ONE_PIECE_CARD_GAME/{n}\t{'OP01-001' if n[0] == 'a' else 'OP01-002'}\n"
+                for n in ("a_00.jpg", "a_01.jpg", "b_00.jpg", "b_01.jpg"))
+        + "train/ONE_PIECE_CARD_GAME/missing_00.jpg\tOP01-003\n", encoding="utf-8")
+    rows = cs.read_labels(tmp_path, "rec_gt_val.txt", 0)
+    assert len(rows) == 4                                              # the missing picture is left out
+    labels = {path.name: label for path, label in rows}
+    readers = {"rapidocr_rec": lambda image: "OP01-001" if image == "a_00.jpg" else "",
+               "trained": lambda image: labels[image]}
+    result = cs.compare(rows, readers, lambda path: path.name)
+    assert result["all"]["trained"]["exact_pct"] == 100.0 and result["all"]["rapidocr_rec"]["exact_pct"] == 25.0
+    assert result["clean"]["rapidocr_rec"]["exact_pct"] == 50.0 and result["clean_strips"] == 2
+    verdict = cs.step6(result, True)
+    assert verdict["beats_rapidocr_by_points"] == 75.0 and verdict["accuracy_ok"] and verdict["passes"]
+    assert cs.step6(result, False)["passes"] is False                 # over the storage cap
+    result["all"]["trained"]["exact_pct"] = 29.0
+    assert cs.step6(result, True)["passes"] is False                  # under 5 points better
+    assert cs.STEP6_MARGIN_POINTS == 5.0 and cs.STEP6_MAX_SECONDS == 0.5
+
+
+def test_the_job_runs_the_comparison_after_export_and_can_run_it_alone():
+    assert job.plan_for({"TCG_STRIP_JOB_COMPARE_ONLY": "yes"})["compare_only"] is True
+    assert job.plan_for({})["compare_only"] is False
+    assert 'report["compare"] = run_compare(' in SOURCE and 'f"{mode}-compare")' in SOURCE
+    assert '"--dict", str(PADDLEOCR / "ppocr" / "utils" / "en_dict.txt")' in SOURCE
