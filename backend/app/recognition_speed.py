@@ -250,6 +250,7 @@ def capture_gate_settings(settings: Any) -> dict[str, Any] | None:
             "relative": int(getattr(settings, "capture_gate_relative_pct", 90)) / 100,
             "window": int(getattr(settings, "capture_gate_window", 6)),
             "zoom": int(getattr(settings, "capture_gate_zoom_pct", 200)) / 100,
+            "lens": str(getattr(settings, "capture_gate_lens", "default") or "default"),
             "fill_max": int(getattr(settings, "capture_gate_fill_max_pct", 103)) / 100,
             "fill_min": int(getattr(settings, "capture_gate_fill_min_pct", 70)) / 100,
             "ready_ms": int(getattr(settings, "capture_gate_ready_ms", 300)),

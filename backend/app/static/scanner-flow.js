@@ -1114,8 +1114,10 @@ window.DropRateScanner = (() => {
     const gate = {bottom_min: number("bottom_min", 0, 100000), guide_min: number("guide_min", 0, 100000),
       fill_max: number("fill_max", 0.5, 3), fill_min: number("fill_min", 0.1, 1.5),
       ready_ms: number("ready_ms", 0, 10000), auto_anyway_ms: number("auto_anyway_ms", 500, 60000),
-      relative: number("relative", 0.5, 1), window: number("window", 2, 20), zoom: number("zoom", 1, 3)};
-    return Object.values(gate).every(v => v !== null) ? gate : null;
+      relative: number("relative", 0.5, 1), window: number("window", 2, 20), zoom: number("zoom", 1, 4)};
+    if (!Object.values(gate).every(v => v !== null)) return null;
+    gate.lens = ["default", "virtual", "wide"].includes(value.lens) ? value.lens : "default";
+    return gate;
   };
 
   const pickBestShot = shots => {
@@ -1134,6 +1136,21 @@ window.DropRateScanner = (() => {
     /iPhone|iPad|iPod/.test(agent) || (/Macintosh/.test(agent) && touchPoints > 1) ? "IPHONE"
       : /Android/.test(agent) ? "ANDROID" : "DESKTOP");
   // What the camera says it is giving and can do: numbers and our own codes.
+  /* 7 Dec 2026: which back camera the browser gave us, as a class only (never the label or deviceId).
+     WebKit names them "Back Camera", "Back Ultra Wide Camera", "Back Telephoto Camera", "Back Dual
+     Camera", "Back Dual Wide Camera", "Back Triple Camera"; the virtual (Dual/Triple) ones switch lens
+     by themselves, and on them zoom 1 is the widest lens. */
+  const lensClass = label => {
+    const text = String(label || "");
+    if (!text) return undefined;
+    if (/triple/i.test(text)) return "TRIPLE";
+    if (/dual wide/i.test(text)) return "DUAL_WIDE";
+    if (/dual/i.test(text)) return "DUAL";
+    if (/ultra ?wide/i.test(text)) return "ULTRA_WIDE";
+    if (/telephoto/i.test(text)) return "TELEPHOTO";
+    if (/^back camera$/i.test(text.trim())) return "WIDE";
+    return "OTHER";
+  };
   const describeCamera = (track, device) => {
     let settings = {}, capabilities = {};
     try { settings = track?.getSettings?.() || {}; } catch (_) { /* Optional. */ }
@@ -1145,6 +1162,7 @@ window.DropRateScanner = (() => {
       focus_distance: number(settings.focusDistance),
       focus_distance_min: number(capabilities.focusDistance?.min), focus_distance_max: number(capabilities.focusDistance?.max),
       zoom: number(settings.zoom), zoom_max: number(capabilities.zoom?.max), device_class: device,
+      zoom_min: number(capabilities.zoom?.min), camera_lens: lensClass(track?.label),
     };
     Object.keys(info).forEach(key => info[key] === undefined && delete info[key]);
     return {info, settings, capabilities};
@@ -1544,11 +1562,13 @@ window.DropRateScanner = (() => {
     };
     within("frame_rate", 0, 1000, 1); within("focus_distance", 0, 1000, 3);
     within("focus_distance_min", 0, 1000, 3); within("focus_distance_max", 0, 1000, 3);
-    within("zoom", 0, 1000, 2); within("zoom_max", 0, 1000, 2);
+    within("zoom", 0, 1000, 2); within("zoom_max", 0, 1000, 2); within("zoom_min", 0, 1000, 2);
     for (const [key, allowed] of [["focus_mode", ["continuous", "single-shot", "manual", "none"]],
       ["device_class", ["IPHONE", "ANDROID", "DESKTOP"]], ["distance_path", ["ZOOM", "SMALL_GUIDE", "UNCHANGED"]],
       ["zoom_code", ["NOT_OFFERED", "REJECTED"]], ["focus_code", ["NOT_OFFERED", "REJECTED"]],
-      ["resolution_code", ["FELL_BACK_1080P", "FALLBACK_REJECTED", "REOPENED_BEST"]]]) {
+      ["resolution_code", ["FELL_BACK_1080P", "FALLBACK_REJECTED", "REOPENED_BEST"]],
+      ["camera_lens", ["TRIPLE", "DUAL_WIDE", "DUAL", "WIDE", "ULTRA_WIDE", "TELEPHOTO", "OTHER"]],
+      ["lens_code", ["SELECTED", "ALREADY", "NOT_FOUND", "FAILED"]]]) {
       if (allowed.includes(d[key])) record[key] = d[key];
     }
     for (const key of ["zoom_applied", "focus_applied", "tap_focus"]) if (typeof d[key] === "boolean") record[key] = d[key];
@@ -1629,7 +1649,7 @@ window.DropRateScanner = (() => {
         this.preReadOn = settings.live_pre_read === true;
         // 7 Dec 2026 (Fable step C): the capture gate, founder and test accounts only (null for sellers).
         this.gate = gateSettings(settings.capture_gate);
-        if (this.gate && this.stream) this.applyDistance(this.cameraRevision);
+        if (this.gate && this.stream) this.selectLens().then(reopened => { if (!reopened) this.applyDistance(this.cameraRevision); });
         applyCaptureSettings(settings.capture);
         if (!this.destroyed) this.drainRecognition();
       }).catch(() => { /* Keep the safe defaults: two at a time, no quick match. */ });
@@ -2149,7 +2169,8 @@ window.DropRateScanner = (() => {
           // frame, so 1080p left ~730 px across the card (3 Dec 2026: one
           // capture arrived at 404 px and its number could not be read).
           // "ideal" falls back to the best the camera has.
-          facingMode: {ideal: this.facing}, width: {ideal: bestSize ? long : 3840}, height: {ideal: bestSize ? short : 2160},
+          ...(this.lensDeviceId ? {deviceId: {exact: this.lensDeviceId}} : {facingMode: {ideal: this.facing}}),
+          width: {ideal: bestSize ? long : 3840}, height: {ideal: bestSize ? short : 2160},
         }});
         if (!this.active() || revision !== this.cameraRevision || !this.dialog.open) {
           stream.getTracks().forEach(track => track.stop());
@@ -2175,6 +2196,8 @@ window.DropRateScanner = (() => {
         // opening; a camera that does not answer is left as it is.
         await Promise.race([this.configureCamera(revision, bestSize).catch(() => {}), new Promise(resolve => setTimeout(resolve, 2500))]);
         if (revision !== this.cameraRevision) return;
+        if (this.lensCode && this.cameraInfo) this.cameraInfo.lens_code = this.lensCode;
+        if (await this.selectLens()) return;
         this.find(".dr-scan-camera-resume").hidden = true;
         this.find('[data-action="capture"]').disabled = this.atCapacity();
         this.previous = null;
@@ -2663,6 +2686,30 @@ window.DropRateScanner = (() => {
       if (this.cardSeenAt && now - this.cardSeenAt >= this.gate.auto_anyway_ms) { this.gateTaken = "AUTO_ANYWAY"; return false; }
       this.status(GATE_CUES[cue] || GATE_CUES.HOLD_STEADY);
       return true;
+    }
+
+    /* 7 Dec 2026 (capture trial, founder and test accounts): open a chosen back camera: "virtual" the
+       multi-lens one (Triple / Dual Wide / Dual), which can switch to the ultra-wide for a close card;
+       "wide" the plain main camera. Once per scanner; true when the camera is being re-opened. */
+    async selectLens() {
+      const wanted = this.gate?.lens;
+      if (!wanted || wanted === "default" || this.lensTried || !this.stream || this.facing !== "environment") return false;
+      this.lensTried = true;
+      const now = lensClass(this.stream.getVideoTracks?.()[0]?.label);
+      const fits = wanted === "virtual" ? ["TRIPLE", "DUAL_WIDE", "DUAL"] : ["WIDE"];
+      if (fits.includes(now)) { this.lensCode = "ALREADY"; if (this.cameraInfo) this.cameraInfo.lens_code = "ALREADY"; return false; }
+      try {
+        const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
+        const order = wanted === "virtual" ? ["TRIPLE", "DUAL_WIDE", "DUAL"] : ["WIDE"];
+        const target = order.map(kind => devices.find(d => lensClass(d.label) === kind)).find(Boolean);
+        if (!target?.deviceId) { this.lensCode = "NOT_FOUND"; if (this.cameraInfo) this.cameraInfo.lens_code = "NOT_FOUND"; return false; }
+        this.lensDeviceId = target.deviceId; this.lensCode = "SELECTED";
+        await this.startCamera();
+        return true;
+      } catch (_) {
+        this.lensCode = "FAILED"; if (this.cameraInfo) this.cameraInfo.lens_code = "FAILED";
+        return false;
+      }
     }
 
     gateRecord() {
@@ -4852,7 +4899,7 @@ window.DropRateScanner = (() => {
   return {Scanner, researchBook, analyzeCardPresence, assessCardPhoto, findCardCorners, cardGeometry, warpCard,
     prepareCardShot, captureQualityRecord, numberTextHeight, videoScaleOf, PHOTO_CHECKS, PHOTO_HINTS, photoHint,
     fineDetailScore, detailRects, cardDetail, pickBestShot, CAPTURE, applyCaptureSettings, sameView, deviceClass, describeCamera,
-    laplacianVariance, gateCue, gateSettings, GATE_CUES,
+    laplacianVariance, gateCue, gateSettings, GATE_CUES, lensClass,
     isMobile: () => window.matchMedia("(max-width: 900px)").matches};
 })();
 

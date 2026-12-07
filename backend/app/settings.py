@@ -379,6 +379,9 @@ class Settings:
     capture_gate_relative_pct: int = 90
     capture_gate_window: int = 6
     capture_gate_zoom_pct: int = 200
+    # 7 Dec 2026 (trial): "default" (as the browser chooses), "virtual" (the multi-lens back camera, which
+    # can switch to the ultra-wide close up) or "wide" (the main camera alone).
+    capture_gate_lens: str = "default"
     capture_gate_fill_max_pct: int = 103
     capture_gate_fill_min_pct: int = 70
     capture_gate_ready_ms: int = 300
@@ -729,7 +732,9 @@ class Settings:
             capture_gate_guide_min=_bounded_int("TCG_CAPTURE_GATE_GUIDE_MIN", 0, minimum=0, maximum=4000),
             capture_gate_relative_pct=_bounded_int("TCG_CAPTURE_GATE_RELATIVE_PCT", 90, minimum=50, maximum=100),
             capture_gate_window=_bounded_int("TCG_CAPTURE_GATE_WINDOW", 6, minimum=2, maximum=20),
-            capture_gate_zoom_pct=_bounded_int("TCG_CAPTURE_GATE_ZOOM_PCT", 200, minimum=100, maximum=300),
+            capture_gate_zoom_pct=_bounded_int("TCG_CAPTURE_GATE_ZOOM_PCT", 200, minimum=100, maximum=400),
+            capture_gate_lens=(lambda value: value if value in {"default", "virtual", "wide"} else "default")(
+                (_optional("TCG_CAPTURE_GATE_LENS") or "default").strip().lower()),
             capture_gate_fill_max_pct=_bounded_int("TCG_CAPTURE_GATE_FILL_MAX_PCT", 103, minimum=80, maximum=130),
             capture_gate_fill_min_pct=_bounded_int("TCG_CAPTURE_GATE_FILL_MIN_PCT", 70, minimum=40, maximum=100),
             capture_gate_ready_ms=_bounded_int("TCG_CAPTURE_GATE_READY_MS", 300, minimum=0, maximum=3000),
