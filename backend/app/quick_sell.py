@@ -397,6 +397,9 @@ async def sell(
         )
         if locked is None:
             raise HTTPException(404, "Inventory item not found")
+        # Owner, 7 Dec 2026: Korean cards are kept in a collection, never sold (the database refuses too).
+        from .korean_collection import refuse_korean_item  # noqa: PLC0415
+        refuse_korean_item(locked)
         locked = dict(locked)
         if locked["version"] != payload.version:
             raise HTTPException(409, "This card changed. Refresh and try again.")

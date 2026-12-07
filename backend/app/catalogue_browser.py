@@ -311,6 +311,8 @@ with reference_base as not materialized (
    -- Books outside the owner's scope (4 Dec 2026): hidden, never deleted.
    and pr.identity_status is distinct from 'HIDDEN_OUT_OF_SCOPE'
    and p.variant not in {UNLINKED_VARIANTS_SQL}
+   -- 7 Dec 2026: Korean rows (only ever twins made from a scan, korean_collection.py) are never offered in search.
+   and coalesce(p.language,'') <> 'Korean'
    and not exists(select 1 from exact_links l where l.catalogue_id=p.id)
 ), entries as (
  -- The conditions are the ones each union branch applied before.

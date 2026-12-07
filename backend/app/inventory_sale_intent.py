@@ -129,6 +129,8 @@ async def change_inventory_sale_intent(
                     detail="Reserved inventory must be released before changing sale intent",
                 )
 
+            # Owner, 7 Dec 2026: a Korean item is never FOR_SALE; the database refuses it (migration
+            # 20261207140000) and the API answers 409 with the plain message (main.py).
             if item["sale_intent"] != payload.sale_intent:
                 if int(item["version"]) != payload.version:
                     raise HTTPException(

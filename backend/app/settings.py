@@ -347,6 +347,9 @@ class Settings:
     # 7 Dec 2026 (phone test): the free-reader watch (free_reader_speed_check.py): reader-error alert and
     # the live-speed check after each API or reader deploy. Off by default.
     free_reader_watch_enabled: bool = False
+    # Owner, 7 Dec 2026: Korean cards may be kept in a collection (never sold, never priced). Off by
+    # default: off keeps Korean recognise-only (named, never added), as on 6 December.
+    korean_collection_enabled: bool = False
     # Plan 25 step (c): live number pre-read in the scanner, founder accounts only. Off by default.
     live_pre_read_enabled: bool = False
     # 6 Dec 2026: owners (besides founders) who get the live pre-read, e.g. the owner's test
@@ -712,6 +715,7 @@ class Settings:
             ocr_free_first_number_name=_boolean("TCG_FREE_FIRST_NUMBER_NAME", False),
             ocr_free_first_variant_picture=_boolean("TCG_FREE_FIRST_VARIANT_PICTURE", False),
             free_reader_watch_enabled=_boolean("TCG_FREE_READER_WATCH_ENABLED", False),
+            korean_collection_enabled=_boolean("TCG_KOREAN_COLLECTION_ENABLED", False),
             ocr_picture_margin_bps=_bounded_int("TCG_OCR_PICTURE_MARGIN_BPS", 800, minimum=100, maximum=5000),
             ocr_picture_floor_bps=_bounded_int("TCG_OCR_PICTURE_FLOOR_BPS", 5000, minimum=3000, maximum=9900),
             live_pre_read_enabled=_boolean("TCG_LIVE_PRE_READ_ENABLED", False),
