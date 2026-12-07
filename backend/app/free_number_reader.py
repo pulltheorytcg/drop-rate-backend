@@ -158,8 +158,10 @@ def restricted_numbers(text: str, prefixes: Mapping[str, Sequence[int]], *, frac
         exact = [(start, [p for p in prefixes if _prefix_fits(raw_prefix[start:], p)
                           and not (start and raw_prefix[start - 1].isalpha() and len(p) < 3)])
                  for start in range(len(raw_prefix))]
-        exact = [(start, [p for p in fits if all(len(raw_suffix) <= n or not raw_suffix[n].isdigit()
-                                                 for n in prefixes[p] if len(suffix) >= n)])
+        # Replay 7 Dec (#1426 follow-up): a doubled last digit after a real set code ("PRB02-0088") is
+        # still that card; only a short code (power values in effect text) never loses a real digit.
+        exact = [(start, [p for p in fits if len(p) >= 3 or all(len(raw_suffix) <= n or not raw_suffix[n].isdigit()
+                                                                for n in prefixes[p] if len(suffix) >= n)])
                  for start, fits in exact]
         exact = [(start, fits) for start, fits in exact if fits]
         if not exact:
@@ -182,6 +184,10 @@ def restricted_numbers(text: str, prefixes: Mapping[str, Sequence[int]], *, frac
                     found.append(f"{prefix}-{suffix}")
     for match in _JOINED_WORD.finditer(cleaned):
         word = match.group(1)
+        # A word that is itself a real set code, or is followed by a hyphen, is the code of a hyphen
+        # read above (the longest real code wins: "PRB02-0088" is never PR-802).
+        if word in prefixes or cleaned[match.end():match.end() + 3].lstrip().startswith(("-", "‐", "−", "~")):
+            continue
         for prefix, lengths in prefixes.items():
             if len(prefix) == 1 and not _whole_line(cleaned, match):
                 continue          # "P040" alone on its line, never a word in effect text
