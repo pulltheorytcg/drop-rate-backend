@@ -70,8 +70,29 @@ ORDER_HOLD_CODES = EBAY_REFUND_HOLD_CODES + WHATNOT_HOLD_CODES + ORIGIN_HOLD_COD
 # stock (slab_certificate_alerts.py). Duplicates are allowed (owner, 5 Dec 2026);
 # the founders are told, the seller is not stopped.
 CERTIFICATE_ALSO_IN_OTHER_ACCOUNT = "CERTIFICATE_ALSO_IN_OTHER_ACCOUNT"
+# Read-only checks on sold cards (sale_alerts.py, 8 Dec 2026). Shown only: they hold nothing, so
+# they are deliberately not in ORDER_HOLD_CODES.
+SALE_NOT_POSTED = "SALE_NOT_POSTED"
+PAID_ORDER_CANCELLED_NOT_REFUNDED = "PAID_ORDER_CANCELLED_NOT_REFUNDED"
 
 _ALERTS: dict[str, tuple[str, str, str, str]] = {
+    SALE_NOT_POSTED: (
+        "HIGH",
+        "Sold over a week ago, not marked posted: {reference}",
+        "This card was sold and paid for more than 7 days ago, but nobody has marked it posted. The buyer may "
+        "still be waiting, and the seller's money for it cannot be released until it is posted and delivered. "
+        "Nothing was changed.",
+        "Check whether it was sent. If it was, mark it posted (with tracking) on the founders' fulfilment page; "
+        "if not, post it or refund the buyer. This alert closes by itself once it is marked posted.",
+    ),
+    PAID_ORDER_CANCELLED_NOT_REFUNDED: (
+        "HIGH",
+        "Order cancelled after payment, no refund recorded: {reference}",
+        "The order was cancelled after the buyer paid, but no refund has been recorded and the card is still "
+        "marked sold, so it is off sale and the sale is still in the seller's balance. Nothing was changed.",
+        "Check the order in the channel's admin. If the buyer was refunded, record the refund (restocking the "
+        "card if it is coming back); if the cancel was a mistake, resolve this item.",
+    ),
     CERTIFICATE_ALSO_IN_OTHER_ACCOUNT: (
         "MEDIUM",
         "Slab {reference}",
