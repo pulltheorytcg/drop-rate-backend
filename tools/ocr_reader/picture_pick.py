@@ -31,6 +31,11 @@ MAX_REFERENCES = 12
 MAX_REFERENCE_BYTES = 6 * 1024 * 1024
 FETCH_TIMEOUT_S = 6.0
 USER_AGENT = "DropRate-reader/1.0 (internal)"
+# ORB feature matching as the second check (7 Dec 2026 replay: "distinct + ORB" was the only rule with
+# no wrong accepts on the held-out scans). Same settings as the picture benchmark.
+ORB_FEATURES = 1500
+ORB_LONG_EDGE = 800
+ORB_RATIO = 0.8
 
 _session: dict[str, Any] = {}
 
@@ -66,6 +71,34 @@ def art_crop(image):
     return image.crop((round(width * left), round(height * top), round(width * right), round(height * bottom)))
 
 
+def orb_prepare(image):
+    import cv2  # noqa: PLC0415 - the reader image has OpenCV (headless)
+    grey = np.asarray(image.convert("L"))
+    scale = ORB_LONG_EDGE / max(grey.shape)
+    if scale < 1:
+        grey = cv2.resize(grey, (round(grey.shape[1] * scale), round(grey.shape[0] * scale)),
+                          interpolation=cv2.INTER_AREA)
+    keypoints, descriptors = cv2.ORB_create(ORB_FEATURES).detectAndCompute(grey, None)
+    return keypoints, descriptors
+
+
+def orb_inliers(reference, photo) -> int:
+    """Inliers of the RANSAC homography mapping the reference picture onto the photo (0 when none)."""
+    import cv2  # noqa: PLC0415
+    ref_kp, ref_desc = reference
+    photo_kp, photo_desc = photo
+    if ref_desc is None or photo_desc is None or len(ref_kp) < 8 or len(photo_kp) < 8:
+        return 0
+    pairs = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(ref_desc, photo_desc, k=2)
+    good = [p[0] for p in pairs if len(p) == 2 and p[0].distance < ORB_RATIO * p[1].distance]
+    if len(good) < 8:
+        return 0
+    src = np.float32([ref_kp[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
+    dst = np.float32([photo_kp[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
+    _, mask = cv2.findHomography(src, dst, cv2.RANSAC, 5.0)
+    return int(mask.sum()) if mask is not None else 0
+
+
 def fetch(url: str, opener=urllib.request.urlopen) -> bytes | None:
     if not str(url).startswith("https://"):
         return None
@@ -78,7 +111,8 @@ def fetch(url: str, opener=urllib.request.urlopen) -> bytes | None:
         return None
 
 
-def pick(card, urls: list[str], *, model=None, embed_fn=embed, fetch_fn=fetch) -> dict[str, Any]:
+def pick(card, urls: list[str], *, model=None, embed_fn=embed, fetch_fn=fetch,
+         orb_fn=None) -> dict[str, Any]:
     """Similarities of the photo's card to each reference picture: whole card and art region."""
     from PIL import Image  # noqa: PLC0415
     began = time.perf_counter()
@@ -87,6 +121,9 @@ def pick(card, urls: list[str], *, model=None, embed_fn=embed, fetch_fn=fetch) -
         blobs = list(pool.map(fetch_fn, urls))
     fetched_ms = round((time.perf_counter() - began) * 1000, 1)
     whole_vec, art_vec = embed_fn(card, model), embed_fn(art_crop(card), model)
+    if orb_fn is None:
+        photo_orb = orb_prepare(card)
+        orb_fn = lambda picture: orb_inliers(orb_prepare(picture), photo_orb)  # noqa: E731
     scores = []
     for index, (url, blob) in enumerate(zip(urls, blobs)):
         if blob is None:
@@ -96,7 +133,8 @@ def pick(card, urls: list[str], *, model=None, embed_fn=embed, fetch_fn=fetch) -
             with Image.open(io.BytesIO(blob)) as raw:
                 picture = raw.convert("RGB")
             scores.append({"index": index, "whole": round(float(embed_fn(picture, model) @ whole_vec), 4),
-                           "art": round(float(embed_fn(art_crop(picture), model) @ art_vec), 4)})
+                           "art": round(float(embed_fn(art_crop(picture), model) @ art_vec), 4),
+                           "orb": int(orb_fn(picture))})
         except Exception:  # noqa: BLE001
             scores.append({"index": index, "error": "BAD_PICTURE"})
     return {"scores": scores, "ms_fetch": fetched_ms, "ms": round((time.perf_counter() - began) * 1000, 1)}

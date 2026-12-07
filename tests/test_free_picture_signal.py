@@ -25,7 +25,9 @@ import picture_pick  # noqa: E402
 
 KEY = "k" * 40
 REFS = [{"provider_id": "P-040", "name": "Kaido", "card_number": "P-040", "language": "Japanese", "image_url": "https://x/a"},
-        {"provider_id": "P-040_p1", "name": "Kaido", "card_number": "P-040", "language": "Japanese", "image_url": "https://x/b"}]
+        {"provider_id": "428901:P-040.png", "name": "Piccolo, The Strategist", "card_number": "P-040", "language": "English",
+         "image_url": "https://x/b"}]
+VERSIONS = [REFS[0], {**REFS[0], "provider_id": "P-040_p1", "image_url": "https://x/c"}]
 
 
 def test_it_is_off_by_default_with_thresholds_from_the_replay():
@@ -41,10 +43,23 @@ def test_verdict_one_card_needs_the_floor_several_need_a_lead():
     assert one["picture_accepts"] and one["picture_pick"]["provider_id"] == "P-040" and one["picture_margin"] is None
     low = fr.picture_verdict({"scores": [{"index": 0, "whole": 0.65, "art": 0.6}]}, REFS[:1], margin=0.08, floor=0.7)
     assert not low["picture_accepts"]
-    two = {"scores": [{"index": 0, "whole": 0.8, "art": 0.71}, {"index": 1, "whole": 0.82, "art": 0.80}]}
+    two = {"scores": [{"index": 0, "whole": 0.8, "art": 0.71, "orb": 4}, {"index": 1, "whole": 0.82, "art": 0.80, "orb": 31}]}
     clear = fr.picture_verdict(two, REFS, margin=0.08, floor=0.7)
-    assert clear["picture_accepts"] and clear["picture_pick"]["provider_id"] == "P-040_p1" and clear["picture_margin"] == 0.09
+    assert clear["picture_accepts"] and clear["picture_pick"]["provider_id"] == "428901:P-040.png"
+    assert clear["picture_margin"] == 0.09 and clear["picture_rule"] == "distinct_orb" and clear["picture_orb_agrees"]
     assert not fr.picture_verdict(two, REFS, margin=0.10, floor=0.7)["picture_accepts"]
+
+
+def test_distinct_orb_never_chooses_between_versions_and_needs_orb_to_agree():
+    """Replay 7 Dec 2026: "distinct + ORB" was the only rule with no held-out wrong accepts (14 of 14)."""
+    two = {"scores": [{"index": 0, "whole": 0.8, "art": 0.71, "orb": 4}, {"index": 1, "whole": 0.82, "art": 0.80, "orb": 31}]}
+    versions = fr.picture_verdict(two, VERSIONS, margin=0.08, floor=0.7)
+    assert not versions["picture_accepts"] and versions["picture_top2_same_card"]
+    orb_disagrees = {"scores": [{**two["scores"][0], "orb": 40}, two["scores"][1]]}
+    out = fr.picture_verdict(orb_disagrees, REFS, margin=0.08, floor=0.7)
+    assert not out["picture_accepts"] and out["picture_orb_agrees"] is False
+    no_orb = {"scores": [{**s, "orb": 0} for s in two["scores"]]}
+    assert not fr.picture_verdict(no_orb, REFS, margin=0.08, floor=0.7)["picture_accepts"]
     broken = {"scores": [{"index": 0, "error": "NOT_FETCHED"}, {"index": 9, "whole": 1, "art": 1}]}
     assert fr.picture_verdict(broken, REFS, margin=0.08, floor=0.7) == {
         "picture_references": 0, "picture_accepts": False, "picture_pick": None}
@@ -69,7 +84,7 @@ SILENT = {"snapped_number": "P-040", "would_accept": False, "silence_cause": "NO
 def test_the_picture_answers_when_the_name_did_not(monkeypatch):
     async def fake_pick(data, urls, settings):
         assert urls == ["https://x/a", "https://x/b"]
-        return {"scores": [{"index": 0, "whole": 0.9, "art": 0.88}, {"index": 1, "whole": 0.7, "art": 0.6}]}
+        return {"scores": [{"index": 0, "whole": 0.9, "art": 0.88, "orb": 40}, {"index": 1, "whole": 0.7, "art": 0.6, "orb": 3}]}
     monkeypatch.setattr(fr, "_pick", fake_pick)
     out = asyncio.run(fr.add_picture_signal(dict(SILENT), b"jpeg", connect, SETTINGS))
     assert out["would_accept"] and out["accepted_by"] == "PICTURE" and out["silence_cause"] is None
@@ -112,7 +127,7 @@ def test_pick_scores_each_picture_and_skips_what_could_not_be_fetched():
         b = io.BytesIO(); Image.new("RGB", (63, 88), colour).save(b, "PNG"); return b.getvalue()
     blobs = {"https://x/red": png((210, 20, 20)), "https://x/blue": png((20, 20, 210)), "https://x/bad": b"not a picture"}
     out = picture_pick.pick(Image.new("RGB", (63, 88), (200, 30, 25)), ["https://x/red", "https://x/blue", "https://x/none", "https://x/bad"],
-                            embed_fn=embed, fetch_fn=blobs.get)
+                            embed_fn=embed, fetch_fn=blobs.get, orb_fn=lambda picture: 7)
     scores = out["scores"]
     assert scores[0]["whole"] > scores[1]["whole"] and scores[2] == {"index": 2, "error": "NOT_FETCHED"}
     assert scores[3] == {"index": 3, "error": "BAD_PICTURE"}

@@ -325,24 +325,35 @@ def number_forms(number: str) -> list[str]:
     return list(dict.fromkeys(fraction_variants(number) if "/" in number else [number]))
 
 
+PICTURE_RULE = "distinct_orb"
+
+
 def picture_verdict(reply: Mapping[str, Any], refs: Sequence[Mapping[str, Any]], *, margin: float,
                     floor: float) -> dict[str, Any]:
-    """The picture's answer among the same-number cards (recall step 2).
+    """The picture's answer among the same-number cards (recall step 2, rule "distinct + ORB").
 
     One card with that number: accepted when the whole-card similarity clears ``floor``.
-    Several: the art region's best is accepted when it leads the next by ``margin``."""
+    Several: the art region's best is accepted when it leads the next by ``margin``, the two best are
+    different cards (never a choice between versions of one card), and ORB feature matching picks the
+    same picture. Replay 7 Dec 2026: the only rule with no wrong accepts on the held-out scans
+    (14 of 14 held out, 28 of 28 tuning, margin 0.08, floor 0.50)."""
     scores = [s for s in (reply.get("scores") or []) if "whole" in s and 0 <= int(s.get("index", -1)) < len(refs)]
     if not scores:
         return {"picture_references": 0, "picture_accepts": False, "picture_pick": None}
     art = sorted(scores, key=lambda s: (-float(s["art"]), int(s["index"])))
     whole = sorted(scores, key=lambda s: (-float(s["whole"]), int(s["index"])))
+    same_card = orb_agrees = None
     if len(scores) == 1:
         top, lead, accepts = whole[0], None, float(whole[0]["whole"]) >= floor
     else:
         top, lead = art[0], float(art[0]["art"]) - float(art[1]["art"])
-        accepts = lead >= margin
+        same_card = name_key(refs[int(art[0]["index"])].get("name")) == name_key(refs[int(art[1]["index"])].get("name"))
+        orb_best = max(scores, key=lambda s: (int(s.get("orb") or 0), -int(s["index"])))
+        orb_agrees = int(orb_best.get("orb") or 0) > 0 and int(orb_best["index"]) == int(top["index"])
+        accepts = lead >= margin and not same_card and orb_agrees
     ref = refs[int(top["index"])]
-    return {"picture_references": len(scores), "picture_accepts": bool(accepts),
+    return {"picture_references": len(scores), "picture_accepts": bool(accepts), "picture_rule": PICTURE_RULE,
+            "picture_top2_same_card": same_card, "picture_orb_agrees": orb_agrees,
             "picture_margin": round(lead, 4) if lead is not None else None,
             "picture_whole_top": round(float(whole[0]["whole"]), 4),
             "picture_pick": {"provider_id": ref.get("provider_id"), "name": ref.get("name"),

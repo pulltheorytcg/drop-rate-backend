@@ -34,6 +34,9 @@ from uuid import UUID, uuid4
 
 MAX_SCANS = 600
 HOLD_OUT_SHARE = 3                 # one scan in three is held out
+# The free reader's production picture rule (free_number_reader.picture_verdict): the main path's
+# headline counts its accepts, so the replay scores what the shadow does.
+PRODUCTION_PICTURE = ("distinct_orb", 0.08, 0.50)
 WRONG_ACCEPT_GATE = 0.02            # wrong accepts at most 2% of accepts (held-out)
 TARGET_LADDER = (0.90, 0.95, 0.967)  # owner: 9 in 10, then 19 in 20, then 29 in 30 (Plan 25 "Target ladder")
 STRIP_TEXT_SHOWN = 200             # card text only (number band), never a photo
@@ -245,6 +248,11 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                         row.update({f"name_{k}": v for k, v in measured.items()})
                 except Exception as exc:  # noqa: BLE001
                     failures[f"NAME_ROUTE_ERROR_{type(exc).__name__}"] += 1
+            rule, margin, floor = PRODUCTION_PICTURE
+            if not row["accepted"] and row.get("references") and picture_signal.picture_accepts(row, margin, floor, rule):
+                right = bool(row.get("number_right")) and picture_signal.picture_right(row)
+                row.update(accepted=True, right=right, wrong_accept=not right, cause=None, accepted_by="PICTURE")
+                verdict = {**verdict, "accepted": True, "right": right, "wrong_accept": not right}
             rows.append(row)
             if not verdict["right"]:
                 # Every miss, with what the strip said: the cause of each silence is visible from one run.
