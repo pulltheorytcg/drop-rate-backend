@@ -1338,8 +1338,15 @@ window.DropRateScanner = (() => {
           left: (rect.sx - fx) * k, top: (rect.sy - fy) * k,
           right: (rect.sx - fx + rect.sw) * k, bottom: (rect.sy - fy + rect.sh) * k}});
       }
+      // 7 Dec 2026 (Fable step B, logging only): how big the card is in the guide and how tilted it is.
+      const cardShape = found ? (() => {
+        const xs = found.corners.map(corner => corner.x), [, , br, bl] = found.corners;
+        const guideWidth = rect.sw * (aw / fw);
+        return {card_width_share: guideWidth > 0 ? (Math.max(...xs) - Math.min(...xs)) / guideWidth : undefined,
+          tilt_degrees: Math.abs(Math.atan2(br.y - bl.y, br.x - bl.x) * 180 / Math.PI)};
+      })() : {};
       const metrics = {...quality.metrics, corners_found: Boolean(found),
-        ...(found ? {side_ratio: found.sideRatio, corner_degrees: found.cornerDegrees} : {})};
+        ...(found ? {side_ratio: found.sideRatio, corner_degrees: found.cornerDegrees, ...cardShape} : {})};
       // The photo as it will be sent, and the card's box inside today's crop.
       let box = upload ? null : {x: 0, y: 0, w: plain.width, h: plain.height};
       shot.size = {width: plain.width, height: plain.height};
@@ -1439,6 +1446,7 @@ window.DropRateScanner = (() => {
       blur: round(m.blur, 4), contrast: round(m.contrast, 1), glare: round(m.glare, 4),
       glare_body: round(m.glare_body, 4), corners_found: typeof m.corners_found === "boolean" ? m.corners_found : undefined,
       side_ratio: round(m.side_ratio, 3), corner_degrees: round(m.corner_degrees, 1),
+      card_width_share: round(m.card_width_share, 3), tilt_degrees: round(m.tilt_degrees, 1),
       number_detail: round(m.number_detail, 3), name_detail: round(m.name_detail, 3),
       blur_overruled: m.blur_overruled === true ? true : undefined};
     Object.keys(final).forEach(key => final[key] === undefined && delete final[key]);
@@ -1457,6 +1465,9 @@ window.DropRateScanner = (() => {
       record.photo_width = shot.size.width; record.photo_height = shot.size.height;
     }
     if (whole(shot.burstFrames, 20)) record.burst_frames = shot.burstFrames;
+    // 7 Dec 2026 (logging only): how long the card had been in the guide when this photo was taken.
+    const shownMs = Math.round(shot.cardShownMs || 0);
+    if (whole(shownMs, 600000)) record.card_shown_ms = shownMs;
     // Plan 25: the crop at the camera's own resolution, how the photo was taken,
     // and how tall the collector number's line measures in the photo sent
     // (pq4; until then an estimate, 1.6% of the photo height).
@@ -2469,6 +2480,7 @@ window.DropRateScanner = (() => {
         this.previous = analysis.fingerprint;
         this.previousBox = null;
         if (this.absenceFrames >= 3) {
+          this.cardSeenAt = null;
           this.autoArmed = true;
           this.awaitingRemoval = false; this.repeatHeld = false;
           // The card was taken away: the next one starts with a clean count.
@@ -2478,6 +2490,7 @@ window.DropRateScanner = (() => {
         return;
       }
       this.absenceFrames = 0;
+      if (!this.cardSeenAt) this.cardSeenAt = Date.now();
       if (!this.auto) return; // Removal detection still re-arms deliberate manual captures.
       if (this.awaitingRemoval) {
         this.status(this.repeatHeld ? REPEAT_TEXT : "Photo captured · remove this item before scanning another copy");
@@ -2660,6 +2673,7 @@ window.DropRateScanner = (() => {
     takeShot({cardSeen = false} = {}) {
       const shot = prepareCardShot(this.video, this.crop(), {mode: this.mode, live: true, cardSeen});
       shot.device = this.cameraInfo || null;
+      shot.cardShownMs = this.cardSeenAt ? Date.now() - this.cardSeenAt : null;
       return shot;
     }
 

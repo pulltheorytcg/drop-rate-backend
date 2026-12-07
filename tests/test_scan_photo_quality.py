@@ -290,3 +290,15 @@ def test_pq5_number_strip_is_the_sharpness_gate_and_refused_frames_are_logged():
     js = (Path(__file__).resolve().parents[1] / "backend/app/static/scanner-flow.js").read_text(encoding="utf-8")
     assert "sharpNumberDetail: 0.40};" in js                   # the strip's own limit overrules whole-card blur
     assert "(check.frames ||= []).push(frame);" in js and "record.refused_frames = frames.slice(-10);" in js
+
+
+def test_card_size_tilt_and_time_on_card_are_logged_and_bounded():
+    """7 Dec 2026 (Fable step B, logging only): fill, tilt and time from card shown to photo."""
+    record = quality.CaptureQuality(checks_version="pq5", final={"card_width_share": 0.93, "tilt_degrees": 4.2},
+                                    card_shown_ms=1834)
+    stored = record.stored()
+    assert stored["final"] == {"card_width_share": 0.93, "tilt_degrees": 4.2} and stored["card_shown_ms"] == 1834
+    for bad in ({"final": {"card_width_share": 3.0}}, {"final": {"tilt_degrees": -1.0}}, {"card_shown_ms": 0},
+                {"card_shown_ms": 700000}):
+        with pytest.raises(Exception):
+            quality.CaptureQuality(checks_version="pq5", **bad)
