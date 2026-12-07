@@ -198,3 +198,101 @@ def test_variant_branch_reads_every_way_and_lets_the_picture_decide(monkeypatch)
     shown = free_first.apply({"run": {"id": "r"}, "candidates": [cand(1, "OP08-118", "Silvers Rayleigh", "r1")]}, out,
                              SimpleNamespace(**vars(OFF), ocr_free_first_variant_picture=True))
     assert shown["free_reader"]["shown_first"] and free_first.live_marker(shown["free_reader"])["branch"] == "variant_picture"
+
+
+def _scan_with(monkeypatch, *, free_read, founder_delay=0.0, paid_s=0.2):
+    """recognize_card with the real _start_free_first and free_first.wait; the paid read and the free read
+    faked. Returns (seconds the answer took, when the paid read started, what the shadow was given)."""
+    from app import free_number_reader as fr
+    marks: dict = {}
+
+    async def paid(*args, **kwargs):
+        marks["paid_started"] = asyncio.get_running_loop().time() - marks["began"]
+        await asyncio.sleep(paid_s)
+        return {"run": {"id": "run-1", "top_catalogue_id": "cat1"}, "candidates": [dict(c) for c in PAID["candidates"]]}
+
+    async def founder(*args, **kwargs):
+        await asyncio.sleep(founder_delay)
+        return True
+
+    settings = SimpleNamespace(**vars(ON), recognition_reference_downloads_per_scan=24)
+    monkeypatch.setattr(recognition, "get_settings", lambda: settings)
+    monkeypatch.setattr(recognition, "scan_capacity", lambda s: {"per_user_max_in_flight": 2})
+    monkeypatch.setattr(recognition, "_recognize_card", paid)
+    monkeypatch.setattr(recognition, "_founder_scanner", founder)
+    monkeypatch.setattr(free_first, "wanted", lambda s: True)
+    monkeypatch.setattr(fr, "free_read", free_read)
+    shadow: dict = {}
+    for name in ("schedule_scan_photo_keep", "schedule_capture_quality"):
+        monkeypatch.setattr(recognition, name, lambda *a, **k: None)
+    monkeypatch.setattr(recognition, "schedule_free_reader_shadow",
+                        lambda bg, request, user, kept: shadow.update(kept))
+    payload = SimpleNamespace(image_data_url="data:image/jpeg;base64,AA==", capture_quality=None)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)),
+                              state=SimpleNamespace(request_id="req-1"))
+
+    async def run():
+        marks["began"] = asyncio.get_running_loop().time()
+        out = await recognition.recognize_card(payload, request, SimpleNamespace(user_id="u-1"), None)
+        return out, asyncio.get_running_loop().time() - marks["began"]
+    out, took = asyncio.run(run())
+    return out, took, marks["paid_started"], shadow
+
+
+def test_a_hung_reader_adds_nothing_to_the_paid_answer(monkeypatch):
+    """Phone test 7 Dec 2026 (Fable): the free reader may only make a scan faster, never slower. A reader
+    that never answers adds 0 s (no 2 s extra wait), and the shadow records it instead of reading again."""
+    async def hung(*args, progress=None, **kwargs):
+        await asyncio.sleep(3600)
+    out, took, paid_started, shadow = _scan_with(monkeypatch, free_read=hung, paid_s=0.2)
+    assert free_first.FREE_FIRST_EXTRA_WAIT_S == 2.0                   # the real wait, not shortened
+    assert took < 0.2 + 0.15, f"a hung reader added {took - 0.2:.2f} s"
+    assert sorted(out["candidates"], key=lambda c: c["rank"])[0]["id"] == "c1" and "free_reader" not in out
+    failed = shadow["free_record"]
+    assert failed["from_live_failure"] and failed["silence_cause"] == "READER_LATE" and failed["error"] == "NOT_READY"
+
+
+def test_the_paid_read_starts_at_once_even_when_the_account_check_is_slow(monkeypatch):
+    async def hung(*args, progress=None, **kwargs):
+        await asyncio.sleep(3600)
+    _out, took, paid_started, _shadow = _scan_with(monkeypatch, free_read=hung, founder_delay=0.5, paid_s=0.2)
+    assert paid_started < 0.05 and took < 0.35
+
+
+def test_a_reader_that_replied_gets_the_extra_wait_and_its_answer_shows(monkeypatch):
+    async def replied(*args, progress=None, **kwargs):
+        progress["reader_replied"] = True
+        await asyncio.sleep(0.4)                       # the picture step, after the paid answer at 0.2 s
+        return {"would_accept": True, "accepted_by": "PICTURE", "snapped_number": "P-040",
+                "picture_pick": {"provider_id": "P-040", "name": "Kaido"}}
+    out, took, _paid, shadow = _scan_with(monkeypatch, free_read=replied, paid_s=0.2)
+    assert out["free_reader"]["shown_first"] and 0.35 < took < 0.2 + 2.0
+    assert shadow["free_record"]["would_accept"] is True
+
+
+def test_a_failed_live_read_is_recorded_by_the_shadow_without_a_second_read(monkeypatch):
+    async def down(*args, progress=None, **kwargs):
+        raise RuntimeError("READER_HTTP_503")
+    _out, took, _paid, shadow = _scan_with(monkeypatch, free_read=down, paid_s=0.2)
+    assert took < 0.35 and shadow["free_record"]["error"] == "READER_HTTP_503"
+    from app import free_number_reader as fr
+    import contextlib
+    writes, reads = [], []
+
+    class Connection:
+        async def execute(self, sql, *args):
+            writes.append((sql, args[0]))
+
+    @contextlib.asynccontextmanager
+    async def connect(*args, **kwargs):
+        yield Connection()
+
+    async def no_read(*args, **kwargs):
+        reads.append(1)
+        return {}
+    monkeypatch.setattr(fr, "user_connection", connect)
+    monkeypatch.setattr(fr, "get_settings", lambda: SimpleNamespace())
+    monkeypatch.setattr(fr, "free_read", no_read)
+    asyncio.run(fr.run_shadow(None, "u", "r", owner_id="o", run_id="run", data=b"x", record=dict(shadow["free_record"])))
+    assert reads == [] and writes[0][0] is fr.RECORD_SQL
+    assert '"silence_cause": "READER_ERROR"' in writes[0][1] and "from_live_failure" not in writes[0][1]

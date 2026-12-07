@@ -676,17 +676,25 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
 
 
 async def _start_free_first(payload: Any, request: Request, user: AuthenticatedUser, settings: Any):
-    """The free reader's read for this photo, started beside the paid reader; None when no branch is on,
-    the account is not a founder/test account, or anything fails."""
+    """The free reader's read for this photo, started beside the paid reader; None when no branch is on
+    or anything fails. Phone test 7 Dec 2026: nothing here waits, so the paid read starts at once; the
+    founder/test account check runs inside the task (a task for another account ends with None)."""
     try:
-        if not free_first.wanted(settings) or not await _founder_scanner(request, user, settings):
+        if not free_first.wanted(settings):
             return None
         data = free_first.photo_bytes(getattr(payload, "image_data_url", ""))
         if data is None:
             return None
         from .free_number_reader import free_read  # noqa: PLC0415
-        return asyncio.create_task(free_read(request.app.state.db_pool, user.user_id,
-                                             str(request.state.request_id), data, settings))
+        progress: dict[str, Any] = {"began": time.perf_counter()}
+
+        async def read() -> dict[str, Any] | None:
+            if not await _founder_scanner(request, user, settings):
+                return None
+            progress["allowed"] = True
+            return await free_read(request.app.state.db_pool, user.user_id, str(request.state.request_id),
+                                   data, settings, progress=progress)
+        return free_first.track(asyncio.create_task(read()), progress)
     except Exception as exc:  # noqa: BLE001 - the scan goes on as before
         logger.warning("FREE_FIRST_NOT_STARTED code=%s", type(exc).__name__)
         return None
@@ -1657,6 +1665,12 @@ async def recognize_card(
         if record is not None:
             result = free_first.apply(result, record, settings)
             kept["free_record"] = {**record, "live": free_first.live_marker(result.get("free_reader") or {})}
+        else:
+            # The live read failed or was not ready: the shadow records that and never reads again.
+            from .free_number_reader import SHADOW_VERSION  # noqa: PLC0415
+            failed = free_first.failure_record(free_task, SHADOW_VERSION)
+            if failed is not None:
+                kept["free_record"] = failed
     schedule_scan_photo_keep(background_tasks, request, user, kept, result)
     schedule_capture_quality(background_tasks, request, user, kept, payload.capture_quality)
     # Plan 25 stage 0: the free reader's shadow read, after the answer is sent (off by default).
