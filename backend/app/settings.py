@@ -342,6 +342,8 @@ class Settings:
     # off by default; off leaves the scanner exactly as on 6 December.
     ocr_free_first_number_picture: bool = False
     ocr_free_first_number_name: bool = False
+    # 7 Dec 2026 (#1444): on a scan nothing else answered, numbers from any strip variant, picture decides.
+    ocr_free_first_variant_picture: bool = False
     # Plan 25 step (c): live number pre-read in the scanner, founder accounts only. Off by default.
     live_pre_read_enabled: bool = False
     # 6 Dec 2026: owners (besides founders) who get the live pre-read, e.g. the owner's test
@@ -705,6 +707,7 @@ class Settings:
             ocr_picture_signal_enabled=_boolean("TCG_OCR_PICTURE_SIGNAL_ENABLED", False),
             ocr_free_first_number_picture=_boolean("TCG_FREE_FIRST_NUMBER_PICTURE", False),
             ocr_free_first_number_name=_boolean("TCG_FREE_FIRST_NUMBER_NAME", False),
+            ocr_free_first_variant_picture=_boolean("TCG_FREE_FIRST_VARIANT_PICTURE", False),
             ocr_picture_margin_bps=_bounded_int("TCG_OCR_PICTURE_MARGIN_BPS", 800, minimum=100, maximum=5000),
             ocr_picture_floor_bps=_bounded_int("TCG_OCR_PICTURE_FLOOR_BPS", 5000, minimum=3000, maximum=9900),
             live_pre_read_enabled=_boolean("TCG_LIVE_PRE_READ_ENABLED", False),

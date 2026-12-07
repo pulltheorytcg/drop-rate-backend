@@ -348,6 +348,14 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                         measured = picture_signal.measure(card, refs, pictures, embedder, version_art_replay.art_crop,
                                                           truth, orb=(bench.orb_prepare, bench.orb_match))
                         row.update({f"vn_{k}": v for k, v in measured.items()}, vn_numbers=len(numbers))
+                        # The live branch "variant + picture" (TCG_FREE_FIRST_VARIANT_PICTURE): the main
+                        # path's headline counts its accepts at the production pair.
+                        route = {k[3:]: v for k, v in row.items() if k.startswith("vn_")}
+                        rule, margin, floor = PRODUCTION_PICTURE
+                        if picture_signal.picture_accepts(route, margin, floor, rule):
+                            right = picture_signal.picture_right(route)
+                            row.update(accepted=True, right=right, wrong_accept=not right, cause=None,
+                                       accepted_by="VARIANT_PICTURE")
                 want = truth.get("truth_number")
                 row.update(v_measured=True,
                            v_plain_right=same_number(snapped.get("strip"), want),

@@ -411,13 +411,42 @@ async def _candidates(connection: Any, reads: Sequence[str]) -> dict[str, set[st
     return dict(out)
 
 
-def read_request_body(data: bytes) -> dict[str, Any]:
+# Overnight 7 Dec (#1444's replay: held-out +2, 0 wrong): the strip also read contrast-equalised,
+# glare-reduced and larger, when the variant + picture branch is on.
+VARIANT_CUTS = ("strip_eq", "strip_deglare", "strip_big")
+VARIANT_MAX_REFERENCES = 24
+
+
+def read_request_body(data: bytes, variants: bool = False) -> dict[str, Any]:
     """The exact body sent to the reader's /v1/read (tests post it to the service itself).
 
     Recall step 3 (6 Dec 2026): the lower part of the card is read too, for numbers the strip misses."""
-    return {"image_b64": base64.b64encode(data).decode("ascii"),
-            "cuts": [{"name": "strip", "fill": STRIP_FILL}, {"name": "name", "fill": STRIP_FILL},
-                     {"name": "lower", "fill": STRIP_FILL}]}
+    cuts = [{"name": "strip", "fill": STRIP_FILL}, {"name": "name", "fill": STRIP_FILL},
+            {"name": "lower", "fill": STRIP_FILL}]
+    if variants:
+        cuts += [{"name": name, "fill": STRIP_FILL} for name in VARIANT_CUTS]
+    return {"image_b64": base64.b64encode(data).decode("ascii"), "cuts": cuts}
+
+
+def variant_texts(reply: Mapping[str, Any]) -> dict[str, str]:
+    """Each way's strip text (the plain strip and the variant cuts the reader returned)."""
+    reads = reply.get("reads") or {}
+    out = {}
+    for name in ("strip", *VARIANT_CUTS):
+        read = reads.get(f"{name}@{STRIP_FILL}")
+        if read is not None:
+            out[name] = " | ".join(str(x) for x in read.get("lines") or [])
+    return out
+
+
+def variant_numbers(snapped: Mapping[str, str | None]) -> list[str]:
+    """Every distinct number any way snapped to (padding ignored), in reading order."""
+    seen, out = set(), []
+    for number in snapped.values():
+        if number and bare(number) not in seen:
+            seen.add(bare(number))
+            out.append(number)
+    return out
 
 
 def texts_from_reply(reply: Mapping[str, Any], prefixes: Mapping[str, Sequence[int]] | None = None) -> dict[str, Any]:
@@ -451,11 +480,11 @@ def rejected_fields(response: Any) -> str:
         return "-"
 
 
-async def _read(data: bytes, settings: Any) -> dict[str, Any]:
+async def _read(data: bytes, settings: Any, variants: bool = False) -> dict[str, Any]:
     import httpx  # noqa: PLC0415
     async with httpx.AsyncClient(timeout=READ_TIMEOUT_SECONDS) as client:
         response = await client.post(str(settings.ocr_reader_url).rstrip("/") + "/v1/read",
-                                     json=read_request_body(data),
+                                     json=read_request_body(data, variants),
                                      headers={"X-OCR-Reader-Key": str(settings.ocr_reader_secret)})
     if response.status_code != 200:
         if response.status_code == 422:
@@ -505,12 +534,53 @@ async def add_picture_signal(record: dict[str, Any], data: bytes, connection_fac
     return out
 
 
+async def add_variant_picture(record: dict[str, Any], reply: Mapping[str, Any], data: bytes, connection_factory,
+                              settings: Any, prefixes: Mapping[str, Sequence[int]]) -> dict[str, Any]:
+    """Branch "variant + picture" on a scan nothing else answered: every distinct number any strip way
+    snapped to is a candidate, and the picture decides among all their cards (distinct + ORB, the
+    production thresholds). Never raises; a failure is recorded and leaves the record as it was."""
+    if not getattr(settings, "ocr_free_first_variant_picture", False) or record.get("would_accept"):
+        return record
+    began = time.perf_counter()
+    try:
+        way_reads = {name: restricted_numbers(text, prefixes) for name, text in variant_texts(reply).items()}
+        all_reads = list(dict.fromkeys(r for reads in way_reads.values() for r in reads))
+        if not all_reads:
+            return {**record, "variant_numbers": 0}
+        async with connection_factory() as connection:
+            candidates = await _candidates(connection, all_reads)
+            snapped = {name: (snap_number(reads, candidates)[0] if reads and candidates else None)
+                       for name, reads in way_reads.items()}
+            numbers = variant_numbers(snapped)
+            refs, seen = [], set()
+            for number in numbers:
+                for ref in await connection.fetch(REFS_SQL, number_forms(number)):
+                    if ref["image_url"] not in seen:
+                        seen.add(ref["image_url"])
+                        refs.append(dict(ref))
+        refs = refs[:VARIANT_MAX_REFERENCES]
+        if not refs:
+            return {**record, "variant_numbers": len(numbers)}
+        verdict = picture_verdict(await _pick(data, [r["image_url"] for r in refs], settings), refs,
+                                  margin=settings.ocr_picture_margin_bps / 10000,
+                                  floor=settings.ocr_picture_floor_bps / 10000)
+    except Exception as exc:  # noqa: BLE001
+        return {**record, "variant_error": type(exc).__name__ if not isinstance(exc, RuntimeError) else str(exc)[:40]}
+    out = {**record, "variant_numbers": len(numbers), "variant_picture": {
+        k: verdict.get(k) for k in ("picture_references", "picture_accepts", "picture_margin", "picture_pick")},
+        "ms_variant": round((time.perf_counter() - began) * 1000, 1)}
+    if verdict["picture_accepts"] and verdict.get("picture_pick"):
+        out.update(would_accept=True, accepted_by="VARIANT_PICTURE", silence_cause=None,
+                   snapped_number=verdict["picture_pick"].get("card_number"), picture_pick=verdict["picture_pick"])
+    return out
+
+
 async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, settings: Any = None) -> dict[str, Any]:
     """The free reader's whole answer for one photo: read, valid number, name, picture. Raises on a
     reader or database failure (callers decide: the shadow records it, the live path ignores it)."""
     began = time.perf_counter()
     settings = settings or get_settings()
-    reply = await _read(data, settings)
+    reply = await _read(data, settings, variants=bool(getattr(settings, "ocr_free_first_variant_picture", False)))
     async with user_connection(pool, user_id, request_id) as connection:
         prefixes = await _prefixes(connection)
         texts = texts_from_reply(reply, prefixes)
@@ -522,7 +592,9 @@ async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, setti
     record.update(strip_px=texts["strip_px"], number_from=texts["number_from"])
     if record.get("would_accept"):
         record["accepted_by"] = "NAME"
-    return await add_picture_signal(record, data, lambda: user_connection(pool, user_id, request_id), settings)
+    connect = lambda: user_connection(pool, user_id, request_id)  # noqa: E731
+    record = await add_picture_signal(record, data, connect, settings)
+    return await add_variant_picture(record, reply, data, connect, settings, prefixes)
 
 
 async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run_id: Any,

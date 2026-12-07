@@ -149,3 +149,52 @@ def test_a_shown_first_answer_leaves_a_live_marker_on_the_scan(monkeypatch):
     asyncio.run(fr.run_shadow(None, "u", "r", owner_id="o", run_id="run", data=b"",
                               record={"would_accept": False, "snapped_number": None}))
     assert [w[0] for w in writes] == [fr.RECORD_SQL]
+
+
+VARIANT_ON = SimpleNamespace(ocr_free_first_variant_picture=True, ocr_picture_margin_bps=800, ocr_picture_floor_bps=5000,
+                             ocr_reader_url="http://reader.internal", ocr_reader_secret="k" * 40)
+
+
+def test_variant_branch_reads_every_way_and_lets_the_picture_decide(monkeypatch):
+    """#1444's replay: held-out +2, 0 wrong at the production pair (distinct + ORB, 0.08 / 0.50)."""
+    from app import free_number_reader as fr
+    import contextlib
+    body = fr.read_request_body(b"jpg", variants=True)
+    assert [c["name"] for c in body["cuts"]][-3:] == list(fr.VARIANT_CUTS)
+    assert len(fr.read_request_body(b"jpg")["cuts"]) == 3                          # off: the request is as before
+    F = fr.STRIP_FILL
+    reply = {"reads": {f"strip@{F}": {"lines": ["OPC9-118EE"]}, f"strip_eq@{F}": {"lines": ["OP08-118"]},
+                       f"strip_big@{F}": {"lines": ["OP08-183"]}}}
+    refs = {"OP08-118": [{"card_number": "OP08-118", "name": "Silvers Rayleigh", "provider_id": "r1", "image_url": "https://x/r1"}],
+            "OP08-183": [{"card_number": "OP08-183", "name": "Somebody", "provider_id": "s1", "image_url": "https://x/s1"}]}
+
+    class Connection:
+        async def fetch(self, sql, forms):
+            if sql is fr.REFS_SQL:
+                return refs.get(forms[0], [])
+            return []
+
+    @contextlib.asynccontextmanager
+    async def connect():
+        yield Connection()
+
+    async def candidates(connection, reads):
+        return {"OP08-118": {"Silvers Rayleigh"}, "OP08-183": {"Somebody"}}
+
+    async def pick(data, urls, settings):
+        assert urls == ["https://x/r1", "https://x/s1"]
+        return {"scores": [{"index": 0, "whole": 0.9, "art": 0.9, "orb": 40}, {"index": 1, "whole": 0.6, "art": 0.6, "orb": 3}]}
+    monkeypatch.setattr(fr, "_candidates", candidates)
+    monkeypatch.setattr(fr, "_pick", pick)
+    prefixes = {"OP08": [3]}
+    silent = {"would_accept": False, "silence_cause": "NOT_VALID_NUMBER", "snapped_number": None}
+    out = asyncio.run(fr.add_variant_picture(dict(silent), reply, b"jpg", connect, VARIANT_ON, prefixes))
+    assert out["would_accept"] and out["accepted_by"] == "VARIANT_PICTURE" and out["snapped_number"] == "OP08-118"
+    assert out["variant_numbers"] == 2
+    off = SimpleNamespace(**{**vars(VARIANT_ON), "ocr_free_first_variant_picture": False})
+    assert asyncio.run(fr.add_variant_picture(dict(silent), reply, b"jpg", connect, off, prefixes)) == silent
+    answered = {**silent, "would_accept": True, "accepted_by": "NAME"}
+    assert asyncio.run(fr.add_variant_picture(dict(answered), reply, b"jpg", connect, VARIANT_ON, prefixes)) == answered
+    shown = free_first.apply({"run": {"id": "r"}, "candidates": [cand(1, "OP08-118", "Silvers Rayleigh", "r1")]}, out,
+                             SimpleNamespace(**vars(OFF), ocr_free_first_variant_picture=True))
+    assert shown["free_reader"]["shown_first"] and free_first.live_marker(shown["free_reader"])["branch"] == "variant_picture"
