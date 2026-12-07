@@ -142,6 +142,7 @@ from .one_piece_english_promos import router as one_piece_english_promos_router
 from .free_reader_health import router as free_reader_health_router
 from .inventory_finish import router as inventory_finish_router
 from .picture_feature_build import router as picture_feature_build_router
+from .founder_exports import router as founder_exports_router
 from .korean_collection import router as korean_scan_rows_router
 from .missing_pictures import router as missing_pictures_router
 from .coverage import router as coverage_router
@@ -770,6 +771,7 @@ def create_app() -> FastAPI:
     app.include_router(free_reader_health_router)
     app.include_router(inventory_finish_router)
     app.include_router(picture_feature_build_router)
+    app.include_router(founder_exports_router)
     app.include_router(korean_scan_rows_router)
 
     # Owner, 7 Dec 2026: the database refuses a Korean item for sale at every door (migration
