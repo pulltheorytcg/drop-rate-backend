@@ -116,3 +116,27 @@ def test_combined_grid_counts_all_three_routes_out_of_all_scans():
     assert out == {"accepted": 4, "right": 3, "wrong": 1, "by_name_route": 2, "wrong_rate": 0.25,
                    "right_first_of_all": 0.6}
     assert ps.combined_grid(rows[:3])["margin_0.08_floor_0.7"]["right_first_of_all"] == 0.667   # 0.06 < 0.08
+
+
+def test_rules_abstain_between_versions_and_need_orb_when_asked():
+    versions = row(refs=2, art_margin=0.09, art_pick_truth=False, top2_same_name=True, orb_agrees=True)
+    cards = row(refs=3, art_margin=0.09, art_pick_truth=True, top2_same_name=False, orb_agrees=False)
+    single = row(refs=1, whole_top=0.8, whole_pick_truth=True)
+    assert ps.picture_accepts(versions, 0.05, 0.7, "any") and not ps.picture_accepts(versions, 0.05, 0.7, "distinct")
+    assert ps.picture_accepts(cards, 0.05, 0.7, "distinct") and not ps.picture_accepts(cards, 0.05, 0.7, "distinct_orb")
+    assert not ps.picture_accepts(cards, 0.05, 0.7, "unique") and ps.picture_accepts(single, 0.05, 0.7, "unique")
+    assert ps.threshold("margin_0.03_floor_0.5") == (0.03, 0.5)
+
+
+def test_rule_report_lists_held_out_wrong_picks_by_kind():
+    tuning = [row(refs=1, whole_top=0.8, whole_pick_truth=True)] * 3
+    held = [row(refs=2, art_margin=0.09, art_pick_truth=False, top2_same_name=True, orb_agrees=True,
+                pick_name="Kaido (Parallel)", truth_name="Kaido", pick_number="OP08-118", truth_number="OP08-118"),
+            row(refs=2, art_margin=0.09, art_pick_truth=False, top2_same_name=False, orb_agrees=True,
+                pick_name="Shanks", truth_name="Kaido", pick_number="OP08-118", truth_number="OP08-118"),
+            row(number_right=False, refs=1, whole_top=0.9, whole_pick_truth=True, pick_name="Kaido", truth_name="Kaido")]
+    out = ps.rule_report(tuning, held, 0.02)
+    kinds = [w["kind"] for w in out["any"]["held_out_wrong_picks"]]
+    assert kinds == ["VERSION", "DIFFERENT_CARD", "WRONG_NUMBER"]
+    assert [w["kind"] for w in out["distinct"]["held_out_wrong_picks"]] == ["DIFFERENT_CARD", "WRONG_NUMBER"]
+    assert set(out) == set(ps.RULES) and out["unique"]["chosen_on_tuning"]
