@@ -68,12 +68,21 @@ def held_out(run_id: object) -> bool:
     return int(hashlib.sha256(str(run_id).encode()).hexdigest(), 16) % HOLD_OUT_SHARE == 0
 
 
+def same_number(read: object, truth: object) -> bool:
+    """The read is the seller's card's number. Replay 7 Dec 2026: the catalogue keeps some numbers
+    without the set size ("58" for Base Set Pikachu 58/102), so "58/102" read is that card's number."""
+    got, want = number_key(read), number_key(truth)
+    if not got or not want:
+        return False
+    return got == want or ("/" not in want and "/" in got and got.split("/")[0] == want)
+
+
 def judge(record: Mapping[str, Any], truth: Mapping[str, Any]) -> dict[str, Any]:
     """One scan: did the free reader accept, and was its number the seller's card's number?"""
-    want = number_key(truth.get("truth_number"))
+    want = truth.get("truth_number")
     accepted = bool(record.get("would_accept"))
-    snapped_right = bool(want) and number_key(record.get("snapped_number")) == want
-    read_right = bool(want) and any(number_key(r) == want for r in (record.get("reads") or []))
+    snapped_right = same_number(record.get("snapped_number"), want)
+    read_right = any(same_number(r, want) for r in (record.get("reads") or []))
     return {"accepted": accepted, "right": accepted and snapped_right,
             "wrong_accept": accepted and not snapped_right,
             "number_read_right": read_right or snapped_right,

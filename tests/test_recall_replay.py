@@ -140,3 +140,12 @@ def test_the_answers_function_is_narrow_and_audited():
     assert "benchmark_kept_answers_read" in sql and sql.count("insert into") == 1
     assert "update " not in sql and "delete from" not in sql
     assert "revoke all on function tcg.benchmark_kept_answers(uuid[]) from public" in sql
+
+
+def test_a_catalogue_number_without_the_set_size_is_the_same_number():
+    """Baseline replay 7 Dec: Pikachu, catalogue "58", read and accepted as 58/102, was counted wrong."""
+    assert replay.same_number("58/102", "58") and replay.same_number("058/102", "58")
+    assert not replay.same_number("59/102", "58") and not replay.same_number("58", "58/102")
+    verdict = replay.judge({"would_accept": True, "snapped_number": "58/102", "reads": ["58/102"]}, {"truth_number": "58"})
+    assert verdict["right"] and not verdict["wrong_accept"]
+

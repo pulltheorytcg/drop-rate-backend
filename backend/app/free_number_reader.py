@@ -36,7 +36,9 @@ log = logging.getLogger(__name__)
 SHADOW_VERSION = "fr1"
 READ_TIMEOUT_SECONDS = 12.0
 STRIP_FILL = 0.86            # best single cut in benchmark run 3 (32 of 71 exact)
-SNAP_MAX_DISTANCE = 2
+# Recall step 1 (6 Dec 2026): snap a read only one character away, and only to the one valid number
+# that close (a number written two ways counts once). Distance 2 snapped real misreads onto other cards.
+SNAP_MAX_DISTANCE = 1
 PREFIX_CACHE_SECONDS = 3600
 
 _TO_DIGIT = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "|": "1", "!": "1", "T": "7",
@@ -44,21 +46,37 @@ _TO_DIGIT = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "|"
 _TO_LETTER = str.maketrans({"0": "O", "1": "I", "5": "S", "8": "B", "2": "Z", "6": "G", "4": "A"})
 _LOOSE_PREFIXED = re.compile(r"([A-Z0-9|!]{1,6})\s*[-‐-―−~=_]\s*([A-Z0-9|!]{2,4})")
 _LOOSE_FRACTION = re.compile(r"([0-9OIlSBZ|]{1,3})\s*/\s*([0-9OIlSBZ|]{2,3})")
+# A set code and number with only a space between ("OP05 119"); used for reading only, never to
+# call a silence NOT_VALID_NUMBER, and only where the set code is a real one.
+_SPACED_PREFIXED = re.compile(r"(?<![A-Z0-9])([A-Z][A-Z0-9|!]{0,5})\s+([0-9OIlSBZ|]{2,4})(?![0-9])")
+# A set code run straight into its number ("P040", "OP05119"): one word, split at a real set code.
+_JOINED_WORD = re.compile(r"(?<![A-Z0-9])([A-Z][A-Z0-9|!]{2,9})(?![A-Z0-9])")
 
+# Recall step 1 (6 Dec 2026): valid numbers are the union of the card library and our catalogue, in
+# every language (190 catalogue numbers, e.g. Korean-print 064/083 and 032/063, are not in the library).
 PREFIXES_SQL = """
 select distinct substring(upper(card_number) from '^([A-Z]{1,5}[0-9]{0,3}[A-Z]?)-[0-9]') as prefix,
        length(substring(card_number from '-([0-9]{2,4})[A-Za-z]?$')) as digits
-from tcg.reference_cards
+from (select card_number from tcg.reference_cards
+      union all
+      select card_number from tcg.catalogue_products where product_type = 'CARD') numbers
 where card_number ~ '^[A-Za-z]{1,5}[0-9]{0,3}[A-Za-z]?-[0-9]{2,4}[A-Za-z]?$'
 """
 CANDIDATES_SQL = """
 select distinct upper(card_number) as card_number, name
-from tcg.reference_cards
-where upper(card_number) like $1
+from (select card_number, name from tcg.reference_cards where upper(card_number) like $1
+      union all
+      select card_number, name from tcg.catalogue_products
+      where product_type = 'CARD' and upper(card_number) like $1) numbers
 limit 2000
 """
 FRACTION_SQL = """
-select distinct card_number, name from tcg.reference_cards where card_number = any($1::text[]) limit 500
+select distinct card_number, name
+from (select card_number, name from tcg.reference_cards where card_number = any($1::text[])
+      union all
+      select card_number, name from tcg.catalogue_products
+      where product_type = 'CARD' and card_number = any($1::text[])) numbers
+limit 500
 """
 RUN_SQL = "select ai_observation from tcg.recognition_runs where id=$1 and owner_id=$2"
 RECORD_SQL = """
@@ -88,22 +106,57 @@ def _prefix_fits(raw: str, prefix: str) -> bool:
                for got, want in zip(raw, prefix))
 
 
+def _prefix_one_off(raw: str, prefix: str) -> bool:
+    """The read set code is the real one but for exactly one LETTER ("F007" for FB07). A wrong digit
+    is never guessed: it names another set ("OPC9" could be OP08 or OP09)."""
+    if len(raw) != len(prefix):
+        return False
+    misses = [want for got, want in zip(raw, prefix)
+              if (got.translate(_TO_DIGIT) if want.isdigit() else got.translate(_TO_LETTER)) != want]
+    return len(misses) == 1 and misses[0].isalpha()
+
+
 def restricted_numbers(text: str, prefixes: Mapping[str, Sequence[int]], *, fractions: bool = True) -> list[str]:
-    """Collector numbers read under the real set prefixes; digits forced after the hyphen."""
+    """Collector numbers read under the real set prefixes; digits forced after the hyphen.
+
+    Replay 7 Dec 2026: a rarity printed straight after the number ("BT18-043UC", "BT18-025R") is not
+    part of it, and a set code one character off counts only when exactly one real code is that close."""
     cleaned = str(text or "").upper().replace("−", "-")
     found: list[str] = []
     for match in _LOOSE_PREFIXED.finditer(cleaned):
-        raw_prefix, suffix = match.group(1), match.group(2).translate(_TO_DIGIT)
-        if not suffix.isdigit():
+        raw_prefix = match.group(1)
+        leading = re.match(r"\d+", match.group(2).translate(_TO_DIGIT))
+        suffix = leading.group(0) if leading else ""
+        if len(suffix) < 2:
             continue
-        for start in range(len(raw_prefix)):
-            fits = [p for p in prefixes if _prefix_fits(raw_prefix[start:], p)]
+        exact = [(start, [p for p in prefixes if _prefix_fits(raw_prefix[start:], p)]) for start in range(len(raw_prefix))]
+        exact = [(start, fits) for start, fits in exact if fits]
+        if not exact:
+            near = [p for p in prefixes if _prefix_one_off(raw_prefix, p)]
+            exact = [(0, near)] if len(near) == 1 else []
+        for start, fits in exact[:1]:
             if fits:
                 for prefix in fits:
                     for length in prefixes[prefix]:
                         if len(suffix) >= length and f"{prefix}-{suffix[:length]}" not in found:
                             found.append(f"{prefix}-{suffix[:length]}")
                 break
+    for match in _SPACED_PREFIXED.finditer(cleaned):
+        raw_prefix, suffix = match.group(1), match.group(2).translate(_TO_DIGIT)
+        fits = [p for p in prefixes if _prefix_fits(raw_prefix, p)] if suffix.isdigit() else []
+        for prefix in fits:
+            for length in prefixes[prefix]:
+                if len(suffix) == length and f"{prefix}-{suffix}" not in found:
+                    found.append(f"{prefix}-{suffix}")
+    for match in _JOINED_WORD.finditer(cleaned):
+        word = match.group(1)
+        for prefix, lengths in prefixes.items():
+            rest = word[len(prefix):]
+            # The number part must be mostly real digits, so ordinary words are never read as numbers.
+            if (len(rest) in lengths and _prefix_fits(word[:len(prefix)], prefix)
+                    and rest.translate(_TO_DIGIT).isdigit() and sum(c.isdigit() for c in rest) * 2 > len(rest)
+                    and f"{prefix}-{rest.translate(_TO_DIGIT)}" not in found):
+                found.append(f"{prefix}-{rest.translate(_TO_DIGIT)}")
     if fractions:
         for match in _LOOSE_FRACTION.finditer(cleaned):
             left, right = match.group(1).translate(_TO_DIGIT), match.group(2).translate(_TO_DIGIT)
@@ -130,7 +183,10 @@ def bare(number: object) -> str:
 
 
 def snap_number(reads: Sequence[str], valid: Iterable[str]) -> tuple[str | None, int | None]:
-    """The valid number nearest to any read (at most SNAP_MAX_DISTANCE); None when tied or too far."""
+    """The valid number nearest to any read (at most SNAP_MAX_DISTANCE); None when tied or too far.
+
+    An exact read (zero padding, case, spaces and hyphens ignored) always wins. A read one character
+    away is snapped only when exactly one valid number is that close."""
     best: dict[str, int] = {}
     for read in reads:
         for number in dict.fromkeys(str(v) for v in valid if v):
