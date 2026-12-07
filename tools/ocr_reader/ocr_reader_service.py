@@ -48,8 +48,14 @@ from typing import Any
 # sessions = their own explicit counts (RapidOCR: THREADS; the picture model: OCR_PICK_THREADS).
 PINNED_ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
               "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS")
+# 7 Dec 2026: a malformed OCR_LIBRARY_THREADS (anything but a whole number 1-16) pins 1, never passes
+# through to the libraries (an invalid value would leave them at their 48-thread default).
+_library_threads = os.environ.get("OCR_LIBRARY_THREADS", "1").strip()
+if not (_library_threads.isdigit() and 1 <= int(_library_threads) <= 16):
+    print("SETTING_INVALID_FALLBACK name=OCR_LIBRARY_THREADS fallback=1", file=sys.stderr)
+    _library_threads = "1"
 for _name in PINNED_ENV:
-    os.environ[_name] = os.environ.get("OCR_LIBRARY_THREADS", "1")
+    os.environ[_name] = _library_threads
 
 import numpy as np  # noqa: E402 - after the thread pins above, on purpose
 # Module-level on purpose (5 Dec 2026): with postponed annotations FastAPI resolves a route's

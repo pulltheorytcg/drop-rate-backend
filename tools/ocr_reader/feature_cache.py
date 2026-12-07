@@ -43,7 +43,23 @@ log = logging.getLogger("ocr_reader.features")
 # 7 Dec 2026: the volume is 5,000 MB (Railway's plan maximum). The store stops writing at FULL_SHARE of
 # it (OCR_FEATURE_MAX_SHARE): a bulk build stops cleanly (DISK_FULL), and a scan-time miss is still
 # downloaded and scored, just not stored (PICK_CACHE_NOT_STORED). Nothing already stored is removed.
-FULL_SHARE = float(os.environ.get("OCR_FEATURE_MAX_SHARE", "") or 0.90)
+def _full_share(default: float = 0.90) -> float:
+    """OCR_FEATURE_MAX_SHARE between 0.10 and 0.99; anything else (malformed, out of range) logs a
+    warning and keeps 0.90, so a typo never stops the reader starting (7 Dec 2026)."""
+    raw = os.environ.get("OCR_FEATURE_MAX_SHARE", "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1.0
+    if 0.10 <= value <= 0.99:
+        return value
+    logging.getLogger("ocr_reader").warning("SETTING_INVALID_FALLBACK name=OCR_FEATURE_MAX_SHARE fallback=%s", default)
+    return default
+
+
+FULL_SHARE = _full_share()
 DISK_CHECK_S = 30.0
 
 
