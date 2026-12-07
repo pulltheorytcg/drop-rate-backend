@@ -107,6 +107,35 @@ def _tally(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "silence": dict(Counter(r["cause"] for r in rows if r["cause"]).most_common())}
 
 
+# 7 Dec 2026 (lead, Fable): uploads were ~1,000 px on 2-3 Dec and 2,356 px from 5 Dec. Every headline is
+# split: current-size photos (long edge >= CURRENT_PHOTO_LONG) against old small ones, per game.
+CURRENT_PHOTO_LONG = 2300
+
+
+def photo_era(data: bytes) -> str | None:
+    """"current" or "old" by the photo's long edge (read from its header), None when it cannot be read."""
+    import io  # noqa: PLC0415
+    try:
+        from PIL import Image  # noqa: PLC0415
+        with Image.open(io.BytesIO(data)) as picture:
+            return "current" if max(picture.size) >= CURRENT_PHOTO_LONG else "old"
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def by_photo_size(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for era in ("current", "old"):
+        out[era] = {}
+        for split, chosen in (("held_out", [r for r in rows if r["held_out"] and r.get("photo_era") == era]),
+                              ("all", [r for r in rows if r.get("photo_era") == era])):
+            games: dict[str, list] = defaultdict(list)
+            for r in chosen:
+                games[r.get("game") or "?"].append(r)
+            out[era][split] = {**_tally(chosen), "by_game": {g: _tally(v) for g, v in sorted(games.items())}}
+    return out
+
+
 def summarise(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for split, chosen in (("held_out", [r for r in rows if r["held_out"]]),
@@ -119,9 +148,14 @@ def summarise(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     held = out["held_out"]
     rate = held["wrong_accept_rate"]
     out["gate_ok"] = rate is None or rate <= WRONG_ACCEPT_GATE
+    out["by_photo_size"] = sizes = by_photo_size(rows)
     out["headline"] = {"right_first_of_all_held_out": held["right_first_of_all"],
                        "right": held["accepted_right"], "of": held["scans"], "wrong": held["wrong_accepts"],
-                       "target_ladder": TARGET_LADDER}
+                       "target_ladder": TARGET_LADDER,
+                       **{f"{era}_photos_held_out": {"right": sizes[era]["held_out"]["accepted_right"],
+                                                     "of": sizes[era]["held_out"]["scans"],
+                                                     "wrong": sizes[era]["held_out"]["wrong_accepts"]}
+                          for era in ("current", "old")}}
     out["coverage_line"] = (
         f"Free reader right first on {held['accepted_right']} of {held['scans']} held-out scans "
         f"({round(100 * held['accepted_right'] / held['scans']) if held['scans'] else 0}%; target 90%), "
@@ -227,6 +261,7 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                 record = {"would_accept": False, "silence_cause": "READER_ERROR", "reads": []}
             verdict = judge(record, truth)
             row = {**verdict, "held_out": held_out(run_id), "game": truth.get("truth_system") or truth.get("truth_game"),
+                   "photo_era": photo_era(data),
                    "name_ok": bool(record.get("would_accept")),
                    "number_right": same_number(record.get("snapped_number"), truth.get("truth_number")),
                    "run": run_id[:8], "truth_number": truth.get("truth_number")}
