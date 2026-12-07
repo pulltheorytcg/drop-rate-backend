@@ -82,3 +82,17 @@ def test_read_only_but_for_one_zip_and_reachable():
     assert "put_job_state" not in source and "insert " not in source.lower() and "statements_are_reads(" in source
     job = (FOLDER / "picture_benchmark_readonly.py").read_text(encoding="utf-8")
     assert '== "OP_LOOK"' in job and "op_look.run()" in job and "OP_MISS_PICTURES" not in job
+
+
+def test_sharpness_and_the_found_cards_fill():
+    cv2 = pytest.importorskip("cv2")
+    import numpy as np
+    photo, _ = card_photo(0.0)
+    sharp = photo.copy()
+    cv2.putText(sharp, "OP12-118", (300, 1100), cv2.FONT_HERSHEY_SIMPLEX, 2, (0, 0, 0), 3)
+    soft = cv2.GaussianBlur(sharp, (31, 31), 0)
+    assert op.sharpness(sharp) > 3 * op.sharpness(soft)
+    assert op.sharpness(sharp, (250, 1000, 750, 1150)) > op.sharpness(sharp, (0, 0, 100, 100))
+    quad = op.find_card(photo)
+    shares = op.fill(quad, (1000, 1400))
+    assert abs(shares["card_width_share"] - 0.70) < 0.03 and abs(shares["card_height_share"] - 0.70) < 0.03

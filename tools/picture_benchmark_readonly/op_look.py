@@ -48,6 +48,7 @@ RECT_SIZE = (1260, 1760)                  # a flat card, 63 x 88
 READ_UPSCALE = 2.5
 LOCATE_FROM = 0.60                        # the number is looked for in the photo's lower part only
 MIN_INLIERS = 15
+REFERENCE_LONG_EDGE = 2000                # reference pictures are enlarged to this before reading
 THUMB = 900
 
 
@@ -118,6 +119,30 @@ def geometry(quad) -> dict[str, float]:
     return {"bottom_angle_deg": round(float(np.degrees(np.arctan2(bottom[1], bottom[0]))), 2),
             "perspective": round(max(abs(top_len - bottom_len) / max(top_len, bottom_len, 1),
                                      abs(left_len - right_len) / max(left_len, right_len, 1)), 3)}
+
+
+def sharpness(rgb, box: Sequence[float] | None = None) -> float | None:
+    """Variance of the Laplacian (focus): over the box when given, else the whole picture, at a fixed
+    1000 px long edge so photos of different sizes compare."""
+    import cv2  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+    if box is not None:
+        x0, y0, x1, y1 = (max(0, int(v)) for v in box)
+        rgb = rgb[y0:y1, x0:x1]
+    if rgb.size == 0:
+        return None
+    h, w = rgb.shape[:2]
+    scale = 1000.0 / max(h, w)
+    grey = cv2.cvtColor(cv2.resize(rgb, (max(1, round(w * scale)), max(1, round(h * scale)))), cv2.COLOR_RGB2GRAY)
+    return round(float(cv2.Laplacian(grey, cv2.CV_64F).var()), 1)
+
+
+def fill(quad, size: tuple[int, int]) -> dict[str, float]:
+    """The found card's width and height as shares of the photo."""
+    import numpy as np  # noqa: PLC0415
+    xs, ys = quad[:, 0], quad[:, 1]
+    return {"card_width_share": round(float(np.ptp(xs)) / size[0], 3),
+            "card_height_share": round(float(np.ptp(ys)) / size[1], 3)}
 
 
 def outside_share(box: Sequence[int], quad, size: tuple[int, int]) -> float:
@@ -261,6 +286,11 @@ def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "perspective": quantiles([r.get("perspective") for r in chosen]),
             "strip_not_card_share": quantiles([r.get("strip_not_card") for r in chosen]),
             "number_text_height_px": quantiles([r.get("text_h") for r in chosen]),
+            "card_width_share": quantiles([r.get("card_width_share") for r in chosen]),
+            "sharpness_card": quantiles([r.get("sharpness_card") for r in chosen]),
+            "sharpness_bottom": quantiles([r.get("sharpness_bottom") for r in chosen]),
+            "sharpness_photo": quantiles([r.get("sharpness_photo") for r in chosen]),
+            "c_status": dict(Counter(str(r.get("c_status")) for r in chosen)),
             "kinds": dict(Counter(r["kind"] for r in chosen)),
             "print_style": dict(Counter(str(r.get("style")) for r in chosen)),
             "busy_background": sum(1 for r in chosen if r.get("busy")),
@@ -330,7 +360,9 @@ async def run(limit: int = MAX_EACH) -> dict[str, Any]:
             prefixes = await fr._prefixes(connection)
             suggestions: dict[str, dict] = {}
             for row in await connection.fetch(version_art_replay.CANDIDATES_SQL, [UUID(k) for k in truths]):
-                suggestions.setdefault(str(row["run_id"]), dict(row))          # rank order: the first one
+                # Rank order: the first suggestion that has a reference picture.
+                if str(row["image_url"] or "").startswith("https://"):
+                    suggestions.setdefault(str(row["run_id"]), dict(row))
         counts = Counter()
         for run_id in sorted(truths):
             if counts["miss"] >= limit and counts["hit"] >= limit:
@@ -365,8 +397,11 @@ async def run(limit: int = MAX_EACH) -> dict[str, Any]:
                 quad = find_card(rgb)
                 row["card_found"] = quad is not None
                 rectified = None
+                row.update(sharpness_photo=sharpness(rgb), sharpness_bottom=sharpness(rgb, lower_box))
                 if quad is not None:
-                    row.update(geometry(quad), strip_not_card=outside_share(strip_box, quad, image.size))
+                    row.update(geometry(quad), fill(quad, image.size), strip_not_card=outside_share(strip_box, quad, image.size))
+                    xs, ys = quad[:, 0], quad[:, 1]
+                    row["sharpness_card"] = sharpness(rgb, (xs.min(), ys.min(), xs.max(), ys.max()))
                     rectified = rectify(rgb, quad)
                 # (a) today
                 async def outcome(lines):
@@ -390,14 +425,23 @@ async def run(limit: int = MAX_EACH) -> dict[str, Any]:
                 suggestion = suggestions.get(run_id) or {}
                 url = str(suggestion.get("image_url") or "")
                 crop_c = None
+                row["c_status"] = "NO_PICTURE"
                 if url.startswith("https://"):
                     pictures = await bench._fetch_pictures([url])
+                    row["c_status"] = "FETCH_FAILED"
                     if url in pictures:
                         from PIL import Image  # noqa: PLC0415
                         with Image.open(io.BytesIO(pictures[url])) as raw:
-                            reference = np.asarray(raw.convert("RGB"))
-                        ref_box, _ = locate(finder, reference, str(suggestion.get("number") or ""), start=0.5)
+                            picture = raw.convert("RGB")
+                        # Library pictures are small (~600 px wide): enlarged so their printed number is read.
+                        if max(picture.size) < REFERENCE_LONG_EDGE:
+                            factor = REFERENCE_LONG_EDGE / max(picture.size)
+                            picture = picture.resize((round(picture.width * factor), round(picture.height * factor)), Image.LANCZOS)
+                        reference = np.asarray(picture)
+                        ref_box, _ = locate(finder, reference, str(suggestion.get("number") or ""), start=0.0)
+                        row["c_status"] = "NO_NUMBER_ON_REFERENCE"
                         if ref_box:
+                            row["c_status"] = "FEW_INLIERS"
                             rh, rw = reference.shape[:2]
                             row["reference_number_box"] = [round(ref_box[0] / rw, 3), round(ref_box[1] / rh, 3),
                                                            round(ref_box[2] / rw, 3), round(ref_box[3] / rh, 3)]
@@ -405,6 +449,7 @@ async def run(limit: int = MAX_EACH) -> dict[str, Any]:
                                                              cv2.cvtColor(reference, cv2.COLOR_RGB2GRAY))
                             row["c_inliers"] = inliers
                             if matrix is not None and inliers >= MIN_INLIERS:
+                                row["c_status"] = "READ"
                                 warped = cv2.warpPerspective(rgb, matrix, (rw, rh))
                                 pad_x, pad_y = (ref_box[2] - ref_box[0]) * 0.3, (ref_box[3] - ref_box[1]) * 0.6
                                 x0, y0 = max(0, int(ref_box[0] - pad_x)), max(0, int(ref_box[1] - pad_y))
