@@ -405,6 +405,9 @@ def resolvability(entry: Mapping[str, Any], stock: list[Mapping[str, Any]],
         verdict = "SELLER_LANGUAGE_ONLY"
     else:
         verdict = "NO_LANGUAGE_EVIDENCE"
+    # 7 Dec 2026: every held language-unknown card is in the owner's one-tap list, so a card the
+    # Shopify words already agree on is shown too, its language pre-selected (still a suggestion).
+    suggested = picked or (candidate if verdict == "RESOLVABLE_SHOPIFY_AGREES" else None)
     return {
         "catalogue_id": entry["catalogue_id"], "game": entry.get("game"), "name": entry.get("name"),
         "card_number": entry.get("card_number"), "matches_by_language": by_language,
@@ -416,8 +419,8 @@ def resolvability(entry: Mapping[str, Any], stock: list[Mapping[str, Any]],
         "question": question, "shopify_picked_language": picked,
         # Pre-selected in the owner's one-tap list, never applied: on September bootstrap products the
         # shop title's language word came from our own records and may be an import default.
-        "suggestion": ({"language": picked, "source": "SHOP_TITLE_UNCONFIRMED",
-                        "label": "from the shop title, unconfirmed"} if picked else None),
+        "suggestion": ({"language": suggested, "source": "SHOP_TITLE_UNCONFIRMED",
+                        "label": "from the shop title, unconfirmed"} if suggested else None),
         "verdict": verdict,
     }
 
@@ -534,7 +537,8 @@ async def library_links_language_report(request: Request,
             "verdicts": dict(counts), "per_game": summarise_language(rows),
             "questions_for_a_person": {game: dict(c) for game, c in sorted(questions.items())},
             "shopify_read": shopify_read,
-            "for_the_owner": [r for r in rows if r["verdict"] not in {"RESOLVABLE_SHOPIFY_AGREES"}],
+            # Every language-unknown card (7 Dec 2026): ones the bulk apply could set are listed too.
+            "for_the_owner": rows,
             "rows": rows,
             "verdict_meaning": VERDICT_MEANING,
             "note": "Nothing was changed. Seller languages from September imports may be an import default; "

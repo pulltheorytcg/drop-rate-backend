@@ -28,8 +28,11 @@ def test_migration_changes_exactly_the_approved_rows_and_refuses_otherwise():
 
 def test_pick_list_is_founder_only_read_only_and_registered():
     assert any(getattr(d, "dependency", None) is require_platform_admin_request for d in pick.router.dependencies)
-    assert {route.path for route in pick.router.routes} == {"/api/v1/founder/library/needs-printing-pick"}
-    assert all(route.methods == {"GET"} for route in pick.router.routes)
+    # The list and the finish list are read only; the one write is the founder's pick (7 Dec 2026).
+    assert {(route.path, tuple(sorted(route.methods))) for route in pick.router.routes} == {
+        ("/api/v1/founder/library/needs-printing-pick", ("GET",)),
+        ("/api/v1/founder/library/finish-pick", ("GET",)),
+        ("/api/v1/founder/library/printing-pick", ("POST",))}
     sql = pick.PICK_SQL.lower()
     assert sql.strip().startswith("select") and "match_status = 'review'" in sql
     for word in ("insert", "update", "delete", "truncate", "alter", "drop", "create", "grant"):
