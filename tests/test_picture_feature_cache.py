@@ -307,3 +307,58 @@ def test_the_speed_check_reports_the_picture_cache_hit_rate():
     assert sc.picture_cache([{}])["on"] is False
     fr = (ROOT / "backend/app/free_number_reader.py").read_text(encoding="utf-8")
     assert '"pick_cache_hits": reply.get("cache_hits"), "pick_cache_misses": reply.get("cache_misses")' in fr
+
+
+def test_the_bulk_build_downloads_a_few_at_once_and_embeds_one_at_a_time(tmp_path, monkeypatch):
+    """Fill of 7 Dec 2026: one slow site (~1 s to answer, 70-240 KB/s) made 0.4 pictures a second."""
+    import threading
+    import time as clock
+    fake_orb(monkeypatch)
+    store = feature_cache.FeatureStore(tmp_path)
+    urls = [f"https://x/{i}" for i in range(6)]
+    at_once, peak, lock = [0], [0], threading.Lock()
+
+    def slow(url):
+        with lock:
+            at_once[0] += 1
+            peak[0] = max(peak[0], at_once[0])
+        clock.sleep(0.05)
+        with lock:
+            at_once[0] -= 1
+        return png((10 * len(url), 20, 20))
+    embeds = []
+    out = picture_pick.build_features(urls, embed_fn=lambda p, m=None: embeds.append(1) or embed(p, m),
+                                      fetch_fn=slow, cache=store, fetches=3)
+    assert out["stored"] == 6 and peak[0] == 3 and len(embeds) == 12
+
+
+def test_a_build_download_waits_longer_and_retries_once():
+    seen, pauses = [], []
+
+    class Response:
+        def __init__(self, body): self.body = body
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self, n): return self.body
+
+    def flaky(request, timeout):
+        seen.append(timeout)
+        if len(seen) == 1:
+            raise TimeoutError("slow site")
+        return Response(b"picture")
+    assert picture_pick.build_fetch("https://x/big", opener=flaky, sleep=pauses.append) == b"picture"
+    assert seen == [picture_pick.BUILD_FETCH_TIMEOUT_S] * 2 and pauses == [picture_pick.BUILD_RETRY_PAUSE_S]
+    assert picture_pick.BUILD_FETCH_TIMEOUT_S >= 20 and picture_pick.FETCH_TIMEOUT_S == 6.0   # scans unchanged
+    assert picture_pick.build_fetch("http://x/plain", opener=flaky) is None
+
+
+def test_the_build_hands_freed_memory_back_every_so_often(tmp_path, monkeypatch):
+    fake_orb(monkeypatch)
+    monkeypatch.setattr(picture_pick, "TRIM_EVERY", 2)
+    store = feature_cache.FeatureStore(tmp_path)
+    blobs = {f"https://x/{i}": png((40 * i, 20, 20)) for i in range(5)}
+    trims = []
+    picture_pick.build_features(list(blobs), embed_fn=embed, fetch_fn=blobs.get, cache=store,
+                                trim=lambda: trims.append(1))
+    assert len(trims) == 2
+    assert picture_pick.trim_heap() in (True, False)            # never raises off Linux
