@@ -81,6 +81,16 @@ LEAN_CONFIG_SCRIPT = Path(__file__).resolve().parent / "lean_config.py"
 # after export; TCG_STRIP_JOB_COMPARE_ONLY=yes runs only that on a finished run's model and strips.
 COMPARER = Path(__file__).resolve().parent / "compare_strips.py"
 COMPARE_LIMIT_S = 30 * 60
+COMPARE_RESERVE_S = 20 * 60          # kept back from training for the step-6 comparison
+# 7 Dec 2026: the second pilot trained at about 14.8 s per batch of 16 on 8 vCPU (1.08 images/s) and
+# was stopped at its 2 h limit at step 480 of 634 with no checkpoint: PaddlePaddle's math library runs
+# FLAGS_paddle_num_threads threads, which is 1 unless set. Training and export now get TRAIN_THREADS
+# (TCG_STRIP_TRAIN_THREADS, default 8); the train log starts with what Paddle reports. Evaluation
+# (and with it the best_accuracy checkpoint) runs every EVAL_EVERY_STEPS steps on at most
+# EVAL_MAX_LINES held-out strips, so a run stopped at its time limit still has weights to export.
+DEFAULT_TRAIN_THREADS = 8
+EVAL_EVERY_STEPS = 100
+EVAL_MAX_LINES = 640
 LAST_EXIT: dict[str, Any] = {"code": None}
 MANIFEST_TIMEOUT_S = 300
 LOG_TAIL_LINES = 40
@@ -139,7 +149,43 @@ def plan_for(environ: dict[str, str] | None = None) -> dict[str, Any]:
             "total_s": min(total, HARD_MAX_TOTAL_HOURS) * 3600, "workers": max(1, min(workers, MAX_BUILD_WORKERS)),
             "data_dir": Path(environ.get("TCG_STRIP_DATA_DIR", "/data")),
             "force": environ.get("TCG_STRIP_JOB_FORCE", "").strip().lower() == "yes",
-            "compare_only": environ.get("TCG_STRIP_JOB_COMPARE_ONLY", "").strip().lower() == "yes"}
+            "compare_only": environ.get("TCG_STRIP_JOB_COMPARE_ONLY", "").strip().lower() == "yes",
+            "threads": train_threads(environ),
+            "mkldnn": environ.get("TCG_STRIP_TRAIN_MKLDNN", "").strip().lower() == "yes"}
+
+
+def train_threads(environ: dict[str, str]) -> int:
+    try:
+        return max(1, min(int(environ.get("TCG_STRIP_TRAIN_THREADS", "") or DEFAULT_TRAIN_THREADS), 16))
+    except ValueError:
+        return DEFAULT_TRAIN_THREADS
+
+
+def thread_env(threads: int, mkldnn: bool = False) -> dict[str, str]:
+    """Environment for training and export: every CPU math library told how many threads to use."""
+    count = str(threads)
+    env = {**os.environ, "OMP_NUM_THREADS": count, "MKL_NUM_THREADS": count, "OPENBLAS_NUM_THREADS": count,
+           "FLAGS_paddle_num_threads": count}
+    if mkldnn:
+        env["FLAGS_use_mkldnn"] = "1"
+    return env
+
+
+THREAD_PROBE = ("import os, paddle; print('PADDLE_THREADS', paddle.get_flags(['FLAGS_paddle_num_threads']), "
+                "'omp', os.environ.get('OMP_NUM_THREADS'), 'cpus', os.cpu_count(), "
+                "'usable', len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else '-', flush=True)")
+
+
+def eval_subset(data: Path, limit: int = EVAL_MAX_LINES) -> Path:
+    """At most ``limit`` held-out lines for evaluation during training, the same ones on every run
+    (chosen by a hash of the path); the step-6 comparison still reads every held-out strip."""
+    import hashlib  # noqa: PLC0415
+    lines = [line for line in (data / "rec_gt_val.txt").read_text(encoding="utf-8").splitlines() if line.strip()]
+    lines.sort(key=lambda line: hashlib.sha1(line.split("\t")[0].encode("utf-8")).hexdigest())
+    out = data / "rec_gt_val_eval.txt"
+    chosen = lines[:limit]
+    out.write_text("\n".join(chosen) + ("\n" if chosen else ""), encoding="utf-8")
+    return out
 
 
 def start_watchdog(total_s: float) -> threading.Timer:
@@ -334,7 +380,8 @@ def training_overrides(data: Path, run_dir: Path, epochs: int, steps_per_epoch: 
         f"Global.save_model_dir={run_dir}", f"Global.pretrained_model={PRETRAINED}",
         # Only latest and best_accuracy are kept (each about 100 MB): no per-epoch copies on a 5 GB volume.
         f"Global.save_epoch_step={epochs + 1}", "Global.print_batch_step=50", "Global.use_visualdl=False",
-        f"Global.eval_batch_step=[0,{max(steps_per_epoch, 1)}]",
+        # A best_accuracy checkpoint at every evaluation, every EVAL_EVERY_STEPS steps.
+        f"Global.eval_batch_step=[0,{max(1, min(EVAL_EVERY_STEPS, steps_per_epoch))}]",
         "Optimizer.lr.learning_rate=0.0002", "Optimizer.lr.warmup_epoch=0",
         f"Train.dataset.data_dir={data}", f"Train.dataset.label_file_list=['{data / 'rec_gt_train.txt'}']",
         # Shared memory off: Paddle's loader workers hang silently on a container's small /dev/shm.
@@ -342,17 +389,19 @@ def training_overrides(data: Path, run_dir: Path, epochs: int, steps_per_epoch: 
         # No Train.sampler: the lean config has none (a fixed size instead of the multi-scale sampler).
         f"Train.loader.batch_size_per_card={TRAIN_BATCH}",
         f"Eval.loader.batch_size_per_card={EVAL_BATCH}",
-        f"Eval.dataset.data_dir={data}", f"Eval.dataset.label_file_list=['{data / 'rec_gt_val.txt'}']",
+        f"Eval.dataset.data_dir={data}", f"Eval.dataset.label_file_list=['{data / 'rec_gt_val_eval.txt'}']",
         f"Eval.loader.num_workers={TRAIN_WORKERS}", "Eval.loader.use_shared_memory=False",
     ]
 
 
-def run_limited(command: Sequence[str], seconds: float, log_file: Path, cwd: Path | None = None) -> str:
+def run_limited(command: Sequence[str], seconds: float, log_file: Path, cwd: Path | None = None,
+                env: dict[str, str] | None = None) -> str:
     """Run one step in its own process group; stop it at the time limit. Returns DONE, FAILED or TIMED_OUT."""
     with log_file.open("a", encoding="utf-8") as out:
+        if env is None and "build_strip_set" in " ".join(command):
+            env = {**os.environ, "OMP_NUM_THREADS": "1"}
         process = subprocess.Popen(list(command), cwd=cwd, stdout=out, stderr=subprocess.STDOUT,
-                                   start_new_session=True, env={**os.environ, "OMP_NUM_THREADS": "1"}
-                                   if "build_strip_set" in " ".join(command) else None)
+                                   start_new_session=True, env=env)
         try:
             # The exit code is kept for the STEP_END line: a negative code is the signal (-9: killed,
             # usually out of memory), which leaves no Python error in the log.
@@ -387,6 +436,19 @@ def run_compare(data: Path, mode: str, model: Path, storage_ok: bool | None, sec
     result = json.loads(out.read_text(encoding="utf-8")) if status == "DONE" and out.exists() else {"status": status}
     step_end("compare", step_mark, f"{status} step6={result.get('step6')}", None if status == "DONE" else logs / "compare.log")
     return result
+
+
+def training_progress(train_log: str) -> dict[str, Any]:
+    """How far training got and how fast, from PaddleOCR's log, for a run stopped at its time limit too."""
+    steps = re.findall(r"global_step:\s*(\d+)", train_log)
+    costs = re.findall(r"avg_batch_cost:\s*([0-9.]+)", train_log)
+    ips = re.findall(r"ips:\s*([0-9.]+)", train_log)
+    threads = re.findall(r"^PADDLE_THREADS .*$", train_log, flags=re.M)
+    return {"last_global_step": int(steps[-1]) if steps else None,
+            "last_avg_batch_cost_s": float(costs[-1]) if costs else None,
+            "last_images_per_second": float(ips[-1]) if ips else None,
+            "evaluations": len(re.findall(r"cur metric,", train_log)),
+            "paddle_threads_line": threads[-1][:200] if threads else None}
 
 
 def upload(model: Path | None, report: dict[str, Any], mode: str) -> dict[str, Any]:
@@ -491,22 +553,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Fine-tune, stopped at the training limit (and always leaving time to export and upload).
     run_dir = data / "runs" / mode
     steps = max(1, labels["train"] // TRAIN_BATCH)
-    train_budget = min(plan["train_s"], left() - FINISH_RESERVE_S)
+    train_budget = min(plan["train_s"], left() - FINISH_RESERVE_S - COMPARE_RESERVE_S)
     step_mark = begin_step("train", [logs / f"train-{mode}.log"])
     lean_config = data / "lean_rec.yml"
+    eval_subset(data)
+    train_env = thread_env(plan["threads"], plan["mkldnn"])
+    report["threads"] = {"threads": plan["threads"], "mkldnn": plan["mkldnn"]}
+    run_limited([TRAIN_PYTHON, "-c", THREAD_PROBE], 120, logs / f"train-{mode}.log", env=train_env)
     status = run_limited([TRAIN_PYTHON, str(LEAN_CONFIG_SCRIPT), BASE_CONFIG, str(lean_config),
                           str(TRAIN_BATCH), str(EVAL_BATCH)], 120, logs / f"train-{mode}.log", cwd=PADDLEOCR)
     if status == "DONE":
         status = run_limited([TRAIN_PYTHON, "tools/train.py", "-c", str(lean_config), "-o",
                               *training_overrides(data, run_dir, plan["epochs"], steps)],
-                             train_budget, logs / f"train-{mode}.log", cwd=PADDLEOCR)
+                             train_budget, logs / f"train-{mode}.log", cwd=PADDLEOCR, env=train_env)
     train_seconds = time.monotonic() - step_mark
     step_end("train", step_mark, f"{status} exit={LAST_EXIT['code']}", None if status == "DONE" else logs / f"train-{mode}.log")
     train_log = (logs / f"train-{mode}.log").read_text(encoding="utf-8", errors="replace")
     report["train"] = {"status": status, "seconds": round(train_seconds), "epochs": plan["epochs"],
                        "train_images": labels["train"], "best_val_accuracy": best_accuracy(train_log),
                        "images_per_second": round(labels["train"] * plan["epochs"] / train_seconds, 1)
-                       if status == "DONE" and train_seconds > 0 else None}
+                       if status == "DONE" and train_seconds > 0 else None, **training_progress(train_log)}
 
     # Export the best weights (the latest if training was stopped) to ONNX for RapidOCR.
     weights = run_dir / "best_accuracy" if (run_dir / "best_accuracy.pdparams").exists() else run_dir / "latest"
@@ -518,7 +584,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         exported = run_limited([TRAIN_PYTHON, "tools/export_model.py", "-c", "configs/rec/PP-OCRv4/en_PP-OCRv4_rec.yml",
                                 "-o", f"Global.pretrained_model={weights}", f"Global.save_inference_dir={inference}",
                                 "Global.use_gpu=False", "Global.distributed=False"],
-                               min(1200, left() - 300), logs / "export.log", cwd=PADDLEOCR)
+                               min(1200, left() - 300), logs / "export.log", cwd=PADDLEOCR, env=train_env)
         onnx = data / f"strip-reader-{mode}.onnx"
         converted = run_limited([TRAIN_PYTHON, "-m", "paddle2onnx.command", "--model_dir", str(inference),
                                  "--model_filename", "inference.pdmodel", "--params_filename", "inference.pdiparams",

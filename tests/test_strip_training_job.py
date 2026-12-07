@@ -42,7 +42,7 @@ def test_the_time_limits_cannot_be_raised_past_the_owners_cap():
         job.plan_for({"TCG_STRIP_JOB_MODE": "forever"})
     # The watchdog kills the whole job at the total limit; each step has its own limit too.
     assert "start_watchdog(plan[\"total_s\"])" in SOURCE and "os.killpg(os.getpgrp(), signal.SIGKILL)" in SOURCE
-    assert "train_budget = min(plan[\"train_s\"], left() - FINISH_RESERVE_S)" in SOURCE
+    assert "train_budget = min(plan[\"train_s\"], left() - FINISH_RESERVE_S - COMPARE_RESERVE_S)" in SOURCE
 
 
 def test_the_library_is_read_read_only():
@@ -256,3 +256,32 @@ def test_the_job_runs_the_comparison_after_export_and_can_run_it_alone():
     assert job.plan_for({})["compare_only"] is False
     assert 'report["compare"] = run_compare(' in SOURCE and 'f"{mode}-compare")' in SOURCE
     assert '"--dict", str(PADDLEOCR / "ppocr" / "utils" / "en_dict.txt")' in SOURCE
+
+
+def test_training_uses_every_cpu_and_keeps_a_checkpoint_every_100_steps(tmp_path):
+    """7 Dec 2026: the second pilot ran Paddle's math on one thread (14.8 s a batch of 16) and was
+    stopped at its 2 h limit at step 480 of 634 with no checkpoint, so nothing was exported."""
+    env = job.thread_env(8)
+    assert env["FLAGS_paddle_num_threads"] == "8" and env["OMP_NUM_THREADS"] == "8" and env["MKL_NUM_THREADS"] == "8"
+    assert "FLAGS_use_mkldnn" not in env and job.thread_env(8, True)["FLAGS_use_mkldnn"] == "1"
+    assert job.plan_for({})["threads"] == 8 and job.plan_for({"TCG_STRIP_TRAIN_THREADS": "64"})["threads"] == 16
+    assert job.plan_for({"TCG_STRIP_TRAIN_THREADS": "x"})["threads"] == 8 and job.plan_for({})["mkldnn"] is False
+    assert "cwd=PADDLEOCR, env=train_env)" in SOURCE and 'run_limited([TRAIN_PYTHON, "-c", THREAD_PROBE]' in SOURCE
+
+    overrides = job.training_overrides(tmp_path, tmp_path / "runs" / "pilot", 1, 634)
+    assert "Global.eval_batch_step=[0,100]" in overrides
+    assert "Global.eval_batch_step=[0,40]" in job.training_overrides(tmp_path, tmp_path / "r", 1, 40)
+    assert any(o.endswith("rec_gt_val_eval.txt']") and o.startswith("Eval.dataset.label_file_list") for o in overrides)
+    assert "left() - FINISH_RESERVE_S - COMPARE_RESERVE_S" in SOURCE
+
+    (tmp_path / "rec_gt_val.txt").write_text("".join(f"train/G/c{k}_00.jpg\tN{k}\n" for k in range(1000)), encoding="utf-8")
+    first = job.eval_subset(tmp_path, 640).read_text(encoding="utf-8").splitlines()
+    assert len(first) == 640 and job.eval_subset(tmp_path, 640).read_text(encoding="utf-8").splitlines() == first
+
+    log_text = ("PADDLE_THREADS {'FLAGS_paddle_num_threads': 8} omp 8 cpus 8 usable 8\n"
+                "epoch: [1/1], global_step: 470, lr: 0.0002, acc: 0.84, avg_batch_cost: 14.80, ips: 1.08 samples/s\n"
+                "cur metric, acc: 0.8\nepoch: [1/1], global_step: 480, avg_batch_cost: 2.10, ips: 7.61 samples/s\n")
+    progress = job.training_progress(log_text)
+    assert progress["last_global_step"] == 480 and progress["last_avg_batch_cost_s"] == 2.1
+    assert progress["last_images_per_second"] == 7.61 and progress["evaluations"] == 1
+    assert progress["paddle_threads_line"].startswith("PADDLE_THREADS")
