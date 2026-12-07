@@ -1055,6 +1055,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 7 Dec 2026 (Fable): One Piece misses and hits on current-size photos; three number routes; one private zip.
         import op_look  # noqa: PLC0415 - same folder
         report = asyncio.run(op_look.run())
+    elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "CAPTURE_MEASURES":
+        # 7 Dec 2026 (Fable step A): sharpness, tilt and card size on every current-size scan, hits vs misses.
+        import capture_measures  # noqa: PLC0415 - same folder
+        report = asyncio.run(capture_measures.run())
     elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "RECALL_REPLAY":
         # 6 Dec 2026: read-only recall replay of the free reader on every scan with an answer (Plan 25, step 0).
         import recall_replay  # noqa: PLC0415 - same folder
