@@ -31,4 +31,6 @@ def test_the_strip_still_wins_when_it_has_the_number_and_old_replies_still_work(
     out = fr.texts_from_reply(old, PREFIXES)
     assert out["strip_text"] == "OP05-119" and out["ms_ocr"] == 90.0 and out["strip_px"] is None
     assert fr.texts_from_reply({}, PREFIXES) == {"strip_text": "", "name_text": "", "ms_ocr": None,
-                                                 "strip_px": None, "number_from": None}
+                                                 "strip_px": None, "number_from": None,
+                                                 "ms_cuts": {"strip": None, "name": None, "lower": None},
+                                                 "ms_reader_wait": None, "ms_reader_work": None}
