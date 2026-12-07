@@ -68,8 +68,14 @@ MIN_FREE_FOR_TRAINING = 1024 ** 3    # 1 GB: two checkpoints, the export and the
 HEARTBEAT_S = 60
 # 7 Dec 2026: the pilot's training died at 29 s with no Python error (8 GB service; batch 96 with
 # multi-scale up to 320x64 and 4 loader workers). Smaller batches and fewer workers.
-TRAIN_BATCH = 32
-TRAIN_WORKERS = 2
+# 7 Dec 2026, later: batch 32 with 2 workers was still killed at 30 s (exit -9, 7.05 GB of 8 GB).
+# Training now uses a low-memory copy of the config (lean_config.py): one fixed 48x320 size instead
+# of the multi-scale sampler, no RecConAug, no loader workers, batch 16 and eval batch 32.
+TRAIN_BATCH = 16
+TRAIN_WORKERS = 0
+EVAL_BATCH = 32
+BASE_CONFIG = "configs/rec/PP-OCRv4/en_PP-OCRv4_rec.yml"
+LEAN_CONFIG_SCRIPT = Path(__file__).resolve().parent / "lean_config.py"
 LAST_EXIT: dict[str, Any] = {"code": None}
 MANIFEST_TIMEOUT_S = 300
 LOG_TAIL_LINES = 40
@@ -327,10 +333,11 @@ def training_overrides(data: Path, run_dir: Path, epochs: int, steps_per_epoch: 
         f"Train.dataset.data_dir={data}", f"Train.dataset.label_file_list=['{data / 'rec_gt_train.txt'}']",
         # Shared memory off: Paddle's loader workers hang silently on a container's small /dev/shm.
         f"Train.loader.num_workers={TRAIN_WORKERS}", "Train.loader.use_shared_memory=False",
-        f"Train.loader.batch_size_per_card={TRAIN_BATCH}", f"Train.sampler.first_bs={TRAIN_BATCH}",
-        "Eval.loader.batch_size_per_card=64",
+        # No Train.sampler: the lean config has none (a fixed size instead of the multi-scale sampler).
+        f"Train.loader.batch_size_per_card={TRAIN_BATCH}",
+        f"Eval.loader.batch_size_per_card={EVAL_BATCH}",
         f"Eval.dataset.data_dir={data}", f"Eval.dataset.label_file_list=['{data / 'rec_gt_val.txt'}']",
-        "Eval.loader.num_workers=2", "Eval.loader.use_shared_memory=False",
+        f"Eval.loader.num_workers={TRAIN_WORKERS}", "Eval.loader.use_shared_memory=False",
     ]
 
 
@@ -452,9 +459,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     steps = max(1, labels["train"] // TRAIN_BATCH)
     train_budget = min(plan["train_s"], left() - FINISH_RESERVE_S)
     step_mark = begin_step("train", [logs / f"train-{mode}.log"])
-    status = run_limited([TRAIN_PYTHON, "tools/train.py", "-c", "configs/rec/PP-OCRv4/en_PP-OCRv4_rec.yml", "-o",
-                          *training_overrides(data, run_dir, plan["epochs"], steps)],
-                         train_budget, logs / f"train-{mode}.log", cwd=PADDLEOCR)
+    lean_config = data / "lean_rec.yml"
+    status = run_limited([TRAIN_PYTHON, str(LEAN_CONFIG_SCRIPT), BASE_CONFIG, str(lean_config),
+                          str(TRAIN_BATCH), str(EVAL_BATCH)], 120, logs / f"train-{mode}.log", cwd=PADDLEOCR)
+    if status == "DONE":
+        status = run_limited([TRAIN_PYTHON, "tools/train.py", "-c", str(lean_config), "-o",
+                              *training_overrides(data, run_dir, plan["epochs"], steps)],
+                             train_budget, logs / f"train-{mode}.log", cwd=PADDLEOCR)
     train_seconds = time.monotonic() - step_mark
     step_end("train", step_mark, f"{status} exit={LAST_EXIT['code']}", None if status == "DONE" else logs / f"train-{mode}.log")
     train_log = (logs / f"train-{mode}.log").read_text(encoding="utf-8", errors="replace")

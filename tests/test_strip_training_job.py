@@ -174,7 +174,41 @@ def test_bad_label_lines_are_dropped_before_training(tmp_path):
 
 
 def test_training_uses_small_batches_and_reports_the_exit_code():
+    """7 Dec 2026: batch 32 with 2 workers was still killed at 30 s (exit -9, 7.05 GB of 8 GB)."""
     overrides = job.training_overrides(Path("/data"), Path("/data/runs/pilot"), 1, 100)
-    assert "Train.loader.batch_size_per_card=32" in overrides and "Train.loader.num_workers=2" in overrides
-    assert "Train.sampler.first_bs=32" in overrides
+    assert "Train.loader.batch_size_per_card=16" in overrides and "Train.loader.num_workers=0" in overrides
+    assert "Eval.loader.batch_size_per_card=32" in overrides and "Eval.loader.num_workers=0" in overrides
+    assert not any(o.startswith("Train.sampler.") for o in overrides)   # the lean config has no sampler
+    assert 'str(LEAN_CONFIG_SCRIPT), BASE_CONFIG, str(lean_config)' in SOURCE
+    assert '"tools/train.py", "-c", str(lean_config)' in SOURCE
     assert "exit={LAST_EXIT['code']}" in SOURCE and 'LAST_EXIT["code"] = process.wait(' in SOURCE
+
+
+def test_the_lean_config_trains_at_one_size_without_extra_pictures_or_workers():
+    """7 Dec 2026: the pilot was killed at 30 s (7.05 GB of 8 GB). The copy of en_PP-OCRv4_rec.yml the
+    job trains with (pinned commit's Train/Eval sections, trimmed) has no multi-scale sampler, no
+    RecConAug, a fixed 48x320 resize before KeepKeys, no loader workers and small batches."""
+    sys.path.insert(0, str(ROOT / "tools" / "strip_training_job"))
+    import lean_config  # noqa: PLC0415
+
+    keep = {"KeepKeys": {"keep_keys": ["image", "label_ctc", "label_gtc", "length", "valid_ratio"]}}
+    config = {
+        "Global": {"max_text_length": 25},
+        "Train": {"dataset": {"name": "MultiScaleDataSet", "ds_width": False, "ext_op_transform_idx": 1,
+                              "transforms": [{"DecodeImage": {"img_mode": "BGR"}},
+                                             {"RecConAug": {"prob": 0.5, "ext_data_num": 2}}, {"RecAug": None},
+                                             {"MultiLabelEncode": {"gtc_encode": "NRTRLabelEncode"}}, keep]},
+                  "sampler": {"name": "MultiScaleSampler", "scales": [[320, 32], [320, 48], [320, 64]], "first_bs": 96},
+                  "loader": {"shuffle": True, "batch_size_per_card": 96, "drop_last": True, "num_workers": 8}},
+        "Eval": {"dataset": {"name": "SimpleDataSet"}, "loader": {"batch_size_per_card": 128, "num_workers": 4}},
+    }
+    out = lean_config.lean(config, 16, 32)
+    train = out["Train"]
+    assert "sampler" not in train and train["dataset"]["name"] == "SimpleDataSet" and "ds_width" not in train["dataset"]
+    assert [next(iter(op)) for op in train["dataset"]["transforms"]] == [
+        "DecodeImage", "RecAug", "MultiLabelEncode", "RecResizeImg", "KeepKeys"]
+    assert train["dataset"]["transforms"][3] == {"RecResizeImg": {"image_shape": [3, 48, 320]}}
+    assert train["loader"]["batch_size_per_card"] == 16 and train["loader"]["num_workers"] == 0
+    assert out["Eval"]["loader"]["batch_size_per_card"] == 32 and out["Eval"]["loader"]["num_workers"] == 0
+    assert out["Global"] == {"max_text_length": 25}
+    assert "COPY tools/strip_training_job /app/tools/strip_training_job" in DOCKERFILE
