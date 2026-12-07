@@ -57,3 +57,52 @@ def test_the_splitter_keeps_function_bodies_strings_and_comments_whole():
     assert parts[2].count("perform") == 2 and parts[4].startswith("do $body$")
     assert _outside_block(sql) == []
     assert _outside_block("lock table t in share mode;") == ["lock table t in share mode"]
+
+
+def _brackets_balance(statement: str) -> bool:
+    """Round brackets outside comments, strings and quoted identifiers close in order."""
+    i, n, depth = 0, len(statement), 0
+    while i < n:
+        if statement.startswith("--", i):
+            end = statement.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        if statement.startswith("/*", i):
+            end = statement.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        ch = statement[i]
+        if ch in ("'", '"'):
+            j = i + 1
+            while j < n:
+                if statement[j] == ch:
+                    if j + 1 < n and statement[j + 1] == ch:
+                        j += 2
+                        continue
+                    break
+                j += 1
+            i = j + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+        i += 1
+    return depth == 0
+
+
+@pytest.mark.parametrize("path", MIGRATIONS, ids=lambda p: p.name)
+def test_every_statement_closes_its_brackets(path):
+    """7 Dec 2026: 20261207040000 failed the gate's rehearsal at statement 5 (one extra ")")
+    although its PR was green: no PR check applies every migration to PostgreSQL. This cheap
+    check runs on every file, statement by statement, the way the gate splits it."""
+    bad = [number for number, statement in enumerate(statements(path.read_text(encoding="utf-8")), start=1)
+           if not _brackets_balance(statement)]
+    assert not bad, f"{path.name}: statement(s) {bad} have unbalanced brackets"
+
+
+def test_the_bracket_check_catches_the_7_dec_failure():
+    assert not _brackets_balance("select jsonb_build_object('a', 'b'))\nfrom t")
+    assert _brackets_balance("select f('(', \"x)\", g(1)) -- )")

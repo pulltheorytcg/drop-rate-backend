@@ -65,7 +65,7 @@ insert into tcg.provider_catalogue_mappings(
 select p.id, 'ONE_PIECE_CARD_GAME', 'Bandai Official', 'CARD_PRINTING', p.card_number, '', 'English', null,
        'VERIFIED', 'DETERMINISTIC_EXACT', 1, null, clock_timestamp(),
        jsonb_build_object('source', 'MIGRATION_20261207_ENGLISH_PROMO_PICTURES',
-                          'evidence', 'Same number and name; Bandai''s only English printing of this number'))
+                          'evidence', 'Same number and name; Bandai''s only English printing of this number')
 from tcg.catalogue_products p
 where p.language = 'English' and p.identity_key in (
     'card:v1:one_piece_card_game:p-093:promo:en',
