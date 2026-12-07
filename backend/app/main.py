@@ -141,6 +141,7 @@ from .one_piece_japanese_official import router as one_piece_japanese_official_r
 from .one_piece_english_promos import router as one_piece_english_promos_router
 from .free_reader_health import router as free_reader_health_router
 from .inventory_finish import router as inventory_finish_router
+from .picture_feature_build import router as picture_feature_build_router
 from .missing_pictures import router as missing_pictures_router
 from .printing_pick import router as printing_pick_router
 from .free_reader_speed_check import router as free_reader_speed_check_router
@@ -766,6 +767,7 @@ def create_app() -> FastAPI:
     app.include_router(one_piece_english_promos_router)
     app.include_router(free_reader_health_router)
     app.include_router(inventory_finish_router)
+    app.include_router(picture_feature_build_router)
     app.include_router(missing_pictures_router)
     app.include_router(printing_pick_router)
     app.include_router(free_reader_speed_check_router)

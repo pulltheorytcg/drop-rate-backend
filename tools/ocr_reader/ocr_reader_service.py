@@ -416,7 +416,59 @@ def build_app():
                                           os.environ.get("OCR_READER_SECRET"))
         return JSONResponse(payload, status_code=status)
 
+    @api.post("/v1/features/build")
+    async def features_build(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
+        """Fill the feature store for up to 500 reference picture URLs, in the background, one at a time,
+        only while no scan read is in flight. One build at a time."""
+        if not key_ok(x_ocr_reader_key, os.environ.get("OCR_READER_SECRET")):
+            return JSONResponse({"error": "UNAUTHORISED"}, status_code=401)
+        try:
+            body = json.loads(await request.body() or b"{}")
+        except ValueError:
+            return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        urls = body.get("urls") if isinstance(body, dict) else None
+        if not isinstance(urls, list) or not 0 < len(urls) <= 500 or not all(
+                isinstance(u, str) and u.startswith("https://") for u in urls):
+            return JSONResponse({"error": "BAD_URLS"}, status_code=400)
+        import feature_cache  # noqa: PLC0415
+        if feature_cache.store() is None:
+            return JSONResponse({"error": "FEATURE_CACHE_OFF"}, status_code=409)
+        if _build.get("thread") is not None and _build["thread"].is_alive():
+            return JSONResponse({"error": "BUSY", "build": _build_status()}, status_code=409)
+        import threading  # noqa: PLC0415
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import picture_pick  # noqa: PLC0415
+
+        def work():
+            began = time.perf_counter()
+            _build.update(state="RUNNING", urls=len(urls), result=None)
+            try:
+                # Reads in flight in any lane (scan, pre-read, pick): a bulk build never slows a scan.
+                result = picture_pick.build_features(urls, busy=lambda: _stats["in_flight"] > 0)
+                _build.update(state="DONE", result=result, seconds=round(time.perf_counter() - began, 1))
+            except Exception as exc:  # noqa: BLE001
+                _build.update(state="FAILED", result={"error": type(exc).__name__})
+        _build["thread"] = threading.Thread(target=work, name="feature-build", daemon=True)
+        _build["thread"].start()
+        return JSONResponse({"accepted": len(urls)}, status_code=202)
+
+    @api.get("/v1/features/status")
+    async def features_status(x_ocr_reader_key: str | None = Header(default=None)):
+        if not key_ok(x_ocr_reader_key, os.environ.get("OCR_READER_SECRET")):
+            return JSONResponse({"error": "UNAUTHORISED"}, status_code=401)
+        import feature_cache  # noqa: PLC0415
+        cache = feature_cache.store()
+        return JSONResponse({"enabled": cache is not None, "store": cache.stats() if cache else None,
+                             "build": _build_status(), "reads_in_flight": _stats["in_flight"]})
+
     return api
+
+
+_build: dict[str, Any] = {"state": "IDLE"}
+
+
+def _build_status() -> dict[str, Any]:
+    return {k: v for k, v in _build.items() if k != "thread"}
 
 
 def self_test() -> dict[str, Any]:
