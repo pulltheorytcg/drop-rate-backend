@@ -52,3 +52,12 @@ def test_summary_counts_plain_any_and_two_agree():
     assert out["held_out"]["plain_right"] == 1 and out["held_out"]["any_way_right"] == 2
     assert out["held_out"]["two_agree_new_right"] == 1 and out["all"]["two_agree_wrong"] == 1
     assert out["held_out"]["by_way_right"]["strip_eq"] == 1
+
+
+def test_every_distinct_variant_number_is_a_candidate_for_the_picture():
+    snapped = {"strip": "OP08-183", "strip_eq": "OP08-118", "strip_deglare": None, "strip_big": "OP08-0118"}
+    assert sv.variant_numbers(snapped, fr.bare) == ["OP08-183", "OP08-118"]
+    assert sv.variant_numbers({"strip": None}, fr.bare) == []
+    source = (ROOT / "tools/picture_benchmark_readonly/recall_replay.py").read_text(encoding="utf-8")
+    assert '"variant_numbers_by_picture"' in source and '"margin_0.08_floor_0.5"' in source
+    assert 'not row["accepted"]' in source.split("variant_numbers(snapped")[1][:200]     # silent scans only
