@@ -365,6 +365,24 @@ class Settings:
     # 6 Dec 2026: owners (besides founders) who get the live pre-read, e.g. the owner's test
     # seller account. TCG_LIVE_PRE_READ_OWNER_IDS, comma-separated owner ids; empty = founders only.
     live_pre_read_owner_ids: tuple[str, ...] = ()
+    # 7 Dec 2026 (Fable step C): the capture gate in the scanner (sharpness and card size from the
+    # preview, one cue, a ready state), founder and listed test accounts only. Off by default.
+    # CAPTURE_MEASURES (106 current-size scans): blur held most misses; card width share >= 1.035
+    # overfilled. Fable (7 Dec): the phone's measure differs from the server's, so the photo is taken at
+    # the RELATIVELY sharpest preview (within relative_pct of the best of the last window frames);
+    # absolute floors are 0 (off) until the 20-card trial calibrates them. zoom_pct: the raw-card zoom
+    # (200 = today's 2x; the trial compares 100, since 2x may switch an iPhone to its telephoto lens).
+    capture_gate_enabled: bool = False
+    capture_gate_owner_ids: tuple[str, ...] = ()
+    capture_gate_bottom_min: int = 0
+    capture_gate_guide_min: int = 0
+    capture_gate_relative_pct: int = 90
+    capture_gate_window: int = 6
+    capture_gate_zoom_pct: int = 200
+    capture_gate_fill_max_pct: int = 103
+    capture_gate_fill_min_pct: int = 70
+    capture_gate_ready_ms: int = 300
+    capture_gate_auto_anyway_ms: int = 4000
     # Scanner capture (plan 25 stage one, 4 Dec 2026). Basis points / pixels / percent.
     capture_blur_limit_bps: int = 3200
     capture_number_detail_limit_bps: int = 4000
@@ -705,6 +723,17 @@ class Settings:
                 maximum=48,
             ),
             benchmark_photo_owner_ids=_uuid_list("TCG_BENCHMARK_PHOTO_OWNER_IDS"),
+            capture_gate_enabled=_boolean("TCG_CAPTURE_GATE_ENABLED", False),
+            capture_gate_owner_ids=_lenient_uuid_list("TCG_CAPTURE_GATE_OWNER_IDS"),
+            capture_gate_bottom_min=_bounded_int("TCG_CAPTURE_GATE_BOTTOM_MIN", 0, minimum=0, maximum=2000),
+            capture_gate_guide_min=_bounded_int("TCG_CAPTURE_GATE_GUIDE_MIN", 0, minimum=0, maximum=4000),
+            capture_gate_relative_pct=_bounded_int("TCG_CAPTURE_GATE_RELATIVE_PCT", 90, minimum=50, maximum=100),
+            capture_gate_window=_bounded_int("TCG_CAPTURE_GATE_WINDOW", 6, minimum=2, maximum=20),
+            capture_gate_zoom_pct=_bounded_int("TCG_CAPTURE_GATE_ZOOM_PCT", 200, minimum=100, maximum=300),
+            capture_gate_fill_max_pct=_bounded_int("TCG_CAPTURE_GATE_FILL_MAX_PCT", 103, minimum=80, maximum=130),
+            capture_gate_fill_min_pct=_bounded_int("TCG_CAPTURE_GATE_FILL_MIN_PCT", 70, minimum=40, maximum=100),
+            capture_gate_ready_ms=_bounded_int("TCG_CAPTURE_GATE_READY_MS", 300, minimum=0, maximum=3000),
+            capture_gate_auto_anyway_ms=_bounded_int("TCG_CAPTURE_GATE_AUTO_ANYWAY_MS", 4000, minimum=1000, maximum=20000),
             capture_blur_limit_bps=_bounded_int("TCG_CAPTURE_BLUR_LIMIT_BPS", 3200, minimum=1000, maximum=10000),
             capture_number_detail_limit_bps=_bounded_int("TCG_CAPTURE_NUMBER_DETAIL_LIMIT_BPS", 4000,
                                                          minimum=0, maximum=20000),

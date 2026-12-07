@@ -671,6 +671,44 @@ async function matched(scanner, quantity = 1) {
     for (let i = 0; i < 6; i++) s.tick(); assert.equal(captured, 2);
     f.finish(); checks += 1;
   }
+  // 7 Dec 2026 (Fable step C): the capture gate holds automatic capture until ready, never traps, a press takes a burst.
+  {
+    const f = fixture('seller', async()=>({})); const s = f.scanner; s.setMode('RAW');
+    s.stream = {getTracks: () => []}; s.view = 'camera';
+    Object.defineProperty(s.video, 'videoWidth', {value: 1920});
+    s.gate = {bottom_min: 110, guide_min: 220, fill_max: 1.03, fill_min: 0.7, ready_ms: 0, auto_anyway_ms: 4000,
+      relative: 0.9, window: 6, zoom: 2};
+    let present = true, captured = 0, reading = {fill: 0.9, sharp_bottom: 60, sharp_guide: 400};
+    s.frame = () => ({present, fingerprint: new Uint8Array(560).fill(100), box: {left: 5, right: 40, top: 3, bottom: 60}});
+    s.gateRead = () => reading;
+    s.capture = () => { captured += 1; s.awaitingRemoval = true; s.stableFrames = 0; };
+    s.stableFrames = 0; s.presenceFrames = 0; s.absenceFrames = 0; s.autoArmed = true;
+    for (let i = 0; i < 8; i++) s.tick();
+    assert.equal(captured, 0, 'not sharp: held');
+    assert.equal(s.find('.dr-scan-status').textContent, 'Hold steady');
+    reading = {fill: 1.2, sharp_bottom: 300, sharp_guide: 400}; s.tick();
+    assert.equal(s.find('.dr-scan-status').textContent, 'Move back a little'); assert.equal(captured, 0);
+    reading = {fill: 0.9, sharp_bottom: 300, sharp_guide: 400}; s.tick();
+    assert.equal(captured, 1, 'ready: taken'); assert.equal(s.gateTaken, 'READY');
+    assert.ok(s.find('.dr-scan-guide').classList.contains('is-ready'));
+    // Never trapped: shown longer than auto_anyway_ms, taken anyway.
+    present = false; s.tick(); s.tick(); s.tick(); present = true;
+    reading = {fill: 0.9, sharp_bottom: 10, sharp_guide: 10};
+    for (let i = 0; i < 6; i++) s.tick();
+    assert.equal(captured, 1);
+    s.cardSeenAt = Date.now() - 5000; s.tick();
+    assert.equal(captured, 2, 'taken anyway after the wait'); assert.equal(s.gateTaken, 'AUTO_ANYWAY');
+    // A press always captures: the sharpest of a short burst.
+    let burst = null; s.captureBurst = options => { burst = options; };
+    s.capture = Object.getPrototypeOf(s).capture.bind(s); s.awaitingRemoval = false; s.burst = null;
+    s.capture({auto: false});
+    assert.equal(burst && burst.auto, false); assert.equal(s.gateTaken, 'PRESS');
+    const record = s.gateRecord();
+    assert.equal(record.taken, 'PRESS'); assert.equal(record.cue, 'HOLD_STEADY'); assert.equal(record.ready, false);
+    // Off (sellers): no gate at all.
+    s.gate = null; assert.equal(s.gateHolds({}), false); assert.equal(s.gateRecord(), null);
+    f.finish(); checks += 1;
+  }
   // Phone test 7 Dec 2026 (Kakuna twice, 2 s apart): the same card back within 4 s is not captured again.
   {
     const f = fixture('seller', async()=>({})); const s = f.scanner; s.setMode('RAW');

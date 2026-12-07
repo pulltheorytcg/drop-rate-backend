@@ -749,6 +749,20 @@ async def _founder_scanner(request: Request, user: AuthenticatedUser, settings: 
 
 
 @router.get("/status")
+async def _capture_gate_scanner(request: Request, user: AuthenticatedUser, settings: Any) -> bool:
+    """Founder accounts, and owners listed in TCG_CAPTURE_GATE_OWNER_IDS. False on any error."""
+    from .ownership import current_owner  # noqa: PLC0415
+    try:
+        async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
+                                   readonly_snapshot=True) as connection:
+            if await connection.fetchval("select tcg.is_platform_admin()"):
+                return True
+            listed = {str(owner).lower() for owner in (getattr(settings, "capture_gate_owner_ids", ()) or ())}
+            return bool(listed) and str((await current_owner(connection))["id"]).lower() in listed
+    except Exception:  # noqa: BLE001
+        return False
+
+
 async def recognition_status(
     request: Request,
     _user: Annotated[AuthenticatedUser, Depends(require_user)],
@@ -759,6 +773,9 @@ async def recognition_status(
     # was refused (403) and stopped. Only founder accounts are told to try it.
     if scan_settings.get("live_pre_read") and not await _founder_scanner(request, _user, settings):
         scan_settings["live_pre_read"] = False
+    # 7 Dec 2026 (Fable step C): the capture gate for founder accounts and listed test owners only.
+    if scan_settings.get("capture_gate") and not await _capture_gate_scanner(request, _user, settings):
+        scan_settings["capture_gate"] = None
     return {
         "configured": bool(settings.openai_api_key),
         "engine_version": ENGINE_VERSION,
