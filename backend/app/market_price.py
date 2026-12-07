@@ -1,0 +1,187 @@
+"""One market price for a raw card, wherever it is shown (owner rule, 7 Dec 2026). Read only.
+
+Sunny: "we use ebay asking prices unless there's less than 3 sellers, which is when we use
+Cardmarket pricing." With the 28 Nov check kept (asking is held back when it disagrees with
+Cardmarket by more than double and more than GBP 3) and bridged quotes left out:
+
+1. eBay asking: the outlier-proof UK asking average for the card's exact printing and finish,
+   from 3 or more DISTINCT sellers (reference_asking_prices.seller_count), current, and not
+   disagreeing with Cardmarket. Label "eBay asking · N sellers".
+2. Otherwise Cardmarket, in GBP: the card's current Cardmarket catalogue snapshot if it has one,
+   else its exact printing's own Cardmarket quote in the same language and finish. A quote the
+   source marks physical_valuation_eligible=false (the CardTrader bridge, starter aliases) never
+   counts. Label "Cardmarket" (or "Cardmarket · eBay asking held: it disagrees").
+3. Otherwise no value ("No value yet").
+
+Only through the card's VERIFIED printing link (provider_variant_key ''), never another
+language's or version's price. A card whose finish is "Unknown" is never priced. Raw cards only
+(Near Mint or unrecorded condition); graded and sealed copies keep their own values.
+
+This decides what is DISPLAYED and SUGGESTED (scan result, collection value, the sell and
+listing prefill that read these values). It never writes store prices, listing prices or payouts.
+Behind TCG_ONE_MARKET_PRICE (default off).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from .language import clean_language
+
+SETTING = "TCG_ONE_MARKET_PRICE"
+MIN_SELLERS = 3
+QUOTE_MAX_AGE = timedelta(days=7)
+EBAY_ASKING = "EBAY_ASKING"
+CARDMARKET = "CARDMARKET"
+# The quote sources that are Cardmarket's own guide, by exact printing.
+CARDMARKET_QUOTE_SOURCES = frozenset({"TCGDEX_CARDMARKET", "TCGDEX_CARDMARKET_VARIANT", "CARDMARKET_BULK_SINGLES"})
+# Catalogue finish -> the quote finishes that are that finish. One Piece guides are per printing
+# ("Printing guide"): each printing is its own provider id, so the printing-level guide is its price.
+QUOTE_FINISHES = {
+    "Normal": {"Normal", "Printing guide", "Non-English regional printing guide"},
+    "Holofoil": {"Holofoil"},
+    "Reverse Holofoil": {"Reverse Holofoil"},
+    "Foil": {"Holofoil", "Foil", "Printing guide", "Non-English regional printing guide"},
+}
+# Catalogue finish -> the finish recorded on asking evidence.
+ASKING_FINISHES = {"Normal": "Normal", "Foil": "Foil", "Holofoil": "Holo", "Reverse Holofoil": "Reverse Holo"}
+RAW_CONDITIONS = {"", "near mint", "nm"}
+
+LINK_SQL = """select m.catalogue_id, m.source_provider as provider, m.system_code, m.provider_language as language,
+       m.provider_id
+  from tcg.provider_catalogue_mappings m
+  join tcg.catalogue_products p on p.id = m.catalogue_id
+ where m.catalogue_id = any($1::uuid[]) and m.provider_entity_type = 'CARD_PRINTING'
+   and m.match_status = 'VERIFIED' and m.provider_variant_key = '' and m.provider_language = p.language"""
+QUOTES_SQL = """select provider, system_code, language, provider_id, quotes, pricing_updated_at
+  from tcg.reference_market_prices
+ where (provider, system_code, language, provider_id) in (
+       select x->>'provider', x->>'system_code', x->>'language', x->>'provider_id'
+         from jsonb_array_elements($1::jsonb) x)"""
+
+
+def enabled() -> bool:
+    return os.getenv(SETTING, "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _text(value: Any) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def _time(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def raw_card(item: dict) -> bool:
+    return (item.get("product_type", "CARD") == "CARD" and not item.get("grading_company")
+            and not item.get("grade") and not item.get("seal_status")
+            and _text(item.get("condition")) in RAW_CONDITIONS)
+
+
+def cardmarket_quote(quotes: Any, *, finish: str, language: str, checked: Any, now: datetime) -> int | None:
+    """The printing's own Cardmarket quote in this finish and language, in GBP minor units, or None."""
+    accepted = QUOTE_FINISHES.get(finish)
+    when = _time(checked)
+    if not accepted or not isinstance(quotes, list) or when is None or not now - QUOTE_MAX_AGE <= when <= now:
+        return None
+    values = set()
+    for quote in quotes:
+        if (not isinstance(quote, dict) or quote.get("source") not in CARDMARKET_QUOTE_SOURCES
+                or quote.get("physical_valuation_eligible") is False
+                or quote.get("finish") not in accepted):
+            continue
+        quoted_language = quote.get("reference_language")
+        if quoted_language and clean_language(quoted_language) != language:
+            continue
+        amount = quote.get("price_gbp_minor")
+        if type(amount) is int and amount > 0:
+            values.add(amount)
+    # Two different amounts for one printing and finish is not a price: never choose by guess.
+    return values.pop() if len(values) == 1 else None
+
+
+def decide(*, asking: dict | None, cardmarket_minor: int | None) -> dict:
+    """The rule itself, on already-validated inputs (asking: a view from asking_estimate_view)."""
+    from .reference_asking_display import CARDMARKET_CHECK_FLOOR_MINOR, CARDMARKET_CHECK_RATIO
+    held = False
+    if asking and type(asking.get("seller_count")) is int and asking["seller_count"] >= MIN_SELLERS:
+        amount = asking.get("estimate_minor")
+        if type(amount) is int and amount > 0:
+            if cardmarket_minor:
+                high, low = max(amount, cardmarket_minor), min(amount, cardmarket_minor)
+                held = high - low > CARDMARKET_CHECK_FLOOR_MINOR and high > CARDMARKET_CHECK_RATIO * low
+            if not held:
+                return {"market_value_minor": amount, "source": EBAY_ASKING,
+                        "label": f"eBay asking · {asking['seller_count']} sellers",
+                        "seller_count": asking["seller_count"], "checked_at": asking.get("observed_at")}
+    if cardmarket_minor:
+        return {"market_value_minor": cardmarket_minor, "source": CARDMARKET,
+                "label": "Cardmarket · eBay asking held: it disagrees" if held else "Cardmarket",
+                "seller_count": None, "checked_at": None}
+    return {"market_value_minor": None, "source": None, "label": "No value yet", "seller_count": None,
+            "checked_at": None}
+
+
+async def market_prices(connection, cards: list[dict], *, now: datetime | None = None) -> dict[int, dict]:
+    """{index: decision} for raw cards with a printing link and a known finish. Read only.
+
+    Each card dict needs catalogue_id, variant (its finish), language and, when it has one,
+    cardmarket_snapshot_minor (its current Cardmarket catalogue snapshot).
+    """
+    from .reference_asking_display import ASKING_DISPLAY_SQL, asking_estimate_view
+    now = now or datetime.now(timezone.utc)
+    wanted = {i: card for i, card in enumerate(cards)
+              if card.get("catalogue_id") and raw_card(card) and card.get("variant") in QUOTE_FINISHES}
+    if not wanted:
+        return {}
+    links = {}
+    ids = list(dict.fromkeys(str(card["catalogue_id"]) for card in wanted.values()))
+    for row in await connection.fetch(LINK_SQL, ids):
+        links.setdefault(str(row["catalogue_id"]), []).append(dict(row))
+    printings = {}
+    for i, card in wanted.items():
+        found = links.get(str(card["catalogue_id"]), [])
+        if len(found) == 1:  # exactly one printing, or the card is not priced here
+            printings[i] = found[0]
+    if not printings:
+        return {}
+    keys = {}
+    for printing in printings.values():
+        identity = (printing["provider"], printing["system_code"], printing["language"], printing["provider_id"])
+        key = "r:" + hashlib.md5("\x1f".join(identity).encode()).hexdigest()
+        printing["key"] = key
+        keys[key] = dict(zip(("key", "provider", "system_code", "language", "provider_id"), (key, *identity)))
+    views, quotes = {}, {}
+    key_list = list(keys.values())
+    for start in range(0, len(key_list), 100):
+        chunk = json.dumps(key_list[start:start + 100])
+        for record in await connection.fetch(ASKING_DISPLAY_SQL, chunk, now):
+            view = asking_estimate_view(dict(record), now=now)
+            if view:
+                views[record["key"]] = view
+        for record in await connection.fetch(QUOTES_SQL, chunk):
+            identity = (record["provider"], record["system_code"], record["language"], record["provider_id"])
+            quoted = record["quotes"]
+            quotes[identity] = (json.loads(quoted) if isinstance(quoted, str) else quoted, record["pricing_updated_at"])
+    out = {}
+    for i, printing in printings.items():
+        card = wanted[i]
+        language = clean_language(printing["language"])
+        view = views.get(printing["key"])
+        if view and view.get("finish") != ASKING_FINISHES.get(card["variant"]):
+            view = None  # another finish's asking price is never this card's
+        snapshot = card.get("cardmarket_snapshot_minor")
+        identity = (printing["provider"], printing["system_code"], printing["language"], printing["provider_id"])
+        quoted, checked = quotes.get(identity, (None, None))
+        cardmarket_minor = (snapshot if type(snapshot) is int and snapshot > 0 else
+                            cardmarket_quote(quoted, finish=card["variant"], language=language, checked=checked, now=now))
+        out[i] = decide(asking=view, cardmarket_minor=cardmarket_minor)
+    return out
