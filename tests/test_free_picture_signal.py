@@ -1,0 +1,119 @@
+"""Recall step 2 in the free reader (Plan 25, 6 Dec 2026): the picture as second signal, shadow only, off by default."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import importlib.util
+import io
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+from PIL import Image
+
+from app import free_number_reader as fr
+from app.settings import Settings
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools" / "ocr_reader"))
+spec = importlib.util.spec_from_file_location("ocr_reader_service", ROOT / "tools/ocr_reader/ocr_reader_service.py")
+service = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(service)
+import picture_pick  # noqa: E402
+
+KEY = "k" * 40
+REFS = [{"provider_id": "P-040", "name": "Kaido", "card_number": "P-040", "language": "Japanese", "image_url": "https://x/a"},
+        {"provider_id": "P-040_p1", "name": "Kaido", "card_number": "P-040", "language": "Japanese", "image_url": "https://x/b"}]
+
+
+def test_it_is_off_by_default_with_thresholds_from_the_replay():
+    import dataclasses
+    defaults = {f.name: f.default for f in dataclasses.fields(Settings)}
+    assert defaults["ocr_picture_signal_enabled"] is False and defaults["ocr_picture_margin_bps"] == 800
+    assert fr.number_forms("019/064")[:1] == ["019/064"] and "19/64" in fr.number_forms("019/064")
+    assert fr.number_forms("p-040") == ["P-040"]
+
+
+def test_verdict_one_card_needs_the_floor_several_need_a_lead():
+    one = fr.picture_verdict({"scores": [{"index": 0, "whole": 0.74, "art": 0.6}]}, REFS[:1], margin=0.08, floor=0.7)
+    assert one["picture_accepts"] and one["picture_pick"]["provider_id"] == "P-040" and one["picture_margin"] is None
+    low = fr.picture_verdict({"scores": [{"index": 0, "whole": 0.65, "art": 0.6}]}, REFS[:1], margin=0.08, floor=0.7)
+    assert not low["picture_accepts"]
+    two = {"scores": [{"index": 0, "whole": 0.8, "art": 0.71}, {"index": 1, "whole": 0.82, "art": 0.80}]}
+    clear = fr.picture_verdict(two, REFS, margin=0.08, floor=0.7)
+    assert clear["picture_accepts"] and clear["picture_pick"]["provider_id"] == "P-040_p1" and clear["picture_margin"] == 0.09
+    assert not fr.picture_verdict(two, REFS, margin=0.10, floor=0.7)["picture_accepts"]
+    broken = {"scores": [{"index": 0, "error": "NOT_FETCHED"}, {"index": 9, "whole": 1, "art": 1}]}
+    assert fr.picture_verdict(broken, REFS, margin=0.08, floor=0.7) == {
+        "picture_references": 0, "picture_accepts": False, "picture_pick": None}
+
+
+class Connection:
+    async def fetch(self, sql, forms):
+        assert sql is fr.REFS_SQL and forms == ["P-040"]
+        return REFS
+
+
+@contextlib.asynccontextmanager
+async def connect():
+    yield Connection()
+
+
+SETTINGS = SimpleNamespace(ocr_picture_signal_enabled=True, ocr_picture_margin_bps=800, ocr_picture_floor_bps=7000,
+                           ocr_reader_url="http://reader.internal", ocr_reader_secret=KEY)
+SILENT = {"snapped_number": "P-040", "would_accept": False, "silence_cause": "NO_SECOND_SIGNAL"}
+
+
+def test_the_picture_answers_when_the_name_did_not(monkeypatch):
+    async def fake_pick(data, urls, settings):
+        assert urls == ["https://x/a", "https://x/b"]
+        return {"scores": [{"index": 0, "whole": 0.9, "art": 0.88}, {"index": 1, "whole": 0.7, "art": 0.6}]}
+    monkeypatch.setattr(fr, "_pick", fake_pick)
+    out = asyncio.run(fr.add_picture_signal(dict(SILENT), b"jpeg", connect, SETTINGS))
+    assert out["would_accept"] and out["accepted_by"] == "PICTURE" and out["silence_cause"] is None
+    assert out["picture_pick"]["provider_id"] == "P-040"
+    named = asyncio.run(fr.add_picture_signal({**SILENT, "would_accept": True, "silence_cause": None}, b"j", connect, SETTINGS))
+    assert named["accepted_by"] == "NAME"
+
+
+def test_off_no_number_or_a_failure_leaves_the_record_alone(monkeypatch):
+    off = SimpleNamespace(**{**vars(SETTINGS), "ocr_picture_signal_enabled": False})
+    assert asyncio.run(fr.add_picture_signal(dict(SILENT), b"j", connect, off)) == SILENT
+    no_number = {"snapped_number": None, "would_accept": False}
+    assert asyncio.run(fr.add_picture_signal(dict(no_number), b"j", connect, SETTINGS)) == no_number
+    async def down(*_):
+        raise RuntimeError("PICK_HTTP_503")
+    monkeypatch.setattr(fr, "_pick", down)
+    out = asyncio.run(fr.add_picture_signal(dict(SILENT), b"j", connect, SETTINGS))
+    assert out["picture_error"] == "PICK_HTTP_503" and out["would_accept"] is False
+
+
+def _jpeg(size=(700, 1000)):
+    buffer = io.BytesIO(); Image.new("RGB", size, (200, 30, 30)).save(buffer, "JPEG"); return buffer.getvalue()
+
+
+def test_reader_pick_needs_the_key_and_good_references():
+    body = {"image_b64": base64.b64encode(_jpeg()).decode(), "fill": 0.86, "reference_urls": ["https://x/a"]}
+    assert service.handle_pick(body, "wrong", KEY)[0] == 401
+    assert service.handle_pick({**body, "reference_urls": []}, KEY, KEY)[0] == 400
+    assert service.handle_pick({**body, "fill": 2}, KEY, KEY)[0] == 400
+    seen = {}
+    status, reply = service.handle_pick(body, KEY, KEY, pick_fn=lambda card, urls: seen.update(size=card.size, urls=urls) or {"scores": []})
+    assert status == 200 and seen["urls"] == ["https://x/a"] and seen["size"] == (602, 840)   # the guide's card
+
+
+def test_pick_scores_each_picture_and_skips_what_could_not_be_fetched():
+    def embed(image, model=None):
+        v = np.asarray(image.convert("RGB").resize((4, 4)), np.float32).mean(axis=(0, 1)) + 1
+        return v / np.linalg.norm(v)
+    def png(colour):
+        b = io.BytesIO(); Image.new("RGB", (63, 88), colour).save(b, "PNG"); return b.getvalue()
+    blobs = {"https://x/red": png((210, 20, 20)), "https://x/blue": png((20, 20, 210)), "https://x/bad": b"not a picture"}
+    out = picture_pick.pick(Image.new("RGB", (63, 88), (200, 30, 25)), ["https://x/red", "https://x/blue", "https://x/none", "https://x/bad"],
+                            embed_fn=embed, fetch_fn=blobs.get)
+    scores = out["scores"]
+    assert scores[0]["whole"] > scores[1]["whole"] and scores[2] == {"index": 2, "error": "NOT_FETCHED"}
+    assert scores[3] == {"index": 3, "error": "BAD_PICTURE"}
+    assert picture_pick.fetch("http://plain.example/x.png") is None                      # https only

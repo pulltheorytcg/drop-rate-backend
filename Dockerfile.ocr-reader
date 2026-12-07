@@ -14,6 +14,27 @@ COPY requirements-ocr-reader.txt /app/
 RUN pip install --no-cache-dir --requirement /app/requirements-ocr-reader.txt \
     && pip install --no-cache-dir --no-deps rapidocr-onnxruntime==1.4.4
 
+# DINOv2 ViT-S/14 as ONNX (facebook/dinov2-small, Apache-2.0), pinned by revision and sha256: the picture
+# as second signal among cards with the same number (/v1/pick, recall step 2). Same file as the picture benchmark.
+RUN python - <<'PY'
+import hashlib, os, time, urllib.request
+url = ("https://huggingface.co/onnx-community/dinov2-small/resolve/"
+       "8b1f705a3a7f6f062f6bdd21986c1583d3ef105d/onnx/model.onnx")
+want = "f22797eabf810a75e41de68d378541ebea372122b25c4ce3ef25ff618250c20a"
+os.makedirs("/opt/models", exist_ok=True)
+for attempt in range(4):
+    try:
+        data = urllib.request.urlopen(url, timeout=120).read()
+        break
+    except OSError as exc:
+        print(f"model download attempt {attempt + 1} failed: {exc}", flush=True)
+        time.sleep(10)
+else:
+    raise SystemExit("Could not download the DINOv2 model")
+assert hashlib.sha256(data).hexdigest() == want, "model checksum mismatch"
+open("/opt/models/dinov2-small.onnx", "wb").write(data)
+PY
+
 COPY tools/ocr_reader /app/tools/ocr_reader
 
 EXPOSE 8080
