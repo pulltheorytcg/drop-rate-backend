@@ -685,7 +685,10 @@ def test_code_that_runs_for_every_channel_never_needs_the_new_tables():
 
     allowed = {"whatnot_sales.py", "whatnot_fees.py", "whatnot_client.py",
                "order_posting.py",   # _check_whatnot_link, reached only for an order whose source is WHATNOT
-               "ebay_sales.py"}      # the Shopify take-down's WHATNOT branch, reached only from whatnot_sales
+               "ebay_sales.py",      # the Shopify take-down's WHATNOT branch, reached only from whatnot_sales
+               # Founders' read-only "Needs a printing pick" list names where a card is listed (7 Dec 2026),
+               # an existence read of tcg.whatnot_inventory_links, applied in production since 4 Dec.
+               "printing_pick.py"}
     users = {path.name for path in APP.glob("*.py")
              if re.search(r"tcg\.(whatnot_|record_whatnot|shopify_stock_after_whatnot)", path.read_text(encoding="utf-8"))}
     assert users <= allowed, users - allowed
