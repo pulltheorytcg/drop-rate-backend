@@ -151,3 +151,55 @@ def test_nothing_here_writes():
     import re
     source = (Path(mp.__file__)).read_text(encoding="utf-8").lower()
     assert not re.search(r"\b(insert\s+into|update\s+tcg|delete\s+from|store_price_minor\s*=)", source)
+
+
+# Older Pokemon cards: one catalogue row per finish of one printing, each linked with its finish as the key.
+def finish_rows(monkeypatch, view=None):
+    from app import reference_asking_display as display
+    monkeypatch.setattr(display, "asking_estimate_view", lambda record, now: view)
+    normal, reverse = str(uuid4()), str(uuid4())
+    base = {"provider": "TCGdex", "system_code": "POKEMON_TCG", "language": "English", "provider_id": "me02-047"}
+    links = [{"catalogue_id": normal, "link_key": "Normal", **base},
+             {"catalogue_id": reverse, "link_key": "Reverse Holofoil", **base}]
+    quotes = [{**base, "quotes": [quote(30, finish="Normal"), quote(80, finish="Reverse Holofoil")],
+               "pricing_updated_at": NOW}]
+    return normal, reverse, Connection(links, quotes)
+
+
+def test_both_finish_rows_of_one_printing_take_their_own_finish(monkeypatch):
+    normal, reverse, db = finish_rows(monkeypatch)
+    out = run(mp.market_prices(db, [{"catalogue_id": normal, "variant": "Normal"},
+                                    {"catalogue_id": reverse, "variant": "Reverse Holofoil"}], now=NOW))
+    assert (out[0]["source"], out[0]["market_value_minor"]) == ("CARDMARKET", 30)
+    assert (out[1]["source"], out[1]["market_value_minor"]) == ("CARDMARKET", 80)
+
+
+def test_finish_rows_never_take_the_other_finishs_asking_price(monkeypatch):
+    normal, reverse, db = finish_rows(monkeypatch, view=asking(5, amount=85, finish="Reverse Holo"))
+    out = run(mp.market_prices(db, [{"catalogue_id": normal, "variant": "Normal"},
+                                    {"catalogue_id": reverse, "variant": "Reverse Holofoil"}], now=NOW))
+    assert (out[0]["source"], out[0]["market_value_minor"]) == ("CARDMARKET", 30), "Normal never takes Reverse asking"
+    assert (out[1]["source"], out[1]["market_value_minor"]) == ("EBAY_ASKING", 85)
+
+
+def test_a_link_keyed_with_another_finish_never_prices_the_row(monkeypatch):
+    normal, reverse, db = finish_rows(monkeypatch)
+    # The Normal row asked about as if it were Reverse: its only link is keyed Normal, so no price.
+    out = run(mp.market_prices(db, [{"catalogue_id": normal, "variant": "Reverse Holofoil"}], now=NOW))
+    assert out == {}
+
+
+def test_choose_link_prefers_the_plain_link_and_never_guesses():
+    a = {"provider": "P", "system_code": "S", "language": "English", "provider_id": "a"}
+    b = {**a, "provider_id": "b"}
+    assert mp.choose_link([{**a, "link_key": "Normal"}, {**b, "link_key": ""}], "Normal")["provider_id"] == "b"
+    assert mp.choose_link([{**a, "link_key": ""}, {**b, "link_key": ""}], "Normal") is None
+    # Two plain links that disagree never fall through to the finish link.
+    assert mp.choose_link([{**a, "link_key": ""}, {**b, "link_key": ""}, {**a, "link_key": "Normal"}], "Normal") is None
+    assert mp.choose_link([{**a, "link_key": "Holofoil"}], "Normal") is None
+    assert mp.choose_link([], "Normal") is None
+
+
+def test_link_query_reads_only_the_plain_or_own_finish_link():
+    assert "m.provider_variant_key = '' or m.provider_variant_key = p.variant" in mp.LINK_SQL
+    assert "m.match_status = 'VERIFIED'" in mp.LINK_SQL and "m.provider_language = p.language" in mp.LINK_SQL
