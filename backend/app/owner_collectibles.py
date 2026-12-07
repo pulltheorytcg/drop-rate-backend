@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import ConfigDict, Field, model_validator
 
 from .access_control import require_owner_portal_request, require_platform_admin_request
+from .allowed_sports import NOT_ALLOWED as SPORT_NOT_ALLOWED, sport_allowed
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .inventory_intake import create_inventory_intake
@@ -123,6 +124,9 @@ async def _add_collectible(payload, request, user, access, idempotency_key):
             raise HTTPException(404, "Matching collectible reference not found")
         if payload.language and row["language"] and payload.language.casefold() != row["language"].casefold():
             raise HTTPException(422, "The copy and reference must use the same language")
+        sports = attributes.get("sports_card") if isinstance(attributes.get("sports_card"), dict) else {}
+        if system == "SPORTS_CARDS" and not sport_allowed(sports.get("sport")):
+            raise HTTPException(422, SPORT_NOT_ALLOWED)
 
     values = payload.model_dump(exclude={"category", "copy_serial_number"})
     if payload.category in {"GRADED_CARD", "SEALED"}:

@@ -15,6 +15,13 @@ from test_r2_first_service import (
 )
 
 
+@pytest.fixture(autouse=True)
+def every_sport_shown(monkeypatch):
+    """These fixtures test grouping, not which sports are offered (tests/test_allowed_sports.py)."""
+    from app import allowed_sports
+    monkeypatch.setattr(allowed_sports, "publication_allowed", lambda publication: True)
+
+
 def sports(number, maker, **changes):
     return row(str(number), name=f"Player {number:04}", set_id="shared-set",
                set_name="Shared Checklist", card_number=str(number),

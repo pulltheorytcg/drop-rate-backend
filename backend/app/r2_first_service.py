@@ -107,7 +107,11 @@ async def sources(connection) -> list[dict]:
         """)
     if len(rows) > MAX_PARTITIONS:
         raise HTTPException(503, "R2 catalogue partition capacity needs review")
-    return [{**dict(row), "game": GAMES.get(row["system_code"], row["system_code"])} for row in rows]
+    # Owner decision 7 Dec 2026: sports other than the allowed ones (TCG_ALLOWED_SPORTS, default
+    # football) are hidden from every seller path, never deleted (allowed_sports).
+    from .allowed_sports import publication_allowed
+    return [{**dict(row), "game": GAMES.get(row["system_code"], row["system_code"])} for row in rows
+            if publication_allowed(dict(row))]
 
 
 def _manifest_binding(manifest, publication):

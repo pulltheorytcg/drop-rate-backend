@@ -16,6 +16,7 @@ from .db import user_connection
 from .schemas import ManualCatalogueCreate, ManualInventoryCreate
 from .physical_state import validate_physical_state
 from .access_control import require_platform_admin_request
+from .allowed_sports import NOT_ALLOWED as SPORT_NOT_ALLOWED, sport_allowed
 from .owner_portal_api import OwnerGradedCertificateIntakeRequest, owner_graded_certificate_intake
 
 
@@ -386,6 +387,8 @@ async def _create_inventory_intake(
                 raise HTTPException(status_code=404, detail="Catalogue product not found")
         else:
             assert payload.new_catalogue is not None
+            if payload.new_catalogue.sports_card is not None and not sport_allowed(payload.new_catalogue.sports_card.sport):
+                raise HTTPException(status_code=422, detail=SPORT_NOT_ALLOWED)
             if payload.new_catalogue.product_type == "COMIC" and payload.new_catalogue.comic_printing is None:
                 raise HTTPException(422, "Comic printing details are required when adding a book")
             catalogue = await _find_exact_catalogue(connection, payload.new_catalogue)

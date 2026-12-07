@@ -172,7 +172,7 @@ def test_manual_owner_and_founder_endpoints_delegate_bound_copy_engine(monkeypat
 def test_catalogue_selection_is_server_checked_and_manual_reference_is_private(monkeypatch):
     client, _, _, _, create = client_fixture(monkeypatch)
     row = {"product_type": "CARD", "language": "English", "system_code": "SPORTS_CARDS", "identity_status": "NEEDS_REVIEW",
-           "attributes": {"identity_source": "SELLER_ENTERED"}, "own_copy": False}
+           "attributes": {"identity_source": "SELLER_ENTERED", "sports_card": {"sport": "Football"}}, "own_copy": False}
     db = SimpleNamespace(fetchrow=AsyncMock(side_effect=lambda *args: deepcopy(row) if row else None))
     @asynccontextmanager
     async def connection(*args): yield db
@@ -186,6 +186,11 @@ def test_catalogue_selection_is_server_checked_and_manual_reference_is_private(m
     assert client.post(path, json=body, headers=headers).status_code == 201
     assert db.fetchrow.call_args.args[3:] == ("CARD", "SPORTS_CARDS")
     assert client.post(path, json={**body, "language": "Japanese"}, headers=headers).status_code == 422
+    # Owner decision 7 Dec 2026: football only for now (TCG_ALLOWED_SPORTS).
+    row["attributes"]["sports_card"]["sport"] = "Baseball"
+    refused = client.post(path, json=body, headers=headers)
+    assert refused.status_code == 422 and "football" in refused.json()["detail"]
+    row["attributes"]["sports_card"]["sport"] = "Football"
     row.clear()
     assert client.post(path, json=body, headers=headers).status_code == 404
 
