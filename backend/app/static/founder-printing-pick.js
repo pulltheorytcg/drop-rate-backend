@@ -23,6 +23,14 @@
   let epoch = 0, busy = false, allowed = false;
   function line(item) {
     const options = (item.printings || []).map(p => `${p.printing} (${p.set_name})`).join(", ");
+    if (item.reason === "POSSIBLE_DUPLICATE") {
+      return node("li", "", `${item.name} ${item.card_number} · ${item.set_name} · ${item.language}: possible duplicate catalogue card; ` +
+        `its printing ${item.linked_printing} is already another card's. ${item.held} held. Check before picking; cards are never merged here.`);
+    }
+    if (item.reason === "NO_PRINTING_LINK") {
+      return node("li", "", `${item.name} ${item.card_number || "no number"} · ${item.set_name} · ${item.language}: no printing link; ` +
+        `${item.held} held. Choose from: ${options || "no printing of this number in the library"}.`);
+    }
     if (item.reason === "LISTED_KEEPS_PRINTING_CODE") {
       const listed = (item.listed_on || []).join(", ") || "a channel";
       return node("li", "", `${item.name} ${item.card_number} · ${item.set_name} · ${item.language}: listed on ${listed}; ` +
