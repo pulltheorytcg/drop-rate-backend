@@ -40,8 +40,10 @@ select count(*)::int as rows,
 from (select * from tcg.catalogue_products where identity_key like 'korean-twin:%' order by created_at desc) p
 """
 
+# Plain SQL (no database function), the same languages as tcg.is_korean_language in the migration.
 KOREAN_ITEM_SQL = """
-select tcg.is_korean_language(i.language) or tcg.is_korean_language(p.language)
+select lower(btrim(coalesce(i.language,''))) in ('korean','ko','kr','kor')
+    or lower(btrim(coalesce(p.language,''))) in ('korean','ko','kr','kor')
 from tcg.inventory_items i join tcg.catalogue_products p on p.id=i.catalogue_id
 where i.id=$1
 """

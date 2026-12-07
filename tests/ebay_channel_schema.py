@@ -42,6 +42,8 @@ WHATNOT_SHOPIFY_MIGRATION = "20261204170000_whatnot_shopify_sales_channel.sql"
 LEDGER_OWNER_GUARD_MIGRATION = "20261205160000_ledger_line_owner_matches_order_item.sql"
 # Whatnot's real id format (6 Dec 2026): the stored Whatnot id checks accept the client's safe set.
 WHATNOT_ID_FORMAT_MIGRATION = "20261206140000_whatnot_id_format.sql"
+# Korean cards are never for sale and never priced (7 Dec 2026): a trigger on tcg.inventory_items.
+KOREAN_MIGRATION = "20261207140000_korean_items_never_for_sale.sql"
 # Exactly the restore check that is live on main (from
 # 20261103184836_optional_seller_purchase_cost.sql; the rest of that file
 # alters tables outside this fixture).
@@ -100,6 +102,8 @@ async def connect(env_name: str = "EBAY_CHANNEL_TEST_DSN"):
         await db.execute((MIGRATIONS / WHATNOT_SHOPIFY_MIGRATION).read_text(encoding="utf-8"))
     if not await db.fetchval("select exists(select 1 from pg_trigger where tgname='financial_ledger_order_item_owner')"):
         await db.execute((MIGRATIONS / LEDGER_OWNER_GUARD_MIGRATION).read_text(encoding="utf-8"))
+    if not await db.fetchval("select exists(select 1 from pg_trigger where tgname='inventory_korean_never_for_sale')"):
+        await db.execute((MIGRATIONS / KOREAN_MIGRATION).read_text(encoding="utf-8"))
     pool = await asyncpg.create_pool(dsn, min_size=1, max_size=6, init=_init_connection)
     return db, pool
 

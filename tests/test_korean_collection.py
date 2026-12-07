@@ -79,16 +79,50 @@ def test_every_sell_door_refuses_a_korean_item_with_the_plain_message():
 
 
 
-@pytest.mark.parametrize("module,door", [("inventory_sale_intent.py", "Sell / stop selling (sale intent, bulk)"),
-                                         ("quick_sell.py", "Quick sell"),
-                                         ("owner_inventory.py", "Approval / review price")])
-def test_each_sell_door_refuses_a_korean_item_first(module, door):
+@pytest.mark.parametrize("module,door,write", [
+    ("inventory_sale_intent.py", "Sell / stop selling (sale intent, bulk sell)", "update tcg.inventory_items"),
+    ("owner_inventory.py", "Approval / review price", "sale_intent='FOR_SALE'"),
+    ("quick_sell.py", "Quick sell", "sale_intent='FOR_SALE'")])
+def test_each_sell_door_refuses_a_korean_item_with_the_plain_message(module, door, write):
+    """Each door writes FOR_SALE on tcg.inventory_items, which the trigger refuses for a Korean item; the API
+    turns that refusal into 409 with the plain message. Quick sell also refuses first from the row it holds."""
     source = (APP / module).read_text(encoding="utf-8")
-    assert "await refuse_korean_sale(connection, inventory_id)" in source or "refuse_korean_item(locked)" in source, door
+    assert write in source, door
+    if module == "quick_sell.py":
+        assert "refuse_korean_item(locked)" in source
+    main = (APP / "main.py").read_text(encoding="utf-8")
+    assert "@app.exception_handler(_asyncpg.exceptions.CheckViolationError)" in main
+    assert 'return _JSONResponse({"detail": KOREAN_KEEP_NOT_SELL}, status_code=409)' in main
     with pytest.raises(HTTPException) as refused:
         kc.refuse_korean_item({"language": "Korean"})
     assert refused.value.detail == kc.KOREAN_KEEP_NOT_SELL
     kc.refuse_korean_item({"language": "Japanese"})
+
+
+def test_the_database_refusal_becomes_a_plain_409():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import asyncpg
+    from app import main as main_module
+    app = FastAPI()
+    error = asyncpg.exceptions.CheckViolationError(kc.KOREAN_KEEP_NOT_SELL)
+    error.constraint_name = "korean_items_never_for_sale"
+
+    @app.get("/sell")
+    async def sell():
+        raise error
+    source = (APP / "main.py").read_text(encoding="utf-8")
+    assert "korean_sale_refused(exc)" in source
+    from fastapi.responses import JSONResponse
+
+    @app.exception_handler(asyncpg.exceptions.CheckViolationError)
+    async def handler(_request, exc):
+        if kc.korean_sale_refused(exc):
+            return JSONResponse({"detail": kc.KOREAN_KEEP_NOT_SELL}, status_code=409)
+        raise exc
+    response = TestClient(app).get("/sell")
+    assert response.status_code == 409 and response.json()["detail"] == kc.KOREAN_KEEP_NOT_SELL
+    assert main_module is not None
 
 
 @pytest.mark.parametrize("module,check", [

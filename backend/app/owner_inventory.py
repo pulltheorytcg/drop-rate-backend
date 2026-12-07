@@ -388,10 +388,8 @@ def require_editable(item, version):
 async def save_selling_price(inventory_id, payload, request, user, access, *, approval_request):
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         item = await locked_item(connection, inventory_id, access["owner_id"])
-        if approval_request:
-            # Owner, 7 Dec 2026: Korean cards are kept in a collection, never sold (the database refuses too).
-            from .korean_collection import refuse_korean_sale  # noqa: PLC0415
-            await refuse_korean_sale(connection, inventory_id)
+        # Owner, 7 Dec 2026: a Korean item is never FOR_SALE; the database refuses it (migration
+        # 20261207140000) and the API answers 409 with the plain message (main.py).
         require_editable(item, payload.version)
         if approval_request:
             proposed_condition = getattr(payload, "condition", None)

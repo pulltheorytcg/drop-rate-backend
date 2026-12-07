@@ -129,10 +129,8 @@ async def change_inventory_sale_intent(
                     detail="Reserved inventory must be released before changing sale intent",
                 )
 
-            if payload.sale_intent == "FOR_SALE":
-                # Owner, 7 Dec 2026: Korean cards are kept in a collection, never sold (the database refuses too).
-                from .korean_collection import refuse_korean_sale  # noqa: PLC0415
-                await refuse_korean_sale(connection, inventory_id)
+            # Owner, 7 Dec 2026: a Korean item is never FOR_SALE; the database refuses it (migration
+            # 20261207140000) and the API answers 409 with the plain message (main.py).
             if item["sale_intent"] != payload.sale_intent:
                 if int(item["version"]) != payload.version:
                     raise HTTPException(

@@ -770,6 +770,18 @@ def create_app() -> FastAPI:
     app.include_router(inventory_finish_router)
     app.include_router(picture_feature_build_router)
     app.include_router(korean_scan_rows_router)
+
+    # Owner, 7 Dec 2026: the database refuses a Korean item for sale at every door (migration
+    # 20261207140000); the seller gets the plain reason, never a server error.
+    import asyncpg as _asyncpg  # noqa: PLC0415
+    from fastapi.responses import JSONResponse as _JSONResponse  # noqa: PLC0415
+    from .korean_collection import KOREAN_KEEP_NOT_SELL, korean_sale_refused  # noqa: PLC0415
+
+    @app.exception_handler(_asyncpg.exceptions.CheckViolationError)
+    async def _korean_never_for_sale(_request, exc):
+        if korean_sale_refused(exc):
+            return _JSONResponse({"detail": KOREAN_KEEP_NOT_SELL}, status_code=409)
+        raise exc
     app.include_router(missing_pictures_router)
     app.include_router(printing_pick_router)
     app.include_router(free_reader_speed_check_router)
