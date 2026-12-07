@@ -336,7 +336,7 @@ class Settings:
     # (the reader service's /v1/pick). Off by default; thresholds in basis points, set from the replay.
     ocr_picture_signal_enabled: bool = False
     ocr_picture_margin_bps: int = 800
-    ocr_picture_floor_bps: int = 7000
+    ocr_picture_floor_bps: int = 5000      # replay 7 Dec 2026, rule "distinct + ORB"
     # Plan 25 step (c): live number pre-read in the scanner, founder accounts only. Off by default.
     live_pre_read_enabled: bool = False
     # 6 Dec 2026: owners (besides founders) who get the live pre-read, e.g. the owner's test
@@ -699,7 +699,7 @@ class Settings:
             ocr_reader_secret=_optional("TCG_OCR_READER_SECRET"),
             ocr_picture_signal_enabled=_boolean("TCG_OCR_PICTURE_SIGNAL_ENABLED", False),
             ocr_picture_margin_bps=_bounded_int("TCG_OCR_PICTURE_MARGIN_BPS", 800, minimum=100, maximum=5000),
-            ocr_picture_floor_bps=_bounded_int("TCG_OCR_PICTURE_FLOOR_BPS", 7000, minimum=3000, maximum=9900),
+            ocr_picture_floor_bps=_bounded_int("TCG_OCR_PICTURE_FLOOR_BPS", 5000, minimum=3000, maximum=9900),
             live_pre_read_enabled=_boolean("TCG_LIVE_PRE_READ_ENABLED", False),
             live_pre_read_owner_ids=_lenient_uuid_list("TCG_LIVE_PRE_READ_OWNER_IDS"),
             recognition_auto_accept_enabled=_boolean(
