@@ -30,8 +30,9 @@ from .free_number_reader import bare, enabled as reader_enabled, name_agrees, na
 log = logging.getLogger(__name__)
 
 FREE_FIRST_EXTRA_WAIT_S = 2.0
-BRANCH_SETTING = {"PICTURE": "ocr_free_first_number_picture", "NAME": "ocr_free_first_number_name"}
-BRANCH_NAME = {"PICTURE": "number_picture", "NAME": "number_name"}
+BRANCH_SETTING = {"PICTURE": "ocr_free_first_number_picture", "NAME": "ocr_free_first_number_name",
+                  "VARIANT_PICTURE": "ocr_free_first_variant_picture"}
+BRANCH_NAME = {"PICTURE": "number_picture", "NAME": "number_name", "VARIANT_PICTURE": "variant_picture"}
 
 
 def live_marker(note: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -94,7 +95,7 @@ def choose(record: Mapping[str, Any], candidates: list[Mapping[str, Any]]) -> Ma
         return None
     same_number = sorted((c for c in candidates if not c.get("hard_rejected") and bare(_number(c)) == bare(number)),
                          key=lambda c: float(c.get("rank") or 9999))
-    if record.get("accepted_by") == "PICTURE":
+    if record.get("accepted_by") in ("PICTURE", "VARIANT_PICTURE"):
         pick = record.get("picture_pick") or {}
         exact = [c for c in same_number if pick.get("provider_id") and str(c.get("provider_id")) == str(pick["provider_id"])]
         if exact:
