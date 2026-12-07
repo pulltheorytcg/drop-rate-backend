@@ -153,7 +153,7 @@ def test_the_database_refuses_a_korean_item_for_sale_and_keeps_it_unpriced():
 
 def test_korean_scan_rows_stay_out_of_search_and_founders_can_count_them():
     browser = (APP / "catalogue_browser.py").read_text(encoding="utf-8")
-    assert "and p.identity_key not like 'korean-twin:%'" in browser
+    assert "and coalesce(p.language,'') <> 'Korean'" in browser
     assert kc.FOUNDER_COUNT_SQL.strip().lower().startswith("select")
     assert not any(w in kc.FOUNDER_COUNT_SQL.lower().split() for w in ("insert", "update", "delete"))
     assert any(d.dependency is __import__("app.access_control", fromlist=["x"]).require_platform_admin_request
