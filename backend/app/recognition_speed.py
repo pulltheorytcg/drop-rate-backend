@@ -235,7 +235,22 @@ def client_scan_settings(settings: Any) -> dict[str, Any]:
         # answers founder accounts only, and the scanner stops on any refusal.
         "live_pre_read": bool(getattr(settings, "live_pre_read_enabled", False)
                               and getattr(settings, "ocr_reader_url", None)),
+        # 7 Dec 2026 (Fable step C): the capture gate; the status route tells founder and listed
+        # test accounts only (recognition.recognition_status), everyone else gets None.
+        "capture_gate": capture_gate_settings(settings),
     }
+
+
+def capture_gate_settings(settings: Any) -> dict[str, Any] | None:
+    """The scanner's capture gate thresholds (preview sharpness at 1000 px, card fill), or None when off."""
+    if not getattr(settings, "capture_gate_enabled", False):
+        return None
+    return {"bottom_min": int(getattr(settings, "capture_gate_bottom_min", 110)),
+            "guide_min": int(getattr(settings, "capture_gate_guide_min", 220)),
+            "fill_max": int(getattr(settings, "capture_gate_fill_max_pct", 103)) / 100,
+            "fill_min": int(getattr(settings, "capture_gate_fill_min_pct", 70)) / 100,
+            "ready_ms": int(getattr(settings, "capture_gate_ready_ms", 300)),
+            "auto_anyway_ms": int(getattr(settings, "capture_gate_auto_anyway_ms", 4000))}
 
 
 def capture_settings(settings: Any) -> dict[str, Any]:

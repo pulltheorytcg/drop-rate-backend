@@ -1073,6 +1073,46 @@ window.DropRateScanner = (() => {
   const cardDetail = (score, cardWidth) => score === null || score === undefined ? null
     : score * cardWidth / PHOTO_CHECKS.detailReferenceWidth;
   // The sharpest shot that passed its checks; when none passed, the sharpest.
+  /* 7 Dec 2026 (Fable step C): sharpness as the benchmark measured it (CAPTURE_MEASURES): the variance
+     of the 4-neighbour Laplacian of the grey image, the region drawn at 1000 px on its long edge. */
+  const laplacianVariance = (rgba, width, height) => {
+    if (!rgba || width < 3 || height < 3) return null;
+    const grey = new Float32Array(width * height);
+    for (let index = 0; index < grey.length; index += 1) {
+      const pixel = index * 4;
+      grey[index] = rgba[pixel] * 0.299 + rgba[pixel + 1] * 0.587 + rgba[pixel + 2] * 0.114;
+    }
+    let sum = 0, squared = 0, count = 0;
+    for (let y = 1; y < height - 1; y += 1) {
+      for (let x = 1; x < width - 1; x += 1) {
+        const at = y * width + x;
+        const value = grey[at - 1] + grey[at + 1] + grey[at - width] + grey[at + width] - 4 * grey[at];
+        sum += value; squared += value * value; count += 1;
+      }
+    }
+    return count ? squared / count - (sum / count) ** 2 : null;
+  };
+  const GATE_CUES = {READY: "Ready · hold still", HOLD_STEADY: "Hold steady", MOVE_BACK: "Move back a little",
+    MOVE_CLOSER: "Move closer"};
+  // One cue at a time: too big, too small, then not sharp enough; otherwise ready.
+  const gateCue = (reading, gate) => {
+    if (!reading || !gate) return null;
+    if (typeof reading.fill === "number" && reading.fill > gate.fill_max) return "MOVE_BACK";
+    if (typeof reading.fill === "number" && reading.fill < gate.fill_min) return "MOVE_CLOSER";
+    if (typeof reading.sharp_bottom === "number" && reading.sharp_bottom < gate.bottom_min) return "HOLD_STEADY";
+    if (typeof reading.sharp_guide === "number" && reading.sharp_guide < gate.guide_min) return "HOLD_STEADY";
+    return "READY";
+  };
+  const gateSettings = value => {
+    if (!value || typeof value !== "object") return null;
+    const number = (key, low, high) => Number.isFinite(Number(value[key])) && Number(value[key]) >= low
+      && Number(value[key]) <= high ? Number(value[key]) : null;
+    const gate = {bottom_min: number("bottom_min", 1, 100000), guide_min: number("guide_min", 1, 100000),
+      fill_max: number("fill_max", 0.5, 3), fill_min: number("fill_min", 0.1, 1.5),
+      ready_ms: number("ready_ms", 0, 10000), auto_anyway_ms: number("auto_anyway_ms", 500, 60000)};
+    return Object.values(gate).every(v => v !== null) ? gate : null;
+  };
+
   const pickBestShot = shots => {
     const detail = shot => typeof shot?.quality?.metrics?.number_detail === "number" ? shot.quality.metrics.number_detail : -1;
     let best = null;
@@ -1468,6 +1508,20 @@ window.DropRateScanner = (() => {
     // 7 Dec 2026 (logging only): how long the card had been in the guide when this photo was taken.
     const shownMs = Math.round(shot.cardShownMs || 0);
     if (whole(shownMs, 600000)) record.card_shown_ms = shownMs;
+    // 7 Dec 2026 (Fable step C): the capture gate at this photo (founder and test scans only).
+    if (shot.gate && typeof shot.gate === "object") {
+      const g = shot.gate, gate = {};
+      if (["READY", "HOLD_STEADY", "MOVE_BACK", "MOVE_CLOSER"].includes(g.cue)) gate.cue = g.cue;
+      const sharp = value => (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100000
+        ? Math.round(value * 10) / 10 : undefined);
+      if (sharp(g.sharp_bottom) !== undefined) gate.sharp_bottom = sharp(g.sharp_bottom);
+      if (sharp(g.sharp_guide) !== undefined) gate.sharp_guide = sharp(g.sharp_guide);
+      if (typeof g.fill === "number" && Number.isFinite(g.fill) && g.fill >= 0 && g.fill <= 3) gate.fill = round(g.fill, 3);
+      if (typeof g.ready === "boolean") gate.ready = g.ready;
+      if (["READY", "PRESS", "AUTO_ANYWAY"].includes(g.taken)) gate.taken = g.taken;
+      if (Number.isInteger(g.waited_ms) && g.waited_ms >= 0 && g.waited_ms <= 600000) gate.waited_ms = g.waited_ms;
+      if (Object.keys(gate).length) record.gate = gate;
+    }
     // Plan 25: the crop at the camera's own resolution, how the photo was taken,
     // and how tall the collector number's line measures in the photo sent
     // (pq4; until then an estimate, 1.6% of the photo height).
@@ -1568,6 +1622,8 @@ window.DropRateScanner = (() => {
         this.quickMatch = settings.quick_match === true;
         // Plan 25 step (c): live number pre-read, founder accounts only (the route refuses others).
         this.preReadOn = settings.live_pre_read === true;
+        // 7 Dec 2026 (Fable step C): the capture gate, founder and test accounts only (null for sellers).
+        this.gate = gateSettings(settings.capture_gate);
         applyCaptureSettings(settings.capture);
         if (!this.destroyed) this.drainRecognition();
       }).catch(() => { /* Keep the safe defaults: two at a time, no quick match. */ });
@@ -2481,6 +2537,8 @@ window.DropRateScanner = (() => {
         this.previousBox = null;
         if (this.absenceFrames >= 3) {
           this.cardSeenAt = null;
+          this.gateReadySince = null; this.gateLast = null; this.gateTaken = null;
+          this.find(".dr-scan-guide")?.classList.remove("is-ready");
           this.autoArmed = true;
           this.awaitingRemoval = false; this.repeatHeld = false;
           // The card was taken away: the next one starts with a clean count.
@@ -2545,9 +2603,61 @@ window.DropRateScanner = (() => {
         this.status(REPEAT_TEXT);
         return;
       }
+      if (this.gateHolds(analysis)) return;
       if (this.preReadHolds()) return;
       if (this.mode === "GRADED" && !this.qrBusy) this.captureSlabQr();
       else if (this.mode !== "GRADED") this.capture({auto: true});
+    }
+
+    /* 7 Dec 2026 (Fable step C), founder and test accounts only: the preview's sharpness (bottom band
+       and whole guide) and the card's fill of the guide, one cue, then a ready state. Automatic capture
+       waits until ready has held for gate.ready_ms, or until the card has been shown for
+       gate.auto_anyway_ms (never trapped). The shutter is never held. */
+    gateRead(analysis) {
+      const crop = this.crop(), video = this.video;
+      const reading = {fill: null, sharp_bottom: null, sharp_guide: null};
+      const box = analysis?.box;
+      // The presence check's grid is the guide plus an 11% margin on each side (frame()).
+      if (box && Number.isFinite(box.left) && Number.isFinite(box.right)) reading.fill = (box.right - box.left) / (48 / 1.22);
+      try {
+        const draw = (sx, sy, sw, sh) => {
+          if (!(sw > 0 && sh > 0)) return null;
+          const scale = 1000 / Math.max(sw, sh), canvas = document.createElement("canvas");
+          canvas.width = Math.max(3, Math.round(sw * scale)); canvas.height = Math.max(3, Math.round(sh * scale));
+          const context = canvas.getContext("2d", {willReadFrequently: true});
+          if (!context) return null;
+          context.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+          return laplacianVariance(context.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height);
+        };
+        reading.sharp_guide = draw(crop.sx, crop.sy, crop.sw, crop.sh);
+        // The free reader's own lower cut: the card at 86% of the guide's width, card-shaped, 0.60-1.04.
+        const cardW = crop.sw * 0.86, cardH = Math.min(crop.sh, cardW * 88 / 63);
+        const left = crop.sx + (crop.sw - cardW) / 2, top = crop.sy + (crop.sh - cardH) / 2;
+        const bandTop = top + cardH * 0.60, bandBottom = Math.min(crop.sy + crop.sh, top + cardH * 1.04, video.videoHeight);
+        reading.sharp_bottom = draw(left, bandTop, cardW, bandBottom - bandTop);
+      } catch (_) { /* No reading: the gate never blocks on a failure. */ }
+      return reading;
+    }
+
+    gateHolds(analysis) {
+      if (!this.gate || this.mode !== "RAW") return false;
+      const reading = this.gateRead(analysis), cue = gateCue(reading, this.gate), now = Date.now();
+      this.gateLast = {...reading, cue};
+      if (cue === "READY") this.gateReadySince = this.gateReadySince || now;
+      else this.gateReadySince = null;
+      this.find(".dr-scan-guide")?.classList.toggle("is-ready", cue === "READY");
+      if (cue === "READY" && now - this.gateReadySince >= this.gate.ready_ms) { this.gateTaken = "READY"; return false; }
+      if (this.cardSeenAt && now - this.cardSeenAt >= this.gate.auto_anyway_ms) { this.gateTaken = "AUTO_ANYWAY"; return false; }
+      this.status(GATE_CUES[cue] || GATE_CUES.HOLD_STEADY);
+      return true;
+    }
+
+    gateRecord() {
+      if (!this.gate) return null;
+      const last = this.gateLast || {};
+      return {cue: last.cue || null, sharp_bottom: last.sharp_bottom, sharp_guide: last.sharp_guide, fill: last.fill,
+        ready: last.cue === "READY", taken: this.gateTaken || "PRESS",
+        waited_ms: this.cardSeenAt ? Date.now() - this.cardSeenAt : null};
     }
 
     /* Plan 25 step (g), founder accounts only (the live pre-read flag): automatic capture waits
@@ -2665,6 +2775,8 @@ window.DropRateScanner = (() => {
       if (this.burst) { if (auto) return; this.burst = null; }
       // Live raw cards: the sharpest of a few frames, not the first still one.
       if (auto && this.mode === "RAW") { this.captureBurst(); return; }
+      // 7 Dec 2026 (Fable step C): with the capture gate, a press takes the sharpest of a short burst too.
+      if (!auto && this.gate && this.mode === "RAW") { this.gateTaken = "PRESS"; this.captureBurst({auto: false}); return; }
       try { this.sendShot(this.takeShot({cardSeen: Boolean(this.cardInGuide)}), {auto}); } catch (error) { this.status(error.message); }
     }
 
@@ -2674,6 +2786,7 @@ window.DropRateScanner = (() => {
       const shot = prepareCardShot(this.video, this.crop(), {mode: this.mode, live: true, cardSeen});
       shot.device = this.cameraInfo || null;
       shot.cardShownMs = this.cardSeenAt ? Date.now() - this.cardSeenAt : null;
+      shot.gate = this.gateRecord();
       return shot;
     }
 
@@ -2737,7 +2850,7 @@ window.DropRateScanner = (() => {
     /* The card is still: score a few frames over under a second and send the
        sharpest that passes. If none passes the seller gets the hint of the
        best one and the scanner keeps trying (photoGate counts one refusal). */
-    async captureBurst() {
+    async captureBurst({auto = true} = {}) {
       const C = PHOTO_CHECKS, token = this.burst = {}, revision = this.cameraRevision, epoch = this.epoch;
       let best = null, frames = 0;
       try {
@@ -2751,7 +2864,7 @@ window.DropRateScanner = (() => {
           frames += 1;
         }
         best.burstFrames = frames;
-        this.sendShot(best, {auto: true});
+        this.sendShot(best, {auto});
       } catch (error) { if (this.burst === token) this.status(error.message); }
       finally { if (this.burst === token) this.burst = null; }
     }
@@ -4726,6 +4839,7 @@ window.DropRateScanner = (() => {
   return {Scanner, researchBook, analyzeCardPresence, assessCardPhoto, findCardCorners, cardGeometry, warpCard,
     prepareCardShot, captureQualityRecord, numberTextHeight, videoScaleOf, PHOTO_CHECKS, PHOTO_HINTS, photoHint,
     fineDetailScore, detailRects, cardDetail, pickBestShot, CAPTURE, applyCaptureSettings, sameView, deviceClass, describeCamera,
+    laplacianVariance, gateCue, gateSettings, GATE_CUES,
     isMobile: () => window.matchMedia("(max-width: 900px)").matches};
 })();
 

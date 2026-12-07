@@ -99,6 +99,8 @@
 .dr-scanner .dr-scan-total { text-align: right; padding: 0 18px 9px; font-size: 13px; }
 /* Plan 25 step (c), founder accounts only: the live pre-read agreed on a number. */
 .dr-scanner .dr-scan-guide.is-read { border-color: #2ecc71; box-shadow: 0 0 0 3px #2ecc7166; }
+/* 7 Dec 2026 (capture gate, founder and test accounts): ready to take the photo. */
+.dr-scanner .dr-scan-guide.is-ready { border-color: #2ecc71; }
 .dr-scanner .dr-scan-preread:not([hidden]) { position: absolute; z-index: 2; left: 50%; transform: translateX(-50%);
   top: calc(env(safe-area-inset-top, 0px) + 46px); margin: 0; padding: 4px 10px; border-radius: 12px;
   background: #0f5132e6; color: #fff; font-size: 13px; font-weight: 600; }

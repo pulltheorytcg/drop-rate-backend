@@ -94,6 +94,7 @@ class CaptureQuality(BaseModel):
     photo_width: int | None = Field(default=None, ge=1, le=10000)
     photo_height: int | None = Field(default=None, ge=1, le=10000)
     burst_frames: int | None = Field(default=None, ge=1, le=20)
+    gate: CaptureGateRecord | None = None
     # 7 Dec 2026 (logging only): ms from the card first seen in the guide to this photo.
     card_shown_ms: int | None = Field(default=None, ge=1, le=600000)
     # What the camera said it was giving and could do (pq2): numbers and our
@@ -129,6 +130,23 @@ class CaptureQuality(BaseModel):
         data["refusals"] = {key: value for key, value in data["refusals"].items() if value}
         kept = ("checks_version", "final", "refusals", "straightened", "used_anyway")
         return {key: value for key, value in data.items() if key in kept or value is not None}
+
+
+class CaptureGateRecord(BaseModel):
+    """The capture gate at the photo (7 Dec 2026, Fable step C), founder and test scans only: the
+    preview's sharpness (variance of the Laplacian at 1000 px) of the bottom band and the whole guide,
+    the card's fill of the guide, the cue shown last, whether the gate was ready, and how the photo was
+    taken (ready, a manual press, or automatically after waiting)."""
+
+    model_config = _STRICT
+
+    cue: Literal["READY", "HOLD_STEADY", "MOVE_BACK", "MOVE_CLOSER"] | None = None
+    sharp_bottom: float | None = Field(default=None, ge=0, le=100_000)
+    sharp_guide: float | None = Field(default=None, ge=0, le=100_000)
+    fill: float | None = Field(default=None, ge=0, le=3)
+    ready: bool | None = None
+    taken: Literal["READY", "PRESS", "AUTO_ANYWAY"] | None = None
+    waited_ms: int | None = Field(default=None, ge=0, le=600_000)
 
 
 class PreReadLock(BaseModel):

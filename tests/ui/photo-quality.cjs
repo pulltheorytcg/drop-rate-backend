@@ -725,5 +725,30 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
   const odd = S.captureQualityRecord({...shotOf(0.4), device: {frame_rate: -1, zoom: Infinity, focus_mode: 'auto', device_class: 'Pixel 9', zoom_applied: 'yes', zoom_code: 'NotSupportedError: x'}}, {}, false);
   assert.deepEqual(Object.keys(odd).sort(), ['checks_version', 'final', 'photo_height', 'photo_width', 'refusals', 'straightened', 'used_anyway'], 'odd camera values are left out; no number height unless measured'); checks++;
 
+  // 7 Dec 2026 (Fable step C): the capture gate's sharpness, cue and record.
+  {
+    const flat = new Uint8ClampedArray(20 * 20 * 4).fill(128);
+    assert.equal(S.laplacianVariance(flat, 20, 20), 0); checks++;
+    const stripes = new Uint8ClampedArray(20 * 20 * 4);
+    for (let i = 0; i < 400; i += 1) { const v = (i % 2) ? 255 : 0; stripes.set([v, v, v, 255], i * 4); }
+    const soft = new Uint8ClampedArray(20 * 20 * 4);
+    for (let i = 0; i < 400; i += 1) { const v = (i % 2) ? 140 : 116; soft.set([v, v, v, 255], i * 4); }
+    assert.ok(S.laplacianVariance(stripes, 20, 20) > 50 * S.laplacianVariance(soft, 20, 20), 'sharp edges score far higher'); checks++;
+    assert.equal(S.laplacianVariance(flat, 2, 2), null); checks++;
+    const gate = S.gateSettings({bottom_min: 110, guide_min: 220, fill_max: 1.03, fill_min: 0.7, ready_ms: 300, auto_anyway_ms: 4000});
+    assert.equal(S.gateCue({fill: 1.1, sharp_bottom: 10, sharp_guide: 10}, gate), 'MOVE_BACK'); checks++;
+    assert.equal(S.gateCue({fill: 0.6, sharp_bottom: 500, sharp_guide: 500}, gate), 'MOVE_CLOSER'); checks++;
+    assert.equal(S.gateCue({fill: 0.9, sharp_bottom: 90, sharp_guide: 500}, gate), 'HOLD_STEADY'); checks++;
+    assert.equal(S.gateCue({fill: 0.9, sharp_bottom: 200, sharp_guide: 150}, gate), 'HOLD_STEADY'); checks++;
+    assert.equal(S.gateCue({fill: 0.9, sharp_bottom: 200, sharp_guide: 300}, gate), 'READY'); checks++;
+    assert.equal(S.gateCue({fill: null, sharp_bottom: null, sharp_guide: null}, gate), 'READY', 'no reading never blocks'); checks++;
+    assert.equal(S.gateSettings(null), null); checks++;
+    assert.equal(S.gateSettings({bottom_min: 110}), null, 'a partial setting is ignored'); checks++;
+    const gated = S.captureQualityRecord({...shotOf(0.5), gate: {cue: 'READY', sharp_bottom: 151.27, sharp_guide: 402.31, fill: 0.9345,
+      ready: true, taken: 'READY', waited_ms: 1800, extra: 'x'}}, {}, false);
+    assert.deepEqual(gated.gate, {cue: 'READY', sharp_bottom: 151.3, sharp_guide: 402.3, fill: 0.935, ready: true, taken: 'READY', waited_ms: 1800}); checks++;
+    const odd = S.captureQualityRecord({...shotOf(0.5), gate: {cue: 'Smile', sharp_bottom: -1, fill: 9, taken: 'x'}}, {}, false);
+    assert.equal(odd.gate, undefined, 'nothing out of bounds is sent'); checks++;
+  }
   console.log('photo quality checks passed: ' + checks);
 })().catch(error => { console.error(error); process.exit(1); });
