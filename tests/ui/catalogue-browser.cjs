@@ -4,7 +4,7 @@ const path=require('node:path');
 const assert=require('node:assert/strict');
 const source=fs.readFileSync(path.join(__dirname,'../../backend/app/static/catalogue-browser.js'),'utf8');
 const ownerShell=fs.readFileSync(path.join(__dirname,'../../backend/app/static/owner.html'),'utf8');
-assert.ok(ownerShell.includes('/assets/catalogue-browser.js?v=guide-all-languages-20261204'), 'Seller Hub must load the current asking-first catalogue script');
+assert.ok(ownerShell.includes('/assets/catalogue-browser.js?v=line-picture-label-20261207'), 'Seller Hub must load the current asking-first catalogue script');
 assert.ok(ownerShell.includes('/assets/catalogue-browser.css?v=groups-20261104'), 'Seller Hub must load the current grouped discovery styles');
 assert.ok(ownerShell.includes('/assets/owner-collectibles.js?v=metadata-20261104'), 'Seller Hub must load editable metadata-reference intake');
 const titleArt=fs.readFileSync(path.join(__dirname,'../../backend/app/static/catalogue-title-art.js'),'utf8');
@@ -483,6 +483,12 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   assert.equal(placeholder.textContent,'Loading image…');assert.equal(placeholder.hidden,false);
   img.dispatchEvent(new f.w.Event('load'));assert.equal(placeholder.hidden,true);
   assert.equal(f.browser.productImage(card).textContent,'Artwork unavailable');
+  // 7 Dec 2026: sports cards and figures say why there is no picture; card lines keep "Artwork unavailable".
+  assert.equal(f.browser.productImage({...card,system_code:'SPORTS_CARDS'}).textContent,'No official picture for this line yet');
+  assert.equal(f.browser.productImage({...card,system_code:'FIGURES',product_type:'FIGURE'}).textContent,'No official picture for this line yet');
+  const figure=f.browser.productImage({...card,system_code:'FIGURES',product_type:'FIGURE',image_url:'https://example.test/broken.png'});
+  figure.querySelector('img').dispatchEvent(new f.w.Event('error'));
+  assert.equal(figure.querySelector('.dr-browse-image-placeholder').textContent,'No official picture for this line yet');
   assert.equal(f.browser.productImage({...card,image_url:img.src},'dr-browse-detail-image').querySelector('img').loading,'eager');
   f.finish();checks++;
  }

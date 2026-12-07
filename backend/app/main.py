@@ -189,7 +189,7 @@ def _dashboard_html() -> str:
         '<script src="/assets/founder-workspace.js" defer></script>',
         '<script src="/assets/founder-accounts.js?v=unified-founders-20261104" defer></script>',
         '<script src="/assets/catalogue-title-art.js?v=3" defer></script>',
-        '<script src="/assets/catalogue-browser.js?v=guide-all-languages-20261204" defer></script>',
+        '<script src="/assets/catalogue-browser.js?v=line-picture-label-20261207" defer></script>',
         '<script src="/assets/catalogue-browser-entry.js?v=ux-20261103" defer></script>',
         '<script src="/assets/workspace-shell.js?v=ux-20261103" defer></script>',
         '<script src="/assets/collector-worlds.js?v=premium-navy-20261103" defer></script>',
