@@ -343,6 +343,9 @@ class Settings:
     # Speed check 7 Dec 2026: one card's printings only -> the card on the one-card floor with its version
     # decided as today (art margin + ORB). Off until RECALL_REPLAY's "one_card_version" passes the gate.
     ocr_picture_one_card_versions: bool = False
+    # 7 Dec 2026: the free reader's valid-number snap kept to the game its number text names (set prefix
+    # of one game). Off until RECALL_REPLAY's "game_hint" shows 0 wrong held-out.
+    free_reader_game_hint: bool = False
     # Overnight part 2, section C (7 Dec 2026): a free-reader branch that passed the replay gate may
     # show its card first (founder and listed test accounts; free_first.py). One setting per branch,
     # off by default; off leaves the scanner exactly as on 6 December.
@@ -723,6 +726,7 @@ class Settings:
             ocr_reader_secret=_optional("TCG_OCR_READER_SECRET"),
             ocr_picture_signal_enabled=_boolean("TCG_OCR_PICTURE_SIGNAL_ENABLED", False),
             ocr_picture_one_card_versions=_boolean("TCG_OCR_PICTURE_ONE_CARD_VERSIONS", False),
+            free_reader_game_hint=_boolean("TCG_FREE_READER_GAME_HINT", False),
             ocr_free_first_number_picture=_boolean("TCG_FREE_FIRST_NUMBER_PICTURE", False),
             ocr_free_first_number_name=_boolean("TCG_FREE_FIRST_NUMBER_NAME", False),
             ocr_free_first_variant_picture=_boolean("TCG_FREE_FIRST_VARIANT_PICTURE", False),

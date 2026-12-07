@@ -78,6 +78,23 @@ from (select card_number, name from tcg.reference_cards where card_number = any(
       where product_type = 'CARD' and card_number = any($1::text[])) numbers
 limit 500
 """
+# 7 Dec 2026 (game hint, behind TCG_FREE_READER_GAME_HINT): the games each number shape belongs to, by
+# set prefix ("OP12" -> One Piece; "P" and "ST01" are shared) and "#FRACTION" for N/T numbers (Pokemon).
+GAMES_SQL = """
+select kind, array_agg(distinct system_code) as games
+from (select case when card_number ~ '^[0-9]+/[0-9]+$' then '#FRACTION'
+                  else substring(upper(card_number) from '^([A-Z]{1,5}[0-9]{0,3}[A-Z]?)-[0-9]') end as kind,
+             system_code
+      from tcg.reference_cards where system_code is not null
+      union all
+      select case when cp.card_number ~ '^[0-9]+/[0-9]+$' then '#FRACTION'
+                  else substring(upper(cp.card_number) from '^([A-Z]{1,5}[0-9]{0,3}[A-Z]?)-[0-9]') end,
+             pr.system_code
+      from tcg.catalogue_products cp join tcg.catalogue_product_profiles pr on pr.catalogue_id = cp.id
+      where cp.product_type = 'CARD' and pr.system_code is not null) shapes
+where kind is not null
+group by kind
+"""
 # Recall step 2: the reference pictures of the cards carrying the number read (every stored form).
 REFS_SQL = """
 select distinct on (image_url) card_number, name, language, provider_id, image_url
@@ -305,11 +322,41 @@ def silence_cause(strip_text: str, reads: Sequence[str], snapped: str | None, na
     return "UNREADABLE"
 
 
+def number_kind(read: str) -> str | None:
+    """A read's shape: its set prefix ("OP12" of OP12-118) or "#FRACTION" (058/102)."""
+    text = str(read or "").upper()
+    if re.fullmatch(r"\d+/\d+", text):
+        return "#FRACTION"
+    found = re.match(r"^([A-Z]{1,5}[0-9]{0,3}[A-Z]?)-\d", text)
+    return found.group(1) if found else None
+
+
+def game_hint(reads: Sequence[str], games: Mapping[str, Iterable[str]]) -> str | None:
+    """The scan's game when the reads with a shape of ONE game all name the same game; else None.
+    Only the number text decides (never the paid reader: the free answer stays independent)."""
+    named = {next(iter(set(games[k]))) for k in (number_kind(r) for r in reads)
+             if k and k != "#FRACTION" and len(set(games.get(k) or ())) == 1}
+    return next(iter(named)) if len(named) == 1 else None
+
+
+def same_game(reads: Sequence[str], games: Mapping[str, Iterable[str]]) -> tuple[list[str], str | None]:
+    """The reads that can be the hinted game's numbers (shapes of unknown game are kept)."""
+    hint = game_hint(reads, games)
+    if hint is None:
+        return list(reads), None
+    return [r for r in reads if not games.get(number_kind(r) or "") or hint in set(games[number_kind(r)])], hint
+
+
 def shadow_record(*, strip_text: str, name_text: str, prefixes: Mapping[str, Sequence[int]],
                   candidates: Mapping[str, set[str]], paid_number: str | None, ms_ocr: float | None,
-                  ms_total: float) -> dict[str, Any]:
-    """The stored shadow result, from the reader's text and the valid numbers near the read."""
+                  ms_total: float, games: Mapping[str, Iterable[str]] | None = None) -> dict[str, Any]:
+    """The stored shadow result, from the reader's text and the valid numbers near the read. With
+    ``games`` (the game hint), reads of another game than the one the number text names are dropped."""
     reads = restricted_numbers(strip_text, prefixes)
+    hint, removed = None, 0
+    if games:
+        kept, hint = same_game(reads, games)
+        removed, reads = len(reads) - len(kept), kept
     snapped, distance = snap_number(reads, candidates) if reads else (None, None)
     names_ok = bool(snapped) and name_agrees(name_text + " " + strip_text, candidates.get(snapped, ()))
     agrees = None if not (snapped and paid_number) else bare(snapped) == bare(paid_number)
@@ -324,7 +371,8 @@ def shadow_record(*, strip_text: str, name_text: str, prefixes: Mapping[str, Seq
             # number (Dragon Ball Super Masters BT numbers are never read).
             "strip_text": str(strip_text or "")[:120],
             # 7 Dec 2026: the name band too, so a live "number + name" answer can name its card.
-            "name_text": str(name_text or "")[:120]}
+            "name_text": str(name_text or "")[:120],
+            "game_hint": hint, "game_hint_removed": removed}
 
 
 def number_forms(number: str) -> list[str]:
@@ -395,6 +443,18 @@ async def _prefixes(connection: Any) -> dict[str, list[int]]:
             shapes[row["prefix"]].add(int(row["digits"]))
     _prefix_cache.update(at=now, shapes={k: sorted(v) for k, v in shapes.items()})
     return _prefix_cache["shapes"]
+
+
+_games_cache: dict[str, Any] = {"at": 0.0, "games": None}
+
+
+async def _number_games(connection: Any) -> dict[str, list[str]]:
+    now = time.monotonic()
+    if _games_cache["games"] is not None and now - _games_cache["at"] < PREFIX_CACHE_SECONDS:
+        return _games_cache["games"]
+    games = {row["kind"]: sorted(row["games"] or []) for row in await connection.fetch(GAMES_SQL) if row["kind"]}
+    _games_cache.update(at=now, games=games)
+    return games
 
 
 def fraction_variants(read: str) -> list[str]:
@@ -618,9 +678,10 @@ async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, setti
         texts = texts_from_reply(reply, prefixes)
         strip_text, name_text = texts["strip_text"], texts["name_text"]
         candidates = await _candidates(connection, restricted_numbers(strip_text, prefixes))
+        games = await _number_games(connection) if getattr(settings, "free_reader_game_hint", False) else None
     record = shadow_record(strip_text=strip_text, name_text=name_text, prefixes=prefixes,
                            candidates=candidates, paid_number=None,
-                           ms_ocr=texts["ms_ocr"], ms_total=(time.perf_counter() - began) * 1000)
+                           ms_ocr=texts["ms_ocr"], ms_total=(time.perf_counter() - began) * 1000, games=games)
     record.update(strip_px=texts["strip_px"], number_from=texts["number_from"], ms_cuts=texts.get("ms_cuts"),
                   ms_reader_wait=texts.get("ms_reader_wait"), ms_reader_work=texts.get("ms_reader_work"))
     if record.get("would_accept"):

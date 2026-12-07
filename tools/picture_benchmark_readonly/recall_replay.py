@@ -69,6 +69,35 @@ def number_key(value: object) -> str:
     return re.sub(r"(?<![A-Z0-9])0+(?=\d)|(?<=[/-])0+(?=\d)", "", text)
 
 
+def hint_row(plain: Mapping[str, Any], hinted: Mapping[str, Any], truth: Mapping[str, Any], run_id: str) -> dict[str, Any]:
+    """One scan with and without the game hint: reads dropped, the snapped number and name accept each way."""
+    want = truth.get("truth_number")
+    return {"held_out": held_out(run_id), "removed": int(hinted.get("game_hint_removed") or 0),
+            "hint": hinted.get("game_hint"),
+            "plain_snapped": plain.get("snapped_number"), "hinted_snapped": hinted.get("snapped_number"),
+            "plain_right": same_number(plain.get("snapped_number"), want),
+            "hinted_right": same_number(hinted.get("snapped_number"), want),
+            "plain_accept": bool(plain.get("would_accept")), "hinted_accept": bool(hinted.get("would_accept"))}
+
+
+def hint_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The game hint against today, per split: scans with reads dropped, cross-game snaps removed (a
+    wrong number no longer snapped), right numbers lost, and wrong name-accepts each way."""
+    out: dict[str, Any] = {}
+    for split, chosen in (("held_out", [r for r in rows if r["held_out"]]), ("all", list(rows))):
+        changed = [r for r in chosen if r["plain_snapped"] != r["hinted_snapped"]]
+        out[split] = {
+            "scans": len(chosen), "hinted": sum(1 for r in chosen if r["hint"]),
+            "reads_dropped_scans": sum(1 for r in chosen if r["removed"]),
+            "snap_changed": len(changed),
+            "wrong_snaps_removed": sum(1 for r in changed if r["plain_snapped"] and not r["plain_right"]),
+            "right_numbers_gained": sum(1 for r in changed if r["hinted_right"] and not r["plain_right"]),
+            "right_numbers_lost": sum(1 for r in changed if r["plain_right"] and not r["hinted_right"]),
+            "wrong_accepts_today": sum(1 for r in chosen if r["plain_accept"] and not r["plain_right"]),
+            "wrong_accepts_hinted": sum(1 for r in chosen if r["hinted_accept"] and not r["hinted_right"])}
+    return out
+
+
 def held_out(run_id: object) -> bool:
     return int(hashlib.sha256(str(run_id).encode()).hexdigest(), 16) % HOLD_OUT_SHARE == 0
 
@@ -177,6 +206,8 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
     actor, settings, started = UUID(actor_text), get_settings(), time.perf_counter()
     service = _reader_service()
     failures: Counter = Counter()
+    number_games: dict | None = None
+    hint_rows: list[dict[str, Any]] = []
     answer_counts: dict[str, int] = {}
     rows: list[dict[str, Any]] = []
     misses: list[dict[str, Any]] = []
@@ -222,6 +253,14 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                 record = fr.shadow_record(strip_text=strip_text, name_text=name_text, prefixes=prefixes,
                                           candidates=candidates, paid_number=None, ms_ocr=ms_ocr,
                                           ms_total=(time.perf_counter() - began) * 1000)
+                # 7 Dec 2026: the same text with the game hint (TCG_FREE_READER_GAME_HINT), side by side.
+                if number_games is None:
+                    async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                        number_games = await fr._number_games(connection)
+                hinted = fr.shadow_record(strip_text=strip_text, name_text=name_text, prefixes=prefixes,
+                                          candidates=candidates, paid_number=None, ms_ocr=ms_ocr, ms_total=0.0,
+                                          games=number_games)
+                hint_rows.append(hint_row(record, hinted, truth, run_id))
             except Exception as exc:  # noqa: BLE001 - one bad photo must not stop the run
                 failures[f"ERROR_{type(exc).__name__}"] += 1
                 record = {"would_accept": False, "silence_cause": "READER_ERROR", "reads": []}
@@ -483,7 +522,7 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
     for row in rows:
         for key in ("v_measured", "v_plain_right", "v_any_right", "v_agreed", "v_agreed_right", "v_right_by_way"):
             row.pop(key, None)
-    return {"mode": "RECALL_REPLAY", "strip_reads": strip_reads, "ci_fixture": ci_fixture, "partial_branches": partial_branches, "ceiling_table": ceiling_table, "picture_second_signal": picture, "with_name_route": with_name_route, "ok": True, "seconds": round(time.perf_counter() - started, 1),
+    return {"mode": "RECALL_REPLAY", "game_hint": hint_summary(hint_rows), "strip_reads": strip_reads, "ci_fixture": ci_fixture, "partial_branches": partial_branches, "ceiling_table": ceiling_table, "picture_second_signal": picture, "with_name_route": with_name_route, "ok": True, "seconds": round(time.perf_counter() - started, 1),
             "reader_rules": fr.SHADOW_VERSION, "photos_with_answer": len(rows), "answers": answer_counts, "failures": dict(failures),
             **summarise(rows), "misses": misses[:MAX_MISSES_SHOWN],
             "limits": "Read-only. Kept photos never leave the job. Answers through the label policy only."}
