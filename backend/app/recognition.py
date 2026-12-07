@@ -1708,6 +1708,12 @@ async def recognize_card(
             failed = free_first.failure_record(free_task, SHADOW_VERSION)
             if failed is not None:
                 kept["free_record"] = failed
+    # 7 Dec 2026 (phone test): the paid answer's version or card is checked by the picture before it is
+    # shown first (paid_picture_check.py). Off by default; order only; a failure changes nothing.
+    from . import paid_picture_check  # noqa: PLC0415
+    if paid_picture_check.wanted(settings):
+        result = await paid_picture_check.check(result, free_first.photo_bytes(getattr(payload, "image_data_url", "")),
+                                                settings)
     schedule_scan_photo_keep(background_tasks, request, user, kept, result)
     schedule_capture_quality(background_tasks, request, user, kept, payload.capture_quality)
     # Plan 25 stage 0: the free reader's shadow read, after the answer is sent (off by default).
