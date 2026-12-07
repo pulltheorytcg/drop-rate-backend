@@ -14,7 +14,11 @@ Cardmarket by more than double and more than GBP 3) and bridged quotes left out:
 3. Otherwise no value ("No value yet").
 
 Only through the card's VERIFIED printing link (provider_variant_key ''), never another
-language's or version's price. A card whose finish is "Unknown" is never priced. Raw cards only
+language's or version's price. Older Pokemon cards are held as one catalogue row per finish (a
+Normal row and a Reverse Holofoil row of one printing), each VERIFIED-linked with its finish as the
+key; a printing can hold only one '' link, so such a row is priced through its own finish's link
+(key equal to the row's finish), '' preferred when both exist. A row never takes another
+finish's quote or asking price (7 Dec 2026). A card whose finish is "Unknown" is never priced. Raw cards only
 (Near Mint or unrecorded condition); graded and sealed copies keep their own values.
 
 This decides what is DISPLAYED and SUGGESTED (scan result, collection value, the sell and
@@ -51,11 +55,12 @@ ASKING_FINISHES = {"Normal": "Normal", "Foil": "Foil", "Holofoil": "Holo", "Reve
 RAW_CONDITIONS = {"", "near mint", "nm"}
 
 LINK_SQL = """select m.catalogue_id, m.source_provider as provider, m.system_code, m.provider_language as language,
-       m.provider_id
+       m.provider_id, m.provider_variant_key as link_key
   from tcg.provider_catalogue_mappings m
   join tcg.catalogue_products p on p.id = m.catalogue_id
  where m.catalogue_id = any($1::uuid[]) and m.provider_entity_type = 'CARD_PRINTING'
-   and m.match_status = 'VERIFIED' and m.provider_variant_key = '' and m.provider_language = p.language"""
+   and m.match_status = 'VERIFIED' and m.provider_language = p.language
+   and (m.provider_variant_key = '' or m.provider_variant_key = p.variant)"""
 QUOTES_SQL = """select provider, system_code, language, provider_id, quotes, pricing_updated_at
   from tcg.reference_market_prices
  where (provider, system_code, language, provider_id) in (
@@ -130,6 +135,20 @@ def decide(*, asking: dict | None, cardmarket_minor: int | None) -> dict:
             "checked_at": None}
 
 
+def choose_link(found: list[dict], finish: str) -> dict | None:
+    """The card's one printing link: the '' link, else the link keyed with the card's own finish.
+
+    Exactly one printing or none: two '' links, or two links for the card's finish naming
+    different printings, leave the card unpriced. A link keyed with another finish never counts.
+    """
+    for key in ("", finish):
+        same = [link for link in found if link.get("link_key", "") == key]
+        if same:
+            printings = {(l["provider"], l["system_code"], l["language"], l["provider_id"]) for l in same}
+            return dict(same[0]) if len(printings) == 1 else None
+    return None
+
+
 async def market_prices(connection, cards: list[dict], *, now: datetime | None = None) -> dict[int, dict]:
     """{index: decision} for raw cards with a printing link and a known finish. Read only.
 
@@ -149,8 +168,9 @@ async def market_prices(connection, cards: list[dict], *, now: datetime | None =
     printings = {}
     for i, card in wanted.items():
         found = links.get(str(card["catalogue_id"]), [])
-        if len(found) == 1:  # exactly one printing, or the card is not priced here
-            printings[i] = found[0]
+        chosen = choose_link(found, card["variant"])
+        if chosen:
+            printings[i] = chosen
     if not printings:
         return {}
     keys = {}
