@@ -152,6 +152,7 @@ async def run_funds_release_loop(pool: Any, actor_user_id: str) -> None:
 
     from .auto_payouts import run_auto_payouts
     from .ebay_fees import run_ebay_fee_pass
+    from .sale_alerts import run_sale_alerts
     from .sale_reconciliation import reconcile_sales
     from .whatnot_fees import run_whatnot_fee_pass
 
@@ -162,7 +163,9 @@ async def run_funds_release_loop(pool: Any, actor_user_id: str) -> None:
         # WHATNOT_FEES is a no-op (no query, no call) unless TCG_WHATNOT_FEE_RECORDING_ENABLED is on.
         for stage, job in (("EBAY_FEES", run_ebay_fee_pass), ("WHATNOT_FEES", run_whatnot_fee_pass),
                            ("SALE_RECONCILE", reconcile_sales),
-                           ("FUNDS_RELEASE", release_due_funds), ("AUTO_PAYOUT", run_auto_payouts)):
+                           ("FUNDS_RELEASE", release_due_funds), ("AUTO_PAYOUT", run_auto_payouts),
+                           # Read only: founder alerts about sold cards; never changes money.
+                           ("SALE_ALERTS", run_sale_alerts)):
             try:
                 counts = await job(pool, actor)
                 if any(counts.values()):
