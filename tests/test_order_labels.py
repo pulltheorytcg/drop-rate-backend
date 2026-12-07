@@ -227,13 +227,13 @@ def test_routes_are_wired_founder_only_for_writes_and_no_buyer_fields_are_read()
     assert "app.include_router(order_labels_router)" in main
     assert ("app.include_router(order_labels_admin_router, "
             "dependencies=[Depends(require_platform_admin_request)])") in main
-    assert '<script src="/assets/order-labels.js?v=1" defer></script>' in main
-    assert '<script src="/assets/order-labels.js?v=1" defer></script>' in (APP / "static" / "owner.html").read_text()
+    assert '<script src="/assets/order-labels.js?v=2" defer></script>' in main
+    assert '<script src="/assets/order-labels.js?v=2" defer></script>' in (APP / "static" / "owner.html").read_text()
     source = (APP / "order_labels.py").read_text(encoding="utf-8")
     assert source.count("await require_platform_admin(connection)") >= 5
     assert '@admin_router.put("/{order_item_id}/label")' in source
     assert '@admin_router.delete("/{order_item_id}/label")' in source
-    assert '@router.get("/to-ship/{order_item_id}/label")' in source
+    assert '@router.get("/to-ship/{order_item_id}/uploaded-label")' in source
     for forbidden in ("filename=payload", "signed_media_url", "generate_presigned_url", "buyer_name", "shipping_address"):
         assert forbidden not in source
     # Log lines carry the event and the order item only.
