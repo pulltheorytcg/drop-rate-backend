@@ -147,3 +147,18 @@ def test_read_only_sql_founder_routes_and_the_watch_is_off_by_default():
     source = (ROOT / "backend/app/free_reader_speed_check.py").read_text(encoding="utf-8")
     assert "recognition_runs" not in source.split("ERROR_RATE_SQL")[0]       # no scan rows are made or read for photos
     assert 'storage.put_job_state, STATE_NAME' in source and "QUIET_S" in source
+
+
+def test_the_result_says_where_the_free_read_time_goes():
+    """Fable, 7 Dec 2026: OCR, picture downloads, the picture model and ORB, so the feature cache can be judged."""
+    rows = [{"ms": 4000.0, "ms_ocr": 1000.0, "ms_picture": 2800.0, "ms_pick_fetch": 2000.0, "ms_pick_embed": 600.0,
+             "ms_pick_orb": 150.0, "error": None},
+            {"ms": 9.0, "ms_ocr": None, "ms_picture": None, "error": "ReadTimeout"}]
+    out = sc.breakdown(rows)
+    assert out["ocr"]["p95"] == 1000.0 and out["picture_downloads"]["p95"] == 2000.0 and out["picture_model"]["p95"] == 600.0
+    assert out["orb"]["p95"] == 150.0 and out["rest"]["p95"] == 200.0 and out["ocr"]["scans"] == 1
+    assert out["target_whole_p95_ms"] == 3000.0
+    record_keys = (ROOT / "backend/app/free_number_reader.py").read_text(encoding="utf-8")
+    assert '**{f"ms_pick_{part}": reply.get(f"ms_{part}") for part in ("fetch", "embed", "orb")}' in record_keys
+    pick = (ROOT / "tools/ocr_reader/picture_pick.py").read_text(encoding="utf-8")
+    assert '"ms_embed": round(spent["embed"] * 1000, 1)' in pick and '"ms_orb": round(spent["orb"] * 1000, 1)' in pick

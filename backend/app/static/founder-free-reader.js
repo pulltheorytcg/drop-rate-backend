@@ -53,6 +53,9 @@
       `pre-read frames p95 ${secs(last.frame_p95_ms)} (limit ${secs(limits.frame_p95_ms)}), ` +
       `${n(errors)} reader errors, ${n(busy)} refused as busy, right first ${n(last.right_first_paced)} of ${n(last.scans)}, ` +
       `number lock on ${n(last.locks_formed)} of ${n(last.scans)}.` +
+      (last.breakdown ? ` Where the time goes (p95): reading ${secs(last.breakdown.ocr?.p95)}, picture downloads ` +
+        `${secs(last.breakdown.picture_downloads?.p95)}, picture model ${secs(last.breakdown.picture_model?.p95)}, ` +
+        `ORB ${secs(last.breakdown.orb?.p95)}, the rest ${secs(last.breakdown.rest?.p95)}.` : "") +
       reader + (last.passes ? "" : ` Why: ${(last.why || []).join("; ")}.`) + (data.running ? " Another run is in progress." : "");
   }
   async function loadSpeed() {

@@ -524,7 +524,9 @@ async def add_picture_signal(record: dict[str, Any], data: bytes, connection_fac
                                   floor=settings.ocr_picture_floor_bps / 10000)
     except Exception as exc:  # noqa: BLE001 - shadow only
         return {**record, "picture_error": type(exc).__name__ if not isinstance(exc, RuntimeError) else str(exc)[:40]}
-    out = {**record, **verdict, "ms_picture": round((time.perf_counter() - began) * 1000, 1)}
+    out = {**record, **verdict, "ms_picture": round((time.perf_counter() - began) * 1000, 1),
+           # Where the picture time went (reader's own figures; the live-speed check reports them).
+           **{f"ms_pick_{part}": reply.get(f"ms_{part}") for part in ("fetch", "embed", "orb")}}
     if verdict["picture_accepts"] and not record.get("would_accept"):
         out["would_accept"] = True
         out["accepted_by"] = "PICTURE"

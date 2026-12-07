@@ -61,6 +61,7 @@ SCANS = 30
 PACE_S = 9.0
 FRAMES_PER_SCAN = 8
 FRAME_GAP_S = 0.4                    # the phone sends 2 to 3 strip frames a second while framing
+BREAKDOWN_KEYS = ("ms_picture", "ms_pick_fetch", "ms_pick_embed", "ms_pick_orb")
 FREE_READ_P95_LIMIT_MS = 6000.0
 FRAME_P95_LIMIT_MS = 1000.0
 PRE_READ_WINDOW, PRE_READ_AGREE, PRE_READ_AGREE_EXACT = 5, 3, 2     # scanner-flow.js, same numbers
@@ -164,6 +165,20 @@ def lock_of(frames: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {"locked": False, "number": None, "best_agree": best}
 
 
+def breakdown(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Where the paced free-read time went (Fable, 7 Dec 2026), p50 and p95 of each part in ms: the OCR
+    read, the reference picture downloads, the picture model (DINOv2) and ORB, the whole picture step,
+    and the rest (database look-ups, waits). The target for switching the paid reader off: whole p95 <= 3 s."""
+    def part(values):
+        values = [float(v) for v in values if v is not None]
+        return {"p50": percentile(values, 0.5), "p95": percentile(values, 0.95), "scans": len(values)}
+    ok = [r for r in rows if not r.get("error")]
+    rest = [r["ms"] - (r.get("ms_ocr") or 0) - (r.get("ms_picture") or 0) for r in ok if r.get("ms") is not None]
+    return {"ocr": part(r.get("ms_ocr") for r in ok), "picture_downloads": part(r.get("ms_pick_fetch") for r in ok),
+            "picture_model": part(r.get("ms_pick_embed") for r in ok), "orb": part(r.get("ms_pick_orb") for r in ok),
+            "picture_step": part(r.get("ms_picture") for r in ok), "rest": part(rest), "target_whole_p95_ms": 3000.0}
+
+
 def frame_reasons(frames: Sequence[Mapping[str, Any]]) -> dict[str, int]:
     """Frame-level reasons, for a lock that did not form: answered, numbered, exact, timeouts, causes."""
     out: dict[str, int] = {"frames": len(frames), "answered": 0, "numbered": 0, "exact": 0, "errors": 0, "busy": 0}
@@ -219,7 +234,7 @@ def verdict(calm: Sequence[Mapping[str, Any]], paced: Sequence[Mapping[str, Any]
            "lock_reasons": frame_reasons(frames),
            "right_first_calm": right(calm), "right_first_paced": right(paced),
            "wrong_first_paced": sum(1 for r in paced if r.get("accepted") and not r.get("right")),
-           "answer_mismatches": mismatches[:30],
+           "answer_mismatches": mismatches[:30], "breakdown": breakdown(paced),
            "limits": {"free_read_p95_ms": FREE_READ_P95_LIMIT_MS, "frame_p95_ms": FRAME_P95_LIMIT_MS}}
     out["passes"] = bool(paced and p95 is not None and p95 <= FREE_READ_P95_LIMIT_MS
                          and (not frames or (frame_p95 is not None and frame_p95 <= FRAME_P95_LIMIT_MS))
@@ -331,6 +346,7 @@ def _scan_row(index: int, scan: Mapping[str, Any], record: dict | None, ms: floa
     accepted = bool(record and record.get("would_accept"))
     return {"index": index, "game": scan.get("game"), "ms": round(ms, 1), "error": error, "truth": scan.get("truth"),
             "ms_ocr": (record or {}).get("ms_ocr"), "accepted": accepted,
+            **{key: (record or {}).get(key) for key in BREAKDOWN_KEYS},
             "accepted_by": (record or {}).get("accepted_by"),
             "would_accept": accepted, "snapped_number": (record or {}).get("snapped_number"),
             "right": accepted and same_number((record or {}).get("snapped_number"), scan.get("truth"))}

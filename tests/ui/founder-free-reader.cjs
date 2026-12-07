@@ -23,6 +23,7 @@ const day = (over = {}) => ({scans: 40, shadow_ran: 10, free_answered: 3, free_s
       return {running: false, last: {started_at: '2026-12-07T13:00:00Z', passes: false, free_read_p95_ms: 6450,
         ocr_p95_ms: 1800, paid_read_p50_ms: 17200, frame_p95_ms: 640, locks_formed: 21,
         limits: {free_read_p95_ms: 6000, frame_p95_ms: 1000},
+        breakdown: {ocr: {p95: 1800}, picture_downloads: {p95: 2400}, picture_model: {p95: 900}, orb: {p95: 300}, rest: {p95: 150}},
         scan_errors: 1, frame_errors: 2, scan_busy: 0, frame_busy: 3, right_first_paced: 14, scans: 30,
         reader: {available: true, rss_peak_mb: 1500.5, cpu_avg_vcpu: 2.1}, why: ['free-read p95 6450 ms is over 6000 ms', '<b>x</b>']}};
     }
@@ -41,7 +42,7 @@ const day = (over = {}) => ({scans: 40, shadow_ran: 10, free_answered: 3, free_s
   // 7 Dec 2026: the last live-speed check, as text.
   assert.equal(panel.querySelector('.founder-free-reader-speed').textContent,
     'Live-speed check, 07/12/2026, 13:00:00: FAIL. Free read p95 6.5 s (limit 6.0 s; reading only 1.8 s; paid read median 17.2 s), ' +
-    'pre-read frames p95 0.6 s (limit 1.0 s), 3 reader errors, 3 refused as busy, right first 14 of 30, number lock on 21 of 30. ' +
+    'pre-read frames p95 0.6 s (limit 1.0 s), 3 reader errors, 3 refused as busy, right first 14 of 30, number lock on 21 of 30. Where the time goes (p95): reading 1.8 s, picture downloads 2.4 s, picture model 0.9 s, ORB 0.3 s, the rest 0.1 s. ' +
     'Reader peak 1500.5 MB, 2.1 vCPU average. Why: free-read p95 6450 ms is over 6000 ms; <b>x</b>.');
   assert.equal(panel.querySelector('.founder-free-reader-speed b'), null, 'text, never HTML');
   [...panel.querySelectorAll('button')].find(b => b.textContent === 'Run live-speed check').click(); await tick(); await tick();
