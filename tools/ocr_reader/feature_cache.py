@@ -40,6 +40,17 @@ import numpy as np
 
 log = logging.getLogger("ocr_reader.features")
 
+# 7 Dec 2026: the volume is 5,000 MB (Railway's plan maximum). The store stops writing at FULL_SHARE of
+# it (OCR_FEATURE_MAX_SHARE): a bulk build stops cleanly (DISK_FULL), and a scan-time miss is still
+# downloaded and scored, just not stored (PICK_CACHE_NOT_STORED). Nothing already stored is removed.
+FULL_SHARE = float(os.environ.get("OCR_FEATURE_MAX_SHARE", "") or 0.90)
+DISK_CHECK_S = 30.0
+
+
+class StoreFull(OSError):
+    """The volume is at FULL_SHARE: nothing more is written."""
+
+
 MEMORY_ENTRIES = 4000            # about 220 MB at most in memory; the rest is read from the volume (~1 ms)
 FORMAT = 1
 
@@ -69,7 +80,8 @@ class FeatureStore:
         self.memory: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.memory_entries = memory_entries
         self.lock = threading.Lock()
-        self.counts = {"hits": 0, "misses": 0, "stored": 0, "errors": 0}
+        self.counts = {"hits": 0, "misses": 0, "stored": 0, "errors": 0, "not_stored_full": 0}
+        self._disk: dict[str, Any] = {"at": 0.0, "usage": None}
 
     def path(self, url: str) -> Path:
         name = key(url)
@@ -106,8 +118,36 @@ class FeatureStore:
             self.counts["hits"] += 1
         return entry
 
+    def disk(self, fresh: bool = False) -> dict[str, Any]:
+        """The volume's bytes used / total (checked at most every DISK_CHECK_S seconds)."""
+        import shutil  # noqa: PLC0415
+        import time  # noqa: PLC0415
+        now = time.monotonic()
+        if fresh or self._disk["usage"] is None or now - self._disk["at"] > DISK_CHECK_S:
+            try:
+                usage = shutil.disk_usage(self.root)
+                self._disk = {"at": now, "usage": {"used_bytes": usage.used, "total_bytes": usage.total,
+                                                   "free_bytes": usage.free}}
+            except OSError:
+                self._disk = {"at": now, "usage": {"used_bytes": None, "total_bytes": None, "free_bytes": None}}
+        usage = dict(self._disk["usage"])
+        total = usage.get("total_bytes") or 0
+        usage["used_share"] = round(usage["used_bytes"] / total, 3) if total and usage.get("used_bytes") is not None else None
+        usage["full_at_share"] = FULL_SHARE
+        return usage
+
+    def full(self) -> bool:
+        share = self.disk().get("used_share")
+        return share is not None and share >= FULL_SHARE
+
     def put(self, url: str, whole: np.ndarray, art: np.ndarray, keypoints: Any, descriptors: Any) -> None:
-        """Store one picture's features (atomic: written to a temporary file, then renamed)."""
+        """Store one picture's features (atomic: written to a temporary file in the same directory, then
+        renamed over the final name, so a reader sees the old file, no file, or the whole new one; never a
+        part). Refused with StoreFull at FULL_SHARE of the volume."""
+        if self.full():
+            with self.lock:
+                self.counts["not_stored_full"] += 1
+            raise StoreFull(28, "feature store at its disk limit")
         pts = np.float32([kp.pt for kp in (keypoints or [])]).reshape(-1, 2)
         desc = descriptors if descriptors is not None else np.zeros((0, 32), np.uint8)
         path = self.path(url)
@@ -131,8 +171,10 @@ class FeatureStore:
                 self.memory.popitem(last=False)
 
     def stats(self) -> dict[str, Any]:
+        disk = self.disk(fresh=True)
         with self.lock:
-            return {**self.counts, "in_memory": len(self.memory), "root": str(self.root)}
+            return {**self.counts, "in_memory": len(self.memory), "root": str(self.root), "disk": disk,
+                    "full": disk.get("used_share") is not None and disk["used_share"] >= FULL_SHARE}
 
 
 _store: dict[str, FeatureStore | None] = {}

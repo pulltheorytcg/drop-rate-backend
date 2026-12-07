@@ -102,6 +102,11 @@ async def run_build(pool: Any, actor: UUID, settings: Any = None, *, sleep=async
             if build.get("state") in ("DONE", "FAILED", "IDLE"):
                 state["last_batch"] = build.get("result")
                 break
+        if (state.get("last_batch") or {}).get("stopped") == "DISK_FULL":
+            # 7 Dec 2026: the volume is at its limit (90% by default). Stop cleanly; nothing is removed,
+            # and scans still score every reference (a picture not stored is downloaded, as before).
+            state.update(status="STOPPED", why="the feature volume is at its disk limit")
+            break
         state.update(after=urls[-1], sent=int(state.get("sent") or 0) + len(urls),
                      batches=int(state.get("batches") or 0) + 1)
         batches += 1

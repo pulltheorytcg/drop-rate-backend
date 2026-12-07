@@ -62,7 +62,8 @@ SCANS = 30
 PACE_S = 9.0
 FRAMES_PER_SCAN = 8
 FRAME_GAP_S = 0.4                    # the phone sends 2 to 3 strip frames a second while framing
-BREAKDOWN_KEYS = ("ms_picture", "ms_pick_fetch", "ms_pick_embed", "ms_pick_orb", "ms_reader_wait", "ms_reader_work",
+BREAKDOWN_KEYS = ("ms_picture", "ms_pick_fetch", "ms_pick_embed", "ms_pick_orb", "pick_cache_hits",
+                  "pick_cache_misses", "ms_reader_wait", "ms_reader_work",
                   "ms_cuts")
 FREE_READ_P95_LIMIT_MS = 6000.0
 FRAME_P95_LIMIT_MS = 1000.0
@@ -185,6 +186,15 @@ def breakdown(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "picture_step": part(r.get("ms_picture") for r in ok), "rest": part(rest), "target_whole_p95_ms": 3000.0}
 
 
+def picture_cache(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """References scored from the feature store against those downloaded (PICK_CACHE_MISS), this run."""
+    hits = sum(int(r.get("pick_cache_hits") or 0) for r in rows)
+    misses = sum(int(r.get("pick_cache_misses") or 0) for r in rows)
+    on = any(r.get("pick_cache_hits") is not None for r in rows)
+    return {"on": on, "stored": hits, "downloaded": misses,
+            "hit_rate": round(hits / (hits + misses), 3) if hits + misses else None}
+
+
 def frame_reasons(frames: Sequence[Mapping[str, Any]]) -> dict[str, int]:
     """Frame-level reasons, for a lock that did not form: answered, numbered, exact, timeouts, causes."""
     out: dict[str, int] = {"frames": len(frames), "answered": 0, "numbered": 0, "exact": 0, "errors": 0, "busy": 0}
@@ -241,6 +251,7 @@ def verdict(calm: Sequence[Mapping[str, Any]], paced: Sequence[Mapping[str, Any]
            "right_first_calm": right(calm), "right_first_paced": right(paced),
            "wrong_first_paced": sum(1 for r in paced if r.get("accepted") and not r.get("right")),
            "answer_mismatches": mismatches[:30], "breakdown": breakdown(paced),
+           "picture_cache": picture_cache(paced),
            "error_codes": dict(Counter(str(r["error"]) for r in paced if r.get("error"))),
            "frame_error_codes": dict(Counter(str(f["error"]) for f in frames if f.get("error"))),
            "frame_queue_p95_ms": percentile([f["ms_reader_wait"] for f in frames if f.get("ms_reader_wait") is not None], 0.95),

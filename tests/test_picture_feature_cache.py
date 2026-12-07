@@ -18,6 +18,15 @@ import feature_cache  # noqa: E402
 import picture_pick  # noqa: E402
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _disk_never_full(monkeypatch):
+    """The tests do not depend on the machine's own disk (the disk-limit test sets its own figures)."""
+    monkeypatch.setattr(feature_cache, "FULL_SHARE", 1.01)
+
+
 class KeyPoint:
     def __init__(self, x, y):
         self.pt = (x, y)
@@ -255,3 +264,46 @@ def test_positions_are_stored_as_float16_and_read_back_within_half_a_pixel(tmp_p
     entry = feature_cache.FeatureStore(tmp_path).get("https://x/a")
     assert entry["pts"].dtype == np.float32
     assert np.abs(entry["pts"] - np.float32([p.pt for p in points])).max() <= 0.5
+
+
+
+def test_the_store_reports_its_disk_and_stops_writing_at_ninety_percent(tmp_path, monkeypatch):
+    """7 Dec 2026: the volume is 5,000 MB. At 90% the build stops cleanly and scans keep working."""
+    import shutil
+    from collections import namedtuple
+    Usage = namedtuple("Usage", "total used free")
+    monkeypatch.setattr(feature_cache, "FULL_SHARE", 0.90)
+    used = {"bytes": 4_000_000_000}
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: Usage(5_000_000_000, used["bytes"], 5_000_000_000 - used["bytes"]))
+    store = feature_cache.FeatureStore(tmp_path)
+    stats = store.stats()
+    assert stats["disk"]["used_bytes"] == 4_000_000_000 and stats["disk"]["used_share"] == 0.8 and stats["full"] is False
+    store.put("https://x/a", np.ones(3), np.ones(3), [], None)                   # under the limit: stored
+    used["bytes"] = 4_600_000_000
+    store.disk(fresh=True)
+    assert store.full() and store.stats()["full"] is True
+    try:
+        store.put("https://x/b", np.ones(3), np.ones(3), [], None)
+        raise AssertionError("stored past the limit")
+    except feature_cache.StoreFull:
+        pass
+    assert store.counts["not_stored_full"] == 1 and store.get("https://x/a") is not None      # nothing removed
+    fake_orb(monkeypatch)
+    blobs = {"https://x/red": png((210, 20, 20))}
+    out = picture_pick.pick(Image.new("RGB", (63, 88), (210, 20, 20)), list(blobs), embed_fn=embed,
+                            fetch_fn=blobs.get, cache=store)
+    assert out["scores"][0]["orb"] == 9 and out["cache_misses"] == 1                    # a full store still scores
+    built = picture_pick.build_features(["https://x/new"], embed_fn=embed, fetch_fn=blobs.get, cache=store)
+    assert built["stopped"] == "DISK_FULL" and built["stored"] == 0
+    from app import picture_feature_build as pfb
+    assert '"the feature volume is at its disk limit"' in (ROOT / "backend/app/picture_feature_build.py").read_text(encoding="utf-8")
+    assert pfb.BATCH == 500
+
+
+def test_the_speed_check_reports_the_picture_cache_hit_rate():
+    from app import free_reader_speed_check as sc
+    rows = [{"pick_cache_hits": 5, "pick_cache_misses": 1}, {"pick_cache_hits": 3, "pick_cache_misses": 1}, {}]
+    assert sc.picture_cache(rows) == {"on": True, "stored": 8, "downloaded": 2, "hit_rate": 0.8}
+    assert sc.picture_cache([{}])["on"] is False
+    fr = (ROOT / "backend/app/free_number_reader.py").read_text(encoding="utf-8")
+    assert '"pick_cache_hits": reply.get("cache_hits"), "pick_cache_misses": reply.get("cache_misses")' in fr
