@@ -62,8 +62,23 @@ def test_the_frozen_replay_keeps_every_right_answer_and_no_wrong_one():
 
 
 def test_the_fixture_holds_no_private_fields():
+    """Only the expected fields, and nothing that looks like an id, a hash, a link or an email address.
+    (Card rules text may say "owner's hand": words are not checked, structure is.)"""
     if not FIXTURE.exists():
         pytest.skip("no fixture yet")
+    import re
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    assert set(fixture) == {"version", "reader_rules", "prefixes", "baseline_right", "scans"}
+    for scan in fixture["scans"]:
+        assert set(scan) == {"strip_text", "name_text", "library", "truth_number", "game", "held_out", "expected"}
     text = FIXTURE.read_text(encoding="utf-8").lower()
-    for word in ("owner", "run_id", "object_key", "sha256", "user", "email", "http"):
-        assert word not in text, word
+    assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", text)   # uuids
+    assert not re.search(r"[0-9a-f]{32,}", text)                                          # hashes
+    assert "http" not in text and "object_key" not in text
+    assert not re.search(r"[\w.+-]+@[\w-]+\.[a-z]{2,}", text)                                   # email addresses
+
+
+def test_the_fixture_keeps_all_of_the_reader_text():
+    """7 Dec 2026: cut at 300 characters, the fixture lost the lower-part lines (they come last), and with
+    them two right answers (FB07-010, 58/102) that the replay had made. The text is kept whole."""
+    assert replay.FIXTURE_TEXT >= 4000
