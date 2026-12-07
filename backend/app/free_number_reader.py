@@ -577,12 +577,16 @@ async def add_variant_picture(record: dict[str, Any], reply: Mapping[str, Any], 
     return out
 
 
-async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, settings: Any = None) -> dict[str, Any]:
+async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, settings: Any = None,
+                    progress: dict[str, Any] | None = None) -> dict[str, Any]:
     """The free reader's whole answer for one photo: read, valid number, name, picture. Raises on a
-    reader or database failure (callers decide: the shadow records it, the live path ignores it)."""
+    reader or database failure (callers decide: the shadow records it, the live path ignores it).
+    ``progress["reader_replied"]`` is set once the reader has answered (free_first.wait uses it)."""
     began = time.perf_counter()
     settings = settings or get_settings()
     reply = await _read(data, settings, variants=bool(getattr(settings, "ocr_free_first_variant_picture", False)))
+    if progress is not None:
+        progress["reader_replied"] = True
     async with user_connection(pool, user_id, request_id) as connection:
         prefixes = await _prefixes(connection)
         texts = texts_from_reply(reply, prefixes)
@@ -599,12 +603,21 @@ async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, setti
     return await add_variant_picture(record, reply, data, connect, settings, prefixes)
 
 
+class _RecordedFailure(Exception):
+    """The live read already failed: record that, do not read again."""
+
+
 async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run_id: Any,
                      data: bytes, record: dict[str, Any] | None = None) -> None:
-    """Read (or take the live path's read), judge and record. Never raises; never touches the answer."""
+    """Read (or take the live path's read), judge and record. Never raises; never touches the answer.
+    Phone test 7 Dec 2026: a live read that failed or was late is recorded as it was, never read again
+    (the second read doubled the load on an overloaded reader)."""
     began = time.perf_counter()
     settings = get_settings()
     try:
+        if record is not None and record.get("from_live_failure"):
+            record = {k: v for k, v in record.items() if k != "from_live_failure"}
+            raise _RecordedFailure()
         record = dict(record) if record is not None else await free_read(pool, user_id, request_id, data, settings)
         async with user_connection(pool, user_id, request_id) as connection:
             observation = await connection.fetchval(RUN_SQL, run_id, owner_id)
@@ -612,6 +625,8 @@ async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any,
         paid = (observation or {}).get("card_number")
         record.update(paid_number=paid, agrees_with_paid=None if not (record.get("snapped_number") and paid)
                       else bare(record["snapped_number"]) == bare(paid))
+    except _RecordedFailure:
+        pass
     except Exception as exc:  # noqa: BLE001 - shadow only
         record = {"version": SHADOW_VERSION, "would_accept": False, "silence_cause": "READER_ERROR",
                   "error": type(exc).__name__ if not isinstance(exc, RuntimeError)

@@ -12,8 +12,14 @@ runs on every scan, the scan row keeps the paid reader's top card (so a Right ta
 option 1", never a confirmation of the paid answer), nothing is added, priced or listed, and the
 auto-accept never fires on a reordered answer (it needs the paid top card shown first).
 
-The free read runs beside the paid read. If it has not finished FREE_FIRST_EXTRA_WAIT_S after the
-paid answer is ready, or fails in any way, the answer is sent exactly as before (section E3).
+What the seller sees (phone test 7 Dec 2026; Fable's rule, checked by tests/test_free_first.py):
+  1. the paid read starts at once, in parallel with the free read (the account check runs inside the
+     free task, never in front of the paid read);
+  2. the free answer is shown first only if a live branch accepted it AND it was ready before the paid
+     answer arrived;
+  3. otherwise the paid answer is shown as soon as it arrives: there is no extra wait
+     (FREE_FIRST_EXTRA_WAIT_S is 0), and a free read still running is cancelled;
+  4. so a slow, hung or down reader adds 0 s to any scan.
 Turning both settings off leaves the scanner exactly as it was on 6 December.
 """
 from __future__ import annotations
@@ -23,13 +29,15 @@ import base64
 import binascii
 import json
 import logging
+import time
+import weakref
 from typing import Any, Mapping
 
 from .free_number_reader import bare, enabled as reader_enabled, name_agrees, name_key
 
 log = logging.getLogger(__name__)
 
-FREE_FIRST_EXTRA_WAIT_S = 2.0
+FREE_FIRST_EXTRA_WAIT_S = 0.0     # 7 Dec 2026: was 2 s; the free reader may only make a scan faster
 BRANCH_SETTING = {"PICTURE": "ocr_free_first_number_picture", "NAME": "ocr_free_first_number_name",
                   "VARIANT_PICTURE": "ocr_free_first_variant_picture"}
 BRANCH_NAME = {"PICTURE": "number_picture", "NAME": "number_name", "VARIANT_PICTURE": "variant_picture"}
@@ -60,16 +68,59 @@ def photo_bytes(image_data_url: str) -> bytes | None:
     return data or None
 
 
+_progress: "weakref.WeakKeyDictionary[asyncio.Task, dict[str, Any]]" = weakref.WeakKeyDictionary()
+
+
+def track(task: "asyncio.Task", progress: dict[str, Any]) -> "asyncio.Task":
+    """Remember how far this free read got (``reader_replied``, ``allowed``, ``outcome``)."""
+    _progress[task] = progress
+    return task
+
+
+def progress_of(task: "asyncio.Task | None") -> dict[str, Any]:
+    return _progress.get(task, {}) if task is not None else {}
+
+
 async def wait(task: "asyncio.Task", seconds: float = FREE_FIRST_EXTRA_WAIT_S) -> dict[str, Any] | None:
-    """The free reader's record, or None when it is late or failed (then it is cancelled)."""
+    """The free reader's record if it is ready when the paid answer is, else None (then it is cancelled).
+
+    With the default (0 s) nothing waits. A tracked task whose reader has not replied is never waited
+    for, whatever ``seconds`` says."""
+    progress = _progress.get(task)
+    if not task.done() and (seconds <= 0 or (progress is not None and not progress.get("reader_replied"))):
+        task.cancel()
+        if progress is not None:
+            progress["outcome"] = "LATE" if progress.get("reader_replied") else "NOT_READY"
+        log.warning("FREE_FIRST_NOT_READY replied=%s", bool(progress and progress.get("reader_replied")))
+        return None
     try:
         return await asyncio.wait_for(asyncio.shield(task), timeout=seconds)
     except asyncio.TimeoutError:
         task.cancel()
+        if progress is not None:
+            progress["outcome"] = "LATE"
         log.warning("FREE_FIRST_LATE extra_wait_s=%s", seconds)
+    except asyncio.CancelledError:
+        if progress is not None:
+            progress["outcome"] = "CANCELLED"
     except Exception as exc:  # noqa: BLE001 - the paid answer goes out unchanged
+        if progress is not None:
+            progress["outcome"] = type(exc).__name__ if not isinstance(exc, RuntimeError) else str(exc)[:40]
         log.warning("FREE_FIRST_FAILED code=%s", type(exc).__name__)
     return None
+
+
+def failure_record(task: "asyncio.Task | None", version: str) -> dict[str, Any] | None:
+    """For the shadow: what the live read's failure was, so it records that instead of reading again.
+    None when no live read ran for this account (the shadow then reads as before)."""
+    progress = progress_of(task)
+    if not progress.get("allowed") or not progress.get("outcome"):
+        return None
+    outcome = str(progress["outcome"])
+    late = outcome in ("NOT_READY", "LATE", "CANCELLED")
+    return {"version": version, "would_accept": False, "from_live_failure": True,
+            "silence_cause": "READER_LATE" if late else "READER_ERROR", "error": outcome,
+            "ms_total": round((time.perf_counter() - float(progress.get("began", time.perf_counter()))) * 1000, 1)}
 
 
 def _snapshot(candidate: Mapping[str, Any]) -> dict[str, Any]:
