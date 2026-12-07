@@ -537,7 +537,7 @@ window.DropRateScanner = (() => {
   const tileLabels = (candidates, base, title = () => "") => {
     const labels = new Map(), groups = new Map(), hidden = new Set();
     candidates.forEach(candidate => {
-      const text = base(candidate), key = title(candidate) + " " + text;   // only same name and line
+      const text = base(candidate), key = title(candidate) + "\u0000" + text;   // only same name and line
       labels.set(candidate, text);
       groups.set(key, [...(groups.get(key) || []), candidate]);
     });
