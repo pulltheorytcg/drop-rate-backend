@@ -143,6 +143,26 @@ async function run(s, ticks, present = () => true) {
     checks += 1;
   }
 
+  // Overnight 6-7 Dec, step 4: the counts say why no lock formed (22:06: frames answered, 1 lock in 37).
+  {
+    const replies = [{number: null, cause: 'NOT_VALID_NUMBER'}, {number: 'OP08-118', snap_distance: 0, confidence: 0.7},
+      {number: 'OP08-183', snap_distance: 1, confidence: 0.95}, {number: null, cause: 'NO_STRIP_TEXT'},
+      {number: 'OP08-118', snap_distance: 0, confidence: 0.95}, {number: null, cause: 'NOT_VALID_NUMBER'}];
+    let k = 0;
+    const {s} = scanner(call => { const answer = replies[k++ % replies.length]; clock += 300; setImmediate(() => call.resolve(answer)); });
+    await run(s, 6);
+    const item = {timing: {}};
+    s.preReadAfterCapture(item); s.preReadFinish();
+    const stats = item.timing.preReadStats;
+    assert.equal(stats.numbered, 3, "answers with a valid number");
+    assert.equal(stats.exact, 1, 'only one was exact and confident');
+    assert.equal(stats.best_agree, 2, 'OP08-118 was read twice');
+    assert.deepEqual(stats.causes, {NOT_VALID_NUMBER: 2, NO_STRIP_TEXT: 1});
+    assert.deepEqual(stats.numbers, ['OP08-118', 'OP08-183']);
+    assert.ok(stats.reply_ms_p50 >= 300 && stats.first_number_ms >= 0 && !('reply_ms' in stats), JSON.stringify(stats));
+    assert.equal(item.timing.preRead, undefined, 'no lock: 2 reads agreed but one was not exact');
+    checks += 1;
+  }
   Date.now = realNow;
-  console.log(`pre-read loop: ${checks} multi-scan, flicker, timeout, 422, refusal and late-reply checks passed`);
+  console.log(`pre-read loop: ${checks} multi-scan, flicker, timeout, 422, refusal, late-reply and why-no-lock checks passed`);
 })().catch(error => { Date.now = realNow; console.error(error); process.exit(1); });

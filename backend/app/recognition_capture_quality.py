@@ -155,6 +155,14 @@ class PreReadStats(BaseModel):
     no_strip: int = Field(ge=0, le=10_000)
     timeouts: int = Field(ge=0, le=10_000)
     refused: int = Field(ge=0, le=10_000)
+    # Overnight 6-7 Dec, step 4: why a lock did (not) form. Optional, so older phones still send.
+    numbered: int | None = Field(default=None, ge=0, le=10_000)       # answers carrying a valid number
+    exact: int | None = Field(default=None, ge=0, le=10_000)          # of those, exact and confident
+    best_agree: int | None = Field(default=None, ge=0, le=10_000)     # most matching reads in the window
+    causes: dict[str, int] | None = Field(default=None, max_length=8)  # silence causes of the other answers
+    reply_ms_p50: int | None = Field(default=None, ge=0, le=600_000)
+    first_number_ms: int | None = Field(default=None, ge=0, le=600_000)
+    numbers: list[str] | None = Field(default=None, max_length=5)      # distinct numbers read (card numbers)
 
 
 class ClientTiming(BaseModel):

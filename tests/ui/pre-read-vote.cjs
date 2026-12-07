@@ -15,7 +15,7 @@ const start = source.indexOf('    preReadTick(present) {');
 const method = source.slice(start, source.indexOf('\n    preReadStrip() {', start));
 const make = new Function(`${constants}\nreturn new (class {${method}})();`);
 assert.match(constants, /PRE_READ_AGREE_EXACT = 2/); checks += 1;
-assert.match(constants, /PRE_READ_COACH_MS = 5000, PRE_READ_HOLD_MS = 6000/); checks += 1;
+assert.match(constants, /PRE_READ_COACH_MS = 3000, PRE_READ_HOLD_MS = 6000/); checks += 1;
 
 function scanner(answers) {
   const shown = [];
