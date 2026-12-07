@@ -23,6 +23,11 @@
   let epoch = 0, busy = false, allowed = false;
   function line(item) {
     const options = (item.printings || []).map(p => `${p.printing} (${p.set_name})`).join(", ");
+    if (item.reason === "LISTED_KEEPS_PRINTING_CODE") {
+      const listed = (item.listed_on || []).join(", ") || "a channel";
+      return node("li", "", `${item.name} ${item.card_number} · ${item.set_name} · ${item.language}: listed on ${listed}; ` +
+        `still shows the printing code ${item.linked_printing}. ${item.held} held. Pick its finish once the listing allows it.`);
+    }
     return node("li", "", `${item.name} ${item.card_number} · ${item.set_name} · ${item.language}: linked to ${item.linked_printing}; ` +
       `${item.held} held. Choose from: ${options || "no other printings listed"}.`);
   }

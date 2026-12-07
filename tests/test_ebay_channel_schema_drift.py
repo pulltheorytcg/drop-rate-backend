@@ -146,6 +146,8 @@ def test_helper_migrations_exist_and_run_in_date_order():
 READ_ONLY_READERS = {
     # tcg.set_inventory_finish refuses to move a copy that has any channel link (7 Dec 2026).
     "20261207080000_library_variant_finish.sql",
+    # The library variant backfill leaves out cards with any channel link (7 Dec 2026).
+    "20261207090000_library_variant_backfill.sql",
 }
 
 
