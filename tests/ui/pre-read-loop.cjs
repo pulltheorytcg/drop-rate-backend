@@ -163,6 +163,22 @@ async function run(s, ticks, present = () => true) {
     assert.equal(item.timing.preRead, undefined, 'no lock: 2 reads agreed but one was not exact');
     checks += 1;
   }
+  // Overnight 7 Dec (section D): captured before a lock, the photo's own number band joins the vote.
+  {
+    const answer = {number: 'OP08-118', snap_distance: 0, confidence: 0.97};
+    const {s} = scanner(call => setImmediate(() => call.resolve(answer)));
+    s.preReadPhotoStrip = async photo => (photo === 'photo-1' ? 'data:image/jpeg;base64,band' : null);
+    await run(s, 1);                                            // one live frame read the number
+    assert.equal(s.preReadNumber ?? null, null, 'one read is not a lock');
+    const item = {timing: {}};
+    s.preReadAfterCapture(item, 'photo-1'); await flush(); await flush();
+    assert.equal(item.timing.preRead?.number, 'OP08-118', 'the photo read made the lock, and it goes with that photo');
+    assert.equal(item.timing.preReadStats.from_capture, 1);
+    const other = {timing: {}};
+    s.preReadAfterCapture(other); await flush();                 // no photo given: as before
+    assert.equal(other.timing.preReadStats?.from_capture, undefined);
+    checks += 1;
+  }
   Date.now = realNow;
   console.log(`pre-read loop: ${checks} multi-scan, flicker, timeout, 422, refusal, late-reply and why-no-lock checks passed`);
 })().catch(error => { Date.now = realNow; console.error(error); process.exit(1); });

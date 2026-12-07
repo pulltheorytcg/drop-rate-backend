@@ -74,7 +74,7 @@ async function run(answers) {
 
   // The lock goes with the photo's client timing, and only when the guide is green for that number.
   const recognise = source.slice(source.indexOf('    async recognise(photo'), source.indexOf('return new Promise', source.indexOf('    async recognise(photo')));
-  assert.match(recognise, /this\.preReadAfterCapture\(item\);/); checks += 1;
+  assert.match(recognise, /this\.preReadAfterCapture\(item, photo\);/); checks += 1;
   assert.match(source, /if \(lock && !timing\.sent\) timing\.preRead = \{\.\.\.lock\};/);   // only the photo's own lock
   assert.match(source, /if \(t\.preRead\) body\.pre_read = t\.preRead;/); checks += 1;
   console.log(`pre-read vote: ${checks} checks passed`);

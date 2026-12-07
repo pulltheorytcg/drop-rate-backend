@@ -163,6 +163,7 @@ class PreReadStats(BaseModel):
     reply_ms_p50: int | None = Field(default=None, ge=0, le=600_000)
     first_number_ms: int | None = Field(default=None, ge=0, le=600_000)
     numbers: list[str] | None = Field(default=None, max_length=5)      # distinct numbers read (card numbers)
+    from_capture: int | None = Field(default=None, ge=0, le=10)        # the taken photo's band read in the vote
 
 
 class ClientTiming(BaseModel):

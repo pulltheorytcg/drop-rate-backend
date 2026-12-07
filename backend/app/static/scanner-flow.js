@@ -19,6 +19,7 @@ window.DropRateScanner = (() => {
   // number can still be the wrong card: 50/102 was read for a 5/12). No confidence: not exact.
   const PRE_READ_EXACT_MIN_CONFIDENCE = 0.90;
   const PRE_READ_BAND = [0.80, 1.03];   // the number band, as shares of the guide's height
+  const PRE_READ_PHOTO_FILL = 0.86;     // the card's share of a taken photo's width (the free reader's cut)
   // Plan 25 step (g): wait for the number, then coach, then capture anyway (never trap the seller).
   // 6 Dec 2026: coach after 5 s (a read takes about 1.2 s at min/480), still capture at 6 s.
   // Overnight 6-7 Dec, step 4: coaching shows after about 3 s without a lock (never blocks capture).
@@ -2269,6 +2270,13 @@ window.DropRateScanner = (() => {
       if (inFlight.length >= PRE_READ_MAX_IN_FLIGHT || now - (this.preReadAt || 0) < PRE_READ_GAP_MS) return;
       const strip = this.preReadStrip();
       if (!strip) { stats.no_strip += 1; return; }
+      this.preReadSend(strip, now, stats);
+    }
+
+    /* One strip read and counted in this card's vote: a live frame, or (overnight 7 Dec, section D)
+       the number band of a photo taken before the number locked. */
+    preReadSend(strip, now, stats) {
+      const inFlight = this.preReadInFlight ||= [];
       this.preReadAt = now; stats.sent += 1;
       const epoch = this.epoch, round = this.preReadRound || 0;
       const controller = typeof AbortController === "function" ? new AbortController() : null;
@@ -2325,12 +2333,22 @@ window.DropRateScanner = (() => {
        the counts go with it and the next card starts clean. Without one, the same card keeps being
        read for PRE_READ_GRACE_MS: a lock reached then still goes with that photo (the shutter is
        never held). The counts always go with the photo. */
-    preReadAfterCapture(item) {
+    preReadAfterCapture(item, photo = null) {
       if (this.preReadPending) this.preReadFinish();
       if (!item?.timing) return;
       const locked = this.preReadNumber && this.preReadLock?.number === this.preReadNumber;
       if (!this.preReadOn || locked) { this.preReadPending = {item, until: 0}; this.preReadFinish(); return; }
       this.preReadPending = {item, until: Date.now() + PRE_READ_GRACE_MS};
+      // Overnight 7 Dec (section D): captured before a lock, the photo's own number band joins the
+      // vote with the frames already read (it is sharper than a video frame). Never holds the shutter.
+      if (photo && typeof this.preReadPhotoStrip === "function") {
+        this.preReadPhotoStrip(photo).then(strip => {
+          if (!strip || this.preReadPending?.item !== item || !this.preReadOn) return;
+          const stats = this.preReadStats ||= {sent: 0, answered: 0, no_strip: 0, timeouts: 0, refused: 0};
+          stats.from_capture = (stats.from_capture || 0) + 1;
+          this.preReadSend(strip, Date.now(), stats);
+        }).catch(() => { /* the photo is read by the scan as always */ });
+      }
     }
 
     preReadFinish() {
@@ -2350,6 +2368,26 @@ window.DropRateScanner = (() => {
       }
       this.preReadStats = null;
       if (this.preReadVotes?.length || this.preReadNumber || this.preReadSince) this.preReadReset();
+    }
+
+    /* The number band of a taken photo, cut the way the free reader cuts it (the card fills
+       PRE_READ_PHOTO_FILL of the photo's width, card-shaped and centred; the band is PRE_READ_BAND). */
+    async preReadPhotoStrip(photo) {
+      const image = new Image();
+      await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; image.src = photo; });
+      const width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
+      if (!width || !height) return null;
+      const cardW = width * PRE_READ_PHOTO_FILL, cardH = Math.min(height, cardW * 88 / 63);
+      const left = (width - cardW) / 2, top = (height - cardH) / 2;
+      const bandTop = top + cardH * PRE_READ_BAND[0], bandBottom = Math.min(height, top + cardH * PRE_READ_BAND[1]);
+      if (!(bandBottom > bandTop)) return null;
+      const scale = Math.min(1, (this.preReadSmall ? PRE_READ_SMALL_WIDTH : PRE_READ_MAX_WIDTH) / cardW);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(cardW * scale); canvas.height = Math.round((bandBottom - bandTop) * scale);
+      const context = canvas.getContext("2d");
+      if (!context) return null;
+      context.drawImage(image, left, bandTop, cardW, bandBottom - bandTop, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/jpeg", 0.85);
     }
 
     preReadStrip() {
@@ -2699,7 +2737,7 @@ window.DropRateScanner = (() => {
       if (photo !== item.photo || !item.timing) {
         item.timing = {captured: Date.now()};
         // The live pre-read's lock for this photo, if the guide was green (founder scans only).
-        this.preReadAfterCapture(item);
+        this.preReadAfterCapture(item, photo);
       }
       item.photo = photo; item.status = "queued"; item.error = null; item.guess = "Queued · waiting to read";
       item.researchController?.abort();
