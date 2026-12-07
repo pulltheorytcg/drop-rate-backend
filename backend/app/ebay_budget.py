@@ -75,14 +75,18 @@ def runs_until_release(now):
     return max(0, HOLD_BACK_UNTIL_HOUR * 60 // RUN_EVERY_MINUTES - run_index(now))
 
 
-def held_back(remaining, now, asked_used_today=0):
-    """Calls only the asked-for claim may spend right now."""
+def held_back(remaining, now, asked_used_today=0, *, reserve=ASKED_FOR_HOLD_BACK):
+    """Calls only the asked-for claim may spend right now.
+
+    ``reserve`` is the day's hold-back; a smaller day (the wide asking cap) holds back
+    proportionally less, so the hold-back never takes the whole of what is left.
+    """
     if runs_until_release(now) == 0:
         return 0
-    return max(0, min(remaining, ASKED_FOR_HOLD_BACK - max(0, asked_used_today)))
+    return max(0, min(remaining, reserve - max(0, asked_used_today)))
 
 
-def paced_calls(used_today, now, max_daily, *, asked_used_today=0):
+def paced_calls(used_today, now, max_daily, *, asked_used_today=0, reserve=ASKED_FOR_HOLD_BACK):
     """Calls the stock and rotation claims may plan to spend in this run.
 
     ``remaining calls / remaining runs`` is kept level across the day, so the
@@ -91,7 +95,7 @@ def paced_calls(used_today, now, max_daily, *, asked_used_today=0):
     not run out early either.
     """
     remaining = max(0, max_daily - used_today)
-    general = remaining - held_back(remaining, now, asked_used_today)
+    general = remaining - held_back(remaining, now, asked_used_today, reserve=reserve)
     rate = -(-remaining // runs_left_today(now))
     until_release = runs_until_release(now)
     if until_release:
@@ -113,7 +117,7 @@ def _slots_for(calls, per_slot, *, at_least_one=True):
 
 
 def slots_for_run(due_counts, used_today, now, max_daily, *, asked_used_today=0,
-                  calls_per_slot=DEFAULT_CALLS_PER_SLOT):
+                  calls_per_slot=DEFAULT_CALLS_PER_SLOT, reserve=ASKED_FOR_HOLD_BACK):
     """How many of the run's slots each claim gets: ``{claim name: slots}``.
 
     ``due_counts`` maps claim names to how many cards each has waiting.
@@ -127,7 +131,7 @@ def slots_for_run(due_counts, used_today, now, max_daily, *, asked_used_today=0,
     slots = dict.fromkeys(due, 0)
     per_slot = _calls_per_slot(calls_per_slot)
     remaining = max(0, max_daily - used_today)
-    held = held_back(remaining, now, asked_used_today)
+    held = held_back(remaining, now, asked_used_today, reserve=reserve)
     general = remaining - held
 
     slots[STOCK] = min(due[STOCK], _slots_for(general, per_slot))
@@ -136,7 +140,8 @@ def slots_for_run(due_counts, used_today, now, max_daily, *, asked_used_today=0,
     # Asked-for cards use the held-back calls first; the rest count as general.
     asked_general = max(0, slots[ASKED_FOR] - int(held // per_slot))
     committed = slots[STOCK] + asked_general
-    paced = _slots_for(paced_calls(used_today, now, max_daily, asked_used_today=asked_used_today), per_slot)
+    paced = _slots_for(paced_calls(used_today, now, max_daily, asked_used_today=asked_used_today,
+                                   reserve=reserve), per_slot)
     room = max(0, min(SLOTS_PER_RUN - slots[STOCK] - slots[ASKED_FOR],
                       paced - committed, _slots_for(general, per_slot) - committed))
     if not room:

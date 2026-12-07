@@ -37,7 +37,8 @@ from uuid import uuid4
 from .access_control import require_platform_admin
 from .db import user_connection
 from .ebay_budget import (
-    ASKED_FOR, CLAIMS, DEFAULT_CALLS_PER_SLOT, SLOTS_PER_RUN, STOCK, claim_of, held_back, slots_for_run,
+    ASKED_FOR, ASKED_FOR_HOLD_BACK, CLAIMS, DEFAULT_CALLS_PER_SLOT, SLOTS_PER_RUN, STOCK, claim_of, held_back,
+    slots_for_run,
 )
 from .ebay_official_client import EbayOfficialClient
 from .reference_applicability import DIGITAL_REFERENCE_SQL
@@ -184,11 +185,39 @@ select r.provider,r.system_code,r.language,r.provider_id,
 # WIDE_DAILY_CAP. Order is unchanged: stock by guide value, highest first, so the cheapest come last,
 # and a card asked about in the last three days is left out (BUSY_SQL).
 WIDE_DAILY_CAP = 2500
-WIDE_STOCK_SQL = STOCK_SQL.replace(
-    " where i.status='APPROVED'", " where i.status in ('APPROVED','DRAFT')").replace(
-    "   when 'Dragon Ball Super' then 'DRAGON_BALL_SUPER_MASTERS'\n",
-    "   when 'Dragon Ball Super' then 'DRAGON_BALL_SUPER_MASTERS'\n"
-    "   when 'Dragon Ball Super Masters' then 'DRAGON_BALL_SUPER_MASTERS'\n")
+# Lead, 7 Dec 2026: in wide mode ask about the exact printing that is held, never every printing
+# that shares its number (an un-held parallel is not priced, 30 Nov rule). The held card's own
+# VERIFIED printing link names it: the '' link, or the one keyed with the card's own finish (the
+# same links the one market price reads). A held card with no such link is left out: it cannot be
+# priced until it is linked.
+WIDE_STOCK_SQL = """select distinct m.source_provider as provider, m.system_code, m.provider_language as language,
+       m.provider_id
+ from tcg.inventory_items i
+ join tcg.catalogue_products p on p.id=i.catalogue_id and p.product_type='CARD'
+ join tcg.provider_catalogue_mappings m on m.catalogue_id=p.id and m.provider_entity_type='CARD_PRINTING'
+  and m.match_status='VERIFIED' and m.provider_language=p.language and m.provider_variant_key in ('',p.variant)
+ where i.status in ('APPROVED','DRAFT')
+  and m.system_code in ('POKEMON_TCG','ONE_PIECE_CARD_GAME','DRAGON_BALL_SUPER_MASTERS',
+                        'DRAGON_BALL_SUPER_FUSION_WORLD')"""
+# The asked-for hold-back scales with the day: 900 of 4,500 is 500 of 2,500. Without this, a day
+# whose use passed 1,600 before the wide cap came on had nothing left outside the hold-back.
+SKIP_LOG_EVERY = timedelta(hours=1)
+_last_skip_log = {"at": None}
+
+
+def reserve_for(cap: int) -> int:
+    return ASKED_FOR_HOLD_BACK * min(cap, MAX_DAILY) // MAX_DAILY
+
+
+def log_skip(now, reason, **detail):
+    """EBAY_ASKING_SCHEDULE_SKIPPED at most once an hour, so a stalled schedule is visible."""
+    last = _last_skip_log["at"]
+    if last is not None and timedelta(0) <= now - last < SKIP_LOG_EVERY:
+        return False
+    _last_skip_log["at"] = now
+    log.warning("EBAY_ASKING_SCHEDULE_SKIPPED %s", json.dumps({"reason": reason, **detail}, sort_keys=True,
+                                                              default=str))
+    return True
 
 
 def wide_stock(settings) -> bool:
@@ -311,7 +340,7 @@ def run_call_limit(slots, used_today, now, asked_used_today=0, *, cap=MAX_DAILY)
     """
     remaining = max(0, cap - DAILY_HEADROOM - used_today)
     if not slots.get(ASKED_FOR):
-        remaining -= held_back(remaining, now, asked_used_today)
+        remaining -= held_back(remaining, now, asked_used_today, reserve=reserve_for(cap))
     return max(1, min(MAX_QUERIES_PER_RUN, remaining))
 
 
@@ -387,13 +416,14 @@ async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALL
     """
     cap = min(MAX_DAILY, WIDE_DAILY_CAP) if wide else MAX_DAILY
     budget = cap - DAILY_HEADROOM
+    reserve = reserve_for(cap)
     asked_rows, asked_used = await asked_for(connection, now)
     # With every claim full, would this run get any slot at all? If not (the
     # calls outside the hold-back are spent), skip the selection reads.
     everything = {claim.name: SLOTS_PER_RUN for claim in CLAIMS if asked_rows or claim.name != ASKED_FOR}
     if not any(slots_for_run(everything, used_today, now, budget, asked_used_today=asked_used,
-                             calls_per_slot=per_slot).values()):
-        return [], 0, {}
+                             calls_per_slot=per_slot, reserve=reserve).values()):
+        return [], 0, {"skip": "NO_CALLS_OUTSIDE_HOLD_BACK", "reserve": reserve}
     # Background selection only: its reads may take longer than a request.
     await connection.execute(SELECTION_TIMEOUT_SQL)
     stock = await connection.fetch(WIDE_STOCK_SQL if wide else STOCK_SQL, timeout=SELECTION_TIMEOUT_SECONDS)
@@ -407,12 +437,12 @@ async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALL
     busy = await connection.fetch(BUSY_SQL, now - ATTEMPT_MEMORY, timeout=SELECTION_TIMEOUT_SECONDS)
     candidates, held = candidate_keys(stock, guide, busy, asked_rows=asked_rows)
     if not candidates:
-        return [], 0, {}
+        return [], 0, {"skip": "NO_CANDIDATES", "reserve": reserve}
     wanted = [dict(zip(KEYS, key)) for key in candidates]
     valid = await connection.fetch(VALID_SQL, json.dumps(wanted), LANGUAGES, timeout=SELECTION_TIMEOUT_SECONDS)
     queues = claim_queues(valid, held, [_key(row) for row in asked_rows])
     slots = slots_for_run({name: len(queue) for name, queue in queues.items()}, used_today, now, budget,
-                          asked_used_today=asked_used, calls_per_slot=per_slot)
+                          asked_used_today=asked_used, calls_per_slot=per_slot, reserve=reserve)
     targets = target_keys(queues, slots)
     plan = {"slots": slots, "max_queries": run_call_limit(slots, used_today, now, asked_used, cap=cap)}
     return targets, sum(1 for key in targets if tuple(key) in held), plan
@@ -428,12 +458,16 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
         await require_platform_admin(connection)
         state = await connection.fetchrow(STATE_SQL, actor)
         if not schedule_due(state["last_started"], now, state["used_today"], cap=daily_cap(settings)):
+            if state["used_today"] >= daily_cap(settings) - DAILY_HEADROOM:
+                log_skip(now, "DAILY_CAP_REACHED", used_today=state["used_today"], cap=daily_cap(settings))
             return None
         used_today = state["used_today"]
         targets, held, plan = await choose_targets(
             connection, now, used_today=used_today, asked_for=asked_for, wide=wide_stock(settings),
             per_slot=calls_per_slot(state.get("paced_requests"), state.get("paced_targets")))
     if not targets:
+        log_skip(now, (plan or {}).get("skip") or "NO_TARGETS", used_today=used_today, cap=daily_cap(settings),
+                 reserve=(plan or {}).get("reserve"), wide=wide_stock(settings))
         return None
     if client is None:
         client = EbayOfficialClient(
