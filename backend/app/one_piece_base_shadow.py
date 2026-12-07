@@ -24,11 +24,10 @@ from uuid import uuid4
 from .access_control import require_platform_admin
 from .db import user_connection
 from .ebay_budget import held_back
-from .ebay_official_client import EbayOfficialClient
 from .reference_asking_backfill import backfill_reference_asking
 from .reference_asking_estimator import ONE_PIECE_BASE_RULE, estimate_reference_asking_price
 from .reference_asking_schedule import (
-    DAILY_HEADROOM, KEYS, RUN_EVERY_MINUTES, STATE_SQL, daily_cap, reserve_for, schedule_enabled,
+    DAILY_HEADROOM, KEYS, RUN_EVERY_MINUTES, STATE_SQL, browse_client, daily_cap, reserve_for, schedule_enabled,
 )
 
 log = logging.getLogger(__name__)
@@ -141,10 +140,7 @@ async def shadow_pass(pool, actor, settings, *, now=None, client=None, collect=b
     if not cards:
         return None
     if client is None:
-        client = EbayOfficialClient(
-            client_id=settings.ebay_client_id, client_secret=settings.ebay_client_secret,
-            marketplace_id="EBAY_GB", timeout_seconds=20,
-            buyer_country="GB", buyer_postal_code=settings.ebay_origin_postcode)
+        client = browse_client(settings)
     token = ONE_PIECE_BASE_RULE.set(True)
     try:
         report = await collect(pool, actor, client, run=True, apply=False,
