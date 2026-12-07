@@ -117,3 +117,35 @@ def test_the_scan_answer_falls_through_when_the_free_reader_is_slow_or_down(monk
         assert first == "c2" and out["free_reader"]["shown_first"]
     else:
         assert first == "c1" and "free_reader" not in out
+
+
+def test_a_shown_first_answer_leaves_a_live_marker_on_the_scan(monkeypatch):
+    """The founders' health card counts live answers from provider_evidence.free_reader_live."""
+    from app import free_number_reader as fr
+    assert free_first.live_marker({"shown_first": True, "by": "PICTURE", "candidate_id": "c2"}) == {
+        "used": True, "branch": "number_picture", "candidate_id": "c2"}
+    assert free_first.live_marker({"shown_first": False, "by": "NAME"}) is None
+    writes = []
+
+    class Connection:
+        async def fetchval(self, sql, *args):
+            return {"card_number": "P-040"}
+
+        async def execute(self, sql, *args):
+            writes.append((sql, args[0]))
+
+    import contextlib
+
+    @contextlib.asynccontextmanager
+    async def connect(*args, **kwargs):
+        yield Connection()
+    monkeypatch.setattr(fr, "user_connection", connect)
+    monkeypatch.setattr(fr, "get_settings", lambda: SimpleNamespace())
+    record = {"would_accept": True, "snapped_number": "P-040", "live": {"used": True, "branch": "number_name"}}
+    asyncio.run(fr.run_shadow(None, "u", "r", owner_id="o", run_id="run", data=b"", record=record))
+    assert writes[0][0] is fr.RECORD_SQL and "live" not in writes[0][1]
+    assert writes[1][0] is fr.LIVE_SQL and '"branch": "number_name"' in writes[1][1]
+    writes.clear()
+    asyncio.run(fr.run_shadow(None, "u", "r", owner_id="o", run_id="run", data=b"",
+                              record={"would_accept": False, "snapped_number": None}))
+    assert [w[0] for w in writes] == [fr.RECORD_SQL]

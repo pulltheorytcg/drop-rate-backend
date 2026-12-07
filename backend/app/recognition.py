@@ -1656,7 +1656,7 @@ async def recognize_card(
         record = await free_first.wait(free_task)
         if record is not None:
             result = free_first.apply(result, record, settings)
-            kept["free_record"] = record
+            kept["free_record"] = {**record, "live": free_first.live_marker(result.get("free_reader") or {})}
     schedule_scan_photo_keep(background_tasks, request, user, kept, result)
     schedule_capture_quality(background_tasks, request, user, kept, payload.capture_quality)
     # Plan 25 stage 0: the free reader's shadow read, after the answer is sent (off by default).
