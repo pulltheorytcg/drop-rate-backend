@@ -92,3 +92,14 @@ def test_the_setting_is_off_by_default():
     source = (ROOT / "backend/app/settings.py").read_text(encoding="utf-8")
     assert '_boolean("TCG_OCR_PICTURE_ONE_CARD_VERSIONS", False)' in source
     assert "ocr_picture_one_card_versions: bool = False" in source
+
+
+def test_elsewhere_the_one_card_rules_are_distinct_orb():
+    """Replay 7 Dec 2026, run 24248231: a One Piece scan misread as a valid 005/80, references of two
+    differently named rows (art margin 0.178, ORB disagreeing) was accepted by both one-card rules."""
+    wrong = {"references": 2, "whole_top": 0.7, "all_same_name": False, "top2_same_name": False,
+             "art_margin": 0.178, "orb_agrees": False}
+    for rule in ps.ONE_CARD_RULES:
+        assert ps.picture_accepts(wrong, 0.08, 0.5, rule) is ps.picture_accepts(wrong, 0.08, 0.5, "distinct_orb") is False
+        assert ps.picture_accepts({**wrong, "orb_agrees": True}, 0.08, 0.5, rule)
+        assert not ps.picture_accepts({**wrong, "orb_agrees": True, "top2_same_name": True}, 0.08, 0.5, rule)

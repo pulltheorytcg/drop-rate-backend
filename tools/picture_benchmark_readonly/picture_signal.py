@@ -110,9 +110,11 @@ def picture_accepts(row: Mapping[str, Any], margin: float, floor: float, rule: s
         return rule == "one_card_open" or (bool(row.get("orb_agrees")) and (row.get("art_margin") or 0) >= margin)
     if rule == "unique":
         return False
-    if rule in ("distinct", "distinct_orb") and row.get("top2_same_name"):
+    # Replay of 7 Dec 2026 (run 24248231): elsewhere the one-card rules ARE "distinct_orb"; they had fallen
+    # through to "any" here and accepted a wrong number with ORB disagreeing.
+    if rule in ("distinct", "distinct_orb", *ONE_CARD_RULES) and row.get("top2_same_name"):
         return False
-    if rule == "distinct_orb" and not row.get("orb_agrees"):
+    if rule in ("distinct_orb", *ONE_CARD_RULES) and not row.get("orb_agrees"):
         return False
     return (row.get("art_margin") or 0) >= margin
 
