@@ -326,6 +326,28 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                 snapped = {name: (fr.snap_number(reads, way_candidates)[0] if reads and way_candidates else None)
                            for name, reads in way_reads.items()}
                 two = strip_variants.agreed(snapped, fr.bare)
+                # Lead's proposal (7 Dec): on a scan the main path left silent, every number any way read is
+                # a candidate, and the picture decides among ALL their cards under distinct + ORB.
+                numbers = strip_variants.variant_numbers(snapped, fr.bare)
+                if numbers and not row["accepted"]:
+                    from PIL import Image  # noqa: PLC0415
+                    refs, seen_urls = [], set()
+                    async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                        for number in numbers:
+                            for ref in await connection.fetch(picture_signal.REFS_SQL,
+                                                              picture_signal.number_forms(number, fr.fraction_variants)):
+                                if ref["image_url"] not in seen_urls:
+                                    seen_urls.add(ref["image_url"])
+                                    refs.append(dict(ref))
+                    refs = refs[:strip_variants.MAX_VARIANT_REFERENCES]
+                    if refs:
+                        pictures = await bench._fetch_pictures([r["image_url"] for r in refs])
+                        embedder = embedder or bench.Embedder()
+                        with Image.open(io.BytesIO(data)) as raw:
+                            card = bench.guide_card(raw.convert("RGB"), version_art_replay.GUIDE_FILL)
+                        measured = picture_signal.measure(card, refs, pictures, embedder, version_art_replay.art_crop,
+                                                          truth, orb=(bench.orb_prepare, bench.orb_match))
+                        row.update({f"vn_{k}": v for k, v in measured.items()}, vn_numbers=len(numbers))
                 want = truth.get("truth_number")
                 row.update(v_measured=True,
                            v_plain_right=same_number(snapped.get("strip"), want),
@@ -436,6 +458,20 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                   "baseline_right": sum(1 for s in fixture_scans if s["expected"]["right"]),
                   "scans": fixture_scans}
     strip_reads = strip_variants.summary(rows)
+    # The proposal's result: added answers on silent scans, chosen on tuning, quoted held-out, plus the
+    # production pair (distinct + ORB at margin 0.08 / floor 0.50).
+    gridvn = lambda chosen: partial_number.route_grid(chosen, "vn_", picture_signal.picture_accepts,  # noqa: E731
+                                                     picture_signal.picture_right, picture_signal.MARGINS,
+                                                     picture_signal.FLOORS)
+    tuning_vn, held_vn = gridvn([r for r in rows if not r["held_out"]]), gridvn([r for r in rows if r["held_out"]])
+    chosen_vn = picture_signal.choose(tuning_vn, WRONG_ACCEPT_GATE)
+    strip_reads["variant_numbers_by_picture"] = {
+        "scans_tried": sum(1 for r in rows if r.get("vn_references")),
+        "chosen_on_tuning": chosen_vn, "held_out_at_chosen": held_vn.get(chosen_vn) if chosen_vn else None,
+        "tuning_at_chosen": tuning_vn.get(chosen_vn) if chosen_vn else None,
+        "held_out_at_production_pair": held_vn.get("margin_0.08_floor_0.5"),
+        "all_at_production_pair": gridvn(rows).get("margin_0.08_floor_0.5"),
+        "tuning": tuning_vn, "held_out": held_vn}
     for row in rows:
         for key in ("v_measured", "v_plain_right", "v_any_right", "v_agreed", "v_agreed_right", "v_right_by_way"):
             row.pop(key, None)

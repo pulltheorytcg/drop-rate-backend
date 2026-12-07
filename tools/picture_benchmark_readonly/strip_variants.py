@@ -36,6 +36,19 @@ def agreed(snapped: Mapping[str, str | None], bare) -> str | None:
     return next(n for n in snapped.values() if n and bare(n) == best[0])
 
 
+MAX_VARIANT_REFERENCES = 24
+
+
+def variant_numbers(snapped: Mapping[str, str | None], bare) -> list[str]:
+    """Every distinct number any way snapped to (padding ignored), in the order the ways were read."""
+    seen, out = set(), []
+    for number in snapped.values():
+        if number and bare(number) not in seen:
+            seen.add(bare(number))
+            out.append(number)
+    return out
+
+
 def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     out = {}
     for split, chosen in (("held_out", [r for r in rows if r["held_out"]]), ("all", list(rows))):
