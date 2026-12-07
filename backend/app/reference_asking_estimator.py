@@ -122,6 +122,28 @@ _JAPANESE_RELEASE_CODE = re.compile(r"\b(?:sv|sm|s)\d{1,2}[a-z]{1,2}\b")
 # These are alternatives for explicit set evidence, never a collector-prefix
 # inference or a rule that strips marketing words from arbitrary set names.
 _MASTERS_SET_ALIASES = {
+    # 7 Dec 2026: the twenty earlier boosters and UB05, each checked on its Bandai category page
+    # (page title "Booster Pack -<NAME>-[DBS-Bnn]").
+    ("428001", "Series 1 Booster -GALACTIC BATTLE-"): "Galactic Battle",
+    ("428002", "Series 2 Booster -UNION FORCE-"): "Union Force",
+    ("428003", "Series 3 Booster -CROSS WORLDS-"): "Cross Worlds",
+    ("428004", "Series 4 Booster -COLOSSAL WARFARE-"): "Colossal Warfare",
+    ("428005", "Series 5 Booster -MIRACULOUS REVIVAL-"): "Miraculous Revival",
+    ("428006", "Series 6 Booster -DESTROYER KINGS-"): "Destroyer Kings",
+    ("428007", "Series 7 Booster -ASSAULT OF THE SAIYANS-"): "Assault of the Saiyans",
+    ("428008", "Series 8 Booster -MALICIOUS MACHINATIONS-"): "Malicious Machinations",
+    ("428009", "Series 9 Booster -UNIVERSAL ONSLAUGHT-"): "Universal Onslaught",
+    ("428010", "UW01 Booster -Rise of the Unison Warrior-"): "Rise of the Unison Warrior",
+    ("428011", "UW02 Booster -Vermilion Bloodline-"): "Vermilion Bloodline",
+    ("428012", "UW03 Booster -VICIOUS REJUVENATION-"): "Vicious Rejuvenation",
+    ("428013", "UW04 Booster -Supreme Rivalry-"): "Supreme Rivalry",
+    ("428014", "UW05 Booster -Cross Spirits-"): "Cross Spirits",
+    ("428015", "UW06 Booster -Saiyan Showdown-"): "Saiyan Showdown",
+    ("428016", "UW07 Booster -Realm of the Gods-"): "Realm of the Gods",
+    ("428017", "UW08 Booster -ULTIMATE SQUAD-"): "Ultimate Squad",
+    ("428018", "Z01 Booster -DAWN OF THE Z-LEGENDS-"): "Dawn of the Z-Legends",
+    ("428019", "Z02 Booster -FIGHTER’S AMBITION-"): "Fighter's Ambition",
+    ("428020", "Z03 Booster -POWER ABSORBED-"): "Power Absorbed",
     ("428021", "Z04 Booster -WILD RESURGENCE-"): "Wild Resurgence",
     ("428022", "Z05 Booster -CRITICAL BLOW-"): "Critical Blow",
     ("428023", "Z06 Booster -PERFECT COMBINATION-"): "Perfect Combination",
@@ -133,6 +155,7 @@ _MASTERS_SET_ALIASES = {
     ("428029", "UB02 Booster -FEARSOME RIVALS-"): "Fearsome Rivals",
     ("428030", "UB03 Booster -THREE GLORIOUS FIGHTERS-"): "Three Glorious Fighters",
     ("428031", "UB04 Booster -IMPACT BEYOND DIMENSIONS-"): "Impact Beyond Dimensions",
+    ("428032", "UB05 Booster -CHROMATIC ASCENSION-"): "Chromatic Ascension",
 }
 
 
