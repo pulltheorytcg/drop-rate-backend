@@ -149,3 +149,25 @@ def test_a_catalogue_number_without_the_set_size_is_the_same_number():
     verdict = replay.judge({"would_accept": True, "snapped_number": "58/102", "reads": ["58/102"]}, {"truth_number": "58"})
     assert verdict["right"] and not verdict["wrong_accept"]
 
+
+
+def test_the_phone_test_of_7_dec_is_its_own_held_out_group():
+    """7 Dec 2026: the owner's test scans are a new held-out group, apart from the 95 main scans,
+    the tuning set and the frozen CI fixture."""
+    from datetime import datetime, timezone
+    assert replay.group_of(datetime(2026, 12, 6, 22, 0, tzinfo=timezone.utc)) is None
+    assert replay.group_of("2026-12-07T11:24:48+00:00") == "phone_test_20261207"
+    assert replay.group_of(None) is None
+    later = (("a", "2026-12-07T00:00:00+00:00"), ("b", "2026-12-09T00:00:00+00:00"))
+    assert replay.group_of("2026-12-10T00:00:00Z", later) == "b" and replay.group_of("2026-12-08T00:00:00Z", later) == "a"
+    row = lambda right, game: {"accepted": right, "right": right, "wrong_accept": False, "number_read_right": right,  # noqa: E731
+                               "cause": None if right else "READER_ERROR", "game": game, "group": "phone_test_20261207"}
+    groups = replay.group_summary([row(True, "POKEMON_TCG"), row(False, "POKEMON_TCG"), row(False, "ONE_PIECE_CARD_GAME"),
+                               {**row(True, "X"), "group": None}])
+    test = groups["phone_test_20261207"]
+    assert test["scans"] == 3 and test["accepted_right"] == 1 and test["silence"] == {"READER_ERROR": 2}
+    assert set(test["by_game"]) == {"POKEMON_TCG", "ONE_PIECE_CARD_GAME"} and "1 of 3 scans" in test["coverage_line"]
+    source = (ROOT / "tools/picture_benchmark_readonly/recall_replay.py").read_text(encoding="utf-8")
+    assert '"held_out": held_out(run_id) and group is None' in source
+    assert "continue                           # a test group is never in the CI fixture" in source
+    assert "rows = [r for r in rows if not r.get(\"group\")]" in source and '"groups": groups' in source

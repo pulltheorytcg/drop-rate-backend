@@ -35,6 +35,10 @@ from uuid import UUID, uuid4
 
 MAX_SCANS = 600
 HOLD_OUT_SHARE = 3                 # one scan in three is held out
+# Separate held-out groups, by when the photo was kept (UTC). Their scans are never in the main
+# figures, the tuning set or the CI fixture: each is reported apart under "groups", whole (every
+# scan held out). 7 Dec 2026: the owner's phone test on the test seller account, late morning.
+TEST_GROUPS: tuple[tuple[str, str], ...] = (("phone_test_20261207", "2026-12-07T00:00:00+00:00"),)
 # The free reader's production picture rule (free_number_reader.picture_verdict): the main path's
 # headline counts its accepts, so the replay scores what the shadow does.
 PRODUCTION_PICTURE = ("distinct_orb", 0.08, 0.50)
@@ -71,6 +75,35 @@ def number_key(value: object) -> str:
 
 def held_out(run_id: object) -> bool:
     return int(hashlib.sha256(str(run_id).encode()).hexdigest(), 16) % HOLD_OUT_SHARE == 0
+
+
+def group_of(kept_at: object, groups: Sequence[tuple[str, str]] = TEST_GROUPS) -> str | None:
+    """The newest test group whose start is at or before the photo's kept time, else None (main set)."""
+    from datetime import datetime  # noqa: PLC0415
+    if kept_at is None:
+        return None
+    when = kept_at if isinstance(kept_at, datetime) else datetime.fromisoformat(str(kept_at).replace("Z", "+00:00"))
+    chosen = None
+    for name, start in sorted(groups, key=lambda g: g[1]):
+        if when >= datetime.fromisoformat(start):
+            chosen = name
+    return chosen
+
+
+def group_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Each test group whole: every scan in it is held out (none were ever used to choose a threshold)."""
+    out: dict[str, Any] = {}
+    for name in sorted({r["group"] for r in rows if r.get("group")}):
+        chosen = [r for r in rows if r.get("group") == name]
+        games: dict[str, list] = defaultdict(list)
+        for r in chosen:
+            games[r.get("game") or "?"].append(r)
+        tally = _tally(chosen)
+        out[name] = {**tally, "by_game": {g: _tally(v) for g, v in sorted(games.items())},
+                     "coverage_line": f"{name}: free reader right first on {tally['accepted_right']} of "
+                                      f"{tally['scans']} scans, {tally['wrong_accepts']} wrong; "
+                                      f"answered {tally['accepted']}; number read right on {tally['number_read_right']}."}
+    return out
 
 
 def same_number(read: object, truth: object) -> bool:
@@ -226,7 +259,9 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                 failures[f"ERROR_{type(exc).__name__}"] += 1
                 record = {"would_accept": False, "silence_cause": "READER_ERROR", "reads": []}
             verdict = judge(record, truth)
-            row = {**verdict, "held_out": held_out(run_id), "game": truth.get("truth_system") or truth.get("truth_game"),
+            group = group_of(photo.get("kept_at"))
+            row = {**verdict, "held_out": held_out(run_id) and group is None, "group": group,
+                   "game": truth.get("truth_system") or truth.get("truth_game"),
                    "name_ok": bool(record.get("would_accept")),
                    "number_right": same_number(record.get("snapped_number"), truth.get("truth_number")),
                    "run": run_id[:8], "truth_number": truth.get("truth_number")}
@@ -365,6 +400,14 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
             except Exception as exc:  # noqa: BLE001 - measurement never stops the replay
                 failures[f"VARIANTS_ERROR_{type(exc).__name__}"] += 1
             rows.append(row)
+            if group is not None:
+                if not verdict["right"]:
+                    misses.append({"run": run_id[:8], "group": group, "game": row["game"],
+                                   "truth": truth.get("truth_number"), "snapped": record.get("snapped_number"),
+                                   "reads": (record.get("reads") or [])[:3], "cause": verdict["cause"],
+                                   "wrong_accept": verdict["wrong_accept"],
+                                   "strip_text": str(record.get("strip_text") or "")[:STRIP_TEXT_SHOWN]})
+                continue                           # a test group is never in the CI fixture
             # Section E1: the CI gate's frozen fixture. Card text and public card data only: what the
             # reader read, the library numbers and names near the read, the true number and the
             # decision. No photo, no run id, no owner.
@@ -384,6 +427,10 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                                "strip_text": str(record.get("strip_text") or "")[:STRIP_TEXT_SHOWN]})
     finally:
         await pool.close()
+    # Test groups are reported apart; everything below (main figures, tuning, ceiling) is the main set.
+    group_rows = [r for r in rows if r.get("group")]
+    rows = [r for r in rows if not r.get("group")]
+    groups = group_summary(group_rows)
     # Section A: the ceiling table.
     ceiling_table: dict[str, Any] = {}
     try:
@@ -485,5 +532,5 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
             row.pop(key, None)
     return {"mode": "RECALL_REPLAY", "strip_reads": strip_reads, "ci_fixture": ci_fixture, "partial_branches": partial_branches, "ceiling_table": ceiling_table, "picture_second_signal": picture, "with_name_route": with_name_route, "ok": True, "seconds": round(time.perf_counter() - started, 1),
             "reader_rules": fr.SHADOW_VERSION, "photos_with_answer": len(rows), "answers": answer_counts, "failures": dict(failures),
-            **summarise(rows), "misses": misses[:MAX_MISSES_SHOWN],
+            **summarise(rows), "groups": groups, "misses": misses[:MAX_MISSES_SHOWN],
             "limits": "Read-only. Kept photos never leave the job. Answers through the label policy only."}
