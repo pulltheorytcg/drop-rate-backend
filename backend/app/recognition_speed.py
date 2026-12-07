@@ -245,8 +245,11 @@ def capture_gate_settings(settings: Any) -> dict[str, Any] | None:
     """The scanner's capture gate thresholds (preview sharpness at 1000 px, card fill), or None when off."""
     if not getattr(settings, "capture_gate_enabled", False):
         return None
-    return {"bottom_min": int(getattr(settings, "capture_gate_bottom_min", 110)),
-            "guide_min": int(getattr(settings, "capture_gate_guide_min", 220)),
+    return {"bottom_min": int(getattr(settings, "capture_gate_bottom_min", 0)),
+            "guide_min": int(getattr(settings, "capture_gate_guide_min", 0)),
+            "relative": int(getattr(settings, "capture_gate_relative_pct", 90)) / 100,
+            "window": int(getattr(settings, "capture_gate_window", 6)),
+            "zoom": int(getattr(settings, "capture_gate_zoom_pct", 200)) / 100,
             "fill_max": int(getattr(settings, "capture_gate_fill_max_pct", 103)) / 100,
             "fill_min": int(getattr(settings, "capture_gate_fill_min_pct", 70)) / 100,
             "ready_ms": int(getattr(settings, "capture_gate_ready_ms", 300)),

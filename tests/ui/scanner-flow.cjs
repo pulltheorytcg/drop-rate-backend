@@ -676,7 +676,8 @@ async function matched(scanner, quantity = 1) {
     const f = fixture('seller', async()=>({})); const s = f.scanner; s.setMode('RAW');
     s.stream = {getTracks: () => []}; s.view = 'camera';
     Object.defineProperty(s.video, 'videoWidth', {value: 1920});
-    s.gate = {bottom_min: 110, guide_min: 220, fill_max: 1.03, fill_min: 0.7, ready_ms: 0, auto_anyway_ms: 4000};
+    s.gate = {bottom_min: 110, guide_min: 220, fill_max: 1.03, fill_min: 0.7, ready_ms: 0, auto_anyway_ms: 4000,
+      relative: 0.9, window: 6, zoom: 2};
     let present = true, captured = 0, reading = {fill: 0.9, sharp_bottom: 60, sharp_guide: 400};
     s.frame = () => ({present, fingerprint: new Uint8Array(560).fill(100), box: {left: 5, right: 40, top: 3, bottom: 60}});
     s.gateRead = () => reading;

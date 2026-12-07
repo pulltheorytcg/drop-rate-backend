@@ -1094,22 +1094,27 @@ window.DropRateScanner = (() => {
   };
   const GATE_CUES = {READY: "Ready · hold still", HOLD_STEADY: "Hold steady", MOVE_BACK: "Move back a little",
     MOVE_CLOSER: "Move closer"};
-  // One cue at a time: too big, too small, then not sharp enough; otherwise ready.
-  const gateCue = (reading, gate) => {
+  // One cue at a time: overfilled, clearly underfilled, then not sharp; otherwise ready. Sharp is
+  // RELATIVE (Fable, 7 Dec): this frame's number band within gate.relative of the sharpest of the last
+  // gate.window preview frames (``best``); absolute floors only when set (> 0, from the trial).
+  const gateCue = (reading, gate, best = null) => {
     if (!reading || !gate) return null;
     if (typeof reading.fill === "number" && reading.fill > gate.fill_max) return "MOVE_BACK";
     if (typeof reading.fill === "number" && reading.fill < gate.fill_min) return "MOVE_CLOSER";
-    if (typeof reading.sharp_bottom === "number" && reading.sharp_bottom < gate.bottom_min) return "HOLD_STEADY";
-    if (typeof reading.sharp_guide === "number" && reading.sharp_guide < gate.guide_min) return "HOLD_STEADY";
+    if (gate.bottom_min > 0 && typeof reading.sharp_bottom === "number" && reading.sharp_bottom < gate.bottom_min) return "HOLD_STEADY";
+    if (gate.guide_min > 0 && typeof reading.sharp_guide === "number" && reading.sharp_guide < gate.guide_min) return "HOLD_STEADY";
+    if (typeof best === "number" && best > 0 && typeof reading.sharp_bottom === "number"
+      && reading.sharp_bottom < best * gate.relative) return "HOLD_STEADY";
     return "READY";
   };
   const gateSettings = value => {
     if (!value || typeof value !== "object") return null;
     const number = (key, low, high) => Number.isFinite(Number(value[key])) && Number(value[key]) >= low
       && Number(value[key]) <= high ? Number(value[key]) : null;
-    const gate = {bottom_min: number("bottom_min", 1, 100000), guide_min: number("guide_min", 1, 100000),
+    const gate = {bottom_min: number("bottom_min", 0, 100000), guide_min: number("guide_min", 0, 100000),
       fill_max: number("fill_max", 0.5, 3), fill_min: number("fill_min", 0.1, 1.5),
-      ready_ms: number("ready_ms", 0, 10000), auto_anyway_ms: number("auto_anyway_ms", 500, 60000)};
+      ready_ms: number("ready_ms", 0, 10000), auto_anyway_ms: number("auto_anyway_ms", 500, 60000),
+      relative: number("relative", 0.5, 1), window: number("window", 2, 20), zoom: number("zoom", 1, 3)};
     return Object.values(gate).every(v => v !== null) ? gate : null;
   };
 
@@ -1624,6 +1629,7 @@ window.DropRateScanner = (() => {
         this.preReadOn = settings.live_pre_read === true;
         // 7 Dec 2026 (Fable step C): the capture gate, founder and test accounts only (null for sellers).
         this.gate = gateSettings(settings.capture_gate);
+        if (this.gate && this.stream) this.applyDistance(this.cameraRevision);
         applyCaptureSettings(settings.capture);
         if (!this.destroyed) this.drainRecognition();
       }).catch(() => { /* Keep the safe defaults: two at a time, no quick match. */ });
@@ -2245,8 +2251,11 @@ window.DropRateScanner = (() => {
       const raw = this.mode === "RAW", zoom = this.cameraLimits?.zoom, base = this.baseZoom || 1;
       delete this.dialog.dataset.guide;
       delete info.zoom_code;
-      if (typeof zoom?.max === "number" && zoom.max >= base * C.farZoomMinRange && typeof track.applyConstraints === "function") {
-        const target = raw ? Math.min(zoom.max, base * C.farZoom) : base;
+      // 7 Dec 2026: the capture gate's trial may set the raw-card zoom (2x may switch an iPhone to its
+      // telephoto lens, which cannot focus as close).
+      const far = this.gate?.zoom || C.farZoom;
+      if (typeof zoom?.max === "number" && zoom.max >= base * Math.min(far, C.farZoomMinRange) && typeof track.applyConstraints === "function") {
+        const target = raw ? Math.min(zoom.max, base * far) : base;
         let applied = true;
         try { await track.applyConstraints({advanced: [{zoom: target}]}); } catch (_) { applied = false; }
         if (revision !== this.cameraRevision) return;
@@ -2537,7 +2546,7 @@ window.DropRateScanner = (() => {
         this.previousBox = null;
         if (this.absenceFrames >= 3) {
           this.cardSeenAt = null;
-          this.gateReadySince = null; this.gateLast = null; this.gateTaken = null;
+          this.gateReadySince = null; this.gateLast = null; this.gateTaken = null; this.gateHistory = [];
           this.find(".dr-scan-guide")?.classList.remove("is-ready");
           this.autoArmed = true;
           this.awaitingRemoval = false; this.repeatHeld = false;
@@ -2641,7 +2650,11 @@ window.DropRateScanner = (() => {
 
     gateHolds(analysis) {
       if (!this.gate || this.mode !== "RAW") return false;
-      const reading = this.gateRead(analysis), cue = gateCue(reading, this.gate), now = Date.now();
+      const reading = this.gateRead(analysis), now = Date.now();
+      // The last gate.window number-band sharpness values while this card is shown.
+      const history = this.gateHistory = [...(this.gateHistory || []),
+        reading.sharp_bottom].filter(value => typeof value === "number").slice(-this.gate.window);
+      const cue = gateCue(reading, this.gate, history.length >= 2 ? Math.max(...history) : null);
       this.gateLast = {...reading, cue};
       if (cue === "READY") this.gateReadySince = this.gateReadySince || now;
       else this.gateReadySince = null;

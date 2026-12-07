@@ -23,11 +23,14 @@ def test_off_by_default_and_none_for_the_scanner():
 
 
 def test_the_thresholds_the_scanner_is_told():
-    on = SimpleNamespace(capture_gate_enabled=True, capture_gate_bottom_min=110, capture_gate_guide_min=220,
+    on = SimpleNamespace(capture_gate_enabled=True, capture_gate_bottom_min=0, capture_gate_guide_min=0,
+                         capture_gate_relative_pct=90, capture_gate_window=6, capture_gate_zoom_pct=100,
                          capture_gate_fill_max_pct=103, capture_gate_fill_min_pct=70, capture_gate_ready_ms=300,
                          capture_gate_auto_anyway_ms=4000)
-    assert speed.capture_gate_settings(on) == {"bottom_min": 110, "guide_min": 220, "fill_max": 1.03, "fill_min": 0.7,
-                                               "ready_ms": 300, "auto_anyway_ms": 4000}
+    assert speed.capture_gate_settings(on) == {"bottom_min": 0, "guide_min": 0, "relative": 0.9, "window": 6, "zoom": 1.0,
+                                               "fill_max": 1.03, "fill_min": 0.7, "ready_ms": 300, "auto_anyway_ms": 4000}
+    source = (ROOT / "backend/app/settings.py").read_text(encoding="utf-8")
+    assert "capture_gate_bottom_min: int = 0" in source and "capture_gate_guide_min: int = 0" in source
 
 
 def test_only_founders_and_listed_test_owners_are_told():

@@ -735,8 +735,15 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
     for (let i = 0; i < 400; i += 1) { const v = (i % 2) ? 140 : 116; soft.set([v, v, v, 255], i * 4); }
     assert.ok(S.laplacianVariance(stripes, 20, 20) > 50 * S.laplacianVariance(soft, 20, 20), 'sharp edges score far higher'); checks++;
     assert.equal(S.laplacianVariance(flat, 2, 2), null); checks++;
-    const gate = S.gateSettings({bottom_min: 110, guide_min: 220, fill_max: 1.03, fill_min: 0.7, ready_ms: 300, auto_anyway_ms: 4000});
+    const gate = S.gateSettings({bottom_min: 110, guide_min: 220, fill_max: 1.03, fill_min: 0.7, ready_ms: 300, auto_anyway_ms: 4000,
+      relative: 0.9, window: 6, zoom: 2});
     assert.equal(S.gateCue({fill: 1.1, sharp_bottom: 10, sharp_guide: 10}, gate), 'MOVE_BACK'); checks++;
+    // Relative (Fable): within 90% of the sharpest recent frame, whatever the absolute scale.
+    const relative = S.gateSettings({bottom_min: 0, guide_min: 0, fill_max: 1.03, fill_min: 0.7, ready_ms: 300, auto_anyway_ms: 4000,
+      relative: 0.9, window: 6, zoom: 1});
+    assert.equal(S.gateCue({fill: 0.9, sharp_bottom: 40, sharp_guide: 50}, relative, 42), 'READY', 'a low absolute value can be the sharpest'); checks++;
+    assert.equal(S.gateCue({fill: 0.9, sharp_bottom: 30, sharp_guide: 50}, relative, 42), 'HOLD_STEADY'); checks++;
+    assert.equal(S.gateCue({fill: 0.9, sharp_bottom: 30, sharp_guide: 50}, relative, null), 'READY', 'nothing to compare yet'); checks++;
     assert.equal(S.gateCue({fill: 0.6, sharp_bottom: 500, sharp_guide: 500}, gate), 'MOVE_CLOSER'); checks++;
     assert.equal(S.gateCue({fill: 0.9, sharp_bottom: 90, sharp_guide: 500}, gate), 'HOLD_STEADY'); checks++;
     assert.equal(S.gateCue({fill: 0.9, sharp_bottom: 200, sharp_guide: 150}, gate), 'HOLD_STEADY'); checks++;
