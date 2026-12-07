@@ -128,3 +128,12 @@ def test_power_values_in_effect_text_are_never_numbers():
     assert fr.restricted_numbers("Kaido | P040", prefixes) == ["P-040"]                   # alone on its line
     assert fr.restricted_numbers("Kaido | P-040", prefixes) == ["P-040"]
     assert fr.restricted_numbers("OP08-118B", prefixes) == ["OP08-118"]                   # a letter after: still cut
+
+
+def test_the_longest_real_set_code_wins_and_a_doubled_digit_after_it_is_kept():
+    """Replay 7 Dec (after #1426): "PRB02-0088" (truth PRB02-008) was read as PR-802."""
+    prefixes = {"PR": [3], "PRB02": [3], "R": [3], "OP08": [3]}
+    assert fr.restricted_numbers("Luffy | PRB02-0088", prefixes) == ["PRB02-008"]
+    assert fr.restricted_numbers("PRB02 008", prefixes) == ["PRB02-008"]
+    assert fr.restricted_numbers("CHARACTER -2000 power", prefixes) == []          # short codes still keep every digit
+    assert fr.restricted_numbers("PR802", prefixes) == ["PR-802"]                  # a joined word that is not a code
