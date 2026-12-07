@@ -29,6 +29,11 @@ window.DropRateScanner = (() => {
   // Video review 6 Dec (evening): cards were held 2-3 s and taken with the shutter. Two strips may be
   // read at once, and a photo taken before its lock keeps reading for 2 s.
   const PRE_READ_MAX_IN_FLIGHT = 2, PRE_READ_GRACE_MS = 2000;
+  // Phone test 7 Dec 2026: Kakuna was captured twice, 2 s apart. The card left the guide for three
+  // checks (~1.3 s) and came back the same. A card that looks like the last capture (same frame
+  // fingerprint) within 4 s counts as never removed. Cards were scanned about 7.5 s apart.
+  const REPEAT_WINDOW_MS = 4000, REPEAT_SAME_DELTA = 0.05;
+  const REPEAT_TEXT = "Same card as the last scan · remove it to scan the next one";
   // Video review 6 Dec 2026: taps between versions within this time are one answer.
   const PICK_SETTLE_MS = 2500;
   const COACHING = Object.freeze({
@@ -2465,7 +2470,7 @@ window.DropRateScanner = (() => {
         this.previousBox = null;
         if (this.absenceFrames >= 3) {
           this.autoArmed = true;
-          this.awaitingRemoval = false;
+          this.awaitingRemoval = false; this.repeatHeld = false;
           // The card was taken away: the next one starts with a clean count.
           if (!this.photoCheck.pending || this.photoCheck.pending.auto) this.resetPhotoCheck();
         }
@@ -2475,7 +2480,7 @@ window.DropRateScanner = (() => {
       this.absenceFrames = 0;
       if (!this.auto) return; // Removal detection still re-arms deliberate manual captures.
       if (this.awaitingRemoval) {
-        this.status("Photo captured · remove this item before scanning another copy");
+        this.status(this.repeatHeld ? REPEAT_TEXT : "Photo captured · remove this item before scanning another copy");
         return;
       }
       if (!this.autoArmed) {
@@ -2522,6 +2527,11 @@ window.DropRateScanner = (() => {
         this.status("Item detected · hold steady inside the guide");
         return;
       }
+      if (this.sameAsLastCapture(analysis.fingerprint)) {
+        this.awaitingRemoval = true; this.stableFrames = 0; this.repeatHeld = true;
+        this.status(REPEAT_TEXT);
+        return;
+      }
       if (this.preReadHolds()) return;
       if (this.mode === "GRADED" && !this.qrBusy) this.captureSlabQr();
       else if (this.mode !== "GRADED") this.capture({auto: true});
@@ -2536,6 +2546,14 @@ window.DropRateScanner = (() => {
       if (waited >= PRE_READ_HOLD_MS) return false;
       this.status(waited < PRE_READ_COACH_MS ? "Reading the card number…" : coachingText(this.preReadCause));
       return true;
+    }
+
+    /* The card in the guide is the one just captured: its frame fingerprint is within
+       REPEAT_SAME_DELTA of the last capture's, less than REPEAT_WINDOW_MS ago. */
+    sameAsLastCapture(fingerprint) {
+      const last = this.lastCapture;
+      if (!last || !last.fingerprint || Date.now() - last.at > REPEAT_WINDOW_MS) return false;
+      return fingerprintDelta(fingerprint, last.fingerprint) <= REPEAT_SAME_DELTA;
     }
 
     resetPhotoCheck() {
@@ -2622,7 +2640,7 @@ window.DropRateScanner = (() => {
       this.resetPhotoCheck();
       let photo;
       try { photo = shot.photo(); } catch (error) { this.status(error.message); return; }
-      if (!upload) { this.awaitingRemoval = true; this.stableFrames = 0; }
+      if (!upload) { this.awaitingRemoval = true; this.stableFrames = 0; this.lastCapture = {at: Date.now(), fingerprint: this.previous}; }
       if (retryItem) { retryItem.photo = photo; this.closeDetails(); }
       this.recognise(photo, retryItem, {captureQuality: record});
     }
@@ -2649,6 +2667,7 @@ window.DropRateScanner = (() => {
       const gate = this.photoGate(shot, {auto});
       if (!gate.send) return;
       this.awaitingRemoval = true; this.stableFrames = 0;
+      this.lastCapture = {at: Date.now(), fingerprint: this.previous};
       const send = (photo, record) => this.recognise(photo, null, {captureQuality: record});
       // Android Chrome: a full-resolution still where the camera gives one (plan 25).
       // Any doubt (slow, failed, different view, worse photo) and the frame is sent.
@@ -3161,7 +3180,9 @@ window.DropRateScanner = (() => {
 
     /* What the tray is really doing: being read, waiting, and finished scans
        that still need a person to check them. */
-    progress() {
+    /* One count for the bar and the end sheet (phone test 7 Dec 2026: the bar said 25 added + 2 ready
+       + 5 to check, the sheet "29 identified · 3 to review", for 33 scans with one removed). */
+    counts() {
       const waiting = item => ["processing", "queued"].includes(item.status);
       // Queued photos (and photos waiting for a free reading slot) are
       // counted apart from the ones being read now.
@@ -3171,11 +3192,18 @@ window.DropRateScanner = (() => {
       // 6 Dec 2026: a save that failed was counted as "ready" (it still has its requests). It is
       // counted, and shown, as not added until a retry succeeds.
       const notAdded = this.items.filter(item => item.status === "save-error").length;
-      const ready = this.items.filter(item => !waiting(item) && !["added", "save-error"].includes(item.status) && this.ready(item)).length;
+      const isReady = item => !waiting(item) && !["added", "save-error"].includes(item.status) && this.ready(item);
+      const ready = this.items.filter(isReady).length;
       const reading = this.items.filter(waiting).length - queued;
       const toCheck = this.items.length - reading - queued - added - ready - notAdded;
+      return {queued, added, notAdded, ready, reading, toCheck, isReady, removed: this.removed || 0};
+    }
+
+    progress() {
+      const {queued, added, notAdded, ready, reading, toCheck, removed} = this.counts();
       return reading + " reading" + (queued ? " · " + queued + " waiting" : "") + " · " + toCheck + " to check · "
-        + ready + " ready" + (added ? " · " + added + " added" : "") + (notAdded ? " · " + notAdded + " not added" : "");
+        + ready + " ready" + (added ? " · " + added + " added" : "") + (notAdded ? " · " + notAdded + " not added" : "")
+        + (removed ? " · " + removed + " removed" : "");
     }
 
     /* Video review 4 Dec: the rows showed a suggestion's value while the
@@ -3405,13 +3433,17 @@ window.DropRateScanner = (() => {
       const totals = this.totals();
       this.find(".dr-scan-review-total").textContent = totals.value == null ? "No confirmed value yet"
         : (totals.unknown ? "Known value: " : "Total value: ") + money(totals.value);
-      const unresolved = this.items.filter(item => !item.selected && item.status !== "added"
-        && !(book(item) && item.bookResult?.status === "NEEDS_REVIEW"
-          && item.bookResult.fields?.series_title && item.bookResult.fields?.issue_number)).length;
+      // Identified = added or ready, as the bar counts them (books keep their own rule).
+      const shown = this.counts();
+      const identified = item => item.status === "added" || shown.isReady(item) || (book(item) && item.status !== "save-error"
+        && (item.selected || (item.bookResult?.status === "NEEDS_REVIEW"
+          && item.bookResult.fields?.series_title && item.bookResult.fields?.issue_number)));
       const missingCondition = this.items.filter(item => item.selected && !graded(item) && !sealed(item) && !item.condition).length;
-      const matched = this.items.length - unresolved;
+      const matched = this.items.filter(identified).length;
+      const unresolved = this.items.length - matched;
       this.find(".dr-scan-review-count").textContent = matched + " identified " + (matched === 1 ? "scan" : "scans") +
-        (unresolved ? " · " + unresolved + " to review" : "") + (missingCondition ? " · condition can be added later" : "") +
+        (unresolved ? " · " + unresolved + " to review" : "") + (shown.removed ? " · " + shown.removed + " removed" : "")
+        + (missingCondition ? " · condition can be added later" : "") +
         (totals.unknown ? " · " + totals.unknown + " identified without a market value" : "")
         + (totals.toCheckValued ? " · " + totals.toCheckValued + " to check show a value" : "") + ".";
       const done = this.items.length && this.items.every(item => item.status === "added");
@@ -4076,6 +4108,7 @@ window.DropRateScanner = (() => {
     remove(item) {
       if (!this.active() || !this.removable(item)) return;
       this.recordRemoval(item);
+      if (this.items.includes(item)) this.removed = (this.removed || 0) + 1;
       this.items = this.items.filter(row => row !== item);
       item.researchController?.abort();
       this.bookResearchQueue = this.bookResearchQueue.filter(job => job.item !== item);
