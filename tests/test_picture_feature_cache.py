@@ -242,3 +242,16 @@ def test_only_reference_pictures_are_stored_never_the_sellers_photo(tmp_path, mo
         assert set(data.files) == {"format", "whole", "art", "pts", "desc"}             # numbers, no picture
     from app import free_number_reader as fr
     assert "from tcg.reference_cards" in fr.REFS_SQL                                    # the URLs picks send
+
+
+
+def test_positions_are_stored_as_float16_and_read_back_within_half_a_pixel(tmp_path):
+    """7 Dec 2026: the volume is 5,000 MB (the plan maximum); float16 positions save about 6 KB a picture."""
+    store = feature_cache.FeatureStore(tmp_path)
+    points = [KeyPoint(799.25, 13.5), KeyPoint(0.0, 512.75)]
+    store.put("https://x/a", np.ones(3), np.ones(3), points, np.full((2, 32), 1, np.uint8))
+    with np.load(next(tmp_path.rglob("*.npz"))) as data:
+        assert data["pts"].dtype == np.float16
+    entry = feature_cache.FeatureStore(tmp_path).get("https://x/a")
+    assert entry["pts"].dtype == np.float32
+    assert np.abs(entry["pts"] - np.float32([p.pt for p in points])).max() <= 0.5

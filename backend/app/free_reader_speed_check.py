@@ -641,6 +641,28 @@ async def speed_check_result(request: Request, user: Annotated[AuthenticatedUser
     return {"running": bool(task is not None and not task.done()), "last": last}
 
 
+@router.post("/free-reader-speed-check/reader-timing")
+async def reader_timing(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Diagnostic (7 Dec 2026): the newest kept scan photo's strip and lower reads timed on the reader at
+    1, 2, 4 threads and ONNX Runtime's default, with the reader's CPU quota and throttling. About a minute."""
+    import httpx  # noqa: PLC0415
+    import base64  # noqa: PLC0415
+    settings = get_settings()
+    if not settings.ocr_reader_url or not settings.ocr_reader_secret:
+        raise HTTPException(status_code=409, detail="The free reader is not configured")
+    photos = await _scan_photos(request.app.state.db_pool, UUID(str(user.user_id)), settings, 1)
+    if not photos:
+        raise HTTPException(status_code=404, detail="No kept scan photo to time")
+    async with httpx.AsyncClient(timeout=180.0) as client:
+        response = await client.post(str(settings.ocr_reader_url).rstrip("/") + "/v1/timing",
+                                     json={"image_b64": base64.b64encode(photos[0]["data"]).decode("ascii"),
+                                           "threads": [1, 2, 4, 0]},
+                                     headers={"X-OCR-Reader-Key": str(settings.ocr_reader_secret)})
+    if response.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"The reader answered {response.status_code}")
+    return {"photo_game": photos[0].get("game"), **response.json()}
+
+
 @router.post("/free-reader-speed-check", status_code=202)
 async def speed_check_run(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
     """Start a live-speed check now (about 5 minutes). One at a time."""
