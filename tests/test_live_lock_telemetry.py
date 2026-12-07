@@ -26,3 +26,11 @@ def test_the_new_counts_are_kept():
 def test_bad_or_oversized_counts_are_refused(bad):
     with pytest.raises(ValidationError):
         PreReadStats(**OLD, **bad)
+
+
+def test_the_captured_photo_read_is_counted():
+    """Overnight 7 Dec (section D): the taken photo's number band joins the vote before a lock."""
+    assert PreReadStats(**OLD, from_capture=1).from_capture == 1
+    with pytest.raises(ValidationError):
+        PreReadStats(**OLD, from_capture=-1)
+
