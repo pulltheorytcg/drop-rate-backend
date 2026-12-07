@@ -138,7 +138,7 @@ def test_read_only_sql_founder_routes_and_the_watch_is_off_by_default():
     assert ("/api/v1/founder/recognition/free-reader-speed-check", ("POST",)) in paths
     from app.settings import Settings
     assert Settings.__dataclass_fields__["free_reader_watch_enabled"].default is False
-    assert 'free_reader_watch_enabled=_boolean("TCG_FREE_READER_WATCH_ENABLED", False)' in (
+    assert 'free_reader_watch_enabled=_failsafe_boolean("TCG_FREE_READER_WATCH_ENABLED", False)' in (
         ROOT / "backend/app/settings.py").read_text(encoding="utf-8")
     main = (ROOT / "backend/app/main.py").read_text(encoding="utf-8")
     assert "app.include_router(free_reader_speed_check_router)" in main

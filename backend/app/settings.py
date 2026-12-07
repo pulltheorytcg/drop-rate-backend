@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import os
 import re
 from dataclasses import dataclass
@@ -63,6 +65,37 @@ def _uuid_list(name: str) -> tuple[str, ...]:
         except ValueError:
             raise RuntimeError(f"{name} must be a comma-separated list of UUIDs") from None
     return tuple(dict.fromkeys(values))
+
+
+def _failsafe_boolean(name: str, default: bool = False) -> bool:
+    """A switch that never stops start-up (7 Dec 2026, capture trial): a malformed value logs a warning
+    naming the variable and falls back to its default; valid values read exactly as _boolean."""
+    try:
+        return _boolean(name, default)
+    except RuntimeError:
+        logging.getLogger(__name__).warning("SETTING_INVALID_FALLBACK name=%s fallback=%s", name, default)
+        return default
+
+
+def _failsafe_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
+    """A bounded number that never stops start-up: malformed or out of range logs a warning naming the
+    variable and falls back to its default; valid values read exactly as _bounded_int."""
+    try:
+        return _bounded_int(name, default, minimum=minimum, maximum=maximum)
+    except RuntimeError:
+        logging.getLogger(__name__).warning("SETTING_INVALID_FALLBACK name=%s fallback=%s", name, default)
+        return default
+
+
+def _failsafe_choice(name: str, default: str, allowed: set[str]) -> str:
+    """One word from ``allowed`` (case and spaces ignored); anything else logs a warning, then the default."""
+    raw = (_optional(name) or "").strip().lower()
+    if not raw:
+        return default
+    if raw in allowed:
+        return raw
+    logging.getLogger(__name__).warning("SETTING_INVALID_FALLBACK name=%s fallback=%s", name, default)
+    return default
 
 
 def _lenient_uuid_list(name: str) -> tuple[str, ...]:
@@ -554,7 +587,7 @@ class Settings:
             ),
             book_ebay_context_probe_isbn=_optional("TCG_BOOK_EBAY_CONTEXT_PROBE_ISBN"),
             ebay_asking_schedule_enabled=_boolean("TCG_EBAY_ASKING_SCHEDULE_ENABLED", True),
-            asking_wide_stock_enabled=_boolean("TCG_ASKING_WIDE_STOCK_ENABLED", False),
+            asking_wide_stock_enabled=_failsafe_boolean("TCG_ASKING_WIDE_STOCK_ENABLED", False),
             grading_check_enabled=_boolean("TCG_GRADING_CHECK_ENABLED", False),
             grading_cost_minor=_bounded_int("TCG_GRADING_COST_MINOR", 3800, minimum=0, maximum=100000),
             grading_selling_fee_bps=_bounded_int("TCG_GRADING_SELLING_FEE_BPS", 1300, minimum=0, maximum=5000),
@@ -726,19 +759,18 @@ class Settings:
                 maximum=48,
             ),
             benchmark_photo_owner_ids=_uuid_list("TCG_BENCHMARK_PHOTO_OWNER_IDS"),
-            capture_gate_enabled=_boolean("TCG_CAPTURE_GATE_ENABLED", False),
+            capture_gate_enabled=_failsafe_boolean("TCG_CAPTURE_GATE_ENABLED", False),
             capture_gate_owner_ids=_lenient_uuid_list("TCG_CAPTURE_GATE_OWNER_IDS"),
-            capture_gate_bottom_min=_bounded_int("TCG_CAPTURE_GATE_BOTTOM_MIN", 0, minimum=0, maximum=2000),
-            capture_gate_guide_min=_bounded_int("TCG_CAPTURE_GATE_GUIDE_MIN", 0, minimum=0, maximum=4000),
-            capture_gate_relative_pct=_bounded_int("TCG_CAPTURE_GATE_RELATIVE_PCT", 90, minimum=50, maximum=100),
-            capture_gate_window=_bounded_int("TCG_CAPTURE_GATE_WINDOW", 6, minimum=2, maximum=20),
-            capture_gate_zoom_pct=_bounded_int("TCG_CAPTURE_GATE_ZOOM_PCT", 200, minimum=100, maximum=400),
-            capture_gate_lens=(lambda value: value if value in {"default", "virtual", "wide"} else "default")(
-                (_optional("TCG_CAPTURE_GATE_LENS") or "default").strip().lower()),
-            capture_gate_fill_max_pct=_bounded_int("TCG_CAPTURE_GATE_FILL_MAX_PCT", 103, minimum=80, maximum=130),
-            capture_gate_fill_min_pct=_bounded_int("TCG_CAPTURE_GATE_FILL_MIN_PCT", 70, minimum=40, maximum=100),
-            capture_gate_ready_ms=_bounded_int("TCG_CAPTURE_GATE_READY_MS", 300, minimum=0, maximum=3000),
-            capture_gate_auto_anyway_ms=_bounded_int("TCG_CAPTURE_GATE_AUTO_ANYWAY_MS", 4000, minimum=1000, maximum=20000),
+            capture_gate_bottom_min=_failsafe_int("TCG_CAPTURE_GATE_BOTTOM_MIN", 0, minimum=0, maximum=2000),
+            capture_gate_guide_min=_failsafe_int("TCG_CAPTURE_GATE_GUIDE_MIN", 0, minimum=0, maximum=4000),
+            capture_gate_relative_pct=_failsafe_int("TCG_CAPTURE_GATE_RELATIVE_PCT", 90, minimum=50, maximum=100),
+            capture_gate_window=_failsafe_int("TCG_CAPTURE_GATE_WINDOW", 6, minimum=2, maximum=20),
+            capture_gate_zoom_pct=_failsafe_int("TCG_CAPTURE_GATE_ZOOM_PCT", 200, minimum=100, maximum=400),
+            capture_gate_lens=_failsafe_choice("TCG_CAPTURE_GATE_LENS", "default", {"default", "virtual", "wide"}),
+            capture_gate_fill_max_pct=_failsafe_int("TCG_CAPTURE_GATE_FILL_MAX_PCT", 103, minimum=80, maximum=130),
+            capture_gate_fill_min_pct=_failsafe_int("TCG_CAPTURE_GATE_FILL_MIN_PCT", 70, minimum=40, maximum=100),
+            capture_gate_ready_ms=_failsafe_int("TCG_CAPTURE_GATE_READY_MS", 300, minimum=0, maximum=3000),
+            capture_gate_auto_anyway_ms=_failsafe_int("TCG_CAPTURE_GATE_AUTO_ANYWAY_MS", 4000, minimum=1000, maximum=20000),
             capture_blur_limit_bps=_bounded_int("TCG_CAPTURE_BLUR_LIMIT_BPS", 3200, minimum=1000, maximum=10000),
             capture_number_detail_limit_bps=_bounded_int("TCG_CAPTURE_NUMBER_DETAIL_LIMIT_BPS", 4000,
                                                          minimum=0, maximum=20000),
@@ -755,19 +787,19 @@ class Settings:
             ocr_shadow_enabled=_boolean("TCG_OCR_SHADOW_ENABLED", True),
             ocr_reader_url=_optional("TCG_OCR_READER_URL"),
             ocr_reader_secret=_optional("TCG_OCR_READER_SECRET"),
-            ocr_picture_signal_enabled=_boolean("TCG_OCR_PICTURE_SIGNAL_ENABLED", False),
-            ocr_picture_one_card_versions=_boolean("TCG_OCR_PICTURE_ONE_CARD_VERSIONS", False),
-            ocr_free_first_number_picture=_boolean("TCG_FREE_FIRST_NUMBER_PICTURE", False),
-            ocr_free_first_number_name=_boolean("TCG_FREE_FIRST_NUMBER_NAME", False),
-            ocr_free_first_variant_picture=_boolean("TCG_FREE_FIRST_VARIANT_PICTURE", False),
-            paid_picture_check_enabled=_boolean("TCG_PAID_PICTURE_CHECK_ENABLED", False),
-            paid_picture_version_margin_bps=_bounded_int("TCG_PAID_PICTURE_VERSION_MARGIN_BPS", 300,
+            ocr_picture_signal_enabled=_failsafe_boolean("TCG_OCR_PICTURE_SIGNAL_ENABLED", False),
+            ocr_picture_one_card_versions=_failsafe_boolean("TCG_OCR_PICTURE_ONE_CARD_VERSIONS", False),
+            ocr_free_first_number_picture=_failsafe_boolean("TCG_FREE_FIRST_NUMBER_PICTURE", False),
+            ocr_free_first_number_name=_failsafe_boolean("TCG_FREE_FIRST_NUMBER_NAME", False),
+            ocr_free_first_variant_picture=_failsafe_boolean("TCG_FREE_FIRST_VARIANT_PICTURE", False),
+            paid_picture_check_enabled=_failsafe_boolean("TCG_PAID_PICTURE_CHECK_ENABLED", False),
+            paid_picture_version_margin_bps=_failsafe_int("TCG_PAID_PICTURE_VERSION_MARGIN_BPS", 300,
                                                          minimum=50, maximum=5000),
-            free_reader_watch_enabled=_boolean("TCG_FREE_READER_WATCH_ENABLED", False),
-            korean_collection_enabled=_boolean("TCG_KOREAN_COLLECTION_ENABLED", False),
-            ocr_picture_margin_bps=_bounded_int("TCG_OCR_PICTURE_MARGIN_BPS", 800, minimum=100, maximum=5000),
-            ocr_picture_floor_bps=_bounded_int("TCG_OCR_PICTURE_FLOOR_BPS", 5000, minimum=3000, maximum=9900),
-            live_pre_read_enabled=_boolean("TCG_LIVE_PRE_READ_ENABLED", False),
+            free_reader_watch_enabled=_failsafe_boolean("TCG_FREE_READER_WATCH_ENABLED", False),
+            korean_collection_enabled=_failsafe_boolean("TCG_KOREAN_COLLECTION_ENABLED", False),
+            ocr_picture_margin_bps=_failsafe_int("TCG_OCR_PICTURE_MARGIN_BPS", 800, minimum=100, maximum=5000),
+            ocr_picture_floor_bps=_failsafe_int("TCG_OCR_PICTURE_FLOOR_BPS", 5000, minimum=3000, maximum=9900),
+            live_pre_read_enabled=_failsafe_boolean("TCG_LIVE_PRE_READ_ENABLED", False),
             live_pre_read_owner_ids=_lenient_uuid_list("TCG_LIVE_PRE_READ_OWNER_IDS"),
             recognition_auto_accept_enabled=_boolean(
                 "TCG_RECOGNITION_AUTO_ACCEPT_ENABLED", False

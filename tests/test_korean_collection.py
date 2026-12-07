@@ -20,7 +20,7 @@ PRINTING = {"id": "jp-1", "product_type": "CARD", "game": "Pokemon", "name": "ã‚
 
 def test_the_setting_is_off_by_default_and_off_means_recognise_only():
     assert {f.name: f.default for f in dataclasses.fields(Settings)}["korean_collection_enabled"] is False
-    assert 'korean_collection_enabled=_boolean("TCG_KOREAN_COLLECTION_ENABLED", False)' in (APP / "settings.py").read_text(encoding="utf-8")
+    assert 'korean_collection_enabled=_failsafe_boolean("TCG_KOREAN_COLLECTION_ENABLED", False)' in (APP / "settings.py").read_text(encoding="utf-8")
     intake = (APP / "owner_portal_api.py").read_text(encoding="utf-8")
     assert "if read_korean and not korean_collection_on():" in intake
     assert kc.enabled() is False                                           # unset environment: off
