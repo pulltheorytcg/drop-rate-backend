@@ -155,6 +155,12 @@ window.DropRateScanner = (() => {
      number ("Korean Tauros 067/083"), never offered as the Japanese printing, never added. */
   const KOREAN_NOT_FOR_SALE = "Korean cards are recognised only: they can't be added for sale yet.";
   const koreanOnly = item => String(item?.run?.ai_observation?.language || "").trim().toLowerCase() === "korean";
+  /* Phone test 7 Dec 2026: a Korean scan showed the Japanese printing's picture. A Korean scan shows
+     a picture only when the printing itself is Korean; otherwise a placeholder labelled Korean. */
+  const KOREAN_NO_PICTURE = "Korean card · no picture yet";
+  const KOREAN_CANNOT_ADD = "Korean cards can't be added yet";
+  const koreanPrinting = candidate => String(snapshot(candidate || {}).language || candidate?.language || "")
+    .trim().toLowerCase() === "korean";
   const koreanName = item => {
     if (!koreanOnly(item)) return "";
     const observed = item.run.ai_observation || {}, card = snapshot(selected(item));
@@ -3098,6 +3104,12 @@ window.DropRateScanner = (() => {
       const cover = book(item) && bookCover(item);
       if (cover) candidate = {reference_image_path: cover};
       captured = captured || (book(item) && !cover);
+      if (!captured && item.status !== "processing" && koreanOnly(item) && !koreanPrinting(candidate)) {
+        const art = node("div", className + " dr-scan-korean-art");
+        art.append(node("span", "dr-scan-image-placeholder dr-scan-korean-placeholder", KOREAN_NO_PICTURE));
+        art.setAttribute("role", "img"); art.setAttribute("aria-label", KOREAN_NO_PICTURE);
+        return art;
+      }
       const wrap = node("div", className);
       const image = node("img"); image.alt = captured ? "Your scanned photo" : name({...item, selected: candidate});
       image.addEventListener("error", () => { image.hidden = true; this.recordEvent("THUMB_BLANK", {kind: captured ? "photo" : "reference"}); });
@@ -3335,6 +3347,10 @@ window.DropRateScanner = (() => {
           }
           const more = button("Edit details", () => this.openDetails(item), "dr-scan-text-button");
           more.dataset.editDetails = "true"; more.disabled = !this.editable(item); copy.append(more);
+        } else if (koreanOnly(item) && item.status !== "added") {
+          // 7 Dec 2026: no Add that cannot add. The reason is said below the card; the details stay viewable.
+          const view = button("View details", () => this.openDetails(item), "dr-scan-text-button");
+          view.dataset.koreanDetails = "true"; view.disabled = !this.editable(item); copy.append(view);
         } else {
           const edit = button(book(item) ? "Review book details" : item.status === "unresolved" ? "Confirm match" : "Add to collection", () => this.openDetails(item));
           edit.disabled = !this.editable(item); copy.append(edit);
@@ -3381,8 +3397,10 @@ window.DropRateScanner = (() => {
       // each card's own one-tap Add instead of offering an action it cannot do.
       const cardsWaiting = this.items.filter(item => !book(item) && item.status !== "added" && !item.requests).length;
       const bookOnly = Boolean(reviewBook) && !cardsWaiting;
+      const koreanWaiting = this.items.filter(item => koreanOnly(item) && item.status !== "added" && !item.requests).length;
       save.textContent = this.saving ? "Adding…" : done ? "View collection" : retry ? "Retry remaining saves"
         : ready ? "Add to collection" : bookOnly ? "Review book details"
+        : cardsWaiting && koreanWaiting === cardsWaiting ? KOREAN_CANNOT_ADD
         : cardsWaiting ? "Choose each card above" : "Add to collection";
       save.disabled = this.saving || !this.items.length || (!done && !retry && !ready && !bookOnly);
       this.find('[data-action="back"]').disabled = this.saving;
@@ -3962,6 +3980,7 @@ window.DropRateScanner = (() => {
       const waitingForPick = pickBlocks(edit.item) && edit.item.pick.state === "failed";
       const korean = koreanOnly(edit.item);
       save.disabled = this.editBusy || !valid || waitingForPick || korean;
+      save.hidden = korean;                 // 7 Dec 2026: the reason is shown instead of a dead Add
       save.textContent = "Add to collection";
       this.details.querySelector(".dr-scan-detail-message").textContent = korean ? KOREAN_NOT_FOR_SALE
         : !usableRun(edit.item) && !searchPickOnFailed(edit.item, edit.searchSelected)
