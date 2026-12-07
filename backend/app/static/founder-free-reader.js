@@ -25,7 +25,15 @@
   speed.setAttribute("role", "status");
   const runSpeed = node("button", "ghost-button", "Run live-speed check");
   runSpeed.type = "button";
-  panel.append(show, status, lines, speed, runSpeed);
+  // 7 Dec 2026: one measurement export (a private zip the benchmark job wrote) by its key, saved as a file.
+  const exportKey = node("input", "", "");
+  exportKey.type = "text"; exportKey.placeholder = "Export key (…/exports/<64 hex>.zip)";
+  exportKey.setAttribute("aria-label", "Export key"); exportKey.autocomplete = "off"; exportKey.spellcheck = false;
+  const exportButton = node("button", "ghost-button", "Download export");
+  exportButton.type = "button";
+  const exportStatus = node("p", "muted founder-export-status", "");
+  exportStatus.setAttribute("role", "status");
+  panel.append(show, status, lines, speed, runSpeed, exportKey, exportButton, exportStatus);
   let epoch = 0, busy = false, allowed = false;
   const n = value => Number.isInteger(value) ? value.toLocaleString("en-GB") : "0";
   function line(label, w) {
@@ -70,6 +78,26 @@
     } catch (error) { speed.textContent = `Live-speed check: ${error.message}`; }
     finally { runSpeed.disabled = false; }
   }
+  const EXPORT_KEY = /^[A-Za-z0-9_-]{1,64}\/exports\/[0-9a-f]{64}\.zip$/;
+  async function downloadExport() {
+    const key = exportKey.value.trim();
+    if (!EXPORT_KEY.test(key)) { exportStatus.textContent = "That is not an export key."; return; }
+    const token = typeof state !== "undefined" ? state.session?.access_token : null;
+    if (!token) { exportStatus.textContent = "Sign in again, then retry."; return; }
+    exportButton.disabled = true; exportStatus.textContent = "Downloading…";
+    try {
+      const response = await fetch(`/api/v1/founder/exports/${key.split("/").map(encodeURIComponent).join("/")}`,
+        {headers: {Authorization: `Bearer ${token}`}, cache: "no-store"});
+      if (!response.ok) throw new Error(response.status === 404 ? "not found" : `refused (${response.status})`);
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url; link.download = `export-${key.slice(-16, -4)}.zip`;
+      document.body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      exportStatus.textContent = "Saved.";
+    } catch (error) { exportStatus.textContent = `Could not download: ${error.message}`; }
+    finally { exportButton.disabled = false; }
+  }
   async function load() {
     if (!allowed || busy) return;
     const mine = ++epoch; busy = true; show.disabled = true; status.textContent = "Loading…";
@@ -92,6 +120,7 @@
   }
   show.addEventListener("click", load);
   runSpeed.addEventListener("click", runSpeedCheck);
+  exportButton.addEventListener("click", downloadExport);
   document.addEventListener("hub:founder-access", event => setAllowed(event.detail.allowed));
   document.addEventListener("hub:access-verified", event => setAllowed(event.detail.access.business_allowed));
   window.addEventListener("hub-session-cleared", () => setAllowed(false));
