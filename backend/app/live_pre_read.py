@@ -151,14 +151,20 @@ async def recognition_pre_read(
             log.warning("LIVE_PRE_READ_FAILED code=%s", type(exc).__name__ if not isinstance(exc, RuntimeError)
                         else str(exc)[:40])
             return {"number": None, "reads": [], "busy": False}
-        photo = (reply.get("reads") or {}).get("photo") or {}
-        text = " | ".join(photo.get("lines") or [])
-        prefixes = await _prefixes(connection)
-        reads = restricted_numbers(text, prefixes)
-        confidence = number_confidence(list(photo.get("lines") or []), list(photo.get("scores") or []), prefixes)
-        candidates = await _candidates(connection, reads) if reads else {}
+        answer = await judge_frame(connection, reply)
+    return {**answer, "ms": round((time.perf_counter() - began) * 1000, 1)}
+
+
+async def judge_frame(connection: Any, reply: dict[str, Any]) -> dict[str, Any]:
+    """The reader's reply for one strip frame as the scanner gets it: the snapped valid number, the reads,
+    the snap distance, the confidence and why there is no number (also used by the live-speed check)."""
+    photo = (reply.get("reads") or {}).get("photo") or {}
+    text = " | ".join(photo.get("lines") or [])
+    prefixes = await _prefixes(connection)
+    reads = restricted_numbers(text, prefixes)
+    confidence = number_confidence(list(photo.get("lines") or []), list(photo.get("scores") or []), prefixes)
+    candidates = await _candidates(connection, reads) if reads else {}
     snapped, distance = snap_number(reads, candidates) if candidates else (None, None)
     # Step (g): why no number yet, for the scanner's coaching line (the name is not needed here).
     return {"number": snapped, "reads": reads[:3], "snap_distance": distance, "confidence": confidence,
-            "cause": silence_cause(text, reads, snapped, True),
-            "ms_ocr": photo.get("ms"), "ms": round((time.perf_counter() - began) * 1000, 1)}
+            "cause": silence_cause(text, reads, snapped, True), "ms_ocr": photo.get("ms")}

@@ -120,7 +120,12 @@ def pick(card, urls: list[str], *, model=None, embed_fn=embed, fetch_fn=fetch,
     with ThreadPoolExecutor(max_workers=4) as pool:
         blobs = list(pool.map(fetch_fn, urls))
     fetched_ms = round((time.perf_counter() - began) * 1000, 1)
+    # 7 Dec 2026 (Fable): where the picture time goes, for the live-speed check: downloads, the picture
+    # model (DINOv2 embeddings) and ORB feature matching, each in ms.
+    spent = {"embed": 0.0, "orb": 0.0}
+    mark = time.perf_counter()
     whole_vec, art_vec = embed_fn(card, model), embed_fn(art_crop(card), model)
+    spent["embed"] += time.perf_counter() - mark
     if orb_fn is None:
         photo_orb = orb_prepare(card)
         orb_fn = lambda picture: orb_inliers(orb_prepare(picture), photo_orb)  # noqa: E731
@@ -132,9 +137,14 @@ def pick(card, urls: list[str], *, model=None, embed_fn=embed, fetch_fn=fetch,
         try:
             with Image.open(io.BytesIO(blob)) as raw:
                 picture = raw.convert("RGB")
-            scores.append({"index": index, "whole": round(float(embed_fn(picture, model) @ whole_vec), 4),
-                           "art": round(float(embed_fn(art_crop(picture), model) @ art_vec), 4),
-                           "orb": int(orb_fn(picture))})
+            mark = time.perf_counter()
+            whole, art = float(embed_fn(picture, model) @ whole_vec), float(embed_fn(art_crop(picture), model) @ art_vec)
+            spent["embed"] += time.perf_counter() - mark
+            mark = time.perf_counter()
+            orb = int(orb_fn(picture))
+            spent["orb"] += time.perf_counter() - mark
+            scores.append({"index": index, "whole": round(whole, 4), "art": round(art, 4), "orb": orb})
         except Exception:  # noqa: BLE001
             scores.append({"index": index, "error": "BAD_PICTURE"})
-    return {"scores": scores, "ms_fetch": fetched_ms, "ms": round((time.perf_counter() - began) * 1000, 1)}
+    return {"scores": scores, "ms_fetch": fetched_ms, "ms_embed": round(spent["embed"] * 1000, 1),
+            "ms_orb": round(spent["orb"] * 1000, 1), "ms": round((time.perf_counter() - began) * 1000, 1)}
