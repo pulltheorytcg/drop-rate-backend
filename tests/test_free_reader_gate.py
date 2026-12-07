@@ -1,0 +1,69 @@
+"""The free reader's CI gate (overnight part 2, section E1, 7 Dec 2026).
+
+tests/fixtures/free_reader_gate.json is the frozen replay: for each scan with a known card, what the
+reader read, the library numbers and names near the read, the true number and the decision at the
+time it was frozen. Card text and public card data only: no photo, run id or owner. Every build
+replays it through the production rules and fails if a wrong answer appears, or a scan that was
+answered right stops being right. (The picture branch needs the photos and stays in the private
+replay, run before every scanner merge.)
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+from app import free_number_reader as fr
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "tests" / "fixtures" / "free_reader_gate.json"
+spec = importlib.util.spec_from_file_location("recall_replay", ROOT / "tools/picture_benchmark_readonly/recall_replay.py")
+replay = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(replay)
+
+
+def replay_scan(scan: dict, prefixes: dict) -> dict:
+    record = fr.shadow_record(strip_text=scan["strip_text"], name_text=scan["name_text"], prefixes=prefixes,
+                              candidates={k: set(v) for k, v in scan["library"].items()}, paid_number=None,
+                              ms_ocr=None, ms_total=0.0)
+    accepted = bool(record["would_accept"])
+    return {"accepted": accepted, "snapped": record["snapped_number"],
+            "right": accepted and replay.same_number(record["snapped_number"], scan["truth_number"])}
+
+
+def gate(fixture: dict) -> dict:
+    prefixes = {k: list(v) for k, v in fixture["prefixes"].items()}
+    results = [(scan, replay_scan(scan, prefixes)) for scan in fixture["scans"]]
+    return {"right": sum(1 for _, r in results if r["right"]),
+            "wrong": [scan["truth_number"] for scan, r in results if r["accepted"] and not r["right"]],
+            "lost": [scan["truth_number"] for scan, r in results if scan["expected"]["right"] and not r["right"]]}
+
+
+def test_the_gate_catches_a_lost_right_answer_and_a_wrong_one():
+    scan = {"strip_text": "OP08-118", "name_text": "Silvers Rayleigh", "library": {"OP08-118": ["Silvers Rayleigh"]},
+            "truth_number": "OP08-118", "expected": {"right": True}}
+    fixture = {"prefixes": {"OP08": [3]}, "scans": [scan]}
+    assert gate(fixture) == {"right": 1, "wrong": [], "lost": []}
+    lost = {**fixture, "scans": [{**scan, "name_text": "Rayleigh Silvers?"}]}
+    assert gate(lost)["lost"] == ["OP08-118"]
+    wrong = {**fixture, "scans": [{**scan, "truth_number": "OP08-119", "expected": {"right": False}}]}
+    assert gate(wrong)["wrong"] == ["OP08-119"]
+
+
+@pytest.mark.skipif(not FIXTURE.exists(), reason="frozen fixture not committed yet (from a RECALL_REPLAY run)")
+def test_the_frozen_replay_keeps_every_right_answer_and_no_wrong_one():
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    out = gate(fixture)
+    assert out["wrong"] == [], f"wrong answers appeared: {out['wrong']}"
+    assert out["lost"] == [], f"right answers lost: {out['lost']}"
+    assert out["right"] >= fixture["baseline_right"]
+
+
+def test_the_fixture_holds_no_private_fields():
+    if not FIXTURE.exists():
+        pytest.skip("no fixture yet")
+    text = FIXTURE.read_text(encoding="utf-8").lower()
+    for word in ("owner", "run_id", "object_key", "sha256", "user", "email", "http"):
+        assert word not in text, word

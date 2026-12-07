@@ -41,6 +41,7 @@ WRONG_ACCEPT_GATE = 0.02            # wrong accepts at most 2% of accepts (held-
 TARGET_LADDER = (0.90, 0.95, 0.967)  # owner: 9 in 10, then 19 in 20, then 29 in 30 (Plan 25 "Target ladder")
 STRIP_TEXT_SHOWN = 200             # card text only (number band), never a photo
 MAX_MISSES_SHOWN = 150
+FIXTURE_TEXT = 300                  # characters of reader text kept per scan in the CI fixture
 
 # 7 Dec 2026: answers are read through the audited platform-admin function, like the photos. Read as
 # the founder's own connection, row-level security showed only the founder's runs: 4 of 106 answers.
@@ -162,6 +163,7 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
     assert bench.statements_are_reads([ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
                                        picture_signal.REFS_SQL, picture_signal.NAME_REFS_SQL, ceiling.GALLERY_SQL])
     photo_vecs: dict[str, Any] = {}
+    fixture_scans: list[dict[str, Any]] = []
     gallery_rows: list[dict] = []
     embedder = None
     actor_text = os.environ.get("TCG_BENCHMARK_ACTOR_USER_ID", "").strip()
@@ -206,6 +208,7 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                 continue
             began = time.perf_counter()
             name_text = strip_text = ""             # never a previous scan's text
+            candidates: dict = {}
             try:
                 strip_text, name_text, ms_ocr = read_in_process(service, data, fr.read_request_body)
                 reads = fr.restricted_numbers(strip_text, prefixes)
@@ -270,6 +273,16 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                 row.update(accepted=True, right=right, wrong_accept=not right, cause=None, accepted_by="PICTURE")
                 verdict = {**verdict, "accepted": True, "right": right, "wrong_accept": not right}
             rows.append(row)
+            # Section E1: the CI gate's frozen fixture. Card text and public card data only: what the
+            # reader read, the library numbers and names near the read, the true number and the
+            # decision. No photo, no run id, no owner.
+            fixture_scans.append({
+                "strip_text": strip_text[:FIXTURE_TEXT], "name_text": name_text[:FIXTURE_TEXT],
+                "library": {str(k): sorted(str(n) for n in v) for k, v in (candidates or {}).items()},
+                "truth_number": truth.get("truth_number"), "game": row.get("game"), "held_out": row["held_out"],
+                "expected": {"accepted": bool(record.get("would_accept")), "snapped": record.get("snapped_number"),
+                             "right": bool(record.get("would_accept")) and same_number(record.get("snapped_number"),
+                                                                                         truth.get("truth_number"))}})
             if not verdict["right"]:
                 # Every miss, with what the strip said: the cause of each silence is visible from one run.
                 misses.append({"run": run_id[:8], "held_out": held_out(run_id), "game": rows[-1]["game"],
@@ -339,7 +352,10 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                           f"({round(100 * (at_all['right_first_of_all'] or 0))}%), {at_all['wrong']} wrong."
                           if at_all else "Name+picture route: no threshold kept wrong answers under 2%."),
         "tuning": tuning_all, "held_out": held_all}
-    return {"mode": "RECALL_REPLAY", "ceiling_table": ceiling_table, "picture_second_signal": picture, "with_name_route": with_name_route, "ok": True, "seconds": round(time.perf_counter() - started, 1),
+    ci_fixture = {"version": 1, "reader_rules": fr.SHADOW_VERSION, "prefixes": prefixes,
+                  "baseline_right": sum(1 for s in fixture_scans if s["expected"]["right"]),
+                  "scans": fixture_scans}
+    return {"mode": "RECALL_REPLAY", "ci_fixture": ci_fixture, "ceiling_table": ceiling_table, "picture_second_signal": picture, "with_name_route": with_name_route, "ok": True, "seconds": round(time.perf_counter() - started, 1),
             "reader_rules": fr.SHADOW_VERSION, "photos_with_answer": len(rows), "answers": answer_counts, "failures": dict(failures),
             **summarise(rows), "misses": misses[:MAX_MISSES_SHOWN],
             "limits": "Read-only. Kept photos never leave the job. Answers through the label policy only."}
