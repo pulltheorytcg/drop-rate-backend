@@ -158,10 +158,12 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
     import picture_benchmark_readonly as bench  # noqa: PLC0415
 
     import ceiling  # noqa: PLC0415 - same folder (overnight part 2, section A)
+    import partial_number  # noqa: PLC0415 - same folder (branches 4 and 5)
     import picture_signal  # noqa: PLC0415 - same folder
     import version_art_replay  # noqa: PLC0415 - same folder (the art region)
     assert bench.statements_are_reads([ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
-                                       picture_signal.REFS_SQL, picture_signal.NAME_REFS_SQL, ceiling.GALLERY_SQL])
+                                       picture_signal.REFS_SQL, picture_signal.NAME_REFS_SQL, ceiling.GALLERY_SQL,
+                                       partial_number.PARTIAL_REFS_SQL])
     photo_vecs: dict[str, Any] = {}
     fixture_scans: list[dict[str, Any]] = []
     gallery_rows: list[dict] = []
@@ -272,6 +274,31 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                 right = bool(row.get("number_right")) and picture_signal.picture_right(row)
                 row.update(accepted=True, right=right, wrong_accept=not right, cause=None, accepted_by="PICTURE")
                 verdict = {**verdict, "accepted": True, "right": right, "wrong_accept": not right}
+            if not row["accepted"]:
+                # Branches 4 and 5 (part 2, section B): a partial number plus the name, or the picture.
+                try:
+                    partial = partial_number.extract(strip_text, prefixes, fr._prefix_fits)
+                    if partial["codes"] or partial["digits"]:
+                        names = picture_signal.candidate_names(name_text)
+                        async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                            name_refs = [dict(r) for r in await connection.fetch(picture_signal.NAME_REFS_SQL, names)] if names else []
+                            part_refs = [dict(r) for r in await connection.fetch(
+                                partial_number.PARTIAL_REFS_SQL, sorted(partial["codes"]), sorted(partial["digits"]))]
+                        b4 = partial_number.branch4(name_refs, partial)
+                        if b4:
+                            row.update(b4_number=b4, b4_right=same_number(b4, truth.get("truth_number")))
+                        refs5 = partial_number.gallery(part_refs, partial)
+                        if refs5:
+                            from PIL import Image  # noqa: PLC0415
+                            pictures = await bench._fetch_pictures([r["image_url"] for r in refs5])
+                            embedder = embedder or bench.Embedder()
+                            with Image.open(io.BytesIO(data)) as raw:
+                                card = bench.guide_card(raw.convert("RGB"), version_art_replay.GUIDE_FILL)
+                            measured = picture_signal.measure(card, refs5, pictures, embedder, version_art_replay.art_crop,
+                                                              truth, orb=(bench.orb_prepare, bench.orb_match))
+                            row.update({f"p5_{k}": v for k, v in measured.items()})
+                except Exception as exc:  # noqa: BLE001 - measurement never stops the replay
+                    failures[f"PARTIAL_ERROR_{type(exc).__name__}"] += 1
             rows.append(row)
             # Section E1: the CI gate's frozen fixture. Card text and public card data only: what the
             # reader read, the library numbers and names near the read, the true number and the
@@ -323,6 +350,22 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
     for row in rows:
         for key in ("strip_text", "name_text", "truth_picture", "run_full", "signals"):
             row.pop(key, None)
+    # Branches 4 and 5: measured on scans the main path left silent; thresholds chosen on tuning only.
+    held_rows, tuning_rows = [r for r in rows if r["held_out"]], [r for r in rows if not r["held_out"]]
+    grid5 = lambda chosen: partial_number.route_grid(chosen, "p5_", picture_signal.picture_accepts,  # noqa: E731
+                                                    picture_signal.picture_right, picture_signal.MARGINS,
+                                                    picture_signal.FLOORS)
+    tuning5, held5 = grid5(tuning_rows), grid5(held_rows)
+    chosen5 = picture_signal.choose(tuning5, WRONG_ACCEPT_GATE)
+    partial_branches = {
+        "branch4_partial_number_name": {"held_out": partial_number.tally(held_rows, "b4"),
+                                        "tuning": partial_number.tally(tuning_rows, "b4"),
+                                        "all": partial_number.tally(rows, "b4")},
+        "branch5_partial_number_picture": {"chosen_on_tuning": chosen5,
+                                           "held_out_at_chosen": held5.get(chosen5) if chosen5 else None,
+                                           "tuning_at_chosen": tuning5.get(chosen5) if chosen5 else None,
+                                           "galleries_tried": sum(1 for r in rows if r.get("p5_references")),
+                                           "tuning": tuning5, "held_out": held5}}
     tuning_grid = picture_signal.grid([r for r in rows if not r["held_out"]])
     held_grid = picture_signal.grid([r for r in rows if r["held_out"]])
     chosen = picture_signal.choose(tuning_grid, WRONG_ACCEPT_GATE)
@@ -355,7 +398,7 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
     ci_fixture = {"version": 1, "reader_rules": fr.SHADOW_VERSION, "prefixes": prefixes,
                   "baseline_right": sum(1 for s in fixture_scans if s["expected"]["right"]),
                   "scans": fixture_scans}
-    return {"mode": "RECALL_REPLAY", "ci_fixture": ci_fixture, "ceiling_table": ceiling_table, "picture_second_signal": picture, "with_name_route": with_name_route, "ok": True, "seconds": round(time.perf_counter() - started, 1),
+    return {"mode": "RECALL_REPLAY", "ci_fixture": ci_fixture, "partial_branches": partial_branches, "ceiling_table": ceiling_table, "picture_second_signal": picture, "with_name_route": with_name_route, "ok": True, "seconds": round(time.perf_counter() - started, 1),
             "reader_rules": fr.SHADOW_VERSION, "photos_with_answer": len(rows), "answers": answer_counts, "failures": dict(failures),
             **summarise(rows), "misses": misses[:MAX_MISSES_SHOWN],
             "limits": "Read-only. Kept photos never leave the job. Answers through the label policy only."}
