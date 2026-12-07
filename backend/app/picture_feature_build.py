@@ -8,6 +8,11 @@ seller. Read only toward the database (one SELECT on tcg.reference_cards, paged 
 reached is kept in a private job-state record, so a restart carries on where it stopped. Later runs top up
 new library rows (pictures already stored are skipped by the reader).
 
+Passes (7 Dec 2026): a pass that finished (DONE) is followed by a new pass from the first URL, so the
+pictures the reader could not fetch in it (the slow One Piece site's large pictures timed out) are tried
+again; stored ones are skipped. POST .../build?from_start=true starts a new pass at once (a stopped pass
+included). Each pass counts what the reader could not fetch ("not_fetched").
+
 Founder routes: GET  /api/v1/founder/recognition/picture-cache        (progress and the reader's store)
                 POST /api/v1/founder/recognition/picture-cache/build  (start or resume, in the background)
 """
@@ -73,12 +78,21 @@ async def reader(settings: Any, method: str, path: str, body: Any = None) -> tup
         return response.status_code, {}
 
 
+def new_pass(state: dict[str, Any]) -> dict[str, Any]:
+    """The next pass from the first URL; what earlier passes sent stays counted."""
+    return {**state, "after": "", "pass": int(state.get("pass") or 1) + 1, "pass_sent": 0, "not_fetched": 0,
+            "why": None}
+
+
 async def run_build(pool: Any, actor: UUID, settings: Any = None, *, sleep=asyncio.sleep,
-                    call_reader=None, max_batches: int | None = None) -> dict[str, Any]:
-    """Page every library picture URL to the reader, BATCH at a time, resuming from the saved place."""
+                    call_reader=None, max_batches: int | None = None, from_start: bool = False) -> dict[str, Any]:
+    """Page every library picture URL to the reader, BATCH at a time, resuming from the saved place;
+    after a finished pass (or with ``from_start``), a new pass from the first URL."""
     settings = settings or get_settings()
     call_reader = call_reader or (lambda method, path, body=None: reader(settings, method, path, body))
     state = await load_state()
+    if from_start or state.get("status") == "DONE":
+        state = new_pass(state)
     state.update(started_at=datetime.now(timezone.utc).isoformat(), status="RUNNING")
     batches = 0
     while max_batches is None or batches < max_batches:
@@ -108,6 +122,8 @@ async def run_build(pool: Any, actor: UUID, settings: Any = None, *, sleep=async
             state.update(status="STOPPED", why="the feature volume is at its disk limit")
             break
         state.update(after=urls[-1], sent=int(state.get("sent") or 0) + len(urls),
+                     pass_sent=int(state.get("pass_sent") or 0) + len(urls),
+                     not_fetched=int(state.get("not_fetched") or 0) + int((state.get("last_batch") or {}).get("not_fetched") or 0),
                      batches=int(state.get("batches") or 0) + 1)
         batches += 1
         await save_state(state)
@@ -117,14 +133,14 @@ async def run_build(pool: Any, actor: UUID, settings: Any = None, *, sleep=async
     return state
 
 
-def start(pool: Any, actor: UUID, settings: Any = None) -> bool:
+def start(pool: Any, actor: UUID, settings: Any = None, from_start: bool = False) -> bool:
     task = _running.get("task")
     if task is not None and not task.done():
         return False
 
     async def guarded():
         try:
-            await run_build(pool, actor, settings)
+            await run_build(pool, actor, settings, from_start=from_start)
         except Exception as exc:  # noqa: BLE001
             log.error("PICTURE_CACHE_BUILD_FAILED type=%s", type(exc).__name__)
     _running["task"] = asyncio.get_running_loop().create_task(guarded())
@@ -152,13 +168,14 @@ async def picture_cache_status(request: Request, user: Annotated[AuthenticatedUs
 
 
 @router.post("/build", status_code=202)
-async def picture_cache_build(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+async def picture_cache_build(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
+                              from_start: bool = False) -> dict:
     settings = get_settings()
     if not settings.ocr_reader_url or not settings.ocr_reader_secret:
         raise HTTPException(status_code=409, detail="The free reader is not configured")
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
                                readonly_snapshot=True) as connection:
         await require_platform_admin(connection)
-    if not start(request.app.state.db_pool, UUID(str(user.user_id)), settings):
+    if not start(request.app.state.db_pool, UUID(str(user.user_id)), settings, from_start=from_start):
         raise HTTPException(status_code=409, detail="The picture cache build is already running")
-    return {"started": True}
+    return {"started": True, "from_start": from_start}
