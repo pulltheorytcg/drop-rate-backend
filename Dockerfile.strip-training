@@ -14,7 +14,7 @@ ENV PYTHONPATH=/app/backend
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends git libgl1 libglib2.0-0 \
+    && apt-get install --yes --no-install-recommends git libgl1 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 # 1. The app's own environment: the read-only manifest and the private upload use the app's code.
@@ -32,6 +32,11 @@ ARG PADDLEOCR_COMMIT=2172c14bf65ceacf37a839ebbe61117a6339a865
 RUN git clone --branch release/2.8 https://github.com/PaddlePaddle/PaddleOCR.git /opt/PaddleOCR \
     && git -C /opt/PaddleOCR checkout --detach "$PADDLEOCR_COMMIT" \
     && /opt/train/bin/pip install --no-cache-dir --requirement /opt/PaddleOCR/requirements.txt "numpy<2.0"
+
+# 7 Dec 2026: the first pilot built its set, then training failed at once (libgomp.so.1 missing for
+# paddle). Everything training and export import is loaded here, so a missing library fails the build.
+RUN cd /opt/PaddleOCR \
+    && /opt/train/bin/python -c "import paddle; paddle.utils.run_check(); import tools.program, ppocr.data, paddle2onnx; print('training environment ok')"
 
 # The published English PP-OCRv4 recogniser weights (Apache-2.0) to start from: read timeouts,
 # resumable retries, a fallback host and the pinned sha256 (fetch_weights.py). Set the build
