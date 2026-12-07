@@ -335,6 +335,8 @@ window.DropRateScanner = (() => {
   /* Package 24-G: the scan result answers one question, "Is this your
      card?", in plain words: no internal ids, scan modes or provider names. */
   const NO_SUGGESTION_MESSAGE = "We couldn't recognise this card. Search for it";
+  // Overnight 6-7 Dec, step 7: a Korean card with nothing to suggest is named, never "couldn't recognise".
+  const KOREAN_NO_SUGGESTION = "Korean cards are not sold on Drop Rate yet.";
   // Where a value comes from, in words a seller knows; never a feed code.
   const valueSourceWords = code => {
     const value = String(code || "").toUpperCase();
@@ -527,6 +529,34 @@ window.DropRateScanner = (() => {
   const versionChoices = item => {
     const tied = tiedPrintings(item);
     return new Set(tied.map(versionLabel)).size > 1 ? tied : [];
+  };
+  /* Overnight 6-7 Dec, step 7: two versions of one number showed the same line in the sheet
+     ("OP08-118 · English · Parallel" twice). Each tile adds the first thing that tells it apart; tiles
+     nothing tells apart and with the same picture are shown once; same records, other artwork: "Artwork n". */
+  const VERSION_FIELDS = ["set_name", "art_treatment", "variant", "rarity", "finish", "stamp", "printing_code", "language"];
+  const tileLabels = (candidates, base, title = () => "") => {
+    const labels = new Map(), groups = new Map(), hidden = new Set();
+    candidates.forEach(candidate => {
+      const text = base(candidate), key = title(candidate) + " " + text;   // only same name and line
+      labels.set(candidate, text);
+      groups.set(key, [...(groups.get(key) || []), candidate]);
+    });
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      const field = VERSION_FIELDS.find(key => new Set(group.map(c => String(snapshot(c)[key] || ""))).size > 1);
+      if (field) {
+        group.forEach(c => labels.set(c, labels.get(c) + " · " + String(snapshot(c)[field] || "Standard")));
+        continue;
+      }
+      const pictures = new Set();
+      group.forEach(c => {
+        const url = String(snapshot(c).image_url || c.image_url || "");
+        if (url && pictures.has(url)) hidden.add(c); else pictures.add(url);
+      });
+      const shown = group.filter(c => !hidden.has(c));
+      if (shown.length > 1) shown.forEach((c, i) => labels.set(c, labels.get(c) + " · Artwork " + (i + 1)));
+    }
+    return {labels, hidden};
   };
   const waitingText = count => count === 1 ? "1 card waiting to be added" : count + " cards waiting to be added";
   const icons = {
@@ -2786,7 +2816,7 @@ window.DropRateScanner = (() => {
           && !sealed({selected: ownTop}) ? {candidateId: ownTop.id, pending: true} : null;
         item.guess = englishScanName(item) || observed.name_guess || "No match found";
         this.settleQuickMatch(item, top);
-        if (!top && data.candidates?.length) item.error = item.mode === "SEALED"
+        if (!top && data.candidates?.length) item.error = koreanOnly(item) ? KOREAN_NO_SUGGESTION : item.mode === "SEALED"
           ? "We don't have this sealed product in the catalogue yet. If it is not sealed, choose the correct scan type and scan it again."
           : NO_SUGGESTION_MESSAGE;
         if (!usableRun(item)) item.error = "Recognition could not complete. Retry this photo, or search for the card.";
@@ -3623,7 +3653,10 @@ window.DropRateScanner = (() => {
       if (readNote) answer.append(node("p", "dr-scan-result-read", readNote));
       content.append(answer);
       const noSuggestion = !(item.candidates || []).length && !edit.selected && !book(item);
-      if (noSuggestion && !graded(edit)) {
+      if (noSuggestion && !graded(edit) && koreanOnly(item)) {
+        const missing = node("div", "dr-scan-no-suggestion dr-scan-korean-note");
+        missing.append(node("p", "", KOREAN_NO_SUGGESTION)); content.append(missing);
+      } else if (noSuggestion && !graded(edit)) {
         const missing = node("div", "dr-scan-no-suggestion");
         missing.append(node("p", "", NO_SUGGESTION_MESSAGE));
         const find = button("Search for it", () => this.openSearch(), "dr-scan-primary-outline");
@@ -3640,8 +3673,9 @@ window.DropRateScanner = (() => {
       }
       const choices = node("section", "dr-scan-choices"); choices.hidden = !showChoices;
       // Video review 6 Dec (evening): the same question as the save list when versions of one number are offered.
-      choices.append(node("p", "dr-scan-results-label", sheetVersions.length > 1
-        ? "Which version is it? Check the artwork" : "Closest matches · check the artwork"));
+      const choicesHeading = node("p", "dr-scan-results-label", sheetVersions.length > 1
+        ? "Which version is it? Check the artwork" : "Closest matches · check the artwork");
+      choices.append(choicesHeading);
       // Test 6 Dec 2026 (21:17): sellers answer here, so the version question is counted here too.
       if (sheetVersions.length > 1 && showChoices) this.sendVersionChoice(item, sheetVersions.length, null);
       content.append(choices);
@@ -3660,7 +3694,13 @@ window.DropRateScanner = (() => {
       const doubtful = Boolean(suggestionDoubts(item, item.suggested).length) && !item.selected;
       const shortlist = allCandidates.filter(candidate => candidate === edit.selected || doubtful
         || Number(candidate.score || 0) >= bestScore - 0.10).slice(0, 3);
-      for (const candidate of edit.showAllCandidates ? allCandidates : shortlist) {
+      const listed = edit.showAllCandidates ? allCandidates : shortlist;
+      const tiles = tileLabels(listed, candidate => meta({selected: candidate}), candidate => name({selected: candidate}));
+      const shownTiles = listed.filter(candidate => candidate === edit.selected || !tiles.hidden.has(candidate));
+      // The same question as the save list whenever two tiles carry one number (step 7).
+      const numbers = shownTiles.map(printingNumber).filter(Boolean);
+      if (new Set(numbers).size < numbers.length) choicesHeading.textContent = "Which version is it? Check the artwork";
+      for (const candidate of shownTiles) {
         const choice = button("", () => {
           const versionIndex = sheetVersions.indexOf(candidate);
           if (sheetVersions.length > 1 && versionIndex >= 0)
@@ -3670,10 +3710,10 @@ window.DropRateScanner = (() => {
           // scan). A tap here waits briefly; the last choice is saved once (at the latest on Add or close).
           this.recordPick(item, candidate, {fromSearch: false, settle: true});
         }, "dr-scan-alternative");
-        choice.setAttribute("aria-label", name({selected: candidate}) + " · " + meta({selected: candidate}));
+        choice.setAttribute("aria-label", name({selected: candidate}) + " · " + tiles.labels.get(candidate));
         choice.setAttribute("aria-pressed", String(edit.selected === candidate));
         choice.append(this.thumb(item, "dr-scan-alternative-thumb", candidate),
-          node("small", "dr-scan-candidate-meta", meta({selected: candidate})));
+          node("small", "dr-scan-candidate-meta", tiles.labels.get(candidate)));
         // Never the outside service's name: just that it is a suggestion to check.
         if (candidate.assistLabel) choice.append(node("small", "dr-scan-candidate-assist", "Suggested · check it"));
         matches.append(choice);
