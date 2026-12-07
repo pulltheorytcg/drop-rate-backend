@@ -41,14 +41,16 @@ def test_the_corner_crop():
 def test_the_summary_by_setup_split_and_game_and_one_piece_pixels():
     def scan(split, game, seen_now, seen_all, h):
         mk = lambda seen, right: {"seen": seen, "right": right, "snapped": right, "accepted": right, "ms": 100.0}  # noqa: E731
-        return {"split": split, "game": game, "strip_h": h,
+        return {"split": split, "game": game, "strip_h": h, "photo_px": [h * 10, h * 20],
                 "setups": {n: mk(seen_all if n != "now" else seen_now, seen_all if n != "now" else seen_now) for n in op.SETUPS}}
     rows = [scan("held_out", "ONE_PIECE_CARD_GAME", False, True, 60), scan("held_out", "ONE_PIECE_CARD_GAME", False, False, 40),
             scan("phone_test_20261207", "POKEMON_TCG", True, True, 80)]
     out = op.summary(rows)
     assert out["held_out"]["now"]["number_seen"] == 0 and out["held_out"]["all"]["number_seen"] == 1
     assert out["held_out"]["by_game"]["ONE_PIECE_CARD_GAME"]["all"]["right"] == 1
-    assert out["one_piece_strip_px_height"]["never_seen"] == {"scans": 1, "p50": 40}
+    never = out["one_piece_pixels"]["never_seen"]
+    assert never["scans"] == 1 and never["strip_h_p50"] == 40 and never["photo_long_p50"] == 800
+    assert out["one_piece_pixels"]["misses"] == [{"photo_px": [400, 800], "strip_h": 40, "split": "held_out"}]
 
 
 def test_read_only_and_reachable():

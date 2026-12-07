@@ -14,7 +14,7 @@ production's rule: strip lines first, then the lower part's new lines) under eac
 text goes through the production number rules. Reported per setup, per split and per game: scans
 whose true number's text appears at all (found, valid or not), right and wrong snapped numbers, name
 accepts right/wrong, OCR ms p50/p95; and for One Piece scans no setup read, the strip's height in photo
-pixels (too few pixels, or something else). Nothing is written anywhere; nothing here is live.
+pixels and the photo's own resolution (too few pixels, or something else). Nothing is written anywhere; nothing here is live.
 """
 from __future__ import annotations
 
@@ -100,9 +100,14 @@ def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         out[split] = {**tally(chosen), "by_game": {g: tally(v) for g, v in sorted(games.items())}}
     missed = [r for r in rows if "ONE_PIECE" in str(r.get("game")) and not any(s["seen"] for s in r["setups"].values())]
     seen = [r for r in rows if "ONE_PIECE" in str(r.get("game")) and r["setups"]["now"]["seen"]]
-    out["one_piece_strip_px_height"] = {
-        "never_seen": {"scans": len(missed), "p50": percentile([r["strip_h"] for r in missed], 0.5)},
-        "seen_today": {"scans": len(seen), "p50": percentile([r["strip_h"] for r in seen], 0.5)}}
+    def pixels(chosen):
+        return {"scans": len(chosen), "strip_h_p50": percentile([r["strip_h"] for r in chosen], 0.5),
+                "strip_h_min": min((r["strip_h"] for r in chosen), default=None),
+                "photo_long_p50": percentile([max(r["photo_px"]) for r in chosen], 0.5),
+                "photo_short_p50": percentile([min(r["photo_px"]) for r in chosen], 0.5)}
+    out["one_piece_pixels"] = {"never_seen": pixels(missed), "seen_today": pixels(seen),
+                               "misses": [{"photo_px": r["photo_px"], "strip_h": r["strip_h"], "split": r["split"]}
+                                          for r in missed][:60]}
     return out
 
 
@@ -188,7 +193,8 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
             rows.append({"split": "phone_test_20261207" if when >= phone_from else
                          ("held_out" if recall_replay.held_out(run_id) else "tuning"),
                          "game": truth.get("truth_system") or truth.get("truth_game"),
-                         "strip_h": round(strip.height / service.STRIP_UPSCALE), "setups": per})
+                         "strip_h": round(strip.height / service.STRIP_UPSCALE), "photo_px": list(image.size),
+                         "setups": per})
     finally:
         await pool.close()
     return {"mode": "OP_DETECTION", "setups": {n: {"rapidocr": extra, "corner": c} for n, (extra, c) in SETUPS.items()},
