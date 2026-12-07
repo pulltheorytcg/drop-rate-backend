@@ -98,3 +98,21 @@ def test_measure_scores_each_same_number_picture_and_marks_the_truth():
     blue = ps.measure(Image.new("RGB", (63, 88), (25, 30, 190)), refs, pictures, FakeEmbedder(), lambda im: im,
                       {"truth_provider_ids": ["a"], "truth_name": "Monkey.D.Luffy"})
     assert blue["art_pick_truth"] is False
+
+
+def test_name_route_looks_up_clean_name_lines_only():
+    assert ps.candidate_names("Rage Shenron | SR | Rage   Shenron | x" + " | " + "y" * 50) == ["rage shenron"]
+    assert ps.candidate_names("") == []
+    assert job.statements_are_reads([ps.NAME_REFS_SQL])
+
+
+def test_combined_grid_counts_all_three_routes_out_of_all_scans():
+    rows = [row(name_ok=True),                                                          # name (today)
+            row(refs=2, art_margin=0.06, art_pick_truth=True),                          # step 2
+            row(number_right=False, name_references=3, name_art_margin=0.09, name_art_pick_truth=True),   # step 5 right
+            row(number_right=False, name_references=1, name_whole_top=0.8, name_whole_pick_truth=False),  # step 5 wrong
+            row(number_right=False)]                                                    # silent
+    out = ps.combined_grid(rows)["margin_0.05_floor_0.7"]
+    assert out == {"accepted": 4, "right": 3, "wrong": 1, "by_name_route": 2, "wrong_rate": 0.25,
+                   "right_first_of_all": 0.6}
+    assert ps.combined_grid(rows[:3])["margin_0.08_floor_0.7"]["right_first_of_all"] == 0.667   # 0.06 < 0.08

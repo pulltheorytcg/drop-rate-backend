@@ -29,6 +29,27 @@ limit 40
 """
 
 
+# Step 5 (overnight 6-7 Dec): no valid number, but a name read. Candidates are the library cards with
+# exactly that name (any game); the picture must pick one by the same margin / floor.
+NAME_REFS_SQL = """
+select distinct on (image_url) card_number, name, language, provider_id, image_url
+from tcg.reference_cards
+where lower(name) = any($1::text[]) and image_url like 'https://%'
+order by image_url, provider_id
+limit 40
+"""
+
+
+def candidate_names(name_text: str) -> list[str]:
+    """The name lines worth looking up: lower-cased, 3 to 40 characters, at most four."""
+    out = []
+    for line in str(name_text or "").split("|"):
+        line = " ".join(line.split()).strip().lower()
+        if 3 <= len(line) <= 40 and line not in out:
+            out.append(line)
+    return out[:4]
+
+
 def name_key(value: object) -> str:
     return re.sub(r"[^0-9a-z぀-ヿ㐀-鿿]", "", str(value or "").casefold())
 
@@ -94,6 +115,34 @@ def grid(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             out[f"margin_{margin}_floor_{floor}"] = {
                 "accepted": accepted, "right": right, "wrong": accepted - right,
                 "wrong_rate": round((accepted - right) / accepted, 3) if accepted else None}
+    return out
+
+
+def combined_grid(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Everything the free reader would answer at each threshold pair: the name (today), the picture
+    among same-number cards (step 2), and the picture among same-name cards when no number was read
+    (step 5, the fields prefixed "name_"). Right first is counted out of ALL scans."""
+    out: dict[str, Any] = {}
+    for margin in MARGINS:
+        for floor in FLOORS:
+            accepted = right = by_name_route = 0
+            for r in rows:
+                if r.get("name_ok"):
+                    accepted += 1
+                    right += bool(r.get("number_right"))
+                elif picture_accepts(r, margin, floor):
+                    accepted += 1
+                    right += bool(r.get("number_right")) and picture_right(r)
+                else:
+                    route = {k[5:]: v for k, v in r.items() if k.startswith("name_") and k != "name_ok"}
+                    if route and picture_accepts(route, margin, floor):
+                        accepted += 1
+                        by_name_route += 1
+                        right += picture_right(route)
+            out[f"margin_{margin}_floor_{floor}"] = {
+                "accepted": accepted, "right": right, "wrong": accepted - right, "by_name_route": by_name_route,
+                "wrong_rate": round((accepted - right) / accepted, 3) if accepted else None,
+                "right_first_of_all": round(right / len(rows), 3) if rows else None}
     return out
 
 
