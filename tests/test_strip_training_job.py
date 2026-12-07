@@ -84,7 +84,7 @@ def test_training_is_a_cpu_fine_tune_from_the_published_weights():
 def test_the_job_fits_a_5_gb_volume():
     """6 Dec 2026: the Railway volume is 5 GB. Pictures are cut CHUNK at a time and deleted once cut,
     only the latest and best checkpoints are kept, and the job stops cleanly when the disk is nearly full."""
-    assert '"--chunk", str(CHUNK), "--discard-pictures"' in SOURCE and '"STRIP_FETCH_PER_HOST": "1"' in SOURCE
+    assert '"--chunk", str(CHUNK), "--discard-pictures"' in SOURCE and '"STRIP_FETCH_PER_HOST": FETCH_PER_HOST' in SOURCE and job.FETCH_PER_HOST == "2"
     assert "--fetch-only" not in SOURCE                             # no stage that keeps every picture
     overrides = job.training_overrides(Path("/data"), Path("/data/runs/full"), 10, 2000)
     assert "Global.save_epoch_step=11" in overrides                 # no per-epoch checkpoint copies
@@ -113,3 +113,29 @@ def test_the_library_read_has_a_time_limit_and_the_loaders_avoid_shared_memory()
     overrides = job.training_overrides(Path("/data"), Path("/data/runs/pilot"), 1, 100)
     assert "Train.loader.use_shared_memory=False" in overrides and "Eval.loader.use_shared_memory=False" in overrides
     assert job.HEARTBEAT_S == 60 and "start_heartbeat()" in SOURCE
+
+
+def test_the_pilot_takes_a_few_hundred_cards_a_game_cut_ones_first_in_their_own_shards(tmp_path):
+    """7 Dec 2026: the first pilot would not reach training in 4 h at 0.2 cards/s per shard."""
+    sys.path.insert(0, str(ROOT / "tools" / "strip_training_set"))
+    import build_strip_set as builder
+    rows = [{"system_code": game, "language": "English", "provider_id": f"{game[:2]}-{i}", "card_number": f"OP01-{i:03d}",
+             "image_url": f"https://img.example/{game}/{i}.png"} for game in ("ONE_PIECE_CARD_GAME", "POKEMON_TCG") for i in range(1, 121)]
+    full_manifest, full_shards, full_counts = job.write_manifests(rows, tmp_path, 3)
+    assert full_counts == {"ONE_PIECE_CARD_GAME": 120, "POKEMON_TCG": 120}
+    layout = {line.split("\t")[2]: k for k, shard in enumerate(full_shards)
+              for line in shard.read_text(encoding="utf-8").splitlines()[1:]}
+    # Some One Piece cards are already cut on the volume, in their shard's folder.
+    cut = [c for c in builder.read_manifest(full_manifest.read_text(encoding="utf-8").splitlines())
+           if c.system == "ONE_PIECE_CARD_GAME"][-7:]
+    for card in cut:
+        path = builder.crop_path(tmp_path / "shards" / str(layout[card.provider_id]), card)
+        path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(b"png")
+    _, shards, counts = job.write_manifests(rows, tmp_path, 3, per_game=50)
+    assert counts == {"ONE_PIECE_CARD_GAME": 50, "POKEMON_TCG": 50}
+    pilot = {line.split("\t")[2]: k for k, shard in enumerate(shards) for line in shard.read_text(encoding="utf-8").splitlines()[1:]}
+    assert all(card.provider_id in pilot for card in cut), "cut cards are taken first"
+    assert all(pilot[p] == layout[p] for p in pilot), "every card stays in the shard that holds its crop"
+    assert job.plan_for({"TCG_STRIP_JOB_MODE": "pilot"})["per_game"] == job.PILOT_PER_GAME == 300
+    assert job.plan_for({"TCG_STRIP_JOB_MODE": "full"})["per_game"] == job.PER_GAME_LIMIT
+    assert job.plan_for({"TCG_STRIP_JOB_MODE": "pilot", "TCG_STRIP_JOB_PER_GAME": "9"})["per_game"] == 50

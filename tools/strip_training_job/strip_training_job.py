@@ -46,8 +46,14 @@ PRETRAINED = Path(os.environ.get("TCG_STRIP_PRETRAINED", "/opt/models/en_PP-OCRv
 GAMES = ("ONE_PIECE_CARD_GAME", "DRAGON_BALL_SUPER_FUSION_WORLD", "POKEMON_TCG")
 PER_GAME_LIMIT = 5000
 AUGMENT = 12
-MODES = {"pilot": {"epochs": 1, "train_hours": 2.0, "total_hours": 4.0},
-         "full": {"epochs": 10, "train_hours": 12.0, "total_hours": 14.0}}
+# 7 Dec 2026: the first pilot fetched about 0.2 cards a second per shard and would not reach training
+# within its 4 hours. The pilot now takes PILOT_PER_GAME cards a game, cards already cut on the volume
+# first, so it reaches training in minutes; the full run keeps PER_GAME_LIMIT and its own shard layout,
+# and resumes over restarts (cut cards are never fetched again).
+PILOT_PER_GAME = 300
+MODES = {"pilot": {"epochs": 1, "train_hours": 2.0, "total_hours": 4.0, "per_game": PILOT_PER_GAME},
+         "full": {"epochs": 10, "train_hours": 12.0, "total_hours": 14.0, "per_game": PER_GAME_LIMIT}}
+FETCH_PER_HOST = "2"                 # per shard; the builder allows at most 2 (polite to each source)
 HARD_MAX_TRAIN_HOURS = 12.0          # owner cap: never more training than this, whatever a variable says
 HARD_MAX_TOTAL_HOURS = 14.0
 FINISH_RESERVE_S = 30 * 60           # kept back from training for export, report and upload
@@ -108,7 +114,12 @@ def plan_for(environ: dict[str, str] | None = None) -> dict[str, Any]:
         workers = int(environ.get("TCG_STRIP_BUILD_WORKERS", "") or 6)
     except ValueError:
         workers = 6
+    try:
+        per_game = int(environ.get("TCG_STRIP_JOB_PER_GAME", "") or base["per_game"])
+    except ValueError:
+        per_game = base["per_game"]
     return {"mode": mode, "epochs": max(1, min(epochs, MAX_EPOCHS)), "train_s": train * 3600,
+            "per_game": max(50, min(per_game, PER_GAME_LIMIT)),
             "total_s": min(total, HARD_MAX_TOTAL_HOURS) * 3600, "workers": max(1, min(workers, MAX_BUILD_WORKERS)),
             "data_dir": Path(environ.get("TCG_STRIP_DATA_DIR", "/data")),
             "force": environ.get("TCG_STRIP_JOB_FORCE", "").strip().lower() == "yes"}
@@ -209,9 +220,13 @@ async def read_manifest_rows() -> list[dict[str, Any]]:
         await pool.close()
 
 
-def write_manifests(rows: Sequence[dict[str, Any]], data: Path, workers: int) -> tuple[Path, list[Path], dict]:
+def write_manifests(rows: Sequence[dict[str, Any]], data: Path, workers: int,
+                    per_game: int = PER_GAME_LIMIT) -> tuple[Path, list[Path], dict]:
     """The sampled manifest (same rule as the builder: up to PER_GAME_LIMIT a game, fixed seed) and
-    one shard per build worker."""
+    one shard per build worker.
+
+    Every card keeps the shard the full sample gives it, so a smaller run (the pilot, per_game) reuses
+    the crops already on the volume: it takes cut cards first, then the rest in sample order."""
     sys.path.insert(0, str(BUILDER.parent))
     import build_strip_set as builder  # noqa: PLC0415 - standard library only at import
 
@@ -228,11 +243,24 @@ def write_manifests(rows: Sequence[dict[str, Any]], data: Path, workers: int) ->
     data.mkdir(parents=True, exist_ok=True)
     manifest = data / "manifest.tsv"
     manifest.write_text("\n".join([header, *keep]) + "\n", encoding="utf-8")
+    shard_of = {"\t".join(line.split("\t")[:3]): i % workers for i, line in enumerate(keep)}
+    if per_game < PER_GAME_LIMIT:
+        def cut(card) -> bool:
+            out = data / "shards" / str(shard_of[f"{card.system}\t{card.language}\t{card.provider_id}"])
+            return builder.crop_path(out, card).exists()
+        picked = set()
+        for system in sorted(grouped):
+            ours = [c for c in chosen if c.system == system]
+            ordered = [c for c in ours if cut(c)] + [c for c in ours if not cut(c)]
+            picked.update(f"{c.system}\t{c.language}\t{c.provider_id}" for c in ordered[:per_game])
+        keep = [line for line in keep if "\t".join(line.split("\t")[:3]) in picked]
+        chosen = [c for c in chosen if f"{c.system}\t{c.language}\t{c.provider_id}" in picked]
+        manifest.write_text("\n".join([header, *keep]) + "\n", encoding="utf-8")
     shards = []
     for k in range(workers):
         path = data / "shards" / f"{k}" / "manifest.tsv"
         path.parent.mkdir(parents=True, exist_ok=True)
-        part = [line for i, line in enumerate(keep) if i % workers == k]
+        part = [line for line in keep if shard_of["\t".join(line.split("\t")[:3])] == k]
         path.write_text("\n".join([header, *part]) + "\n", encoding="utf-8")
         shards.append(path)
     counts = {system: len([c for c in chosen if c.system == system]) for system in sorted(grouped)}
@@ -347,7 +375,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         report["status"] = "MANIFEST_TIMED_OUT"
         upload(None, report, mode)
         return 4
-    manifest, shards, chosen = write_manifests(rows, data, plan["workers"])
+    manifest, shards, chosen = write_manifests(rows, data, plan["workers"], plan["per_game"])
     report["manifest"] = {"library_rows": len(rows), "chosen": chosen}
     step_end("manifest", began_step, f"rows={len(rows)} chosen={chosen}")
 
@@ -358,7 +386,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     processes = [subprocess.Popen([TRAIN_PYTHON, str(BUILDER), "--manifest", str(shard), "--out", str(shard.parent),
                                    "--augment", str(AUGMENT), "--chunk", str(CHUNK), "--discard-pictures"],
                                   stdout=(logs / f"build-{k}.log").open("a"), stderr=subprocess.STDOUT,
-                                  env={**os.environ, "OMP_NUM_THREADS": "1", "STRIP_FETCH_PER_HOST": "1"})
+                                  env={**os.environ, "OMP_NUM_THREADS": "1", "STRIP_FETCH_PER_HOST": FETCH_PER_HOST})
                  for k, shard in enumerate(shards)]
     codes = []
     for process in processes:
