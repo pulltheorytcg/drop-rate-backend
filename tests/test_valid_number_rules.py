@@ -107,3 +107,13 @@ def test_replay_7_dec_misses():
     assert fr.restricted_numbers("OPC9-118EE", prefixes) == []                        # OP08 / OP09 / OP01...: not unique
     assert fr.restricted_numbers("P10-060", prefixes) == []                           # never a guess at OP10
     assert fr.restricted_numbers("OP08-118", prefixes) == ["OP08-118"]                 # unchanged
+
+
+def test_short_or_digit_led_set_codes_are_never_filled_in():
+    """Step 1 replay 7 Dec: three snaps onto a real set code but the wrong card."""
+    prefixes = {"OR": [3], "OP06": [3], "FB05": [3], "BT8": [3], "BT18": [3], "FB07": [3]}
+    assert fr.restricted_numbers("06-007302", prefixes) == []           # not OR-007 (truth OP06-007)
+    assert fr.restricted_numbers("##05-039", prefixes) == []            # not OR-039 (truth FB05-039)
+    assert fr.restricted_numbers("B78-01BUC", prefixes) == []           # not BT8-018 (truth BT18-018)
+    assert fr.restricted_numbers("F007-010", prefixes) == ["FB07-010"]  # a long, letter-led code one letter off
+    assert fr.restricted_numbers("OP06-007", prefixes) == ["OP06-007"]  # exact codes unchanged

@@ -116,10 +116,17 @@ def _prefix_fits(raw: str, prefix: str) -> bool:
                for got, want in zip(raw, prefix))
 
 
+NEAR_PREFIX_MIN_LENGTH = 4
+
+
 def _prefix_one_off(raw: str, prefix: str) -> bool:
     """The read set code is the real one but for exactly one LETTER ("F007" for FB07). A wrong digit
-    is never guessed: it names another set ("OPC9" could be OP08 or OP09)."""
-    if len(raw) != len(prefix):
+    is never guessed: it names another set ("OPC9" could be OP08 or OP09).
+
+    Step 1 replay (7 Dec 2026): "06-007302" became OR-007, "##05-039" OR-039 and "B78-01BUC" BT8-018,
+    each a real set code but the wrong card. A guess now needs a code of at least 4 characters that
+    starts with a real letter as read; short or digit-led reads are never filled in."""
+    if len(raw) != len(prefix) or len(raw) < NEAR_PREFIX_MIN_LENGTH or not raw[0].isalpha():
         return False
     misses = [want for got, want in zip(raw, prefix)
               if (got.translate(_TO_DIGIT) if want.isdigit() else got.translate(_TO_LETTER)) != want]
