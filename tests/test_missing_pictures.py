@@ -45,3 +45,15 @@ def test_english_promo_pictures_are_english_official_and_never_delete():
         assert f"'{number}'" in body
     assert "'P-040'" not in body and "'P-072'" not in body, "no English picture to give these"
     assert "raise exception" in body and "on conflict" in body
+
+
+def test_english_promo_extra_pictures_are_named_from_their_english_base_row():
+    sql = (ROOT / "database/migrations/20261207050000_one_piece_english_promo_extra_pictures.sql").read_text(encoding="utf-8")
+    body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    assert not re.search(r"\b(delete|update|drop|truncate)\b", body, re.IGNORECASE)
+    assert "provider_catalogue_mappings" not in body, "library rows only"
+    assert "www.onepiece-cardgame.com" not in body, "never the Japanese picture"
+    pairs = re.findall(r"\('(P-\d{3}_[pr]\d)', '([^']+)'\)", body)
+    assert len(pairs) == 26 and len({p for p, _ in pairs}) == 26
+    # Each row is kept only where the base number's English row has exactly that name.
+    assert "b.provider_id = split_part(e.id, '_', 1) and b.name = e.name" in body
