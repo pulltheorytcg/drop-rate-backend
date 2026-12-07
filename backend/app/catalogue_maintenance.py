@@ -764,6 +764,13 @@ async def daily_pass(pool,settings):
                 await scheduled_asking_pass(pool,actor,settings,now=now)
             except Exception as exc:
                 log.error('EBAY_ASKING_SCHEDULE_FAILED %s',type(exc).__name__)
+            # One Piece base cards: shadow searches with the base-card rule, nothing
+            # stored (7 Dec 2026). Off unless TCG_ASKING_ONE_PIECE_BASE_SHADOW.
+            try:
+                from .one_piece_base_shadow import shadow_pass
+                await shadow_pass(pool,actor,settings,now=now)
+            except Exception as exc:
+                log.error('EBAY_ASKING_ONE_PIECE_BASE_SHADOW_FAILED %s',type(exc).__name__)
             # A confirmed scan of a held copy fills a blank card language (7 Dec 2026):
             # hourly, dry run unless TCG_SCAN_LANGUAGE_FILL_APPLY, through the audited
             # blanks-only function. A failure here must not stop the feeds that follow.

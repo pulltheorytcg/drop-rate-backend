@@ -448,6 +448,14 @@ async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALL
     return targets, sum(1 for key in targets if tuple(key) in held), plan
 
 
+def browse_client(settings):
+    """The UK Browse client the scheduled asking passes use (one place builds it)."""
+    return EbayOfficialClient(
+        client_id=settings.ebay_client_id, client_secret=settings.ebay_client_secret,
+        marketplace_id="EBAY_GB", timeout_seconds=20,
+        buyer_country="GB", buyer_postal_code=settings.ebay_origin_postcode)
+
+
 async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
                                 collect=backfill_reference_asking, asked_for=no_asked_for):
     """Ask eBay about the next priority cards. Returns a summary or None."""
@@ -470,10 +478,7 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
                  reserve=(plan or {}).get("reserve"), wide=wide_stock(settings))
         return None
     if client is None:
-        client = EbayOfficialClient(
-            client_id=settings.ebay_client_id, client_secret=settings.ebay_client_secret,
-            marketplace_id="EBAY_GB", timeout_seconds=20,
-            buyer_country="GB", buyer_postal_code=settings.ebay_origin_postcode)
+        client = browse_client(settings)
     try:
         report = await asyncio.wait_for(collect(
             pool, actor, client, run=True, apply=True, max_queries=plan["max_queries"],

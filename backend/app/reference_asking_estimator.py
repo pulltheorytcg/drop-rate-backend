@@ -7,6 +7,7 @@ when an existing report is evaluated again.
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import re
@@ -157,6 +158,32 @@ _MASTERS_SET_ALIASES = {
     ("428031", "UB04 Booster -IMPACT BEYOND DIMENSIONS-"): "Impact Beyond Dimensions",
     ("428032", "UB05 Booster -CHROMATIC ASCENSION-"): "Chromatic Ascension",
 }
+
+
+# One Piece base cards (lead, 7 Dec 2026), SHADOW ONLY until the founders have read the results.
+# A base printing (OP16-064, no _p/_r suffix) shares its number with its parallels, so it is refused
+# as UNRESOLVED_PARALLEL_IDENTITY and never searched. While this flag is set (only by the shadow
+# pass, which never stores a price), such a base card is searched, and a listing counts as the base
+# card only if its title names no parallel or special printing, no Asia/Asian print, and nothing the
+# normal matcher already refuses (another card number or set code, another language, another finish).
+ONE_PIECE_BASE_RULE: contextvars.ContextVar[bool] = contextvars.ContextVar("one_piece_base_rule", default=False)
+_ONE_PIECE_BASE_ID = re.compile(r"(?:OP|ST|EB|PRB)\d{1,3}-\d{1,4}", re.I)
+_BASE_EXCLUDED_WORDS = re.compile(
+    r"\b(?:alt(?:ernate|ernative)?\s*-?\s*art|aa|parallel|manga|sp|special|treasure|wanted|gold(?:en)?|"
+    r"signed|signature|autograph(?:ed)?|serial|numbered|pre\s*-?\s*release|promo(?:tion)?|reprint|"
+    r"box\s*topper|championship|winner|judge|regionals?|tournament|anniversary|stamp(?:ed)?|textured|"
+    r"full\s*art|super\s*rare\s*parallel|red\s*super|sec\s*parallel|premium|best\s*selection|"
+    r"event\s*pack|participation|celebration)\b", re.I)
+_ASIAN_PRINT = re.compile(r"\b(?:asia|asian|thai|thailand|indonesian?|taiwan(?:ese)?|hong\s*kong)\b", re.I)
+
+
+def base_rule_rejection(title: str, aspects: Mapping[str, str]) -> str | None:
+    """Why a listing is not the plain base card, or None."""
+    if _BASE_EXCLUDED_WORDS.search(title) or _BASE_EXCLUDED_WORDS.search(aspects.get("features", "")):
+        return "BASE_RULE_PARALLEL_OR_SPECIAL_WORDS"
+    if _ASIAN_PRINT.search(title) or _ASIAN_PRINT.search(aspects.get("language", "")):
+        return "BASE_RULE_ASIAN_PRINT"
+    return None
 
 
 def _text(value: object) -> str:
@@ -373,7 +400,11 @@ def _reference_spec(reference: Mapping[str, Any]) -> tuple[dict[str, Any] | None
     # e.g. BT21-102_PR: Championship 2024 Finals ZENKAI Pack on Bandai's list.
     unresolved_masters_special = (game == "DRAGON_BALL_SUPER_MASTERS"
         and re.search(r"_[A-Z][A-Z0-9]*$", reference["card_number"], re.I))
-    if (ambiguous or unresolved_masters_special or re.search(r"(?:^|\s)p\d+(?:$|\s)", provider_variant)) and not proof:
+    base_rule = bool(ONE_PIECE_BASE_RULE.get() and game == "ONE_PIECE_CARD_GAME"
+                     and _ONE_PIECE_BASE_ID.fullmatch(reference["provider_id"])
+                     and not re.search(r"(?:^|\s)p\d+(?:$|\s)", provider_variant))
+    if ((ambiguous or unresolved_masters_special or re.search(r"(?:^|\s)p\d+(?:$|\s)", provider_variant))
+            and not proof and not base_rule):
         return None, "UNRESOLVED_PARALLEL_IDENTITY"
     set_name = reference.get("set_name") or evidence.get("set_name")
     set_terms = _terms(evidence.get("set_title_terms"))
@@ -450,7 +481,8 @@ def _reference_spec(reference: Mapping[str, Any]) -> tuple[dict[str, Any] | None
     return {"game": game, "language": language, "finish": finish, "implied_finish": implied_finish,
             "names": names, "set_terms": set_terms,
             "set_alternatives": set_alternatives, "set_conflicts": set_conflicts,
-            "set_alias_source": set_alias_source, "variant_terms": proof, "markers": markers}, None
+            "set_alias_source": set_alias_source, "variant_terms": proof, "markers": markers,
+            "base_exclusion": base_rule and ambiguous and not proof}, None
 
 
 def reference_asking_eligibility(reference: Mapping[str, Any]) -> str | None:
@@ -690,6 +722,10 @@ def _matches(row: Mapping[str, Any], reference: Mapping[str, Any], spec: Mapping
         # still be named: a UK seller is no evidence of Japanese.
         if spec["language"] != "english" or _JAPANESE_RELEASE_CODE.search(title):
             return "LANGUAGE_MISMATCH_OR_UNKNOWN"
+    if spec.get("base_exclusion"):
+        reason = base_rule_rejection(str(raw_title), aspects)
+        if reason:
+            return reason
     if not _names_in_title(title, spec.get("names") or (reference["name"],)):
         return "NAME_MISMATCH"
     if not _number_matches(str(raw_title), aspects.get("card number", ""), reference["card_number"]):
