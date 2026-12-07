@@ -41,7 +41,7 @@ WRONG_ACCEPT_GATE = 0.02            # wrong accepts at most 2% of accepts (held-
 TARGET_LADDER = (0.90, 0.95, 0.967)  # owner: 9 in 10, then 19 in 20, then 29 in 30 (Plan 25 "Target ladder")
 STRIP_TEXT_SHOWN = 200             # card text only (number band), never a photo
 MAX_MISSES_SHOWN = 150
-FIXTURE_TEXT = 300                  # characters of reader text kept per scan in the CI fixture
+FIXTURE_TEXT = 4000                 # reader text kept per scan in the CI fixture: all of it (the lower part comes last)
 
 # 7 Dec 2026: answers are read through the audited platform-admin function, like the photos. Read as
 # the founder's own connection, row-level security showed only the founder's runs: 4 of 106 answers.
