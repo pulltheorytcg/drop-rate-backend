@@ -340,6 +340,9 @@ class Settings:
     ocr_picture_signal_enabled: bool = False
     ocr_picture_margin_bps: int = 800
     ocr_picture_floor_bps: int = 5000      # replay 7 Dec 2026, rule "distinct + ORB"
+    # Speed check 7 Dec 2026: one card's printings only -> the card on the one-card floor, no version
+    # chosen. Off until RECALL_REPLAY's rule "one_card_versions" passes the gate.
+    ocr_picture_one_card_versions: bool = False
     # Overnight part 2, section C (7 Dec 2026): a free-reader branch that passed the replay gate may
     # show its card first (founder and listed test accounts; free_first.py). One setting per branch,
     # off by default; off leaves the scanner exactly as on 6 December.
@@ -715,6 +718,7 @@ class Settings:
             ocr_reader_url=_optional("TCG_OCR_READER_URL"),
             ocr_reader_secret=_optional("TCG_OCR_READER_SECRET"),
             ocr_picture_signal_enabled=_boolean("TCG_OCR_PICTURE_SIGNAL_ENABLED", False),
+            ocr_picture_one_card_versions=_boolean("TCG_OCR_PICTURE_ONE_CARD_VERSIONS", False),
             ocr_free_first_number_picture=_boolean("TCG_FREE_FIRST_NUMBER_PICTURE", False),
             ocr_free_first_number_name=_boolean("TCG_FREE_FIRST_NUMBER_NAME", False),
             ocr_free_first_variant_picture=_boolean("TCG_FREE_FIRST_VARIANT_PICTURE", False),
