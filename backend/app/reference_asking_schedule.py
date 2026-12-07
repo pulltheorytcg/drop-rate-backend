@@ -177,6 +177,28 @@ select r.provider,r.system_code,r.language,r.provider_id,
   and not ({DIGITAL_REFERENCE_SQL})"""
 
 
+# Owner rule 7 Dec 2026 ("eBay asking unless fewer than 3 sellers"), behind its own setting
+# (asking_wide_stock_enabled, default off): held DRAFT cards count as stock, the under-GBP-3 "cheap"
+# skip is dropped and library-made Masters cards ("Dragon Ball Super Masters") are recognised. The
+# whole day's Browse use (this schedule and any later exact-number query) is then capped at
+# WIDE_DAILY_CAP. Order is unchanged: stock by guide value, highest first, so the cheapest come last,
+# and a card asked about in the last three days is left out (BUSY_SQL).
+WIDE_DAILY_CAP = 2500
+WIDE_STOCK_SQL = STOCK_SQL.replace(
+    " where i.status='APPROVED'", " where i.status in ('APPROVED','DRAFT')").replace(
+    "   when 'Dragon Ball Super' then 'DRAGON_BALL_SUPER_MASTERS'\n",
+    "   when 'Dragon Ball Super' then 'DRAGON_BALL_SUPER_MASTERS'\n"
+    "   when 'Dragon Ball Super Masters' then 'DRAGON_BALL_SUPER_MASTERS'\n")
+
+
+def wide_stock(settings) -> bool:
+    return bool(getattr(settings, "asking_wide_stock_enabled", False))
+
+
+def daily_cap(settings) -> int:
+    return min(MAX_DAILY, WIDE_DAILY_CAP) if wide_stock(settings) else MAX_DAILY
+
+
 def schedule_enabled(settings):
     """Collection needs the UK eBay application and the shop postcode."""
     return bool(getattr(settings, "ebay_asking_schedule_enabled", True)
@@ -187,13 +209,13 @@ def schedule_enabled(settings):
                 and getattr(settings, "catalogue_maintenance_actor_user_id", None))
 
 
-def schedule_due(last_started, now, used_today):
+def schedule_due(last_started, now, used_today, *, cap=MAX_DAILY):
     """One bounded run per quarter hour while today's allowance has room.
 
     A run spends about 40 to 175 Browse calls on 25 cards. Hourly runs left
     half of a 2,000-call day unused and took a day to pass over stock.
     """
-    if used_today >= MAX_DAILY - DAILY_HEADROOM:
+    if used_today >= cap - DAILY_HEADROOM:
         return False
     now = now.astimezone(timezone.utc)
     slot = now.replace(minute=now.minute - now.minute % RUN_EVERY_MINUTES, second=0, microsecond=0)
@@ -281,13 +303,13 @@ def calls_per_slot(paced_requests, paced_targets):
     return paced_requests / paced_targets
 
 
-def run_call_limit(slots, used_today, now, asked_used_today=0):
+def run_call_limit(slots, used_today, now, asked_used_today=0, *, cap=MAX_DAILY):
     """The most Browse calls this run may reserve.
 
     Stock and rotation cards may not spend the calls held back for asked-for
     cards; a run that carries asked-for cards may use all that is left.
     """
-    remaining = max(0, MAX_DAILY - DAILY_HEADROOM - used_today)
+    remaining = max(0, cap - DAILY_HEADROOM - used_today)
     if not slots.get(ASKED_FOR):
         remaining -= held_back(remaining, now, asked_used_today)
     return max(1, min(MAX_QUERIES_PER_RUN, remaining))
@@ -358,12 +380,13 @@ async def catalogue_pool(connection, now):
 
 
 async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALLS_PER_SLOT,
-                         asked_for=no_asked_for):
+                         asked_for=no_asked_for, wide=False):
     """This run's cards: ``(targets, stock target count, plan)``.
 
     ``plan`` holds the slots each claim was given and the run's call limit.
     """
-    budget = MAX_DAILY - DAILY_HEADROOM
+    cap = min(MAX_DAILY, WIDE_DAILY_CAP) if wide else MAX_DAILY
+    budget = cap - DAILY_HEADROOM
     asked_rows, asked_used = await asked_for(connection, now)
     # With every claim full, would this run get any slot at all? If not (the
     # calls outside the hold-back are spent), skip the selection reads.
@@ -373,8 +396,8 @@ async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALL
         return [], 0, {}
     # Background selection only: its reads may take longer than a request.
     await connection.execute(SELECTION_TIMEOUT_SQL)
-    stock = await connection.fetch(STOCK_SQL, timeout=SELECTION_TIMEOUT_SECONDS)
-    if stock:
+    stock = await connection.fetch(WIDE_STOCK_SQL if wide else STOCK_SQL, timeout=SELECTION_TIMEOUT_SECONDS)
+    if stock and not wide:
         stock_keys = [dict(zip(KEYS, _key(row))) for row in stock]
         guides = await connection.fetch(STOCK_GUIDE_SQL, json.dumps(stock_keys), sorted(CARDMARKET_SOURCES),
                                         timeout=SELECTION_TIMEOUT_SECONDS)
@@ -391,7 +414,7 @@ async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALL
     slots = slots_for_run({name: len(queue) for name, queue in queues.items()}, used_today, now, budget,
                           asked_used_today=asked_used, calls_per_slot=per_slot)
     targets = target_keys(queues, slots)
-    plan = {"slots": slots, "max_queries": run_call_limit(slots, used_today, now, asked_used)}
+    plan = {"slots": slots, "max_queries": run_call_limit(slots, used_today, now, asked_used, cap=cap)}
     return targets, sum(1 for key in targets if tuple(key) in held), plan
 
 
@@ -404,11 +427,11 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
     async with user_connection(pool, actor, "asking-schedule-" + str(uuid4())) as connection:
         await require_platform_admin(connection)
         state = await connection.fetchrow(STATE_SQL, actor)
-        if not schedule_due(state["last_started"], now, state["used_today"]):
+        if not schedule_due(state["last_started"], now, state["used_today"], cap=daily_cap(settings)):
             return None
         used_today = state["used_today"]
         targets, held, plan = await choose_targets(
-            connection, now, used_today=used_today, asked_for=asked_for,
+            connection, now, used_today=used_today, asked_for=asked_for, wide=wide_stock(settings),
             per_slot=calls_per_slot(state.get("paced_requests"), state.get("paced_targets")))
     if not targets:
         return None
