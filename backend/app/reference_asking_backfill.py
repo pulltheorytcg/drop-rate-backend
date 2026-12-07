@@ -31,7 +31,7 @@ from .reference_asking_display import (
     ASKING_SETS_SQL, asking_cache_join, matching_reference_evidence, reference_number_alias as _number_alias,
 )
 from .reference_asking_estimator import (
-    _GRADE_RE, _MULTI_RE, _aspects, _names_in_title, _number_matches, _text, english_twin,
+    _GRADE_RE, _MULTI_RE, _aspects, _names_in_title, _number_matches, _text, english_twin, graded_trigger,
     _LANGUAGES, _SET_CODES, _SPECIAL_MARKERS, _condition_matches,
     _explicitly_denies, _listing_finish, _matches, _phrase, _reference_spec,
     _variant_markers,
@@ -517,6 +517,28 @@ def _bump(report, key, count=1):
     report["rejections"][key] = report["rejections"].get(key, 0) + count
 
 
+# 7 Dec 2026: which evidence marks a listing as graded. Raw-looking listings ("Squirtle ... Regular
+# HP", "Raichu EX ... Mint") were rejected as slabs; the rule stays unchanged until these show why.
+GRADED_TRIGGER_KINDS = 20
+GRADED_TRIGGER_EXAMPLES = 5
+
+
+def record_graded_triggers(report, rows):
+    """Count graded triggers by kind and keep a few examples; never changes a decision."""
+    for candidate in rows:
+        trigger = graded_trigger(candidate)
+        if not trigger:
+            continue
+        kind = trigger.split("=", 1)[0].casefold()
+        counts = report.setdefault("graded_triggers", {})
+        if kind in counts or len(counts) < GRADED_TRIGGER_KINDS:
+            counts[kind] = counts.get(kind, 0) + 1
+        examples = report.setdefault("graded_trigger_examples", [])
+        if len(examples) < GRADED_TRIGGER_EXAMPLES:
+            examples.append({"title": str(candidate.get("title", ""))[:80], "trigger": trigger,
+                             "acquisition": candidate.get("_evidence_acquisition", "SEARCH_SUMMARY")})
+
+
 def add_review_examples(report, reference, summaries, estimate, observed):
     """Tiny public review samples; never raw sellers or a partial median history."""
     identity = {key: reference.get(key) for key in (*KEYS, "name", "card_number", "set_name")}
@@ -533,6 +555,7 @@ def add_review_examples(report, reference, summaries, estimate, observed):
                        for row in estimate["comparables"][:3]]}
     else:
         rows = [row for row in summaries if isinstance(row, dict)]
+        record_graded_triggers(report, rows)
         row = next(iter(rows), {})
         # Empty searches are already counted; retain the bounded examples for
         # actual listings whose details can explain a matching failure.
@@ -586,6 +609,8 @@ def add_review_examples(report, reference, summaries, estimate, observed):
                        "aspects": {key: aspects[key] for key in
                                    ("game", "language", "card number", "set", "finish", "card condition")
                                    if key in aspects}}}
+        if reason == "GRADED_OR_SLAB":
+            example["listing_evidence"]["graded_trigger"] = graded_trigger(row)
     proposed = deepcopy(report)
     proposed[field] = [*current, example]
     # The per-line block shares the examples' 8,000 bytes, so the receipt's

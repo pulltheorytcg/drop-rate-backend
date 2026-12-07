@@ -216,6 +216,12 @@ def _matches_game(text: str, reference: Mapping[str, Any], spec: Mapping[str, An
     if (spec["game"] == "DRAGON_BALL_SUPER_MASTERS"
             and re.fullmatch(r"(?:BT|TB|EX|SD)\d{1,3}-\d{1,4}", reference["card_number"], re.I)):
         aliases = (*aliases, "dragon ball super card game")
+        # 7 Dec 2026: UK sellers write "Dragon Ball Super" or "DBS" with the BT-coded number
+        # ("... BT32-143 ... Dragon Ball Super Chromatic Ascension"). With that exact number in the
+        # text it is Masters: Fusion World numbers are FB/FS/FP, and "fusion world" named anywhere
+        # still rejects in _matches.
+        if _title_number(text, reference["card_number"]):
+            aliases = (*aliases, "dragon ball super", "dbs")
     return (any(_game_words(text, alias) for alias in aliases)
             and not _explicitly_denies(text, aliases))
 
@@ -468,7 +474,9 @@ def _shipping(row: Mapping[str, Any]) -> int | None:
     return min(amounts)
 
 
-_NUMBER_RARITY_SUFFIXES = frozenset({"c", "uc", "r", "sr", "sec", "l", "sp", "tr", "scr", "spr", "ur", "ar"})
+# 7 Dec 2026: Masters rarities CR (e.g. "BT32 151 CR"), SGR and GDR are typed into the number box too.
+_NUMBER_RARITY_SUFFIXES = frozenset({"c", "uc", "r", "sr", "sec", "l", "sp", "tr", "scr", "spr", "ur", "ar",
+                                     "cr", "sgr", "gdr"})
 
 
 def _number_parts(value: str) -> tuple[str, ...]:
@@ -594,6 +602,28 @@ def _listing_finish(row: Mapping[str, Any], spec: Mapping[str, Any]) -> str | No
     return found if expected is None or found == expected else None
 
 
+def graded_trigger(row: Mapping[str, Any]) -> str | None:
+    """What makes a listing a slab, or None: the same rule _matches applies (7 Dec 2026).
+
+    Returned as "text:<the matched words>", "condition_id:2750" or "specific:<name>=<value>", so
+    run reports show which evidence marks raw-looking listings as graded.
+    """
+    title = _text(row.get("title"))
+    aspects = _aspects(row)
+    stated_text = " ".join((title, _text(row.get("condition")),
+                            *(aspects.get(k, "") for k in _GRADE_ASPECTS)))
+    grade_text = re.sub(r"\b(?:not(?:\s+professionally)?|non)\s+graded\b", "", stated_text)
+    found = _GRADE_RE.search(grade_text)
+    if found:
+        return "text:" + found.group()[:40]
+    if str(row.get("conditionId")) == "2750":
+        return "condition_id:2750"
+    for key in _GRADE_ASPECTS:
+        if _states_graded(aspects.get(key)):
+            return "specific:" + key + "=" + str(aspects.get(key))[:40]
+    return None
+
+
 def _matches(row: Mapping[str, Any], reference: Mapping[str, Any], spec: Mapping[str, Any]) -> str | None:
     raw_title = row.get("title")
     title = _text(raw_title)
@@ -605,12 +635,7 @@ def _matches(row: Mapping[str, Any], reference: Mapping[str, Any], spec: Mapping
     # followed by "Card Stock" reads as "2023 card", and a card named Ace reads
     # as a grading company. Grading, bundle and condition evidence is therefore
     # taken from the title, eBay's condition and the specifics that state it.
-    stated_text = " ".join((title, _text(row.get("condition")),
-                            *(aspects.get(k, "") for k in _GRADE_ASPECTS)))
-    grade_text = re.sub(r"\b(?:not(?:\s+professionally)?|non)\s+graded\b", "", stated_text)
-    if _GRADE_RE.search(grade_text) or str(row.get("conditionId")) == "2750":
-        return "GRADED_OR_SLAB"
-    if any(_states_graded(aspects.get(k)) for k in _GRADE_ASPECTS):
+    if graded_trigger(row):
         return "GRADED_OR_SLAB"
     if _MULTI_RE.search(title):
         return "MULTI_ITEM_OR_NON_PHYSICAL"
