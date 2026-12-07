@@ -106,16 +106,35 @@ def _prefix_fits(raw: str, prefix: str) -> bool:
                for got, want in zip(raw, prefix))
 
 
+def _prefix_one_off(raw: str, prefix: str) -> bool:
+    """The read set code is the real one but for exactly one LETTER ("F007" for FB07). A wrong digit
+    is never guessed: it names another set ("OPC9" could be OP08 or OP09)."""
+    if len(raw) != len(prefix):
+        return False
+    misses = [want for got, want in zip(raw, prefix)
+              if (got.translate(_TO_DIGIT) if want.isdigit() else got.translate(_TO_LETTER)) != want]
+    return len(misses) == 1 and misses[0].isalpha()
+
+
 def restricted_numbers(text: str, prefixes: Mapping[str, Sequence[int]], *, fractions: bool = True) -> list[str]:
-    """Collector numbers read under the real set prefixes; digits forced after the hyphen."""
+    """Collector numbers read under the real set prefixes; digits forced after the hyphen.
+
+    Replay 7 Dec 2026: a rarity printed straight after the number ("BT18-043UC", "BT18-025R") is not
+    part of it, and a set code one character off counts only when exactly one real code is that close."""
     cleaned = str(text or "").upper().replace("−", "-")
     found: list[str] = []
     for match in _LOOSE_PREFIXED.finditer(cleaned):
-        raw_prefix, suffix = match.group(1), match.group(2).translate(_TO_DIGIT)
-        if not suffix.isdigit():
+        raw_prefix = match.group(1)
+        leading = re.match(r"\d+", match.group(2).translate(_TO_DIGIT))
+        suffix = leading.group(0) if leading else ""
+        if len(suffix) < 2:
             continue
-        for start in range(len(raw_prefix)):
-            fits = [p for p in prefixes if _prefix_fits(raw_prefix[start:], p)]
+        exact = [(start, [p for p in prefixes if _prefix_fits(raw_prefix[start:], p)]) for start in range(len(raw_prefix))]
+        exact = [(start, fits) for start, fits in exact if fits]
+        if not exact:
+            near = [p for p in prefixes if _prefix_one_off(raw_prefix, p)]
+            exact = [(0, near)] if len(near) == 1 else []
+        for start, fits in exact[:1]:
             if fits:
                 for prefix in fits:
                     for length in prefixes[prefix]:

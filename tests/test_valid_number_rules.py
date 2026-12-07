@@ -95,3 +95,15 @@ def test_the_four_correct_reads_lost_at_1955_now_give_a_valid_number():
 def test_a_near_miss_with_two_valid_numbers_equally_close_is_not_snapped():
     assert fr.snap_number(["019/065"], {"019/64", "019/66"}) == (None, 1)
 
+
+
+def test_replay_7_dec_misses():
+    """The baseline replay on main (7 Dec 2026): correct reads lost to a glued rarity or one wrong letter."""
+    prefixes = {"BT18": [3], "FB07": [3], "FB05": [3], "OP08": [3], "OP09": [3], "OP10": [3], "OP01": [3]}
+    assert fr.restricted_numbers("BT18-043UC", prefixes) == ["BT18-043"]
+    assert fr.restricted_numbers("Bulma | BT18-025R", prefixes) == ["BT18-025"]
+    assert fr.restricted_numbers("F007-010", prefixes) == ["FB07-010"]               # one real code that close
+    assert fr.restricted_numbers("F007-010", {**prefixes, "FS07": [3]}) == []          # FB07 and FS07: no guess
+    assert fr.restricted_numbers("OPC9-118EE", prefixes) == []                        # OP08 / OP09 / OP01...: not unique
+    assert fr.restricted_numbers("P10-060", prefixes) == []                           # never a guess at OP10
+    assert fr.restricted_numbers("OP08-118", prefixes) == ["OP08-118"]                 # unchanged
