@@ -469,7 +469,10 @@ def texts_from_reply(reply: Mapping[str, Any], prefixes: Mapping[str, Sequence[i
             number_from = "lower"
     return {"strip_text": " | ".join(strip_lines + extra), "name_text": " | ".join(name.get("lines") or []),
             "ms_ocr": round(float(strip.get("ms") or 0) + float(lower.get("ms") or 0), 1) if strip or lower else None,
-            "strip_px": strip.get("px"), "number_from": number_from}
+            "strip_px": strip.get("px"), "number_from": number_from,
+            # 7 Dec 2026 (live-speed check diagnosis): each cut's inference, the reader's queue wait and work.
+            "ms_cuts": {name: (cut or {}).get("ms") for name, cut in (("strip", strip), ("name", name), ("lower", lower))},
+            "ms_reader_wait": reply.get("lane_wait_ms"), "ms_reader_work": reply.get("lane_work_ms")}
 
 
 def rejected_fields(response: Any) -> str:
@@ -601,7 +604,8 @@ async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, setti
     record = shadow_record(strip_text=strip_text, name_text=name_text, prefixes=prefixes,
                            candidates=candidates, paid_number=None,
                            ms_ocr=texts["ms_ocr"], ms_total=(time.perf_counter() - began) * 1000)
-    record.update(strip_px=texts["strip_px"], number_from=texts["number_from"])
+    record.update(strip_px=texts["strip_px"], number_from=texts["number_from"], ms_cuts=texts.get("ms_cuts"),
+                  ms_reader_wait=texts.get("ms_reader_wait"), ms_reader_work=texts.get("ms_reader_work"))
     if record.get("would_accept"):
         record["accepted_by"] = "NAME"
     connect = lambda: user_connection(pool, user_id, request_id)  # noqa: E731

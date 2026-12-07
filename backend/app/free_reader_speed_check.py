@@ -45,6 +45,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from collections import Counter
 from typing import Annotated, Any, Awaitable, Callable, Mapping, Sequence
 from uuid import UUID, uuid4
 
@@ -61,7 +62,8 @@ SCANS = 30
 PACE_S = 9.0
 FRAMES_PER_SCAN = 8
 FRAME_GAP_S = 0.4                    # the phone sends 2 to 3 strip frames a second while framing
-BREAKDOWN_KEYS = ("ms_picture", "ms_pick_fetch", "ms_pick_embed", "ms_pick_orb")
+BREAKDOWN_KEYS = ("ms_picture", "ms_pick_fetch", "ms_pick_embed", "ms_pick_orb", "ms_reader_wait", "ms_reader_work",
+                  "ms_cuts")
 FREE_READ_P95_LIMIT_MS = 6000.0
 FRAME_P95_LIMIT_MS = 1000.0
 PRE_READ_WINDOW, PRE_READ_AGREE, PRE_READ_AGREE_EXACT = 5, 3, 2     # scanner-flow.js, same numbers
@@ -174,7 +176,11 @@ def breakdown(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         return {"p50": percentile(values, 0.5), "p95": percentile(values, 0.95), "scans": len(values)}
     ok = [r for r in rows if not r.get("error")]
     rest = [r["ms"] - (r.get("ms_ocr") or 0) - (r.get("ms_picture") or 0) for r in ok if r.get("ms") is not None]
-    return {"ocr": part(r.get("ms_ocr") for r in ok), "picture_downloads": part(r.get("ms_pick_fetch") for r in ok),
+    cut = lambda name: part((r.get("ms_cuts") or {}).get(name) for r in ok)  # noqa: E731
+    return {"ocr": part(r.get("ms_ocr") for r in ok), "reader_queue": part(r.get("ms_reader_wait") for r in ok),
+            "reader_work": part(r.get("ms_reader_work") for r in ok),
+            "cut_strip": cut("strip"), "cut_name": cut("name"), "cut_lower": cut("lower"),
+            "picture_downloads": part(r.get("ms_pick_fetch") for r in ok),
             "picture_model": part(r.get("ms_pick_embed") for r in ok), "orb": part(r.get("ms_pick_orb") for r in ok),
             "picture_step": part(r.get("ms_picture") for r in ok), "rest": part(rest), "target_whole_p95_ms": 3000.0}
 
@@ -235,6 +241,14 @@ def verdict(calm: Sequence[Mapping[str, Any]], paced: Sequence[Mapping[str, Any]
            "right_first_calm": right(calm), "right_first_paced": right(paced),
            "wrong_first_paced": sum(1 for r in paced if r.get("accepted") and not r.get("right")),
            "answer_mismatches": mismatches[:30], "breakdown": breakdown(paced),
+           "error_codes": dict(Counter(str(r["error"]) for r in paced if r.get("error"))),
+           "frame_error_codes": dict(Counter(str(f["error"]) for f in frames if f.get("error"))),
+           "frame_queue_p95_ms": percentile([f["ms_reader_wait"] for f in frames if f.get("ms_reader_wait") is not None], 0.95),
+           "per_scan": [{"index": r["index"], "game": r.get("game"), "ms": r.get("ms"), "error": r.get("error"),
+                         "ms_ocr": r.get("ms_ocr"), "ms_reader_wait": r.get("ms_reader_wait"),
+                         "accepted": r.get("accepted"), "right": r.get("right"),
+                         "lock": locks.get(r["index"]), "frames": frame_reasons(by_scan.get(r["index"], []))}
+                        for r in paced],
            "limits": {"free_read_p95_ms": FREE_READ_P95_LIMIT_MS, "frame_p95_ms": FRAME_P95_LIMIT_MS}}
     out["passes"] = bool(paced and p95 is not None and p95 <= FREE_READ_P95_LIMIT_MS
                          and (not frames or (frame_p95 is not None and frame_p95 <= FRAME_P95_LIMIT_MS))
@@ -395,7 +409,8 @@ async def run_check(pool: Any, actor: UUID, settings: Any = None, *, scans: int 
         answer, ms, error = await _timed_read(lambda: read_frame(frames[index][order % len(frames[index])]),
                                               FRAME_TIMEOUT_S)
         frame_rows.append({"index": index, "order": order, "ms": round(ms, 1), "error": error,
-                           **{k: (answer or {}).get(k) for k in ("number", "snap_distance", "confidence", "cause", "ms_ocr")}})
+                           **{k: (answer or {}).get(k) for k in ("number", "snap_distance", "confidence", "cause", "ms_ocr",
+                                                                 "ms_reader_wait")}})
 
     async def sampler(stop: asyncio.Event) -> None:
         while not stop.is_set():

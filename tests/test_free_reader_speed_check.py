@@ -162,3 +162,27 @@ def test_the_result_says_where_the_free_read_time_goes():
     assert '**{f"ms_pick_{part}": reply.get(f"ms_{part}") for part in ("fetch", "embed", "orb")}' in record_keys
     pick = (ROOT / "tools/ocr_reader/picture_pick.py").read_text(encoding="utf-8")
     assert '"ms_embed": round(spent["embed"] * 1000, 1)' in pick and '"ms_orb": round(spent["orb"] * 1000, 1)' in pick
+
+
+
+def test_the_result_splits_reader_queue_from_inference_and_keeps_codes_and_per_scan_reasons():
+    """7 Dec 2026: the 13:21 check said "reading p95 9.3 s" with 1.66 of 4 vCPU busy; the next run must say
+    whether reads waited or worked, what the errors were, and why each lock did or did not form."""
+    rows = [{**row(0, 4000), "ms_reader_wait": 2500.0, "ms_reader_work": 1400.0,
+             "ms_cuts": {"strip": 600.0, "name": 300.0, "lower": 500.0}},
+            {**row(1, 0, accepted=False, error="ReadTimeout"), "ms_reader_wait": None}]
+    out = sc.breakdown(rows)
+    assert out["reader_queue"]["p95"] == 2500.0 and out["reader_work"]["p95"] == 1400.0
+    assert out["cut_strip"]["p95"] == 600.0 and out["cut_lower"]["p95"] == 500.0 and out["cut_name"]["p95"] == 300.0
+    frames = [{"index": 0, "order": 0, "ms": 300, "error": None, "number": "OP01-001", "ms_reader_wait": 250.0},
+              {"index": 1, "order": 0, "ms": 5, "error": "BUSY"}]
+    verdict = sc.verdict(rows, rows, frames)
+    assert verdict["error_codes"] == {"ReadTimeout": 1} and verdict["frame_error_codes"] == {"BUSY": 1}
+    assert verdict["frame_queue_p95_ms"] == 250.0
+    scan1 = verdict["per_scan"][1]
+    assert scan1["error"] == "ReadTimeout" and scan1["frames"]["busy"] == 1 and scan1["lock"]["locked"] is False
+    reader = (ROOT / "tools/ocr_reader/ocr_reader_service.py").read_text(encoding="utf-8")
+    assert '"lane_wait_ms": round(waited, 1), "lane_work_ms": round(worked, 1)' in reader
+    assert 'counts["wait_ms_max"] = round(max(counts["wait_ms_max"], waited), 1)' in reader
+    fr = (ROOT / "backend/app/free_number_reader.py").read_text(encoding="utf-8")
+    assert '"ms_reader_wait": reply.get("lane_wait_ms")' in fr

@@ -168,4 +168,5 @@ async def judge_frame(connection: Any, reply: dict[str, Any]) -> dict[str, Any]:
     snapped, distance = snap_number(reads, candidates) if candidates else (None, None)
     # Step (g): why no number yet, for the scanner's coaching line (the name is not needed here).
     return {"number": snapped, "reads": reads[:3], "snap_distance": distance, "confidence": confidence,
-            "cause": silence_cause(text, reads, snapped, True), "ms_ocr": photo.get("ms")}
+            "cause": silence_cause(text, reads, snapped, True), "ms_ocr": photo.get("ms"),
+            "ms_reader_wait": reply.get("lane_wait_ms")}

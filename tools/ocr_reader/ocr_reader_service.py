@@ -105,6 +105,7 @@ LANES = {
 # Threads one read may use: the CPUs shared by the scan slots (pre-read and pick reads are small).
 THREADS = _env_int("OCR_THREADS", max(1, CPUS // max(1, LANES["scan"][0])), 1, 16)
 _stats: dict[str, Any] = {"in_flight": 0, "busy_refusals": 0, "by_lane": {}}
+LANE_COUNTS = {"done": 0, "busy": 0, "wait_ms_total": 0.0, "wait_ms_max": 0.0, "work_ms_total": 0.0, "work_ms_max": 0.0}
 
 
 def detector_options() -> dict[str, Any]:
@@ -321,20 +322,32 @@ class Lanes:
         """(status, payload): fn's answer in a worker thread, or 503 BUSY when no slot came free in time."""
         import asyncio  # noqa: PLC0415
         slot = self.slots[lane]
+        counts = _stats["by_lane"].setdefault(lane, dict(LANE_COUNTS))
+        began = time.perf_counter()
         try:
             await asyncio.wait_for(slot.acquire(), self.waits[lane])
         except asyncio.TimeoutError:
             _stats["busy_refusals"] += 1
-            counts = _stats["by_lane"].setdefault(lane, {"done": 0, "busy": 0})
             counts["busy"] += 1
             return 503, {"error": "BUSY", "lane": lane}
+        # 7 Dec 2026 (live-speed check diagnosis): queue wait and work time, apart, per request and per lane.
+        waited = (time.perf_counter() - began) * 1000
         _stats["in_flight"] += 1
+        started = time.perf_counter()
         try:
-            return await asyncio.to_thread(fn, *args)
+            status, payload = await asyncio.to_thread(fn, *args)
         finally:
+            worked = (time.perf_counter() - started) * 1000
             _stats["in_flight"] -= 1
-            _stats["by_lane"].setdefault(lane, {"done": 0, "busy": 0})["done"] += 1
+            counts["done"] += 1
+            counts["wait_ms_total"] = round(counts["wait_ms_total"] + waited, 1)
+            counts["wait_ms_max"] = round(max(counts["wait_ms_max"], waited), 1)
+            counts["work_ms_total"] = round(counts["work_ms_total"] + worked, 1)
+            counts["work_ms_max"] = round(max(counts["work_ms_max"], worked), 1)
             slot.release()
+        if isinstance(payload, dict):
+            payload = {**payload, "lane": lane, "lane_wait_ms": round(waited, 1), "lane_work_ms": round(worked, 1)}
+        return status, payload
 
 
 def stats() -> dict[str, Any]:
