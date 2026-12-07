@@ -141,6 +141,7 @@ from .one_piece_japanese_official import router as one_piece_japanese_official_r
 from .one_piece_english_promos import router as one_piece_english_promos_router
 from .free_reader_health import router as free_reader_health_router
 from .missing_pictures import router as missing_pictures_router
+from .free_reader_speed_check import router as free_reader_speed_check_router
 from .whatnot_synced_buy_it_now import router as whatnot_synced_buy_it_now_router
 from .book_asking import router as book_asking_router
 from .recognition_free_path_benchmark import router as recognition_free_path_benchmark_router
@@ -355,6 +356,10 @@ def create_app() -> FastAPI:
         # schedule (memory only; never kept past 24 h). Cheap; always on.
         from .recognition_cardsight import run_suggestion_purge_loop
         maintenance_tasks.append(asyncio.create_task(run_suggestion_purge_loop()))
+        # 7 Dec 2026: free-reader watch (reader-error alert, live-speed check after deploys). Off by default.
+        if settings.free_reader_watch_enabled and settings.catalogue_maintenance_actor_user_id and settings.ocr_reader_url:
+            from .free_reader_speed_check import run_watch_loop
+            maintenance_tasks.append(asyncio.create_task(run_watch_loop(app.state.db_pool, settings)))
         # Kept scan photos: hourly retention cleanup (TCG_SCAN_PHOTO_CLEANUP_ENABLED, default on).
         from .recognition_scan_photos import cleanup_enabled as scan_photo_cleanup_enabled
         if settings.catalogue_maintenance_actor_user_id and scan_photo_cleanup_enabled():
@@ -759,6 +764,7 @@ def create_app() -> FastAPI:
     app.include_router(one_piece_english_promos_router)
     app.include_router(free_reader_health_router)
     app.include_router(missing_pictures_router)
+    app.include_router(free_reader_speed_check_router)
     app.include_router(whatnot_synced_buy_it_now_router)
     app.include_router(book_asking_router)
     return app

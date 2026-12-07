@@ -20,7 +20,12 @@
   const status = node("p", "muted", "Today and the last 7 days, on the UK calendar.");
   status.setAttribute("role", "status");
   const lines = node("ul", "founder-free-reader-lines");
-  panel.append(show, status, lines);
+  // 7 Dec 2026: the live-speed check (30 stored scans at a seller's pace through the real reader).
+  const speed = node("p", "founder-free-reader-speed", "Live-speed check: not loaded.");
+  speed.setAttribute("role", "status");
+  const runSpeed = node("button", "ghost-button", "Run live-speed check");
+  runSpeed.type = "button";
+  panel.append(show, status, lines, speed, runSpeed);
   let epoch = 0, busy = false, allowed = false;
   const n = value => Number.isInteger(value) ? value.toLocaleString("en-GB") : "0";
   function line(label, w) {
@@ -33,6 +38,35 @@
       ` paid reader called ${n(w.paid_called)}, ${n(w.paid_fallback)} without a free answer; all taps ${n(w.tapped_right)} right, ${n(w.tapped_wrong)} wrong.` +
       (causes ? ` Silent most often: ${causes}.` : "") + (w.free_errors ? ` Reader errors: ${n(w.free_errors)}.` : ""));
   }
+  function speedLine(data) {
+    const last = data?.last;
+    if (!last) return data?.running ? "Live-speed check: running now (about 6 minutes)." : "Live-speed check: never run.";
+    const when = last.started_at ? new Date(last.started_at).toLocaleString("en-GB", {timeZone: "Europe/London"}) : "unknown time";
+    const p95 = typeof last.free_read_p95_ms === "number" ? `${(last.free_read_p95_ms / 1000).toFixed(1)} s` : "no reads";
+    const errors = (last.scan_errors || 0) + (last.frame_errors || 0);
+    const busy = (last.scan_busy || 0) + (last.frame_busy || 0);
+    const reader = last.reader?.available ? ` Reader peak ${last.reader.rss_peak_mb} MB, ${last.reader.cpu_avg_vcpu} vCPU average.` : "";
+    const secs = ms => typeof ms === "number" ? `${(ms / 1000).toFixed(1)} s` : "–";
+    const limits = last.limits || {};
+    return `Live-speed check, ${when}: ${last.passes ? "PASS" : "FAIL"}. Free read p95 ${p95} (limit ${secs(limits.free_read_p95_ms)}; ` +
+      `reading only ${secs(last.ocr_p95_ms)}; paid read median ${secs(last.paid_read_p50_ms)}), ` +
+      `pre-read frames p95 ${secs(last.frame_p95_ms)} (limit ${secs(limits.frame_p95_ms)}), ` +
+      `${n(errors)} reader errors, ${n(busy)} refused as busy, right first ${n(last.right_first_paced)} of ${n(last.scans)}, ` +
+      `number lock on ${n(last.locks_formed)} of ${n(last.scans)}.` +
+      reader + (last.passes ? "" : ` Why: ${(last.why || []).join("; ")}.`) + (data.running ? " Another run is in progress." : "");
+  }
+  async function loadSpeed() {
+    try { speed.textContent = speedLine(await apiRequest("/api/v1/founder/recognition/free-reader-speed-check")); }
+    catch (error) { speed.textContent = `Live-speed check: could not load (${error.message}).`; }
+  }
+  async function runSpeedCheck() {
+    runSpeed.disabled = true;
+    try {
+      await apiRequest("/api/v1/founder/recognition/free-reader-speed-check", {method: "POST"});
+      speed.textContent = "Live-speed check started: about 6 minutes. Show again later for the result.";
+    } catch (error) { speed.textContent = `Live-speed check: ${error.message}`; }
+    finally { runSpeed.disabled = false; }
+  }
   async function load() {
     if (!allowed || busy) return;
     const mine = ++epoch; busy = true; show.disabled = true; status.textContent = "Loading…";
@@ -41,6 +75,7 @@
       if (mine !== epoch || !allowed) return;
       lines.replaceChildren(line("Today", data.today), line("Last 7 days", data.last_7_days));
       status.textContent = data.today?.live_note || "Read only.";
+      await loadSpeed();
     } catch (error) {
       if (mine === epoch && allowed) status.textContent = `Could not load: ${error.message}`;
     } finally {
@@ -53,6 +88,7 @@
     if (!allowed) {epoch += 1; busy = false; show.disabled = false; lines.replaceChildren(); status.textContent = "Today and the last 7 days, on the UK calendar.";}
   }
   show.addEventListener("click", load);
+  runSpeed.addEventListener("click", runSpeedCheck);
   document.addEventListener("hub:founder-access", event => setAllowed(event.detail.allowed));
   document.addEventListener("hub:access-verified", event => setAllowed(event.detail.access.business_allowed));
   window.addEventListener("hub-session-cleared", () => setAllowed(false));
