@@ -27,6 +27,13 @@ window.DropRateDisplay = Object.freeze({
     }
     return text || String(row?.name || "");
   },
+  // Phone test 7 Dec 2026: a One Piece library id names the printing kind: "_p2" a parallel, "_r1" a reprint.
+  printingLabel(value) {
+    const match = String(value || "").trim().match(/_([pr])([0-9]+)$/);
+    if (!match) return "";
+    const kind = match[1] === "p" ? "Parallel" : "Reprint";
+    return Number(match[2]) > 1 ? kind + " " + match[2] : kind;
+  },
   variant(row) {
     const value = String(row?.variant || "").trim();
     if (!value || row?.source_kind === "REFERENCE" || this.providerCode(value)) return "";

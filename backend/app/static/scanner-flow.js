@@ -42,6 +42,10 @@ window.DropRateScanner = (() => {
   // A touch that starts this soon after the list was redrawn is not taken as a choice.
   const SEARCH_SETTLE_MS = 350;
   const SEARCH_STILL = "Still searching… a name with many cards takes a few seconds. Typing the card number is faster.";
+  const SEARCH_STILL_NUMBER = "Still searching…";
+  // Phone test 7 Dec 2026: "Bt23-048" and "046/080" are card numbers; the "type the number" hint is for names.
+  const looksLikeNumber = query => /[0-9]{2,}/.test(String(query || "")) && /^[A-Za-z]{0,5}[0-9]{0,3}[-/ ]?[A-Za-z0-9]{0,5}[-/ ]?[0-9]{1,4}[A-Za-z]?$/.test(String(query || "").trim());
+  const matchesText = count => count + (count === 1 ? " match" : " matches");
   const SEARCH_FULL_NUMBER = "Type the full card number, for example EB01-003.";
   const SEARCH_MORE_LETTERS = "Type at least 3 letters, or the full card number.";
   const SEARCH_SLOW = "Search is taking too long. Try the full card number, for example EB01-003.";
@@ -150,6 +154,14 @@ window.DropRateScanner = (() => {
   // Video review 4 Dec (item E): names and subtitles through one display
   // formatter (display-names.js), never internal codes. Identity is unchanged.
   const display = () => window.DropRateDisplay || null;
+  /* Phone test 7 Dec 2026 (video review): sheets showed library ids ("428023:BT23-048.png", "583901:FP-045",
+     "OP12-118_p2") as the version. Every variant shown goes through the display formatter: ids are
+     never shown, and a One Piece "_p2" / "_r1" reads "Parallel 2" / "Reprint". */
+  const shownVariant = card => {
+    const formatter = display();
+    if (!formatter) return /\.(png|jpe?g|webp)$/i.test(String(card?.variant || "")) || /:/.test(String(card?.variant || "")) ? "" : card?.variant || "";
+    return formatter.variant(card || {}) || formatter.printingLabel(card?.variant || card?.provider_id) || "";
+  };
   const shownName = card => (display() && card?.name ? display().name(card) : card?.name) || "";
   /* Owner, 6 Dec 2026: Korean cards are recognised only. The card is named in English with its
      number ("Korean Tauros 067/083"), never offered as the Japanese printing, never added. */
@@ -407,7 +419,7 @@ window.DropRateScanner = (() => {
     const number = selected(item) ? cardNumber(card) : observed.card_number;
     const language = card.language || observed.language;
     return [card.set_name, number ? "No. " + number : "",
-      language && language !== "English" ? language : "", card.variant || card.art_treatment].filter(Boolean).join(" · ");
+      language && language !== "English" ? language : "", shownVariant(card) || card.art_treatment].filter(Boolean).join(" · ");
   };
   // What the scan read, to start a search with when nothing was suggested.
   const scanSearchSeed = item => {
@@ -506,7 +518,7 @@ window.DropRateScanner = (() => {
   const VERSION_SCORE_BAND = 0.06;
   const versionLabel = candidate => {
     const card = snapshot(candidate);
-    return String(card.art_treatment || card.variant || card.rarity || card.set_name || "Standard");
+    return String(card.art_treatment || shownVariant(card) || card.rarity || card.set_name || "Standard");
   };
   const tiedPrintings = item => {
     const flags = Array.isArray(item.run?.risk_flags) ? item.run.risk_flags : [];
@@ -3300,7 +3312,7 @@ window.DropRateScanner = (() => {
         const bookFields = item.bookResult?.fields || {};
         const details = book(item) ? [["Type", bookFields.system_code === "MANGA" ? "Manga" : "Comic / book"],
           ["Printing", bookFields.printing_number || "Check your copy"],
-          ["Copy details", item.status === "added" ? "Confirmed in book review" : "Review edition, condition and any grading label"], ["Quantity", 1]] : [["Variant", card.variant || card.art_treatment || card.sealed_product_type || "—"],
+          ["Copy details", item.status === "added" ? "Confirmed in book review" : "Review edition, condition and any grading label"], ["Quantity", 1]] : [["Variant", shownVariant(card) || card.art_treatment || card.sealed_product_type || "—"],
           ["Type", graded(item) ? item.grading_company + " " + item.grade : sealed(item) ? "Sealed product" : "Ungraded card"],
           [graded(item) ? "Certificate" : "Condition", graded(item) ? item.certificate_number : sealed(item) ? "Sealed" : item.condition || "Not recorded"], ["Quantity", item.quantity]];
         for (const [label, value] of details) {
@@ -3805,7 +3817,7 @@ window.DropRateScanner = (() => {
       optional.addEventListener("toggle", () => { edit.detailsOpen = optional.open; });
       optional.append(node("summary", "", isGraded ? "Grading details" : isSealed ? "Quantity"
         : "Edit details · " + [edit.condition || "Condition not recorded", snapshot(edit.selected).language || scanLanguage(item),
-          snapshot(edit.selected).variant, (edit.quantity || 1) + (edit.quantity === 1 ? " copy" : " copies")].filter(Boolean).join(" · ")));
+          shownVariant(snapshot(edit.selected)), (edit.quantity || 1) + (edit.quantity === 1 ? " copy" : " copies")].filter(Boolean).join(" · ")));
       const fields = node("div", "dr-scan-detail-fields");
       const conditionLabel = node("label", "", isGraded ? "Grade" : "Condition");
       const condition = node("select"); condition.setAttribute("aria-label", isGraded ? "Grade" : "Condition");
@@ -3827,7 +3839,7 @@ window.DropRateScanner = (() => {
         finish.value = storageOption(edit)?.reference_key || "";
         finish.addEventListener("change", () => { edit.storageFinishKey = finish.value || null; this.updateDetailsSave(); });
         variant.append(finish);
-      } else variant.append(node("span", "dr-scan-readonly-field", snapshot(edit.selected).variant || snapshot(edit.selected).art_treatment || snapshot(edit.selected).sealed_product_type || "—"));
+      } else variant.append(node("span", "dr-scan-readonly-field", shownVariant(snapshot(edit.selected)) || snapshot(edit.selected).art_treatment || snapshot(edit.selected).sealed_product_type || "—"));
       const quantityLabel = node("label", "", "Quantity");
       const quantity = node("input"); quantity.type = "number"; quantity.min = "1"; quantity.max = "50"; quantity.step = "1";
       quantity.value = edit.quantity; quantity.inputMode = "numeric"; quantity.setAttribute("aria-label", "Quantity");
@@ -4165,7 +4177,7 @@ window.DropRateScanner = (() => {
       const timer = setTimeout(() => { timedOut = true; controller.abort(); }, SEARCH_TIMEOUT_MS);
       // Video review 4 Dec: a name search ("Luffy") showed "Searching…" and empty
       // boxes for three seconds, and he gave up. Say that it is still working.
-      const slow = setTimeout(() => { if (message.textContent === "Searching…") message.textContent = SEARCH_STILL; }, SEARCH_STILL_MS);
+      const slow = setTimeout(() => { if (message.textContent === "Searching…") message.textContent = looksLikeNumber(query) ? SEARCH_STILL_NUMBER : SEARCH_STILL; }, SEARCH_STILL_MS);
       const failed = text => {
         message.textContent = text;
         results.querySelectorAll(".dr-scan-search-skeleton").forEach(element => element.remove());
@@ -4185,7 +4197,7 @@ window.DropRateScanner = (() => {
         const rows = (data.items || []).filter(row => row.product_type !== "SEALED");
         state.rows = more ? state.rows.concat(rows) : rows;
         results.replaceChildren();
-        message.textContent = state.rows.length ? state.rows.length + " matches · compare artwork, number and language"
+        message.textContent = state.rows.length ? matchesText(state.rows.length) + " · compare artwork, number and language"
           : data.search_hint || "No results. Try the exact card number or clear filters.";
         for (const row of state.rows) {
           const candidate = this.searchCandidate(row), choice = button("", () => {
