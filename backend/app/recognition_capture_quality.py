@@ -47,6 +47,10 @@ class CaptureQualityMetrics(BaseModel):
     # Small-print sharpness of the number strip and the name band (pq2).
     number_detail: float | None = Field(default=None, ge=0, le=10)
     name_detail: float | None = Field(default=None, ge=0, le=10)
+    # 7 Dec 2026 (Fable step B, logging only): the found card's width as a share of the guide, and the
+    # bottom edge's tilt in degrees (only when the card's corners were found).
+    card_width_share: float | None = Field(default=None, ge=0, le=2)
+    tilt_degrees: float | None = Field(default=None, ge=0, le=180)
 
 
 class CaptureQualityRefusals(BaseModel):
@@ -90,6 +94,8 @@ class CaptureQuality(BaseModel):
     photo_width: int | None = Field(default=None, ge=1, le=10000)
     photo_height: int | None = Field(default=None, ge=1, le=10000)
     burst_frames: int | None = Field(default=None, ge=1, le=20)
+    # 7 Dec 2026 (logging only): ms from the card first seen in the guide to this photo.
+    card_shown_ms: int | None = Field(default=None, ge=1, le=600000)
     # What the camera said it was giving and could do (pq2): numbers and our
     # own codes only. Never the user agent, a camera label or any free text.
     frame_rate: float | None = Field(default=None, ge=0, le=1000)

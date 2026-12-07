@@ -296,6 +296,9 @@ const meanDifference = (a, b) => { let total = 0; for (let i = 0; i < a.length; 
   assert.ok(Math.abs(oh - 559) <= 8, 'no enlargement beyond the card itself: ' + size); checks++;
   const record = S.captureQualityRecord(shot, {GLARE: 1}, false);
   assert.deepEqual(Object.keys(record).sort(), ['camera_height', 'camera_width', 'capture_path', 'checks_version', 'crop_height', 'crop_width', 'final', 'number_px', 'photo_height', 'photo_width', 'refusals', 'straightened', 'used_anyway']); checks++;
+  // 7 Dec 2026 (logging only): the found card's size in the guide and its tilt (the scene turns it 5 degrees).
+  assert.ok(Math.abs(record.final.tilt_degrees - 5) <= 1.5, 'tilt ' + record.final.tilt_degrees); checks++;
+  assert.ok(record.final.card_width_share > 0.85 && record.final.card_width_share < 1.15, 'card width share ' + record.final.card_width_share); checks++;
   // Plan 25: the crop at the camera's own size, how it was taken, and the number's height in pixels,
   // measured on the number line itself (pq4): the scene prints it 2.5% of the card tall.
   assert.equal(record.capture_path, 'VIDEO_FRAME');
@@ -709,13 +712,13 @@ const numberDetail = image => S.cardDetail(S.fineDetailScore(image, S.detailRect
   tapper.tapFocus = false; await tapper.focusAt({clientX: 1, clientY: 1}); assert.equal(track.applied.length, 1, 'no tap focus where it is not offered'); checks++;
 
   // The record: numbers and our own codes only, every one bounded.
-  const full = {...shotOf(0.41), camera: {width: 2160, height: 3840}, burstFrames: 5, device: {...cameraOf(trackOf()).cameraInfo,
+  const full = {...shotOf(0.41), camera: {width: 2160, height: 3840}, burstFrames: 5, cardShownMs: 1834.4, device: {...cameraOf(trackOf()).cameraInfo,
     camera_width: 2160, frame_rate: 29.97003, focus_mode: 'continuous', focus_distance: 0.2345678, focus_distance_min: 0.1, focus_distance_max: 10,
     zoom: 2, zoom_max: 8, device_class: 'ANDROID', distance_path: 'ZOOM', zoom_applied: true, focus_applied: true, tap_focus: true,
     resolution_code: 'FELL_BACK_1080P', userAgent: 'Mozilla/5.0 secret', label: 'Back Triple Camera'}};
   const sent = S.captureQualityRecord(full, {}, false);
   assert.deepEqual(sent, {checks_version: 'pq5', final: {reason: null, number_detail: 0.41}, refusals: {}, straightened: false, used_anyway: false,
-    camera_width: 2160, camera_height: 3840, photo_width: 720, photo_height: 1006, burst_frames: 5, frame_rate: 30, focus_distance: 0.235,
+    camera_width: 2160, camera_height: 3840, photo_width: 720, photo_height: 1006, burst_frames: 5, card_shown_ms: 1834, frame_rate: 30, focus_distance: 0.235,
     focus_distance_min: 0.1, focus_distance_max: 10, zoom: 2, zoom_max: 8, focus_mode: 'continuous', device_class: 'ANDROID', distance_path: 'ZOOM',
     resolution_code: 'FELL_BACK_1080P', zoom_applied: true, focus_applied: true, tap_focus: true}); checks++;
   assert.doesNotMatch(JSON.stringify(sent), /Mozilla|Triple/, 'never the user agent or a camera label'); checks++;
