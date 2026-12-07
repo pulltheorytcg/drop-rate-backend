@@ -141,14 +141,33 @@ def test_helper_migrations_exist_and_run_in_date_order():
     assert list(helper.EBAY_MIGRATIONS) == sorted(helper.EBAY_MIGRATIONS)
 
 
+# Migrations that only READ an eBay table (an existence check), never create, alter or write it.
+# They need not run in the eBay fixture; the test below proves they stay read-only.
+READ_ONLY_READERS = {
+    # tcg.set_inventory_finish refuses to move a copy that has any channel link (7 Dec 2026).
+    "20261207080000_library_variant_finish.sql",
+}
+
+
 def test_every_migration_touching_the_ebay_tables_is_applied_by_the_helper():
     applied = set(helper_migrations())
     taken_in_part = {helper.MAIN_RESTORE_SOURCE}  # only tcg.ebay_restore_ready is copied from it
     pattern = re.compile(rf"tcg\.({'|'.join(EBAY_TABLES)})\b", re.I)
     missing = [path.name for path in sorted(MIGRATIONS.glob("*.sql"))
                if pattern.search(_strip_comments(path.read_text(encoding="utf-8")))
-               and path.name not in applied | taken_in_part]
+               and path.name not in applied | taken_in_part | READ_ONLY_READERS]
     assert not missing, f"tests/ebay_channel_schema.py does not apply {missing}"
+
+
+def test_read_only_readers_never_change_an_ebay_table():
+    tables = "|".join(EBAY_TABLES)
+    writes = re.compile(rf"(insert\s+into|update|delete\s+from|alter\s+table|truncate|drop\s+table|"
+                        rf"create\s+(?:or\s+replace\s+)?trigger\s+\w+\s+[^;]*?\s+on)\s+(?:only\s+)?tcg\.({tables})\b",
+                        re.I | re.S)
+    for name in READ_ONLY_READERS:
+        sql = _strip_comments((MIGRATIONS / name).read_text(encoding="utf-8"))
+        assert not writes.search(sql), name
+        assert re.search(rf"exists\s*\(\s*select\s+1\s+from\s+tcg\.({tables})\b", sql, re.I), name
 
 
 def test_no_newer_migration_changes_a_snapshot_table_behind_the_tests_back():

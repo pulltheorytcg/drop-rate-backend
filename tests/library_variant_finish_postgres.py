@@ -173,7 +173,7 @@ async def main():
         assert await db.fetchval(PICK, items["a"], "Reverse Holofoil") == rev, "idempotent"
         assert await db.fetchval(PICK, items["b"], "Reverse Holofoil") == rev, "same printing + finish -> same card"
         row = await db.fetchrow("select * from tcg.inventory_items where id=$1", items["a"])
-        assert row["catalogue_id"] == rev and row["owner_id"] == OWNER and row["identity_confirmed"] is True
+        assert row["catalogue_id"] == rev and str(row["owner_id"]) == OWNER and row["identity_confirmed"] is True
         m = await db.fetchrow("select * from tcg.provider_catalogue_mappings where catalogue_id=$1", rev)
         assert (m["provider_id"], m["provider_variant_key"], m["match_status"]) == ("sv02-001", "Reverse Holofoil", "VERIFIED")
         assert await db.fetchval("select count(*) from tcg.audit_events where action='INVENTORY_FINISH_PICKED'") == 2
