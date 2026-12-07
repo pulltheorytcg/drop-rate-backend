@@ -88,6 +88,12 @@ def printing_kind(candidate: dict[str, Any]) -> str:
     card = _card(candidate)
     text = " ".join(str(card.get(key) or "") for key in ("name", "variant", "art_treatment"))
     provider_id = str(candidate.get("provider_id") or card.get("provider_id") or "")
+    # Phone test 7 Dec 2026 (Bonney OP12-118, Shanks OP06-007, Kuzan OP02-121): catalogue rows made from
+    # the card library carry the library's id as their variant ("OP12-118_p2") and no provider id, so a
+    # parallel was counted as the plain printing and offered first. The variant's suffix counts too.
+    variant = str(card.get("variant") or "").strip()
+    if variant and (_PROVIDER_PARALLEL.search(variant) or _PROVIDER_REPRINT.search(variant)):
+        provider_id = provider_id or variant
     if _PROVIDER_PRERELEASE.search(provider_id) or _PRERELEASE_ROW.search(f"{text} {card.get('set_name') or ''}"):
         return "PRERELEASE"
     if _PROVIDER_PARALLEL.search(provider_id) or _PARALLEL_ROW.search(text):

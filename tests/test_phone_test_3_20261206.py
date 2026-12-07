@@ -29,7 +29,8 @@ def test_a_clearly_read_number_comes_before_other_numbers_of_the_same_name():
     out = engine.prefer_read_number(manectric(0.97), [dict(r) for r in ranked])
     shown = sorted(out, key=engine.candidate_display_order)
     assert shown[0]["candidate_snapshot"]["card_number"] == "032/063"
-    unsure = engine.prefer_read_number(manectric(0.80), [dict(r) for r in ranked])
+    # 7 Dec 2026: from 0.30 an exact number on a row with the clearly read name counts (Kaido P-040).
+    unsure = engine.prefer_read_number(manectric(0.20), [dict(r) for r in ranked])
     assert sorted(unsure, key=engine.candidate_display_order)[0]["candidate_snapshot"]["card_number"] == "077/63"
 
 

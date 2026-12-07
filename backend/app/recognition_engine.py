@@ -1903,8 +1903,17 @@ NUMBER_SLIP_MAX_NUMBER_CONFIDENCE = 0.95
 LOW_NUMBER_CONFIDENCE = 0.50
 
 
+def _unpadded(number: str) -> str:
+    """Zero padding dropped on each part (044/080 -> 44/80, OP05-007 -> OP05-7)."""
+    return re.sub(r"(?<![A-Z0-9])0+(?=\d)|(?<=[/-])0+(?=\d)", "", number)
+
+
 def _number_slip(read: str, printed: str) -> bool:
-    """Same length and at most two characters different: a misread, not another card's number."""
+    """Same length and at most two characters different: a misread, not another card's number.
+
+    Phone test 7 Dec 2026 (Mega Zygarde ex, Japanese 046/80): read as 044/080, the right card was refused
+    for the number while number-less library rows came first. Padding is ignored before comparing."""
+    read, printed = _unpadded(read or ""), _unpadded(printed or "")
     return bool(read and printed and read != printed and len(read) == len(printed)
                 and sum(a != b for a, b in zip(read, printed)) <= 2)
 
@@ -1943,6 +1952,8 @@ def lift_language_only(observation: RecognitionObservation, ranked: list[dict[st
 
 
 CLEAR_NUMBER_CONFIDENCE = 0.95
+# A number read at this or more counts when the row also carries the name read at 0.95 or more.
+NAMED_NUMBER_CONFIDENCE = 0.30
 
 
 def prefer_read_number(observation: RecognitionObservation, ranked: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1953,11 +1964,21 @@ def prefer_read_number(observation: RecognitionObservation, ranked: list[dict[st
     candidate_display_order shows them first. Nothing else changes (never exact by itself).
     """
     read = collector_key(observation.card_number)
-    if not read or observation.card_number_confidence < CLEAR_NUMBER_CONFIDENCE:
+    if not read:
         return ranked
+    # Phone test 7 Dec 2026 (Kaido P-040 read at 0.40, name at 0.99): number-less library rows of
+    # ST04-003 came first. A number read less clearly still counts when the same row also carries the
+    # clearly read name: two readings agreeing on one printing.
+    names_only = observation.card_number_confidence < CLEAR_NUMBER_CONFIDENCE
+    if names_only and (observation.card_number_confidence < NAMED_NUMBER_CONFIDENCE
+                       or observation.name_confidence < NUMBER_SLIP_MIN_NAME_CONFIDENCE):
+        return ranked
+    names = _names(observation)
     def carries(item):
         card = item.get("candidate_snapshot") or {}
         number = card.get("card_number") or card.get("base_card_id")
+        if names_only:                      # the exact number and the name, never a bare numerator
+            return collector_key(number) == read and bool(_item_names(card) & names)
         return collector_key(number) == read or _bare_numerator_match(observation.card_number, number)
     viable = [item for item in ranked if not item["hard_rejected"]]
     order = sorted(viable, key=lambda item: (-float(item.get("score") or 0)))
