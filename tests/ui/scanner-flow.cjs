@@ -709,6 +709,49 @@ async function matched(scanner, quantity = 1) {
     s.gate = null; assert.equal(s.gateHolds({}), false); assert.equal(s.gateRecord(), null);
     f.finish(); checks += 1;
   }
+  // 7 Dec 2026 (capture trial): each arm's status answer reaches the scanner as the runbook says, the zoom
+  // follows the arm, and a lens that cannot be selected leaves today's camera with no error.
+  {
+    const base = {relative: 0.9, window: 6, bottom_min: 0, guide_min: 0, fill_max: 1.03, fill_min: 0.7, ready_ms: 300, auto_anyway_ms: 4000};
+    const arms = {A: null, B: {...base, zoom: 2, lens: 'default'}, C300: {...base, zoom: 3, lens: 'wide'},
+      C400: {...base, zoom: 4, lens: 'wide'}, V: {...base, zoom: 2, lens: 'virtual'}, D: {...base, zoom: 1, lens: 'wide'}};
+    for (const [arm, gate] of Object.entries(arms)) {
+      const f = fixture('seller', async () => ({}), {scanSettings: async () => ({scan_settings: {capture_gate: gate}})});
+      const s = f.scanner; await new Promise(r => setTimeout(r, 0)); await new Promise(r => setTimeout(r, 0));
+      if (gate === null) assert.equal(s.gate, null, arm + ': no gate');
+      else {
+        assert.equal(s.gate.zoom, gate.zoom, arm + ' zoom'); assert.equal(s.gate.lens, gate.lens, arm + ' lens');
+        assert.equal(s.gate.relative, 0.9); assert.equal(s.gate.window, 6);
+        // The zoom the camera is asked for: base x the arm's zoom (raw cards).
+        const applied = [];
+        s.torchTrack = {applyConstraints: async c => { applied.push(c); }};
+        s.cameraInfo = {device_class: 'IPHONE'}; s.cameraLimits = {zoom: {min: 1, max: 10}}; s.baseZoom = 1; s.mode = 'RAW';
+        await s.applyDistance(s.cameraRevision);
+        assert.equal(applied.at(-1).advanced[0].zoom, gate.zoom, arm + ' camera zoom');
+      }
+      f.finish();
+    }
+    // Lens fallback: nothing to select, or the device list fails: the camera is left as it is, no error.
+    const f = fixture('seller'); const s = f.scanner;
+    let reopened = 0; s.startCamera = async () => { reopened += 1; };
+    const track = {label: 'Back Triple Camera'};
+    s.stream = {getVideoTracks: () => [track], getTracks: () => []}; s.facing = 'environment'; s.cameraInfo = {};
+    s.gate = {...base, zoom: 3, lens: 'wide'};
+    f.w.navigator.mediaDevices = {enumerateDevices: async () => [{kind: 'videoinput', label: 'Back Triple Camera', deviceId: 't'}]};
+    assert.equal(await s.selectLens(), false); assert.equal(reopened, 0); assert.equal(s.cameraInfo.lens_code, 'NOT_FOUND');
+    assert.equal(s.lensDeviceId, undefined, 'the device of today is kept');
+    s.lensTried = false; f.w.navigator.mediaDevices = {enumerateDevices: async () => { throw new Error('denied'); }};
+    assert.equal(await s.selectLens(), false); assert.equal(reopened, 0); assert.equal(s.cameraInfo.lens_code, 'FAILED');
+    // Found: re-opened once on that device; a second call never re-opens again.
+    s.lensTried = false; f.w.navigator.mediaDevices = {enumerateDevices: async () => [
+      {kind: 'videoinput', label: 'Back Triple Camera', deviceId: 't'}, {kind: 'videoinput', label: 'Back Camera', deviceId: 'w'}]};
+    assert.equal(await s.selectLens(), true); assert.equal(reopened, 1); assert.equal(s.lensDeviceId, 'w');
+    assert.equal(await s.selectLens(), false); assert.equal(reopened, 1);
+    // Already on the wanted lens: nothing to do.
+    s.lensTried = false; s.lensDeviceId = undefined; track.label = 'Back Camera';
+    assert.equal(await s.selectLens(), false); assert.equal(reopened, 1); assert.equal(s.cameraInfo.lens_code, 'ALREADY');
+    f.finish(); checks += 1;
+  }
   // Phone test 7 Dec 2026 (Kakuna twice, 2 s apart): the same card back within 4 s is not captured again.
   {
     const f = fixture('seller', async()=>({})); const s = f.scanner; s.setMode('RAW');
