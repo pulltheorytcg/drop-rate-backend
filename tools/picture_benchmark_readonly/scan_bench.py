@@ -1017,6 +1017,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                         stock = [s for u in truth_refs["urls"] if (s := vector_sim({"image_url": u})) is not None]
                         scanref_data[run_id] = {
                             "vec": photo_whole, "text": all_text, "urls": sorted(truth_refs["urls"]),
+                            "sha": photo.get("sha256"),
                             "stock_sim": max(stock) if stock else None,
                             "base": [(sim, {k: r.get(k) for k in ("number", "card_number", "name", "provider_id", "image_url")}
                                       | {"number": r.get("number") or r.get("card_number")})
@@ -1093,7 +1094,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     r2_point = ((recipe_report.get("R2") or {}).get("dev_fit") or {}).get("point")
     scan_refs_report = scan_refs.report(
         dev_rows, card_key, rr.same_number, names_match,
-        r2=scan_refs.r2_effect(dev_rows, card_key, r2_point, recipes.r2_decide, recipes.agreement, right_card))
+        r2=lambda mode: scan_refs.r2_effect(dev_rows, card_key, r2_point, recipes.r2_decide, recipes.agreement,
+                                            right_card, mode))
     public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "truth_ids", "_scanref")
                     and not (str(r.get("split")) == "test" and k in test_hidden)} for r in rows]
     for r, pr in zip(rows, public_rows):

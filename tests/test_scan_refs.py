@@ -28,10 +28,10 @@ def unit(*values):
     return v / np.linalg.norm(v)
 
 
-def row(run, card, number, name, vec, base, ids=("p-" + "x",), split="dev_fold_0", kind="standard", stock=None):
+def row(run, card, number, name, vec, base, ids=("p-" + "x",), split="dev_fold_0", kind="standard", stock=None, sha=None):
     return {"run": run, "card": card, "truth_number": number, "truth_name": name, "truth_ids": list(ids),
             "split": split, "card_kind": kind, "game": "ONE_PIECE_CARD_GAME",
-            "_scanref": {"vec": vec, "text": "", "urls": [], "stock_sim": stock, "base": base}}
+            "_scanref": {"vec": vec, "text": "", "urls": [], "stock_sim": stock, "base": base, "sha": sha or f"sha-{run}"}}
 
 
 STOCK_WRONG = {"number": "OP01-002", "name": "Someone", "provider_id": "p-wrong", "image_url": "stock-wrong"}
@@ -57,8 +57,9 @@ def test_test_cards_never_contribute_and_report_shape():
     test = row("t1", "zoro-alt", "OP01-001", "Zoro", unit(1, 0, 0), [], ids=("p-zoro-alt",), split="test")
     assert [r["image_url"] for r in scan_refs.references([dev, test], card_key)] == ["scan:d1"]
     out = scan_refs.report([dev], card_key, same_number, names_match)
-    assert out["scans"] == 1 and out["test_cards_contribute"] is False and out["leave_one_card_out"] is True
-    assert out["all"]["card_top1"] == {"without": 0, "with": 0, "gained": 0, "lost": 0}
+    assert out["scans"] == 1 and out["test_cards_contribute"] is False
+    assert out["leave_one_card_out"]["all"]["card_top1"] == {"without": 0, "with": 0, "gained": 0, "lost": 0}
+    assert set(out["side_by_side"]["printing_top20"]) == {"card", "scan"}
     assert out["worst_stock_pictures"][0]["mean_sim"] == 0.4 and "card" not in out["worst_stock_pictures"][0]
 
 
@@ -82,3 +83,27 @@ def test_r2_effect_compares_the_same_point_with_and_without():
     out = scan_refs.r2_effect([a, b], card_key, (1,), decide, lambda text, ref: {"score": 0}, right)
     assert out["without"] == {"wrong": 1} and out["with"]["right"] >= 1
     assert scan_refs.r2_effect([a], card_key, None, decide, None, right) is None
+
+
+def test_leave_one_scan_out_keeps_earlier_rescans_but_never_the_same_photo():
+    # Three scans of one physical card (one printing): a1 and a2 are rescans; a3 re-used a1's photo (same hash).
+    a1 = row("a1", "zoro-base", "OP01-001", "Zoro", unit(1, 0, 0), [(0.5, STOCK_WRONG)], ids=("p-zoro",), sha="h1")
+    a2 = row("a2", "zoro-base", "OP01-001", "Zoro", unit(1, 0.02, 0), [(0.5, STOCK_WRONG)], ids=("p-zoro",), sha="h2")
+    a3 = row("a3", "zoro-base", "OP01-001", "Zoro", unit(1, 0, 0), [(0.5, STOCK_WRONG)], ids=("p-zoro",), sha="h1")
+    rows = [a1, a2, a3]
+    card = {s["run"]: s for s in scan_refs.score_rows(rows, card_key, same_number, names_match, "card")}
+    scan = {s["run"]: s for s in scan_refs.score_rows(rows, card_key, same_number, names_match, "scan")}
+    assert card["a1"]["references"] == 0 and card["a1"]["with_printing_1"] is False, "unseen: no help from its own card"
+    assert scan["a1"]["references"] == 1, "the same photo (a3) leaves with a1; the rescan a2 stays"
+    assert scan["a1"]["with_printing_1"] is True and scan["a1"]["without_printing_1"] is False
+    out = scan_refs.report(rows, card_key, same_number, names_match)
+    side = out["side_by_side"]["printing_top1"]
+    assert side["card"]["gained"] == 0 and side["scan"]["gained"] == 3
+
+
+def test_test_cards_never_contribute_in_either_mode():
+    dev = row("d1", "zoro-base", "OP01-001", "Zoro", unit(1, 0, 0), [(0.5, STOCK_WRONG)], ids=("p-zoro",))
+    test = row("t1", "zoro-base", "OP01-001", "Zoro", unit(1, 0, 0), [], ids=("p-zoro",), split="test")
+    for mode in scan_refs.MODES:
+        scored = scan_refs.score_rows([dev, test], card_key, same_number, names_match, mode)
+        assert {s["run"]: s["references"] for s in scored}["d1"] == 0, mode

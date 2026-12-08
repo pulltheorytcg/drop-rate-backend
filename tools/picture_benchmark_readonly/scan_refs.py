@@ -8,10 +8,14 @@ Rules (Plan 25 D2 addendum):
 - Eligible: tier-A truth only (the bench's own tier A: the seller's confirmation or a bench label, never auto-accepts,
   paid-only, CardSight-assisted or policy-excluded labels). A label with no printing (no provider ids) counts for the
   card only. References are rebuilt from the labels as they are at run time, so a superseded label's reference is gone.
-- No leakage: while a scan is scored, its own photo and every other scan of the same physical card (the split's card
-  key) leave the gallery; locked-test cards contribute no references (only dev rows are passed in).
-- Gains are reported separately for cards seen before (another dev card with the same card number and name is among
-  the references, e.g. another printing) and cards not seen before.
+- Two modes, reported side by side (Fable, 8 Dec):
+  card  LEAVE-ONE-CARD-OUT: the scan's own photo and every other scan of the same physical card (the split's card
+        key) leave the gallery: the "unseen card" number;
+  scan  LEAVE-ONE-SCAN-OUT: only the scan being scored leaves, with any other scan of the same run or the same source
+        photo (hash); the same printing's OTHER scans (earlier rescans) stay: the "gets better as sellers rescan"
+        number.
+  In both, locked-test cards contribute no references.
+- Gains are also split by cards seen before (another reference carries the same card number and name) and not.
 
 Nothing here is used live. If it ever is: founder and test-account scans only, internal to matching, never shown.
 """
@@ -32,7 +36,8 @@ def references(rows: Sequence[Mapping[str, Any]], card_key: Callable[[Mapping[st
         if not data or data.get("vec") is None or str(row.get("split") or "") == "test":   # locked test: never
             continue
         ids = sorted(str(i) for i in row.get("truth_ids") or [] if i)
-        refs.append({"card_key": card_key(row), "number": row.get("truth_number"), "name": row.get("truth_name"),
+        refs.append({"card_key": card_key(row), "run": str(row.get("run")), "sha": data.get("sha"),
+                     "number": row.get("truth_number"), "name": row.get("truth_name"),
                      "provider_id": ids[0] if ids else None, "provider_ids": ids,
                      "image_url": f"scan:{row.get('run')}", "scan_reference": True, "vec": data["vec"]})
     return refs
@@ -50,16 +55,29 @@ def _sim(a, b) -> float:
     return float(a @ b)
 
 
-def score_rows(rows: Sequence[Mapping[str, Any]], card_key, same_number, names_match) -> list[dict[str, Any]]:
-    """Per dev scan: top-1/5/20 card and printing, with and without the other cards' scan references."""
+MODES = ("card", "scan")
+
+
+def _kept(refs: Sequence[Mapping[str, Any]], row: Mapping[str, Any], card_key, mode: str) -> list[Mapping[str, Any]]:
+    """The references left in the gallery while `row` is scored."""
+    if mode == "card":
+        key = card_key(row)
+        return [t for t in refs if t["card_key"] != key]
+    run, sha = str(row.get("run")), (row.get("_scanref") or {}).get("sha")
+    return [t for t in refs if t["run"] != run and not (sha and t.get("sha") == sha)]
+
+
+def score_rows(rows: Sequence[Mapping[str, Any]], card_key, same_number, names_match,
+               mode: str = "card") -> list[dict[str, Any]]:
+    """Per dev scan: top-1/5/20 card and printing, with and without the scan references kept in this mode."""
+    assert mode in MODES
     refs = references(rows, card_key)
     out = []
     for row in rows:
         data = row.get("_scanref")
         if not data or data.get("vec") is None:
             continue
-        key = card_key(row)
-        others = [t for t in refs if t["card_key"] != key]          # leave-one-card-out
+        others = _kept(refs, row, card_key, mode)
         truth = {"number": row.get("truth_number"), "name": row.get("truth_name"),
                  "ids": {str(i) for i in row.get("truth_ids") or [] if i}, "urls": set(data.get("urls") or ())}
         base = sorted(data.get("base") or [], key=lambda pair: -pair[0])
@@ -93,7 +111,7 @@ def _table(scored: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def r2_effect(rows: Sequence[Mapping[str, Any]], card_key, point: Sequence | None, decide, agreement,
-              right) -> dict[str, Any] | None:
+              right, mode: str = "card") -> dict[str, Any] | None:
     """R2 at the dev-fitted point, its top-20 candidates with and without the other cards' scan references merged in
     by picture similarity: right / wrong / silent on dev."""
     if not point:
@@ -105,15 +123,14 @@ def r2_effect(rows: Sequence[Mapping[str, Any]], card_key, point: Sequence | Non
         if not data or data.get("vec") is None or not row.get("r2"):
             continue
         cands = list(row["r2"].get("cands") or [])
-        key = card_key(row)
         extra = [{"number": t["number"], "name": t["name"], "provider_id": t["provider_id"], "image_url": t["image_url"],
                   "sim": round(_sim(data["vec"], t["vec"]), 4), "agreement": agreement(data.get("text") or "", t)}
-                 for t in refs if t["card_key"] != key]
+                 for t in _kept(refs, row, card_key, mode)]
         merged = sorted(cands + extra, key=lambda c: -float(c.get("sim") or 0.0))[:20]
         for label, shortlist in (("without", cands), ("with", merged)):
             chosen = decide(shortlist, *point)
             counts[label]["silent" if chosen is None else "right" if right(row, chosen) else "wrong"] += 1
-    return {"point": list(point), **{k: dict(v) for k, v in counts.items()}}
+    return {"point": list(point), "mode": mode, **{k: dict(v) for k, v in counts.items()}}
 
 
 def worst_stock(scored: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], card_key,
@@ -135,23 +152,35 @@ def worst_stock(scored: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str,
     return sorted(table, key=lambda t: t["mean_sim"])[:limit]
 
 
-def report(rows: Sequence[Mapping[str, Any]], card_key, same_number, names_match,
-           r2: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """The recipe's dev report. `rows` must be dev rows only (test cards never contribute references)."""
-    scored = score_rows(rows, card_key, same_number, names_match)
+def _mode_report(rows, card_key, same_number, names_match, mode: str, r2) -> dict[str, Any]:
+    scored = score_rows(rows, card_key, same_number, names_match, mode)
     games = sorted({s["game"] for s in scored})
 
     def group(pick: Callable[[Mapping[str, Any]], bool]) -> dict[str, Any]:
         return _table([s for s in scored if pick(s)])
-    return {"scans": len(scored), "references": len(references(rows, card_key)),
-            "leave_one_card_out": True, "test_cards_contribute": False,
-            "all": _table(scored),
+    return {"scans": len(scored), "all": _table(scored),
             "by_game": {g: group(lambda s, g=g: s["game"] == g) for g in games},
             "parallels": group(lambda s: s["parallel"]),
             "seen_before": group(lambda s: s["seen_before"]),
             "not_seen_before": group(lambda s: not s["seen_before"]),
             "scan_refs_in_top20_p50": sorted(s["scan_refs_in_top20"] for s in scored)[len(scored) // 2] if scored else None,
-            "r2": r2,
+            "r2": r2(mode) if r2 else None, "_scored": scored}
+
+
+def report(rows: Sequence[Mapping[str, Any]], card_key, same_number, names_match,
+           r2: Callable[[str], Mapping[str, Any] | None] | None = None) -> dict[str, Any]:
+    """The recipe's dev report, both modes side by side. Test rows never contribute (references() refuses them).
+    `r2(mode)` gives R2's with/without counts in that mode."""
+    by_mode = {m: _mode_report(rows, card_key, same_number, names_match, m, r2) for m in MODES}
+    side = {f"{level}_top{k}": {m: by_mode[m]["all"][f"{level}_top{k}"] for m in MODES}
+            for level in ("card", "printing") for k in KS}
+    scored = by_mode["card"].pop("_scored")
+    by_mode["scan"].pop("_scored")
+    return {"scans": by_mode["card"]["scans"], "references": len(references(rows, card_key)),
+            "test_cards_contribute": False,
+            "side_by_side": side,
+            "leave_one_card_out": by_mode["card"], "leave_one_scan_out": by_mode["scan"],
             "worst_stock_pictures": worst_stock(scored, rows, card_key),
-            "note": "dev only; leave-one-card-out by the split's card key; a label with no printing counts for the card "
-                    "only; references rebuilt from current labels each run (superseded labels withdrawn)"}
+            "note": "dev only. card = leave-one-card-out (unseen cards); scan = leave-one-scan-out (only the scan, its "
+                    "run and same source photo out; earlier rescans of the same printing stay: the rescan effect). A "
+                    "label with no printing counts for the card only; references rebuilt from current labels each run"}
