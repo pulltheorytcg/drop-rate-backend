@@ -12,20 +12,7 @@ const ordersTime = new Intl.DateTimeFormat("en-GB", {
 });
 let founderOrdersBound = false;
 
-(function addFounderOrdersStyles() {
-  if (document.getElementById("founder-orders-styles")) return;
-  const style = document.createElement("style");
-  style.id = "founder-orders-styles";
-  style.textContent = [
-    "#founder-orders-section .orders-stage{font-weight:700;color:var(--text)}",
-    "#founder-orders-section .orders-problem{font-weight:700;color:var(--danger)}",
-    "#founder-orders-section .muted{font-size:.74rem}",
-    "#founder-orders-section details summary{cursor:pointer;color:var(--muted);font-size:.72rem;margin-top:6px}",
-    "#founder-orders-section .orders-timeline{margin:6px 0 0;padding-left:18px;font-size:.72rem;color:var(--muted)}",
-    "#founder-orders-section select{border:1px solid var(--line);background:#0d1016;color:var(--text);border-radius:9px;padding:9px 10px;font:inherit}",
-  ].join("\n");
-  document.head.append(style);
-})();
+// Styling lives in founder-panels.css (the page's CSP blocks injected <style> elements, 9 Dec 2026).
 
 function ordersFormatDay(value) {
   if (!value) return "";

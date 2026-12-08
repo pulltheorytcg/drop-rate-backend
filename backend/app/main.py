@@ -22,6 +22,7 @@ from .request_deadlines import REQUEST_TOO_SLOW, request_deadline_seconds
 from .job_database import JobDatabase
 from .seller_channel_sync import router as seller_channel_sync_router
 from .seller_hub_launch import router as seller_hub_launch_router
+from .stream_probe import router as stream_probe_router
 from .seller_hub_shopify_sync import run_shopify_waitlist_sync
 from .device_storage import router as device_storage_router
 from .owner_inventory import router as owner_inventory_router
@@ -147,7 +148,9 @@ from .korean_collection import router as korean_scan_rows_router
 from .missing_pictures import router as missing_pictures_router
 from .coverage import router as coverage_router
 from .printing_pick import router as printing_pick_router
+from .scan_bench import router as scan_bench_router
 from .free_reader_speed_check import router as free_reader_speed_check_router
+from . import route_health
 from .whatnot_synced_buy_it_now import router as whatnot_synced_buy_it_now_router
 from .book_asking import router as book_asking_router
 from .recognition_free_path_benchmark import router as recognition_free_path_benchmark_router
@@ -173,7 +176,7 @@ def _dashboard_html() -> str:
         '<script src="/assets/inventory-intake.js" defer></script>',
         '<script src="/assets/inventory-imports.js" defer></script>',
         '<script src="/assets/founder-finance.js?v=channel-fees-20261202" defer></script>',
-        '<script src="/assets/founder-orders.js?v=orders-20261129" defer></script>',
+        '<script src="/assets/founder-orders.js?v=20261209a" defer></script>',
         '<script src="/assets/founder-labels.js?v=1" defer></script>',
         '<script src="/assets/dashboard-shell.js?v=orders-20261129" defer></script>',
         '<script src="/assets/seller-invites.js" defer></script>',
@@ -187,7 +190,7 @@ def _dashboard_html() -> str:
         '<script src="/assets/reference-library.js?v=2" defer></script>',
         '<script src="/assets/shopify-settings.js?v=comic-photo-20261101" defer></script>',
         '<script src="/assets/media-condition.js?v=scan-review-20261103" defer></script>',
-        '<script src="/assets/market-smoke-panel.js" defer></script>',
+        '<script src="/assets/market-smoke-panel.js?v=20261209a" defer></script>',
         '<script src="/assets/pricing-health-widget.js?v=monitor-20261112" defer></script>',
         '<script src="/assets/ebay-research-panel.js?v=review-only-20261112" defer></script>',
         '<script src="/assets/market-mapping-workbench.js" defer></script>',
@@ -366,6 +369,10 @@ def create_app() -> FastAPI:
         if settings.free_reader_watch_enabled and settings.catalogue_maintenance_actor_user_id and settings.ocr_reader_url:
             from .free_reader_speed_check import run_watch_loop
             maintenance_tasks.append(asyncio.create_task(run_watch_loop(job_db, settings)))
+        # 8 Dec 2026: route error watch: a founder alert when a route keeps failing (TCG_ROUTE_ERROR_WATCH_ENABLED).
+        if settings.route_error_watch_enabled and settings.catalogue_maintenance_actor_user_id:
+            maintenance_tasks.append(asyncio.create_task(route_health.run_watch_loop(
+                job_db, UUID(str(settings.catalogue_maintenance_actor_user_id)))))
         # Kept scan photos: hourly retention cleanup (TCG_SCAN_PHOTO_CLEANUP_ENABLED, default on).
         from .recognition_scan_photos import cleanup_enabled as scan_photo_cleanup_enabled
         if settings.catalogue_maintenance_actor_user_id and scan_photo_cleanup_enabled():
@@ -536,6 +543,8 @@ def create_app() -> FastAPI:
                     status_code=500,
                     content={"detail": "Internal server error", "request_id": request_id},
                 )
+        # 8 Dec 2026: every answer is counted per route for the route error watch (route_health.py).
+        route_health.record(request.method, request.scope.get("route"), response.status_code)
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -657,6 +666,7 @@ def create_app() -> FastAPI:
     app.mount("/assets", VersionedStaticFiles(directory=STATIC_DIR), name="assets")
     app.include_router(router)
     app.include_router(seller_hub_launch_router)
+    app.include_router(stream_probe_router)
     app.include_router(access_control_router)
     app.include_router(founder_accounts_router)
     app.include_router(seller_channel_sync_router)
@@ -788,7 +798,9 @@ def create_app() -> FastAPI:
     app.include_router(missing_pictures_router)
     app.include_router(coverage_router)
     app.include_router(printing_pick_router)
+    app.include_router(scan_bench_router)
     app.include_router(free_reader_speed_check_router)
+    app.include_router(route_health.router)
     app.include_router(whatnot_synced_buy_it_now_router)
     app.include_router(book_asking_router)
     return app

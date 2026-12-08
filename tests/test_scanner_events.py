@@ -35,6 +35,9 @@ def test_a_batch_is_a_fixed_list_of_events_with_no_ids_beyond_the_session():
 
 def test_the_table_keeps_no_images_or_user_ids_purges_after_30_days_and_founders_read():
     sql = MIGRATION.read_text(encoding="utf8").lower()
+    every = chr(10).join(path.read_text(encoding="utf8").lower()
+                      for path in sorted((ROOT / "database/migrations").glob("*.sql"))
+                      if "scanner_client_events" in path.read_text(encoding="utf8"))
     assert "owner_id" not in sql and "user_id uuid" not in sql and "image_" not in sql
     assert "interval '30 days'" in sql and "security definer" in sql
     assert "for select using (tcg.is_platform_admin())" in sql
@@ -42,7 +45,7 @@ def test_the_table_keeps_no_images_or_user_ids_purges_after_30_days_and_founders
     grants = json.loads((ROOT / "tests/fixtures/tcg_api_production_grants.json").read_text(encoding="utf8"))
     assert grants["tcg.scanner_client_events"] == "s i"
     for event in se.EVENTS:
-        assert f"'{event.lower()}'" in sql
+        assert f"'{event.lower()}'" in every
 
 
 def test_routes_insert_then_purge_and_the_summary_is_founder_only():

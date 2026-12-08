@@ -47,7 +47,7 @@ def test_right_saves_the_first_suggestion_as_the_answer_and_wrong_opens_the_choi
 
 
 def test_the_phone_marks_each_stage_and_sends_them_once_after_drawing():
-    assert "item.timing = {captured: Date.now()}" in JS
+    assert "item.timing = {captured: Date.now()" in JS
     assert "item.timing.requested = Date.now()" in JS and "item.timing.answered = Date.now()" in JS
     assert "item.timing.quickShown = Date.now()" in JS
     send = _section("    sendClientTiming(item) {", "    scoreable(item) {")

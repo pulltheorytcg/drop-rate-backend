@@ -238,6 +238,8 @@ def client_scan_settings(settings: Any) -> dict[str, Any]:
         # 7 Dec 2026 (Fable step C): the capture gate; the status route tells founder and listed
         # test accounts only (recognition.recognition_status), everyone else gets None.
         "capture_gate": capture_gate_settings(settings),
+        # 8 Dec 2026: the early sheet; the status route tells founder and listed test accounts only.
+        "free_first_early": bool(getattr(settings, "free_first_early_sheet_enabled", False)),
     }
 
 

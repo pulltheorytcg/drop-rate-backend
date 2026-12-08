@@ -36,7 +36,7 @@ import time
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -321,6 +321,11 @@ async def recognition_client_timing(
             timing.pop("pre_read", None)
         if timing.get("pre_read_stats") is None:
             timing.pop("pre_read_stats", None)          # only founder scans with a green guide carry one
+        if timing.get("early") is None:
+            timing.pop("early", None)                   # only early-sheet scans (founder and test accounts)
+        for key in ("settings", "settings_status"):
+            if timing.get(key) is None:
+                timing.pop(key, None)                   # older scanners send neither (8 Dec 2026)
         kept = await connection.fetchval(CLIENT_TIMING_SQL, json.dumps(timing), run_id, owner["id"])
     if kept is None:
         raise HTTPException(status_code=404, detail="Scan not found")
@@ -331,6 +336,60 @@ async def recognition_client_timing(
         log.warning("LIVE_PRE_READ_LOCK run=%s number=%s agree=%d exact=%s frames=%d lock_ms=%d",
                     run_id, lock.number, lock.agree, lock.exact, lock.frames, lock.lock_ms)
     return {"kept": True}
+
+
+class EarlyTap(BaseModel):
+    """The early sheet (8 Dec 2026): a tap, recorded against whose card was on screen when it was made."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    shown_by: Literal["free", "paid"]
+    action: Literal["add", "version", "right", "wrong", "not_this_card", "another_possibility_add", "not_here"]
+    before_paid: bool
+
+
+EARLY_TAP_SQL = """
+update tcg.recognition_runs
+set provider_evidence=coalesce(provider_evidence,'{}'::jsonb)
+    || jsonb_build_object('free_first_early_taps',
+         coalesce(provider_evidence->'free_first_early_taps','[]'::jsonb) || jsonb_build_array($1::jsonb))
+where id=$2 and owner_id=$3 and jsonb_array_length(coalesce(provider_evidence->'free_first_early_taps','[]'::jsonb)) < 20
+returning id
+"""
+
+
+@router.post("/runs/{run_id}/early-tap", status_code=202)
+async def recognition_early_tap(
+    run_id: UUID,
+    payload: EarlyTap,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict:
+    """Keep a tap made on an early-sheet scan with this owner's run (at most 20 per scan)."""
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        owner = await _owner(connection)
+        kept = await connection.fetchval(EARLY_TAP_SQL, json.dumps(payload.model_dump(mode="json")), run_id, owner["id"])
+    return {"kept": kept is not None}
+
+
+@router.get("/early-versions")
+async def recognition_early_versions(
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+    number: str = Query(min_length=2, max_length=40),
+) -> dict:
+    """"Mine isn't here" on the early sheet (Fable, 8 Dec 2026): every printing we hold for this card number, catalogue
+    and library, each with its printing label. Shared card data only; founder and test accounts (the early sheet's
+    own rule)."""
+    from . import free_first  # noqa: PLC0415
+    from .live_pre_read import pre_read_allowed  # noqa: PLC0415
+    from .settings import get_settings  # noqa: PLC0415
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
+                               readonly_snapshot=True) as connection:
+        if not await pre_read_allowed(connection, get_settings()):
+            raise HTTPException(403, "Only founder and test accounts see the early sheet")
+        items = await free_first.all_versions(connection, number)
+    return {"number": number, "items": items}
 
 
 # ---------------------------------------------------------------- slab scans

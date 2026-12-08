@@ -26,14 +26,17 @@ from .access_control import require_platform_admin, require_platform_admin_reque
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 
-EVENTS = ("CAMERA_STARTED", "CAMERA_STOPPED", "CAMERA_NO_FRAMES", "CAMERA_FRAMES_RESUMED", "THUMB_BLANK")
+EVENTS = ("CAMERA_STARTED", "CAMERA_STOPPED", "CAMERA_NO_FRAMES", "CAMERA_FRAMES_RESUMED", "THUMB_BLANK",
+          "SETTINGS_FAILED")    # 8 Dec 2026: /recognition/status did not load; the scanner runs on defaults
 
 
 class ScannerEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    event: Literal["CAMERA_STARTED", "CAMERA_STOPPED", "CAMERA_NO_FRAMES", "CAMERA_FRAMES_RESUMED", "THUMB_BLANK"]
+    event: Literal["CAMERA_STARTED", "CAMERA_STOPPED", "CAMERA_NO_FRAMES", "CAMERA_FRAMES_RESUMED", "THUMB_BLANK",
+                   "SETTINGS_FAILED"]
     at_ms: int = Field(ge=0, le=86_400_000)
-    reason: Literal["page_hidden", "track_ended", "permission", "error", "closed", "user", "reopen"] | None = None
+    reason: Literal["page_hidden", "track_ended", "permission", "error", "closed", "user", "reopen",
+                    "http_4xx", "http_5xx", "network"] | None = None
     seconds: int | None = Field(default=None, ge=0, le=3600)
     kind: Literal["photo", "reference"] | None = None
 

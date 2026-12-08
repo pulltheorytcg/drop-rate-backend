@@ -1,0 +1,2433 @@
+{
+ "about": "Sunny's 10 free-first scans of 8 Dec 2026 (13:04-13:10 UTC): public card data and the free reader's own text only; ids are synthetic.",
+ "scans": [
+  {
+   "game": "POKEMON_TCG",
+   "record": {
+    "name_text": "STAGE2 | Tyranitar | 340",
+    "strip_text": "weakness | resistance | retreat | Pokemon ex rule | illus,5ban Graphics | When your Pokemon ex | is Knocked Out, your op",
+    "accepted_by": "PICTURE",
+    "picture_pick": {
+     "name": "Tyranitar ex",
+     "language": "English",
+     "card_number": "211/197",
+     "provider_id": "sv03-211"
+    },
+    "would_accept": true,
+    "snapped_number": "211/197"
+   },
+   "candidates": [
+    {
+     "id": "s1-c1",
+     "rank": 1,
+     "score": 0.96001,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s1-cat1",
+     "provider_id": "sv03-211",
+     "image_url": "https://example.test/pictures/s1-c1.png",
+     "candidate_snapshot": {
+      "game": "Pokemon",
+      "name": "Tyranitar ex",
+      "variant": "Holofoil",
+      "language": "English",
+      "set_name": "Obsidian Flames",
+      "card_number": "211/197"
+     }
+    },
+    {
+     "id": "s1-c2",
+     "rank": 2,
+     "score": 0.3348,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "xy7-91",
+     "image_url": "https://example.test/pictures/s1-c2.png",
+     "candidate_snapshot": {
+      "name": "Tyranitar EX",
+      "language": "English",
+      "set_name": "Ancient Origins"
+     }
+    },
+    {
+     "id": "s1-c3",
+     "rank": 3,
+     "score": 0.33216,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "sv03-066",
+     "image_url": "https://example.test/pictures/s1-c3.png",
+     "candidate_snapshot": {
+      "name": "Tyranitar ex",
+      "language": "English",
+      "set_name": "Obsidian Flames"
+     }
+    },
+    {
+     "id": "s1-c4",
+     "rank": 4,
+     "score": 0.33158,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "sv08.5-064",
+     "image_url": "https://example.test/pictures/s1-c4.png",
+     "candidate_snapshot": {
+      "name": "Tyranitar ex",
+      "language": "English",
+      "set_name": "Prismatic Evolutions"
+     }
+    },
+    {
+     "id": "s1-c5",
+     "rank": 5,
+     "score": 0.33109,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "xy7-42",
+     "image_url": "https://example.test/pictures/s1-c5.png",
+     "candidate_snapshot": {
+      "name": "Tyranitar EX",
+      "language": "English",
+      "set_name": "Ancient Origins"
+     }
+    },
+    {
+     "id": "s1-c6",
+     "rank": 6,
+     "score": 0.3196,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ex10-111",
+     "image_url": "https://example.test/pictures/s1-c6.png",
+     "candidate_snapshot": {
+      "name": "Tyranitar ex",
+      "language": "English",
+      "set_name": "Unseen Forces"
+     }
+    },
+    {
+     "id": "s1-c7",
+     "rank": 7,
+     "score": 0.3196,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "pop1-17",
+     "image_url": "https://example.test/pictures/s1-c7.png",
+     "candidate_snapshot": {
+      "name": "Tyranitar ex",
+      "language": "English",
+      "set_name": "POP Series 1"
+     }
+    }
+   ],
+   "expected_first": "s1-c1",
+   "served": [
+    {
+     "id": "s1-c1",
+     "rank": 1,
+     "score": 0.96001,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s1-cat1",
+     "provider_id": "sv03-211",
+     "image_url": "https://example.test/pictures/s1-c1.png",
+     "candidate_snapshot": {
+      "game": "Pokemon",
+      "name": "Tyranitar ex",
+      "variant": "Holofoil",
+      "language": "English",
+      "set_name": "Obsidian Flames",
+      "card_number": "211/197"
+     },
+     "free_first": true
+    },
+    {
+     "id": "s1-c2",
+     "rank": 2,
+     "score": 0.3348,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "xy7-91",
+     "image_url": "https://example.test/pictures/s1-c2.png",
+     "candidate_snapshot": {
+      "name": "Tyranitar EX",
+      "language": "English",
+      "set_name": "Ancient Origins"
+     }
+    },
+    {
+     "id": "s1-c3",
+     "rank": 3,
+     "score": 0.33216,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "sv03-066",
+     "image_url": "https://example.test/pictures/s1-c3.png",
+     "candidate_snapshot": {
+      "name": "Tyranitar ex",
+      "language": "English",
+      "set_name": "Obsidian Flames"
+     }
+    },
+    {
+     "id": "s1-c4",
+     "rank": 4,
+     "score": 0.33158,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "sv08.5-064",
+     "image_url": "https://example.test/pictures/s1-c4.png",
+     "candidate_snapshot": {
+      "name": "Tyranitar ex",
+      "language": "English",
+      "set_name": "Prismatic Evolutions"
+     }
+    },
+    {
+     "id": "s1-c5",
+     "rank": 5,
+     "score": 0.33109,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "xy7-42",
+     "image_url": "https://example.test/pictures/s1-c5.png",
+     "candidate_snapshot": {
+      "name": "Tyranitar EX",
+      "language": "English",
+      "set_name": "Ancient Origins"
+     }
+    },
+    {
+     "id": "s1-c6",
+     "rank": 6,
+     "score": 0.3196,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ex10-111",
+     "image_url": "https://example.test/pictures/s1-c6.png",
+     "candidate_snapshot": {
+      "name": "Tyranitar ex",
+      "language": "English",
+      "set_name": "Unseen Forces"
+     }
+    },
+    {
+     "id": "s1-c7",
+     "rank": 7,
+     "score": 0.3196,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "pop1-17",
+     "image_url": "https://example.test/pictures/s1-c7.png",
+     "candidate_snapshot": {
+      "name": "Tyranitar ex",
+      "language": "English",
+      "set_name": "POP Series 1"
+     }
+    }
+   ]
+  },
+  {
+   "game": "DRAGON_BALL_SUPER_MASTERS",
+   "record": {
+    "name_text": "Ceacching forAdyenture | BATTLE",
+    "strip_text": "Auto | Onceper turm | Discard1card fromyourhand： | When this card is switched to Rest Mode by one ofyour | skills,draw1 ",
+    "accepted_by": "PICTURE",
+    "picture_pick": {
+     "name": "Bulma, Searching for Adventure",
+     "language": "English",
+     "card_number": "BT18-097",
+     "provider_id": "428018:BT18-097.png"
+    },
+    "would_accept": true,
+    "snapped_number": "BT18-097"
+   },
+   "candidates": [
+    {
+     "id": "s2-c1",
+     "rank": 1,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s2-cat1",
+     "provider_id": "223160:normal",
+     "image_url": "https://example.test/pictures/s2-c1.png",
+     "candidate_snapshot": {
+      "game": "Dragon Ball Super",
+      "name": "Bulma, Searching for Adventure",
+      "variant": "Normal",
+      "language": "English",
+      "set_name": "Dawn of the Z-Legends",
+      "card_number": "BT18-097"
+     }
+    }
+   ],
+   "expected_first": "s2-c1",
+   "served": [
+    {
+     "id": "s2-c1",
+     "rank": 1,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s2-cat1",
+     "provider_id": "223160:normal",
+     "image_url": "https://example.test/pictures/s2-c1.png",
+     "candidate_snapshot": {
+      "game": "Dragon Ball Super",
+      "name": "Bulma, Searching for Adventure",
+      "variant": "Normal",
+      "language": "English",
+      "set_name": "Dawn of the Z-Legends",
+      "card_number": "BT18-097"
+     },
+     "free_first": true
+    }
+   ]
+  },
+  {
+   "game": "DRAGON_BALL_SUPER_MASTERS",
+   "record": {
+    "name_text": "2 | MijorinNorthGalaxya",
+    "strip_text": "5000 | POWER | Mijorin | Another Worid Budokal | Another World Budokal Ssgs | BAHDAMAGLIHAHAH | BT18-043UC | Droprsduest",
+    "accepted_by": "PICTURE",
+    "picture_pick": {
+     "name": "Mijorin, North Galaxy Warrior",
+     "language": "English",
+     "card_number": "BT18-043",
+     "provider_id": "428018:BT18-043.png"
+    },
+    "would_accept": true,
+    "snapped_number": "BT18-043"
+   },
+   "candidates": [
+    {
+     "id": "s3-c1",
+     "rank": 1,
+     "score": 0.95373,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s3-cat1",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s3-c1.png",
+     "candidate_snapshot": {
+      "game": "Dragon Ball Super Masters",
+      "name": "Mijorin, North Galaxy Warrior",
+      "variant": "Unknown",
+      "language": "English",
+      "set_name": "Z01 Booster -DAWN OF THE Z-LEGENDS-",
+      "card_number": "BT18-043"
+     }
+    },
+    {
+     "id": "s3-c2",
+     "rank": 2,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s3-cat2",
+     "provider_id": "bandai:BT18-043:temporary-sale-reference",
+     "image_url": "https://example.test/pictures/s3-c2.png",
+     "candidate_snapshot": {
+      "game": "Dragon Ball Super",
+      "name": "Mijorin, North Galaxy Warrior",
+      "variant": "Normal",
+      "language": "English",
+      "set_name": "Dawn of the Z-Legends Pre-Release Cards",
+      "card_number": "BT18-043"
+     }
+    }
+   ],
+   "expected_first": "s3-c1",
+   "served": [
+    {
+     "id": "s3-c1",
+     "rank": 1,
+     "score": 0.95373,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s3-cat1",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s3-c1.png",
+     "candidate_snapshot": {
+      "game": "Dragon Ball Super Masters",
+      "name": "Mijorin, North Galaxy Warrior",
+      "variant": "Unknown",
+      "language": "English",
+      "set_name": "Z01 Booster -DAWN OF THE Z-LEGENDS-",
+      "card_number": "BT18-043"
+     },
+     "free_first": true
+    },
+    {
+     "id": "s3-c2",
+     "rank": 2,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s3-cat2",
+     "provider_id": "bandai:BT18-043:temporary-sale-reference",
+     "image_url": "https://example.test/pictures/s3-c2.png",
+     "candidate_snapshot": {
+      "game": "Dragon Ball Super",
+      "name": "Mijorin, North Galaxy Warrior",
+      "variant": "Normal",
+      "language": "English",
+      "set_name": "Dawn of the Z-Legends Pre-Release Cards",
+      "card_number": "BT18-043"
+     }
+    }
+   ]
+  },
+  {
+   "game": "DRAGON_BALL_SUPER_MASTERS",
+   "record": {
+    "name_text": "Z",
+    "strip_text": "(ShadowDragon eard from your hand | Syn Shanen | 20000 | ShadanDa32n | ShadbwDesonSasa | BT18-004UC | Dpponent has3 or m",
+    "accepted_by": "PICTURE",
+    "picture_pick": {
+     "name": "Omega Shenron, Merciless Negativity",
+     "language": "English",
+     "card_number": "BT18-004",
+     "provider_id": "428018:BT18-004.png"
+    },
+    "would_accept": true,
+    "snapped_number": "BT18-004"
+   },
+   "candidates": [
+    {
+     "id": "s4-c1",
+     "rank": 1,
+     "score": 0.95488,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s4-cat1",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s4-c1.png",
+     "candidate_snapshot": {
+      "game": "Dragon Ball Super Masters",
+      "name": "Omega Shenron, Merciless Negativity",
+      "variant": "Unknown",
+      "language": "English",
+      "set_name": "Z01 Booster -DAWN OF THE Z-LEGENDS-",
+      "card_number": "BT18-004"
+     }
+    },
+    {
+     "id": "s4-c2",
+     "rank": 2,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s4-cat2",
+     "provider_id": "bandai:BT18-004:temporary-sale-reference",
+     "image_url": "https://example.test/pictures/s4-c2.png",
+     "candidate_snapshot": {
+      "game": "Dragon Ball Super",
+      "name": "Omega Shenron, Merciless Negativity",
+      "variant": "Normal",
+      "language": "English",
+      "set_name": "Dawn of the Z-Legends Pre-Release Cards",
+      "card_number": "BT18-004"
+     }
+    }
+   ],
+   "expected_first": "s4-c1",
+   "served": [
+    {
+     "id": "s4-c1",
+     "rank": 1,
+     "score": 0.95488,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s4-cat1",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s4-c1.png",
+     "candidate_snapshot": {
+      "game": "Dragon Ball Super Masters",
+      "name": "Omega Shenron, Merciless Negativity",
+      "variant": "Unknown",
+      "language": "English",
+      "set_name": "Z01 Booster -DAWN OF THE Z-LEGENDS-",
+      "card_number": "BT18-004"
+     },
+     "free_first": true
+    },
+    {
+     "id": "s4-c2",
+     "rank": 2,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s4-cat2",
+     "provider_id": "bandai:BT18-004:temporary-sale-reference",
+     "image_url": "https://example.test/pictures/s4-c2.png",
+     "candidate_snapshot": {
+      "game": "Dragon Ball Super",
+      "name": "Omega Shenron, Merciless Negativity",
+      "variant": "Normal",
+      "language": "English",
+      "set_name": "Dawn of the Z-Legends Pre-Release Cards",
+      "card_number": "BT18-004"
+     }
+    }
+   ]
+  },
+  {
+   "game": "POKEMON_TCG",
+   "record": {
+    "name_text": "#2709",
+    "strip_text": "eXU一U | lon Sbun Grophiles | QV20005/071 健费 | #####，相手#老# | 力一下久 | 120 | Wx2 | 抗力 | exU一儿 | llinSbun Grophils | @V20005/",
+    "accepted_by": "PICTURE",
+    "picture_pick": {
+     "name": "フォレトスex",
+     "language": "Japanese",
+     "card_number": "005/71",
+     "provider_id": "SV2D-005"
+    },
+    "would_accept": true,
+    "snapped_number": "005/71"
+   },
+   "candidates": [
+    {
+     "id": "s5-c1",
+     "rank": 1,
+     "score": 0.96181,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s5-cat1",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s5-c1.png",
+     "candidate_snapshot": {
+      "game": "Pokemon",
+      "name": "フォレトスex",
+      "variant": "Holofoil",
+      "language": "Japanese",
+      "set_name": "クレイバースト",
+      "card_number": "005/71"
+     }
+    },
+    {
+     "id": "s5-c2",
+     "rank": 2,
+     "score": 0.70126,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV5K-005",
+     "image_url": "https://example.test/pictures/s5-c2.png",
+     "candidate_snapshot": {
+      "name": "ドダイトスex",
+      "language": "Japanese",
+      "set_name": "ワイルドフォース"
+     }
+    },
+    {
+     "id": "s5-c3",
+     "rank": 3,
+     "score": 0.34857,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV2D-084",
+     "image_url": "https://example.test/pictures/s5-c3.png",
+     "candidate_snapshot": {
+      "name": "フォレトスex",
+      "language": "Japanese",
+      "set_name": "クレイバースト"
+     }
+    },
+    {
+     "id": "s5-c4",
+     "rank": 4,
+     "score": 0.33682,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV4a-320",
+     "image_url": "https://example.test/pictures/s5-c4.png",
+     "candidate_snapshot": {
+      "name": "フォレトスex",
+      "language": "Japanese",
+      "set_name": "シャイニートレジャーex"
+     }
+    }
+   ],
+   "expected_first": "s5-c1",
+   "served": [
+    {
+     "id": "s5-c1",
+     "rank": 1,
+     "score": 0.96181,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s5-cat1",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s5-c1.png",
+     "candidate_snapshot": {
+      "game": "Pokemon",
+      "name": "フォレトスex",
+      "variant": "Holofoil",
+      "language": "Japanese",
+      "set_name": "クレイバースト",
+      "card_number": "005/71"
+     },
+     "free_first": true
+    },
+    {
+     "id": "s5-c2",
+     "rank": 2,
+     "score": 0.70126,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV5K-005",
+     "image_url": "https://example.test/pictures/s5-c2.png",
+     "candidate_snapshot": {
+      "name": "ドダイトスex",
+      "language": "Japanese",
+      "set_name": "ワイルドフォース"
+     }
+    },
+    {
+     "id": "s5-c3",
+     "rank": 3,
+     "score": 0.34857,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV2D-084",
+     "image_url": "https://example.test/pictures/s5-c3.png",
+     "candidate_snapshot": {
+      "name": "フォレトスex",
+      "language": "Japanese",
+      "set_name": "クレイバースト"
+     }
+    },
+    {
+     "id": "s5-c4",
+     "rank": 4,
+     "score": 0.33682,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV4a-320",
+     "image_url": "https://example.test/pictures/s5-c4.png",
+     "candidate_snapshot": {
+      "name": "フォレトスex",
+      "language": "Japanese",
+      "set_name": "シャイニートレジャーex"
+     }
+    }
+   ]
+  },
+  {
+   "game": "POKEMON_TCG",
+   "record": {
+    "name_text": "3106 | X力沙力ex",
+    "strip_text": "llussCahuyoa | 相 | 046/080RR | 悟手全员对、1回投 | 才出全真150。【 | 鸭点·抵抗力老計算七机3】 | #9x2 | 經杭力 | X力ex儿一儿 | llus tahuyoa | #.相手# | J",
+    "accepted_by": "PICTURE",
+    "picture_pick": {
+     "name": "メガジガルデex",
+     "language": "Japanese",
+     "card_number": "046/80",
+     "provider_id": "M3-046"
+    },
+    "would_accept": true,
+    "snapped_number": "046/080"
+   },
+   "candidates": [
+    {
+     "id": "s6-c1",
+     "rank": 1,
+     "score": 0.95608,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s6-cat1",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s6-c1.png",
+     "candidate_snapshot": {
+      "game": "Pokemon",
+      "name": "メガジガルデex",
+      "variant": "Unknown",
+      "language": "Japanese",
+      "set_name": "ムニキスゼロ",
+      "card_number": "046/80"
+     }
+    },
+    {
+     "id": "s6-c2",
+     "rank": 2,
+     "score": 0.73962,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s6-cat2",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s6-c2.png",
+     "candidate_snapshot": {
+      "game": "Pokemon",
+      "name": "Mega Zygarde ex",
+      "variant": "Holofoil",
+      "set_name": "Nihil Zero",
+      "card_number": "046/080"
+     }
+    },
+    {
+     "id": "s6-c3",
+     "rank": 3,
+     "score": 0.33644,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "M3-097",
+     "image_url": "https://example.test/pictures/s6-c3.png",
+     "candidate_snapshot": {
+      "name": "メガジガルデex",
+      "language": "Japanese",
+      "set_name": "ムニキスゼロ"
+     }
+    },
+    {
+     "id": "s6-c4",
+     "rank": 4,
+     "score": 0.32784,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "M3-117",
+     "image_url": "https://example.test/pictures/s6-c4.png",
+     "candidate_snapshot": {
+      "name": "メガジガルデex",
+      "language": "Japanese",
+      "set_name": "ムニキスゼロ"
+     }
+    },
+    {
+     "id": "s6-c5",
+     "rank": 5,
+     "score": 0.32077,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "M3-113",
+     "image_url": "https://example.test/pictures/s6-c5.png",
+     "candidate_snapshot": {
+      "name": "メガジガルデex",
+      "language": "Japanese",
+      "set_name": "ムニキスゼロ"
+     }
+    },
+    {
+     "id": "s6-c6",
+     "rank": 6,
+     "score": 0.26026,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "MC-499",
+     "image_url": "https://example.test/pictures/s6-c6.png",
+     "candidate_snapshot": {
+      "name": "レジスチルex",
+      "language": "Japanese",
+      "set_name": "スタートデッキ100 バトルコレクション"
+     }
+    }
+   ],
+   "expected_first": "s6-c1",
+   "served": [
+    {
+     "id": "s6-c1",
+     "rank": 1,
+     "score": 0.95608,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s6-cat1",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s6-c1.png",
+     "candidate_snapshot": {
+      "game": "Pokemon",
+      "name": "メガジガルデex",
+      "variant": "Unknown",
+      "language": "Japanese",
+      "set_name": "ムニキスゼロ",
+      "card_number": "046/80"
+     },
+     "free_first": true
+    },
+    {
+     "id": "s6-c2",
+     "rank": 2,
+     "score": 0.73962,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s6-cat2",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s6-c2.png",
+     "candidate_snapshot": {
+      "game": "Pokemon",
+      "name": "Mega Zygarde ex",
+      "variant": "Holofoil",
+      "set_name": "Nihil Zero",
+      "card_number": "046/080"
+     }
+    },
+    {
+     "id": "s6-c3",
+     "rank": 3,
+     "score": 0.33644,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "M3-097",
+     "image_url": "https://example.test/pictures/s6-c3.png",
+     "candidate_snapshot": {
+      "name": "メガジガルデex",
+      "language": "Japanese",
+      "set_name": "ムニキスゼロ"
+     }
+    },
+    {
+     "id": "s6-c4",
+     "rank": 4,
+     "score": 0.32784,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "M3-117",
+     "image_url": "https://example.test/pictures/s6-c4.png",
+     "candidate_snapshot": {
+      "name": "メガジガルデex",
+      "language": "Japanese",
+      "set_name": "ムニキスゼロ"
+     }
+    },
+    {
+     "id": "s6-c5",
+     "rank": 5,
+     "score": 0.32077,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "M3-113",
+     "image_url": "https://example.test/pictures/s6-c5.png",
+     "candidate_snapshot": {
+      "name": "メガジガルデex",
+      "language": "Japanese",
+      "set_name": "ムニキスゼロ"
+     }
+    },
+    {
+     "id": "s6-c6",
+     "rank": 6,
+     "score": 0.26026,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "MC-499",
+     "image_url": "https://example.test/pictures/s6-c6.png",
+     "candidate_snapshot": {
+      "name": "レジスチルex",
+      "language": "Japanese",
+      "set_name": "スタートデッキ100 バトルコレクション"
+     }
+    }
+   ]
+  },
+  {
+   "game": "POKEMON_TCG",
+   "record": {
+    "name_text": "",
+    "strip_text": "x2 | ex儿-小 | 136/187#业 | 30x | 二 | 、最# | 于0数×30×一沙 | 180 | 才一 | 没相 | Bx2 | exL-b | 1351187#业",
+    "accepted_by": "PICTURE",
+    "picture_pick": {
+     "name": "テラパゴスex",
+     "language": "Japanese",
+     "card_number": "136/187",
+     "provider_id": "SV8a-136"
+    },
+    "would_accept": true,
+    "snapped_number": "136/187"
+   },
+   "candidates": [
+    {
+     "id": "s7-c1",
+     "rank": 1,
+     "score": 0.95683,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s7-cat1",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s7-c1.png",
+     "candidate_snapshot": {
+      "game": "Pokemon",
+      "name": "テラパゴスex",
+      "variant": "Holofoil",
+      "language": "Japanese",
+      "set_name": "テラスタルフェスex",
+      "card_number": "136/187"
+     }
+    },
+    {
+     "id": "s7-c2",
+     "rank": 2,
+     "score": 0.40901,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV7-133",
+     "image_url": "https://example.test/pictures/s7-c2.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "ステラミラクル"
+     }
+    },
+    {
+     "id": "s7-c3",
+     "rank": 3,
+     "score": 0.40842,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV8a-226",
+     "image_url": "https://example.test/pictures/s7-c3.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "テラスタルフェスex"
+     }
+    },
+    {
+     "id": "s7-c4",
+     "rank": 4,
+     "score": 0.40842,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV8a-237",
+     "image_url": "https://example.test/pictures/s7-c4.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "テラスタルフェスex"
+     }
+    },
+    {
+     "id": "s7-c5",
+     "rank": 5,
+     "score": 0.40803,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV7-130",
+     "image_url": "https://example.test/pictures/s7-c5.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "ステラミラクル"
+     }
+    },
+    {
+     "id": "s7-c6",
+     "rank": 6,
+     "score": 0.40784,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV7-122",
+     "image_url": "https://example.test/pictures/s7-c6.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "ステラミラクル"
+     }
+    },
+    {
+     "id": "s7-c7",
+     "rank": 7,
+     "score": 0.39668,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "M2a-145",
+     "image_url": "https://example.test/pictures/s7-c7.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "MEGAドリームex"
+     }
+    },
+    {
+     "id": "s7-c8",
+     "rank": 8,
+     "score": 0.36777,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV7-088",
+     "image_url": "https://example.test/pictures/s7-c8.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "ステラミラクル"
+     }
+    }
+   ],
+   "expected_first": "s7-c1",
+   "served": [
+    {
+     "id": "s7-c1",
+     "rank": 1,
+     "score": 0.95683,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s7-cat1",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s7-c1.png",
+     "candidate_snapshot": {
+      "game": "Pokemon",
+      "name": "テラパゴスex",
+      "variant": "Holofoil",
+      "language": "Japanese",
+      "set_name": "テラスタルフェスex",
+      "card_number": "136/187"
+     },
+     "free_first": true
+    },
+    {
+     "id": "s7-c2",
+     "rank": 2,
+     "score": 0.40901,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV7-133",
+     "image_url": "https://example.test/pictures/s7-c2.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "ステラミラクル"
+     }
+    },
+    {
+     "id": "s7-c3",
+     "rank": 3,
+     "score": 0.40842,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV8a-226",
+     "image_url": "https://example.test/pictures/s7-c3.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "テラスタルフェスex"
+     }
+    },
+    {
+     "id": "s7-c4",
+     "rank": 4,
+     "score": 0.40842,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV8a-237",
+     "image_url": "https://example.test/pictures/s7-c4.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "テラスタルフェスex"
+     }
+    },
+    {
+     "id": "s7-c5",
+     "rank": 5,
+     "score": 0.40803,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV7-130",
+     "image_url": "https://example.test/pictures/s7-c5.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "ステラミラクル"
+     }
+    },
+    {
+     "id": "s7-c6",
+     "rank": 6,
+     "score": 0.40784,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV7-122",
+     "image_url": "https://example.test/pictures/s7-c6.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "ステラミラクル"
+     }
+    },
+    {
+     "id": "s7-c7",
+     "rank": 7,
+     "score": 0.39668,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "M2a-145",
+     "image_url": "https://example.test/pictures/s7-c7.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "MEGAドリームex"
+     }
+    },
+    {
+     "id": "s7-c8",
+     "rank": 8,
+     "score": 0.36777,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "SV7-088",
+     "image_url": "https://example.test/pictures/s7-c8.png",
+     "candidate_snapshot": {
+      "name": "テラパゴスex",
+      "language": "Japanese",
+      "set_name": "ステラミラクル"
+     }
+    }
+   ]
+  },
+  {
+   "game": "ONE_PIECE_CARD_GAME",
+   "record": {
+    "name_text": "2000 | 打",
+    "strip_text": "CHARACTER | Monkey.D.Luffy | Supernovas/Straw Hat Crew | OP10-111R3 | OnPlayLookat5cardsfrom thetopofyourdeckeveal | upt",
+    "accepted_by": "NAME",
+    "picture_pick": {
+     "name": "Monkey.D.Luffy",
+     "language": "English",
+     "card_number": "OP10-111",
+     "provider_id": "OP10-111_p1"
+    },
+    "would_accept": true,
+    "snapped_number": "OP10-111"
+   },
+   "candidates": [
+    {
+     "id": "s8-c1",
+     "rank": 1,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s8-cat1",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s8-c1.png",
+     "candidate_snapshot": {
+      "game": "One Piece",
+      "name": "Monkey.D.Luffy",
+      "variant": "Foil",
+      "language": "English",
+      "set_name": "BOOSTER PACK -ROYAL BLOOD- [OP-10]",
+      "card_number": "OP10-111"
+     }
+    },
+    {
+     "id": "s8-c2",
+     "rank": 2,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s8-cat2",
+     "provider_id": "OP10-111_p1",
+     "image_url": "https://example.test/pictures/s8-c2.png",
+     "candidate_snapshot": {
+      "game": "One Piece",
+      "name": "Monkey.D.Luffy (111) (Parallel)",
+      "variant": "Foil",
+      "language": "English",
+      "set_name": "Royal Blood",
+      "card_number": "OP10-111"
+     }
+    },
+    {
+     "id": "s8-c3",
+     "rank": 3,
+     "score": 0.97852,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP10-111",
+     "image_url": "https://example.test/pictures/s8-c3.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c4",
+     "rank": 4,
+     "score": 0.97852,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "323908",
+     "image_url": "https://example.test/pictures/s8-c4.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English",
+      "set_name": "OP-10: Royal Blood"
+     }
+    },
+    {
+     "id": "s8-c5",
+     "rank": 5,
+     "score": 0.79837,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP14-013_p1",
+     "image_url": "https://example.test/pictures/s8-c5.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c6",
+     "rank": 6,
+     "score": 0.68955,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST29-012",
+     "image_url": "https://example.test/pictures/s8-c6.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c7",
+     "rank": 7,
+     "score": 0.68955,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST29-012_p1",
+     "image_url": "https://example.test/pictures/s8-c7.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c8",
+     "rank": 8,
+     "score": 0.66613,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST23-004",
+     "image_url": "https://example.test/pictures/s8-c8.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c9",
+     "rank": 9,
+     "score": 0.5989,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST13-014",
+     "image_url": "https://example.test/pictures/s8-c9.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c10",
+     "rank": 10,
+     "score": 0.5989,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST13-014_p1",
+     "image_url": "https://example.test/pictures/s8-c10.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c11",
+     "rank": 11,
+     "score": 0.5989,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST13-014_p2",
+     "image_url": "https://example.test/pictures/s8-c11.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c12",
+     "rank": 12,
+     "score": 0.5989,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST13-014_r1",
+     "image_url": "https://example.test/pictures/s8-c12.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c13",
+     "rank": 13,
+     "score": 0.5727,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST13-015",
+     "image_url": "https://example.test/pictures/s8-c13.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c14",
+     "rank": 14,
+     "score": 0.56829,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP16-034",
+     "image_url": "https://example.test/pictures/s8-c14.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English",
+      "set_name": "The Time of Battle [OP-16]"
+     }
+    },
+    {
+     "id": "s8-c15",
+     "rank": 15,
+     "score": 0.56829,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP16-034_p1",
+     "image_url": "https://example.test/pictures/s8-c15.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English",
+      "set_name": "The Time of Battle [OP-16]"
+     }
+    },
+    {
+     "id": "s8-c16",
+     "rank": 16,
+     "score": 0.54918,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "P-036",
+     "image_url": "https://example.test/pictures/s8-c16.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c17",
+     "rank": 17,
+     "score": 0.52836,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP07-109_p1",
+     "image_url": "https://example.test/pictures/s8-c17.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c18",
+     "rank": 18,
+     "score": 0.52836,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP07-109_p2",
+     "image_url": "https://example.test/pictures/s8-c18.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c19",
+     "rank": 19,
+     "score": 0.52836,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP07-109_p3",
+     "image_url": "https://example.test/pictures/s8-c19.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c20",
+     "rank": 20,
+     "score": 0.52836,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP07-109_p4",
+     "image_url": "https://example.test/pictures/s8-c20.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c21",
+     "rank": 21,
+     "score": 0.52836,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP07-109_r1",
+     "image_url": "https://example.test/pictures/s8-c21.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c22",
+     "rank": 22,
+     "score": 0.52834,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "P-106",
+     "image_url": "https://example.test/pictures/s8-c22.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c23",
+     "rank": 23,
+     "score": 0.51172,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP16-095",
+     "image_url": "https://example.test/pictures/s8-c23.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English",
+      "set_name": "The Time of Battle [OP-16]"
+     }
+    },
+    {
+     "id": "s8-c24",
+     "rank": 24,
+     "score": 0.45261,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "P-106_p1",
+     "image_url": "https://example.test/pictures/s8-c24.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English",
+      "set_name": "Promotion card"
+     }
+    },
+    {
+     "id": "s8-c25",
+     "rank": 25,
+     "score": 0.45261,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "P-106_p2",
+     "image_url": "https://example.test/pictures/s8-c25.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English",
+      "set_name": "Promotion card"
+     }
+    }
+   ],
+   "expected_first": "s8-c1",
+   "served": [
+    {
+     "id": "s8-c1",
+     "rank": 1,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s8-cat1",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s8-c1.png",
+     "candidate_snapshot": {
+      "game": "One Piece",
+      "name": "Monkey.D.Luffy",
+      "variant": "Foil",
+      "language": "English",
+      "set_name": "BOOSTER PACK -ROYAL BLOOD- [OP-10]",
+      "card_number": "OP10-111"
+     },
+     "free_first": true
+    },
+    {
+     "id": "s8-c2",
+     "rank": 2,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s8-cat2",
+     "provider_id": "OP10-111_p1",
+     "image_url": "https://example.test/pictures/s8-c2.png",
+     "candidate_snapshot": {
+      "game": "One Piece",
+      "name": "Monkey.D.Luffy (111) (Parallel)",
+      "variant": "Foil",
+      "language": "English",
+      "set_name": "Royal Blood",
+      "card_number": "OP10-111"
+     }
+    },
+    {
+     "id": "s8-c3",
+     "rank": 3,
+     "score": 0.97852,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP10-111",
+     "image_url": "https://example.test/pictures/s8-c3.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c4",
+     "rank": 4,
+     "score": 0.97852,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "323908",
+     "image_url": "https://example.test/pictures/s8-c4.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English",
+      "set_name": "OP-10: Royal Blood"
+     }
+    },
+    {
+     "id": "s8-c5",
+     "rank": 5,
+     "score": 0.79837,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP14-013_p1",
+     "image_url": "https://example.test/pictures/s8-c5.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c6",
+     "rank": 6,
+     "score": 0.68955,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST29-012",
+     "image_url": "https://example.test/pictures/s8-c6.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c7",
+     "rank": 7,
+     "score": 0.68955,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST29-012_p1",
+     "image_url": "https://example.test/pictures/s8-c7.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c8",
+     "rank": 8,
+     "score": 0.66613,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST23-004",
+     "image_url": "https://example.test/pictures/s8-c8.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c9",
+     "rank": 9,
+     "score": 0.5989,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST13-014",
+     "image_url": "https://example.test/pictures/s8-c9.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c10",
+     "rank": 10,
+     "score": 0.5989,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST13-014_p1",
+     "image_url": "https://example.test/pictures/s8-c10.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c11",
+     "rank": 11,
+     "score": 0.5989,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST13-014_p2",
+     "image_url": "https://example.test/pictures/s8-c11.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c12",
+     "rank": 12,
+     "score": 0.5989,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST13-014_r1",
+     "image_url": "https://example.test/pictures/s8-c12.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c13",
+     "rank": 13,
+     "score": 0.5727,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "ST13-015",
+     "image_url": "https://example.test/pictures/s8-c13.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c14",
+     "rank": 14,
+     "score": 0.56829,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP16-034",
+     "image_url": "https://example.test/pictures/s8-c14.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English",
+      "set_name": "The Time of Battle [OP-16]"
+     }
+    },
+    {
+     "id": "s8-c15",
+     "rank": 15,
+     "score": 0.56829,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP16-034_p1",
+     "image_url": "https://example.test/pictures/s8-c15.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English",
+      "set_name": "The Time of Battle [OP-16]"
+     }
+    },
+    {
+     "id": "s8-c16",
+     "rank": 16,
+     "score": 0.54918,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "P-036",
+     "image_url": "https://example.test/pictures/s8-c16.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c17",
+     "rank": 17,
+     "score": 0.52836,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP07-109_p1",
+     "image_url": "https://example.test/pictures/s8-c17.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c18",
+     "rank": 18,
+     "score": 0.52836,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP07-109_p2",
+     "image_url": "https://example.test/pictures/s8-c18.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c19",
+     "rank": 19,
+     "score": 0.52836,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP07-109_p3",
+     "image_url": "https://example.test/pictures/s8-c19.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c20",
+     "rank": 20,
+     "score": 0.52836,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP07-109_p4",
+     "image_url": "https://example.test/pictures/s8-c20.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c21",
+     "rank": 21,
+     "score": 0.52836,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP07-109_r1",
+     "image_url": "https://example.test/pictures/s8-c21.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c22",
+     "rank": 22,
+     "score": 0.52834,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "P-106",
+     "image_url": "https://example.test/pictures/s8-c22.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s8-c23",
+     "rank": 23,
+     "score": 0.51172,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP16-095",
+     "image_url": "https://example.test/pictures/s8-c23.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English",
+      "set_name": "The Time of Battle [OP-16]"
+     }
+    },
+    {
+     "id": "s8-c24",
+     "rank": 24,
+     "score": 0.45261,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "P-106_p1",
+     "image_url": "https://example.test/pictures/s8-c24.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English",
+      "set_name": "Promotion card"
+     }
+    },
+    {
+     "id": "s8-c25",
+     "rank": 25,
+     "score": 0.45261,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "P-106_p2",
+     "image_url": "https://example.test/pictures/s8-c25.png",
+     "candidate_snapshot": {
+      "name": "Monkey.D.Luffy",
+      "language": "English",
+      "set_name": "Promotion card"
+     }
+    }
+   ]
+  },
+  {
+   "game": "ONE_PIECE_CARD_GAME",
+   "record": {
+    "name_text": "9000 | 8 | 新",
+    "strip_text": "CHARACTER | Silvers Rayleigh | Roger Pirates | OP13-066 | Rush | youropponentsCharacterswitha costof5orless.Then, | add ",
+    "accepted_by": "NAME",
+    "picture_pick": {
+     "name": "Silvers Rayleigh",
+     "language": "English",
+     "card_number": "OP13-066",
+     "provider_id": "OP13-066"
+    },
+    "would_accept": true,
+    "snapped_number": "OP13-066"
+   },
+   "candidates": [
+    {
+     "id": "s9-c1",
+     "rank": 1,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s9-cat1",
+     "provider_id": "569113/OP13-066",
+     "image_url": "https://example.test/pictures/s9-c1.png",
+     "candidate_snapshot": {
+      "game": "One Piece",
+      "name": "Silvers Rayleigh",
+      "variant": "Foil",
+      "language": "English",
+      "set_name": "Carrying On His Will",
+      "card_number": "OP13-066"
+     }
+    },
+    {
+     "id": "s9-c2",
+     "rank": 2,
+     "score": 0.97168,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP13-066_p1",
+     "image_url": "https://example.test/pictures/s9-c2.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c3",
+     "rank": 3,
+     "score": 0.47373,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP08-118_p1",
+     "image_url": "https://example.test/pictures/s9-c3.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c4",
+     "rank": 4,
+     "score": 0.47373,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP08-118_p2",
+     "image_url": "https://example.test/pictures/s9-c4.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c5",
+     "rank": 5,
+     "score": 0.47227,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP09-005",
+     "image_url": "https://example.test/pictures/s9-c5.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c6",
+     "rank": 6,
+     "score": 0.47227,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP09-005_r1",
+     "image_url": "https://example.test/pictures/s9-c6.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c7",
+     "rank": 7,
+     "score": 0.4571,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP09-005_p1",
+     "image_url": "https://example.test/pictures/s9-c7.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c8",
+     "rank": 8,
+     "score": 0.43803,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP14-108",
+     "image_url": "https://example.test/pictures/s9-c8.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c9",
+     "rank": 9,
+     "score": 0.38803,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP14-108_p2",
+     "image_url": "https://example.test/pictures/s9-c9.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English",
+      "set_name": "Promotion card"
+     }
+    },
+    {
+     "id": "s9-c10",
+     "rank": 10,
+     "score": 0.38044,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP14-108_p3",
+     "image_url": "https://example.test/pictures/s9-c10.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English",
+      "set_name": "BOOSTER PACK -THE WORLD’S STRONGEST WARRIORS- [OP-17]"
+     }
+    },
+    {
+     "id": "s9-c11",
+     "rank": 11,
+     "score": 0.31417,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP12-001",
+     "image_url": "https://example.test/pictures/s9-c11.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c12",
+     "rank": 12,
+     "score": 0.31417,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP12-001_p1",
+     "image_url": "https://example.test/pictures/s9-c12.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    }
+   ],
+   "expected_first": "s9-c1",
+   "served": [
+    {
+     "id": "s9-c1",
+     "rank": 1,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s9-cat1",
+     "provider_id": "569113/OP13-066",
+     "image_url": "https://example.test/pictures/s9-c1.png",
+     "candidate_snapshot": {
+      "game": "One Piece",
+      "name": "Silvers Rayleigh",
+      "variant": "Foil",
+      "language": "English",
+      "set_name": "Carrying On His Will",
+      "card_number": "OP13-066"
+     },
+     "free_first": true
+    },
+    {
+     "id": "s9-c2",
+     "rank": 2,
+     "score": 0.97168,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP13-066_p1",
+     "image_url": "https://example.test/pictures/s9-c2.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c3",
+     "rank": 3,
+     "score": 0.47373,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP08-118_p1",
+     "image_url": "https://example.test/pictures/s9-c3.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c4",
+     "rank": 4,
+     "score": 0.47373,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP08-118_p2",
+     "image_url": "https://example.test/pictures/s9-c4.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c5",
+     "rank": 5,
+     "score": 0.47227,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP09-005",
+     "image_url": "https://example.test/pictures/s9-c5.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c6",
+     "rank": 6,
+     "score": 0.47227,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP09-005_r1",
+     "image_url": "https://example.test/pictures/s9-c6.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c7",
+     "rank": 7,
+     "score": 0.4571,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP09-005_p1",
+     "image_url": "https://example.test/pictures/s9-c7.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c8",
+     "rank": 8,
+     "score": 0.43803,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP14-108",
+     "image_url": "https://example.test/pictures/s9-c8.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c9",
+     "rank": 9,
+     "score": 0.38803,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP14-108_p2",
+     "image_url": "https://example.test/pictures/s9-c9.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English",
+      "set_name": "Promotion card"
+     }
+    },
+    {
+     "id": "s9-c10",
+     "rank": 10,
+     "score": 0.38044,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP14-108_p3",
+     "image_url": "https://example.test/pictures/s9-c10.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English",
+      "set_name": "BOOSTER PACK -THE WORLD’S STRONGEST WARRIORS- [OP-17]"
+     }
+    },
+    {
+     "id": "s9-c11",
+     "rank": 11,
+     "score": 0.31417,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP12-001",
+     "image_url": "https://example.test/pictures/s9-c11.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s9-c12",
+     "rank": 12,
+     "score": 0.31417,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP12-001_p1",
+     "image_url": "https://example.test/pictures/s9-c12.png",
+     "candidate_snapshot": {
+      "name": "Silvers Rayleigh",
+      "language": "English"
+     }
+    }
+   ]
+  },
+  {
+   "game": "ONE_PIECE_CARD_GAME",
+   "record": {
+    "name_text": "7 | 9000 | SZASH",
+    "strip_text": "Kyros | Dressrosa | OP10-046 | OnPlayReturnupto1 characterwith acostof5or less | totheowner'shand | BANDA MADE IN JAPAN ",
+    "accepted_by": "NAME",
+    "picture_pick": {
+     "name": "キュロス",
+     "language": "Japanese",
+     "card_number": "OP10-046",
+     "provider_id": "OP10-046_r1"
+    },
+    "would_accept": true,
+    "snapped_number": "OP10-046"
+   },
+   "candidates": [
+    {
+     "id": "s10-c1",
+     "rank": 1,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s10-cat1",
+     "provider_id": "569110/OP10-046",
+     "image_url": "https://example.test/pictures/s10-c1.png",
+     "candidate_snapshot": {
+      "game": "One Piece",
+      "name": "Kyros",
+      "variant": "Foil",
+      "language": "English",
+      "set_name": "Royal Blood",
+      "card_number": "OP10-046"
+     }
+    },
+    {
+     "id": "s10-c2",
+     "rank": 2,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s10-cat2",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s10-c2.png",
+     "candidate_snapshot": {
+      "game": "One Piece",
+      "name": "Kyros",
+      "variant": "Foil",
+      "language": "English",
+      "set_name": "PREMIUM BOOSTER -ONE PIECE CARD THE BEST vol.2- [PRB-02]",
+      "card_number": "OP10-046"
+     }
+    },
+    {
+     "id": "s10-c3",
+     "rank": 3,
+     "score": 0.97773,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP10-046_p1",
+     "image_url": "https://example.test/pictures/s10-c3.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s10-c4",
+     "rank": 4,
+     "score": 0.97773,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "323834",
+     "image_url": "https://example.test/pictures/s10-c4.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English",
+      "set_name": "OP-10: Royal Blood"
+     }
+    },
+    {
+     "id": "s10-c5",
+     "rank": 5,
+     "score": 0.53208,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP15-042",
+     "image_url": "https://example.test/pictures/s10-c5.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English",
+      "set_name": "BOOSTER PACK -ADVENTURE ON KAMI’S ISLAND- [OP15-EB04]"
+     }
+    },
+    {
+     "id": "s10-c6",
+     "rank": 6,
+     "score": 0.47287,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP04-082",
+     "image_url": "https://example.test/pictures/s10-c6.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s10-c7",
+     "rank": 7,
+     "score": 0.47287,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP04-082_p1",
+     "image_url": "https://example.test/pictures/s10-c7.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s10-c8",
+     "rank": 8,
+     "score": 0.42677,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "EB01-040",
+     "image_url": "https://example.test/pictures/s10-c8.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s10-c9",
+     "rank": 9,
+     "score": 0.42677,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "EB01-040_p1",
+     "image_url": "https://example.test/pictures/s10-c9.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s10-c10",
+     "rank": 10,
+     "score": 0.42677,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "EB01-040_p2",
+     "image_url": "https://example.test/pictures/s10-c10.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s10-c11",
+     "rank": 11,
+     "score": 0.3938,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "323835",
+     "image_url": "https://example.test/pictures/s10-c11.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English",
+      "set_name": "OP-10: Royal Blood"
+     }
+    }
+   ],
+   "expected_first": "s10-c1",
+   "served": [
+    {
+     "id": "s10-c1",
+     "rank": 1,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s10-cat1",
+     "provider_id": "569110/OP10-046",
+     "image_url": "https://example.test/pictures/s10-c1.png",
+     "candidate_snapshot": {
+      "game": "One Piece",
+      "name": "Kyros",
+      "variant": "Foil",
+      "language": "English",
+      "set_name": "Royal Blood",
+      "card_number": "OP10-046"
+     },
+     "free_first": true
+    },
+    {
+     "id": "s10-c2",
+     "rank": 2,
+     "score": 1,
+     "source_kind": "CATALOGUE",
+     "catalogue_id": "s10-cat2",
+     "provider_id": null,
+     "image_url": "https://example.test/pictures/s10-c2.png",
+     "candidate_snapshot": {
+      "game": "One Piece",
+      "name": "Kyros",
+      "variant": "Foil",
+      "language": "English",
+      "set_name": "PREMIUM BOOSTER -ONE PIECE CARD THE BEST vol.2- [PRB-02]",
+      "card_number": "OP10-046"
+     }
+    },
+    {
+     "id": "s10-c3",
+     "rank": 3,
+     "score": 0.97773,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP10-046_p1",
+     "image_url": "https://example.test/pictures/s10-c3.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s10-c4",
+     "rank": 4,
+     "score": 0.97773,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "323834",
+     "image_url": "https://example.test/pictures/s10-c4.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English",
+      "set_name": "OP-10: Royal Blood"
+     }
+    },
+    {
+     "id": "s10-c5",
+     "rank": 5,
+     "score": 0.53208,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP15-042",
+     "image_url": "https://example.test/pictures/s10-c5.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English",
+      "set_name": "BOOSTER PACK -ADVENTURE ON KAMI’S ISLAND- [OP15-EB04]"
+     }
+    },
+    {
+     "id": "s10-c6",
+     "rank": 6,
+     "score": 0.47287,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP04-082",
+     "image_url": "https://example.test/pictures/s10-c6.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s10-c7",
+     "rank": 7,
+     "score": 0.47287,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "OP04-082_p1",
+     "image_url": "https://example.test/pictures/s10-c7.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s10-c8",
+     "rank": 8,
+     "score": 0.42677,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "EB01-040",
+     "image_url": "https://example.test/pictures/s10-c8.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s10-c9",
+     "rank": 9,
+     "score": 0.42677,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "EB01-040_p1",
+     "image_url": "https://example.test/pictures/s10-c9.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s10-c10",
+     "rank": 10,
+     "score": 0.42677,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "EB01-040_p2",
+     "image_url": "https://example.test/pictures/s10-c10.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English"
+     }
+    },
+    {
+     "id": "s10-c11",
+     "rank": 11,
+     "score": 0.3938,
+     "source_kind": "PROVIDER",
+     "catalogue_id": null,
+     "provider_id": "323835",
+     "image_url": "https://example.test/pictures/s10-c11.png",
+     "candidate_snapshot": {
+      "name": "Kyros",
+      "language": "English",
+      "set_name": "OP-10: Royal Blood"
+     }
+    }
+   ]
+  }
+ ]
+}

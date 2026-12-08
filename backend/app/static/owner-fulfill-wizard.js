@@ -201,25 +201,16 @@
     d.title = "Drop Rate packing slip - " + slip.order_number;
     d.head.replaceChildren();
     d.body.replaceChildren();
-    const style = d.createElement("style");
-    style.textContent = `
-      @page{size:A4;margin:18mm}
-      *{box-sizing:border-box}
-      body{margin:0;font:14px/1.5 system-ui,-apple-system,sans-serif;color:#13294a}
-      header{display:flex;justify-content:space-between;align-items:end;border-bottom:3px solid #103e80;padding-bottom:14px;margin-bottom:26px}
-      h1{margin:0;font-size:26px;letter-spacing:-.04em}
-      h2{font-size:16px;margin:0 0 8px}
-      small{color:#697a91}
-      .pill{font-weight:700;background:#edf4fe;border-radius:8px;padding:7px 10px}
-      table{border-collapse:collapse;width:100%;margin-top:12px}
-      th,td{padding:11px 9px;text-align:left;border-bottom:1px solid #d7e1ed}
-      th{background:#f4f7fc;color:#31547e}
-      td:last-child,th:last-child{text-align:right}
-      .notice{color:#61738a;margin-top:30px}
-      footer{margin-top:70px;padding-top:14px;border-top:1px solid #d7e1ed;font-size:11px;color:#6a7f99}
-      @media print{button{display:none}}
-    `;
-    d.head.append(style);
+    // A linked stylesheet: the popup inherits the page's CSP, which blocks injected <style> (9 Dec 2026).
+    const sheet = d.createElement("link");
+    sheet.rel = "stylesheet";
+    sheet.href = new URL("/assets/packing-slip.css?v=20261209a", window.location.origin).href;
+    const sheetReady = new Promise(resolve => {
+      sheet.addEventListener("load", resolve, {once: true});
+      sheet.addEventListener("error", resolve, {once: true});
+      setTimeout(resolve, 2500);
+    });
+    d.head.append(sheet);
     const header=d.createElement("header");
     const brand=d.createElement("div");
     brand.append(node("h1", "DROP RATE"), node("small", "Packing slip · Shopify order"));
@@ -241,6 +232,7 @@
     d.body.append(node("footer",
       "Packed by the responsible Drop Rate seller · Destination is printed on the official Shopify Shipping carrier label."
     ));
+    return sheetReady;
   }
 
   function installDialogHandlers() {
@@ -267,7 +259,8 @@
           !Array.isArray(slip.items) || !slip.items.length) {
         throw new Error("Shopify packing-slip verification incomplete");
       }
-      preparePrintableDocument(pop, slip);
+      await preparePrintableDocument(pop, slip);
+      if (rev !== state.revision || !dialog.open || pop.closed) return;
       pop.focus();
       if (typeof pop.print === "function") pop.print();
       text("owner-fulfill-status",
