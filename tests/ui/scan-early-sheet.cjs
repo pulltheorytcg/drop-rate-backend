@@ -246,5 +246,50 @@ const text = f => f.scanner.find('.dr-scan-strip').textContent;
     f.finish(); checks++;
   }
 
-  console.log(`Early sheet: ${checks} stream, agree, tap, scan-on-while-pending, disagree, cut, late, duplicate, no-stream, busy and off scenarios passed.`);
+  // Rendered first-card check, extended to the early row (Plan 25 section C rule, 8 Dec): Sunny's 10 free-first
+  // scans of 8 Dec. The early row shows the free reader's card (name, number) at once with its printings as tiles,
+  // nothing preselected; when the server's answer arrives the same card is first (name, number, set, picture).
+  {
+    const replay = JSON.parse(fs.readFileSync(path.join(__dirname, '../fixtures/free_first_replay_20261208.json'), 'utf8')).scans;
+    assert.equal(replay.length, 10);
+    for (const scanCase of replay) {
+      const expected = scanCase.served.find(c => c.id === scanCase.expected_first);
+      const snap = expected.candidate_snapshot;
+      const number = snap.card_number || scanCase.record.snapped_number;
+      const printings = scanCase.served.filter(c => (c.candidate_snapshot.card_number || '') === (snap.card_number || '') && c.provider_id)
+        .map(c => ({provider_id: c.provider_id, set_id: c.candidate_snapshot.set_name, language: c.candidate_snapshot.language, image_url: c.image_url}));
+      const gate = deferred();
+      const f = fixture(async options => options.readStream(streamResponse([
+        {text: sse('free', {card: {name: snap.name, number}, printings, by: scanCase.record.accepted_by})},
+        {gate: gate.promise, text: sse('result', {run: {id: 'run-1', decision: 'EXACT_CANDIDATE', top_catalogue_id: scanCase.served[0].catalogue_id,
+          ai_observation: {object_type: 'CARD', language: snap.language || 'English'}}, candidates: scanCase.served,
+          free_reader: {accepted: true, shown_first: true, candidate_id: scanCase.expected_first}})}]), options.onEvent));
+      await settle();
+      const running = f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+      const item = f.scanner.items[0];
+      assert.equal(item.status, 'processing', `${number}: still waiting for the paid answer`);
+      assert.ok(text(f).includes(snap.name), `${number}: early name`);
+      f.scanner.showReview(); await settle();
+      const list = f.scanner.find('.dr-scan-review-list');
+      assert.ok(list.textContent.includes(number), `${number}: early number`);
+      const tiles = [...list.querySelectorAll('[data-early-choice]')];
+      if (printings.length > 1) assert.equal(tiles.length, printings.length, `${number}: every printing a tile`);
+      assert.ok(tiles.every(t => !t.classList.contains('selected') && t.getAttribute('aria-pressed') !== 'true'), `${number}: nothing preselected`);
+      gate.resolve(); await running; await settle();
+      assert.equal(item.early.outcome, 'agreed', `${number}: the paid answer agrees`);
+      assert.equal(item.candidates[0].id, scanCase.expected_first, `${number}: same card first after the answer`);
+      f.scanner.openDetails(item);
+      const sheet = f.scanner.details;
+      assert.ok(sheet.querySelector('.dr-scan-result-name').textContent.includes(snap.name), `${number}: name on the sheet`);
+      const identity = sheet.querySelector('.dr-scan-result-identity')?.textContent || '';
+      if (snap.card_number) assert.ok(identity.includes(snap.card_number), `${number}: number on the sheet`);
+      if (snap.set_name) assert.ok(identity.includes(snap.set_name), `${number}: set on the sheet`);
+      const pictures = [...sheet.querySelectorAll('.dr-scan-photo-pair img')].map(img => img.getAttribute('src') || '');
+      assert.ok(pictures.some(src => src.includes(`/${scanCase.expected_first}.png`)), `${number}: picture`);
+      f.finish();
+    }
+    checks++;
+  }
+
+  console.log(`Early sheet: ${checks} stream, agree, tap, scan-on-while-pending, replay-early-row, disagree, cut, late, duplicate, no-stream, busy and off scenarios passed.`);
 })().catch(error => { console.error(error); process.exit(1); });
