@@ -3337,6 +3337,11 @@ window.DropRateScanner = (() => {
           // A cut stream (a dropped connection, a worker restart) is sent once more: the same photo returns its
           // stored run, so nothing is read or charged twice.
           if (error?.code === "STREAM_CUT" && !cutRetried && !controller.signal.aborted && this.active(epoch)) { cutRetried = true; continue; }
+          // A page that cannot read a stream: this scanner stops asking for one and sends the photo once more (the
+          // same photo returns its stored run: nothing is read or charged twice).
+          if (error?.code === "STREAM_UNREADABLE" && this.earlyOn && !controller.signal.aborted && this.active(epoch)) {
+            this.earlyOn = false; continue;
+          }
           if (error?.status !== 429 || attempt >= 10 || controller.signal.aborted || !this.active(epoch)) throw error;
           clock?.stop();
           item.waitingForSlot = true;

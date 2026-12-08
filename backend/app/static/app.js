@@ -161,18 +161,16 @@ async function apiRequest(path, options = {}, retry = true) {
       response = await fetch(path, requestOptions);
       checkSession();
     }
-    // 8 Dec 2026, the early sheet: the scanner hands over its stream reader for a scan answered as events.
-    if (typeof options.readStream === "function" && response.ok
-        && String(response.headers.get("content-type") || "").includes("text/event-stream")) {
-      const streamed = await options.readStream(response, options.onEvent);
-      checkSession();
-      return streamed;
-    }
+    // 8 Dec 2026, the early sheet: an event-stream answer goes through the one shared reader (hub-session.js).
+    const streamed = await window.PullTheoryHubSession.streamedAnswer(response, options);
+    if (streamed !== window.PullTheoryHubSession.NOT_A_STREAM) { checkSession(); return streamed; }
     const data = await readJson(response);
     checkSession();
     return data;
   } catch (error) { checkSession(); throw error; }
 }
+// The scanner asks for an event-stream answer only from a page whose apiRequest says it can read one.
+apiRequest.supportsStreams = true;
 async function apiImageBlob(path, retry = true) {
   const checkSession = window.PullTheoryHubSession.capture(() => state.session);
   checkSession();
