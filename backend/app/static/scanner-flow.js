@@ -242,6 +242,12 @@ window.DropRateScanner = (() => {
   }
   const earlyNumberKey = value => String(value || "").toUpperCase().replace(/\d+/g, digits => String(Number(digits))).replace(/[^A-Z0-9/]/g, "");
   const earlyNameKey = value => String(value || "").replace(/&amp;/g, "&").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  /* A version tile's words: its printing label (Base, Parallel, Reprint…), the set's name and the rarity. The library's
+     set ids are often internal numbers ("569201"), so one is shown only when it reads as a set code (OP06, EB01). */
+  const earlyTileLabel = printing => {
+    const set = printing?.set_name || (/^[A-Za-z]{1,5}-?\d{1,3}[A-Za-z]?$/.test(String(printing?.set_id || "")) ? printing.set_id : "");
+    return [printing?.printing_label, set, printing?.rarity].filter(Boolean).join(" · ") || printing?.language || "This version";
+  };
   const earlySameCard = (candidate, card) => {
     if (!candidate || !card) return false;
     const s = snapshot(candidate), a = earlyNameKey(s.name), b = earlyNameKey(card.name);
@@ -4056,6 +4062,21 @@ window.DropRateScanner = (() => {
       return true;
     }
 
+    /* A version tile's picture, through our own image proxy (the publisher's site refuses cross-site loads). Fetched
+       once per picture, kept across redraws; nothing shown rather than a broken image. */
+    tilePicture(printing) {
+      const img = node("img", "dr-scan-version-thumb"); img.alt = ""; img.hidden = true;
+      const path = printing?.reference_image_path;
+      if (!path || !path.startsWith("/api/v1/catalogue-browser/reference-image?") || this.missingImages.has(path)) return img;
+      if (!this.images.has(path)) {
+        this.images.set(path, this.requestImage(path).then(blob => {
+          const url = URL.createObjectURL(blob); this.objectUrls.add(url); return url;
+        }).catch(() => { this.missingImages.add(path); return null; }));
+      }
+      this.images.get(path).then(url => { if (url && this.active()) { img.src = url; img.hidden = false; } });
+      return img;
+    }
+
     earlyBlock(item) {
       const early = item.early, block = node("div", "dr-scan-early");
       block.dataset.early = early.outcome || "checking";
@@ -4069,8 +4090,10 @@ window.DropRateScanner = (() => {
           const row = node("div", "dr-scan-version-row");
           for (const printing of early.printings) {
             const choice = button("", () => this.earlyChoose(item, printing), "dr-scan-version-choice");
-            if (printing.image_url) { const img = node("img", "dr-scan-version-thumb"); img.alt = ""; img.src = printing.image_url; choice.append(img); }
-            const label = [printing.set_id, printing.rarity, printing.language].filter(Boolean).join(" · ") || "This version";
+            choice.append(this.tilePicture(printing));
+            // 8 Dec 2026 (live check): the label is what a seller can read: the printing label, the set's name and the
+            // rarity, never the library's internal set number.
+            const label = earlyTileLabel(printing);
             choice.append(node("span", "dr-scan-version-label", label));
             choice.dataset.earlyChoice = String(printing.provider_id || ""); choice.disabled = this.saving; row.append(choice);
           }
@@ -5184,7 +5207,7 @@ window.DropRateScanner = (() => {
   return {Scanner, researchBook, analyzeCardPresence, assessCardPhoto, findCardCorners, cardGeometry, warpCard,
     prepareCardShot, captureQualityRecord, numberTextHeight, videoScaleOf, PHOTO_CHECKS, PHOTO_HINTS, photoHint,
     fineDetailScore, detailRects, cardDetail, pickBestShot, CAPTURE, applyCaptureSettings, sameView, deviceClass, describeCamera,
-    laplacianVariance, gateCue, gateSettings, GATE_CUES, lensClass, readEventStream, earlySameCard,
+    laplacianVariance, gateCue, gateSettings, GATE_CUES, lensClass, readEventStream, earlySameCard, earlyTileLabel,
     isMobile: () => window.matchMedia("(max-width: 900px)").matches};
 })();
 

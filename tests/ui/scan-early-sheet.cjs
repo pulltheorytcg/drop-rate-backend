@@ -214,6 +214,40 @@ const VERSIONS = [
     f.finish(); checks++;
   }
 
+  // Live check 8 Dec: tile pictures come through our own image proxy (the publisher's site refuses cross-site loads, so
+  // the raw URL drew blank tiles) and the label reads the printing label, set name and rarity, never "569201".
+  {
+    const gate = deferred();
+    const tiles = [
+      {provider_id: 'EB01-003', set_id: '569201', set_name: 'EXTRA BOOSTER -MEMORIAL COLLECTION- [EB-01]', rarity: 'Rare',
+       printing_label: 'Base', image_url: 'https://en.onepiece-cardgame.com/images/cardlist/card/EB01-003.png',
+       reference_image_path: '/api/v1/catalogue-browser/reference-image?provider=Punk+Records&provider_id=EB01-003&v=1'},
+      {provider_id: 'EB01-003_p5', set_id: '569114', set_name: null, rarity: 'Special', printing_label: 'Parallel',
+       image_url: 'https://en.onepiece-cardgame.com/images/cardlist/card/EB01-003_p5.png', reference_image_path: null}];
+    const f = fixture(async options => options.readStream(streamResponse([{text: sse('free', free('Kid & Killer', 'EB01-003', tiles))},
+      {gate: gate.promise, text: sse('result', answer([card(1, 'EB01-003', 'Kid & Killer')]))}]), options.onEvent));
+    const fetched = [];
+    f.w.fetch = async (url, options = {}) => {
+      fetched.push(String(url));
+      return {ok: true, status: 200, blob: async () => new f.w.Blob(['x'], {type: 'image/png'})};
+    };
+    await settle();
+    const running = f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    f.scanner.showReview(); await settle(); await settle();
+    const choices = [...f.scanner.find('.dr-scan-review-list').querySelectorAll('[data-early-choice]')];
+    assert.equal(choices.length, 2);
+    assert.match(choices[0].textContent, /Base · EXTRA BOOSTER -MEMORIAL COLLECTION- \[EB-01\] · Rare/);
+    assert.equal(choices[1].textContent, 'Parallel · Special', 'an internal set number is never shown');
+    assert.ok(!/569201|569114/.test(f.scanner.find('.dr-scan-review-list').textContent));
+    assert.deepEqual(fetched.filter(u => u.includes('reference-image')), [tiles[0].reference_image_path], 'the picture comes through our proxy');
+    assert.ok(!fetched.some(u => u.includes('onepiece-cardgame.com')), 'never the publisher URL');
+    const img = choices[0].querySelector('img');
+    assert.equal(img.hidden, false); assert.equal(img.getAttribute('src'), 'blob:preview');
+    assert.equal(choices[1].querySelector('img').hidden, true, 'no proxy path: no broken picture');
+    gate.resolve(); await running; await settle();
+    f.finish(); checks++;
+  }
+
   // Disagree after a tap: the early card stays first, the paid card is "Another possibility", nothing is added.
   {
     const gate = deferred();
@@ -365,5 +399,5 @@ const VERSIONS = [
     checks++;
   }
 
-  console.log(`Early sheet: ${checks} stream, agree, tap, scan-on-while-pending, replay-early-row, not-here, disagree, cut, late, duplicate, no-stream, busy and off scenarios passed.`);
+  console.log(`Early sheet: ${checks} stream, agree, tap, scan-on-while-pending, replay-early-row, not-here, tile-pictures, disagree, cut, late, duplicate, no-stream, busy and off scenarios passed.`);
 })().catch(error => { console.error(error); process.exit(1); });
