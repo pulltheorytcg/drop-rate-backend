@@ -162,6 +162,13 @@ async def run(limit: int = MAX_RUNS) -> dict[str, Any]:
         run_ids = list({str(p["run_id"]): UUID(str(p["run_id"])) for p in photos if p.get("run_id")}.values())
         async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
             answers = {str(r["run_id"]): dict(r) for r in await connection.fetch(answers_sql, run_ids)}
+        from app import benchmark_exclusions  # noqa: PLC0415 - Fable's data rule, 8 Dec 2026
+        async with user_connection(pool, actor, request_id) as connection:   # the function audits itself
+            usable, excluded = await benchmark_exclusions.read_and_apply(
+                connection, [UUID(o) for o in owners],
+                [{**a, "truth_number": a.get("answer_number")} for a in answers.values()])
+        answers = {str(a["run_id"]): a for a in usable}
+        async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
             candidates: dict[str, list[dict]] = defaultdict(list)
             for row in await connection.fetch(CANDIDATES_SQL, list(UUID(k) for k in answers)):
                 candidates[str(row["run_id"])].append(dict(row))
@@ -218,5 +225,6 @@ async def run(limit: int = MAX_RUNS) -> dict[str, Any]:
                         "current": 0, "whole": whole_pick, "art": art_pick, "orb": orb_pick,
                         "whole_margin": whole_margin, "art_margin": art_margin})
     return {"mode": "VERSION_ART_REPLAY", "ok": True, "seconds": round(time.perf_counter() - started, 1),
-            "candidates_considered": len(jobs), "failures": dict(failures), **summarise(results),
+            "candidates_considered": len(jobs), "failures": dict(failures), "excluded_by_data_rule": excluded,
+            **summarise(results),
             "limits": "Read-only. Kept photos never leave the job. Labels through the label policy only."}

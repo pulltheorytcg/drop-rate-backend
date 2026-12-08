@@ -128,12 +128,15 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
         async with user_connection(pool, actor, request_id) as connection:   # the functions audit themselves
             photos = [dict(r) for r in await connection.fetch(bench.READ_SQL["photos"], owners)]
             answers = [dict(r) for r in await connection.fetch(recall_replay.ANSWERS_SQL, owners)]
+            from app import benchmark_exclusions  # noqa: PLC0415 - Fable's data rule, 8 Dec 2026
+            answers, excluded = await benchmark_exclusions.read_and_apply(
+                connection, owners, [r for r in answers if recall_replay.answer_allowed(r)])
         latest: dict[str, dict] = {}
         for photo in photos:
             run_id = str(photo.get("run_id") or "")
             if run_id and (run_id not in latest or str(photo.get("kept_at")) > str(latest[run_id].get("kept_at"))):
                 latest[run_id] = photo
-        truths = {str(r["run_id"]): r for r in answers if recall_replay.answer_allowed(r) and str(r["run_id"]) in latest}
+        truths = {str(r["run_id"]): r for r in answers if str(r["run_id"]) in latest}
         async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
             prefixes = await fr._prefixes(connection)
         for run_id in sorted(truths)[:limit]:
@@ -195,6 +198,7 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                                    "expected": {arm: arms[arm] for arm in band_ran}})
     finally:
         await pool.close()
-    return {"mode": "NAME_BAND_REPLAY", "scans": len(rows), "failures": dict(failures), "result": summary(rows),
+    return {"mode": "NAME_BAND_REPLAY", "scans": len(rows), "failures": dict(failures), "excluded_by_data_rule": excluded,
+            "result": summary(rows),
             "band_ran_on": dict(Counter(r["band_game"] for r in rows if r["band_game"])),
             "gate_scans": gate_scans, "rows": rows, "seconds": round(time.perf_counter() - began, 1), "ok": bool(rows)}

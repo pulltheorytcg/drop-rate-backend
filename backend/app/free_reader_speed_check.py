@@ -329,8 +329,10 @@ async def _scan_photos(pool: Any, actor: UUID, settings: Any, limit: int) -> lis
     owners = [UUID(o) for o in sorted(allowed_owner_ids(own, settings))][:10]
     async with user_connection(pool, actor, request_id) as connection:      # the functions audit themselves
         photos = [dict(r) for r in await connection.fetch(PHOTOS_SQL, owners)]
-        answers = {str(r["run_id"]): dict(r) for r in await connection.fetch(ANSWERS_SQL, owners)
-                   if answer_allowed(r)}
+        from . import benchmark_exclusions  # noqa: PLC0415 - Fable's data rule, 8 Dec 2026
+        usable, _excluded = await benchmark_exclusions.read_and_apply(
+            connection, owners, [dict(r) for r in await connection.fetch(ANSWERS_SQL, owners) if answer_allowed(r)])
+        answers = {str(r["run_id"]): r for r in usable}
     latest: dict[str, dict] = {}
     for photo in photos:
         run_id = str(photo.get("run_id") or "")

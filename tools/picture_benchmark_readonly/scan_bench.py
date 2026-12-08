@@ -29,8 +29,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import UUID, uuid4
 
 BENCH_VERSION = "bench1"
-PRINTING_UNKNOWN = {"BT18-043", "BT18-004", "OP10-046", "OP10-111", "046/080", "046/80"}
-RANK_BUG = ("2026-12-08T13:03", "2026-12-08T13:15")
+from app.benchmark_exclusions import PRINTING_UNKNOWN, RANK_BUG  # noqa: E402 - one source for every replay
 TIER_A_OUTCOMES = {"CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH"}
 TIER_A_PROVENANCE = {"OUR_MODEL_SUGGESTION", "OUR_SEARCH"}
 WRONG_LIMIT = 0.02

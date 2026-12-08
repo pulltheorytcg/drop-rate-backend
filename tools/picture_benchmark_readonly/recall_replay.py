@@ -229,11 +229,15 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
             run_id = str(photo.get("run_id") or "")
             if run_id and (run_id not in latest or str(photo.get("kept_at")) > str(latest[run_id].get("kept_at"))):
                 latest[run_id] = photo
-        async with user_connection(pool, actor, request_id) as connection:   # the function audits itself
+        from app import benchmark_exclusions  # noqa: PLC0415 - Fable's data rule, 8 Dec 2026
+        async with user_connection(pool, actor, request_id) as connection:   # the functions audit themselves
             answers = [dict(r) for r in await connection.fetch(ANSWERS_SQL, [UUID(o) for o in owners])]
-        truths = {str(r["run_id"]): r for r in answers if answer_allowed(r) and str(r["run_id"]) in latest}
+            usable, excluded = await benchmark_exclusions.read_and_apply(
+                connection, [UUID(o) for o in owners], [r for r in answers if answer_allowed(r)])
+        truths = {str(r["run_id"]): r for r in usable if str(r["run_id"]) in latest}
         answer_counts = {"answers_read": len(answers), "kept_photo_runs": len(latest),
-                         "dropped_by_label_policy": sum(1 for r in answers if not answer_allowed(r))}
+                         "dropped_by_label_policy": sum(1 for r in answers if not answer_allowed(r)),
+                         "excluded_by_data_rule": excluded}
         async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
             prefixes = await fr._prefixes(connection)
             games = sorted({str(t.get("truth_system")) for t in truths.values() if t.get("truth_system")})
