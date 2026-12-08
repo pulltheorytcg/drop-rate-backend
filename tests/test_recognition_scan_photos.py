@@ -147,7 +147,10 @@ def test_no_listing_shopify_ebay_or_public_code_can_reach_a_kept_scan_photo():
                # Founder-only test-set freeze: asks whether a scan's photo record exists and is not deleted.
                "recognition_scoreboard.py",
                # Founder-only, read-only free-path benchmark: reads kept photo bytes server-side, never a link.
-               "recognition_free_path_benchmark.py"}
+               "recognition_free_path_benchmark.py",
+               # Founder scan bench (8 Dec 2026): streams a kept photo's bytes server-side to founders
+               # (no-store), never a link; reads only the row's key, hash and size.
+               "scan_bench.py"}
     users = {path.name for path in APP.rglob("*.py") if markers.search(path.read_text(encoding="utf-8"))}
     assert users <= allowed, users - allowed
     # ...and that module can only ask that question: it never names where a photo is, reads one or signs one.

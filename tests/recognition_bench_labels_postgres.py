@@ -95,15 +95,15 @@ async def main() -> None:
         for name, (made, fb) in specs.items():
             run = uuid4()
             runs[name] = run
-            await db.execute("insert into tcg.recognition_runs values($1,$2,$3,$4::timestamptz)",
+            await db.execute("insert into tcg.recognition_runs values($1,$2,$3,$4::text::timestamptz)",
                              run, seller, sha(name), made)
             await db.execute(
                 "insert into tcg.recognition_scan_photos(run_id,owner_id,object_key,content_type,size_bytes,sha256,"
-                "created_at) values($1,$2,$3,'image/jpeg',10,$4,$5::timestamptz)",
+                "created_at) values($1,$2,$3,'image/jpeg',10,$4,$5::text::timestamptz)",
                 run, seller, key(seller, run), sha(name), made)
             if fb:
                 await db.execute("insert into tcg.recognition_feedback(run_id,owner_id,outcome,created_at,assist_provider,"
-                                 "selected_catalogue_id) values($1,$2,$3,$4::timestamptz,$5,$6)",
+                                 "selected_catalogue_id) values($1,$2,$3,$4::text::timestamptz,$5,$6)",
                                  run, seller, fb[1], fb[0], fb[2], card)
         # the migration seeds only ids that exist; this database's suspect is added the same way
         assert await db.fetchval("select count(*) from tcg.recognition_bench_suspects") == 0
