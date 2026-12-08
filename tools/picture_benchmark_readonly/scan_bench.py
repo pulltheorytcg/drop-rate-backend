@@ -49,6 +49,28 @@ RUNS_SQL = """
 select r.id::text as run_id, extract(epoch from (r.completed_at - r.started_at)) * 1000 as paid_ms
 from tcg.recognition_runs r where r.id = any($1::uuid[])
 """
+PRINTINGS_SQL = """
+select distinct on (image_url, provider_id) provider, provider_id, name, card_number as number, language, image_url, set_id,
+       rarity, evidence->>'card_type' as card_type
+from tcg.reference_cards
+where upper(card_number) = any($1::text[])
+order by image_url, provider_id
+limit 40
+"""
+# Stock-picture coverage per game (D2 addendum 5): printings with no picture, sharing a picture, artwork shared
+# across finishes, and the type/rarity fields the five checks need.
+COVERAGE_SQL = """
+select r.system_code as game, count(*) as printings,
+       count(*) filter (where r.image_url is null or r.image_url not like 'https://%') as no_picture,
+       count(*) filter (where s.printings > 1) as sharing_a_picture,
+       count(*) filter (where (r.evidence->>'shared_finish_artwork')::boolean) as artwork_shared_across_finishes,
+       count(*) filter (where r.evidence ? 'card_type') as with_card_type,
+       count(*) filter (where coalesce(r.rarity, '') = '') as without_rarity
+from tcg.reference_cards r
+left join (select image_url, count(distinct provider_id) as printings from tcg.reference_cards group by image_url) s
+  on s.image_url = r.image_url
+group by r.system_code
+"""
 FEEDBACK_SQL = """
 select distinct on (f.run_id) f.run_id::text as run_id, f.created_at, f.assist_provider
 from tcg.recognition_feedback f where f.run_id = any($1::uuid[]) order by f.run_id, f.created_at desc
@@ -191,6 +213,36 @@ def scorecard(rows: Sequence[Mapping[str, Any]], methods: Sequence[str]) -> dict
     return out
 
 
+def check_tables(rows: Sequence[Mapping[str, Any]], methods: Sequence[str]) -> dict[str, Any]:
+    """Right/wrong by five-check combination; printing accuracy by whether set and picture were readable; the
+    five-check verified tier (kept apart from tier A, never merged)."""
+    out: dict[str, Any] = {"by_combination": {}, "printing_by_availability": {}}
+    for method in methods:
+        combos: dict[str, Counter] = defaultdict(Counter)
+        availability: dict[str, Counter] = defaultdict(Counter)
+        for r in rows:
+            found = (r.get("checks") or {}).get(method)
+            if not found:
+                continue
+            outcome = r["outcomes"][method]
+            combos[found["combination"]][outcome] += 1
+            if card_of(outcome):
+                key = (f"set {'read' if found['verdicts']['set'] != 'UNREAD' else 'unread'}, "
+                       f"picture {'read' if found['verdicts']['picture'] != 'UNREAD' else 'unread'}")
+                availability[key]["card_right"] += 1
+                availability[key]["printing_correct"] += outcome == "CORRECT"
+        out["by_combination"][method] = {k: dict(v) for k, v in sorted(combos.items(), key=lambda kv: -sum(kv[1].values()))}
+        out["printing_by_availability"][method] = {k: dict(v) for k, v in sorted(availability.items())}
+    verified = [r for r in rows if ((r.get("checks") or {}).get("truth") or {}).get("verified")]
+    out["five_check_verified_tier"] = {
+        "scans": len(verified), "of_tier_a": len(rows),
+        "note": "All five checks agree on the seller's printing and its picture leads every other printing. Kept apart "
+                "from tier A; easy cases by construction: flag any method scored on it that uses the same checks."}
+    out["truth_printing_combinations"] = dict(Counter(((r.get("checks") or {}).get("truth") or {}).get("combination", "none")
+                                                      for r in rows).most_common())
+    return out
+
+
 # --- Splits (proposed, not frozen) ------------------------------------------------------------------
 
 def card_key(scan: Mapping[str, Any]) -> str:
@@ -251,7 +303,10 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     import version_art_replay  # noqa: PLC0415
 
     assert bench.statements_are_reads([rr.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
-                                       picture_signal.REFS_SQL, PAID_SQL, RUNS_SQL, FEEDBACK_SQL])
+                                       picture_signal.REFS_SQL, PAID_SQL, RUNS_SQL, FEEDBACK_SQL, PRINTINGS_SQL,
+                                       COVERAGE_SQL])
+    import five_checks as fc  # noqa: PLC0415 - same folder
+    picture_cache: dict = {}
     actor_text = os.environ.get("TCG_BENCHMARK_ACTOR_USER_ID", "").strip()
     if not actor_text:
         raise SystemExit("Set TCG_BENCHMARK_ACTOR_USER_ID to the founder's user id (a platform admin).")
@@ -283,6 +338,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             paid_ms = {r["run_id"]: float(r["paid_ms"]) if r["paid_ms"] is not None else None
                        for r in await connection.fetch(RUNS_SQL, runs)}
             prefixes = await fr._prefixes(connection)
+            coverage = [dict(r) for r in await connection.fetch(COVERAGE_SQL)]
         paid: dict[str, list] = defaultdict(list)
         for row in paid_rows:
             paid[row["run_id"]].append(row)
@@ -307,6 +363,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             # 1. Today's free reader: number + name, then number + picture (the live free-first branches).
             started = time.perf_counter()
             first, reachable_card, reachable_printing, sharpness = None, False, False, None
+            strip_text = name_text = ""
+            reads, card, snapped = [], None, None
             try:
                 strip_text, name_text, _ = rr.read_in_process(service, data, fr.read_request_body)
                 reads = fr.restricted_numbers(strip_text, prefixes)
@@ -371,12 +429,61 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             ms["oracle/v1"] = None
             for method, chosen in firsts.items():
                 outcomes[method] = classify(chosen, truth, rr.same_number)
+            # The five checks on each method's first card and on the seller's printing (D2 addendum).
+            checks: dict[str, Any] = {}
+            try:
+                game = truth.get("truth_system") or truth.get("truth_game")
+                numbers = [n for n in dict.fromkeys([truth.get("truth_number"), snapped,
+                                                     (firsts["paid_stored/v1"] or {}).get("number")]) if n]
+                printings: dict[str, list] = {}
+                async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                    for number in numbers:
+                        printings[number] = [dict(r) for r in await connection.fetch(
+                            PRINTINGS_SQL, picture_signal.number_forms(number, fr.fraction_variants))]
+                urls = [r["image_url"] for rows_ in printings.values() for r in rows_
+                        if r.get("image_url") and r["image_url"] not in picture_cache]
+                pictures = await bench._fetch_pictures(urls) if urls and card is not None else {}
+                embedder = embedder or bench.Embedder()
+                scores = {n: (fc.picture_scores(card, rows_, pictures, embedder, version_art_replay.art_crop, picture_cache)
+                              if card is not None else {}) for n, rows_ in printings.items()}
+
+                def printing_of(ref, number):
+                    rows_ = printings.get(number) or []
+                    if not ref:
+                        return None, {}
+                    hit = next((r for r in rows_ if ref.get("provider_id") and str(r.get("provider_id")) == str(ref["provider_id"])), None)
+                    hit = hit or next((r for r in rows_ if ref.get("image_url") and r.get("image_url") == ref["image_url"]), None)
+                    return hit or {k: ref.get(k) for k in ("number", "name", "image_url")}, scores.get(number, {})
+
+                ids = {str(p) for p in truth.get("truth_provider_ids") or [] if p}
+                truth_rows = printings.get(truth.get("truth_number")) or []
+                truth_printing = next((r for r in truth_rows if str(r.get("provider_id")) in ids), None) or next(
+                    (r for r in truth_rows if r.get("image_url") in set(truth.get("truth_image_urls") or [])), None)
+                targets = {"truth": (truth_printing or {"number": truth.get("truth_number"), "name": truth.get("truth_name")},
+                                     scores.get(truth.get("truth_number"), {}))}
+                free_first = firsts["free_reader/fr1-today"]
+                if free_first and snapped and free_first.get("printing_right") is not None and scores.get(snapped):
+                    best = max(scores[snapped], key=lambda u: scores[snapped][u]["art"])
+                    free_first = {**free_first, "image_url": best}
+                targets["free_reader/fr1-today"] = printing_of(free_first, snapped or (free_first or {}).get("number"))
+                paid_first = firsts["paid_stored/v1"]
+                targets["paid_stored/v1"] = printing_of(paid_first, (paid_first or {}).get("number"))
+                for who, (printing, group_scores) in targets.items():
+                    if not printing:
+                        continue
+                    found = fc.five_checks(printing, game=game, reads=reads, strip_text=strip_text, name_text=name_text,
+                                           scores=group_scores, same_number=rr.same_number, name_agrees=fr.name_agrees)
+                    checks[who] = {"combination": fc.combination(found), "verified": fc.five_check_verified(found),
+                                   "verdicts": {k: v["verdict"] for k, v in found.items()},
+                                   "evidence": {k: v["evidence"] for k, v in found.items()}}
+            except Exception as exc:  # noqa: BLE001 - the checks never stop the bench
+                failures[f"CHECKS_ERROR_{type(exc).__name__}"] += 1
             kept = str(photo.get("kept_at") or "")
             rows.append({"run": run_id[:8], "game": truth.get("truth_system") or truth.get("truth_game"),
                          "language": truth.get("truth_language"), "photo_era": rr.photo_era(data), "sharpness": sharpness,
                          "kept": kept[:10], "selected_catalogue_id": truth.get("selected_catalogue_id"),
                          "truth_number": truth.get("truth_number"), "truth_name": truth.get("truth_name"),
-                         "outcomes": outcomes, "ms": ms,
+                         "outcomes": outcomes, "ms": ms, "checks": checks,
                          "firsts": {m: {k: v for k, v in (f or {}).items() if k in ("number", "name", "provider_id")}
                                     for m, f in firsts.items()}})
     finally:
@@ -388,5 +495,6 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     return {"mode": "SCAN_BENCH", "version": BENCH_VERSION, "methods": list(METHODS),
             "truth": {"tier_a_scans": len(rows), "excluded": dict(exclusions), "photo_failures": dict(failures)},
             "scorecard": scorecard(rows, METHODS),
+            "five_checks": check_tables(rows, METHODS), "stock_picture_coverage": coverage,
             "splits_proposed": {k: v for k, v in splits.items() if k != "assignment"},
             "rows": public_rows, "seconds": round(time.perf_counter() - began, 1), "ok": bool(rows)}

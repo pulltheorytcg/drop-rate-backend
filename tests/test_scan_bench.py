@@ -83,3 +83,19 @@ def test_splits_keep_each_card_on_one_side_and_reach_the_test_minimum():
         sides.setdefault(s["selected_catalogue_id"], set()).add(out["assignment"][sb.card_key(s)])
     assert all(len(v) == 1 for v in sides.values())
     assert all(out["by_game"][g].get("test", 0) > 0 for g in ("OP", "PKM", "DBS"))
+
+
+def test_check_tables_split_combinations_availability_and_the_verified_tier():
+    def row(outcome, combo, set_v, picture_v, verified):
+        return {"outcomes": {"free_reader/fr1-today": outcome},
+                "checks": {"free_reader/fr1-today": {"combination": combo, "verdicts": {"set": set_v, "picture": picture_v}},
+                           "truth": {"combination": combo, "verified": verified}}}
+    rows = [row("CORRECT", "5/5", "AGREE", "AGREE", True), row("RIGHT_CARD_WRONG_PRINTING", "4/5 (set unread)", "UNREAD", "AGREE", False),
+            row("WRONG", "2/5 [number disagree]", "DISAGREE", "UNREAD", False)]
+    out = sb.check_tables(rows, ["free_reader/fr1-today"])
+    combos = out["by_combination"]["free_reader/fr1-today"]
+    assert combos["5/5"] == {"CORRECT": 1} and combos["2/5 [number disagree]"] == {"WRONG": 1}
+    avail = out["printing_by_availability"]["free_reader/fr1-today"]
+    assert avail["set read, picture read"] == {"card_right": 1, "printing_correct": 1}
+    assert avail["set unread, picture read"] == {"card_right": 1, "printing_correct": 0}
+    assert out["five_check_verified_tier"]["scans"] == 1 and out["five_check_verified_tier"]["of_tier_a"] == 3
