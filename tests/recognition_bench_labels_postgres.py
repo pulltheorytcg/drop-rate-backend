@@ -18,6 +18,7 @@ Run in CI by .github/workflows/recognition-scan-photos.yml.
 from __future__ import annotations
 
 import asyncio
+import json
 import hashlib
 import os
 import sys
@@ -35,6 +36,7 @@ from recognition_scan_photos_postgres import FIXTURE, MIGRATION, as_user, expect
 
 BENCH_MIGRATION = ROOT / "database" / "migrations" / "20261208150000_recognition_bench_labels.sql"
 REVIEW_MIGRATION = ROOT / "database" / "migrations" / "20261208230000_printing_label_reviews.sql"
+READS_MIGRATION = ROOT / "database" / "migrations" / "20261209040000_scan_bench_admin_reads.sql"
 DB_NAME = "recognition_bench_labels_test"
 
 EXTRA_FIXTURE = """
@@ -73,6 +75,7 @@ async def main() -> None:
         await db.execute(MIGRATION.read_text(encoding="utf-8"))
         await db.execute(BENCH_MIGRATION.read_text(encoding="utf-8"))
         await db.execute(REVIEW_MIGRATION.read_text(encoding="utf-8"))
+        await db.execute(READS_MIGRATION.read_text(encoding="utf-8"))
         await db.execute("reset role")
 
         founder_owner, seller = uuid4(), uuid4()
@@ -138,22 +141,35 @@ async def main() -> None:
 
         # --- the queue (founder A) ---
         await as_user(api, founder_a)
-        before = {row["run_id"]: row["queue_reason"] for row in await api.fetch(bench.QUEUE_SQL, [], 50)}
+        owners = [seller]   # the listed test-account owner; founder owners are always in scope
+        # without the owner named, the test seller's scans are not in scope (founders' only: none here)
+        assert await api.fetch(bench.QUEUE_SQL, [], [], 50) == []
+        before = {row["run_id"]: row["queue_reason"] for row in await api.fetch(bench.QUEUE_SQL, owners, [], 50)}
         # before it is added, "added" is a seller confirmation in the recheck sample; added, it moves up
         assert before.get(runs["added"]) == "SELLER_RECHECK", before
         assert runs["deleted"] not in before and runs["after_sample"] not in before
-        assert [r["run_id"] for r in await api.fetch(bench.EXTRA_SQL, [runs["added"]], "printing unknown")] ==             [runs["added"]]
-        queue = await api.fetch(bench.QUEUE_SQL, [], 50)
+        assert [r["run_id"] for r in await api.fetch(bench.EXTRA_SQL, [runs["added"]], "printing unknown", owners)] ==             [runs["added"]]
+        queue = await api.fetch(bench.QUEUE_SQL, owners, [], 50)
         order = [(row["run_id"], row["queue_reason"]) for row in queue]
+        # every never-labelled scan first (the Korean one made in the 8 Dec window too), then the suspects
         assert order == [(runs["plain_old"], "UNLABELLED"), (runs["plain_new"], "UNLABELLED"),
-                         (runs["rank_bug"], "RANK_BUG_8DEC"), (runs["rank_bug_korean"], "RANK_BUG_8DEC"),
+                         (runs["rank_bug_korean"], "UNLABELLED"), (runs["rank_bug"], "RANK_BUG_8DEC"),
                          (runs["suspect"], "PRINTING_UNKNOWN"), (runs["added"], "FOUNDER_ADDED"),
                          (runs["cardsight"], "CARDSIGHT_ASSISTED"), (runs["seller_confirmed"], "SELLER_RECHECK")], order
         assert queue[0]["remaining"] == 8   # after_sample (made 9 Dec) is outside the fixed recheck sample
-        assert [r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, [runs["plain_old"]], 1)] == [runs["plain_new"]]
+        counts = queue[0]["group_counts"]
+        counts = json.loads(counts) if isinstance(counts, str) else counts
+        assert counts == {"UNLABELLED": 3, "RANK_BUG_8DEC": 1, "PRINTING_UNKNOWN": 1, "FOUNDER_ADDED": 1,
+                          "CARDSIGHT_ASSISTED": 1, "SELLER_RECHECK": 1}, counts
+        assert await db.fetchval("select count(*) from tcg.audit_events where action='SCAN_BENCH_QUEUE_READ'") >= 3
+        assert [r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, owners, [runs["plain_old"]], 1)] == [runs["plain_new"]]
 
         # --- candidates: identity and picture only, CardSight never ---
-        rows = [dict(r) for r in await api.fetch(bench.CANDIDATES_SQL, runs["plain_old"])]
+        rows = [dict(r) for r in await api.fetch(bench.CANDIDATES_SQL, runs["plain_old"], owners)]
+        assert await api.fetch(bench.CANDIDATES_SQL, runs["plain_old"], []) == []   # not in scope
+        photo = await api.fetchrow(bench.PHOTO_SQL, runs["plain_old"], owners)
+        assert photo["object_key"] == key(seller, runs["plain_old"]) and photo["content_type"] == "image/jpeg"
+        assert await api.fetchrow(bench.PHOTO_SQL, runs["deleted"], owners) is None
         assert {r["candidate_id"] for r in rows} == {cands["a"], cands["b"], cands["c"]}
         assert all("rank" not in r and "score" not in r and "signals" not in r for r in rows)
         groups = bench.neutral_groups(rows)
@@ -173,10 +189,10 @@ async def main() -> None:
                                  forged["id"]) == founder_a
         assert await db.fetchval("select count(*) from tcg.audit_events where entity_type='recognition_bench_labels'") == 2
         # the queue drops scans this founder labelled; founder B still sees them
-        mine = {r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, [], 50)}
+        mine = {r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, owners, [], 50)}
         assert runs["plain_old"] not in mine and runs["plain_new"] not in mine
         await as_user(api, founder_b)
-        assert runs["plain_old"] in {r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, [], 50)}
+        assert runs["plain_old"] in {r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, owners, [], 50)}
         # founder B cannot replace founder A's label
         await expect_error(api.fetchrow(bench.INSERT_SQL, runs["plain_old"], "CANT_TELL", None, None, None, None, None,
                                         None, None, None, "UNLABELLED", 1.0, label["id"]), "23514")
@@ -216,11 +232,11 @@ async def main() -> None:
         await as_user(api, founder_a)
         await api.fetchrow(bench.INSERT_SQL, runs["seller_confirmed"], "PRINTING", None, card, None, None, "One Piece",
                            "OP01-024", "Luffy", "SEARCH", "SELLER_RECHECK", 5.0, None)
-        report = bench.agreement([dict(r) for r in await api.fetch(bench.RECHECK_AGREEMENT_SQL)])
+        report = bench.agreement([dict(r) for r in await api.fetch(bench.RECHECK_AGREEMENT_SQL, owners)])
         assert (report["scans"], report["card_agree"], report["printing_agree"], report["card_agreement_rate"]) ==             (1, 1, 1, 1.0), report
 
         # --- queue additions: founders only, append-only, deleted scans ignored ---
-        added = await api.fetch(bench.EXTRA_SQL, [runs["cardsight"], runs["deleted"], uuid4()], "printing unknown")
+        added = await api.fetch(bench.EXTRA_SQL, [runs["cardsight"], runs["deleted"], uuid4()], "printing unknown", owners)
         assert [r["run_id"] for r in added] == [runs["cardsight"]]
         await expect_error(api.execute("delete from tcg.recognition_bench_queue_extra"), "42501")
 
@@ -248,7 +264,10 @@ async def main() -> None:
         assert await api.fetch("select * from tcg.recognition_bench_labels") == []
         await expect_error(api.fetchrow(bench.INSERT_SQL, runs["plain_new"], "CANT_TELL", None, None, None, None, None,
                                         None, None, None, "UNLABELLED", 1.0, None), "42501")
-        await expect_error(api.fetch(bench.EXTRA_SQL, [runs["plain_new"]], None), "42501")
+        await expect_error(api.fetch(bench.EXTRA_SQL, [runs["plain_new"]], None, [seller]), "42501")
+        for sql, args in ((bench.QUEUE_SQL, ([seller], [], 5)), (bench.CANDIDATES_SQL, (runs["plain_old"], [seller])),
+                          (bench.PHOTO_SQL, (runs["plain_old"], [seller])), (bench.RECHECK_AGREEMENT_SQL, ([seller],))):
+            await expect_error(api.fetch(sql, *args), "42501")   # the audited reads are founders-only
         assert await api.fetch("select * from tcg.printing_label_reviews") == []
         await expect_error(api.fetchrow(bench.REVIEW_INSERT_SQL, "P", "S", "English", "N:1", "TEXT", "{}", "RIGHT",
                                         None), "42501")
