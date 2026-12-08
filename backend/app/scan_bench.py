@@ -14,9 +14,14 @@ name, then set), never the engine's. Nothing is pre-selected or filled in.
 Queue (per founder, scans that founder has not labelled yet, oldest first in each group):
 
 1. UNLABELLED: kept photos with no seller feedback at all.
-2. RANK_BUG_8DEC: kept photos whose latest seller feedback is from 8 Dec 2026 (the rank bug).
-3. FOUNDER_ADDED: scans a founder added by run id (for example the printing-unknown ones).
-4. CARDSIGHT_ASSISTED: scans whose feedback was given with CardSight's help.
+2. RANK_BUG_8DEC: every kept scan made 8 Dec 2026 13:00-13:20 UTC, while the rank fault was live.
+3. PRINTING_UNKNOWN: the 20 scans of five cards whose printing is unknown (tcg.recognition_bench_suspects).
+4. FOUNDER_ADDED: scans a founder added by run id.
+5. CARDSIGHT_ASSISTED: scans whose feedback was given with CardSight's help.
+6. SELLER_RECHECK: a fixed random 20 of the seller's own confirmations, to measure how often they agree
+   (``/recheck-agreement``, a founder report never shown while labelling).
+
+Switched by TCG_SCAN_BENCH_ENABLED (founders only, default off).
 
 The photo is streamed by the API from private storage (never a link) with ``no-store``.
 
@@ -26,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -40,20 +46,54 @@ from .db import user_connection
 
 log = logging.getLogger(__name__)
 
+def bench_enabled() -> bool:
+    """Founders-only switch TCG_SCAN_BENCH_ENABLED (default off)."""
+    return os.getenv("TCG_SCAN_BENCH_ENABLED", "false").strip().lower() in {"true", "1", "yes", "on"}
+
+
+async def _require_enabled() -> None:
+    if not bench_enabled():
+        raise HTTPException(404, "The scan bench is switched off")
+
+
 router = APIRouter(prefix="/api/v1/founder/scan-bench", tags=["scan-bench"],
-                   dependencies=[Depends(require_platform_admin_request)])
+                   dependencies=[Depends(_require_enabled), Depends(require_platform_admin_request)])
 
 NO_STORE = {"Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff"}
-QUEUE_REASONS = ("UNLABELLED", "RANK_BUG_8DEC", "FOUNDER_ADDED", "CARDSIGHT_ASSISTED")
+QUEUE_REASONS = ("UNLABELLED", "RANK_BUG_8DEC", "PRINTING_UNKNOWN", "FOUNDER_ADDED", "CARDSIGHT_ASSISTED",
+                 "SELLER_RECHECK")
+ENABLED_SWITCH = "TCG_SCAN_BENCH_ENABLED"
 MAX_BATCH = 3
 MAX_SKIP = 200
 MAX_CANDIDATES = 40
+RECHECK_SIZE = 20
+
+# Seller recheck (Fable, 8 Dec): a fixed random sample of 20 tier-A seller confirmations (no
+# CardSight help, not in another suspect group), shown blind; the agreement rate is reported.
+# Fixed: scans before 9 Dec, ordered by a hash of the scan id, so the sample does not move.
+RECHECK_CTE = """
+recheck as (
+    select p.run_id
+    from tcg.recognition_scan_photos p
+    join tcg.recognition_runs r on r.id = p.run_id
+    where p.deleted_at is null and r.created_at < timestamptz '2026-12-09 00:00+00'
+      and not (r.created_at >= timestamptz '2026-12-08 13:00+00' and r.created_at < timestamptz '2026-12-08 13:20+00')
+      and not exists (select 1 from tcg.recognition_bench_suspects s where s.run_id = p.run_id)
+      and not exists (select 1 from tcg.recognition_feedback f where f.run_id = p.run_id and f.assist_provider is not null)
+      and (select f.outcome from tcg.recognition_feedback f where f.run_id = p.run_id
+            order by f.created_at desc, f.id desc limit 1)
+          in ('CONFIRMED_TOP', 'CORRECTED_TO_CANDIDATE', 'CORRECTED_BY_SEARCH')
+    order by md5(p.run_id::text)
+    limit 20
+)"""
 
 # The groups, decided only from facts about the scan; the answers themselves are never selected.
 QUEUE_SQL = """
-with kept as (
-    select p.run_id, p.created_at
+with """ + RECHECK_CTE + """,
+kept as (
+    select p.run_id, r.created_at
     from tcg.recognition_scan_photos p
+    join tcg.recognition_runs r on r.id = p.run_id
     where p.deleted_at is null
       and not exists (select 1 from tcg.recognition_bench_label_current l
                       where l.run_id = p.run_id and l.labelled_by = tcg.current_user_id())
@@ -61,17 +101,20 @@ with kept as (
 ), grouped as (
     select k.run_id, k.created_at,
            case
-             when not exists (select 1 from tcg.recognition_feedback f where f.run_id = k.run_id)
-               then 'UNLABELLED'
-             when (select (f.created_at at time zone 'Europe/London')::date
-                     from tcg.recognition_feedback f where f.run_id = k.run_id
-                    order by f.created_at desc, f.id desc limit 1) = date '2026-12-08'
+             when k.created_at >= timestamptz '2026-12-08 13:00+00'
+              and k.created_at < timestamptz '2026-12-08 13:20+00'
                then 'RANK_BUG_8DEC'
+             when exists (select 1 from tcg.recognition_bench_suspects s where s.run_id = k.run_id)
+               then 'PRINTING_UNKNOWN'
              when exists (select 1 from tcg.recognition_bench_queue_extra x where x.run_id = k.run_id)
                then 'FOUNDER_ADDED'
              when exists (select 1 from tcg.recognition_feedback f
                           where f.run_id = k.run_id and f.assist_provider is not null)
                then 'CARDSIGHT_ASSISTED'
+             when not exists (select 1 from tcg.recognition_feedback f where f.run_id = k.run_id)
+               then 'UNLABELLED'
+             when exists (select 1 from recheck c where c.run_id = k.run_id)
+               then 'SELLER_RECHECK'
            end as queue_reason
     from kept k
 )
@@ -79,7 +122,8 @@ select run_id, queue_reason, count(*) over () as remaining,
        count(*) over (partition by queue_reason) as remaining_in_group
 from grouped
 where queue_reason is not null
-order by array_position(array['UNLABELLED','RANK_BUG_8DEC','FOUNDER_ADDED','CARDSIGHT_ASSISTED'], queue_reason),
+order by array_position(array['UNLABELLED','RANK_BUG_8DEC','PRINTING_UNKNOWN','FOUNDER_ADDED',
+                              'CARDSIGHT_ASSISTED','SELLER_RECHECK'], queue_reason),
          created_at, run_id
 limit $2
 """
@@ -91,11 +135,15 @@ select c.id as candidate_id, c.catalogue_id, c.provider, c.provider_id, c.provid
        coalesce(nullif(c.candidate_snapshot->>'name', ''), cp.name) as name,
        coalesce(nullif(c.candidate_snapshot->>'card_number', ''), nullif(c.candidate_snapshot->>'base_card_id', ''),
                 nullif(c.candidate_snapshot->>'provider_local_id', ''), cp.card_number) as card_number,
-       coalesce(nullif(c.candidate_snapshot->>'set_name', ''), nullif(c.candidate_snapshot->>'set_id', ''),
-                nullif(c.candidate_snapshot->>'pack_id', ''), cp.set_name) as set_name,
+       coalesce(nullif(c.candidate_snapshot->>'set_id', ''), nullif(c.candidate_snapshot->>'pack_id', ''),
+                nullif(split_part(coalesce(c.candidate_snapshot->>'card_number', cp.card_number, ''), '-', 1), ''))
+         as set_code,
+       coalesce(nullif(c.candidate_snapshot->>'set_name', ''), cp.set_name) as set_name,
        coalesce(nullif(c.candidate_snapshot->>'rarity', ''), cp.rarity) as rarity,
-       coalesce(nullif(c.candidate_snapshot->>'variant', ''), nullif(c.candidate_snapshot->>'finish', ''),
-                nullif(c.candidate_snapshot->>'art_treatment', ''), cp.variant) as version,
+       coalesce(nullif(c.candidate_snapshot->>'variant', ''), nullif(c.candidate_snapshot->>'art_treatment', ''),
+                nullif(c.candidate_snapshot->>'event_label', ''), cp.variant) as version,
+       coalesce(nullif(c.candidate_snapshot->>'finish', ''),
+                nullif(c.candidate_snapshot->'printing_attributes'->>'finish', '')) as finish,
        coalesce(nullif(c.candidate_snapshot->>'language', ''), c.provider_language, cp.language) as language,
        coalesce(nullif(c.candidate_snapshot->>'reference_image_url', ''),
                 nullif(c.candidate_snapshot->>'image_url', '')) as image_url
@@ -104,6 +152,26 @@ left join tcg.catalogue_products cp on cp.id = c.catalogue_id
 where c.run_id = $1
   and coalesce(c.provider, '') !~* 'cardsight|psa'
   and coalesce(c.source_kind, '') !~* 'cardsight|psa'
+"""
+
+# Founder report only: how often the founders' blind labels agree with the seller's own answer
+# on the 20 recheck scans. Never shown on the labelling screen.
+RECHECK_AGREEMENT_SQL = """
+with """ + RECHECK_CTE + """,
+seller as (
+    select distinct on (f.run_id) f.run_id, f.selected_catalogue_id
+    from tcg.recognition_feedback f
+    where f.run_id in (select run_id from recheck)
+    order by f.run_id, f.created_at desc, f.id desc
+)
+select l.run_id, l.level, l.labelled_by, upper(coalesce(l.card_number, '')) as label_number,
+       coalesce(l.catalogue_id, c.catalogue_id) as label_catalogue_id,
+       upper(coalesce(cp.card_number, '')) as seller_number, s.selected_catalogue_id as seller_catalogue_id
+from tcg.recognition_bench_label_current l
+join recheck r on r.run_id = l.run_id
+join seller s on s.run_id = l.run_id
+left join tcg.recognition_candidates c on c.id = l.candidate_id
+left join tcg.catalogue_products cp on cp.id = s.selected_catalogue_id
 """
 
 PHOTO_SQL = """
@@ -180,14 +248,15 @@ def neutral_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         card = cards.setdefault(key, {"game": game, "card_number": number, "name": name, "printings": []})
         card["printings"].append({
             "candidate_id": str(row["candidate_id"]),
-            "set_name": row.get("set_name"), "rarity": row.get("rarity"), "version": row.get("version"),
-            "language": row.get("language"), "provider": row.get("provider"),
-            "image_url": _https(row.get("image_url")),
+            "set_code": row.get("set_code"), "set_name": row.get("set_name"), "rarity": row.get("rarity"),
+            "version": row.get("version"), "finish": row.get("finish"), "language": row.get("language"),
+            "provider": row.get("provider"), "image_url": _https(row.get("image_url")),
         })
     ordered = sorted(cards.values(), key=lambda c: (_number_key(c["card_number"]), str(c["name"]).casefold(),
                                                     str(c["game"]).lower()))
     for card in ordered:
-        card["printings"].sort(key=lambda p: (str(p.get("set_name") or "").casefold(),
+        card["printings"].sort(key=lambda p: (str(p.get("set_code") or "").casefold(),
+                                              str(p.get("set_name") or "").casefold(),
                                               str(p.get("version") or "").casefold(),
                                               str(p.get("language") or ""), p["candidate_id"]))
     total = 0
@@ -223,8 +292,8 @@ async def bench_queue(request: Request, user: Annotated[AuthenticatedUser, Depen
         counts = {r["level"]: r["n"] for r in await connection.fetch(COUNTS_SQL)}
         disputed = await connection.fetchval(DISPUTED_SQL)
     remaining = int(rows[0]["remaining"]) if rows else 0
-    body = {"items": items, "remaining": remaining, "labelled": counts, "disputed": int(disputed or 0),
-            "blind": True}
+    body = {"items": items, "remaining": remaining, "done": sum(counts.values()), "labelled": counts,
+            "disputed": int(disputed or 0), "blind": True}
     return Response(json.dumps(jsonable_encoder(body)), media_type="application/json", headers=NO_STORE)
 
 
@@ -255,7 +324,8 @@ class BenchLabel(BaseModel):
     candidate_id: UUID | None = None
     catalogue_id: UUID | None = None
     picked_from: Literal["CANDIDATES", "SEARCH"] | None = None
-    queue_reason: Literal["UNLABELLED", "RANK_BUG_8DEC", "FOUNDER_ADDED", "CARDSIGHT_ASSISTED", "OTHER"]
+    queue_reason: Literal["UNLABELLED", "RANK_BUG_8DEC", "PRINTING_UNKNOWN", "FOUNDER_ADDED", "CARDSIGHT_ASSISTED",
+                          "SELLER_RECHECK", "OTHER"]
     seconds_on_screen: float | None = Field(default=None, ge=0, le=3600)
     supersedes_label_id: UUID | None = None
 
@@ -328,3 +398,39 @@ async def bench_queue_extra(payload: QueueExtra, request: Request,
         await require_platform_admin(connection)
         added = await connection.fetch(EXTRA_SQL, list(dict.fromkeys(payload.run_ids)), payload.note)
     return {"added": len(added), "asked": len(payload.run_ids)}
+
+
+def agreement(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Founder labels against the seller's own answer on the recheck scans, card and printing level."""
+    out = {"labels": len(rows), "scans": len({r["run_id"] for r in rows}), "card_compared": 0, "card_agree": 0,
+           "printing_compared": 0, "printing_agree": 0, "founder_not_in_catalogue": 0, "founder_cant_tell": 0}
+    for r in rows:
+        if r["level"] == "NOT_IN_CATALOGUE":
+            out["founder_not_in_catalogue"] += 1
+            continue
+        if r["level"] == "CANT_TELL":
+            out["founder_cant_tell"] += 1
+            continue
+        if r["label_number"] and r["seller_number"]:
+            out["card_compared"] += 1
+            out["card_agree"] += int(r["label_number"] == r["seller_number"])
+        if r["level"] == "PRINTING" and r["label_catalogue_id"] and r["seller_catalogue_id"]:
+            out["printing_compared"] += 1
+            out["printing_agree"] += int(r["label_catalogue_id"] == r["seller_catalogue_id"])
+    for level in ("card", "printing"):
+        compared = out[f"{level}_compared"]
+        out[f"{level}_agreement_rate"] = round(out[f"{level}_agree"] / compared, 3) if compared else None
+    return out
+
+
+@router.get("/recheck-agreement")
+async def bench_recheck_agreement(request: Request,
+                                  user: Annotated[AuthenticatedUser, Depends(require_user)]) -> Response:
+    """Founder report: agreement of blind founder labels with seller answers on the 20 recheck scans."""
+    async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench"),
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        rows = [dict(r) for r in await connection.fetch(RECHECK_AGREEMENT_SQL)]
+    body = {"sample_size": RECHECK_SIZE, **agreement(rows),
+            "note": "Printing level is compared only where both answers name a catalogue printing."}
+    return Response(json.dumps(jsonable_encoder(body)), media_type="application/json", headers=NO_STORE)

@@ -32,8 +32,9 @@
 .dr-bench-photo.zoomed{max-height:none}
 .dr-bench-card{margin:10px 8px 4px}
 .dr-bench-card-head{display:flex;justify-content:space-between;gap:8px;align-items:center}
-.dr-bench-grid{display:grid;grid-template-columns:repeat(3,minmax(96px,1fr));gap:6px;margin-top:6px}
-@media (min-width:760px){.dr-bench-grid{grid-template-columns:repeat(5,minmax(96px,1fr))}}
+.dr-bench-grid{display:grid;grid-template-columns:repeat(2,minmax(140px,1fr));gap:8px;margin-top:6px}
+@media (min-width:760px){.dr-bench-grid{grid-template-columns:repeat(4,minmax(160px,1fr))}}
+.dr-bench-hint{margin:0;padding:6px 10px;background:#2b2410;color:#ffe9a8;font-size:13px}
 .dr-bench-tile{background:#222;border:2px solid #333;border-radius:8px;color:inherit;padding:4px;text-align:left;font-size:12px;min-height:96px}
 .dr-bench-tile img{width:100%;aspect-ratio:63/88;object-fit:contain;background:#000;border-radius:4px}
 .dr-bench-tile .no-pic{display:flex;align-items:center;justify-content:center;aspect-ratio:63/88;background:#333;border-radius:4px}
@@ -77,6 +78,8 @@
   const unsent = node("span", "", "");
   const top = node("div", "dr-bench-top");
   top.append(progress, unsent, button("", "Close", () => closeBench()));
+  const hint = node("p", "dr-bench-hint",
+    "Have the card in front of you if you can; choose “printing unsure” rather than guess.");
   const body = node("div", "dr-bench-body");
   const bar = node("div", "dr-bench-bar");
   bar.append(button("", "Not in catalogue", () => answer({level: "NOT_IN_CATALOGUE"})),
@@ -89,7 +92,7 @@
   const searchList = node("ul");
   const searchStatus = node("p", "muted", "");
   sheet.append(searchInput, searchStatus, searchList, button("", "Close search", () => { sheet.hidden = true; }));
-  bench.append(top, body, bar, sheet);
+  bench.append(top, hint, body, bar, sheet);
   document.body.append(bench);
 
   let allowed = false, current = null, shownAt = 0, loading = false;
@@ -115,7 +118,7 @@
     try {
       const skipIds = [...seen].slice(-200).join(",");
       const data = await apiRequest(`${API}/queue?limit=3&skip=${encodeURIComponent(skipIds)}`);
-      progress.textContent = `${data.remaining} to label · ${Object.values(data.labelled || {}).reduce((a, b) => a + b, 0)} labelled` +
+      progress.textContent = `${Number(data.done) || 0} done · ${Number(data.remaining) || 0} left` +
         (data.disputed ? ` · ${data.disputed} disputed` : "");
       for (const item of data.items || []) {
         if (seen.has(item.run_id)) continue;
@@ -137,7 +140,8 @@
     if (img && entry.photo) img.src = entry.photo;
   }
   function tile(card, printing, index) {
-    const label = [printing.set_name, printing.version, printing.rarity, printing.language].filter(Boolean).join(" · ");
+    const label = [printing.set_code || printing.set_name, printing.version || "base", printing.language,
+      printing.finish].filter(Boolean).join(" · ");
     const el = button("dr-bench-tile", "", () => answer({level: "PRINTING", candidate_id: printing.candidate_id,
       picked_from: "CANDIDATES"}));
     const src = httpsUrl(printing.image_url);
@@ -147,6 +151,7 @@
       el.append(img);
     } else el.append(node("span", "no-pic", "No picture"));
     el.append(node("b", "", `${index + 1}`), node("span", "", label || "printing"));
+    if (printing.set_name && printing.set_code) el.append(node("small", "", printing.set_name));
     // Hold to compare with the photo at the same size.
     let timer = null;
     el.addEventListener("pointerdown", () => { timer = setTimeout(() => compare(src), 450); });
@@ -177,7 +182,7 @@
       const box = node("div", "dr-bench-card");
       const head = node("div", "dr-bench-card-head");
       head.append(node("strong", "", `${card.card_number || "no number"} · ${card.name || "no name"}`),
-        button("", "Right card, can't tell printing", () => answer({level: "CARD",
+        button("", "Right card, printing unsure", () => answer({level: "CARD",
           candidate_id: card.printings[0].candidate_id, picked_from: "CANDIDATES"})));
       const grid = node("div", "dr-bench-grid");
       for (const printing of card.printings) grid.append(tile(card, printing, index++));

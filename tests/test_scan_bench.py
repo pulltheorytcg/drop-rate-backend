@@ -35,7 +35,8 @@ def test_candidates_are_grouped_by_card_in_a_neutral_order_never_by_rank():
     assert [g["card_number"] for g in groups] == ["OP01-003", "OP01-024", "OP01-120"]
     assert [p["set_name"] for p in groups[1]["printings"]] == ["A", "B"]
     printing_keys = {key for g in groups for p in g["printings"] for key in p}
-    assert printing_keys == {"candidate_id", "set_name", "rarity", "version", "language", "provider", "image_url"}
+    assert printing_keys == {"candidate_id", "set_code", "set_name", "rarity", "version", "finish", "language",
+                             "provider", "image_url"}
 
 
 def test_duplicates_are_shown_once_and_only_https_pictures_pass():
@@ -66,11 +67,53 @@ def test_the_sql_never_reads_an_answer_rank_score_or_cardsight_output():
         assert "insert into tcg.recognition_feedback" not in sql.lower()
 
 
-def test_queue_order_is_unlabelled_then_rank_bug_then_added_then_cardsight():
+def test_queue_order_and_groups():
     sql = bench.QUEUE_SQL
-    assert sql.index("'UNLABELLED','RANK_BUG_8DEC','FOUNDER_ADDED','CARDSIGHT_ASSISTED'") > 0
-    assert "date '2026-12-08'" in sql and "assist_provider is not null" in sql
-    assert bench.QUEUE_REASONS == ("UNLABELLED", "RANK_BUG_8DEC", "FOUNDER_ADDED", "CARDSIGHT_ASSISTED")
+    assert "array['UNLABELLED','RANK_BUG_8DEC','PRINTING_UNKNOWN','FOUNDER_ADDED'," in sql
+    assert "'CARDSIGHT_ASSISTED','SELLER_RECHECK'], queue_reason" in sql
+    # the rank-bug group is every kept scan made in the window, by scan time, not by feedback
+    assert "timestamptz '2026-12-08 13:00+00'" in sql and "timestamptz '2026-12-08 13:20+00'" in sql
+    assert "tcg.recognition_bench_suspects" in sql and "assist_provider is not null" in sql
+    # the recheck sample is fixed: scans before 9 Dec, by a hash of the id, 20 of them
+    assert "md5(p.run_id::text)" in bench.RECHECK_CTE and "limit 20" in bench.RECHECK_CTE
+    assert bench.QUEUE_REASONS == ("UNLABELLED", "RANK_BUG_8DEC", "PRINTING_UNKNOWN", "FOUNDER_ADDED",
+                                   "CARDSIGHT_ASSISTED", "SELLER_RECHECK")
+
+
+def test_printings_are_ordered_by_set_code_never_by_score():
+    rows = [row("OP01-024", set_code="ST01", rank=1), row("OP01-024", set_code="OP01", rank=2),
+            row("OP01-024", set_code="EB01", rank=3)]
+    assert [p["set_code"] for p in bench.neutral_groups(rows)[0]["printings"]] == ["EB01", "OP01", "ST01"]
+
+
+def test_recheck_agreement_counts_card_and_printing_level():
+    a, b = uuid4(), uuid4()
+    rows = [{"run_id": 1, "level": "PRINTING", "label_number": "OP01-024", "seller_number": "OP01-024",
+             "label_catalogue_id": a, "seller_catalogue_id": a},
+            {"run_id": 2, "level": "PRINTING", "label_number": "OP01-024", "seller_number": "OP01-024",
+             "label_catalogue_id": a, "seller_catalogue_id": b},
+            {"run_id": 3, "level": "CARD", "label_number": "OP01-025", "seller_number": "OP01-024",
+             "label_catalogue_id": None, "seller_catalogue_id": b},
+            {"run_id": 4, "level": "CANT_TELL", "label_number": "", "seller_number": "OP01-024",
+             "label_catalogue_id": None, "seller_catalogue_id": b}]
+    report = bench.agreement(rows)
+    assert (report["card_compared"], report["card_agree"], report["printing_compared"], report["printing_agree"],
+            report["founder_cant_tell"]) == (3, 2, 2, 1, 1)
+    assert report["card_agreement_rate"] == 0.667 and report["printing_agreement_rate"] == 0.5
+    assert bench.agreement([])["card_agreement_rate"] is None
+
+
+def test_the_bench_is_off_unless_switched_on(monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    monkeypatch.delenv("TCG_SCAN_BENCH_ENABLED", raising=False)
+    assert bench.bench_enabled() is False
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(bench._require_enabled())
+    assert refused.value.status_code == 404
+    monkeypatch.setenv("TCG_SCAN_BENCH_ENABLED", "true")
+    assert bench.bench_enabled() is True
+    assert asyncio.run(bench._require_enabled()) is None
 
 
 @pytest.mark.parametrize("payload, ok", [
@@ -99,13 +142,15 @@ def test_label_shapes(payload, ok):
 
 
 def test_every_route_is_founder_only_and_never_cached():
-    assert any(dep.dependency is require_platform_admin_request for dep in bench.router.dependencies)
+    deps = [dep.dependency for dep in bench.router.dependencies]
+    assert deps == [bench._require_enabled, require_platform_admin_request]   # switched off: 404 before anything
     paths = {route.path for route in bench.router.routes}
     assert paths == {"/api/v1/founder/scan-bench/queue", "/api/v1/founder/scan-bench/photo/{run_id}",
-                     "/api/v1/founder/scan-bench/label", "/api/v1/founder/scan-bench/queue-extra"}
+                     "/api/v1/founder/scan-bench/label", "/api/v1/founder/scan-bench/queue-extra",
+                     "/api/v1/founder/scan-bench/recheck-agreement"}
     assert "no-store" in bench.NO_STORE["Cache-Control"]
     text = (APP / "scan_bench.py").read_text(encoding="utf-8")
-    assert text.count("await require_platform_admin(connection)") == 4
+    assert text.count("await require_platform_admin(connection)") == 5
     assert "signed_media_url" not in text and "presign" not in text   # the photo is streamed, never linked
     main = (APP / "main.py").read_text(encoding="utf-8")
     assert "app.include_router(scan_bench_router)" in main
@@ -135,6 +180,7 @@ def test_the_page_is_blind_never_auto_fills_and_streams_the_photo():
     for answer in ('level: "PRINTING"', 'level: "CARD"', 'level: "NOT_IN_CATALOGUE"', 'level: "CANT_TELL"'):
         assert answer in js
     assert "/api/v1/catalogue/search" in js       # a card not listed can be found
+    assert "rather than guess" in js and "printing unsure" in js and "done ·" in js and "left" in js
     assert "supersedes_label_id" in js            # Back replaces the last label, never edits it
     owner = (APP / "static" / "owner.html").read_text(encoding="utf-8")
     assert '/assets/founder-scan-bench.js?v=' in owner

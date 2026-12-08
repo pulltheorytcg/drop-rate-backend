@@ -38,7 +38,7 @@ DB_NAME = "recognition_bench_labels_test"
 
 EXTRA_FIXTURE = """
 set role tcg_owner;
-alter table tcg.recognition_feedback add column assist_provider text;
+alter table tcg.recognition_feedback add column assist_provider text, add column selected_catalogue_id uuid;
 create table tcg.catalogue_products(id uuid primary key, game text, name text, set_name text,
   card_number text, rarity text, variant text, language text);
 create table tcg.recognition_candidates(id uuid primary key, run_id uuid not null references tcg.recognition_runs(id),
@@ -79,28 +79,36 @@ async def main() -> None:
         await db.execute("insert into tcg.catalogue_products values($1,'One Piece','Luffy','Romance Dawn',"
                          "'OP01-024','SR','','English')", card)
 
-        # scans: name -> (days old, latest feedback (date, outcome, assist))
+        # scans: name -> (scan time, latest feedback (time, outcome, assist)); fixed times, never now()
         specs = {
-            "plain_old": (5, None), "plain_new": (1, None),
-            "rank_bug": (6, ("2026-12-08 12:00+00", "CONFIRMED_TOP", None)),
-            "added": (6, ("2026-12-06 12:00+00", "CONFIRMED_TOP", None)),
-            "cardsight": (7, ("2026-12-04 12:00+00", "CORRECTED_BY_SEARCH", "CARDSIGHT")),
-            "seller_confirmed": (6, ("2026-12-06 12:00+00", "CONFIRMED_TOP", None)),
-            "deleted": (2, None),
+            "plain_old": ("2026-12-03 10:00+00", None), "plain_new": ("2026-12-07 10:00+00", None),
+            "rank_bug": ("2026-12-08 13:05+00", ("2026-12-08 13:06+00", "CONFIRMED_TOP", None)),
+            "rank_bug_korean": ("2026-12-08 13:10+00", None),
+            "suspect": ("2026-12-02 10:00+00", ("2026-12-02 10:01+00", "CONFIRMED_TOP", None)),
+            "added": ("2026-12-04 10:00+00", ("2026-12-04 10:01+00", "CONFIRMED_TOP", None)),
+            "cardsight": ("2026-12-04 11:00+00", ("2026-12-04 11:01+00", "CORRECTED_BY_SEARCH", "CARDSIGHT")),
+            "seller_confirmed": ("2026-12-06 10:00+00", ("2026-12-06 10:01+00", "CONFIRMED_TOP", None)),
+            "after_sample": ("2026-12-09 10:00+00", ("2026-12-09 10:01+00", "CONFIRMED_TOP", None)),
+            "deleted": ("2026-12-07 11:00+00", None),
         }
         runs = {}
-        for name, (age, fb) in specs.items():
+        for name, (made, fb) in specs.items():
             run = uuid4()
             runs[name] = run
-            await db.execute("insert into tcg.recognition_runs values($1,$2,$3,now() - make_interval(days => $4))",
-                             run, seller, sha(name), age)
+            await db.execute("insert into tcg.recognition_runs values($1,$2,$3,$4::timestamptz)",
+                             run, seller, sha(name), made)
             await db.execute(
                 "insert into tcg.recognition_scan_photos(run_id,owner_id,object_key,content_type,size_bytes,sha256,"
-                "created_at) values($1,$2,$3,'image/jpeg',10,$4,now() - make_interval(days => $5))",
-                run, seller, key(seller, run), sha(name), age)
+                "created_at) values($1,$2,$3,'image/jpeg',10,$4,$5::timestamptz)",
+                run, seller, key(seller, run), sha(name), made)
             if fb:
-                await db.execute("insert into tcg.recognition_feedback(run_id,owner_id,outcome,created_at,assist_provider)"
-                                 " values($1,$2,$3,$4::timestamptz,$5)", run, seller, fb[1], fb[0], fb[2])
+                await db.execute("insert into tcg.recognition_feedback(run_id,owner_id,outcome,created_at,assist_provider,"
+                                 "selected_catalogue_id) values($1,$2,$3,$4::timestamptz,$5,$6)",
+                                 run, seller, fb[1], fb[0], fb[2], card)
+        # the migration seeds only ids that exist; this database's suspect is added the same way
+        assert await db.fetchval("select count(*) from tcg.recognition_bench_suspects") == 0
+        await db.execute("insert into tcg.recognition_bench_suspects values($1,'PRINTING_UNKNOWN','OP10-046')",
+                         runs["suspect"])
         await db.execute("update tcg.recognition_scan_photos set deleted_at=now(), delete_reason='REJECTED'"
                          " where run_id=$1", runs["deleted"])
         # candidates for plain_old: rank 1 is the highest number; one CardSight row must never show
@@ -125,14 +133,15 @@ async def main() -> None:
         # --- the queue (founder A) ---
         await as_user(api, founder_a)
         before = {row["run_id"] for row in await api.fetch(bench.QUEUE_SQL, [], 50)}
-        assert runs["added"] not in before and runs["seller_confirmed"] not in before and runs["deleted"] not in before
+        assert runs["added"] not in before and runs["deleted"] not in before and runs["after_sample"] not in before
         assert [r["run_id"] for r in await api.fetch(bench.EXTRA_SQL, [runs["added"]], "printing unknown")] ==             [runs["added"]]
         queue = await api.fetch(bench.QUEUE_SQL, [], 50)
         order = [(row["run_id"], row["queue_reason"]) for row in queue]
         assert order == [(runs["plain_old"], "UNLABELLED"), (runs["plain_new"], "UNLABELLED"),
-                         (runs["rank_bug"], "RANK_BUG_8DEC"), (runs["added"], "FOUNDER_ADDED"),
-                         (runs["cardsight"], "CARDSIGHT_ASSISTED")], order
-        assert queue[0]["remaining"] == 5
+                         (runs["rank_bug"], "RANK_BUG_8DEC"), (runs["rank_bug_korean"], "RANK_BUG_8DEC"),
+                         (runs["suspect"], "PRINTING_UNKNOWN"), (runs["added"], "FOUNDER_ADDED"),
+                         (runs["cardsight"], "CARDSIGHT_ASSISTED"), (runs["seller_confirmed"], "SELLER_RECHECK")], order
+        assert queue[0]["remaining"] == 8   # after_sample (made 9 Dec) is outside the fixed recheck sample
         assert [r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, [runs["plain_old"]], 1)] == [runs["plain_new"]]
 
         # --- candidates: identity and picture only, CardSight never ---
@@ -194,6 +203,13 @@ async def main() -> None:
         search = await api.fetchrow(bench.INSERT_SQL, runs["rank_bug"], "PRINTING", None, card, None, None, "One Piece",
                                     "OP01-024", "Luffy", "SEARCH", "RANK_BUG_8DEC", 9.0, None)
         assert search["id"]
+
+        # --- recheck agreement: founder A's blind label of a seller confirmation, against the seller ---
+        await as_user(api, founder_a)
+        await api.fetchrow(bench.INSERT_SQL, runs["seller_confirmed"], "PRINTING", None, card, None, None, "One Piece",
+                           "OP01-024", "Luffy", "SEARCH", "SELLER_RECHECK", 5.0, None)
+        report = bench.agreement([dict(r) for r in await api.fetch(bench.RECHECK_AGREEMENT_SQL)])
+        assert (report["scans"], report["card_agree"], report["printing_agree"], report["card_agreement_rate"]) ==             (1, 1, 1, 1.0), report
 
         # --- queue additions: founders only, append-only, deleted scans ignored ---
         added = await api.fetch(bench.EXTRA_SQL, [runs["cardsight"], runs["deleted"], uuid4()], "printing unknown")
