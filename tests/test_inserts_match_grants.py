@@ -55,6 +55,7 @@ NO_INSERT_FOR_TCG_API = frozenset({
     "owner_memberships",
     "owners",
     "payout_scheduler_runs",
+    "recognition_bench_suspects",   # 20261208150000: seeded by the migration, read-only for the app
     "reference_history_archives",
     "reference_history_r2_archives",
     "reference_market_history",

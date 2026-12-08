@@ -22,6 +22,7 @@ from .request_deadlines import REQUEST_TOO_SLOW, request_deadline_seconds
 from .job_database import JobDatabase
 from .seller_channel_sync import router as seller_channel_sync_router
 from .seller_hub_launch import router as seller_hub_launch_router
+from .stream_probe import router as stream_probe_router
 from .seller_hub_shopify_sync import run_shopify_waitlist_sync
 from .device_storage import router as device_storage_router
 from .owner_inventory import router as owner_inventory_router
@@ -147,6 +148,7 @@ from .korean_collection import router as korean_scan_rows_router
 from .missing_pictures import router as missing_pictures_router
 from .coverage import router as coverage_router
 from .printing_pick import router as printing_pick_router
+from .scan_bench import router as scan_bench_router
 from .free_reader_speed_check import router as free_reader_speed_check_router
 from .whatnot_synced_buy_it_now import router as whatnot_synced_buy_it_now_router
 from .book_asking import router as book_asking_router
@@ -657,6 +659,7 @@ def create_app() -> FastAPI:
     app.mount("/assets", VersionedStaticFiles(directory=STATIC_DIR), name="assets")
     app.include_router(router)
     app.include_router(seller_hub_launch_router)
+    app.include_router(stream_probe_router)
     app.include_router(access_control_router)
     app.include_router(founder_accounts_router)
     app.include_router(seller_channel_sync_router)
@@ -788,6 +791,7 @@ def create_app() -> FastAPI:
     app.include_router(missing_pictures_router)
     app.include_router(coverage_router)
     app.include_router(printing_pick_router)
+    app.include_router(scan_bench_router)
     app.include_router(free_reader_speed_check_router)
     app.include_router(whatnot_synced_buy_it_now_router)
     app.include_router(book_asking_router)

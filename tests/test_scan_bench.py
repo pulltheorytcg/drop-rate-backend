@@ -1,180 +1,186 @@
-"""The scan bench (Plan 25 D2, 8 Dec 2026): truth tiers, outcome classes, scorecard and proposed splits."""
+"""Scan bench labelling page (Plan 25 D2, 8 Dec 2026): founders only, blind, append-only, separate.
+
+Unit checks of app/scan_bench.py and the page script. The database rules run against PostgreSQL
+in tests/recognition_bench_labels_postgres.py.
+"""
 from __future__ import annotations
 
-import importlib.util
-import sys
+import re
 from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
+
+from app import scan_bench as bench
+from app.access_control import require_platform_admin_request
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools/picture_benchmark_readonly"))
-spec = importlib.util.spec_from_file_location("scan_bench", ROOT / "tools/picture_benchmark_readonly/scan_bench.py")
-sb = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sb)
-rr_spec = importlib.util.spec_from_file_location("recall_replay_sb", ROOT / "tools/picture_benchmark_readonly/recall_replay.py")
-rr = importlib.util.module_from_spec(rr_spec)
-rr_spec.loader.exec_module(rr)
-
-TRUTH = {"truth_number": "OP06-119", "truth_name": "Sanji", "selected_catalogue_id": "cat-1",
-         "truth_provider_ids": ["OP06-119_p1"], "truth_image_urls": ["https://x/p1.png"]}
+APP = ROOT / "backend" / "app"
+PAGE = APP / "static" / "founder-scan-bench.js"
+MIGRATION = ROOT / "database" / "migrations" / "20261208150000_recognition_bench_labels.sql"
 
 
-def answer_row(**over):
-    row = {"outcome": "CONFIRMED_TOP", "label_provenance": "OUR_MODEL_SUGGESTION", "selected_catalogue_id": "c",
-           "truth_number": "OP01-001"}
-    row.update(over)
-    return row
+def row(number, name="Luffy", set_name="Set", provider="Punk Records", provider_id=None, **extra):
+    return {"candidate_id": uuid4(), "catalogue_id": None, "provider": provider,
+            "provider_id": provider_id or f"{number}-{uuid4().hex[:4]}", "game": "One Piece", "name": name,
+            "card_number": number, "set_name": set_name, "rarity": "SR", "version": None, "language": "EN",
+            "image_url": "https://example.test/x.png", **extra}
 
 
-def test_tier_a_follows_fables_rules():
-    assert sb.tier_a_reason(answer_row(), {"created_at": "2026-12-06 10:00:00+00:00"}, True) is None
-    assert sb.tier_a_reason(answer_row(), None, False) == "LABEL_POLICY"
-    assert sb.tier_a_reason(answer_row(outcome="REJECTED_ALL"), None, True) == "NOT_SELLER_CONFIRMATION"
-    assert sb.tier_a_reason(answer_row(), {"assist_provider": "cardsight"}, True) == "CARDSIGHT_ASSISTED"
-    assert sb.tier_a_reason(answer_row(), {"created_at": "2026-12-08 13:07:53+00:00"}, True) == "RANK_BUG_WINDOW"
-    assert sb.tier_a_reason(answer_row(), {"created_at": "2026-12-08 13:15:01+00:00"}, True) is None
-    assert sb.tier_a_reason(answer_row(truth_number="bt18-043"), None, True) == "PRINTING_UNKNOWN"
+def test_candidates_are_grouped_by_card_in_a_neutral_order_never_by_rank():
+    rows = [row("OP01-120", rank=1), row("OP01-024", set_name="B", rank=2), row("OP01-024", set_name="A", rank=3),
+            row("OP01-003", name="Zoro", rank=4)]
+    groups = bench.neutral_groups(rows)
+    assert [g["card_number"] for g in groups] == ["OP01-003", "OP01-024", "OP01-120"]
+    assert [p["set_name"] for p in groups[1]["printings"]] == ["A", "B"]
+    printing_keys = {key for g in groups for p in g["printings"] for key in p}
+    assert printing_keys == {"candidate_id", "set_code", "set_name", "rarity", "version", "finish", "language",
+                             "provider", "image_url"}
 
 
-def test_outcome_classes_at_card_and_printing_level():
-    same = rr.same_number
-    assert sb.classify(None, TRUTH, same) == "SILENT"
-    assert sb.classify(sb.card_ref(number="OP06-118", name="Sanji"), TRUTH, same) == "WRONG"
-    assert sb.classify(sb.card_ref(number="OP06-119", name="Zoro"), TRUTH, same) == "WRONG"
-    assert sb.classify(sb.card_ref(number="OP06-119", name="Sanji", catalogue_id="cat-1"), TRUTH, same) == "CORRECT"
-    assert sb.classify(sb.card_ref(number="OP06-119", name="Sanji", catalogue_id="cat-2"), TRUTH, same) == "RIGHT_CARD_WRONG_PRINTING"
-    assert sb.classify(sb.card_ref(number="OP06-119", name="サンジ", provider_id="OP06-119_p1"), TRUTH, same) == "CORRECT"
-    assert sb.classify(sb.card_ref(number="OP06-119", name="Sanji", printing_right=False, printing_known=True), TRUTH, same) \
-        == "RIGHT_CARD_WRONG_PRINTING"
-    assert sb.classify(sb.card_ref(number="OP06-119", name="Sanji"), TRUTH, same) == "RIGHT_CARD_PRINTING_OPEN"
-    assert sb.names_match("Monkey.D.Luffy", "Monkey.D.Luffy (111) (Parallel)") is True and sb.names_match("A", "") is None
+def test_duplicates_are_shown_once_and_only_https_pictures_pass():
+    dup = row("OP01-024", provider_id="same")
+    groups = bench.neutral_groups([dup, {**dup, "candidate_id": uuid4()}, row("OP01-025", image_url="http://x/y.png"),
+                                   row("OP01-026", image_url="javascript:alert(1)")])
+    assert len(groups[0]["printings"]) == 1
+    assert [p["image_url"] for g in groups[1:] for p in g["printings"]] == [None, None]
 
 
-def rows():
-    out = []
-    for i, (free, paid, game) in enumerate([("CORRECT", "CORRECT", "OP"), ("SILENT", "RIGHT_CARD_WRONG_PRINTING", "OP"),
-                                            ("WRONG", "CORRECT", "PKM"), ("RIGHT_CARD_PRINTING_OPEN", "WRONG", "PKM")]):
-        out.append({"game": game, "language": "English", "photo_era": "current", "sharpness": float(i * 10),
-                    "outcomes": {"free_reader/fr1-today": free, "paid_stored/v1": paid},
-                    "ms": {"free_reader/fr1-today": 1000.0 + i, "paid_stored/v1": 3000.0}})
-    return out
+def test_candidate_list_is_capped():
+    groups = bench.neutral_groups([row(f"OP01-{i:03d}") for i in range(60)])
+    assert sum(len(g["printings"]) for g in groups) == bench.MAX_CANDIDATES
 
 
-def test_scorecard_counts_both_levels_with_intervals_and_headline():
-    card = sb.scorecard(rows(), ["free_reader/fr1-today", "paid_stored/v1"])
-    free = card["all"]["free_reader/fr1-today"]
-    assert free["card_right"] == 2 and free["printing_right"] == 1 and free["wrong"] == 1
-    assert free["coverage"] == 0.75 and free["card_precision"] == round(2 / 3, 3) and free["card_right_ci95"][0] < 0.5
-    assert card["all"]["paid_stored/v1"]["card_right"] == 3 and card["all"]["paid_stored/v1"]["printing_right"] == 2
-    assert set(card["by_game"]) == {"OP", "PKM"} and set(card["by_sharpness"]) <= {"soft", "middle", "sharp", "unknown"}
-    assert card["headline"]["right_card_first_no_paid_call"] == "2 of 4" and card["headline"]["wrong_under_limit"] is False
-    assert sb.wilson(0, 0) is None and sb.wilson(10, 10)[1] == 1.0
+def test_the_sql_never_reads_an_answer_rank_score_or_cardsight_output():
+    candidates = bench.CANDIDATES_SQL.lower()
+    for forbidden in ("rank", "score", "signals", "rejection", "hard_rejected", "ai_observation",
+                      "identity_score", "retrieval_score", "visual_similarity"):
+        assert forbidden not in candidates.replace("rank1", ""), forbidden
+    assert "!~* 'cardsight|psa'" in candidates
+    queue = bench.QUEUE_SQL.lower()
+    # feedback only decides the group: its answer columns are never read
+    for forbidden in ("selected_catalogue_id", "engine_top", "label_provenance", "notes", "ai_observation"):
+        assert forbidden not in queue, forbidden
+    for sql in (bench.QUEUE_SQL, bench.CANDIDATES_SQL, bench.INSERT_SQL, bench.EXTRA_SQL):
+        assert not re.search(r"\b(update|delete)\b", sql.lower())
+        assert "insert into tcg.recognition_feedback" not in sql.lower()
 
 
-def test_splits_keep_each_card_on_one_side_and_reach_the_test_minimum():
-    scans = []
-    for game, cards in (("OP", 30), ("PKM", 20), ("DBS", 10)):
-        for c in range(cards):
-            for copy in range(2):
-                scans.append({"game": game, "selected_catalogue_id": f"{game}-{c}", "copy": copy})
-    out = sb.propose_splits(scans, test_min=60, folds=5)
-    assert out["frozen"] is False and out["test_scans"] >= 60 and out["dev_scans"] + out["test_scans"] == len(scans)
-    sides = {}
-    for s in scans:
-        sides.setdefault(s["selected_catalogue_id"], set()).add(out["assignment"][sb.card_key(s)])
-    assert all(len(v) == 1 for v in sides.values())
-    assert all(out["by_game"][g].get("test", 0) > 0 for g in ("OP", "PKM", "DBS"))
+def test_queue_order_and_groups():
+    sql = bench.QUEUE_SQL
+    assert "array['UNLABELLED','RANK_BUG_8DEC','PRINTING_UNKNOWN','FOUNDER_ADDED'," in sql
+    assert "'CARDSIGHT_ASSISTED','SELLER_RECHECK'], queue_reason" in sql
+    # the rank-bug group is every kept scan made in the window, by scan time, not by feedback
+    assert "timestamptz '2026-12-08 13:00+00'" in sql and "timestamptz '2026-12-08 13:20+00'" in sql
+    assert "tcg.recognition_bench_suspects" in sql and "assist_provider is not null" in sql
+    # the recheck sample is fixed: scans before 9 Dec, by a hash of the id, 20 of them
+    assert "md5(p.run_id::text)" in bench.RECHECK_CTE and "limit 20" in bench.RECHECK_CTE
+    assert bench.QUEUE_REASONS == ("UNLABELLED", "RANK_BUG_8DEC", "PRINTING_UNKNOWN", "FOUNDER_ADDED",
+                                   "CARDSIGHT_ASSISTED", "SELLER_RECHECK")
 
 
-def test_check_tables_split_combinations_availability_and_the_verified_tier():
-    def row(outcome, combo, set_v, picture_v, verified):
-        return {"outcomes": {"free_reader/fr1-today": outcome},
-                "checks": {"free_reader/fr1-today": {"combination": combo, "verdicts": {"set": set_v, "picture": picture_v}},
-                           "truth": {"combination": combo, "verified": verified}}}
-    rows = [row("CORRECT", "5/5", "AGREE", "AGREE", True), row("RIGHT_CARD_WRONG_PRINTING", "4/5 (set unread)", "UNREAD", "AGREE", False),
-            row("WRONG", "2/5 [number disagree]", "DISAGREE", "UNREAD", False)]
-    out = sb.check_tables(rows, ["free_reader/fr1-today"])
-    combos = out["by_combination"]["free_reader/fr1-today"]
-    assert combos["5/5"] == {"CORRECT": 1} and combos["2/5 [number disagree]"] == {"WRONG": 1}
-    avail = out["printing_by_availability"]["free_reader/fr1-today"]
-    assert avail["set read, picture read"] == {"card_right": 1, "printing_correct": 1}
-    assert avail["set unread, picture read"] == {"card_right": 1, "printing_correct": 0}
-    assert out["five_check_verified_tier"]["scans"] == 1 and out["five_check_verified_tier"]["of_tier_a"] == 3
+def test_printings_are_ordered_by_set_code_never_by_score():
+    rows = [row("OP01-024", set_code="ST01", rank=1), row("OP01-024", set_code="OP01", rank=2),
+            row("OP01-024", set_code="EB01", rank=3)]
+    assert [p["set_code"] for p in bench.neutral_groups(rows)[0]["printings"]] == ["EB01", "OP01", "ST01"]
 
 
-def test_details_split_into_feedback_timing_and_ranked_candidates():
-    rows = [{"run_id": "r1", "feedback_at": "t", "assist_provider": None, "paid_ms": 9620.5, "rank": 2, "catalogue_id": None,
-             "source_kind": "PROVIDER", "provider": "Punk Records", "provider_id": "p1", "hard_rejected": False,
-             "number": "OP06-119", "name": "サンジ", "language": "Japanese", "image_url": None},
-            {"run_id": "r1", "feedback_at": "t", "assist_provider": None, "paid_ms": 9620.5, "rank": 1, "catalogue_id": "c1",
-             "source_kind": "CATALOGUE", "provider": None, "provider_id": None, "hard_rejected": False,
-             "number": "OP06-119", "name": "Sanji", "language": "Japanese", "image_url": None},
-            {"run_id": "r2", "feedback_at": None, "assist_provider": "cardsight", "paid_ms": None, "rank": None}]
-    feedback, paid_ms, paid = sb.split_details(rows)
-    assert [c["rank"] for c in paid["r1"]] == [1, 2] and paid["r1"][0]["catalogue_id"] == "c1" and "r2" not in paid
-    assert feedback["r2"]["assist_provider"] == "cardsight" and paid_ms == {"r1": 9620.5, "r2": None}
-    assert sb.DETAILS_SQL == "select * from tcg.benchmark_kept_scan_candidates($1::uuid[])"
+def test_recheck_agreement_counts_card_and_printing_level():
+    a, b = uuid4(), uuid4()
+    rows = [{"run_id": 1, "level": "PRINTING", "label_number": "OP01-024", "seller_number": "OP01-024",
+             "label_catalogue_id": a, "seller_catalogue_id": a},
+            {"run_id": 2, "level": "PRINTING", "label_number": "OP01-024", "seller_number": "OP01-024",
+             "label_catalogue_id": a, "seller_catalogue_id": b},
+            {"run_id": 3, "level": "CARD", "label_number": "OP01-025", "seller_number": "OP01-024",
+             "label_catalogue_id": None, "seller_catalogue_id": b},
+            {"run_id": 4, "level": "CANT_TELL", "label_number": "", "seller_number": "OP01-024",
+             "label_catalogue_id": None, "seller_catalogue_id": b}]
+    report = bench.agreement(rows)
+    assert (report["card_compared"], report["card_agree"], report["printing_compared"], report["printing_agree"],
+            report["founder_cant_tell"]) == (3, 2, 2, 1, 1)
+    assert report["card_agreement_rate"] == 0.667 and report["printing_agreement_rate"] == 0.5
+    assert bench.agreement([])["card_agreement_rate"] is None
 
 
-def test_the_details_function_is_narrow_and_audited():
-    sql = (ROOT / "database/migrations/20261208210000_benchmark_kept_scan_candidates.sql").read_text(encoding="utf-8").lower()
-    assert "security definer" in sql and "set search_path to 'pg_catalog'" in sql and "tcg.is_platform_admin()" in sql
-    assert "r.owner_id = any(p_owner_ids)" in sql and "cardinality(p_owner_ids) > 10" in sql and "k.deleted_at is null" in sql
-    assert "benchmark_kept_scan_candidates_read" in sql and sql.count("insert into") == 1
-    assert "update " not in sql and "delete from" not in sql and "object_key" not in sql and "owner_id," not in sql.split("returns table")[1].split("language plpgsql")[0]
-    assert "revoke all on function tcg.benchmark_kept_scan_candidates(uuid[]) from public" in sql
+def test_the_bench_is_off_unless_switched_on(monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    monkeypatch.delenv("TCG_SCAN_BENCH_ENABLED", raising=False)
+    assert bench.bench_enabled() is False
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(bench._require_enabled())
+    assert refused.value.status_code == 404
+    monkeypatch.setenv("TCG_SCAN_BENCH_ENABLED", "true")
+    assert bench.bench_enabled() is True
+    assert asyncio.run(bench._require_enabled()) is None
 
 
-def bench_row(game, free, oracle, kind="standard", split="dev_fold_0", pictures=None, **extra):
-    return {"game": game, "outcomes": {"free_reader/fr1-today": free}, "oracle": oracle, "card_kind": kind,
-            "split": split, "pictures": pictures or {}, **extra}
+@pytest.mark.parametrize("payload, ok", [
+    ({"level": "PRINTING", "candidate_id": str(uuid4()), "picked_from": "CANDIDATES"}, True),
+    ({"level": "CARD", "candidate_id": str(uuid4()), "picked_from": "CANDIDATES"}, True),
+    ({"level": "PRINTING", "catalogue_id": str(uuid4()), "picked_from": "SEARCH"}, True),
+    ({"level": "NOT_IN_CATALOGUE"}, True),
+    ({"level": "CANT_TELL"}, True),
+    ({"level": "PRINTING"}, False),                                                        # names nothing
+    ({"level": "PRINTING", "candidate_id": str(uuid4())}, False),                          # no picked_from
+    ({"level": "PRINTING", "candidate_id": str(uuid4()), "picked_from": "SEARCH"}, False),
+    ({"level": "PRINTING", "catalogue_id": str(uuid4()), "picked_from": "CANDIDATES"}, False),
+    ({"level": "PRINTING", "candidate_id": str(uuid4()), "catalogue_id": str(uuid4()), "picked_from": "SEARCH"}, False),
+    ({"level": "CANT_TELL", "candidate_id": str(uuid4())}, False),
+    ({"level": "NOT_IN_CATALOGUE", "picked_from": "SEARCH"}, False),
+    ({"level": "PRINTING", "candidate_id": str(uuid4()), "picked_from": "CANDIDATES", "card_name": "x"}, False),
+    ({"level": "PRINTING", "candidate_id": str(uuid4()), "picked_from": "CANDIDATES", "labelled_by": "x"}, False),
+])
+def test_label_shapes(payload, ok):
+    body = {"run_id": str(uuid4()), "queue_reason": "UNLABELLED", "seconds_on_screen": 4.5, **payload}
+    if ok:
+        bench.BenchLabel(**body)
+    else:
+        with pytest.raises(ValidationError):
+            bench.BenchLabel(**body)
 
 
-def test_oracle_by_signal_counts_reachability_on_all_scans_and_on_the_misses():
-    rows = [bench_row("OP", "SILENT", {"number": False, "name": False, "set": False, "picture_top5": True, "picture_top20": True,
-                                       "any_text": False, "any": True}),
-            bench_row("OP", "CORRECT", {"number": True, "name": True, "set": True, "picture_top1": True, "picture_top5": True,
-                                        "picture_top20": True, "any_text": True, "any": True})]
-    out = sb.oracle_by_signal(rows)["OP"]
-    assert out["scans"] == 2 and out["misses"] == 1
-    assert out["misses_reachable"]["picture_top5"] == 1 and out["misses_reachable"]["number"] == 0
-    assert out["reachable"]["any"] == 2
+def test_every_route_is_founder_only_and_never_cached():
+    deps = [dep.dependency for dep in bench.router.dependencies]
+    assert deps == [bench._require_enabled, require_platform_admin_request]   # switched off: 404 before anything
+    paths = {route.path for route in bench.router.routes}
+    assert paths == {"/api/v1/founder/scan-bench/queue", "/api/v1/founder/scan-bench/photo/{run_id}",
+                     "/api/v1/founder/scan-bench/label", "/api/v1/founder/scan-bench/queue-extra",
+                     "/api/v1/founder/scan-bench/recheck-agreement"}
+    assert "no-store" in bench.NO_STORE["Cache-Control"]
+    text = (APP / "scan_bench.py").read_text(encoding="utf-8")
+    assert text.count("await require_platform_admin(connection)") == 5
+    assert "signed_media_url" not in text and "presign" not in text   # the photo is streamed, never linked
+    main = (APP / "main.py").read_text(encoding="utf-8")
+    assert "app.include_router(scan_bench_router)" in main
 
 
-def test_misses_are_split_by_the_7_dec_blur_thresholds():
-    rows = [bench_row("OP", "SILENT", {}, sharpness_bottom=90.0, sharpness_photo=400.0),
-            bench_row("OP", "WRONG", {}, sharpness_bottom=300.0, sharpness_photo=400.0),
-            bench_row("OP", "SILENT", {}),
-            bench_row("OP", "CORRECT", {}, sharpness_bottom=10.0)]
-    out = sb.misses_by_blur(rows, ["free_reader/fr1-today"])
-    assert out["free_reader/fr1-today"]["OP"] == {"blurred": 1, "sharp": 1, "not_measured": 1}
-    assert out["thresholds"]["sharpness_bottom"] == 102.0
+def test_migration_is_additive_append_only_and_separate_from_seller_feedback():
+    sql = MIGRATION.read_text(encoding="utf-8").lower()
+    body = "\n".join(line for line in sql.splitlines() if not line.strip().startswith("--"))
+    assert not re.search(r"\bdrop\s+(table|function|column|policy|trigger|constraint|view)\b", body)
+    assert "recognition_feedback" not in body
+    assert "revoke update, delete, truncate on tcg.recognition_bench_labels from tcg_api" in body
+    assert "revoke update, delete, truncate on tcg.recognition_bench_queue_extra from tcg_api" in body
+    assert "new.labelled_by := tcg.current_user_id()" in body and "new.labelled_at := pg_catalog.now()" in body
+    assert "for select to tcg_api using (tcg.is_platform_admin())" in body
+    assert "level in ('printing', 'card', 'not_in_catalogue', 'cant_tell')" in body
+    assert "insert into tcg.audit_events" in body
 
 
-def test_picture_margins_by_game_and_kind_on_dev_only():
-    pic = lambda m, right: {"gallery": {"margin": m, "right": right}}   # noqa: E731
-    rows = [bench_row("OP", "SILENT", {}, "parallel / alt art", "dev_fold_1", pic(0.03, False)),
-            bench_row("OP", "SILENT", {}, "standard", "dev_fold_2", pic(0.12, True)),
-            bench_row("PKM", "SILENT", {}, "standard", "test", pic(0.30, False))]
-    dev = sb.picture_margins(rows, "gallery", ["dev"])
-    assert dev["all"]["all"]["0.00"] == {"answered": 2, "right": 1, "wrong": 1}
-    assert dev["all"]["all"]["0.10"] == {"answered": 1, "right": 1, "wrong": 0} and dev["lowest_margin_with_0_wrong"] == "0.04"
-    assert dev["kind"]["parallel / alt art"]["0.00"]["wrong"] == 1 and "PKM" not in dev["game"]
-    assert sb.picture_margins(rows, "gallery")["game"]["PKM"]["0.20"]["wrong"] == 1
-
-
-def test_frozen_sides_keep_old_cards_and_place_new_ones_by_their_own_hash():
-    scans = [{"game": "OP", "selected_catalogue_id": f"c{i}"} for i in range(10)]
-    frozen = {sb.hashed_key("c0"): "test", sb.hashed_key("c1"): "dev_fold_3"}
-    out = sb.apply_frozen(scans + [{"game": "OP", "selected_catalogue_id": "c0"}], frozen)
-    assert out["assignment"]["c0"] == "test" and out["assignment"]["c1"] == "dev_fold_3" and out["new_cards"] == 8
-    again = sb.apply_frozen(scans, frozen)
-    assert again["assignment"] == {k: v for k, v in out["assignment"].items()}           # deterministic
-    assert "c0" not in sb.hashed_key("c0") and len(sb.hashed_key("c0")) == 20
-
-
-def test_name_gaps_and_blur_helper():
-    rows = [{"name_gaps": [{"game": "OP", "number": "OP06-119", "language": "Japanese", "name": "Sanji"}]},
-            {"name_gaps": [{"game": "OP", "number": "OP06-119", "language": "Japanese", "name": "Sanji"}]}]
-    assert len(sb.name_language_gaps(rows)) == 1
-    assert sb.blurred({"sharpness_bottom": 50.0}) is True and sb.blurred({"sharpness_photo": 500.0}) is False
-    assert sb.blurred({}) is None
+def test_the_page_is_blind_never_auto_fills_and_streams_the_photo():
+    js = PAGE.read_text(encoding="utf-8")
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", js, flags=re.S)   # comments may say what is never shown
+    for forbidden in ("rank", "score", "outcome", "selected_catalogue", "cardsight", "ai_observation", "innerHTML",
+                      ".checked = true", "autofocus"):
+        assert forbidden not in code.lower(), forbidden
+    assert "/api/v1/founder/scan-bench/label" not in js or "API}/label" in js
+    assert "Authorization: `Bearer ${auth}`" in js and "createObjectURL" in js and 'cache: "no-store"' in js
+    for answer in ('level: "PRINTING"', 'level: "CARD"', 'level: "NOT_IN_CATALOGUE"', 'level: "CANT_TELL"'):
+        assert answer in js
+    assert "/api/v1/catalogue/search" in js       # a card not listed can be found
+    assert "rather than guess" in js and "printing unsure" in js and "done ·" in js and "left" in js
+    assert "supersedes_label_id" in js            # Back replaces the last label, never edits it
+    owner = (APP / "static" / "owner.html").read_text(encoding="utf-8")
+    assert '/assets/founder-scan-bench.js?v=' in owner
