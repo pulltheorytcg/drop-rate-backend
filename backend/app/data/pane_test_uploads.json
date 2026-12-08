@@ -1,0 +1,14 @@
+{
+  "note": "Scans that were pane checks, not phone photos: stock or shop pictures uploaded through the scanner on the founder account to test the scanner (8 Dec 2026 and one on 3 Dec). Never truth for a benchmark, a replay, the labelling queue or scan references. Reviewed by the lead, 9 Dec 2026. From now on pane checks tag their uploads (capture_quality.test_upload) instead of being listed here.",
+  "run_ids": [
+    "a3e7fbde-640c-4e91-9acd-ee066fe1ff79",
+    "f91bc868-e290-4b57-8d63-b19e1fa9efc7",
+    "22865c45-0006-4351-8888-36f4677d30a8",
+    "9f63f6a9-d6c4-4761-98bf-6108a30cd8e5",
+    "9afac271-3c2d-4ff6-b7af-20b152bff5af",
+    "8dd45584-4756-4ddc-ac6e-b52a29cd2cd7",
+    "fdbf0e20-ca40-49d0-8ac8-46323083d404",
+    "5878235b-ac13-4829-aef6-64a3e6100564",
+    "380ef84c-abc0-4edb-b7f5-68bca807e823"
+  ]
+}

@@ -89,7 +89,7 @@ def test_the_catalogue_lookup_also_asks_for_the_bare_number():
 def test_the_wrong_pikachu_answer_never_trains():
     assert EXCLUDED in policy.EXCLUDED_LABEL_RUN_IDS
     sql = policy.training_label_sql("l", run_column="l.run_id")
-    assert f"l.run_id::text not in ('{EXCLUDED}')" in sql
+    assert "l.run_id::text not in (" in sql and f"'{EXCLUDED}'" in sql   # with the pane-check list (9 Dec)
     assert policy.training_label_sql("l") == policy.training_label_sql("l", run_column=None)
     for bad in ("l.run_id; drop table x", "a.b.c", "1x"):
         with pytest.raises(ValueError):
