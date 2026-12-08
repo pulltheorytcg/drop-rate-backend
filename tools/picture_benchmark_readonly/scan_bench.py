@@ -420,12 +420,12 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     import picture_signal  # noqa: PLC0415
     import recall_replay as rr  # noqa: PLC0415
     import version_art_replay  # noqa: PLC0415
+    import five_checks as fc  # noqa: PLC0415 - same folder (imported before the read check below uses ceiling)
+    import ceiling  # noqa: PLC0415 - same folder: the gallery and the rank
 
     assert bench.statements_are_reads([rr.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
                                        picture_signal.REFS_SQL, DETAILS_SQL, PRINTINGS_SQL, ceiling.GALLERY_SQL,
                                        COVERAGE_SQL])
-    import five_checks as fc  # noqa: PLC0415 - same folder
-    import ceiling  # noqa: PLC0415 - same folder: the gallery and the rank
     picture_cache: dict = {}
     actor_text = os.environ.get("TCG_BENCHMARK_ACTOR_USER_ID", "").strip()
     if not actor_text:
