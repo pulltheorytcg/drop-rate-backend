@@ -11,7 +11,11 @@ select left(md5(r.id::text),10) run, r.created_at::date d, r.system_code g, fb.o
  from tcg.recognition_candidates c where c.run_id=r.id) cands
 from tcg.recognition_runs r join fb on fb.run_id=r.id left join tcg.catalogue_products cp on cp.id=fb.selected_catalogue_id;
 
-Usage: python tools/recognition_measure/fair_same_number_measure.py export.json
+Usage: python tools/recognition_measure/fair_same_number_measure.py export.json [suspect_runs.txt]
+
+Data rule (8 Dec 2026, Fable): confirmations made on 8 Dec 13:03-13:15 UTC under the rank bug, and the five
+printing-unknown ones, are suspect: excluded either way until the seller says which printing he holds. The
+optional second file lists their export run keys (whitespace separated).
 """
 import json, re, sys
 from collections import Counter
@@ -22,6 +26,10 @@ from app.language import clean_language
 raw = open(sys.argv[1], encoding="utf-8").read()
 text = json.loads(raw)["result"]
 runs = json.loads(re.search(r"(\[\{.*\}\])", text, re.S).group(1))
+suspect = set(open(sys.argv[2], encoding="utf-8").read().split()) if len(sys.argv) > 2 else set()
+excluded = [run for run in runs if run["run"] in suspect]
+runs = [run for run in runs if run["run"] not in suspect]
+print("suspect confirmations excluded", len(excluded))
 
 def rows(run):
     out = []
