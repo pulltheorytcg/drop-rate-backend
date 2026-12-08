@@ -78,6 +78,22 @@ class Run:
         self.page = page
         return page
 
+    STATE = """() => { const s = window.dropRateScanner; return s ? {earlyOn: s.earlyOn, open: s.dialog?.open,
+      settings: s.settingsStatus, items: s.items.map(i => ({status: i.status, error: i.error, early: i.early && {card: i.early.card,
+      outcome: i.early.outcome, queued: !!i.early.queued, printings: (i.early.printings || []).length}}))} : 'no scanner'; }"""
+
+    def wait(self, step: str, script: str) -> None:
+        """page.wait_for_function, but a timeout names the step and shows the scanner's state."""
+        try:
+            self.page.wait_for_function(script)
+        except Exception as error:
+            try:
+                state = self.page.evaluate(self.STATE)
+            except Exception as inner:  # noqa: BLE001
+                state = f"(state unreadable: {inner})"
+            label = step or " ".join(script.split())[:120]
+            raise AssertionError(f"waiting for {label}: {type(error).__name__}; scanner {state}") from None
+
     def shot(self, name: str) -> None:
         OUT.mkdir(parents=True, exist_ok=True)
         self.page.screenshot(path=str(OUT / f"{self.engine}-{self.width}-{name}.png"))
@@ -106,11 +122,11 @@ class Run:
         self.harness.account = "owner"
         self.harness.flag(flag)
         page = self.open("/owner#scan")
-        page.wait_for_function("() => !document.body.classList.contains('hub-restoring')")
+        self.wait("", "() => !document.body.classList.contains('hub-restoring')")
         page.evaluate("""() => { const b = [...document.querySelectorAll('button')].find(b => b.offsetParent && /^(Open scanner|Scan)$/.test(b.innerText.trim()));
           if (b) b.click(); }""")
-        page.wait_for_function("() => window.dropRateScanner && window.dropRateScanner.dialog.open")
-        page.wait_for_function("() => window.dropRateScanner.settingsStatus !== 'loading'")
+        self.wait("", "() => window.dropRateScanner && window.dropRateScanner.dialog.open")
+        self.wait("", "() => window.dropRateScanner.settingsStatus !== 'loading'")
         return page
 
     def scan(self, seed: int) -> None:
@@ -131,12 +147,12 @@ class Run:
         self.harness.scenario = Scenario(KID_FREE, kid_result())
         before = len(self.harness.resolves)
         self.scan(1)
-        page.wait_for_function("() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
+        self.wait("", "() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
         call = self.harness.resolves[before]
         assert "text/event-stream" not in call["accept"] and not call["streamed"], call
         assert page.evaluate("() => !window.dropRateScanner.items[0].early"), "no early card with the flag off"
         self.show_review()
-        page.wait_for_function("() => document.querySelector('.dr-scanner').textContent.includes('Kid & Killer')")
+        self.wait("", "() => document.querySelector('.dr-scanner').textContent.includes('Kid & Killer')")
         assert page.locator("[data-early-choice]").count() == 0
         self.shot("owner-flag-off")
         self.pass_("owner-flag-off")
@@ -149,19 +165,19 @@ class Run:
         self.harness.scenario = first
         before = len(self.harness.resolves)
         self.scan(1)
-        page.wait_for_function("() => window.dropRateScanner.items[0]?.early?.card?.number === 'EB01-003'")
+        self.wait("", "() => window.dropRateScanner.items[0]?.early?.card?.number === 'EB01-003'")
         call = self.harness.resolves[before]
         assert "text/event-stream" in call["accept"] and call["streamed"], call
         assert not first.gate.is_set() and page.evaluate("() => window.dropRateScanner.items[0].status") == "processing", \
             "the free card is drawn while today's answer is still pending"
         self.show_review()
-        page.wait_for_function("() => document.querySelectorAll('[data-early-choice]').length === 4")
+        self.wait("", "() => document.querySelectorAll('[data-early-choice]').length === 4")
         text = page.locator(".dr-scan-review-list").inner_text()
         assert "Kid & Killer" in text and "Checking" in text, text
         labels = page.locator("[data-early-choice] .dr-scan-version-label").all_inner_texts()
         assert len(set(labels)) == len(labels) == 4, labels
         assert not any(label.strip().isdigit() or "569901" in label for label in labels), labels
-        page.wait_for_function("""() => [...document.querySelectorAll('[data-early-choice] img')].every(i =>
+        self.wait("", """() => [...document.querySelectorAll('[data-early-choice] img')].every(i =>
           !i.hidden && i.complete && i.naturalWidth > 0)""")
         sources = page.eval_on_selector_all("[data-early-choice] img, .dr-scan-review-list img", "n => n.map(i => i.getAttribute('src') || '')")
         assert not [s for s in sources if s.startswith("http")], f"a picture straight from another site: {sources}"
@@ -169,7 +185,7 @@ class Run:
         self.shot("owner-early-row")
         # A tap while today's answer is pending: queued, said plainly, nothing added yet.
         page.locator("[data-early-choice]").nth(0).click()
-        page.wait_for_function("() => document.querySelector('.dr-scan-review-list').textContent.includes('Adding when checked')")
+        self.wait("", "() => document.querySelector('.dr-scan-review-list').textContent.includes('Adding when checked')")
         self.shot("owner-adding-when-checked")
         # A second scan while the first is still pending.
         second = Scenario(KID_FREE, kid_result("20000000-0000-4000-8000-0000000e2e02"), gate=True)
@@ -178,11 +194,11 @@ class Run:
             self.scan(2)
         else:
             page.evaluate("d => { window.dropRateScanner.recognise(d); }", self.photo(2))  # the review is in front
-        page.wait_for_function("() => window.dropRateScanner.items.length === 2 && !!window.dropRateScanner.items[1].early")
+        self.wait("", "() => window.dropRateScanner.items.length === 2 && !!window.dropRateScanner.items[1].early")
         assert page.evaluate("() => window.dropRateScanner.items[0].status") == "processing"
         first.gate.set()
         second.gate.set()
-        page.wait_for_function("() => window.dropRateScanner.items.every(i => i.status !== 'processing')")
+        self.wait("", "() => window.dropRateScanner.items.every(i => i.status !== 'processing')")
         statuses = page.evaluate("() => window.dropRateScanner.items.map(i => [i.status, i.early && i.early.outcome])")
         assert statuses[0][1] == "agreed", statuses
         self.show_review()
@@ -197,48 +213,51 @@ class Run:
         self.harness.scenario = Scenario(KID_FREE, kid_result())
         before = len(self.harness.resolves)
         self.scan(3)
-        page.wait_for_function("() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
+        self.wait("", "() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
         call = self.harness.resolves[before]
         assert "text/event-stream" in call["accept"] and not call["streamed"], call
         item = page.evaluate("() => { const i = window.dropRateScanner.items[0]; return {status: i.status, error: i.error, early: !!i.early, top: i.candidates?.[0]?.candidate_snapshot?.name}; }")
         assert item["top"] == "Kid & Killer" and not item["early"] and not item["error"], item
         self.pass_("owner-fallback-json")
 
-    def case_unreadable_stream(self) -> None:
-        """Streaming unavailable on the way (a proxy answers something that is not an event stream): the scanner
-        stops asking for streams and reads the same photo as today."""
+    def case_cut_stream(self) -> None:
+        """A stream cut on the way (a proxy answers something that is not the event stream): the scanner sends the
+        same photo once more (its stored run returns: nothing read or charged twice) and shows today's answer."""
         page = self.owner_scanner(True)
         seen = []
 
-        def proxy(route):
+        first = [True]
+
+        def proxy(route):   # only the first answer is cut
             accept = route.request.headers.get("accept", "")
             seen.append(accept)
-            if "text/event-stream" in accept:
+            if first[0] and "text/event-stream" in accept:
+                first[0] = False
                 route.fulfill(status=200, headers={"Content-Type": "text/event-stream"}, body="<html>proxy page</html>")
             else:
                 route.continue_()
         page.route("**/api/v1/recognition/resolve", proxy)
         self.harness.scenario = Scenario(KID_FREE, kid_result())
         self.scan(4)
-        page.wait_for_function("() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
+        self.wait("", "() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
         item = page.evaluate("() => { const i = window.dropRateScanner.items[0]; return {status: i.status, error: i.error, top: i.candidates?.[0]?.candidate_snapshot?.name, earlyOn: window.dropRateScanner.earlyOn}; }")
-        assert len(seen) == 2 and "text/event-stream" in seen[0] and "text/event-stream" not in seen[1], seen
-        assert item["top"] == "Kid & Killer" and not item["error"] and item["earlyOn"] is False, item
-        self.pass_("owner-fallback-unreadable-stream")
+        assert len(seen) == 2 and all("text/event-stream" in accept for accept in seen), seen
+        assert item["top"] == "Kid & Killer" and not item["error"], item
+        self.pass_("owner-cut-stream-retried")
 
     # ---- the other doors ---------------------------------------------------------------------------------------
     def case_owner_single_photo(self) -> None:
         self.harness.account = "owner"
         self.harness.flag(True)
         page = self.open("/owner#scan")
-        page.wait_for_function("() => !document.body.classList.contains('hub-restoring')")
+        self.wait("", "() => !document.body.classList.contains('hub-restoring')")
         self.harness.scenario = Scenario(KID_FREE, kid_result())
         before = len(self.harness.resolves)
         data = base64.b64decode(self.photo(5).split(",", 1)[1])
         page.locator("#owner-scan-file").set_input_files({"name": "card.jpg", "mimeType": "image/jpeg", "buffer": data})
-        page.wait_for_function("() => !document.getElementById('owner-scan-run').disabled")
+        self.wait("", "() => !document.getElementById('owner-scan-run').disabled")
         page.evaluate("() => document.getElementById('owner-scan-run').click()")
-        page.wait_for_function("() => document.getElementById('owner-scan-result').textContent.includes('Kid & Killer')")
+        self.wait("", "() => document.getElementById('owner-scan-result').textContent.includes('Kid & Killer')")
         call = self.harness.resolves[before]
         assert "text/event-stream" not in call["accept"], call
         self.shot("owner-single-photo")
@@ -248,28 +267,34 @@ class Run:
         self.harness.account = "owner"
         self.harness.flag(True)
         page = self.open("/owner#scan")
-        page.wait_for_function("() => !document.body.classList.contains('hub-restoring')")
+        self.wait("", "() => !document.body.classList.contains('hub-restoring')")
         self.harness.scenario = Scenario(KID_FREE, kid_result())
         before = len(self.harness.resolves)
         page.evaluate("d => ownerBatchRecognise(d)", self.photo(6))
-        page.wait_for_function("() => !state.ownerRecognition.batch.processing")
+        self.wait("", "() => !state.ownerRecognition.batch.processing")
         call = self.harness.resolves[before]
         assert "text/event-stream" not in call["accept"], call
-        batch = page.evaluate("() => (state.ownerRecognition.batch.items || []).map(i => i.name || i.candidate?.candidate_snapshot?.name || '')")
+        batch = page.evaluate("() => (state.ownerRecognition.batch.items || []).map(i => i.guess)")
         assert batch and "Kid & Killer" in json.dumps(batch), batch
         self.pass_("owner-batch")
+
+    def case_founders_off(self) -> None:
+        self.case_founders(False)
+
+    def case_founders_on(self) -> None:
+        self.case_founders(True)
 
     def case_founders(self, flag: bool) -> None:
         self.harness.account = "founder"
         self.harness.flag(flag)
         page = self.open("/founders#intake")
-        page.wait_for_function("() => !document.body.classList.contains('hub-restoring')")
+        self.wait("the founder dashboard", "() => typeof openRecognitionCamera === 'function' && !document.getElementById('dashboard-view')?.classList.contains('hidden')")
         page.evaluate("() => openRecognitionCamera()")
-        page.wait_for_function("() => window.dropRateScanner && window.dropRateScanner.dialog.open")
+        self.wait("", "() => window.dropRateScanner && window.dropRateScanner.dialog.open")
         self.harness.scenario = Scenario(KID_FREE, kid_result())
         before = len(self.harness.resolves)
         self.scan(7 + int(flag))
-        page.wait_for_function("() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
+        self.wait("", "() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
         call = self.harness.resolves[before]
         # 8 Dec: this page builds its scanner without `streams`, so it never asks for the early stream.
         assert "text/event-stream" not in call["accept"], call
@@ -289,12 +314,12 @@ def main() -> None:
                 try:
                     for width in (390, 1280):
                         run = Run(harness, browser, engine, width)
-                        cases = [run.case_flag_off, run.case_early, run.case_server_json, run.case_unreadable_stream,
-                                 lambda: run.case_founders(False), lambda: run.case_founders(True)]
+                        cases = [run.case_flag_off, run.case_early, run.case_server_json, run.case_cut_stream,
+                                 run.case_founders_off, run.case_founders_on]
                         if not run.mobile:
                             cases += [run.case_owner_single_photo, run.case_owner_batch]
                         for case in cases:
-                            name = getattr(case, "__name__", "founders")
+                            name = case.__name__
                             try:
                                 case()
                             except Exception as error:   # keep going: one report with every failure
