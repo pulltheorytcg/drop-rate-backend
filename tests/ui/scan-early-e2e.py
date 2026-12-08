@@ -1,0 +1,323 @@
+"""Headless end-to-end test of the early sheet (Plan 25, 8 Dec 2026), on every scan entry page.
+
+The real app runs locally (scan_e2e_server.py): the real /owner and /founders pages, their scripts, the real
+/api/v1/recognition/status and /resolve routes (the event stream included) and the real security headers. Only the
+reader behind /resolve, the founder/test-account check and the page's unrelated API answers are stubbed. The pages use
+their own request functions: nothing in the browser is replaced.
+
+Why: on 8 Dec the owner hub read the early sheet's stream as JSON and said "No match found" (flag turned off, #1525).
+Every unit test was green because each faked the request function. This test is the gate for scanner changes.
+
+Checked, with the flag off and on:
+  /owner scanner: the free reader's card is drawn first (today's answer still pending), the early row (tiles with
+    pictures through our proxy, labels that differ, "Mine isn't here"), a tap while pending says "Adding when
+    checked…", a second scan while the first is pending, and the fall-back when streaming is unavailable (the server
+    answers JSON; a proxy answers an unreadable stream).
+  /owner single-photo upload and batch capture: today's answer, never a stream.
+  /founders dashboard scanner: today's answer (this page does not ask for the stream).
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from playwright.sync_api import sync_playwright  # noqa: E402
+from scan_e2e_scenarios import KID_FREE, kid_result  # noqa: E402
+from scan_e2e_server import USER_ID, Harness, Scenario, token  # noqa: E402
+
+OUT = Path(os.getenv("SCAN_E2E_DIR", "/tmp/scan-early-e2e"))
+# Scripts whose CSP violations fail this test. Others are reported (the bench and order pages are #1529's).
+SCANNER_SCRIPTS = ("scanner-flow.js", "owner-recognition.js", "recognition-scanner.js", "hub-session.js", "scan-photos.js",
+                   "owner-portal.js", "app.js")
+TIMEOUT = 15000
+
+SEED = """([key, value]) => { try { localStorage.setItem(key, value); } catch (_) {} }"""
+WATCH = """() => {
+  window.__e2e = {csp: [], errors: []};
+  document.addEventListener('securitypolicyviolation', e => __e2e.csp.push({directive: e.violatedDirective,
+    source: e.sourceFile || '', sample: e.sample || ''}));
+}"""
+PHOTO = """seed => { const c = document.createElement('canvas'); c.width = 300; c.height = 420;
+  const x = c.getContext('2d'); x.fillStyle = `hsl(${(seed * 47) % 360} 60% 45%)`; x.fillRect(0, 0, 300, 420);
+  x.fillStyle = '#fff'; x.font = '28px sans-serif'; x.fillText('E2E ' + seed, 90, 210);
+  return c.toDataURL('image/jpeg', 0.9); }"""
+
+
+def session_seed() -> list[str]:
+    session = {"access_token": token(int(time.time()) + 6 * 3600), "refresh_token": "e2e-refresh", "token_type": "bearer",
+               "user": {"id": USER_ID, "email": "seller@example.test"}}
+    return ["drop_rate_hub_session_device", json.dumps({"saved_at": int(time.time() * 1000), "session": session})]
+
+
+class Run:
+    def __init__(self, harness: Harness, browser, engine: str, width: int) -> None:
+        self.harness, self.browser, self.engine, self.width = harness, browser, engine, width
+        self.mobile = width < 900
+        self.results: list[dict] = []
+        self.page = None
+
+    # ---- page helpers ------------------------------------------------------------------------------------------
+    def open(self, path: str):
+        if self.page:
+            self.page.close()
+        context = self.browser.new_context(viewport={"width": self.width, "height": 844 if self.mobile else 1000},
+                                           has_touch=self.mobile)
+        context.add_init_script(f"({SEED})({json.dumps(session_seed())})")
+        context.add_init_script(f"({WATCH})()")
+        page = context.new_page()
+        page.set_default_timeout(TIMEOUT)
+        self.errors: list[str] = []
+        page.on("pageerror", lambda error: self.errors.append(error.message + " | " + (error.stack or "")))
+        page.goto(self.harness.origin + path)
+        self.page = page
+        return page
+
+    def shot(self, name: str) -> None:
+        OUT.mkdir(parents=True, exist_ok=True)
+        self.page.screenshot(path=str(OUT / f"{self.engine}-{self.width}-{name}.png"))
+
+    def photo(self, seed: int) -> str:
+        return self.page.evaluate(PHOTO, seed)
+
+    def check_page(self, name: str) -> None:
+        ours = [e for e in self.errors if any(script in e for script in SCANNER_SCRIPTS)]
+        assert not ours, f"{name}: a scanner script threw: {ours}"
+        if self.errors:
+            print(f"  note {name}: page errors outside the scanner (stubbed panels, not failing): {self.errors}", flush=True)
+        csp = self.page.evaluate("window.__e2e ? __e2e.csp : []")
+        blocked = [v for v in csp if any(script in v["source"] for script in SCANNER_SCRIPTS)]
+        assert not blocked, f"{name}: CSP blocked a scanner script: {blocked}"
+        if csp:
+            print(f"  note {name}: CSP reports outside the scanner (not failing): {csp}", flush=True)
+
+    def pass_(self, name: str, **extra) -> None:
+        self.check_page(name)
+        self.results.append({"engine": self.engine, "width": self.width, "case": name, "passed": True, **extra})
+        print(f"PASS {self.engine} {self.width} {name}", flush=True)
+
+    # ---- the /owner scanner ------------------------------------------------------------------------------------
+    def owner_scanner(self, flag: bool):
+        self.harness.account = "owner"
+        self.harness.flag(flag)
+        page = self.open("/owner#scan")
+        page.wait_for_function("() => !document.body.classList.contains('hub-restoring')")
+        page.evaluate("""() => { const b = [...document.querySelectorAll('button')].find(b => b.offsetParent && /^(Open scanner|Scan)$/.test(b.innerText.trim()));
+          if (b) b.click(); }""")
+        page.wait_for_function("() => window.dropRateScanner && window.dropRateScanner.dialog.open")
+        page.wait_for_function("() => window.dropRateScanner.settingsStatus !== 'loading'")
+        return page
+
+    def scan(self, seed: int) -> None:
+        """A photo into the scanner the way a seller gives one: the file picker on a computer; on a phone (where
+        the picker is not offered) the scanner's own capture entry."""
+        if self.mobile:
+            self.page.evaluate("d => { window.dropRateScanner.recognise(d); }", self.photo(seed))
+        else:
+            data = base64.b64decode(self.photo(seed).split(",", 1)[1])
+            self.page.locator(".dr-scan-file").set_input_files({"name": f"card-{seed}.jpg", "mimeType": "image/jpeg", "buffer": data})
+
+    def show_review(self) -> None:
+        self.page.evaluate("() => window.dropRateScanner.showReview()")
+
+    def case_flag_off(self) -> None:
+        page = self.owner_scanner(False)
+        assert page.evaluate("() => window.dropRateScanner.earlyOn") is False
+        self.harness.scenario = Scenario(KID_FREE, kid_result())
+        before = len(self.harness.resolves)
+        self.scan(1)
+        page.wait_for_function("() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
+        call = self.harness.resolves[before]
+        assert "text/event-stream" not in call["accept"] and not call["streamed"], call
+        assert page.evaluate("() => !window.dropRateScanner.items[0].early"), "no early card with the flag off"
+        self.show_review()
+        page.wait_for_function("() => document.querySelector('.dr-scanner').textContent.includes('Kid & Killer')")
+        assert page.locator("[data-early-choice]").count() == 0
+        self.shot("owner-flag-off")
+        self.pass_("owner-flag-off")
+
+    def case_early(self) -> None:
+        """Flag on: card first, the early row, a tap while pending, a second scan while pending."""
+        page = self.owner_scanner(True)
+        assert page.evaluate("() => window.dropRateScanner.earlyOn") is True, "the scanner asks for the stream"
+        first = Scenario(KID_FREE, kid_result(), gate=True)
+        self.harness.scenario = first
+        before = len(self.harness.resolves)
+        self.scan(1)
+        page.wait_for_function("() => window.dropRateScanner.items[0]?.early?.card?.number === 'EB01-003'")
+        call = self.harness.resolves[before]
+        assert "text/event-stream" in call["accept"] and call["streamed"], call
+        assert not first.gate.is_set() and page.evaluate("() => window.dropRateScanner.items[0].status") == "processing", \
+            "the free card is drawn while today's answer is still pending"
+        self.show_review()
+        page.wait_for_function("() => document.querySelectorAll('[data-early-choice]').length === 4")
+        text = page.locator(".dr-scan-review-list").inner_text()
+        assert "Kid & Killer" in text and "Checking" in text, text
+        labels = page.locator("[data-early-choice] .dr-scan-version-label").all_inner_texts()
+        assert len(set(labels)) == len(labels) == 4, labels
+        assert not any(label.strip().isdigit() or "569901" in label for label in labels), labels
+        page.wait_for_function("""() => [...document.querySelectorAll('[data-early-choice] img')].every(i =>
+          !i.hidden && i.complete && i.naturalWidth > 0)""")
+        sources = page.eval_on_selector_all("[data-early-choice] img, .dr-scan-review-list img", "n => n.map(i => i.getAttribute('src') || '')")
+        assert not [s for s in sources if s.startswith("http")], f"a picture straight from another site: {sources}"
+        assert page.get_by_role("button", name="Mine isn't here").is_visible()
+        self.shot("owner-early-row")
+        # A tap while today's answer is pending: queued, said plainly, nothing added yet.
+        page.locator("[data-early-choice]").nth(0).click()
+        page.wait_for_function("() => document.querySelector('.dr-scan-review-list').textContent.includes('Adding when checked')")
+        self.shot("owner-adding-when-checked")
+        # A second scan while the first is still pending.
+        second = Scenario(KID_FREE, kid_result("20000000-0000-4000-8000-0000000e2e02"), gate=True)
+        self.harness.scenario = second
+        if self.mobile:
+            self.scan(2)
+        else:
+            page.evaluate("d => { window.dropRateScanner.recognise(d); }", self.photo(2))  # the review is in front
+        page.wait_for_function("() => window.dropRateScanner.items.length === 2 && !!window.dropRateScanner.items[1].early")
+        assert page.evaluate("() => window.dropRateScanner.items[0].status") == "processing"
+        first.gate.set()
+        second.gate.set()
+        page.wait_for_function("() => window.dropRateScanner.items.every(i => i.status !== 'processing')")
+        statuses = page.evaluate("() => window.dropRateScanner.items.map(i => [i.status, i.early && i.early.outcome])")
+        assert statuses[0][1] == "agreed", statuses
+        self.show_review()
+        self.shot("owner-two-scans-answered")
+        self.pass_("owner-early-sheet", statuses=statuses)
+
+    def case_server_json(self) -> None:
+        """Streaming unavailable on the server: the scanner asked for a stream and gets today's JSON answer."""
+        page = self.owner_scanner(True)
+        assert page.evaluate("() => window.dropRateScanner.earlyOn") is True
+        self.harness.flag(False)   # the server stops streaming after the scanner was told it could ask
+        self.harness.scenario = Scenario(KID_FREE, kid_result())
+        before = len(self.harness.resolves)
+        self.scan(3)
+        page.wait_for_function("() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
+        call = self.harness.resolves[before]
+        assert "text/event-stream" in call["accept"] and not call["streamed"], call
+        item = page.evaluate("() => { const i = window.dropRateScanner.items[0]; return {status: i.status, error: i.error, early: !!i.early, top: i.candidates?.[0]?.candidate_snapshot?.name}; }")
+        assert item["top"] == "Kid & Killer" and not item["early"] and not item["error"], item
+        self.pass_("owner-fallback-json")
+
+    def case_unreadable_stream(self) -> None:
+        """Streaming unavailable on the way (a proxy answers something that is not an event stream): the scanner
+        stops asking for streams and reads the same photo as today."""
+        page = self.owner_scanner(True)
+        seen = []
+
+        def proxy(route):
+            accept = route.request.headers.get("accept", "")
+            seen.append(accept)
+            if "text/event-stream" in accept:
+                route.fulfill(status=200, headers={"Content-Type": "text/event-stream"}, body="<html>proxy page</html>")
+            else:
+                route.continue_()
+        page.route("**/api/v1/recognition/resolve", proxy)
+        self.harness.scenario = Scenario(KID_FREE, kid_result())
+        self.scan(4)
+        page.wait_for_function("() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
+        item = page.evaluate("() => { const i = window.dropRateScanner.items[0]; return {status: i.status, error: i.error, top: i.candidates?.[0]?.candidate_snapshot?.name, earlyOn: window.dropRateScanner.earlyOn}; }")
+        assert len(seen) == 2 and "text/event-stream" in seen[0] and "text/event-stream" not in seen[1], seen
+        assert item["top"] == "Kid & Killer" and not item["error"] and item["earlyOn"] is False, item
+        self.pass_("owner-fallback-unreadable-stream")
+
+    # ---- the other doors ---------------------------------------------------------------------------------------
+    def case_owner_single_photo(self) -> None:
+        self.harness.account = "owner"
+        self.harness.flag(True)
+        page = self.open("/owner#scan")
+        page.wait_for_function("() => !document.body.classList.contains('hub-restoring')")
+        self.harness.scenario = Scenario(KID_FREE, kid_result())
+        before = len(self.harness.resolves)
+        data = base64.b64decode(self.photo(5).split(",", 1)[1])
+        page.locator("#owner-scan-file").set_input_files({"name": "card.jpg", "mimeType": "image/jpeg", "buffer": data})
+        page.wait_for_function("() => !document.getElementById('owner-scan-run').disabled")
+        page.evaluate("() => document.getElementById('owner-scan-run').click()")
+        page.wait_for_function("() => document.getElementById('owner-scan-result').textContent.includes('Kid & Killer')")
+        call = self.harness.resolves[before]
+        assert "text/event-stream" not in call["accept"], call
+        self.shot("owner-single-photo")
+        self.pass_("owner-single-photo")
+
+    def case_owner_batch(self) -> None:
+        self.harness.account = "owner"
+        self.harness.flag(True)
+        page = self.open("/owner#scan")
+        page.wait_for_function("() => !document.body.classList.contains('hub-restoring')")
+        self.harness.scenario = Scenario(KID_FREE, kid_result())
+        before = len(self.harness.resolves)
+        page.evaluate("d => ownerBatchRecognise(d)", self.photo(6))
+        page.wait_for_function("() => !state.ownerRecognition.batch.processing")
+        call = self.harness.resolves[before]
+        assert "text/event-stream" not in call["accept"], call
+        batch = page.evaluate("() => (state.ownerRecognition.batch.items || []).map(i => i.name || i.candidate?.candidate_snapshot?.name || '')")
+        assert batch and "Kid & Killer" in json.dumps(batch), batch
+        self.pass_("owner-batch")
+
+    def case_founders(self, flag: bool) -> None:
+        self.harness.account = "founder"
+        self.harness.flag(flag)
+        page = self.open("/founders#intake")
+        page.wait_for_function("() => !document.body.classList.contains('hub-restoring')")
+        page.evaluate("() => openRecognitionCamera()")
+        page.wait_for_function("() => window.dropRateScanner && window.dropRateScanner.dialog.open")
+        self.harness.scenario = Scenario(KID_FREE, kid_result())
+        before = len(self.harness.resolves)
+        self.scan(7 + int(flag))
+        page.wait_for_function("() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
+        call = self.harness.resolves[before]
+        # 8 Dec: this page builds its scanner without `streams`, so it never asks for the early stream.
+        assert "text/event-stream" not in call["accept"], call
+        item = page.evaluate("() => { const i = window.dropRateScanner.items[0]; return {error: i.error, top: i.candidates?.[0]?.candidate_snapshot?.name}; }")
+        assert item["top"] == "Kid & Killer" and not item["error"], item
+        self.pass_(f"founders-flag-{'on' if flag else 'off'}")
+
+
+def main() -> None:
+    harness = Harness().start()
+    results: list[dict] = []
+    failures: list[str] = []
+    try:
+        with sync_playwright() as playwright:
+            for engine in os.getenv("BROWSER_ENGINES", "chromium,webkit").split(","):
+                browser = getattr(playwright, engine).launch(headless=True)
+                try:
+                    for width in (390, 1280):
+                        run = Run(harness, browser, engine, width)
+                        cases = [run.case_flag_off, run.case_early, run.case_server_json, run.case_unreadable_stream,
+                                 lambda: run.case_founders(False), lambda: run.case_founders(True)]
+                        if not run.mobile:
+                            cases += [run.case_owner_single_photo, run.case_owner_batch]
+                        for case in cases:
+                            name = getattr(case, "__name__", "founders")
+                            try:
+                                case()
+                            except Exception as error:   # keep going: one report with every failure
+                                failures.append(f"{engine} {width} {name}: {error}")
+                                print(f"FAIL {engine} {width} {name}: {error}", flush=True)
+                                try:
+                                    run.shot(f"FAIL-{name}")
+                                except Exception:  # noqa: BLE001
+                                    pass
+                        results += run.results
+                        if run.page:
+                            run.page.close()
+                finally:
+                    browser.close()
+    finally:
+        harness.stop()
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "results.json").write_text(json.dumps({"results": results, "failures": failures,
+                                                  "stubbed": sorted(set(harness.stubbed))}, indent=2))
+    if failures:
+        raise SystemExit("FAILED:\n" + "\n".join(failures))
+    print(f"PASS: {len(results)} early-sheet end-to-end cases on the real pages (owner scanner, single photo, batch, founders)")
+
+
+if __name__ == "__main__":
+    main()
