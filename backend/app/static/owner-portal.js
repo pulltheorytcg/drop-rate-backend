@@ -2196,14 +2196,10 @@ async function apiFetch(path, options = {}, retry = true) {
       response = await fetch(path, requestOptions);
       checkSession();
     }
-    // 8 Dec 2026, the early sheet: the scanner hands over its stream reader for a scan answered as events. (Live
-    // check: #1517 taught only app.js this, so every founder scan in this hub read the stream as JSON and failed.)
-    if (typeof options.readStream === "function" && response.ok
-        && String(response.headers?.get?.("content-type") || "").includes("text/event-stream")) {
-      const streamed = await options.readStream(response, options.onEvent);
-      checkSession();
-      return streamed;
-    }
+    // 8 Dec 2026, the early sheet: an event-stream answer goes through the one shared reader (hub-session.js). (Live
+    // check: #1517 taught only app.js, so every founder scan in this hub read the stream as JSON and failed.)
+    const streamed = await window.PullTheoryHubSession.streamedAnswer(response, options);
+    if (streamed !== window.PullTheoryHubSession.NOT_A_STREAM) { checkSession(); return streamed; }
     if (known && response.status === 304) {
       hideSavedDataNote();
       revalidatedReads.delete(key); revalidatedReads.set(key, known);   // most recently used last

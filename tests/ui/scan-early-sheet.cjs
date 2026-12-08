@@ -292,6 +292,23 @@ const VERSIONS = [
     f.finish(); checks++;
   }
 
+  // Streaming unavailable on the page after all (its request function cannot read a stream): the scanner stops asking
+  // for one and sends the photo once more as a plain request; the answer shows as today, no early row.
+  {
+    const f = fixture(async (options, n) => {
+      if (options.readStream) { const error = new Error('This page cannot read a streamed answer.'); error.code = 'STREAM_UNREADABLE'; throw error; }
+      return answer([card(1, 'OP01-016', 'Nami')]);
+    });
+    await settle(); await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    const sent = f.calls.filter(c => c.url === '/api/v1/recognition/resolve');
+    assert.equal(sent.length, 2); assert.equal(sent[0].options.headers?.Accept, 'text/event-stream');
+    assert.equal(sent[1].options.headers?.Accept, undefined, 'the second is a plain request');
+    const item = f.scanner.items[0];
+    assert.equal(item.candidates[0].id, 'candidate-1'); assert.notEqual(item.status, 'processing'); assert.equal(item.early, null);
+    assert.equal(f.scanner.earlyOn, false, 'no stream asked for again on this page');
+    f.finish(); checks++;
+  }
+
   // Off for this account, or a host page that cannot read a stream: today's request exactly.
   for (const setup of [{early: false}, {streams: false}]) {
     const f = fixture(async () => answer([card(1, 'OP01-016', 'Nami')]), setup);

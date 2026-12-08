@@ -169,10 +169,12 @@ def test_the_status_route_tells_founder_and_test_accounts_only():
             '        scan_settings["free_first_early"] = False') in source
     # Both pages' apiRequest hand a stream to the scanner (8 Dec live check: only app.js did, and the owner hub, the
     # page the early sheet runs in, read it as JSON). The scanner asks for a stream only where the page says it can.
-    for page in ("app.js", "owner-portal.js"):
+    for page in ("app.js", "owner-portal.js"):           # through the one shared reader (hub-session.js)
         js = (ROOT / "backend/app/static" / page).read_text(encoding="utf-8")
-        assert 'typeof options.readStream === "function" && response.ok' in js, page
+        assert "window.PullTheoryHubSession.streamedAnswer(response, options)" in js, page
         assert "apiRequest.supportsStreams = true;" in js, page
+    shared = (ROOT / "backend/app/static/hub-session.js").read_text(encoding="utf-8")
+    assert 'error.code = "STREAM_UNREADABLE"' in shared
     owner = (ROOT / "backend/app/static/owner-recognition.js").read_text(encoding="utf-8")
     assert 'streams: typeof apiRequest === "function" && apiRequest.supportsStreams === true,' in owner
 
