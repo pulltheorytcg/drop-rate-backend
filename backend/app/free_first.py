@@ -247,8 +247,11 @@ async def early_card(connection: Any, record: Mapping[str, Any]) -> dict[str, An
 # "Mine isn't here" (Fable, 8 Dec 2026): every printing we hold for the card number, library and catalogue, nothing
 # collapsed, filtered or capped, each with its printing label, in the shape the scanner's search chooses from.
 ALL_LIBRARY_PRINTINGS_SQL = """
-select r.provider, r.system_code, r.language, r.provider_id, r.name, r.card_number, r.set_id, r.rarity, r.image_url
+select r.provider, r.system_code, r.language, r.provider_id, r.name, r.card_number, r.set_id, s.name as set_name,
+       r.rarity, r.image_url
 from tcg.reference_cards r
+left join tcg.reference_sets s
+  on (s.provider, s.system_code, s.language, s.set_id) = (r.provider, r.system_code, r.language, r.set_id)
 where upper(r.card_number) = any($1::text[])
 order by r.system_code, r.language, r.set_id nulls last, r.provider_id
 limit 80
@@ -308,7 +311,7 @@ async def all_versions(connection: Any, number: str) -> list[dict[str, Any]]:
         out.append({"key": f"reference:{r['provider']}:{r['provider_id']}", "source_kind": "REFERENCE",
                     "requires_materialization": True, "provider": r["provider"], "system_code": r["system_code"],
                     "language": r["language"], "provider_id": r["provider_id"], "name": r["name"],
-                    "card_number": r["card_number"], "set_name": r["set_id"], "rarity": r["rarity"],
+                    "card_number": r["card_number"], "set_name": r.get("set_name"), "rarity": r["rarity"],
                     "image_url": r["image_url"], "reference_image_path": picture_of(r), "printing_label": label_of(r)})
     return out
 
