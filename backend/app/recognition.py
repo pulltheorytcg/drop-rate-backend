@@ -43,7 +43,7 @@ from .recognition_engine import (
     visual_work_short_circuit_reason,
 )
 from .recognition_pipeline import complete_visual_evidence
-from .recognition_engine import exact_number_first
+from .recognition_engine import exact_number_first, fair_same_number_order
 from .recognition_auto_accept import (
     AUTO_ACCEPT, KEPT_SQL as AUTO_ACCEPT_KEPT_SQL, kept_is_printing, payload_decision as auto_accept_decision,
 )
@@ -2393,6 +2393,9 @@ async def _recognize_card(
 
     # A clearly read number's printings are offered first (stored rank order).
     combined = exact_number_first(observation, combined)
+    if getattr(settings, "recognition_fair_same_number", False):
+        # 8 Dec 2026: same number and language compared on shared evidence only (order only, flag off by default).
+        combined = fair_same_number_order(combined)
     async with _db() as connection:
         current_owner = await _owner(connection)
         if current_owner["id"] != owner_id:

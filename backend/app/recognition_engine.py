@@ -2688,6 +2688,86 @@ def exact_number_first(observation: RecognitionObservation, candidates: list[dic
     return sorted(candidates, key=lambda c: (bool(c.get("hard_rejected")), number(c) != read))
 
 
+# 8 Dec 2026 (Fable's rule, behind TCG_RECOGNITION_FAIR_SAME_NUMBER): a row must not gain rank by having fewer
+# signals to fail. On a weak read (OP06-119, number confidence 0.28) the catalogue Sanji scored 0.731,
+# penalised on name, rarity, finish and visual the photo could not show, while the card library's rows
+# (number, language and provider only) scored 0.822 and came first. Rows with the same number and language
+# are compared on the signals BOTH carry; missing evidence is neutral for both; a tie goes to the catalogue.
+FAIR_COMPARED_SIGNALS = ("name", "set", "rarity", "card_type", "visual", "art", "finish")
+FAIR_MARGIN = 0.01
+
+
+def _fair_key(candidate: Mapping[str, Any]) -> tuple[str, str] | None:
+    card = candidate.get("candidate_snapshot") or {}
+    signals = candidate.get("signals") or {}
+    number = collector_key(card.get("card_number") or card.get("base_card_id")
+                           or (signals.get("card_number") or {}).get("candidate"))
+    language = clean_language(card.get("language") or candidate.get("provider_language"))
+    return (number, language) if number and language else None
+
+
+def _carried(candidate: Mapping[str, Any], name: str) -> float | None:
+    """The row's match on one signal when it really carries that evidence; None when it does not."""
+    signal = (candidate.get("signals") or {}).get(name)
+    if not isinstance(signal, Mapping):
+        return None
+    if "available" in signal and not signal.get("available"):
+        return None
+    if "available" not in signal and not float(signal.get("confidence") or 0.0) > 0:
+        return None
+    if name == "name" and not signal.get("candidate"):
+        return None
+    if name in ("rarity", "card_type", "art", "finish") and not signal.get("candidate_values"):
+        return None
+    try:
+        return float(signal.get("match") or 0.0)
+    except (TypeError, ValueError):
+        return None
+
+
+def fair_beats(provider_row: Mapping[str, Any], catalogue_row: Mapping[str, Any]) -> bool:
+    """The library row is better on a signal both rows carry, and worse on none."""
+    better = worse = False
+    for name in FAIR_COMPARED_SIGNALS:
+        mine, theirs = _carried(provider_row, name), _carried(catalogue_row, name)
+        if mine is None or theirs is None:
+            continue                                   # missing evidence: neutral for both
+        if mine > theirs + FAIR_MARGIN:
+            better = True
+        elif theirs > mine + FAIR_MARGIN:
+            worse = True
+    return better and not worse
+
+
+def fair_same_number_order(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Order only (scores, decisions and gates unchanged): each catalogue row moves above the card-library
+    rows of the same number and language that sit above it, unless such a row beats it on shared evidence.
+    Rejected rows and rows flagged for review (another language, a name conflict) never move."""
+    out = list(candidates)
+
+    def movable(row: Mapping[str, Any]) -> bool:
+        return not (row.get("hard_rejected") or row.get("language_conflict") or row.get("number_name_conflict"))
+
+    for catalogue_row in [row for row in candidates if row.get("source_kind") == "CATALOGUE" and movable(row)]:
+        key = _fair_key(catalogue_row)
+        if key is None:
+            continue
+        at = out.index(catalogue_row)
+        target = None
+        for index in range(at):
+            row = out[index]
+            if row.get("source_kind") != "PROVIDER" or not movable(row) or _fair_key(row) != key:
+                continue
+            if fair_beats(row, catalogue_row):
+                target = None                          # a better library row above: stay below it
+                continue
+            if target is None:
+                target = index
+        if target is not None:
+            out.insert(target, out.pop(at))
+    return out
+
+
 def resolve_candidates(
     observation: RecognitionObservation,
     catalogue_candidates: list[dict[str, Any]],
