@@ -151,15 +151,15 @@ def main():
             assert not page.locator(".dr-bench-ids").is_visible(), "the scan id box sits behind Advanced"
             shot(panel, f"{engine}-panel.png")
             page.get_by_role("button", name="Open scan bench").click()
-            page.locator(".dr-bench-tile").first.wait_for(state="visible")
+            page.locator(".dr-bench-card-row").first.wait_for(state="visible")
             try:
-                page.wait_for_function("() => [...document.querySelectorAll('.dr-bench-tile img')].every(i => i.complete && i.naturalWidth > 0)",
+                page.wait_for_function("() => [...document.querySelectorAll('.dr-bench-card-row img')].every(i => i.complete && i.naturalWidth > 0)",
                                        timeout=15000)
                 page.wait_for_function("() => { const i = document.querySelector('.dr-bench-photo'); return i && i.complete && i.naturalWidth > 0; }",
                                        timeout=15000)
             except Exception:
                 state = page.evaluate("""() => ({
-                  tiles: [...document.querySelectorAll('.dr-bench-tile img')].map(i => [i.dataset.candidate, (i.getAttribute('src') || '').slice(0, 40), i.complete, i.naturalWidth]),
+                  tiles: [...document.querySelectorAll('.dr-bench-card-row img')].map(i => [i.dataset.candidate, (i.getAttribute('src') || '').slice(0, 40), i.complete, i.naturalWidth]),
                   photo: (() => { const i = document.querySelector('.dr-bench-photo'); return i && [(i.getAttribute('src') || '').slice(0, 40), i.complete, i.naturalWidth]; })(),
                   violations: window.cspViolations })""")
                 shot(page, f"{engine}-timeout.png")
@@ -173,8 +173,8 @@ def main():
               return {
                 bench: r(bench), position: getComputedStyle(bench).position,
                 photo: r(document.querySelector('.dr-bench-photo')),
-                choices: [...bench.querySelectorAll('.dr-bench-bar .dr-bench-choice')].map(b => ({text: b.textContent, ...r(b)})),
-                tiles: [...bench.querySelectorAll('.dr-bench-tile')].map(r),
+                choices: [...bench.querySelectorAll(':scope > .dr-bench-bar .dr-bench-choice')].filter(b => !b.hidden).map(b => ({text: b.textContent, ...r(b)})),
+                tiles: [...bench.querySelectorAll('.dr-bench-card-row')].map(r),
                 styleNodes: document.querySelectorAll('style, [style]').length,
                 bodyLocked: getComputedStyle(document.body).overflow,
                 scrollWidth: document.querySelector('.dr-bench-body').scrollWidth,
@@ -185,15 +185,15 @@ def main():
             b = layout["bench"]
             if layout["position"] != "fixed" or abs(b["x"]) > 1 or abs(b["y"]) > 1 or abs(b["w"] - WIDTH) > 1 or abs(b["h"] - HEIGHT) > 1:
                 problems.append(f"overlay is not full screen: {layout['position']} {b}")
-            if layout["photo"]["w"] > WIDTH + 1 or layout["photo"]["h"] > HEIGHT * 0.4:
+            if layout["photo"]["w"] > WIDTH + 1 or layout["photo"]["h"] > HEIGHT * 0.5:
                 problems.append(f"photo does not fit: {layout['photo']}")
-            if [c["text"] for c in layout["choices"]] != ["Right card, printing unsure", "Not in our catalogue", "Can't tell", "Search"]:
+            if [c["text"] for c in layout["choices"]] != ["None of these", "Can't tell from this photo"]:   # step A: two cards
                 problems.append(f"choices: {layout['choices']}")
             for c in layout["choices"]:
-                if c["bottom"] > HEIGHT + 0.5 or c["y"] < 0 or c["h"] < 44 or c["right"] > WIDTH + 0.5:
+                if c["bottom"] > HEIGHT + 0.5 or c["y"] < 0 or c["h"] < 48 or c["right"] > WIDTH + 0.5:
                     problems.append(f"choice not fully on screen or too small: {c}")
-            if any(t["w"] < 140 for t in layout["tiles"]):
-                problems.append(f"tiles too small to compare: {layout['tiles']}")
+            if any(t["w"] < WIDTH - 40 or t["h"] < 80 for t in layout["tiles"]):
+                problems.append(f"card rows too small: {layout['tiles']}")
             if layout["scrollWidth"] > WIDTH + 1:
                 problems.append(f"page scrolls sideways: {layout['scrollWidth']}")
             if layout["styleNodes"]:
@@ -206,11 +206,13 @@ def main():
             shot(page, f"{engine}-photo.png")
             page.locator(".dr-bench-viewer").click()
             page.locator(".dr-bench-viewer").wait_for(state="hidden")
-            # Two cards: "printing unsure" asks which card.
-            page.get_by_role("button", name="Right card, printing unsure").click()
-            if not page.locator(".dr-bench-picking-line").is_visible():
-                problems.append("printing unsure did not ask which card")
-            page.get_by_role("button", name="Close", exact=True).first.click()
+            # Two cards: step A, then step B for the card with three versions.
+            page.locator(".dr-bench-card-row").first.click()
+            page.locator(".dr-bench-version").nth(2).wait_for(state="visible")
+            shot(page, f"{engine}-step-b.png")
+            if page.locator(".dr-bench-version").count() != 3:
+                problems.append("step B did not show the three versions")
+            page.locator('.dr-bench-top [aria-label="Close"]').click()
             # The label review, from Advanced, under the same policy.
             page.locator(".dr-bench-advanced summary").click()
             page.get_by_role("button", name="Review printing labels").click()

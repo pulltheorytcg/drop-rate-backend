@@ -1268,6 +1268,7 @@ async function openDashboard() {
     byId("auth-view").classList.add("hidden");
     byId("dashboard-view").classList.remove("hidden");
     document.body.classList.remove("hub-restoring");
+    window.dropRateHubReady = true;   // for scripts that start after this event
     document.dispatchEvent(new Event("hub-ready"));
     // A data-panel failure must not destroy an authenticated session.
     try { await reloadDashboard(); }
