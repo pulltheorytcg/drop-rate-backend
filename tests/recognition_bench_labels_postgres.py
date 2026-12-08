@@ -34,7 +34,7 @@ from app import scan_bench as bench  # noqa: E402
 from recognition_scan_photos_postgres import FIXTURE, MIGRATION, as_user, expect_error, key  # noqa: E402
 
 BENCH_MIGRATION = ROOT / "database" / "migrations" / "20261208150000_recognition_bench_labels.sql"
-REVIEW_MIGRATION = ROOT / "database" / "migrations" / "20261208170000_printing_label_reviews.sql"
+REVIEW_MIGRATION = ROOT / "database" / "migrations" / "20261208230000_printing_label_reviews.sql"
 DB_NAME = "recognition_bench_labels_test"
 
 EXTRA_FIXTURE = """
@@ -220,7 +220,7 @@ async def main() -> None:
         assert [r["run_id"] for r in added] == [runs["cardsight"]]
         await expect_error(api.execute("delete from tcg.recognition_bench_queue_extra"), "42501")
 
-        # --- printing label reviews (20261208170000): founders only, append-only, who/when by the database ---
+        # --- printing label reviews (20261208230000): founders only, append-only, who/when by the database ---
         await as_user(api, founder_a)
         review_args = ("Punk Records", "ONE_PIECE_CARD_GAME", "English", "OP:5:67", "SAME_ART",
                        '{"OP05-067": {"label": "Base", "class": "TEXT"}}')

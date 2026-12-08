@@ -243,7 +243,7 @@ def test_base_number_strips_set_prefix_and_variant_suffix():
 
 
 def test_label_review_migration_is_append_only_and_founders_only():
-    sql = (ROOT / "database" / "migrations" / "20261208170000_printing_label_reviews.sql").read_text(encoding="utf-8").lower()
+    sql = (ROOT / "database" / "migrations" / "20261208230000_printing_label_reviews.sql").read_text(encoding="utf-8").lower()
     body = "\n".join(line for line in sql.splitlines() if not line.strip().startswith("--"))
     assert not re.search(r"\bdrop\s+(table|function|column|policy|trigger)\b", body)
     assert "revoke update, delete, truncate on tcg.printing_label_reviews from tcg_api" in body
