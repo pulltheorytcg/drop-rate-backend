@@ -182,6 +182,7 @@ class Run:
         self.harness, self.browser, self.engine, self.width = harness, browser, engine, width
         self.page = None
         self.errors: list[str] = []
+        self.console: list[str] = []
         self.shots: list[str] = []
 
     def open(self, colour_scheme: str = "dark"):
@@ -198,6 +199,9 @@ class Run:
         page = context.new_page()
         page.set_default_timeout(TIMEOUT)
         page.on("pageerror", lambda error: self.errors.append(f"{error.message} | {error.stack or ''}"))
+        page.on("console", lambda m: self.console.append(f"{m.type}: {m.text}"[:300]) if m.type in ("error", "warning") else None)
+        page.on("requestfailed", lambda r: self.console.append(f"request failed: {r.url} {r.failure}"[:300]))
+        page.on("response", lambda r: self.console.append(f"HTTP {r.status} {r.url}"[:300]) if r.status >= 400 else None)
         page.goto(self.harness.origin + "/owner#founders")
         self.page = page
         self.wait("the founders panel", "() => { const p = document.querySelector('[aria-label=\"Scan bench labelling\"]'); return p && !p.hidden; }")
@@ -207,7 +211,14 @@ class Run:
         try:
             self.page.wait_for_function(script)
         except Exception as error:
-            raise AssertionError(f"waiting for {step}: {type(error).__name__}") from None
+            try:
+                state = self.page.evaluate("""() => ({url: location.href, title: document.title,
+                  panel: (() => { const p = document.querySelector('[aria-label="Scan bench labelling"]'); return p ? (p.hidden ? 'hidden' : 'shown') : 'missing'; })(),
+                  sections: [...document.querySelectorAll('section[id], [data-tab], [role=tabpanel]')].slice(0, 12).map(s => `${s.id || s.dataset.tab || s.getAttribute('aria-label')}:${s.hidden ? 'h' : 'v'}`),
+                  text: document.body.innerText.slice(0, 400)})""")
+            except Exception as inner:  # noqa: BLE001
+                state = f"could not read page: {type(inner).__name__}"
+            raise AssertionError(f"waiting for {step}: {type(error).__name__}; page {state}; errors {self.errors[:5]}; console {self.console[:15]}") from None
 
     def click(self, step: str, selector: str, text: str | None = None) -> None:
         locator = self.page.locator(selector)
