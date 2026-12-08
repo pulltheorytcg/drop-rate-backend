@@ -215,3 +215,25 @@ def test_the_versions_route_is_for_founder_and_test_accounts_and_the_tap_is_kept
     import inspect
     from app import recognition_picks
     assert "pre_read_allowed" in inspect.getsource(recognition_picks.recognition_early_versions)
+
+
+def test_early_tiles_carry_a_proxied_picture_a_set_name_and_a_printing_label(monkeypatch):
+    """Live check 8 Dec 2026: the publisher's site refuses cross-site picture loads, so a tile gets our own proxy path;
+    and its words are the printing label and the set's name, not the library's internal set number."""
+    rows = [{"provider": "Punk Records", "system_code": "ONE_PIECE_CARD_GAME", "provider_id": f"EB01-003{s}", "name": "Kid & Killer",
+             "card_number": "EB01-003", "language": "English", "set_id": set_id, "set_name": set_name, "rarity": "Rare",
+             "image_url": f"https://en.onepiece-cardgame.com/images/cardlist/card/EB01-003{s}.png?251017"}
+            for s, set_id, set_name in (("", "569201", "EXTRA BOOSTER -MEMORIAL COLLECTION- [EB-01]"), ("_p2", "569901", "Promotion card"))]
+
+    async def labels_for(connection, printings):
+        return {p: {"label": "Base" if p[3] == "EB01-003" else "Parallel"} for p in printings}
+    monkeypatch.setattr("app.printing_labels.labels_for", labels_for)
+    record = {"would_accept": True, "accepted_by": "PICTURE", "snapped_number": "EB01-003",
+              "picture_pick": {"provider_id": "EB01-003", "name": "Kid & Killer", "language": "English"}}
+    out = asyncio.run(free_first.early_card(FakeConnection(rows), record))
+    tiles = out["printings"]
+    assert [t["printing_label"] for t in tiles] == ["Base", "Parallel"]
+    assert [t["set_name"] for t in tiles] == ["EXTRA BOOSTER -MEMORIAL COLLECTION- [EB-01]", "Promotion card"]
+    assert all(t["reference_image_path"].startswith("/api/v1/catalogue-browser/reference-image?provider=Punk+Records")
+               and f"provider_id={t['provider_id']}" in t["reference_image_path"] for t in tiles)
+    assert "reference_sets" in free_first.EARLY_PRINTINGS_SQL and "r.system_code" in free_first.EARLY_PRINTINGS_SQL

@@ -72,7 +72,8 @@ const VERSIONS = [
    language: 'English', printing_label: 'Base'},
   {key: 'reference:Punk Records:OP10-046_p2', source_kind: 'REFERENCE', requires_materialization: true, provider: 'Punk Records',
    system_code: 'ONE_PIECE_CARD_GAME', language: 'English', provider_id: 'OP10-046_p2', name: 'Kyros', card_number: 'OP10-046',
-   set_name: 'PRB02', printing_label: 'Parallel (alternate art)'}];
+   set_name: '569201', printing_label: 'Parallel (alternate art)',
+   image_url: 'https://en.onepiece-cardgame.com/images/cardlist/card/OP10-046_p2.png'}];
 
 (async () => {
   // The stream reader: events split across chunks, only the first "free", nothing after "result".
@@ -211,6 +212,77 @@ const VERSIONS = [
     const list = f.scanner.find('.dr-scan-review-list');
     assert.equal(list.querySelectorAll('[data-early-add]').length, 1); assert.ok(list.querySelector('[data-early-not-here]'));
     gate.resolve(); await running; await settle();
+    f.finish(); checks++;
+  }
+
+  // Live check 8 Dec: tile pictures come through our own image proxy (the publisher's site refuses cross-site loads, so
+  // the raw URL drew blank tiles) and the label reads the printing label, set name and rarity, never "569201".
+  {
+    const gate = deferred();
+    const tiles = [
+      {provider_id: 'EB01-003', set_id: '569201', set_name: 'EXTRA BOOSTER -MEMORIAL COLLECTION- [EB-01]', rarity: 'Rare',
+       printing_label: 'Base', image_url: 'https://en.onepiece-cardgame.com/images/cardlist/card/EB01-003.png',
+       reference_image_path: '/api/v1/catalogue-browser/reference-image?provider=Punk+Records&provider_id=EB01-003&v=1'},
+      {provider_id: 'EB01-003_p5', set_id: '569114', set_name: null, rarity: 'Special', printing_label: 'Parallel',
+       image_url: 'https://en.onepiece-cardgame.com/images/cardlist/card/EB01-003_p5.png', reference_image_path: null}];
+    const f = fixture(async options => options.readStream(streamResponse([{text: sse('free', free('Kid & Killer', 'EB01-003', tiles))},
+      {gate: gate.promise, text: sse('result', answer([card(1, 'EB01-003', 'Kid & Killer')]))}]), options.onEvent));
+    const fetched = [];
+    f.w.fetch = async (url, options = {}) => {
+      fetched.push(String(url));
+      return {ok: true, status: 200, blob: async () => new f.w.Blob(['x'], {type: 'image/png'})};
+    };
+    await settle();
+    const running = f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    f.scanner.showReview(); await settle(); await settle();
+    const choices = [...f.scanner.find('.dr-scan-review-list').querySelectorAll('[data-early-choice]')];
+    assert.equal(choices.length, 2);
+    assert.match(choices[0].textContent, /Base · EXTRA BOOSTER -MEMORIAL COLLECTION- \[EB-01\] · Rare/);
+    assert.equal(choices[1].textContent, 'Parallel · Special', 'an internal set number is never shown');
+    assert.ok(!/569201|569114/.test(f.scanner.find('.dr-scan-review-list').textContent));
+    assert.deepEqual(fetched.filter(u => u.includes('reference-image')), [tiles[0].reference_image_path], 'the picture comes through our proxy');
+    assert.ok(!fetched.some(u => u.includes('onepiece-cardgame.com')), 'never the publisher URL');
+    const img = choices[0].querySelector('img');
+    assert.equal(img.hidden, false); assert.equal(img.getAttribute('src'), 'blob:preview');
+    assert.equal(choices[1].querySelector('img').hidden, true, 'no proxy path: no broken picture');
+    gate.resolve(); await running; await settle();
+    f.finish(); checks++;
+  }
+
+  // Lead's rule, 8 Dec: on the early tiles, the "Mine isn't here" list and the version sheet, no picture is a raw
+  // external URL (only our proxy, our stored copy or the scan photo) and no label is a bare internal number.
+  {
+    const gate = deferred();
+    const external = 'https://en.onepiece-cardgame.com/images/cardlist/card/';
+    const tiles = [
+      {provider_id: 'EB01-003', set_id: '569201', set_name: '569201', rarity: 'Rare', image_url: external + 'EB01-003.png'},
+      {provider_id: 'EB01-003_p2', set_id: '569901', set_name: null, rarity: null, image_url: external + 'EB01-003_p2.png'}];
+    const tied = (n, extra = {}) => card(n, 'EB01-003', 'Kid & Killer', {image_url: external + `EB01-003_${n}.png`,
+      candidate_snapshot: {name: 'Kid & Killer', game: 'One Piece', set_name: '569201', card_number: 'EB01-003', language: 'English',
+        product_type: 'CARD', image_url: external + `EB01-003_${n}.png`, rarity: '1234'}, ...extra});
+    const f = fixture(async options => options.readStream(streamResponse([{text: sse('free', free('Kid & Killer', 'EB01-003', tiles))},
+      {gate: gate.promise, text: sse('result', {run: {id: 'run-1', decision: 'NEEDS_REVIEW', risk_flags: ['TIED_PRINTINGS'],
+        ai_observation: {object_type: 'CARD', game: 'One Piece', language: 'English'}}, candidates: [tied(1), tied(2)]})}]), options.onEvent));
+    // The version areas: the early tiles, the version sheet's choices and the "Mine isn't here" list.
+    const shown = () => [...f.w.document.querySelectorAll('[data-early-choice] img, .dr-scan-version-choice img, .dr-scan-versions img')]
+      .map(img => img.getAttribute('src') || '').filter(Boolean);
+    let seenVersionPictures = 0;
+    const check = () => { for (const src of shown()) { seenVersionPictures++; assert.ok(!/^https?:\/\//.test(src), `no raw external picture: ${src}`); } };
+    const labels = () => [...f.w.document.querySelectorAll('.dr-scan-version-label')].map(el => el.textContent.trim());
+    await settle();
+    const running = f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    f.scanner.showReview(); await settle();
+    const early = labels();
+    assert.ok(early.length >= 2, 'early tiles drawn'); check();
+    f.scanner.find('.dr-scan-review-list').querySelector('[data-early-not-here]').click(); await settle();
+    gate.resolve(); await running; await settle(); await settle();
+    const versionsList = labels(); check();
+    f.scanner.renderDetails?.(); await settle();
+    f.scanner.closeDetails?.(); f.scanner.showReview(); await settle();
+    const all = [...early, ...versionsList, ...labels()];
+    for (const label of all) assert.doesNotMatch(label, /^\s*\d+\s*$/, `no bare number as a label: "${label}"`);
+    assert.ok(!all.some(label => /569201|569901|1234/.test(label)), `no internal id in any label: ${all.join(' | ')}`);
+    check();
     f.finish(); checks++;
   }
 
@@ -365,5 +437,5 @@ const VERSIONS = [
     checks++;
   }
 
-  console.log(`Early sheet: ${checks} stream, agree, tap, scan-on-while-pending, replay-early-row, not-here, disagree, cut, late, duplicate, no-stream, busy and off scenarios passed.`);
+  console.log(`Early sheet: ${checks} stream, agree, tap, scan-on-while-pending, replay-early-row, not-here, tile-pictures, own-pictures-and-labels, disagree, cut, late, duplicate, no-stream, busy and off scenarios passed.`);
 })().catch(error => { console.error(error); process.exit(1); });

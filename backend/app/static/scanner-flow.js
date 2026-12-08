@@ -242,6 +242,13 @@ window.DropRateScanner = (() => {
   }
   const earlyNumberKey = value => String(value || "").toUpperCase().replace(/\d+/g, digits => String(Number(digits))).replace(/[^A-Z0-9/]/g, "");
   const earlyNameKey = value => String(value || "").replace(/&amp;/g, "&").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  /* A version tile's words: its printing label (Base, Parallel, Reprint…), the set's name and the rarity. The library's
+     set ids are often internal numbers ("569201"), so one is shown only when it reads as a set code (OP06, EB01). */
+  const earlyTileLabel = printing => {
+    const set = (printing?.set_name && !/^\s*\d+\s*$/.test(printing.set_name) ? printing.set_name : "")
+      || (/^[A-Za-z]{1,5}-?\d{1,3}[A-Za-z]?$/.test(String(printing?.set_id || "")) ? printing.set_id : "");
+    return [printing?.printing_label, set, printing?.rarity].filter(Boolean).join(" · ") || printing?.language || "This version";
+  };
   const earlySameCard = (candidate, card) => {
     if (!candidate || !card) return false;
     const s = snapshot(candidate), a = earlyNameKey(s.name), b = earlyNameKey(card.name);
@@ -589,9 +596,18 @@ window.DropRateScanner = (() => {
      was a coin toss. Versions of the suggested number within this score band are shown
      together, with their artwork, for one tap. Nothing is chosen for the seller. */
   const VERSION_SCORE_BAND = 0.06;
+  /* 8 Dec 2026 (live check): a label a seller reads is never a bare internal number ("569201"). */
+  const readable = value => (value && !/^\s*\d+\s*$/.test(String(value)) ? String(value) : "");
   const versionLabel = candidate => {
     const card = snapshot(candidate);
-    return String(card.art_treatment || shownVariant(card) || card.rarity || card.set_name || "Standard");
+    return readable(card.art_treatment) || readable(shownVariant(card)) || readable(card.rarity) || readable(card.set_name) || "Standard";
+  };
+  /* A version picture comes through our own image proxy or our own stored copy, never the publisher's URL (some
+     refuse cross-site loads and draw a blank tile). */
+  const ownPicturesOnly = candidate => {
+    const card = snapshot(candidate);
+    return {...candidate, image_url: null, display_image_url: null,
+      candidate_snapshot: {...card, image_url: null, display_image_url: null}};
   };
   const tiedPrintings = item => {
     const flags = Array.isArray(item.run?.risk_flags) ? item.run.risk_flags : [];
@@ -3268,10 +3284,11 @@ window.DropRateScanner = (() => {
           const candidate = this.searchCandidate(row);
           const choice = button("", () => this.chooseSearch(row), "dr-scan-search-result");
           choice.dataset.version = String(row.key || "");
-          choice.append(this.thumb({selected: candidate}, "dr-scan-search-art", candidate));
+          choice.append(this.thumb({selected: candidate}, "dr-scan-search-art", ownPicturesOnly(candidate)));
           const copy = node("span");
           copy.append(node("strong", "", row.name || number), node("small", "", meta({selected: candidate})));
-          if (row.printing_label) copy.append(node("small", "dr-scan-version-label", row.printing_label));
+          const words = [readable(row.printing_label), readable(row.set_name), readable(row.rarity)].filter(Boolean).join(" · ");
+          if (words) copy.append(node("small", "dr-scan-version-label", words));
           choice.append(copy); results.append(choice);
         }
       }).catch(() => {
@@ -3795,7 +3812,7 @@ window.DropRateScanner = (() => {
             tied.forEach((candidate, index) => {
               const choice = button("", () => { this.sendVersionChoice(item, tied.length, index + 1, versionLabel(candidate)); this.quickAdd(item, candidate); },
                 "dr-scan-version-choice");
-              choice.append(this.thumb(item, "dr-scan-version-thumb", candidate), node("span", "dr-scan-version-label", versionLabel(candidate)));
+              choice.append(this.thumb(item, "dr-scan-version-thumb", ownPicturesOnly(candidate)), node("span", "dr-scan-version-label", versionLabel(candidate)));
               choice.setAttribute("aria-label", name({selected: candidate}) + " · " + versionLabel(candidate) + " · " + (meta({selected: candidate}) || ""));
               choice.dataset.quickChoice = "true"; choice.disabled = this.saving; versions.append(choice);
             });
@@ -4056,6 +4073,21 @@ window.DropRateScanner = (() => {
       return true;
     }
 
+    /* A version tile's picture, through our own image proxy (the publisher's site refuses cross-site loads). Fetched
+       once per picture, kept across redraws; nothing shown rather than a broken image. */
+    tilePicture(printing) {
+      const img = node("img", "dr-scan-version-thumb"); img.alt = ""; img.hidden = true;
+      const path = printing?.reference_image_path;
+      if (!path || !path.startsWith("/api/v1/catalogue-browser/reference-image?") || this.missingImages.has(path)) return img;
+      if (!this.images.has(path)) {
+        this.images.set(path, this.requestImage(path).then(blob => {
+          const url = URL.createObjectURL(blob); this.objectUrls.add(url); return url;
+        }).catch(() => { this.missingImages.add(path); return null; }));
+      }
+      this.images.get(path).then(url => { if (url && this.active()) { img.src = url; img.hidden = false; } });
+      return img;
+    }
+
     earlyBlock(item) {
       const early = item.early, block = node("div", "dr-scan-early");
       block.dataset.early = early.outcome || "checking";
@@ -4069,8 +4101,10 @@ window.DropRateScanner = (() => {
           const row = node("div", "dr-scan-version-row");
           for (const printing of early.printings) {
             const choice = button("", () => this.earlyChoose(item, printing), "dr-scan-version-choice");
-            if (printing.image_url) { const img = node("img", "dr-scan-version-thumb"); img.alt = ""; img.src = printing.image_url; choice.append(img); }
-            const label = [printing.set_id, printing.rarity, printing.language].filter(Boolean).join(" · ") || "This version";
+            choice.append(this.tilePicture(printing));
+            // 8 Dec 2026 (live check): the label is what a seller can read: the printing label, the set's name and the
+            // rarity, never the library's internal set number.
+            const label = earlyTileLabel(printing);
             choice.append(node("span", "dr-scan-version-label", label));
             choice.dataset.earlyChoice = String(printing.provider_id || ""); choice.disabled = this.saving; row.append(choice);
           }
@@ -5184,7 +5218,7 @@ window.DropRateScanner = (() => {
   return {Scanner, researchBook, analyzeCardPresence, assessCardPhoto, findCardCorners, cardGeometry, warpCard,
     prepareCardShot, captureQualityRecord, numberTextHeight, videoScaleOf, PHOTO_CHECKS, PHOTO_HINTS, photoHint,
     fineDetailScore, detailRects, cardDetail, pickBestShot, CAPTURE, applyCaptureSettings, sameView, deviceClass, describeCamera,
-    laplacianVariance, gateCue, gateSettings, GATE_CUES, lensClass, readEventStream, earlySameCard,
+    laplacianVariance, gateCue, gateSettings, GATE_CUES, lensClass, readEventStream, earlySameCard, earlyTileLabel,
     isMobile: () => window.matchMedia("(max-width: 900px)").matches};
 })();
 

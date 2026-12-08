@@ -200,10 +200,13 @@ def apply(result: dict[str, Any], record: Mapping[str, Any], settings: Any) -> d
 # --- The early sheet (8 Dec 2026, TCG_FREE_FIRST_EARLY_SHEET) ---------------------------------------------------
 
 EARLY_PRINTINGS_SQL = """
-select distinct on (image_url) provider, provider_id, name, card_number, language, set_id, rarity, image_url
-from tcg.reference_cards
-where upper(card_number) = any($1::text[]) and image_url like 'https://%'
-order by image_url, provider_id
+select distinct on (r.image_url) r.provider, r.system_code, r.provider_id, r.name, r.card_number, r.language, r.set_id,
+       s.name as set_name, r.rarity, r.image_url
+from tcg.reference_cards r
+left join tcg.reference_sets s
+  on (s.provider, s.system_code, s.language, s.set_id) = (r.provider, r.system_code, r.language, r.set_id)
+where upper(r.card_number) = any($1::text[]) and r.image_url like 'https://%'
+order by r.image_url, r.provider_id
 limit 40
 """
 EARLY_MAX_PRINTINGS = 12
@@ -233,17 +236,22 @@ async def early_card(connection: Any, record: Mapping[str, Any]) -> dict[str, An
                                                                  or mine in name_key(r.get("name"))
                                                                  or name_key(r.get("name")) in mine)]
     printings.sort(key=lambda r: (str(r.get("language") or ""), str(r.get("set_id") or ""), str(r.get("provider_id") or "")))
+    printings = await _tiles(connection, printings[:EARLY_MAX_PRINTINGS])
     return {"card": {"number": number, "name": name, "language": pick.get("language")},
-            "printings": [{k: r.get(k) for k in ("provider", "provider_id", "set_id", "rarity", "language", "image_url")}
-                          for r in printings[:EARLY_MAX_PRINTINGS]],
+            "printings": [{k: r.get(k) for k in ("provider", "provider_id", "set_id", "set_name", "rarity", "language",
+                                                 "image_url", "reference_image_path", "printing_label")}
+                          for r in printings],
             "by": record.get("accepted_by"), "picture_pick": pick.get("provider_id")}
 
 
 # "Mine isn't here" (Fable, 8 Dec 2026): every printing we hold for the card number, library and catalogue, nothing
 # collapsed, filtered or capped, each with its printing label, in the shape the scanner's search chooses from.
 ALL_LIBRARY_PRINTINGS_SQL = """
-select r.provider, r.system_code, r.language, r.provider_id, r.name, r.card_number, r.set_id, r.rarity, r.image_url
+select r.provider, r.system_code, r.language, r.provider_id, r.name, r.card_number, r.set_id, s.name as set_name,
+       r.rarity, r.image_url
 from tcg.reference_cards r
+left join tcg.reference_sets s
+  on (s.provider, s.system_code, s.language, s.set_id) = (r.provider, r.system_code, r.language, r.set_id)
 where upper(r.card_number) = any($1::text[])
 order by r.system_code, r.language, r.set_id nulls last, r.provider_id
 limit 80
@@ -280,6 +288,11 @@ async def all_versions(connection: Any, number: str) -> list[dict[str, Any]]:
     def label_of(ref):
         item = labels.get((ref["provider"], ref["system_code"], ref["language"], ref["provider_id"])) or {}
         return item.get("label")
+
+    from .catalogue_browser import with_artwork_path  # noqa: PLC0415 - pictures through our own proxy
+
+    def picture_of(ref):
+        return with_artwork_path({**ref, "source_kind": "REFERENCE"}).get("reference_image_path")
     by_pid = {r["provider_id"]: r for r in library}
     linked: set[str] = set()
     out = []
@@ -290,6 +303,7 @@ async def all_versions(connection: Any, number: str) -> list[dict[str, Any]]:
                     "name": c["name"], "card_number": c["card_number"], "set_name": c["set_name"], "variant": c["variant"],
                     "rarity": c["rarity"], "language": c["language"], "system_code": c["system_code"],
                     "image_url": next((r["image_url"] for r in refs if r.get("image_url")), None),
+                    "reference_image_path": next((picture_of(r) for r in refs if picture_of(r)), None),
                     "printing_label": next((label_of(r) for r in refs if label_of(r)), None)})
     for r in library:
         if r["provider_id"] in linked:
@@ -297,8 +311,27 @@ async def all_versions(connection: Any, number: str) -> list[dict[str, Any]]:
         out.append({"key": f"reference:{r['provider']}:{r['provider_id']}", "source_kind": "REFERENCE",
                     "requires_materialization": True, "provider": r["provider"], "system_code": r["system_code"],
                     "language": r["language"], "provider_id": r["provider_id"], "name": r["name"],
-                    "card_number": r["card_number"], "set_name": r["set_id"], "rarity": r["rarity"],
-                    "image_url": r["image_url"], "printing_label": label_of(r)})
+                    "card_number": r["card_number"], "set_name": r.get("set_name"), "rarity": r["rarity"],
+                    "image_url": r["image_url"], "reference_image_path": picture_of(r), "printing_label": label_of(r)})
+    return out
+
+
+async def _tiles(connection: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each version tile's picture through our own image proxy (8 Dec 2026, live check: the publisher's site refuses
+    cross-site loads, so a raw image URL drew a blank tile) and its printing label (printing_labels.py)."""
+    from .catalogue_browser import with_artwork_path  # noqa: PLC0415
+    from . import printing_labels  # noqa: PLC0415
+    try:
+        labels = await printing_labels.labels_for(connection, [(r.get("provider"), r.get("system_code"), r.get("language"),
+                                                                 r.get("provider_id")) for r in rows])
+    except Exception as exc:  # noqa: BLE001 - tiles without labels still show set and rarity
+        log.warning("EARLY_TILE_LABELS_FAILED code=%s", type(exc).__name__)
+        labels = {}
+    out = []
+    for r in rows:
+        item = with_artwork_path({**r, "source_kind": "REFERENCE"})
+        label = labels.get((r.get("provider"), r.get("system_code"), r.get("language"), r.get("provider_id"))) or {}
+        out.append({**r, "reference_image_path": item.get("reference_image_path"), "printing_label": label.get("label")})
     return out
 
 
