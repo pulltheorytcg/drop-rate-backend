@@ -36,7 +36,10 @@ API = "/api/v1/founder/scan-bench"
 
 SEED = """([key, value]) => { try { localStorage.setItem(key, value); } catch (_) {} }"""
 WATCH = """() => {
-  window.__e2e = {csp: []};
+  window.__e2e = {csp: [], events: []};
+  for (const name of ['hub:founder-access', 'hub:access-verified', 'hub-session-cleared', 'owner-view-changed'])
+    (name === 'hub-session-cleared' ? window : document).addEventListener(name, e => __e2e.events.push(
+      `${name}:${JSON.stringify(e.detail && (e.detail.allowed ?? e.detail.access?.business_allowed ?? e.detail.view))}@${Math.round(performance.now())}`));
   document.addEventListener('securitypolicyviolation', e => __e2e.csp.push({directive: e.violatedDirective,
     source: e.sourceFile || '', sample: e.sample || ''}));
 }"""
@@ -215,7 +218,13 @@ class Run:
                 state = self.page.evaluate("""() => ({url: location.href, title: document.title,
                   panel: (() => { const p = document.querySelector('[aria-label="Scan bench labelling"]'); return p ? (p.hidden ? 'hidden' : 'shown') : 'missing'; })(),
                   sections: [...document.querySelectorAll('section[id], [data-tab], [role=tabpanel]')].slice(0, 12).map(s => `${s.id || s.dataset.tab || s.getAttribute('aria-label')}:${s.hidden ? 'h' : 'v'}`),
-                  text: document.body.innerText.slice(0, 400)})""")
+                  groups: !!document.querySelector('#business-content .founder-control-groups'),
+                  businessContent: !!document.querySelector('#business-content'),
+                  founderPanels: [...document.querySelectorAll('.founder-control-group[aria-label]')].map(s => s.getAttribute('aria-label')),
+                  events: window.__e2e ? __e2e.events : null,
+                  scripts: performance.getEntriesByType('resource').filter(r => /founder-(scan-bench|dashboard)/.test(r.name)).map(r => `${r.name.split('/').pop()}:${r.responseStatus ?? ''}`),
+                  apiType: typeof apiRequest,
+                  text: document.body.innerText.slice(0, 200)})""")
             except Exception as inner:  # noqa: BLE001
                 state = f"could not read page: {type(inner).__name__}"
             raise AssertionError(f"waiting for {step}: {type(error).__name__}; page {state}; errors {self.errors[:5]}; console {self.console[:15]}") from None
