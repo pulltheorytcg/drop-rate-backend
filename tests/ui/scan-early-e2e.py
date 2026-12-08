@@ -98,7 +98,31 @@ class Run:
             label = step or " ".join(script.split())[:120]
             raise AssertionError(f"waiting for {label}: {type(error).__name__}; scanner {state}") from None
 
+    LOOK = """() => {
+      const pick = ['.dr-scanner', '.dr-scan-camera, .dr-scan-video, video', '.dr-scan-review-list', '.dr-scan-review-list article',
+        '[data-early-choice]', '[data-early-choice] img', '.dr-scan-version-label', '[data-early-not-here]', '.dr-scan-early-checking',
+        '.dr-scan-review-footer', '[data-action="save"]'];
+      const out = {};
+      for (const sel of pick) {
+        const n = document.querySelector(sel); if (!n) { out[sel] = null; continue; }
+        const r = n.getBoundingClientRect(), c = getComputedStyle(n);
+        out[sel] = {w: Math.round(r.width), h: Math.round(r.height), x: Math.round(r.left), y: Math.round(r.top),
+          display: c.display, position: c.position, visibility: c.visibility, opacity: c.opacity, font: c.fontSize + ' ' + c.fontWeight,
+          color: c.color, bg: c.backgroundColor, radius: c.borderRadius, shown: r.width > 0 && r.height > 0 && c.visibility !== 'hidden'};
+      }
+      return out; }"""
+
+    def look(self, step: str) -> None:
+        """What each part of the scanner looks like at this step, logged per engine so Safari and Chrome compare line by line."""
+        print("LOOK " + json.dumps({"engine": self.engine, "width": self.width, "step": step, "parts": self.page.evaluate(self.LOOK)}),
+              flush=True)
+
     def shot(self, name: str) -> None:
+        if not name.startswith("FAIL"):
+            try:
+                self.look(name)
+            except Exception:  # noqa: BLE001 - a look is a report, never a failure
+                pass
         OUT.mkdir(parents=True, exist_ok=True)
         self.page.screenshot(path=str(OUT / f"{self.engine}-{self.width}-{name}.png"))
 
@@ -163,6 +187,7 @@ class Run:
         """Flag on: card first, the early row, a tap while pending, a second scan while pending."""
         page = self.owner_scanner(True)
         assert page.evaluate("() => window.dropRateScanner.earlyOn") is True, "the scanner asks for the stream"
+        self.shot("owner-camera")
         first = Scenario(KID_FREE, kid_result(), gate=True)
         self.harness.scenario = first
         before = len(self.harness.resolves)
@@ -199,13 +224,20 @@ class Run:
         self.scan(2)
         self.wait("", "() => window.dropRateScanner.items.length === 2 && !!window.dropRateScanner.items[1].early")
         assert page.evaluate("() => window.dropRateScanner.items[0].status") == "processing"
+        # "Mine isn't here" on the second scan while it is checking: nothing is queued, and every version of the number
+        # opens once its answer is in.
+        self.show_review()
+        self.wait("the second scan's early row", "() => document.querySelectorAll('[data-early-not-here]').length >= 1")
+        page.locator("[data-early-not-here]").last.click()
+        self.wait("'Mine isn't here' taken", "() => window.dropRateScanner.items[1].early.notHere === true")
+        self.shot("owner-mine-not-here")
         first.gate.set()
         second.gate.set()
         self.wait("", "() => window.dropRateScanner.items.every(i => i.status !== 'processing')")
         statuses = page.evaluate("() => window.dropRateScanner.items.map(i => [i.status, i.early && i.early.outcome])")
         assert statuses[0][1] == "agreed", statuses
         self.show_review()
-        self.shot("owner-two-scans-answered")
+        self.shot("owner-result-sheet")
         self.pass_("owner-early-sheet", statuses=statuses)
 
     def case_server_json(self) -> None:
