@@ -239,6 +239,69 @@ async def early_card(connection: Any, record: Mapping[str, Any]) -> dict[str, An
             "by": record.get("accepted_by"), "picture_pick": pick.get("provider_id")}
 
 
+# "Mine isn't here" (Fable, 8 Dec 2026): every printing we hold for the card number, library and catalogue, nothing
+# collapsed, filtered or capped, each with its printing label, in the shape the scanner's search chooses from.
+ALL_LIBRARY_PRINTINGS_SQL = """
+select r.provider, r.system_code, r.language, r.provider_id, r.name, r.card_number, r.set_id, r.rarity, r.image_url
+from tcg.reference_cards r
+where upper(r.card_number) = any($1::text[])
+order by r.system_code, r.language, r.set_id nulls last, r.provider_id
+limit 80
+"""
+ALL_CATALOGUE_PRINTINGS_SQL = """
+select p.id, p.name, p.set_name, p.card_number, p.variant, p.rarity, p.language, pr.system_code,
+       coalesce(array_agg(m.provider_id) filter (where m.provider_id is not null), '{}') as provider_ids
+from tcg.catalogue_products p
+join tcg.catalogue_product_profiles pr on pr.catalogue_id = p.id
+left join tcg.provider_catalogue_mappings m on m.catalogue_id = p.id and m.match_status = 'VERIFIED'
+where p.product_type = 'CARD' and upper(p.card_number) = any($1::text[])
+group by p.id, pr.system_code
+order by p.language, p.set_name, p.id
+limit 80
+"""
+
+
+async def all_versions(connection: Any, number: str) -> list[dict[str, Any]]:
+    """Every printing of the number: catalogue cards first (each with the library printings it links), then library
+    printings no catalogue card holds yet. Each has its printing label (printing_labels.py) and the fields the
+    scanner's search result has (catalogue_id, or reference_selection for a library printing)."""
+    from .free_number_reader import number_forms  # noqa: PLC0415
+    from . import printing_labels  # noqa: PLC0415
+    forms = number_forms(number)
+    library = [dict(r) for r in await connection.fetch(ALL_LIBRARY_PRINTINGS_SQL, forms)]
+    catalogue = [dict(r) for r in await connection.fetch(ALL_CATALOGUE_PRINTINGS_SQL, forms)]
+    try:
+        labels = await printing_labels.labels_for(connection, [(r["provider"], r["system_code"], r["language"], r["provider_id"])
+                                                               for r in library])
+    except Exception as exc:  # noqa: BLE001 - versions without labels are still every version
+        log.warning("EARLY_VERSIONS_LABELS_FAILED code=%s", type(exc).__name__)
+        labels = {}
+
+    def label_of(ref):
+        item = labels.get((ref["provider"], ref["system_code"], ref["language"], ref["provider_id"])) or {}
+        return item.get("label")
+    by_pid = {r["provider_id"]: r for r in library}
+    linked: set[str] = set()
+    out = []
+    for c in catalogue:
+        refs = [by_pid[p] for p in c.get("provider_ids") or [] if p in by_pid]
+        linked.update(r["provider_id"] for r in refs)
+        out.append({"key": f"catalogue:{c['id']}", "source_kind": "CATALOGUE", "catalogue_id": str(c["id"]),
+                    "name": c["name"], "card_number": c["card_number"], "set_name": c["set_name"], "variant": c["variant"],
+                    "rarity": c["rarity"], "language": c["language"], "system_code": c["system_code"],
+                    "image_url": next((r["image_url"] for r in refs if r.get("image_url")), None),
+                    "printing_label": next((label_of(r) for r in refs if label_of(r)), None)})
+    for r in library:
+        if r["provider_id"] in linked:
+            continue
+        out.append({"key": f"reference:{r['provider']}:{r['provider_id']}", "source_kind": "REFERENCE",
+                    "requires_materialization": True, "provider": r["provider"], "system_code": r["system_code"],
+                    "language": r["language"], "provider_id": r["provider_id"], "name": r["name"],
+                    "card_number": r["card_number"], "set_name": r["set_id"], "rarity": r["rarity"],
+                    "image_url": r["image_url"], "printing_label": label_of(r)})
+    return out
+
+
 def early_agrees(early: Mapping[str, Any], result: Mapping[str, Any]) -> bool:
     """The paid answer's first card is the card shown early (same number, same name)."""
     candidates = [c for c in (result.get("candidates") or []) if not c.get("hard_rejected")]

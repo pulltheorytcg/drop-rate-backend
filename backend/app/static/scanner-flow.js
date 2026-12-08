@@ -3197,6 +3197,9 @@ window.DropRateScanner = (() => {
         if (this.active(epoch)) this.render();
         if (this.active(epoch) && item.autoAccept?.pending) this.autoAdd(item);
         if (this.active(epoch) && item.early?.sendAdd) { const chosen = item.early.sendAdd; item.early.sendAdd = null; this.quickAdd(item, chosen, {queued: true}); }
+        if (this.active(epoch) && item.early?.notHere && !item.early.versionsOpened && this.editable(item)) {
+          item.early.versionsOpened = true; this.openVersions(item);
+        }
         if (this.active(epoch)) this.flushEarlyTaps(item);
       }
     }
@@ -3227,6 +3230,53 @@ window.DropRateScanner = (() => {
       // back for the next card at once; the add goes (or he is asked) when the paid answer arrives.
       if (this.view === "review" && !this.saving && !this.editBusy) { this.startCamera(); this.status("Adding when checked · scan the next card"); return; }
       this.render();
+    }
+
+    /* "Mine isn't here": no add is queued; every version of the card number (catalogue and library, with printing
+       labels) opens as soon as the scan has its answer, where he picks his own. */
+    earlyNotHere(item) {
+      const early = item.early;
+      if (!early || early.notHere) return;
+      early.notHere = true; early.queued = null;
+      early.taps.push({shown_by: "free", action: "not_here", before_paid: item.status === "processing"});
+      if (item.status === "processing") { this.render(); return; }
+      this.openVersions(item);
+    }
+
+    openVersions(item) {
+      const number = item.early?.card?.number;
+      if (!number || !this.editable(item)) return;
+      this.openDetails(item);
+      if (!this.edit || this.edit.item !== item) return;
+      const edit = this.edit;
+      this.details.replaceChildren(); this.details.classList.add("is-search");
+      const header = node("header", "dr-scan-details-header");
+      const title = node("h2", "", "All versions of No. " + number); title.id = "dr-scan-details-title";
+      const searchInstead = button("Search instead", () => {
+        edit.searchState = {query: number, system: "", language: "", sort: "newest", rows: [], cache: new Map()};
+        this.openSearch();
+      }, "dr-scan-versions-search");
+      header.append(title, button("Back", () => this.renderDetails()));
+      const message = node("p", "dr-scan-search-message", "Loading every version…");
+      const results = node("div", "dr-scan-search-results dr-scan-versions");
+      this.details.append(header, message, results, searchInstead);
+      this.request("/api/v1/recognition/early-versions?number=" + encodeURIComponent(number)).then(data => {
+        if (!this.active() || this.edit !== edit) return;
+        const rows = data?.items || [];
+        message.textContent = rows.length ? "Tap the version you have · compare the picture, set and label" : "No versions held for this number · search instead";
+        for (const row of rows) {
+          const candidate = this.searchCandidate(row);
+          const choice = button("", () => this.chooseSearch(row), "dr-scan-search-result");
+          choice.dataset.version = String(row.key || "");
+          choice.append(this.thumb({selected: candidate}, "dr-scan-search-art", candidate));
+          const copy = node("span");
+          copy.append(node("strong", "", row.name || number), node("small", "", meta({selected: candidate})));
+          if (row.printing_label) copy.append(node("small", "dr-scan-version-label", row.printing_label));
+          choice.append(copy); results.append(choice);
+        }
+      }).catch(() => {
+        if (this.active() && this.edit === edit) message.textContent = "Couldn't load the versions · search instead";
+      });
     }
 
     /* The one place the paid answer meets a row the seller has already seen. Agree: nothing visible moves, a
@@ -4023,6 +4073,13 @@ window.DropRateScanner = (() => {
         } else {
           const add = button("Add", () => this.earlyChoose(item, early.printings[0] || null), "dr-scan-primary");
           add.dataset.earlyAdd = "true"; add.disabled = this.saving; block.append(add);
+        }
+        if (early.notHere) {
+          block.append(node("p", "dr-scan-review-note", "Every version of No. " + early.card.number + " opens when the check finishes…"));
+        } else if (!early.queued) {
+          // Fable, 8 Dec: the true printing was not among the tiles on 4 of 43 replayed scans. Always a way out.
+          const notHere = button("Mine isn't here", () => this.earlyNotHere(item), "dr-scan-early-not-here");
+          notHere.dataset.earlyNotHere = "true"; notHere.disabled = this.saving; block.append(notHere);
         }
         return block;
       }
