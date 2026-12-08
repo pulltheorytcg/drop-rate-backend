@@ -9,6 +9,7 @@ on:
       - 'database/migrations/*recognition_bench_labels.sql'
       - 'backend/app/scan_bench.py'
       - 'tests/recognition_bench_labels_postgres.py'
+      - 'database/migrations/*printing_label_reviews.sql'
       - 'tests/recognition_scan_photos_postgres.py'
       - '.github/workflows/recognition-scan-photos.yml'
 permissions:

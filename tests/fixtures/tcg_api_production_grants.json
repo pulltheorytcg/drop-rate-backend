@@ -68,6 +68,7 @@
   "tcg.payout_scheduler_runs": "",
   "tcg.pricing_policies": "s i u ucol",
   "tcg.pricing_snapshots": "s i",
+  "tcg.printing_label_reviews": "s i",
   "tcg.provider_catalogue_mappings": "s i u ucol",
   "tcg.purchase_lots": "s i u ucol",
   "tcg.r2_first_cardmarket_guides": "s i u d ucol",
