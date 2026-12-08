@@ -173,6 +173,8 @@ async function apiRequest(path, options = {}, retry = true) {
     return data;
   } catch (error) { checkSession(); throw error; }
 }
+// The scanner asks for an event-stream answer only from a page whose apiRequest says it can read one.
+apiRequest.supportsStreams = true;
 async function apiImageBlob(path, retry = true) {
   const checkSession = window.PullTheoryHubSession.capture(() => state.session);
   checkSession();
