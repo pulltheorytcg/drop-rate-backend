@@ -141,6 +141,15 @@ def _number(candidate: Mapping[str, Any]) -> str:
     return str(snap.get("card_number") or snap.get("base_card_id") or "")
 
 
+def core_name(name: object, number: object) -> str:
+    """A catalogue name without a seller-listing suffix naming its own number: "Vegeta (Mini) : DA - FP-047
+    (Tournament Pack 07)" -> "Vegeta (Mini) : DA" (8 Dec 2026: the card prints only the core, so the free reader's
+    read never matched that suggestion). A " - " part that does not carry the card's number is kept."""
+    text = str(name or "")
+    head, sep, tail = text.partition(" - ")
+    return head if sep and number and bare(str(number)) in bare(tail) else text
+
+
 def choose(record: Mapping[str, Any], candidates: list[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     """The suggestion the free reader names, from this scan's own suggestions; None when it is not
     among them or the choice is not one card."""
@@ -158,8 +167,8 @@ def choose(record: Mapping[str, Any], candidates: list[Mapping[str, Any]]) -> Ma
         return named[0] if named else None
     if record.get("accepted_by") in ("NAME", "NAME_BAND"):
         text = f"{record.get('name_text') or ''} | {record.get('strip_text') or ''} | {record.get('name_band_text') or ''}"
-        named = [c for c in same_number if name_agrees(text, [str(_snapshot(c).get("name") or "")])]
-        cards = {name_key(_snapshot(c).get("name")) for c in named}
+        named = [c for c in same_number if name_agrees(text, [core_name(_snapshot(c).get("name"), number)])]
+        cards = {name_key(core_name(_snapshot(c).get("name"), number)) for c in named}
         return named[0] if len(cards) == 1 else None       # one card; its versions keep the paid order
     return None
 
@@ -211,7 +220,8 @@ async def early_card(connection: Any, record: Mapping[str, Any]) -> dict[str, An
     pick = record.get("picture_pick") or {}
     name = pick.get("name")
     if not name:
-        text = f"{record.get('name_text') or ''} | {record.get('strip_text') or ''}"
+        # The late name read (NAME_BAND) keeps the name it read in name_band_text, as choose() reads it.
+        text = f"{record.get('name_text') or ''} | {record.get('strip_text') or ''} | {record.get('name_band_text') or ''}"
         names = (await _candidates(connection, [number])).get(number) or set()
         agreeing = sorted(n for n in names if name_agrees(text, [n]))
         name = agreeing[0] if agreeing else None
@@ -227,6 +237,69 @@ async def early_card(connection: Any, record: Mapping[str, Any]) -> dict[str, An
             "printings": [{k: r.get(k) for k in ("provider", "provider_id", "set_id", "rarity", "language", "image_url")}
                           for r in printings[:EARLY_MAX_PRINTINGS]],
             "by": record.get("accepted_by"), "picture_pick": pick.get("provider_id")}
+
+
+# "Mine isn't here" (Fable, 8 Dec 2026): every printing we hold for the card number, library and catalogue, nothing
+# collapsed, filtered or capped, each with its printing label, in the shape the scanner's search chooses from.
+ALL_LIBRARY_PRINTINGS_SQL = """
+select r.provider, r.system_code, r.language, r.provider_id, r.name, r.card_number, r.set_id, r.rarity, r.image_url
+from tcg.reference_cards r
+where upper(r.card_number) = any($1::text[])
+order by r.system_code, r.language, r.set_id nulls last, r.provider_id
+limit 80
+"""
+ALL_CATALOGUE_PRINTINGS_SQL = """
+select p.id, p.name, p.set_name, p.card_number, p.variant, p.rarity, p.language, pr.system_code,
+       coalesce(array_agg(m.provider_id) filter (where m.provider_id is not null), '{}') as provider_ids
+from tcg.catalogue_products p
+join tcg.catalogue_product_profiles pr on pr.catalogue_id = p.id
+left join tcg.provider_catalogue_mappings m on m.catalogue_id = p.id and m.match_status = 'VERIFIED'
+where p.product_type = 'CARD' and upper(p.card_number) = any($1::text[])
+group by p.id, pr.system_code
+order by p.language, p.set_name, p.id
+limit 80
+"""
+
+
+async def all_versions(connection: Any, number: str) -> list[dict[str, Any]]:
+    """Every printing of the number: catalogue cards first (each with the library printings it links), then library
+    printings no catalogue card holds yet. Each has its printing label (printing_labels.py) and the fields the
+    scanner's search result has (catalogue_id, or reference_selection for a library printing)."""
+    from .free_number_reader import number_forms  # noqa: PLC0415
+    from . import printing_labels  # noqa: PLC0415
+    forms = number_forms(number)
+    library = [dict(r) for r in await connection.fetch(ALL_LIBRARY_PRINTINGS_SQL, forms)]
+    catalogue = [dict(r) for r in await connection.fetch(ALL_CATALOGUE_PRINTINGS_SQL, forms)]
+    try:
+        labels = await printing_labels.labels_for(connection, [(r["provider"], r["system_code"], r["language"], r["provider_id"])
+                                                               for r in library])
+    except Exception as exc:  # noqa: BLE001 - versions without labels are still every version
+        log.warning("EARLY_VERSIONS_LABELS_FAILED code=%s", type(exc).__name__)
+        labels = {}
+
+    def label_of(ref):
+        item = labels.get((ref["provider"], ref["system_code"], ref["language"], ref["provider_id"])) or {}
+        return item.get("label")
+    by_pid = {r["provider_id"]: r for r in library}
+    linked: set[str] = set()
+    out = []
+    for c in catalogue:
+        refs = [by_pid[p] for p in c.get("provider_ids") or [] if p in by_pid]
+        linked.update(r["provider_id"] for r in refs)
+        out.append({"key": f"catalogue:{c['id']}", "source_kind": "CATALOGUE", "catalogue_id": str(c["id"]),
+                    "name": c["name"], "card_number": c["card_number"], "set_name": c["set_name"], "variant": c["variant"],
+                    "rarity": c["rarity"], "language": c["language"], "system_code": c["system_code"],
+                    "image_url": next((r["image_url"] for r in refs if r.get("image_url")), None),
+                    "printing_label": next((label_of(r) for r in refs if label_of(r)), None)})
+    for r in library:
+        if r["provider_id"] in linked:
+            continue
+        out.append({"key": f"reference:{r['provider']}:{r['provider_id']}", "source_kind": "REFERENCE",
+                    "requires_materialization": True, "provider": r["provider"], "system_code": r["system_code"],
+                    "language": r["language"], "provider_id": r["provider_id"], "name": r["name"],
+                    "card_number": r["card_number"], "set_name": r["set_id"], "rarity": r["rarity"],
+                    "image_url": r["image_url"], "printing_label": label_of(r)})
+    return out
 
 
 def early_agrees(early: Mapping[str, Any], result: Mapping[str, Any]) -> bool:

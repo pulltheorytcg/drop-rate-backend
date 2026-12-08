@@ -130,6 +130,14 @@ def test_early_card_lists_the_printings_of_that_card_and_preselects_none(monkeyp
              "strip_text": "OP13-066"}
     assert asyncio.run(free_first.early_card(FakeConnection(rows), named))["card"]["name"] == "Silvers Rayleigh"
     assert asyncio.run(free_first.early_card(FakeConnection(rows), {"would_accept": False})) is None
+    # 8 Dec 2026: the late name read (NAME_BAND) keeps its name in name_band_text; the early card names it too,
+    # as choose() does (before, the early sheet stayed empty on every late-read scan).
+    late = {"would_accept": True, "accepted_by": "NAME_BAND", "snapped_number": "OP13-066", "name_text": "garbled",
+            "strip_text": "OP13-066", "name_band_text": "Silvers Rayleigh"}
+    out = asyncio.run(free_first.early_card(FakeConnection(rows), late))
+    assert out["card"]["name"] == "Silvers Rayleigh" and out["by"] == "NAME_BAND"
+    candidates_ = [{"id": "c1", "rank": 1, "candidate_snapshot": {"card_number": "OP13-066", "name": "Silvers Rayleigh"}}]
+    assert free_first.choose(late, candidates_)["id"] == "c1"                    # the same card choose() puts first
 
 
 def test_agreement_is_the_paid_first_card_being_the_early_card():
@@ -163,3 +171,41 @@ def test_the_status_route_tells_founder_and_test_accounts_only():
     assert 'typeof options.readStream === "function" && response.ok' in app_js
     owner = (ROOT / "backend/app/static/owner-recognition.js").read_text(encoding="utf-8")
     assert "streams: true," in owner
+
+
+def test_mine_isnt_here_lists_every_version_of_the_number_with_its_label(monkeypatch):
+    """Fable, 8 Dec: catalogue cards first (with the label of the library printing they hold), then every library
+    printing no catalogue card holds; nothing collapsed by shared art, filtered by name or capped at 12."""
+    library = [{"provider": "P", "system_code": "OP", "language": "English", "provider_id": f"OP10-046{s}", "name": n,
+                "card_number": "OP10-046", "set_id": "OP10", "rarity": "R", "image_url": "https://x/same.png"}
+               for s, n in (("", "Kyros"), ("_p1", "Kyros"), ("_p2", "Kyros (Parallel)"), ("_r1", "Kyros"))]
+
+    class Connection:
+        async def fetch(self, sql, *args):
+            if "from tcg.reference_cards r" in sql and "limit 80" in sql:
+                return library
+            return [{"id": "11111111-1111-4111-8111-111111111111", "name": "Kyros", "set_name": "Royal Blood",
+                     "card_number": "OP10-046", "variant": "Normal", "rarity": "R", "language": "English",
+                     "system_code": "OP", "provider_ids": ["OP10-046"]}]
+
+    async def labels_for(connection, printings):
+        return {("P", "OP", "English", pid): {"label": {"OP10-046": "Base", "OP10-046_p1": "Parallel",
+                                                         "OP10-046_p2": "Alternate art", "OP10-046_r1": "Reprint"}[pid]}
+                for _p, _s, _l, pid in printings}
+    monkeypatch.setattr("app.printing_labels.labels_for", labels_for)
+    items = asyncio.run(free_first.all_versions(Connection(), "OP10-046"))
+    assert [i["source_kind"] for i in items] == ["CATALOGUE", "REFERENCE", "REFERENCE", "REFERENCE"]
+    assert items[0]["catalogue_id"] and items[0]["printing_label"] == "Base"
+    assert [i["provider_id"] for i in items[1:]] == ["OP10-046_p1", "OP10-046_p2", "OP10-046_r1"]   # same art, all kept
+    assert [i["printing_label"] for i in items[1:]] == ["Parallel", "Alternate art", "Reprint"]
+    assert all(i["requires_materialization"] for i in items[1:])
+
+
+def test_the_versions_route_is_for_founder_and_test_accounts_and_the_tap_is_kept():
+    from app.recognition_picks import EarlyTap, router
+    paths = {(route.path, tuple(sorted(route.methods))) for route in router.routes}
+    assert ("/api/v1/recognition/early-versions", ("GET",)) in paths
+    assert EarlyTap(shown_by="free", action="not_here", before_paid=True).action == "not_here"
+    import inspect
+    from app import recognition_picks
+    assert "pre_read_allowed" in inspect.getsource(recognition_picks.recognition_early_versions)

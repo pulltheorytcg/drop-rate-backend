@@ -57,6 +57,7 @@ function fixture(resolveHandler, {early = true, streams = true} = {}) {
     request: async (url, options = {}) => {
       calls.push({url, options, body: options.body ? JSON.parse(options.body) : null});
       if (url === '/api/v1/recognition/resolve') return resolveHandler(options, resolves++);
+      if (url.startsWith('/api/v1/recognition/early-versions?')) return {items: VERSIONS};
       return {};
     },
     afterSave: async () => {}, viewInventory: () => {}});
@@ -65,6 +66,13 @@ function fixture(resolveHandler, {early = true, streams = true} = {}) {
   return {w, scanner, calls, quickAdds, finish: () => { scanner.destroy(); w.close(); }};
 }
 const text = f => f.scanner.find('.dr-scan-strip').textContent;
+// Every version of OP10-046 the server holds (catalogue and library), with printing labels.
+const VERSIONS = [
+  {key: 'catalogue:cat-1', source_kind: 'CATALOGUE', catalogue_id: 'cat-1', name: 'Kyros', card_number: 'OP10-046', set_name: 'Royal Blood',
+   language: 'English', printing_label: 'Base'},
+  {key: 'reference:Punk Records:OP10-046_p2', source_kind: 'REFERENCE', requires_materialization: true, provider: 'Punk Records',
+   system_code: 'ONE_PIECE_CARD_GAME', language: 'English', provider_id: 'OP10-046_p2', name: 'Kyros', card_number: 'OP10-046',
+   set_name: 'PRB02', printing_label: 'Parallel (alternate art)'}];
 
 (async () => {
   // The stream reader: events split across chunks, only the first "free", nothing after "result".
@@ -154,6 +162,55 @@ const text = f => f.scanner.find('.dr-scan-strip').textContent;
     gate.resolve(); await first; await settle();
     assert.equal(f.quickAdds.length, 1); assert.equal(f.quickAdds[0].candidate, 'candidate-1'); assert.equal(f.quickAdds[0].opts.queued, true);
     assert.doesNotMatch(text(f), /Adding when checked…/);
+    f.finish(); checks++;
+  }
+
+  // "Mine isn't here" (Fable, 8 Dec): his printing is not among the tiles. Tapped before the paid answer, it queues no
+  // add; when the answer is in, every version of the number opens with its printing label; he picks his own,
+  // which is chosen (not added: adding still waits for Add). With more than one printing there is no single Add.
+  {
+    const gate = deferred();
+    const f = fixture(async options => options.readStream(streamResponse([
+      {text: sse('free', free('Kyros', 'OP10-046', [{provider_id: 'prov-1', set_id: 'OP10'}, {provider_id: 'prov-2', set_id: 'OP10'}]))},
+      {gate: gate.promise, text: sse('result', answer([card(1, 'OP10-046', 'Kyros'), card(2, 'OP10-046', 'Kyros')]))}]), options.onEvent));
+    await settle();
+    const running = f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    f.scanner.showReview(); await settle();
+    const list = f.scanner.find('.dr-scan-review-list');
+    assert.equal(list.querySelectorAll('[data-early-add]').length, 0, 'no single default Add with two printings');
+    const notHere = list.querySelector('[data-early-not-here]');
+    assert.ok(notHere, "the tiles end with Mine isn't here");
+    notHere.click(); await settle();
+    const item = f.scanner.items[0];
+    assert.equal(item.early.notHere, true); assert.equal(item.early.queued, null);
+    assert.match(f.scanner.find('.dr-scan-review-list').textContent, /Every version of No\. OP10-046 opens when the check finishes/);
+    gate.resolve(); await running; await settle();
+    assert.equal(f.quickAdds.length, 0, 'nothing added');
+    const asked = f.calls.find(c => c.url.startsWith('/api/v1/recognition/early-versions?'));
+    assert.ok(asked && asked.url.includes('number=OP10-046'), 'every version of the number was asked for');
+    const sheet = f.scanner.details;
+    assert.match(sheet.textContent, /All versions of No\. OP10-046/);
+    const rows = [...sheet.querySelectorAll('[data-version]')];
+    assert.equal(rows.length, 2);
+    assert.match(sheet.textContent, /Parallel \(alternate art\)/); assert.match(sheet.textContent, /Base/);
+    rows.find(r => r.dataset.version.includes('OP10-046_p2')).click(); await settle();
+    assert.equal(f.scanner.edit.selected.reference_selection.provider_id, 'OP10-046_p2', 'his printing is chosen');
+    assert.equal(f.quickAdds.length, 0, 'chosen, not added');
+    const taps = f.calls.filter(c => c.url.endsWith('/early-tap')).map(c => c.body);
+    assert.ok(taps.some(t => t.action === 'not_here' && t.before_paid === true), 'the tap is kept');
+    f.finish(); checks++;
+  }
+  // One printing: one Add and "Mine isn't here" beside it.
+  {
+    const gate = deferred();
+    const f = fixture(async options => options.readStream(streamResponse([{text: sse('free', free('Nami', 'OP01-016'))},
+      {gate: gate.promise, text: sse('result', answer([card(1, 'OP01-016', 'Nami')]))}]), options.onEvent));
+    await settle();
+    const running = f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    f.scanner.showReview(); await settle();
+    const list = f.scanner.find('.dr-scan-review-list');
+    assert.equal(list.querySelectorAll('[data-early-add]').length, 1); assert.ok(list.querySelector('[data-early-not-here]'));
+    gate.resolve(); await running; await settle();
     f.finish(); checks++;
   }
 
@@ -291,5 +348,5 @@ const text = f => f.scanner.find('.dr-scan-strip').textContent;
     checks++;
   }
 
-  console.log(`Early sheet: ${checks} stream, agree, tap, scan-on-while-pending, replay-early-row, disagree, cut, late, duplicate, no-stream, busy and off scenarios passed.`);
+  console.log(`Early sheet: ${checks} stream, agree, tap, scan-on-while-pending, replay-early-row, not-here, disagree, cut, late, duplicate, no-stream, busy and off scenarios passed.`);
 })().catch(error => { console.error(error); process.exit(1); });

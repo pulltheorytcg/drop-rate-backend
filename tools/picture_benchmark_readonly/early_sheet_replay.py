@@ -24,6 +24,23 @@ from typing import Any, Mapping, Sequence
 from uuid import UUID, uuid4
 
 
+def miss_reason(all_rows: Sequence[Mapping[str, Any]], tile_ids: set, ids: set, urls: set, name_ok, cap: int) -> str:
+    """Why the seller's printing is not among the early tiles (Fable, 8 Dec): from every library row of the number."""
+    if not ids and not urls:
+        return "truth_printing_unknown"
+    theirs = [r for r in all_rows if str(r.get("provider_id")) in ids or str(r.get("image_url")) in urls]
+    if not theirs:
+        return "not_in_library_for_number"
+    if not any(name_ok(r) for r in theirs):
+        return "filtered_by_name"
+    first_of_art = {}
+    for r in sorted(all_rows, key=lambda r: (str(r.get("image_url")), str(r.get("provider_id")))):
+        first_of_art.setdefault(str(r.get("image_url")), r)
+    if all(first_of_art.get(str(r.get("image_url"))) is not r for r in theirs):
+        return "shared_art_collapsed"
+    return "over_tile_limit" if len(tile_ids) >= cap else "other"
+
+
 def score(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     shown = [r for r in rows if r["shown"]]
     tiles = sorted(r["tiles"] for r in shown)
@@ -31,7 +48,12 @@ def score(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "wrong": sum(1 for r in shown if not r["right"]),
             "printing_in_tiles": sum(1 for r in shown if r["printing_in_tiles"]),
             "tiles_p50": tiles[len(tiles) // 2] if tiles else None, "tiles_max": max(tiles) if tiles else None,
-            "more_than_one_tile": sum(1 for t in tiles if t > 1)}
+            "more_than_one_tile": sum(1 for t in tiles if t > 1),
+            # one tap on the right tile (his printing is a tile) vs needs "Mine isn't here"
+            "one_tap_right_printing": sum(1 for r in shown if r["right"] and r["printing_in_tiles"]),
+            "only_one_tile_and_right": sum(1 for r in shown if r["right"] and r["printing_in_tiles"] and r["tiles"] == 1),
+            "needs_not_here": sum(1 for r in shown if r["right"] and not r["printing_in_tiles"]),
+            "why_not_in_tiles": dict(Counter(r["miss_reason"] for r in shown if r.get("miss_reason")))}
 
 
 def summarise(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -55,7 +77,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     import scan_bench as sb  # noqa: PLC0415 - same folder: the tier-A rule and the frozen sides
     import version_art_replay  # noqa: PLC0415 - same folder
     assert bench.statements_are_reads([rr.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, picture_signal.REFS_SQL,
-                                       sb.DETAILS_SQL, free_first.EARLY_PRINTINGS_SQL])
+                                       sb.DETAILS_SQL, free_first.EARLY_PRINTINGS_SQL, free_first.ALL_LIBRARY_PRINTINGS_SQL])
     actor_text = os.environ.get("TCG_BENCHMARK_ACTOR_USER_ID", "").strip()
     if not actor_text:
         raise SystemExit("Set TCG_BENCHMARK_ACTOR_USER_ID to the founder's user id (a platform admin).")
@@ -148,7 +170,21 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             tiles = (early or {}).get("printings") or []
             right = bool(early) and rr.same_number(early["card"]["number"], truth.get("truth_number")) \
                 and sb.names_match(early["card"]["name"], truth.get("truth_name")) is not False
-            row = {"held_out": rr.held_out(run_id), "shown": early is not None, "right": right,
+            reason = None
+            if early is not None and right and not any(str(t.get("provider_id")) in ids or str(t.get("image_url")) in urls
+                                                       for t in tiles):
+                try:
+                    async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                        every = [dict(r) for r in await connection.fetch(free_first.ALL_LIBRARY_PRINTINGS_SQL,
+                                                                         fr.number_forms(early["card"]["number"]))]
+                    mine = fr.name_key(early["card"]["name"])
+                    reason = miss_reason(every, {str(t.get("provider_id")) for t in tiles}, ids, urls,
+                                         lambda r: bool(fr.name_key(r.get("name"))) and (fr.name_key(r.get("name")) == mine
+                                                   or mine in fr.name_key(r.get("name")) or fr.name_key(r.get("name")) in mine),
+                                         free_first.EARLY_MAX_PRINTINGS)
+                except Exception as exc:  # noqa: BLE001
+                    reason = f"not_classified_{type(exc).__name__}"
+            row = {"held_out": rr.held_out(run_id), "shown": early is not None, "right": right, "miss_reason": reason,
                    "by": (early or {}).get("by"), "tiles": len(tiles),
                    "printing_in_tiles": any(str(t.get("provider_id")) in ids or str(t.get("image_url")) in urls for t in tiles),
                    "game": truth.get("truth_system")}

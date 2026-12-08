@@ -36,7 +36,7 @@ import time
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -344,7 +344,7 @@ class EarlyTap(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     shown_by: Literal["free", "paid"]
-    action: Literal["add", "version", "right", "wrong", "not_this_card", "another_possibility_add"]
+    action: Literal["add", "version", "right", "wrong", "not_this_card", "another_possibility_add", "not_here"]
     before_paid: bool
 
 
@@ -370,6 +370,26 @@ async def recognition_early_tap(
         owner = await _owner(connection)
         kept = await connection.fetchval(EARLY_TAP_SQL, json.dumps(payload.model_dump(mode="json")), run_id, owner["id"])
     return {"kept": kept is not None}
+
+
+@router.get("/early-versions")
+async def recognition_early_versions(
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+    number: str = Query(min_length=2, max_length=40),
+) -> dict:
+    """"Mine isn't here" on the early sheet (Fable, 8 Dec 2026): every printing we hold for this card number, catalogue
+    and library, each with its printing label. Shared card data only; founder and test accounts (the early sheet's
+    own rule)."""
+    from . import free_first  # noqa: PLC0415
+    from .live_pre_read import pre_read_allowed  # noqa: PLC0415
+    from .settings import get_settings  # noqa: PLC0415
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
+                               readonly_snapshot=True) as connection:
+        if not await pre_read_allowed(connection, get_settings()):
+            raise HTTPException(403, "Only founder and test accounts see the early sheet")
+        items = await free_first.all_versions(connection, number)
+    return {"number": number, "items": items}
 
 
 # ---------------------------------------------------------------- slab scans
