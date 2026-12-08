@@ -71,6 +71,8 @@
   "tcg.provider_catalogue_mappings": "s i u ucol",
   "tcg.purchase_lots": "s i u ucol",
   "tcg.r2_first_cardmarket_guides": "s i u d ucol",
+  "tcg.recognition_bench_labels": "s i",
+  "tcg.recognition_bench_queue_extra": "s i",
   "tcg.recognition_candidates": "s i",
   "tcg.recognition_feedback": "s i",
   "tcg.recognition_hard_negatives": "s i",

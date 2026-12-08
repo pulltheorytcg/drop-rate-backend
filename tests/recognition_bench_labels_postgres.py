@@ -1,0 +1,223 @@
+"""Disposable PostgreSQL test of scan bench labels (migration 20261208150000).
+
+Builds on the kept-scan-photo fixture (recognition_scan_photos_postgres.FIXTURE and its
+migration) and runs the app's own SQL strings from app/scan_bench.py as ``tcg_api``:
+
+* founders only: a seller cannot read or write labels or the queue additions;
+* append-only: no UPDATE or DELETE; labelled_by and labelled_at come from the database;
+  a label replaces only the same founder's label of the same scan, once;
+* only a kept, not deleted scan photo is labelled; a candidate must be the scan's own;
+* card level and printing level are stored; "not in catalogue" / "can't tell" name no card;
+* every label is copied to tcg.audit_events; recognition_feedback is never changed;
+* the queue: unlabelled first, then latest feedback on 8 Dec, then founder-added, then
+  CardSight-assisted, oldest first; a founder's labelled scans leave their own queue only;
+* the candidate list carries no rank or score.
+
+Run in CI by .github/workflows/recognition-scan-photos.yml.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import asyncpg
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT / "tests"))
+from app import scan_bench as bench  # noqa: E402
+from recognition_scan_photos_postgres import FIXTURE, MIGRATION, as_user, expect_error, key  # noqa: E402
+
+BENCH_MIGRATION = ROOT / "database" / "migrations" / "20261208150000_recognition_bench_labels.sql"
+DB_NAME = "recognition_bench_labels_test"
+
+EXTRA_FIXTURE = """
+set role tcg_owner;
+alter table tcg.recognition_feedback add column assist_provider text;
+create table tcg.catalogue_products(id uuid primary key, game text, name text, set_name text,
+  card_number text, rarity text, variant text, language text);
+create table tcg.recognition_candidates(id uuid primary key, run_id uuid not null references tcg.recognition_runs(id),
+  source_kind text, system_code text, catalogue_id uuid references tcg.catalogue_products(id), provider text,
+  provider_id text, provider_language text, rank integer, score numeric, candidate_snapshot jsonb not null default '{}');
+grant select on tcg.recognition_feedback, tcg.recognition_candidates, tcg.catalogue_products, tcg.recognition_runs
+  to tcg_api;
+reset role;
+"""
+
+
+def sha(label: str) -> str:
+    return hashlib.sha256(label.encode()).hexdigest()
+
+
+async def main() -> None:
+    dsn = os.environ["RECOGNITION_BENCH_LABELS_TEST_DSN"]
+    parsed = urlsplit(dsn)
+    assert parsed.hostname in ("127.0.0.1", "localhost"), "disposable local database only"
+    assert parsed.path == f"/{DB_NAME}", "disposable database name required"
+    db = await asyncpg.connect(dsn)
+    try:
+        assert not await db.fetchval("select exists(select 1 from pg_namespace where nspname='tcg')")
+        await db.execute(FIXTURE)
+        await db.execute(EXTRA_FIXTURE)
+        await db.execute("set role tcg_owner")
+        await db.execute(MIGRATION.read_text(encoding="utf-8"))
+        await db.execute(BENCH_MIGRATION.read_text(encoding="utf-8"))
+        await db.execute("reset role")
+
+        founder_owner, seller = uuid4(), uuid4()
+        founder_a, founder_b, seller_user = uuid4(), uuid4(), uuid4()
+        await db.execute("insert into tcg.owners values($1,'FOUNDER',true),($2,'CONSIGNOR',true)", founder_owner, seller)
+        await db.execute("insert into tcg.owner_memberships values($1,$4,true,'PLATFORM_ADMIN'),"
+                         "($2,$4,true,'PLATFORM_ADMIN'),($3,$5,true,'OWNER')",
+                         founder_a, founder_b, seller_user, founder_owner, seller)
+        card = uuid4()
+        await db.execute("insert into tcg.catalogue_products values($1,'One Piece','Luffy','Romance Dawn',"
+                         "'OP01-024','SR','','English')", card)
+
+        # scans: name -> (days old, latest feedback (date, outcome, assist))
+        specs = {
+            "plain_old": (5, None), "plain_new": (1, None),
+            "rank_bug": (6, ("2026-12-08 12:00+00", "CONFIRMED_TOP", None)),
+            "added": (6, ("2026-12-06 12:00+00", "CONFIRMED_TOP", None)),
+            "cardsight": (7, ("2026-12-04 12:00+00", "CORRECTED_BY_SEARCH", "CARDSIGHT")),
+            "seller_confirmed": (6, ("2026-12-06 12:00+00", "CONFIRMED_TOP", None)),
+            "deleted": (2, None),
+        }
+        runs = {}
+        for name, (age, fb) in specs.items():
+            run = uuid4()
+            runs[name] = run
+            await db.execute("insert into tcg.recognition_runs values($1,$2,$3,now() - make_interval(days => $4))",
+                             run, seller, sha(name), age)
+            await db.execute(
+                "insert into tcg.recognition_scan_photos(run_id,owner_id,object_key,content_type,size_bytes,sha256,"
+                "created_at) values($1,$2,$3,'image/jpeg',10,$4,now() - make_interval(days => $5))",
+                run, seller, key(seller, run), sha(name), age)
+            if fb:
+                await db.execute("insert into tcg.recognition_feedback(run_id,owner_id,outcome,created_at,assist_provider)"
+                                 " values($1,$2,$3,$4::timestamptz,$5)", run, seller, fb[1], fb[0], fb[2])
+        await db.execute("update tcg.recognition_scan_photos set deleted_at=now(), delete_reason='REJECTED'"
+                         " where run_id=$1", runs["deleted"])
+        # candidates for plain_old: rank 1 is the highest number; one CardSight row must never show
+        cands = {}
+        for name, number, rank, provider in (("a", "OP01-120", 1, "Punk Records"), ("b", "OP01-024", 2, "Bandai Official"),
+                                             ("c", "OP01-024", 3, "Punk Records"), ("cs", "OP01-001", 4, "CardSight")):
+            cid = uuid4()
+            cands[name] = cid
+            await db.execute(
+                "insert into tcg.recognition_candidates values($1,$2,'PROVIDER','ONE_PIECE_CARD_GAME',null,$3,$4,"
+                "'EN',$5,0.9,$6::jsonb)", cid, runs["plain_old"], provider, f"{number}_{name}", rank,
+                f'{{"name":"Luffy","card_number":"{number}","set_name":"Set {name}","image_url":"https://x/{name}.png",'
+                f'"identity_score":0.99,"retrieval_score":0.5}}')
+        other_cand = uuid4()
+        await db.execute("insert into tcg.recognition_candidates values($1,$2,'PROVIDER','X',null,'P','q','EN',1,1,'{}')",
+                         other_cand, runs["plain_new"])
+        feedback_before = await db.fetch("select * from tcg.recognition_feedback order by id")
+
+        api = await asyncpg.connect(dsn)
+        await api.execute("set role tcg_api")
+
+        # --- the queue (founder A) ---
+        await as_user(api, founder_a)
+        before = {row["run_id"] for row in await api.fetch(bench.QUEUE_SQL, [], 50)}
+        assert runs["added"] not in before and runs["seller_confirmed"] not in before and runs["deleted"] not in before
+        assert [r["run_id"] for r in await api.fetch(bench.EXTRA_SQL, [runs["added"]], "printing unknown")] ==             [runs["added"]]
+        queue = await api.fetch(bench.QUEUE_SQL, [], 50)
+        order = [(row["run_id"], row["queue_reason"]) for row in queue]
+        assert order == [(runs["plain_old"], "UNLABELLED"), (runs["plain_new"], "UNLABELLED"),
+                         (runs["rank_bug"], "RANK_BUG_8DEC"), (runs["added"], "FOUNDER_ADDED"),
+                         (runs["cardsight"], "CARDSIGHT_ASSISTED")], order
+        assert queue[0]["remaining"] == 5
+        assert [r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, [runs["plain_old"]], 1)] == [runs["plain_new"]]
+
+        # --- candidates: identity and picture only, CardSight never ---
+        rows = [dict(r) for r in await api.fetch(bench.CANDIDATES_SQL, runs["plain_old"])]
+        assert {r["candidate_id"] for r in rows} == {cands["a"], cands["b"], cands["c"]}
+        assert all("rank" not in r and "score" not in r and "signals" not in r for r in rows)
+        groups = bench.neutral_groups(rows)
+        assert [g["card_number"] for g in groups] == ["OP01-024", "OP01-120"]  # number order, not rank
+        assert all("score" not in str(g) for g in groups)
+
+        # --- labels ---
+        label = await api.fetchrow(bench.INSERT_SQL, runs["plain_old"], "PRINTING", cands["b"], None, "Bandai Official",
+                                   "OP01-024_b", "One Piece", "OP01-024", "Luffy", "CANDIDATES", "UNLABELLED", 4.2, None)
+        row = await db.fetchrow("select * from tcg.recognition_bench_labels where id=$1", label["id"])
+        assert row["labelled_by"] == founder_a and row["level"] == "PRINTING"
+        # labelled_by cannot be claimed for someone else (the database sets it)
+        forged = await api.fetchrow(
+            "insert into tcg.recognition_bench_labels(run_id,level,queue_reason,labelled_by) "
+            "values($1,'CANT_TELL','UNLABELLED',$2) returning id", runs["plain_new"], founder_b)
+        assert await db.fetchval("select labelled_by from tcg.recognition_bench_labels where id=$1",
+                                 forged["id"]) == founder_a
+        assert await db.fetchval("select count(*) from tcg.audit_events where entity_type='recognition_bench_labels'") == 2
+        # the queue drops scans this founder labelled; founder B still sees them
+        mine = {r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, [], 50)}
+        assert runs["plain_old"] not in mine and runs["plain_new"] not in mine
+        await as_user(api, founder_b)
+        assert runs["plain_old"] in {r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, [], 50)}
+        # founder B cannot replace founder A's label
+        await expect_error(api.fetchrow(bench.INSERT_SQL, runs["plain_old"], "CANT_TELL", None, None, None, None, None,
+                                        None, None, None, "UNLABELLED", 1.0, label["id"]), "23514")
+        # founder B labels differently at card level: disputed
+        await api.fetchrow(bench.INSERT_SQL, runs["plain_old"], "CARD", cands["a"], None, None, None, "One Piece",
+                           "OP01-120", "Luffy", "CANDIDATES", "UNLABELLED", 3.0, None)
+        assert await api.fetchval(bench.DISPUTED_SQL) == 1
+
+        # --- Back: founder A replaces their label once ---
+        await as_user(api, founder_a)
+        new = await api.fetchrow(bench.INSERT_SQL, runs["plain_old"], "CARD", cands["c"], None, None, None,
+                                 "One Piece", "OP01-024", "Luffy", "CANDIDATES", "UNLABELLED", 2.0, label["id"])
+        await expect_error(api.fetchrow(bench.INSERT_SQL, runs["plain_old"], "CANT_TELL", None, None, None, None, None,
+                                        None, None, None, "UNLABELLED", 1.0, label["id"]), "23505")
+        current = await api.fetch("select id, level from tcg.recognition_bench_label_current "
+                                  "where run_id=$1 and labelled_by=$2", runs["plain_old"], founder_a)
+        assert [(r["id"], r["level"]) for r in current] == [(new["id"], "CARD")]
+        counts = {r["level"]: r["n"] for r in await api.fetch(bench.COUNTS_SQL)}
+        assert counts == {"CARD": 1, "CANT_TELL": 1}, counts
+
+        # --- refused shapes ---
+        await expect_error(api.execute("update tcg.recognition_bench_labels set level='CANT_TELL'"), "42501")
+        await expect_error(api.execute("delete from tcg.recognition_bench_labels"), "42501")
+        await expect_error(api.fetchrow(bench.INSERT_SQL, runs["deleted"], "CANT_TELL", None, None, None, None, None,
+                                        None, None, None, "UNLABELLED", 1.0, None), "55000")   # photo deleted
+        await expect_error(api.fetchrow(bench.INSERT_SQL, runs["plain_old"], "PRINTING", other_cand, None, None, None,
+                                        None, None, None, "CANDIDATES", "UNLABELLED", 1.0, None), "23514")  # not its own
+        await expect_error(api.fetchrow(bench.INSERT_SQL, runs["plain_new"], "NOT_IN_CATALOGUE", None, card, None, None,
+                                        None, None, None, None, "UNLABELLED", 1.0, None), "23514")  # names a card
+        await expect_error(api.fetchrow(bench.INSERT_SQL, runs["plain_new"], "PRINTING", None, None, None, None,
+                                        None, None, None, "SEARCH", "UNLABELLED", 1.0, None), "23514")  # names nothing
+        search = await api.fetchrow(bench.INSERT_SQL, runs["rank_bug"], "PRINTING", None, card, None, None, "One Piece",
+                                    "OP01-024", "Luffy", "SEARCH", "RANK_BUG_8DEC", 9.0, None)
+        assert search["id"]
+
+        # --- queue additions: founders only, append-only, deleted scans ignored ---
+        added = await api.fetch(bench.EXTRA_SQL, [runs["cardsight"], runs["deleted"], uuid4()], "printing unknown")
+        assert [r["run_id"] for r in added] == [runs["cardsight"]]
+        await expect_error(api.execute("delete from tcg.recognition_bench_queue_extra"), "42501")
+
+        # --- sellers: nothing ---
+        await as_user(api, seller_user)
+        assert await api.fetch("select * from tcg.recognition_bench_labels") == []
+        await expect_error(api.fetchrow(bench.INSERT_SQL, runs["plain_new"], "CANT_TELL", None, None, None, None, None,
+                                        None, None, None, "UNLABELLED", 1.0, None), "42501")
+        await expect_error(api.fetch(bench.EXTRA_SQL, [runs["plain_new"]], None), "42501")
+        anon = await asyncpg.connect(dsn)
+        await anon.execute("set role anon")
+        await expect_error(anon.fetch("select * from tcg.recognition_bench_labels"), "42501")
+        await anon.close()
+
+        # seller feedback is untouched by everything above
+        assert await db.fetch("select * from tcg.recognition_feedback order by id") == feedback_before
+        await api.close()
+        print("recognition_bench_labels_postgres: all checks passed")
+    finally:
+        await db.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

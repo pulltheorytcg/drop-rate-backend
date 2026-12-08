@@ -147,6 +147,7 @@ from .korean_collection import router as korean_scan_rows_router
 from .missing_pictures import router as missing_pictures_router
 from .coverage import router as coverage_router
 from .printing_pick import router as printing_pick_router
+from .scan_bench import router as scan_bench_router
 from .free_reader_speed_check import router as free_reader_speed_check_router
 from .whatnot_synced_buy_it_now import router as whatnot_synced_buy_it_now_router
 from .book_asking import router as book_asking_router
@@ -788,6 +789,7 @@ def create_app() -> FastAPI:
     app.include_router(missing_pictures_router)
     app.include_router(coverage_router)
     app.include_router(printing_pick_router)
+    app.include_router(scan_bench_router)
     app.include_router(free_reader_speed_check_router)
     app.include_router(whatnot_synced_buy_it_now_router)
     app.include_router(book_asking_router)

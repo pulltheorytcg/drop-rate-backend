@@ -318,6 +318,9 @@ OPERATIONAL_LABEL_READERS = {
     "recognition_label_policy.py",
     "recognition_picks.py",    # a seller's own picked-but-not-added scans; counts and exports nothing
     "recognition_cardsight_coverage.py",  # founder coverage check: which sets scans were kept as; no CardSight answer
+    # Founder scan bench (8 Dec 2026): feedback only orders the queue (has any / latest date / assisted);
+    # no answer is read, shown or exported (tests/test_scan_bench.py). Its own labels are a separate table.
+    "scan_bench.py",
 }
 GUARDED_EXPORTS = {
     "recognition_benchmark_api.py", "recognition_evaluation.py", "recognition_learning.py",
