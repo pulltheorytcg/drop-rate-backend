@@ -1043,7 +1043,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                         stock = [s for u in truth_refs["urls"] if (s := vector_sim({"image_url": u})) is not None]
                         scanref_data[run_id] = {
                             "vec": photo_whole, "text": all_text, "urls": sorted(truth_refs["urls"]),
-                            "sha": photo.get("sha256"),
+                            "sha": photo.get("sha256"), "owner": str(photo.get("owner_id") or ""),
+                            "kept_at": photo.get("kept_at"),
                             "stock_sim": max(stock) if stock else None,
                             "base": [(sim, {k: r.get(k) for k in ("number", "card_number", "name", "provider_id", "image_url")}
                                       | {"number": r.get("number") or r.get("card_number")})

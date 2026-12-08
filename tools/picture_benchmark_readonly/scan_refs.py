@@ -14,7 +14,9 @@ Rules (Plan 25 D2 addendum):
   scan  LEAVE-ONE-SCAN-OUT: only the scan being scored leaves, with any other scan of the same run or the same source
         photo (hash); the same printing's OTHER scans (earlier rescans) stay: the "gets better as sellers rescan"
         number.
-  In both, locked-test cards contribute no references.
+  session  as scan, and the same card's other scans from the same account within SESSION_SECONDS also leave
+        (9 Dec: near-identical rescans minutes apart may inflate the rescan number).
+  In every mode, locked-test cards contribute no references.
 - Gains are also split by cards seen before (another reference carries the same card number and name) and not.
 
 Nothing here is used live. If it ever is: founder and test-account scans only, internal to matching, never shown.
@@ -37,6 +39,7 @@ def references(rows: Sequence[Mapping[str, Any]], card_key: Callable[[Mapping[st
             continue
         ids = sorted(str(i) for i in row.get("truth_ids") or [] if i)
         refs.append({"card_key": card_key(row), "run": str(row.get("run")), "sha": data.get("sha"),
+                     "owner": data.get("owner"), "at": _seconds(data.get("kept_at")),
                      "number": row.get("truth_number"), "name": row.get("truth_name"),
                      "provider_id": ids[0] if ids else None, "provider_ids": ids,
                      "image_url": f"scan:{row.get('run')}", "scan_reference": True, "vec": data["vec"]})
@@ -55,7 +58,20 @@ def _sim(a, b) -> float:
     return float(a @ b)
 
 
-MODES = ("card", "scan")
+MODES = ("card", "scan", "session")
+SESSION_SECONDS = 3600
+
+
+def _seconds(value) -> float | None:
+    from datetime import datetime  # noqa: PLC0415
+    if value is None:
+        return None
+    if hasattr(value, "timestamp"):
+        return value.timestamp()
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00").replace(" ", "T", 1)).timestamp()
+    except ValueError:
+        return None
 
 
 def _kept(refs: Sequence[Mapping[str, Any]], row: Mapping[str, Any], card_key, mode: str) -> list[Mapping[str, Any]]:
@@ -63,8 +79,15 @@ def _kept(refs: Sequence[Mapping[str, Any]], row: Mapping[str, Any], card_key, m
     if mode == "card":
         key = card_key(row)
         return [t for t in refs if t["card_key"] != key]
-    run, sha = str(row.get("run")), (row.get("_scanref") or {}).get("sha")
-    return [t for t in refs if t["run"] != run and not (sha and t.get("sha") == sha)]
+    data = row.get("_scanref") or {}
+    run, sha = str(row.get("run")), data.get("sha")
+    kept = [t for t in refs if t["run"] != run and not (sha and t.get("sha") == sha)]
+    if mode == "session":
+        key, owner, at = card_key(row), data.get("owner"), _seconds(data.get("kept_at"))
+        kept = [t for t in kept if not (t["card_key"] == key and owner and t.get("owner") == owner
+                                        and at is not None and t.get("at") is not None
+                                        and abs(t["at"] - at) <= SESSION_SECONDS)]
+    return kept
 
 
 def score_rows(rows: Sequence[Mapping[str, Any]], card_key, same_number, names_match,
@@ -175,11 +198,13 @@ def report(rows: Sequence[Mapping[str, Any]], card_key, same_number, names_match
     side = {f"{level}_top{k}": {m: by_mode[m]["all"][f"{level}_top{k}"] for m in MODES}
             for level in ("card", "printing") for k in KS}
     scored = by_mode["card"].pop("_scored")
-    by_mode["scan"].pop("_scored")
+    for mode in MODES[1:]:
+        by_mode[mode].pop("_scored")
     return {"scans": by_mode["card"]["scans"], "references": len(references(rows, card_key)),
             "test_cards_contribute": False,
             "side_by_side": side,
             "leave_one_card_out": by_mode["card"], "leave_one_scan_out": by_mode["scan"],
+            "leave_one_session_out": by_mode["session"],
             "worst_stock_pictures": worst_stock(scored, rows, card_key),
             "note": "dev only. card = leave-one-card-out (unseen cards); scan = leave-one-scan-out (only the scan, its "
                     "run and same source photo out; earlier rescans of the same printing stay: the rescan effect). A "

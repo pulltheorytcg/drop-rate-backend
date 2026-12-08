@@ -28,10 +28,12 @@ def unit(*values):
     return v / np.linalg.norm(v)
 
 
-def row(run, card, number, name, vec, base, ids=("p-" + "x",), split="dev_fold_0", kind="standard", stock=None, sha=None):
+def row(run, card, number, name, vec, base, ids=("p-" + "x",), split="dev_fold_0", kind="standard", stock=None, sha=None,
+        owner="o1", kept_at=None):
     return {"run": run, "card": card, "truth_number": number, "truth_name": name, "truth_ids": list(ids),
             "split": split, "card_kind": kind, "game": "ONE_PIECE_CARD_GAME",
-            "_scanref": {"vec": vec, "text": "", "urls": [], "stock_sim": stock, "base": base, "sha": sha or f"sha-{run}"}}
+            "_scanref": {"vec": vec, "text": "", "urls": [], "stock_sim": stock, "base": base, "sha": sha or f"sha-{run}",
+                         "owner": owner, "kept_at": kept_at}}
 
 
 STOCK_WRONG = {"number": "OP01-002", "name": "Someone", "provider_id": "p-wrong", "image_url": "stock-wrong"}
@@ -59,7 +61,7 @@ def test_test_cards_never_contribute_and_report_shape():
     out = scan_refs.report([dev], card_key, same_number, names_match)
     assert out["scans"] == 1 and out["test_cards_contribute"] is False
     assert out["leave_one_card_out"]["all"]["card_top1"] == {"without": 0, "with": 0, "gained": 0, "lost": 0}
-    assert set(out["side_by_side"]["printing_top20"]) == {"card", "scan"}
+    assert set(out["side_by_side"]["printing_top20"]) == {"card", "scan", "session"}
     assert out["worst_stock_pictures"][0]["mean_sim"] == 0.4 and "card" not in out["worst_stock_pictures"][0]
 
 
@@ -107,3 +109,20 @@ def test_test_cards_never_contribute_in_either_mode():
     for mode in scan_refs.MODES:
         scored = scan_refs.score_rows([dev, test], card_key, same_number, names_match, mode)
         assert {s["run"]: s["references"] for s in scored}["d1"] == 0, mode
+
+
+def test_leave_one_session_out_drops_same_session_rescans_only():
+    # a1 scored; a2 rescanned 10 minutes later by the same account (same session); a3 the next day.
+    a1 = row("a1", "zoro-base", "OP01-001", "Zoro", unit(1, 0, 0), [(0.5, STOCK_WRONG)], ids=("p-zoro",),
+             kept_at="2026-12-08T10:00:00+00:00")
+    a2 = row("a2", "zoro-base", "OP01-001", "Zoro", unit(1, 0.01, 0), [(0.5, STOCK_WRONG)], ids=("p-zoro",),
+             kept_at="2026-12-08T10:10:00+00:00")
+    a3 = row("a3", "zoro-base", "OP01-001", "Zoro", unit(1, 0.02, 0), [(0.5, STOCK_WRONG)], ids=("p-zoro",),
+             kept_at="2026-12-09 11:00:00+00")
+    other = row("b1", "zoro-base", "OP01-001", "Zoro", unit(1, 0.03, 0), [], ids=("p-zoro",), owner="o2",
+                kept_at="2026-12-08T10:05:00+00:00")
+    scored = {s["run"]: s for s in scan_refs.score_rows([a1, a2, a3, other], card_key, same_number, names_match, "session")}
+    assert scored["a1"]["references"] == 2, "a2 (same account, 10 min) leaves; a3 (next day) and b1 (other account) stay"
+    assert scored["a3"]["references"] == 3
+    scan = {s["run"]: s for s in scan_refs.score_rows([a1, a2, a3, other], card_key, same_number, names_match, "scan")}
+    assert scan["a1"]["references"] == 3
