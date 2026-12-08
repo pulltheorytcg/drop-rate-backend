@@ -1,0 +1,59 @@
+name: Scanner end-to-end (early sheet)
+# Plan 25, 8 Dec 2026: the real /owner and /founders pages in headless browsers, against the app run locally with a
+# stubbed reader (tests/ui/scan_e2e_server.py). The gate for changes to the scanner's scripts, the pages' request
+# functions and the /resolve route: on 8 Dec a page read the early sheet's stream as JSON while every unit test,
+# each with a faked request function, was green.
+on:
+  pull_request:
+    paths:
+      - 'backend/app/static/scanner-flow.*'
+      - 'backend/app/static/scanner-instant.js'
+      - 'backend/app/static/scan-photos.*'
+      - 'backend/app/static/hub-session.js'
+      - 'backend/app/static/owner-portal.js'
+      - 'backend/app/static/owner-recognition.js'
+      - 'backend/app/static/recognition-scanner.js'
+      - 'backend/app/static/app.js'
+      - 'backend/app/static/owner.html'
+      - 'backend/app/static/index.html'
+      - 'backend/app/recognition.py'
+      - 'backend/app/recognition_picks.py'
+      - 'backend/app/recognition_speed.py'
+      - 'backend/app/free_first.py'
+      - 'backend/app/main.py'
+      - 'backend/app/settings.py'
+      - 'tests/ui/scan-early-e2e.py'
+      - 'tests/ui/scan_e2e_*.py'
+      - '.github/workflows/scanner-e2e.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'backend/app/static/scanner-flow.js'
+      - 'backend/app/static/hub-session.js'
+      - 'backend/app/static/owner-recognition.js'
+      - 'backend/app/recognition.py'
+      - '.github/workflows/scanner-e2e.yml'
+permissions:
+  contents: read
+jobs:
+  early-sheet:
+    runs-on: ubuntu-24.04  # Playwright browsers do not support ubuntu-latest (26.04) yet
+    timeout-minutes: 15
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.57.0-noble
+      options: --ipc=host
+    steps:
+      - uses: actions/checkout@v7
+      # The Playwright image supplies its own SSL-enabled Python; setup-python
+      # in a container selects a toolcache interpreter lacking ssl support.
+      - run: python -m pip install --quiet -r requirements.txt playwright==1.57.0
+      - name: Real pages, local app, stubbed reader; flag off and on; every scan entry page
+        run: python tests/ui/scan-early-e2e.py
+        env:
+          PYTHONPATH: backend
+          SCAN_E2E_DIR: /tmp/scan-early-e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scanner-e2e-screens
+          path: /tmp/scan-early-e2e
