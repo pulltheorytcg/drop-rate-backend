@@ -1,0 +1,49 @@
+{
+ "version": "bench1",
+ "frozen_at": "2026-12-08",
+ "frozen_by": "bench b9909b3 (Fable: about 50 test / 39 dev, by physical card, stratified by game)",
+ "note": "Hashed card keys only (sha256 of 'bench-card|<catalogue id>', first 20 hex); never the catalogue id. New cards are placed by apply_frozen.",
+ "sides": {
+  "05b69d4757eb11602011": "dev_fold_3",
+  "06ff65a820ba29998bcc": "test",
+  "0d7743725ffe011eb588": "test",
+  "133841bd534afa47cd52": "test",
+  "15d51a44b0f3a923f8f9": "dev_fold_2",
+  "17b1d011395f7467b506": "dev_fold_1",
+  "1b6a9225d083b490dba2": "dev_fold_2",
+  "213d4fb9235f59a4c5a4": "test",
+  "247db62c6eb49dff26d9": "dev_fold_3",
+  "26157c9b6ee9bcdec54e": "test",
+  "35c46da557a103c3cbdf": "dev_fold_4",
+  "4023a5eeed3b77b89ad9": "dev_fold_1",
+  "417df6fefd0486bbf396": "test",
+  "5dc440422dbd9bca4ccd": "test",
+  "6b320570781460b1967b": "test",
+  "723473651f6ad655159b": "test",
+  "850a7a92663f4df44edd": "dev_fold_0",
+  "8c52451faf2bc5825ff0": "test",
+  "976e80972653dcbdceec": "test",
+  "9c72df8dd6e23aeec7a6": "test",
+  "acb8bd25795eae050f40": "dev_fold_2",
+  "b112d3ec2e0b1ad17839": "dev_fold_1",
+  "bb452141c9f0b792b8c1": "test",
+  "bdd8c719932b12534076": "test",
+  "d1c6499260148d72293f": "test",
+  "e28fe2ca0a65c8e0507d": "test",
+  "e3744b9b8fe1af9a776f": "test",
+  "e5df24e8b6cae99ec67d": "dev_fold_0",
+  "e81ba796532861c32407": "test",
+  "e8ba46a4dfe83587482f": "dev_fold_0",
+  "ecd16314ad51924cb52c": "test",
+  "fe429ced75fcaa91c3a5": "dev_fold_4"
+ },
+ "test_scorings": [
+  {
+   "n": 1,
+   "date": "2026-12-08",
+   "bench_commit": "b9909b3",
+   "recipes": "R1-R6",
+   "by": "Fable's first recipe round"
+  }
+ ]
+}
