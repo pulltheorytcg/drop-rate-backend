@@ -17,12 +17,13 @@ function fixture(request) {
   w.HTMLDialogElement.prototype.close = function () { this.open = false; };
   w.HTMLMediaElement.prototype.play = async () => {};
   w.URL.createObjectURL = () => 'blob:preview'; w.URL.revokeObjectURL = () => {};
-  w.fetch = async () => ({ok: false});
+  const fetched = [];
+  w.fetch = async url => { fetched.push(String(url)); return {ok: false}; };
   w.eval(priceSource); w.eval(source);
   const scanner = new w.DropRateScanner.Scanner({role: 'seller',
     session: () => ({access_token: 'test-token', user: {id: 'account-a'}}),
     request: async (url, options = {}) => request(url, options), afterSave: async () => {}, viewInventory: () => {}});
-  return {scanner, finish: () => { scanner.destroy(); w.close(); }};
+  return {scanner, fetched, finish: () => { scanner.destroy(); w.close(); }};
 }
 
 const card = (n, rank, extra = {}) => ({id: `candidate-${n}`, catalogue_id: `card-${n}`, rank, score: 0.9 - n * 0.01,
@@ -81,7 +82,9 @@ const shownFirst = async f => { await f.scanner.recognise('data:image/jpeg;base6
     if (expected.candidate_snapshot.card_number) assert.ok(identity.includes(expected.candidate_snapshot.card_number), `number in ${identity}`);
     if (expected.candidate_snapshot.set_name) assert.ok(identity.includes(expected.candidate_snapshot.set_name), `set in ${identity}`);
     const pictures = [...sheet.querySelectorAll('.dr-scan-photo-pair img')].map(img => img.getAttribute('src') || '');
-    assert.ok(pictures.some(src => src.includes(`/${scanCase.expected_first}.png`)), `picture ${pictures.join(',')}`);
+    // The first card's own picture, asked for through our image proxy (8 Dec: never the publisher's URL first).
+    assert.ok(f.fetched.some(url => url.includes(`/candidates/${scanCase.expected_first}/image`)), `picture ${f.fetched.join(',')}`);
+    assert.ok(!pictures.some(src => /^https?:\/\//.test(src)), `no raw external picture: ${pictures.join(',')}`);
     f.finish();
   }
   checks++;
