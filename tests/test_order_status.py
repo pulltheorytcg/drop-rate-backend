@@ -98,4 +98,4 @@ def test_screens_parse_and_are_wired():
     seller = (STATIC / "owner-fulfillment.js").read_text(encoding="utf-8")
     assert "renderDelivery(entry, box)" in seller and "Your money: " in seller
     main = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8")
-    assert '<script src="/assets/founder-orders.js?v=orders-20261129" defer></script>' in main
+    assert '<script src="/assets/founder-orders.js?v=20261209a" defer></script>' in main

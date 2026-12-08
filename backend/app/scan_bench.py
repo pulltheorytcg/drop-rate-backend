@@ -69,129 +69,33 @@ MAX_SKIP = 200
 MAX_CANDIDATES = 40
 RECHECK_SIZE = 20
 
-# Seller recheck (Fable, 8 Dec): a fixed random sample of 20 tier-A seller confirmations (no
-# CardSight help, not in another suspect group), shown blind; the agreement rate is reported.
-# Fixed: scans before 9 Dec, ordered by a hash of the scan id, so the sample does not move.
-RECHECK_CTE = """
-recheck as (
-    select p.run_id
-    from tcg.recognition_scan_photos p
-    join tcg.recognition_runs r on r.id = p.run_id
-    where p.deleted_at is null and r.created_at < timestamptz '2026-12-09 00:00+00'
-      and not (r.created_at >= timestamptz '2026-12-08 13:00+00' and r.created_at < timestamptz '2026-12-08 13:20+00')
-      and not exists (select 1 from tcg.recognition_bench_suspects s where s.run_id = p.run_id)
-      and not exists (select 1 from tcg.recognition_feedback f where f.run_id = p.run_id and f.assist_provider is not null)
-      and (select f.outcome from tcg.recognition_feedback f where f.run_id = p.run_id
-            order by f.created_at desc, f.id desc limit 1)
-          in ('CONFIRMED_TOP', 'CORRECTED_TO_CANDIDATE', 'CORRECTED_BY_SEARCH')
-    order by md5(p.run_id::text)
-    limit 20
-)"""
 
-# The groups, decided only from facts about the scan; the answers themselves are never selected.
+def bench_owner_ids() -> list[UUID]:
+    """Founder owners are always in scope; these are the listed test-account owners (never all owners)."""
+    from .recognition_scan_photos import exempt_owner_ids  # noqa: PLC0415
+    return exempt_owner_ids()[:20]
+
+# Every read of scans, photos and candidates goes through audited platform-admin functions
+# (migration 20261209040000): row-level security would show a founder only their own scans, so the
+# test seller account's kept photos were missing from the queue (9 Dec 2026). The functions cover
+# founder owners plus the owners named here: the existing founder/test allow-list
+# (recognition_scan_photos.exempt_owner_ids, the same owners the photo retention exemption keeps).
+#
+# Queue order: every never-labelled scan first, then the suspect groups (8 Dec rank-bug window,
+# printing unknown, founder-added, CardSight-assisted), then a fixed random 20 of the seller's own
+# confirmations (the seller recheck; agreement reported by /recheck-agreement, never while labelling).
 QUEUE_SQL = """
-with """ + RECHECK_CTE + """,
-kept as (
-    select p.run_id, r.created_at
-    from tcg.recognition_scan_photos p
-    join tcg.recognition_runs r on r.id = p.run_id
-    where p.deleted_at is null
-      and not exists (select 1 from tcg.recognition_bench_label_current l
-                      where l.run_id = p.run_id and l.labelled_by = tcg.current_user_id())
-      and p.run_id <> all($1::uuid[])
-), grouped as (
-    select k.run_id, k.created_at,
-           case
-             when k.created_at >= timestamptz '2026-12-08 13:00+00'
-              and k.created_at < timestamptz '2026-12-08 13:20+00'
-               then 'RANK_BUG_8DEC'
-             when exists (select 1 from tcg.recognition_bench_suspects s where s.run_id = k.run_id)
-               then 'PRINTING_UNKNOWN'
-             when exists (select 1 from tcg.recognition_bench_queue_extra x where x.run_id = k.run_id)
-               then 'FOUNDER_ADDED'
-             when exists (select 1 from tcg.recognition_feedback f
-                          where f.run_id = k.run_id and f.assist_provider is not null)
-               then 'CARDSIGHT_ASSISTED'
-             when not exists (select 1 from tcg.recognition_feedback f where f.run_id = k.run_id)
-               then 'UNLABELLED'
-             when exists (select 1 from recheck c where c.run_id = k.run_id)
-               then 'SELLER_RECHECK'
-           end as queue_reason
-    from kept k
-)
-select run_id, queue_reason, count(*) over () as remaining,
-       count(*) over (partition by queue_reason) as remaining_in_group
-from grouped
-where queue_reason is not null
-order by array_position(array['UNLABELLED','RANK_BUG_8DEC','PRINTING_UNKNOWN','FOUNDER_ADDED',
-                              'CARDSIGHT_ASSISTED','SELLER_RECHECK'], queue_reason),
-         created_at, run_id
-limit $2
+select run_id, queue_reason, remaining, remaining_in_group, group_counts
+from tcg.scan_bench_queue($1::uuid[], $2::uuid[], $3)
 """
 
-# Only identity fields and the stock picture: never rank, score, signals, rejection or evidence.
-CANDIDATES_SQL = """
-select c.id as candidate_id, c.catalogue_id, c.provider, c.provider_id, c.provider_language,
-       coalesce(nullif(c.candidate_snapshot->>'game', ''), c.system_code) as game,
-       coalesce(nullif(c.candidate_snapshot->>'name', ''), cp.name) as name,
-       coalesce(nullif(c.candidate_snapshot->>'card_number', ''), nullif(c.candidate_snapshot->>'base_card_id', ''),
-                nullif(c.candidate_snapshot->>'provider_local_id', ''), cp.card_number) as card_number,
-       coalesce(nullif(c.candidate_snapshot->>'set_id', ''), nullif(c.candidate_snapshot->>'pack_id', ''),
-                nullif(split_part(coalesce(c.candidate_snapshot->>'card_number', cp.card_number, ''), '-', 1), ''))
-         as set_code,
-       coalesce(nullif(c.candidate_snapshot->>'set_name', ''), cp.set_name) as set_name,
-       coalesce(nullif(c.candidate_snapshot->>'rarity', ''), cp.rarity) as rarity,
-       coalesce(nullif(c.candidate_snapshot->>'variant', ''), nullif(c.candidate_snapshot->>'art_treatment', ''),
-                nullif(c.candidate_snapshot->>'event_label', ''), cp.variant) as version,
-       coalesce(nullif(c.candidate_snapshot->>'finish', ''),
-                nullif(c.candidate_snapshot->'printing_attributes'->>'finish', '')) as finish,
-       coalesce(nullif(c.candidate_snapshot->>'language', ''), c.provider_language, cp.language) as language,
-       coalesce(nullif(c.candidate_snapshot->>'reference_image_url', ''),
-                nullif(c.candidate_snapshot->>'image_url', '')) as image_url,
-       -- the library printing this candidate is (for the on-read printing label)
-       case when c.provider_id is not null then c.provider else m.source_provider end as label_provider,
-       case when c.provider_id is not null then c.system_code else m.system_code end as label_system,
-       case when c.provider_id is not null then c.provider_language else m.provider_language end as label_language,
-       coalesce(c.provider_id, m.provider_id) as label_provider_id
-from tcg.recognition_candidates c
-left join tcg.catalogue_products cp on cp.id = c.catalogue_id
-left join lateral (
-    select pm.source_provider, pm.system_code, pm.provider_language, pm.provider_id
-    from tcg.provider_catalogue_mappings pm
-    where pm.catalogue_id = c.catalogue_id and pm.provider_entity_type = 'CARD_PRINTING'
-      and pm.match_status = 'VERIFIED'
-    order by pm.provider_id
-    limit 1
-) m on c.catalogue_id is not null
-where c.run_id = $1
-  and coalesce(c.provider, '') !~* 'cardsight|psa'
-  and coalesce(c.source_kind, '') !~* 'cardsight|psa'
-"""
+# Only identity fields and the stock picture: never the engine's order, its numbers, or rejections.
+CANDIDATES_SQL = "select * from tcg.scan_bench_candidates($1, $2::uuid[])"
 
-# Founder report only: how often the founders' blind labels agree with the seller's own answer
-# on the 20 recheck scans. Never shown on the labelling screen.
-RECHECK_AGREEMENT_SQL = """
-with """ + RECHECK_CTE + """,
-seller as (
-    select distinct on (f.run_id) f.run_id, f.selected_catalogue_id
-    from tcg.recognition_feedback f
-    where f.run_id in (select run_id from recheck)
-    order by f.run_id, f.created_at desc, f.id desc
-)
-select l.run_id, l.level, l.labelled_by, upper(coalesce(l.card_number, '')) as label_number,
-       coalesce(l.catalogue_id, c.catalogue_id) as label_catalogue_id,
-       upper(coalesce(cp.card_number, '')) as seller_number, s.selected_catalogue_id as seller_catalogue_id
-from tcg.recognition_bench_label_current l
-join recheck r on r.run_id = l.run_id
-join seller s on s.run_id = l.run_id
-left join tcg.recognition_candidates c on c.id = l.candidate_id
-left join tcg.catalogue_products cp on cp.id = s.selected_catalogue_id
-"""
+# Founder report only: the founders' blind labels on the 20 recheck scans against the seller's answer.
+RECHECK_AGREEMENT_SQL = "select * from tcg.scan_bench_recheck_rows($1::uuid[])"
 
-PHOTO_SQL = """
-select object_key, sha256, size_bytes, content_type
-from tcg.recognition_scan_photos where run_id = $1 and deleted_at is null
-"""
+PHOTO_SQL = "select object_key, sha256, size_bytes, content_type from tcg.scan_bench_photo($1, $2::uuid[])"
 
 CATALOGUE_SQL = "select id, game, name, card_number from tcg.catalogue_products where id = $1"
 
@@ -222,14 +126,7 @@ select count(*)::int from (
 ) d
 """
 
-EXTRA_SQL = """
-insert into tcg.recognition_bench_queue_extra(run_id, added_by, note)
-select p.run_id, tcg.current_user_id(), $2
-from tcg.recognition_scan_photos p
-where p.run_id = any($1::uuid[]) and p.deleted_at is null
-on conflict (run_id) do nothing
-returning run_id
-"""
+EXTRA_SQL = "select run_id from tcg.scan_bench_queue_add($1::uuid[], $2, $3::uuid[])"
 
 
 def _https(url: Any) -> str | None:
@@ -295,23 +192,33 @@ async def bench_queue(request: Request, user: Annotated[AuthenticatedUser, Depen
         skipped = [UUID(part) for part in skip.split(",") if part.strip()][:MAX_SKIP]
     except ValueError as exc:
         raise HTTPException(422, "skip must be scan ids") from exc
-    async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench"),
-                               readonly_snapshot=True) as connection:
+    owners = bench_owner_ids()
+    # Not read-only: each audited read writes its audit event.
+    async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench")
+                               ) as connection:
         await require_platform_admin(connection)
-        rows = await connection.fetch(QUEUE_SQL, skipped, limit)
+        rows = await connection.fetch(QUEUE_SQL, owners, skipped, limit)
         items = []
         for row in rows:
-            candidates = [dict(c) for c in await connection.fetch(CANDIDATES_SQL, row["run_id"])]
+            candidates = [dict(c) for c in await connection.fetch(CANDIDATES_SQL, row["run_id"], owners)]
             if printing_labels.enabled():
                 await _attach_labels(connection, candidates)
+            cards = neutral_groups(candidates)
+            for card in cards:
+                for printing in card["printings"]:
+                    printing["image_url"] = (f"/api/v1/founder/scan-bench/candidate-image/{row['run_id']}/"
+                                             f"{printing['candidate_id']}" if printing.get("image_url") else None)
             items.append({"run_id": str(row["run_id"]), "queue_reason": row["queue_reason"],
                           "photo_url": f"/api/v1/founder/scan-bench/photo/{row['run_id']}",
-                          "cards": neutral_groups(candidates)})
+                          "cards": cards})
         counts = {r["level"]: r["n"] for r in await connection.fetch(COUNTS_SQL)}
         disputed = await connection.fetchval(DISPUTED_SQL)
     remaining = int(rows[0]["remaining"]) if rows else 0
-    body = {"items": items, "remaining": remaining, "done": sum(counts.values()), "labelled": counts,
-            "disputed": int(disputed or 0), "blind": True}
+    groups = rows[0]["group_counts"] if rows else None
+    if isinstance(groups, str):
+        groups = json.loads(groups)
+    body = {"items": items, "remaining": remaining, "remaining_by_group": groups or {},
+            "done": sum(counts.values()), "labelled": counts, "disputed": int(disputed or 0), "blind": True}
     return Response(json.dumps(jsonable_encoder(body)), media_type="application/json", headers=NO_STORE)
 
 
@@ -321,10 +228,10 @@ async def bench_photo(run_id: UUID, request: Request,
     """The kept scan photo's bytes, read server-side from private storage. Never a link; never cached."""
     from .recognition_benchmark_api import PhotoUnavailable, read_kept_photo_bytes  # noqa: PLC0415
 
-    async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench"),
-                               readonly_snapshot=True) as connection:
+    async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench")
+                               ) as connection:
         await require_platform_admin(connection)
-        row = await connection.fetchrow(PHOTO_SQL, run_id)
+        row = await connection.fetchrow(PHOTO_SQL, run_id, bench_owner_ids())
     if row is None:
         raise HTTPException(404, "No kept photo for this scan")
     try:
@@ -333,6 +240,26 @@ async def bench_photo(run_id: UUID, request: Request,
         log.warning("SCAN_BENCH_PHOTO_UNAVAILABLE code=%s run_id=%s", exc, run_id)
         raise HTTPException(503, "The photo could not be read just now") from exc
     return Response(data, media_type=row["content_type"], headers=NO_STORE)
+
+
+@router.get("/candidate-image/{run_id}/{candidate_id}")
+async def bench_candidate_image(run_id: UUID, candidate_id: UUID, request: Request,
+                                user: Annotated[AuthenticatedUser, Depends(require_user)]) -> Response:
+    """A candidate's stock picture through our image proxy (trusted card-image hosts only)."""
+    from .recognition_images import reference_image_bytes  # noqa: PLC0415
+
+    async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench")
+                               ) as connection:
+        await require_platform_admin(connection)
+        rows = [dict(r) for r in await connection.fetch(CANDIDATES_SQL, run_id, bench_owner_ids())]
+    image_url = next((r.get("image_url") for r in rows if r["candidate_id"] == candidate_id), None)
+    if not _https(image_url):
+        raise HTTPException(404, "No stock picture for this candidate")
+    payload = await reference_image_bytes(str(image_url))
+    if payload is None:
+        raise HTTPException(502, "The stock picture is unavailable")
+    return Response(payload.data, media_type=payload.content_type,
+                    headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"})
 
 
 class BenchLabel(BaseModel):
@@ -374,7 +301,7 @@ async def bench_label(payload: BenchLabel, request: Request,
         await require_platform_admin(connection)
         provider = provider_id = game = number = name = None
         if payload.candidate_id is not None:
-            rows = [dict(r) for r in await connection.fetch(CANDIDATES_SQL, payload.run_id)]
+            rows = [dict(r) for r in await connection.fetch(CANDIDATES_SQL, payload.run_id, bench_owner_ids())]
             match = next((r for r in rows if r["candidate_id"] == payload.candidate_id), None)
             if match is None:
                 raise HTTPException(422, "That card is not one of this scan's candidates")
@@ -414,7 +341,8 @@ async def bench_queue_extra(payload: QueueExtra, request: Request,
     async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench")
                                ) as connection:
         await require_platform_admin(connection)
-        added = await connection.fetch(EXTRA_SQL, list(dict.fromkeys(payload.run_ids)), payload.note)
+        added = await connection.fetch(EXTRA_SQL, list(dict.fromkeys(payload.run_ids)), payload.note,
+                                       bench_owner_ids())
     return {"added": len(added), "asked": len(payload.run_ids)}
 
 
@@ -445,10 +373,10 @@ def agreement(rows: list[dict[str, Any]]) -> dict[str, Any]:
 async def bench_recheck_agreement(request: Request,
                                   user: Annotated[AuthenticatedUser, Depends(require_user)]) -> Response:
     """Founder report: agreement of blind founder labels with seller answers on the 20 recheck scans."""
-    async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench"),
-                               readonly_snapshot=True) as connection:
+    async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench")
+                               ) as connection:
         await require_platform_admin(connection)
-        rows = [dict(r) for r in await connection.fetch(RECHECK_AGREEMENT_SQL)]
+        rows = [dict(r) for r in await connection.fetch(RECHECK_AGREEMENT_SQL, bench_owner_ids())]
     body = {"sample_size": RECHECK_SIZE, **agreement(rows),
             "note": "Printing level is compared only where both answers name a catalogue printing."}
     return Response(json.dumps(jsonable_encoder(body)), media_type="application/json", headers=NO_STORE)

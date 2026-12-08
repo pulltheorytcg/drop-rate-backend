@@ -230,7 +230,7 @@ function installMarketSmokePanel() {
       </div>
     </div>
     <div id="market-smoke-results" class="allocation-list"></div>
-    <div class="page-heading" style="margin-top: 1rem;">
+    <div class="page-heading market-smoke-heading">
       <div>
         <p class="eyebrow">Provider isolation</p>
         <h3>Cross-provider live probe</h3>
