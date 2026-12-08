@@ -338,8 +338,27 @@ class Run:
         page = self.open("/owner")
         self.wait("the hub", "() => !document.body.classList.contains('hub-restoring')")
         page.wait_for_timeout(1500)
+        steps = {"home_load": page.evaluate("() => __e2e.csp.length")}
         page.evaluate("() => { __e2e.csp.length = 0; }")
         print(f"SVG-PROBE {self.engine} {self.width}: {json.dumps(page.evaluate(self.PROBE))}", flush=True)
+        # Step by step (8 Dec): which action brings the refusal?
+        page.evaluate("() => { __e2e.csp.length = 0; activateOwnerView('scan'); }")
+        page.wait_for_timeout(2000)
+        steps["enter_scan_view"] = page.evaluate("() => __e2e.csp.length")
+        page.evaluate("() => { __e2e.csp.length = 0; document.querySelector('[data-owner-view=\"overview\"], button[aria-label=\"Overview\"]')?.click(); }")
+        page.wait_for_timeout(1500)
+        steps["leave_scan_view"] = page.evaluate("() => __e2e.csp.length")
+        page.evaluate("() => { __e2e.csp.length = 0; activateOwnerView('scan'); }")
+        page.wait_for_timeout(2000)
+        steps["enter_scan_again"] = page.evaluate("() => __e2e.csp.length")
+        page.evaluate("() => { __e2e.csp.length = 0; window.ownerRecognitionLaunchCamera?.(); }")
+        page.wait_for_timeout(2000)
+        steps["owner_camera"] = page.evaluate("() => __e2e.csp.length")
+        page.evaluate("() => { __e2e.csp.length = 0; [...document.querySelectorAll('button')].find(b => b.offsetParent && /^(Open scanner|Scan)$/.test(b.innerText.trim()))?.click(); }")
+        page.wait_for_timeout(2500)
+        steps["open_scanner"] = page.evaluate("() => __e2e.csp.length")
+        page.evaluate("() => { __e2e.csp.length = 0; }")
+        print(f"CSP-STEPS {self.engine} {self.width}: {json.dumps(steps)}", flush=True)
         self.errors.clear()
 
     def case_owner_single_photo(self) -> None:
