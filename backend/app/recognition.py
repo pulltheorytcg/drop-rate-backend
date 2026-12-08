@@ -1732,6 +1732,9 @@ async def recognize_card(
         result = await paid_picture_check.check(result, free_first.photo_bytes(getattr(payload, "image_data_url", "")),
                                                 settings)
     schedule_scan_photo_keep(background_tasks, request, user, kept, result)
+    # 8 Dec 2026 (scan bench): the sharpest live pre-read strips go with the kept photo (founder/test only).
+    from .recognition_scan_frames import schedule_keep as schedule_scan_frames_keep  # noqa: PLC0415
+    schedule_scan_frames_keep(background_tasks, request, user, kept, result)
     schedule_capture_quality(background_tasks, request, user, kept, payload.capture_quality)
     # Plan 25 stage 0: the free reader's shadow read, after the answer is sent (off by default).
     schedule_free_reader_shadow(background_tasks, request, user, kept)

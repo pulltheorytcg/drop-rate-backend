@@ -46,6 +46,8 @@ ORDER_LABEL_TYPES = {"pdf": "application/pdf", "png": "image/png", "jpg": "image
 # prefix the app may delete from (retention cleanup).
 SCAN_PHOTO_MAX_BYTES = 12_000_000
 SCAN_PHOTO_TYPES = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
+SCAN_FRAME_MAX_BYTES = 400_000   # the pre-read route's own strip limit (live_pre_read.MAX_STRIP_BYTES)
+SCAN_FRAMES_PER_SCAN = 5
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 
 
@@ -618,6 +620,60 @@ class S3ObjectStorage:
             if str(code) in {"NoSuchKey", "404", "NotFound"}:
                 return
             raise ObjectStorageError("Unable to delete scan photo object") from exc
+
+    # --- live pre-read frames kept with a scan (scan bench, 8 Dec 2026) -------------------
+
+    def scan_frame_key(self, *, owner_id: Any, run_id: Any, index: int) -> str:
+        owner, run = str(owner_id).lower(), str(run_id).lower()
+        if (not re.fullmatch(_UUID, owner) or not re.fullmatch(_UUID, run)
+                or type(index) is not int or not 0 <= index < SCAN_FRAMES_PER_SCAN):
+            raise ObjectStorageError("Invalid scan frame object identity")
+        return f"{self.config.prefix}/scan-frames/{owner}/{run}/{index}.jpg"
+
+    def _check_scan_frame_key(self, key: Any) -> str:
+        pattern = (re.escape(f"{self.config.prefix}/scan-frames/") + _UUID + "/" + _UUID
+                   + f"/[0-{SCAN_FRAMES_PER_SCAN - 1}]" + r"\.jpg")
+        if not isinstance(key, str) or not re.fullmatch(pattern, key):
+            raise ObjectStorageError("Invalid scan frame object identity")
+        return key
+
+    def put_scan_frame(self, data: bytes, *, owner_id: Any, run_id: Any, index: int) -> dict[str, str | int | bool]:
+        """Keep one pre-read strip of a kept scan privately; read back and verify. Never signed or public."""
+        if not isinstance(data, bytes) or not 0 < len(data) <= SCAN_FRAME_MAX_BYTES:
+            raise ObjectStorageError("Scan frame bytes must be nonempty and within the size limit")
+        key = self.scan_frame_key(owner_id=owner_id, run_id=run_id, index=index)
+        digest = hashlib.sha256(data).hexdigest()
+        try:
+            self._verify_remote_file(key, digest, len(data))
+        except ObjectStorageError:
+            raise
+        except Exception as exc:
+            response = getattr(exc, "response", {})
+            code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+            if str(code) not in {"NoSuchKey", "404", "NotFound"}:
+                raise ObjectStorageError("Unable to establish scan frame object state") from exc
+            self.client.put_object(
+                Bucket=self.config.bucket,
+                Key=key,
+                Body=io.BytesIO(data),
+                ContentType="image/jpeg",
+                CacheControl="no-store",
+                Metadata={"sha256": digest},
+            )
+            self._verify_remote_file(key, digest, len(data))
+        return {"key": key, "size_bytes": len(data), "sha256": digest, "verified": True}
+
+    def delete_scan_frame(self, key: str) -> None:
+        """Remove one kept scan frame (goes with its scan photo). Deleting a missing object succeeds."""
+        self._check_scan_frame_key(key)
+        try:
+            self.client.delete_object(Bucket=self.config.bucket, Key=key)
+        except Exception as exc:
+            response = getattr(exc, "response", {})
+            code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+            if str(code) in {"NoSuchKey", "404", "NotFound"}:
+                return
+            raise ObjectStorageError("Unable to delete scan frame object") from exc
 
     def _job_state_key(self, name: str) -> str:
         if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name):

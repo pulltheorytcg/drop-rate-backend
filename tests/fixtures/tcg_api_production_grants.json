@@ -79,6 +79,7 @@
   "tcg.recognition_provider_reference_fingerprints": "s i u ucol",
   "tcg.recognition_reference_fingerprints": "s i u ucol",
   "tcg.recognition_runs": "s i u ucol",
+  "tcg.recognition_scan_frames": "s i",
   "tcg.recognition_scan_photos": "s i",
   "tcg.recognition_test_set_runs": "s i",
   "tcg.reference_asking_history": "s i",
