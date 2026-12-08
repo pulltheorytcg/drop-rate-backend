@@ -877,7 +877,7 @@ function ownerScanCanMaterializeCandidate(candidate) {
   if (candidate.source_kind !== "PROVIDER") return false;
   if (!candidate.provider || !candidate.provider_id || !candidate.provider_language) return false;
   const signals = candidate.signals || {};
-  return Number(candidate.score || 0) >= Number(state.ownerRecognition.status?.exact_threshold || 0.82)
+  return Number(candidate.score || 0) >= Number(state.ownerRecognition.status?.exact_threshold ?? 0.82)
     && Number(signals?.card_number?.match || 0) >= 0.99
     && !signals?.card_number?.ocr_conflict
     && Number(signals?.provider?.match || 0) >= 0.90
