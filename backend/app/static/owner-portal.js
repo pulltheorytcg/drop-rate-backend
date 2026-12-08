@@ -2387,6 +2387,8 @@ async function openOwnerPortal() {
   const hashView = window.location.hash.replace("#", "");
   activateOwnerView(["search", "inventory", "scan", "selling", "sales", "balance", "channels", "settlements", "profile", "settings", "more", "founders"].includes(hashView) ? hashView : "overview", false);
   document.body.classList.remove("hub-restoring");
+  // Scripts that start after this event (a fast API can beat the later deferred scripts) check the flag.
+  window.dropRateHubReady = true;
   document.dispatchEvent(new Event("hub-ready"));
   // activateOwnerView has already asked for this screen's data; wait for it.
   await reloadOwnerDashboard({fresh: false});

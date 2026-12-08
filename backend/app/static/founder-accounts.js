@@ -120,6 +120,8 @@
     const topbar=document.querySelector('#dashboard-view .topbar-actions');if(topbar){const entry=node("button","Business","business-entry");entry.type="button";entry.hidden=true;entry.onclick=()=>activateSellerView("accounts",true);topbar.prepend(entry);}setAllowed(false);
   }
   init();document.addEventListener("hub-ready",refreshAccess);document.addEventListener(shared ? "owner-view-changed" : "seller-view-changed",event=>{if(event.detail.view===(shared ? "founders" : "accounts"))load(true);});
+  // The hub can be ready before this deferred script runs (a fast API answer): check now instead of waiting for an event that has passed.
+  if(window.dropRateHubReady){if(shared&&!view.classList.contains("hidden"))load(true);else refreshAccess();}
   window.addEventListener("hub-session-cleared",()=>{erase();status("Sign in with your founder account to open Business.");});window.addEventListener("pagehide",()=>erase());window.addEventListener("pageshow",event=>{if(event.persisted){refreshAccess();if(!view.classList.contains("hidden"))load(true);}});
   if (!shared) {
     const previousReload=reloadDashboard;reloadDashboard=async function(...args){const result=await previousReload(...args);await refreshAccess();if(allowed&&!view.classList.contains("hidden"))await load(true);return result;};
