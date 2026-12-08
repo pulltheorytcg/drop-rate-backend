@@ -39,20 +39,9 @@ TIMEOUT = 15000
 
 SEED = """([key, value]) => { try { localStorage.setItem(key, value); } catch (_) {} }"""
 WATCH = """() => {
-  window.__e2e = {csp: [], errors: [], order: []};
-  const note = what => { if (__e2e.order.length < 200) __e2e.order.push(what); };
-  const play = HTMLMediaElement.prototype.play;
-  HTMLMediaElement.prototype.play = function () { note('play:' + this.tagName.toLowerCase()); return play.apply(this, arguments); };
-  new MutationObserver(list => { for (const m of list) for (const n of m.addedNodes) {
-    if (n.nodeType !== 1) continue;
-    for (const el of [n, ...n.querySelectorAll('video,audio,svg,img,style,link,iframe,canvas')]) {
-      const t = el.tagName.toLowerCase();
-      if (['video','audio','svg','style','link','iframe'].includes(t) || (t === 'img' && /svg/.test(el.getAttribute('src') || '')))
-        note('add:' + t + (t === 'img' ? ':' + (el.getAttribute('src') || '').slice(0, 60) : ''));
-    } } }).observe(document, {childList: true, subtree: true});
+  window.__e2e = {csp: [], errors: []};
   const describe = n => !n ? '' : n.nodeType === 9 ? 'document' : (n.tagName || n.nodeName || '?').toLowerCase()
     + (n.id ? '#' + n.id : '') + (n.className && typeof n.className === 'string' ? '.' + n.className.trim().split(' ').join('.') : '');
-  document.addEventListener('securitypolicyviolation', e => note('CSP:' + e.violatedDirective)) ;
   document.addEventListener('securitypolicyviolation', e => __e2e.csp.push({directive: e.violatedDirective,
     source: e.sourceFile || '', sample: e.sample || '', blocked: e.blockedURI || '', line: e.lineNumber || 0,
     target: describe(e.target), parent: describe(e.target && e.target.parentNode),
@@ -135,7 +124,11 @@ class Run:
             except Exception:  # noqa: BLE001 - a look is a report, never a failure
                 pass
         OUT.mkdir(parents=True, exist_ok=True)
-        self.page.screenshot(path=str(OUT / f"{self.engine}-{self.width}-{name}.png"))
+        # caret="initial": by default Playwright hides the text caret by inserting a <style> element for the
+        # screenshot, and our pages' CSP (style-src 'self') refuses it. WebKit reports that refusal; Chromium does not.
+        # Found 8 Dec 2026: the "WebKit-only CSP refusals" on /owner were exactly one per screenshot (1, 5, 1), with
+        # no source and no style node left in the page; a step-by-step probe of every real action showed none.
+        self.page.screenshot(path=str(OUT / f"{self.engine}-{self.width}-{name}.png"), caret="initial")
 
     def photo(self, seed: int) -> str:
         return self.page.evaluate(PHOTO, seed)
@@ -147,9 +140,6 @@ class Run:
             print(f"  note {name}: page errors outside the scanner (stubbed panels, not failing): {self.errors}", flush=True)
         csp = self.page.evaluate("window.__e2e ? __e2e.csp : []")
         # Since #1529 (8 Dec) the pages load with no CSP violation at all; any new one fails, whatever script caused it.
-        if csp:
-            order = self.page.evaluate("window.__e2e ? __e2e.order : []")
-            print(f"  CSP-ORDER {self.engine} {self.width} {name}: {order}", flush=True)
         assert not csp, f"{name}: the security policy blocked something: {csp}"
 
     def pass_(self, name: str, **extra) -> None:
@@ -295,72 +285,6 @@ class Run:
         self.pass_("owner-cut-stream-retried")
 
     # ---- the other doors ---------------------------------------------------------------------------------------
-    PROBE = """async () => {
-      const urls = {
-        ebay: 'https://upload.wikimedia.org/wikipedia/commons/1/1b/EBay_logo.svg',
-        whatnot: 'https://upload.wikimedia.org/wikipedia/commons/9/91/Whatnot_Logo_2025.svg',
-        shopify: 'https://upload.wikimedia.org/wikipedia/commons/0/0e/Shopify_logo_2018.svg',
-        naruto: '/assets/title-art/naruto.svg',
-        dataWithStyle: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>.a{fill:red}</style><rect class="a" width="10" height="10"/></svg>'),
-        dataPlain: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect fill="red" width="10" height="10"/></svg>')};
-      const out = {};
-      for (const [name, url] of Object.entries(urls)) {
-        const before = __e2e.csp.length;
-        const img = new Image(); img.src = url + (url.startsWith('data:') ? '' : (url.includes('?') ? '&' : '?') + 'probe=' + Date.now());
-        document.body.append(img);
-        await Promise.race([img.decode().catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
-        await new Promise(r => setTimeout(r, 400));
-        out[name] = {refusals: __e2e.csp.length - before, loaded: img.naturalWidth > 0};
-        img.remove();
-      }
-      // A bare <video>, one with playsinline/muted like the scanner's, and one playing a canvas stream.
-      const videoCase = async (name, setup) => {
-        const before = __e2e.csp.length;
-        const v = document.createElement('video'); setup(v); document.body.append(v);
-        await new Promise(r => setTimeout(r, 300));
-        // play() can stay pending for ever on a <video> with nothing to play: never wait more than a second.
-        await Promise.race([v.play().catch(() => {}), new Promise(r => setTimeout(r, 1000))]);
-        await new Promise(r => setTimeout(r, 500));
-        out[name] = {refusals: __e2e.csp.length - before, detail: __e2e.csp.slice(before)};
-        v.remove();
-      };
-      await videoCase('videoBare', () => {});
-      await videoCase('videoScannerLike', v => { v.muted = true; v.playsInline = true; v.autoplay = true; v.setAttribute('playsinline', ''); });
-      await videoCase('videoCanvasStream', v => { const c = document.createElement('canvas'); c.width = 64; c.height = 64;
-        c.getContext('2d').fillRect(0, 0, 64, 64); v.muted = true; v.playsInline = true; v.srcObject = c.captureStream(5); });
-      __e2e.csp.length = 0;
-      return out; }"""
-
-    def case_svg_probe(self) -> None:
-        """Diagnostic (8 Dec): which pictures does this engine refuse styles inside? Prints, never fails."""
-        self.harness.account = "owner"
-        self.harness.flag(False)
-        page = self.open("/owner")
-        self.wait("the hub", "() => !document.body.classList.contains('hub-restoring')")
-        page.wait_for_timeout(1500)
-        steps = {"home_load": page.evaluate("() => __e2e.csp.length")}
-        page.evaluate("() => { __e2e.csp.length = 0; }")
-        print(f"SVG-PROBE {self.engine} {self.width}: {json.dumps(page.evaluate(self.PROBE))}", flush=True)
-        # Step by step (8 Dec): which action brings the refusal?
-        page.evaluate("() => { __e2e.csp.length = 0; activateOwnerView('scan'); }")
-        page.wait_for_timeout(2000)
-        steps["enter_scan_view"] = page.evaluate("() => __e2e.csp.length")
-        page.evaluate("() => { __e2e.csp.length = 0; document.querySelector('[data-owner-view=\"overview\"], button[aria-label=\"Overview\"]')?.click(); }")
-        page.wait_for_timeout(1500)
-        steps["leave_scan_view"] = page.evaluate("() => __e2e.csp.length")
-        page.evaluate("() => { __e2e.csp.length = 0; activateOwnerView('scan'); }")
-        page.wait_for_timeout(2000)
-        steps["enter_scan_again"] = page.evaluate("() => __e2e.csp.length")
-        page.evaluate("() => { __e2e.csp.length = 0; window.ownerRecognitionLaunchCamera?.(); }")
-        page.wait_for_timeout(2000)
-        steps["owner_camera"] = page.evaluate("() => __e2e.csp.length")
-        page.evaluate("() => { __e2e.csp.length = 0; [...document.querySelectorAll('button')].find(b => b.offsetParent && /^(Open scanner|Scan)$/.test(b.innerText.trim()))?.click(); }")
-        page.wait_for_timeout(2500)
-        steps["open_scanner"] = page.evaluate("() => __e2e.csp.length")
-        page.evaluate("() => { __e2e.csp.length = 0; }")
-        print(f"CSP-STEPS {self.engine} {self.width}: {json.dumps(steps)}", flush=True)
-        self.errors.clear()
-
     def case_owner_single_photo(self) -> None:
         self.harness.account = "owner"
         self.harness.flag(True)
@@ -434,7 +358,7 @@ def main() -> None:
                 try:
                     for width in (390, 1280):
                         run = Run(harness, browser, engine, width)
-                        cases = [run.case_svg_probe, run.case_flag_off, run.case_early, run.case_server_json, run.case_cut_stream,
+                        cases = [run.case_flag_off, run.case_early, run.case_server_json, run.case_cut_stream,
                                  run.case_founders_off, run.case_founders_on]
                         if not run.mobile:
                             cases += [run.case_owner_single_photo, run.case_owner_batch]
