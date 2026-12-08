@@ -157,6 +157,10 @@
   }
 
   let allowed = false, current = null, shownAt = 0, loading = false, pickingCard = false;
+  // The count shown: the server leaves out every scan this page passes as "skip" (labelled, skipped, or merely
+  // held ahead), so the scans held here but not yet answered are added back. "Left" then falls only when a scan
+  // is labelled or skipped, never because the next ones were fetched ahead (9 Dec 2026).
+  let lastQueue = null, lastSkipped = new Set(), goneSinceFetch = [], answeredTotal = 0, savedTotal = 0, savedAtFetch = 0;
   const ahead = [];            // prefetched items: {item, photo (object URL) | null, pictures: Map}
   const seen = new Set();      // run ids shown, queued or skipped this sitting (never fetched again)
   const history = [];          // [{entry, ref}] most recent last, for Back
@@ -192,6 +196,23 @@
       }
     }
   }
+  function heldUnanswered() {
+    // Only scans that were passed as "skip" in the last queue request are missing from its count.
+    return [...(current && !replacing ? [current] : []), ...ahead].filter(entry => lastSkipped.has(entry.item.run_id));
+  }
+  function updateProgress() {
+    if (!lastQueue) return;
+    const held = heldUnanswered();
+    // Scans labelled or skipped since the last request that it still counted.
+    const gone = goneSinceFetch.filter(entry => !lastSkipped.has(entry.item.run_id));
+    const groups = {...(lastQueue.remaining_by_group || {})};
+    for (const entry of held) groups[entry.item.queue_reason] = (groups[entry.item.queue_reason] || 0) + 1;
+    for (const entry of gone) groups[entry.item.queue_reason] = Math.max(0, (groups[entry.item.queue_reason] || 0) - 1);
+    const left = Math.max(0, (Number(lastQueue.remaining) || 0) + held.length - gone.length);
+    const done = (Number(lastQueue.done) || 0) + Math.max(0, answeredTotal - savedAtFetch);
+    progress.textContent = `${done} done · ${left} left` + (lastQueue.disputed ? ` · ${lastQueue.disputed} disputed` : "");
+    groupLine.textContent = describeGroups({remaining_by_group: groups});
+  }
   function describeGroups(data) {
     const counts = data.remaining_by_group || {};
     const parts = Object.keys(GROUP_NAMES).filter(k => counts[k]).map(k => `${counts[k]} ${GROUP_NAMES[k]}`);
@@ -202,11 +223,11 @@
     loading = true;
     let failed = null;
     try {
-      const skipIds = [...seen].slice(-200).join(",");
+      const skipped = [...seen].slice(-200);
+      const skipIds = skipped.join(",");
+      const savedWhenAsked = savedTotal;
       const data = await apiRequest(`${API}/queue?limit=3&skip=${encodeURIComponent(skipIds)}`);
-      progress.textContent = `${Number(data.done) || 0} done · ${Number(data.remaining) || 0} left` +
-        (data.disputed ? ` · ${data.disputed} disputed` : "");
-      groupLine.textContent = describeGroups(data);
+      lastQueue = data; lastSkipped = new Set(skipped); goneSinceFetch = []; savedAtFetch = savedWhenAsked;
       for (const item of data.items || []) {
         if (seen.has(item.run_id)) continue;
         seen.add(item.run_id);
@@ -214,6 +235,7 @@
         ahead.push(entry);
         blobUrl(item.photo_url).then(url => { entry.photo = url; if (current === entry) showPhoto(entry); });
       }
+      updateProgress();
     } catch (error) { failed = error; } finally { loading = false; }
     // Shown nothing yet: show the next scan, or say why there is none. Never asks again by itself.
     if (!current && allowed) {
@@ -284,7 +306,7 @@
       fill();
       return;
     }
-    render(entry); fill();
+    render(entry); updateProgress(); fill();
     for (const later of ahead) loadPictures(later);
   }
   function answer(choice) {
@@ -292,13 +314,14 @@
     const entry = current;
     const label = {run_id: entry.item.run_id, queue_reason: entry.item.queue_reason,
       seconds_on_screen: Math.min(3600, Math.round((performance.now() - shownAt) / 100) / 10), ...choice};
-    const ref = {id: null};
+    const ref = {id: null, counted: !replacing};
     if (replacing) { label.supersedes_label_id = replacing; replacing = null; }
+    else { answeredTotal += 1; goneSinceFetch.push(entry); }
     outbox.push({label, ref}); history.push({entry, ref});
     if (history.length > 20) forget(history.shift().entry);
     send(); next();
   }
-  function skip() { if (current) next(); }
+  function skip() { if (!current) return; if (!replacing) goneSinceFetch.push(current); next(); }
   function back() {
     const last = history[history.length - 1];
     if (!last) return;
@@ -306,7 +329,7 @@
     history.pop();
     if (current) ahead.unshift(current);
     replacing = last.ref.id;
-    render(last.entry);
+    render(last.entry); updateProgress();
   }
   async function send() {
     if (sending) return;
@@ -318,6 +341,7 @@
         try {
           const data = await apiRequest(`${API}/label`, {method: "POST", body: JSON.stringify(label)});
           ref.id = data.label_id; outbox.shift();
+          if (ref.counted) savedTotal += 1;
         } catch (error) {
           if (/422|409|cannot be stored|not one of/.test(String(error.message))) {
             outbox.shift(); unsent.textContent = `One label was refused: ${error.message}`;
