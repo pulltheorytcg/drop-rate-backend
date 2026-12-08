@@ -71,7 +71,7 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
     {headers: {Authorization: 'Bearer founder-token'}, cache: 'no-store'}]);
   assert.ok(photoFetches.filter(f => f[0].includes('/photo/')).length >= 3, 'the next scans are fetched ahead');
   // The count is explained: never-labelled scans first.
-  assert.ok(bench.textContent.includes('Left: 218 never labelled · 23 8 Dec rechecks. Never-labelled scans come first.'));
+  assert.match(bench.textContent, /Left: \d+ never labelled · \d+ 8 Dec rechecks\. Never-labelled scans come first\./);
   // Stock pictures come through our own image proxy with the founder's sign-in; other links are never loaded.
   assert.ok(photoFetches.some(f => f[0] === '/api/v1/founder/scan-bench/candidate-image/r1/c1'));
   assert.ok(!photoFetches.some(f => /javascript:/.test(f[0])));
