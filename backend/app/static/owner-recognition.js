@@ -1031,7 +1031,7 @@ function ownerScanRenderResult(data) {
 
   const candidates = (data.candidates || [])
     .filter((candidate) => !candidate.hard_rejected)
-    .sort((a, b) => Number(a.rank || 9999) - Number(b.rank || 9999))
+    .sort((a, b) => Number(a.rank ?? 9999) - Number(b.rank ?? 9999))
     .filter((candidate) => candidate.catalogue_id || candidate.source_kind === "PROVIDER")
     .slice(0, 5);
 
@@ -1815,7 +1815,7 @@ async function ownerBatchRecognise(dataUrl) {
     const candidates = (data.candidates || [])
       .filter((candidate) => !candidate.hard_rejected)
       .filter((candidate) => candidate.catalogue_id || candidate.source_kind === "PROVIDER")
-      .sort((left, right) => Number(left.rank || 9999) - Number(right.rank || 9999));
+      .sort((left, right) => Number(left.rank ?? 9999) - Number(right.rank ?? 9999));
     const top = candidates[0] || null;
     const autoRecognised =
       data.run?.decision === "EXACT_CANDIDATE"
