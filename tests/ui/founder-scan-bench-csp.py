@@ -99,7 +99,9 @@ def main():
             browser = getattr(p, engine).launch()
             page = browser.new_page(viewport={"width": WIDTH, "height": HEIGHT})
             console = []
+            requests = []
             page.on("console", lambda msg: console.append(msg.text))
+            page.on("requestfailed", lambda req: requests.append(f"FAILED {req.url} {req.failure}"))
             page.on("pageerror", lambda error: console.append(f"pageerror: {error}"))
 
             def serve(route):
@@ -111,11 +113,12 @@ def main():
                     return route.fulfill(status=200, headers=headers, content_type="text/html", body=html)
                 if url.path == "/assets/__fixture__.js":
                     return route.fulfill(status=200, headers=headers, content_type="text/javascript", body=FIXTURE_JS)
+                if url.path.startswith("/api/v1/"):
+                    auth = route.request.all_headers().get("authorization")
+                    requests.append(f"{route.request.method} {url.path} auth={'ok' if auth == 'Bearer local-fixture' else auth}")
                 if url.path.startswith("/api/v1/founder/scan-bench/photo/"):
-                    assert route.request.headers.get("authorization") == "Bearer local-fixture"
                     return route.fulfill(status=200, headers=headers, content_type="image/svg+xml", body=PHOTO_SVG)
                 if url.path.startswith("/api/v1/founder/scan-bench/candidate-image/"):
-                    assert route.request.headers.get("authorization") == "Bearer local-fixture"
                     label = url.path.rsplit("/", 1)[-1]
                     return route.fulfill(status=200, headers=headers, content_type="image/svg+xml",
                                          body=CARD_SVG.replace("{label}", label))
@@ -136,8 +139,21 @@ def main():
             panel.screenshot(path=str(OUT / f"{engine}-panel.png"))
             page.get_by_role("button", name="Open scan bench").click()
             page.locator(".dr-bench-tile").first.wait_for(state="visible")
-            page.wait_for_function("() => [...document.querySelectorAll('.dr-bench-tile img')].every(i => i.complete && i.naturalWidth > 0)")
-            page.wait_for_function("() => { const i = document.querySelector('.dr-bench-photo'); return i && i.complete && i.naturalWidth > 0; }")
+            try:
+                page.wait_for_function("() => [...document.querySelectorAll('.dr-bench-tile img')].every(i => i.complete && i.naturalWidth > 0)",
+                                       timeout=15000)
+                page.wait_for_function("() => { const i = document.querySelector('.dr-bench-photo'); return i && i.complete && i.naturalWidth > 0; }",
+                                       timeout=15000)
+            except Exception:
+                state = page.evaluate("""() => ({
+                  tiles: [...document.querySelectorAll('.dr-bench-tile img')].map(i => [i.dataset.candidate, (i.getAttribute('src') || '').slice(0, 40), i.complete, i.naturalWidth]),
+                  photo: (() => { const i = document.querySelector('.dr-bench-photo'); return i && [(i.getAttribute('src') || '').slice(0, 40), i.complete, i.naturalWidth]; })(),
+                  violations: window.cspViolations })""")
+                page.screenshot(path=str(OUT / f"{engine}-timeout.png"))
+                raise AssertionError(f"{engine}: pictures did not load: {state}; requests {requests}; console {console}")
+            bad_auth = [r for r in requests if "auth=" in r and "auth=ok" not in r]
+            if bad_auth:
+                failures.append(f"{engine}: API calls without the founder's sign-in: {bad_auth}")
             layout = page.evaluate("""() => {
               const r = el => { const b = el.getBoundingClientRect(); return {x: b.x, y: b.y, w: b.width, h: b.height, bottom: b.bottom, right: b.right}; };
               const bench = document.querySelector('.dr-bench[aria-label="Scan bench"]');
