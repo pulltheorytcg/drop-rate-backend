@@ -295,6 +295,38 @@ class Run:
         self.pass_("owner-cut-stream-retried")
 
     # ---- the other doors ---------------------------------------------------------------------------------------
+    PROBE = """async () => {
+      const urls = {
+        ebay: 'https://upload.wikimedia.org/wikipedia/commons/1/1b/EBay_logo.svg',
+        whatnot: 'https://upload.wikimedia.org/wikipedia/commons/9/91/Whatnot_Logo_2025.svg',
+        shopify: 'https://upload.wikimedia.org/wikipedia/commons/0/0e/Shopify_logo_2018.svg',
+        naruto: '/assets/title-art/naruto.svg',
+        dataWithStyle: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>.a{fill:red}</style><rect class="a" width="10" height="10"/></svg>'),
+        dataPlain: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect fill="red" width="10" height="10"/></svg>')};
+      const out = {};
+      for (const [name, url] of Object.entries(urls)) {
+        const before = __e2e.csp.length;
+        const img = new Image(); img.src = url + (url.startsWith('data:') ? '' : (url.includes('?') ? '&' : '?') + 'probe=' + Date.now());
+        document.body.append(img);
+        try { await img.decode(); } catch (_) {}
+        await new Promise(r => setTimeout(r, 400));
+        out[name] = {refusals: __e2e.csp.length - before, loaded: img.naturalWidth > 0};
+        img.remove();
+      }
+      __e2e.csp.length = 0;
+      return out; }"""
+
+    def case_svg_probe(self) -> None:
+        """Diagnostic (8 Dec): which pictures does this engine refuse styles inside? Prints, never fails."""
+        self.harness.account = "owner"
+        self.harness.flag(False)
+        page = self.open("/owner")
+        self.wait("the hub", "() => !document.body.classList.contains('hub-restoring')")
+        page.wait_for_timeout(1500)
+        page.evaluate("() => { __e2e.csp.length = 0; }")
+        print(f"SVG-PROBE {self.engine} {self.width}: {json.dumps(page.evaluate(self.PROBE))}", flush=True)
+        self.errors.clear()
+
     def case_owner_single_photo(self) -> None:
         self.harness.account = "owner"
         self.harness.flag(True)
@@ -368,7 +400,7 @@ def main() -> None:
                 try:
                     for width in (390, 1280):
                         run = Run(harness, browser, engine, width)
-                        cases = [run.case_flag_off, run.case_early, run.case_server_json, run.case_cut_stream,
+                        cases = [run.case_svg_probe, run.case_flag_off, run.case_early, run.case_server_json, run.case_cut_stream,
                                  run.case_founders_off, run.case_founders_on]
                         if not run.mobile:
                             cases += [run.case_owner_single_photo, run.case_owner_batch]
