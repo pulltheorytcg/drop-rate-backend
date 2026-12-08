@@ -41,7 +41,7 @@ SEED = """([key, value]) => { try { localStorage.setItem(key, value); } catch (_
 WATCH = """() => {
   window.__e2e = {csp: [], errors: []};
   const describe = n => !n ? '' : n.nodeType === 9 ? 'document' : (n.tagName || n.nodeName || '?').toLowerCase()
-    + (n.id ? '#' + n.id : '') + (n.className && typeof n.className === 'string' ? '.' + n.className.trim().split(/\s+/).join('.') : '');
+    + (n.id ? '#' + n.id : '') + (n.className && typeof n.className === 'string' ? '.' + n.className.trim().split(' ').join('.') : '');
   document.addEventListener('securitypolicyviolation', e => __e2e.csp.push({directive: e.violatedDirective,
     source: e.sourceFile || '', sample: e.sample || '', blocked: e.blockedURI || '', line: e.lineNumber || 0,
     target: describe(e.target), parent: describe(e.target && e.target.parentNode),
