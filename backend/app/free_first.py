@@ -183,3 +183,55 @@ def apply(result: dict[str, Any], record: Mapping[str, Any], settings: Any) -> d
     note.update(shown_first=True, candidate_id=str(chosen.get("id")))
     log.warning("FREE_FIRST_SHOWN by=%s run=%s", by, (result.get("run") or {}).get("id"))
     return {**result, "candidates": reordered, "free_reader": note}
+
+
+# --- The early sheet (8 Dec 2026, TCG_FREE_FIRST_EARLY_SHEET) ---------------------------------------------------
+
+EARLY_PRINTINGS_SQL = """
+select distinct on (image_url) provider, provider_id, name, card_number, language, set_id, rarity, image_url
+from tcg.reference_cards
+where upper(card_number) = any($1::text[]) and image_url like 'https://%'
+order by image_url, provider_id
+limit 40
+"""
+EARLY_MAX_PRINTINGS = 12
+
+
+async def early_card(connection: Any, record: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What the phone shows early: the card the free reader accepted (number, name) and every printing of it the
+    card library holds, as version tiles. Nothing is preselected (Fable, 8 Dec: not until the bench shows the
+    picture check right at printing level with 0 wrong); the picture's own pick is sent as information only."""
+    from .free_number_reader import _candidates, number_forms  # noqa: PLC0415
+    number = record.get("snapped_number")
+    if not number or not record.get("would_accept"):
+        return None
+    pick = record.get("picture_pick") or {}
+    name = pick.get("name")
+    if not name:
+        text = f"{record.get('name_text') or ''} | {record.get('strip_text') or ''}"
+        names = (await _candidates(connection, [number])).get(number) or set()
+        agreeing = sorted(n for n in names if name_agrees(text, [n]))
+        name = agreeing[0] if agreeing else None
+    if not name:
+        return None
+    rows = [dict(r) for r in await connection.fetch(EARLY_PRINTINGS_SQL, number_forms(number))]
+    mine = name_key(name)
+    printings = [r for r in rows if name_key(r.get("name")) and (name_key(r.get("name")) == mine
+                                                                 or mine in name_key(r.get("name"))
+                                                                 or name_key(r.get("name")) in mine)]
+    printings.sort(key=lambda r: (str(r.get("language") or ""), str(r.get("set_id") or ""), str(r.get("provider_id") or "")))
+    return {"card": {"number": number, "name": name, "language": pick.get("language")},
+            "printings": [{k: r.get(k) for k in ("provider", "provider_id", "set_id", "rarity", "language", "image_url")}
+                          for r in printings[:EARLY_MAX_PRINTINGS]],
+            "by": record.get("accepted_by"), "picture_pick": pick.get("provider_id")}
+
+
+def early_agrees(early: Mapping[str, Any], result: Mapping[str, Any]) -> bool:
+    """The paid answer's first card is the card shown early (same number, same name)."""
+    candidates = [c for c in (result.get("candidates") or []) if not c.get("hard_rejected")]
+    if not candidates:
+        return False
+    top = _snapshot(candidates[0])
+    a, b = name_key(top.get("name")), name_key(early.get("name"))
+    return (bare(_number(candidates[0])) == bare(early.get("number"))
+            and bool(a and b) and (a == b or a in b or b in a))

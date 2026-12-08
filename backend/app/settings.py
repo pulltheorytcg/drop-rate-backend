@@ -390,6 +390,9 @@ class Settings:
     # 7 Dec 2026 (phone test): the free-reader watch (free_reader_speed_check.py): reader-error alert and
     # the live-speed check after each API or reader deploy. Off by default.
     free_reader_watch_enabled: bool = False
+    # 8 Dec 2026: the early sheet (plan "free-first early sheet"): the free reader's accepted card is streamed to
+    # the phone as soon as it is read, before the paid answer. Founder and test accounts only. Off by default.
+    free_first_early_sheet_enabled: bool = False
     # 8 Dec 2026 (early-sheet spike): the stream probe route (stream_probe.py). Off by default; timings only.
     stream_probe_enabled: bool = False
     # Owner, 7 Dec 2026: Korean cards may be kept in a collection (never sold, never priced). Off by
@@ -798,6 +801,7 @@ class Settings:
             paid_picture_version_margin_bps=_failsafe_int("TCG_PAID_PICTURE_VERSION_MARGIN_BPS", 300,
                                                          minimum=50, maximum=5000),
             free_reader_watch_enabled=_failsafe_boolean("TCG_FREE_READER_WATCH_ENABLED", False),
+            free_first_early_sheet_enabled=_failsafe_boolean("TCG_FREE_FIRST_EARLY_SHEET", False),
             stream_probe_enabled=_failsafe_boolean("TCG_STREAM_PROBE_ENABLED", False),
             korean_collection_enabled=_failsafe_boolean("TCG_KOREAN_COLLECTION_ENABLED", False),
             ocr_picture_margin_bps=_failsafe_int("TCG_OCR_PICTURE_MARGIN_BPS", 800, minimum=100, maximum=5000),

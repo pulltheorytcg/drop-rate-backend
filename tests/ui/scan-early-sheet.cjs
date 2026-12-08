@@ -1,0 +1,219 @@
+/* The early sheet (8 Dec 2026, Fable's conditions 2-4): the free reader's card streams in before the paid answer.
+   The real scanner script runs in jsdom; the scan request is a fake event stream the test releases step by step.
+   Every failure mode ends in a result or a retry, never a row stuck on "Checking…"; the paid answer never moves
+   what was shown; nothing is added from the free answer alone; no version is preselected. */
+const {JSDOM} = require('jsdom');
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const {TextDecoder, TextEncoder} = require('node:util');
+const base = path.join(__dirname, '../../backend/app/static');
+const source = fs.readFileSync(path.join(base, 'scanner-flow.js'), 'utf8');
+const priceSource = fs.readFileSync(path.join(base, 'reference-value-display.js'), 'utf8');
+const tick = () => new Promise(resolve => setImmediate(resolve));
+async function settle() { for (let i = 0; i < 20; i++) await tick(); await new Promise(resolve => setTimeout(resolve, 40)); }
+let checks = 0;
+
+const card = (n, number, name, extra = {}) => ({id: `candidate-${n}`, catalogue_id: `card-${n}`, rank: n, score: 0.9 - n * 0.01,
+  source_kind: 'CATALOGUE', provider_id: `prov-${n}`, candidate_snapshot: {name, game: 'One Piece', set_name: 'Set ' + n,
+    card_number: number, language: 'English', product_type: 'CARD'}, ...extra});
+const answer = candidates => ({run: {id: 'run-1', decision: 'EXACT_CANDIDATE', top_catalogue_id: candidates[0]?.catalogue_id,
+  ai_observation: {object_type: 'CARD', game: 'One Piece', language: 'English'}}, candidates});
+const free = (name, number, printings = [{provider_id: 'prov-1', set_id: 'OP13', rarity: 'SR', language: 'English'}]) =>
+  ({card: {name, number}, printings, by: 'NAME'});
+const sse = (name, data) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+
+/* A response whose body yields the given chunks, each after its gate (a promise) resolves. */
+function streamResponse(parts) {
+  const encoder = new TextEncoder();
+  let index = 0;
+  return {ok: true, status: 200, headers: {get: () => 'text/event-stream'},
+    body: {getReader: () => ({
+      async read() {
+        if (index >= parts.length) return {done: true};
+        const part = parts[index++];
+        if (part.gate) await part.gate;
+        return {done: false, value: encoder.encode(part.text)};
+      },
+      cancel() {}})}};
+}
+function deferred() { let resolve; const promise = new Promise(r => { resolve = r; }); return {promise, resolve}; }
+
+function fixture(resolveHandler, {early = true, streams = true} = {}) {
+  const dom = new JSDOM('<button id="launch">Scan</button>', {url: 'https://example.test', runScripts: 'outside-only', pretendToBeVisual: true});
+  const w = dom.window;
+  w.TextDecoder = TextDecoder; w.TextEncoder = TextEncoder;
+  w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  w.HTMLDialogElement.prototype.close = function () { this.open = false; };
+  w.HTMLMediaElement.prototype.play = async () => {};
+  w.URL.createObjectURL = () => 'blob:preview'; w.URL.revokeObjectURL = () => {};
+  w.fetch = async () => ({ok: false});
+  w.eval(priceSource); w.eval(source);
+  const calls = [];
+  let resolves = 0;
+  const scanner = new w.DropRateScanner.Scanner({role: 'seller', streams,
+    session: () => ({access_token: 'test-token', user: {id: 'account-a'}}),
+    scanSettings: async () => ({scan_settings: {free_first_early: early, max_concurrent_scans: 2}}),
+    request: async (url, options = {}) => {
+      calls.push({url, options, body: options.body ? JSON.parse(options.body) : null});
+      if (url === '/api/v1/recognition/resolve') return resolveHandler(options, resolves++);
+      return {};
+    },
+    afterSave: async () => {}, viewInventory: () => {}});
+  const quickAdds = [];
+  scanner.quickAdd = async (item, candidate, opts = {}) => { quickAdds.push({candidate: candidate?.id, opts}); };
+  return {w, scanner, calls, quickAdds, finish: () => { scanner.destroy(); w.close(); }};
+}
+const text = f => f.scanner.find('.dr-scan-strip').textContent;
+
+(async () => {
+  // The stream reader: events split across chunks, only the first "free", nothing after "result".
+  {
+    const f = fixture(async () => ({}));
+    const seen = [];
+    const response = streamResponse([{text: ':' + ' '.repeat(10) + '\n\nevent: fr'}, {text: 'ee\ndata: {"card":{"name":"A","number":"1"}}\n\n'},
+      {text: sse('free', {card: {name: 'B', number: '2'}}) + sse('result', {ok: 1}) + sse('free', {card: {name: 'C', number: '3'}})}]);
+    const result = await f.w.DropRateScanner.readEventStream(response, event => seen.push(event.data.card.name));
+    assert.equal(result.ok, 1); assert.equal(seen.join(), 'A');
+    await assert.rejects(f.w.DropRateScanner.readEventStream(streamResponse([{text: sse('free', {card: {name: 'A', number: '1'}})}])),
+      error => error.code === 'STREAM_CUT' && error.status === 0);
+    await assert.rejects(f.w.DropRateScanner.readEventStream(streamResponse([{text: sse('error', {status: 429, detail: 'busy'})}])),
+      error => error.status === 429 && error.message === 'busy');
+    f.finish(); checks++;
+  }
+
+  // Agree: the early card shows at once with "Checking…"; the paid answer agrees, the marker goes, the row does not
+  // move; the phone's own clock gives the first-card time.
+  {
+    const gate = deferred();
+    const f = fixture(async options => options.readStream(streamResponse([{text: sse('free', free('Silvers Rayleigh', 'OP13-066'))},
+      {gate: gate.promise, text: sse('result', answer([card(1, 'OP13-066', 'Silvers Rayleigh'), card(2, 'OP13-066', 'Silvers Rayleigh (Parallel)')]))}]),
+      options.onEvent));
+    await settle();
+    const running = f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    const resolve = f.calls.find(c => c.url === '/api/v1/recognition/resolve');
+    assert.equal(resolve.options.headers.Accept, 'text/event-stream');
+    const item = f.scanner.items[0];
+    assert.equal(item.status, 'processing'); assert.equal(item.early.card.name, 'Silvers Rayleigh');
+    assert.match(text(f), /Silvers Rayleigh · OP13-066/); assert.match(text(f), /Checking…/);
+    gate.resolve(); await running; await settle();
+    assert.equal(item.early.outcome, 'agreed'); assert.equal(item.candidates[0].id, 'candidate-1');
+    assert.doesNotMatch(text(f), /Checking…/);
+    assert.equal(f.quickAdds.length, 0, 'nothing added without a tap');
+    const timing = f.calls.find(c => c.url.endsWith('/client-timing'));
+    assert.ok(timing, 'client timing sent');
+    assert.equal(timing.body.early.first_card_by, 'free'); assert.equal(timing.body.early.shown_early, true);
+    assert.ok(timing.body.early.first_card_ms >= 0 && timing.body.early.agreed === true);
+    f.finish(); checks++;
+  }
+
+  // Agree after a tap made before the paid answer: the waiting add is sent, for the version tapped.
+  {
+    const gate = deferred();
+    const f = fixture(async options => options.readStream(streamResponse([
+      {text: sse('free', free('Kyros', 'OP10-046', [{provider_id: 'prov-1', set_id: 'OP10'}, {provider_id: 'prov-2', set_id: 'PRB02'}]))},
+      {gate: gate.promise, text: sse('result', answer([card(1, 'OP10-046', 'Kyros'), card(2, 'OP10-046', 'Kyros')]))}]), options.onEvent));
+    await settle();
+    const running = f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    f.scanner.showReview(); await settle();
+    const tiles = [...f.scanner.find('.dr-scan-review-list').querySelectorAll('[data-early-choice]')];
+    assert.equal(tiles.length, 2, 'every printing is a tile');
+    assert.ok(tiles.every(t => !t.classList.contains('selected') && t.getAttribute('aria-pressed') !== 'true'), 'nothing preselected');
+    tiles.find(t => t.dataset.earlyChoice === 'prov-2').click(); await settle();
+    assert.match(f.scanner.find('.dr-scan-review-list').textContent, /Adding when the check finishes/);
+    gate.resolve(); await running; await settle();
+    assert.equal(f.quickAdds.length, 1); assert.equal(f.quickAdds[0].candidate, 'candidate-2'); assert.equal(f.quickAdds[0].opts.queued, true);
+    const taps = f.calls.filter(c => c.url.endsWith('/early-tap')).map(c => c.body);
+    assert.equal(taps.length, 1); assert.equal(taps[0].shown_by, 'free'); assert.equal(taps[0].action, 'version'); assert.equal(taps[0].before_paid, true);
+    f.finish(); checks++;
+  }
+
+  // Disagree after a tap: the early card stays first, the paid card is "Another possibility", nothing is added.
+  {
+    const gate = deferred();
+    const f = fixture(async options => options.readStream(streamResponse([{text: sse('free', free('Kaido', 'P-040'))},
+      {gate: gate.promise, text: sse('result', answer([card(1, 'ST04-003', 'Kaido'), card(2, 'P-040', 'Kaido')]))}]), options.onEvent));
+    await settle();
+    const running = f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    f.scanner.showReview(); await settle();
+    f.scanner.find('[data-early-add]').click(); await settle();
+    gate.resolve(); await running; await settle();
+    const item = f.scanner.items[0];
+    assert.equal(item.early.outcome, 'disagreed'); assert.equal(item.candidates[0].id, 'candidate-2', 'the early card stays first');
+    assert.equal(item.early.another.id, 'candidate-1'); assert.equal(item.early.ask, true); assert.equal(item.selected, null);
+    assert.equal(f.quickAdds.length, 0, 'a waiting add is never sent on a disagreement');
+    const list = f.scanner.find('.dr-scan-review-list').textContent;
+    assert.match(list, /Another possibility/); assert.match(list, /Nothing was added/); assert.doesNotMatch(list, /Checking…/);
+    f.finish(); checks++;
+  }
+
+  // The stream is cut after "free": the scan is sent once more and ends with the stored answer, not "Checking…".
+  {
+    const f = fixture(async (options, n) => n === 0
+      ? options.readStream(streamResponse([{text: sse('free', free('Shanks', 'OP06-007'))}]), options.onEvent)
+      : answer([card(1, 'OP06-007', 'Shanks')]));
+    await settle();
+    await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    assert.equal(f.calls.filter(c => c.url === '/api/v1/recognition/resolve').length, 2, 'retried once');
+    assert.notEqual(f.scanner.items[0].status, 'processing'); assert.doesNotMatch(text(f), /Checking…/);
+    f.finish(); checks++;
+  }
+
+  // Cut twice: the second cut is a failure with "Retry this photo", never a stuck row.
+  {
+    const f = fixture(async options => options.readStream(streamResponse([{text: sse('free', free('Shanks', 'OP06-007'))}]), options.onEvent));
+    await settle();
+    await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    assert.equal(f.calls.filter(c => c.url === '/api/v1/recognition/resolve').length, 2);
+    assert.equal(f.scanner.items[0].status, 'unresolved'); assert.equal(f.scanner.items[0].failed, true);
+    assert.doesNotMatch(text(f), /Checking…/);
+    f.finish(); checks++;
+  }
+
+  // "free" after "result", and a second "free": both ignored.
+  {
+    const f = fixture(async options => options.readStream(streamResponse([
+      {text: sse('result', answer([card(1, 'OP01-001', 'Zoro')])) + sse('free', free('Nami', 'OP01-016'))}]), options.onEvent));
+    await settle(); await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    assert.equal(f.scanner.items[0].early, null);
+    const g = fixture(async options => options.readStream(streamResponse([
+      {text: sse('free', free('Nami', 'OP01-016')) + sse('free', free('Zoro', 'OP01-001'))},
+      {text: sse('result', answer([card(1, 'OP01-016', 'Nami')]))}]), options.onEvent));
+    await settle(); await g.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    assert.equal(g.scanner.items[0].early.card.name, 'Nami');
+    f.finish(); g.finish(); checks++;
+  }
+
+  // No streaming support (no body reader): the events are read at the end; the answer is today's.
+  {
+    const f = fixture(async options => options.readStream({ok: true, headers: {get: () => 'text/event-stream'},
+      text: async () => sse('free', free('Nami', 'OP01-016')) + sse('result', answer([card(1, 'OP01-016', 'Nami')]))}, options.onEvent));
+    await settle(); await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    assert.equal(f.scanner.items[0].candidates[0].id, 'candidate-1'); assert.notEqual(f.scanner.items[0].status, 'processing');
+    f.finish(); checks++;
+  }
+
+  // A full reading queue arrives as an error event (429): the photo waits and is sent again, as today.
+  {
+    const f = fixture(async (options, n) => n === 0
+      ? options.readStream(streamResponse([{text: sse('error', {status: 429, detail: 'Too many scans'})}]), options.onEvent)
+      : answer([card(1, 'OP01-016', 'Nami')]));
+    await settle(); await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    assert.equal(f.calls.filter(c => c.url === '/api/v1/recognition/resolve').length, 2);
+    assert.notEqual(f.scanner.items[0].status, 'processing');
+    f.finish(); checks++;
+  }
+
+  // Off for this account, or a host page that cannot read a stream: today's request exactly.
+  for (const setup of [{early: false}, {streams: false}]) {
+    const f = fixture(async () => answer([card(1, 'OP01-016', 'Nami')]), setup);
+    await settle(); await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    const resolve = f.calls.find(c => c.url === '/api/v1/recognition/resolve');
+    assert.equal(resolve.options.headers?.Accept, undefined); assert.equal(resolve.options.readStream, undefined);
+    const timing = f.calls.find(c => c.url.endsWith('/client-timing'));
+    assert.ok(!timing || timing.body.early === undefined);
+    f.finish(); checks++;
+  }
+
+  console.log(`Early sheet: ${checks} stream, agree, tap, disagree, cut, late, duplicate, no-stream, busy and off scenarios passed.`);
+})().catch(error => { console.error(error); process.exit(1); });

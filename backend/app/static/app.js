@@ -161,6 +161,13 @@ async function apiRequest(path, options = {}, retry = true) {
       response = await fetch(path, requestOptions);
       checkSession();
     }
+    // 8 Dec 2026, the early sheet: the scanner hands over its stream reader for a scan answered as events.
+    if (typeof options.readStream === "function" && response.ok
+        && String(response.headers.get("content-type") || "").includes("text/event-stream")) {
+      const streamed = await options.readStream(response, options.onEvent);
+      checkSession();
+      return streamed;
+    }
     const data = await readJson(response);
     checkSession();
     return data;

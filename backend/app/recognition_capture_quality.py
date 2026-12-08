@@ -195,6 +195,20 @@ class PreReadStats(BaseModel):
     from_capture: int | None = Field(default=None, ge=0, le=10)        # the taken photo's band read in the vote
 
 
+class EarlySheetTiming(BaseModel):
+    """The early sheet (8 Dec 2026), as the phone measured it on its own clock: shutter to the first card drawn,
+    whose card that was, whether the seller acted before the paid answer, and whether the paid answer agreed."""
+
+    model_config = _STRICT
+
+    first_card_ms: int = Field(ge=0, le=600_000)
+    first_card_by: Literal["free", "paid"]
+    shown_early: bool
+    printings: int = Field(default=0, ge=0, le=50)
+    acted_before_paid: bool = False
+    agreed: bool | None = None
+
+
 class ClientTiming(BaseModel):
     """How long the seller waited, by stage, as the phone measured it (scan test 4 Dec 2026).
 
@@ -211,6 +225,7 @@ class ClientTiming(BaseModel):
     quick_shown_at: int | None = Field(default=None, ge=0, le=600_000)
     pre_read: PreReadLock | None = None
     pre_read_stats: PreReadStats | None = None
+    early: EarlySheetTiming | None = None
 
 
 # Merged into the run's capture record as capture_quality.client_ms (the record

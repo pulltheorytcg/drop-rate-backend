@@ -712,6 +712,24 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
     return result
 
 
+async def _watch_free(task: "asyncio.Task", on_free, request: Request, user: AuthenticatedUser) -> None:
+    """The early sheet: once the live free read has accepted a card, its card and printings go to the phone at once.
+    Never raises; a read that is cancelled (the paid answer came first) or silent sends nothing."""
+    try:
+        await asyncio.wait({task})
+        if task.cancelled() or task.exception() is not None:
+            return
+        record = task.result()
+        if not record or not record.get("would_accept"):
+            return
+        async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+            card = await free_first.early_card(connection, record)
+        if card is not None:
+            await on_free(card)
+    except Exception as exc:  # noqa: BLE001 - the scan goes on as today
+        logger.warning("EARLY_SHEET_FREE_NOT_SENT code=%s", type(exc).__name__)
+
+
 async def _start_free_first(payload: Any, request: Request, user: AuthenticatedUser, settings: Any):
     """The free reader's read for this photo, started beside the paid reader; None when no branch is on
     or anything fails. Phone test 7 Dec 2026: nothing here waits, so the paid read starts at once; the
@@ -776,6 +794,9 @@ async def recognition_status(
     # 7 Dec 2026 (Fable step C): the capture gate for founder accounts and listed test owners only.
     if scan_settings.get("capture_gate") and not await _capture_gate_scanner(request, _user, settings):
         scan_settings["capture_gate"] = None
+    # 8 Dec 2026: the early sheet, founder and listed test accounts only (the free read runs for them only).
+    if scan_settings.get("free_first_early") and not await _founder_scanner(request, _user, settings):
+        scan_settings["free_first_early"] = False
     return {
         "configured": bool(settings.openai_api_key),
         "engine_version": ENGINE_VERSION,
@@ -1676,14 +1697,75 @@ async def _quick_match(request: Request, user: AuthenticatedUser, settings: Any,
     return jsonable_encoder({"quick_match": quick, "reason": decision["reason"], "final": False})
 
 
+_EARLY_WATCHERS: set = set()        # held so a watcher is never collected mid-read
+EARLY_STREAM_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
+
+
+def _sse(name: str, data: Any) -> str:
+    return f"event: {name}\ndata: {json.dumps(jsonable_encoder(data), separators=(',', ':'))}\n\n"
+
+
+def _wants_early_stream(request: Request, settings: Any) -> bool:
+    """The early sheet (8 Dec 2026, TCG_FREE_FIRST_EARLY_SHEET): the scanner asked for an event stream."""
+    return bool(getattr(settings, "free_first_early_sheet_enabled", False)
+                and "text/event-stream" in (request.headers.get("accept") or ""))
+
+
 @router.post("/resolve")
 async def recognize_card(
     payload: RecognitionRequest,
     request: Request,
     user: Annotated[AuthenticatedUser, Depends(require_user)],
     background_tasks: BackgroundTasks = None,
-) -> dict:
+) -> Any:
     settings = get_settings()
+    if not _wants_early_stream(request, settings):
+        return await _resolve(payload, request, user, background_tasks, settings)
+    # The early sheet: one request, two answers. "free" as soon as the free reader has accepted a card (founder
+    # and test accounts only: the free read runs for them only), then "result": today's answer, unchanged. An
+    # error (a full reading queue, a failure) is an "error" event with its status, so the scanner retries as today.
+    from fastapi.responses import StreamingResponse  # noqa: PLC0415
+    early: dict[str, Any] = {"shown": False}
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def on_free(card: dict[str, Any]) -> None:
+        early.update(shown=True, number=card.get("card", {}).get("number"), name=card.get("card", {}).get("name"),
+                     printings=len(card.get("printings") or []))
+        await queue.put(card)
+
+    job = asyncio.create_task(_resolve(payload, request, user, background_tasks, settings, on_free=on_free, early=early))
+
+    async def events():
+        yield ":" + " " * 2048 + "\n\n"            # padding: some proxies hold the first few bytes
+        sent_free = False
+        while not job.done():
+            getter = asyncio.create_task(queue.get())
+            done, _ = await asyncio.wait({job, getter}, return_when=asyncio.FIRST_COMPLETED)
+            if getter in done:
+                if not sent_free:
+                    sent_free = True
+                    yield _sse("free", getter.result())
+                continue
+            getter.cancel()
+        try:
+            result = job.result()
+        except HTTPException as exc:
+            yield _sse("error", {"status": exc.status_code, "detail": exc.detail,
+                                 "retry_after": (exc.headers or {}).get("Retry-After")})
+            return
+        except Exception as exc:  # noqa: BLE001 - the scanner shows "Recognition failed" and offers a retry
+            logger.warning("EARLY_SHEET_RESULT_FAILED code=%s", type(exc).__name__)
+            yield _sse("error", {"status": 500, "detail": "Recognition failed"})
+            return
+        yield _sse("result", result)
+
+    # The answer is read to the end even if the phone hangs up (as today: the run is stored and charged once).
+    return StreamingResponse(events(), media_type="text/event-stream", headers=EARLY_STREAM_HEADERS)
+
+
+async def _resolve(payload: RecognitionRequest, request: Request, user: AuthenticatedUser,
+                   background_tasks: BackgroundTasks | None, settings: Any, *, on_free=None,
+                   early: dict[str, Any] | None = None) -> dict:
     capacity = scan_capacity(settings)
     # Filled in once this request creates a new scan row; the photo is kept
     # privately after the answer is sent (recognition_scan_photos.py), never
@@ -1696,6 +1778,10 @@ async def recognize_card(
         async with user_scan_slot(user.user_id, capacity["per_user_max_in_flight"]):
             # Started once this scan has its reading slot (never on a 429 retry).
             free_task = await _start_free_first(payload, request, user, settings)
+            if free_task is not None and on_free is not None:
+                watcher = asyncio.create_task(_watch_free(free_task, on_free, request, user))
+                _EARLY_WATCHERS.add(watcher)
+                watcher.add_done_callback(_EARLY_WATCHERS.discard)
             with reference_download_budget(
                 getattr(settings, "recognition_reference_downloads_per_scan", 24)
             ) as downloads:
@@ -1725,6 +1811,10 @@ async def recognize_card(
             failed = free_first.failure_record(free_task, SHADOW_VERSION)
             if failed is not None:
                 kept["free_record"] = failed
+    if early is not None and kept.get("free_record") is not None:
+        # The early sheet: what was shown early and whether the paid answer's first card agreed (stored with the
+        # shadow record; the phone reports its own time to the first card, on its own clock).
+        kept["free_record"]["early"] = {**early, "agreed": free_first.early_agrees(early, result) if early.get("shown") else None}
     # 7 Dec 2026 (phone test): the paid answer's version or card is checked by the picture before it is
     # shown first (paid_picture_check.py). Off by default; order only; a failure changes nothing.
     from . import paid_picture_check  # noqa: PLC0415

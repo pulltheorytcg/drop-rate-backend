@@ -1,0 +1,165 @@
+"""The early sheet (8 Dec 2026, TCG_FREE_FIRST_EARLY_SHEET): one scan request, the free reader's card streamed
+first, today's answer last. Off by default; founder and test accounts only; failures arrive as error events."""
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from app import free_first, recognition
+from app.auth import AuthenticatedUser, require_user
+from app.recognition_capture_quality import ClientTiming
+from app.recognition_picks import EARLY_TAP_SQL, EarlyTap
+from app.settings import Settings, get_settings
+
+ROOT = Path(__file__).resolve().parents[1]
+USER = AuthenticatedUser(user_id="00000000-0000-0000-0000-000000000001", session_id="s", email="f@example.test")
+BODY = {"image_data_url": "data:image/jpeg;base64," + "A" * 200}
+FREE = {"card": {"number": "OP13-066", "name": "Silvers Rayleigh"}, "printings": [{"provider_id": "p1"}], "by": "NAME"}
+
+
+@pytest.fixture
+def app(monkeypatch):
+    from app.main import create_app
+    monkeypatch.setenv("TCG_DATABASE_URL", "postgresql://invalid.example/unused")
+    monkeypatch.setenv("TCG_AUTH_ISSUER", "https://example.supabase.co/auth/v1")
+    monkeypatch.setenv("TCG_AUTH_AUDIENCE", "authenticated")
+    monkeypatch.setenv("TCG_SUPABASE_PUBLISHABLE_KEY", "test-only-public-key")
+    monkeypatch.setenv("TCG_FREE_FIRST_EARLY_SHEET", "true")
+    get_settings.cache_clear()
+    try:
+        application = create_app()
+        application.state.db_pool = object()
+        application.dependency_overrides[require_user] = lambda: USER
+        yield application
+    finally:
+        get_settings.cache_clear()
+
+
+def events(text: str) -> list[tuple[str, dict]]:
+    out = []
+    for block in text.split("\n\n"):
+        lines = block.splitlines()
+        name = next((line[7:] for line in lines if line.startswith("event: ")), None)
+        data = "".join(line[6:] for line in lines if line.startswith("data: "))
+        if name:
+            out.append((name, json.loads(data)))
+    return out
+
+
+def test_off_by_default():
+    defaults = {f.name: f.default for f in dataclasses.fields(Settings)}
+    assert defaults["free_first_early_sheet_enabled"] is False
+
+
+def test_free_first_then_result_on_one_request(app, monkeypatch):
+    async def fake_resolve(payload, request, user, background_tasks, settings, *, on_free=None, early=None):
+        await on_free(FREE)
+        await asyncio.sleep(0.05)
+        assert early["shown"] is True and early["number"] == "OP13-066"
+        return {"run": {"id": "r"}, "candidates": []}
+    monkeypatch.setattr(recognition, "_resolve", fake_resolve)
+    response = TestClient(app).post("/api/v1/recognition/resolve", json=BODY, headers={"Accept": "text/event-stream"})
+    assert response.status_code == 200 and response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["x-accel-buffering"] == "no"
+    assert [name for name, _ in events(response.text)] == ["free", "result"]
+    assert events(response.text)[0][1]["card"]["name"] == "Silvers Rayleigh"
+
+
+@pytest.mark.parametrize("raised,status", [(HTTPException(429, "Too many", headers={"Retry-After": "2"}), 429),
+                                           (RuntimeError("boom"), 500)])
+def test_failures_are_error_events_so_the_scanner_retries_as_today(app, monkeypatch, raised, status):
+    async def fake_resolve(*args, **kwargs):
+        raise raised
+    monkeypatch.setattr(recognition, "_resolve", fake_resolve)
+    response = TestClient(app).post("/api/v1/recognition/resolve", json=BODY, headers={"Accept": "text/event-stream"})
+    (name, data), = events(response.text)
+    assert name == "error" and data["status"] == status
+    assert "boom" not in response.text                                     # no internal detail leaks
+
+
+def test_without_the_header_or_the_flag_the_answer_is_todays_json(app, monkeypatch):
+    seen = []
+
+    async def fake_resolve(payload, request, user, background_tasks, settings, *, on_free=None, early=None):
+        seen.append(on_free)
+        return {"run": {"id": "r"}, "candidates": []}
+    monkeypatch.setattr(recognition, "_resolve", fake_resolve)
+    response = TestClient(app).post("/api/v1/recognition/resolve", json=BODY)
+    assert response.json() == {"run": {"id": "r"}, "candidates": []} and seen == [None]
+    monkeypatch.setenv("TCG_FREE_FIRST_EARLY_SHEET", "false")
+    get_settings.cache_clear()
+    response = TestClient(app).post("/api/v1/recognition/resolve", json=BODY, headers={"Accept": "text/event-stream"})
+    assert response.headers["content-type"].startswith("application/json") and seen == [None, None]
+
+
+class FakeConnection:
+    def __init__(self, rows, names=None):
+        self.rows, self.names = rows, names or {}
+
+    async def fetch(self, sql, *args):
+        if "reference_cards" in sql and "image_url like" in sql and "limit 40" in sql:
+            return self.rows
+        return [{"card_number": k, "name": n} for k, ns in self.names.items() for n in ns]
+
+
+def test_early_card_lists_the_printings_of_that_card_and_preselects_none(monkeypatch):
+    rows = [{"provider": "Punk Records", "provider_id": "OP13-066", "name": "Silvers Rayleigh", "card_number": "OP13-066",
+             "language": "English", "set_id": "OP13", "rarity": "SR", "image_url": "https://x/a.png"},
+            {"provider": "Punk Records", "provider_id": "OP13-066_p1", "name": "Silvers Rayleigh", "card_number": "OP13-066",
+             "language": "English", "set_id": "OP13", "rarity": "SR", "image_url": "https://x/b.png"},
+            {"provider": "Punk Records", "provider_id": "OP13-066_x", "name": "Someone Else", "card_number": "OP13-066",
+             "language": "English", "set_id": "OP13", "rarity": "C", "image_url": "https://x/c.png"}]
+    picture = {"would_accept": True, "accepted_by": "PICTURE", "snapped_number": "OP13-066",
+               "picture_pick": {"provider_id": "OP13-066_p1", "name": "Silvers Rayleigh", "language": "English"}}
+    out = asyncio.run(free_first.early_card(FakeConnection(rows), picture))
+    assert out["card"] == {"number": "OP13-066", "name": "Silvers Rayleigh", "language": "English"}
+    assert [p["provider_id"] for p in out["printings"]] == ["OP13-066", "OP13-066_p1"]
+    assert "selected" not in json.dumps(out) and out["picture_pick"] == "OP13-066_p1"     # information only
+
+    async def candidates(connection, reads):
+        return {"OP13-066": {"Silvers Rayleigh", "Someone Else"}}
+    monkeypatch.setattr("app.free_number_reader._candidates", candidates)
+    named = {"would_accept": True, "accepted_by": "NAME", "snapped_number": "OP13-066", "name_text": "Silvers Rayleigh",
+             "strip_text": "OP13-066"}
+    assert asyncio.run(free_first.early_card(FakeConnection(rows), named))["card"]["name"] == "Silvers Rayleigh"
+    assert asyncio.run(free_first.early_card(FakeConnection(rows), {"would_accept": False})) is None
+
+
+def test_agreement_is_the_paid_first_card_being_the_early_card():
+    early = {"number": "OP13-066", "name": "Silvers Rayleigh"}
+
+    def result(number, name):
+        return {"candidates": [{"candidate_snapshot": {"card_number": number, "name": name}}]}
+    assert free_first.early_agrees(early, result("OP13-66", "Silvers Rayleigh"))
+    assert not free_first.early_agrees(early, result("OP13-066", "Zoro"))
+    assert not free_first.early_agrees(early, {"candidates": []})
+
+
+def test_the_phone_reports_its_own_times_and_taps_are_kept_with_the_run():
+    base = {"capture_to_request": 1, "request_to_response": 2, "response_to_render": 3}
+    timing = ClientTiming(**base, early={"first_card_ms": 1800, "first_card_by": "free", "shown_early": True,
+                                         "printings": 2, "acted_before_paid": True, "agreed": False})
+    assert timing.early.first_card_ms == 1800
+    with pytest.raises(ValidationError):
+        ClientTiming(**base, early={"first_card_ms": 1, "first_card_by": "server", "shown_early": True})
+    assert EarlyTap(shown_by="paid", action="another_possibility_add", before_paid=False).shown_by == "paid"
+    with pytest.raises(ValidationError):
+        EarlyTap(shown_by="free", action="add", before_paid=True, extra=1)
+    assert "jsonb_array_length" in EARLY_TAP_SQL and "< 20" in EARLY_TAP_SQL and "owner_id=$3" in EARLY_TAP_SQL
+
+
+def test_the_status_route_tells_founder_and_test_accounts_only():
+    source = (ROOT / "backend/app/recognition.py").read_text(encoding="utf-8")
+    assert ('if scan_settings.get("free_first_early") and not await _founder_scanner(request, _user, settings):\n'
+            '        scan_settings["free_first_early"] = False') in source
+    app_js = (ROOT / "backend/app/static/app.js").read_text(encoding="utf-8")
+    assert 'typeof options.readStream === "function" && response.ok' in app_js
+    owner = (ROOT / "backend/app/static/owner-recognition.js").read_text(encoding="utf-8")
+    assert "streams: true," in owner
