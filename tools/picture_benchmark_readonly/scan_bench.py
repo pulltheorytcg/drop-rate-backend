@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import re
 import time
 from collections import Counter, defaultdict
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -38,8 +39,27 @@ WRONG_LIMIT = 0.02
 BLUR_THRESHOLDS = {"sharpness_bottom": 102.0, "sharpness_photo": 211.0}
 PICTURE_MARGINS = (0.0, 0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.15, 0.20)
 GALLERY_PER_GAME = 300
-SPLITS_FILE = "bench_splits.json"        # the frozen card -> side assignment, once Fable has approved it
-TEST_MIN = 60
+SPLITS_FILE = "bench_splits.json"
+# R2 (Fable, 8 Dec): the shortlist the picture proposes. Hash fingerprints narrow the whole card library to
+# HASH_SHORTLIST pictures; the text read adds the printings of any number read and of the name read; the picture
+# embedding re-ranks the union and the top 20 are scored against the text.
+HASH_SHORTLIST = 60
+FINGERPRINTS_SQL = """
+select distinct on (f.id) f.id, f.system_code, f.provider, f.provider_id, f.language, f.image_url, f.source_hashes,
+       f.version, r.card_number, r.name, r.set_id, r.rarity
+from tcg.recognition_provider_reference_fingerprints f
+left join tcg.reference_cards r on r.provider = f.provider and r.provider_id = f.provider_id
+where f.image_url like 'https://%'
+order by f.id
+"""
+NAME_SEARCH_SQL = """
+select distinct on (image_url) provider, provider_id, name, card_number as number, language, image_url, set_id, rarity
+from tcg.reference_cards
+where image_url like 'https://%' and name ilike any($1::text[])
+order by image_url
+limit 60
+"""        # the frozen card -> side assignment, once Fable has approved it
+TEST_MIN = 50                 # Fable, 8 Dec: about 50 test / 39 dev, by physical card, stratified by game
 FOLDS = 5
 OUTCOMES = ("CORRECT", "RIGHT_CARD_WRONG_PRINTING", "RIGHT_CARD_PRINTING_OPEN", "WRONG", "SILENT")
 
@@ -346,6 +366,131 @@ def _h(text: str) -> int:
     return int(hashlib.sha256(text.encode()).hexdigest(), 16)
 
 
+def hash_topn(index, source_hashes: Sequence[int], n: int) -> list[str]:
+    """The n library pictures nearest the photo's fingerprints (the quick index's own measure), as row ids."""
+    import numpy as np  # noqa: PLC0415
+    if not source_hashes or not getattr(index, "rows", 0):
+        return []
+    query = np.ascontiguousarray(np.frombuffer(b"".join(int(v).to_bytes(32, "big") for v in source_hashes),
+                                               dtype=np.uint64).reshape(-1, 4))
+    total = index.hashes.shape[1]
+    best = np.full(total, 256, np.uint16)
+    scratch, bits, distance = np.empty(total, np.uint64), np.empty(total, np.uint8), np.empty(total, np.uint16)
+    for words in query:
+        distance[:] = 0
+        for column in range(4):
+            np.bitwise_xor(index.hashes[column], words[column], out=scratch)
+            np.bitwise_count(scratch, out=bits)
+            np.add(distance, bits, out=distance)
+        np.minimum(best, distance, out=best)
+    per_card = np.minimum.reduceat(best, index.starts)
+    count = min(n, index.rows)
+    nearest = np.argpartition(per_card, count - 1)[:count]
+    nearest = nearest[np.lexsort((index.ids[nearest], per_card[nearest]))]
+    return [index.ids[i].decode() for i in nearest.tolist()]
+
+
+def recipes_report(rows: Sequence[Mapping[str, Any]], recipes, same_number) -> dict[str, Any]:
+    """R2-R6 fitted on dev, the chosen point scored once on test (aggregate only), with R1 on the same rows."""
+    dev = [r for r in rows if str(r.get("split") or "").startswith("dev") and r.get("r2")]
+    test = [r for r in rows if r.get("split") == "test" and r.get("r2")]
+
+    def right_card(row, chosen):
+        return same_number(chosen.get("number"), row.get("truth_number")) and names_match(chosen.get("name"), row.get("truth_name")) is not False
+
+    def r2(row, k, floor, margin):
+        return recipes.r2_decide(row["r2"]["cands"], k, floor, margin)
+
+    def r3(row, k, floor, margin, inliers):
+        chosen = r2(row, k, floor, margin)
+        return chosen if chosen is not None and int(chosen.get("inliers") or 0) >= inliers else None
+
+    grid2 = [(k, f, m) for k in recipes.KS for f in recipes.FLOORS for m in recipes.MARGINS]
+    fit2 = recipes.fit(dev, r2, grid2, right_card)
+    grid3 = [(k, f, m, i) for k in recipes.KS for f in recipes.FLOORS for m in recipes.MARGINS for i in (0, 6, 12, 20, 30)]
+    fit3 = recipes.fit(dev, r3, grid3, right_card)
+
+    def r5(row, *point):
+        if card_of(row["outcomes"].get("free_reader/fr1-today", "SILENT")):
+            return {"r1": True}
+        return r3(row, *point) if point and len(point) == 4 else None
+
+    def right5(row, chosen):
+        return row["outcomes"]["free_reader/fr1-today"] != "WRONG" if chosen.get("r1") else right_card(row, chosen)
+
+    def r1_score(group):
+        answered = [r for r in group if r["outcomes"]["free_reader/fr1-today"] != "SILENT"]
+        return {"scans": len(group), "answered": len(answered),
+                "right": sum(1 for r in answered if card_of(r["outcomes"]["free_reader/fr1-today"])),
+                "wrong": sum(1 for r in answered if r["outcomes"]["free_reader/fr1-today"] == "WRONG")}
+
+    def with_ci(score):
+        return {**score, "right_ci95": wilson(score["right"], score["scans"]), "wrong_ci95": wilson(score["wrong"], score["answered"] or 0)}
+
+    def printing(row, chosen, margin):
+        """R4: the chosen card's printing by art margin among its printings in the shortlist."""
+        same = [c for c in row["r2"]["cands"] if recipes.card_key(c) == recipes.card_key(chosen)]
+        same.sort(key=lambda c: -c["art"])
+        if not same:
+            return None
+        lead = same[0]["art"] - (same[1]["art"] if len(same) > 1 else 0.0)
+        return same[0] if (len(same) == 1 or lead >= margin) else None
+
+    def r4_counts(group, point, margin):
+        out = Counter()
+        for row in group:
+            chosen = r3(row, *point) if point else None
+            if chosen is None or not right_card(row, chosen):
+                continue
+            pick = printing(row, chosen, margin)
+            if pick is None:
+                out["tiles"] += 1
+            elif str(pick.get("provider_id")) in set(row.get("truth_ids") or []):
+                out["printing_right"] += 1
+            else:
+                out["printing_wrong"] += 1
+        return dict(out)
+
+    r4_margins = [0.05, 0.10, 0.15, 0.20, 0.25, 0.30]
+    r4_dev = {f"{m:.2f}": r4_counts(dev, fit3["point"], m) for m in r4_margins}
+    r4_choice = next((m for m in r4_margins if r4_dev[f"{m:.2f}"].get("printing_wrong", 0) == 0), None)
+
+    def r6_counts(group):
+        out = Counter()
+        for row in group:
+            paid = row["outcomes"].get("paid_stored/v1")
+            flags = row.get("r6") or {}
+            flagged = bool(flags.get("read_disagrees") or flags.get("picture_prefers_other_printing")
+                           or flags.get("paid_card_rank") is None and row["r2"].get("cands"))
+            out[f"{paid}:{'flagged' if flagged else 'not_flagged'}"] += 1
+        return dict(out)
+
+    op_dev = Counter(recipes.checker_for_one_piece(c) for row in dev if row.get("game") == "ONE_PIECE_CARD_GAME"
+                     for c in [r2(row, *fit2["point"])] if fit2["point"] and c is not None)
+    parallels = [r for r in rows if r.get("card_kind") != "standard" and r.get("r2")]
+    ms = sorted(float(r["r2"]["ms"]) for r in rows if r.get("r2"))
+    return {
+        "dev_scans": len(dev), "test_scans": len(test),
+        "shortlist_recall": {"truth_card_in_top20": sum(1 for r in rows if r.get("r2") and r["r2"]["truth_card_rank"] is not None),
+                             "truth_printing_in_top20": sum(1 for r in rows if r.get("r2") and r["r2"]["truth_printing_rank"] is not None),
+                             "truth_in_hash_60": sum(1 for r in rows if r.get("r2", {}).get("truth_in_hash")),
+                             "truth_in_text_candidates": sum(1 for r in rows if r.get("r2", {}).get("truth_in_text")),
+                             "with_features": sum(1 for r in rows if r.get("r2"))},
+        "R1_today": {"dev": r1_score(dev), "test": with_ci(r1_score(test))},
+        "R2": {"dev_fit": fit2, "test_once": with_ci(recipes.score_once(test, r2, fit2["point"], right_card))},
+        "R3": {"dev_fit": fit3, "test_once": with_ci(recipes.score_once(test, r3, fit3["point"], right_card))},
+        "R4_printing": {"dev_by_margin": r4_dev, "chosen_margin": r4_choice,
+                        "test_once": r4_counts(test, fit3["point"], r4_choice) if r4_choice is not None else None},
+        "R5_union": {"dev": recipes.score_once(dev, r5, fit3["point"] or (), right5),
+                     "test_once": with_ci(recipes.score_once(test, r5, fit3["point"] or (), right5))},
+        "R6_paid_check": {"dev": r6_counts(dev), "test": r6_counts(test)},
+        "one_piece_confirming_check_dev": dict(op_dev),
+        "parallels": {"scans": len(parallels), "truth_printing_in_top20": sum(1 for r in parallels if r["r2"]["truth_printing_rank"] is not None),
+                      "truth_card_in_top20": sum(1 for r in parallels if r["r2"]["truth_card_rank"] is not None)},
+        "ms_r2_added": {"p50": pct(ms, 0.5), "p95": pct(ms, 0.95), "note": "whole-card read, shortlist, embedding and "
+                        "agreement; picture fetching (cached live) apart in each row's ms_fetch"}}
+
+
 def hashed_key(key: str) -> str:
     """A card's key in the frozen file: never the catalogue id itself."""
     return hashlib.sha256(f"bench-card|{key}".encode()).hexdigest()[:20]
@@ -353,20 +498,27 @@ def hashed_key(key: str) -> str:
 
 def apply_frozen(scans: Sequence[Mapping[str, Any]], frozen: Mapping[str, str], test_share: float = 0.5,
                  folds: int = FOLDS) -> dict[str, Any]:
-    """The frozen sides: a card already in the file keeps its side; a new card (newly labelled) gets a side from
-    its own hash (test with test_share, else a dev fold), so it never moves another card and never straddles."""
+    """The frozen sides: a card already in the file keeps its side (newly labelled scans of it join it); a new card
+    is assigned alternately by game (Fable, 8 Dec), test then dev, in its hash order, so it never moves another card
+    and never straddles."""
     assign: dict[str, str] = {}
     added = 0
+    new_by_game: dict[str, list] = defaultdict(list)
     for s in scans:
         key = card_key(s)
         if key in assign:
             continue
         side = frozen.get(hashed_key(key))
         if side is None:
-            h = _h(f"new|{key}")
-            side = "test" if (h % 1000) < test_share * 1000 else f"dev_fold_{h % folds}"
-            added += 1
+            assign[key] = None
+            new_by_game[s.get("game") or "?"].append(key)
+            continue
         assign[key] = side
+    for game, keys in new_by_game.items():
+        for i, key in enumerate(sorted(keys, key=lambda k: _h(f"new|{k}"))):
+            h = _h(f"fold|{key}")
+            assign[key] = "test" if i % 2 == 0 else f"dev_fold_{h % folds}"
+            added += 1
     sizes = Counter(assign[card_key(s)] for s in scans)
     return {"frozen": True, "new_cards": added, "test_scans": sizes.get("test", 0),
             "dev_scans": sum(v for k, v in sizes.items() if k.startswith("dev")), "assignment": assign}
@@ -422,10 +574,12 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     import version_art_replay  # noqa: PLC0415
     import five_checks as fc  # noqa: PLC0415 - same folder (imported before the read check below uses ceiling)
     import ceiling  # noqa: PLC0415 - same folder: the gallery and the rank
+    import recipes  # noqa: PLC0415 - same folder: R2-R6
+    from app import recognition_quick_index as qi  # noqa: PLC0415
 
     assert bench.statements_are_reads([rr.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
                                        picture_signal.REFS_SQL, DETAILS_SQL, PRINTINGS_SQL, ceiling.GALLERY_SQL,
-                                       COVERAGE_SQL])
+                                       COVERAGE_SQL, FINGERPRINTS_SQL, NAME_SEARCH_SQL])
     picture_cache: dict = {}
     actor_text = os.environ.get("TCG_BENCHMARK_ACTOR_USER_ID", "").strip()
     if not actor_text:
@@ -460,6 +614,14 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             gallery_rows = [dict(r) for r in await connection.fetch(ceiling.GALLERY_SQL, games_seen, GALLERY_PER_GAME)]
         gallery_vecs: dict[str, list] = defaultdict(list)
         gallery_loaded = False
+        async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+            fingerprint_rows = [dict(r) for r in await connection.fetch(FINGERPRINTS_SQL)]
+        library = {UUID(str(r["id"])).hex: r for r in fingerprint_rows}
+        hash_index = qi.QuickIndex.empty().merged(qi.compact(fingerprint_rows), max_rows=500_000, stamp=None)
+        del fingerprint_rows
+        from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
+        whole_reader = RapidOCR(det_limit_side_len=2000, det_limit_type="max", intra_op_num_threads=service.THREADS,
+                                inter_op_num_threads=1)
         truths: dict[str, dict] = {}
         for answer_row in answers:
             run_id = str(answer_row["run_id"])
@@ -664,13 +826,91 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             card_kind = "parallel / alt art" if bench.is_parallel(truth_printing or {}) else "standard"
             name_gaps = [{"game": p.get("game"), "number": p.get("number"), "language": p.get("language"), "name": p.get("name")}
                          for p in touched if fc.name_language_gap(p.get("name"), p.get("language"))]
+            # R2-R6 features (Fable, 8 Dec): the picture's shortlist, each candidate's agreement with ALL text read.
+            r2: dict[str, Any] = {}
+            r6: dict[str, Any] = {}
+            try:
+                if card is not None:
+                    r2_began = time.perf_counter()
+                    result_lines, _ = whole_reader(np.asarray(card.convert("RGB")))
+                    whole_text = " | ".join(str(line[1]) for line in result_lines or [])
+                    all_text = " | ".join(t for t in (name_text, strip_text, whole_text) if t)
+                    photo_hashes = [int(str(h), 16) for h in (photo.get("source_fingerprints") or []) if h]
+                    hash_rows = hash_topn(hash_index, photo_hashes, HASH_SHORTLIST)
+                    pool_rows = [{**{k: library[i].get(k) for k in ("provider", "provider_id", "name", "language",
+                                                                    "image_url", "set_id", "rarity")},
+                                  "number": library[i].get("card_number"), "source": "hash"} for i in hash_rows if i in library]
+                    async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                        for number in dict.fromkeys(reads[:3]):
+                            for r in await connection.fetch(PRINTINGS_SQL, picture_signal.number_forms(number, fr.fraction_variants)):
+                                pool_rows.append({**dict(r), "source": "text_number"})
+                        words = sorted({w for w in re.findall(r"[A-Za-z]{5,}", name_text or "")}, key=len, reverse=True)[:3]
+                        if words:
+                            for r in await connection.fetch(NAME_SEARCH_SQL, [f"%{w}%" for w in words]):
+                                pool_rows.append({**dict(r), "source": "text_name"})
+                    seen_urls, shortlist = set(), []
+                    for r in pool_rows:
+                        if r.get("image_url") and r["image_url"] not in seen_urls:
+                            seen_urls.add(r["image_url"])
+                            shortlist.append(r)
+                    embedder = embedder or bench.Embedder()
+                    fetch_began = time.perf_counter()
+                    pics = await bench._fetch_pictures([r["image_url"] for r in shortlist if r["image_url"] not in picture_cache])
+                    r2_fetch_ms = (time.perf_counter() - fetch_began) * 1000
+                    from PIL import Image  # noqa: PLC0415
+                    for r in shortlist:
+                        url = r["image_url"]
+                        if url not in picture_cache and pics.get(url):
+                            with Image.open(io.BytesIO(pics[url])) as raw:
+                                picture = raw.convert("RGB")
+                                picture_cache[url] = (embedder.embed(picture), embedder.embed(version_art_replay.art_crop(picture)))
+                    photo_whole = embedder.embed(card)
+                    photo_art = embedder.embed(version_art_replay.art_crop(card))
+                    ranked = sorted((r for r in shortlist if r["image_url"] in picture_cache),
+                                    key=lambda r: -float(picture_cache[r["image_url"]][0] @ photo_whole))[:20]
+                    ids = {str(p) for p in truth.get("truth_provider_ids") or [] if p}
+                    truth_card = {"number": truth.get("truth_number"), "name": truth.get("truth_name")}
+                    cands = []
+                    for r in ranked:
+                        cands.append({k: r.get(k) for k in ("provider_id", "name", "number", "set_id", "rarity", "language",
+                                                            "image_url", "source")}
+                                     | {"sim": round(float(picture_cache[r["image_url"]][0] @ photo_whole), 4),
+                                        "art": round(float(picture_cache[r["image_url"]][1] @ photo_art), 4),
+                                        "agreement": recipes.agreement(all_text, r)})
+                    photo_orb = bench.orb_prepare(card)
+                    for k in recipes.KS:                # the geometric check for the best-agreeing candidate of each K
+                        top = max(cands[:k], key=lambda c: c["agreement"]["score"], default=None)
+                        if top is not None and "inliers" not in top and pics.get(top["image_url"]) is not None:
+                            with Image.open(io.BytesIO(pics[top["image_url"]])) as raw:
+                                top["inliers"] = int(bench.orb_match(bench.orb_prepare(raw.convert("RGB")), photo_orb)[0])
+                    truth_at = next((i for i, c in enumerate(cands) if rr.same_number(c["number"], truth_card["number"])
+                                     and names_match(c["name"], truth_card["name"]) is not False), None)
+                    r2 = {"cands": cands, "truth_card_rank": truth_at,
+                          "truth_printing_rank": next((i for i, c in enumerate(cands) if str(c.get("provider_id")) in ids), None),
+                          "truth_in_hash": any(rr.same_number(library[i].get("card_number"), truth_card["number"]) for i in hash_rows if i in library),
+                          "truth_in_text": any(rr.same_number(r.get("number"), truth_card["number"]) for r in pool_rows if r["source"] != "hash"),
+                          "pool": len(shortlist), "ms": round((time.perf_counter() - r2_began) * 1000 - r2_fetch_ms, 1),
+                          "ms_fetch": round(r2_fetch_ms, 1)}
+                    # R6: the paid answer against our number read and our picture.
+                    paid_top = firsts["paid_stored/v1"]
+                    if paid_top:
+                        rank = next((i for i, c in enumerate(cands) if rr.same_number(c["number"], paid_top.get("number"))), None)
+                        r6 = {"read_disagrees": bool(snapped) and not rr.same_number(snapped, paid_top.get("number")),
+                              "paid_card_rank": rank,
+                              # the five checks' picture verdict on the paid card's own printing: another printing of
+                              # that number leads it by the production margin
+                              "picture_prefers_other_printing": ((checks.get("paid_stored/v1") or {}).get("verdicts") or {})
+                              .get("picture") == "DISAGREE"}
+            except Exception as exc:  # noqa: BLE001 - the recipes never stop the bench
+                failures[f"R2_ERROR_{type(exc).__name__}"] += 1
             kept = str(photo.get("kept_at") or "")
             rows.append({"run": run_id[:8], "game": truth.get("truth_system") or truth.get("truth_game"),
                          "language": truth.get("truth_language"), "photo_era": rr.photo_era(data), "sharpness": sharpness,
                          "kept": kept[:10], "selected_catalogue_id": truth.get("selected_catalogue_id"),
                          "truth_number": truth.get("truth_number"), "truth_name": truth.get("truth_name"),
                          "outcomes": outcomes, "ms": ms, "checks": checks, "oracle": oracle, "card_kind": card_kind,
-                         "pictures": pictures_row, "name_gaps": name_gaps, **blur,
+                         "pictures": pictures_row, "name_gaps": name_gaps, **blur, "r2": r2, "r6": r6,
+                         "truth_ids": [str(p) for p in truth.get("truth_provider_ids") or [] if p],
                          "firsts": {m: {k: v for k, v in (f or {}).items() if k in ("number", "name", "provider_id")}
                                     for m, f in firsts.items()}})
     finally:
@@ -682,7 +922,12 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             splits = apply_frozen(rows, json.load(handle)["sides"])
     else:
         splits = propose_splits(rows)
-    public_rows = [{k: v for k, v in r.items() if k != "selected_catalogue_id"} for r in rows]
+    for r in rows:
+        r["split"] = splits["assignment"].get(card_key(r))
+    recipe_report = recipes_report(rows, recipes, rr.same_number)
+    # Test is scored only when a recipe is proposed, never read scan by scan: its rows carry no recipe detail.
+    public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "truth_ids")
+                    and not (str(r.get("split")) == "test" and k in ("r2", "r6"))} for r in rows]
     for r, pr in zip(rows, public_rows):
         pr["split"] = r["split"] = splits["assignment"].get(card_key(r))
     return {"mode": "SCAN_BENCH", "version": BENCH_VERSION, "methods": list(METHODS),
@@ -696,7 +941,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                 "gallery_dev": picture_margins(rows, "gallery", ["dev"]),
                                 "gallery_note": f"the true picture among {GALLERY_PER_GAME} random library pictures of its game: "
                                                 "optimistic (the real library is larger)"},
-            "name_language_gaps": name_language_gaps(rows),
+            "name_language_gaps": name_language_gaps(rows), "recipes": recipe_report,
             "split_sides_hashed": {"sides": {hashed_key(k): v for k, v in sorted(splits["assignment"].items())}},
             "splits_proposed": {k: v for k, v in splits.items() if k != "assignment"},
             "rows": public_rows, "seconds": round(time.perf_counter() - began, 1), "ok": bool(rows)}
