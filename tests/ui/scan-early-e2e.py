@@ -251,7 +251,11 @@ class Run:
         self.harness.account = "owner"
         self.harness.flag(True)
         page = self.open("/owner#scan")
-        # "Recognise card" is offered once the page has read the scanner status (a reader is configured).
+        # "Recognise card" is offered once the page has read the scanner status, which it does on entering Scan. A page
+        # opened straight on #scan can enter it before owner-recognition.js is ready (seen in Chromium); the seller then
+        # taps Scan, as here.
+        self.wait("the hub", "() => !document.body.classList.contains('hub-restoring') && typeof window.ownerRecognitionEnter === 'function'")
+        page.evaluate("() => { if (!state.ownerRecognition?.status) document.querySelector('button[aria-label=\"Scan and add cards\"]')?.click(); }")
         self.wait("the scanner status", "() => state.ownerRecognition?.status?.configured === true")
         self.harness.scenario = Scenario(KID_FREE, kid_result())
         before = len(self.harness.resolves)
