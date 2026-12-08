@@ -42,33 +42,39 @@ const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(re
   const bench = doc.querySelector('.dr-bench[aria-label="Scan bench"]');
   const progress = () => bench.querySelector('.dr-bench-progress').textContent;
   const groups = () => bench.querySelector('.dr-bench-groups').textContent;
-  const bar = text => [...bench.querySelectorAll('button')].find(b => b.textContent === text);
+  const bar = text => [...bench.querySelectorAll('.dr-bench-bar button')].find(b => b.textContent === text);
+  const top = name => bench.querySelector(`.dr-bench-top [aria-label="${name}"]`);
+  // done and left, from the header ("N of total", N = done + 1) and the progress bar (value done, max total)
+  const counts = () => {
+    const meter = bench.querySelector('progress.dr-bench-meter');
+    return {done: meter.value, left: meter.max - meter.value, text: progress()};
+  };
 
   [...panel.querySelectorAll('button')].find(b => b.textContent === 'Open scan bench').click();
   await tick(12);
   assert.ok(queueCalls >= 2, 'the page fetched ahead');
-  assert.equal(progress(), '0 done · 10 left', 'fetching ahead does not lower the count');
+  assert.deepEqual(counts(), {done: 0, left: 10, text: '1 of 10'}, 'fetching ahead does not lower the count');
   assert.equal(groups(), 'Left: 7 never labelled · 3 seller rechecks. Never-labelled scans come first.');
 
-  bar("Can't tell").click();          // a label
-  assert.equal(progress(), '1 done · 9 left', 'the count falls at once, before any new request returns');
+  bar("Can't tell from this photo").click();   // a label
+  assert.deepEqual(counts(), {done: 1, left: 9, text: '2 of 10'}, 'the count moves at once, before any new request returns');
   await tick(12);
-  assert.equal(progress(), '1 done · 9 left', 'a label lowers the count by one');
+  assert.deepEqual(counts(), {done: 1, left: 9, text: '2 of 10'}, 'a label moves the count by one');
   assert.match(groups(), /^Left: 6 never labelled · 3 seller rechecks/);
 
-  bar('Skip').click();                // a skip
-  assert.equal(progress(), '1 done · 8 left', 'a skip lowers the count at once');
+  top('Skip').click();                // a skip
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'}, 'a skip lowers "left" at once');
   await tick(12);
-  assert.equal(progress(), '1 done · 8 left', 'a skip lowers the count by one');
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'});
 
   await tick(20);                     // more fetching ahead, no taps
-  assert.equal(progress(), '1 done · 8 left', 'still no change without a tap');
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'}, 'still no change without a tap');
 
-  bar('Back').click();                // back to the labelled scan: replacing it is not a new scan
+  top('Back').click();                // back to the labelled scan: replacing it is not a new scan
   await tick(4);
-  assert.equal(progress(), '1 done · 8 left', 'going back does not change the count');
-  bar('Not in our catalogue').click();   // the replacement label
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'}, 'going back does not change the count');
+  bar("Can't tell from this photo").click();   // the replacement label
   await tick(12);
-  assert.equal(progress(), '1 done · 8 left', 'a replacement label is not counted twice');
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'}, 'a replacement label is not counted twice');
   console.log('founder-scan-bench-count: ok');
 })().catch(error => { console.error(error); process.exit(1); });
