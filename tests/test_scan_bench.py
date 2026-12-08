@@ -231,7 +231,7 @@ def test_back_and_undo_withdraw_on_the_server_and_a_picture_never_labels():
     # step A: the picture opens the compare view; choosing is a separate button
     assert 'button("dr-bench-card-pic"' in js and 'button("dr-bench-card-choose"' in js
     assert 'button("dr-bench-card-row"' not in js
-    assert "Train the scanner →" in js         # direct entry in More, founders only
+    assert "Train the scanner" in js and "dr-bench-more-entry" in js   # direct entry in More, founders only
 
 
 def test_the_page_is_blind_never_auto_fills_and_streams_the_photo():

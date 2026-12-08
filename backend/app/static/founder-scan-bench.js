@@ -79,9 +79,25 @@
   const reviewStatus = node("p", "muted");
   advanced.append(extraBox, addExtra, extraStatus, withdrawBox, withdrawButton, withdrawStatus,
     reviewOpen, reviewResults, reviewStatus);
-  // A direct way in on the phone: a "Train the scanner" row in More, founders only.
-  const moreEntry = button("app-more-link dr-bench-more-entry", "Train the scanner →", () => openBench());
+  // A direct way in on the phone: a "Founders" group in More (Account & tools) with "Train the scanner",
+  // founders only. Built like workspace-shell.js's own tool groups, which replace More's original grid.
+  const moreEntry = node("section", "workspace-tool-group dr-bench-more-entry");
   moreEntry.hidden = true;
+  const moreGrid = node("div", "workspace-tool-grid");
+  const moreButton = button("app-more-link dr-bench-more-button", "", () => openBench());
+  const moreIcon = node("span", "workspace-tool-icon"); moreIcon.setAttribute("aria-hidden", "true");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [k, v] of Object.entries({viewBox: "0 0 24 24", width: "20", height: "20", fill: "none", stroke: "currentColor",
+    "stroke-width": "1.7", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false",
+    class: "workspace-icon"})) svg.setAttribute(k, v);
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", "M8 3H5a2 2 0 0 0-2 2v3 M16 3h3a2 2 0 0 1 2 2v3 M3 16v3a2 2 0 0 0 2 2h3 M21 16v3a2 2 0 0 1-2 2h-3 M7 12h10");
+  svg.append(path); moreIcon.append(svg);
+  const moreCopy = node("span");
+  moreCopy.append(node("strong", "", "Train the scanner"), node("small", "", "Tap the card each scan photo really is"));
+  moreButton.append(moreIcon, moreCopy);
+  moreGrid.append(moreButton);
+  moreEntry.append(node("h2", "", "Founders"), moreGrid);
   panel.append(node("h2", "", "Train the scanner"),
     node("p", "dr-bench-intro", "Help train the scanner: we show you a photo you scanned, you tap the card it really is."),
     open, advanced);
@@ -666,7 +682,7 @@
   // runs, so attach again once every deferred script has run and whenever the founders view opens.
   const mount = () => {
     if (allowed && !panel.isConnected && groups()) groups().append(panel);
-    const more = document.querySelector("#owner-view-more .app-more-grid");
+    const more = document.getElementById("owner-view-more");
     if (more && !moreEntry.isConnected) more.prepend(moreEntry);
   };
   function setAllowed(value) {

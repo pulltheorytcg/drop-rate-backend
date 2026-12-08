@@ -387,9 +387,9 @@ class Run:
         self.click("close", '.dr-bench-top [aria-label="Close"]')
         page = self.open()
         # Reopen from the direct entry: "Train the scanner" in More (founders only), not the founders page.
-        entry = page.locator("#owner-view-more .dr-bench-more-entry")
-        assert entry.count() == 1 and entry.get_attribute("hidden") is None, "no Train the scanner entry in More"
-        assert entry.inner_text().startswith("Train the scanner")
+        self.wait("the More entry", "() => { const e = document.querySelector('#owner-view-more .dr-bench-more-entry'); return e && !e.hidden; }")
+        entry = page.locator("#owner-view-more .dr-bench-more-entry button")
+        assert entry.count() == 1 and "Train the scanner" in entry.text_content(), "no Train the scanner entry in More"
         entry.dispatch_event("click")
         self.wait("resumed", "() => document.querySelectorAll('.dr-bench-version').length === 1")
         header = page.evaluate("() => document.querySelector('.dr-bench-progress').textContent")
