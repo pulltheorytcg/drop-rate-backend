@@ -228,7 +228,7 @@ class Run:
                   text: document.body.innerText.slice(0, 200)})""")
             except Exception as inner:  # noqa: BLE001
                 state = f"could not read page: {type(inner).__name__}"
-            raise AssertionError(f"waiting for {step}: {type(error).__name__}; page {state}; stubbed {[x for x in self.harness.stubbed if 'access' in x or 'auth' in x][:10]}; errors {self.errors[:5]}; console {self.console[:15]}") from None
+            raise AssertionError(f"waiting for {step}: {type(error).__name__}; page {state}; stubbed {[x for x in self.harness.stubbed if 'access' in x or 'auth' in x][-8:]}; errors {self.errors[:5]}; console {self.console[:15]}") from None
 
     def click(self, step: str, selector: str, text: str | None = None) -> None:
         locator = self.page.locator(selector)
