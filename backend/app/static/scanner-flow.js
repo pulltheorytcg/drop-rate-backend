@@ -244,10 +244,26 @@ window.DropRateScanner = (() => {
   const earlyNameKey = value => String(value || "").replace(/&amp;/g, "&").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
   /* A version tile's words: its printing label (Base, Parallel, Reprint…), the set's name and the rarity. The library's
      set ids are often internal numbers ("569201"), so one is shown only when it reads as a set code (OP06, EB01). */
-  const earlyTileLabel = printing => {
-    const set = (printing?.set_name && !/^\s*\d+\s*$/.test(printing.set_name) ? printing.set_name : "")
-      || (/^[A-Za-z]{1,5}-?\d{1,3}[A-Za-z]?$/.test(String(printing?.set_id || "")) ? printing.set_id : "");
-    return [printing?.printing_label, set, printing?.rarity].filter(Boolean).join(" · ") || printing?.language || "This version";
+  /* 8 Dec 2026 (mobile live check): a tile read "Alt art – BOOSTER PACK -THE AZURE SEA'S SEVEN- [OP14-EB04] · BOOSTER
+     PACK -THE AZURE SEA'S SEVEN- [OP14-EB04] · Special" (nine lines on a phone), and three promo tiles read the same
+     words. The set is now named once, by the code in its brackets when it has one ("OP14-EB04"), and tiles that would
+     still read alike say which version they are ("Version 3", from the picture's _p3 suffix, else their place). */
+  const earlySetName = printing => {
+    const name = printing?.set_name && !/^\s*\d+\s*$/.test(printing.set_name) ? String(printing.set_name).trim() : "";
+    return name || (/^[A-Za-z]{1,5}-?\d{1,3}[A-Za-z]?$/.test(String(printing?.set_id || "")) ? String(printing.set_id) : "");
+  };
+  const earlyTileText = printing => {
+    const name = earlySetName(printing), code = name.match(/\[([A-Za-z0-9-]{2,20})\]\s*$/)?.[1] || "";
+    let label = String(printing?.printing_label || "").trim();
+    if (name && label.endsWith(name)) label = label.slice(0, -name.length).replace(/[\s–—-]+$/, "").trim();
+    const parts = [label, code || name, printing?.rarity].filter(Boolean);
+    return parts.filter((part, i) => parts.indexOf(part) === i).join(" · ") || printing?.language || "This version";
+  };
+  const earlyTileLabel = (printing, row = []) => {
+    const text = earlyTileText(printing), alike = row.filter(other => earlyTileText(other) === text);
+    if (alike.length < 2) return text;
+    const suffix = String(printing?.provider_id || "").match(/_p(\d+)$/i)?.[1];
+    return text + " · Version " + (suffix ? Number(suffix) : alike.indexOf(printing) + 1);
   };
   const earlySameCard = (candidate, card) => {
     if (!candidate || !card) return false;
@@ -274,7 +290,8 @@ window.DropRateScanner = (() => {
     }
     const card = snapshot(selected(item));
     const observed = item.run?.ai_observation || {};
-    return [card.game || observed.game, card.set_name,
+    // 8 Dec 2026: a card line never shows a library set's internal number ("569901") as the set.
+    return [card.game || observed.game, readable(card.set_name),
       selected(item) ? cardNumber(card) : observed.card_number,
       display() ? display().language(card.language || observed.language) : card.language || observed.language,
       // Plan 25 (5 Dec): "Regionals Finalist" etc., read from the official picture, when known.
@@ -636,20 +653,38 @@ window.DropRateScanner = (() => {
      ("OP08-118 · English · Parallel" twice). Each tile adds the first thing that tells it apart; tiles
      nothing tells apart and with the same picture are shown once; same records, other artwork: "Artwork n". */
   const VERSION_FIELDS = ["set_name", "art_treatment", "variant", "rarity", "finish", "stamp", "printing_code", "language"];
+  /* 8 Dec 2026 (mobile live check, lead): no two tiles on one sheet carry the same words. The live version row read
+     "Foil · Foil · Parallel 2 · Foil" for EB01-003. The first field that tells a group apart is added (never a bare
+     internal number); tiles still reading alike add the card's name when that differs (the tile does not show it),
+     else "Version N" (the picture's _pN suffix when every tile has its own, else their place). */
+  const groupByLabel = (candidates, labels) => {
+    const groups = new Map();
+    candidates.forEach(c => groups.set(labels.get(c), [...(groups.get(labels.get(c)) || []), c]));
+    return [...groups.values()].filter(group => group.length > 1);
+  };
+  const addTellingField = (group, labels) => {
+    const field = VERSION_FIELDS.find(key => new Set(group.map(c => readable(snapshot(c)[key]))).size > 1);
+    if (field) group.forEach(c => labels.set(c, labels.get(c) + " · " + (readable(snapshot(c)[field]) || "Standard")));
+    return Boolean(field);
+  };
+  const numberAlike = (candidates, labels) => {
+    for (const group of groupByLabel(candidates, labels)) {
+      const suffixes = group.map(c => String(c?.provider_id || snapshot(c).provider_id || "").match(/_p(\d+)$/i)?.[1]);
+      const own = suffixes.every(Boolean) && new Set(suffixes).size === group.length;
+      group.forEach((c, i) => labels.set(c, labels.get(c) + " · Version " + (own ? Number(suffixes[i]) : i + 1)));
+    }
+    return labels;
+  };
+  const versionLabels = candidates => {
+    const labels = new Map(candidates.map(c => [c, versionLabel(c)]));
+    groupByLabel(candidates, labels).forEach(group => addTellingField(group, labels));
+    return numberAlike(candidates, labels);
+  };
   const tileLabels = (candidates, base, title = () => "") => {
-    const labels = new Map(), groups = new Map(), hidden = new Set();
-    candidates.forEach(candidate => {
-      const text = base(candidate), key = title(candidate) + "\u0000" + text;   // only same name and line
-      labels.set(candidate, text);
-      groups.set(key, [...(groups.get(key) || []), candidate]);
-    });
-    for (const group of groups.values()) {
-      if (group.length < 2) continue;
-      const field = VERSION_FIELDS.find(key => new Set(group.map(c => String(snapshot(c)[key] || ""))).size > 1);
-      if (field) {
-        group.forEach(c => labels.set(c, labels.get(c) + " · " + String(snapshot(c)[field] || "Standard")));
-        continue;
-      }
+    const labels = new Map(), keys = new Map(), hidden = new Set();
+    candidates.forEach(candidate => { labels.set(candidate, base(candidate)); keys.set(candidate, title(candidate) + "\u0000" + base(candidate)); });
+    for (const group of groupByLabel(candidates, keys)) {   // only same name and line are versions of one card
+      if (addTellingField(group, labels)) continue;
       const pictures = new Set();
       group.forEach(c => {
         const url = String(snapshot(c).image_url || c.image_url || "");
@@ -658,6 +693,11 @@ window.DropRateScanner = (() => {
       const shown = group.filter(c => !hidden.has(c));
       if (shown.length > 1) shown.forEach((c, i) => labels.set(c, labels.get(c) + " · Artwork " + (i + 1)));
     }
+    const shown = candidates.filter(c => !hidden.has(c));
+    for (const group of groupByLabel(shown, labels)) {
+      if (new Set(group.map(title)).size > 1) group.forEach(c => labels.set(c, labels.get(c) + " · " + (title(c) || "Standard")));
+    }
+    numberAlike(shown, labels);
     return {labels, hidden};
   };
   const waitingText = count => count === 1 ? "1 card waiting to be added" : count + " cards waiting to be added";
@@ -3808,13 +3848,13 @@ window.DropRateScanner = (() => {
           if (tied.length > 1) {
             const pick = node("div", "dr-scan-quick-choice");
             pick.append(node("p", "dr-scan-review-note", "Which version is it? Tap the one that matches your card."));
-            const versions = node("div", "dr-scan-version-row");
+            const versions = node("div", "dr-scan-version-row"), shownLabels = versionLabels(tied);
             this.sendVersionChoice(item, tied.length, null);
             tied.forEach((candidate, index) => {
               const choice = button("", () => { this.sendVersionChoice(item, tied.length, index + 1, versionLabel(candidate)); this.quickAdd(item, candidate); },
                 "dr-scan-version-choice");
-              choice.append(this.thumb(item, "dr-scan-version-thumb", ownPicturesOnly(candidate)), node("span", "dr-scan-version-label", versionLabel(candidate)));
-              choice.setAttribute("aria-label", name({selected: candidate}) + " · " + versionLabel(candidate) + " · " + (meta({selected: candidate}) || ""));
+              choice.append(this.thumb(item, "dr-scan-version-thumb", ownPicturesOnly(candidate)), node("span", "dr-scan-version-label", shownLabels.get(candidate)));
+              choice.setAttribute("aria-label", name({selected: candidate}) + " · " + shownLabels.get(candidate) + " · " + (meta({selected: candidate}) || ""));
               choice.dataset.quickChoice = "true"; choice.disabled = this.saving; versions.append(choice);
             });
             pick.append(versions); copy.append(pick);
@@ -4105,7 +4145,7 @@ window.DropRateScanner = (() => {
             choice.append(this.tilePicture(printing));
             // 8 Dec 2026 (live check): the label is what a seller can read: the printing label, the set's name and the
             // rarity, never the library's internal set number.
-            const label = earlyTileLabel(printing);
+            const label = earlyTileLabel(printing, early.printings);
             choice.append(node("span", "dr-scan-version-label", label));
             choice.dataset.earlyChoice = String(printing.provider_id || ""); choice.disabled = this.saving; row.append(choice);
           }
@@ -5219,7 +5259,7 @@ window.DropRateScanner = (() => {
   return {Scanner, researchBook, analyzeCardPresence, assessCardPhoto, findCardCorners, cardGeometry, warpCard,
     prepareCardShot, captureQualityRecord, numberTextHeight, videoScaleOf, PHOTO_CHECKS, PHOTO_HINTS, photoHint,
     fineDetailScore, detailRects, cardDetail, pickBestShot, CAPTURE, applyCaptureSettings, sameView, deviceClass, describeCamera,
-    laplacianVariance, gateCue, gateSettings, GATE_CUES, lensClass, readEventStream, earlySameCard, earlyTileLabel,
+    laplacianVariance, gateCue, gateSettings, GATE_CUES, lensClass, readEventStream, earlySameCard, earlyTileLabel, versionLabels, tileLabels,
     isMobile: () => window.matchMedia("(max-width: 900px)").matches};
 })();
 
