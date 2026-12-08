@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import Request
+from app import route_health
 from fastapi.responses import JSONResponse, Response
 
 from app.object_storage import ObjectStorageConfig, ObjectStorageError
@@ -29,7 +30,7 @@ def middleware():
         Request=Request,JSONResponse=JSONResponse,logger=logging.getLogger(__name__),
         get_settings=lambda:SimpleNamespace(supabase_url="https://database.example",market_ingestion_enabled=False),
         _valid_request_id=lambda _: "test-request",
-        request_deadline_seconds=lambda *_: None)
+        request_deadline_seconds=lambda *_: None, route_health=route_health)
     exec(compile(ast.fix_missing_locations(ast.Module(body=[factory],type_ignores=[])),"actual-csp-middleware","exec"),namespace)
     return namespace["create_app"]()
 

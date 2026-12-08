@@ -226,6 +226,10 @@ class ClientTiming(BaseModel):
     pre_read: PreReadLock | None = None
     pre_read_stats: PreReadStats | None = None
     early: EarlySheetTiming | None = None
+    # 8 Dec 2026: whether this scan ran with the server's scan settings or the scanner's defaults
+    # (GET /recognition/status failed: settings_status is its HTTP status, 0 when there was no answer).
+    settings: Literal["server", "defaults", "pending"] | None = None
+    settings_status: int | None = Field(default=None, ge=0, le=599)
 
 
 # Merged into the run's capture record as capture_quality.client_ms (the record

@@ -618,6 +618,8 @@ function ownerSharedScanner() {
         streams: true,
         // Task 17c: how many photos to read at once, and whether to show a quick match.
         scanSettings: () => apiRequest("/api/v1/recognition/status", {}, false),
+        // 8 Dec 2026: founders see a marker when those settings fail to load (the scanner then runs on defaults).
+        founder: () => Boolean(window.DropRateQuickSell?.isFounder?.()),
         // Plan 17 WP-E: one refresh at a time for the whole page. A second
         // refresh of the same token (scanner + portal) revokes the session.
         refreshSession: async token => {
