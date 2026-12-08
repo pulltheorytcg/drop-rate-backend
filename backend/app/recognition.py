@@ -1711,13 +1711,13 @@ def _wants_early_stream(request: Request, settings: Any) -> bool:
                 and "text/event-stream" in (request.headers.get("accept") or ""))
 
 
-@router.post("/resolve", response_model=dict)    # as main: the plain answer is unchanged, its schema too
+@router.post("/resolve")
 async def recognize_card(
     payload: RecognitionRequest,
     request: Request,
     user: Annotated[AuthenticatedUser, Depends(require_user)],
     background_tasks: BackgroundTasks = None,
-) -> Any:
+) -> dict:  # as main, so the plain answer's schema is unchanged; a StreamingResponse is passed through as is
     settings = get_settings()
     if not _wants_early_stream(request, settings):
         return await _resolve(payload, request, user, background_tasks, settings)
