@@ -392,6 +392,8 @@ class Settings:
     free_reader_watch_enabled: bool = False
     # 8 Dec 2026 (Fable, R6): the paid-answer check, silent, in the free reader's shadow (paid_check_shadow.py). Off.
     paid_check_shadow_enabled: bool = False
+    # 8 Dec 2026 (route_health.py): founder alert when a route fails on >20% of >=20 calls in 15 min. On by default.
+    route_error_watch_enabled: bool = True
     # 8 Dec 2026: the early sheet (plan "free-first early sheet"): the free reader's accepted card is streamed to
     # the phone as soon as it is read, before the paid answer. Founder and test accounts only. Off by default.
     free_first_early_sheet_enabled: bool = False
@@ -804,6 +806,7 @@ class Settings:
                                                          minimum=50, maximum=5000),
             free_reader_watch_enabled=_failsafe_boolean("TCG_FREE_READER_WATCH_ENABLED", False),
             paid_check_shadow_enabled=_failsafe_boolean("TCG_PAID_CHECK_SHADOW_ENABLED", False),
+            route_error_watch_enabled=_failsafe_boolean("TCG_ROUTE_ERROR_WATCH_ENABLED", True),
             free_first_early_sheet_enabled=_failsafe_boolean("TCG_FREE_FIRST_EARLY_SHEET", False),
             stream_probe_enabled=_failsafe_boolean("TCG_STREAM_PROBE_ENABLED", False),
             korean_collection_enabled=_failsafe_boolean("TCG_KOREAN_COLLECTION_ENABLED", False),
