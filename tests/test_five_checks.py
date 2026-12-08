@@ -20,7 +20,12 @@ def test_number_and_name():
     assert fc.check_number(["BT18-044"], "BT18-043", rr.same_number)["verdict"] == fc.DISAGREE
     assert fc.check_number([], "BT18-043", rr.same_number)["verdict"] == fc.UNREAD
     assert fc.check_name("MijorinNorthGalaxyWarrior | BT18-043UC", "Mijorin, North Galaxy Warrior", fr.name_agrees)["verdict"] == fc.AGREE
-    assert fc.check_name("Son Goku | BATTLE", "Mijorin, North Galaxy Warrior", fr.name_agrees)["verdict"] == fc.DISAGREE
+    # Not found is not a disagreement: only another card's name for the same number is.
+    assert fc.check_name("Son Goku | BATTLE", "Mijorin, North Galaxy Warrior", fr.name_agrees)["verdict"] == fc.UNREAD
+    rival = fc.check_name("Son Goku | BATTLE", "Mijorin, North Galaxy Warrior", fr.name_agrees, ["Son Goku"])
+    assert rival["verdict"] == fc.DISAGREE and "Son Goku" in rival["evidence"]
+    # A longer name that contains the printing's own name is not a rival (versions of one card).
+    assert fc.check_name("Kaido | P-040", "Kaido", fr.name_agrees, ["Kaido (Event Pack Vol. 9)"])["verdict"] == fc.AGREE
     assert fc.check_name("Sanji | OP06-119", "サンジ", fr.name_agrees)["verdict"] == fc.UNREAD          # another script
 
 
@@ -28,6 +33,10 @@ def test_type_reads_kind_and_rarity_per_game():
     found = fc.check_type("CHARACTER | Sanji", "OP06-119 SR", "ONE_PIECE_CARD_GAME", "OP06-119", "SR", "Character")
     assert found["verdict"] == fc.AGREE
     assert fc.check_type("BATTLE", "BT18-043UC", "DRAGON_BALL_SUPER_MASTERS", "BT18-043", "SR", "BATTLE")["verdict"] == fc.DISAGREE
+    # Rules text ("your Characters") is not the kind word; a library rarity name is normalised.
+    assert fc.check_type("K.O. up to 1 of your opponent's Characters", "OP06-119 | SR", "ONE_PIECE_CARD_GAME", "OP06-119",
+                         "Super Rare", "Event")["verdict"] == fc.AGREE
+    assert fc.rarity_code("Super Rare") == "SR" and fc.rarity_code("uc") == "UC"
     assert fc.read_rarity("BT18-043UC | Auto", "BT18-043", fc.GAMES["DRAGON_BALL_SUPER_MASTERS"]["rarities"]) == "UC"
     assert fc.check_type("Trainer", "123/197", "POKEMON_TCG", "123/197", None, None)["verdict"] == fc.UNREAD
 

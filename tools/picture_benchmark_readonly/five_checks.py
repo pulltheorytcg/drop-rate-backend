@@ -50,6 +50,21 @@ def _upper(text: object) -> str:
     return str(text or "").upper()
 
 
+def _key(text: object) -> str:
+    return "".join(ch for ch in str(text or "").casefold() if ch.isalnum())
+
+
+RARITY_NAMES = {"COMMON": "C", "UNCOMMON": "UC", "RARE": "R", "SUPERRARE": "SR", "SECRETRARE": "SEC", "SECRET": "SEC",
+                "LEADER": "L", "PROMO": "P", "PROMOTION": "P", "SPECIAL": "SP", "SPECIALRARE": "SPR", "SPECIALCARD": "SP",
+                "SCR": "SCR", "SECRETRARECARD": "SCR"}
+
+
+def rarity_code(value: object) -> str:
+    """"Super Rare" / "SR" / "sr" -> "SR"."""
+    compact = re.sub(r"[^A-Z]", "", _upper(value))
+    return RARITY_NAMES.get(compact, compact)
+
+
 def check_number(reads: Sequence[str], number: object, same_number: Callable) -> dict[str, Any]:
     if not reads:
         return {"verdict": UNREAD, "evidence": "no number read"}
@@ -58,17 +73,19 @@ def check_number(reads: Sequence[str], number: object, same_number: Callable) ->
     return {"verdict": DISAGREE, "evidence": f"read {', '.join(reads[:3])}"}
 
 
-def check_name(text: str, name: object, name_agrees: Callable) -> dict[str, Any]:
-    letters = [ch for ch in str(text or "") if ch.isalpha()]
+def check_name(text: str, name: object, name_agrees: Callable, other_names: Sequence[str] = ()) -> dict[str, Any]:
+    """AGREE when the printing's name is in the read text. DISAGREE only on evidence: the text holds ANOTHER card's
+    name for the same number. A name simply not found (noisy text, another script) is UNREAD, not a disagreement."""
     if not name:
         return {"verdict": UNREAD, "evidence": "printing has no name"}
     if name_agrees(text, [str(name)]):
         return {"verdict": AGREE, "evidence": str(name)}
-    script_read = all(ch.isascii() for ch in letters) if letters else None
-    script_name = str(name).isascii()
-    if len(letters) < 4 or (script_read is not None and script_read != script_name):
-        return {"verdict": UNREAD, "evidence": "too little text, or another script than the printing's name"}
-    return {"verdict": DISAGREE, "evidence": f"read text does not hold {name}"}
+    mine = _key(name)
+    rival = next((other for other in other_names if _key(other) and _key(other) != mine and mine not in _key(other)
+                  and _key(other) not in mine and name_agrees(text, [other])), None)
+    if rival:
+        return {"verdict": DISAGREE, "evidence": f"read text holds {rival}, not {name}"}
+    return {"verdict": UNREAD, "evidence": "name not found in the read text"}
 
 
 def read_rarity(strip_text: str, number: object, rarities: Sequence[str]) -> str | None:
@@ -76,14 +93,15 @@ def read_rarity(strip_text: str, number: object, rarities: Sequence[str]) -> str
     if not rarities or not number:
         return None
     digits = re.escape(_upper(number)).replace(r"\-", r"[-‐–—]?")
-    found = re.search(digits + r"\s*(" + "|".join(sorted(rarities, key=len, reverse=True)) + r")\b", _upper(strip_text))
+    found = re.search(digits + r"[\s|]*(" + "|".join(sorted(rarities, key=len, reverse=True)) + r")\b", _upper(strip_text))
     return found.group(1) if found else None
 
 
 def check_type(text: str, strip_text: str, game: str, number: object, rarity: object, card_type: object) -> dict[str, Any]:
     spec = GAMES.get(game or "", {})
-    upper = _upper(text)
-    kinds = [k for k in spec.get("kinds", ()) if re.search(r"\b" + re.escape(k) + r"\b", upper)]
+    # The kind is printed as its own capitalised word ("CHARACTER", "BATTLE"); the same word inside rules text
+    # ("your Characters") is not it, so only an all-capital word on its own counts.
+    kinds = [k for k in spec.get("kinds", ()) if re.search(r"(?<![A-Za-z])" + re.escape(k) + r"(?![A-Za-z])", str(text or ""))]
     read_r = read_rarity(strip_text, number, spec.get("rarities", ()))
     have_kind, have_rarity = bool(card_type), bool(rarity)
     agree = disagree = False
@@ -96,7 +114,7 @@ def check_type(text: str, strip_text: str, game: str, number: object, rarity: ob
     elif game == "POKEMON_TCG" and kinds and not have_kind:
         evidence.append(f"kind read {kinds[0]}; no card type in the catalogue")
     if read_r and have_rarity:
-        hit = _upper(read_r) == _upper(rarity).replace(" ", "")
+        hit = rarity_code(read_r) == rarity_code(rarity)
         agree |= hit
         disagree |= not hit
         evidence.append(f"rarity read {read_r} vs {rarity}")
@@ -193,9 +211,10 @@ def check_picture(url: object, scores: Mapping[str, Mapping[str, float]], margin
 
 
 def five_checks(printing: Mapping[str, Any], *, game: str, reads: Sequence[str], strip_text: str, name_text: str,
-                scores: Mapping[str, Mapping[str, float]], same_number: Callable, name_agrees: Callable) -> dict[str, Any]:
+                scores: Mapping[str, Mapping[str, float]], same_number: Callable, name_agrees: Callable,
+                other_names: Sequence[str] = ()) -> dict[str, Any]:
     text = f"{name_text} | {strip_text}"
-    return {"name": check_name(text, printing.get("name"), name_agrees),
+    return {"name": check_name(text, printing.get("name"), name_agrees, other_names),
             "number": check_number(reads, printing.get("number"), same_number),
             "type": check_type(text, strip_text, game, printing.get("number"), printing.get("rarity"), printing.get("card_type")),
             "set": check_set(game, reads, strip_text, printing.get("number"), printing.get("set_id"), printing.get("set_name")),

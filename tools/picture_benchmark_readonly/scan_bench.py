@@ -38,17 +38,10 @@ TEST_MIN = 60
 FOLDS = 5
 OUTCOMES = ("CORRECT", "RIGHT_CARD_WRONG_PRINTING", "RIGHT_CARD_PRINTING_OPEN", "WRONG", "SILENT")
 
-PAID_SQL = """
-select c.run_id::text as run_id, c.rank, c.source_kind, c.catalogue_id::text as catalogue_id, c.provider, c.provider_id,
-       c.hard_rejected, coalesce(c.candidate_snapshot->>'card_number', c.candidate_snapshot->>'base_card_id') as number,
-       c.candidate_snapshot->>'name' as name, coalesce(c.candidate_snapshot->>'language', c.provider_language) as language,
-       c.candidate_snapshot->>'image_url' as image_url
-from tcg.recognition_candidates c where c.run_id = any($1::uuid[]) order by c.run_id, c.rank
-"""
-RUNS_SQL = """
-select r.id::text as run_id, extract(epoch from (r.completed_at - r.started_at)) * 1000 as paid_ms
-from tcg.recognition_runs r where r.id = any($1::uuid[])
-"""
+# The stored candidates, latest feedback time and assist, and paid reading time of each kept scan, through the
+# narrow, audited read (database/migrations/20261208210000): row-level security hides other owners' runs from
+# ordinary queries, which made the paid baseline 1 of 125 and skipped the other founder's exclusions.
+DETAILS_SQL = "select * from tcg.benchmark_kept_scan_candidates($1::uuid[])"
 PRINTINGS_SQL = """
 select distinct on (image_url, provider_id) provider, provider_id, name, card_number as number, language, image_url, set_id,
        rarity, evidence->>'card_type' as card_type
@@ -71,12 +64,6 @@ left join (select image_url, count(distinct provider_id) as printings from tcg.r
   on s.image_url = r.image_url
 group by r.system_code
 """
-FEEDBACK_SQL = """
-select distinct on (f.run_id) f.run_id::text as run_id, f.created_at, f.assist_provider
-from tcg.recognition_feedback f where f.run_id = any($1::uuid[]) order by f.run_id, f.created_at desc
-"""
-
-
 # --- Truth ------------------------------------------------------------------------------------------
 
 def tier_a_reason(answer: Mapping[str, Any], feedback: Mapping[str, Any] | None, allowed: bool) -> str | None:
@@ -95,6 +82,24 @@ def tier_a_reason(answer: Mapping[str, Any], feedback: Mapping[str, Any] | None,
     if str(answer.get("truth_number") or "").upper() in PRINTING_UNKNOWN:
         return "PRINTING_UNKNOWN"
     return None
+
+
+def split_details(details: Sequence[Mapping[str, Any]]) -> tuple[dict, dict, dict]:
+    """benchmark_kept_scan_candidates rows -> (feedback per run, paid ms per run, stored candidates per run)."""
+    feedback: dict[str, dict] = {}
+    paid_ms: dict[str, float | None] = {}
+    paid: dict[str, list] = defaultdict(list)
+    for row in details:
+        run_id = str(row["run_id"])
+        feedback.setdefault(run_id, {"created_at": row.get("feedback_at"), "assist_provider": row.get("assist_provider")})
+        paid_ms.setdefault(run_id, float(row["paid_ms"]) if row.get("paid_ms") is not None else None)
+        if row.get("rank") is not None:
+            paid[run_id].append({k: (str(row[k]) if k == "catalogue_id" and row.get(k) else row.get(k))
+                                 for k in ("rank", "source_kind", "catalogue_id", "provider", "provider_id", "hard_rejected",
+                                           "number", "name", "language", "image_url")})
+    for rows in paid.values():
+        rows.sort(key=lambda r: r["rank"])
+    return feedback, paid_ms, paid
 
 
 # --- Answers and scoring (pure) ---------------------------------------------------------------------
@@ -303,7 +308,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     import version_art_replay  # noqa: PLC0415
 
     assert bench.statements_are_reads([rr.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
-                                       picture_signal.REFS_SQL, PAID_SQL, RUNS_SQL, FEEDBACK_SQL, PRINTINGS_SQL,
+                                       picture_signal.REFS_SQL, DETAILS_SQL, PRINTINGS_SQL,
                                        COVERAGE_SQL])
     import five_checks as fc  # noqa: PLC0415 - same folder
     picture_cache: dict = {}
@@ -326,22 +331,16 @@ async def run(limit: int = 1000) -> dict[str, Any]:
         async with user_connection(pool, actor, request_id) as connection:   # the functions audit themselves
             photos = [dict(r) for r in await connection.fetch(bench.READ_SQL["photos"], owners)]
             answers = [dict(r) for r in await connection.fetch(rr.ANSWERS_SQL, owners)]
+            details = [dict(r) for r in await connection.fetch(DETAILS_SQL, owners)]
         latest: dict[str, dict] = {}
         for photo in photos:
             run_id = str(photo.get("run_id") or "")
             if run_id and (run_id not in latest or str(photo.get("kept_at")) > str(latest[run_id].get("kept_at"))):
                 latest[run_id] = photo
-        runs = [UUID(r) for r in latest]
+        feedback, paid_ms, paid = split_details(details)
         async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
-            feedback = {r["run_id"]: dict(r) for r in await connection.fetch(FEEDBACK_SQL, runs)}
-            paid_rows = [dict(r) for r in await connection.fetch(PAID_SQL, runs)]
-            paid_ms = {r["run_id"]: float(r["paid_ms"]) if r["paid_ms"] is not None else None
-                       for r in await connection.fetch(RUNS_SQL, runs)}
             prefixes = await fr._prefixes(connection)
             coverage = [dict(r) for r in await connection.fetch(COVERAGE_SQL)]
-        paid: dict[str, list] = defaultdict(list)
-        for row in paid_rows:
-            paid[row["run_id"]].append(row)
         truths: dict[str, dict] = {}
         for answer_row in answers:
             run_id = str(answer_row["run_id"])
@@ -365,6 +364,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             first, reachable_card, reachable_printing, sharpness = None, False, False, None
             strip_text = name_text = ""
             reads, card, snapped = [], None, None
+            fetch_ms = 0.0
             try:
                 strip_text, name_text, _ = rr.read_in_process(service, data, fr.read_request_body)
                 reads = fr.restricted_numbers(strip_text, prefixes)
@@ -379,6 +379,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                 import cv2  # noqa: PLC0415
                 grey = cv2.cvtColor(np.asarray(card.convert("RGB").resize((630, 880))), cv2.COLOR_RGB2GRAY)
                 sharpness = round(float(cv2.Laplacian(grey, cv2.CV_64F).var()), 1)
+                ms["free_read_only"] = round((time.perf_counter() - started) * 1000, 1)
                 refs, measured = [], {}
                 if snapped:
                     async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
@@ -392,7 +393,9 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                      provider_id=(one or {}).get("provider_id"), image_url=(one or {}).get("image_url"),
                                      language=(one or {}).get("language"), printing_known=one is not None)
                 elif snapped and refs:
+                    fetch_began = time.perf_counter()
                     pictures = await bench._fetch_pictures([r["image_url"] for r in refs[:picture_signal.MAX_REFERENCES]])
+                    fetch_ms += (time.perf_counter() - fetch_began) * 1000
                     embedder = embedder or bench.Embedder()
                     measured = picture_signal.measure(card, refs[:picture_signal.MAX_REFERENCES], pictures, embedder,
                                                       version_art_replay.art_crop, truth, orb=(bench.orb_prepare, bench.orb_match))
@@ -413,7 +416,10 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                     reachable_printing = any(str(r.get("provider_id")) in ids or str(r.get("image_url")) in urls for r in truth_refs)
             except Exception as exc:  # noqa: BLE001 - one bad photo never stops the bench
                 failures[f"FREE_ERROR_{type(exc).__name__}"] += 1
-            ms["free_reader/fr1-today"] = round((time.perf_counter() - started) * 1000, 1)
+            # The free reader's time: the read and lookups, plus the picture step without fetching reference pictures
+            # (the live reader keeps them cached); fetch time is reported apart.
+            ms["free_reader/fr1-today"] = round((time.perf_counter() - started) * 1000 - fetch_ms, 1)
+            ms["picture_fetch"] = round(fetch_ms, 1)
             firsts["free_reader/fr1-today"] = first
             # 2. The stored paid answer (baseline, never truth).
             usable = [c for c in paid.get(run_id, []) if not c.get("hard_rejected")]
@@ -471,8 +477,11 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                 for who, (printing, group_scores) in targets.items():
                     if not printing:
                         continue
+                    number_rows = printings.get(printing.get("number")) or printings.get(truth.get("truth_number")) or []
+                    other_names = sorted({str(r.get("name")) for r in number_rows if r.get("name")} - {str(printing.get("name"))})
                     found = fc.five_checks(printing, game=game, reads=reads, strip_text=strip_text, name_text=name_text,
-                                           scores=group_scores, same_number=rr.same_number, name_agrees=fr.name_agrees)
+                                           scores=group_scores, same_number=rr.same_number, name_agrees=fr.name_agrees,
+                                           other_names=other_names)
                     checks[who] = {"combination": fc.combination(found), "verified": fc.five_check_verified(found),
                                    "verdicts": {k: v["verdict"] for k, v in found.items()},
                                    "evidence": {k: v["evidence"] for k, v in found.items()}}
