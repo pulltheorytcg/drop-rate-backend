@@ -313,6 +313,20 @@ class Run:
         out[name] = {refusals: __e2e.csp.length - before, loaded: img.naturalWidth > 0};
         img.remove();
       }
+      // A bare <video>, one with playsinline/muted like the scanner's, and one playing a canvas stream.
+      const videoCase = async (name, setup) => {
+        const before = __e2e.csp.length;
+        const v = document.createElement('video'); setup(v); document.body.append(v);
+        await new Promise(r => setTimeout(r, 300));
+        try { await v.play(); } catch (_) {}
+        await new Promise(r => setTimeout(r, 500));
+        out[name] = {refusals: __e2e.csp.length - before, detail: __e2e.csp.slice(before)};
+        v.remove();
+      };
+      await videoCase('videoBare', () => {});
+      await videoCase('videoScannerLike', v => { v.muted = true; v.playsInline = true; v.autoplay = true; v.setAttribute('playsinline', ''); });
+      await videoCase('videoCanvasStream', v => { const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+        c.getContext('2d').fillRect(0, 0, 64, 64); v.muted = true; v.playsInline = true; v.srcObject = c.captureStream(5); });
       __e2e.csp.length = 0;
       return out; }"""
 
