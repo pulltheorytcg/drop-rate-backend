@@ -766,7 +766,6 @@ async def _founder_scanner(request: Request, user: AuthenticatedUser, settings: 
         return False
 
 
-@router.get("/status")
 async def _capture_gate_scanner(request: Request, user: AuthenticatedUser, settings: Any) -> bool:
     """Founder accounts, and owners listed in TCG_CAPTURE_GATE_OWNER_IDS. False on any error."""
     from .ownership import current_owner  # noqa: PLC0415
@@ -781,6 +780,7 @@ async def _capture_gate_scanner(request: Request, user: AuthenticatedUser, setti
         return False
 
 
+@router.get("/status")
 async def recognition_status(
     request: Request,
     _user: Annotated[AuthenticatedUser, Depends(require_user)],
