@@ -40,8 +40,12 @@ TIMEOUT = 15000
 SEED = """([key, value]) => { try { localStorage.setItem(key, value); } catch (_) {} }"""
 WATCH = """() => {
   window.__e2e = {csp: [], errors: []};
+  const describe = n => !n ? '' : n.nodeType === 9 ? 'document' : (n.tagName || n.nodeName || '?').toLowerCase()
+    + (n.id ? '#' + n.id : '') + (n.className && typeof n.className === 'string' ? '.' + n.className.trim().split(/\s+/).join('.') : '');
   document.addEventListener('securitypolicyviolation', e => __e2e.csp.push({directive: e.violatedDirective,
-    source: e.sourceFile || '', sample: e.sample || ''}));
+    source: e.sourceFile || '', sample: e.sample || '', blocked: e.blockedURI || '', line: e.lineNumber || 0,
+    target: describe(e.target), parent: describe(e.target && e.target.parentNode),
+    styles: [...document.querySelectorAll('style')].map(n => describe(n.parentNode) + ':' + (n.textContent || '').slice(0, 60))}), true);
 }"""
 PHOTO = """seed => { const c = document.createElement('canvas'); c.width = 300; c.height = 420;
   const x = c.getContext('2d'); x.fillStyle = `hsl(${(seed * 47) % 360} 60% 45%)`; x.fillRect(0, 0, 300, 420);
