@@ -380,7 +380,8 @@ def _scan_row(index: int, scan: Mapping[str, Any], record: dict | None, ms: floa
 async def run_check(pool: Any, actor: UUID, settings: Any = None, *, scans: int = SCANS, pace_s: float = PACE_S,
                     free_read: Callable | None = None, read_frame: Callable | None = None,
                     reader_probe: Callable | None = None, photos: list[dict] | None = None,
-                    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> dict[str, Any]:
+                    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+                    early: Callable | None = None) -> dict[str, Any]:
     """Both passes; returns the result (also stored as the last result by ``run_and_store``)."""
     from . import free_number_reader, live_pre_read  # noqa: PLC0415
     settings = settings or get_settings()
@@ -391,6 +392,12 @@ async def run_check(pool: Any, actor: UUID, settings: Any = None, *, scans: int 
         async with user_connection(pool, actor, f"free-reader-speed-check:{uuid4()}") as connection:
             return await live_pre_read.judge_frame(connection, reply)
     read_frame = read_frame or real_frame
+
+    async def real_early(record: dict) -> dict | None:
+        from . import free_first  # noqa: PLC0415
+        async with user_connection(pool, actor, f"free-reader-speed-check:{uuid4()}", readonly_snapshot=True) as connection:
+            return await free_first.early_card(connection, record)
+    early = early or (real_early if pool is not None else None)
     reader_probe = reader_probe or (lambda: reader_stats(settings))
     started, began = datetime.now(timezone.utc), time.perf_counter()
     photos = photos if photos is not None else await _scan_photos(pool, actor, settings, scans)
@@ -411,7 +418,12 @@ async def run_check(pool: Any, actor: UUID, settings: Any = None, *, scans: int 
 
     async def one_scan(index: int) -> None:
         record, ms, error = await _timed_read(lambda: free_read(photos[index]["data"]), SCAN_TIMEOUT_S)
-        paced.append(_scan_row(index, photos[index], record, ms, error))
+        row = _scan_row(index, photos[index], record, ms, error)
+        # The early sheet (8 Dec 2026): the server's part of time-to-first-card is the free read plus early_card.
+        if early is not None and record and record.get("would_accept") and not error:
+            card, early_ms, early_error = await _timed_read(lambda: early(record), SCAN_TIMEOUT_S)
+            row.update(early_shown=card is not None and not early_error, ms_early_card=round(early_ms, 1))
+        paced.append(row)
 
     sent: dict[int, int] = {}
 
@@ -451,9 +463,22 @@ async def run_check(pool: Any, actor: UUID, settings: Any = None, *, scans: int 
         mode="LIVE_SPEED_CHECK", started_at=started.isoformat(), seconds=round(time.perf_counter() - began, 1),
         pace_s=pace_s, frames_per_scan=FRAMES_PER_SCAN, branches_on=branches,
         reader=reader_peaks(before, samples, after), deployments=deployments(after or before),
-        by_game=_by_game(paced),
+        by_game=_by_game(paced), early_sheet=early_sheet_times(sorted(paced, key=lambda r: r["index"]), paid_p50),
         limits="Read only: no scan, inventory or listing is made; photos never leave the API.")
     return result
+
+
+def early_sheet_times(paced: Sequence[Mapping[str, Any]], paid_p50_ms: float | None) -> dict[str, Any]:
+    """Time to the first card on the early sheet, server side (the paced pass): the free read plus early_card, on
+    the scans whose card would be shown early. The phone adds its upload and drawing (client timing "early",
+    measured on the phone's own clock). Beside it: the paid reader's p50, which is when the card appears today."""
+    shown = [r for r in paced if r.get("early_shown")]
+    first = [float(r["ms"]) + float(r.get("ms_early_card") or 0) for r in shown]
+    p50 = percentile(first, 0.5)
+    return {"scans": len(paced), "accepted": sum(1 for r in paced if r.get("accepted")), "shown_early": len(shown),
+            "first_card_p50_ms": p50, "first_card_p95_ms": percentile(first, 0.95),
+            "early_card_p95_ms": percentile([float(r["ms_early_card"]) for r in shown], 0.95),
+            "paid_p50_ms": paid_p50_ms, "saved_p50_ms": round(paid_p50_ms - p50, 1) if p50 is not None and paid_p50_ms else None}
 
 
 async def paid_read_p50(pool: Any, actor: UUID) -> float | None:
