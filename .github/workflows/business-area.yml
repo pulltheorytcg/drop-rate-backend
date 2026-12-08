@@ -12,6 +12,11 @@ on:
       - 'tests/ui/*business*'
       - 'tests/ui/founder-accounts.cjs'
       - 'tests/ui/shared-founder-layout.py'
+      - 'tests/ui/founder-scan-bench-csp.py'
+      - 'backend/app/static/founder-scan-bench.*'
+      - 'backend/app/static/founder-panels.css'
+      - 'backend/app/static/owner.html'
+      - 'backend/app/main.py'
       - 'database/migrations/*founder_app_access.sql'
       - '.github/workflows/business-area.yml'
 permissions:
@@ -62,6 +67,7 @@ jobs:
         run: |
           python tests/ui/business-layout.py
           python tests/ui/shared-founder-layout.py
+          python tests/ui/founder-scan-bench-csp.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

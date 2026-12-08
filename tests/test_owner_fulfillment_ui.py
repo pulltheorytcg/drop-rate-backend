@@ -20,7 +20,7 @@ def test_dispatch_is_inside_existing_sales_tab():
     assert sales.index('id="owner-dispatch-review"') < sales.index('id="owner-sales-body"')
     assert '<h3 id="owner-dispatch-heading">To prepare' in sales
     assert '<h2>Your sold cards</h2>' in sales
-    assert '<script src="/assets/owner-fulfill-wizard.js?v=labels-20261202" defer></script>' in html
+    assert '<script src="/assets/owner-fulfill-wizard.js?v=20261209a" defer></script>' in html
     assert 'id="owner-fulfill-dialog"' in html
     assert 'id="owner-fulfill-print-packing"' in html
     assert 'id="owner-fulfill-print-label"' in html

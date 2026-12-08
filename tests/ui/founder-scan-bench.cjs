@@ -25,19 +25,24 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
     photo_url: `/api/v1/founder/scan-bench/photo/${id}`, cards});
   const queue = [
     item('r1', [{game: 'One Piece', card_number: 'OP01-024', name: 'Luffy <b>x</b>', printings: [
-      {candidate_id: 'c1', set_name: 'Romance Dawn', version: 'Parallel', rarity: 'SR', language: 'EN', image_url: 'https://img.example/1.png'},
+      {candidate_id: 'c1', set_name: 'Romance Dawn', version: 'Parallel', rarity: 'SR', language: 'EN', image_url: '/api/v1/founder/scan-bench/candidate-image/r1/c1'},
       {candidate_id: 'c2', set_name: 'Romance Dawn', version: null, rarity: 'SR', language: 'EN', image_url: 'javascript:alert(1)'}]}]),
     item('r2', []),
     item('r3', [{game: 'One Piece', card_number: 'OP02-001', name: 'Zoro', printings: [
       {candidate_id: 'c9', set_name: 'Paramount War', version: null, rarity: 'L', language: 'EN', image_url: null}]}]),
   ];
+  const two = item('r1b', [
+    {game: 'One Piece', card_number: 'OP05-067', name: 'Usopp', printings: [{candidate_id: 'u1', set_name: 'OP-05', image_url: null}]},
+    {game: 'One Piece', card_number: 'OP05-068', name: 'Nami', printings: [{candidate_id: 'n1', set_name: 'OP-05', image_url: null}]}]);
+  queue.splice(1, 0, two);
   w.__api = async (url, options) => {
     const body = options && options.body ? JSON.parse(options.body) : null;
     calls.push([url, body]);
     if (url.startsWith('/api/v1/founder/scan-bench/queue?')) {
       const skip = decodeURIComponent(url.split('skip=')[1] || '').split(',');
       const items = queue.filter(q => !skip.includes(q.run_id)).slice(0, 3);
-      return {items, remaining: items.length, labelled: {}, disputed: 0, blind: true};
+      return {items, remaining: items.length, remaining_by_group: {UNLABELLED: 218, RANK_BUG_8DEC: 23},
+              labelled: {}, disputed: 0, blind: true};
     }
     if (url === '/api/v1/founder/scan-bench/label') {
       if (failNextLabel > 0) { failNextLabel -= 1; throw new Error('network down'); }
@@ -64,22 +69,37 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
   // The photo is fetched with the founder's sign-in and shown from memory, never as a link.
   assert.deepEqual(JSON.parse(JSON.stringify(photoFetches[0])), ['/api/v1/founder/scan-bench/photo/r1',
     {headers: {Authorization: 'Bearer founder-token'}, cache: 'no-store'}]);
-  assert.equal(photoFetches.length, 3, 'the next scans are fetched ahead');
+  assert.ok(photoFetches.filter(f => f[0].includes('/photo/')).length >= 3, 'the next scans are fetched ahead');
+  // The count is explained: never-labelled scans first.
+  assert.ok(bench.textContent.includes('Left: 218 never labelled · 23 8 Dec rechecks. Never-labelled scans come first.'));
+  // Stock pictures come through our own image proxy with the founder's sign-in; other links are never loaded.
+  assert.ok(photoFetches.some(f => f[0] === '/api/v1/founder/scan-bench/candidate-image/r1/c1'));
+  assert.ok(!photoFetches.some(f => /javascript:/.test(f[0])));
   const photo = () => bench.querySelector('.dr-bench-photo');
   assert.match(photo().getAttribute('src'), /^blob:/);
   // Blind and neutral: text only, no rank or score, nothing pre-selected.
   const text = bench.textContent;
   assert.ok(!/rank|score|top pick|suggest/i.test(text), text);
   assert.equal(bench.querySelector('.dr-bench-card b + b'), null);
-  assert.ok(text.includes('OP01-024 · Luffy <b>x</b>'), 'values are text, never HTML');
-  assert.equal(bench.querySelectorAll('.dr-bench-tile img').length, 1, 'https pictures only');
+  assert.ok(text.includes('Luffy <b>x</b>') && text.includes('OP01-024 · Romance Dawn'), 'values are text, never HTML');
+  assert.ok(text.includes('Parallel · EN · finish not known'), 'version, language and finish on each tile');
+  const pics = [...bench.querySelectorAll('.dr-bench-tile img')];
+  assert.equal(pics.length, 2);
+  assert.match(pics[0].getAttribute('src') || '', /^blob:/, 'the proxied picture is shown from memory');
+  assert.equal(pics[1].getAttribute('src'), null, 'a non-proxy link is never loaded');
+  // The four choices sit in the always-visible bar.
+  assert.deepEqual([...bench.querySelectorAll('.dr-bench-bar button')].map(b => b.textContent),
+    ['Right card, printing unsure', 'Not in our catalogue', "Can't tell", 'Search']);
+  // No style element or style attribute anywhere (the CSP blocks them).
+  assert.equal(doc.querySelectorAll('style, [style]').length, 0);
+  assert.ok(doc.body.classList.contains('dr-bench-open'));
   assert.equal(bench.querySelector('[aria-pressed="true"], .selected, :checked'), null);
 
   // A tap moves on at once, before the save returns.
   labelGate = gate();
   bench.querySelectorAll('.dr-bench-tile')[0].click();
   await tick(2);
-  assert.ok(bench.textContent.includes('No candidates for this scan'), 'next scan (r2) shown while saving');
+  assert.ok(bench.textContent.includes('Usopp'), 'next scan shown while saving');
   const first = calls.filter(c => c[0] === '/api/v1/founder/scan-bench/label')[0][1];
   assert.equal(first.run_id, 'r1'); assert.equal(first.level, 'PRINTING');
   assert.equal(first.candidate_id, 'c1'); assert.equal(first.picked_from, 'CANDIDATES');
@@ -88,13 +108,21 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
   labelGate.release(); labelGate = null; await tick(6);
 
   // Back replaces the last label with a new one (r1 again), never edits it.
-  [...bench.querySelectorAll('.dr-bench-bar button')].find(b => b.textContent === 'Back').click();
+  [...bench.querySelectorAll('.dr-bench-top button')].find(b => b.textContent === 'Back').click();
   await tick(2);
-  assert.ok(bench.textContent.includes('OP01-024 · Luffy'));
+  assert.ok(bench.textContent.includes('Luffy'));
   [...bench.querySelectorAll('.dr-bench-bar button')].find(b => b.textContent === "Can't tell").click();
+  await tick(6);
+  // Two cards on screen: "printing unsure" asks which card, then a tap stores the card level.
+  assert.ok(bench.textContent.includes('Usopp') && bench.textContent.includes('Nami'));
+  const unsure = [...bench.querySelectorAll('.dr-bench-bar button')].find(b => b.textContent === 'Right card, printing unsure');
+  unsure.click();
+  assert.ok(!bench.querySelector('.dr-bench-picking-line').hidden && bench.classList.contains('dr-bench-picking'));
+  [...bench.querySelectorAll('.dr-bench-tile')][1].click();
   await tick(6);
   const labels = () => calls.filter(c => c[0] === '/api/v1/founder/scan-bench/label').map(c => JSON.parse(JSON.stringify(c[1])));
   assert.deepEqual([labels()[1].run_id, labels()[1].level, labels()[1].supersedes_label_id], ['r1', 'CANT_TELL', 'L1']);
+  assert.deepEqual([labels()[2].run_id, labels()[2].level, labels()[2].candidate_id], ['r1b', 'CARD', 'n1']);
 
   // r2 is back on screen (no candidates): the N key stores "not in catalogue"; a failed save is retried.
   assert.ok(bench.textContent.includes('No candidates for this scan'));
@@ -108,7 +136,7 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
 
   // r3: a recheck says only that the earlier answer is hidden; "right card, can't tell printing" is card level.
   assert.ok(bench.textContent.includes('Recheck (earlier answer hidden)'));
-  [...bench.querySelectorAll('.dr-bench-card-head button')][0].click();
+  [...bench.querySelectorAll('.dr-bench-bar button')].find(b => b.textContent === 'Right card, printing unsure').click();
   await tick(6);
   const r3 = labels().filter(l => l.run_id === 'r3').pop();
   assert.deepEqual([r3.level, r3.candidate_id, r3.picked_from, r3.queue_reason], ['CARD', 'c9', 'CANDIDATES', 'RANK_BUG_8DEC']);

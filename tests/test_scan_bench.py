@@ -52,32 +52,67 @@ def test_candidate_list_is_capped():
     assert sum(len(g["printings"]) for g in groups) == bench.MAX_CANDIDATES
 
 
+READS = ROOT / "database" / "migrations" / "20261209040000_scan_bench_admin_reads.sql"
+
+
+def _function(name: str) -> str:
+    sql = READS.read_text(encoding="utf-8")
+    start = sql.index(f"create function tcg.{name}(")
+    return sql[start:sql.index("$$;", start)].lower()
+
+
 def test_the_sql_never_reads_an_answer_rank_score_or_cardsight_output():
-    candidates = bench.CANDIDATES_SQL.lower()
-    for forbidden in ("rank", "score", "signals", "rejection", "hard_rejected", "ai_observation",
+    candidates = _function("scan_bench_candidates")
+    for forbidden in ("c.rank", "score", "signals", "rejection", "hard_rejected", "ai_observation",
                       "identity_score", "retrieval_score", "visual_similarity"):
-        assert forbidden not in candidates.replace("rank1", ""), forbidden
+        assert forbidden not in candidates, forbidden
     assert "!~* 'cardsight|psa'" in candidates
-    queue = bench.QUEUE_SQL.lower()
+    queue = _function("scan_bench_queue")
     # feedback only decides the group: its answer columns are never read
     for forbidden in ("selected_catalogue_id", "engine_top", "label_provenance", "notes", "ai_observation"):
         assert forbidden not in queue, forbidden
-    for sql in (bench.QUEUE_SQL, bench.CANDIDATES_SQL, bench.INSERT_SQL, bench.EXTRA_SQL):
-        assert not re.search(r"\b(update|delete)\b", sql.lower())
+    for sql in (bench.QUEUE_SQL, bench.CANDIDATES_SQL, bench.INSERT_SQL, bench.EXTRA_SQL, bench.PHOTO_SQL):
+        assert not re.search(r"(update|delete)", sql.lower())
         assert "insert into tcg.recognition_feedback" not in sql.lower()
 
 
+def test_every_bench_read_goes_through_the_audited_admin_functions():
+    assert "tcg.scan_bench_queue(" in bench.QUEUE_SQL and "tcg.scan_bench_candidates(" in bench.CANDIDATES_SQL
+    assert "tcg.scan_bench_photo(" in bench.PHOTO_SQL and "tcg.scan_bench_recheck_rows(" in bench.RECHECK_AGREEMENT_SQL
+    assert "tcg.scan_bench_queue_add(" in bench.EXTRA_SQL
+    sql = READS.read_text(encoding="utf-8").lower()
+    for name in ("scan_bench_queue", "scan_bench_photo", "scan_bench_candidates", "scan_bench_recheck_rows",
+                 "scan_bench_queue_add"):
+        body = _function(name)
+        assert "security definer" in body and "set search_path to 'pg_catalog'" in body
+        assert "perform tcg.scan_bench_check(p_owner_ids)" in body          # platform admin, bounded owners
+        assert "perform tcg.scan_bench_audit(" in body                      # one audit event per call
+        assert "o.owner_type = 'founder' or p.owner_id = any(" in body      # founders + listed owners, never all
+        assert f"grant execute on function tcg.{name}(" in sql
+    assert "if not tcg.is_platform_admin() then" in _function("scan_bench_check")
+    assert "> 20" in _function("scan_bench_check")
+    assert "revoke all on function tcg.scan_bench_audit(text, uuid[], integer) from public, anon, authenticated, tcg_api" in sql
+
+
 def test_queue_order_and_groups():
-    sql = bench.QUEUE_SQL
-    assert "array['UNLABELLED','RANK_BUG_8DEC','PRINTING_UNKNOWN','FOUNDER_ADDED'," in sql
-    assert "'CARDSIGHT_ASSISTED','SELLER_RECHECK'], queue_reason" in sql
-    # the rank-bug group is every kept scan made in the window, by scan time, not by feedback
+    sql = _function("scan_bench_queue")
+    assert "array['unlabelled','rank_bug_8dec','printing_unknown','founder_added'," in sql
+    # every never-labelled scan comes first, even one made in the 8 dec window
+    assert sql.index("then 'unlabelled'") < sql.index("then 'rank_bug_8dec'")
     assert "timestamptz '2026-12-08 13:00+00'" in sql and "timestamptz '2026-12-08 13:20+00'" in sql
     assert "tcg.recognition_bench_suspects" in sql and "assist_provider is not null" in sql
-    # the recheck sample is fixed: scans before 9 Dec, by a hash of the id, 20 of them
-    assert "md5(p.run_id::text)" in bench.RECHECK_CTE and "limit 20" in bench.RECHECK_CTE
+    # the recheck sample is fixed: scans before 9 dec, by a hash of the id, 20 of them
+    assert "md5(s.run_id::text)" in sql and "limit 20" in sql
+    assert "group_counts" in bench.QUEUE_SQL
     assert bench.QUEUE_REASONS == ("UNLABELLED", "RANK_BUG_8DEC", "PRINTING_UNKNOWN", "FOUNDER_ADDED",
                                    "CARDSIGHT_ASSISTED", "SELLER_RECHECK")
+
+
+def test_the_owner_list_is_the_existing_allow_list(monkeypatch):
+    from uuid import UUID
+    from app import recognition_scan_photos
+    monkeypatch.setattr(recognition_scan_photos, "exempt_owner_ids", lambda settings=None: [UUID(int=n) for n in range(30)])
+    assert len(bench.bench_owner_ids()) == 20
 
 
 def test_printings_are_ordered_by_set_code_never_by_score():
@@ -148,10 +183,11 @@ def test_every_route_is_founder_only_and_never_cached():
     assert paths == {"/api/v1/founder/scan-bench/queue", "/api/v1/founder/scan-bench/photo/{run_id}",
                      "/api/v1/founder/scan-bench/label", "/api/v1/founder/scan-bench/queue-extra",
                      "/api/v1/founder/scan-bench/recheck-agreement", "/api/v1/founder/scan-bench/label-review",
-                     "/api/v1/founder/scan-bench/label-review/results", "/api/v1/founder/scan-bench/printing-report"}
+                     "/api/v1/founder/scan-bench/label-review/results", "/api/v1/founder/scan-bench/printing-report",
+                     "/api/v1/founder/scan-bench/candidate-image/{run_id}/{candidate_id}"}
     assert "no-store" in bench.NO_STORE["Cache-Control"]
     text = (APP / "scan_bench.py").read_text(encoding="utf-8")
-    assert text.count("await require_platform_admin(connection)") == 9
+    assert text.count("await require_platform_admin(connection)") == 10
     assert "signed_media_url" not in text and "presign" not in text   # the photo is streamed, never linked
     main = (APP / "main.py").read_text(encoding="utf-8")
     assert "app.include_router(scan_bench_router)" in main
@@ -173,6 +209,8 @@ def test_migration_is_additive_append_only_and_separate_from_seller_feedback():
 def test_the_page_is_blind_never_auto_fills_and_streams_the_photo():
     js = PAGE.read_text(encoding="utf-8")
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", js, flags=re.S)   # comments may say what is never shown
+    for reason in ("RANK_BUG_8DEC", "CARDSIGHT_ASSISTED"):          # queue group codes, not answers
+        code = code.replace(reason, "")
     for forbidden in ("rank", "score", "outcome", "selected_catalogue", "cardsight", "ai_observation", "innerHTML",
                       ".checked = true", "autofocus"):
         assert forbidden not in code.lower(), forbidden
@@ -182,6 +220,12 @@ def test_the_page_is_blind_never_auto_fills_and_streams_the_photo():
         assert answer in js
     assert "/api/v1/catalogue/search" in js       # a card not listed can be found
     assert "rather than guess" in js and "printing unsure" in js and "done ·" in js and "left" in js
+    assert "Help train the scanner: we show you a photo you scanned, you tap the card it really is." in js
+    assert 'node("details", "dr-bench-advanced")' in js           # the scan id box sits behind "Advanced"
+    # the page's CSP (style-src 'self') blocks injected styles: never a <style> element or style attribute
+    for forbidden in ('"style"', ".style.", "setattribute(\"style\"", "csstext", "insertrule"):
+        assert forbidden not in code.lower(), forbidden
+    assert "founder-scan-bench.css" in (APP / "static" / "owner.html").read_text(encoding="utf-8")
     assert "supersedes_label_id" in js            # Back replaces the last label, never edits it
     owner = (APP / "static" / "owner.html").read_text(encoding="utf-8")
     assert '/assets/founder-scan-bench.js?v=' in owner
