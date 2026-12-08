@@ -70,3 +70,13 @@ def test_combination_and_verified_tier():
     assert fc.combination(all_five) == "5/5" and fc.five_check_verified(all_five)
     some = {**all_five, "set": {"verdict": fc.UNREAD, "evidence": ""}, "type": {"verdict": fc.DISAGREE, "evidence": ""}}
     assert fc.combination(some) == "3/5 (set unread) [type disagree]" and not fc.five_check_verified(some)
+
+
+def test_names_are_compared_in_the_cards_own_language():
+    assert fc.name_language_gap("Sanji", "Japanese") and fc.name_language_gap("サンジ", "English")
+    assert not fc.name_language_gap("サンジ", "Japanese") and not fc.name_language_gap("Sanji", "English")
+    gap = fc.check_name("Sanji | OP06-119", "Sanji", fr.name_agrees, language="Japanese")
+    assert gap["verdict"] == fc.UNREAD and "catalogue gap" in gap["evidence"]
+    latin_read = fc.check_name("Sanji | OP06-119", "サンジ", fr.name_agrees, language="Japanese")
+    assert latin_read["verdict"] == fc.UNREAD and "no Japanese text" in latin_read["evidence"]
+    assert fc.check_name("サンジ | OP06-119", "サンジ", fr.name_agrees, language="Japanese")["verdict"] == fc.AGREE

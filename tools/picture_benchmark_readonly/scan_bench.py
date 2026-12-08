@@ -34,6 +34,11 @@ RANK_BUG = ("2026-12-08T13:03", "2026-12-08T13:15")
 TIER_A_OUTCOMES = {"CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH"}
 TIER_A_PROVENANCE = {"OUR_MODEL_SUGGESTION", "OUR_SEARCH"}
 WRONG_LIMIT = 0.02
+# 7 Dec 2026 capture measures (Plan 25): below these, a miss is put down to blur (only capture can fix it).
+BLUR_THRESHOLDS = {"sharpness_bottom": 102.0, "sharpness_photo": 211.0}
+PICTURE_MARGINS = (0.0, 0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.15, 0.20)
+GALLERY_PER_GAME = 300
+SPLITS_FILE = "bench_splits.json"        # the frozen card -> side assignment, once Fable has approved it
 TEST_MIN = 60
 FOLDS = 5
 OUTCOMES = ("CORRECT", "RIGHT_CARD_WRONG_PRINTING", "RIGHT_CARD_PRINTING_OPEN", "WRONG", "SILENT")
@@ -248,7 +253,90 @@ def check_tables(rows: Sequence[Mapping[str, Any]], methods: Sequence[str]) -> d
     return out
 
 
-# --- Splits (proposed, not frozen) ------------------------------------------------------------------
+def sharpness(rgb, box: Sequence[float] | None = None) -> float | None:
+    """Variance of the Laplacian at a 1000 px long edge (op_look.sharpness, the 7 Dec capture measure)."""
+    import cv2  # noqa: PLC0415
+    if box is not None:
+        x0, y0, x1, y1 = (max(0, int(v)) for v in box)
+        rgb = rgb[y0:y1, x0:x1]
+    if rgb.size == 0:
+        return None
+    h, w = rgb.shape[:2]
+    scale = 1000.0 / max(h, w)
+    grey = cv2.cvtColor(cv2.resize(rgb, (max(1, round(w * scale)), max(1, round(h * scale)))), cv2.COLOR_RGB2GRAY)
+    return round(float(cv2.Laplacian(grey, cv2.CV_64F).var()), 1)
+
+
+sharpness_of = sharpness            # the run keeps a local called "sharpness"
+
+
+def blurred(row: Mapping[str, Any]) -> bool | None:
+    """Below either 7 Dec blur threshold (None when neither was measured)."""
+    values = [(row.get(k), limit) for k, limit in BLUR_THRESHOLDS.items() if row.get(k) is not None]
+    return any(v <= limit for v, limit in values) if values else None
+
+
+def oracle_by_signal(rows: Sequence[Mapping[str, Any]], method: str = "free_reader/fr1-today") -> dict[str, Any]:
+    """Per game: on how many scans is the true card reachable by each signal, and on the method's misses."""
+    out: dict[str, Any] = {}
+    games: dict[str, list] = defaultdict(list)
+    for r in rows:
+        games[r.get("game") or "?"].append(r)
+    for game, chosen in sorted(games.items()):
+        misses = [r for r in chosen if not card_of(r["outcomes"].get(method, "SILENT"))]
+
+        def count(group):
+            sig = [r.get("oracle") or {} for r in group]
+            return {k: sum(1 for x in sig if x.get(k)) for k in ("number", "name", "set", "picture_top1", "picture_top5",
+                                                                  "picture_top20", "any_text", "any")}
+        out[game] = {"scans": len(chosen), "reachable": count(chosen), "misses": len(misses), "misses_reachable": count(misses)}
+    return out
+
+
+def misses_by_blur(rows: Sequence[Mapping[str, Any]], methods: Sequence[str]) -> dict[str, Any]:
+    """Per method and game: misses below the 7 Dec blur thresholds (capture's) and the sharp ones (a method's)."""
+    out: dict[str, Any] = {}
+    for method in methods:
+        games: dict[str, Counter] = defaultdict(Counter)
+        for r in rows:
+            if card_of(r["outcomes"][method]):
+                continue
+            state = blurred(r)
+            games[r.get("game") or "?"]["blurred" if state else "sharp" if state is False else "not_measured"] += 1
+        out[method] = {g: dict(c) for g, c in sorted(games.items())}
+    out["thresholds"] = dict(BLUR_THRESHOLDS)
+    return out
+
+
+def picture_margins(rows: Sequence[Mapping[str, Any]], field: str, splits: Sequence[str] | None = None) -> dict[str, Any]:
+    """Picture-only identification at increasing margins: answered / right / wrong, per game and card kind.
+    field "same_number" = among the printings of the number read; "gallery" = top of the game's gallery."""
+    chosen = [r for r in rows if (r.get("pictures") or {}).get(field) and (splits is None or str(r.get("split") or "").startswith(tuple(splits)))]
+    out: dict[str, Any] = {}
+    for label, of in (("all", lambda r: "all"), ("game", lambda r: r.get("game") or "?"), ("kind", lambda r: r.get("card_kind") or "?")):
+        groups: dict[str, list] = defaultdict(list)
+        for r in chosen:
+            groups[of(r)].append(r)
+        out[label] = {g: {f"{m:.2f}": {"answered": sum(1 for r in v if r["pictures"][field]["margin"] >= m),
+                                         "right": sum(1 for r in v if r["pictures"][field]["margin"] >= m and r["pictures"][field]["right"]),
+                                         "wrong": sum(1 for r in v if r["pictures"][field]["margin"] >= m and not r["pictures"][field]["right"])}
+                           for m in PICTURE_MARGINS} for g, v in sorted(groups.items())}
+    zero = [m for m, c in out.get("all", {}).get("all", {}).items() if c["wrong"] == 0 and c["answered"]]
+    out["lowest_margin_with_0_wrong"] = min(zero, key=float) if zero else None
+    return out
+
+
+def name_language_gaps(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Printings the bench met whose stored name is not in the card's own language (Japanese card, Latin name;
+    English card, Japanese name): the name check cannot compare those in the card's language."""
+    seen: dict[tuple, dict] = {}
+    for r in rows:
+        for gap in r.get("name_gaps") or []:
+            seen[(gap.get("game"), gap.get("number"), gap.get("language"), gap.get("name"))] = gap
+    return sorted(seen.values(), key=lambda g: (str(g.get("game")), str(g.get("number"))))
+
+
+# --- Splits (proposed, then frozen) ------------------------------------------------------------------
 
 def card_key(scan: Mapping[str, Any]) -> str:
     return str(scan.get("selected_catalogue_id") or f"{scan.get('truth_number')}|{scan.get('truth_name')}")
@@ -256,6 +344,32 @@ def card_key(scan: Mapping[str, Any]) -> str:
 
 def _h(text: str) -> int:
     return int(hashlib.sha256(text.encode()).hexdigest(), 16)
+
+
+def hashed_key(key: str) -> str:
+    """A card's key in the frozen file: never the catalogue id itself."""
+    return hashlib.sha256(f"bench-card|{key}".encode()).hexdigest()[:20]
+
+
+def apply_frozen(scans: Sequence[Mapping[str, Any]], frozen: Mapping[str, str], test_share: float = 0.5,
+                 folds: int = FOLDS) -> dict[str, Any]:
+    """The frozen sides: a card already in the file keeps its side; a new card (newly labelled) gets a side from
+    its own hash (test with test_share, else a dev fold), so it never moves another card and never straddles."""
+    assign: dict[str, str] = {}
+    added = 0
+    for s in scans:
+        key = card_key(s)
+        if key in assign:
+            continue
+        side = frozen.get(hashed_key(key))
+        if side is None:
+            h = _h(f"new|{key}")
+            side = "test" if (h % 1000) < test_share * 1000 else f"dev_fold_{h % folds}"
+            added += 1
+        assign[key] = side
+    sizes = Counter(assign[card_key(s)] for s in scans)
+    return {"frozen": True, "new_cards": added, "test_scans": sizes.get("test", 0),
+            "dev_scans": sum(v for k, v in sizes.items() if k.startswith("dev")), "assignment": assign}
 
 
 def propose_splits(scans: Sequence[Mapping[str, Any]], test_min: int = TEST_MIN, folds: int = FOLDS) -> dict[str, Any]:
@@ -308,9 +422,10 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     import version_art_replay  # noqa: PLC0415
 
     assert bench.statements_are_reads([rr.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
-                                       picture_signal.REFS_SQL, DETAILS_SQL, PRINTINGS_SQL,
+                                       picture_signal.REFS_SQL, DETAILS_SQL, PRINTINGS_SQL, ceiling.GALLERY_SQL,
                                        COVERAGE_SQL])
     import five_checks as fc  # noqa: PLC0415 - same folder
+    import ceiling  # noqa: PLC0415 - same folder: the gallery and the rank
     picture_cache: dict = {}
     actor_text = os.environ.get("TCG_BENCHMARK_ACTOR_USER_ID", "").strip()
     if not actor_text:
@@ -341,6 +456,10 @@ async def run(limit: int = 1000) -> dict[str, Any]:
         async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
             prefixes = await fr._prefixes(connection)
             coverage = [dict(r) for r in await connection.fetch(COVERAGE_SQL)]
+            games_seen = sorted({str(a.get("truth_system")) for a in answers if a.get("truth_system")})
+            gallery_rows = [dict(r) for r in await connection.fetch(ceiling.GALLERY_SQL, games_seen, GALLERY_PER_GAME)]
+        gallery_vecs: dict[str, list] = defaultdict(list)
+        gallery_loaded = False
         truths: dict[str, dict] = {}
         for answer_row in answers:
             run_id = str(answer_row["run_id"])
@@ -365,6 +484,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             strip_text = name_text = ""
             reads, card, snapped = [], None, None
             fetch_ms = 0.0
+            blur: dict[str, Any] = {}
+            pictures_row: dict[str, Any] = {}
             try:
                 strip_text, name_text, _ = rr.read_in_process(service, data, fr.read_request_body)
                 reads = fr.restricted_numbers(strip_text, prefixes)
@@ -379,6 +500,12 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                 import cv2  # noqa: PLC0415
                 grey = cv2.cvtColor(np.asarray(card.convert("RGB").resize((630, 880))), cv2.COLOR_RGB2GRAY)
                 sharpness = round(float(cv2.Laplacian(grey, cv2.CV_64F).var()), 1)
+                with Image.open(io.BytesIO(data)) as raw:
+                    rgb = np.asarray(raw.convert("RGB"))
+                left, top_, card_w, card_h = service.card_box((rgb.shape[1], rgb.shape[0]), fr.STRIP_FILL)
+                blur["sharpness_photo"] = sharpness_of(rgb)
+                blur["sharpness_bottom"] = sharpness_of(rgb, (left, top_ + card_h * service.LOWER_BAND[0], left + card_w,
+                                                              min(rgb.shape[0], top_ + card_h * service.LOWER_BAND[1])))
                 ms["free_read_only"] = round((time.perf_counter() - started) * 1000, 1)
                 refs, measured = [], {}
                 if snapped:
@@ -392,15 +519,22 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                     first = card_ref(number=snapped, name=names[0] if names else None,
                                      provider_id=(one or {}).get("provider_id"), image_url=(one or {}).get("image_url"),
                                      language=(one or {}).get("language"), printing_known=one is not None)
-                elif snapped and refs:
+                if snapped and refs:
                     fetch_began = time.perf_counter()
                     pictures = await bench._fetch_pictures([r["image_url"] for r in refs[:picture_signal.MAX_REFERENCES]])
                     fetch_ms += (time.perf_counter() - fetch_began) * 1000
                     embedder = embedder or bench.Embedder()
                     measured = picture_signal.measure(card, refs[:picture_signal.MAX_REFERENCES], pictures, embedder,
                                                       version_art_replay.art_crop, truth, orb=(bench.orb_prepare, bench.orb_match))
+                    margin_key = "art_margin" if (measured.get("references") or 0) > 1 else "whole_top"
+                    pictures_row["same_number"] = {
+                        "margin": float(measured.get(margin_key) or 0.0) if margin_key == "art_margin"
+                        else float(measured.get("whole_top") or 0.0) - rr.PRODUCTION_PICTURE[2],
+                        "right": bool(rr.same_number(measured.get("pick_number") or snapped, truth.get("truth_number"))
+                                      and picture_signal.picture_right(measured, rr.PRODUCTION_PICTURE[0])),
+                        "references": measured.get("references")}
                     rule, margin, floor = rr.PRODUCTION_PICTURE
-                    if picture_signal.picture_accepts(measured, margin, floor, rule):
+                    if not record.get("would_accept") and picture_signal.picture_accepts(measured, margin, floor, rule):
                         first = card_ref(number=measured.get("pick_number") or snapped, name=measured.get("pick_name"),
                                          printing_right=picture_signal.picture_right(measured, rule), printing_known=True)
                 # 3. Oracle: is the true card reachable from what was read (a number read, or the name)?
@@ -437,6 +571,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                 outcomes[method] = classify(chosen, truth, rr.same_number)
             # The five checks on each method's first card and on the seller's printing (D2 addendum).
             checks: dict[str, Any] = {}
+            truth_printing = None
+            touched: list[dict] = []
             try:
                 game = truth.get("truth_system") or truth.get("truth_game")
                 numbers = [n for n in dict.fromkeys([truth.get("truth_number"), snapped,
@@ -477,6 +613,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                 for who, (printing, group_scores) in targets.items():
                     if not printing:
                         continue
+                    touched.append({**printing, "game": game})
                     number_rows = printings.get(printing.get("number")) or printings.get(truth.get("truth_number")) or []
                     other_names = sorted({str(r.get("name")) for r in number_rows if r.get("name")} - {str(printing.get("name"))})
                     found = fc.five_checks(printing, game=game, reads=reads, strip_text=strip_text, name_text=name_text,
@@ -487,23 +624,79 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                    "evidence": {k: v["evidence"] for k, v in found.items()}}
             except Exception as exc:  # noqa: BLE001 - the checks never stop the bench
                 failures[f"CHECKS_ERROR_{type(exc).__name__}"] += 1
+            # Fable's additions: the oracle by signal, the picture's place in its game's gallery, the card kind.
+            oracle: dict[str, Any] = {"number": bool(reachable_card),
+                                      "name": ((checks.get("truth") or {}).get("verdicts") or {}).get("name") == "AGREE",
+                                      "set": ((checks.get("truth") or {}).get("verdicts") or {}).get("set") == "AGREE"}
+            try:
+                if card is not None:
+                    embedder = embedder or bench.Embedder()
+                    if not gallery_loaded:
+                        gallery_loaded = True
+                        blobs = await bench._fetch_pictures([g["image_url"] for g in gallery_rows])
+                        from PIL import Image  # noqa: PLC0415
+                        for g in gallery_rows:
+                            blob = blobs.get(g["image_url"])
+                            if blob is None:
+                                continue
+                            with Image.open(io.BytesIO(blob)) as raw:
+                                gallery_vecs[str(g["system_code"])].append(embedder.embed(raw.convert("RGB")))
+                    truth_url = (truth_printing or {}).get("image_url") or next(iter(truth.get("truth_image_urls") or []), None)
+                    if truth_url and truth_url not in picture_cache:
+                        blobs = await bench._fetch_pictures([truth_url])
+                        if blobs.get(truth_url):
+                            from PIL import Image  # noqa: PLC0415
+                            with Image.open(io.BytesIO(blobs[truth_url])) as raw:
+                                picture = raw.convert("RGB")
+                                picture_cache[truth_url] = (embedder.embed(picture), embedder.embed(version_art_replay.art_crop(picture)))
+                    same_game = gallery_vecs.get(str(truth.get("truth_system")), [])
+                    if truth_url in picture_cache and same_game:
+                        photo_vec, truth_vec = embedder.embed(card), picture_cache[truth_url][0]
+                        place = ceiling.rank(photo_vec, truth_vec, same_game)
+                        oracle.update(picture_rank=place, picture_top1=place <= 1, picture_top5=place <= 5, picture_top20=place <= 20)
+                        sims = sorted([float(photo_vec @ g) for g in same_game] + [float(photo_vec @ truth_vec)], reverse=True)
+                        pictures_row["gallery"] = {"margin": round(sims[0] - sims[1], 4) if len(sims) > 1 else 0.0,
+                                                   "right": place <= 1, "gallery": len(same_game)}
+            except Exception as exc:  # noqa: BLE001
+                failures[f"GALLERY_ERROR_{type(exc).__name__}"] += 1
+            oracle["any_text"] = oracle["number"] or oracle["name"] or oracle["set"]
+            oracle["any"] = oracle["any_text"] or bool(oracle.get("picture_top20"))
+            card_kind = "parallel / alt art" if bench.is_parallel(truth_printing or {}) else "standard"
+            name_gaps = [{"game": p.get("game"), "number": p.get("number"), "language": p.get("language"), "name": p.get("name")}
+                         for p in touched if fc.name_language_gap(p.get("name"), p.get("language"))]
             kept = str(photo.get("kept_at") or "")
             rows.append({"run": run_id[:8], "game": truth.get("truth_system") or truth.get("truth_game"),
                          "language": truth.get("truth_language"), "photo_era": rr.photo_era(data), "sharpness": sharpness,
                          "kept": kept[:10], "selected_catalogue_id": truth.get("selected_catalogue_id"),
                          "truth_number": truth.get("truth_number"), "truth_name": truth.get("truth_name"),
-                         "outcomes": outcomes, "ms": ms, "checks": checks,
+                         "outcomes": outcomes, "ms": ms, "checks": checks, "oracle": oracle, "card_kind": card_kind,
+                         "pictures": pictures_row, "name_gaps": name_gaps, **blur,
                          "firsts": {m: {k: v for k, v in (f or {}).items() if k in ("number", "name", "provider_id")}
                                     for m, f in firsts.items()}})
     finally:
         await pool.close()
-    splits = propose_splits(rows)
+    splits_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), SPLITS_FILE)
+    if os.path.exists(splits_path):
+        import json  # noqa: PLC0415
+        with open(splits_path, encoding="utf-8") as handle:
+            splits = apply_frozen(rows, json.load(handle)["sides"])
+    else:
+        splits = propose_splits(rows)
     public_rows = [{k: v for k, v in r.items() if k != "selected_catalogue_id"} for r in rows]
     for r, pr in zip(rows, public_rows):
-        pr["split"] = splits["assignment"].get(card_key(r))
+        pr["split"] = r["split"] = splits["assignment"].get(card_key(r))
     return {"mode": "SCAN_BENCH", "version": BENCH_VERSION, "methods": list(METHODS),
             "truth": {"tier_a_scans": len(rows), "excluded": dict(exclusions), "photo_failures": dict(failures)},
             "scorecard": scorecard(rows, METHODS),
             "five_checks": check_tables(rows, METHODS), "stock_picture_coverage": coverage,
+            "oracle_by_signal": oracle_by_signal(rows), "misses_by_blur": misses_by_blur(rows, METHODS),
+            "picture_margins": {"same_number_all": picture_margins(rows, "same_number"),
+                                "same_number_dev": picture_margins(rows, "same_number", ["dev"]),
+                                "gallery_all": picture_margins(rows, "gallery"),
+                                "gallery_dev": picture_margins(rows, "gallery", ["dev"]),
+                                "gallery_note": f"the true picture among {GALLERY_PER_GAME} random library pictures of its game: "
+                                                "optimistic (the real library is larger)"},
+            "name_language_gaps": name_language_gaps(rows),
+            "split_sides_hashed": {"sides": {hashed_key(k): v for k, v in sorted(splits["assignment"].items())}},
             "splits_proposed": {k: v for k, v in splits.items() if k != "assignment"},
             "rows": public_rows, "seconds": round(time.perf_counter() - began, 1), "ok": bool(rows)}

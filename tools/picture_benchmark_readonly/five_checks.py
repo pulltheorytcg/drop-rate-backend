@@ -73,11 +73,30 @@ def check_number(reads: Sequence[str], number: object, same_number: Callable) ->
     return {"verdict": DISAGREE, "evidence": f"read {', '.join(reads[:3])}"}
 
 
-def check_name(text: str, name: object, name_agrees: Callable, other_names: Sequence[str] = ()) -> dict[str, Any]:
+def _cjk(text: object) -> bool:
+    return any("\u3040" <= ch <= "\u30ff" or "\u4e00" <= ch <= "\u9fff" for ch in str(text or ""))
+
+
+def name_language_gap(name: object, language: object) -> bool:
+    """The stored name is not in the card's own language (Japanese card with a Latin name, or the reverse)."""
+    lang = str(language or "").strip().lower()
+    if not name or lang not in ("japanese", "english"):
+        return False
+    return (lang == "japanese") != _cjk(name)
+
+
+def check_name(text: str, name: object, name_agrees: Callable, other_names: Sequence[str] = (),
+               language: object = None) -> dict[str, Any]:
     """AGREE when the printing's name is in the read text. DISAGREE only on evidence: the text holds ANOTHER card's
-    name for the same number. A name simply not found (noisy text, another script) is UNREAD, not a disagreement."""
+    name for the same number. A name simply not found (noisy text, another script) is UNREAD, not a disagreement.
+    Compared in the card's own language: a Japanese printing needs a Japanese read (today's reader reads Latin
+    only), and a printing whose stored name is not in its language is reported as a catalogue gap."""
     if not name:
         return {"verdict": UNREAD, "evidence": "printing has no name"}
+    if name_language_gap(name, language):
+        return {"verdict": UNREAD, "evidence": f"catalogue gap: the {language} printing's name is stored as {name}"}
+    if str(language or "").strip().lower() == "japanese" and not _cjk(text):
+        return {"verdict": UNREAD, "evidence": "Japanese card: no Japanese text read (the reader reads Latin)"}
     if name_agrees(text, [str(name)]):
         return {"verdict": AGREE, "evidence": str(name)}
     mine = _key(name)
@@ -214,7 +233,7 @@ def five_checks(printing: Mapping[str, Any], *, game: str, reads: Sequence[str],
                 scores: Mapping[str, Mapping[str, float]], same_number: Callable, name_agrees: Callable,
                 other_names: Sequence[str] = ()) -> dict[str, Any]:
     text = f"{name_text} | {strip_text}"
-    return {"name": check_name(text, printing.get("name"), name_agrees, other_names),
+    return {"name": check_name(text, printing.get("name"), name_agrees, other_names, printing.get("language")),
             "number": check_number(reads, printing.get("number"), same_number),
             "type": check_type(text, strip_text, game, printing.get("number"), printing.get("rarity"), printing.get("card_type")),
             "set": check_set(game, reads, strip_text, printing.get("number"), printing.get("set_id"), printing.get("set_name")),
