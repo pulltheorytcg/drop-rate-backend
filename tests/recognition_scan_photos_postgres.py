@@ -15,7 +15,10 @@ Checks:
   rejection, when 30 days pass without a confirmation, or when the account is
   closed; the reason is re-checked when retiring (confirmed meanwhile = kept);
 * retire and object-removed are idempotent; a marked row whose object was not
-  removed comes back for a retry; only platform admins may run the cleanup.
+  removed comes back for a retry; only platform admins may run the cleanup;
+* pre-read frames (20261208140000): a seller records frames only for their own
+  kept, not deleted scan photo; no UPDATE or DELETE; a frame is due for removal
+  only once its photo is marked deleted, and only admins remove it.
 
 Run in CI by .github/workflows/recognition-scan-photos.yml.
 """
@@ -33,9 +36,11 @@ import asyncpg
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
+from app import recognition_scan_frames as frames  # noqa: E402
 from app import recognition_scan_photos as photos  # noqa: E402
 
 MIGRATION = ROOT / "database" / "migrations" / "20261202233000_recognition_scan_photos.sql"
+FRAMES_MIGRATION = ROOT / "database" / "migrations" / "20261208140000_recognition_scan_frames.sql"
 DB_NAME = "recognition_scan_photos_test"
 
 FIXTURE = """
@@ -122,6 +127,7 @@ async def main() -> None:
         await admin_db.execute(FIXTURE)
         await admin_db.execute("set role tcg_owner")
         await admin_db.execute(MIGRATION.read_text(encoding="utf-8"))
+        await admin_db.execute(FRAMES_MIGRATION.read_text(encoding="utf-8"))
         await admin_db.execute("reset role")
 
         founder, seller_a, seller_b, closed = uuid4(), uuid4(), uuid4(), uuid4()
@@ -197,6 +203,33 @@ async def main() -> None:
         await expect_error(api.fetchval(photos.RETIRE_SQL, runs["rejected"][0]), "42501")
         await expect_error(api.fetchval(photos.REMOVED_SQL, runs["rejected"][0]), "42501")
 
+        # --- pre-read frames: own kept scans only ---
+        def frame_key(owner, run, index):
+            return f"drop-rate/scan-frames/{owner}/{run}/{index}.jpg"
+        rej_run, rej_owner, rej_user = runs["rejected"]
+        fresh_run, fresh_owner, _ = runs["fresh_unconfirmed"]
+        await as_user(api, rej_user)
+        await api.execute(frames.INSERT_SQL, rej_run, 0, rej_owner, frame_key(rej_owner, rej_run, 0), 900,
+                          sha("frame0"), 12.5, 1.2, "OP01-001", 0.91)
+        await api.execute(frames.INSERT_SQL, fresh_run, 0, fresh_owner, frame_key(fresh_owner, fresh_run, 0), 900,
+                          sha("frame1"), 3.0, 0.4, None, None)
+        await api.execute(frames.INSERT_SQL, fresh_run, 0, fresh_owner, frame_key(fresh_owner, fresh_run, 0), 900,
+                          sha("frame1"), 3.0, 0.4, None, None)  # retry: no error, no second row
+        assert await admin_db.fetchval("select count(*) from tcg.recognition_scan_frames") == 2
+        assert await admin_db.fetchval(
+            "select count(*) from tcg.audit_events where entity_type='recognition_scan_frames' and action='INSERT'") == 2
+        b_run, b_owner, _ = runs["seller_b"]
+        await expect_error(api.execute(frames.INSERT_SQL, b_run, 0, b_owner, frame_key(b_owner, b_run, 0), 10,
+                                       sha("x"), 1.0, 0.1, None, None), "42501")  # someone else's scan
+        await expect_error(api.execute(frames.INSERT_SQL, fresh_run, 1, fresh_owner, frame_key(b_owner, fresh_run, 1),
+                                       10, sha("x"), 1.0, 0.1, None, None), "23514")  # key names another owner
+        await expect_error(api.execute(frames.INSERT_SQL, fresh_run, 5, fresh_owner, frame_key(fresh_owner, fresh_run, 5),
+                                       10, sha("x"), 1.0, 0.1, None, None), "23514")  # at most 5 frames
+        await expect_error(api.execute("update tcg.recognition_scan_frames set sharpness=0"), "42501")
+        await expect_error(api.execute("delete from tcg.recognition_scan_frames"), "42501")
+        await expect_error(api.fetch(frames.DUE_SQL, 10), "42501")
+        await expect_error(api.fetchval(frames.REMOVED_SQL, rej_run, 0), "42501")
+
         # --- feedback: the latest label decides ---
         async def feedback(name, *outcomes):
             run, owner, _ = runs[name]
@@ -238,6 +271,18 @@ async def main() -> None:
         assert runs["rejected"][0] not in due
         # closed account's row is invisible through RLS but still cleaned up
         assert await api.fetchval(photos.RETIRE_SQL, runs["closed_account"][0]) == "MARKED"
+        # frames go with their photo: due only once the photo is marked deleted; admin-only; idempotent
+        due_frames = {(row["run_id"], row["frame_index"]) for row in await api.fetch(frames.DUE_SQL, 100)}
+        assert due_frames == {(rej_run, 0)}, due_frames
+        assert await api.fetchval(frames.REMOVED_SQL, rej_run, 0) is True
+        assert await api.fetchval(frames.REMOVED_SQL, rej_run, 0) is False
+        assert await api.fetchval(frames.REMOVED_SQL, fresh_run, 0) is False  # photo still kept
+        assert not await api.fetch(frames.DUE_SQL, 100)
+        # no new frame for a photo that is marked deleted
+        await as_user(api, rej_user)
+        await expect_error(api.execute(frames.INSERT_SQL, rej_run, 1, rej_owner, frame_key(rej_owner, rej_run, 1), 10,
+                                       sha("late"), 1.0, 0.1, None, None), "42501")
+        await as_user(api, admin)
         row = await admin_db.fetchrow("select * from tcg.recognition_scan_photos where run_id=$1",
                                       runs["rejected"][0])
         assert row["delete_reason"] == "REJECTED" and row["deleted_at"] and row["object_removed_at"]
@@ -260,6 +305,7 @@ async def main() -> None:
         await anon.execute("set role anon")
         await expect_error(anon.fetch("select * from tcg.recognition_scan_photos"), "42501")
         await expect_error(anon.fetch(photos.DUE_SQL, 10), "42501")
+        await expect_error(anon.fetch("select * from tcg.recognition_scan_frames"), "42501")
         await anon.close()
         await api.close()
         print("recognition_scan_photos_postgres: all checks passed")

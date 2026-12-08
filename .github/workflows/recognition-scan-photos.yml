@@ -4,6 +4,8 @@ on:
     paths:
       - 'database/migrations/*recognition_scan_photos.sql'
       - 'backend/app/recognition_scan_photos.py'
+      - 'database/migrations/*recognition_scan_frames.sql'
+      - 'backend/app/recognition_scan_frames.py'
       - 'tests/recognition_scan_photos_postgres.py'
       - '.github/workflows/recognition-scan-photos.yml'
 permissions:
