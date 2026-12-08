@@ -111,6 +111,7 @@
   async function fill() {
     if (loading || !allowed || ahead.length >= 3) return;
     loading = true;
+    let failed = null;
     try {
       const skipIds = [...seen].slice(-200).join(",");
       const data = await apiRequest(`${API}/queue?limit=3&skip=${encodeURIComponent(skipIds)}`);
@@ -123,10 +124,13 @@
         ahead.push(entry);
         photoUrl(item).then(url => { entry.photo = url; if (current === entry) showPhoto(entry); });
       }
-    } catch (error) {
-      if (!current) body.replaceChildren(node("p", "dr-bench-msg", `Could not load: ${error.message}`));
-    } finally { loading = false; }
-    if (!current) next();
+    } catch (error) { failed = error; } finally { loading = false; }
+    // Shown nothing yet: show the next scan, or say why there is none. Never asks again by itself.
+    if (!current && allowed) {
+      if (ahead.length) next();
+      else body.replaceChildren(node("p", "dr-bench-msg", failed ? `Could not load: ${failed.message}` :
+        "Nothing left to label. Thank you."));
+    }
   }
   function showPhoto(entry) {
     const img = body.querySelector(".dr-bench-photo");
@@ -187,7 +191,7 @@
     const entry = ahead.shift();
     if (!entry) {
       current = null;
-      body.replaceChildren(node("p", "dr-bench-msg", loading ? "Loading…" : "Nothing left to label. Thank you."));
+      body.replaceChildren(node("p", "dr-bench-msg", "Loading…"));
       fill();
       return;
     }
