@@ -3200,6 +3200,9 @@ window.DropRateScanner = (() => {
       if (!early || item.status !== "processing" || early.queued) return;
       early.queued = printing ? {...printing} : {card: true};
       early.taps.push({shown_by: "free", action: printing && early.printings.length > 1 ? "version" : "add", before_paid: true});
+      // Fable, 8 Dec: the seller never waits for the check. The row says "Adding when checked…" and the camera is
+      // back for the next card at once; the add goes (or he is asked) when the paid answer arrives.
+      if (this.view === "review" && !this.saving && !this.editBusy) { this.startCamera(); this.status("Adding when checked · scan the next card"); return; }
       this.render();
     }
 
@@ -3636,7 +3639,7 @@ window.DropRateScanner = (() => {
         tile.append(this.thumb(item));
         const copy = node("span", "dr-scan-tile-copy");
         copy.append(node("strong", "", item.status === "processing" ? item.guess : name(item)));
-        if (item.status === "processing" && item.early) copy.append(node("span", "dr-scan-early-checking", "Checking…"));
+        if (item.status === "processing" && item.early) copy.append(node("span", "dr-scan-early-checking", item.early.queued ? "Adding when checked…" : "Checking…"));
         const card = snapshot(selected(item));
         if (!["processing", "queued"].includes(item.status)) copy.append(node("span", "", card.card_number || card.product_code || ""),
           node("span", "", book(item) ? (item.status === "added" ? "Added to collection" : researching(item.bookResult) ? "Finding publisher cover…" : item.failed ? "Tap to retry" : bookCoverVerified(item) ? "Review and add" : "Review publisher cover")
@@ -3977,7 +3980,7 @@ window.DropRateScanner = (() => {
       if (item.status === "processing") {
         block.append(node("p", "dr-scan-early-checking", "No. " + early.card.number + " · Checking…"));
         if (early.queued) {
-          block.append(node("p", "dr-scan-review-note", "Adding when the check finishes…"));
+          block.append(node("p", "dr-scan-review-note", "Adding when checked…"));
         } else if (early.printings.length > 1) {
           // No version is preselected (Fable, 8 Dec): the seller taps the one in hand.
           block.append(node("p", "dr-scan-review-note", "Which version is it? Tap the one that matches your card."));

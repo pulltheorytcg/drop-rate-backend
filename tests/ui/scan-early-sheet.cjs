@@ -120,11 +120,40 @@ const text = f => f.scanner.find('.dr-scan-strip').textContent;
     assert.equal(tiles.length, 2, 'every printing is a tile');
     assert.ok(tiles.every(t => !t.classList.contains('selected') && t.getAttribute('aria-pressed') !== 'true'), 'nothing preselected');
     tiles.find(t => t.dataset.earlyChoice === 'prov-2').click(); await settle();
-    assert.match(f.scanner.find('.dr-scan-review-list').textContent, /Adding when the check finishes/);
+    assert.equal(f.scanner.view, 'camera', 'the camera is back for the next card');
+    assert.match(text(f), /Adding when checked…/);
     gate.resolve(); await running; await settle();
     assert.equal(f.quickAdds.length, 1); assert.equal(f.quickAdds[0].candidate, 'candidate-2'); assert.equal(f.quickAdds[0].opts.queued, true);
     const taps = f.calls.filter(c => c.url.endsWith('/early-tap')).map(c => c.body);
     assert.equal(taps.length, 1); assert.equal(taps[0].shown_by, 'free'); assert.equal(taps[0].action, 'version'); assert.equal(taps[0].before_paid, true);
+    f.finish(); checks++;
+  }
+
+  // Fable, 8 Dec: an early Add during the wait shows "Adding when checked…" on the row, the camera comes straight
+  // back, and a SECOND scan starts and finishes while the first row is still pending; the first add goes after.
+  {
+    const gate = deferred();
+    const f = fixture(async (options, n) => n === 0
+      ? options.readStream(streamResponse([{text: sse('free', free('Nami', 'OP01-016'))},
+        {gate: gate.promise, text: sse('result', answer([card(1, 'OP01-016', 'Nami')]))}]), options.onEvent)
+      : options.readStream(streamResponse([{text: sse('result', answer([card(3, 'OP02-001', 'Zoro')]))}]), options.onEvent));
+    await settle();
+    const first = f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    f.scanner.showReview(); await settle();
+    f.scanner.find('.dr-scan-review-list').querySelector('[data-early-add]').click(); await settle();
+    const [one] = f.scanner.items;
+    assert.equal(one.status, 'processing'); assert.ok(one.early.queued, 'the add is waiting for the check');
+    assert.equal(f.scanner.view, 'camera', 'no waiting screen: the camera is back');
+    assert.match(text(f), /Adding when checked…/);
+    assert.equal(f.quickAdds.length, 0, 'nothing added from the free answer alone');
+    await f.scanner.recognise('data:image/jpeg;base64,BB=='); await settle();
+    assert.equal(f.calls.filter(c => c.url === '/api/v1/recognition/resolve').length, 2, 'the second scan was sent');
+    const two = f.scanner.items.find(item => item !== one);
+    assert.notEqual(two.status, 'processing', 'the second scan finished'); assert.equal(two.candidates[0].id, 'candidate-3');
+    assert.equal(one.status, 'processing'); assert.match(text(f), /Adding when checked…/);
+    gate.resolve(); await first; await settle();
+    assert.equal(f.quickAdds.length, 1); assert.equal(f.quickAdds[0].candidate, 'candidate-1'); assert.equal(f.quickAdds[0].opts.queued, true);
+    assert.doesNotMatch(text(f), /Adding when checked…/);
     f.finish(); checks++;
   }
 
@@ -142,6 +171,8 @@ const text = f => f.scanner.find('.dr-scan-strip').textContent;
     assert.equal(item.early.outcome, 'disagreed'); assert.equal(item.candidates[0].id, 'candidate-2', 'the early card stays first');
     assert.equal(item.early.another.id, 'candidate-1'); assert.equal(item.early.ask, true); assert.equal(item.selected, null);
     assert.equal(f.quickAdds.length, 0, 'a waiting add is never sent on a disagreement');
+    assert.equal(f.scanner.view, 'camera'); assert.doesNotMatch(text(f), /Adding when checked…|Added/);
+    f.scanner.showReview(); await settle();
     const list = f.scanner.find('.dr-scan-review-list').textContent;
     assert.match(list, /Another possibility/); assert.match(list, /Nothing was added/); assert.doesNotMatch(list, /Checking…/);
     f.finish(); checks++;
@@ -215,5 +246,5 @@ const text = f => f.scanner.find('.dr-scan-strip').textContent;
     f.finish(); checks++;
   }
 
-  console.log(`Early sheet: ${checks} stream, agree, tap, disagree, cut, late, duplicate, no-stream, busy and off scenarios passed.`);
+  console.log(`Early sheet: ${checks} stream, agree, tap, scan-on-while-pending, disagree, cut, late, duplicate, no-stream, busy and off scenarios passed.`);
 })().catch(error => { console.error(error); process.exit(1); });
