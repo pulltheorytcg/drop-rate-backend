@@ -586,11 +586,16 @@
     ahead.length = 0; seen.clear(); history.length = 0; current = null; replacing = null; lastQueue = null;
     body.replaceChildren(); closeBench();
   }
+  // founder-dashboard.js (loaded after this script) builds the groups box; access can be verified before it
+  // runs, so attach again once every deferred script has run and whenever the founders view opens.
+  const mount = () => { if (allowed && !panel.isConnected && groups()) groups().append(panel); };
   function setAllowed(value) {
     allowed = value === true; panel.hidden = !allowed;
-    if (allowed && !panel.isConnected && groups()) groups().append(panel);
+    mount();
     if (!allowed) reset();
   }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount);
+  document.addEventListener("owner-view-changed", mount);
   document.addEventListener("hub:founder-access", event => setAllowed(event.detail.allowed));
   document.addEventListener("hub:access-verified", event => setAllowed(event.detail.access.business_allowed));
   window.addEventListener("hub-session-cleared", () => setAllowed(false));
