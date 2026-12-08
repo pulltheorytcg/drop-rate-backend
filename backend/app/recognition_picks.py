@@ -323,6 +323,9 @@ async def recognition_client_timing(
             timing.pop("pre_read_stats", None)          # only founder scans with a green guide carry one
         if timing.get("early") is None:
             timing.pop("early", None)                   # only early-sheet scans (founder and test accounts)
+        for key in ("settings", "settings_status"):
+            if timing.get(key) is None:
+                timing.pop(key, None)                   # older scanners send neither (8 Dec 2026)
         kept = await connection.fetchval(CLIENT_TIMING_SQL, json.dumps(timing), run_id, owner["id"])
     if kept is None:
         raise HTTPException(status_code=404, detail="Scan not found")

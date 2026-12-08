@@ -1649,6 +1649,9 @@ window.DropRateScanner = (() => {
       // scanner behaves as before: two at a time, no quick match.
       this.scanLimit = 2;
       this.quickMatch = false;
+      // 8 Dec 2026 (live /status 422 since #1495): where this scanner's settings came from, kept with every scan.
+      // "pending" until /status answers, "server" when it did, "defaults" when it failed (never silently).
+      this.settingsSource = "pending"; this.settingsStatus = null;
       this.recognitionQueue = [];
       this.bookResearchQueue = [];
       this.researchInFlight = 0;
@@ -1705,8 +1708,27 @@ window.DropRateScanner = (() => {
         this.gate = gateSettings(settings.capture_gate);
         if (this.gate && this.stream) this.selectLens().then(reopened => { if (!reopened) this.applyDistance(this.cameraRevision); });
         applyCaptureSettings(settings.capture);
+        this.settingsSource = "server";
         if (!this.destroyed) this.drainRecognition();
-      }).catch(() => { /* Keep the safe defaults: two at a time, no quick match. */ });
+      }).catch(error => {
+        // Keep the safe defaults (two at a time, no quick match), but say so: in the scanner's events, on every
+        // scan's timing, and on the founder marker. 8 Dec 2026: /status failed for 19 hours and nobody knew.
+        const status = Number(error?.status) || 0;
+        this.settingsSource = "defaults"; this.settingsStatus = status;
+        this.recordEvent("SETTINGS_FAILED", {reason: status >= 500 ? "http_5xx" : status >= 400 ? "http_4xx" : "network"});
+        this.flushEvents();
+        if (!this.destroyed) this.render();
+      });
+    }
+
+    /* Founder accounts only (the host page says who is a founder): the scanner is running without the server's
+       settings. Sellers see nothing; their scans still record it. */
+    settingsMarker() {
+      if (this.settingsSource !== "defaults" || typeof this.options.founder !== "function" || !this.options.founder()) return null;
+      const marker = node("p", "dr-scan-settings-marker", "Founder check: scan settings did not load ("
+        + (this.settingsStatus ? "error " + this.settingsStatus : "no answer") + "). Scanning on defaults: no pre-read, no capture gate.");
+      marker.setAttribute("role", "status");
+      return marker;
     }
 
     active(epoch = this.epoch) {
@@ -3628,6 +3650,7 @@ window.DropRateScanner = (() => {
     render() {
       const totals = this.totals();
       const strip = this.find(".dr-scan-strip"); strip.replaceChildren();
+      const settingsMarker = this.settingsMarker(); if (settingsMarker) strip.append(settingsMarker);
       if (!this.items.length) strip.append(node("p", "dr-scan-strip-empty", "Your scans will appear here"));
       if (this.waiting) this.renderWaiting();
       for (const item of [...this.items].reverse()) {
@@ -3810,6 +3833,9 @@ window.DropRateScanner = (() => {
           response_to_render: span(t.answered, Date.now()), quick_shown_at: t.quickShown ? span(t.captured, t.quickShown) : null};
         if (t.preRead) body.pre_read = t.preRead;
         if (t.preReadStats) body.pre_read_stats = t.preReadStats;
+        // Whether this scan ran with the server's settings or the scanner's defaults (and why).
+        body.settings = this.settingsSource;
+        if (this.settingsStatus) body.settings_status = this.settingsStatus;
         if (this.earlyOn) {
           // The phone's own clock only: shutter to the first card drawn (never against the server's clock).
           const now = (globalThis.performance || Date).now();

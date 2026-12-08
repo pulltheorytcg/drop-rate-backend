@@ -96,6 +96,8 @@
 .dr-scan-capture-label:not([hidden]) { position: absolute; z-index: 1; bottom: 0; inset-inline: 0; padding: 2px 1px; font-size: 8px; line-height: 1.1; text-align: center; color: #fff; background: rgb(0 0 0 / 70%); pointer-events: none; }
 .dr-scanner img { position: relative; display: block; width: 100%; height: 100%; object-fit: contain; background: var(--scan-surface); }
 .dr-scan-strip-empty { align-self: center; text-align: center; width: 100%; font-size: 13px; color: #fff; text-shadow: 0 1px 4px var(--scan-navy); }
+/* 8 Dec 2026: founders only, when /recognition/status failed and the scanner runs on its defaults. */
+.dr-scan-settings-marker { flex: 0 0 100%; margin: 0 0 6px; padding: 6px 10px; border-radius: 8px; background: #fff4e5; color: #6b3a00; font-size: 12px; line-height: 1.3; }
 .dr-scanner .dr-scan-total { text-align: right; padding: 0 18px 9px; font-size: 13px; }
 /* Plan 25 step (c), founder accounts only: the live pre-read agreed on a number. */
 .dr-scanner .dr-scan-guide.is-read { border-color: #2ecc71; box-shadow: 0 0 0 3px #2ecc7166; }
