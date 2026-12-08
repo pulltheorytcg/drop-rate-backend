@@ -1,0 +1,157 @@
+"""Recipe "scan references" (Plan 25 D2 addendum, owner via Fable, 8 Dec 2026). DEV SCANS ONLY, bench only.
+
+The owner: "we should be using the actual scans we've taken as reference too." The gallery is clean stock pictures,
+but the queries are phone photos (blur, glare, sleeves, angle). Here each confirmed dev scan's photo joins the gallery
+as an extra reference for its card and printing, and every dev scan is ranked again with and without them.
+
+Rules (Plan 25 D2 addendum):
+- Eligible: tier-A truth only (the bench's own tier A: the seller's confirmation or a bench label, never auto-accepts,
+  paid-only, CardSight-assisted or policy-excluded labels). A label with no printing (no provider ids) counts for the
+  card only. References are rebuilt from the labels as they are at run time, so a superseded label's reference is gone.
+- No leakage: while a scan is scored, its own photo and every other scan of the same physical card (the split's card
+  key) leave the gallery; locked-test cards contribute no references (only dev rows are passed in).
+- Gains are reported separately for cards seen before (another dev card with the same card number and name is among
+  the references, e.g. another printing) and cards not seen before.
+
+Nothing here is used live. If it ever is: founder and test-account scans only, internal to matching, never shown.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+KS = (1, 5, 20)
+WORST = 10
+
+
+def references(rows: Sequence[Mapping[str, Any]], card_key: Callable[[Mapping[str, Any]], str]) -> list[dict[str, Any]]:
+    """One reference per dev scan that kept its photo vector: its label, its card key and its vector."""
+    refs = []
+    for row in rows:
+        data = row.get("_scanref")
+        if not data or data.get("vec") is None or str(row.get("split") or "") == "test":   # locked test: never
+            continue
+        ids = sorted(str(i) for i in row.get("truth_ids") or [] if i)
+        refs.append({"card_key": card_key(row), "number": row.get("truth_number"), "name": row.get("truth_name"),
+                     "provider_id": ids[0] if ids else None, "provider_ids": ids,
+                     "image_url": f"scan:{row.get('run')}", "scan_reference": True, "vec": data["vec"]})
+    return refs
+
+
+def _found(ranked: Sequence[Mapping[str, Any]], truth: Mapping[str, Any], same_number, names_match) -> tuple[bool, bool]:
+    card = any(same_number(r.get("number"), truth["number"]) and names_match(r.get("name"), truth["name"]) is not False
+               for r in ranked)
+    printing = any(str(r.get("provider_id")) in truth["ids"] or set(r.get("provider_ids") or ()) & truth["ids"]
+                   or str(r.get("image_url") or "") in truth["urls"] for r in ranked) if (truth["ids"] or truth["urls"]) else False
+    return card, printing
+
+
+def _sim(a, b) -> float:
+    return float(a @ b)
+
+
+def score_rows(rows: Sequence[Mapping[str, Any]], card_key, same_number, names_match) -> list[dict[str, Any]]:
+    """Per dev scan: top-1/5/20 card and printing, with and without the other cards' scan references."""
+    refs = references(rows, card_key)
+    out = []
+    for row in rows:
+        data = row.get("_scanref")
+        if not data or data.get("vec") is None:
+            continue
+        key = card_key(row)
+        others = [t for t in refs if t["card_key"] != key]          # leave-one-card-out
+        truth = {"number": row.get("truth_number"), "name": row.get("truth_name"),
+                 "ids": {str(i) for i in row.get("truth_ids") or [] if i}, "urls": set(data.get("urls") or ())}
+        base = sorted(data.get("base") or [], key=lambda pair: -pair[0])
+        extra = [(_sim(data["vec"], t["vec"]), t) for t in others]
+        merged = sorted(base + extra, key=lambda pair: -pair[0])
+        result: dict[str, Any] = {"run": row.get("run"), "game": row.get("game") or "?",
+                                  "parallel": row.get("card_kind") not in (None, "standard"),
+                                  "seen_before": any(same_number(t["number"], truth["number"])
+                                                     and names_match(t["name"], truth["name"]) is not False for t in others),
+                                  "references": len(others)}
+        for label, ranking in (("without", base), ("with", merged)):
+            for k in KS:
+                card, printing = _found([r for _, r in ranking[:k]], truth, same_number, names_match)
+                result[f"{label}_card_{k}"], result[f"{label}_printing_{k}"] = card, printing
+        result["scan_refs_in_top20"] = sum(1 for _, r in merged[:20] if r.get("scan_reference"))
+        result["stock_sim"] = data.get("stock_sim")
+        out.append(result)
+    return out
+
+
+def _table(scored: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    table: dict[str, Any] = {"scans": len(scored)}
+    for level in ("card", "printing"):
+        for k in KS:
+            without = sum(1 for s in scored if s[f"without_{level}_{k}"])
+            with_refs = sum(1 for s in scored if s[f"with_{level}_{k}"])
+            table[f"{level}_top{k}"] = {"without": without, "with": with_refs,
+                                        "gained": sum(1 for s in scored if s[f"with_{level}_{k}"] and not s[f"without_{level}_{k}"]),
+                                        "lost": sum(1 for s in scored if s[f"without_{level}_{k}"] and not s[f"with_{level}_{k}"])}
+    return table
+
+
+def r2_effect(rows: Sequence[Mapping[str, Any]], card_key, point: Sequence | None, decide, agreement,
+              right) -> dict[str, Any] | None:
+    """R2 at the dev-fitted point, its top-20 candidates with and without the other cards' scan references merged in
+    by picture similarity: right / wrong / silent on dev."""
+    if not point:
+        return None
+    refs = references(rows, card_key)
+    counts = {"without": defaultdict(int), "with": defaultdict(int)}
+    for row in rows:
+        data = row.get("_scanref")
+        if not data or data.get("vec") is None or not row.get("r2"):
+            continue
+        cands = list(row["r2"].get("cands") or [])
+        key = card_key(row)
+        extra = [{"number": t["number"], "name": t["name"], "provider_id": t["provider_id"], "image_url": t["image_url"],
+                  "sim": round(_sim(data["vec"], t["vec"]), 4), "agreement": agreement(data.get("text") or "", t)}
+                 for t in refs if t["card_key"] != key]
+        merged = sorted(cands + extra, key=lambda c: -float(c.get("sim") or 0.0))[:20]
+        for label, shortlist in (("without", cands), ("with", merged)):
+            chosen = decide(shortlist, *point)
+            counts[label]["silent" if chosen is None else "right" if right(row, chosen) else "wrong"] += 1
+    return {"point": list(point), **{k: dict(v) for k, v in counts.items()}}
+
+
+def worst_stock(scored: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], card_key,
+                limit: int = WORST) -> list[dict[str, Any]]:
+    """Which stock pictures match their own card's scans worst (mean similarity of the card's dev scans to its stock
+    picture): candidates for a better or additional stock picture, parallels especially. No catalogue ids."""
+    by_run = {str(r.get("run")): r for r in rows}
+    groups: dict[str, list] = defaultdict(list)
+    for s in scored:
+        if s.get("stock_sim") is not None:
+            groups[card_key(by_run[str(s["run"])])].append(s)
+    table = []
+    for group in groups.values():
+        row = by_run[str(group[0]["run"])]
+        sims = [g["stock_sim"] for g in group]
+        table.append({"number": row.get("truth_number"), "name": row.get("truth_name"), "game": row.get("game"),
+                      "parallel": group[0]["parallel"], "scans": len(group),
+                      "mean_sim": round(sum(sims) / len(sims), 4), "min_sim": round(min(sims), 4)})
+    return sorted(table, key=lambda t: t["mean_sim"])[:limit]
+
+
+def report(rows: Sequence[Mapping[str, Any]], card_key, same_number, names_match,
+           r2: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The recipe's dev report. `rows` must be dev rows only (test cards never contribute references)."""
+    scored = score_rows(rows, card_key, same_number, names_match)
+    games = sorted({s["game"] for s in scored})
+
+    def group(pick: Callable[[Mapping[str, Any]], bool]) -> dict[str, Any]:
+        return _table([s for s in scored if pick(s)])
+    return {"scans": len(scored), "references": len(references(rows, card_key)),
+            "leave_one_card_out": True, "test_cards_contribute": False,
+            "all": _table(scored),
+            "by_game": {g: group(lambda s, g=g: s["game"] == g) for g in games},
+            "parallels": group(lambda s: s["parallel"]),
+            "seen_before": group(lambda s: s["seen_before"]),
+            "not_seen_before": group(lambda s: not s["seen_before"]),
+            "scan_refs_in_top20_p50": sorted(s["scan_refs_in_top20"] for s in scored)[len(scored) // 2] if scored else None,
+            "r2": r2,
+            "worst_stock_pictures": worst_stock(scored, rows, card_key),
+            "note": "dev only; leave-one-card-out by the split's card key; a label with no printing counts for the card "
+                    "only; references rebuilt from current labels each run (superseded labels withdrawn)"}

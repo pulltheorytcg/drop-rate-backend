@@ -641,6 +641,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     import ceiling  # noqa: PLC0415 - same folder: the gallery and the rank
     import recipes  # noqa: PLC0415 - same folder: R2-R6
     import recall  # noqa: PLC0415 - same folder: (a) shortlist recall, dev only
+    import scan_refs  # noqa: PLC0415 - same folder: (a) the owner's scans as reference pictures, dev only
     from app import recognition_quick_index as qi  # noqa: PLC0415
 
     assert bench.statements_are_reads([rr.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
@@ -656,6 +657,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     failures: Counter = Counter()
     exclusions: Counter = Counter()
     rows: list[dict[str, Any]] = []
+    scanref_data: dict[str, dict] = {}      # dev scans: photo vector, text, base-pool similarities (never in the output)
     pool = await create_pool(settings, min_size=1, max_size=2, context="scan_bench", application_name="scan-bench")
     request_id = f"scan-bench:{uuid4()}"
     try:
@@ -999,6 +1001,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                         built = recall.pools(order, library, text_cands, frags, truth.get("truth_system"),
                                              lambda ref: recipes.agreement(all_text, {**ref, "number": ref.get("number") or ref.get("card_number")})["score"] > 0)
                         wanted = {r["image_url"] for p in built["pools"].values() if p for r in p if r.get("image_url")}
+                        wanted |= set(truth_refs["urls"])     # the true stock picture, for "worst stock pictures"
                         missing = [u for u in wanted if u not in picture_cache]
                         more = await bench._fetch_pictures(missing) if missing else {}
                         for url in missing:
@@ -1010,6 +1013,14 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                         def vector_sim(ref):
                             vec = picture_cache.get(ref.get("image_url"))
                             return None if vec is None else float(vec[0] @ photo_whole)
+                        # Scan references (Plan 25 D2 addendum): kept for the post-run comparison, dev only.
+                        stock = [s for u in truth_refs["urls"] if (s := vector_sim({"image_url": u})) is not None]
+                        scanref_data[run_id] = {
+                            "vec": photo_whole, "text": all_text, "urls": sorted(truth_refs["urls"]),
+                            "stock_sim": max(stock) if stock else None,
+                            "base": [(sim, {k: r.get(k) for k in ("number", "card_number", "name", "provider_id", "image_url")}
+                                      | {"number": r.get("number") or r.get("card_number")})
+                                     for r in built["pools"]["base"] if (sim := vector_sim(r)) is not None]}
                         variants = {}
                         base_top = recall.ranked(built["pools"]["base"], vector_sim)
                         for name in recall.VARIANTS:
@@ -1050,6 +1061,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                          "outcomes": outcomes, "ms": ms, "checks": checks, "oracle": oracle, "card_kind": card_kind,
                          "pictures": pictures_row, "name_gaps": name_gaps, **blur, "r2": r2, "r6": r6,
                          "recall": r2.pop("recall", None) if isinstance(r2, dict) else None,
+                         "_scanref": scanref_data.pop(run_id, None),
                          "truth_ids": [str(p) for p in truth.get("truth_provider_ids") or [] if p],
                          "firsts": {m: {k: v for k, v in (f or {}).items() if k in ("number", "name", "provider_id")}
                                     for m, f in firsts.items()}})
@@ -1074,7 +1086,15 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     # Test is scored only when a recipe is proposed, never read scan by scan: its rows carry no recipe detail.
     test_hidden = ("r2", "r6", "recall", "outcomes", "checks", "oracle", "firsts", "pictures", "truth_number", "truth_name",
                    "selected_catalogue_id", "name_gaps")
-    public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "truth_ids")
+    dev_rows = [r for r in rows if str(r.get("split") or "").startswith("dev")]
+
+    def right_card(row, chosen):
+        return rr.same_number(chosen.get("number"), row.get("truth_number")) and names_match(chosen.get("name"), row.get("truth_name")) is not False
+    r2_point = ((recipe_report.get("R2") or {}).get("dev_fit") or {}).get("point")
+    scan_refs_report = scan_refs.report(
+        dev_rows, card_key, rr.same_number, names_match,
+        r2=scan_refs.r2_effect(dev_rows, card_key, r2_point, recipes.r2_decide, recipes.agreement, right_card))
+    public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "truth_ids", "_scanref")
                     and not (str(r.get("split")) == "test" and k in test_hidden)} for r in rows]
     for r, pr in zip(rows, public_rows):
         pr["split"] = r["split"] = splits["assignment"].get(card_key(r))
@@ -1096,6 +1116,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                                 "optimistic (the real library is larger)"},
             "name_language_gaps": name_language_gaps(scored), "recipes": recipe_report,
             "recall_dev": recall.report([r for r in rows if str(r.get("split") or "").startswith("dev")]),
+            "scan_references_dev": scan_refs_report,
             "split_sides_hashed": {"sides": {hashed_key(k): v for k, v in sorted(splits["assignment"].items())}},
             "splits_proposed": {k: v for k, v in splits.items() if k != "assignment"},
             "rows": public_rows, "seconds": round(time.perf_counter() - began, 1), "ok": bool(rows)}
