@@ -32,6 +32,19 @@ from uuid import UUID, uuid4
 BENCH_VERSION = "bench3"
 PRINTING_UNKNOWN = {"BT18-043", "BT18-004", "OP10-046", "OP10-111", "046/080", "046/80"}
 RANK_BUG = ("2026-12-08T13:03", "2026-12-08T13:15")
+
+
+def _pane_test_uploads() -> frozenset[str]:
+    """Pane checks, not phone photos (9 Dec 2026): the reviewed list the app also reads (app/data/pane_test_uploads.json)."""
+    import json  # noqa: PLC0415
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "backend", "app", "data", "pane_test_uploads.json")
+    with open(path, encoding="utf-8") as handle:
+        return frozenset(str(r).lower() for r in json.load(handle)["run_ids"])
+
+
+PANE_TEST_UPLOADS = _pane_test_uploads()
+# A photo this close to its own card's stock picture is probably that picture uploaded, not a phone photo.
+PANE_SUSPECT_SIM = 0.95
 TIER_A_OUTCOMES = {"CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH"}
 TIER_A_PROVENANCE = {"OUR_MODEL_SUGGESTION", "OUR_SEARCH"}
 WRONG_LIMIT = 0.02
@@ -100,6 +113,8 @@ group by r.system_code
 
 def tier_a_reason(answer: Mapping[str, Any], feedback: Mapping[str, Any] | None, allowed: bool) -> str | None:
     """None when the scan is tier-A truth; otherwise why not (counted in the report)."""
+    if str(answer.get("run_id") or "").lower() in PANE_TEST_UPLOADS or answer.get("test_upload") is True:
+        return "PANE_TEST_UPLOAD"
     if not allowed:
         return "LABEL_POLICY"
     if answer.get("outcome") not in TIER_A_OUTCOMES or answer.get("label_provenance") not in TIER_A_PROVENANCE:
@@ -991,6 +1006,17 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                           "ms_fetch": round(r2_fetch_ms, 1),
                           "ms_parts": {k: round(v, 1) for k, v in part.items()},
                           "photo_vector_reused": reused, "new_reference_vectors": new_refs}
+                    # Pane-check suspects (9 Dec): how close the photo is to its own card's stock picture.
+                    stock_urls = [str(u) for u in truth.get("truth_image_urls") or [] if u]
+                    stock_missing = [u for u in stock_urls if u not in picture_cache]
+                    stock_pics = await bench._fetch_pictures(stock_missing) if stock_missing else {}
+                    for url in stock_missing:
+                        if stock_pics.get(url):
+                            with Image.open(io.BytesIO(stock_pics[url])) as raw:
+                                picture = raw.convert("RGB")
+                                picture_cache[url] = (embedder.embed(picture), embedder.embed(version_art_replay.art_crop(picture)))
+                    stock_sims = [float(picture_cache[u][0] @ photo_whole) for u in stock_urls if u in picture_cache]
+                    r2["stock_match"] = round(max(stock_sims), 4) if stock_sims else None
                     # (a) Shortlist recall variants, dev scans only (a card not yet in the frozen file counts as unknown).
                     if str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev"):
                         order = hash_order(hash_index, photo_hashes)
@@ -1062,7 +1088,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                          "outcomes": outcomes, "ms": ms, "checks": checks, "oracle": oracle, "card_kind": card_kind,
                          "pictures": pictures_row, "name_gaps": name_gaps, **blur, "r2": r2, "r6": r6,
                          "recall": r2.pop("recall", None) if isinstance(r2, dict) else None,
-                         "_scanref": scanref_data.pop(run_id, None),
+                         "_scanref": scanref_data.pop(run_id, None), "run_full": run_id,
+                         "founder_owner": str(photo.get("owner_id") or "") in own,
                          "truth_ids": [str(p) for p in truth.get("truth_provider_ids") or [] if p],
                          "firsts": {m: {k: v for k, v in (f or {}).items() if k in ("number", "name", "provider_id")}
                                     for m, f in firsts.items()}})
@@ -1096,7 +1123,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
         dev_rows, card_key, rr.same_number, names_match,
         r2=lambda mode: scan_refs.r2_effect(dev_rows, card_key, r2_point, recipes.r2_decide, recipes.agreement,
                                             right_card, mode))
-    public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "truth_ids", "_scanref")
+    public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "truth_ids", "_scanref", "run_full")
                     and not (str(r.get("split")) == "test" and k in test_hidden)} for r in rows]
     for r, pr in zip(rows, public_rows):
         pr["split"] = r["split"] = splits["assignment"].get(card_key(r))
@@ -1119,6 +1146,13 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             "name_language_gaps": name_language_gaps(scored), "recipes": recipe_report,
             "recall_dev": recall.report([r for r in rows if str(r.get("split") or "").startswith("dev")]),
             "scan_references_dev": scan_refs_report,
+            # Pane-check suspects (9 Dec): founder-owner tier-A scans whose photo nearly matches its own stock picture.
+            # For review only: a reviewed run joins app/data/pane_test_uploads.json. Run ids in full (this report is
+            # private to the founders), dev and test alike (it shows no result, only the match).
+            "pane_check_suspects": {"threshold": PANE_SUSPECT_SIM, "runs": sorted(
+                ({"run_id": r["run_full"], "stock_match": r["r2"]["stock_match"], "photo_px": r.get("photo_px"),
+                  "game": r.get("game")} for r in rows if r.get("founder_owner") and isinstance(r.get("r2"), dict)
+                 and (r["r2"].get("stock_match") or 0) >= PANE_SUSPECT_SIM), key=lambda x: -x["stock_match"])},
             "split_sides_hashed": {"sides": {hashed_key(k): v for k, v in sorted(splits["assignment"].items())}},
             "splits_proposed": {k: v for k, v in splits.items() if k != "assignment"},
             "rows": public_rows, "seconds": round(time.perf_counter() - began, 1), "ok": bool(rows)}
