@@ -177,3 +177,13 @@ def test_the_golden_covers_shown_first_not_shown_and_every_error():
     assert want["queue-full-429"]["headers"].get("retry-after") == "2"
     assert all(["free_reader_shadow"] == [e[0] for e in v["side_effects"] if e[0] == "free_reader_shadow"]
                for v in want.values() if v["status"] == 200)
+
+
+def test_the_published_schema_of_the_plain_answer_is_as_main():
+    """The route returns a stream only when asked; its documented JSON answer stays main's (response_model=dict)."""
+    app = FastAPI()
+    app.include_router(recognition.router)
+    responses = app.openapi()["paths"]["/api/v1/recognition/resolve"]["post"]["responses"]
+    assert responses["200"]["content"] == {"application/json": {"schema": {
+        "additionalProperties": True, "title": "Response Recognize Card Api V1 Recognition Resolve Post", "type": "object"}}}
+    assert sorted(responses) == ["200", "422"]

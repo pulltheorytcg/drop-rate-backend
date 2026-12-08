@@ -1711,7 +1711,7 @@ def _wants_early_stream(request: Request, settings: Any) -> bool:
                 and "text/event-stream" in (request.headers.get("accept") or ""))
 
 
-@router.post("/resolve")
+@router.post("/resolve", response_model=dict)    # as main: the plain answer is unchanged, its schema too
 async def recognize_card(
     payload: RecognitionRequest,
     request: Request,
