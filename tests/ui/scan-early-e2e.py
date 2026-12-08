@@ -39,9 +39,20 @@ TIMEOUT = 15000
 
 SEED = """([key, value]) => { try { localStorage.setItem(key, value); } catch (_) {} }"""
 WATCH = """() => {
-  window.__e2e = {csp: [], errors: []};
+  window.__e2e = {csp: [], errors: [], order: []};
+  const note = what => { if (__e2e.order.length < 200) __e2e.order.push(what); };
+  const play = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () { note('play:' + this.tagName.toLowerCase()); return play.apply(this, arguments); };
+  new MutationObserver(list => { for (const m of list) for (const n of m.addedNodes) {
+    if (n.nodeType !== 1) continue;
+    for (const el of [n, ...n.querySelectorAll('video,audio,svg,img,style,link,iframe,canvas')]) {
+      const t = el.tagName.toLowerCase();
+      if (['video','audio','svg','style','link','iframe'].includes(t) || (t === 'img' && /svg/.test(el.getAttribute('src') || '')))
+        note('add:' + t + (t === 'img' ? ':' + (el.getAttribute('src') || '').slice(0, 60) : ''));
+    } } }).observe(document, {childList: true, subtree: true});
   const describe = n => !n ? '' : n.nodeType === 9 ? 'document' : (n.tagName || n.nodeName || '?').toLowerCase()
     + (n.id ? '#' + n.id : '') + (n.className && typeof n.className === 'string' ? '.' + n.className.trim().split(' ').join('.') : '');
+  document.addEventListener('securitypolicyviolation', e => note('CSP:' + e.violatedDirective)) ;
   document.addEventListener('securitypolicyviolation', e => __e2e.csp.push({directive: e.violatedDirective,
     source: e.sourceFile || '', sample: e.sample || '', blocked: e.blockedURI || '', line: e.lineNumber || 0,
     target: describe(e.target), parent: describe(e.target && e.target.parentNode),
@@ -136,6 +147,9 @@ class Run:
             print(f"  note {name}: page errors outside the scanner (stubbed panels, not failing): {self.errors}", flush=True)
         csp = self.page.evaluate("window.__e2e ? __e2e.csp : []")
         # Since #1529 (8 Dec) the pages load with no CSP violation at all; any new one fails, whatever script caused it.
+        if csp:
+            order = self.page.evaluate("window.__e2e ? __e2e.order : []")
+            print(f"  CSP-ORDER {self.engine} {self.width} {name}: {order}", flush=True)
         assert not csp, f"{name}: the security policy blocked something: {csp}"
 
     def pass_(self, name: str, **extra) -> None:
