@@ -1651,7 +1651,8 @@ window.DropRateScanner = (() => {
       this.quickMatch = false;
       // 8 Dec 2026 (live /status 422 since #1495): where this scanner's settings came from, kept with every scan.
       // "pending" until /status answers, "server" when it did, "defaults" when it failed (never silently).
-      this.settingsSource = "pending"; this.settingsStatus = null;
+      // null on a host page that loads no server settings (nothing to report there).
+      this.settingsSource = typeof options.scanSettings === "function" ? "pending" : null; this.settingsStatus = null;
       this.recognitionQueue = [];
       this.bookResearchQueue = [];
       this.researchInFlight = 0;
@@ -3834,7 +3835,7 @@ window.DropRateScanner = (() => {
         if (t.preRead) body.pre_read = t.preRead;
         if (t.preReadStats) body.pre_read_stats = t.preReadStats;
         // Whether this scan ran with the server's settings or the scanner's defaults (and why).
-        body.settings = this.settingsSource;
+        if (this.settingsSource) body.settings = this.settingsSource;
         if (this.settingsStatus) body.settings_status = this.settingsStatus;
         if (this.earlyOn) {
           // The phone's own clock only: shutter to the first card drawn (never against the server's clock).
