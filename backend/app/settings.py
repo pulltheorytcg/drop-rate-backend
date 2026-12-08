@@ -390,6 +390,12 @@ class Settings:
     # 7 Dec 2026 (phone test): the free-reader watch (free_reader_speed_check.py): reader-error alert and
     # the live-speed check after each API or reader deploy. Off by default.
     free_reader_watch_enabled: bool = False
+    # 8 Dec 2026 (NAME_PLACE replay): on a scan whose number snapped but whose name did not agree, one late
+    # small read of the name where Dragon Ball Super Masters / Fusion World print it (free_number_reader
+    # NAME_BANDS). Off by default: off leaves the free reader exactly as before. The detector size of that
+    # read ("960" as every other cut, or "2000") is chosen from NAME_BAND_REPLAY.
+    free_reader_name_band_enabled: bool = False
+    free_reader_name_band_det: str = "960"
     # Owner, 7 Dec 2026: Korean cards may be kept in a collection (never sold, never priced). Off by
     # default: off keeps Korean recognise-only (named, never added), as on 6 December.
     korean_collection_enabled: bool = False
@@ -796,6 +802,8 @@ class Settings:
             paid_picture_version_margin_bps=_failsafe_int("TCG_PAID_PICTURE_VERSION_MARGIN_BPS", 300,
                                                          minimum=50, maximum=5000),
             free_reader_watch_enabled=_failsafe_boolean("TCG_FREE_READER_WATCH_ENABLED", False),
+            free_reader_name_band_enabled=_failsafe_boolean("TCG_FREE_READER_NAME_BAND_ENABLED", False),
+            free_reader_name_band_det=_failsafe_choice("TCG_FREE_READER_NAME_BAND_DET", "960", {"960", "2000"}),
             korean_collection_enabled=_failsafe_boolean("TCG_KOREAN_COLLECTION_ENABLED", False),
             ocr_picture_margin_bps=_failsafe_int("TCG_OCR_PICTURE_MARGIN_BPS", 800, minimum=100, maximum=5000),
             ocr_picture_floor_bps=_failsafe_int("TCG_OCR_PICTURE_FLOOR_BPS", 5000, minimum=3000, maximum=9900),

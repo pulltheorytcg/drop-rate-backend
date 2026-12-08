@@ -28,6 +28,11 @@ def replay_scan(scan: dict, prefixes: dict) -> dict:
     record = fr.shadow_record(strip_text=scan["strip_text"], name_text=scan["name_text"], prefixes=prefixes,
                               candidates={k: set(v) for k, v in scan["library"].items()}, paid_number=None,
                               ms_ocr=None, ms_total=0.0)
+    # 8 Dec 2026: a scan frozen with the late name read's text replays that rule too (its game from the number).
+    if scan.get("name_band_text") is not None and not record["would_accept"] and fr.game_of_number(record["snapped_number"]):
+        record = fr.with_name_band(record, scan["name_band_text"], prefixes=prefixes,
+                                   candidates={k: set(v) for k, v in scan["library"].items()},
+                                   strip_text=scan["strip_text"], name_text=scan["name_text"])
     accepted = bool(record["would_accept"])
     return {"accepted": accepted, "snapped": record["snapped_number"],
             "right": accepted and replay.same_number(record["snapped_number"], scan["truth_number"])}
@@ -70,7 +75,8 @@ def test_the_fixture_holds_no_private_fields():
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert set(fixture) == {"version", "reader_rules", "prefixes", "baseline_right", "scans"}
     for scan in fixture["scans"]:
-        assert set(scan) == {"strip_text", "name_text", "library", "truth_number", "game", "held_out", "expected"}
+        assert set(scan) - {"name_band_text"} == {"strip_text", "name_text", "library", "truth_number", "game",
+                                                  "held_out", "expected"}
     text = FIXTURE.read_text(encoding="utf-8").lower()
     assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", text)   # uuids
     assert not re.search(r"[0-9a-f]{32,}", text)                                          # hashes

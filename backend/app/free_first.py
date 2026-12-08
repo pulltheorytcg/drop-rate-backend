@@ -38,9 +38,12 @@ from .free_number_reader import bare, enabled as reader_enabled, name_agrees, na
 log = logging.getLogger(__name__)
 
 FREE_FIRST_EXTRA_WAIT_S = 0.0     # 7 Dec 2026: was 2 s; the free reader may only make a scan faster
+# 8 Dec 2026: "NAME_BAND" is the number + name rule with the name read where the game prints it; it is
+# shown under the same branch as "NAME" (its own read is off unless TCG_FREE_READER_NAME_BAND_ENABLED).
 BRANCH_SETTING = {"PICTURE": "ocr_free_first_number_picture", "NAME": "ocr_free_first_number_name",
-                  "VARIANT_PICTURE": "ocr_free_first_variant_picture"}
-BRANCH_NAME = {"PICTURE": "number_picture", "NAME": "number_name", "VARIANT_PICTURE": "variant_picture"}
+                  "NAME_BAND": "ocr_free_first_number_name", "VARIANT_PICTURE": "ocr_free_first_variant_picture"}
+BRANCH_NAME = {"PICTURE": "number_picture", "NAME": "number_name", "NAME_BAND": "number_name",
+               "VARIANT_PICTURE": "variant_picture"}
 
 
 def live_marker(note: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -153,8 +156,8 @@ def choose(record: Mapping[str, Any], candidates: list[Mapping[str, Any]]) -> Ma
             return exact[0]
         named = [c for c in same_number if name_key(_snapshot(c).get("name")) == name_key(pick.get("name"))]
         return named[0] if named else None
-    if record.get("accepted_by") == "NAME":
-        text = f"{record.get('name_text') or ''} | {record.get('strip_text') or ''}"
+    if record.get("accepted_by") in ("NAME", "NAME_BAND"):
+        text = f"{record.get('name_text') or ''} | {record.get('strip_text') or ''} | {record.get('name_band_text') or ''}"
         named = [c for c in same_number if name_agrees(text, [str(_snapshot(c).get("name") or "")])]
         cards = {name_key(_snapshot(c).get("name")) for c in named}
         return named[0] if len(cards) == 1 else None       # one card; its versions keep the paid order

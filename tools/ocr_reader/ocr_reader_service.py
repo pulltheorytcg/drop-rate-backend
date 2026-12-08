@@ -94,6 +94,11 @@ STRIP_BIG_UPSCALE = 4.0
 CUT_NAMES = ("strip", "name", "photo", "lower", *STRIP_VARIANTS)
 MAX_CUTS = 8
 _engine: Any = None
+# 8 Dec 2026: a name-band cut may ask for a larger text detector (NAME_BAND_REPLAY); one engine per size,
+# loaded on first use. Only these sizes, so a caller can never make the reader load engines without end.
+DET_SIDES = (960, 2000)
+NAME_BAND_LIMITS = (-0.10, 1.10)
+_det_engines: dict[int, Any] = {}
 
 
 def cpu_limit() -> int:
@@ -189,6 +194,22 @@ def engine():
     return _engine or None
 
 
+def engine_for(det: int | None):
+    """The engine for one cut: today's, or (a name-band cut asking for it) one with a larger detector."""
+    if not det or det == detector_options()["det_limit_side_len"]:
+        return engine()
+    if det not in _det_engines:
+        try:
+            pin_opencv()
+            from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
+            _det_engines[det] = RapidOCR(det_limit_side_len=int(det), det_limit_type="max",
+                                         intra_op_num_threads=THREADS, inter_op_num_threads=1)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("OCR_ENGINE_UNAVAILABLE det=%s type=%s", det, type(exc).__name__)
+            _det_engines[det] = False
+    return _det_engines[det] or None
+
+
 def card_box(size: tuple[int, int], fill: float) -> tuple[float, float, float, float]:
     """The card as the scanner's guide crop frames it: centred, ``fill`` of the width, card-shaped."""
     width, height = size
@@ -198,14 +219,16 @@ def card_box(size: tuple[int, int], fill: float) -> tuple[float, float, float, f
     return left, top, card_w, card_h
 
 
-def cut(image, name: str, fill: float):
-    """A strip, the name band, or the whole photo, ready for reading."""
+def cut(image, name: str, fill: float, band_shares: tuple[float, float] | None = None):
+    """A strip, the name band (or, given ``band_shares``, the name read at that height), or the whole photo."""
     from PIL import Image  # noqa: PLC0415
     if name == "photo":
         return image
     left, top, card_w, card_h = card_box(image.size, fill)
     low, high = {"strip": STRIP, "lower": LOWER_BAND}.get(name, STRIP if name in STRIP_VARIANTS else NAME_BAND)
-    band = image.crop((round(left), round(top + card_h * low), round(left + card_w),
+    if name == "name" and band_shares is not None:
+        low, high = band_shares
+    band = image.crop((round(left), max(0, round(top + card_h * low)), round(left + card_w),
                        round(min(image.size[1], top + card_h * high))))
     if name == "lower":
         band = band.resize((round(band.width * LOWER_UPSCALE), round(band.height * LOWER_UPSCALE)), Image.LANCZOS)
@@ -238,9 +261,9 @@ def deglared(image):
     return Image.fromarray(np.clip(array * (255.0 / 215.0), 0, 255).astype(np.uint8))
 
 
-def read_image_scored(image) -> tuple[list[str], list[float], float]:
+def read_image_scored(image, det: int | None = None) -> tuple[list[str], list[float], float]:
     """Text lines, the engine's confidence for each line (0-1), and milliseconds for one image."""
-    reader = engine()
+    reader = engine_for(det)
     if reader is None:
         raise RuntimeError("OCR_ENGINE_UNAVAILABLE")
     began = time.perf_counter()
@@ -354,6 +377,42 @@ def parse_cuts(raw: Any) -> list[tuple[str, float]]:
     return out
 
 
+def parse_extras(raw: Any) -> list[dict[str, Any]]:
+    """Per cut (same order as parse_cuts): an optional "band" ([low, high], shares of the card) and "det"
+    (detector size), allowed on the name cut only (8 Dec 2026, the name where a game prints it)."""
+    cuts = raw if isinstance(raw, list) and raw else [{}]
+    out = []
+    for item in cuts[:MAX_CUTS]:
+        band, det = item.get("band"), item.get("det")
+        if (band is not None or det is not None) and item.get("name") != "name":
+            raise ValueError("BAD_CUT")
+        if band is not None:
+            if not isinstance(band, list) or len(band) != 2:
+                raise ValueError("BAD_CUT")
+            low, high = float(band[0]), float(band[1])
+            if not NAME_BAND_LIMITS[0] <= low < high <= NAME_BAND_LIMITS[1]:
+                raise ValueError("BAD_CUT")
+            band = (round(low, 3), round(high, 3))
+        if det is not None:
+            if isinstance(det, bool) or int(det) not in DET_SIDES:
+                raise ValueError("BAD_CUT")
+            det = int(det)
+        out.append({"band": band, "det": det})
+    return out
+
+
+def read_key(name: str, fill: float, band: tuple[float, float] | None = None, det: int | None = None) -> str:
+    """The reply's key for one cut ("name@0.86" as before; a banded name cut says its band and detector)."""
+    if name == "photo":
+        return name
+    key = f"{name}@{fill}"
+    if band is not None:
+        key += f"@{band[0]}-{band[1]}"
+    if det:
+        key += f"@det{det}"
+    return key
+
+
 MIN_KEY_LENGTH = 32
 
 
@@ -377,19 +436,20 @@ def handle_read(body: dict, given_key: str | None, expected_key: str | None) -> 
     try:
         image = decode(str(body.get("image_b64") or ""))
         cuts = parse_cuts(body.get("cuts"))
+        extras = parse_extras(body.get("cuts"))
     except (ValueError, TypeError) as exc:
         return 400, {"error": str(exc) if str(exc) in {"BAD_IMAGE", "IMAGE_SIZE", "BAD_CUT"} else "BAD_REQUEST"}
     began = time.perf_counter()
     reads = {}
     try:
-        for name, fill in cuts:
-            band = cut(image, name, fill)
-            lines, scores, ms = read_image_scored(band)
+        for (name, fill), extra in zip(cuts, extras):
+            band = cut(image, name, fill, extra["band"])
+            lines, scores, ms = read_image_scored(band, extra["det"])
             # 6 Dec 2026: "scores" is added beside "lines" (same order); older callers ignore it.
             # "px": the band's size in the photo before enlarging (recall step 3: strip height per scan).
             scale = (STRIP_BIG_UPSCALE if name == "strip_big" else LOWER_UPSCALE if name == "lower"
                      else STRIP_UPSCALE if name in ("strip", "strip_eq", "strip_deglare") else 1.0)
-            reads[f"{name}@{fill}" if name != "photo" else name] = {
+            reads[read_key(name, fill, extra["band"], extra["det"])] = {
                 "lines": lines, "scores": scores, "ms": ms,
                 "px": [round(band.width / scale), round(band.height / scale)]}
     except RuntimeError as exc:
