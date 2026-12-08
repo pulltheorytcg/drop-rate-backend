@@ -1063,6 +1063,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 7 Dec 2026 (Fable S2/S3): one-digit neighbours of fraction reads; what limits the name band.
         import limits_replay  # noqa: PLC0415 - same folder
         report = asyncio.run(limits_replay.run())
+    elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "NAME_PLACE":
+        # 8 Dec 2026: where names and numbers sit on the card; a band per game; wider number cuts.
+        import name_place  # noqa: PLC0415 - same folder
+        report = asyncio.run(name_place.run())
     elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "JP_NAMES":
         # 7 Dec 2026: Japanese card names read with RapidOCR's Japanese recogniser, today's beside it.
         import jp_names  # noqa: PLC0415 - same folder
