@@ -3066,12 +3066,18 @@ window.DropRateScanner = (() => {
           && (candidate.catalogue_id || (candidate.source_kind === "PROVIDER"
             && (Boolean(candidate.reference_selection) || storageCandidate(candidate))))
           && !(item.storageNotice && storageCandidate(candidate)))
-          .sort((a, b) => Number(a.rank || 9999) - Number(b.rank || 9999));
+          .sort((a, b) => Number(a.rank ?? 9999) - Number(b.rank ?? 9999));
         item.candidates = item.candidates.filter(candidate => item.mode === "SEALED"
           ? sealed({selected: candidate}) : !sealed({selected: candidate}));
         const ownTop = item.candidates[0] || null;
         const assisted = item.mode === "SEALED" ? null : assistSuggestion(data, item.candidates);
-        if (assisted) item.candidates = [assisted, ...item.candidates.filter(candidate => candidate !== assisted)];
+        // 8 Dec 2026: a free-reader answer the server put first (free_first) stays first; CardSight's
+        // suggestion then comes second, still labelled, instead of pushing the free card down.
+        if (assisted) {
+          const rest = item.candidates.filter(candidate => candidate !== assisted);
+          item.candidates = rest[0] && rest[0].free_first && assisted !== rest[0]
+            ? [rest[0], assisted, ...rest.slice(1)] : [assisted, ...rest];
+        }
         const top = item.candidates[0] || null;
         item.suggested = top;
         // A suggestion from the card-recognition service is shown first but is

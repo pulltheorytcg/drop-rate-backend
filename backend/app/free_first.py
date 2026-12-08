@@ -174,8 +174,12 @@ def apply(result: dict[str, Any], record: Mapping[str, Any], settings: Any) -> d
     if chosen is None:
         note["reason"] = "NOT_AMONG_SUGGESTIONS"
         return {**result, "free_reader": note}
-    lowest = min(float(c.get("rank") or 0) for c in candidates) if candidates else 0
-    reordered = [{**c, "rank": lowest - 1, "free_first": True} if c is chosen else c for c in candidates]
+    # 8 Dec 2026 (Sunny's recording): the chosen card used to get rank min-1, i.e. 0 when ranks start at 1,
+    # and the phone sorts with `rank || 9999`, so the free card was shown LAST. Now the chosen card is moved
+    # to the front and every candidate is renumbered 1..n in its existing order: no rank is ever 0 or below.
+    ordered = sorted((c for c in candidates if c is not chosen), key=lambda c: float(c.get("rank") or 9999))
+    reordered = [{**chosen, "rank": 1, "free_first": True},
+                 *({**c, "rank": index} for index, c in enumerate(ordered, start=2))]
     note.update(shown_first=True, candidate_id=str(chosen.get("id")))
     log.warning("FREE_FIRST_SHOWN by=%s run=%s", by, (result.get("run") or {}).get("id"))
     return {**result, "candidates": reordered, "free_reader": note}
