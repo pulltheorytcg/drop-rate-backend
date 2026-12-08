@@ -183,17 +183,18 @@ class Run:
         assert not [s for s in sources if s.startswith("http")], f"a picture straight from another site: {sources}"
         assert page.get_by_role("button", name="Mine isn't here").is_visible()
         self.shot("owner-early-row")
-        # A tap while today's answer is pending: queued, said plainly, nothing added yet.
+        # A tap while today's answer is pending (Fable, 8 Dec): queued, the camera is back at once for the next card,
+        # and the scan strip says "Adding when checked…". Nothing is added yet.
         page.locator("[data-early-choice]").nth(0).click()
-        self.wait("", "() => document.querySelector('.dr-scan-review-list').textContent.includes('Adding when checked')")
+        self.wait("the camera back, with 'Adding when checked…' on the scan strip",
+                  "() => window.dropRateScanner.view === 'camera' && !!window.dropRateScanner.items[0].early.queued"
+                  " && document.querySelector('.dr-scanner').textContent.includes('Adding when checked')")
+        assert first.gate.is_set() is False and self.harness.stubbed.count("POST /api/v1/recognition-intake") == 0
         self.shot("owner-adding-when-checked")
-        # A second scan while the first is still pending.
+        # A second scan, from the camera, while the first is still pending.
         second = Scenario(KID_FREE, kid_result("20000000-0000-4000-8000-0000000e2e02"), gate=True)
         self.harness.scenario = second
-        if self.mobile:
-            self.scan(2)
-        else:
-            page.evaluate("d => { window.dropRateScanner.recognise(d); }", self.photo(2))  # the review is in front
+        self.scan(2)
         self.wait("", "() => window.dropRateScanner.items.length === 2 && !!window.dropRateScanner.items[1].early")
         assert page.evaluate("() => window.dropRateScanner.items[0].status") == "processing"
         first.gate.set()
@@ -250,7 +251,8 @@ class Run:
         self.harness.account = "owner"
         self.harness.flag(True)
         page = self.open("/owner#scan")
-        self.wait("", "() => !document.body.classList.contains('hub-restoring')")
+        # "Recognise card" is offered once the page has read the scanner status (a reader is configured).
+        self.wait("the scanner status", "() => state.ownerRecognition?.status?.configured === true")
         self.harness.scenario = Scenario(KID_FREE, kid_result())
         before = len(self.harness.resolves)
         data = base64.b64decode(self.photo(5).split(",", 1)[1])
@@ -287,7 +289,7 @@ class Run:
     def case_founders(self, flag: bool) -> None:
         self.harness.account = "founder"
         self.harness.flag(flag)
-        page = self.open("/founders#intake")
+        page = self.open("/founders#scan")   # "#intake" is sent on to /owner
         self.wait("the founder dashboard", "() => typeof openRecognitionCamera === 'function' && !document.getElementById('dashboard-view')?.classList.contains('hidden')")
         page.evaluate("() => openRecognitionCamera()")
         self.wait("", "() => window.dropRateScanner && window.dropRateScanner.dialog.open")
