@@ -163,8 +163,8 @@ def main():
               return {
                 bench: r(bench), position: getComputedStyle(bench).position,
                 photo: r(document.querySelector('.dr-bench-photo')),
-                choices: [...document.querySelectorAll('.dr-bench-bar .dr-bench-choice')].map(b => ({text: b.textContent, ...r(b)})),
-                tiles: [...document.querySelectorAll('.dr-bench-tile')].map(r),
+                choices: [...bench.querySelectorAll('.dr-bench-bar .dr-bench-choice')].map(b => ({text: b.textContent, ...r(b)})),
+                tiles: [...bench.querySelectorAll('.dr-bench-tile')].map(r),
                 styleNodes: document.querySelectorAll('style, [style]').length,
                 bodyLocked: getComputedStyle(document.body).overflow,
                 scrollWidth: document.querySelector('.dr-bench-body').scrollWidth,
