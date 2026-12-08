@@ -403,6 +403,9 @@ apiRequest = async function apiRequestWithStorageLocation(path, options = {}, re
   }
   return baseApiRequestStorage(path, options, retry);
 };
+// 8 Dec 2026: this wrapper passes every option on, so it reads an event-stream answer as the page's own apiRequest
+// does; it keeps that page's promise, or the scanner would never ask for the early sheet here.
+apiRequest.supportsStreams = baseApiRequestStorage.supportsStreams === true;
 
 const storageDashboardObserver = new MutationObserver(() => {
   if (!byId("dashboard-view").classList.contains("hidden")) loadStorageLocations();

@@ -14,7 +14,7 @@ Checked, with the flag off and on:
     checked…", a second scan while the first is pending, and the fall-back when streaming is unavailable (the server
     answers JSON; a proxy answers an unreadable stream).
   /owner single-photo upload and batch capture: today's answer, never a stream.
-  /founders dashboard scanner: today's answer (this page does not ask for the stream).
+  /founders dashboard scanner: the early card first with the flag on, today's answer with it off.
 """
 from __future__ import annotations
 
@@ -297,14 +297,17 @@ class Run:
         self.wait("the founder dashboard", "() => typeof openRecognitionCamera === 'function' && !document.getElementById('dashboard-view')?.classList.contains('hidden')")
         page.evaluate("() => openRecognitionCamera()")
         self.wait("", "() => window.dropRateScanner && window.dropRateScanner.dialog.open")
-        self.harness.scenario = Scenario(KID_FREE, kid_result())
+        # Today's answer a moment after the free card, so the early card has time to be drawn first.
+        self.harness.scenario = Scenario(KID_FREE, kid_result(), delay=0.5)
         before = len(self.harness.resolves)
         self.scan(7 + int(flag))
+        if flag:
+            self.wait("the founder dashboard's early card", "() => window.dropRateScanner.items[0]?.early?.card?.number === 'EB01-003'")
         self.wait("", "() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
         call = self.harness.resolves[before]
-        # 8 Dec: this page builds its scanner without `streams`, so it never asks for the early stream.
-        assert "text/event-stream" not in call["accept"], call
-        item = page.evaluate("() => { const i = window.dropRateScanner.items[0]; return {error: i.error, top: i.candidates?.[0]?.candidate_snapshot?.name}; }")
+        # The founder dashboard asks for the early stream exactly when the flag is on, as the owner hub does.
+        assert ("text/event-stream" in call["accept"]) is flag and call["streamed"] is flag, call
+        item = page.evaluate("() => { const i = window.dropRateScanner.items[0]; return {error: i.error, early: i.early && i.early.card, top: i.candidates?.[0]?.candidate_snapshot?.name}; }")
         assert item["top"] == "Kid & Killer" and not item["error"], item
         self.pass_(f"founders-flag-{'on' if flag else 'off'}")
 
