@@ -27,7 +27,11 @@ TOP = 20
 VOTE_K = 10
 BOOST_K = 200
 KS = (100, 200)
-VARIANTS = ("base", "game_vote", "game_truth", "text_filter", "text_boost", "union", "k100", "k200")
+VARIANTS = ("base", "game_vote", "game_truth", "text_filter", "text_boost", "union", "k100", "k200",
+            # 9 Dec 2026: the first stage replaced. The reader's picture vector over the true game's WHOLE gallery
+            # (/v1/features/nearest), its top K taken as the shortlist (vector-ranked already).
+            "vector_k20", "vector_k60", "vector_k200")
+VECTOR_KS = (20, 60, 200)
 
 PREFIX = re.compile(r"\b((?:OP|ST|EB|PRB|BT|SB|FB|FS|FP|EX|SD|TB|DB|P)\d{1,2})\s*[-–]", re.I)
 TOTAL = re.compile(r"\b\d{1,3}\s*/\s*(\d{2,3})\b")

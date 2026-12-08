@@ -20,6 +20,7 @@ Splits are PROPOSED here (by physical card, stratified by game), not frozen.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import math
 import os
@@ -43,6 +44,54 @@ def _pane_test_uploads() -> frozenset[str]:
 
 
 PANE_TEST_UPLOADS = _pane_test_uploads()
+# 9 Dec 2026, first-stage experiment: every library picture URL of one game, for the reader's nearest index.
+GALLERY_URLS_SQL = ("select distinct image_url from tcg.reference_cards "
+                    "where image_url like 'https://%' and system_code = $1")
+INDEX_WAIT_S = 1800
+
+
+async def reader_post(settings, path: str, body: dict, timeout: float = 60.0) -> tuple[int, dict]:
+    """The internal reader (same address and key as the API uses). (status, body); 0 when unreachable."""
+    import httpx  # noqa: PLC0415
+    url, key = getattr(settings, "ocr_reader_url", None), getattr(settings, "ocr_reader_secret", None)
+    if not url or not key:
+        return 0, {"error": "READER_NOT_CONFIGURED"}
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.request("GET" if body is None else "POST", url.rstrip("/") + path,
+                                            headers={"X-OCR-Reader-Key": key}, json=body)
+        return response.status_code, response.json()
+    except Exception as exc:  # noqa: BLE001 - the variant is then reported unavailable
+        return 0, {"error": type(exc).__name__}
+
+
+async def build_reader_indexes(settings, connection, games: Sequence[str], wait_s: float = INDEX_WAIT_S) -> dict:
+    """One nearest index per game on the reader (one build at a time), waiting for each to be READY."""
+    import asyncio  # noqa: PLC0415
+    out: dict[str, Any] = {}
+    for game in games:
+        urls = [r["image_url"] for r in await connection.fetch(GALLERY_URLS_SQL, game)]
+        status, body = await reader_post(settings, "/v1/features/index", {"name": game, "urls": urls}, timeout=120.0)
+        if status != 202:
+            out[game] = {"state": "NOT_STARTED", "status": status, "detail": body}
+            continue
+        began = time.perf_counter()
+        while time.perf_counter() - began < wait_s:
+            await asyncio.sleep(5)
+            _, state = await reader_post(settings, "/v1/features/index", None)
+            index = (state.get("indexes") or {}).get(game) or {}
+            if index.get("state") != "BUILDING":
+                break
+        out[game] = {**index, "urls_sent": len(urls)}
+    return out
+
+
+def _quantiles(values: Sequence[float]) -> dict[str, Any]:
+    ordered = sorted(v for v in values if v is not None)
+    if not ordered:
+        return {"n": 0}
+    pick = lambda q: ordered[min(len(ordered) - 1, int(q * len(ordered)))]
+    return {"n": len(ordered), "p50": round(pick(0.5), 1), "p95": round(pick(0.95), 1), "max": round(ordered[-1], 1)}
 # A photo this close to its own card's stock picture is probably that picture uploaded, not a phone photo.
 PANE_SUSPECT_SIM = 0.95
 TIER_A_OUTCOMES = {"CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH"}
@@ -659,7 +708,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     import scan_refs  # noqa: PLC0415 - same folder: (a) the owner's scans as reference pictures, dev only
     from app import recognition_quick_index as qi  # noqa: PLC0415
 
-    assert bench.statements_are_reads([rr.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
+    assert bench.statements_are_reads([GALLERY_URLS_SQL, rr.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
                                        picture_signal.REFS_SQL, DETAILS_SQL, PRINTINGS_SQL, ceiling.GALLERY_SQL,
                                        COVERAGE_SQL, FINGERPRINTS_SQL, NAME_SEARCH_SQL])
     picture_cache: dict = {}
@@ -695,6 +744,9 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             coverage = [dict(r) for r in await connection.fetch(COVERAGE_SQL)]
             games_seen = sorted({str(a.get("truth_system")) for a in answers if a.get("truth_system")})
             gallery_rows = [dict(r) for r in await connection.fetch(ceiling.GALLERY_SQL, games_seen, GALLERY_PER_GAME)]
+            # First-stage experiment (9 Dec): the reader's nearest index for each game (read-only, its own lane).
+            reader_indexes = await build_reader_indexes(settings, connection, games_seen)
+        vector_timing: dict[str, list] = {"round_trip_ms": [], "embed_ms": [], "search_ms": [], "refused": []}
         gallery_vecs: dict[str, list] = defaultdict(list)
         gallery_loaded = False
         async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
@@ -1064,6 +1116,23 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                             top = recall.ranked(candidates, vector_sim)
                             card, printing = recall.found(top, truth_refs, rr.same_number, names_match)
                             variants[name] = {"card": card, "printing": printing, "pool": len(candidates)}
+                        # First stage replaced (9 Dec): the reader's top K over the true game's whole gallery.
+                        url_rows = {str(r.get("image_url")): r for r in library.values() if r.get("image_url")}
+                        sent = time.perf_counter()
+                        status, near = await reader_post(settings, "/v1/features/nearest", {
+                            "index": truth.get("truth_system"), "k": max(recall.VECTOR_KS),
+                            "fill": version_art_replay.GUIDE_FILL, "image_b64": base64.b64encode(data).decode()})
+                        if status == 200:
+                            vector_timing["round_trip_ms"].append((time.perf_counter() - sent) * 1000)
+                            vector_timing["embed_ms"].append(near.get("embed_ms"))
+                            vector_timing["search_ms"].append(near.get("search_ms"))
+                            ranked_rows = [{**url_rows[n["url"]], "number": url_rows[n["url"]].get("card_number")}
+                                           for n in near.get("nearest") or [] if n.get("url") in url_rows]
+                            for k in recall.VECTOR_KS:
+                                card, printing = recall.found(ranked_rows[:k], truth_refs, rr.same_number, names_match)
+                                variants[f"vector_k{k}"] = {"card": card, "printing": printing, "pool": len(ranked_rows[:k])}
+                        else:
+                            vector_timing["refused"].append(str(near.get("error") or status))
                         r2["recall"] = {"variants": variants, "voted_game": built["voted_game"], "game_wrong": built["game_wrong"],
                                         "fragments": {k: len(v) for k, v in frags.items()},
                                         "audit": recall.audit(order, library, truth_refs,
@@ -1147,6 +1216,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             "name_language_gaps": name_language_gaps(scored), "recipes": recipe_report,
             "recall_dev": recall.report([r for r in rows if str(r.get("split") or "").startswith("dev")]),
             "scan_references_dev": scan_refs_report,
+            "vector_firststage": {"indexes": reader_indexes, "refused": dict(Counter(vector_timing["refused"])),
+                                  **{k: _quantiles(v) for k, v in vector_timing.items() if k != "refused"}},
             # Pane-check suspects (9 Dec): founder-owner tier-A scans whose photo nearly matches its own stock picture.
             # For review only: a reviewed run joins app/data/pane_test_uploads.json. Run ids in full (this report is
             # private to the founders), dev and test alike (it shows no result, only the match).
