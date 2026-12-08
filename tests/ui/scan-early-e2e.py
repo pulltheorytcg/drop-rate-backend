@@ -77,6 +77,7 @@ class Run:
         page = context.new_page()
         page.set_default_timeout(TIMEOUT)
         self.errors: list[str] = []
+        self.screenshot_refusals = 0
         page.on("pageerror", lambda error: self.errors.append(error.message + " | " + (error.stack or "")))
         page.goto(self.harness.origin + path)
         self.page = page
@@ -124,11 +125,22 @@ class Run:
             except Exception:  # noqa: BLE001 - a look is a report, never a failure
                 pass
         OUT.mkdir(parents=True, exist_ok=True)
-        # caret="initial": by default Playwright hides the text caret by inserting a <style> element for the
-        # screenshot, and our pages' CSP (style-src 'self') refuses it. WebKit reports that refusal; Chromium does not.
-        # Found 8 Dec 2026: the "WebKit-only CSP refusals" on /owner were exactly one per screenshot (1, 5, 1), with
-        # no source and no style node left in the page; a step-by-step probe of every real action showed none.
+        # Playwright's own WebKit screenshot inserts a <style> for its duration, and our pages' CSP (style-src 'self')
+        # refuses it; WebKit reports that (Chromium does not). Found 8-9 Dec 2026: the "WebKit-only CSP refusals" on
+        # /owner were exactly one per screenshot (1, 5, 1 by case), never in cases without screenshots, with no source,
+        # no sample and no style node left in the page; probes of every real action (load, Scan view, camera,
+        # scanner), every SVG picture and <video> found none from the app; caret="initial" alone did not remove them.
+        # So ONLY refusals that arrive during a screenshot AND have exactly that shape are set aside (and counted);
+        # any other refusal, at any time, still fails the test.
+        before = self.page.evaluate("window.__e2e ? __e2e.csp.length : 0")
         self.page.screenshot(path=str(OUT / f"{self.engine}-{self.width}-{name}.png"), caret="initial")
+        self.page.wait_for_timeout(100)
+        self.screenshot_refusals += self.page.evaluate("""n => {
+          if (!window.__e2e) return 0;
+          const during = __e2e.csp.slice(n), ours = v => v.directive === 'style-src-elem' && v.blocked === 'inline'
+            && !v.source && !v.sample && !v.styles.length;
+          __e2e.csp = __e2e.csp.slice(0, n).concat(during.filter(v => !ours(v)));
+          return during.filter(ours).length; }""", before)
 
     def photo(self, seed: int) -> str:
         return self.page.evaluate(PHOTO, seed)
@@ -141,6 +153,9 @@ class Run:
         csp = self.page.evaluate("window.__e2e ? __e2e.csp : []")
         # Since #1529 (8 Dec) the pages load with no CSP violation at all; any new one fails, whatever script caused it.
         assert not csp, f"{name}: the security policy blocked something: {csp}"
+        if self.screenshot_refusals:
+            print(f"  note {name}: {self.screenshot_refusals} refusal(s) of Playwright's own screenshot style set aside "
+                  f"({self.engine})", flush=True)
 
     def pass_(self, name: str, **extra) -> None:
         self.check_page(name)
