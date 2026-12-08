@@ -429,6 +429,35 @@ async def _candidates(connection: Any, reads: Sequence[str]) -> dict[str, set[st
 # Overnight 7 Dec (#1444's replay: held-out +2, 0 wrong): the strip also read contrast-equalised,
 # glare-reduced and larger, when the variant + picture branch is on.
 VARIANT_CUTS = ("strip_eq", "strip_deglare", "strip_big")
+# 8 Dec 2026 (NAME_PLACE replay, 123 kept scans): where two games print the name, as shares of the card box
+# the reader cuts (learned on the tuning split only). One Piece stays on today's cuts: its learned band was
+# nearly the whole card, a coincidental-match risk. The game comes from the number's set prefix; a prefix
+# two games share (P-, ST, EB) gets no late read.
+NAME_BANDS = {"DRAGON_BALL_SUPER_FUSION_WORLD": (0.526, 0.885), "DRAGON_BALL_SUPER_MASTERS": (0.027, 0.176)}
+GAME_PREFIXES = (("DRAGON_BALL_SUPER_FUSION_WORLD", re.compile(r"^(?:FB|FS|FP|SB|E)\d*-")),
+                 ("DRAGON_BALL_SUPER_MASTERS", re.compile(r"^(?:BT|DB|EX|TB|SD|XD)\d*-")))
+
+
+def game_of_number(number: object) -> str | None:
+    """The game a collector number belongs to, from its set prefix; None when unknown or shared."""
+    text = str(number or "").strip().upper()
+    return next((game for game, pattern in GAME_PREFIXES if pattern.match(text)), None)
+
+
+WHOLE_DET = 2000
+
+
+def name_band_body(data: bytes, game: str, det: str | int = "960", mode: str = "band") -> dict[str, Any]:
+    """The late read's body: the name cut only, at the game's band (and the chosen detector size); or, in
+    "whole" mode, the whole photo with the larger detector (the read NAME_PLACE measured the gain with)."""
+    if mode == "whole":
+        return {"image_b64": base64.b64encode(data).decode("ascii"), "lane": "late",
+                "cuts": [{"name": "photo", "fill": STRIP_FILL, "det": WHOLE_DET}]}
+    low, high = NAME_BANDS[game]
+    cut: dict[str, Any] = {"name": "name", "fill": STRIP_FILL, "band": [low, high]}
+    if str(det) != "960":
+        cut["det"] = int(det)
+    return {"image_b64": base64.b64encode(data).decode("ascii"), "cuts": [cut], "lane": "late"}
 VARIANT_MAX_REFERENCES = 24
 
 
@@ -502,10 +531,14 @@ def rejected_fields(response: Any) -> str:
 
 
 async def _read(data: bytes, settings: Any, variants: bool = False) -> dict[str, Any]:
+    return await _post_read(read_request_body(data, variants), settings)
+
+
+async def _post_read(body: Mapping[str, Any], settings: Any) -> dict[str, Any]:
     import httpx  # noqa: PLC0415
     async with httpx.AsyncClient(timeout=READ_TIMEOUT_SECONDS) as client:
         response = await client.post(str(settings.ocr_reader_url).rstrip("/") + "/v1/read",
-                                     json=read_request_body(data, variants),
+                                     json=dict(body),
                                      headers={"X-OCR-Reader-Key": str(settings.ocr_reader_secret)})
     if response.status_code != 200:
         if response.status_code == 422:
@@ -603,8 +636,53 @@ async def add_variant_picture(record: dict[str, Any], reply: Mapping[str, Any], 
     return out
 
 
+async def add_name_band(record: dict[str, Any], data: bytes, settings: Any, *, prefixes: Mapping[str, Sequence[int]],
+                        candidates: Mapping[str, set[str]], strip_text: str, name_text: str,
+                        post=None) -> dict[str, Any]:
+    """A scan whose number snapped but whose name did not agree, in a game that prints its name elsewhere:
+    one late, small read of the name where that game prints it, and the same number + name rule again.
+    Never raises; a failure is recorded and leaves the record as it was. Off unless its setting is on."""
+    if (not getattr(settings, "free_reader_name_band_enabled", False) or record.get("would_accept")
+            or not record.get("snapped_number")):
+        return record
+    game = game_of_number(record["snapped_number"])
+    if game is None:
+        return record
+    began = time.perf_counter()
+    try:
+        body = name_band_body(data, game, getattr(settings, "free_reader_name_band_det", "960"),
+                              getattr(settings, "free_reader_name_band_mode", "band"))
+        reply = await (post or _post_read)(body, settings)
+        band_text = " | ".join(str(line) for read in (reply.get("reads") or {}).values()
+                               for line in (read or {}).get("lines") or [])
+    except Exception as exc:  # noqa: BLE001 - never stops the read
+        return {**record, "name_band_game": game,
+                "name_band_error": type(exc).__name__ if not isinstance(exc, RuntimeError) else str(exc)[:40]}
+    out = with_name_band(record, band_text, prefixes=prefixes, candidates=candidates, strip_text=strip_text,
+                         name_text=name_text)
+    return {**out, "name_band_game": game, "ms_name_band": round((time.perf_counter() - began) * 1000, 1)}
+
+
+def with_name_band(record: Mapping[str, Any], band_text: str, *, prefixes: Mapping[str, Sequence[int]],
+                   candidates: Mapping[str, set[str]], strip_text: str, name_text: str) -> dict[str, Any]:
+    """The number + name rule again with the late name read added (the CI gate replays this too): accepted
+    only when the same number snaps and its name now agrees."""
+    retry = shadow_record(strip_text=strip_text, name_text=f"{name_text} | {band_text}", prefixes=prefixes,
+                          candidates=candidates, paid_number=None, ms_ocr=None, ms_total=0.0)
+    # The stored text (120 characters) keeps the lines that carry the number's name first, so a whole-photo
+    # read still names its card for the live display (free_first.choose).
+    names = candidates.get(record.get("snapped_number") or "", ())
+    lines = [line for line in str(band_text or "").split(" | ") if line.strip()]
+    named = [line for line in lines if name_agrees(line, names)]
+    out = {**record, "name_band_text": " | ".join(named + [line for line in lines if line not in named])[:120]}
+    if (not record.get("would_accept") and retry.get("would_accept")
+            and retry.get("snapped_number") == record.get("snapped_number")):
+        out.update(would_accept=True, name_agrees=True, accepted_by="NAME_BAND", silence_cause=None)
+    return out
+
+
 async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, settings: Any = None,
-                    progress: dict[str, Any] | None = None) -> dict[str, Any]:
+                    progress: dict[str, Any] | None = None, late_name_read: bool = True) -> dict[str, Any]:
     """The free reader's whole answer for one photo: read, valid number, name, picture. Raises on a
     reader or database failure (callers decide: the shadow records it, the live path ignores it).
     ``progress["reader_replied"]`` is set once the reader has answered (free_first.wait uses it)."""
@@ -625,6 +703,11 @@ async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, setti
                   ms_reader_wait=texts.get("ms_reader_wait"), ms_reader_work=texts.get("ms_reader_work"))
     if record.get("would_accept"):
         record["accepted_by"] = "NAME"
+    # 8 Dec 2026: the late name read runs on the live read only (founder and listed test accounts, beside the
+    # paid reader, cancelled when the paid answer is shown); the shadow's own read for other accounts skips it.
+    if late_name_read:
+        record = await add_name_band(record, data, settings, prefixes=prefixes, candidates=candidates,
+                                     strip_text=strip_text, name_text=name_text)
     connect = lambda: user_connection(pool, user_id, request_id)  # noqa: E731
     record = await add_picture_signal(record, data, connect, settings)
     return await add_variant_picture(record, reply, data, connect, settings, prefixes)
@@ -645,7 +728,8 @@ async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any,
         if record is not None and record.get("from_live_failure"):
             record = {k: v for k, v in record.items() if k != "from_live_failure"}
             raise _RecordedFailure()
-        record = dict(record) if record is not None else await free_read(pool, user_id, request_id, data, settings)
+        record = dict(record) if record is not None else await free_read(pool, user_id, request_id, data, settings,
+                                                                         late_name_read=False)
         async with user_connection(pool, user_id, request_id) as connection:
             observation = await connection.fetchval(RUN_SQL, run_id, owner_id)
             observation = json.loads(observation) if isinstance(observation, str) else (observation or {})
