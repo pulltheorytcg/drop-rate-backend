@@ -96,7 +96,10 @@ def bench_row(split, free, cands, truth=("OP06-119", "Sanji"), **extra):
     return {"split": split, "game": "ONE_PIECE_CARD_GAME", "card_kind": "standard", "truth_number": truth[0], "truth_name": truth[1],
             "truth_ids": ["p1"], "outcomes": {"free_reader/fr1-today": free, "paid_stored/v1": "CORRECT"},
             "r2": {"cands": cands, "truth_card_rank": 0, "truth_printing_rank": 0, "truth_in_hash": True, "truth_in_text": False,
-                   "ms": 900.0}, "r6": {"read_disagrees": False}, **extra}
+                   "ms": 900.0, "ms_parts": {"whole_read": 3000.0, "shortlist": 120.0, "photo_vector": 0.0,
+                                             "reference_vectors": 4000.0, "rank_agree": 5.0, "orb": 60.0,
+                                             "added_with_reuse": 605.0}},
+            "r6": {"read_disagrees": False}, **extra}
 
 
 def test_report_fits_on_dev_and_scores_test_once_with_r1_beside():
@@ -105,10 +108,35 @@ def test_report_fits_on_dev_and_scores_test_once_with_r1_beside():
     bad = [cand("OP01-001", "Zoro", 0.7, art=0.5, inliers=3), cand("OP06-119", "Sanji", 0.2)]
     rows = [bench_row("dev_fold_0", "SILENT", good), bench_row("dev_fold_1", "SILENT", bad),
             bench_row("test", "CORRECT", good), bench_row("test", "SILENT", bad)]
-    out = sb.recipes_report(rows, r, rr.same_number)
+    out = sb.recipes_report(rows, r, rr.same_number, score_test=True)
+    assert out["test_scored"] is True
     assert out["R2"]["dev_fit"]["wrong"] == 0 and out["R2"]["dev_fit"]["right"] == 1
     assert out["R2"]["test_once"]["right"] == 1 and out["R2"]["test_once"]["wrong"] == 0
     assert out["R1_today"]["test"]["right"] == 1 and out["R5_union"]["test_once"]["right"] >= 1
     assert out["R4_printing"]["chosen_margin"] is not None
-    assert out["shortlist_recall"]["with_features"] == 4 and out["ms_r2_added"]["p50"] == 900.0
+    assert out["shortlist_recall"]["with_features"] == 4
+    assert out["speed_dev"]["parts_ms"]["added_with_reuse"]["p50"] == 605.0 and out["speed_dev"]["parts_ms"]["whole_read"]["scans"] == 2
     assert out["one_piece_confirming_check_dev"] == {"number": 1}
+
+
+def test_test_is_locked_unless_explicitly_scored():
+    good = [cand("OP06-119", "Sanji", 0.95, provider_id="p1", art=0.9, inliers=40), cand("OP01-001", "Zoro", 0.2)]
+    rows = [bench_row("dev_fold_0", "SILENT", good), bench_row("dev_fold_1", "SILENT", good),
+            bench_row("test", "CORRECT", good)]
+    out = sb.recipes_report(rows, r, rr.same_number)
+    assert out["test_scored"] is False and out["test_scans"] == 0
+    for recipe in ("R2", "R3"):
+        assert out[recipe]["test_once"] == "locked"
+    assert out["R1_today"]["test"] == "locked" and out["R5_union"]["test_once"] == "locked"
+    assert out["R6_paid_check"]["test"] == "locked" and out["R4_printing"]["test_once"] == "locked"
+
+
+def test_dev_results_are_cross_validated_ranges():
+    good = [cand("OP06-119", "Sanji", 0.95, provider_id="p1", art=0.9, inliers=40), cand("OP01-001", "Zoro", 0.2)]
+    bad = [cand("OP01-001", "Zoro", 0.7, art=0.5, inliers=3), cand("OP06-119", "Sanji", 0.2)]
+    rows = [bench_row(f"dev_fold_{i % 3}", "SILENT", good if i % 2 else bad) for i in range(9)]
+    cv = sb.recipes_report(rows, r, rr.same_number)["R2_dev_cross_validated"]
+    assert [f["fold"] for f in cv["folds"]] == ["dev_fold_0", "dev_fold_1", "dev_fold_2"]
+    assert cv["total_held_out"]["scans"] == 9
+    assert cv["range_per_fold"]["right"][0] <= cv["range_per_fold"]["right"][1]
+    assert "same_point_in_every_fold" in cv

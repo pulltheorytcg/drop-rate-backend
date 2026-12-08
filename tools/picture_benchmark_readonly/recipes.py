@@ -229,3 +229,23 @@ def checker_for_one_piece(chosen: Mapping[str, Any]) -> str:
     a = chosen["agreement"]
     parts = {"number": WEIGHTS["number"] * a["number"], "name": WEIGHTS["name"] * a["name"], "set": WEIGHTS["set"] * a["set"]}
     return max(parts, key=parts.get) if any(parts.values()) else "none"
+
+
+def cross_validate(rows: Sequence[Mapping[str, Any]], decide, grid: Iterable[tuple], right, fold_of) -> dict[str, Any]:
+    """Dev results as cross-validated RANGES (Fable, 8 Dec): for each dev fold, the point fitted on the other folds is
+    scored on that fold. Returns each fold's held-out right / wrong / answered, their totals and ranges, and how often
+    the folds chose the same point (a point that moves from fold to fold is not a finding)."""
+    grid = list(grid)
+    folds = sorted({fold_of(r) for r in rows})
+    per_fold, points = [], []
+    for fold in folds:
+        train = [r for r in rows if fold_of(r) != fold]
+        held = [r for r in rows if fold_of(r) == fold]
+        point = fit(train, decide, grid, right)["point"]
+        points.append(point)
+        per_fold.append({"fold": fold, "point": point, **score_once(held, decide, point, right)})
+    total = {k: sum(f[k] for f in per_fold) for k in ("scans", "answered", "right", "wrong")}
+    spread = {k: [min((f[k] for f in per_fold), default=0), max((f[k] for f in per_fold), default=0)]
+              for k in ("right", "wrong")}
+    return {"folds": per_fold, "total_held_out": total, "range_per_fold": spread,
+            "same_point_in_every_fold": len({tuple(p) if p else None for p in points}) == 1}

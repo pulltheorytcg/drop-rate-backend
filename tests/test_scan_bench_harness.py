@@ -167,8 +167,8 @@ def test_frozen_sides_keep_old_cards_and_place_new_ones_by_their_own_hash():
     frozen = {sb.hashed_key("c0"): "test", sb.hashed_key("c1"): "dev_fold_3"}
     out = sb.apply_frozen(scans + [{"game": "OP", "selected_catalogue_id": "c0"}], frozen)
     assert out["assignment"]["c0"] == "test" and out["assignment"]["c1"] == "dev_fold_3" and out["new_cards"] == 8
-    again = sb.apply_frozen(scans, frozen)
-    assert again["assignment"] == {k: v for k, v in out["assignment"].items()}           # deterministic
+    again = sb.apply_frozen(scans + [{"game": "OP", "selected_catalogue_id": "c0"}], frozen)
+    assert again["assignment"] == out["assignment"]                                       # deterministic
     assert "c0" not in sb.hashed_key("c0") and len(sb.hashed_key("c0")) == 20
 
 
@@ -178,3 +178,27 @@ def test_name_gaps_and_blur_helper():
     assert len(sb.name_language_gaps(rows)) == 1
     assert sb.blurred({"sharpness_bottom": 50.0}) is True and sb.blurred({"sharpness_photo": 500.0}) is False
     assert sb.blurred({}) is None
+
+
+def test_new_cards_go_to_the_side_short_of_their_game_and_difficulty():
+    """Fable, 8 Dec (second round): the existing cards never move; new labels correct the balance by stratum."""
+    old = [{"game": "OP", "selected_catalogue_id": f"t{i}", "card_kind": "standard", "sharpness_bottom": 500.0} for i in range(4)]
+    old += [{"game": "OP", "selected_catalogue_id": "d0", "card_kind": "standard", "sharpness_bottom": 500.0}]
+    frozen = {sb.hashed_key(f"t{i}"): "test" for i in range(4)} | {sb.hashed_key("d0"): "dev_fold_0"}
+    new = [{"game": "OP", "selected_catalogue_id": f"n{i}", "card_kind": "standard", "sharpness_bottom": 500.0} for i in range(3)]
+    blurred_new = [{"game": "OP", "selected_catalogue_id": "b0", "card_kind": "standard", "sharpness_bottom": 10.0}]
+    out = sb.apply_frozen(old + new + blurred_new, frozen)["assignment"]
+    assert all(out[f"t{i}"] == "test" for i in range(4)) and out["d0"] == "dev_fold_0"     # never reshuffled
+    assert all(out[f"n{i}"].startswith("dev") for i in range(3))     # OP sharp: test 4 vs dev 1, so dev until even
+    assert out["b0"].startswith("dev")                               # a new stratum: the tie goes to dev
+
+
+def test_mix_reports_each_sides_make_up_without_results():
+    rows = [{"split": "dev_fold_0", "game": "OP", "card_kind": "parallel / alt art", "sharpness_bottom": 10.0,
+             "photo_px": 1200, "photo_era": "new", "selected_catalogue_id": "a"},
+            {"split": "test", "game": "PK", "card_kind": "standard", "sharpness_bottom": 500.0, "photo_px": 3000,
+             "photo_era": "new", "selected_catalogue_id": "b"}]
+    mix = sb.mix(rows)
+    assert mix["dev"]["games"] == {"OP": {"scans": 1, "share": 1.0}} and mix["dev"]["blurred"] == 1 and mix["dev"]["parallels"] == 1
+    assert mix["test"]["photo_long_edge_px"]["under_1500"] == 0 and mix["dev"]["photo_long_edge_px"]["under_1500"] == 1
+    assert "outcomes" not in str(mix) and "right" not in str(mix)

@@ -29,7 +29,7 @@ from collections import Counter, defaultdict
 from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import UUID, uuid4
 
-BENCH_VERSION = "bench1"
+BENCH_VERSION = "bench2"
 PRINTING_UNKNOWN = {"BT18-043", "BT18-004", "OP10-046", "OP10-111", "046/080", "046/80"}
 RANK_BUG = ("2026-12-08T13:03", "2026-12-08T13:15")
 TIER_A_OUTCOMES = {"CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH"}
@@ -60,6 +60,12 @@ order by image_url
 limit 60
 """        # the frozen card -> side assignment, once Fable has approved it
 TEST_MIN = 50                 # Fable, 8 Dec: about 50 test / 39 dev, by physical card, stratified by game
+# The live free reader reads a cached reference picture's vectors in 0.1 ms (p50) / 7 ms (p95) per picture
+# (free_reader_shadow ms_pick_fetch / pick_cache_hits, 14 all-hit scans, 6-8 Dec 2026). The p95 is used.
+CACHED_REFERENCE_MS = 7.0
+# Test is locked (Fable, 8 Dec): scored once (R1-R6, bench b9909b3, 8 Dec 2026). A further scoring needs
+# BENCH_SCORE_TEST set to the next scoring's number (the file's test_scorings count + 1), and is then recorded.
+SCORE_TEST_ENV = "BENCH_SCORE_TEST"
 FOLDS = 5
 OUTCOMES = ("CORRECT", "RIGHT_CARD_WRONG_PRINTING", "RIGHT_CARD_PRINTING_OPEN", "WRONG", "SILENT")
 
@@ -390,10 +396,11 @@ def hash_topn(index, source_hashes: Sequence[int], n: int) -> list[str]:
     return [index.ids[i].decode() for i in nearest.tolist()]
 
 
-def recipes_report(rows: Sequence[Mapping[str, Any]], recipes, same_number) -> dict[str, Any]:
-    """R2-R6 fitted on dev, the chosen point scored once on test (aggregate only), with R1 on the same rows."""
+def recipes_report(rows: Sequence[Mapping[str, Any]], recipes, same_number, score_test: bool = False) -> dict[str, Any]:
+    """R2-R6 fitted on dev, with dev results as cross-validated ranges. The test side is scored only when the run was
+    explicitly unlocked for one more scoring (score_test; see test_lock); otherwise every test figure is "locked"."""
     dev = [r for r in rows if str(r.get("split") or "").startswith("dev") and r.get("r2")]
-    test = [r for r in rows if r.get("split") == "test" and r.get("r2")]
+    test = [r for r in rows if r.get("split") == "test" and r.get("r2")] if score_test else []
 
     def right_card(row, chosen):
         return same_number(chosen.get("number"), row.get("truth_number")) and names_match(chosen.get("name"), row.get("truth_name")) is not False
@@ -425,7 +432,12 @@ def recipes_report(rows: Sequence[Mapping[str, Any]], recipes, same_number) -> d
                 "wrong": sum(1 for r in answered if r["outcomes"]["free_reader/fr1-today"] == "WRONG")}
 
     def with_ci(score):
+        if not score_test:
+            return "locked"
         return {**score, "right_ci95": wilson(score["right"], score["scans"]), "wrong_ci95": wilson(score["wrong"], score["answered"] or 0)}
+
+    def fold_of(row):
+        return str(row.get("split"))
 
     def printing(row, chosen, margin):
         """R4: the chosen card's printing by art margin among its printings in the shortlist."""
@@ -468,27 +480,63 @@ def recipes_report(rows: Sequence[Mapping[str, Any]], recipes, same_number) -> d
     op_dev = Counter(recipes.checker_for_one_piece(c) for row in dev if row.get("game") == "ONE_PIECE_CARD_GAME"
                      for c in [r2(row, *fit2["point"])] if fit2["point"] and c is not None)
     parallels = [r for r in rows if r.get("card_kind") != "standard" and r.get("r2")]
-    ms = sorted(float(r["r2"]["ms"]) for r in rows if r.get("r2"))
+    timed = [r for r in dev if (r.get("r2") or {}).get("ms_parts")]
+    parts = {}
+    for name in ("whole_read", "shortlist", "photo_vector", "reference_vectors", "rank_agree", "orb", "added_with_reuse"):
+        values = sorted(float(r["r2"]["ms_parts"][name]) for r in timed if r["r2"]["ms_parts"].get(name) is not None)
+        parts[name] = {"p50": pct(values, 0.5), "p95": pct(values, 0.95), "scans": len(values)}
     return {
+        "test_scored": bool(score_test),
+        "R2_dev_cross_validated": recipes.cross_validate(dev, r2, grid2, right_card, fold_of),
+        "R3_dev_cross_validated": recipes.cross_validate(dev, r3, grid3, right_card, fold_of),
+        "speed_dev": {"parts_ms": parts, "cached_reference_ms": CACHED_REFERENCE_MS,
+                      "note": "added_with_reuse = shortlist + rank/agree + ORB + pool x cached reference read; the "
+                              "whole-card read is the late name read's (#1506) and the photo vector the picture "
+                              "step's, both already computed by the free reader when they run"},
         "dev_scans": len(dev), "test_scans": len(test),
         "shortlist_recall": {"truth_card_in_top20": sum(1 for r in rows if r.get("r2") and r["r2"]["truth_card_rank"] is not None),
                              "truth_printing_in_top20": sum(1 for r in rows if r.get("r2") and r["r2"]["truth_printing_rank"] is not None),
                              "truth_in_hash_60": sum(1 for r in rows if r.get("r2", {}).get("truth_in_hash")),
                              "truth_in_text_candidates": sum(1 for r in rows if r.get("r2", {}).get("truth_in_text")),
                              "with_features": sum(1 for r in rows if r.get("r2"))},
-        "R1_today": {"dev": r1_score(dev), "test": with_ci(r1_score(test))},
+        "R1_today": {"dev": r1_score(dev), "test": with_ci(r1_score(test)) if score_test else "locked"},
         "R2": {"dev_fit": fit2, "test_once": with_ci(recipes.score_once(test, r2, fit2["point"], right_card))},
         "R3": {"dev_fit": fit3, "test_once": with_ci(recipes.score_once(test, r3, fit3["point"], right_card))},
         "R4_printing": {"dev_by_margin": r4_dev, "chosen_margin": r4_choice,
-                        "test_once": r4_counts(test, fit3["point"], r4_choice) if r4_choice is not None else None},
+                        "test_once": (r4_counts(test, fit3["point"], r4_choice) if r4_choice is not None else None)
+                        if score_test else "locked", "closed": "Fable 8 Dec: printing stays as tiles, no preselection"},
         "R5_union": {"dev": recipes.score_once(dev, r5, fit3["point"] or (), right5),
+                     "dev_note": "dev figures use the dev-fitted point on dev itself (optimistic); see the cross-validated R2/R3",
                      "test_once": with_ci(recipes.score_once(test, r5, fit3["point"] or (), right5))},
-        "R6_paid_check": {"dev": r6_counts(dev), "test": r6_counts(test)},
+        "R6_paid_check": {"dev": r6_counts(dev), "test": r6_counts(test) if score_test else "locked"},
         "one_piece_confirming_check_dev": dict(op_dev),
         "parallels": {"scans": len(parallels), "truth_printing_in_top20": sum(1 for r in parallels if r["r2"]["truth_printing_rank"] is not None),
                       "truth_card_in_top20": sum(1 for r in parallels if r["r2"]["truth_card_rank"] is not None)},
-        "ms_r2_added": {"p50": pct(ms, 0.5), "p95": pct(ms, 0.95), "note": "whole-card read, shortlist, embedding and "
-                        "agreement; picture fetching (cached live) apart in each row's ms_fetch"}}
+        }
+
+
+def hard(row: Mapping[str, Any]) -> bool:
+    """Difficulty for placing new cards: a blurred photo or a parallel / alt-art printing."""
+    return bool(blurred(row)) or row.get("card_kind") != "standard"
+
+
+def mix(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Each side's make-up (features only, never results): games, blur, parallels, photo size, photo era."""
+    out = {}
+    for side in ("dev", "test"):
+        group = [r for r in rows if (str(r.get("split") or "").startswith("dev") if side == "dev" else r.get("split") == "test")]
+        n = len(group) or 1
+        games = Counter(r.get("game") or "?" for r in group)
+        sizes = sorted(float(r["photo_px"]) for r in group if r.get("photo_px"))
+        out[side] = {"scans": len(group), "cards": len({card_key(r) for r in group}),
+                     "games": {g: {"scans": c, "share": round(c / n, 3)} for g, c in sorted(games.items())},
+                     "blurred": sum(1 for r in group if blurred(r)), "blurred_share": round(sum(1 for r in group if blurred(r)) / n, 3),
+                     "blur_not_measured": sum(1 for r in group if blurred(r) is None),
+                     "parallels": sum(1 for r in group if r.get("card_kind") != "standard"),
+                     "hard": sum(1 for r in group if hard(r)), "hard_share": round(sum(1 for r in group if hard(r)) / n, 3),
+                     "photo_long_edge_px": {"p50": pct(sizes, 0.5), "p10": pct(sizes, 0.1), "under_1500": sum(1 for v in sizes if v < 1500)},
+                     "photo_era": dict(Counter(str(r.get("photo_era")) for r in group))}
+    return out
 
 
 def hashed_key(key: str) -> str:
@@ -498,9 +546,10 @@ def hashed_key(key: str) -> str:
 
 def apply_frozen(scans: Sequence[Mapping[str, Any]], frozen: Mapping[str, str], test_share: float = 0.5,
                  folds: int = FOLDS) -> dict[str, Any]:
-    """The frozen sides: a card already in the file keeps its side (newly labelled scans of it join it); a new card
-    is assigned alternately by game (Fable, 8 Dec), test then dev, in its hash order, so it never moves another card
-    and never straddles."""
+    """The frozen sides: a card already in the file keeps its side (newly labelled scans of it join it), so the existing
+    cards are never reshuffled. A NEW card goes to the side with fewer scans in its stratum (game x hard: blurred or
+    parallel), so new labels correct the balance (Fable, 8 Dec, second round); a tie goes to dev, which needs the
+    data for cross-validation. Cards are placed in hash order, one at a time, counting the ones just placed."""
     assign: dict[str, str] = {}
     added = 0
     new_by_game: dict[str, list] = defaultdict(list)
@@ -514,11 +563,19 @@ def apply_frozen(scans: Sequence[Mapping[str, Any]], frozen: Mapping[str, str], 
             new_by_game[s.get("game") or "?"].append(key)
             continue
         assign[key] = side
-    for game, keys in new_by_game.items():
-        for i, key in enumerate(sorted(keys, key=lambda k: _h(f"new|{k}"))):
-            h = _h(f"fold|{key}")
-            assign[key] = "test" if i % 2 == 0 else f"dev_fold_{h % folds}"
-            added += 1
+    stratum_of = {card_key(s): (s.get("game") or "?", hard(s)) for s in scans}
+    scans_of = Counter(card_key(s) for s in scans)
+    counts: Counter = Counter()
+    for s in scans:
+        side = assign.get(card_key(s))
+        if side is not None:
+            counts[(stratum_of[card_key(s)], "test" if side == "test" else "dev")] += 1
+    for key in sorted((k for keys in new_by_game.values() for k in keys), key=lambda k: _h(f"new|{k}")):
+        stratum = stratum_of[key]
+        side = "test" if counts[(stratum, "test")] < counts[(stratum, "dev")] else "dev"
+        assign[key] = "test" if side == "test" else f"dev_fold_{_h(f'fold|{key}') % folds}"
+        counts[(stratum, side)] += scans_of[key]
+        added += 1
     sizes = Counter(assign[card_key(s)] for s in scans)
     return {"frozen": True, "new_cards": added, "test_scans": sizes.get("test", 0),
             "dev_scans": sum(v for k, v in sizes.items() if k.startswith("dev")), "assignment": assign}
@@ -640,6 +697,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                 failures[str(exc) or "PHOTO_UNAVAILABLE"] += 1
                 continue
             outcomes, ms, firsts = {}, {}, {}
+            photo_vec = None              # the photo's whole-card vector, computed once per scan and reused by R2
             # 1. Today's free reader: number + name, then number + picture (the live free-first branches).
             started = time.perf_counter()
             first, reachable_card, reachable_printing, sharpness = None, False, False, None
@@ -666,6 +724,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                     rgb = np.asarray(raw.convert("RGB"))
                 left, top_, card_w, card_h = service.card_box((rgb.shape[1], rgb.shape[0]), fr.STRIP_FILL)
                 blur["sharpness_photo"] = sharpness_of(rgb)
+                blur["photo_px"] = int(max(rgb.shape[:2]))
                 blur["sharpness_bottom"] = sharpness_of(rgb, (left, top_ + card_h * service.LOWER_BAND[0], left + card_w,
                                                               min(rgb.shape[0], top_ + card_h * service.LOWER_BAND[1])))
                 ms["free_read_only"] = round((time.perf_counter() - started) * 1000, 1)
@@ -813,7 +872,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                 picture_cache[truth_url] = (embedder.embed(picture), embedder.embed(version_art_replay.art_crop(picture)))
                     same_game = gallery_vecs.get(str(truth.get("truth_system")), [])
                     if truth_url in picture_cache and same_game:
-                        photo_vec, truth_vec = embedder.embed(card), picture_cache[truth_url][0]
+                        photo_vec = photo_vec if photo_vec is not None else embedder.embed(card)
+                        truth_vec = picture_cache[truth_url][0]
                         place = ceiling.rank(photo_vec, truth_vec, same_game)
                         oracle.update(picture_rank=place, picture_top1=place <= 1, picture_top5=place <= 5, picture_top20=place <= 20)
                         sims = sorted([float(photo_vec @ g) for g in same_game] + [float(photo_vec @ truth_vec)], reverse=True)
@@ -831,10 +891,18 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             r6: dict[str, Any] = {}
             try:
                 if card is not None:
-                    r2_began = time.perf_counter()
+                    r2_began = mark = time.perf_counter()
+                    part: dict[str, float] = {}
+
+                    def lap(name):
+                        nonlocal mark
+                        now = time.perf_counter()
+                        part[name] = part.get(name, 0.0) + (now - mark) * 1000
+                        mark = now
                     result_lines, _ = whole_reader(np.asarray(card.convert("RGB")))
                     whole_text = " | ".join(str(line[1]) for line in result_lines or [])
                     all_text = " | ".join(t for t in (name_text, strip_text, whole_text) if t)
+                    lap("whole_read")
                     photo_hashes = [int(str(h), 16) for h in (photo.get("source_fingerprints") or []) if h]
                     hash_rows = hash_topn(hash_index, photo_hashes, HASH_SHORTLIST)
                     pool_rows = [{**{k: library[i].get(k) for k in ("provider", "provider_id", "name", "language",
@@ -854,18 +922,26 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                             seen_urls.add(r["image_url"])
                             shortlist.append(r)
                     embedder = embedder or bench.Embedder()
+                    lap("shortlist")
                     fetch_began = time.perf_counter()
                     pics = await bench._fetch_pictures([r["image_url"] for r in shortlist if r["image_url"] not in picture_cache])
                     r2_fetch_ms = (time.perf_counter() - fetch_began) * 1000
+                    mark = time.perf_counter()
                     from PIL import Image  # noqa: PLC0415
+                    new_refs = 0
                     for r in shortlist:
                         url = r["image_url"]
                         if url not in picture_cache and pics.get(url):
                             with Image.open(io.BytesIO(pics[url])) as raw:
                                 picture = raw.convert("RGB")
                                 picture_cache[url] = (embedder.embed(picture), embedder.embed(version_art_replay.art_crop(picture)))
-                    photo_whole = embedder.embed(card)
+                            new_refs += 1
+                    lap("reference_vectors")        # live: read from the reader's feature store (CACHED_REFERENCE_MS each)
+                    reused = photo_vec is not None
+                    photo_whole = photo_vec if reused else embedder.embed(card)
+                    photo_vec = photo_whole
                     photo_art = embedder.embed(version_art_replay.art_crop(card))
+                    lap("photo_vector")
                     ranked = sorted((r for r in shortlist if r["image_url"] in picture_cache),
                                     key=lambda r: -float(picture_cache[r["image_url"]][0] @ photo_whole))[:20]
                     ids = {str(p) for p in truth.get("truth_provider_ids") or [] if p}
@@ -877,12 +953,16 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                      | {"sim": round(float(picture_cache[r["image_url"]][0] @ photo_whole), 4),
                                         "art": round(float(picture_cache[r["image_url"]][1] @ photo_art), 4),
                                         "agreement": recipes.agreement(all_text, r)})
+                    lap("rank_agree")
                     photo_orb = bench.orb_prepare(card)
                     for k in recipes.KS:                # the geometric check for the best-agreeing candidate of each K
                         top = max(cands[:k], key=lambda c: c["agreement"]["score"], default=None)
                         if top is not None and "inliers" not in top and pics.get(top["image_url"]) is not None:
                             with Image.open(io.BytesIO(pics[top["image_url"]])) as raw:
                                 top["inliers"] = int(bench.orb_match(bench.orb_prepare(raw.convert("RGB")), photo_orb)[0])
+                    lap("orb")
+                    part["added_with_reuse"] = (part["shortlist"] + part["rank_agree"] + part["orb"]
+                                                + len(shortlist) * CACHED_REFERENCE_MS)
                     truth_at = next((i for i, c in enumerate(cands) if rr.same_number(c["number"], truth_card["number"])
                                      and names_match(c["name"], truth_card["name"]) is not False), None)
                     r2 = {"cands": cands, "truth_card_rank": truth_at,
@@ -890,7 +970,9 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                           "truth_in_hash": any(rr.same_number(library[i].get("card_number"), truth_card["number"]) for i in hash_rows if i in library),
                           "truth_in_text": any(rr.same_number(r.get("number"), truth_card["number"]) for r in pool_rows if r["source"] != "hash"),
                           "pool": len(shortlist), "ms": round((time.perf_counter() - r2_began) * 1000 - r2_fetch_ms, 1),
-                          "ms_fetch": round(r2_fetch_ms, 1)}
+                          "ms_fetch": round(r2_fetch_ms, 1),
+                          "ms_parts": {k: round(v, 1) for k, v in part.items()},
+                          "photo_vector_reused": reused, "new_reference_vectors": new_refs}
                     # R6: the paid answer against our number read and our picture.
                     paid_top = firsts["paid_stored/v1"]
                     if paid_top:
@@ -916,32 +998,45 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     finally:
         await pool.close()
     splits_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), SPLITS_FILE)
+    scorings_so_far = 0
     if os.path.exists(splits_path):
         import json  # noqa: PLC0415
         with open(splits_path, encoding="utf-8") as handle:
-            splits = apply_frozen(rows, json.load(handle)["sides"])
+            frozen_file = json.load(handle)
+        splits = apply_frozen(rows, frozen_file["sides"])
+        scorings_so_far = len(frozen_file.get("test_scorings") or [])
     else:
         splits = propose_splits(rows)
     for r in rows:
         r["split"] = splits["assignment"].get(card_key(r))
-    recipe_report = recipes_report(rows, recipes, rr.same_number)
+    score_test = os.getenv(SCORE_TEST_ENV, "").strip() == str(scorings_so_far + 1)
+    # Locked (the default): every report below is dev only; the test side shows only its make-up (mix).
+    scored = rows if score_test else [r for r in rows if r.get("split") != "test"]
+    recipe_report = recipes_report(rows, recipes, rr.same_number, score_test)
     # Test is scored only when a recipe is proposed, never read scan by scan: its rows carry no recipe detail.
+    test_hidden = ("r2", "r6", "outcomes", "checks", "oracle", "firsts", "pictures", "truth_number", "truth_name",
+                   "selected_catalogue_id", "name_gaps")
     public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "truth_ids")
-                    and not (str(r.get("split")) == "test" and k in ("r2", "r6"))} for r in rows]
+                    and not (str(r.get("split")) == "test" and k in test_hidden)} for r in rows]
     for r, pr in zip(rows, public_rows):
         pr["split"] = r["split"] = splits["assignment"].get(card_key(r))
     return {"mode": "SCAN_BENCH", "version": BENCH_VERSION, "methods": list(METHODS),
             "truth": {"tier_a_scans": len(rows), "excluded": dict(exclusions), "photo_failures": dict(failures)},
-            "scorecard": scorecard(rows, METHODS),
-            "five_checks": check_tables(rows, METHODS), "stock_picture_coverage": coverage,
-            "oracle_by_signal": oracle_by_signal(rows), "misses_by_blur": misses_by_blur(rows, METHODS),
-            "picture_margins": {"same_number_all": picture_margins(rows, "same_number"),
+            "test_lock": {"scored_this_run": score_test, "test_scorings_before": scorings_so_far,
+                          "unlock": f"{SCORE_TEST_ENV}={scorings_so_far + 1} scores test once more (record it in "
+                                    "bench_splits.json test_scorings and Plan 25 D2)",
+                          "reports_cover": "dev and test" if score_test else "dev only"},
+            "mix": mix(rows),
+            "scorecard": scorecard(scored, METHODS),
+            "five_checks": check_tables(scored, METHODS), "stock_picture_coverage": coverage,
+            "oracle_by_signal": oracle_by_signal(scored), "misses_by_blur": misses_by_blur(scored, METHODS),
+            "picture_margins": {"same_number_all": picture_margins(scored, "same_number"),
                                 "same_number_dev": picture_margins(rows, "same_number", ["dev"]),
-                                "gallery_all": picture_margins(rows, "gallery"),
+                                "gallery_all": picture_margins(scored, "gallery"),
                                 "gallery_dev": picture_margins(rows, "gallery", ["dev"]),
                                 "gallery_note": f"the true picture among {GALLERY_PER_GAME} random library pictures of its game: "
                                                 "optimistic (the real library is larger)"},
-            "name_language_gaps": name_language_gaps(rows), "recipes": recipe_report,
+            "name_language_gaps": name_language_gaps(scored), "recipes": recipe_report,
             "split_sides_hashed": {"sides": {hashed_key(k): v for k, v in sorted(splits["assignment"].items())}},
             "splits_proposed": {k: v for k, v in splits.items() if k != "assignment"},
             "rows": public_rows, "seconds": round(time.perf_counter() - began, 1), "ok": bool(rows)}
