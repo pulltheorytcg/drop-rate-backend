@@ -308,7 +308,7 @@ class Run:
         const before = __e2e.csp.length;
         const img = new Image(); img.src = url + (url.startsWith('data:') ? '' : (url.includes('?') ? '&' : '?') + 'probe=' + Date.now());
         document.body.append(img);
-        try { await img.decode(); } catch (_) {}
+        await Promise.race([img.decode().catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
         await new Promise(r => setTimeout(r, 400));
         out[name] = {refusals: __e2e.csp.length - before, loaded: img.naturalWidth > 0};
         img.remove();
@@ -318,7 +318,8 @@ class Run:
         const before = __e2e.csp.length;
         const v = document.createElement('video'); setup(v); document.body.append(v);
         await new Promise(r => setTimeout(r, 300));
-        try { await v.play(); } catch (_) {}
+        // play() can stay pending for ever on a <video> with nothing to play: never wait more than a second.
+        await Promise.race([v.play().catch(() => {}), new Promise(r => setTimeout(r, 1000))]);
         await new Promise(r => setTimeout(r, 500));
         out[name] = {refusals: __e2e.csp.length - before, detail: __e2e.csp.slice(before)};
         v.remove();
