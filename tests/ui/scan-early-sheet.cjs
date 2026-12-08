@@ -237,7 +237,7 @@ const VERSIONS = [
     f.scanner.showReview(); await settle(); await settle();
     const choices = [...f.scanner.find('.dr-scan-review-list').querySelectorAll('[data-early-choice]')];
     assert.equal(choices.length, 2);
-    assert.match(choices[0].textContent, /Base · EXTRA BOOSTER -MEMORIAL COLLECTION- \[EB-01\] · Rare/);
+    assert.equal(choices[0].textContent, 'Base · EB-01 · Rare', 'the set is named once, by its bracketed code');
     assert.equal(choices[1].textContent, 'Parallel · Special', 'an internal set number is never shown');
     assert.ok(!/569201|569114/.test(f.scanner.find('.dr-scan-review-list').textContent));
     assert.deepEqual(fetched.filter(u => u.includes('reference-image')), [tiles[0].reference_image_path], 'the picture comes through our proxy');
@@ -246,6 +246,26 @@ const VERSIONS = [
     assert.equal(img.hidden, false); assert.equal(img.getAttribute('src'), 'blob:preview');
     assert.equal(choices[1].querySelector('img').hidden, true, 'no proxy path: no broken picture');
     gate.resolve(); await running; await settle();
+    f.finish(); checks++;
+  }
+
+  // Mobile live check, 8 Dec: a tile repeated its set name (nine lines on a phone) and three promo tiles read alike.
+  {
+    const f = fixture(async () => ({}));
+    const label = f.w.DropRateScanner.earlyTileLabel;
+    const row = [
+      {provider_id: 'EB01-003_p1', printing_label: 'Alt art – BOOSTER PACK -THE AZURE SEA’S SEVEN- [OP14-EB04]',
+       set_name: 'BOOSTER PACK -THE AZURE SEA’S SEVEN- [OP14-EB04]', rarity: 'Special'},
+      {provider_id: 'EB01-003', printing_label: 'Base', set_name: 'EXTRA BOOSTER -MEMORIAL COLLECTION- [EB-01]', rarity: 'Rare'},
+      ...[2, 3, 4].map(n => ({provider_id: `EB01-003_p${n}`, printing_label: 'Same art, different release', set_name: 'Promotion card', rarity: 'Rare'})),
+      {provider_id: 'P-1', printing_label: 'Promo', set_name: 'Promotion card', rarity: 'Rare'},
+      {provider_id: 'P-2', printing_label: 'Promo', set_name: 'Promotion card', rarity: 'Rare'}];
+    assert.deepEqual(row.map(p => label(p, row)), ['Alt art · OP14-EB04 · Special', 'Base · EB-01 · Rare',
+      'Same art, different release · Promotion card · Rare · Version 2', 'Same art, different release · Promotion card · Rare · Version 3',
+      'Same art, different release · Promotion card · Rare · Version 4', 'Promo · Promotion card · Rare · Version 1',
+      'Promo · Promotion card · Rare · Version 2']);
+    assert.equal(label({printing_label: 'Parallel', set_name: '569201', rarity: 'Special'}), 'Parallel · Special', 'no internal number');
+    assert.equal(label({}), 'This version');
     f.finish(); checks++;
   }
 
@@ -437,5 +457,5 @@ const VERSIONS = [
     checks++;
   }
 
-  console.log(`Early sheet: ${checks} stream, agree, tap, scan-on-while-pending, replay-early-row, not-here, tile-pictures, own-pictures-and-labels, disagree, cut, late, duplicate, no-stream, busy and off scenarios passed.`);
+  console.log(`Early sheet: ${checks} stream, agree, tap, scan-on-while-pending, replay-early-row, not-here, tile-pictures, tile-labels, own-pictures-and-labels, disagree, cut, late, duplicate, no-stream, busy and off scenarios passed.`);
 })().catch(error => { console.error(error); process.exit(1); });

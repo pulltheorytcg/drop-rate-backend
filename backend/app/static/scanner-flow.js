@@ -244,10 +244,26 @@ window.DropRateScanner = (() => {
   const earlyNameKey = value => String(value || "").replace(/&amp;/g, "&").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
   /* A version tile's words: its printing label (Base, Parallel, Reprint…), the set's name and the rarity. The library's
      set ids are often internal numbers ("569201"), so one is shown only when it reads as a set code (OP06, EB01). */
-  const earlyTileLabel = printing => {
-    const set = (printing?.set_name && !/^\s*\d+\s*$/.test(printing.set_name) ? printing.set_name : "")
-      || (/^[A-Za-z]{1,5}-?\d{1,3}[A-Za-z]?$/.test(String(printing?.set_id || "")) ? printing.set_id : "");
-    return [printing?.printing_label, set, printing?.rarity].filter(Boolean).join(" · ") || printing?.language || "This version";
+  /* 8 Dec 2026 (mobile live check): a tile read "Alt art – BOOSTER PACK -THE AZURE SEA'S SEVEN- [OP14-EB04] · BOOSTER
+     PACK -THE AZURE SEA'S SEVEN- [OP14-EB04] · Special" (nine lines on a phone), and three promo tiles read the same
+     words. The set is now named once, by the code in its brackets when it has one ("OP14-EB04"), and tiles that would
+     still read alike say which version they are ("Version 3", from the picture's _p3 suffix, else their place). */
+  const earlySetName = printing => {
+    const name = printing?.set_name && !/^\s*\d+\s*$/.test(printing.set_name) ? String(printing.set_name).trim() : "";
+    return name || (/^[A-Za-z]{1,5}-?\d{1,3}[A-Za-z]?$/.test(String(printing?.set_id || "")) ? String(printing.set_id) : "");
+  };
+  const earlyTileText = printing => {
+    const name = earlySetName(printing), code = name.match(/\[([A-Za-z0-9-]{2,20})\]\s*$/)?.[1] || "";
+    let label = String(printing?.printing_label || "").trim();
+    if (name && label.endsWith(name)) label = label.slice(0, -name.length).replace(/[\s–—-]+$/, "").trim();
+    const parts = [label, code || name, printing?.rarity].filter(Boolean);
+    return parts.filter((part, i) => parts.indexOf(part) === i).join(" · ") || printing?.language || "This version";
+  };
+  const earlyTileLabel = (printing, row = []) => {
+    const text = earlyTileText(printing), alike = row.filter(other => earlyTileText(other) === text);
+    if (alike.length < 2) return text;
+    const suffix = String(printing?.provider_id || "").match(/_p(\d+)$/i)?.[1];
+    return text + " · Version " + (suffix ? Number(suffix) : alike.indexOf(printing) + 1);
   };
   const earlySameCard = (candidate, card) => {
     if (!candidate || !card) return false;
@@ -4104,7 +4120,7 @@ window.DropRateScanner = (() => {
             choice.append(this.tilePicture(printing));
             // 8 Dec 2026 (live check): the label is what a seller can read: the printing label, the set's name and the
             // rarity, never the library's internal set number.
-            const label = earlyTileLabel(printing);
+            const label = earlyTileLabel(printing, early.printings);
             choice.append(node("span", "dr-scan-version-label", label));
             choice.dataset.earlyChoice = String(printing.provider_id || ""); choice.disabled = this.saving; row.append(choice);
           }
