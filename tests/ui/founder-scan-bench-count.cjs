@@ -17,10 +17,11 @@ const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(re
   w.fetch = async () => ({ok: true, blob: async () => new w.Blob(['x'])});
   const scans = Array.from({length: 10}, (_, i) => ({run_id: `r${i}`, reason: i < 7 ? 'UNLABELLED' : 'SELLER_RECHECK'}));
   const labelled = new Set();
-  let queueCalls = 0;
+  let queueCalls = 0, queueGate = null;
   w.__api = async (url, options) => {
     if (url.startsWith('/api/v1/founder/scan-bench/queue?')) {
       queueCalls += 1;
+      if (queueGate) await queueGate;   // the server answers the queue only after a label sent later is saved
       const skip = new Set(decodeURIComponent(url.split('skip=')[1] || '').split(',').filter(Boolean));
       const open = scans.filter(s => !labelled.has(s.run_id) && !skip.has(s.run_id));
       const groups = {};
@@ -84,5 +85,16 @@ const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(re
   assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'}, 'labelling again counts once');
   await tick(20);                     // later fetches (after the withdrawal and the new label) agree
   assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'});
+  // The race seen on a phone: the queue request leaves before a label, and the server saves the label first.
+  // The label must still count once ("3 of 9", never "4 of 10").
+  let release; queueGate = new Promise(resolve => { release = resolve; });
+  const asked = queueCalls;
+  bar("Can't tell from this photo").click();
+  await tick(12);
+  assert.ok(queueCalls > asked, 'a queue request is on its way');
+  assert.deepEqual(counts(), {done: 2, left: 7, text: '3 of 9'});
+  queueGate = null; release();
+  await tick(20);
+  assert.deepEqual(counts(), {done: 2, left: 7, text: '3 of 9'}, 'a label saved during a queue request counts once');
   console.log('founder-scan-bench-count: ok');
 })().catch(error => { console.error(error); process.exit(1); });

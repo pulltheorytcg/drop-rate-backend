@@ -62,7 +62,7 @@
   });
   // Withdraw one of your own labels by scan id (appends a WITHDRAWN row; nothing is deleted). For a label made
   // by mistake on this account that Undo can no longer reach.
-  const withdrawBox = node("input", "dr-bench-ids"); withdrawBox.type = "text";
+  const withdrawBox = node("input", "dr-bench-withdraw-id"); withdrawBox.type = "text";
   withdrawBox.placeholder = "Scan id of your label to withdraw"; withdrawBox.setAttribute("aria-label", "Scan id of your label to withdraw");
   const withdrawStatus = node("p", "muted");
   const withdrawButton = button("ghost-button", "Withdraw my label", async () => {
@@ -226,7 +226,11 @@
   // The count shown: the server leaves out every scan this page passes as "skip" (labelled, skipped, or merely
   // held ahead), so the scans held here but not yet answered are added back. "Left" then falls only when a scan
   // is labelled or skipped, never because the next ones were fetched ahead.
-  let lastQueue = null, lastSkipped = new Set(), goneSinceFetch = [], answeredTotal = 0, savedTotal = 0, savedAtFetch = 0;
+  // "Done" is the server's count from the first queue answer plus this page's own answers since (Back takes one
+  // off). Later queue answers are not used for it: a label saved while a queue request is on its way would be
+  // counted twice. "Left" needs no such care: every scan shown here is in the skip list, so labelling one never
+  // changes the server's "remaining".
+  let lastQueue = null, lastSkipped = new Set(), goneSinceFetch = [], answeredTotal = 0, baseDone = null;
 
   // Photos and stock pictures come from our own API with the founder's sign-in, kept in memory.
   async function blobUrl(url) {
@@ -319,7 +323,7 @@
     for (const entry of held) counts[entry.item.queue_reason] = (counts[entry.item.queue_reason] || 0) + 1;
     for (const entry of gone) counts[entry.item.queue_reason] = Math.max(0, (counts[entry.item.queue_reason] || 0) - 1);
     const left = Math.max(0, (Number(lastQueue.remaining) || 0) + held.length - gone.length);
-    const done = (Number(lastQueue.done) || 0) + Math.max(0, answeredTotal - savedAtFetch);
+    const done = Math.max(0, (baseDone ?? 0) + answeredTotal);
     const total = done + left;
     progress.textContent = left ? `${done + 1} of ${total}` : `${done} of ${total}`;
     meter.max = Math.max(1, total); meter.value = done;
@@ -332,9 +336,10 @@
     let failed = null;
     try {
       const skipped = [...seen].slice(-200);
-      const savedWhenAsked = savedTotal;
+      const answeredWhenAsked = answeredTotal;
       const data = await apiRequest(`${API}/queue?limit=3&skip=${encodeURIComponent(skipped.join(","))}`);
-      lastQueue = data; lastSkipped = new Set(skipped); goneSinceFetch = []; savedAtFetch = savedWhenAsked;
+      lastQueue = data; lastSkipped = new Set(skipped); goneSinceFetch = [];
+      if (baseDone === null) baseDone = (Number(data.done) || 0) - answeredWhenAsked;
       for (const item of data.items || []) {
         if (seen.has(item.run_id)) continue;
         seen.add(item.run_id);
@@ -560,11 +565,11 @@
             if (!target.id) { outbox.shift(); continue; }
             const data = await apiRequest(`${API}/withdraw`, {method: "POST",
               body: JSON.stringify({...withdraw, label_id: target.id})});
-            ref.id = data.label_id; savedTotal -= 1;
+            ref.id = data.label_id;
           } else {
             const body = supersedes && supersedes.id ? {...label, supersedes_label_id: supersedes.id} : label;
             const data = await apiRequest(`${API}/label`, {method: "POST", body: JSON.stringify(body)});
-            ref.id = data.label_id; savedTotal += 1;
+            ref.id = data.label_id;
           }
           outbox.shift();
           unsent.textContent = "";
@@ -654,6 +659,7 @@
     for (const entry of ahead) forget(entry);
     for (const old of history) forget(old.entry);
     ahead.length = 0; seen.clear(); history.length = 0; current = null; replacing = null; lastQueue = null;
+    answeredTotal = 0; baseDone = null; goneSinceFetch = []; lastSkipped = new Set();
     body.replaceChildren(); closeBench();
   }
   // founder-dashboard.js (loaded after this script) builds the groups box; access can be verified before it

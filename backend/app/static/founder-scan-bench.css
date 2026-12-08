@@ -24,7 +24,7 @@ body.dr-bench-open { overflow: hidden; }
 .dr-bench-advanced summary { cursor: pointer; color: var(--muted, #9aa3b2); min-height: 32px; }
 .dr-bench-advanced[open] > *:not(summary) { margin-top: 8px; }
 .dr-bench-more-entry[hidden] { display: none !important; }
-.dr-bench-ids { display: block; width: 100%; box-sizing: border-box; font-size: 16px; }
+.dr-bench-ids, .dr-bench-withdraw-id { display: block; width: 100%; box-sizing: border-box; font-size: 16px; }
 
 /* Full-screen overlay */
 .dr-bench {
