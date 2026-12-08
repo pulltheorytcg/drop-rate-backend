@@ -399,6 +399,13 @@ class Settings:
     # "band" (the name cut at the game's band) or "whole" (the whole photo, detector 2000: the read NAME_PLACE
     # found the gain with). Chosen from NAME_BAND_REPLAY.
     free_reader_name_band_mode: str = "band"
+    # 8 Dec 2026 (route_health.py): founder alert when a route fails on >20% of >=20 calls in 15 min. On by default.
+    route_error_watch_enabled: bool = True
+    # 8 Dec 2026: the early sheet (plan "free-first early sheet"): the free reader's accepted card is streamed to
+    # the phone as soon as it is read, before the paid answer. Founder and test accounts only. Off by default.
+    free_first_early_sheet_enabled: bool = False
+    # 8 Dec 2026 (early-sheet spike): the stream probe route (stream_probe.py). Off by default; timings only.
+    stream_probe_enabled: bool = False
     # Owner, 7 Dec 2026: Korean cards may be kept in a collection (never sold, never priced). Off by
     # default: off keeps Korean recognise-only (named, never added), as on 6 December.
     korean_collection_enabled: bool = False
@@ -808,6 +815,9 @@ class Settings:
             free_reader_name_band_enabled=_failsafe_boolean("TCG_FREE_READER_NAME_BAND_ENABLED", False),
             free_reader_name_band_det=_failsafe_choice("TCG_FREE_READER_NAME_BAND_DET", "960", {"960", "2000"}),
             free_reader_name_band_mode=_failsafe_choice("TCG_FREE_READER_NAME_BAND_MODE", "band", {"band", "whole"}),
+            route_error_watch_enabled=_failsafe_boolean("TCG_ROUTE_ERROR_WATCH_ENABLED", True),
+            free_first_early_sheet_enabled=_failsafe_boolean("TCG_FREE_FIRST_EARLY_SHEET", False),
+            stream_probe_enabled=_failsafe_boolean("TCG_STREAM_PROBE_ENABLED", False),
             korean_collection_enabled=_failsafe_boolean("TCG_KOREAN_COLLECTION_ENABLED", False),
             ocr_picture_margin_bps=_failsafe_int("TCG_OCR_PICTURE_MARGIN_BPS", 800, minimum=100, maximum=5000),
             ocr_picture_floor_bps=_failsafe_int("TCG_OCR_PICTURE_FLOOR_BPS", 5000, minimum=3000, maximum=9900),

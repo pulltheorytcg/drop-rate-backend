@@ -614,8 +614,12 @@ function ownerSharedScanner() {
         role: "seller", session: () => state.session,
         // Scanner owns account-bound refresh; do not retry a stale request using a new login.
         request: (path, options) => apiRequest(path, options, false),
+        // 8 Dec 2026: apiRequest can read an event-stream answer (the early sheet, founder and test accounts).
+        streams: true,
         // Task 17c: how many photos to read at once, and whether to show a quick match.
         scanSettings: () => apiRequest("/api/v1/recognition/status", {}, false),
+        // 8 Dec 2026: founders see a marker when those settings fail to load (the scanner then runs on defaults).
+        founder: () => Boolean(window.DropRateQuickSell?.isFounder?.()),
         // Plan 17 WP-E: one refresh at a time for the whole page. A second
         // refresh of the same token (scanner + portal) revokes the session.
         refreshSession: async token => {
@@ -877,7 +881,7 @@ function ownerScanCanMaterializeCandidate(candidate) {
   if (candidate.source_kind !== "PROVIDER") return false;
   if (!candidate.provider || !candidate.provider_id || !candidate.provider_language) return false;
   const signals = candidate.signals || {};
-  return Number(candidate.score || 0) >= Number(state.ownerRecognition.status?.exact_threshold || 0.82)
+  return Number(candidate.score || 0) >= Number(state.ownerRecognition.status?.exact_threshold ?? 0.82)
     && Number(signals?.card_number?.match || 0) >= 0.99
     && !signals?.card_number?.ocr_conflict
     && Number(signals?.provider?.match || 0) >= 0.90
@@ -1031,7 +1035,7 @@ function ownerScanRenderResult(data) {
 
   const candidates = (data.candidates || [])
     .filter((candidate) => !candidate.hard_rejected)
-    .sort((a, b) => Number(a.rank || 9999) - Number(b.rank || 9999))
+    .sort((a, b) => Number(a.rank ?? 9999) - Number(b.rank ?? 9999))
     .filter((candidate) => candidate.catalogue_id || candidate.source_kind === "PROVIDER")
     .slice(0, 5);
 
@@ -1815,7 +1819,7 @@ async function ownerBatchRecognise(dataUrl) {
     const candidates = (data.candidates || [])
       .filter((candidate) => !candidate.hard_rejected)
       .filter((candidate) => candidate.catalogue_id || candidate.source_kind === "PROVIDER")
-      .sort((left, right) => Number(left.rank || 9999) - Number(right.rank || 9999));
+      .sort((left, right) => Number(left.rank ?? 9999) - Number(right.rank ?? 9999));
     const top = candidates[0] || null;
     const autoRecognised =
       data.run?.decision === "EXACT_CANDIDATE"

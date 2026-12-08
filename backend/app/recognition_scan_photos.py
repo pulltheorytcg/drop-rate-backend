@@ -13,7 +13,10 @@ had no real photos to read.
 * **Retention:** an hourly cleanup (``run_scan_photo_cleanup_loop``) deletes a
   photo when the seller's latest feedback is a rejection, when there is no
   confirmation 30 days after the scan, or when the owner account is closed
-  (inactive). Confirmed photos stay. The reason is decided and re-checked in the
+  (inactive). Confirmed photos stay. Founder accounts and the listed test
+  accounts (the live pre-read and capture-gate owner lists) are exempt from the
+  rejection and 30-day rules, so the scan bench keeps their photos (8 Dec 2026,
+  migration 20261208130000); a closed account is still cleaned up. The reason is decided and re-checked in the
   database (migration 20261202233000); the row is marked first, then the object
   is removed, then the removal is recorded. Every step is idempotent and a
   failed removal is retried on the next run. Rows are never deleted; the table's
@@ -23,8 +26,10 @@ had no real photos to read.
   the listing, Shopify or eBay code reads this table or prefix
   (tests/test_recognition_scan_photos.py checks that).
 
-Switches (both default on): ``TCG_SCAN_PHOTO_KEEP_ENABLED`` (store new photos)
-and ``TCG_SCAN_PHOTO_CLEANUP_ENABLED`` (the retention cleanup). Storage itself
+Switches (all default on): ``TCG_SCAN_PHOTO_KEEP_ENABLED`` (store new photos),
+``TCG_SCAN_PHOTO_CLEANUP_ENABLED`` (the retention cleanup) and
+``TCG_SCAN_PHOTO_FOUNDER_EXEMPT_ENABLED`` (the founder/test-account exemption;
+off = every account is cleaned up as before). Storage itself
 needs ``TCG_OBJECT_STORE_ENABLED`` and the ``TCG_SUPABASE_STORAGE_*`` settings;
 without them nothing is kept. Nothing here logs the photo, its key or a link.
 """
@@ -44,6 +49,7 @@ log = logging.getLogger(__name__)
 
 KEEP_SWITCH = "TCG_SCAN_PHOTO_KEEP_ENABLED"
 CLEANUP_SWITCH = "TCG_SCAN_PHOTO_CLEANUP_ENABLED"
+EXEMPT_SWITCH = "TCG_SCAN_PHOTO_FOUNDER_EXEMPT_ENABLED"
 UPLOAD_TIMEOUT_SECONDS = 30.0
 DELETE_TIMEOUT_SECONDS = 15.0
 CLEANUP_BATCH = 200
@@ -61,6 +67,9 @@ on conflict (run_id) do nothing
 DUE_SQL = "select run_id,object_key,reason from tcg.recognition_scan_photos_due($1)"
 RETIRE_SQL = "select tcg.retire_recognition_scan_photo($1)"
 REMOVED_SQL = "select tcg.recognition_scan_photo_object_removed($1)"
+# Founder and listed test accounts exempt from the rejection and 30-day rules.
+DUE_EXEMPT_SQL = "select run_id,object_key,reason from tcg.recognition_scan_photos_due($1,$2::uuid[])"
+RETIRE_EXEMPT_SQL = "select tcg.retire_recognition_scan_photo($1,$2::uuid[])"
 
 
 def _switch(name: str) -> bool:
@@ -73,6 +82,34 @@ def keep_enabled() -> bool:
 
 def cleanup_enabled() -> bool:
     return _switch(CLEANUP_SWITCH)
+
+
+def exempt_enabled() -> bool:
+    return _switch(EXEMPT_SWITCH)
+
+
+def exempt_owner_ids(settings: Any = None) -> list[UUID]:
+    """The existing founder/test allow-lists: live pre-read and capture-gate owners.
+
+    Founder accounts themselves are recognised in the database (owner_type
+    FOUNDER). No new list: these are the owners the free-first scanner and the
+    capture gate already treat as test accounts. Never raises.
+    """
+    try:
+        if settings is None:
+            from .settings import get_settings  # noqa: PLC0415
+            settings = get_settings()
+        listed: set[UUID] = set()
+        for name in ("live_pre_read_owner_ids", "capture_gate_owner_ids"):
+            for value in getattr(settings, name, ()) or ():
+                try:
+                    listed.add(UUID(str(value)))
+                except ValueError:
+                    continue
+        return sorted(listed, key=str)
+    except Exception as exc:  # noqa: BLE001 - founders are still exempt in the database
+        log.warning("SCAN_PHOTO_EXEMPT_LIST_FAILED type=%s", type(exc).__name__)
+        return []
 
 
 def _storage() -> Any | None:
@@ -162,16 +199,23 @@ async def cleanup_scan_photos(pool: Any, actor_user_id: Any, *, storage: Any = N
         return {**counts, "skipped": "STORAGE_OFF"}
     actor = UUID(str(actor_user_id))
     request_id = f"scan-photo-cleanup:{uuid4()}"
+    exempt = exempt_owner_ids() if exempt_enabled() else None
     async with user_connection(pool, actor, request_id) as connection:
         await require_platform_admin(connection)
-        due = list(await connection.fetch(DUE_SQL, limit))
+        if exempt is None:
+            due = list(await connection.fetch(DUE_SQL, limit))
+        else:
+            due = list(await connection.fetch(DUE_EXEMPT_SQL, limit, exempt))
     counts["due"] = len(due)
     for row in due:
         run_id = row["run_id"]
         try:
             async with user_connection(pool, actor, request_id) as connection:
                 await require_platform_admin(connection)
-                state = await connection.fetchval(RETIRE_SQL, run_id)
+                if exempt is None:
+                    state = await connection.fetchval(RETIRE_SQL, run_id)
+                else:
+                    state = await connection.fetchval(RETIRE_EXEMPT_SQL, run_id, exempt)
             if state not in {"MARKED", "ALREADY_MARKED"}:
                 counts["kept_after_recheck"] += 1
                 continue
@@ -195,7 +239,11 @@ async def run_scan_photo_cleanup_loop(pool: Any, actor_user_id: str) -> None:
     while True:
         try:
             counts = await cleanup_scan_photos(pool, actor_user_id)
-            if counts.get("due") or counts.get("failed"):
+            if cleanup_enabled():
+                # A kept scan's pre-read frames go with its photo (recognition_scan_frames.py).
+                from .recognition_scan_frames import cleanup_scan_frames  # noqa: PLC0415
+                counts.update(await cleanup_scan_frames(pool, actor_user_id))
+            if counts.get("due") or counts.get("failed") or counts.get("frames_due") or counts.get("frames_failed"):
                 log.info("SCAN_PHOTO_CLEANUP %s", " ".join(f"{k}={v}" for k, v in counts.items()))
         except asyncio.CancelledError:
             raise

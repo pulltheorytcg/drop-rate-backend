@@ -1055,6 +1055,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 8 Dec 2026: the built late name read (TCG_FREE_READER_NAME_BAND_ENABLED) replayed under section C.
         import name_band_replay  # noqa: PLC0415 - same folder
         report = asyncio.run(name_band_replay.run())
+    elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "SCAN_BENCH":
+        # 8 Dec 2026 (Plan 25 D2): the scan bench: methods scored on tier-A truth, card and printing level.
+        import scan_bench  # noqa: PLC0415 - same folder
+        report = asyncio.run(scan_bench.run())
     elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "RECALL_REPLAY":
         # 6 Dec 2026: read-only recall replay of the free reader on every scan with an answer (Plan 25, step 0).
         import recall_replay  # noqa: PLC0415 - same folder

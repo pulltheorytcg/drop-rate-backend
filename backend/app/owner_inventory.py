@@ -267,7 +267,7 @@ async def grading_candidates(request: Request,
                              "counts": counts, "items": [{key: item.get(key) for key in keep} for item in shown]})
 
 
-@router.get("/{inventory_id}")
+@router.get("/{inventory_id:uuid}")    # a UUID only: "/photo-actions" and other words reach their own routes
 async def details(inventory_id: UUID, request: Request,
                   user: Annotated[AuthenticatedUser, Depends(require_user)],
                   access: Annotated[dict, Depends(require_owner_portal_request)]):

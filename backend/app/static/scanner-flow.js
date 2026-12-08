@@ -195,6 +195,58 @@ window.DropRateScanner = (() => {
   };
   const name = item => koreanName(item) || englishScanName(item) || shownName(snapshot(selected(item))) || item.unlisted?.name || item.guess || "Check this match";
   const quickName = quick => [snapshot(quick).name, snapshot(quick).card_number].filter(Boolean).join(" · ") || "a catalogue card";
+  /* The early sheet (8 Dec 2026, TCG_FREE_FIRST_EARLY_SHEET, founder and test accounts): the scan request is
+     answered as an event stream. "free" carries the free reader's accepted card as soon as it is read; "result"
+     is today's answer; "error" is a refusal with its status (a full queue is 429, retried as today). Only the
+     first "free" counts and nothing after "result" does. A stream that ends without "result" (cut, a worker
+     restart) throws STREAM_CUT, and the scan retries once; it never stays on "Checking…". */
+  async function readEventStream(response, onEvent) {
+    let buffer = "", result, failure = null, freeSeen = false;
+    const parse = block => {
+      let name = "message"; const data = [];
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) name = line.slice(6).trim();
+        else if (line.startsWith("data:")) data.push(line.slice(5).trim());
+      }
+      if (!data.length || result !== undefined || failure) return;
+      let value; try { value = JSON.parse(data.join("")); } catch (_) { return; }
+      if (name === "result") result = value;
+      else if (name === "error") failure = value || {};
+      else if (name === "free" && !freeSeen) { freeSeen = true; try { onEvent?.({type: "free", data: value}); } catch (_) { /* never stops the scan */ } }
+    };
+    const take = text => {
+      buffer += text.replace(/\r\n/g, "\n");
+      let index;
+      while ((index = buffer.indexOf("\n\n")) >= 0) { const block = buffer.slice(0, index); buffer = buffer.slice(index + 2); parse(block); }
+    };
+    if (response.body && typeof response.body.getReader === "function") {
+      const reader = response.body.getReader(), decoder = new TextDecoder();
+      try {
+        for (;;) {
+          const {value, done} = await reader.read();
+          if (done) break;
+          take(decoder.decode(value, {stream: true}));
+          if (result !== undefined || failure) break;
+        }
+      } catch (_) { /* a cut connection: handled below */ }
+      try { reader.cancel?.(); } catch (_) { /* already closed */ }
+    } else {
+      take(await response.text());                 // no streaming support: everything at the end, as today
+    }
+    take("\n\n");
+    if (result !== undefined) return result;
+    const error = new Error(failure?.detail || "The answer was cut off. Retrying this photo…");
+    error.status = failure ? Number(failure.status) || 500 : 0;
+    error.code = failure ? "STREAM_ERROR" : "STREAM_CUT";
+    throw error;
+  }
+  const earlyNumberKey = value => String(value || "").toUpperCase().replace(/\d+/g, digits => String(Number(digits))).replace(/[^A-Z0-9/]/g, "");
+  const earlyNameKey = value => String(value || "").replace(/&amp;/g, "&").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const earlySameCard = (candidate, card) => {
+    if (!candidate || !card) return false;
+    const s = snapshot(candidate), a = earlyNameKey(s.name), b = earlyNameKey(card.name);
+    return earlyNumberKey(s.card_number || s.base_card_id) === earlyNumberKey(card.number) && Boolean(a && b) && (a === b || a.includes(b) || b.includes(a));
+  };
   /* Video review 4 Dec: the line under a suggested card showed the number
      the reader guessed ("No. FB05-030" under a different Vegeta, "No. P-159"
      under a P-007 picture), so a wrong card looked right. A card's line now
@@ -1597,6 +1649,10 @@ window.DropRateScanner = (() => {
       // scanner behaves as before: two at a time, no quick match.
       this.scanLimit = 2;
       this.quickMatch = false;
+      // 8 Dec 2026 (live /status 422 since #1495): where this scanner's settings came from, kept with every scan.
+      // "pending" until /status answers, "server" when it did, "defaults" when it failed (never silently).
+      // null on a host page that loads no server settings (nothing to report there).
+      this.settingsSource = typeof options.scanSettings === "function" ? "pending" : null; this.settingsStatus = null;
       this.recognitionQueue = [];
       this.bookResearchQueue = [];
       this.researchInFlight = 0;
@@ -1647,12 +1703,33 @@ window.DropRateScanner = (() => {
         this.quickMatch = settings.quick_match === true;
         // Plan 25 step (c): live number pre-read, founder accounts only (the route refuses others).
         this.preReadOn = settings.live_pre_read === true;
+        // 8 Dec 2026: the early sheet, when the server tells this account and the host page can read a stream.
+        this.earlyOn = settings.free_first_early === true && this.options.streams === true;
         // 7 Dec 2026 (Fable step C): the capture gate, founder and test accounts only (null for sellers).
         this.gate = gateSettings(settings.capture_gate);
         if (this.gate && this.stream) this.selectLens().then(reopened => { if (!reopened) this.applyDistance(this.cameraRevision); });
         applyCaptureSettings(settings.capture);
+        this.settingsSource = "server";
         if (!this.destroyed) this.drainRecognition();
-      }).catch(() => { /* Keep the safe defaults: two at a time, no quick match. */ });
+      }).catch(error => {
+        // Keep the safe defaults (two at a time, no quick match), but say so: in the scanner's events, on every
+        // scan's timing, and on the founder marker. 8 Dec 2026: /status failed for 19 hours and nobody knew.
+        const status = Number(error?.status) || 0;
+        this.settingsSource = "defaults"; this.settingsStatus = status;
+        this.recordEvent("SETTINGS_FAILED", {reason: status >= 500 ? "http_5xx" : status >= 400 ? "http_4xx" : "network"});
+        this.flushEvents();
+        if (!this.destroyed) this.render();
+      });
+    }
+
+    /* Founder accounts only (the host page says who is a founder): the scanner is running without the server's
+       settings. Sellers see nothing; their scans still record it. */
+    settingsMarker() {
+      if (this.settingsSource !== "defaults" || typeof this.options.founder !== "function" || !this.options.founder()) return null;
+      const marker = node("p", "dr-scan-settings-marker", "Founder check: scan settings did not load ("
+        + (this.settingsStatus ? "error " + this.settingsStatus : "no answer") + "). Scanning on defaults: no pre-read, no capture gate.");
+      marker.setAttribute("role", "status");
+      return marker;
     }
 
     active(epoch = this.epoch) {
@@ -2969,7 +3046,7 @@ window.DropRateScanner = (() => {
       if (photo !== item.photo || captureQuality) item.captureQuality = captureQuality || null;
       // Timing marks for this photo's own reading (client_ms, sent once per run).
       if (photo !== item.photo || !item.timing) {
-        item.timing = {captured: Date.now()};
+        item.timing = {captured: Date.now(), capturedClock: (globalThis.performance || Date).now()};
         // The live pre-read's lock for this photo, if the guide was green (founder scans only).
         this.preReadAfterCapture(item, photo);
       }
@@ -2999,7 +3076,7 @@ window.DropRateScanner = (() => {
       if (graded(item)) { await this.recogniseSlab(photo, item, false); return; }
       item.run = null; item.selected = null; item.suggested = null; item.candidates = []; item.storageNotice = null;
       item.pick = null; item.slabRunId = null; item.searched = false;
-      item.quick = null; item.quickOutcome = null; item.quickNote = null;
+      item.quick = null; item.quickOutcome = null; item.quickNote = null; item.early = null;
       item.status = "processing"; item.error = null; item.failed = false; item.guess = "Photo captured · identifying…";
       this.inFlight += 1;
       this.status("Identifying your items · keep scanning"); this.render();
@@ -3066,12 +3143,18 @@ window.DropRateScanner = (() => {
           && (candidate.catalogue_id || (candidate.source_kind === "PROVIDER"
             && (Boolean(candidate.reference_selection) || storageCandidate(candidate))))
           && !(item.storageNotice && storageCandidate(candidate)))
-          .sort((a, b) => Number(a.rank || 9999) - Number(b.rank || 9999));
+          .sort((a, b) => Number(a.rank ?? 9999) - Number(b.rank ?? 9999));
         item.candidates = item.candidates.filter(candidate => item.mode === "SEALED"
           ? sealed({selected: candidate}) : !sealed({selected: candidate}));
         const ownTop = item.candidates[0] || null;
         const assisted = item.mode === "SEALED" ? null : assistSuggestion(data, item.candidates);
-        if (assisted) item.candidates = [assisted, ...item.candidates.filter(candidate => candidate !== assisted)];
+        // 8 Dec 2026: a free-reader answer the server put first (free_first) stays first; CardSight's
+        // suggestion then comes second, still labelled, instead of pushing the free card down.
+        if (assisted) {
+          const rest = item.candidates.filter(candidate => candidate !== assisted);
+          item.candidates = rest[0] && rest[0].free_first && assisted !== rest[0]
+            ? [rest[0], assisted, ...rest.slice(1)] : [assisted, ...rest];
+        }
         const top = item.candidates[0] || null;
         item.suggested = top;
         // A suggestion from the card-recognition service is shown first but is
@@ -3088,6 +3171,7 @@ window.DropRateScanner = (() => {
           && !sealed({selected: ownTop}) ? {candidateId: ownTop.id, pending: true} : null;
         item.guess = englishScanName(item) || observed.name_guess || "No match found";
         this.settleQuickMatch(item, top);
+        this.applyPaidToEarly(item);
         if (!top && data.candidates?.length) item.error = koreanOnly(item) ? (koreanKeepable(item) ? KOREAN_SEARCH_TO_KEEP : KOREAN_NO_SUGGESTION) : item.mode === "SEALED"
           ? "We don't have this sealed product in the catalogue yet. If it is not sealed, choose the correct scan type and scan it again."
           : NO_SUGGESTION_MESSAGE;
@@ -3112,19 +3196,97 @@ window.DropRateScanner = (() => {
         this.settle(item, "Recognition failed");
         if (this.active(epoch)) this.render();
         if (this.active(epoch) && item.autoAccept?.pending) this.autoAdd(item);
+        if (this.active(epoch) && item.early?.sendAdd) { const chosen = item.early.sendAdd; item.early.sendAdd = null; this.quickAdd(item, chosen, {queued: true}); }
+        if (this.active(epoch)) this.flushEarlyTaps(item);
+      }
+    }
+
+    /* The early sheet: the free reader's card arrived before the paid answer. Shown at once in the scan's row,
+       marked "Checking…"; ignored when it comes late (the paid answer is in) or twice. */
+    showEarly(item, event, epoch) {
+      if (event?.type !== "free" || !this.active(epoch) || !this.items.includes(item) || item.status !== "processing" || item.early) return;
+      const data = event.data || {}, card = data.card || {};
+      if (!card.number || !card.name) return;
+      item.early = {card, printings: Array.isArray(data.printings) ? data.printings.slice(0, 12) : [], by: data.by || null,
+        queued: null, taps: [], outcome: null, agreed: null, another: null, ask: false, unmatched: false};
+      if (item.timing && !item.timing.firstCard) {
+        item.timing.firstCard = (globalThis.performance || Date).now(); item.timing.firstCardBy = "free";
+      }
+      item.guess = card.name + " · " + card.number;
+      this.render();
+    }
+
+    /* A tap on the early card before the paid answer: it waits ("Adding when checked…") and is sent only if the
+       paid answer agrees (applyPaidToEarly); nothing is added from the free answer alone. */
+    earlyChoose(item, printing) {
+      const early = item.early;
+      if (!early || item.status !== "processing" || early.queued) return;
+      early.queued = printing ? {...printing} : {card: true};
+      early.taps.push({shown_by: "free", action: printing && early.printings.length > 1 ? "version" : "add", before_paid: true});
+      // Fable, 8 Dec: the seller never waits for the check. The row says "Adding when checked…" and the camera is
+      // back for the next card at once; the add goes (or he is asked) when the paid answer arrives.
+      if (this.view === "review" && !this.saving && !this.editBusy) { this.startCamera(); this.status("Adding when checked · scan the next card"); return; }
+      this.render();
+    }
+
+    /* The one place the paid answer meets a row the seller has already seen. Agree: nothing visible moves, a
+       waiting add goes. Disagree: the early card stays first, the paid card is "Another possibility" below, and a
+       waiting add is not sent: the seller is asked. Auto-accept never fires on a disagreement. */
+    applyPaidToEarly(item) {
+      const early = item.early;
+      if (!early) return;
+      early.paidArrived = true;
+      const candidates = item.candidates || [];
+      const top = candidates[0] || null;
+      const byProvider = id => candidates.find(c => id && String(c.provider_id || snapshot(c).provider_id || "") === String(id));
+      early.agreed = earlySameCard(top, early.card);
+      if (early.agreed) {
+        early.outcome = "agreed";
+        if (early.queued) early.sendAdd = (early.queued.provider_id && byProvider(early.queued.provider_id)) || top;
+        return;
+      }
+      early.outcome = "disagreed";
+      early.another = top;
+      const mine = candidates.find(candidate => earlySameCard(candidate, early.card));
+      if (mine) {
+        item.candidates = [mine, ...candidates.filter(candidate => candidate !== mine)];
+        item.suggested = mine;
+      } else {
+        early.unmatched = true;
+      }
+      item.selected = null; item.autoAccept = null;
+      if (item.status === "matched") item.status = "unresolved";
+      if (early.queued) early.ask = true;
+    }
+
+    /* Taps on an early-sheet scan, kept with the run once it exists (whose card was on screen). */
+    flushEarlyTaps(item) {
+      const taps = item.early?.taps, runId = item.run?.id;
+      if (!taps?.length || !runId) return;
+      item.early.taps = [];
+      for (const tap of taps) {
+        this.request("/api/v1/recognition/runs/" + encodeURIComponent(runId) + "/early-tap", {method: "POST",
+          body: JSON.stringify(tap)}).catch(() => { /* never affects scanning */ });
       }
     }
 
     /* Sends the photo; if the server says too many of this seller's scans are
        being read, waits and tries again (nothing was read or charged). */
     async resolveWithWait(photo, item, controller, force, epoch, clock = null) {
+      let cutRetried = false;
       for (let attempt = 0; ; attempt++) {
         try {
           const body = force ? {image_data_url: photo, force_refresh: true} : {image_data_url: photo};
           if (item.captureQuality && item.photo === photo) body.capture_quality = item.captureQuality;
-          return await this.request("/api/v1/recognition/resolve", {method: "POST", signal: controller.signal,
-            body: JSON.stringify(body)});
+          const options = {method: "POST", signal: controller.signal, body: JSON.stringify(body)};
+          // 8 Dec 2026: the early sheet asks for the answer as a stream (raw card scans only).
+          if (this.earlyOn && item.mode === "RAW") Object.assign(options, {headers: {Accept: "text/event-stream"},
+            readStream: readEventStream, onEvent: event => this.showEarly(item, event, epoch)});
+          return await this.request("/api/v1/recognition/resolve", options);
         } catch (error) {
+          // A cut stream (a dropped connection, a worker restart) is sent once more: the same photo returns its
+          // stored run, so nothing is read or charged twice.
+          if (error?.code === "STREAM_CUT" && !cutRetried && !controller.signal.aborted && this.active(epoch)) { cutRetried = true; continue; }
           if (error?.status !== 429 || attempt >= 10 || controller.signal.aborted || !this.active(epoch)) throw error;
           clock?.stop();
           item.waitingForSlot = true;
@@ -3489,6 +3651,7 @@ window.DropRateScanner = (() => {
     render() {
       const totals = this.totals();
       const strip = this.find(".dr-scan-strip"); strip.replaceChildren();
+      const settingsMarker = this.settingsMarker(); if (settingsMarker) strip.append(settingsMarker);
       if (!this.items.length) strip.append(node("p", "dr-scan-strip-empty", "Your scans will appear here"));
       if (this.waiting) this.renderWaiting();
       for (const item of [...this.items].reverse()) {
@@ -3500,6 +3663,7 @@ window.DropRateScanner = (() => {
         tile.append(this.thumb(item));
         const copy = node("span", "dr-scan-tile-copy");
         copy.append(node("strong", "", item.status === "processing" ? item.guess : name(item)));
+        if (item.status === "processing" && item.early) copy.append(node("span", "dr-scan-early-checking", item.early.queued ? "Adding when checked…" : "Checking…"));
         const card = snapshot(selected(item));
         if (!["processing", "queued"].includes(item.status)) copy.append(node("span", "", card.card_number || card.product_code || ""),
           node("span", "", book(item) ? (item.status === "added" ? "Added to collection" : researching(item.bookResult) ? "Finding publisher cover…" : item.failed ? "Tap to retry" : bookCoverVerified(item) ? "Review and add" : "Review publisher cover")
@@ -3538,7 +3702,9 @@ window.DropRateScanner = (() => {
       const list = this.find(".dr-scan-review-list"); list.replaceChildren();
       for (const item of [...this.items].reverse()) {
         const row = node("article", "dr-scan-review-item " + item.status);
-        row.append(node("h3", "", item.status === "queued" ? "Photo queued" : item.status === "processing" ? "Recognising…" : name(item)), node("p", "dr-scan-card-meta", meta(item)));
+        row.append(node("h3", "", item.status === "queued" ? "Photo queued" : item.status === "processing"
+          ? (item.early ? item.early.card.name : "Recognising…") : name(item)), node("p", "dr-scan-card-meta", meta(item)));
+        if (item.early) row.append(this.earlyBlock(item));
         if (readNumberNote(item)) row.append(node("p", "dr-scan-result-read", readNumberNote(item)));
         // Phone test 6 Dec 2026: scoring sits at the top of the result, never below the photo choice.
         if (this.scoreShown(item)) row.append(this.scoreRow(item));
@@ -3668,6 +3834,18 @@ window.DropRateScanner = (() => {
           response_to_render: span(t.answered, Date.now()), quick_shown_at: t.quickShown ? span(t.captured, t.quickShown) : null};
         if (t.preRead) body.pre_read = t.preRead;
         if (t.preReadStats) body.pre_read_stats = t.preReadStats;
+        // Whether this scan ran with the server's settings or the scanner's defaults (and why).
+        if (this.settingsSource) body.settings = this.settingsSource;
+        if (this.settingsStatus) body.settings_status = this.settingsStatus;
+        if (this.earlyOn) {
+          // The phone's own clock only: shutter to the first card drawn (never against the server's clock).
+          const now = (globalThis.performance || Date).now();
+          if (!t.firstCard) { t.firstCard = now; t.firstCardBy = "paid"; }
+          const early = item.early;
+          body.early = {first_card_ms: span(t.capturedClock ?? t.firstCard, t.firstCard), first_card_by: early ? "free" : "paid",
+            shown_early: Boolean(early), printings: early ? early.printings.length : 0,
+            acted_before_paid: Boolean(early?.queued), agreed: early ? Boolean(early.agreed) : null};
+        }
         this.request("/api/v1/recognition/runs/" + encodeURIComponent(runId) + "/client-timing", {method: "POST",
           body: JSON.stringify(body)}).catch(() => { /* Timing never affects scanning. */ });
       };
@@ -3823,8 +4001,53 @@ window.DropRateScanner = (() => {
       return true;
     }
 
-    async quickAdd(item, candidate) {
+    earlyBlock(item) {
+      const early = item.early, block = node("div", "dr-scan-early");
+      block.dataset.early = early.outcome || "checking";
+      if (item.status === "processing") {
+        block.append(node("p", "dr-scan-early-checking", "No. " + early.card.number + " · Checking…"));
+        if (early.queued) {
+          block.append(node("p", "dr-scan-review-note", "Adding when checked…"));
+        } else if (early.printings.length > 1) {
+          // No version is preselected (Fable, 8 Dec): the seller taps the one in hand.
+          block.append(node("p", "dr-scan-review-note", "Which version is it? Tap the one that matches your card."));
+          const row = node("div", "dr-scan-version-row");
+          for (const printing of early.printings) {
+            const choice = button("", () => this.earlyChoose(item, printing), "dr-scan-version-choice");
+            if (printing.image_url) { const img = node("img", "dr-scan-version-thumb"); img.alt = ""; img.src = printing.image_url; choice.append(img); }
+            const label = [printing.set_id, printing.rarity, printing.language].filter(Boolean).join(" · ") || "This version";
+            choice.append(node("span", "dr-scan-version-label", label));
+            choice.dataset.earlyChoice = String(printing.provider_id || ""); choice.disabled = this.saving; row.append(choice);
+          }
+          block.append(row);
+        } else {
+          const add = button("Add", () => this.earlyChoose(item, early.printings[0] || null), "dr-scan-primary");
+          add.dataset.earlyAdd = "true"; add.disabled = this.saving; block.append(add);
+        }
+        return block;
+      }
+      if (early.outcome === "disagreed") {
+        if (early.ask) block.append(node("p", "dr-scan-doubt", "Check this one: the full check suggests another card. Nothing was added."));
+        if (early.unmatched) block.append(node("p", "dr-scan-review-note", "The first card shown (" + early.card.name + " · "
+          + early.card.number + ") isn't in this scan's list: search for it if that is your card."));
+        if (early.another) {
+          const other = node("div", "dr-scan-early-another");
+          other.append(node("p", "dr-scan-review-note", "Another possibility: " + name({selected: early.another})));
+          const add = button("Add this one", () => this.quickAdd(item, early.another), "dr-scan-text-button");
+          add.dataset.anotherAdd = "true"; add.disabled = this.saving || !this.quickAddable(item); other.append(add);
+          block.append(other);
+        }
+      }
+      return block;
+    }
+
+    async quickAdd(item, candidate, {queued = false} = {}) {
       if (this.saving || this.editBusy || !this.quickAddable(item) || !candidate) return;
+      if (item.early && !queued) {
+        const another = Boolean(item.early.another) && candidate === item.early.another;
+        item.early.taps.push({shown_by: another ? "paid" : "free", action: another ? "another_possibility_add" : "add", before_paid: false});
+        this.flushEarlyTaps(item);
+      }
       this.editBusy = true;
       try {
         this.flushPick(item);
@@ -4899,7 +5122,7 @@ window.DropRateScanner = (() => {
   return {Scanner, researchBook, analyzeCardPresence, assessCardPhoto, findCardCorners, cardGeometry, warpCard,
     prepareCardShot, captureQualityRecord, numberTextHeight, videoScaleOf, PHOTO_CHECKS, PHOTO_HINTS, photoHint,
     fineDetailScore, detailRects, cardDetail, pickBestShot, CAPTURE, applyCaptureSettings, sameView, deviceClass, describeCamera,
-    laplacianVariance, gateCue, gateSettings, GATE_CUES, lensClass,
+    laplacianVariance, gateCue, gateSettings, GATE_CUES, lensClass, readEventStream, earlySameCard,
     isMobile: () => window.matchMedia("(max-width: 900px)").matches};
 })();
 
