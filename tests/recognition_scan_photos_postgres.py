@@ -16,6 +16,9 @@ Checks:
   closed; the reason is re-checked when retiring (confirmed meanwhile = kept);
 * retire and object-removed are idempotent; a marked row whose object was not
   removed comes back for a retry; only platform admins may run the cleanup;
+* exemption (20261208130000): founder accounts and the listed test owners keep
+  rejected and 30-day-old photos; a closed listed account is still cleaned up;
+  a normal seller is due exactly as with the original functions.
 * pre-read frames (20261208140000): a seller records frames only for their own
   kept, not deleted scan photo; no UPDATE or DELETE; a frame is due for removal
   only once its photo is marked deleted, and only admins remove it.
@@ -40,6 +43,7 @@ from app import recognition_scan_frames as frames  # noqa: E402
 from app import recognition_scan_photos as photos  # noqa: E402
 
 MIGRATION = ROOT / "database" / "migrations" / "20261202233000_recognition_scan_photos.sql"
+EXEMPT_MIGRATION = ROOT / "database" / "migrations" / "20261208130000_exempt_recognition_scan_photos.sql"
 FRAMES_MIGRATION = ROOT / "database" / "migrations" / "20261208140000_recognition_scan_frames.sql"
 DB_NAME = "recognition_scan_photos_test"
 
@@ -127,6 +131,7 @@ async def main() -> None:
         await admin_db.execute(FIXTURE)
         await admin_db.execute("set role tcg_owner")
         await admin_db.execute(MIGRATION.read_text(encoding="utf-8"))
+        await admin_db.execute(EXEMPT_MIGRATION.read_text(encoding="utf-8"))
         await admin_db.execute(FRAMES_MIGRATION.read_text(encoding="utf-8"))
         await admin_db.execute("reset role")
 
@@ -300,11 +305,66 @@ async def main() -> None:
             runs["confirmed"][0], key(seller_a, uuid4())), "55000", "23514")
         await admin_db.execute("reset role")
 
+        # --- exemption: founder and listed test accounts (20261208130000) ---
+        tester, tester_closed, plain = uuid4(), uuid4(), uuid4()
+        await admin_db.execute("insert into tcg.owners values($1,'CONSIGNOR',true),($2,'CONSIGNOR',true),"
+                               "($3,'CONSIGNOR',true)", tester, tester_closed, plain)
+        exempt_specs = {  # name: (owner, age in days, feedback)
+            "founder_rejected": (founder, 1, "REJECTED_ALL"), "founder_old": (founder, 31, None),
+            "tester_rejected": (tester, 1, "REJECTED_ALL"), "tester_old": (tester, 31, None),
+            "tester_closed": (tester_closed, 1, None),
+            "plain_rejected": (plain, 1, "REJECTED_ALL"), "plain_old": (plain, 31, None),
+            "plain_fresh": (plain, 2, None),
+        }
+        ex: dict[str, object] = {}
+        for name, (owner, age, outcome) in exempt_specs.items():
+            run = uuid4()
+            ex[name] = run
+            await admin_db.execute(
+                "insert into tcg.recognition_runs values($1,$2,$3,now() - make_interval(days => $4))",
+                run, owner, sha(name), age)
+            await admin_db.execute(photos.INSERT_SQL, run, owner, key(owner, run), "image/jpeg", 10, sha(name))
+            if outcome:
+                await admin_db.execute(
+                    "insert into tcg.recognition_feedback(run_id,owner_id,outcome) values($1,$2,$3)",
+                    run, owner, outcome)
+        await admin_db.execute("update tcg.owners set active=false where id=$1", tester_closed)
+        listed = [tester, tester_closed]
+        await as_user(api, admin)
+        old_rules = {row["run_id"]: row["reason"] for row in await api.fetch(photos.DUE_SQL, 1000)}
+        new_rules = {row["run_id"]: row["reason"] for row in await api.fetch(photos.DUE_EXEMPT_SQL, 1000, listed)}
+        for name in ("founder_rejected", "founder_old", "tester_rejected", "tester_old"):
+            assert name.endswith("rejected") == (old_rules[ex[name]] == "REJECTED"), name
+            assert ex[name] not in new_rules, name  # exempt from both rules
+            assert await api.fetchval(photos.RETIRE_EXEMPT_SQL, ex[name], listed) == "NO_LONGER_DUE"
+        assert new_rules[ex["tester_closed"]] == "ACCOUNT_CLOSED"  # closed accounts still go
+        assert new_rules[ex["plain_rejected"]] == "REJECTED" == old_rules[ex["plain_rejected"]]
+        assert new_rules[ex["plain_old"]] == "NOT_CONFIRMED_30_DAYS" == old_rules[ex["plain_old"]]
+        assert ex["plain_fresh"] not in new_rules
+        # a normal seller: the exempt functions give exactly the original answer for every row
+        plain_runs = {r for r, (o, _, _) in zip(ex.values(), exempt_specs.values()) if o == plain}
+        plain_runs |= {run for run, owner, _ in runs.values()}
+        assert {r: v for r, v in new_rules.items() if r in plain_runs} == \
+            {r: v for r, v in old_rules.items() if r in plain_runs}
+        # an empty or null list still exempts founders, and only founders
+        for value in ([], None):
+            only_founders = {row["run_id"] for row in await api.fetch(photos.DUE_EXEMPT_SQL, 1000, value)}
+            assert ex["founder_old"] not in only_founders and ex["tester_old"] in only_founders
+        assert await api.fetchval(photos.RETIRE_EXEMPT_SQL, ex["plain_rejected"], listed) == "MARKED"
+        assert await api.fetchval(photos.RETIRE_EXEMPT_SQL, ex["tester_closed"], listed) == "MARKED"
+        # sellers cannot call the new functions; the reason helper is never exposed
+        await as_user(api, user_a)
+        await expect_error(api.fetch(photos.DUE_EXEMPT_SQL, 10, listed), "42501")
+        await expect_error(api.fetchval(photos.RETIRE_EXEMPT_SQL, ex["plain_old"], listed), "42501")
+        await expect_error(api.fetchval("select tcg.recognition_scan_photo_due_reason($1,$2::uuid[])",
+                                        ex["plain_old"], listed), "42501")
+
         # anon has nothing
         anon = await asyncpg.connect(dsn)
         await anon.execute("set role anon")
         await expect_error(anon.fetch("select * from tcg.recognition_scan_photos"), "42501")
         await expect_error(anon.fetch(photos.DUE_SQL, 10), "42501")
+        await expect_error(anon.fetch(photos.DUE_EXEMPT_SQL, 10, []), "42501")
         await expect_error(anon.fetch("select * from tcg.recognition_scan_frames"), "42501")
         await anon.close()
         await api.close()

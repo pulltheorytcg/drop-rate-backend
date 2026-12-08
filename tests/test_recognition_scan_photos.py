@@ -13,7 +13,7 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import BackgroundTasks
@@ -353,7 +353,7 @@ class _CleanupDb:
 
     async def fetch(self, sql, *args):
         self.calls.append(("fetch", sql, args))
-        assert "tcg.recognition_scan_photos_due($1)" in sql
+        assert "tcg.recognition_scan_photos_due($1" in sql
         return self.due
 
     async def fetchval(self, sql, *args):
@@ -431,7 +431,66 @@ async def test_cleanup_switch_and_missing_storage(monkeypatch):
 
 
 def test_switches_default_on():
-    assert photos.keep_enabled() and photos.cleanup_enabled()
+    assert photos.keep_enabled() and photos.cleanup_enabled() and photos.exempt_enabled()
+
+
+# --- founder / test-account exemption (8 Dec 2026, migration 20261208130000) ------
+
+class _ListedSettings:
+    live_pre_read_owner_ids = ("11111111-1111-4111-8111-111111111111", "not-a-uuid")
+    capture_gate_owner_ids = ("22222222-2222-4222-8222-222222222222", "11111111-1111-4111-8111-111111111111")
+
+
+def test_exempt_owners_are_the_existing_pre_read_and_capture_gate_lists():
+    assert [str(owner) for owner in photos.exempt_owner_ids(_ListedSettings())] == [
+        "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+
+    class Broken:
+        @property
+        def live_pre_read_owner_ids(self):
+            raise RuntimeError("boom")
+    assert photos.exempt_owner_ids(Broken()) == []
+
+
+@pytest.mark.asyncio
+async def test_cleanup_passes_the_exempt_owners_to_both_database_steps(monkeypatch):
+    storage, _ = _storage()
+    run = uuid4()
+    stored = storage.put_scan_photo(JPEG, owner_id=OWNER, run_id=run, content_type="image/jpeg")
+    db = _CleanupDb([{"run_id": run, "object_key": stored["key"], "reason": "REJECTED"}], {run: "MARKED"})
+    _patch_cleanup(monkeypatch, db)
+    monkeypatch.setattr(photos, "exempt_owner_ids", lambda settings=None: [UUID(int=7)])
+    counts = await photos.cleanup_scan_photos(object(), ACTOR, storage=storage)
+    assert counts["deleted"] == 1
+    fetch = [call for call in db.calls if call[0] == "fetch"]
+    retire = [call for call in db.calls if "retire_recognition_scan_photo" in call[1]]
+    assert fetch == [("fetch", photos.DUE_EXEMPT_SQL, (photos.CLEANUP_BATCH, [UUID(int=7)]))]
+    assert retire == [("fetchval", photos.RETIRE_EXEMPT_SQL, (run, [UUID(int=7)]))]
+
+
+@pytest.mark.asyncio
+async def test_exemption_switched_off_cleans_every_account_as_before(monkeypatch):
+    storage, _ = _storage()
+    run = uuid4()
+    stored = storage.put_scan_photo(JPEG, owner_id=OWNER, run_id=run, content_type="image/jpeg")
+    db = _CleanupDb([{"run_id": run, "object_key": stored["key"], "reason": "NOT_CONFIRMED_30_DAYS"}],
+                    {run: "MARKED"})
+    _patch_cleanup(monkeypatch, db)
+    monkeypatch.setenv(photos.EXEMPT_SWITCH, "false")
+    assert (await photos.cleanup_scan_photos(object(), ACTOR, storage=storage))["deleted"] == 1
+    assert [call[1] for call in db.calls if call[0] == "fetch"] == [photos.DUE_SQL]
+    assert [call[1] for call in db.calls if "retire" in call[1]] == [photos.RETIRE_SQL]
+
+
+def test_exempt_migration_is_additive_and_keeps_closed_accounts_and_normal_sellers():
+    sql = (MIGRATION.parent / "20261208130000_exempt_recognition_scan_photos.sql").read_text(encoding="utf-8").lower()
+    body = "\n".join(line for line in sql.splitlines() if not line.strip().startswith("--"))
+    assert not re.search(r"\b(drop|alter|truncate)\b", body)
+    assert "create or replace" not in body  # the original functions are untouched
+    assert "when d.reason in ('rejected', 'not_confirmed_30_days')" in body  # never account_closed
+    assert "o.owner_type = 'founder'" in body
+    assert body.count("if not tcg.is_platform_admin() then") == 2
+    assert "from public, anon, authenticated, tcg_api" in body  # the reason helper stays private
 
 
 def test_cleanup_loop_is_started_with_the_other_hourly_jobs():
