@@ -81,8 +81,8 @@
     reviewOpen, reviewResults, reviewStatus);
   // A direct way in on the phone: a "Founders" group in More (Account & tools) with "Train the scanner",
   // founders only. Built like workspace-shell.js's own tool groups, which replace More's original grid.
+  // It is in the page only while founder access is confirmed (never a hidden copy for everyone else).
   const moreEntry = node("section", "workspace-tool-group dr-bench-more-entry");
-  moreEntry.hidden = true;
   const moreGrid = node("div", "workspace-tool-grid");
   const moreButton = button("app-more-link dr-bench-more-button", "", () => openBench());
   const moreIcon = node("span", "workspace-tool-icon"); moreIcon.setAttribute("aria-hidden", "true");
@@ -683,10 +683,11 @@
   const mount = () => {
     if (allowed && !panel.isConnected && groups()) groups().append(panel);
     const more = document.getElementById("owner-view-more");
-    if (more && !moreEntry.isConnected) more.prepend(moreEntry);
+    if (allowed && more && !moreEntry.isConnected) more.prepend(moreEntry);
+    if (!allowed && moreEntry.isConnected) moreEntry.remove();
   };
   function setAllowed(value) {
-    allowed = value === true; panel.hidden = !allowed; moreEntry.hidden = !allowed;
+    allowed = value === true; panel.hidden = !allowed;
     mount();
     if (!allowed) reset();
   }
