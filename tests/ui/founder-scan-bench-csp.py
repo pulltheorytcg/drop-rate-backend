@@ -102,6 +102,16 @@ def main():
             requests = []
             page.on("console", lambda msg: console.append(msg.text))
             page.on("requestfailed", lambda req: requests.append(f"FAILED {req.url} {req.failure}"))
+
+            def shot(target, name):
+                """Screenshot without blaming the page: Playwright's WebKit screenshotter injects its own <style>
+                (refused by the CSP); violations and console lines raised during the screenshot are dropped."""
+                before_v = page.evaluate("() => cspViolations.length")
+                before_c = len(console)
+                target.screenshot(path=str(OUT / name), caret="initial")
+                page.wait_for_timeout(300)   # the violation event and console line arrive a moment later
+                page.evaluate("n => { cspViolations.length = n; }", before_v)
+                del console[before_c:]
             page.on("pageerror", lambda error: console.append(f"pageerror: {error}"))
 
             def serve(route):
@@ -139,7 +149,7 @@ def main():
             panel.wait_for(state="visible")
             assert "Help train the scanner: we show you a photo you scanned, you tap the card it really is." in panel.inner_text()
             assert not page.locator(".dr-bench-ids").is_visible(), "the scan id box sits behind Advanced"
-            panel.screenshot(path=str(OUT / f"{engine}-panel.png"), caret="initial")
+            shot(panel, f"{engine}-panel.png")
             page.get_by_role("button", name="Open scan bench").click()
             page.locator(".dr-bench-tile").first.wait_for(state="visible")
             try:
@@ -152,7 +162,7 @@ def main():
                   tiles: [...document.querySelectorAll('.dr-bench-tile img')].map(i => [i.dataset.candidate, (i.getAttribute('src') || '').slice(0, 40), i.complete, i.naturalWidth]),
                   photo: (() => { const i = document.querySelector('.dr-bench-photo'); return i && [(i.getAttribute('src') || '').slice(0, 40), i.complete, i.naturalWidth]; })(),
                   violations: window.cspViolations })""")
-                page.screenshot(path=str(OUT / f"{engine}-timeout.png"), caret="initial")
+                shot(page, f"{engine}-timeout.png")
                 raise AssertionError(f"{engine}: pictures did not load: {state}; requests {requests}; console {console}")
             bad_auth = [r for r in requests if "auth=" in r and "auth=ok" not in r]
             if bad_auth:
@@ -170,7 +180,7 @@ def main():
                 scrollWidth: document.querySelector('.dr-bench-body').scrollWidth,
               };
             }""")
-            page.screenshot(path=str(OUT / f"{engine}-bench.png"), caret="initial")
+            shot(page, f"{engine}-bench.png")
             problems = []
             b = layout["bench"]
             if layout["position"] != "fixed" or abs(b["x"]) > 1 or abs(b["y"]) > 1 or abs(b["w"] - WIDTH) > 1 or abs(b["h"] - HEIGHT) > 1:
@@ -193,7 +203,7 @@ def main():
             # Tap the photo: full size, then back.
             page.locator(".dr-bench-photo").click()
             page.locator(".dr-bench-viewer").wait_for(state="visible")
-            page.screenshot(path=str(OUT / f"{engine}-photo.png"), caret="initial")
+            shot(page, f"{engine}-photo.png")
             page.locator(".dr-bench-viewer").click()
             page.locator(".dr-bench-viewer").wait_for(state="hidden")
             # Two cards: "printing unsure" asks which card.
@@ -212,7 +222,7 @@ def main():
                 .map(b => b.getBoundingClientRect()).map(b => ({bottom: b.bottom, h: b.height}));
               return {w: el.width, h: el.height, buttons};
             }""")
-            page.screenshot(path=str(OUT / f"{engine}-review.png"), caret="initial")
+            shot(page, f"{engine}-review.png")
             if abs(rv["w"] - WIDTH) > 1 or abs(rv["h"] - HEIGHT) > 1:
                 problems.append(f"review is not full screen: {rv}")
             if len(rv["buttons"]) != 3 or any(x["bottom"] > HEIGHT + 0.5 or x["h"] < 44 for x in rv["buttons"]):
