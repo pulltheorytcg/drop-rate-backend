@@ -47,6 +47,10 @@ create table tcg.recognition_candidates(id uuid primary key, run_id uuid not nul
   provider_id text, provider_language text, rank integer, score numeric, candidate_snapshot jsonb not null default '{}');
 grant select on tcg.recognition_feedback, tcg.recognition_candidates, tcg.catalogue_products, tcg.recognition_runs
   to tcg_api;
+create table tcg.provider_catalogue_mappings(catalogue_id uuid references tcg.catalogue_products(id),
+  source_provider text, system_code text, provider_language text, provider_id text, provider_entity_type text,
+  match_status text);
+grant select on tcg.provider_catalogue_mappings to tcg_api;
 reset role;
 """
 
