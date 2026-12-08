@@ -399,6 +399,8 @@ class Settings:
     # "band" (the name cut at the game's band) or "whole" (the whole photo, detector 2000: the read NAME_PLACE
     # found the gain with). Chosen from NAME_BAND_REPLAY.
     free_reader_name_band_mode: str = "band"
+    # 8 Dec 2026 (Fable, R6): the paid-answer check, silent, in the free reader's shadow (paid_check_shadow.py). Off.
+    paid_check_shadow_enabled: bool = False
     # 8 Dec 2026 (route_health.py): founder alert when a route fails on >20% of >=20 calls in 15 min. On by default.
     route_error_watch_enabled: bool = True
     # 8 Dec 2026: the early sheet (plan "free-first early sheet"): the free reader's accepted card is streamed to
@@ -815,6 +817,7 @@ class Settings:
             free_reader_name_band_enabled=_failsafe_boolean("TCG_FREE_READER_NAME_BAND_ENABLED", False),
             free_reader_name_band_det=_failsafe_choice("TCG_FREE_READER_NAME_BAND_DET", "960", {"960", "2000"}),
             free_reader_name_band_mode=_failsafe_choice("TCG_FREE_READER_NAME_BAND_MODE", "band", {"band", "whole"}),
+            paid_check_shadow_enabled=_failsafe_boolean("TCG_PAID_CHECK_SHADOW_ENABLED", False),
             route_error_watch_enabled=_failsafe_boolean("TCG_ROUTE_ERROR_WATCH_ENABLED", True),
             free_first_early_sheet_enabled=_failsafe_boolean("TCG_FREE_FIRST_EARLY_SHEET", False),
             stream_probe_enabled=_failsafe_boolean("TCG_STREAM_PROBE_ENABLED", False),

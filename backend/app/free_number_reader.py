@@ -732,10 +732,13 @@ async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any,
                                                                          late_name_read=False)
         async with user_connection(pool, user_id, request_id) as connection:
             observation = await connection.fetchval(RUN_SQL, run_id, owner_id)
-        observation = json.loads(observation) if isinstance(observation, str) else (observation or {})
-        paid = (observation or {}).get("card_number")
-        record.update(paid_number=paid, agrees_with_paid=None if not (record.get("snapped_number") and paid)
-                      else bare(record["snapped_number"]) == bare(paid))
+            observation = json.loads(observation) if isinstance(observation, str) else (observation or {})
+            paid = (observation or {}).get("card_number")
+            record.update(paid_number=paid, agrees_with_paid=None if not (record.get("snapped_number") and paid)
+                          else bare(record["snapped_number"]) == bare(paid))
+            # 8 Dec 2026 (Fable, R6): founder and test scans only, silent, TCG_PAID_CHECK_SHADOW_ENABLED.
+            from . import paid_check_shadow  # noqa: PLC0415
+            await paid_check_shadow.attach(connection, record, run_id, settings)
     except _RecordedFailure:
         pass
     except Exception as exc:  # noqa: BLE001 - shadow only
