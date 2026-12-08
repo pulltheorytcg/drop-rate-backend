@@ -32,7 +32,7 @@ from scan_e2e_scenarios import KID_FREE, kid_result  # noqa: E402
 from scan_e2e_server import USER_ID, Harness, Scenario, token  # noqa: E402
 
 OUT = Path(os.getenv("SCAN_E2E_DIR", "/tmp/scan-early-e2e"))
-# Scripts whose CSP violations fail this test. Others are reported (the bench and order pages are #1529's).
+# Scripts whose page errors fail this test (other panels see stubbed data and may complain; they are reported).
 SCANNER_SCRIPTS = ("scanner-flow.js", "owner-recognition.js", "recognition-scanner.js", "hub-session.js", "scan-photos.js",
                    "owner-portal.js", "app.js")
 TIMEOUT = 15000
@@ -107,10 +107,8 @@ class Run:
         if self.errors:
             print(f"  note {name}: page errors outside the scanner (stubbed panels, not failing): {self.errors}", flush=True)
         csp = self.page.evaluate("window.__e2e ? __e2e.csp : []")
-        blocked = [v for v in csp if any(script in v["source"] for script in SCANNER_SCRIPTS)]
-        assert not blocked, f"{name}: CSP blocked a scanner script: {blocked}"
-        if csp:
-            print(f"  note {name}: CSP reports outside the scanner (not failing): {csp}", flush=True)
+        # Since #1529 (8 Dec) the pages load with no CSP violation at all; any new one fails, whatever script caused it.
+        assert not csp, f"{name}: the security policy blocked something: {csp}"
 
     def pass_(self, name: str, **extra) -> None:
         self.check_page(name)
@@ -251,12 +249,9 @@ class Run:
         self.harness.account = "owner"
         self.harness.flag(True)
         page = self.open("/owner#scan")
-        # "Recognise card" is offered once the page has read the scanner status, which it does on entering Scan. A page
-        # opened straight on #scan can enter it before owner-recognition.js is ready (seen in Chromium); the seller then
-        # taps Scan, as here.
-        self.wait("the hub", "() => !document.body.classList.contains('hub-restoring') && typeof window.ownerRecognitionEnter === 'function'")
-        page.evaluate("() => { if (!state.ownerRecognition?.status) document.querySelector('button[aria-label=\"Scan and add cards\"]')?.click(); }")
-        self.wait("the scanner status", "() => state.ownerRecognition?.status?.configured === true")
+        # Opened straight on #scan, the page reads the scanner status by itself, with no tap from the seller (8 Dec:
+        # it could enter Scan before owner-recognition.js had run, and "Recognise card" stayed disabled).
+        self.wait("the scanner status read on a page opened on #scan", "() => state.ownerRecognition?.status?.configured === true")
         self.harness.scenario = Scenario(KID_FREE, kid_result())
         before = len(self.harness.resolves)
         data = base64.b64decode(self.photo(5).split(",", 1)[1])

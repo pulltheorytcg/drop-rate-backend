@@ -2348,6 +2348,11 @@ async function ownerRecognitionEnter() {
   }
 }
 window.ownerRecognitionEnter = ownerRecognitionEnter;
+// 8 Dec 2026 (found by the scanner end-to-end test): deferred scripts run in order, but a network answer can be handled
+// between them, so a page opened straight on /owner#scan could enter Scan before this file had run. Its status was
+// then never read and "Recognise card" stayed disabled until the seller left Scan and came back. Enter it now.
+if (state.session?.access_token && state.access && byId("owner-view-scan")
+    && !byId("owner-view-scan").classList.contains("hidden")) ownerRecognitionEnter();
 
 document.querySelectorAll('input[name="owner-scan-mode"]').forEach((input) => {
   input.addEventListener("change", () => {
