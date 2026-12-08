@@ -14,7 +14,7 @@ Checked, with the flag off and on:
     checked…", a second scan while the first is pending, and the fall-back when streaming is unavailable (the server
     answers JSON; a proxy answers an unreadable stream).
   /owner single-photo upload and batch capture: today's answer, never a stream.
-  /founders dashboard scanner: today's answer (this page does not ask for the stream).
+  /founders dashboard scanner: the early card first with the flag on, today's answer with it off.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from scan_e2e_scenarios import KID_FREE, kid_result  # noqa: E402
 from scan_e2e_server import USER_ID, Harness, Scenario, token  # noqa: E402
 
 OUT = Path(os.getenv("SCAN_E2E_DIR", "/tmp/scan-early-e2e"))
-# Scripts whose CSP violations fail this test. Others are reported (the bench and order pages are #1529's).
+# Scripts whose page errors fail this test (other panels see stubbed data and may complain; they are reported).
 SCANNER_SCRIPTS = ("scanner-flow.js", "owner-recognition.js", "recognition-scanner.js", "hub-session.js", "scan-photos.js",
                    "owner-portal.js", "app.js")
 TIMEOUT = 15000
@@ -40,8 +40,12 @@ TIMEOUT = 15000
 SEED = """([key, value]) => { try { localStorage.setItem(key, value); } catch (_) {} }"""
 WATCH = """() => {
   window.__e2e = {csp: [], errors: []};
+  const describe = n => !n ? '' : n.nodeType === 9 ? 'document' : (n.tagName || n.nodeName || '?').toLowerCase()
+    + (n.id ? '#' + n.id : '') + (n.className && typeof n.className === 'string' ? '.' + n.className.trim().split(' ').join('.') : '');
   document.addEventListener('securitypolicyviolation', e => __e2e.csp.push({directive: e.violatedDirective,
-    source: e.sourceFile || '', sample: e.sample || ''}));
+    source: e.sourceFile || '', sample: e.sample || '', blocked: e.blockedURI || '', line: e.lineNumber || 0,
+    target: describe(e.target), parent: describe(e.target && e.target.parentNode),
+    styles: [...document.querySelectorAll('style')].map(n => describe(n.parentNode) + ':' + (n.textContent || '').slice(0, 60))}), true);
 }"""
 PHOTO = """seed => { const c = document.createElement('canvas'); c.width = 300; c.height = 420;
   const x = c.getContext('2d'); x.fillStyle = `hsl(${(seed * 47) % 360} 60% 45%)`; x.fillRect(0, 0, 300, 420);
@@ -73,6 +77,7 @@ class Run:
         page = context.new_page()
         page.set_default_timeout(TIMEOUT)
         self.errors: list[str] = []
+        self.screenshot_refusals = 0
         page.on("pageerror", lambda error: self.errors.append(error.message + " | " + (error.stack or "")))
         page.goto(self.harness.origin + path)
         self.page = page
@@ -94,9 +99,48 @@ class Run:
             label = step or " ".join(script.split())[:120]
             raise AssertionError(f"waiting for {label}: {type(error).__name__}; scanner {state}") from None
 
+    LOOK = """() => {
+      const pick = ['.dr-scanner', '.dr-scan-camera, .dr-scan-video, video', '.dr-scan-review-list', '.dr-scan-review-list article',
+        '[data-early-choice]', '[data-early-choice] img', '.dr-scan-version-label', '[data-early-not-here]', '.dr-scan-early-checking',
+        '.dr-scan-review-footer', '[data-action="save"]'];
+      const out = {};
+      for (const sel of pick) {
+        const n = document.querySelector(sel); if (!n) { out[sel] = null; continue; }
+        const r = n.getBoundingClientRect(), c = getComputedStyle(n);
+        out[sel] = {w: Math.round(r.width), h: Math.round(r.height), x: Math.round(r.left), y: Math.round(r.top),
+          display: c.display, position: c.position, visibility: c.visibility, opacity: c.opacity, font: c.fontSize + ' ' + c.fontWeight,
+          color: c.color, bg: c.backgroundColor, radius: c.borderRadius, shown: r.width > 0 && r.height > 0 && c.visibility !== 'hidden'};
+      }
+      return out; }"""
+
+    def look(self, step: str) -> None:
+        """What each part of the scanner looks like at this step, logged per engine so Safari and Chrome compare line by line."""
+        print("LOOK " + json.dumps({"engine": self.engine, "width": self.width, "step": step, "parts": self.page.evaluate(self.LOOK)}),
+              flush=True)
+
     def shot(self, name: str) -> None:
+        if not name.startswith("FAIL"):
+            try:
+                self.look(name)
+            except Exception:  # noqa: BLE001 - a look is a report, never a failure
+                pass
         OUT.mkdir(parents=True, exist_ok=True)
-        self.page.screenshot(path=str(OUT / f"{self.engine}-{self.width}-{name}.png"))
+        # Playwright's own WebKit screenshot inserts a <style> for its duration, and our pages' CSP (style-src 'self')
+        # refuses it; WebKit reports that (Chromium does not). Found 8-9 Dec 2026: the "WebKit-only CSP refusals" on
+        # /owner were exactly one per screenshot (1, 5, 1 by case), never in cases without screenshots, with no source,
+        # no sample and no style node left in the page; probes of every real action (load, Scan view, camera,
+        # scanner), every SVG picture and <video> found none from the app; caret="initial" alone did not remove them.
+        # So ONLY refusals that arrive during a screenshot AND have exactly that shape are set aside (and counted);
+        # any other refusal, at any time, still fails the test.
+        before = self.page.evaluate("window.__e2e ? __e2e.csp.length : 0")
+        self.page.screenshot(path=str(OUT / f"{self.engine}-{self.width}-{name}.png"), caret="initial")
+        self.page.wait_for_timeout(100)
+        self.screenshot_refusals += self.page.evaluate("""n => {
+          if (!window.__e2e) return 0;
+          const during = __e2e.csp.slice(n), ours = v => v.directive === 'style-src-elem' && v.blocked === 'inline'
+            && !v.source && !v.sample && !v.styles.length;
+          __e2e.csp = __e2e.csp.slice(0, n).concat(during.filter(v => !ours(v)));
+          return during.filter(ours).length; }""", before)
 
     def photo(self, seed: int) -> str:
         return self.page.evaluate(PHOTO, seed)
@@ -107,10 +151,11 @@ class Run:
         if self.errors:
             print(f"  note {name}: page errors outside the scanner (stubbed panels, not failing): {self.errors}", flush=True)
         csp = self.page.evaluate("window.__e2e ? __e2e.csp : []")
-        blocked = [v for v in csp if any(script in v["source"] for script in SCANNER_SCRIPTS)]
-        assert not blocked, f"{name}: CSP blocked a scanner script: {blocked}"
-        if csp:
-            print(f"  note {name}: CSP reports outside the scanner (not failing): {csp}", flush=True)
+        # Since #1529 (8 Dec) the pages load with no CSP violation at all; any new one fails, whatever script caused it.
+        assert not csp, f"{name}: the security policy blocked something: {csp}"
+        if self.screenshot_refusals:
+            print(f"  note {name}: {self.screenshot_refusals} refusal(s) of Playwright's own screenshot style set aside "
+                  f"({self.engine})", flush=True)
 
     def pass_(self, name: str, **extra) -> None:
         self.check_page(name)
@@ -161,6 +206,7 @@ class Run:
         """Flag on: card first, the early row, a tap while pending, a second scan while pending."""
         page = self.owner_scanner(True)
         assert page.evaluate("() => window.dropRateScanner.earlyOn") is True, "the scanner asks for the stream"
+        self.shot("owner-camera")
         first = Scenario(KID_FREE, kid_result(), gate=True)
         self.harness.scenario = first
         before = len(self.harness.resolves)
@@ -197,13 +243,20 @@ class Run:
         self.scan(2)
         self.wait("", "() => window.dropRateScanner.items.length === 2 && !!window.dropRateScanner.items[1].early")
         assert page.evaluate("() => window.dropRateScanner.items[0].status") == "processing"
+        # "Mine isn't here" on the second scan while it is checking: nothing is queued, and every version of the number
+        # opens once its answer is in.
+        self.show_review()
+        self.wait("the second scan's early row", "() => document.querySelectorAll('[data-early-not-here]').length >= 1")
+        page.locator("[data-early-not-here]").last.click()
+        self.wait("'Mine isn't here' taken", "() => window.dropRateScanner.items[1].early.notHere === true")
+        self.shot("owner-mine-not-here")
         first.gate.set()
         second.gate.set()
         self.wait("", "() => window.dropRateScanner.items.every(i => i.status !== 'processing')")
         statuses = page.evaluate("() => window.dropRateScanner.items.map(i => [i.status, i.early && i.early.outcome])")
         assert statuses[0][1] == "agreed", statuses
         self.show_review()
-        self.shot("owner-two-scans-answered")
+        self.shot("owner-result-sheet")
         self.pass_("owner-early-sheet", statuses=statuses)
 
     def case_server_json(self) -> None:
@@ -251,12 +304,9 @@ class Run:
         self.harness.account = "owner"
         self.harness.flag(True)
         page = self.open("/owner#scan")
-        # "Recognise card" is offered once the page has read the scanner status, which it does on entering Scan. A page
-        # opened straight on #scan can enter it before owner-recognition.js is ready (seen in Chromium); the seller then
-        # taps Scan, as here.
-        self.wait("the hub", "() => !document.body.classList.contains('hub-restoring') && typeof window.ownerRecognitionEnter === 'function'")
-        page.evaluate("() => { if (!state.ownerRecognition?.status) document.querySelector('button[aria-label=\"Scan and add cards\"]')?.click(); }")
-        self.wait("the scanner status", "() => state.ownerRecognition?.status?.configured === true")
+        # Opened straight on #scan, the page reads the scanner status by itself, with no tap from the seller (8 Dec:
+        # it could enter Scan before owner-recognition.js had run, and "Recognise card" stayed disabled).
+        self.wait("the scanner status read on a page opened on #scan", "() => state.ownerRecognition?.status?.configured === true")
         self.harness.scenario = Scenario(KID_FREE, kid_result())
         before = len(self.harness.resolves)
         data = base64.b64decode(self.photo(5).split(",", 1)[1])
@@ -297,14 +347,17 @@ class Run:
         self.wait("the founder dashboard", "() => typeof openRecognitionCamera === 'function' && !document.getElementById('dashboard-view')?.classList.contains('hidden')")
         page.evaluate("() => openRecognitionCamera()")
         self.wait("", "() => window.dropRateScanner && window.dropRateScanner.dialog.open")
-        self.harness.scenario = Scenario(KID_FREE, kid_result())
+        # Today's answer a moment after the free card, so the early card has time to be drawn first.
+        self.harness.scenario = Scenario(KID_FREE, kid_result(), delay=0.5)
         before = len(self.harness.resolves)
         self.scan(7 + int(flag))
+        if flag:
+            self.wait("the founder dashboard's early card", "() => window.dropRateScanner.items[0]?.early?.card?.number === 'EB01-003'")
         self.wait("", "() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
         call = self.harness.resolves[before]
-        # 8 Dec: this page builds its scanner without `streams`, so it never asks for the early stream.
-        assert "text/event-stream" not in call["accept"], call
-        item = page.evaluate("() => { const i = window.dropRateScanner.items[0]; return {error: i.error, top: i.candidates?.[0]?.candidate_snapshot?.name}; }")
+        # The founder dashboard asks for the early stream exactly when the flag is on, as the owner hub does.
+        assert ("text/event-stream" in call["accept"]) is flag and call["streamed"] is flag, call
+        item = page.evaluate("() => { const i = window.dropRateScanner.items[0]; return {error: i.error, early: i.early && i.early.card, top: i.candidates?.[0]?.candidate_snapshot?.name}; }")
         assert item["top"] == "Kid & Killer" and not item["error"], item
         self.pass_(f"founders-flag-{'on' if flag else 'off'}")
 

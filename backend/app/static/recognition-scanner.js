@@ -285,6 +285,9 @@ function founderSharedScanner() {
       window.dropRateScanner = new window.DropRateScanner.Scanner({
         role: "founder", session: () => state.session,
         request: (path, options) => apiRequest(path, options, false),
+        // 8 Dec 2026: this page's apiRequest reads the early sheet's event stream (hub-session.js), so its scanner
+        // may ask for one, as the owner hub's does. Without this the founder dashboard never showed the early card.
+        streams: typeof apiRequest === "function" && apiRequest.supportsStreams === true,
         // Task 17c: how many photos to read at once, and whether to show a quick match.
         scanSettings: () => apiRequest("/api/v1/recognition/status", {}, false),
         refreshSession: token => authRequest("/token?grant_type=refresh_token", {

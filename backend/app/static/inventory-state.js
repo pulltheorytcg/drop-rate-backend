@@ -230,3 +230,6 @@ apiRequest = async function apiRequestWithInventoryState(path, options = {}, ret
   }
   return baseApiRequest(path, options, retry);
 };
+// 8 Dec 2026: this wrapper passes every option on, so it reads an event-stream answer as the page's own apiRequest
+// does; it keeps that page's promise, or the scanner would never ask for the early sheet here.
+apiRequest.supportsStreams = baseApiRequest.supportsStreams === true;

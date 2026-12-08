@@ -14,6 +14,8 @@ on:
       - 'backend/app/static/owner-recognition.js'
       - 'backend/app/static/recognition-scanner.js'
       - 'backend/app/static/app.js'
+      - 'backend/app/static/inventory-state.js'
+      - 'backend/app/static/storage-locations.js'
       - 'backend/app/static/owner.html'
       - 'backend/app/static/index.html'
       - 'backend/app/recognition.py'
