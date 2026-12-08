@@ -239,7 +239,11 @@ async def run_scan_photo_cleanup_loop(pool: Any, actor_user_id: str) -> None:
     while True:
         try:
             counts = await cleanup_scan_photos(pool, actor_user_id)
-            if counts.get("due") or counts.get("failed"):
+            if cleanup_enabled():
+                # A kept scan's pre-read frames go with its photo (recognition_scan_frames.py).
+                from .recognition_scan_frames import cleanup_scan_frames  # noqa: PLC0415
+                counts.update(await cleanup_scan_frames(pool, actor_user_id))
+            if counts.get("due") or counts.get("failed") or counts.get("frames_due") or counts.get("frames_failed"):
                 log.info("SCAN_PHOTO_CLEANUP %s", " ".join(f"{k}={v}" for k, v in counts.items()))
         except asyncio.CancelledError:
             raise
