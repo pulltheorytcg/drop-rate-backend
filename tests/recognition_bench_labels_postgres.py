@@ -37,6 +37,7 @@ from recognition_scan_photos_postgres import FIXTURE, MIGRATION, as_user, expect
 BENCH_MIGRATION = ROOT / "database" / "migrations" / "20261208150000_recognition_bench_labels.sql"
 REVIEW_MIGRATION = ROOT / "database" / "migrations" / "20261208230000_printing_label_reviews.sql"
 READS_MIGRATION = ROOT / "database" / "migrations" / "20261209040000_scan_bench_admin_reads.sql"
+WITHDRAWN_MIGRATION = ROOT / "database" / "migrations" / "20261209060000_scan_bench_withdrawn.sql"
 DB_NAME = "recognition_bench_labels_test"
 
 EXTRA_FIXTURE = """
@@ -76,6 +77,7 @@ async def main() -> None:
         await db.execute(BENCH_MIGRATION.read_text(encoding="utf-8"))
         await db.execute(REVIEW_MIGRATION.read_text(encoding="utf-8"))
         await db.execute(READS_MIGRATION.read_text(encoding="utf-8"))
+        await db.execute(WITHDRAWN_MIGRATION.read_text(encoding="utf-8"))
         await db.execute("reset role")
 
         founder_owner, seller = uuid4(), uuid4()
@@ -210,6 +212,31 @@ async def main() -> None:
         current = await api.fetch("select id, level from tcg.recognition_bench_label_current "
                                   "where run_id=$1 and labelled_by=$2", runs["plain_old"], founder_a)
         assert [(r["id"], r["level"]) for r in current] == [(new["id"], "CARD")]
+        counts = {r["level"]: r["n"] for r in await api.fetch(bench.COUNTS_SQL)}
+        assert counts == {"CARD": 1, "CANT_TELL": 1}, counts
+
+        # --- Back / Undo: withdrawing appends a WITHDRAWN row; the scan returns to the queue, out of every count ---
+        assert (await api.fetchrow(bench.MY_CURRENT_SQL, runs["plain_old"]))["id"] == new["id"]
+        withdrawn = await api.fetchrow(bench.WITHDRAW_SQL, runs["plain_old"], "UNLABELLED", new["id"])
+        assert await api.fetchrow(bench.MY_CURRENT_SQL, runs["plain_old"]) is None
+        assert runs["plain_old"] in {r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, owners, [], 50)}
+        counts = {r["level"]: r["n"] for r in await api.fetch(bench.COUNTS_SQL)}
+        assert counts == {"CANT_TELL": 1}, counts
+        assert await api.fetchval(bench.DISPUTED_SQL) == 0   # founder B's label stands alone now
+        # nothing was deleted: all four rows of the chain are still there, the last one WITHDRAWN
+        assert [r["level"] for r in await db.fetch(
+            "select level from tcg.recognition_bench_labels where run_id=$1 and labelled_by=$2 order by labelled_at, id",
+            runs["plain_old"], founder_a)][-1] == "WITHDRAWN"
+        # a withdrawal must replace a label, of the same founder, once
+        await expect_error(api.fetchrow(bench.WITHDRAW_SQL, runs["plain_old"], "UNLABELLED", None), "23514")
+        await expect_error(api.fetchrow(bench.WITHDRAW_SQL, runs["plain_old"], "UNLABELLED", new["id"]), "23505")
+        await as_user(api, founder_b)
+        await expect_error(api.fetchrow(bench.WITHDRAW_SQL, runs["plain_old"], "UNLABELLED", label["id"]), "23514")
+        await as_user(api, founder_a)
+        # labelling again replaces the withdrawal: one current label, counted again
+        again = await api.fetchrow(bench.INSERT_SQL, runs["plain_old"], "CARD", cands["c"], None, None, None,
+                                   "One Piece", "OP01-024", "Luffy", "CANDIDATES", "UNLABELLED", 2.0, withdrawn["id"])
+        assert (await api.fetchrow(bench.MY_CURRENT_SQL, runs["plain_old"]))["id"] == again["id"]
         counts = {r["level"]: r["n"] for r in await api.fetch(bench.COUNTS_SQL)}
         assert counts == {"CARD": 1, "CANT_TELL": 1}, counts
 

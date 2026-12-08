@@ -60,10 +60,28 @@
       extraStatus.textContent = `Added ${data.added} of ${data.asked}.`; extraBox.value = "";
     } catch (error) { extraStatus.textContent = `Not added: ${error.message}`; }
   });
+  // Withdraw one of your own labels by scan id (appends a WITHDRAWN row; nothing is deleted). For a label made
+  // by mistake on this account that Undo can no longer reach.
+  const withdrawBox = node("input", "dr-bench-ids"); withdrawBox.type = "text";
+  withdrawBox.placeholder = "Scan id of your label to withdraw"; withdrawBox.setAttribute("aria-label", "Scan id of your label to withdraw");
+  const withdrawStatus = node("p", "muted");
+  const withdrawButton = button("ghost-button", "Withdraw my label", async () => {
+    const id = withdrawBox.value.trim();
+    if (!/^[0-9a-f-]{36}$/i.test(id)) { withdrawStatus.textContent = "That is not a scan id."; return; }
+    try {
+      const data = await apiRequest(`${API}/withdraw`, {method: "POST", body: JSON.stringify({run_id: id})});
+      withdrawStatus.textContent = `Withdrawn (your ${String(data.withdrawn_level || "").toLowerCase().replace("_", " ")} label). The scan is back in the queue.`;
+      withdrawBox.value = "";
+    } catch (error) { withdrawStatus.textContent = `Not withdrawn: ${error.message}`; }
+  });
   const reviewOpen = button("ghost-button", "Review printing labels", () => openReview());
   const reviewResults = button("ghost-button", "Label review results", () => showReviewResults());
   const reviewStatus = node("p", "muted");
-  advanced.append(extraBox, addExtra, extraStatus, reviewOpen, reviewResults, reviewStatus);
+  advanced.append(extraBox, addExtra, extraStatus, withdrawBox, withdrawButton, withdrawStatus,
+    reviewOpen, reviewResults, reviewStatus);
+  // A direct way in on the phone: a "Train the scanner" row in More, founders only.
+  const moreEntry = button("app-more-link dr-bench-more-entry", "Train the scanner →", () => openBench());
+  moreEntry.hidden = true;
   panel.append(node("h2", "", "Train the scanner"),
     node("p", "dr-bench-intro", "Help train the scanner: we show you a photo you scanned, you tap the card it really is."),
     open, advanced);
@@ -114,11 +132,12 @@
   const comparePhoto = node("img", "dr-bench-compare-img"); comparePhoto.alt = "Your photo";
   const compareStock = node("img", "dr-bench-compare-img"); compareStock.alt = "Stock picture";
   const compareText = node("div", "dr-bench-compare-text");
-  let comparing = null;   // the printing shown in the compare view
-  const compareThis = button("dr-bench-choice dr-bench-primary", "This one", () => { if (comparing) choosePrinting(comparing); });
+  let comparing = null;   // what "This one" chooses in the compare view (a function), or null
+  const compareThis = button("dr-bench-choice dr-bench-primary", "This one", () => { if (comparing) comparing(); });
   const comparePanes = node("div", "dr-bench-compare-panes");
   const yours = node("figure", "dr-bench-compare-pane"); yours.append(comparePhoto, node("figcaption", "", "Your photo"));
-  const theirs = node("figure", "dr-bench-compare-pane"); theirs.append(compareStock, node("figcaption", "", "This version"));
+  const theirsCaption = node("figcaption", "", "This version");
+  const theirs = node("figure", "dr-bench-compare-pane"); theirs.append(compareStock, theirsCaption);
   comparePanes.append(yours, theirs);
   const compareBar = node("div", "dr-bench-bar dr-bench-bar-two");
   compareBar.append(button("dr-bench-choice dr-bench-secondary", "Back", () => { compareView.hidden = true; }), compareThis);
@@ -201,7 +220,8 @@
   const ahead = [];            // prefetched items: {item, photo (object URL) | null, pictures: Map, crops}
   const seen = new Set();      // run ids shown, queued or skipped this sitting (never fetched again)
   const history = [];          // [{entry, ref}] most recent last, for Back and Undo
-  const outbox = [];           // labels waiting to be saved
+  const outbox = [];           // labels and withdrawals waiting to be saved, in order
+  // After Back or Undo: the withdrawal's ref, which the next answer for that scan replaces.
   let sending = false, replacing = null, toastTimer = null;
   // The count shown: the server leaves out every scan this page passes as "skip" (labelled, skipped, or merely
   // held ahead), so the scans held here but not yet answered are added back. "Left" then falls only when a scan
@@ -230,15 +250,32 @@
       if (!printing.image_url || entry.pictures.has(printing.candidate_id)) continue;
       entry.pictures.set(printing.candidate_id, null);
       blobUrl(printing.image_url).then(url => {
-        entry.pictures.set(printing.candidate_id, url);
-        if (current === entry && url) {
-          for (const img of bench.querySelectorAll(`img[data-candidate="${printing.candidate_id}"]`)) img.src = url;
+        entry.pictures.set(printing.candidate_id, url || false);
+        if (current !== entry) return;
+        for (const img of bench.querySelectorAll(`img[data-candidate="${printing.candidate_id}"]`)) {
+          if (url) img.src = url; else img.classList.add("dr-bench-pic-failed");
         }
       });
     }
   }
   // Two close-ups cut from the photo: where the card sits in a bench photo (the scanner's guide fills about 86%
-  // of the width, card shape 63:88, centred), its bottom number line and its top name line, enlarged.
+  // of the width, card shape 63:88, centred), the corner with the card number and the name line, enlarged.
+  // Where they sit depends on the game: Pokemon prints the number bottom left and the name at the top;
+  // One Piece and Dragon Ball Super print the number bottom right (One Piece: the name low in the middle).
+  // Fractions of the card: [x0, x1, y0, y1].
+  const CROPS = {
+    pokemon: {number: [0, 0.55, 0.86, 1], name: [0, 1, 0, 0.14]},
+    onepiece: {number: [0.45, 1, 0.86, 1], name: [0.05, 0.95, 0.76, 0.9]},
+    dbs: {number: [0.45, 1, 0.86, 1], name: [0, 1, 0, 0.14]},
+    other: {number: [0, 1, 0.86, 1], name: [0, 1, 0, 0.14]},
+  };
+  function cropPlan(entry) {
+    const game = String((entry.item.cards || [])[0]?.game || "").toLowerCase();
+    if (/pok/.test(game)) return CROPS.pokemon;
+    if (/one\s*piece/.test(game)) return CROPS.onepiece;
+    if (/dragon|dbs|fusion/.test(game)) return CROPS.dbs;
+    return CROPS.other;
+  }
   function makeCrops(entry) {
     if (!entry.photo || entry.crops) return Promise.resolve(entry.crops || null);
     return new Promise(resolve => {
@@ -249,14 +286,15 @@
           let cw = w * 0.86, ch = cw * 88 / 63;
           if (ch > h * 0.96) { ch = h * 0.96; cw = ch * 63 / 88; }
           const cx = (w - cw) / 2, cy = (h - ch) / 2;
-          const cut = (y0, y1) => {
+          const cut = ([x0, x1, y0, y1]) => {
             const canvas = document.createElement("canvas");
-            const sh = ch * (y1 - y0), scale = Math.min(3, 900 / cw);
-            canvas.width = Math.round(cw * scale); canvas.height = Math.round(sh * scale);
-            canvas.getContext("2d").drawImage(img, cx, cy + ch * y0, cw, sh, 0, 0, canvas.width, canvas.height);
+            const sw = cw * (x1 - x0), sh = ch * (y1 - y0), scale = Math.min(3, 900 / sw);
+            canvas.width = Math.round(sw * scale); canvas.height = Math.round(sh * scale);
+            canvas.getContext("2d").drawImage(img, cx + cw * x0, cy + ch * y0, sw, sh, 0, 0, canvas.width, canvas.height);
             return canvas.toDataURL("image/jpeg", 0.9);
           };
-          entry.crops = {number: cut(0.86, 1.0), name: cut(0.0, 0.14)};
+          const plan = cropPlan(entry);
+          entry.crops = {number: cut(plan.number), name: cut(plan.name)};
         } catch { entry.crops = null; }
         resolve(entry.crops);
       };
@@ -271,7 +309,7 @@
   }
   function heldUnanswered() {
     // Only scans that were passed as "skip" in the last queue request are missing from its count.
-    return [...(current && !replacing ? [current] : []), ...ahead].filter(entry => lastSkipped.has(entry.item.run_id));
+    return [...(current ? [current] : []), ...ahead].filter(entry => lastSkipped.has(entry.item.run_id));
   }
   function updateProgress() {
     if (!lastQueue) return;
@@ -336,25 +374,34 @@
   ];
   function picture(entry, printing, alt) {
     if (!printing.image_url) return node("span", "dr-bench-pic dr-bench-nopic", "No picture");
-    const img = node("img", "dr-bench-pic"); img.alt = alt; img.decoding = "async";
+    // No alt text while loading (it showed as broken-image text): the box itself is a neutral placeholder.
+    const img = node("img", "dr-bench-pic"); img.alt = ""; img.decoding = "async";
+    img.setAttribute("aria-label", alt);
     img.dataset.candidate = printing.candidate_id;
     const url = entry.pictures.get(printing.candidate_id);
-    if (url) img.src = url;
+    if (url) img.src = url; else if (url === false) img.classList.add("dr-bench-pic-failed");
     return img;
   }
   function stepA(entry) {
     const cards = entry.item.cards || [];
     const list = node("div", "dr-bench-cards");
     cards.forEach((card, index) => {
-      const row = button("dr-bench-card-row", "", () => chooseCard(entry, card));
+      // The picture only opens the compare view; choosing is always the button beside it (never the picture).
+      const row = node("div", "dr-bench-card-row");
       row.dataset.index = String(index + 1);
       const first = card.printings[0];
-      row.append(picture(entry, first, `Stock picture: ${card.name || "card"}`));
+      const facts = [card.printings.length > 1 ? `${card.printings.length} versions` : FIELDS[0][1](first)];
+      const zoom = button("dr-bench-card-pic", "", () => compare(entry, card, first, facts,
+        () => chooseCard(entry, card), card.printings.length > 1 ? "This card" : "This version"));
+      zoom.setAttribute("aria-label", `Compare ${card.name || "this card"} with your photo`);
+      zoom.append(picture(entry, first, `Stock picture: ${card.name || "card"}`));
+      const choose = button("dr-bench-card-choose", "", () => chooseCard(entry, card));
       const text = node("span", "dr-bench-card-text");
       text.append(node("span", "dr-bench-card-name", card.name || "No name"),
         node("span", "dr-bench-card-number", card.card_number || "No number"),
         node("span", "dr-bench-card-count", card.printings.length > 1 ? `${card.printings.length} versions` : "1 version"));
-      row.append(text);
+      choose.append(text, node("span", "dr-bench-card-go", card.printings.length > 1 ? "This card ›" : "This one"));
+      row.append(zoom, choose);
       list.append(row);
     });
     return [node("p", "dr-bench-step-title", "Which card is it?"), list];
@@ -367,7 +414,8 @@
     printings.forEach((printing, index) => {
       const tile = node("div", "dr-bench-version");
       tile.dataset.index = String(index + 1);
-      const zoom = button("dr-bench-version-pic", "", () => compare(entry, card, printing, values[index]));
+      const zoom = button("dr-bench-version-pic", "", () => compare(entry, card, printing, values[index],
+        () => choosePrinting(printing), "This version"));
       zoom.setAttribute("aria-label", "Compare with your photo");
       zoom.append(picture(entry, printing, `Stock picture: ${card.name || ""} ${values[index][0]}`));
       const facts = node("div", "dr-bench-facts");
@@ -389,16 +437,20 @@
   }
   function render(entry) {
     if (current !== entry) { current = entry; shownAt = performance.now(); }
+    compareView.hidden = true; comparing = null;
     const {item} = entry;
     const cards = item.cards || [];
     if (!entry.card && cards.length === 1) entry.card = cards[0];
     entry.step = cards.length === 0 ? "NONE" : entry.card ? "B" : "A";
-    const photo = node("img", "dr-bench-photo"); photo.alt = "Your photo (tap to see it full size)";
+    const photo = node("img", "dr-bench-photo"); photo.alt = "";
+    photo.setAttribute("aria-label", "Your photo (tap to see it full size)");
     if (entry.photo) photo.src = entry.photo;
     photo.addEventListener("click", () => { if (!current?.photo) return; viewerImg.src = current.photo; viewer.hidden = false; });
     const crops = node("div", "dr-bench-crops");
-    const number = node("img", "dr-bench-crop dr-bench-crop-number"); number.alt = "Close-up: card number line";
-    const name = node("img", "dr-bench-crop dr-bench-crop-name"); name.alt = "Close-up: name line";
+    const number = node("img", "dr-bench-crop dr-bench-crop-number"); number.alt = "";
+    number.setAttribute("aria-label", "Close-up: card number");
+    const name = node("img", "dr-bench-crop dr-bench-crop-name"); name.alt = "";
+    name.setAttribute("aria-label", "Close-up: name line");
     if (entry.crops) { number.src = entry.crops.number; name.src = entry.crops.name; }
     const numberFig = node("figure", "dr-bench-crop-fig"); numberFig.append(number, node("figcaption", "", "Number"));
     const nameFig = node("figure", "dr-bench-crop-fig"); nameFig.append(name, node("figcaption", "", "Name"));
@@ -421,26 +473,26 @@
     entry.card = card; render(entry);
   }
   function choosePrinting(printing) {
-    compareView.hidden = true; comparing = null;
     answer({level: "PRINTING", candidate_id: printing.candidate_id, picked_from: "CANDIDATES"});
   }
   function notSureWhichVersion() {
     if (!current || !current.card) return;
     answer({level: "CARD", candidate_id: current.card.printings[0].candidate_id, picked_from: "CANDIDATES"});
   }
-  function compare(entry, card, printing, facts) {
-    comparePhoto.src = entry.photo || "";
+  function compare(entry, card, printing, facts, choose, caption) {
+    if (entry.photo) comparePhoto.src = entry.photo; else comparePhoto.removeAttribute("src");
+    theirsCaption.textContent = caption;
     const url = entry.pictures.get(printing.candidate_id);
     compareStock.removeAttribute("src");
     compareStock.dataset.candidate = printing.candidate_id;
     if (url) compareStock.src = url;
     compareText.replaceChildren(node("p", "dr-bench-step-card", `${card.name || ""} · ${card.card_number || ""}`),
       ...facts.map(value => node("p", "dr-bench-fact", value)));
-    comparing = printing;
+    comparing = choose;
     compareView.hidden = false;
   }
   function next() {
-    sheet.hidden = true; viewer.hidden = true; compareView.hidden = true;
+    sheet.hidden = true; viewer.hidden = true; compareView.hidden = true; comparing = null;
     const entry = ahead.shift();
     if (!entry) {
       current = null; unsureButton.hidden = true;
@@ -463,26 +515,35 @@
     const entry = current;
     const label = {run_id: entry.item.run_id, queue_reason: entry.item.queue_reason,
       seconds_on_screen: Math.min(3600, Math.round((performance.now() - shownAt) / 100) / 10), ...choice};
-    const ref = {id: null, counted: !replacing};
-    if (replacing) { label.supersedes_label_id = replacing; replacing = null; }
-    else { answeredTotal += 1; goneSinceFetch.push(entry); }
-    outbox.push({label, ref}); history.push({entry, ref});
+    const ref = {id: null};
+    // After Back/Undo the scan's label was withdrawn: this answer replaces the withdrawal (same chain).
+    outbox.push({label, ref, supersedes: replacing && replacing.runId === entry.item.run_id ? replacing : null});
+    replacing = null; answeredTotal += 1; goneSinceFetch.push(entry);
+    history.push({entry, ref});
     if (history.length > 20) forget(history.shift().entry);
     entry.card = null;
     send(); showToast("✓ Saved"); next();
   }
   function skip() {
     if (!current) return;
-    if (!replacing) goneSinceFetch.push(current);
+    goneSinceFetch.push(current);
     replacing = null; current.card = null; hideToast(); next();
   }
+  // Back and Undo withdraw the last label on the server at once (an appended WITHDRAWN row: the bench and every
+  // count then treat that scan as not labelled), then show the scan again. The count goes back down too.
   function back() {
     const last = history[history.length - 1];
     if (!last) return;
-    if (!last.ref.id) { unsent.textContent = "Saving… try again in a moment"; return; }
     history.pop(); hideToast();
-    if (current) ahead.unshift(current);
-    replacing = last.ref.id;
+    const runId = last.entry.item.run_id;
+    const withdrawal = {id: null, runId};
+    outbox.push({withdraw: {run_id: runId}, target: last.ref, ref: withdrawal});
+    send();
+    answeredTotal = Math.max(0, answeredTotal - 1);
+    const gone = goneSinceFetch.lastIndexOf(last.entry);
+    if (gone >= 0) goneSinceFetch.splice(gone, 1);
+    if (current) { current.card = null; ahead.unshift(current); }
+    replacing = withdrawal;
     last.entry.card = null;
     current = null;
     render(last.entry); updateProgress();
@@ -492,15 +553,24 @@
     sending = true;
     try {
       while (outbox.length) {
-        const {label, ref} = outbox[0];
+        const {label, ref, supersedes, withdraw, target} = outbox[0];
         try {
-          const data = await apiRequest(`${API}/label`, {method: "POST", body: JSON.stringify(label)});
-          ref.id = data.label_id; outbox.shift();
-          if (ref.counted) savedTotal += 1;
+          if (withdraw) {
+            // The label it withdraws was refused or never saved: nothing to withdraw.
+            if (!target.id) { outbox.shift(); continue; }
+            const data = await apiRequest(`${API}/withdraw`, {method: "POST",
+              body: JSON.stringify({...withdraw, label_id: target.id})});
+            ref.id = data.label_id; savedTotal -= 1;
+          } else {
+            const body = supersedes && supersedes.id ? {...label, supersedes_label_id: supersedes.id} : label;
+            const data = await apiRequest(`${API}/label`, {method: "POST", body: JSON.stringify(body)});
+            ref.id = data.label_id; savedTotal += 1;
+          }
+          outbox.shift();
           unsent.textContent = "";
         } catch (error) {
-          if (/422|409|cannot be stored|not one of/.test(String(error.message))) {
-            outbox.shift(); unsent.textContent = `One label was refused: ${error.message}`;
+          if (/422|409|404|cannot be stored|not one of|already replaced|No label/.test(String(error.message))) {
+            outbox.shift(); unsent.textContent = `${withdraw ? "An undo" : "One label"} was refused: ${error.message}`;
             await new Promise(r => setTimeout(r, 1500));
           } else {
             unsent.textContent = `${outbox.length} not saved yet, retrying…`;
@@ -555,7 +625,7 @@
     if (/^[1-9]$/.test(key) && current) {
       const index = Number(key);
       if (current.step === "A") {
-        const row = body.querySelector(`.dr-bench-card-row[data-index="${index}"]`);
+        const row = body.querySelector(`.dr-bench-card-row[data-index="${index}"] .dr-bench-card-choose`);
         if (row) { event.preventDefault(); row.click(); }
       } else if (current.step === "B") {
         const tile = body.querySelector(`.dr-bench-version[data-index="${index}"] .dr-bench-this`);
@@ -588,9 +658,13 @@
   }
   // founder-dashboard.js (loaded after this script) builds the groups box; access can be verified before it
   // runs, so attach again once every deferred script has run and whenever the founders view opens.
-  const mount = () => { if (allowed && !panel.isConnected && groups()) groups().append(panel); };
+  const mount = () => {
+    if (allowed && !panel.isConnected && groups()) groups().append(panel);
+    const more = document.querySelector("#owner-view-more .app-more-grid");
+    if (more && !moreEntry.isConnected) more.prepend(moreEntry);
+  };
   function setAllowed(value) {
-    allowed = value === true; panel.hidden = !allowed;
+    allowed = value === true; panel.hidden = !allowed; moreEntry.hidden = !allowed;
     mount();
     if (!allowed) reset();
   }

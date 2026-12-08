@@ -328,6 +328,53 @@ async def bench_label(payload: BenchLabel, request: Request,
                     media_type="application/json", headers=NO_STORE)
 
 
+MY_CURRENT_SQL = """
+select id, level, queue_reason from tcg.recognition_bench_label_current
+where run_id = $1 and labelled_by = tcg.current_user_id()
+order by labelled_at desc, id desc limit 1
+"""
+
+WITHDRAW_SQL = """
+insert into tcg.recognition_bench_labels(run_id, level, queue_reason, supersedes_label_id, labelled_by)
+values ($1, 'WITHDRAWN', $2, $3, tcg.current_user_id())
+returning id, labelled_at
+"""
+
+
+class BenchWithdraw(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    run_id: UUID
+    label_id: UUID | None = None   # when given, it must still be this founder's current label for the scan
+
+
+@router.post("/withdraw")
+async def bench_withdraw(payload: BenchWithdraw, request: Request,
+                         user: Annotated[AuthenticatedUser, Depends(require_user)]) -> Response:
+    """Withdraw this founder's current label for one scan (Back, Undo, or by scan id). Append-only: a WITHDRAWN
+    row supersedes it, so the scan has no current label of theirs and returns to their queue. Another founder's
+    label cannot be withdrawn (the database guard refuses it)."""
+    import asyncpg  # noqa: PLC0415
+
+    async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench")
+                               ) as connection:
+        await require_platform_admin(connection)
+        current = await connection.fetchrow(MY_CURRENT_SQL, payload.run_id)
+        if current is None:
+            raise HTTPException(404, "No label of yours to withdraw for this scan")
+        if payload.label_id is not None and current["id"] != payload.label_id:
+            raise HTTPException(409, "That label was already replaced")
+        try:
+            row = await connection.fetchrow(WITHDRAW_SQL, payload.run_id, current["queue_reason"], current["id"])
+        except asyncpg.UniqueViolationError as exc:
+            raise HTTPException(409, "That label was already replaced") from exc
+        except (asyncpg.CheckViolationError, asyncpg.ObjectNotInPrerequisiteStateError,
+                asyncpg.ForeignKeyViolationError) as exc:
+            raise HTTPException(422, "That label cannot be withdrawn") from exc
+    return Response(json.dumps({"label_id": str(row["id"]), "withdrawn_label_id": str(current["id"]),
+                                "withdrawn_level": current["level"], "labelled_at": row["labelled_at"].isoformat()}),
+                    media_type="application/json", headers=NO_STORE)
+
+
 class QueueExtra(BaseModel):
     model_config = ConfigDict(extra="forbid")
     run_ids: list[UUID] = Field(min_length=1, max_length=100)
