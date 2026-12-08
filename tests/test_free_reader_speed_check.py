@@ -126,6 +126,26 @@ def test_a_faked_run_measures_both_passes_and_the_reader_without_touching_data()
     assert result["reader"]["cpu_avg_vcpu"] == 0.8
     assert result["by_game"]["ONE_PIECE_CARD_GAME"]["scans"] == 4
     assert result["locks_formed"] == 4 and result["locks_right"] == 1 and result["paid_read_p50_ms"] is None
+    assert result["early_sheet"]["shown_early"] == 0                      # no pool and no early reader: nothing timed
+
+    async def early(record):
+        await asyncio.sleep(0.005)
+        return {"card": {"number": record["snapped_number"], "name": "X"}, "printings": []}
+    probes = itertools.chain([{"wall_s": 0, "cpu_s": 0, "rss_mb": 900}], itertools.repeat({"wall_s": 10, "cpu_s": 8.0}))
+    timed = asyncio.run(sc.run_check(None, None, Settings(), photos=photos, pace_s=0.01, free_read=free_read,
+                                     read_frame=read_frame, reader_probe=probe, sleep=no_wait, early=early))
+    sheet = timed["early_sheet"]
+    assert sheet["accepted"] == 4 and sheet["shown_early"] == 4 and sheet["first_card_p50_ms"] >= sheet["early_card_p95_ms"] > 0
+
+
+def test_early_sheet_times_against_the_paid_read():
+    rows = [{"accepted": True, "early_shown": True, "ms": 1000.0, "ms_early_card": 50.0},
+            {"accepted": True, "early_shown": True, "ms": 3000.0, "ms_early_card": 100.0},
+            {"accepted": True, "early_shown": False, "ms": 900.0}, {"accepted": False, "ms": 800.0}]
+    out = sc.early_sheet_times(rows, 18000.0)
+    assert out["accepted"] == 3 and out["shown_early"] == 2 and out["first_card_p50_ms"] == 1050.0
+    assert out["first_card_p95_ms"] == 3100.0 and out["saved_p50_ms"] == 16950.0
+    assert sc.early_sheet_times([], None)["first_card_p50_ms"] is None
 
 
 def test_read_only_sql_founder_routes_and_the_watch_is_off_by_default():

@@ -1051,6 +1051,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 6 Dec 2026: read-only replay of choosing the version of a card number by picture (Plan 25 (f)).
         import version_art_replay  # noqa: PLC0415 - same folder
         report = asyncio.run(version_art_replay.run(max(1, min(args.limit, version_art_replay.MAX_RUNS))))
+    elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "EARLY_SHEET_REPLAY":
+        # 8 Dec 2026: section C on replay with the early path (the early sheet's switch-on gate).
+        import early_sheet_replay  # noqa: PLC0415 - same folder
+        report = asyncio.run(early_sheet_replay.run())
     elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "SCAN_BENCH":
         # 8 Dec 2026 (Plan 25 D2): the scan bench: methods scored on tier-A truth, card and printing level.
         import scan_bench  # noqa: PLC0415 - same folder
