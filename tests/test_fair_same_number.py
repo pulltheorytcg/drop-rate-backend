@@ -69,3 +69,21 @@ def test_off_by_default_and_only_applied_under_its_setting():
     source = (ROOT / "backend/app/recognition.py").read_text(encoding="utf-8")
     assert 'if getattr(settings, "recognition_fair_same_number", False):\n' in source
     assert "        combined = fair_same_number_order(combined)\n" in source
+
+
+def test_same_printing_only_moves_past_its_own_printing_and_stops_at_another():
+    from app.recognition_engine import same_printing
+    own = library(1, provider="Punk Records", provider_id="OP06-119_p1")
+    other = library(2, provider="Punk Records", provider_id="OP06-119_p2")
+    row = catalogue(3)
+    row["signals"]["provider"] = {"provider": "Punk Records", "provider_id": "OP06-119_p1"}
+    row["signals"]["provider_print"] = {"match": 1.0}
+    assert same_printing(own, row) and not same_printing(other, row)
+    assert keys(fair_same_number_order([other, own, row], same_printing_only=True)) == ["p2", "c3", "p1"]
+    assert keys(fair_same_number_order([own, other, row], same_printing_only=True)) == ["p1", "p2", "c3"]
+    by_set = library(4)
+    by_set["candidate_snapshot"].update(set_name="PRB-02 Best Vol. 2", variant="Foil")
+    plain = catalogue(5)
+    plain["candidate_snapshot"].update(set_name="PRB 02 best vol 2", variant="foil")
+    assert same_printing(by_set, plain)
+    assert keys(fair_same_number_order([by_set, plain], same_printing_only=True)) == ["c5", "p4"]

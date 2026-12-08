@@ -2739,10 +2739,32 @@ def fair_beats(provider_row: Mapping[str, Any], catalogue_row: Mapping[str, Any]
     return better and not worse
 
 
-def fair_same_number_order(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _printing_text(value: object) -> str:
+    return re.sub(r"[^a-z0-9]", "", _norm(value))
+
+
+def same_printing(provider_row: Mapping[str, Any], catalogue_row: Mapping[str, Any]) -> bool:
+    """The library row is the catalogue row's own printing: its mapped provider print (provider_print 1.0),
+    or the same set and finish on both rows."""
+    mapped = (catalogue_row.get("signals") or {}).get("provider") or {}
+    exact = float(((catalogue_row.get("signals") or {}).get("provider_print") or {}).get("match") or 0) >= 1.0
+    if (exact and mapped.get("provider_id") and str(mapped.get("provider_id")) == str(provider_row.get("provider_id") or "")
+            and str(mapped.get("provider") or "").casefold() == str(provider_row.get("provider") or "").casefold()):
+        return True
+    mine, theirs = provider_row.get("candidate_snapshot") or {}, catalogue_row.get("candidate_snapshot") or {}
+    sets = _printing_text(mine.get("set_name")), _printing_text(theirs.get("set_name"))
+    finishes = _printing_text(mine.get("variant") or mine.get("finish")), _printing_text(theirs.get("variant") or theirs.get("finish"))
+    return bool(all(sets) and sets[0] == sets[1] and all(finishes) and finishes[0] == finishes[1])
+
+
+def fair_same_number_order(candidates: list[dict[str, Any]], *, same_printing_only: bool = False) -> list[dict[str, Any]]:
     """Order only (scores, decisions and gates unchanged): each catalogue row moves above the card-library
     rows of the same number and language that sit above it, unless such a row beats it on shared evidence.
-    Rejected rows and rows flagged for review (another language, a name conflict) never move."""
+    Rejected rows and rows flagged for review (another language, a name conflict) never move.
+
+    ``same_printing_only`` (8 Dec 2026 variant): a catalogue row passes only library rows that are its own
+    printing (``same_printing``) and stops below the first one that is another printing, so the rule never
+    chooses between printings."""
     out = list(candidates)
 
     def movable(row: Mapping[str, Any]) -> bool:
@@ -2754,6 +2776,17 @@ def fair_same_number_order(candidates: list[dict[str, Any]]) -> list[dict[str, A
             continue
         at = out.index(catalogue_row)
         target = None
+        if same_printing_only:
+            for index in range(at - 1, -1, -1):
+                row = out[index]
+                if row.get("source_kind") != "PROVIDER" or _fair_key(row) != key:
+                    continue
+                if not movable(row) or not same_printing(row, catalogue_row) or fair_beats(row, catalogue_row):
+                    break
+                target = index
+            if target is not None:
+                out.insert(target, out.pop(at))
+            continue
         for index in range(at):
             row = out[index]
             if row.get("source_kind") != "PROVIDER" or not movable(row) or _fair_key(row) != key:
