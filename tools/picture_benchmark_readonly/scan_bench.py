@@ -1014,16 +1014,17 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                         base_top = recall.ranked(built["pools"]["base"], vector_sim)
                         for name in recall.VARIANTS:
                             if name == "union":
-                                pool = base_top + [t for t in text_cands if t.get("image_url") not in {b.get("image_url") for b in base_top}]
-                                card, printing = recall.found(pool, truth_refs, rr.same_number, names_match)
-                                variants[name] = {"card": card, "printing": printing, "pool": len(pool)}
+                                # Not `pool`: that name is the database pool closed at the end (8 Dec: the run crashed there).
+                                candidates = base_top + [t for t in text_cands if t.get("image_url") not in {b.get("image_url") for b in base_top}]
+                                card, printing = recall.found(candidates, truth_refs, rr.same_number, names_match)
+                                variants[name] = {"card": card, "printing": printing, "pool": len(candidates)}
                                 continue
-                            pool = built["pools"].get(name)
-                            if pool is None:
+                            candidates = built["pools"].get(name)
+                            if candidates is None:
                                 continue
-                            top = recall.ranked(pool, vector_sim)
+                            top = recall.ranked(candidates, vector_sim)
                             card, printing = recall.found(top, truth_refs, rr.same_number, names_match)
-                            variants[name] = {"card": card, "printing": printing, "pool": len(pool)}
+                            variants[name] = {"card": card, "printing": printing, "pool": len(candidates)}
                         r2["recall"] = {"variants": variants, "voted_game": built["voted_game"], "game_wrong": built["game_wrong"],
                                         "fragments": {k: len(v) for k, v in frags.items()},
                                         "audit": recall.audit(order, library, truth_refs,
