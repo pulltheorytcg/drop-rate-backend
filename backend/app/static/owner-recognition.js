@@ -614,6 +614,8 @@ function ownerSharedScanner() {
         role: "seller", session: () => state.session,
         // Scanner owns account-bound refresh; do not retry a stale request using a new login.
         request: (path, options) => apiRequest(path, options, false),
+        // 8 Dec 2026: apiRequest can read an event-stream answer (the early sheet, founder and test accounts).
+        streams: true,
         // Task 17c: how many photos to read at once, and whether to show a quick match.
         scanSettings: () => apiRequest("/api/v1/recognition/status", {}, false),
         // Plan 17 WP-E: one refresh at a time for the whole page. A second
