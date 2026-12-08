@@ -44,6 +44,7 @@ from .access_control import require_platform_admin, require_platform_admin_reque
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from . import printing_labels
+from .recognition_label_policy import PANE_TEST_UPLOAD_RUN_IDS
 
 log = logging.getLogger(__name__)
 
@@ -193,6 +194,8 @@ async def bench_queue(request: Request, user: Annotated[AuthenticatedUser, Depen
     except ValueError as exc:
         raise HTTPException(422, "skip must be scan ids") from exc
     owners = bench_owner_ids()
+    # Pane checks are never offered for labelling (9 Dec 2026): the reviewed list joins the skipped scans.
+    skipped = skipped + [UUID(run_id) for run_id in sorted(PANE_TEST_UPLOAD_RUN_IDS)]
     # Not read-only: each audited read writes its audit event.
     async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench")
                                ) as connection:

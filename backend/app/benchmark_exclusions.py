@@ -5,6 +5,9 @@
     PRINTING_UNKNOWN    the five cards whose printing nobody could tell (BT18-043, BT18-004, OP10-046, OP10-111,
                         046/080), on any day
     CARDSIGHT_ASSISTED  confirmations of a CardSight suggestion (never learn from its answers)
+    PANE_TEST_UPLOAD    a pane check, not a phone photo: a stock or shop picture uploaded through the scanner to test
+                        it (the reviewed list app/data/pane_test_uploads.json, or a run tagged test_upload by the
+                        scanner), 9 Dec 2026
 
 The confirmation time and the CardSight flag come from the audited read tcg.benchmark_kept_scan_candidates
 (database/migrations/20261208210000), as the scan bench reads them. A replay that cannot read them still drops the
@@ -28,8 +31,16 @@ def feedback_by_run(details: Iterable[Mapping[str, Any]]) -> dict[str, dict[str,
     return out
 
 
+def is_pane_test_upload(row: Mapping[str, Any]) -> bool:
+    """A pane check's upload: listed after review, or tagged by the scanner (capture_quality.test_upload)."""
+    from .recognition_label_policy import PANE_TEST_UPLOAD_RUN_IDS  # noqa: PLC0415
+    return str(row.get("run_id") or "").lower() in PANE_TEST_UPLOAD_RUN_IDS or row.get("test_upload") is True
+
+
 def excluded_reason(answer: Mapping[str, Any], feedback: Mapping[str, Any] | None) -> str | None:
     """Why this answer may not be used as truth, or None."""
+    if is_pane_test_upload(answer):
+        return "PANE_TEST_UPLOAD"
     if str(answer.get("truth_number") or "").upper() in PRINTING_UNKNOWN:
         return "PRINTING_UNKNOWN"
     if feedback and feedback.get("assist_provider"):

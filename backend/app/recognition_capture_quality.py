@@ -127,6 +127,9 @@ class CaptureQuality(BaseModel):
     capture_path: Literal["VIDEO_FRAME", "STILL"] | None = None
     number_px: int | None = Field(default=None, ge=1, le=500)
     refused_frames: list[RefusedFrame] | None = Field(default=None, max_length=10)
+    # 9 Dec 2026: a pane check's upload (a stock or shop picture sent through the scanner to test it), never a phone
+    # photo: benchmarks, replays and the labelling queue leave it out (app.benchmark_exclusions).
+    test_upload: bool | None = None
 
     def stored(self) -> dict[str, Any]:
         """Compact form for the scan row: unset numbers and zero counts dropped."""

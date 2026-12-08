@@ -81,6 +81,19 @@ EXCLUDED_LABEL_RUN_IDS: frozenset[str] = frozenset({
     "56875b17-1878-44ca-999f-1856b2809202",
 })
 
+
+def _pane_test_uploads() -> frozenset[str]:
+    """Pane checks, not phone photos (9 Dec 2026): the reviewed list in app/data/pane_test_uploads.json."""
+    import json  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+    data = json.loads((Path(__file__).resolve().parent / "data" / "pane_test_uploads.json").read_text(encoding="utf-8"))
+    return frozenset(str(run_id).lower() for run_id in data["run_ids"])
+
+
+# Stock or shop pictures uploaded through the scanner to test it: never a training, test, measuring or queue label.
+# New pane checks tag their uploads instead (capture_quality.test_upload).
+PANE_TEST_UPLOAD_RUN_IDS: frozenset[str] = _pane_test_uploads()
+
 # Our engine's accuracy is reported only on these (never on CardSight's).
 SHADOW_REPORT_LABEL_SOURCES = frozenset({OUR_SEARCH, OUR_MODEL_SUGGESTION, OUR_STOCK_PHOTO})
 
@@ -133,7 +146,7 @@ def training_label_sql(alias: str = "f", allowed: frozenset[str] | None = None,
         return condition
     if not all(part.isidentifier() for part in run_column.split(".")) or run_column.count(".") > 1:
         raise ValueError("run_column must be an SQL column reference")
-    excluded = ",".join(f"'{run_id}'" for run_id in sorted(EXCLUDED_LABEL_RUN_IDS))
+    excluded = ",".join(f"'{run_id}'" for run_id in sorted(EXCLUDED_LABEL_RUN_IDS | PANE_TEST_UPLOAD_RUN_IDS))
     if excluded:
         condition = f"{condition} and {run_column}::text not in ({excluded})"
     return f"({condition} and not {language_mismatch_sql(alias, run_column)})"
