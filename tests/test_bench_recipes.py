@@ -90,6 +90,7 @@ def test_hash_shortlist_returns_the_nearest_library_pictures():
     assert sb.hash_topn(index, [photo], 1) == [near.hex]
     assert sb.hash_topn(index, [photo], 5) == [near.hex, far.hex]
     assert sb.hash_topn(index, [], 5) == []
+    assert sb.hash_order(index, [photo]) == [near.hex, far.hex]          # (a): the whole library, nearest first
 
 
 def bench_row(split, free, cands, truth=("OP06-119", "Sanji"), **extra):

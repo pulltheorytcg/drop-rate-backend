@@ -29,7 +29,7 @@ from collections import Counter, defaultdict
 from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import UUID, uuid4
 
-BENCH_VERSION = "bench2"
+BENCH_VERSION = "bench3"
 PRINTING_UNKNOWN = {"BT18-043", "BT18-004", "OP10-046", "OP10-111", "046/080", "046/80"}
 RANK_BUG = ("2026-12-08T13:03", "2026-12-08T13:15")
 TIER_A_OUTCOMES = {"CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH"}
@@ -53,7 +53,8 @@ where f.image_url like 'https://%'
 order by f.id
 """
 NAME_SEARCH_SQL = """
-select distinct on (image_url) provider, provider_id, name, card_number as number, language, image_url, set_id, rarity
+select distinct on (image_url) provider, provider_id, name, card_number as number, language, image_url, set_id, rarity,
+       system_code
 from tcg.reference_cards
 where image_url like 'https://%' and name ilike any($1::text[])
 order by image_url
@@ -75,7 +76,7 @@ OUTCOMES = ("CORRECT", "RIGHT_CARD_WRONG_PRINTING", "RIGHT_CARD_PRINTING_OPEN", 
 DETAILS_SQL = "select * from tcg.benchmark_kept_scan_candidates($1::uuid[])"
 PRINTINGS_SQL = """
 select distinct on (image_url, provider_id) provider, provider_id, name, card_number as number, language, image_url, set_id,
-       rarity, evidence->>'card_type' as card_type
+       rarity, evidence->>'card_type' as card_type, system_code
 from tcg.reference_cards
 where upper(card_number) = any($1::text[])
 order by image_url, provider_id
@@ -372,6 +373,11 @@ def _h(text: str) -> int:
     return int(hashlib.sha256(text.encode()).hexdigest(), 16)
 
 
+def hash_order(index, source_hashes: Sequence[int]) -> list[str]:
+    """The whole library in the quick index's order for this photo (nearest first): the recall experiments' base."""
+    return hash_topn(index, source_hashes, getattr(index, "rows", 0) or 0)
+
+
 def hash_topn(index, source_hashes: Sequence[int], n: int) -> list[str]:
     """The n library pictures nearest the photo's fingerprints (the quick index's own measure), as row ids."""
     import numpy as np  # noqa: PLC0415
@@ -391,7 +397,9 @@ def hash_topn(index, source_hashes: Sequence[int], n: int) -> list[str]:
         np.minimum(best, distance, out=best)
     per_card = np.minimum.reduceat(best, index.starts)
     count = min(n, index.rows)
-    nearest = np.argpartition(per_card, count - 1)[:count]
+    if count <= 0:
+        return []
+    nearest = np.argpartition(per_card, count - 1)[:count] if count < index.rows else np.arange(index.rows)
     nearest = nearest[np.lexsort((index.ids[nearest], per_card[nearest]))]
     return [index.ids[i].decode() for i in nearest.tolist()]
 
@@ -632,6 +640,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     import five_checks as fc  # noqa: PLC0415 - same folder (imported before the read check below uses ceiling)
     import ceiling  # noqa: PLC0415 - same folder: the gallery and the rank
     import recipes  # noqa: PLC0415 - same folder: R2-R6
+    import recall  # noqa: PLC0415 - same folder: (a) shortlist recall, dev only
     from app import recognition_quick_index as qi  # noqa: PLC0415
 
     assert bench.statements_are_reads([rr.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
@@ -679,6 +688,13 @@ async def run(limit: int = 1000) -> dict[str, Any]:
         from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
         whole_reader = RapidOCR(det_limit_side_len=2000, det_limit_type="max", intra_op_num_threads=service.THREADS,
                                 inter_op_num_threads=1)
+        # (a) recall experiments run on DEV scans only (Fable, 8 Dec): the frozen side of each scan's card.
+        frozen_sides: dict[str, str] = {}
+        frozen_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), SPLITS_FILE)
+        if os.path.exists(frozen_path):
+            import json  # noqa: PLC0415
+            with open(frozen_path, encoding="utf-8") as handle:
+                frozen_sides = json.load(handle).get("sides") or {}
         truths: dict[str, dict] = {}
         for answer_row in answers:
             run_id = str(answer_row["run_id"])
@@ -973,6 +989,46 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                           "ms_fetch": round(r2_fetch_ms, 1),
                           "ms_parts": {k: round(v, 1) for k, v in part.items()},
                           "photo_vector_reused": reused, "new_reference_vectors": new_refs}
+                    # (a) Shortlist recall variants, dev scans only (a card not yet in the frozen file counts as unknown).
+                    if str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev"):
+                        order = hash_order(hash_index, photo_hashes)
+                        truth_refs = {"number": truth_card["number"], "name": truth_card["name"], "ids": ids,
+                                      "urls": {str(u) for u in truth.get("truth_image_urls") or [] if u}}
+                        text_cands = [r for r in pool_rows if r["source"] != "hash"]
+                        frags = recall.fragments(all_text, name_text)
+                        built = recall.pools(order, library, text_cands, frags, truth.get("truth_system"),
+                                             lambda ref: recipes.agreement(all_text, {**ref, "number": ref.get("number") or ref.get("card_number")})["score"] > 0)
+                        wanted = {r["image_url"] for p in built["pools"].values() if p for r in p if r.get("image_url")}
+                        missing = [u for u in wanted if u not in picture_cache]
+                        more = await bench._fetch_pictures(missing) if missing else {}
+                        for url in missing:
+                            if more.get(url):
+                                with Image.open(io.BytesIO(more[url])) as raw:
+                                    picture = raw.convert("RGB")
+                                    picture_cache[url] = (embedder.embed(picture), embedder.embed(version_art_replay.art_crop(picture)))
+
+                        def vector_sim(ref):
+                            vec = picture_cache.get(ref.get("image_url"))
+                            return None if vec is None else float(vec[0] @ photo_whole)
+                        variants = {}
+                        base_top = recall.ranked(built["pools"]["base"], vector_sim)
+                        for name in recall.VARIANTS:
+                            if name == "union":
+                                pool = base_top + [t for t in text_cands if t.get("image_url") not in {b.get("image_url") for b in base_top}]
+                                card, printing = recall.found(pool, truth_refs, rr.same_number, names_match)
+                                variants[name] = {"card": card, "printing": printing, "pool": len(pool)}
+                                continue
+                            pool = built["pools"].get(name)
+                            if pool is None:
+                                continue
+                            top = recall.ranked(pool, vector_sim)
+                            card, printing = recall.found(top, truth_refs, rr.same_number, names_match)
+                            variants[name] = {"card": card, "printing": printing, "pool": len(pool)}
+                        r2["recall"] = {"variants": variants, "voted_game": built["voted_game"], "game_wrong": built["game_wrong"],
+                                        "fragments": {k: len(v) for k, v in frags.items()},
+                                        "audit": recall.audit(order, library, truth_refs,
+                                                              {k: (v["card"], v["printing"]) for k, v in variants.items()}),
+                                        "new_reference_vectors": len(missing)}
                     # R6: the paid answer against our number read and our picture.
                     paid_top = firsts["paid_stored/v1"]
                     if paid_top:
@@ -992,6 +1048,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                          "truth_number": truth.get("truth_number"), "truth_name": truth.get("truth_name"),
                          "outcomes": outcomes, "ms": ms, "checks": checks, "oracle": oracle, "card_kind": card_kind,
                          "pictures": pictures_row, "name_gaps": name_gaps, **blur, "r2": r2, "r6": r6,
+                         "recall": r2.pop("recall", None) if isinstance(r2, dict) else None,
                          "truth_ids": [str(p) for p in truth.get("truth_provider_ids") or [] if p],
                          "firsts": {m: {k: v for k, v in (f or {}).items() if k in ("number", "name", "provider_id")}
                                     for m, f in firsts.items()}})
@@ -1014,7 +1071,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     scored = rows if score_test else [r for r in rows if r.get("split") != "test"]
     recipe_report = recipes_report(rows, recipes, rr.same_number, score_test)
     # Test is scored only when a recipe is proposed, never read scan by scan: its rows carry no recipe detail.
-    test_hidden = ("r2", "r6", "outcomes", "checks", "oracle", "firsts", "pictures", "truth_number", "truth_name",
+    test_hidden = ("r2", "r6", "recall", "outcomes", "checks", "oracle", "firsts", "pictures", "truth_number", "truth_name",
                    "selected_catalogue_id", "name_gaps")
     public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "truth_ids")
                     and not (str(r.get("split")) == "test" and k in test_hidden)} for r in rows]
@@ -1037,6 +1094,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                 "gallery_note": f"the true picture among {GALLERY_PER_GAME} random library pictures of its game: "
                                                 "optimistic (the real library is larger)"},
             "name_language_gaps": name_language_gaps(scored), "recipes": recipe_report,
+            "recall_dev": recall.report([r for r in rows if str(r.get("split") or "").startswith("dev")]),
             "split_sides_hashed": {"sides": {hashed_key(k): v for k, v in sorted(splits["assignment"].items())}},
             "splits_proposed": {k: v for k, v in splits.items() if k != "assignment"},
             "rows": public_rows, "seconds": round(time.perf_counter() - began, 1), "ok": bool(rows)}
