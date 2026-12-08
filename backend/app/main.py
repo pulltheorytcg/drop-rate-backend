@@ -39,6 +39,7 @@ from .finance import router as finance_router
 from .founder_onboarding import router as founder_onboarding_router
 from .free_canonical_media import router as free_canonical_media_router
 from .grading_certificates import router as grading_certificates_router
+from .grader_cert_check import router as grader_cert_check_router
 from .media_api import router as media_api_router
 from .expanded_artwork_coverage import router as expanded_artwork_coverage_router
 from .ebay_privacy import router as ebay_privacy_router
@@ -676,6 +677,7 @@ def create_app() -> FastAPI:
     app.include_router(finance_router)
     app.include_router(founder_onboarding_router)
     app.include_router(grading_certificates_router)
+    app.include_router(grader_cert_check_router)
     app.include_router(media_api_router)
     app.include_router(expanded_artwork_coverage_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(free_canonical_media_router, dependencies=[Depends(require_platform_admin_request)])
