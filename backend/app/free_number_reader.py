@@ -444,8 +444,15 @@ def game_of_number(number: object) -> str | None:
     return next((game for game, pattern in GAME_PREFIXES if pattern.match(text)), None)
 
 
-def name_band_body(data: bytes, game: str, det: str | int = "960") -> dict[str, Any]:
-    """The late read's body: the name cut only, at the game's band (and the chosen detector size)."""
+WHOLE_DET = 2000
+
+
+def name_band_body(data: bytes, game: str, det: str | int = "960", mode: str = "band") -> dict[str, Any]:
+    """The late read's body: the name cut only, at the game's band (and the chosen detector size); or, in
+    "whole" mode, the whole photo with the larger detector (the read NAME_PLACE measured the gain with)."""
+    if mode == "whole":
+        return {"image_b64": base64.b64encode(data).decode("ascii"), "lane": "scan",
+                "cuts": [{"name": "photo", "fill": STRIP_FILL, "det": WHOLE_DET}]}
     low, high = NAME_BANDS[game]
     cut: dict[str, Any] = {"name": "name", "fill": STRIP_FILL, "band": [low, high]}
     if str(det) != "960":
@@ -643,8 +650,9 @@ async def add_name_band(record: dict[str, Any], data: bytes, settings: Any, *, p
         return record
     began = time.perf_counter()
     try:
-        reply = await (post or _post_read)(name_band_body(data, game, getattr(settings, "free_reader_name_band_det", "960")),
-                                           settings)
+        body = name_band_body(data, game, getattr(settings, "free_reader_name_band_det", "960"),
+                              getattr(settings, "free_reader_name_band_mode", "band"))
+        reply = await (post or _post_read)(body, settings)
         band_text = " | ".join(str(line) for read in (reply.get("reads") or {}).values()
                                for line in (read or {}).get("lines") or [])
     except Exception as exc:  # noqa: BLE001 - never stops the read
@@ -661,7 +669,12 @@ def with_name_band(record: Mapping[str, Any], band_text: str, *, prefixes: Mappi
     only when the same number snaps and its name now agrees."""
     retry = shadow_record(strip_text=strip_text, name_text=f"{name_text} | {band_text}", prefixes=prefixes,
                           candidates=candidates, paid_number=None, ms_ocr=None, ms_total=0.0)
-    out = {**record, "name_band_text": str(band_text or "")[:120]}
+    # The stored text (120 characters) keeps the lines that carry the number's name first, so a whole-photo
+    # read still names its card for the live display (free_first.choose).
+    names = candidates.get(record.get("snapped_number") or "", ())
+    lines = [line for line in str(band_text or "").split(" | ") if line.strip()]
+    named = [line for line in lines if name_agrees(line, names)]
+    out = {**record, "name_band_text": " | ".join(named + [line for line in lines if line not in named])[:120]}
     if (not record.get("would_accept") and retry.get("would_accept")
             and retry.get("snapped_number") == record.get("snapped_number")):
         out.update(would_accept=True, name_agrees=True, accepted_by="NAME_BAND", silence_cause=None)

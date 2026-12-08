@@ -396,6 +396,9 @@ class Settings:
     # read ("960" as every other cut, or "2000") is chosen from NAME_BAND_REPLAY.
     free_reader_name_band_enabled: bool = False
     free_reader_name_band_det: str = "960"
+    # "band" (the name cut at the game's band) or "whole" (the whole photo, detector 2000: the read NAME_PLACE
+    # found the gain with). Chosen from NAME_BAND_REPLAY.
+    free_reader_name_band_mode: str = "band"
     # Owner, 7 Dec 2026: Korean cards may be kept in a collection (never sold, never priced). Off by
     # default: off keeps Korean recognise-only (named, never added), as on 6 December.
     korean_collection_enabled: bool = False
@@ -804,6 +807,7 @@ class Settings:
             free_reader_watch_enabled=_failsafe_boolean("TCG_FREE_READER_WATCH_ENABLED", False),
             free_reader_name_band_enabled=_failsafe_boolean("TCG_FREE_READER_NAME_BAND_ENABLED", False),
             free_reader_name_band_det=_failsafe_choice("TCG_FREE_READER_NAME_BAND_DET", "960", {"960", "2000"}),
+            free_reader_name_band_mode=_failsafe_choice("TCG_FREE_READER_NAME_BAND_MODE", "band", {"band", "whole"}),
             korean_collection_enabled=_failsafe_boolean("TCG_KOREAN_COLLECTION_ENABLED", False),
             ocr_picture_margin_bps=_failsafe_int("TCG_OCR_PICTURE_MARGIN_BPS", 800, minimum=100, maximum=5000),
             ocr_picture_floor_bps=_failsafe_int("TCG_OCR_PICTURE_FLOOR_BPS", 5000, minimum=3000, maximum=9900),

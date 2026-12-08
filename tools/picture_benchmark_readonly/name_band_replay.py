@@ -3,7 +3,8 @@ TCG_FREE_READER_NAME_BAND_ENABLED).
 
 On every answered kept scan, the production read runs in process (the reader service's own code), then the
 production rule app.free_number_reader.add_name_band with its setting on, its late read also in process, at
-each detector size the setting allows ("960" as every other cut, "2000"). Section C's number + name rule is
+each detector size the setting allows ("960" as every other cut, "2000") and in "whole" mode (the whole
+photo at detector 2000). Section C's number + name rule is
 scored per split (held-out, tuning, phone test, current size): right, wrong, and the wrong share of the
 whole set; per game; the late read's time (p50/p95 where it ran). Two information arms that are NOT built
 are scored the same way, apart: One Piece read at the wide band NAME_PLACE learned (0.066-0.945, nearly the
@@ -26,6 +27,10 @@ MAX_SCANS = 600
 CURRENT_MIN_LONG = 2300
 PHONE_TEST_FROM = "2026-12-07T00:00:00+00:00"
 DETS = ("960", "2000")
+# Built arms: (settings mode, detector). "whole" is the whole photo at detector 2000 (8 Dec 2026, Fable's route).
+ARMS = {"band_960": ("band", "960"), "band_2000": ("band", "2000"), "whole": ("whole", "960")}
+PACES_S = (5.0, 3.0)       # one scan every 5 s and every 3 s (phone pace), for the reader CPU model
+READER_CPUS = 4
 INFO_BANDS = {"ONE_PIECE_CARD_GAME": (0.066, 0.945), "POKEMON_TCG": (0.063, 0.123)}
 
 
@@ -47,7 +52,7 @@ def score(rows: Sequence[Mapping[str, Any]], arm: str) -> dict[str, Any]:
 
 
 def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    arms = ["today", *(f"band_{d}" for d in DETS), *(f"info_{g}" for g in INFO_BANDS)]
+    arms = ["today", *ARMS, *(f"info_{g}" for g in INFO_BANDS)]
     out: dict[str, Any] = {}
     for split in ("held_out", "tuning", "phone_test_20261207", "current_size", "all"):
         chosen = [r for r in rows if split == "all" or (r["photo_era"] == "current" if split == "current_size"
@@ -59,11 +64,25 @@ def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                       "gained_over_today": {arm: sum(1 for r in chosen if r[arm] == "RIGHT" and r["today"] != "RIGHT")
                                             for arm in arms[1:]},
                       "by_game": {g: {arm: score(v, arm)["right"] for arm in arms} for g, v in sorted(games.items())}}
-    for det in DETS:
-        ran = [r[f"ms_band_{det}"] for r in rows if r.get(f"ms_band_{det}") is not None]
-        out[f"ms_band_{det}"] = {"ran_on": len(ran), "p50": pct(ran, 0.5), "p95": pct(ran, 0.95),
-                                 "main_plus_band_p95": pct([r["ms_main"] + r[f"ms_band_{det}"] for r in rows
-                                                            if r.get(f"ms_band_{det}") is not None], 0.95)}
+    for arm in ARMS:
+        ran = [r[f"ms_{arm}"] for r in rows if r.get(f"ms_{arm}") is not None]
+        whole = [r["ms_main"] + (r.get(f"ms_{arm}") or 0.0) for r in rows]
+        mean_s = sum(whole) / len(whole) / 1000 if whole else None
+        out[f"ms_{arm}"] = {
+            "ran_on": len(ran), "late_p50": pct(ran, 0.5), "late_p95": pct(ran, 0.95),
+            # Every scan's whole free read: the main read, plus the late read where it ran.
+            "whole_read_p50": pct(whole, 0.5), "whole_read_p95": pct(whole, 0.95),
+            "only_scans_with_late_read_p95": pct([r["ms_main"] + r[f"ms_{arm}"] for r in rows
+                                                  if r.get(f"ms_{arm}") is not None], 0.95),
+            # Reader CPU model: reads are CPU-bound on one thread each, so mean busy seconds per scan / pace
+            # / cores is the share of the reader's CPUs used at that pace (benchmark CPU, not the reader's).
+            "reader_cpu_share": {f"one_scan_every_{p:g}s": round(mean_s / p / READER_CPUS, 3) for p in PACES_S}
+            if mean_s is not None else None, "mean_cpu_s_per_scan": round(mean_s, 3) if mean_s is not None else None}
+    base = [r["ms_main"] for r in rows]
+    if base:
+        mean_base = sum(base) / len(base) / 1000
+        out["reader_cpu_share_today"] = {f"one_scan_every_{p:g}s": round(mean_base / p / READER_CPUS, 3) for p in PACES_S}
+    out["late_skip"] = {arm: dict(Counter(r.get(f"skip_{arm}") for r in rows if r.get(f"skip_{arm}"))) for arm in ARMS}
     out["ms_main"] = {"p50": pct([r["ms_main"] for r in rows], 0.5), "p95": pct([r["ms_main"] for r in rows], 0.95)}
     return out
 
@@ -134,14 +153,17 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
                 common = {"prefixes": prefixes, "candidates": candidates, "strip_text": strip_text, "name_text": name_text}
                 arms: dict[str, Any] = {"today": verdict(record, want, recall_replay.same_number)}
                 built: dict[str, Any] = {}
-                for det in DETS:
-                    on = SimpleNamespace(free_reader_name_band_enabled=True, free_reader_name_band_det=det)
+                for arm, (mode, det) in ARMS.items():
+                    on = SimpleNamespace(free_reader_name_band_enabled=True, free_reader_name_band_det=det,
+                                         free_reader_name_band_mode=mode)
                     out = await fr.add_name_band(dict(record), blob, on, post=post, **common)
-                    built[det] = out
-                    arms[f"band_{det}"] = verdict(out, want, recall_replay.same_number)
-                    arms[f"ms_band_{det}"] = out.get("ms_name_band")
+                    built[arm] = out
+                    arms[arm] = verdict(out, want, recall_replay.same_number)
+                    arms[f"ms_{arm}"] = out.get("ms_name_band")
+                    arms[f"skip_{arm}"] = (None if out.get("name_band_game") else "ACCEPTED_ALREADY" if record.get("would_accept")
+                                           else "NO_NUMBER_SNAPPED" if not record.get("snapped_number") else "PREFIX_NOT_MAPPED")
                     if out.get("name_band_error"):
-                        failures[f"BAND_{det}_{out['name_band_error']}"] += 1
+                        failures[f"{arm}_{out['name_band_error']}"] += 1
                 for info_game, (low, high) in INFO_BANDS.items():
                     arm = f"info_{info_game}"
                     arms[arm] = arms["today"]
@@ -164,13 +186,13 @@ async def run(limit: int = MAX_SCANS) -> dict[str, Any]:
             rows.append({"run": run_id[:8], "game": game, "ms_main": float(main.get("ms") or 0),
                          "split": "phone_test_20261207" if when >= phone_from else ("held_out" if is_held else "tuning"),
                          "photo_era": "current" if max(image.size) >= CURRENT_MIN_LONG else "old",
-                         "band_game": built[DETS[0]].get("name_band_game"), **arms})
-            band_ran = {d: built[d].get("name_band_text") for d in DETS if built[d].get("name_band_game")}
+                         "band_game": built["band_960"].get("name_band_game"), **arms})
+            band_ran = {arm: built[arm].get("name_band_text") for arm in ARMS if built[arm].get("name_band_game")}
             if band_ran:
                 gate_scans.append({"strip_text": strip_text, "name_text": name_text,
                                    "library": {k: sorted(v) for k, v in candidates.items()}, "truth_number": want,
-                                   "game": game, "held_out": is_held, "name_band_text_by_det": band_ran,
-                                   "expected": {d: arms[f"band_{d}"] for d in band_ran}})
+                                   "game": game, "held_out": is_held, "name_band_text_by_arm": band_ran,
+                                   "expected": {arm: arms[arm] for arm in band_ran}})
     finally:
         await pool.close()
     return {"mode": "NAME_BAND_REPLAY", "scans": len(rows), "failures": dict(failures), "result": summary(rows),

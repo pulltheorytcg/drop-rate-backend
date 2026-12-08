@@ -164,3 +164,36 @@ def test_the_ci_gate_replays_the_late_name_read():
     assert gate_test.gate(fixture) == {"right": 1, "wrong": [], "lost": []}
     without = {**fixture, "scans": [{k: v for k, v in scan.items() if k != "name_band_text"}]}
     assert gate_test.gate(without)["lost"] == ["BT18-043"]
+
+
+def test_whole_mode_reads_the_whole_photo_with_the_larger_detector():
+    body = fr.name_band_body(b"img", "DRAGON_BALL_SUPER_MASTERS", "960", "whole")
+    assert body["cuts"] == [{"name": "photo", "fill": fr.STRIP_FILL, "det": 2000}]
+    assert service.parse_extras([{"name": "photo", "fill": 0.86, "det": 2000}]) == [{"band": None, "det": 2000}]
+    with pytest.raises(ValueError):
+        service.parse_extras([{"name": "photo", "fill": 0.86, "band": [0.1, 0.2]}])
+    assert service.read_key("photo", 0.86, None, 2000) == "photo@det2000" and service.read_key("photo", 0.86) == "photo"
+
+
+def test_whole_mode_end_to_end_keeps_the_named_line_first():
+    record, candidates = silent_record()
+    bodies = []
+
+    async def post(body, settings):
+        bodies.append(body)
+        lines = ["When this card is played, draw 1 card"] * 6 + ["Mijorin North Galaxy Warrior"]
+        return {"reads": {"photo@det2000": {"lines": lines}}}
+    on = SimpleNamespace(free_reader_name_band_enabled=True, free_reader_name_band_mode="whole")
+    out = run_band(on, record, candidates, post)
+    assert bodies[0]["cuts"][0]["name"] == "photo" and out["accepted_by"] == "NAME_BAND"
+    assert out["name_band_text"].startswith("Mijorin North Galaxy Warrior")
+
+
+def test_mode_setting_defaults_to_band_and_falls_back(monkeypatch):
+    base_env(monkeypatch)
+    monkeypatch.delenv("TCG_FREE_READER_NAME_BAND_MODE", raising=False)
+    assert Settings.from_env().free_reader_name_band_mode == "band"
+    monkeypatch.setenv("TCG_FREE_READER_NAME_BAND_MODE", "whole")
+    assert Settings.from_env().free_reader_name_band_mode == "whole"
+    monkeypatch.setenv("TCG_FREE_READER_NAME_BAND_MODE", "everything")
+    assert Settings.from_env().free_reader_name_band_mode == "band"

@@ -378,13 +378,13 @@ def parse_cuts(raw: Any) -> list[tuple[str, float]]:
 
 
 def parse_extras(raw: Any) -> list[dict[str, Any]]:
-    """Per cut (same order as parse_cuts): an optional "band" ([low, high], shares of the card) and "det"
-    (detector size), allowed on the name cut only (8 Dec 2026, the name where a game prints it)."""
+    """Per cut (same order as parse_cuts): an optional "band" ([low, high], shares of the card; name cut only)
+    and "det" (detector size; name cut or the whole photo) (8 Dec 2026, the name where a game prints it)."""
     cuts = raw if isinstance(raw, list) and raw else [{}]
     out = []
     for item in cuts[:MAX_CUTS]:
         band, det = item.get("band"), item.get("det")
-        if (band is not None or det is not None) and item.get("name") != "name":
+        if (band is not None and item.get("name") != "name") or (det is not None and item.get("name") not in ("name", "photo")):
             raise ValueError("BAD_CUT")
         if band is not None:
             if not isinstance(band, list) or len(band) != 2:
@@ -404,7 +404,7 @@ def parse_extras(raw: Any) -> list[dict[str, Any]]:
 def read_key(name: str, fill: float, band: tuple[float, float] | None = None, det: int | None = None) -> str:
     """The reply's key for one cut ("name@0.86" as before; a banded name cut says its band and detector)."""
     if name == "photo":
-        return name
+        return f"photo@det{det}" if det else name
     key = f"{name}@{fill}"
     if band is not None:
         key += f"@{band[0]}-{band[1]}"
