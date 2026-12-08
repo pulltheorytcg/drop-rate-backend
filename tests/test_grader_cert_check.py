@@ -185,7 +185,7 @@ def test_no_scanner_training_or_matching_code_uses_the_check():
 
 
 def test_the_call_log_holds_no_grader_data_and_counts_the_pacific_day():
-    sql = (ROOT / "database/migrations/20261208090000_grader_api_call_log.sql").read_text(encoding="utf-8")
+    sql = (ROOT / "database/migrations/20261209050000_grader_api_call_log.sql").read_text(encoding="utf-8")
     body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
     columns = re.search(r"create table tcg\.grader_api_calls \((.*?)\n\);", body, re.S).group(1)
     names = [line.split()[0] for line in columns.strip().splitlines() if line.strip() and not line.strip().startswith("check")]
