@@ -3555,16 +3555,17 @@ window.DropRateScanner = (() => {
         } else scannedFallback("No verified reference artwork");
         return;
       }
-      // The signed private R2 mirror is the fastest source for an exact
-      // provider printing. Retain the authenticated image proxy as fallback.
-      // Otherwise, provider reference paths use the proxy before hotlinks.
-      if (direct && (!path || candidate?.r2_image_url) && /^https:\/\//i.test(direct)) {
+      // The signed private R2 mirror (our own stored copy) is the fastest source for an exact provider printing;
+      // the authenticated image proxy is its fallback. 8 Dec 2026 (live check): with a proxy route available, the
+      // publisher's own URL is never tried first: some refuse cross-site loads and the picture drew late or blank.
+      const own = candidate?.r2_image_url;
+      if (own && /^https:\/\//i.test(own)) {
         image.addEventListener("error", () => {
           const retry = {...candidate, r2_image_url: null, image_url: null,
             candidate_snapshot: {...card, image_url: null, display_image_url: null}};
           this.artwork(image, item, retry);
         }, {once: true});
-        image.src = direct; return;
+        image.src = own; return;
       }
       const key = local;
       // A picture that just failed is not asked for again on every redraw

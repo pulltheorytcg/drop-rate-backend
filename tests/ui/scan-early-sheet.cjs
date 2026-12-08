@@ -47,7 +47,8 @@ function fixture(resolveHandler, {early = true, streams = true} = {}) {
   w.HTMLDialogElement.prototype.close = function () { this.open = false; };
   w.HTMLMediaElement.prototype.play = async () => {};
   w.URL.createObjectURL = () => 'blob:preview'; w.URL.revokeObjectURL = () => {};
-  w.fetch = async () => ({ok: false});
+  const fetched = [];
+  w.fetch = async url => { fetched.push(String(url)); return {ok: false}; };
   w.eval(priceSource); w.eval(source);
   const calls = [];
   let resolves = 0;
@@ -63,7 +64,7 @@ function fixture(resolveHandler, {early = true, streams = true} = {}) {
     afterSave: async () => {}, viewInventory: () => {}});
   const quickAdds = [];
   scanner.quickAdd = async (item, candidate, opts = {}) => { quickAdds.push({candidate: candidate?.id, opts}); };
-  return {w, scanner, calls, quickAdds, finish: () => { scanner.destroy(); w.close(); }};
+  return {w, scanner, calls, quickAdds, fetched, finish: () => { scanner.destroy(); w.close(); }};
 }
 const text = f => f.scanner.find('.dr-scan-strip').textContent;
 // Every version of OP10-046 the server holds (catalogue and library), with printing labels.
@@ -284,7 +285,9 @@ const VERSIONS = [
       {gate: gate.promise, text: sse('result', {run: {id: 'run-1', decision: 'NEEDS_REVIEW', risk_flags: ['TIED_PRINTINGS'],
         ai_observation: {object_type: 'CARD', game: 'One Piece', language: 'English'}}, candidates: [tied(1), tied(2)]})}]), options.onEvent));
     // The version areas: the early tiles, the version sheet's choices and the "Mine isn't here" list.
-    const shown = () => [...f.w.document.querySelectorAll('[data-early-choice] img, .dr-scan-version-choice img, .dr-scan-versions img')]
+    // ... and (lead, 8 Dec) the row's main picture, the strip's thumbnails and the details sheet: proxy first everywhere.
+    const shown = () => [...f.w.document.querySelectorAll('[data-early-choice] img, .dr-scan-version-choice img, .dr-scan-versions img, '
+      + '.dr-scan-review-thumb img, .dr-scan-tile img, .dr-scan-thumb img, .dr-scan-details img')]
       .map(img => img.getAttribute('src') || '').filter(Boolean);
     let seenVersionPictures = 0;
     const check = () => { for (const src of shown()) { seenVersionPictures++; assert.ok(!/^https?:\/\//.test(src), `no raw external picture: ${src}`); } };
@@ -299,6 +302,7 @@ const VERSIONS = [
     const versionsList = labels(); check();
     f.scanner.renderDetails?.(); await settle();
     f.scanner.closeDetails?.(); f.scanner.showReview(); await settle();
+    f.scanner.render(); await settle(); check();
     const all = [...early, ...versionsList, ...labels()];
     for (const label of all) assert.doesNotMatch(label, /^\s*\d+\s*$/, `no bare number as a label: "${label}"`);
     assert.ok(!all.some(label => /569201|569901|1234/.test(label)), `no internal id in any label: ${all.join(' | ')}`);
@@ -451,7 +455,9 @@ const VERSIONS = [
       if (snap.card_number) assert.ok(identity.includes(snap.card_number), `${number}: number on the sheet`);
       if (snap.set_name) assert.ok(identity.includes(snap.set_name), `${number}: set on the sheet`);
       const pictures = [...sheet.querySelectorAll('.dr-scan-photo-pair img')].map(img => img.getAttribute('src') || '');
-      assert.ok(pictures.some(src => src.includes(`/${scanCase.expected_first}.png`)), `${number}: picture`);
+      // The first card's own picture through our image proxy (8 Dec: never the publisher's URL first).
+      assert.ok(f.fetched.some(url => url.includes(`/candidates/${scanCase.expected_first}/image`)), `${number}: picture`);
+      assert.ok(!pictures.some(src => /^https?:\/\//.test(src)), `${number}: no raw external picture`);
       f.finish();
     }
     checks++;
