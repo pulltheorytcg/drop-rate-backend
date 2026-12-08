@@ -451,13 +451,13 @@ def name_band_body(data: bytes, game: str, det: str | int = "960", mode: str = "
     """The late read's body: the name cut only, at the game's band (and the chosen detector size); or, in
     "whole" mode, the whole photo with the larger detector (the read NAME_PLACE measured the gain with)."""
     if mode == "whole":
-        return {"image_b64": base64.b64encode(data).decode("ascii"), "lane": "scan",
+        return {"image_b64": base64.b64encode(data).decode("ascii"), "lane": "late",
                 "cuts": [{"name": "photo", "fill": STRIP_FILL, "det": WHOLE_DET}]}
     low, high = NAME_BANDS[game]
     cut: dict[str, Any] = {"name": "name", "fill": STRIP_FILL, "band": [low, high]}
     if str(det) != "960":
         cut["det"] = int(det)
-    return {"image_b64": base64.b64encode(data).decode("ascii"), "cuts": [cut], "lane": "scan"}
+    return {"image_b64": base64.b64encode(data).decode("ascii"), "cuts": [cut], "lane": "late"}
 VARIANT_MAX_REFERENCES = 24
 
 
@@ -682,7 +682,7 @@ def with_name_band(record: Mapping[str, Any], band_text: str, *, prefixes: Mappi
 
 
 async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, settings: Any = None,
-                    progress: dict[str, Any] | None = None) -> dict[str, Any]:
+                    progress: dict[str, Any] | None = None, late_name_read: bool = True) -> dict[str, Any]:
     """The free reader's whole answer for one photo: read, valid number, name, picture. Raises on a
     reader or database failure (callers decide: the shadow records it, the live path ignores it).
     ``progress["reader_replied"]`` is set once the reader has answered (free_first.wait uses it)."""
@@ -703,8 +703,11 @@ async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, setti
                   ms_reader_wait=texts.get("ms_reader_wait"), ms_reader_work=texts.get("ms_reader_work"))
     if record.get("would_accept"):
         record["accepted_by"] = "NAME"
-    record = await add_name_band(record, data, settings, prefixes=prefixes, candidates=candidates,
-                                 strip_text=strip_text, name_text=name_text)
+    # 8 Dec 2026: the late name read runs on the live read only (founder and listed test accounts, beside the
+    # paid reader, cancelled when the paid answer is shown); the shadow's own read for other accounts skips it.
+    if late_name_read:
+        record = await add_name_band(record, data, settings, prefixes=prefixes, candidates=candidates,
+                                     strip_text=strip_text, name_text=name_text)
     connect = lambda: user_connection(pool, user_id, request_id)  # noqa: E731
     record = await add_picture_signal(record, data, connect, settings)
     return await add_variant_picture(record, reply, data, connect, settings, prefixes)
@@ -725,7 +728,8 @@ async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any,
         if record is not None and record.get("from_live_failure"):
             record = {k: v for k, v in record.items() if k != "from_live_failure"}
             raise _RecordedFailure()
-        record = dict(record) if record is not None else await free_read(pool, user_id, request_id, data, settings)
+        record = dict(record) if record is not None else await free_read(pool, user_id, request_id, data, settings,
+                                                                         late_name_read=False)
         async with user_connection(pool, user_id, request_id) as connection:
             observation = await connection.fetchval(RUN_SQL, run_id, owner_id)
         observation = json.loads(observation) if isinstance(observation, str) else (observation or {})

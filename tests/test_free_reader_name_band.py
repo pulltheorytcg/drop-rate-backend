@@ -6,6 +6,7 @@ import base64
 import importlib.util
 import io
 import logging
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,7 +37,7 @@ def test_the_game_comes_from_an_unshared_set_prefix():
 
 def test_the_late_body_is_one_name_cut_at_the_band():
     body = fr.name_band_body(b"img", "DRAGON_BALL_SUPER_FUSION_WORLD")
-    assert body["cuts"] == [{"name": "name", "fill": fr.STRIP_FILL, "band": [0.526, 0.885]}] and body["lane"] == "scan"
+    assert body["cuts"] == [{"name": "name", "fill": fr.STRIP_FILL, "band": [0.526, 0.885]}] and body["lane"] == "late"
     assert fr.name_band_body(b"img", "DRAGON_BALL_SUPER_MASTERS", "2000")["cuts"][0]["det"] == 2000
 
 
@@ -197,3 +198,52 @@ def test_mode_setting_defaults_to_band_and_falls_back(monkeypatch):
     assert Settings.from_env().free_reader_name_band_mode == "whole"
     monkeypatch.setenv("TCG_FREE_READER_NAME_BAND_MODE", "everything")
     assert Settings.from_env().free_reader_name_band_mode == "band"
+
+
+def test_late_reads_have_their_own_one_slot_lane_and_are_abandoned_when_nobody_waits():
+    assert service.lane_of({"lane": "late"}) == "late" and service.LANES["late"][0] == 1
+    assert fr.name_band_body(b"img", "DRAGON_BALL_SUPER_MASTERS", "960", "whole")["lane"] == "late"
+    source = (ROOT / "tools/ocr_reader/ocr_reader_service.py").read_text(encoding="utf-8")
+    assert "gone=request.is_disconnected" in source
+    ran = []
+
+    def work(*_args):
+        ran.append(1)
+        return 200, {"reads": {}}
+
+    async def scenario():
+        lanes = service.Lanes({"late": (1, 0.05)})
+
+        async def hung_up():
+            return True
+
+        async def waiting():
+            return False
+        gone = await lanes.run("late", work, gone=hung_up)
+        done = await lanes.run("late", work, gone=waiting)
+        return gone, done
+    gone, done = asyncio.run(scenario())
+    assert gone == (499, {"error": "CLIENT_GONE", "lane": "late"}) and done[0] == 200 and ran == [1]
+    assert service.stats()["abandoned"] >= 1
+
+
+def test_a_second_late_read_is_refused_while_one_runs():
+    import time
+
+    def slow(*_args):
+        time.sleep(0.3)
+        return 200, {"reads": {}}
+
+    async def scenario():
+        lanes = service.Lanes({"late": (1, 0.05)})
+        return await asyncio.gather(lanes.run("late", slow), lanes.run("late", slow))
+    statuses = sorted(status for status, _ in asyncio.run(scenario()))
+    assert statuses == [200, 503]
+
+
+def test_only_the_live_read_takes_the_late_name_read():
+    source = (ROOT / "backend/app/free_number_reader.py").read_text(encoding="utf-8")
+    shadow = source.split("async def run_shadow(")[1]
+    assert "late_name_read=False" in shadow
+    assert "progress: dict[str, Any] | None = None, late_name_read: bool = True)" in source
+    assert re.search(r"if late_name_read:\s+record = await add_name_band\(", source)

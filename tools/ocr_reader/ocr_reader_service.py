@@ -136,6 +136,9 @@ LANES = {
     "scan": (_env_int("OCR_SCAN_SLOTS", max(1, CPUS // 2), 1, 16), float(os.environ.get("OCR_SCAN_WAIT_S", "") or 1.0)),
     "pre_read": (_env_int("OCR_PRE_READ_SLOTS", 1, 1, 8), float(os.environ.get("OCR_PRE_READ_WAIT_S", "") or 0.3)),
     "pick": (_env_int("OCR_PICK_SLOTS", 1, 1, 8), float(os.environ.get("OCR_PICK_WAIT_S", "") or 1.0)),
+    # 8 Dec 2026: the late name read (the whole photo, about 1.7 s) has its own lane: never a scan slot, at most
+    # OCR_LATE_SLOTS at once, refused at once when busy, so a fast seller's late reads cannot pile up.
+    "late": (_env_int("OCR_LATE_SLOTS", 1, 1, 4), float(os.environ.get("OCR_LATE_WAIT_S", "") or 0.2)),
 }
 # Threads one read may use: the CPUs shared by the scan slots (pre-read and pick reads are small).
 THREADS = _env_int("OCR_THREADS", max(1, CPUS // max(1, LANES["scan"][0])), 1, 16)
@@ -485,7 +488,7 @@ def handle_pick(body: dict, given_key: str | None, expected_key: str | None, *, 
 
 def lane_of(body: Any) -> str:
     lane = body.get("lane") if isinstance(body, dict) else None
-    return lane if lane in ("scan", "pre_read") else "scan"
+    return lane if lane in ("scan", "pre_read", "late") else "scan"
 
 
 class Lanes:
@@ -496,8 +499,13 @@ class Lanes:
         self.slots = {name: asyncio.Semaphore(count) for name, (count, _) in lanes.items()}
         self.waits = {name: wait for name, (_, wait) in lanes.items()}
 
-    async def run(self, lane: str, fn, *args):
-        """(status, payload): fn's answer in a worker thread, or 503 BUSY when no slot came free in time."""
+    async def run(self, lane: str, fn, *args, gone=None):
+        """(status, payload): fn's answer in a worker thread, or 503 BUSY when no slot came free in time.
+
+        ``gone`` (8 Dec 2026): an async check that the caller has hung up (the API cancels a free read when
+        the paid answer is shown first). Checked once a slot is free and before the work starts: a read
+        nobody waits for is abandoned (499) instead of run. A read already running cannot be stopped (ONNX
+        Runtime gives no way to interrupt RapidOCR's run), so the late lane's one slot is the bound."""
         import asyncio  # noqa: PLC0415
         slot = self.slots[lane]
         counts = _stats["by_lane"].setdefault(lane, dict(LANE_COUNTS))
@@ -510,6 +518,15 @@ class Lanes:
             return 503, {"error": "BUSY", "lane": lane}
         # 7 Dec 2026 (live-speed check diagnosis): queue wait and work time, apart, per request and per lane.
         waited = (time.perf_counter() - began) * 1000
+        try:
+            hung_up = bool(gone is not None and await gone())
+        except Exception:  # noqa: BLE001 - when unsure, do the work
+            hung_up = False
+        if hung_up:
+            slot.release()
+            _stats["abandoned"] = _stats.get("abandoned", 0) + 1
+            counts["abandoned"] = counts.get("abandoned", 0) + 1
+            return 499, {"error": "CLIENT_GONE", "lane": lane}
         _stats["in_flight"] += 1
         started = time.perf_counter()
         try:
@@ -542,7 +559,7 @@ def stats() -> dict[str, Any]:
         pass
     return {"cpu_s": round(time.process_time(), 3), "wall_s": round(time.monotonic(), 3),
             "rss_mb": round(rss_mb, 1) if rss_mb is not None else None, "rss_peak_mb": round(peak, 1) if peak is not None else None,
-            "in_flight": _stats["in_flight"], "busy_refusals": _stats["busy_refusals"],
+            "in_flight": _stats["in_flight"], "busy_refusals": _stats["busy_refusals"], "abandoned": _stats.get("abandoned", 0),
             "by_lane": _stats["by_lane"], "cpus": CPUS, "threads": THREADS,
             "lanes": {name: list(value) for name, value in LANES.items()},
             "deployment": os.environ.get("RAILWAY_DEPLOYMENT_ID"),
@@ -611,7 +628,7 @@ def build_app():
         if not isinstance(body, dict):
             return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
         status, payload = await lanes.run(lane_of(body), handle_read, body, x_ocr_reader_key,
-                                          os.environ.get("OCR_READER_SECRET"))
+                                          os.environ.get("OCR_READER_SECRET"), gone=request.is_disconnected)
         return JSONResponse(payload, status_code=status)
 
     @api.post("/v1/pick")
