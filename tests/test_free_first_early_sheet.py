@@ -130,6 +130,14 @@ def test_early_card_lists_the_printings_of_that_card_and_preselects_none(monkeyp
              "strip_text": "OP13-066"}
     assert asyncio.run(free_first.early_card(FakeConnection(rows), named))["card"]["name"] == "Silvers Rayleigh"
     assert asyncio.run(free_first.early_card(FakeConnection(rows), {"would_accept": False})) is None
+    # 8 Dec 2026: the late name read (NAME_BAND) keeps its name in name_band_text; the early card names it too,
+    # as choose() does (before, the early sheet stayed empty on every late-read scan).
+    late = {"would_accept": True, "accepted_by": "NAME_BAND", "snapped_number": "OP13-066", "name_text": "garbled",
+            "strip_text": "OP13-066", "name_band_text": "Silvers Rayleigh"}
+    out = asyncio.run(free_first.early_card(FakeConnection(rows), late))
+    assert out["card"]["name"] == "Silvers Rayleigh" and out["by"] == "NAME_BAND"
+    candidates_ = [{"id": "c1", "rank": 1, "candidate_snapshot": {"card_number": "OP13-066", "name": "Silvers Rayleigh"}}]
+    assert free_first.choose(late, candidates_)["id"] == "c1"                    # the same card choose() puts first
 
 
 def test_agreement_is_the_paid_first_card_being_the_early_card():

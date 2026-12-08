@@ -141,6 +141,15 @@ def _number(candidate: Mapping[str, Any]) -> str:
     return str(snap.get("card_number") or snap.get("base_card_id") or "")
 
 
+def core_name(name: object, number: object) -> str:
+    """A catalogue name without a seller-listing suffix naming its own number: "Vegeta (Mini) : DA - FP-047
+    (Tournament Pack 07)" -> "Vegeta (Mini) : DA" (8 Dec 2026: the card prints only the core, so the free reader's
+    read never matched that suggestion). A " - " part that does not carry the card's number is kept."""
+    text = str(name or "")
+    head, sep, tail = text.partition(" - ")
+    return head if sep and number and bare(str(number)) in bare(tail) else text
+
+
 def choose(record: Mapping[str, Any], candidates: list[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     """The suggestion the free reader names, from this scan's own suggestions; None when it is not
     among them or the choice is not one card."""
@@ -158,8 +167,8 @@ def choose(record: Mapping[str, Any], candidates: list[Mapping[str, Any]]) -> Ma
         return named[0] if named else None
     if record.get("accepted_by") in ("NAME", "NAME_BAND"):
         text = f"{record.get('name_text') or ''} | {record.get('strip_text') or ''} | {record.get('name_band_text') or ''}"
-        named = [c for c in same_number if name_agrees(text, [str(_snapshot(c).get("name") or "")])]
-        cards = {name_key(_snapshot(c).get("name")) for c in named}
+        named = [c for c in same_number if name_agrees(text, [core_name(_snapshot(c).get("name"), number)])]
+        cards = {name_key(core_name(_snapshot(c).get("name"), number)) for c in named}
         return named[0] if len(cards) == 1 else None       # one card; its versions keep the paid order
     return None
 
@@ -211,7 +220,8 @@ async def early_card(connection: Any, record: Mapping[str, Any]) -> dict[str, An
     pick = record.get("picture_pick") or {}
     name = pick.get("name")
     if not name:
-        text = f"{record.get('name_text') or ''} | {record.get('strip_text') or ''}"
+        # The late name read (NAME_BAND) keeps the name it read in name_band_text, as choose() reads it.
+        text = f"{record.get('name_text') or ''} | {record.get('strip_text') or ''} | {record.get('name_band_text') or ''}"
         names = (await _candidates(connection, [number])).get(number) or set()
         agreeing = sorted(n for n in names if name_agrees(text, [n]))
         name = agreeing[0] if agreeing else None
