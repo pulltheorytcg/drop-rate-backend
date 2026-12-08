@@ -34,7 +34,10 @@ def test_no_onnx_session_or_ocr_engine_is_left_on_default_threads():
     # default-thread run happens only when a caller names 0, and its default list never does.
     engines = [m.start() for m in re.finditer(r"RapidOCR\(", SERVICE)]
     assert SERVICE.count("RapidOCR(**detector_options(), intra_op_num_threads=THREADS, inter_op_num_threads=1)") == 1
-    assert "def timing_probe(image, thread_options=(1, 2, 4), repeats" in SERVICE and len(engines) == 2
+    # 8 Dec 2026: the name-band cut's larger-detector engine is pinned the same way (engine_for).
+    assert re.search(r'RapidOCR\(det_limit_side_len=int\(det\), det_limit_type="max",\s+'
+                     r'intra_op_num_threads=THREADS, inter_op_num_threads=1\)', SERVICE)
+    assert "def timing_probe(image, thread_options=(1, 2, 4), repeats" in SERVICE and len(engines) == 3
     assert "options.intra_op_num_threads = max(1, min(_pick_threads(), _cpu_limit()))" in PICK
     assert "options.inter_op_num_threads = 1" in PICK and PICK.count("InferenceSession(") == 1
     assert "cv2.setNumThreads(OPENCV_THREADS)" in SERVICE
