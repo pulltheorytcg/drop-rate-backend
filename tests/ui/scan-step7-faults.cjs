@@ -75,6 +75,42 @@ const heading = scanner => scanner.details.querySelector('.dr-scan-choices .dr-s
     assert.ok(tiles(f.scanner).every(line => !/Artwork|SEC|SP$/.test(line)));
     f.finish(); checks++;
   }
+  // Mobile live check, 8 Dec (lead's rule): no two version tiles on one sheet share a label. Shaped on the live
+  // EB01-003 answer: the version row read "Foil · Foil · Parallel 2 · Foil" (two catalogue rows identical, one other
+  // set, one library version). Synthetic ids; pictures come through the run's own image route, so none has a URL.
+  {
+    const k = (n, extra) => ({id: `k-${n}`, catalogue_id: `kid-${n}`, rank: n, score: 0.97 - n * 0.001, source_kind: 'CATALOGUE',
+      image_url: null, candidate_snapshot: {name: 'Kid & Killer', game: 'One Piece', set_name: 'Promotion card', card_number: 'EB01-003',
+        language: 'English', variant: 'Foil', rarity: 'Rare', product_type: 'CARD', image_url: null, ...extra}});
+    const candidates = [k(1), k(2, {name: 'Kid & Killer (Regional Pack)', set_name: 'One Piece Promotion Cards', rarity: 'R'}),
+      k(3, {variant: 'EB01-003_p2', art_treatment: 'Parallel 2'}), k(4), k(5, {set_name: '569901'}), k(6, {set_name: '569902'})];
+    const f = fixture({run: {id: 'run-1', decision: 'NEEDS_REVIEW', top_catalogue_id: 'kid-1', risk_flags: ['TIED_PRINTINGS'],
+      ai_observation: {object_type: 'CARD', game: 'One Piece', language: 'English', name_guess: 'Kid & Killer', card_number: 'EB01-003'}},
+      candidates});
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');
+    f.scanner.showReview(); await settle();
+    const row = [...f.scanner.dialog.querySelectorAll('[data-quick-choice] .dr-scan-version-label')].map(n => n.textContent);
+    assert.ok(row.length >= 3, `version row drawn: ${row.join(' | ')}`);
+    assert.equal(new Set(row).size, row.length, `no two version tiles alike: ${row.join(' | ')}`);
+    for (const label of row) assert.doesNotMatch(label, /5699\d\d/, `no internal number: ${label}`);
+    f.scanner.openDetails(f.scanner.items[0]); await settle();
+    const shown = () => tiles(f.scanner);
+    const shortlist = shown();
+    assert.equal(new Set(shortlist).size, shortlist.length, `details list: ${shortlist.join(' | ')}`);
+    [...f.scanner.details.querySelectorAll('button')].find(b => /Show other suggestions/.test(b.textContent))?.click(); await settle();
+    const everything = shown();
+    assert.ok(everything.length >= shortlist.length);
+    assert.equal(new Set(everything).size, everything.length, `every suggestion: ${everything.join(' | ')}`);
+    for (const label of everything) assert.doesNotMatch(label, /5699\d\d/, `no internal number: ${label}`);
+    // The helpers themselves: the picture's own _pN numbers when every tile has one, else the place.
+    const {versionLabels} = f.w.DropRateScanner;
+    const lib = n => ({provider_id: `EB01-003_p${n}`, candidate_snapshot: {art_treatment: 'Same art'}});
+    const libs = [lib(2), lib(3), lib(4)];
+    assert.deepEqual(libs.map(c => versionLabels(libs).get(c)), ['Same art · Version 2', 'Same art · Version 3', 'Same art · Version 4']);
+    const mixed = [lib(2), {provider_id: 'EB01-003', candidate_snapshot: {art_treatment: 'Same art'}}];
+    assert.deepEqual(mixed.map(c => versionLabels(mixed).get(c)), ['Same art · Version 1', 'Same art · Version 2']);
+    f.finish(); checks++;
+  }
   // A Korean card with nothing to suggest is named and told plainly, never "couldn't recognise", no search.
   {
     const korean = {run: {id: 'run-k', decision: 'NEEDS_REVIEW', top_catalogue_id: null, risk_flags: [],
@@ -88,5 +124,5 @@ const heading = scanner => scanner.details.querySelector('.dr-scan-choices .dr-s
     assert.equal(f.scanner.details.querySelector('[data-scan-search]'), null, 'no search to add it as another language');
     f.finish(); checks++;
   }
-  console.log(`Overnight step 7: ${checks} version-tile and Korean wording checks passed.`);
+  console.log(`Overnight step 7: ${checks} version-tile, no-alike-label and Korean wording checks passed.`);
 })().catch(error => { console.error(error); process.exit(1); });
