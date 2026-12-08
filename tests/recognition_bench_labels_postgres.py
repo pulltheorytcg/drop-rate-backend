@@ -132,8 +132,10 @@ async def main() -> None:
 
         # --- the queue (founder A) ---
         await as_user(api, founder_a)
-        before = {row["run_id"] for row in await api.fetch(bench.QUEUE_SQL, [], 50)}
-        assert runs["added"] not in before and runs["deleted"] not in before and runs["after_sample"] not in before
+        before = {row["run_id"]: row["queue_reason"] for row in await api.fetch(bench.QUEUE_SQL, [], 50)}
+        # before it is added, "added" is a seller confirmation in the recheck sample; added, it moves up
+        assert before.get(runs["added"]) == "SELLER_RECHECK", before
+        assert runs["deleted"] not in before and runs["after_sample"] not in before
         assert [r["run_id"] for r in await api.fetch(bench.EXTRA_SQL, [runs["added"]], "printing unknown")] ==             [runs["added"]]
         queue = await api.fetch(bench.QUEUE_SQL, [], 50)
         order = [(row["run_id"], row["queue_reason"]) for row in queue]
