@@ -34,6 +34,7 @@ from app import scan_bench as bench  # noqa: E402
 from recognition_scan_photos_postgres import FIXTURE, MIGRATION, as_user, expect_error, key  # noqa: E402
 
 BENCH_MIGRATION = ROOT / "database" / "migrations" / "20261208150000_recognition_bench_labels.sql"
+REVIEW_MIGRATION = ROOT / "database" / "migrations" / "20261208230000_printing_label_reviews.sql"
 DB_NAME = "recognition_bench_labels_test"
 
 EXTRA_FIXTURE = """
@@ -46,6 +47,10 @@ create table tcg.recognition_candidates(id uuid primary key, run_id uuid not nul
   provider_id text, provider_language text, rank integer, score numeric, candidate_snapshot jsonb not null default '{}');
 grant select on tcg.recognition_feedback, tcg.recognition_candidates, tcg.catalogue_products, tcg.recognition_runs
   to tcg_api;
+create table tcg.provider_catalogue_mappings(catalogue_id uuid references tcg.catalogue_products(id),
+  source_provider text, system_code text, provider_language text, provider_id text, provider_entity_type text,
+  match_status text);
+grant select on tcg.provider_catalogue_mappings to tcg_api;
 reset role;
 """
 
@@ -67,6 +72,7 @@ async def main() -> None:
         await db.execute("set role tcg_owner")
         await db.execute(MIGRATION.read_text(encoding="utf-8"))
         await db.execute(BENCH_MIGRATION.read_text(encoding="utf-8"))
+        await db.execute(REVIEW_MIGRATION.read_text(encoding="utf-8"))
         await db.execute("reset role")
 
         founder_owner, seller = uuid4(), uuid4()
@@ -218,12 +224,34 @@ async def main() -> None:
         assert [r["run_id"] for r in added] == [runs["cardsight"]]
         await expect_error(api.execute("delete from tcg.recognition_bench_queue_extra"), "42501")
 
+        # --- printing label reviews (20261208230000): founders only, append-only, who/when by the database ---
+        await as_user(api, founder_a)
+        review_args = ("Punk Records", "ONE_PIECE_CARD_GAME", "English", "OP:5:67", "SAME_ART",
+                       '{"OP05-067": {"label": "Base", "class": "TEXT"}}')
+        await api.fetchrow(bench.REVIEW_INSERT_SQL, *review_args, "WRONG", "promo label")
+        await api.fetchrow(bench.REVIEW_INSERT_SQL, *review_args, "RIGHT", None)   # changed mind: latest counts
+        forged = await api.fetchrow(
+            "insert into tcg.printing_label_reviews(provider,system_code,language,number_key,sample_class,labels_shown,"
+            "verdict,reviewed_by) values('P','S','English','N:1','TEXT','{}','RIGHT',$1) returning id", founder_b)
+        assert await db.fetchval("select reviewed_by from tcg.printing_label_reviews where id=$1",
+                                 forged["id"]) == founder_a
+        results = {(r["sample_class"], r["verdict"]): r["n"] for r in await api.fetch(bench.REVIEW_RESULTS_SQL)}
+        assert results == {("SAME_ART", "RIGHT"): 1, ("TEXT", "RIGHT"): 1}, results
+        assert len(await api.fetch(bench.REVIEWED_SQL)) == 3
+        await expect_error(api.execute("update tcg.printing_label_reviews set verdict='WRONG'"), "42501")
+        await expect_error(api.execute("delete from tcg.printing_label_reviews"), "42501")
+        await expect_error(api.fetchrow(bench.REVIEW_INSERT_SQL, *review_args, "MAYBE", None), "23514")
+        assert await db.fetchval("select count(*) from tcg.audit_events where entity_type='printing_label_reviews'") == 3
+
         # --- sellers: nothing ---
         await as_user(api, seller_user)
         assert await api.fetch("select * from tcg.recognition_bench_labels") == []
         await expect_error(api.fetchrow(bench.INSERT_SQL, runs["plain_new"], "CANT_TELL", None, None, None, None, None,
                                         None, None, None, "UNLABELLED", 1.0, None), "42501")
         await expect_error(api.fetch(bench.EXTRA_SQL, [runs["plain_new"]], None), "42501")
+        assert await api.fetch("select * from tcg.printing_label_reviews") == []
+        await expect_error(api.fetchrow(bench.REVIEW_INSERT_SQL, "P", "S", "English", "N:1", "TEXT", "{}", "RIGHT",
+                                        None), "42501")
         anon = await asyncpg.connect(dsn)
         await anon.execute("set role anon")
         await expect_error(anon.fetch("select * from tcg.recognition_bench_labels"), "42501")
