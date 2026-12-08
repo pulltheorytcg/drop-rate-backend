@@ -1,0 +1,16 @@
+/* Packing slip popup (owner-fulfill-wizard.js), 9 Dec 2026: linked, not injected, so the CSP allows it. */
+@page { size: A4; margin: 18mm; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.5 system-ui, -apple-system, sans-serif; color: #13294a; }
+header { display: flex; justify-content: space-between; align-items: end; border-bottom: 3px solid #103e80; padding-bottom: 14px; margin-bottom: 26px; }
+h1 { margin: 0; font-size: 26px; letter-spacing: -.04em; }
+h2 { font-size: 16px; margin: 0 0 8px; }
+small { color: #697a91; }
+.pill { font-weight: 700; background: #edf4fe; border-radius: 8px; padding: 7px 10px; }
+table { border-collapse: collapse; width: 100%; margin-top: 12px; }
+th, td { padding: 11px 9px; text-align: left; border-bottom: 1px solid #d7e1ed; }
+th { background: #f4f7fc; color: #31547e; }
+td:last-child, th:last-child { text-align: right; }
+.notice { color: #61738a; margin-top: 30px; }
+footer { margin-top: 70px; padding-top: 14px; border-top: 1px solid #d7e1ed; font-size: 11px; color: #6a7f99; }
+@media print { button { display: none; } }

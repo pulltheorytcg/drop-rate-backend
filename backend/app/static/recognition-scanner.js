@@ -762,7 +762,7 @@ function renderRecognitionResult(data) {
   result.replaceChildren();
   const run = data.run || {};
   const candidates = [...(data.candidates || [])]
-    .sort((a, b) => Number(a.rank || 9999) - Number(b.rank || 9999));
+    .sort((a, b) => Number(a.rank ?? 9999) - Number(b.rank ?? 9999));
   const riskFlags = new Set(run.risk_flags || []);
   const hasUnmappedProviderChallenge =
     riskFlags.has("UNMAPPED_PROVIDER_CHALLENGER")

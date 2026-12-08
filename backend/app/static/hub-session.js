@@ -375,7 +375,26 @@
     return true;
   }
 
+  /* 8 Dec 2026 (live founder check): ONE place where a page's request function meets an event-stream answer, so
+     no page keeps its own copy to forget. A scan asked for as a stream (the early sheet) goes to the scanner's reader;
+     a stream nobody can read is a clear error (STREAM_UNREADABLE), never JSON-parsed into "No match found". Every
+     other answer: NOT_A_STREAM, and the page reads its JSON as before. */
+  const NOT_A_STREAM = Object.freeze({notAStream: true});
+  async function streamedAnswer(response, options = {}) {
+    const type = String(response?.headers?.get?.("content-type") || "");
+    if (!response?.ok || !type.includes("text/event-stream")) return NOT_A_STREAM;
+    if (typeof options.readStream !== "function") {
+      const error = new Error("This page cannot read a streamed answer.");
+      error.code = "STREAM_UNREADABLE"; error.status = response.status;
+      try { response.body?.cancel?.(); } catch (_ignored) { /* nothing to free */ }
+      throw error;
+    }
+    return options.readStream(response, options.onEvent);
+  }
+
   window.PullTheoryHubSession = Object.freeze({
+    NOT_A_STREAM,
+    streamedAnswer,
     showFailure(message) {
       const panel=document.querySelector('.hub-loading');if(!panel)return;
       panel.querySelector('strong').textContent=message;

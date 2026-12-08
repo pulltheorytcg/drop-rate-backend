@@ -326,3 +326,29 @@ def test_a_failed_live_read_is_recorded_by_the_shadow_without_a_second_read(monk
     asyncio.run(fr.run_shadow(None, "u", "r", owner_id="o", run_id="run", data=b"x", record=dict(shadow["free_record"])))
     assert reads == [] and writes[0][0] is fr.RECORD_SQL
     assert '"silence_cause": "READER_ERROR"' in writes[0][1] and "from_live_failure" not in writes[0][1]
+
+
+def _ranked(out):
+    return [(c["id"], c["rank"]) for c in out["candidates"]]
+
+
+def test_the_chosen_card_is_first_with_ranks_one_to_n_never_zero():
+    """8 Dec 2026 (Sunny's recording): the chosen card got rank min-1 = 0 and the phone sorted it LAST."""
+    record = {"would_accept": True, "accepted_by": "PICTURE", "snapped_number": "P-040",
+              "picture_pick": {"provider_id": "P-040_p1", "name": "Kaido"}}
+    out = free_first.apply(PAID, record, ON)                              # chosen card at rank 3
+    assert _ranked(out) == [("c3", 1), ("c1", 2), ("c2", 3), ("c4", 4)] and out["candidates"][0]["free_first"] is True
+    assert all(c["rank"] >= 1 for c in out["candidates"])
+    assert [c["rank"] for c in PAID["candidates"]] == [1, 2, 3, 4]       # the paid answer object untouched
+    first = {**PAID, "candidates": [cand(1, "P-040", "Kaido", "P-040_p1"), cand(2, "ST04-003", "Kaido"),
+                                    cand(3, "OP01-120", "Shanks")]}
+    out = free_first.apply(first, record, ON)                             # chosen card already at rank 1
+    assert _ranked(out) == [("c1", 1), ("c2", 2), ("c3", 3)] and out["candidates"][0]["free_first"] is True
+
+
+def test_ranks_are_renumbered_in_their_existing_order_even_with_gaps_or_missing():
+    record = {"would_accept": True, "accepted_by": "PICTURE", "snapped_number": "P-040",
+              "picture_pick": {"provider_id": "P-040_p1", "name": "Kaido"}}
+    gappy = {**PAID, "candidates": [cand(1, "ST04-003", "Kaido", rank=5), cand(2, "OP01-120", "Shanks", rank=2),
+                                    cand(3, "P-040", "Kaido", "P-040_p1", rank=9), {**cand(4, "OP01-001", "Zoro"), "rank": None}]}
+    assert _ranked(free_first.apply(gappy, record, ON)) == [("c3", 1), ("c2", 2), ("c1", 3), ("c4", 4)]

@@ -7,8 +7,10 @@ number in the same set. The scanner accepts a number only when three frames
 agree, then turns the guide green and shows it.
 
 Founder accounts only (platform admin), behind TCG_LIVE_PRE_READ_ENABLED, which
-is off by default. Nothing is stored and nothing is added to stock: the number
-is only shown. A busy or failing reader answers "no number" and the scanner
+is off by default. Nothing is added to stock: the number is only shown. Since
+8 Dec 2026 the accepted strips are held briefly so the sharpest few can be kept
+privately with the scan they led to, for the scan bench
+(recognition_scan_frames.py, TCG_SCAN_FRAME_KEEP_ENABLED). A busy or failing reader answers "no number" and the scanner
 carries on as before.
 """
 from __future__ import annotations
@@ -132,7 +134,7 @@ async def recognition_pre_read(
     request: Request,
     user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> dict:
-    """One strip frame: the snapped valid number, or none. Founder accounts only; nothing is stored."""
+    """One strip frame: the snapped valid number, or none. Founder and listed test accounts only."""
     settings = get_settings()
     if not enabled(settings):
         raise HTTPException(status_code=404, detail="Live number reading is not switched on")
@@ -153,6 +155,9 @@ async def recognition_pre_read(
                         else str(exc)[:40])
             return {"number": None, "reads": [], "busy": False}
         answer = await judge_frame(connection, reply)
+    # 8 Dec 2026 (scan bench): held for this account's next kept scan (recognition_scan_frames.py).
+    from .recognition_scan_frames import remember  # noqa: PLC0415
+    remember(user.user_id, data, answer)
     return {**answer, "ms": round((time.perf_counter() - began) * 1000, 1)}
 
 

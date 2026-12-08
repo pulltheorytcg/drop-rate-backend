@@ -224,6 +224,12 @@ function fixture(handler=async()=>result()){
     assert.equal(f.w.document.getElementById("owner-fulfill-print-packing").disabled,false);
     f.w.document.getElementById("owner-fulfill-print-packing").click();
     await tick();await tick();
+    // The slip's styling is a linked stylesheet (the CSP blocks injected <style>); print waits for it.
+    const sheet=popup.window.document.querySelector('link[rel="stylesheet"]');
+    assert.ok(sheet && /\/assets\/packing-slip\.css/.test(sheet.href),"The slip links its stylesheet");
+    assert.equal(popup.window.document.querySelectorAll("style,[style]").length,0,"No injected styles");
+    sheet.dispatchEvent(new popup.window.Event("load"));
+    await tick();await tick();
     assert.equal(printed,1,"A valid Shopify slip must invoke browser print");
     assert.match(popup.window.document.body.textContent,/Booster Pack OP17/);
     assert.match(popup.window.document.body.textContent,/INV-OWNER-COPY/);

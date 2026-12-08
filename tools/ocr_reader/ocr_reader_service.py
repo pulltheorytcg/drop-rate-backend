@@ -94,6 +94,11 @@ STRIP_BIG_UPSCALE = 4.0
 CUT_NAMES = ("strip", "name", "photo", "lower", *STRIP_VARIANTS)
 MAX_CUTS = 8
 _engine: Any = None
+# 8 Dec 2026: a name-band cut may ask for a larger text detector (NAME_BAND_REPLAY); one engine per size,
+# loaded on first use. Only these sizes, so a caller can never make the reader load engines without end.
+DET_SIDES = (960, 2000)
+NAME_BAND_LIMITS = (-0.10, 1.10)
+_det_engines: dict[int, Any] = {}
 
 
 def cpu_limit() -> int:
@@ -131,6 +136,9 @@ LANES = {
     "scan": (_env_int("OCR_SCAN_SLOTS", max(1, CPUS // 2), 1, 16), float(os.environ.get("OCR_SCAN_WAIT_S", "") or 1.0)),
     "pre_read": (_env_int("OCR_PRE_READ_SLOTS", 1, 1, 8), float(os.environ.get("OCR_PRE_READ_WAIT_S", "") or 0.3)),
     "pick": (_env_int("OCR_PICK_SLOTS", 1, 1, 8), float(os.environ.get("OCR_PICK_WAIT_S", "") or 1.0)),
+    # 8 Dec 2026: the late name read (the whole photo, about 1.7 s) has its own lane: never a scan slot, at most
+    # OCR_LATE_SLOTS at once, refused at once when busy, so a fast seller's late reads cannot pile up.
+    "late": (_env_int("OCR_LATE_SLOTS", 1, 1, 4), float(os.environ.get("OCR_LATE_WAIT_S", "") or 0.2)),
 }
 # Threads one read may use: the CPUs shared by the scan slots (pre-read and pick reads are small).
 THREADS = _env_int("OCR_THREADS", max(1, CPUS // max(1, LANES["scan"][0])), 1, 16)
@@ -189,6 +197,22 @@ def engine():
     return _engine or None
 
 
+def engine_for(det: int | None):
+    """The engine for one cut: today's, or (a name-band cut asking for it) one with a larger detector."""
+    if not det or det == detector_options()["det_limit_side_len"]:
+        return engine()
+    if det not in _det_engines:
+        try:
+            pin_opencv()
+            from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
+            _det_engines[det] = RapidOCR(det_limit_side_len=int(det), det_limit_type="max",
+                                         intra_op_num_threads=THREADS, inter_op_num_threads=1)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("OCR_ENGINE_UNAVAILABLE det=%s type=%s", det, type(exc).__name__)
+            _det_engines[det] = False
+    return _det_engines[det] or None
+
+
 def card_box(size: tuple[int, int], fill: float) -> tuple[float, float, float, float]:
     """The card as the scanner's guide crop frames it: centred, ``fill`` of the width, card-shaped."""
     width, height = size
@@ -198,14 +222,16 @@ def card_box(size: tuple[int, int], fill: float) -> tuple[float, float, float, f
     return left, top, card_w, card_h
 
 
-def cut(image, name: str, fill: float):
-    """A strip, the name band, or the whole photo, ready for reading."""
+def cut(image, name: str, fill: float, band_shares: tuple[float, float] | None = None):
+    """A strip, the name band (or, given ``band_shares``, the name read at that height), or the whole photo."""
     from PIL import Image  # noqa: PLC0415
     if name == "photo":
         return image
     left, top, card_w, card_h = card_box(image.size, fill)
     low, high = {"strip": STRIP, "lower": LOWER_BAND}.get(name, STRIP if name in STRIP_VARIANTS else NAME_BAND)
-    band = image.crop((round(left), round(top + card_h * low), round(left + card_w),
+    if name == "name" and band_shares is not None:
+        low, high = band_shares
+    band = image.crop((round(left), max(0, round(top + card_h * low)), round(left + card_w),
                        round(min(image.size[1], top + card_h * high))))
     if name == "lower":
         band = band.resize((round(band.width * LOWER_UPSCALE), round(band.height * LOWER_UPSCALE)), Image.LANCZOS)
@@ -238,9 +264,9 @@ def deglared(image):
     return Image.fromarray(np.clip(array * (255.0 / 215.0), 0, 255).astype(np.uint8))
 
 
-def read_image_scored(image) -> tuple[list[str], list[float], float]:
+def read_image_scored(image, det: int | None = None) -> tuple[list[str], list[float], float]:
     """Text lines, the engine's confidence for each line (0-1), and milliseconds for one image."""
-    reader = engine()
+    reader = engine_for(det)
     if reader is None:
         raise RuntimeError("OCR_ENGINE_UNAVAILABLE")
     began = time.perf_counter()
@@ -354,6 +380,42 @@ def parse_cuts(raw: Any) -> list[tuple[str, float]]:
     return out
 
 
+def parse_extras(raw: Any) -> list[dict[str, Any]]:
+    """Per cut (same order as parse_cuts): an optional "band" ([low, high], shares of the card; name cut only)
+    and "det" (detector size; name cut or the whole photo) (8 Dec 2026, the name where a game prints it)."""
+    cuts = raw if isinstance(raw, list) and raw else [{}]
+    out = []
+    for item in cuts[:MAX_CUTS]:
+        band, det = item.get("band"), item.get("det")
+        if (band is not None and item.get("name") != "name") or (det is not None and item.get("name") not in ("name", "photo")):
+            raise ValueError("BAD_CUT")
+        if band is not None:
+            if not isinstance(band, list) or len(band) != 2:
+                raise ValueError("BAD_CUT")
+            low, high = float(band[0]), float(band[1])
+            if not NAME_BAND_LIMITS[0] <= low < high <= NAME_BAND_LIMITS[1]:
+                raise ValueError("BAD_CUT")
+            band = (round(low, 3), round(high, 3))
+        if det is not None:
+            if isinstance(det, bool) or int(det) not in DET_SIDES:
+                raise ValueError("BAD_CUT")
+            det = int(det)
+        out.append({"band": band, "det": det})
+    return out
+
+
+def read_key(name: str, fill: float, band: tuple[float, float] | None = None, det: int | None = None) -> str:
+    """The reply's key for one cut ("name@0.86" as before; a banded name cut says its band and detector)."""
+    if name == "photo":
+        return f"photo@det{det}" if det else name
+    key = f"{name}@{fill}"
+    if band is not None:
+        key += f"@{band[0]}-{band[1]}"
+    if det:
+        key += f"@det{det}"
+    return key
+
+
 MIN_KEY_LENGTH = 32
 
 
@@ -377,19 +439,20 @@ def handle_read(body: dict, given_key: str | None, expected_key: str | None) -> 
     try:
         image = decode(str(body.get("image_b64") or ""))
         cuts = parse_cuts(body.get("cuts"))
+        extras = parse_extras(body.get("cuts"))
     except (ValueError, TypeError) as exc:
         return 400, {"error": str(exc) if str(exc) in {"BAD_IMAGE", "IMAGE_SIZE", "BAD_CUT"} else "BAD_REQUEST"}
     began = time.perf_counter()
     reads = {}
     try:
-        for name, fill in cuts:
-            band = cut(image, name, fill)
-            lines, scores, ms = read_image_scored(band)
+        for (name, fill), extra in zip(cuts, extras):
+            band = cut(image, name, fill, extra["band"])
+            lines, scores, ms = read_image_scored(band, extra["det"])
             # 6 Dec 2026: "scores" is added beside "lines" (same order); older callers ignore it.
             # "px": the band's size in the photo before enlarging (recall step 3: strip height per scan).
             scale = (STRIP_BIG_UPSCALE if name == "strip_big" else LOWER_UPSCALE if name == "lower"
                      else STRIP_UPSCALE if name in ("strip", "strip_eq", "strip_deglare") else 1.0)
-            reads[f"{name}@{fill}" if name != "photo" else name] = {
+            reads[read_key(name, fill, extra["band"], extra["det"])] = {
                 "lines": lines, "scores": scores, "ms": ms,
                 "px": [round(band.width / scale), round(band.height / scale)]}
     except RuntimeError as exc:
@@ -425,7 +488,7 @@ def handle_pick(body: dict, given_key: str | None, expected_key: str | None, *, 
 
 def lane_of(body: Any) -> str:
     lane = body.get("lane") if isinstance(body, dict) else None
-    return lane if lane in ("scan", "pre_read") else "scan"
+    return lane if lane in ("scan", "pre_read", "late") else "scan"
 
 
 class Lanes:
@@ -436,8 +499,13 @@ class Lanes:
         self.slots = {name: asyncio.Semaphore(count) for name, (count, _) in lanes.items()}
         self.waits = {name: wait for name, (_, wait) in lanes.items()}
 
-    async def run(self, lane: str, fn, *args):
-        """(status, payload): fn's answer in a worker thread, or 503 BUSY when no slot came free in time."""
+    async def run(self, lane: str, fn, *args, gone=None):
+        """(status, payload): fn's answer in a worker thread, or 503 BUSY when no slot came free in time.
+
+        ``gone`` (8 Dec 2026): an async check that the caller has hung up (the API cancels a free read when
+        the paid answer is shown first). Checked once a slot is free and before the work starts: a read
+        nobody waits for is abandoned (499) instead of run. A read already running cannot be stopped (ONNX
+        Runtime gives no way to interrupt RapidOCR's run), so the late lane's one slot is the bound."""
         import asyncio  # noqa: PLC0415
         slot = self.slots[lane]
         counts = _stats["by_lane"].setdefault(lane, dict(LANE_COUNTS))
@@ -450,6 +518,15 @@ class Lanes:
             return 503, {"error": "BUSY", "lane": lane}
         # 7 Dec 2026 (live-speed check diagnosis): queue wait and work time, apart, per request and per lane.
         waited = (time.perf_counter() - began) * 1000
+        try:
+            hung_up = bool(gone is not None and await gone())
+        except Exception:  # noqa: BLE001 - when unsure, do the work
+            hung_up = False
+        if hung_up:
+            slot.release()
+            _stats["abandoned"] = _stats.get("abandoned", 0) + 1
+            counts["abandoned"] = counts.get("abandoned", 0) + 1
+            return 499, {"error": "CLIENT_GONE", "lane": lane}
         _stats["in_flight"] += 1
         started = time.perf_counter()
         try:
@@ -482,7 +559,7 @@ def stats() -> dict[str, Any]:
         pass
     return {"cpu_s": round(time.process_time(), 3), "wall_s": round(time.monotonic(), 3),
             "rss_mb": round(rss_mb, 1) if rss_mb is not None else None, "rss_peak_mb": round(peak, 1) if peak is not None else None,
-            "in_flight": _stats["in_flight"], "busy_refusals": _stats["busy_refusals"],
+            "in_flight": _stats["in_flight"], "busy_refusals": _stats["busy_refusals"], "abandoned": _stats.get("abandoned", 0),
             "by_lane": _stats["by_lane"], "cpus": CPUS, "threads": THREADS,
             "lanes": {name: list(value) for name, value in LANES.items()},
             "deployment": os.environ.get("RAILWAY_DEPLOYMENT_ID"),
@@ -551,7 +628,7 @@ def build_app():
         if not isinstance(body, dict):
             return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
         status, payload = await lanes.run(lane_of(body), handle_read, body, x_ocr_reader_key,
-                                          os.environ.get("OCR_READER_SECRET"))
+                                          os.environ.get("OCR_READER_SECRET"), gone=request.is_disconnected)
         return JSONResponse(payload, status_code=status)
 
     @api.post("/v1/pick")
