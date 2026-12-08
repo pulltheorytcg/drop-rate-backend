@@ -43,6 +43,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .access_control import require_platform_admin, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
+from . import printing_labels
 
 log = logging.getLogger(__name__)
 
@@ -146,9 +147,22 @@ select c.id as candidate_id, c.catalogue_id, c.provider, c.provider_id, c.provid
                 nullif(c.candidate_snapshot->'printing_attributes'->>'finish', '')) as finish,
        coalesce(nullif(c.candidate_snapshot->>'language', ''), c.provider_language, cp.language) as language,
        coalesce(nullif(c.candidate_snapshot->>'reference_image_url', ''),
-                nullif(c.candidate_snapshot->>'image_url', '')) as image_url
+                nullif(c.candidate_snapshot->>'image_url', '')) as image_url,
+       -- the library printing this candidate is (for the on-read printing label)
+       case when c.provider_id is not null then c.provider else m.source_provider end as label_provider,
+       case when c.provider_id is not null then c.system_code else m.system_code end as label_system,
+       case when c.provider_id is not null then c.provider_language else m.provider_language end as label_language,
+       coalesce(c.provider_id, m.provider_id) as label_provider_id
 from tcg.recognition_candidates c
 left join tcg.catalogue_products cp on cp.id = c.catalogue_id
+left join lateral (
+    select pm.source_provider, pm.system_code, pm.provider_language, pm.provider_id
+    from tcg.provider_catalogue_mappings pm
+    where pm.catalogue_id = c.catalogue_id and pm.provider_entity_type = 'CARD_PRINTING'
+      and pm.match_status = 'VERIFIED'
+    order by pm.provider_id
+    limit 1
+) m on c.catalogue_id is not null
 where c.run_id = $1
   and coalesce(c.provider, '') !~* 'cardsight|psa'
   and coalesce(c.source_kind, '') !~* 'cardsight|psa'
@@ -251,6 +265,8 @@ def neutral_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "set_code": row.get("set_code"), "set_name": row.get("set_name"), "rarity": row.get("rarity"),
             "version": row.get("version"), "finish": row.get("finish"), "language": row.get("language"),
             "provider": row.get("provider"), "image_url": _https(row.get("image_url")),
+            **({"printing_label": row["printing_label"], "label_class": row.get("label_class"),
+                "label_evidence": row.get("label_evidence") or []} if row.get("printing_label") else {}),
         })
     ordered = sorted(cards.values(), key=lambda c: (_number_key(c["card_number"]), str(c["name"]).casefold(),
                                                     str(c["game"]).lower()))
@@ -286,6 +302,8 @@ async def bench_queue(request: Request, user: Annotated[AuthenticatedUser, Depen
         items = []
         for row in rows:
             candidates = [dict(c) for c in await connection.fetch(CANDIDATES_SQL, row["run_id"])]
+            if printing_labels.enabled():
+                await _attach_labels(connection, candidates)
             items.append({"run_id": str(row["run_id"]), "queue_reason": row["queue_reason"],
                           "photo_url": f"/api/v1/founder/scan-bench/photo/{row['run_id']}",
                           "cards": neutral_groups(candidates)})
@@ -434,3 +452,281 @@ async def bench_recheck_agreement(request: Request,
     body = {"sample_size": RECHECK_SIZE, **agreement(rows),
             "note": "Printing level is compared only where both answers name a catalogue printing."}
     return Response(json.dumps(jsonable_encoder(body)), media_type="application/json", headers=NO_STORE)
+
+
+# --- Printing labels, worked out on read (Fable approved 8 Dec 2026; app/printing_labels.py) -------
+
+def _label_key(row: dict[str, Any]) -> tuple | None:
+    key = (row.get("label_provider"), row.get("label_system"), row.get("label_language"), row.get("label_provider_id"))
+    return tuple(str(v) for v in key) if all(key) else None
+
+
+async def _attach_labels(connection: Any, candidates: list[dict[str, Any]]) -> None:
+    """Add the on-read printing label to each candidate tile. Founders only; a failure adds nothing."""
+    try:
+        keys = [k for k in (_label_key(c) for c in candidates) if k]
+        labels = await printing_labels.labels_for(connection, keys)
+        for c in candidates:
+            item = labels.get(_label_key(c) or ())
+            if item:
+                c["printing_label"], c["label_class"], c["label_evidence"] = item["label"], item["class"], item["evidence"]
+    except Exception as exc:  # noqa: BLE001 - tiles still show set, version, language and finish
+        log.warning("SCAN_BENCH_LABELS_FAILED type=%s", type(exc).__name__)
+
+
+async def _require_labels() -> None:
+    if not printing_labels.enabled():
+        raise HTTPException(404, "Printing labels are switched off")
+
+
+# The review sample: 50 groups, half One Piece and half Fusion World, fixed by a hash of the group,
+# mixing groups clear by text or suffix (10 + 10), decided by picture (8 + 7) and the ones that need
+# a glance or share their art (8 + 7). A group's class is its least certain printing's class.
+REVIEW_SAMPLE_SQL = """
+with c as (
+    select r.provider, r.system_code, r.language, r.number_key, r.provider_id,
+           coalesce(r.set_id, '') || '|' || coalesce(r.rarity, '') || '|' || coalesce(r.finish, '') as tk,
+           f.source_hashes[1] as h
+    from tcg.reference_cards r
+    left join tcg.recognition_provider_reference_fingerprints f
+      on (f.provider, f.system_code, f.language, f.provider_id) = (r.provider, r.system_code, r.language, r.provider_id)
+    where r.system_code in ('ONE_PIECE_CARD_GAME', 'DRAGON_BALL_SUPER_FUSION_WORLD')
+      and r.provider in ('Punk Records', 'Bandai Official') and coalesce(r.number_key, '') <> ''
+      and r.provider_id !~ '_b([.]png)?$'
+), g as (
+    select provider, system_code, language, number_key
+    from c group by 1, 2, 3, 4 having count(*) > 1 and bool_or(provider_id ~ '_[pr][0-9]+$')
+), ties as (
+    select a.provider, a.system_code, a.language, a.number_key,
+           min(bit_count(a.h # b.h)) filter (where a.h is not null and b.h is not null) as dmin,
+           bool_or(a.h is null or b.h is null) as missing,
+           bool_or(a.h is not null and b.h is not null and bit_count(a.h # b.h) between 31 and 59) as middle
+    from c a join c b
+      on (a.provider, a.system_code, a.language, a.number_key) = (b.provider, b.system_code, b.language, b.number_key)
+     and a.provider_id < b.provider_id and a.tk = b.tk
+    group by 1, 2, 3, 4
+), cls as (
+    select g.*, case
+        when t.number_key is null then 'TEXT'
+        when t.dmin <= 30 then 'SAME_ART'
+        when t.missing or t.middle then 'UNCLEAR'
+        else 'PICTURE' end as sample_class
+    from g left join ties t using (provider, system_code, language, number_key)
+), ranked as (
+    select cls.*, row_number() over (partition by system_code,
+                                       case when sample_class in ('SAME_ART', 'UNCLEAR') then 'GLANCE'
+                                            else sample_class end
+                                     order by md5(provider || system_code || language || number_key)) as n
+    from cls
+)
+select provider, system_code, language, number_key, sample_class
+from ranked
+where (sample_class = 'TEXT' and n <= 10)
+   or (sample_class = 'PICTURE' and n <= case when system_code = 'ONE_PIECE_CARD_GAME' then 8 else 7 end)
+   or (sample_class in ('SAME_ART', 'UNCLEAR') and n <= case when system_code = 'ONE_PIECE_CARD_GAME' then 8 else 7 end)
+order by md5(provider || system_code || language || number_key)
+"""
+
+REVIEWED_SQL = """
+select provider, system_code, language, number_key from tcg.printing_label_reviews
+where reviewed_by = tcg.current_user_id()
+"""
+
+REVIEW_GROUP_SQL = """
+select r.provider_id, r.set_id, s.name as set_name, r.rarity, r.finish, r.image_url,
+       f.source_hashes[1]::text as fingerprint
+from tcg.reference_cards r
+left join tcg.reference_sets s
+  on (s.provider, s.system_code, s.language, s.set_id) = (r.provider, r.system_code, r.language, r.set_id)
+left join tcg.recognition_provider_reference_fingerprints f
+  on (f.provider, f.system_code, f.language, f.provider_id) = (r.provider, r.system_code, r.language, r.provider_id)
+where (r.provider, r.system_code, r.language, r.number_key) = ($1, $2, $3, $4)
+order by r.provider_id
+"""
+
+REVIEW_INSERT_SQL = """
+insert into tcg.printing_label_reviews(provider, system_code, language, number_key, sample_class, labels_shown,
+  verdict, note, reviewed_by)
+values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, tcg.current_user_id())
+returning id
+"""
+
+REVIEW_RESULTS_SQL = """
+select sample_class, verdict, count(*)::int as n
+from (select distinct on (provider, system_code, language, number_key, reviewed_by) *
+      from tcg.printing_label_reviews
+      order by provider, system_code, language, number_key, reviewed_by, reviewed_at desc) latest
+group by 1, 2
+"""
+
+
+async def _review_group(connection: Any, key: tuple) -> dict[str, Any]:
+    rows = [dict(r) for r in await connection.fetch(REVIEW_GROUP_SQL, *key)]
+    labels = printing_labels.label_group(rows)
+    printings = [{"provider_id": r["provider_id"], "set_name": r.get("set_name"), "rarity": r.get("rarity"),
+                  "image_url": _https(r.get("image_url")), **labels[r["provider_id"]]}
+                 for r in rows if r["provider_id"] in labels]
+    printings.sort(key=lambda p: (str(p.get("set_name") or "").casefold(), p["provider_id"]))
+    return {"provider": key[0], "system_code": key[1], "language": key[2], "number_key": key[3],
+            "printings": printings}
+
+
+@router.get("/label-review", dependencies=[Depends(_require_labels)])
+async def label_review_next(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)]) -> Response:
+    """The next sample group this founder has not reviewed, with its printings and on-read labels."""
+    async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench"),
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        sample = [dict(r) for r in await connection.fetch(REVIEW_SAMPLE_SQL)]
+        done = {tuple(r.values()) for r in (dict(x) for x in await connection.fetch(REVIEWED_SQL))}
+        left = [r for r in sample if (r["provider"], r["system_code"], r["language"], r["number_key"]) not in done]
+        group = None
+        if left:
+            first = left[0]
+            group = await _review_group(connection, (first["provider"], first["system_code"], first["language"],
+                                                     first["number_key"]))
+            group["sample_class"] = first["sample_class"]
+    body = {"group": group, "done": len(sample) - len(left), "left": len(left), "sample_size": len(sample)}
+    return Response(json.dumps(jsonable_encoder(body)), media_type="application/json", headers=NO_STORE)
+
+
+class LabelReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider: str = Field(min_length=1, max_length=120)
+    system_code: str = Field(min_length=1, max_length=80)
+    language: str = Field(min_length=1, max_length=40)
+    number_key: str = Field(min_length=1, max_length=80)
+    sample_class: Literal["TEXT", "PICTURE", "SAME_ART", "UNCLEAR"]
+    verdict: Literal["RIGHT", "WRONG", "CANT_TELL"]
+    note: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/label-review", dependencies=[Depends(_require_labels)])
+async def label_review_save(payload: LabelReview, request: Request,
+                            user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Store one founder verdict on a sample group's labels (append-only). The labels shown are recomputed
+    on the server, never taken from the client."""
+    key = (payload.provider, payload.system_code, payload.language, payload.number_key)
+    async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench")
+                               ) as connection:
+        await require_platform_admin(connection)
+        group = await _review_group(connection, key)
+        if not group["printings"]:
+            raise HTTPException(422, "Unknown printing group")
+        shown = {p["provider_id"]: {"label": p["label"], "class": p["class"]} for p in group["printings"]}
+        row = await connection.fetchrow(REVIEW_INSERT_SQL, *key, payload.sample_class, json.dumps(shown),
+                                        payload.verdict, payload.note)
+    return {"review_id": str(row["id"])}
+
+
+def review_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Error rate per class: wrong / (right + wrong); "can't tell" is counted apart."""
+    out: dict[str, Any] = {}
+    for klass in printing_labels.CLASSES:
+        counts = {v: sum(r["n"] for r in rows if r["sample_class"] == klass and r["verdict"] == v)
+                  for v in ("RIGHT", "WRONG", "CANT_TELL")}
+        judged = counts["RIGHT"] + counts["WRONG"]
+        out[klass] = {**counts, "error_rate": round(counts["WRONG"] / judged, 3) if judged else None}
+    right = sum(v["RIGHT"] for v in out.values())
+    wrong = sum(v["WRONG"] for v in out.values())
+    out["ALL"] = {"RIGHT": right, "WRONG": wrong, "CANT_TELL": sum(v["CANT_TELL"] for v in out.values()),
+                  "error_rate": round(wrong / (right + wrong), 3) if right + wrong else None}
+    return out
+
+
+@router.get("/label-review/results", dependencies=[Depends(_require_labels)])
+async def label_review_results(request: Request,
+                               user: Annotated[AuthenticatedUser, Depends(require_user)]) -> Response:
+    """Founder report: the labels' error rate on the reviewed sample, per class."""
+    async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench"),
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        rows = [dict(r) for r in await connection.fetch(REVIEW_RESULTS_SQL)]
+    body = {"by_class": review_summary(rows),
+            "note": "Each founder's latest verdict per group. Labels are not stored or shown to sellers."}
+    return Response(json.dumps(jsonable_encoder(body)), media_type="application/json", headers=NO_STORE)
+
+
+# Per-printing report: each founder printing label against the scanner's first answer for that scan,
+# scored at printing level with the on-read labels (same art, different release = not separable).
+PRINTING_REPORT_SQL = """
+select l.run_id, l.level,
+       coalesce(tc.provider, tm.source_provider) as truth_provider,
+       coalesce(tc.system_code, tm.system_code) as truth_system,
+       coalesce(tc.provider_language, tm.provider_language) as truth_language,
+       coalesce(tc.provider_id, tm.provider_id) as truth_provider_id,
+       case when fc.provider_id is not null then fc.provider else fm.source_provider end as first_provider,
+       case when fc.provider_id is not null then fc.system_code else fm.system_code end as first_system,
+       case when fc.provider_id is not null then fc.provider_language else fm.provider_language end as first_language,
+       coalesce(fc.provider_id, fm.provider_id) as first_provider_id
+from tcg.recognition_bench_label_current l
+left join tcg.recognition_candidates tc on tc.id = l.candidate_id and tc.provider_id is not null
+left join lateral (
+    select pm.source_provider, pm.system_code, pm.provider_language, pm.provider_id
+    from tcg.provider_catalogue_mappings pm
+    where pm.catalogue_id = coalesce(l.catalogue_id,
+                                     (select c2.catalogue_id from tcg.recognition_candidates c2 where c2.id = l.candidate_id))
+      and pm.provider_entity_type = 'CARD_PRINTING' and pm.match_status = 'VERIFIED'
+    order by pm.provider_id limit 1
+) tm on tc.id is null
+left join lateral (
+    select c.* from tcg.recognition_candidates c
+    where c.run_id = l.run_id and not coalesce(c.hard_rejected, false)
+    order by c.rank nulls last, c.id limit 1
+) fc on true
+left join lateral (
+    select pm.source_provider, pm.system_code, pm.provider_language, pm.provider_id
+    from tcg.provider_catalogue_mappings pm
+    where pm.catalogue_id = fc.catalogue_id and fc.provider_id is null
+      and pm.provider_entity_type = 'CARD_PRINTING' and pm.match_status = 'VERIFIED'
+    order by pm.provider_id limit 1
+) fm on true
+where l.level = 'PRINTING'
+"""
+
+
+@router.get("/printing-report", dependencies=[Depends(_require_labels)])
+async def printing_report(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)]) -> Response:
+    """Founder report: bench printing labels against the scanner's first answer, at printing level."""
+    async with user_connection(request.app.state.db_pool, user.user_id, _request_id(request, "scan-bench"),
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        rows = [dict(r) for r in await connection.fetch(PRINTING_REPORT_SQL)]
+        keys = set()
+        for r in rows:
+            for side in ("truth", "first"):
+                key = tuple(r.get(f"{side}_{f}") for f in ("provider", "system", "language", "provider_id"))
+                if all(key):
+                    keys.add(tuple(str(v) for v in key))
+        labels = await printing_labels.labels_for(connection, keys)
+    counts: dict[str, int] = {}
+    for r in rows:
+        truth = tuple(str(r.get(f"truth_{f}")) for f in ("provider", "system", "language", "provider_id"))
+        first = tuple(str(r.get(f"first_{f}")) for f in ("provider", "system", "language", "provider_id"))
+        if truth not in labels or first not in labels:
+            outcome = "UNKNOWN"
+        elif truth[:3] != first[:3]:
+            outcome = "WRONG_CARD"
+        else:
+            group = {k[3]: v for k, v in labels.items() if k[:3] == truth[:3]}
+            if first[3] not in group or truth[3] not in group:
+                outcome = "UNKNOWN"
+            else:
+                outcome = printing_labels.printing_outcome(truth[3], first[3], group)
+                if outcome == "WRONG_PRINTING" and not _same_number(labels, truth, first):
+                    outcome = "WRONG_CARD"
+        counts[outcome] = counts.get(outcome, 0) + 1
+    body = {"labels": len(rows), "outcomes": counts,
+            "note": "NOT_SEPARABLE = same art, different release: a catalogue limit, reported apart, not wrong."}
+    return Response(json.dumps(jsonable_encoder(body)), media_type="application/json", headers=NO_STORE)
+
+
+def _same_number(labels: dict[tuple, Any], a: tuple, b: tuple) -> bool:
+    """Both printings came back in one labelled group, i.e. the same card number."""
+    return a in labels and b in labels and a[:3] == b[:3] and (
+        b[3] in (labels[a].get("same_art_as") or []) or _base_number(a[3]) == _base_number(b[3]))
+
+
+def _base_number(provider_id: str) -> str:
+    """OP06-007_p1 -> OP06-007; 583905:FB01-101_p3 -> FB01-101 (set prefix and variant suffix removed)."""
+    return printing_labels._SUFFIX.sub("", str(provider_id)).split(":")[-1]

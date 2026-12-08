@@ -50,7 +50,13 @@
 .dr-bench-sheet li button{min-height:40px}
 .dr-bench-compare{position:absolute;inset:0;background:#000d;display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px;align-items:center}
 .dr-bench-compare img{width:100%;max-height:90vh;object-fit:contain}
-.dr-bench-msg{padding:24px 12px;text-align:center;opacity:.85}`;
+.dr-bench-msg{padding:24px 12px;text-align:center;opacity:.85}
+.dr-bench-label{display:block;margin-top:3px;font-style:normal;font-weight:600;color:#9fe0ff}
+.dr-bench-label.SAME_ART,.dr-bench-label.UNCLEAR{color:#ffd27a}
+.dr-bench-evidence{display:block;font-size:11px;opacity:.75}
+.dr-bench-review-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:6px;background:#000}
+.dr-bench-review-actions button{min-height:48px;border-radius:8px;border:1px solid #555;background:#2a2a2a;color:inherit}
+.dr-bench-review-note{width:100%;box-sizing:border-box;font-size:16px;padding:8px;background:#000;color:inherit;border:1px solid #555}`;
   document.head.append(style);
 
   // --- the founders' panel ---------------------------------------------------------------
@@ -69,7 +75,11 @@
       extraStatus.textContent = `Added ${data.added} of ${data.asked}.`; extraBox.value = "";
     } catch (error) { extraStatus.textContent = `Not added: ${error.message}`; }
   });
-  panel.append(node("h2", "", "Scan bench labelling"), summary, open, extraBox, addExtra, extraStatus);
+  const reviewOpen = button("ghost-button", "Review printing labels", () => openReview());
+  const reviewResults = button("ghost-button", "Label review results", () => showReviewResults());
+  const reviewStatus = node("p", "muted");
+  panel.append(node("h2", "", "Scan bench labelling"), summary, open, extraBox, addExtra, extraStatus,
+    reviewOpen, reviewResults, reviewStatus);
 
   // --- the full-screen bench -------------------------------------------------------------
   const bench = node("div", "dr-bench"); bench.hidden = true;
@@ -94,6 +104,77 @@
   sheet.append(searchInput, searchStatus, searchList, button("", "Close search", () => { sheet.hidden = true; }));
   bench.append(top, hint, body, bar, sheet);
   document.body.append(bench);
+
+  // --- Printing label review: about 50 sample groups, one at a time (labels are worked out on read) ---
+  const review = node("div", "dr-bench"); review.hidden = true;
+  review.setAttribute("role", "dialog"); review.setAttribute("aria-label", "Printing label review");
+  const reviewProgress = node("span", "grow", "");
+  const reviewTop = node("div", "dr-bench-top");
+  reviewTop.append(reviewProgress, button("", "Close", () => { review.hidden = true; document.body.style.overflow = ""; }));
+  const reviewHint = node("p", "dr-bench-hint",
+    "Do these labels say truly what is different between the printings? Wrong if any label is wrong.");
+  const reviewBody = node("div", "dr-bench-body");
+  const reviewNote = node("input", "dr-bench-review-note"); reviewNote.placeholder = "Note (optional): which label, why";
+  const reviewActions = node("div", "dr-bench-review-actions");
+  let reviewGroup = null, reviewBusy = false;
+  reviewActions.append(button("", "Labels right", () => saveReview("RIGHT")),
+    button("", "A label is wrong", () => saveReview("WRONG")),
+    button("", "Can't tell", () => saveReview("CANT_TELL")));
+  review.append(reviewTop, reviewHint, reviewBody, reviewNote, reviewActions);
+  document.body.append(review);
+  function renderReview(data) {
+    reviewGroup = data.group;
+    reviewProgress.textContent = `${Number(data.done) || 0} done · ${Number(data.left) || 0} left`;
+    reviewNote.value = "";
+    if (!reviewGroup) { reviewBody.replaceChildren(node("p", "dr-bench-msg", "All sample groups reviewed. Thank you.")); return; }
+    const grid = node("div", "dr-bench-grid");
+    for (const printing of reviewGroup.printings || []) {
+      const box = node("div", "dr-bench-tile");
+      const src = httpsUrl(printing.image_url);
+      if (src) {
+        const img = node("img"); img.src = src; img.alt = `Stock picture: ${printing.provider_id}`;
+        img.referrerPolicy = "no-referrer"; img.loading = "lazy"; box.append(img);
+      } else box.append(node("span", "no-pic", "No picture"));
+      box.append(node("em", `dr-bench-label ${printing.class || ""}`, printing.label),
+        node("span", "", [printing.provider_id, printing.set_name, printing.rarity].filter(Boolean).join(" · ")));
+      for (const line of printing.evidence || []) box.append(node("small", "dr-bench-evidence", line));
+      grid.append(box);
+    }
+    reviewBody.replaceChildren(node("p", "muted dr-bench-msg",
+      `${reviewGroup.number_key} · ${reviewGroup.language} · ${reviewGroup.provider}`), grid);
+    reviewBody.scrollTop = 0;
+  }
+  async function loadReview() {
+    reviewBody.replaceChildren(node("p", "dr-bench-msg", "Loading…"));
+    try { renderReview(await apiRequest(`${API}/label-review`)); }
+    catch (error) { reviewBody.replaceChildren(node("p", "dr-bench-msg", `Could not load: ${error.message}`)); }
+  }
+  async function saveReview(verdict) {
+    if (!reviewGroup || reviewBusy) return;
+    reviewBusy = true;
+    const g = reviewGroup;
+    try {
+      await apiRequest(`${API}/label-review`, {method: "POST", body: JSON.stringify({
+        provider: g.provider, system_code: g.system_code, language: g.language, number_key: g.number_key,
+        sample_class: g.sample_class, verdict, note: reviewNote.value.trim() || null})});
+      await loadReview();
+    } catch (error) { reviewProgress.textContent = `Not saved: ${error.message}`; }
+    finally { reviewBusy = false; }
+  }
+  function openReview() {
+    if (!allowed) return;
+    review.hidden = false; document.body.style.overflow = "hidden"; loadReview();
+  }
+  async function showReviewResults() {
+    try {
+      const data = await apiRequest(`${API}/label-review/results`);
+      const all = data.by_class && data.by_class.ALL;
+      const rate = value => value === null || value === undefined ? "–" : `${Math.round(value * 1000) / 10}%`;
+      reviewStatus.textContent = all ? `Reviewed: ${all.RIGHT} right, ${all.WRONG} wrong, ${all.CANT_TELL} can't tell; ` +
+        `error rate ${rate(all.error_rate)} (` + ["TEXT", "PICTURE", "SAME_ART", "UNCLEAR"].map(k =>
+          `${k.toLowerCase().replace("_", " ")} ${rate(data.by_class[k].error_rate)}`).join(", ") + ")" : "No reviews yet.";
+    } catch (error) { reviewStatus.textContent = `Could not load: ${error.message}`; }
+  }
 
   let allowed = false, current = null, shownAt = 0, loading = false;
   const ahead = [];            // prefetched items: {item, photo (object URL) | null}
@@ -152,6 +233,10 @@
     } else el.append(node("span", "no-pic", "No picture"));
     el.append(node("b", "", `${index + 1}`), node("span", "", label || "printing"));
     if (printing.set_name && printing.set_code) el.append(node("small", "", printing.set_name));
+    if (printing.printing_label) {
+      el.append(node("em", `dr-bench-label ${printing.label_class || ""}`, printing.printing_label));
+      el.title = (printing.label_evidence || []).join("; ");
+    }
     // Hold to compare with the photo at the same size.
     let timer = null;
     el.addEventListener("pointerdown", () => { timer = setTimeout(() => compare(src), 450); });
@@ -294,6 +379,7 @@
   }
   function closeBench() { bench.hidden = true; document.body.style.overflow = ""; }
   function reset() {
+    review.hidden = true; reviewGroup = null;
     for (const entry of ahead) if (entry.photo) URL.revokeObjectURL(entry.photo);
     ahead.length = 0; seen.clear(); history.length = 0; current = null; replacing = null;
     body.replaceChildren(); closeBench();
