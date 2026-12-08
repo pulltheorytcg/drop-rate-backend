@@ -57,17 +57,25 @@
         status.textContent = `Added: ${Number(data.added) || 0} new printing(s), ${Number(data.saved) || 0} saved. Nothing was published.`;
       } else {
         toSave = Number(data.to_save) || 0;
-        status.textContent = `Read ${Number(data.read) || 0} promotion printing(s); Punk Records already has ${Number(data.punk_records_has) || 0}; ${toSave} to save, ${Number(data.new) || 0} new. Nothing has changed.`;
+        const kept = Number(data.kept_stronger) || 0;
+        status.textContent = `Read ${Number(data.read) || 0} promotion printing(s); Punk Records already has ${Number(data.punk_records_has) || 0}; ` +
+          (toSave ? `${toSave} to save (${Number(data.new) || 0} new, ${Number(data.changed) || 0} changed)` : "nothing to add") +
+          `; ${Number(data.unchanged) || 0} already up to date` + (kept ? `; ${kept} kept from a stronger source` : "") + ". Nothing has changed.";
       }
     } catch (error) {
       if (mine === epoch && allowed) {toSave = 0; status.textContent = `Could not ${apply ? "add" : "check"}: ${error.message}`;}
     } finally {
-      if (mine === epoch) {busy = false; check.disabled = false; add.disabled = toSave === 0;}
+      if (mine === epoch) {busy = false; check.disabled = false; setAdd();}
     }
+  }
+  // Add says what it would do: nothing to add means nothing to press.
+  function setAdd(checked = true) {
+    add.disabled = toSave === 0;
+    add.textContent = checked && toSave === 0 ? "Nothing to add" : "Add to library";
   }
   function clear() {
     epoch += 1; busy = false; toSave = 0; results.replaceChildren(); confirmBox.hidden = true;
-    check.disabled = false; add.disabled = true; status.textContent = "Check Bandai's English promotion list against the library.";
+    check.disabled = false; setAdd(false); status.textContent = "Check Bandai's English promotion list against the library.";
   }
   function setAllowed(value) {
     allowed = value === true; panel.hidden = !allowed;
@@ -81,7 +89,7 @@
     confirmBox.hidden = false; add.disabled = true; yes.focus();
   });
   yes.addEventListener("click", () => run(true));
-  no.addEventListener("click", () => {confirmBox.hidden = true; add.disabled = toSave === 0; add.focus();});
+  no.addEventListener("click", () => {confirmBox.hidden = true; setAdd(); add.focus();});
   document.addEventListener("hub:founder-access", event => setAllowed(event.detail.allowed));
   document.addEventListener("hub:access-verified", event => setAllowed(event.detail.access.business_allowed));
   window.addEventListener("hub-session-cleared", () => setAllowed(false));

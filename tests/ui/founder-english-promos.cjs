@@ -15,10 +15,11 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   const w = dom.window, calls = [];
   w.confirm = () => { throw new Error('window.confirm must not be used'); };
   w.eval(`var apiRequest = async (url, options = {}) => window.__api(url, options);`);
+  let report = {mode: 'DRY_RUN', read: 375, punk_records_has: 345, to_save: 30, new: 30, changed: 0, unchanged: 0,
+    new_numbers: ['P-096', 'P-155'], examples: ['P-096 <b>Luffy</b>']};
   w.__api = async (url, options) => {
     calls.push({url, method: options.method || 'GET', body: options.body});
-    return url.endsWith('/apply') ? {mode: 'APPLIED', saved: 30, added: 30, after: {new_numbers: [], examples: []}}
-      : {mode: 'DRY_RUN', read: 375, punk_records_has: 345, to_save: 30, new: 30, new_numbers: ['P-096', 'P-155'], examples: ['P-096 <b>Luffy</b>']};
+    return url.endsWith('/apply') ? {mode: 'APPLIED', saved: 30, added: 30, after: {new_numbers: [], examples: []}} : report;
   };
   w.eval(source);
   assert.equal(w.document.querySelector('[aria-label="English One Piece promos"]'), null, 'nothing before founder access');
@@ -31,7 +32,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(add.disabled, true, 'Add waits for a check');
   check.click(); await tick(); await tick();
   assert.deepEqual([calls[0].url, calls[0].method], ['/api/v1/founder/library/one-piece-english-promos/report', 'GET']);
-  assert.match(status.textContent, /^Read 375 promotion printing\(s\); Punk Records already has 345; 30 to save, 30 new\. Nothing has changed\./);
+  assert.equal(status.textContent, 'Read 375 promotion printing(s); Punk Records already has 345; 30 to save (30 new, 0 changed); 0 already up to date. Nothing has changed.');
+  assert.equal(add.textContent, 'Add to library');
   const items = [...panel.querySelectorAll('li')].map(li => li.textContent);
   assert.deepEqual(items, ['New numbers: P-096, P-155', 'P-096 <b>Luffy</b>']);
   assert.equal(panel.querySelector('li b'), null, 'text, never HTML');
@@ -46,6 +48,14 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(JSON.parse(post.body), {confirm: 'ADD_ONE_PIECE_ENGLISH_PROMOS'});
   assert.match(status.textContent, /^Added: 30 new printing\(s\), 30 saved\. Nothing was published\./);
   assert.equal(add.disabled, true, 'a new check is needed before adding again');
+  // 8 Dec: a check where every printing is already saved (or kept from a stronger source) has nothing to add.
+  report = {mode: 'DRY_RUN', read: 375, punk_records_has: 306, to_save: 0, new: 0, changed: 0, unchanged: 39,
+    kept_stronger: 30, new_numbers: [], examples: []};
+  check.click(); await tick(); await tick();
+  assert.equal(status.textContent, 'Read 375 promotion printing(s); Punk Records already has 306; nothing to add; 39 already up to date; 30 kept from a stronger source. Nothing has changed.');
+  assert.equal(add.disabled, true); assert.equal(add.textContent, 'Nothing to add');
+  add.click(); await tick();
+  assert.equal(confirmBox.hidden, true, 'nothing to confirm');
   w.document.dispatchEvent(new w.CustomEvent('hub:founder-access', {detail: {allowed: false}}));
   assert.equal(panel.hidden, true); assert.equal(panel.querySelectorAll('li').length, 0);
   assert.doesNotMatch(source, /innerHTML/);

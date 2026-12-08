@@ -21,7 +21,9 @@ Founder only:
 """
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 from uuid import uuid4
 
@@ -31,9 +33,11 @@ from pydantic import BaseModel, ConfigDict
 from .access_control import require_platform_admin, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
+from .html_text import decode_entities
 from .reference_feeds import ReferenceFeedError, ReferenceFeeds
 from .reference_one_piece import official_cards
 from .reference_public import Document
+from .reference_library import _reference_image_url
 
 SERIES = "569901"
 SOURCE_URL = f"https://en.onepiece-cardgame.com/cardlist/?series={SERIES}"
@@ -45,9 +49,13 @@ MAX_CARDS = 2000
 PUNK_SQL = """select provider_id from tcg.reference_cards
 where provider='Punk Records' and system_code='ONE_PIECE_CARD_GAME' and language='English'
   and provider_id = any($1::text[])"""
-HERE_SQL = """select provider_id from tcg.reference_cards
+HERE_SQL = """select provider_id, set_id, name, card_number, finish, rarity, image_url, source_url, evidence
+from tcg.reference_cards
 where provider='Bandai Official' and system_code='ONE_PIECE_CARD_GAME' and language='English'
   and provider_id = any($1::text[])"""
+# A row from a reviewed source (migrations 20261207040000/050000: Bandai's official English picture for
+# a promo the checklist leaves out) is stronger than a checklist row: the checklist never saves over it.
+STRONGER_DETAIL_LEVELS = frozenset({"OFFICIAL_PICTURE_ONLY"})
 
 
 def record() -> dict[str, Any]:
@@ -66,16 +74,51 @@ def promo_cards(content: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     return rec, official_cards(content, rec)
 
 
+def _evidence(value: Any) -> dict[str, Any]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    value = dict(value) if isinstance(value, dict) else {}
+    value.pop("image_reference", None)  # kept by the save itself when the picture is unchanged
+    return value
+
+
+def would_change(existing: Mapping[str, Any], card: Mapping[str, Any], rec: Mapping[str, Any]) -> bool:
+    """True when saving this card would change the stored row (as save_reference_set writes it)."""
+    if (existing["set_id"] != rec["set_id"] or existing["name"] != decode_entities(card["name"])
+            or existing["card_number"] != str(card["card_number"]) or existing["finish"] != card.get("finish")
+            or existing["source_url"] != card["source_url"]):
+        return True
+    if card.get("rarity") is not None and card.get("rarity") != existing["rarity"]:
+        return True
+    image = _reference_image_url(card.get("image_url"))
+    if image is not None and image != existing["image_url"]:
+        return True
+    return _evidence(existing["evidence"]) != _evidence(card.get("evidence"))
+
+
+def stronger(existing: Mapping[str, Any]) -> bool:
+    return _evidence(existing["evidence"]).get("detail_level") in STRONGER_DETAIL_LEVELS
+
+
 async def plan(connection: Any, rec: dict[str, Any], cards: list[dict[str, Any]]) -> dict[str, Any]:
+    """What a save would do. Only rows that would actually change are saved; a stronger row never."""
     ids = [card["provider_id"] for card in cards]
     punk = {str(r["provider_id"]) for r in await connection.fetch(PUNK_SQL, ids)} if ids else set()
-    here = {str(r["provider_id"]) for r in await connection.fetch(HERE_SQL, ids)} if ids else set()
-    keep = [card for card in cards if card["provider_id"] not in punk]
-    new = [card for card in keep if card["provider_id"] not in here]
-    return {"read": len(cards), "punk_records_has": len(cards) - len(keep), "to_save": len(keep),
-            "already_here": len(keep) - len(new), "new": len(new),
+    here = {str(r["provider_id"]): dict(r) for r in await connection.fetch(HERE_SQL, ids)} if ids else {}
+    lacking = [card for card in cards if card["provider_id"] not in punk]
+    new = [card for card in lacking if card["provider_id"] not in here]
+    protected = [card for card in lacking if card["provider_id"] in here and stronger(here[card["provider_id"]])]
+    changed = [card for card in lacking if card["provider_id"] in here and not stronger(here[card["provider_id"]])
+               and would_change(here[card["provider_id"]], card, rec)]
+    keep = new + changed
+    return {"read": len(cards), "punk_records_has": len(cards) - len(lacking), "to_save": len(keep),
+            "already_here": len(lacking) - len(new), "new": len(new), "changed": len(changed),
+            "unchanged": len(lacking) - len(new) - len(changed) - len(protected), "kept_stronger": len(protected),
             "new_numbers": sorted({card["card_number"] for card in new}),
-            "examples": [f"{c['provider_id']} {c['name']}" for c in new[:10]], "keep": keep, "record": rec}
+            "examples": [f"{c['provider_id']} {c['name']}" for c in keep[:10]], "keep": keep, "record": rec}
 
 
 async def _read() -> tuple[dict[str, Any], list[dict[str, Any]]]:
