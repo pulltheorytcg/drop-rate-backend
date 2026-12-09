@@ -37,7 +37,8 @@ from recognition_scan_photos_postgres import FIXTURE, MIGRATION, as_user, expect
 BENCH_MIGRATION = ROOT / "database" / "migrations" / "20261208150000_recognition_bench_labels.sql"
 REVIEW_MIGRATION = ROOT / "database" / "migrations" / "20261208230000_printing_label_reviews.sql"
 READS_MIGRATION = ROOT / "database" / "migrations" / "20261209040000_scan_bench_admin_reads.sql"
-WITHDRAWN_MIGRATION = ROOT / "database" / "migrations" / "20261209060000_scan_bench_withdrawn.sql"
+VERSIONS_MIGRATION = ROOT / "database" / "migrations" / "20261209070000_bench_versions_pick.sql"
+WITHDRAWN_MIGRATION = ROOT / "database" / "migrations" / "20261209080000_scan_bench_withdrawn.sql"
 DB_NAME = "recognition_bench_labels_test"
 
 EXTRA_FIXTURE = """
@@ -77,6 +78,7 @@ async def main() -> None:
         await db.execute(BENCH_MIGRATION.read_text(encoding="utf-8"))
         await db.execute(REVIEW_MIGRATION.read_text(encoding="utf-8"))
         await db.execute(READS_MIGRATION.read_text(encoding="utf-8"))
+        await db.execute(VERSIONS_MIGRATION.read_text(encoding="utf-8"))
         await db.execute(WITHDRAWN_MIGRATION.read_text(encoding="utf-8"))
         await db.execute("reset role")
 

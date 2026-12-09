@@ -3093,7 +3093,10 @@ window.DropRateScanner = (() => {
       }
     }
 
-    async recognise(photo, retryItem = null, {force = false, captureQuality = null} = {}) {
+    async recognise(photo, retryItem = null, {force = false, captureQuality = null, testUpload = false} = {}) {
+      // 9 Dec 2026: a pane check (a stock or shop picture sent through the scanner to test it) tags its photo, so no
+      // benchmark, replay or labelling queue ever takes it for a phone photo (app.benchmark_exclusions).
+      if (testUpload === true) captureQuality = {...(captureQuality || {checks_version: "pane-check"}), test_upload: true};
       if (this.atCapacity() || !this.active() || ["processing", "queued"].includes(retryItem?.status) || retryItem?.requests || this.saving) return;
       const item = retryItem || {id: crypto.randomUUID(), photo, mode: this.mode, quantity: 1, condition: "Near Mint", selected: null};
       if (!retryItem) this.items.push(item);

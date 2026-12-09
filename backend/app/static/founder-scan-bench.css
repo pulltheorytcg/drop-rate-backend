@@ -118,17 +118,20 @@ body.dr-bench-open { overflow: hidden; }
 @media (min-width: 760px) { .dr-bench-versions { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .dr-bench-version { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; min-width: 0; }
 .dr-bench-version-pic { display: block; padding: 0; border: 0; background: transparent; border-radius: 10px; }
-.dr-bench-pic { display: block; width: 100%; aspect-ratio: 63 / 88; object-fit: contain; background: #000; border-radius: 10px; }
-/* Pictures still loading: a plain placeholder, never broken-image or alt text. */
-.dr-bench-pic:not([src]), .dr-bench-photo:not([src]), .dr-bench-compare-img:not([src]) {
+.dr-bench-pic { display: block; width: 100%; aspect-ratio: 63 / 88; object-fit: contain; background: var(--panel-2); border-radius: 10px; }
+/* 9 Dec 2026: a picture still loading, or one that failed (tap to retry), says so instead of an empty black box */
+.dr-bench-picwait, .dr-bench-picfail { display: flex; align-items: center; justify-content: center; text-align: center;
+  padding: 8px; color: var(--muted); font-size: 13px; line-height: 1.3; border: 1px dashed var(--line, #445); }
+.dr-bench-picfail { cursor: pointer; font: inherit; font-size: 13px; }
+/* The photo and the compare view while loading: a plain placeholder, never broken-image or alt text. */
+.dr-bench-photo:not([src]), .dr-bench-compare-img:not([src]) {
   color: transparent; font-size: 0; background: linear-gradient(110deg, #15181f 30%, #232834 50%, #15181f 70%);
   background-size: 200% 100%; animation: dr-bench-wait 1.4s linear infinite;
 }
 .dr-bench-photo:not([src]) { aspect-ratio: 3 / 4; width: auto; height: 46vh; height: 46dvh; margin: 0 auto; }
 .dr-bench-compare-img:not([src]) { aspect-ratio: 63 / 88; }
-.dr-bench-pic.dr-bench-pic-failed { animation: none; background: var(--panel-2); }
 @keyframes dr-bench-wait { to { background-position: -200% 0; } }
-@media (prefers-reduced-motion: reduce) { .dr-bench-pic:not([src]), .dr-bench-photo:not([src]), .dr-bench-compare-img:not([src]) { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .dr-bench-photo:not([src]), .dr-bench-compare-img:not([src]) { animation: none; } }
 .dr-bench-nopic { display: flex; align-items: center; justify-content: center; color: var(--muted); background: var(--panel-2); font-size: 14px; }
 .dr-bench-facts { display: flex; flex-direction: column; gap: 2px; }
 .dr-bench-fact { margin: 0; font-size: 16px; line-height: 1.3; overflow-wrap: anywhere; }

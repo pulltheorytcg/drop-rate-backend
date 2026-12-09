@@ -35,7 +35,10 @@
     return el;
   };
   const httpsUrl = value => typeof value === "string" && /^https:\/\//.test(value) ? value : null;
-  const benchUrl = value => typeof value === "string" && value.startsWith(`${API}/`) ? value : null;
+  // Our own routes only: the bench's photo and candidate pictures, and (9 Dec) the other versions' pictures through
+  // the catalogue's image proxy.
+  const benchUrl = value => typeof value === "string"
+    && (value.startsWith(`${API}/`) || value.startsWith("/api/v1/catalogue-browser/reference-image?")) ? value : null;
   const token = () => (typeof state !== "undefined" ? state.session?.access_token : null);
   const lockPage = locked => document.body.classList.toggle("dr-bench-open", locked);
   const GROUP_NAMES = {UNLABELLED: "never labelled", RANK_BUG_8DEC: "8 Dec rechecks", PRINTING_UNKNOWN: "printing unknown",
@@ -265,18 +268,45 @@
   function printingsOf(entry) {
     return (entry.item.cards || []).flatMap(card => (card.printings || []).map(printing => ({card, printing})));
   }
-  function loadPictures(entry) {
-    for (const {printing} of printingsOf(entry)) {
-      if (!printing.image_url || entry.pictures.has(printing.candidate_id)) continue;
-      entry.pictures.set(printing.candidate_id, null);
-      blobUrl(printing.image_url).then(url => {
-        entry.pictures.set(printing.candidate_id, url || false);
-        if (current !== entry) return;
-        for (const img of bench.querySelectorAll(`img[data-candidate="${printing.candidate_id}"]`)) {
-          if (url) img.src = url; else img.classList.add("dr-bench-pic-failed");
-        }
-      });
+  // 9 Dec 2026 (owner: "some just show up as a black rectangle"): every tile's picture used to be fetched at once,
+  // for this photo and every photo fetched ahead, through the API's six shared slots to slow publisher sites; a
+  // picture that timed out left an empty black box. Now: one queue, this photo's pictures first, three at a time,
+  // two retries, and a picture that still fails says so and can be tapped to try again.
+  const keyOf = printing => printing.pkey || printing.candidate_id;
+  const pictureQueue = [];
+  let picturesRunning = 0;
+  const PICTURE_SLOTS = 3, RETRY_MS = [1500, 4000];
+  function paint(entry, key) {
+    if (current !== entry) return;
+    const url = entry.pictures.get(key);
+    for (const box of bench.querySelectorAll(`[data-picture="${String(key).replace(/["\\]/g, "\\$&")}"]`)) {
+      box.replaceWith(pictureNode(entry, key, box.dataset.alt || "Stock picture"));
     }
+    if (url && url !== "failed" && compareStock.dataset.candidate === key) compareStock.src = url;
+  }
+  function pumpPictures() {
+    pictureQueue.sort((a, b) => (b.entry === current) - (a.entry === current));
+    while (picturesRunning < PICTURE_SLOTS && pictureQueue.length) {
+      const job = pictureQueue.shift();
+      picturesRunning++;
+      blobUrl(job.url).then(async url => {
+        for (let attempt = 0; !url && attempt < RETRY_MS.length; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, RETRY_MS[attempt]));
+          url = await blobUrl(job.url);
+        }
+        job.entry.pictures.set(job.key, url || "failed");
+        paint(job.entry, job.key);
+      }).finally(() => { picturesRunning--; pumpPictures(); });
+    }
+  }
+  function loadPictures(entry, again = null) {
+    for (const {printing} of printingsOf(entry)) {
+      const key = keyOf(printing);
+      if (!printing.image_url || (entry.pictures.has(key) && key !== again)) continue;
+      entry.pictures.set(key, null);
+      pictureQueue.push({entry, key, url: printing.image_url});
+    }
+    pumpPictures();
   }
   // Two close-ups cut from the photo: where the card sits in a bench photo (the scanner's guide fills about 86%
   // of the width, card shape 63:88, centred), the corner with the card number and the name line, enlarged.
@@ -391,17 +421,37 @@
     ["version", p => p.printing_label || p.version || "Base"],
     ["set", p => [p.set_code, p.set_name].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(" · ") || "Set not known"],
     ["language", p => p.language || "Language not known"],
-    ["finish", p => p.finish || "Finish not known"],
+    // 9 Dec 2026 (owner: "finishes aren't always correct"): the stored "finish" was mostly empty, and where it was
+    // set it was often a version or rarity ("Alternate Art", "Secret Rare", "Pre-Release Stamp"). A line says finish
+    // only for a real finish; anything else is shown as what it is (the version line), never as a finish.
+    ["finish", p => (isFinish(p.finish) ? p.finish : "")],
   ];
+  function isFinish(value) {
+    return /^(non[- ]?foil|foil|normal|holo(foil)?|reverse[- ]?holo(foil)?|cosmos[- ]?holo|etched|textured|gold[- ]?foil|silver[- ]?foil|rainbow([- ]?foil)?|full[- ]?art[- ]?foil)$/i
+      .test(String(value || "").trim());
+  }
+  function pictureNode(entry, key, alt) {
+    const url = entry.pictures.get(key);
+    if (url === "failed") {
+      // A span, not a button: it sits inside the tile's compare button.
+      const retry = node("span", "dr-bench-pic dr-bench-picfail", "Picture didn't load · tap to retry");
+      retry.setAttribute("role", "button"); retry.tabIndex = 0;
+      retry.addEventListener("click", event => { event.stopPropagation(); loadPictures(entry, key); paint(entry, key); });
+      retry.dataset.picture = key; retry.dataset.alt = alt;
+      return retry;
+    }
+    if (!url) {
+      const wait = node("span", "dr-bench-pic dr-bench-picwait", "Loading picture…");
+      wait.dataset.picture = key; wait.dataset.alt = alt;
+      return wait;
+    }
+    const img = node("img", "dr-bench-pic"); img.alt = alt; img.decoding = "async"; img.src = url;
+    img.dataset.picture = key; img.dataset.alt = alt;
+    return img;
+  }
   function picture(entry, printing, alt) {
     if (!printing.image_url) return node("span", "dr-bench-pic dr-bench-nopic", "No picture");
-    // No alt text while loading (it showed as broken-image text): the box itself is a neutral placeholder.
-    const img = node("img", "dr-bench-pic"); img.alt = ""; img.decoding = "async";
-    img.setAttribute("aria-label", alt);
-    img.dataset.candidate = printing.candidate_id;
-    const url = entry.pictures.get(printing.candidate_id);
-    if (url) img.src = url; else if (url === false) img.classList.add("dr-bench-pic-failed");
-    return img;
+    return pictureNode(entry, keyOf(printing), alt);
   }
   function stepA(entry) {
     const cards = entry.item.cards || [];
@@ -429,7 +479,12 @@
   }
   function stepB(entry, card) {
     const printings = card.printings;
-    const values = printings.map(p => FIELDS.map(([, get]) => get(p)));
+    const values = printings.map(p => {
+      const [version, set, language, finish] = FIELDS.map(([, get]) => get(p));
+      // A stored "finish" that is really a version ("Alternate Art") joins the version line instead.
+      const extra = p.finish && !finish && !String(version).toLowerCase().includes(String(p.finish).toLowerCase()) ? ` · ${p.finish}` : "";
+      return [version + extra, set, language, finish];
+    });
     const differs = FIELDS.map((_, i) => new Set(values.map(v => v[i])).size > 1);
     const grid = node("div", printings.length > 1 ? "dr-bench-versions" : "dr-bench-versions dr-bench-versions-one");
     printings.forEach((printing, index) => {
@@ -441,6 +496,7 @@
       zoom.append(picture(entry, printing, `Stock picture: ${card.name || ""} ${values[index][0]}`));
       const facts = node("div", "dr-bench-facts");
       FIELDS.forEach(([field], i) => {
+        if (!values[index][i]) return;
         const line = node("p", `dr-bench-fact dr-bench-fact-${field}`);
         if (differs[i] && printings.length > 1) line.append(node("mark", "dr-bench-differs", values[index][i]));
         else line.textContent = values[index][i];
@@ -493,20 +549,28 @@
     if (card.printings.length === 1) { choosePrinting(card.printings[0]); return; }
     entry.card = card; render(entry);
   }
+  // A scan's own candidate, or one of the card's other versions (9 Dec): a catalogue card or a library printing.
+  function named(printing) {
+    if (printing.candidate_id) return {candidate_id: printing.candidate_id, picked_from: "CANDIDATES"};
+    if (printing.catalogue_id) return {catalogue_id: printing.catalogue_id, picked_from: "VERSIONS"};
+    return {reference: printing.reference, picked_from: "VERSIONS"};
+  }
   function choosePrinting(printing) {
-    answer({level: "PRINTING", candidate_id: printing.candidate_id, picked_from: "CANDIDATES"});
+    compareView.hidden = true; comparing = null;
+    answer({level: "PRINTING", ...named(printing)});
   }
   function notSureWhichVersion() {
     if (!current || !current.card) return;
-    answer({level: "CARD", candidate_id: current.card.printings[0].candidate_id, picked_from: "CANDIDATES"});
+    const own = current.card.printings.find(p => p.candidate_id) || current.card.printings[0];
+    answer({level: "CARD", ...named(own)});
   }
   function compare(entry, card, printing, facts, choose, caption) {
     if (entry.photo) comparePhoto.src = entry.photo; else comparePhoto.removeAttribute("src");
     theirsCaption.textContent = caption;
-    const url = entry.pictures.get(printing.candidate_id);
+    const url = entry.pictures.get(keyOf(printing));
     compareStock.removeAttribute("src");
-    compareStock.dataset.candidate = printing.candidate_id;
-    if (url) compareStock.src = url;
+    compareStock.dataset.candidate = keyOf(printing);
+    if (url && url !== "failed") compareStock.src = url;
     compareText.replaceChildren(node("p", "dr-bench-step-card", `${card.name || ""} · ${card.card_number || ""}`),
       ...facts.map(value => node("p", "dr-bench-fact", value)));
     comparing = choose;
@@ -522,7 +586,7 @@
       return;
     }
     render(entry); updateProgress(); fill();
-    for (const later of ahead) { loadPictures(later); }
+    for (const later of ahead) { loadPictures(later); }   // queued behind this photo's pictures (pumpPictures)
   }
   function showToast(text) {
     toastText.textContent = text;

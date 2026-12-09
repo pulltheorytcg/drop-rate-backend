@@ -35,7 +35,7 @@ def test_candidates_are_grouped_by_card_in_a_neutral_order_never_by_rank():
     assert [g["card_number"] for g in groups] == ["OP01-003", "OP01-024", "OP01-120"]
     assert [p["set_name"] for p in groups[1]["printings"]] == ["A", "B"]
     printing_keys = {key for g in groups for p in g["printings"] for key in p}
-    assert printing_keys == {"candidate_id", "set_code", "set_name", "rarity", "version", "finish", "language",
+    assert printing_keys == {"candidate_id", "pkey", "set_code", "set_name", "rarity", "version", "finish", "language",
                              "provider", "image_url"}
 
 
@@ -206,7 +206,7 @@ def test_migration_is_additive_append_only_and_separate_from_seller_feedback():
     assert "insert into tcg.audit_events" in body
 
 
-WITHDRAWN = ROOT / "database" / "migrations" / "20261209060000_scan_bench_withdrawn.sql"
+WITHDRAWN = ROOT / "database" / "migrations" / "20261209080000_scan_bench_withdrawn.sql"
 
 
 def test_withdrawing_is_an_appended_row_and_the_current_view_ignores_it():

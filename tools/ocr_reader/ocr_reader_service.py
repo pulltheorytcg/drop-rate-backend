@@ -14,6 +14,9 @@ Routes:
     POST /v1/read        {"image_b64": ..., "cuts": [{"name": "strip", "fill": 0.86}, {"name": "name"}],
                           "lane": "scan" | "pre_read"}
     GET  /v1/stats       process CPU seconds, memory, reads in flight, busy refusals (key needed)
+    POST /v1/features/index, GET /v1/features/index, POST /v1/features/nearest
+                         9 Dec 2026, read-only: a photo's nearest library pictures over one game's whole gallery
+                         (nearest.py), in its own lane, refused at once while any live read runs (key needed)
 
 Load (phone test 7 Dec 2026): with one CPU, several scans in flight and the pre-read frames, every
 read queued past the API's time limit. Reads now run in lanes with a fixed number of slots each
@@ -139,7 +142,11 @@ LANES = {
     # 8 Dec 2026: the late name read (the whole photo, about 1.7 s) has its own lane: never a scan slot, at most
     # OCR_LATE_SLOTS at once, refused at once when busy, so a fast seller's late reads cannot pile up.
     "late": (_env_int("OCR_LATE_SLOTS", 1, 1, 4), float(os.environ.get("OCR_LATE_WAIT_S", "") or 0.2)),
+    # 9 Dec 2026: nearest pictures over a game's gallery (bench first stage): one slot, its own lane, never a scan
+    # slot; besides, a call is refused at once while any live lane below has a read running (live_busy).
+    "nearest": (1, 0.2),
 }
+LIVE_LANES = ("scan", "pre_read", "pick", "late")
 # Threads one read may use: the CPUs shared by the scan slots (pre-read and pick reads are small).
 THREADS = _env_int("OCR_THREADS", max(1, CPUS // max(1, LANES["scan"][0])), 1, 16)
 OPENCV_THREADS = _env_int("OCR_OPENCV_THREADS", 1, 1, 16)
@@ -486,6 +493,41 @@ def handle_pick(body: dict, given_key: str | None, expected_key: str | None, *, 
     return 200, pick_fn(card, urls)
 
 
+def handle_nearest(body: dict, given_key: str | None, expected_key: str | None, galleries, *,
+                   embed_fn=None) -> tuple[int, dict]:
+    """The photo's card cut as for a pick, embedded with the pinned picture model, against one game's index."""
+    if not key_ok(given_key, expected_key):
+        return 401, {"error": "UNAUTHORISED"}
+    if galleries is None:
+        return 409, {"error": "FEATURE_CACHE_OFF"}
+    try:
+        image = decode(str(body.get("image_b64") or ""))
+        fill = float(body.get("fill", 0.86))
+        k = int(body.get("k", 20))
+        if not 0.5 <= fill <= 1.0 or not 1 <= k <= 200:
+            raise ValueError("BAD_CUT")
+    except (ValueError, TypeError) as exc:
+        return 400, {"error": str(exc) if str(exc) in {"BAD_IMAGE", "IMAGE_SIZE", "BAD_CUT"} else "BAD_REQUEST"}
+    if embed_fn is None:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import picture_pick  # noqa: PLC0415 - same folder
+        if picture_pick.embedder() is None:
+            return 503, {"error": "PICTURE_MODEL_UNAVAILABLE"}
+        embed_fn = picture_pick.embed
+    left, top, card_w, card_h = card_box(image.size, fill)
+    card = image.crop((round(left), round(top), round(left + card_w), round(top + card_h)))
+    began = time.perf_counter()
+    vector = embed_fn(card)
+    embed_ms = round((time.perf_counter() - began) * 1000, 1)
+    status, payload = galleries.nearest(str(body.get("index") or ""), vector, k)
+    return status, {**payload, "embed_ms": embed_ms}
+
+
+def live_busy(lanes) -> bool:
+    """A live read (scan, pre-read, pick or late) is running: the nearest lane then stands aside."""
+    return any(lanes.slots[name]._value < LANES[name][0] for name in LIVE_LANES if name in lanes.slots)
+
+
 def lane_of(body: Any) -> str:
     lane = body.get("lane") if isinstance(body, dict) else None
     return lane if lane in ("scan", "pre_read", "late") else "scan"
@@ -681,6 +723,65 @@ def build_app():
         _build["thread"] = threading.Thread(target=work, name="feature-build", daemon=True)
         _build["thread"].start()
         return JSONResponse({"accepted": len(urls)}, status_code=202)
+
+    galleries: dict[str, Any] = {"value": None}
+
+    def gallery_store():
+        if galleries["value"] is None:
+            import feature_cache  # noqa: PLC0415
+            import nearest  # noqa: PLC0415
+            cache = feature_cache.store()
+            if cache is None:
+                return None
+            galleries["value"] = nearest.Galleries(nearest.store_loader(cache), busy=lambda: live_busy(lanes))
+        return galleries["value"]
+
+    @api.post("/v1/features/index")
+    async def features_index(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
+        """Build one game's nearest-picture index from the URLs given (in the background; read-only)."""
+        if not key_ok(x_ocr_reader_key, os.environ.get("OCR_READER_SECRET")):
+            return JSONResponse({"error": "UNAUTHORISED"}, status_code=401)
+        try:
+            body = json.loads(await request.body() or b"{}")
+        except ValueError:
+            return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import nearest  # noqa: PLC0415
+        urls = nearest.valid_urls(body.get("urls") if isinstance(body, dict) else None)
+        if urls is None:
+            return JSONResponse({"error": "BAD_URLS"}, status_code=400)
+        store = gallery_store()
+        if store is None:
+            return JSONResponse({"error": "FEATURE_CACHE_OFF"}, status_code=409)
+        status, payload = store.start(str(body.get("name") or ""), urls)
+        return JSONResponse(payload, status_code=status)
+
+    @api.get("/v1/features/index")
+    async def features_index_status(x_ocr_reader_key: str | None = Header(default=None)):
+        if not key_ok(x_ocr_reader_key, os.environ.get("OCR_READER_SECRET")):
+            return JSONResponse({"error": "UNAUTHORISED"}, status_code=401)
+        store = gallery_store()
+        return JSONResponse({"enabled": store is not None, "indexes": store.status() if store else {}})
+
+    @api.post("/v1/features/nearest")
+    async def features_nearest(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
+        raw = await request.body()
+        if len(raw) > MAX_IMAGE_BYTES * 2:
+            return JSONResponse({"error": "IMAGE_SIZE"}, status_code=413)
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        if not key_ok(x_ocr_reader_key, os.environ.get("OCR_READER_SECRET")):
+            return JSONResponse({"error": "UNAUTHORISED"}, status_code=401)
+        if live_busy(lanes):
+            return JSONResponse({"error": "BUSY_LIVE", "lane": "nearest"}, status_code=503)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        status, payload = await lanes.run("nearest", handle_nearest, body, x_ocr_reader_key,
+                                          os.environ.get("OCR_READER_SECRET"), gallery_store())
+        return JSONResponse(payload, status_code=status)
 
     @api.get("/v1/features/status")
     async def features_status(x_ocr_reader_key: str | None = Header(default=None)):
