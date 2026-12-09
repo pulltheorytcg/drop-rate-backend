@@ -43,7 +43,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .access_control import require_platform_admin, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
-from . import printing_labels
+from . import free_first, printing_labels
 from .recognition_label_policy import PANE_TEST_UPLOAD_RUN_IDS
 
 log = logging.getLogger(__name__)
@@ -68,6 +68,10 @@ ENABLED_SWITCH = "TCG_SCAN_BENCH_ENABLED"
 MAX_BATCH = 3
 MAX_SKIP = 200
 MAX_CANDIDATES = 40
+# 9 Dec 2026 (owner, "some of the right cards don't even show up"): of 162 confirmed kept scans, the exact printing was
+# among the scan's own candidates on 125 but its card number on 151. So every version of each suggested card number
+# (catalogue cards and card-library printings, as the scanner's "Mine isn't here" lists them) is offered too.
+MAX_TILES = 80
 RECHECK_SIZE = 20
 
 
@@ -99,6 +103,10 @@ RECHECK_AGREEMENT_SQL = "select * from tcg.scan_bench_recheck_rows($1::uuid[])"
 PHOTO_SQL = "select object_key, sha256, size_bytes, content_type from tcg.scan_bench_photo($1, $2::uuid[])"
 
 CATALOGUE_SQL = "select id, game, name, card_number from tcg.catalogue_products where id = $1"
+REFERENCE_SQL = """
+select provider, system_code, language, provider_id, card_number, name from tcg.reference_cards
+where provider = $1 and system_code = $2 and language = $3 and provider_id = $4
+"""
 
 INSERT_SQL = """
 insert into tcg.recognition_bench_labels(run_id, level, candidate_id, catalogue_id, provider, provider_id, game,
@@ -159,7 +167,7 @@ def neutral_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         key = (str(game).lower(), str(number).upper(), str(name).casefold())
         card = cards.setdefault(key, {"game": game, "card_number": number, "name": name, "printings": []})
         card["printings"].append({
-            "candidate_id": str(row["candidate_id"]),
+            "candidate_id": str(row["candidate_id"]), "pkey": str(row["candidate_id"]),
             "set_code": row.get("set_code"), "set_name": row.get("set_name"), "rarity": row.get("rarity"),
             "version": row.get("version"), "finish": row.get("finish"), "language": row.get("language"),
             "provider": row.get("provider"), "image_url": _https(row.get("image_url")),
@@ -178,6 +186,50 @@ def neutral_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         card["printings"] = card["printings"][:max(0, MAX_CANDIDATES - total)]
         total += len(card["printings"])
     return [card for card in ordered if card["printings"]]
+
+
+def _system_of(rows: list[dict[str, Any]]) -> set[str]:
+    return {str(r["label_system"]) for r in rows if r.get("label_system")}
+
+
+def add_versions(cards: list[dict[str, Any]], versions_by_number: dict[str, list[dict[str, Any]]],
+                 candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each card's other versions (free_first.all_versions rows) after its own candidates, in the same neutral
+    order, never duplicating a candidate's catalogue card or library printing, only of the scan's own game(s)."""
+    systems = _system_of(candidates)
+    have_catalogue = {str(r["catalogue_id"]) for r in candidates if r.get("catalogue_id")}
+    have_reference = {(str(r.get("label_provider") or r.get("provider")), str(r.get("label_provider_id") or r.get("provider_id")))
+                      for r in candidates if r.get("label_provider_id") or r.get("provider_id")}
+    total = sum(len(c["printings"]) for c in cards)
+    for card in cards:
+        extra = []
+        for v in versions_by_number.get(str(card.get("card_number") or "").upper(), []):
+            if systems and v.get("system_code") and str(v["system_code"]) not in systems:
+                continue
+            if v.get("catalogue_id"):
+                if str(v["catalogue_id"]) in have_catalogue:
+                    continue
+                have_catalogue.add(str(v["catalogue_id"]))
+                key = f"catalogue:{v['catalogue_id']}"
+                ref = None
+            else:
+                pair = (str(v.get("provider")), str(v.get("provider_id")))
+                if pair in have_reference:
+                    continue
+                have_reference.add(pair)
+                key = f"reference:{v.get('provider')}|{v.get('system_code')}|{v.get('language')}|{v.get('provider_id')}"
+                ref = {k: v.get(k) for k in ("provider", "system_code", "language", "provider_id")}
+            extra.append({"candidate_id": None, "pkey": key, "catalogue_id": v.get("catalogue_id"), "reference": ref,
+                          "from_versions": True, "set_code": None, "set_name": v.get("set_name"),
+                          "rarity": v.get("rarity"), "version": v.get("variant"), "finish": None,
+                          "language": v.get("language"), "provider": v.get("provider"),
+                          "image_url": v.get("reference_image_path"),
+                          **({"printing_label": v["printing_label"]} if v.get("printing_label") else {})})
+        extra.sort(key=lambda p: (str(p.get("set_name") or "").casefold(), str(p.get("language") or ""), p["pkey"]))
+        room = max(0, MAX_TILES - total)
+        card["printings"].extend(extra[:room])
+        total += len(extra[:room])
+    return cards
 
 
 def _request_id(request: Request, prefix: str) -> str:
@@ -211,6 +263,13 @@ async def bench_queue(request: Request, user: Annotated[AuthenticatedUser, Depen
                 for printing in card["printings"]:
                     printing["image_url"] = (f"/api/v1/founder/scan-bench/candidate-image/{row['run_id']}/"
                                              f"{printing['candidate_id']}" if printing.get("image_url") else None)
+            versions_by_number: dict[str, list[dict[str, Any]]] = {}
+            for number in {str(c.get("card_number") or "").upper() for c in cards if c.get("card_number")}:
+                try:
+                    versions_by_number[number] = await free_first.all_versions(connection, number)
+                except Exception as exc:  # noqa: BLE001 - the scan's own candidates are still shown
+                    log.warning("SCAN_BENCH_VERSIONS_FAILED code=%s", type(exc).__name__)
+            cards = add_versions(cards, versions_by_number, candidates)
             items.append({"run_id": str(row["run_id"]), "queue_reason": row["queue_reason"],
                           "photo_url": f"/api/v1/founder/scan-bench/photo/{row['run_id']}",
                           "cards": cards})
@@ -265,13 +324,23 @@ async def bench_candidate_image(run_id: UUID, candidate_id: UUID, request: Reque
                     headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"})
 
 
+class LibraryPrinting(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider: str = Field(min_length=1, max_length=120)
+    system_code: str = Field(min_length=1, max_length=80)
+    language: str = Field(min_length=1, max_length=40)
+    provider_id: str = Field(min_length=1, max_length=200)
+
+
 class BenchLabel(BaseModel):
     model_config = ConfigDict(extra="forbid")
     run_id: UUID
     level: Literal["PRINTING", "CARD", "NOT_IN_CATALOGUE", "CANT_TELL"]
     candidate_id: UUID | None = None
     catalogue_id: UUID | None = None
-    picked_from: Literal["CANDIDATES", "SEARCH"] | None = None
+    # 9 Dec 2026: a card-library printing offered among a card's other versions (no candidate, no catalogue card).
+    reference: "LibraryPrinting | None" = None
+    picked_from: Literal["CANDIDATES", "SEARCH", "VERSIONS"] | None = None
     queue_reason: Literal["UNLABELLED", "RANK_BUG_8DEC", "PRINTING_UNKNOWN", "FOUNDER_ADDED", "CARDSIGHT_ASSISTED",
                           "SELLER_RECHECK", "OTHER"]
     seconds_on_screen: float | None = Field(default=None, ge=0, le=3600)
@@ -281,13 +350,18 @@ class BenchLabel(BaseModel):
     def _shape(self) -> "BenchLabel":
         named = self.level in ("PRINTING", "CARD")
         if named:
-            if (self.candidate_id is None) == (self.catalogue_id is None):
-                raise ValueError("Name the card with exactly one of candidate_id or catalogue_id")
+            given = [x for x in (self.candidate_id, self.catalogue_id, self.reference) if x is not None]
+            if len(given) != 1:
+                raise ValueError("Name the card with exactly one of candidate_id, catalogue_id or reference")
             if self.picked_from is None:
                 raise ValueError("picked_from is required")
-            if (self.picked_from == "SEARCH") != (self.catalogue_id is not None):
-                raise ValueError("A search pick names a catalogue card; a list pick names a candidate")
-        elif self.candidate_id or self.catalogue_id or self.picked_from:
+            if self.picked_from == "CANDIDATES" and self.candidate_id is None:
+                raise ValueError("A list pick names a candidate")
+            if self.picked_from == "SEARCH" and self.catalogue_id is None:
+                raise ValueError("A search pick names a catalogue card")
+            if self.picked_from == "VERSIONS" and self.candidate_id is not None:
+                raise ValueError("A version pick names a catalogue card or a library printing")
+        elif self.candidate_id or self.catalogue_id or self.reference or self.picked_from:
             raise ValueError("This answer names no card")
         return self
 
@@ -316,6 +390,13 @@ async def bench_label(payload: BenchLabel, request: Request,
             if card is None:
                 raise HTTPException(422, "Catalogue card not found")
             game, number, name = card["game"], card["card_number"], card["name"]
+        elif payload.reference is not None:
+            ref = payload.reference
+            card = await connection.fetchrow(REFERENCE_SQL, ref.provider, ref.system_code, ref.language, ref.provider_id)
+            if card is None:
+                raise HTTPException(422, "Library printing not found")
+            game, number, name = card["system_code"], card["card_number"], card["name"]
+            provider, provider_id = card["provider"], card["provider_id"]
         try:
             row = await connection.fetchrow(
                 INSERT_SQL, payload.run_id, payload.level, payload.candidate_id, payload.catalogue_id, provider,

@@ -35,7 +35,7 @@ def test_candidates_are_grouped_by_card_in_a_neutral_order_never_by_rank():
     assert [g["card_number"] for g in groups] == ["OP01-003", "OP01-024", "OP01-120"]
     assert [p["set_name"] for p in groups[1]["printings"]] == ["A", "B"]
     printing_keys = {key for g in groups for p in g["printings"] for key in p}
-    assert printing_keys == {"candidate_id", "set_code", "set_name", "rarity", "version", "finish", "language",
+    assert printing_keys == {"candidate_id", "pkey", "set_code", "set_name", "rarity", "version", "finish", "language",
                              "provider", "image_url"}
 
 
