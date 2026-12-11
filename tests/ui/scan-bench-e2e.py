@@ -89,9 +89,13 @@ class Bench:
     def reset(self) -> None:
         self.labels.clear()
 
-    def labelled(self) -> set[str]:
+    def current(self) -> list[dict]:
+        """Like tcg.recognition_bench_label_current: not superseded, and never a withdrawal."""
         superseded = {l.get("supersedes_label_id") for l in self.labels}
-        return {l["run_id"] for l in self.labels if l["id"] not in superseded}
+        return [l for l in self.labels if l["id"] not in superseded and l["level"] != "WITHDRAWN"]
+
+    def labelled(self) -> set[str]:
+        return {l["run_id"] for l in self.current()}
 
     def queue(self, query: str) -> dict:
         skip = set(filter(None, parse_qs(query).get("skip", [""])[0].split(",")))
@@ -113,6 +117,17 @@ class Bench:
         self.labels.append(record)
         return {"label_id": record["id"], "labelled_at": "2026-12-09T12:00:00Z"}
 
+    def withdraw(self, body: dict) -> tuple[int, dict]:
+        mine = [l for l in self.current() if l["run_id"] == body["run_id"]]
+        if not mine:
+            return 404, {"detail": "No label of yours to withdraw for this scan"}
+        if body.get("label_id") and mine[-1]["id"] != body["label_id"]:
+            return 409, {"detail": "That label was already replaced"}
+        record = {"run_id": body["run_id"], "level": "WITHDRAWN", "supersedes_label_id": mine[-1]["id"],
+                  "id": f"W{len(self.labels) + 1}"}
+        self.labels.append(record)
+        return 200, {"label_id": record["id"], "withdrawn_label_id": mine[-1]["id"], "withdrawn_level": mine[-1]["level"]}
+
 
 class BenchStubs:
     """ASGI: the bench's API paths answered from Bench; everything else to the harness (real app + its stubs)."""
@@ -131,11 +146,14 @@ class BenchStubs:
             if message["type"] != "http.request" or not message.get("more_body"):
                 break
         query = scope.get("query_string", b"").decode()
-        content_type, payload = "application/json", None
+        content_type, payload, status = "application/json", None, 200
         if path == f"{API}/queue":
             payload = json.dumps(self.bench.queue(query)).encode()
         elif path == f"{API}/label" and scope["method"] == "POST":
             payload = json.dumps(self.bench.label(json.loads(body))).encode()
+        elif path == f"{API}/withdraw" and scope["method"] == "POST":
+            status, answer = self.bench.withdraw(json.loads(body))
+            payload = json.dumps(answer).encode()
         elif path.startswith(f"{API}/photo/"):
             content_type, payload = "image/png", PHOTO
         elif path.startswith(f"{API}/candidate-image/"):
@@ -147,7 +165,7 @@ class BenchStubs:
             payload = json.dumps({"items": items}).encode()
         else:
             payload = json.dumps({}).encode()
-        await send({"type": "http.response.start", "status": 200,
+        await send({"type": "http.response.start", "status": status,
                     "headers": [(b"content-type", content_type.encode()), (b"content-length", str(len(payload)).encode()),
                                 (b"cache-control", b"no-store")]})
         await send({"type": "http.response.body", "body": payload})
@@ -300,7 +318,20 @@ class Run:
         self.shot("2-info")
         self.click("info off", '.dr-bench-top [aria-label="Info"]')
 
-        self.click("step A -> B", ".dr-bench-card-row", "Usopp")
+        # Step A: tapping a stock picture opens the compare view; it never labels (Plan spec 4). Nami has one
+        # version, which is where a picture tap used to save a label at once.
+        for name in ("Nami", "Usopp"):
+            self.click(f"step A picture ({name})", f'.dr-bench-card-row:has(.dr-bench-card-name:text-is("{name}")) .dr-bench-card-pic')
+            self.wait(f"step A compare ({name})", "() => !document.querySelector('.dr-bench-compare').hidden && [...document.querySelectorAll('.dr-bench-compare img')].every(i => i.complete && i.naturalWidth > 0)")
+            page.wait_for_timeout(400)
+            assert not bench.labels, f"a step A picture tap must not label: {bench.labels}"
+            if name == "Nami":
+                self.shot("1b-step-a-compare")
+            self.click(f"compare back ({name})", ".dr-bench-compare button", "Back")
+            self.wait("compare closed", "() => document.querySelector('.dr-bench-compare').hidden")
+        assert "Which card is it?" in self.text()
+
+        self.click("step A -> B", ".dr-bench-card-row .dr-bench-card-choose", "Usopp")
         self.wait("step B", "() => document.querySelectorAll('.dr-bench-version').length === 3")
         self.wait("version pictures", "() => [...document.querySelectorAll('.dr-bench-version img')].every(i => i.complete && i.naturalWidth > 0)")
         self.check("step B", bar_count=3)
@@ -310,25 +341,38 @@ class Run:
 
         self.click("compare", ".dr-bench-version:nth-child(2) .dr-bench-version-pic")
         self.wait("compare", "() => !document.querySelector('.dr-bench-compare').hidden && [...document.querySelectorAll('.dr-bench-compare img')].every(i => i.complete && i.naturalWidth > 0)")
-        assert not bench.labels, "a picture tap must not label"
+        page.wait_for_timeout(400)
+        assert not bench.labels, "a step B picture tap must not label"
         self.shot("4-compare")
         self.click("this one", ".dr-bench-compare button", "This one")
         self.wait("saved", "() => !document.querySelector('.dr-bench-toast').hidden && document.querySelectorAll('.dr-bench-version').length === 1")
         self.wait("label stored", "() => true")
         page.wait_for_timeout(300)
         assert [(l["run_id"][-1], l["level"], l.get("candidate_id")) for l in bench.labels] == [("1", "PRINTING", "u2")], bench.labels
+        header = page.evaluate("() => document.querySelector('.dr-bench-progress').textContent")
+        assert header == "2 of 3", f"after a label: {header}"
         self.check("saved with undo", bar_count=3)
         self.shot("5-saved-undo")
 
+        # Undo withdraws the label on the server at once (an appended WITHDRAWN row), and the count goes back.
         self.click("undo", ".dr-bench-toast-undo")
         self.wait("back on the first photo", "() => document.querySelectorAll('.dr-bench-card-row').length === 2")
+        self.wait("undo saved", "() => true")
+        for _ in range(20):
+            if bench.labels and bench.labels[-1]["level"] == "WITHDRAWN":
+                break
+            page.wait_for_timeout(100)
+        assert [(l["level"], l.get("supersedes_label_id")) for l in bench.labels] == [("PRINTING", None), ("WITHDRAWN", "L1")], bench.labels
+        assert bench.labelled() == set(), "after Undo the scan has no current label"
+        header = page.evaluate("() => document.querySelector('.dr-bench-progress').textContent")
+        assert header == "1 of 3", f"the count must go back on Undo: {header}"
         self.check("after undo", bar_count=2)
         self.shot("6-after-undo")
-        self.click("one-version card", ".dr-bench-card-row", "Nami")
+        self.click("one-version card", ".dr-bench-card-row .dr-bench-card-choose", "Nami")
         self.wait("next photo", "() => document.querySelectorAll('.dr-bench-version').length === 1")
         page.wait_for_timeout(300)
         last = bench.labels[-1]
-        assert (last["level"], last.get("candidate_id"), last.get("supersedes_label_id")) == ("PRINTING", "n1", "L1"), last
+        assert (last["level"], last.get("candidate_id"), last.get("supersedes_label_id")) == ("PRINTING", "n1", "W2"), last
 
         self.click("search", ".dr-bench-bar button", "None of these")
         self.page.locator(".dr-bench-search").fill("zzz")
@@ -342,7 +386,11 @@ class Run:
         # Resume: close, reload, open again: the first photo is done, the second comes back.
         self.click("close", '.dr-bench-top [aria-label="Close"]')
         page = self.open()
-        self.click("reopen", ".dr-bench-start")
+        # Reopen from the direct entry: "Train the scanner" in More (founders only), not the founders page.
+        self.wait("the More entry", "() => !!document.querySelector('#owner-view-more .dr-bench-more-entry button')")
+        entry = page.locator("#owner-view-more .dr-bench-more-entry button")
+        assert entry.count() == 1 and "Train the scanner" in entry.text_content(), "no Train the scanner entry in More"
+        entry.dispatch_event("click")
         self.wait("resumed", "() => document.querySelectorAll('.dr-bench-version').length === 1")
         header = page.evaluate("() => document.querySelector('.dr-bench-progress').textContent")
         assert header == "2 of 3", f"resume header: {header}"
@@ -361,7 +409,7 @@ class Run:
             bench.reset()
             self.open("light")
             self.click("open", ".dr-bench-start")
-            self.click("step A -> B", ".dr-bench-card-row", "Usopp")
+            self.click("step A -> B", ".dr-bench-card-row .dr-bench-card-choose", "Usopp")
             self.wait("step B", "() => [...document.querySelectorAll('.dr-bench-version img')].length === 3 && [...document.querySelectorAll('.dr-bench-version img')].every(i => i.complete && i.naturalWidth > 0)")
             self.check("light step B", bar_count=3)
             self.shot("11-step-b-light")

@@ -2,7 +2,8 @@
 // Step A "Which card is it?" only when the candidates are different cards; step B "Which version?" only when that
 // card has more than one printing, with the differing words marked. Choosing is always a button (a picture opens
 // the compare view). The bar never holds more than three buttons. A tap saves in the background, shows "Saved"
-// with Undo, and moves on; Back/Undo replaces the last label; search holds "Not in our catalogue".
+// with Undo, and moves on; Back/Undo withdraws the last label on the server at once (the next answer replaces the
+// withdrawal); search holds "Not in our catalogue".
 const {JSDOM} = require('jsdom');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -58,6 +59,7 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
       labelCount += 1;
       return {label_id: `L${labelCount}`};
     }
+    if (url === '/api/v1/founder/scan-bench/withdraw') return {label_id: `W${calls.filter(c => c[0].endsWith('/withdraw')).length}`, withdrawn_level: 'PRINTING'};
     if (url.startsWith('/api/v1/catalogue/search')) {
       return url.includes('zzz') ? {items: []} : {items: [{id: 'cat1', card_number: 'OP01-024', name: 'Luffy', set_name: 'Promo', language: 'English'}]};
     }
@@ -108,19 +110,37 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
   await tick(4);
   assert.ok(fetches.some(f => f[0] === '/api/v1/founder/scan-bench/candidate-image/rX/u1'));
 
+  // Step A: tapping a picture opens the compare view and never labels (a one-version card included).
+  const compareView = bench.querySelector('.dr-bench-compare');
+  rows[1].querySelector('.dr-bench-card-pic').click();
+  assert.ok(!compareView.hidden, 'step A picture opens the compare view');
+  assert.ok(compareView.textContent.includes('This version'));
+  assert.equal(labels().length, 0, 'a step A picture tap does not label');
+  [...compareView.querySelectorAll('button')].find(b => b.textContent === 'Back').click();
+  assert.ok(compareView.hidden);
+  rows[0].querySelector('.dr-bench-card-pic').click();
+  assert.ok(!compareView.hidden && compareView.textContent.includes('This card'));
+  assert.equal(labels().length, 0);
+  // "This one" on a card with several versions goes on to step B; still nothing labelled.
+  [...compareView.querySelectorAll('button')].find(b => b.textContent === 'This one').click();
+  assert.ok(compareView.hidden);
+  assert.equal(labels().length, 0);
+  assert.equal(bench.querySelector('.dr-bench-step-title').textContent, 'Which version?');
+  [...bench.querySelectorAll('.dr-bench-link')].find(b => b.textContent.includes('Other card')).click();
+  assert.equal(bench.querySelector('.dr-bench-step-title').textContent, 'Which card is it?');
+
   // Step B for Usopp: three versions; only the differing facts are marked.
-  rows[0].click();
+  [...bench.querySelectorAll('.dr-bench-card-row')][0].querySelector('.dr-bench-card-choose').click();
   assert.equal(bench.querySelector('.dr-bench-step-title').textContent, 'Which version?');
   assert.deepEqual(barButtons(), ['None of these', 'Right card, not sure which version', "Can't tell from this photo"]);
   const tiles = [...bench.querySelectorAll('.dr-bench-version')];
   assert.equal(tiles.length, 3);
   assert.deepEqual([...tiles[2].querySelectorAll('.dr-bench-fact')].map(f => f.textContent),
-    ['Reprint – Starter Deck 18', 'ST18 · Starter Deck 18', 'Japanese', 'Finish not known']);
+    ['Reprint – Starter Deck 18', 'ST18 · Starter Deck 18', 'Japanese'], 'no finish line when the finish is not known');
   assert.deepEqual([...tiles[2].querySelectorAll('mark.dr-bench-differs')].map(m => m.textContent),
     ['Reprint – Starter Deck 18', 'ST18 · Starter Deck 18', 'Japanese'], 'version, set and language differ; finish does not');
   // Tapping a picture opens the compare view; it never labels.
   tiles[1].querySelector('.dr-bench-version-pic').click();
-  const compareView = bench.querySelector('.dr-bench-compare');
   assert.ok(!compareView.hidden);
   assert.equal(labels().length, 0, 'a picture tap does not label');
   [...compareView.querySelectorAll('button')].find(b => b.textContent === 'Back').click();
@@ -143,15 +163,19 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
   assert.equal(bench.querySelector('.dr-bench-step-title').textContent, 'Which version?');
   assert.equal(bench.querySelectorAll('.dr-bench-version').length, 1);
   assert.equal(bench.querySelectorAll('.dr-bench-body mark').length, 0, 'nothing to mark with one version');
-  // Undo goes back to r1 and replaces its label (never edits it).
+  // Undo goes back to r1 and withdraws its label on the server at once (never edits it); the count goes back.
   [...toast.querySelectorAll('button')].find(b => b.textContent === 'Undo').click();
-  await tick(2);
+  await tick(4);
   assert.ok(toast.hidden);
   assert.equal(bench.querySelector('.dr-bench-step-title').textContent, 'Which card is it?', 'back on r1, from step A');
-  [...bench.querySelectorAll('.dr-bench-card-row')][1].click();   // Nami has one printing: chosen at once
+  const withdrawals = calls.filter(c => c[0] === '/api/v1/founder/scan-bench/withdraw').map(c => c[1]);
+  assert.deepEqual(withdrawals, [{run_id: 'r1', label_id: 'L1'}], 'Undo withdraws at once, even if nothing else is chosen');
+  assert.equal(bench.querySelector('.dr-bench-progress').textContent, '12 of 15', 'the count goes back on Undo');
+  [...bench.querySelectorAll('.dr-bench-card-row')][1].querySelector('.dr-bench-card-choose').click();   // Nami: one printing
   await tick(6);
   assert.deepEqual([labels()[1].run_id, labels()[1].level, labels()[1].candidate_id, labels()[1].supersedes_label_id],
-    ['r1', 'PRINTING', 'n1', 'L1']);
+    ['r1', 'PRINTING', 'n1', 'W1'], 'the new answer replaces the withdrawal');
+  assert.equal(bench.querySelector('.dr-bench-progress').textContent, '13 of 15');
 
   // r2 again: "This one".
   assert.ok(bench.textContent.includes('Charizard ex'));

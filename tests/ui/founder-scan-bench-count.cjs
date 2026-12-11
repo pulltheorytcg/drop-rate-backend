@@ -17,10 +17,11 @@ const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(re
   w.fetch = async () => ({ok: true, blob: async () => new w.Blob(['x'])});
   const scans = Array.from({length: 10}, (_, i) => ({run_id: `r${i}`, reason: i < 7 ? 'UNLABELLED' : 'SELLER_RECHECK'}));
   const labelled = new Set();
-  let queueCalls = 0;
+  let queueCalls = 0, queueGate = null;
   w.__api = async (url, options) => {
     if (url.startsWith('/api/v1/founder/scan-bench/queue?')) {
       queueCalls += 1;
+      if (queueGate) await queueGate;   // the server answers the queue only after a label sent later is saved
       const skip = new Set(decodeURIComponent(url.split('skip=')[1] || '').split(',').filter(Boolean));
       const open = scans.filter(s => !labelled.has(s.run_id) && !skip.has(s.run_id));
       const groups = {};
@@ -32,6 +33,10 @@ const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(re
     if (url === '/api/v1/founder/scan-bench/label') {
       const body = JSON.parse(options.body); labelled.add(body.run_id);
       return {label_id: `L-${body.run_id}`};
+    }
+    if (url === '/api/v1/founder/scan-bench/withdraw') {
+      const body = JSON.parse(options.body); labelled.delete(body.run_id);
+      return {label_id: `W-${body.run_id}`};
     }
     throw new Error(`unexpected ${url}`);
   };
@@ -70,11 +75,26 @@ const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(re
   await tick(20);                     // more fetching ahead, no taps
   assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'}, 'still no change without a tap');
 
-  top('Back').click();                // back to the labelled scan: replacing it is not a new scan
-  await tick(4);
-  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'}, 'going back does not change the count');
-  bar("Can't tell from this photo").click();   // the replacement label
+  top('Back').click();                // back to the labelled scan: its label is withdrawn, so it is unlabelled again
+  assert.deepEqual(counts(), {done: 0, left: 9, text: '1 of 9'}, 'going back takes the label off the count at once');
   await tick(12);
-  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'}, 'a replacement label is not counted twice');
+  assert.deepEqual(counts(), {done: 0, left: 9, text: '1 of 9'}, 'and the server agrees once the withdrawal is saved');
+  bar("Can't tell from this photo").click();   // labelled again
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'});
+  await tick(12);
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'}, 'labelling again counts once');
+  await tick(20);                     // later fetches (after the withdrawal and the new label) agree
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'});
+  // The race seen on a phone: the queue request leaves before a label, and the server saves the label first.
+  // The label must still count once ("3 of 9", never "4 of 10").
+  let release; queueGate = new Promise(resolve => { release = resolve; });
+  const asked = queueCalls;
+  bar("Can't tell from this photo").click();
+  await tick(12);
+  assert.ok(queueCalls > asked, 'a queue request is on its way');
+  assert.deepEqual(counts(), {done: 2, left: 7, text: '3 of 9'});
+  queueGate = null; release();
+  await tick(20);
+  assert.deepEqual(counts(), {done: 2, left: 7, text: '3 of 9'}, 'a label saved during a queue request counts once');
   console.log('founder-scan-bench-count: ok');
 })().catch(error => { console.error(error); process.exit(1); });

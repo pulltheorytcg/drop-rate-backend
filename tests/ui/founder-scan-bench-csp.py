@@ -207,7 +207,7 @@ def main():
             page.locator(".dr-bench-viewer").click()
             page.locator(".dr-bench-viewer").wait_for(state="hidden")
             # Two cards: step A, then step B for the card with three versions.
-            page.locator(".dr-bench-card-row").first.click()
+            page.locator(".dr-bench-card-row .dr-bench-card-choose").first.click()
             page.locator(".dr-bench-version").nth(2).wait_for(state="visible")
             shot(page, f"{engine}-step-b.png")
             if page.locator(".dr-bench-version").count() != 3:

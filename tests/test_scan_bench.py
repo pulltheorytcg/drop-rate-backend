@@ -35,7 +35,7 @@ def test_candidates_are_grouped_by_card_in_a_neutral_order_never_by_rank():
     assert [g["card_number"] for g in groups] == ["OP01-003", "OP01-024", "OP01-120"]
     assert [p["set_name"] for p in groups[1]["printings"]] == ["A", "B"]
     printing_keys = {key for g in groups for p in g["printings"] for key in p}
-    assert printing_keys == {"candidate_id", "set_code", "set_name", "rarity", "version", "finish", "language",
+    assert printing_keys == {"candidate_id", "pkey", "set_code", "set_name", "rarity", "version", "finish", "language",
                              "provider", "image_url"}
 
 
@@ -72,7 +72,7 @@ def test_the_sql_never_reads_an_answer_rank_score_or_cardsight_output():
     for forbidden in ("selected_catalogue_id", "engine_top", "label_provenance", "notes", "ai_observation"):
         assert forbidden not in queue, forbidden
     for sql in (bench.QUEUE_SQL, bench.CANDIDATES_SQL, bench.INSERT_SQL, bench.EXTRA_SQL, bench.PHOTO_SQL):
-        assert not re.search(r"(update|delete)", sql.lower())
+        assert not re.search(r"\b(update|delete)\b", sql.lower())
         assert "insert into tcg.recognition_feedback" not in sql.lower()
 
 
@@ -182,12 +182,12 @@ def test_every_route_is_founder_only_and_never_cached():
     paths = {route.path for route in bench.router.routes}
     assert paths == {"/api/v1/founder/scan-bench/queue", "/api/v1/founder/scan-bench/photo/{run_id}",
                      "/api/v1/founder/scan-bench/label", "/api/v1/founder/scan-bench/queue-extra",
-                     "/api/v1/founder/scan-bench/recheck-agreement", "/api/v1/founder/scan-bench/label-review",
+                     "/api/v1/founder/scan-bench/withdraw", "/api/v1/founder/scan-bench/recheck-agreement", "/api/v1/founder/scan-bench/label-review",
                      "/api/v1/founder/scan-bench/label-review/results", "/api/v1/founder/scan-bench/printing-report",
                      "/api/v1/founder/scan-bench/candidate-image/{run_id}/{candidate_id}"}
     assert "no-store" in bench.NO_STORE["Cache-Control"]
     text = (APP / "scan_bench.py").read_text(encoding="utf-8")
-    assert text.count("await require_platform_admin(connection)") == 10
+    assert text.count("await require_platform_admin(connection)") == 11
     assert "signed_media_url" not in text and "presign" not in text   # the photo is streamed, never linked
     main = (APP / "main.py").read_text(encoding="utf-8")
     assert "app.include_router(scan_bench_router)" in main
@@ -204,6 +204,34 @@ def test_migration_is_additive_append_only_and_separate_from_seller_feedback():
     assert "for select to tcg_api using (tcg.is_platform_admin())" in body
     assert "level in ('printing', 'card', 'not_in_catalogue', 'cant_tell')" in body
     assert "insert into tcg.audit_events" in body
+
+
+WITHDRAWN = ROOT / "database" / "migrations" / "20261209080000_scan_bench_withdrawn.sql"
+
+
+def test_withdrawing_is_an_appended_row_and_the_current_view_ignores_it():
+    sql = WITHDRAWN.read_text(encoding="utf-8").lower()
+    body = "\n".join(line for line in sql.splitlines() if not line.strip().startswith("--"))
+    assert not re.search(r"\bdrop\s+(table|function|column|policy|trigger|view)\b", body)
+    assert "update tcg.recognition_bench_labels" not in body and "delete from" not in body
+    assert "'withdrawn'" in body and "level <> 'withdrawn' or supersedes_label_id is not null" in body
+    assert "where l.level <> 'withdrawn'" in body and "security_invoker = true" in body
+    # the endpoint only ever appends a WITHDRAWN row that supersedes the caller's own current label
+    assert "values ($1, 'WITHDRAWN', $2, $3, tcg.current_user_id())" in bench.WITHDRAW_SQL
+    assert "labelled_by = tcg.current_user_id()" in bench.MY_CURRENT_SQL
+    assert "recognition_bench_label_current" in bench.MY_CURRENT_SQL
+    with pytest.raises(ValueError):
+        bench.BenchWithdraw(run_id=uuid4(), level="CARD")   # names nothing else
+    assert bench.BenchWithdraw(run_id=uuid4()).label_id is None
+
+
+def test_back_and_undo_withdraw_on_the_server_and_a_picture_never_labels():
+    js = PAGE.read_text(encoding="utf-8")
+    assert "API}/withdraw" in js and "Withdraw my label" in js
+    # step A: the picture opens the compare view; choosing is a separate button
+    assert 'button("dr-bench-card-pic"' in js and 'button("dr-bench-card-choose"' in js
+    assert 'button("dr-bench-card-row"' not in js
+    assert "Train the scanner" in js and "dr-bench-more-entry" in js   # direct entry in More, founders only
 
 
 def test_the_page_is_blind_never_auto_fills_and_streams_the_photo():
