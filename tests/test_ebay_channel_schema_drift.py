@@ -148,6 +148,8 @@ READ_ONLY_READERS = {
     "20261207080000_library_variant_finish.sql",
     # The library variant backfill leaves out cards with any channel link (7 Dec 2026).
     "20261207090000_library_variant_backfill.sql",
+    # The Korean Ninja Spinner correction refuses while any copy has a live eBay link (11 Dec 2026).
+    "20261209190000_ninja_spinner_korean.sql",
 }
 
 
