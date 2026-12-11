@@ -65,6 +65,14 @@ class RecognitionVisionTelemetry:
     # Which vision settings and model produced this reading (task 17c), so
     # runs made with different settings can be compared from the database.
     settings: dict[str, Any] | None = field(default=None)
+    # Provider-seam additions (4 Dec). Left None by the OpenAI reader, so its
+    # stored telemetry is unchanged; the Claude reader fills them.
+    provider: str | None = field(default=None)
+    cache_creation_input_tokens: int | None = field(default=None)
+    first_token_ms: float | None = field(default=None)
+    identity_fields_ms: float | None = field(default=None)
+    # Set only when the main reader failed and the fallback reader answered.
+    failover: dict[str, Any] | None = field(default=None)
 
     def to_dict(self) -> dict[str, Any]:
         data = {
@@ -77,6 +85,10 @@ class RecognitionVisionTelemetry:
             "cached_input_tokens": self.cached_input_tokens,
             "reasoning_tokens": self.reasoning_tokens,
         }
+        for name in ("provider", "cache_creation_input_tokens", "first_token_ms", "identity_fields_ms", "failover"):
+            value = getattr(self, name)
+            if value is not None:
+                data[name] = value
         if self.settings is not None:
             data["settings"] = dict(self.settings)
         return data
@@ -131,6 +143,9 @@ class RecognitionVisionError(RuntimeError):
         self.detail = detail
         self.status_code = status_code
         self.retryable = retryable
+        # "RATE_LIMITED" or "QUOTA_EXHAUSTED" when the provider refused for a
+        # limit (both are 429: the scan is busy, never "No match found").
+        self.limit_kind: str | None = None
 
 
 # Generated from the registry: never a second hand-written list.
@@ -662,7 +677,18 @@ def _output_text(payload: Mapping[str, Any]) -> str:
     return ""
 
 
+def _openai_error_code(response: Any) -> str | None:
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    error = payload.get("error") if isinstance(payload, Mapping) else None
+    code = error.get("code") if isinstance(error, Mapping) else None
+    return str(code) if code else None
+
+
 class OpenAIRecognitionVisionClient:
+    provider = "OpenAI"
     instructions = VISION_INSTRUCTIONS
     observation_schema = OBSERVATION_SCHEMA
     schema_name = "tcg_recognition_observation"
@@ -794,11 +820,13 @@ class OpenAIRecognitionVisionClient:
             ) from exc
 
         if response.status_code == 429:
-            raise RecognitionVisionError(
+            error = RecognitionVisionError(
                 "Recognition vision rate limit reached",
                 status_code=429,
                 retryable=True,
             )
+            error.limit_kind = "QUOTA_EXHAUSTED" if _openai_error_code(response) == "insufficient_quota" else "RATE_LIMITED"
+            raise error
         if 400 <= response.status_code < 500:
             raise RecognitionVisionError(
                 "Recognition vision request was rejected",
@@ -1010,6 +1038,135 @@ async def observe_with_first_pass(
     )
 
 
+# --- Provider seam (4 Dec): which company's model reads the photo ---
+
+VISION_PROVIDERS = ("openai", "anthropic")
+_PROVIDER_LABELS = {"openai": "OpenAI", "anthropic": "Anthropic"}
+
+
+def vision_provider(settings: Any) -> str:
+    """The configured card-reading provider; anything unset means OpenAI (today)."""
+    value = getattr(settings, "recognition_vision_provider", None)
+    value = value.strip().casefold() if isinstance(value, str) else "openai"
+    return value if value in VISION_PROVIDERS else "openai"
+
+
+def vision_provider_label(settings: Any) -> str:
+    return _PROVIDER_LABELS[vision_provider(settings)]
+
+
+def _provider_key(settings: Any, provider: str) -> str | None:
+    key = getattr(settings, "anthropic_api_key" if provider == "anthropic" else "openai_api_key", None)
+    if provider == "openai":
+        return key or None  # exactly the old truthiness check
+    return key if isinstance(key, str) and key.strip() else None
+
+
+def vision_configured(settings: Any) -> bool:
+    """True when the selected provider has its API key."""
+    return _provider_key(settings, vision_provider(settings)) is not None
+
+
+def vision_model(settings: Any) -> str:
+    """The model name the selected provider reads with (for runs and status)."""
+    if vision_provider(settings) == "anthropic":
+        from .recognition_vision_anthropic import DEFAULT_ANTHROPIC_MODEL
+
+        return str(getattr(settings, "recognition_anthropic_model", None) or DEFAULT_ANTHROPIC_MODEL)
+    return settings.recognition_model
+
+
+def anthropic_reader(settings: Any, reader_class: Any | None = None, **extra: Any) -> Any:
+    """A Claude reader built from settings (the card reader unless a class is given)."""
+    from .recognition_vision_anthropic import (
+        DEFAULT_ANTHROPIC_MODEL,
+        DEFAULT_MAX_TOKENS,
+        AnthropicRecognitionVisionClient,
+    )
+
+    cls = reader_class or AnthropicRecognitionVisionClient
+    return cls(
+        api_key=_provider_key(settings, "anthropic") or "",
+        model=str(getattr(settings, "recognition_anthropic_model", None) or DEFAULT_ANTHROPIC_MODEL),
+        max_output_tokens=getattr(settings, "recognition_anthropic_max_tokens", DEFAULT_MAX_TOKENS),
+        effort=getattr(settings, "recognition_anthropic_effort", None),
+        thinking=getattr(settings, "recognition_anthropic_thinking", "default"),
+        **extra,
+    )
+
+
+class FailoverVisionClient:
+    """Main reader, then the other provider's reader if the main one could not answer.
+
+    Built only when ``TCG_RECOGNITION_VISION_FALLBACK`` is on (default off).
+    Only provider trouble fails over: a limit (429), an outage (5xx), a
+    timeout or a dropped connection. A rejected photo or an unreadable reply
+    is reported as before. A reading made by the fallback reader is marked in
+    its telemetry (``provider`` and ``failover``), so these runs can be told
+    apart in the database.
+    """
+
+    def __init__(self, primary: Any, fallback: Any) -> None:
+        self.primary = primary
+        self.fallback = fallback
+
+    @property
+    def model(self) -> str:
+        return self.primary.model
+
+    def settings_snapshot(self) -> dict[str, Any]:
+        return {**_snapshot(self.primary), "fallback": _snapshot(self.fallback)}
+
+    async def observe(self, image_data_url: Any) -> Any:
+        return (await self.observe_with_telemetry(image_data_url)).observation
+
+    async def observe_with_telemetry(self, image_data_url: Any) -> RecognitionVisionResult:
+        try:
+            return await self.primary.observe_with_telemetry(image_data_url)
+        except RecognitionVisionError as exc:
+            if not (exc.retryable or exc.status_code == 429):
+                raise
+            reason = {
+                "from": getattr(self.primary, "provider", None),
+                "from_model": getattr(self.primary, "model", None),
+                "http_status": exc.status_code,
+                "limit_kind": getattr(exc, "limit_kind", None),
+            }
+        logger.warning(
+            "RECOGNITION_VISION_FAILOVER from=%s to=%s status=%s kind=%s",
+            reason["from"], getattr(self.fallback, "provider", None), reason["http_status"], reason["limit_kind"],
+        )
+        result = await self.fallback.observe_with_telemetry(image_data_url)
+        return RecognitionVisionResult(
+            observation=result.observation,
+            telemetry=_with_telemetry(
+                result.telemetry,
+                provider=getattr(self.fallback, "provider", None),
+                failover={**reason, "to": getattr(self.fallback, "provider", None)},
+            ),
+        )
+
+
+def with_fallback(primary: Any, settings: Any, *, openai_factory: Any, anthropic_class: Any | None = None,
+                  http_client: Any | None = None, **extra: Any) -> Any:
+    """Wrap ``primary`` with the other provider's reader when the fallback is on and keyed."""
+    # Only an explicit True turns it on (test doubles may answer anything).
+    if getattr(settings, "recognition_vision_fallback", False) is not True:
+        return primary
+    provider = vision_provider(settings)
+    other = "openai" if provider == "anthropic" else "anthropic"
+    if _provider_key(settings, other) is None:
+        return primary
+    if other == "anthropic":
+        fallback = anthropic_reader(settings, anthropic_class, **extra)
+    else:
+        kwargs = {"api_key": settings.openai_api_key, "model": settings.recognition_model, **extra}
+        if http_client is not None:
+            kwargs["http_client"] = http_client
+        fallback = openai_factory(**kwargs)
+    return FailoverVisionClient(primary, fallback)
+
+
 def vision_clients_from_settings(
     settings: Any,
     client_factory: Any,
@@ -1020,7 +1177,17 @@ def vision_clients_from_settings(
 
     ``settings`` may lack the task-17c fields (older test doubles); each missing
     field takes today's value. A fast model equal to the main model is ignored.
+    With ``TCG_RECOGNITION_VISION_PROVIDER=anthropic`` the main reader is
+    Claude and the (OpenAI-model) fast first pass is not used. With the
+    fallback on, the main reader is wrapped by ``FailoverVisionClient``.
     """
+    if vision_provider(settings) == "anthropic":
+        primary = anthropic_reader(settings)
+        return with_fallback(primary, settings, openai_factory=client_factory, http_client=http_client,
+                             image_detail=getattr(settings, "recognition_image_detail", DEFAULT_IMAGE_DETAIL),
+                             max_output_tokens=getattr(settings, "recognition_max_output_tokens",
+                                                       DEFAULT_MAX_OUTPUT_TOKENS),
+                             reasoning_effort=getattr(settings, "recognition_reasoning_effort", None)), None
     common: dict[str, Any] = {
         "api_key": settings.openai_api_key,
         "image_detail": getattr(settings, "recognition_image_detail", DEFAULT_IMAGE_DETAIL),
@@ -1029,7 +1196,8 @@ def vision_clients_from_settings(
     }
     if http_client is not None:
         common["http_client"] = http_client
-    primary = client_factory(model=settings.recognition_model, **common)
+    primary = with_fallback(client_factory(model=settings.recognition_model, **common), settings,
+                            openai_factory=client_factory)
     fast_model = str(getattr(settings, "recognition_fast_model", None) or "").strip()
     if not fast_model or fast_model == settings.recognition_model:
         return primary, None
