@@ -328,6 +328,12 @@ def _held_out(dev, decide, folds, fold_of, right) -> dict[str, tuple[str, Any]]:
     return per
 
 
+def as_report_form(per: Mapping[str, tuple[str, Any]]) -> dict[str, list]:
+    """Per scan: [verdict, the chosen number, or "today" when today's answer stood, or None when silent]."""
+    return {run: [v[0], ("today" if v[1].get("today") else v[1].get("number")) if v[1] else None]
+            for run, v in sorted(per.items())}
+
+
 def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome: Callable[[Mapping[str, Any]], str],
            card_of: Callable[[str], bool], blurred, scan_refs, card_key_row) -> dict[str, Any]:
     """Dev only: R7 and R7u per variant, cross-validated, by game and blur, ceilings, checks, worse_than_today, ms."""
@@ -438,6 +444,8 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
                         "new_wrong": sum(1 for r in dev if per7c[str(r["run"])][0] == "WRONG" and not today_wrong(r)),
                         "lost_right": sum(1 for r in dev if today_right(r) and per7c[str(r["run"])][0] != "RIGHT")}},
             "R7c_by_game": {g: split([r for r in dev if (r.get("game") or "?") == g], per7c) for g in games},
+            # dev only: each scan's R7c verdict and chosen number, so the test code path can be checked against it
+            "R7c_per_run": as_report_form(per7c),
             "candidates_outside_top_scored": sum(1 for r in dev for c in r["_vlists"][lists]
                                                  if c.get("source") == "vector" and (c.get("vrank") or 0) >= TOP_SCORED),
             "rules_on": sorted(on),
@@ -498,6 +506,24 @@ R7C_RULES = frozenset({1, 2, 3, 4})
 R7C_LIST = "vector_k60_u_t"              # the reader's top 60 + text + union (rule 4), OCR-tail rescored (rule 2)
 R7C_PASS_EXTRA = 4                       # right-first at least today's + 4, and 0 wrong
 R7C_AGREE_P95_MS = 300.0
+R7C_SCORING = 2                          # the test scoring R7c was pre-registered as (Plan 25 D2); never another
+R7C_VARIANT = "R7_k60_rules"             # the dev report's variant that is R7c's list and rules
+
+
+def side_path(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome, card_of
+              ) -> tuple[dict[str, Any], dict[str, tuple[str, Any]] | None]:
+    """THE code path the test side is scored by, usable on any side: the vector-data checks, the lists, R7c at the
+    fixed point. (facts, per-scan answers); answers are None when a scan lacks vector data or a computed union."""
+    facts = {"scans": len(rows), "no_vector_data": sum(1 for r in rows if not r.get("_vector")),
+             "union_not_computed": sum(1 for r in rows if r.get("_vector") and not r["_vector"].get("union_computed")),
+             "union_nonempty": sum(1 for r in rows if (r.get("_vector") or {}).get("union"))}
+    if not rows or facts["no_vector_data"] or facts["union_not_computed"]:
+        return facts, None
+    variant_lists(rows, None, None, recipes)
+    per = r7c_fixed(rows, recipes, right_card, today_outcome, card_of)
+    for r in rows:
+        r.pop("_vlists", None)
+    return facts, per
 
 
 def r7c_fixed(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome, card_of) -> dict[str, tuple[str, Any]]:
@@ -535,49 +561,57 @@ def r7c_counts(rows, per, today_outcome, card_of, wilson) -> dict[str, Any]:
 def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, score_test: bool,
                      dev_report: Mapping[str, Any], scorings_so_far: int) -> dict[str, Any]:
     """The dev precondition, always reported; the test side scored once, aggregate only, only when unlocked and the
-    precondition holds in this same run."""
-    dev_all = [r for r in rows if str(r.get("split") or "").startswith("dev")]
-    dev = [r for r in dev_all if r.get("_vector")]
-    variant_lists(dev, None, None, recipes)
-    dev_per = r7c_fixed(dev, recipes, right_card, today_outcome, card_of)
-    dev_counts = r7c_counts(dev, dev_per, today_outcome, card_of, wilson)
+    precondition holds in this same run. 11 Dec (after the VOID attempt): the test code path (side_path) is first run
+    on the dev scans and must give the dev report's answers exactly; every scan must have vector data and a computed
+    union."""
+    dev = [r for r in rows if str(r.get("split") or "").startswith("dev")]
+    dev_facts, dev_per = side_path(dev, recipes, right_card, today_outcome, card_of)
+    variant = (dev_report.get("variants") or {}).get(R7C_VARIANT) or {}
     p95 = ((dev_report.get("added_ms") or {}).get("agreement_top60_plus_read_only") or {}).get("p95")
-    outside = ((dev_report.get("variants") or {}).get("R7_k60_rules") or {}).get("candidates_outside_top_scored")
-    checks = {"r7c_dev_wrong_0": dev_counts["R7c"]["wrong"] == 0,
+    outside = variant.get("candidates_outside_top_scored")
+    report_points = (variant.get("R7c") or {}).get("points") or []
+    report_answers = variant.get("R7c_per_run")
+    test_path_on_dev = as_report_form(dev_per) if dev_per is not None else None
+    differing = (sorted(run for run in set(test_path_on_dev) | set(report_answers)
+                        if test_path_on_dev.get(run) != report_answers.get(run))
+                 if test_path_on_dev is not None and report_answers is not None else None)
+    dev_counts = r7c_counts(dev, dev_per, today_outcome, card_of, wilson) if dev_per is not None else None
+    checks = {"dev_every_scan_has_vector_data_and_union": dev_per is not None,
+              "r7c_dev_wrong_0": bool(dev_counts) and dev_counts["R7c"]["wrong"] == 0,
+              "dev_report_at_the_point_in_every_fold": bool(report_points) and all(
+                  tuple(p) == R7C_POINT for p in report_points),
+              "test_path_on_dev_identical_to_dev_path": differing == [],
               "agreement_p95_under_300ms": p95 is not None and p95 < R7C_AGREE_P95_MS,
-              "top60_scoring_changes_no_answer": outside == 0,
-              # 11 Dec fix: every dev scan has the vector first stage (the scoring-2 run found the test side had none)
-              "dev_every_scan_has_vector_data": len(dev) == len(dev_all) > 0}
+              "top60_scoring_changes_no_answer": outside == 0}
     held = all(checks.values())
     result: dict[str, Any] = {
         "preregistered": {"point": list(R7C_POINT), "rules": sorted(R7C_RULES), "list": R7C_LIST, "today_first": True,
                           "pass_bar": f"0 wrong and right >= today's right + {R7C_PASS_EXTRA}"},
-        "dev_at_point": dev_counts, "dev_answers_at_point": {run: v[0] for run, v in sorted(dev_per.items())},
-        "precondition": {**checks, "agreement_p95_ms": p95, "held": held, "dev_no_vector_data": len(dev_all) - len(dev),
-                         "not_checked_in_run": "answers identical to bb604ec at the point: compare dev_answers_at_point "
-                                               "with the previous run's"}}
-    for r in dev:
-        r.pop("_vlists", None)
+        "dev_at_point": dev_counts, "dev_facts": dev_facts,
+        "dev_answers_at_point": test_path_on_dev,
+        "precondition": {**checks, "agreement_p95_ms": p95, "held": held,
+                         "test_path_vs_dev_path_differing_runs": differing}}
     if not score_test:
         result["test"] = "locked"
+        return result
+    if scorings_so_far != R7C_SCORING - 1:
+        result["test"] = (f"REFUSED: R7c's one pre-registered scoring is number {R7C_SCORING}; this would be number "
+                          f"{scorings_so_far + 1}. A new test scoring needs a new pre-registration.")
         return result
     if not held:
         result["test"] = "REFUSED: the dev precondition did not hold in this run; the test side was not scored"
         return result
     test = [r for r in rows if r.get("split") == "test"]
-    with_vector = [r for r in test if r.get("_vector")]
-    if not test or len(with_vector) != len(test):
+    test_facts, per = side_path(test, recipes, right_card, today_outcome, card_of)
+    result["test_facts"] = test_facts                    # counts only: scans, vector data, unions
+    if per is None:
         # 11 Dec: without the vector first stage R7c is just today's reader; such a run shows no test figure at all.
-        result["test"] = (f"REFUSED: {len(test) - len(with_vector)} of {len(test)} test scans have no vector data; "
-                          "the test side was not scored")
+        result["test"] = (f"REFUSED: {test_facts['no_vector_data']} of {test_facts['scans']} test scans have no vector "
+                          f"data and {test_facts['union_not_computed']} no computed union; the test side was not scored")
         return result
-    variant_lists(with_vector, None, None, recipes)
-    per = r7c_fixed(test, recipes, right_card, today_outcome, card_of)
     counts = r7c_counts(test, per, today_outcome, card_of, wilson)
-    for r in with_vector:
-        r.pop("_vlists", None)
     passed = counts["R7c"]["wrong"] == 0 and counts["R7c"]["right"] >= counts["today"]["right"] + R7C_PASS_EXTRA
-    result["test"] = {**counts, "no_vector_data": len(test) - len(with_vector), "passed": passed,
+    result["test"] = {**counts, "no_vector_data": 0, "passed": passed,
                       "scoring_number": scorings_so_far + 1,
                       "record": f"add scoring {scorings_so_far + 1} (R7c, this bench version, today's date, the counts "
                                 "above, passed/failed) to bench_splits.json test_scorings and Plan 25 D2"}

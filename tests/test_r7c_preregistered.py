@@ -22,7 +22,7 @@ def row(run, split, today, truth_number, top_number, top_score=0.9):
              {"number": "OP01-299", "name": "Other", "sim": 0.8, "vrank": 1, "source": "vector",
               "agreement": {"score": 0.1, "number": 0.0, "name": 0.0, "set": 0.0}}]
     return {"run": run, "split": split, "game": "ONE_PIECE_CARD_GAME", "truth_number": truth_number, "truth_name": "N",
-            "outcomes": {"free_reader/fr1-today": today}, "_vector": {"cands": cands, "text": top_number}}
+            "outcomes": {"free_reader/fr1-today": today}, "_vector": {"cands": cands, "text": top_number, "union_computed": True, "union": 0}}
 
 
 def right_card(r, c):
@@ -34,12 +34,26 @@ def card_of(o):
 
 
 GOOD_DEV = {"added_ms": {"agreement_top60_plus_read_only": {"p95": 120.0}},
-            "variants": {"R7_k60_rules": {"candidates_outside_top_scored": 0}}}
+            "variants": {"R7_k60_rules": {"candidates_outside_top_scored": 0, "R7c": {"points": [[60, 0.3, 0.05]] * 5}}}}
 
 
-def run_it(rows, score_test, dev_report=GOOD_DEV):
-    return vr.r7c_test_scoring(rows, recipes, right_card, lambda r: r["outcomes"]["free_reader/fr1-today"], card_of,
-                               wilson, score_test, dev_report, 1)
+def today(r):
+    return r["outcomes"]["free_reader/fr1-today"]
+
+
+def dev_path_answers(rows):
+    """The dev report's per-run R7c answers, as the dev path gives them (here: the same functions, on a copy)."""
+    import copy
+    dev = copy.deepcopy([r for r in rows if r["split"].startswith("dev")])
+    _, per = vr.side_path(dev, recipes, right_card, today, card_of)
+    return vr.as_report_form(per) if per is not None else {}
+
+
+def run_it(rows, score_test, dev_report=None, answers=None):
+    if dev_report is None:
+        dev_report = {**GOOD_DEV, "variants": {"R7_k60_rules": {**GOOD_DEV["variants"]["R7_k60_rules"],
+                                                                "R7c_per_run": answers or dev_path_answers(rows)}}}
+    return vr.r7c_test_scoring(rows, recipes, right_card, today, card_of, wilson, score_test, dev_report, 1)
 
 
 def rows_set():
@@ -93,7 +107,8 @@ def test_r7c_dev_self_check_needs_vector_data_on_every_dev_scan():
     rows = rows_set()
     rows[0].pop("_vector")
     out = run_it(rows, True)
-    assert out["precondition"]["dev_every_scan_has_vector_data"] is False and out["precondition"]["dev_no_vector_data"] == 1
+    assert out["precondition"]["dev_every_scan_has_vector_data_and_union"] is False
+    assert out["dev_facts"]["no_vector_data"] == 1
     assert str(out["test"]).startswith("REFUSED: the dev precondition")
 
 
@@ -108,3 +123,38 @@ def test_bench_runs_the_vector_first_stage_on_every_scan_not_only_dev():
     store = next(l for l in lines if l.strip().startswith("vector_data[run_id] = "))
     indent = lambda l: len(l) - len(l.lstrip())  # noqa: E731
     assert indent(call) == indent(flag) and indent(store) == indent(flag) + 4
+
+
+def test_refused_when_the_test_path_on_dev_differs_from_the_dev_path():
+    rows = rows_set()
+    answers = dev_path_answers(rows)
+    answers["d3"] = ["SILENT", None]
+    out = run_it(rows, True, answers=answers)
+    assert out["precondition"]["test_path_on_dev_identical_to_dev_path"] is False
+    assert out["precondition"]["test_path_vs_dev_path_differing_runs"] == ["d3"]
+    assert str(out["test"]).startswith("REFUSED: the dev precondition")
+
+
+def test_refused_when_the_dev_report_was_not_at_the_point_or_lacks_answers():
+    rows = rows_set()
+    other = {**GOOD_DEV, "variants": {"R7_k60_rules": {"candidates_outside_top_scored": 0,
+                                                       "R7c": {"points": [[20, 0.3, 0.05]] * 5},
+                                                       "R7c_per_run": dev_path_answers(rows)}}}
+    assert str(run_it(rows, True, other)["test"]).startswith("REFUSED: the dev precondition")
+    bare = {**GOOD_DEV}
+    assert str(run_it(rows, True, bare)["test"]).startswith("REFUSED: the dev precondition")
+
+
+def test_refused_when_a_union_was_not_computed():
+    rows = rows_set()
+    rows[-1]["_vector"]["union_computed"] = False
+    out = run_it(rows, True)
+    assert "1 no computed union" in out["test"] and out["test_facts"]["union_not_computed"] == 1
+    assert "R7c" not in str(out["test"])
+
+
+def test_scored_test_reports_counts_only():
+    out = run_it(rows_set(), True)
+    assert out["precondition"]["held"] is True and out["test"]["no_vector_data"] == 0
+    assert set(out["test_facts"]) == {"scans", "no_vector_data", "union_not_computed", "union_nonempty"}
+    assert "t1" not in str(out["test"]) and "t1" not in str(out["test_facts"])

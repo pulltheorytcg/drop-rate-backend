@@ -1293,6 +1293,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                                "agree_top_ms": round((time.perf_counter() - top_began) * 1000, 1),
                                                "first_of_game": truth.get("truth_system") not in vector_games_called,
                                                "union": len(union_rows),
+                                               "union_computed": True,      # the rule-4 lookups ran for this scan
                                                # rules 1 and 3 need the read on both sides; never in the output
                                                "text": all_text}
                         vector_games_called.add(vector_called_now)
