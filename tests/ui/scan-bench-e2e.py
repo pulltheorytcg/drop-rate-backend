@@ -67,8 +67,8 @@ def hand_held() -> bytes:
     left, top, width = 330, 380, 300
     height = round(width * 88 / 63)
     box = lambda x0, x1, y0, y1: [left + width * x0, top + height * y0, left + width * x1, top + height * y1]  # noqa: E731
-    draw.rectangle([left - 6, top - 6, left + width + 6, top + height + 6], fill="#0b0f18")   # border
-    draw.rectangle(box(0, 1, 0, 1), fill="#20304a")
+    draw.rectangle(box(0, 1, 0, 1), fill="#0b0f18")               # the card, its dark border part of its shape
+    draw.rectangle(box(0.02, 0.98, 0.015, 0.985), fill="#20304a")
     draw.rectangle(box(0.15, 0.85, 0.85, 0.92), fill="#d01818")  # One Piece name
     draw.rectangle(box(0.7, 0.97, 0.93, 0.99), fill="#1840d0")   # One Piece number
     draw.rectangle(box(0.04, 0.7, 0.02, 0.11), fill="#18a018")   # Pokemon name

@@ -228,6 +228,16 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
   assert.deepEqual([r5.level, r5.catalogue_id, r5.picked_from, r5.candidate_id], ['CARD', 'cat1', 'SEARCH', undefined]);
   assert.ok(sheet.hidden);
 
+  // Every label records the control that made it (11 Dec 2026): never a picture.
+  assert.deepEqual(labels().map(l => [l.run_id, l.level, l.picked_via]), [
+    ['r1', 'PRINTING', 'COMPARE_BUTTON'],     // step B compare view, "This one"
+    ['r1', 'PRINTING', 'ROW_BUTTON'],         // after Undo: Nami's choose button in step A
+    ['r2', 'PRINTING', 'TILE_BUTTON'],        // the tile's "This one"
+    ['r3', 'CANT_TELL', 'CANT_TELL_BUTTON'],  // failed once, retried
+    ['r3', 'CANT_TELL', 'CANT_TELL_BUTTON'],
+    ['r4', 'CARD', 'NOT_SURE_BUTTON'],
+    ['r5', 'CARD', 'SEARCH_RESULT'],
+  ]);
   // Signing out empties the bench.
   w.dispatchEvent(new w.Event('hub-session-cleared'));
   assert.ok(panel.hidden && bench.hidden);

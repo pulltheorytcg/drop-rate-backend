@@ -8,6 +8,13 @@
     PANE_TEST_UPLOAD    a pane check, not a phone photo: a stock or shop picture uploaded through the scanner to test
                         it (the reviewed list app/data/pane_test_uploads.json, or a run tagged test_upload by the
                         scanner), 9 Dec 2026
+    SUSPECT_PICTURE_TAP a scan bench label that may have been a picture tap: picked from the scan's own candidates at
+                        printing level, with no control recorded, while the #1534 page was live (8 Dec 22:47:18 UTC
+                        until #1535). Kept, never truth. The same rule in SQL:
+                        tcg.recognition_bench_label_suspect_reason (migration 20261209090000), 11 Dec 2026.
+                        The founder rechecks each one blind: a recheck that agrees makes it truth (two answers);
+    SUSPECT_TAP_DISPUTED a recheck that differs from a suspected tap: not truth until a third answer decides
+                        (tcg.recognition_bench_label_recheck_state = 'DIFFERS')
 
 The confirmation time and the CardSight flag come from the audited read tcg.benchmark_kept_scan_candidates
 (database/migrations/20261208210000), as the scan bench reads them. A replay that cannot read them still drops the
@@ -20,6 +27,8 @@ from typing import Any, Iterable, Mapping
 
 PRINTING_UNKNOWN = frozenset({"BT18-043", "BT18-004", "OP10-046", "OP10-111", "046/080", "046/80"})
 RANK_BUG = ("2026-12-08T13:03", "2026-12-08T13:15")
+# UTC, [from, until): #1534's deploy until #1535's. Must equal the times in migration 20261209090000.
+SUSPECT_TAP_WINDOW = ("2026-12-08T22:47:18", "2026-12-11T11:25:03")
 DETAILS_SQL = "select * from tcg.benchmark_kept_scan_candidates($1::uuid[])"
 
 
@@ -37,10 +46,28 @@ def is_pane_test_upload(row: Mapping[str, Any]) -> bool:
     return str(row.get("run_id") or "").lower() in PANE_TEST_UPLOAD_RUN_IDS or row.get("test_upload") is True
 
 
+def bench_label_suspect_reason(label: Mapping[str, Any] | None) -> str | None:
+    """'SUSPECT_PICTURE_TAP' for a scan bench label that may have been a picture tap (see above), else None."""
+    if not label or label.get("level") != "PRINTING" or label.get("picked_from") != "CANDIDATES" or label.get("picked_via"):
+        return None
+    at = label.get("labelled_at")
+    if hasattr(at, "astimezone"):
+        from datetime import timezone  # noqa: PLC0415
+        at = at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    at = str(at or "").replace(" ", "T")[:19]
+    return "SUSPECT_PICTURE_TAP" if at and SUSPECT_TAP_WINDOW[0] <= at < SUSPECT_TAP_WINDOW[1] else None
+
+
 def excluded_reason(answer: Mapping[str, Any], feedback: Mapping[str, Any] | None) -> str | None:
-    """Why this answer may not be used as truth, or None."""
+    """Why this answer may not be used as truth, or None. An answer taken from a scan bench label carries it as
+    answer["bench_label"] (level, picked_from, picked_via, labelled_at in UTC, and recheck_state from
+    tcg.recognition_bench_label_recheck_state)."""
     if is_pane_test_upload(answer):
         return "PANE_TEST_UPLOAD"
+    if bench_label_suspect_reason(answer.get("bench_label")):
+        return "SUSPECT_PICTURE_TAP"
+    if (answer.get("bench_label") or {}).get("recheck_state") == "DIFFERS":
+        return "SUSPECT_TAP_DISPUTED"
     if str(answer.get("truth_number") or "").upper() in PRINTING_UNKNOWN:
         return "PRINTING_UNKNOWN"
     if feedback and feedback.get("assist_provider"):

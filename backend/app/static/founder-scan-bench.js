@@ -41,7 +41,7 @@
     && (value.startsWith(`${API}/`) || value.startsWith("/api/v1/catalogue-browser/reference-image?")) ? value : null;
   const token = () => (typeof state !== "undefined" ? state.session?.access_token : null);
   const lockPage = locked => document.body.classList.toggle("dr-bench-open", locked);
-  const GROUP_NAMES = {UNLABELLED: "never labelled", RANK_BUG_8DEC: "8 Dec rechecks", PRINTING_UNKNOWN: "printing unknown",
+  const GROUP_NAMES = {UNLABELLED: "never labelled", SUSPECT_TAP_RECHECK: "to check again", RANK_BUG_8DEC: "8 Dec rechecks", PRINTING_UNKNOWN: "printing unknown",
     FOUNDER_ADDED: "added by you", CARDSIGHT_ASSISTED: "assisted rechecks", SELLER_RECHECK: "seller rechecks"};
   const UNDO_MS = 10000;
 
@@ -123,7 +123,7 @@
   const bar = node("div", "dr-bench-bar");
   const noneButton = button("dr-bench-choice", "None of these", () => openSearch());
   const unsureButton = button("dr-bench-choice", "Right card, not sure which version", () => notSureWhichVersion());
-  const cantTellButton = button("dr-bench-choice", "Can't tell from this photo", () => answer({level: "CANT_TELL"}));
+  const cantTellButton = button("dr-bench-choice", "Can't tell from this photo", () => answer({level: "CANT_TELL", picked_via: "CANT_TELL_BUTTON"}));
   bar.append(noneButton, unsureButton, cantTellButton);
   const toast = node("div", "dr-bench-toast"); toast.hidden = true;
   toast.setAttribute("role", "status");
@@ -136,7 +136,7 @@
   searchInput.placeholder = "Card number or name"; searchInput.setAttribute("aria-label", "Card number or name");
   const searchList = node("ul", "dr-bench-results");
   const searchStatus = node("p", "dr-bench-search-status", "");
-  const notInCatalogue = button("dr-bench-choice dr-bench-nic", "Not in our catalogue", () => answer({level: "NOT_IN_CATALOGUE"}));
+  const notInCatalogue = button("dr-bench-choice dr-bench-nic", "Not in our catalogue", () => answer({level: "NOT_IN_CATALOGUE", picked_via: "NOT_IN_CATALOGUE_BUTTON"}));
   notInCatalogue.hidden = true;
   sheet.append(node("p", "dr-bench-step-title", "Find the card"), searchInput, searchStatus, searchList, notInCatalogue,
     button("dr-bench-choice dr-bench-secondary", "Back to the photo", () => { sheet.hidden = true; }));
@@ -598,10 +598,10 @@
       const first = card.printings[0];
       const facts = [card.printings.length > 1 ? `${card.printings.length} versions` : FIELDS[0][1](first)];
       const zoom = button("dr-bench-card-pic", "", () => compare(entry, card, first, facts,
-        () => chooseCard(entry, card), card.printings.length > 1 ? "This card" : "This version"));
+        () => chooseCard(entry, card, "COMPARE_BUTTON"), card.printings.length > 1 ? "This card" : "This version"));
       zoom.setAttribute("aria-label", `Compare ${card.name || "this card"} with your photo`);
       zoom.append(picture(entry, first, `Stock picture: ${card.name || "card"}`));
-      const choose = button("dr-bench-card-choose", "", () => chooseCard(entry, card));
+      const choose = button("dr-bench-card-choose", "", () => chooseCard(entry, card, "ROW_BUTTON"));
       const text = node("span", "dr-bench-card-text");
       text.append(node("span", "dr-bench-card-name", card.name || "No name"),
         node("span", "dr-bench-card-number", card.card_number || "No number"),
@@ -636,7 +636,7 @@
       const tile = node("div", "dr-bench-version");
       tile.dataset.index = String(index + 1);
       const zoom = button("dr-bench-version-pic", "", () => compare(entry, card, printing, values[index],
-        () => choosePrinting(printing), "This version"));
+        () => choosePrinting(printing, "COMPARE_BUTTON"), "This version"));
       zoom.setAttribute("aria-label", "Compare with your photo");
       zoom.append(picture(entry, printing, `Stock picture: ${card.name || ""} ${values[index][0]}`));
       const facts = node("div", "dr-bench-facts");
@@ -653,7 +653,7 @@
         reference.append(node("mark", "dr-bench-differs", references[index]));
         facts.append(reference);
       }
-      const choose = button("dr-bench-choice dr-bench-primary dr-bench-this", "This one", () => choosePrinting(printing));
+      const choose = button("dr-bench-choice dr-bench-primary dr-bench-this", "This one", () => choosePrinting(printing, "TILE_BUTTON"));
       tile.append(zoom, facts, choose);
       grid.append(tile);
     });
@@ -697,8 +697,9 @@
     loadPictures(entry);
     showPhoto(entry);
   }
-  function chooseCard(entry, card) {
-    if (card.printings.length === 1) { choosePrinting(card.printings[0]); return; }
+  // Every label records the control that made it (picked_via), so a picture tap can never pass for a choice.
+  function chooseCard(entry, card, via) {
+    if (card.printings.length === 1) { choosePrinting(card.printings[0], via); return; }
     entry.card = card; render(entry);
   }
   // A scan's own candidate, or one of the card's other versions (9 Dec): a catalogue card or a library printing.
@@ -707,14 +708,14 @@
     if (printing.catalogue_id) return {catalogue_id: printing.catalogue_id, picked_from: "VERSIONS"};
     return {reference: printing.reference, picked_from: "VERSIONS"};
   }
-  function choosePrinting(printing) {
+  function choosePrinting(printing, via) {
     compareView.hidden = true; comparing = null;
-    answer({level: "PRINTING", ...named(printing)});
+    answer({level: "PRINTING", ...named(printing), picked_via: via});
   }
   function notSureWhichVersion() {
     if (!current || !current.card) return;
     const own = current.card.printings.find(p => p.candidate_id) || current.card.printings[0];
-    answer({level: "CARD", ...named(own)});
+    answer({level: "CARD", ...named(own), picked_via: "NOT_SURE_BUTTON"});
   }
   function compare(entry, card, printing, facts, choose, caption) {
     if (entry.photo) comparePhoto.src = entry.photo; else comparePhoto.removeAttribute("src");
@@ -842,15 +843,15 @@
           li.append(node("span", "dr-bench-result-name", [row.name, row.card_number].filter(Boolean).join(" · ")),
             node("span", "dr-bench-result-set", [row.set_name, row.variant, row.language].filter(Boolean).join(" · ")));
           const choices = node("span", "dr-bench-result-choices");
-          choices.append(button("dr-bench-choice dr-bench-primary", "This version", () => answer({level: "PRINTING", catalogue_id: row.id, picked_from: "SEARCH"})),
-            button("dr-bench-choice", "This card, version not sure", () => answer({level: "CARD", catalogue_id: row.id, picked_from: "SEARCH"})));
+          choices.append(button("dr-bench-choice dr-bench-primary", "This version", () => answer({level: "PRINTING", catalogue_id: row.id, picked_from: "SEARCH", picked_via: "SEARCH_RESULT"})),
+            button("dr-bench-choice", "This card, version not sure", () => answer({level: "CARD", catalogue_id: row.id, picked_from: "SEARCH", picked_via: "SEARCH_RESULT"})));
           li.append(choices);
           return li;
         }));
         if (items.length) {
           const li = node("li", "dr-bench-result dr-bench-result-none");
           li.append(node("span", "dr-bench-result-set", "Not one of these?"),
-            button("dr-bench-choice", "Not in our catalogue", () => answer({level: "NOT_IN_CATALOGUE"})));
+            button("dr-bench-choice", "Not in our catalogue", () => answer({level: "NOT_IN_CATALOGUE", picked_via: "NOT_IN_CATALOGUE_BUTTON"})));
           searchList.append(li);
         }
       } catch (error) { if (mine === searchEpoch) searchStatus.textContent = `Search failed: ${error.message}`; }
@@ -869,7 +870,7 @@
         if (tile) { event.preventDefault(); tile.click(); }
       }
     } else if (key === "n" || key === "N") { event.preventDefault(); openSearch(); }
-    else if (key === "c" || key === "C") { event.preventDefault(); answer({level: "CANT_TELL"}); }
+    else if (key === "c" || key === "C") { event.preventDefault(); answer({level: "CANT_TELL", picked_via: "CANT_TELL_BUTTON"}); }
     else if (key === "u" || key === "U") { event.preventDefault(); notSureWhichVersion(); }
     else if (key === " ") { event.preventDefault(); skip(); }
     else if (key === "Backspace") { event.preventDefault(); back(); }
