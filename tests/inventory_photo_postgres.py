@@ -288,10 +288,12 @@ async def check(pglite=False):
                                                              SimpleNamespace(user_id=actors[2]))
             assert result["condition_review_status"] == "VERIFIED_GRADED" and result["shopify_eligible_condition"]
         row = await db.fetchrow("select * from tcg.inventory_items where id=$1", slab)
-        assert row["owner_id"] == owners[0] and row["condition_review_status"] == "VERIFIED_GRADED"
-        assert row["condition_verified_by_user_id"] == actors[2] and row["version"] == version + 1
+        # PGlite answers uuids as text, so compare as text.
+        assert str(row["owner_id"]) == str(owners[0]) and row["condition_review_status"] == "VERIFIED_GRADED", dict(row)
+        assert str(row["condition_verified_by_user_id"]) == str(actors[2]) and row["version"] == version + 1, dict(row)
         event = await db.fetchrow("select * from tcg.condition_review_events where inventory_id=$1", slab)
-        assert (event["owner_id"], event["created_by_user_id"], event["decision"]) == (owners[0], actors[2], "VERIFY_GRADED")
+        assert (str(event["owner_id"]), str(event["created_by_user_id"]), event["decision"]) == (
+            str(owners[0]), str(actors[2]), "VERIFY_GRADED"), dict(event)
         # With VERIFIED_GRADED the slab passes the listing gate's condition check (shopify_pipeline).
         from app.shopify_pipeline import _test_sync_missing
         assert "graded slab verification" not in _test_sync_missing({
