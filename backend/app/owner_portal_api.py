@@ -40,6 +40,7 @@ from .grading_worth import add_grading_checks, summary as grading_summary
 from .whatnot_sales import channel_status as whatnot_channel_status
 from .shopify_whatnot_channel import whatnot_publication_id
 from .settings import get_settings
+from . import slab_cert_verify
 from .seller_inventory_policy import ebay_listing_scope_blocker
 from .owner_inventory import add_reference_artwork
 from .inventory_reference_values import add_shared_reference_values, reference_totals, recommended_totals, shared_owner_portfolio
@@ -1484,6 +1485,20 @@ async def owner_graded_certificate_intake(
         if inventory is None:
             raise HTTPException(status_code=409, detail="Graded inventory creation could not be verified")
 
+        # 11 Dec 2026 (owner's option A, TCG_SLAB_CERT_VERIFIES_ENABLED, default off): a PSA/ACE record that agrees
+        # on certificate, card and grade verifies the slab; anything else goes to the founder check as before.
+        slab_verification = {"verified": False, "reason": "SWITCHED_OFF"}
+        if slab_cert_verify.enabled():
+            agrees, reason = slab_cert_verify.decide(
+                provider_result, grading_company=payload.grading_company, grade=effective_grade,
+                certificate_number=payload.certificate_number, catalogue=dict(catalogue))
+            slab_verification = {"verified": False, "reason": reason}
+            if agrees:
+                verified_row = await slab_cert_verify.apply(connection, inventory_id=inventory_id, owner_id=owner_id,
+                                                           user_id=user.user_id, result=provider_result)
+                if verified_row is not None:
+                    inventory = verified_row
+                    slab_verification = {"verified": True, "reason": reason}
         # Owner decisions 5 Dec 2026: the grader's own photo of this slab (ACE page, PSA API) is saved with
         # its source as the slab's listing picture, only when the record matches the chosen card.
         slab_photo = {"saved": False, "reason": "NO_VERIFIED_RECORD"}
@@ -1505,8 +1520,9 @@ async def owner_graded_certificate_intake(
                 provider_result.status.value if provider_result is not None else provider_error
             ),
             "verified": bool(provider_result and provider_result.verified),
-            "requires_drop_rate_review": True,
+            "requires_drop_rate_review": not slab_verification["verified"],
         }
+        response["slab_verification"] = slab_verification
         response["slab_photo"] = {key: value for key, value in slab_photo.items() if key != "media_ids"}
         # Owner decision 5 Dec 2026: the grader photo is the slab's listing picture. After the answer is
         # sent, it is copied to our object store and its Shopify file is made from that copy.
