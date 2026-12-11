@@ -163,6 +163,36 @@ select k->>0,k->>1,k->>2,k->>3
     and (k->>0,k->>1,k->>2,k->>3)<=(run.report->'cursor'->>0,run.report->'cursor'->>1,
       run.report->'cursor'->>2,run.report->'cursor'->>3)))"""
 
+# Plan 28 stage 2 (11 Dec 2026), behind TCG_ASKING_DEAD_END_BACKOFF_ENABLED (default off): a card
+# asked about on 2 or more days in the last 60 that never got a price since its first try is a dead
+# end (fewer than 3 UK sellers). It is asked again 14 days after its last try, and after 3 or more
+# tries only every 30 days: a slow re-check, so a card that later gains sellers is still found.
+# Stock and asked-for cards are never held back. Measured 11 Dec: 2,490 cards had been asked on 3+
+# days in 60, and 88% of them never priced.
+DEAD_END_LOOKBACK = timedelta(days=60)
+DEAD_END_AFTER_TWO = timedelta(days=14)
+DEAD_END_AFTER_THREE = timedelta(days=30)
+DEAD_END_SQL = """with tried as (
+ select k->>0 as provider,k->>1 as system_code,k->>2 as language,k->>3 as provider_id,run.started_at
+ from tcg.reference_asking_runs run,
+  jsonb_array_elements(run.report#>'{scope,reference_keys}') k
+ where run.started_at>=$1
+  and jsonb_typeof(run.report#>'{scope,reference_keys}')='array'
+  and (run.status='COMPLETE' or (jsonb_typeof(run.report->'cursor')='array'
+    and (k->>0,k->>1,k->>2,k->>3)<=(run.report->'cursor'->>0,run.report->'cursor'->>1,
+      run.report->'cursor'->>2,run.report->'cursor'->>3)))
+), per as (
+ select provider,system_code,language,provider_id,count(distinct started_at::date) as attempts,
+  max(started_at) as last_attempt,min(started_at) as first_attempt
+ from tried group by 1,2,3,4
+)
+select provider,system_code,language,provider_id
+ from per
+ where ((attempts>=3 and last_attempt>$3) or (attempts=2 and last_attempt>$2))
+  and not exists (select 1 from tcg.reference_asking_history h
+   where (h.provider,h.system_code,h.language,h.provider_id)=(per.provider,per.system_code,per.language,per.provider_id)
+    and h.observed_at>=per.first_attempt)"""
+
 VALID_SQL = f"""with wanted as materialized (
  select * from jsonb_to_recordset($1::jsonb) as x(
    provider text,system_code text,language text,provider_id text)
@@ -265,7 +295,8 @@ def cheap_stock(guide_rows, *, floor=MIN_GUIDE_MINOR):
             if type(row.get("cardmarket_minor")) is int and 0 < row["cardmarket_minor"] < floor}
 
 
-def candidate_keys(stock_rows, guide_rows, busy_rows, *, asked_rows=(), limit=VALIDATE_LIMIT):
+def candidate_keys(stock_rows, guide_rows, busy_rows, *, asked_rows=(), limit=VALIDATE_LIMIT,
+                   dead_end_rows=()):
     """Stock first, asked-for next, then each claim's highest guide values.
 
     Returns ``(keys, held)``: an ordered, de-duplicated list and the set of
@@ -274,6 +305,8 @@ def candidate_keys(stock_rows, guide_rows, busy_rows, *, asked_rows=(), limit=VA
     line's high values cannot push another line out before validation.
     """
     busy = {_key(row) for row in busy_rows}
+    # Dead ends rest only in the rotation claims: stock and asked-for are never held back.
+    resting = {_key(row) for row in dead_end_rows}
     held = {_key(row) for row in stock_rows} - busy
     ordered = sorted(held)
     seen = set(ordered)
@@ -286,7 +319,7 @@ def candidate_keys(stock_rows, guide_rows, busy_rows, *, asked_rows=(), limit=VA
     taken = {claim.name: [] for claim in CLAIMS}
     for row in sorted(guide_rows, key=lambda row: (-row["guide_minor"], _key(row))):
         key, claim = _key(row), claim_of(row["system_code"])
-        if key in busy or key in seen or claim is None or len(taken[claim]) >= per_claim:
+        if key in busy or key in resting or key in seen or claim is None or len(taken[claim]) >= per_claim:
             continue
         seen.add(key)
         taken[claim].append(key)
@@ -408,8 +441,16 @@ async def catalogue_pool(connection, now):
     return rows
 
 
+def dead_end_backoff(settings) -> bool:
+    return bool(getattr(settings, "asking_dead_end_backoff_enabled", False))
+
+
+def batch_details(settings) -> bool:
+    return bool(getattr(settings, "asking_batch_details_enabled", False))
+
+
 async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALLS_PER_SLOT,
-                         asked_for=no_asked_for, wide=False):
+                         asked_for=no_asked_for, wide=False, backoff=False):
     """This run's cards: ``(targets, stock target count, plan)``.
 
     ``plan`` holds the slots each claim was given and the run's call limit.
@@ -435,7 +476,10 @@ async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALL
         stock = [row for row in stock if _key(row) not in cheap]
     guide = await catalogue_pool(connection, now)
     busy = await connection.fetch(BUSY_SQL, now - ATTEMPT_MEMORY, timeout=SELECTION_TIMEOUT_SECONDS)
-    candidates, held = candidate_keys(stock, guide, busy, asked_rows=asked_rows)
+    resting = (await connection.fetch(DEAD_END_SQL, now - DEAD_END_LOOKBACK, now - DEAD_END_AFTER_TWO,
+                                      now - DEAD_END_AFTER_THREE, timeout=SELECTION_TIMEOUT_SECONDS)
+               if backoff else [])
+    candidates, held = candidate_keys(stock, guide, busy, asked_rows=asked_rows, dead_end_rows=resting)
     if not candidates:
         return [], 0, {"skip": "NO_CANDIDATES", "reserve": reserve}
     wanted = [dict(zip(KEYS, key)) for key in candidates]
@@ -445,6 +489,8 @@ async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALL
                           asked_used_today=asked_used, calls_per_slot=per_slot, reserve=reserve)
     targets = target_keys(queues, slots)
     plan = {"slots": slots, "max_queries": run_call_limit(slots, used_today, now, asked_used, cap=cap)}
+    if backoff:
+        plan["dead_ends_resting"] = len(resting)
     return targets, sum(1 for key in targets if tuple(key) in held), plan
 
 
@@ -472,7 +518,8 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
         used_today = state["used_today"]
         targets, held, plan = await choose_targets(
             connection, now, used_today=used_today, asked_for=asked_for, wide=wide_stock(settings),
-            per_slot=calls_per_slot(state.get("paced_requests"), state.get("paced_targets")))
+            per_slot=calls_per_slot(state.get("paced_requests"), state.get("paced_targets")),
+            backoff=dead_end_backoff(settings))
     if not targets:
         log_skip(now, (plan or {}).get("skip") or "NO_TARGETS", used_today=used_today, cap=daily_cap(settings),
                  reserve=(plan or {}).get("reserve"), wide=wide_stock(settings))
@@ -483,7 +530,8 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
         report = await asyncio.wait_for(collect(
             pool, actor, client, run=True, apply=True, max_queries=plan["max_queries"],
             include_priced=True, reference_keys=targets,
-            postcode=settings.ebay_origin_postcode, observe=log_listing_outcomes),
+            postcode=settings.ebay_origin_postcode, observe=log_listing_outcomes,
+            **({"batch_details": True} if batch_details(settings) else {})),
             timeout=RUN_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
         log.error("EBAY_ASKING_SCHEDULE_TIMEOUT targets=%s", len(targets))
@@ -493,5 +541,9 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
         return {"status": "STOPPED", "stop_reason": getattr(exc, "code", type(exc).__name__),
                 "targets": len(targets), "stock_targets": held}
     summary = run_summary(report, len(targets), held, plan["slots"])
+    if "dead_ends_resting" in plan:
+        summary["dead_ends_resting"] = plan["dead_ends_resting"]
+    if report.get("detail_strategy"):
+        summary["detail_strategy"] = report["detail_strategy"]
     log.warning("EBAY_ASKING_SCHEDULE %s", json.dumps(summary, sort_keys=True, default=str))
     return summary
