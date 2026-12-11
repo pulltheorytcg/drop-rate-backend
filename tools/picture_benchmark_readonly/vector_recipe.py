@@ -1,4 +1,9 @@
-"""Recipe "vector shortlist" (Plan 25, 11 Dec 2026; the lead after the 6bb5860 run). DEV ONLY.
+"""Recipes R7 / R7u "vector shortlist" (Plan 25, 11 Dec 2026; Fable's decisions on the 6bb5860 run). DEV ONLY.
+
+R7  = the reader's nearest search as the shortlist (k60, k200) -> R2's closed-set text agreement over it (number with
+      partials and confusions, name in the candidate's language, set code), with a margin over the best candidate of a
+      DIFFERENT number (> 0, chosen by cross-validation); scan references RAISE-ONLY; printing left to the tiles.
+R7u = today's free reader first; R7 only where today is silent.
 
 The 6bb5860 run: the reader's nearest search over the whole game's library puts the true card in its top 200 on 29 of
 34 dev scans (top 60: 25), against 17 for today's fingerprint shortlist. Here that shortlist feeds today's R2 decision
@@ -45,7 +50,8 @@ def candidates(nearest: Sequence[Mapping[str, Any]], url_rows: Mapping[str, Mapp
         seen.add(url)
         out.append(_compact(row, sim, None, "text"))
     for c in out:
-        c["agreement"] = {"score": float(agreement(c)["score"])}
+        a = agreement(c)
+        c["agreement"] = {k: float(a.get(k) or 0.0) for k in ("score", "number", "name", "set")}
     return sorted(out, key=lambda c: -c["sim"])
 
 
@@ -98,7 +104,11 @@ def variant_lists(rows: Sequence[Mapping[str, Any]], scan_refs, card_key_row, re
 
 
 def variants() -> list[str]:
-    return [f"vector_k{k}{suffix}" for k in KS for suffix in ("", "_raise_card", "_raise_session")]
+    return [f"R7_k{k}{suffix}" for k in KS for suffix in ("", "_raise_card", "_raise_session")]
+
+
+def _list_name(variant: str) -> str:
+    return variant.replace("R7_k", "vector_k")
 
 
 def _quant(values: Sequence[float]) -> dict[str, Any]:
@@ -109,14 +119,33 @@ def _quant(values: Sequence[float]) -> dict[str, Any]:
             "p95": round(ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))], 1)}
 
 
+def checker(chosen: Mapping[str, Any], weights: Mapping[str, float]) -> str:
+    """Which check carried the confirmation: number, name or set (the largest weighted part)."""
+    a = chosen.get("agreement") or {}
+    parts = {k: weights[k] * float(a.get(k) or 0.0) for k in ("number", "name", "set")}
+    return max(parts, key=parts.get) if any(parts.values()) else "none"
+
+
+def _held_out(dev, decide, folds, fold_of, right) -> dict[str, tuple[str, Any]]:
+    """Per scan: (RIGHT / WRONG / SILENT, chosen) at the point fitted without its fold."""
+    per = {}
+    for fold in folds:
+        for row in (r for r in dev if fold_of(r) == fold["fold"]):
+            chosen = decide(row, *fold["point"]) if fold["point"] is not None else None
+            per[str(row["run"])] = ("SILENT", None) if chosen is None else (("RIGHT" if right(row, chosen) else "WRONG"), chosen)
+    return per
+
+
 def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome: Callable[[Mapping[str, Any]], str],
            card_of: Callable[[str], bool], blurred, scan_refs, card_key_row) -> dict[str, Any]:
-    """Dev only: each variant cross-validated alone and today-first, by game and blur, with worse_than_today."""
+    """Dev only: R7 and R7u per variant, cross-validated, by game and blur, ceilings, checks, worse_than_today, ms."""
     dev = [r for r in rows if str(r.get("split") or "").startswith("dev") and r.get("_vector")]
     if not dev:
         return {"scans": 0, "note": "no vector data (reader not configured or every call refused)"}
     variant_lists(dev, scan_refs, card_key_row, recipes)
-    grid = [(k, f, m) for k in DECIDE_KS for f in recipes.FLOORS for m in recipes.MARGINS]
+    margins = [m for m in recipes.MARGINS if m > 0]          # Fable: a margin over a different number is required
+    grid = [(k, f, m) for k in DECIDE_KS for f in recipes.FLOORS for m in margins]
+    grid_margin0 = [(k, f, m) for k in DECIDE_KS for f in recipes.FLOORS for m in recipes.MARGINS]
 
     def fold_of(row):
         return str(row.get("split"))
@@ -130,52 +159,66 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
     def today_answers(row):
         return today_outcome(row) != "SILENT"
 
+    games = sorted({r.get("game") or "?" for r in dev})
     out: dict[str, Any] = {"scans": len(dev), "today": {
         "answered": sum(1 for r in dev if today_answers(r)), "right": sum(1 for r in dev if today_right(r)),
         "wrong": sum(1 for r in dev if today_wrong(r))}, "variants": {}}
     for name in variants():
-        def decide(row, k, floor, margin, name=name):
-            return recipes.r2_decide(row["_vlists"][name], k, floor, margin)
+        lists = _list_name(name)
 
-        def decide_first(row, *point, name=name):
-            if today_answers(row):
-                return {"today": True}
-            return decide(row, *point)
+        def decide(row, k, floor, margin, lists=lists):
+            return recipes.r2_decide(row["_vlists"][lists], k, floor, margin)
 
-        def right_first(row, chosen):
+        def decide_u(row, *point, decide=decide):
+            return {"today": True} if today_answers(row) else decide(row, *point)
+
+        def right_u(row, chosen):
             return today_right(row) if chosen.get("today") else right_card(row, chosen)
-        alone = recipes.cross_validate(dev, decide, grid, right_card, fold_of)
-        first = recipes.cross_validate(dev, decide_first, grid, right_first, fold_of)
-        # Per-scan held-out outcome under today-first, for the splits and worse_than_today.
-        per: dict[str, str] = {}
-        for fold in first["folds"]:
-            point = fold["point"]
-            for row in (r for r in dev if fold_of(r) == fold["fold"]):
-                chosen = decide_first(row, *point) if point is not None else ({"today": True} if today_answers(row) else None)
-                per[str(row["run"])] = "SILENT" if chosen is None else ("RIGHT" if right_first(row, chosen) else "WRONG")
+        r7 = recipes.cross_validate(dev, decide, grid, right_card, fold_of)
+        r7_m0 = recipes.cross_validate(dev, decide, grid_margin0, right_card, fold_of)
+        r7u = recipes.cross_validate(dev, decide_u, grid, right_u, fold_of)
+        per7 = _held_out(dev, decide, r7["folds"], fold_of, right_card)
+        per7u = _held_out(dev, decide_u, r7u["folds"], fold_of, right_u)
+        in_list = {str(r["run"]) for r in dev if any(right_card(r, c) for c in r["_vlists"][lists])}
 
-        def split(group):
-            return {"scans": len(group), "answered": sum(1 for r in group if per[str(r["run"])] != "SILENT"),
-                    "right": sum(1 for r in group if per[str(r["run"])] == "RIGHT"),
-                    "wrong": sum(1 for r in group if per[str(r["run"])] == "WRONG"),
+        def split(group, per):
+            return {"scans": len(group), "right": sum(1 for r in group if per[str(r["run"])][0] == "RIGHT"),
+                    "wrong": sum(1 for r in group if per[str(r["run"])][0] == "WRONG"),
+                    "silent": sum(1 for r in group if per[str(r["run"])][0] == "SILENT"),
+                    "card_in_shortlist": sum(1 for r in group if str(r["run"]) in in_list),
                     "today_right": sum(1 for r in group if today_right(r))}
-        games = sorted({r.get("game") or "?" for r in dev})
+
+        def summary(cv):
+            return {k: cv[k] for k in ("total_held_out", "range_per_fold", "same_point_in_every_fold")} \
+                | {"points": [f["point"] for f in cv["folds"]]}
+        checks: dict[str, dict[str, int]] = {}
+        for r in dev:
+            verdict, chosen = per7[str(r["run"])]
+            if verdict == "RIGHT":
+                g = checks.setdefault(r.get("game") or "?", {})
+                c = checker(chosen, recipes.WEIGHTS)
+                g[c] = g.get(c, 0) + 1
         out["variants"][name] = {
-            "alone": {k: alone[k] for k in ("total_held_out", "range_per_fold", "same_point_in_every_fold")}
-            | {"points": [f["point"] for f in alone["folds"]]},
-            "today_first": {k: first[k] for k in ("total_held_out", "range_per_fold", "same_point_in_every_fold")}
-            | {"points": [f["point"] for f in first["folds"]]},
-            "by_game": {g: split([r for r in dev if (r.get("game") or "?") == g]) for g in games},
-            "blurred": split([r for r in dev if blurred(r)]), "sharp": split([r for r in dev if blurred(r) is False]),
-            "worse_than_today": {"new_wrong": sum(1 for r in dev if per[str(r["run"])] == "WRONG" and not today_wrong(r)),
-                                 "lost_right": sum(1 for r in dev if today_right(r) and per[str(r["run"])] != "RIGHT")},
-            "raised_in_top20_p50": _p50([sum(1 for c in r["_vlists"][name][:20] if c.get("raised")) for r in dev]),
+            "R7": summary(r7), "R7_margin_0_allowed": summary(r7_m0), "R7u": summary(r7u),
+            "ceiling_card_in_shortlist": len(in_list),
+            "R7_by_game": {g: split([r for r in dev if (r.get("game") or "?") == g], per7) for g in games},
+            "R7u_by_game": {g: split([r for r in dev if (r.get("game") or "?") == g], per7u) for g in games},
+            "R7u_blurred": split([r for r in dev if blurred(r)], per7u),
+            "R7u_sharp": split([r for r in dev if blurred(r) is False], per7u),
+            "R7_confirmed_by": checks,
+            "R7u_worse_than_today": {
+                "new_wrong": sum(1 for r in dev if per7u[str(r["run"])][0] == "WRONG" and not today_wrong(r)),
+                "lost_right": sum(1 for r in dev if today_right(r) and per7u[str(r["run"])][0] != "RIGHT")},
+            "raised_in_top20_p50": _p50([sum(1 for c in r["_vlists"][lists][:20] if c.get("raised")) for r in dev]),
         }
-    out["added_ms"] = {"reader_round_trip": _quant([(r.get("_vector") or {}).get("ms") for r in dev]),
-                       "note": "the reader's nearest call; agreement scoring and raising are under 1 ms. Live, the "
-                               "call would run beside today's read, not after it."}
-    out["note"] = ("dev only, cross-validated over the dev folds (fit on the others, scored on each). today_first: "
-                   "today's answer stands when it answers; the variant only fills silences. Test side never scored.")
+    out["added_ms"] = {
+        "shortlist_reader_round_trip": _quant([(r.get("_vector") or {}).get("ms") for r in dev]),
+        "agreement_over_shortlist": _quant([(r.get("_vector") or {}).get("agree_ms") for r in dev]),
+        "note": "on top of the shortlist: the agreement scoring over it, reusing today's whole-card read (no new read); "
+                "raising and the decision are under 1 ms. Live, the reader call runs beside today's read."}
+    out["note"] = ("dev only, cross-validated over the dev folds (fit on the others, scored on each). R7 requires a "
+                   "margin > 0 over a different number; R7_margin_0_allowed is the same with 0 allowed (the earlier "
+                   "R2 failure mode). R7u: today's answer stands; R7 fills silences. Test side never scored.")
     for r in dev:
         r.pop("_vlists", None)
     return out

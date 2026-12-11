@@ -1230,12 +1230,13 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                 card, printing = recall.found(ranked_rows[:k], truth_refs, rr.same_number, names_match)
                                 variants[f"vector_k{k}"] = {"card": card, "printing": printing, "pool": len(ranked_rows[:k])}
                             # Recipe "vector shortlist" (11 Dec): these candidates into R2's decision, after the run.
-                            vector_data[run_id] = {
-                                "ms": round(vector_timing["round_trip_ms"][-1], 1),
-                                "cands": vector_recipe.candidates(
-                                    near.get("nearest") or [], url_rows, text_cands,
-                                    lambda url: (float(picture_cache[url][0] @ photo_whole) if url in picture_cache else None),
-                                    lambda c: recipes.agreement(all_text, c))}
+                            agree_began = time.perf_counter()
+                            v_cands = vector_recipe.candidates(
+                                near.get("nearest") or [], url_rows, text_cands,
+                                lambda url: (float(picture_cache[url][0] @ photo_whole) if url in picture_cache else None),
+                                lambda c: recipes.agreement(all_text, c))
+                            vector_data[run_id] = {"ms": round(vector_timing["round_trip_ms"][-1], 1), "cands": v_cands,
+                                                   "agree_ms": round((time.perf_counter() - agree_began) * 1000, 1)}
                         else:
                             vector_timing["refused"].append(str(near.get("error") or status))
                         r2["recall"] = {"variants": variants, "voted_game": built["voted_game"], "game_wrong": built["game_wrong"],
@@ -1331,7 +1332,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             "scan_references_dev": scan_refs_report,
             "scan_references_outline_dev": scan_refs_outline,
             "card_relative_dev": card_relative.report(dev_rows, blurred),
-            "vector_shortlist_dev": vector_report,
+            "R7_vector_shortlist_dev": vector_report,
             "vector_firststage": {"indexes": reader_indexes, "refused": dict(Counter(vector_timing["refused"])),
                                   **{k: _quantiles(v) for k, v in vector_timing.items() if k != "refused"}},
             # Pane-check suspects (9 Dec): founder-owner tier-A scans whose photo nearly matches its own stock picture.

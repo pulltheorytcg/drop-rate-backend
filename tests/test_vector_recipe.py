@@ -53,9 +53,9 @@ def test_report_cross_validates_each_variant_today_first_and_counts_worse_than_t
     for i in range(10):
         right = f"OP01-{i:03d}"
         cands = [{"number": right, "name": f"Name{i}", "provider_id": f"p{i}", "image_url": f"u{i}", "sim": 0.9,
-                  "vrank": 0, "source": "vector", "agreement": {"score": 0.9}},
+                  "vrank": 0, "source": "vector", "agreement": {"score": 0.9, "number": 1.0, "name": 0.6, "set": 0.0}},
                  {"number": "OP01-299", "name": "Other", "provider_id": "px", "image_url": "ux", "sim": 0.8,
-                  "vrank": 1, "source": "vector", "agreement": {"score": 0.1}}]
+                  "vrank": 1, "source": "vector", "agreement": {"score": 0.1, "number": 0.0, "name": 0.3, "set": 0.0}}]
         rows.append({"run": f"r{i}", "split": f"dev_fold_{i % 2}", "game": "ONE_PIECE_CARD_GAME",
                      "truth_number": right, "truth_name": f"Name{i}", "card": right,
                      "outcomes": {"free_reader/fr1-today": "RIGHT_CARD" if i < 3 else "SILENT"},
@@ -65,10 +65,13 @@ def test_report_cross_validates_each_variant_today_first_and_counts_worse_than_t
         return chosen.get("number") == row["truth_number"]
     out = vr.report(rows, recipes, right_card, lambda r: r["outcomes"]["free_reader/fr1-today"],
                     lambda o: o.startswith("RIGHT"), lambda r: None, scan_refs, lambda r: r["card"])
-    v = out["variants"]["vector_k60"]
+    v = out["variants"]["R7_k60"]
     assert out["today"]["right"] == 3
-    assert v["alone"]["total_held_out"]["right"] == 10 and v["alone"]["total_held_out"]["wrong"] == 0
-    assert v["today_first"]["total_held_out"]["right"] == 10
-    assert v["worse_than_today"] == {"new_wrong": 0, "lost_right": 0}
-    assert set(out["variants"]) == set(vr.variants()) and out["added_ms"]["reader_round_trip"]["p50"] == 150.0
+    assert v["R7"]["total_held_out"]["right"] == 10 and v["R7"]["total_held_out"]["wrong"] == 0
+    assert all(p is None or p[2] > 0 for p in v["R7"]["points"]), "R7 requires a margin over a different number"
+    assert v["R7u"]["total_held_out"]["right"] == 10 and v["ceiling_card_in_shortlist"] == 10
+    assert v["R7u_worse_than_today"] == {"new_wrong": 0, "lost_right": 0}
+    assert v["R7_by_game"]["ONE_PIECE_CARD_GAME"]["right"] == 10
+    assert sum(v["R7_confirmed_by"]["ONE_PIECE_CARD_GAME"].values()) == 10
+    assert set(out["variants"]) == set(vr.variants()) and out["added_ms"]["shortlist_reader_round_trip"]["p50"] == 150.0
     assert all("_vlists" not in r for r in rows)
