@@ -3865,6 +3865,8 @@ window.DropRateScanner = (() => {
             const add = button("Add", () => this.quickAdd(item, item.suggested), "dr-scan-primary");
             add.dataset.quickAdd = "true"; add.disabled = this.saving; copy.append(add);
           }
+          const sellBlock = this.scanSellBlock(item, tied.length);
+          if (sellBlock) copy.append(sellBlock);
           const more = button("Edit details", () => this.openDetails(item), "dr-scan-text-button");
           more.dataset.editDetails = "true"; more.disabled = !this.editable(item); copy.append(more);
         } else if (koreanBlocked(item) && item.status !== "added") {
@@ -3875,6 +3877,8 @@ window.DropRateScanner = (() => {
           const edit = button(book(item) ? "Review book details" : item.status === "unresolved" ? "Confirm match" : "Add to collection", () => this.openDetails(item));
           edit.disabled = !this.editable(item); copy.append(edit);
         }
+        // Plan 27: once Sell has added the card, its block ("On sale at £X · Stop selling") stays on the tile.
+        if (!this.quickAddable(item) && item.scanSell?.started && item.scanSell.block) copy.append(item.scanSell.block);
         copy.append(this.removeControl(item));
         if (item.status === "added") copy.append(node("span", "dr-scan-added", item.autoAccept ? "Added automatically" : "Added to collection"));
         if (item.status === "added" && item.finishPick && window.DropRateFinishPick?.needed(item.finishPick)) {
@@ -4179,6 +4183,54 @@ window.DropRateScanner = (() => {
         }
       }
       return block;
+    }
+
+    /* Plan 27 (one-tap sell, 11 Dec 2026): "Sell for £X" on the review tile, from scan-sell.js. Only when that module is
+       on the page; its server check answers "OFF" unless TCG_SCAN_SELL_ENABLED is on for this account, and then the tile
+       is exactly as before. Asked in the background: Add and the version tiles are drawn first and never wait for it,
+       and nothing here touches how the reader's answers arrive. The block is kept on the item, so a redraw moves the
+       same element (its 10-second Undo keeps running). Version tiles add on tap, so with several versions it is offered
+       only for a card the seller already chose. */
+    scanSellBlock(item, versions) {
+      const sell = window.DropRateScanSell;
+      const current = item.scanSell;
+      if (!sell || typeof sell.offer !== "function" || typeof sell.render !== "function" || this.options.role !== "seller") return null;
+      const candidate = versions > 1 ? item.selected : selected(item);
+      const catalogueId = candidate?.catalogue_id, runId = item.run?.id;
+      if (current?.started) return current.block;
+      if (!catalogueId || !runId) return null;
+      const key = runId + ":" + catalogueId;
+      if (current?.key === key) return current.block;
+      const state = item.scanSell = {key, block: null, started: false};
+      const versionTapped = Boolean(item.selected) && item.selected !== item.suggested;
+      const request = (path, options = {}) => this.request(path, {...options,
+        headers: {"Content-Type": "application/json", ...options.headers}});
+      Promise.resolve()
+        .then(() => sell.offer({runId, catalogueId, versionTapped, request}))
+        .then(answer => {
+          if (item.scanSell !== state || !this.active() || !this.items.includes(item)) return;
+          const block = sell.render(answer, {runId, catalogueId, versionTapped, request, scanStartedAt: null,
+            add: id => this.addForSell(item, candidate, id),
+            onState: value => { state.state = value; state.started = !["UNDONE", "CANCELLED"].includes(value); }});
+          if (!block) return;
+          state.block = block;
+          if (this.view === "review") this.renderReview();
+        })
+        .catch(() => {});
+      return null;
+    }
+
+    /* scan-sell.js's add(catalogueId): the review tile's own Add (quickAdd, unchanged), then the saved copy's id and
+       version from the intake answer it already keeps on the item. */
+    async addForSell(item, candidate, catalogueId) {
+      const chosen = (catalogueId && catalogueId !== candidate?.catalogue_id
+        && (item.candidates || []).find(other => other.catalogue_id === catalogueId)) || candidate;
+      if (item.status !== "added") await this.quickAdd(item, chosen);
+      const saved = (item.requests || []).map(pending => pending.result?.inventory).find(row => row?.id);
+      if (item.status !== "added" || !saved || !Number.isInteger(saved.version)) {
+        throw new Error(item.error || "This card was not added. Use Add instead.");
+      }
+      return {inventory_id: saved.id, version: saved.version};
     }
 
     async quickAdd(item, candidate, {queued = false} = {}) {
