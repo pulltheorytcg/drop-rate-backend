@@ -11,7 +11,10 @@
     SUSPECT_PICTURE_TAP a scan bench label that may have been a picture tap: picked from the scan's own candidates at
                         printing level, with no control recorded, while the #1534 page was live (8 Dec 22:47:18 UTC
                         until #1535). Kept, never truth. The same rule in SQL:
-                        tcg.recognition_bench_label_suspect_reason (migration 20261209090000), 11 Dec 2026
+                        tcg.recognition_bench_label_suspect_reason (migration 20261209090000), 11 Dec 2026.
+                        The founder rechecks each one blind: a recheck that agrees makes it truth (two answers);
+    SUSPECT_TAP_DISPUTED a recheck that differs from a suspected tap: not truth until a third answer decides
+                        (tcg.recognition_bench_label_recheck_state = 'DIFFERS')
 
 The confirmation time and the CardSight flag come from the audited read tcg.benchmark_kept_scan_candidates
 (database/migrations/20261208210000), as the scan bench reads them. A replay that cannot read them still drops the
@@ -57,11 +60,14 @@ def bench_label_suspect_reason(label: Mapping[str, Any] | None) -> str | None:
 
 def excluded_reason(answer: Mapping[str, Any], feedback: Mapping[str, Any] | None) -> str | None:
     """Why this answer may not be used as truth, or None. An answer taken from a scan bench label carries it as
-    answer["bench_label"] (level, picked_from, picked_via, labelled_at in UTC)."""
+    answer["bench_label"] (level, picked_from, picked_via, labelled_at in UTC, and recheck_state from
+    tcg.recognition_bench_label_recheck_state)."""
     if is_pane_test_upload(answer):
         return "PANE_TEST_UPLOAD"
     if bench_label_suspect_reason(answer.get("bench_label")):
         return "SUSPECT_PICTURE_TAP"
+    if (answer.get("bench_label") or {}).get("recheck_state") == "DIFFERS":
+        return "SUSPECT_TAP_DISPUTED"
     if str(answer.get("truth_number") or "").upper() in PRINTING_UNKNOWN:
         return "PRINTING_UNKNOWN"
     if feedback and feedback.get("assist_provider"):
