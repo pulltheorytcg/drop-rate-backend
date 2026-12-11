@@ -256,7 +256,10 @@ async def check(pglite=False):
               'content_sha256', md5(m.content_sha256) || md5(m.content_sha256)))).*
             from tcg.media_assets m where m.id=$1""", receipt_ids["GRADED_CARD"])
         await db.execute("""update tcg.media_assets set approval_status='APPROVED',rights_status='VERIFIED',
-            shopify_file_status='READY' where inventory_id=$1""", slab)
+            rights_basis='Synthetic first-party capture',approved_by_user_id=$2,approved_at=now(),
+            alt_text=coalesce(nullif(btrim(alt_text),''),'Synthetic graded slab'),shopify_file_status='READY',
+            shopify_file_gid=coalesce(nullif(btrim(shopify_file_gid),''),'gid://shopify/MediaImage/synthetic-'||side)
+            where inventory_id=$1""", slab, actors[2])
         version = await db.fetchval("select version from tcg.inventory_items where id=$1", slab)
         verify = condition_review.ConditionReviewRequest(version=version, decision="VERIFY_GRADED")
 
