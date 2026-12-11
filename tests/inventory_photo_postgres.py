@@ -300,6 +300,25 @@ async def check(pglite=False):
             "condition_review_status": row["condition_review_status"], "seal_status": None, "language": "English",
             "catalogue_language": None, "store_price_minor": 7500, "storage_location_id": "location-id",
             "registered_location_id": "location-id", "registered_location_active": True})
+        # A non-founder still cannot write an audit row for another owner's card (RLS, not just the API).
+        front_id, back_id = event["front_media_asset_id"], event["back_media_asset_id"]
+        try:
+            async with connection(db, actors[1], "non-founder-foreign-event") as c:
+                await c.execute("""insert into tcg.condition_review_events(owner_id,inventory_id,front_media_asset_id,
+                    back_media_asset_id,decision,notes,created_by_user_id) values($1,$2,$3,$4,'VERIFY_GRADED','',$5)""",
+                    owners[0], slab, front_id, back_id, actors[1])
+            raise AssertionError("A non-founder wrote a condition review for another owner")
+        except (asyncpg.InsufficientPrivilegeError, RuntimeError) as exc:
+            assert "row-level security" in str(exc), str(exc)
+        # Nor may a founder write one in someone else's name.
+        try:
+            async with connection(db, actors[2], "founder-as-someone-else") as c:
+                await c.execute("""insert into tcg.condition_review_events(owner_id,inventory_id,front_media_asset_id,
+                    back_media_asset_id,decision,notes,created_by_user_id) values($1,$2,$3,$4,'VERIFY_GRADED','',$5)""",
+                    owners[0], slab, front_id, back_id, actors[0])
+            raise AssertionError("A founder wrote a condition review as another user")
+        except (asyncpg.InsufficientPrivilegeError, RuntimeError) as exc:
+            assert "row-level security" in str(exc), str(exc)
         # The seller sees the audit row for their own slab; another seller does not.
         async with connection(db, actors[0], "seller-reads-review") as c:
             assert await c.fetchval("select count(*) from tcg.condition_review_events where inventory_id=$1", slab) == 1
