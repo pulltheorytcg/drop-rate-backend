@@ -374,6 +374,12 @@ def create_app() -> FastAPI:
         if settings.route_error_watch_enabled and settings.catalogue_maintenance_actor_user_id:
             maintenance_tasks.append(asyncio.create_task(route_health.run_watch_loop(
                 job_db, UUID(str(settings.catalogue_maintenance_actor_user_id)))))
+        # 11 Dec 2026: scheduled job watch: a founder alert when a job has failed 2 days running
+        # (job_health.py, TCG_JOB_FAILURE_WATCH_ENABLED). Its first check, a minute after start, is the backfill.
+        if settings.job_failure_watch_enabled and settings.catalogue_maintenance_actor_user_id:
+            from . import job_health
+            maintenance_tasks.append(asyncio.create_task(job_health.run_watch_loop(
+                job_db, UUID(str(settings.catalogue_maintenance_actor_user_id)))))
         # Kept scan photos: hourly retention cleanup (TCG_SCAN_PHOTO_CLEANUP_ENABLED, default on).
         from .recognition_scan_photos import cleanup_enabled as scan_photo_cleanup_enabled
         if settings.catalogue_maintenance_actor_user_id and scan_photo_cleanup_enabled():

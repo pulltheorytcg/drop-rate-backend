@@ -403,6 +403,8 @@ class Settings:
     paid_check_shadow_enabled: bool = False
     # 8 Dec 2026 (route_health.py): founder alert when a route fails on >20% of >=20 calls in 15 min. On by default.
     route_error_watch_enabled: bool = True
+    # 11 Dec 2026 (job_health.py): founder alert when a scheduled job has failed 2 days running. On by default.
+    job_failure_watch_enabled: bool = True
     # 8 Dec 2026: the early sheet (plan "free-first early sheet"): the free reader's accepted card is streamed to
     # the phone as soon as it is read, before the paid answer. Founder and test accounts only. Off by default.
     free_first_early_sheet_enabled: bool = False
@@ -819,6 +821,7 @@ class Settings:
             free_reader_name_band_mode=_failsafe_choice("TCG_FREE_READER_NAME_BAND_MODE", "band", {"band", "whole"}),
             paid_check_shadow_enabled=_failsafe_boolean("TCG_PAID_CHECK_SHADOW_ENABLED", False),
             route_error_watch_enabled=_failsafe_boolean("TCG_ROUTE_ERROR_WATCH_ENABLED", True),
+            job_failure_watch_enabled=_failsafe_boolean("TCG_JOB_FAILURE_WATCH_ENABLED", True),
             free_first_early_sheet_enabled=_failsafe_boolean("TCG_FREE_FIRST_EARLY_SHEET", False),
             stream_probe_enabled=_failsafe_boolean("TCG_STREAM_PROBE_ENABLED", False),
             korean_collection_enabled=_failsafe_boolean("TCG_KOREAN_COLLECTION_ENABLED", False),
