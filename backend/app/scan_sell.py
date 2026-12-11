@@ -225,6 +225,8 @@ def decide(product: dict | None, run: dict | None, *, version_tapped: bool, pric
         answer["price_minor"], answer["price_label"] = price_minor, price_label
     else:
         answer["missing"].append("price")
+        if "finish" not in answer["missing"] and under_minimum(price_minor):
+            answer["guide_minor"] = under_minimum(price_minor)   # "Guide £0.13 (under £1 minimum): set your price"
     answer["offer"] = "SELL"
     return answer
 
@@ -255,6 +257,13 @@ class ReadyRequest(BaseModel):
     # The seller's chip choice when the finish or the language was missing (asked on the tile).
     finish: str | None = Field(default=None, max_length=40)
     language: str | None = Field(default=None, max_length=40)
+
+
+def under_minimum(price_minor: Any) -> int | None:
+    """A guide price that exists but is under the £1 selling minimum (shown, never pre-filled; 11 Dec 2026)."""
+    if isinstance(price_minor, int) and not isinstance(price_minor, bool) and 0 < price_minor < 100:
+        return price_minor
+    return None
 
 
 def likely_version(versions: list[dict]) -> str | None:
@@ -363,6 +372,7 @@ async def _versions(request: Request, user: AuthenticatedUser, product: dict, ru
                         "card_number": row.get("card_number"), "language": row.get("language"),
                         "variant": row.get("variant"), "picture": picture,
                         "price_minor": price_minor if isinstance(price_minor, int) and price_minor >= 100 else None,
+                        "guide_minor": under_minimum(price_minor),
                         "price_label": price_label,
                         "visual": float(row["visual"]) if row.get("visual") is not None else None})
     return out

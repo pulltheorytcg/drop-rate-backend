@@ -20,6 +20,8 @@
   const CONDITIONS = ["Near Mint", "Lightly Played", "Moderately Played", "Heavily Played", "Damaged"];
   const NO_PICTURE = "No shop picture for this version yet. It goes on sale now and is listed as soon as Drop Rate adds the picture.";
   const pounds = minor => "£" + (minor / 100).toFixed(2);
+  // A guide price under the £1 selling minimum is shown, never pre-filled (11 Dec 2026).
+  const underGuide = minor => Number.isInteger(minor) && minor > 0 && minor < 100;
   const toMinor = text => {
     const number = Number(String(text || "").replace(/[£,\s]/g, ""));
     return Number.isFinite(number) && number > 0 ? Math.round(number * 100) : null;
@@ -203,7 +205,8 @@
         const text = el("span", "dr-scan-sell-version-text");
         if (version.catalogue_id === likely) text.append(el("span", "dr-scan-sell-version-likely", "We think it's this one"));
         text.append(el("span", "dr-scan-sell-version-label", version.label || [version.set_name, version.language, version.variant].filter(Boolean).join(" · ")));
-        tile.append(text, el("span", "dr-scan-sell-version-price", Number.isInteger(version.price_minor) ? pounds(version.price_minor) : "No price yet"));
+        tile.append(text, el("span", "dr-scan-sell-version-price", Number.isInteger(version.price_minor) ? pounds(version.price_minor)
+          : underGuide(version.guide_minor) ? `Guide ${pounds(version.guide_minor)} (under £1)` : "No price yet"));
         tile.disabled = busy;
         list.append(tile);
       }
@@ -231,7 +234,8 @@
         box.append(chips("Which language?", current.options?.language || [], language, value => requery({language: value}), "language"));
       }
       if (missing("price") && !missing("finish")) {
-        box.append(el("p", "dr-scan-sell-hint dr-scan-review-note", "No price yet: enter one."));
+        box.append(el("p", "dr-scan-sell-hint dr-scan-review-note", underGuide(current.guide_minor)
+          ? `Guide ${pounds(current.guide_minor)} (under £1 minimum): set your price.` : "No price yet: enter one."));
         const label = el("label", "dr-scan-sell-price", "Your price: ");
         const input = el("input");
         input.type = "text"; input.inputMode = "decimal"; input.placeholder = "£";
