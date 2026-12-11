@@ -61,7 +61,7 @@ def test_test_cards_never_contribute_and_report_shape():
     out = scan_refs.report([dev], card_key, same_number, names_match)
     assert out["scans"] == 1 and out["test_cards_contribute"] is False
     assert out["leave_one_card_out"]["all"]["card_top1"] == {"without": 0, "with": 0, "gained": 0, "lost": 0}
-    assert set(out["side_by_side"]["printing_top20"]) == {"card", "scan", "session"}
+    assert set(out["side_by_side"]["printing_top20"]) == {"card", "scan", "session", "day"}
     assert out["worst_stock_pictures"][0]["mean_sim"] == 0.4 and "card" not in out["worst_stock_pictures"][0]
 
 
@@ -126,3 +126,15 @@ def test_leave_one_session_out_drops_same_session_rescans_only():
     assert scored["a3"]["references"] == 3
     scan = {s["run"]: s for s in scan_refs.score_rows([a1, a2, a3, other], card_key, same_number, names_match, "scan")}
     assert scan["a1"]["references"] == 3
+
+
+def test_leave_one_day_out_drops_the_same_cards_scans_that_day_from_any_account():
+    a1 = row("a1", "zoro-base", "OP01-001", "Zoro", unit(1, 0, 0), [(0.5, STOCK_WRONG)], ids=("p-zoro",),
+             kept_at="2026-12-08T10:00:00+00:00")
+    same_day_other_account = row("b1", "zoro-base", "OP01-001", "Zoro", unit(1, 0.01, 0), [], ids=("p-zoro",), owner="o2",
+                                 kept_at="2026-12-08T21:00:00+00:00")
+    next_day = row("a2", "zoro-base", "OP01-001", "Zoro", unit(1, 0.02, 0), [], ids=("p-zoro",),
+                   kept_at="2026-12-09T09:00:00+00:00")
+    scored = {s["run"]: s for s in scan_refs.score_rows([a1, same_day_other_account, next_day], card_key, same_number,
+                                                        names_match, "day")}
+    assert scored["a1"]["references"] == 1, "the same card that day leaves (any account); the next day's stays"

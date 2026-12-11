@@ -16,6 +16,9 @@ Rules (Plan 25 D2 addendum):
         number.
   session  as scan, and the same card's other scans from the same account within SESSION_SECONDS also leave
         (9 Dec: near-identical rescans minutes apart may inflate the rescan number).
+  day      as scan, and the same card's other scans from the same UTC day (any account) also leave (11 Dec: the
+        session mode still gave 34/34; the same physical cards recur across sessions). Two copies of one printing
+        cannot be told apart in the data, so "leave one physical card out" is the card mode above.
   In every mode, locked-test cards contribute no references.
 - Gains are also split by cards seen before (another reference carries the same card number and name) and not.
 
@@ -58,7 +61,7 @@ def _sim(a, b) -> float:
     return float(a @ b)
 
 
-MODES = ("card", "scan", "session")
+MODES = ("card", "scan", "session", "day")
 SESSION_SECONDS = 3600
 
 
@@ -82,6 +85,11 @@ def _kept(refs: Sequence[Mapping[str, Any]], row: Mapping[str, Any], card_key, m
     data = row.get("_scanref") or {}
     run, sha = str(row.get("run")), data.get("sha")
     kept = [t for t in refs if t["run"] != run and not (sha and t.get("sha") == sha)]
+    if mode == "day":
+        key, at = card_key(row), _seconds(data.get("kept_at"))
+        day = None if at is None else int(at // 86400)
+        kept = [t for t in kept if not (t["card_key"] == key and day is not None and t.get("at") is not None
+                                        and int(t["at"] // 86400) == day)]
     if mode == "session":
         key, owner, at = card_key(row), data.get("owner"), _seconds(data.get("kept_at"))
         kept = [t for t in kept if not (t["card_key"] == key and owner and t.get("owner") == owner
@@ -205,6 +213,7 @@ def report(rows: Sequence[Mapping[str, Any]], card_key, same_number, names_match
             "side_by_side": side,
             "leave_one_card_out": by_mode["card"], "leave_one_scan_out": by_mode["scan"],
             "leave_one_session_out": by_mode["session"],
+            "leave_one_day_out": by_mode["day"],
             "worst_stock_pictures": worst_stock(scored, rows, card_key),
             "note": "dev only. card = leave-one-card-out (unseen cards); scan = leave-one-scan-out (only the scan, its "
                     "run and same source photo out; earlier rescans of the same printing stay: the rescan effect). A "
