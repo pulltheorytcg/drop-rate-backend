@@ -162,10 +162,28 @@
         return;
       }
       try {
-        const added = await ctx.add(latest.catalogue_id || current.catalogue_id || ctx.catalogueId);
-        const result = await ctx.request(`/api/v1/owner/inventory/${encodeURIComponent(added.inventory_id)}/sell`, {
-          method: "POST", body: JSON.stringify({version: added.version, store_price_minor: amount, condition,
-            origin: "SCAN_SELL"})});
+        const target = latest.catalogue_id || current.catalogue_id || ctx.catalogueId;
+        const added = await ctx.add(target);
+        // Sell only the exact version shown: read the saved copy back. A finish chosen on the chips is applied with
+        // the ordinary finish route; anything else that differs stays added, unsold, with a plain message.
+        const copyPath = `/api/v1/owner/inventory/${encodeURIComponent(added.inventory_id)}`;
+        let saved = await ctx.request(copyPath, {method: "GET"});
+        if (String(saved?.catalogue_id) !== String(target) && finish) {
+          await ctx.request(`/api/v1/inventory/${encodeURIComponent(added.inventory_id)}/finish`,
+            {method: "POST", body: JSON.stringify({finish})});
+          saved = await ctx.request(copyPath, {method: "GET"});
+        }
+        if (String(saved?.catalogue_id) !== String(target)) {
+          busy = false;
+          event(ctx, "FAILED", {inventory_id: added.inventory_id, price_minor: amount});
+          ctx.onState?.("NOT_LIVE");
+          box.replaceChildren(el("p", "dr-scan-sell-status",
+            "Added to your collection, not put on sale: choose the version there, then Sell."));
+          return;
+        }
+        const result = await ctx.request(`${copyPath}/sell`, {
+          method: "POST", body: JSON.stringify({version: Number.isInteger(saved?.version) ? saved.version : added.version,
+            store_price_minor: amount, condition, origin: "SCAN_SELL"})});
         sold = {inventory_id: added.inventory_id, version: result?.item?.version ?? added.version + 1, amount,
                 state: result?.state, reasons: result?.reasons || []};
         if (result?.state === "LIVE") {

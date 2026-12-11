@@ -17,6 +17,7 @@ function page() {
 
 function harness(w, {ready, sellState = 'LIVE'} = {}) {
   const calls = [], added = [];
+  const copy = {catalogue_id: null, version: 1};      // the saved copy the tile reads back after adding
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const answers = Array.isArray(ready) ? [...ready] : null;
@@ -27,14 +28,16 @@ function harness(w, {ready, sellState = 'LIVE'} = {}) {
       return answers ? (answers.length > 1 ? answers.shift() : answers[0]) : typeof ready === 'function' ? ready(body) : ready;
     }
     if (url === '/api/v1/owner/scan-sell/events') return {kept: 1};
+    if (url === '/api/v1/owner/inventory/inv-1' && options.method === 'GET') return {...copy};
+    if (url === '/api/v1/inventory/inv-1/finish') { copy.catalogue_id = copy.finishTarget || copy.catalogue_id; copy.version += 1; return {catalogue_id: copy.catalogue_id}; }
     if (url.endsWith('/sell')) return {state: sellState, item: {version: body.version + 1}, reasons: sellState === 'LIVE' ? [] : ['Approved. Shopify listing is switched off right now.']};
     if (url.endsWith('/stop-selling')) return {state: 'IN_COLLECTION'};
     throw new Error('unexpected ' + url);
   };
   const ctx = {runId: 'run-1', catalogueId: 'cat-1', scanStartedAt: Date.now() - 21000, request,
-    add: async catalogueId => { added.push(catalogueId); return {inventory_id: 'inv-1', version: 1}; },
+    add: async catalogueId => { added.push(catalogueId); copy.catalogue_id = copy.forceSaved || catalogueId; return {inventory_id: 'inv-1', version: 1}; },
     wait: () => gate, states: [], onState: state => ctx.states.push(state)};
-  return {ctx, calls, added, release, events: () => calls.filter(c => c.url.endsWith('/events')).map(c => c.body.event)};
+  return {ctx, calls, added, copy, release, events: () => calls.filter(c => c.url.endsWith('/events')).map(c => c.body.event)};
 }
 
 const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_minor: 420, price_label: 'eBay asking',
@@ -177,6 +180,33 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     box.querySelector('[data-scan-sell]').click(); await tick(); h.release(); await tick(10);
     assert.equal(box.querySelector('img'), null);
     assert.match(box.textContent, /<img src=x/);
+  }
+
+
+  // 11. The added copy must be the version shown: a chosen finish is applied with the finish route, then sold.
+  {
+    const w = page();
+    const unknown = {...SELL, price_minor: null, missing: ['finish', 'price'], options: {finish: ['Normal', 'Reverse Holofoil'], language: []}};
+    const chosen = {...SELL, price_minor: 150, catalogue_id: 'cat-reverse'};
+    const h = harness(w, {ready: body => (body.finish === 'Reverse Holofoil' ? chosen : unknown)});
+    h.copy.forceSaved = 'cat-1'; h.copy.finishTarget = 'cat-reverse';     // the scanner added its own suggestion
+    const box = w.DropRateScanSell.render(unknown, h.ctx);
+    box.querySelector('[data-chips="finish"] [data-value="Reverse Holofoil"]').click(); await tick(6);
+    box.querySelector('[data-scan-sell]').click(); await tick(); h.release(); await tick(14);
+    assert.deepEqual(h.calls.find(c => c.url === '/api/v1/inventory/inv-1/finish').body, {finish: 'Reverse Holofoil'});
+    assert.equal(h.calls.find(c => c.url.endsWith('/sell')).body.version, 2);
+    assert.match(box.textContent, /On sale at £1\.50/);
+  }
+
+  // 12. A copy that is still another version is left added and unsold, said plainly.
+  {
+    const w = page(); const h = harness(w, {ready: SELL});
+    h.copy.forceSaved = 'cat-other';
+    const box = w.DropRateScanSell.render(SELL, h.ctx);
+    box.querySelector('[data-scan-sell]').click(); await tick(); h.release(); await tick(12);
+    assert.equal(h.calls.filter(c => c.url.endsWith('/sell')).length, 0);
+    assert.match(box.textContent, /not put on sale: choose the version there/);
+    assert.deepEqual(h.ctx.states, ['GOING', 'NOT_LIVE']);
   }
 
   console.log('scan sell tile: ok');

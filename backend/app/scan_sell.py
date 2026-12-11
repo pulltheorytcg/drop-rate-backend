@@ -102,8 +102,13 @@ select exists(select 1 from tcg.media_assets
    and lower(btrim(coalesce(media_variant,'')))=lower(btrim($3)))
 """
 
+# A LIVE event without seconds (the tile does not know when the shutter was pressed) is timed from the scan's own
+# start on the server: the photo reaching the reader, a little after the shutter.
 EVENT_SQL = """insert into tcg.scan_sell_events(owner_id,run_id,inventory_id,event,seconds,price_minor,offer,created_by_user_id)
-values($1,$2,$3,$4,$5,$6,$7,$8)"""
+values($1,$2,$3,$4,
+  coalesce($5, case when $4='LIVE' then (select least(3600, greatest(0, extract(epoch from clock_timestamp()
+    - coalesce(r.started_at, r.created_at))))::int from tcg.recognition_runs r where r.id=$2 and r.owner_id=$1) end),
+  $6,$7,$8)"""
 
 REPORT_SQL = """
 with e as (select * from tcg.scan_sell_events where created_at >= now() - make_interval(hours => $1))
