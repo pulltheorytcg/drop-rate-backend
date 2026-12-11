@@ -75,7 +75,7 @@ def test_nothing_is_deleted_or_rewritten_and_the_rule_is_one_place():
 
 def test_counts_disputes_and_the_report_leave_suspects_out():
     for sql in (bench.COUNTS_SQL, bench.DISPUTED_SQL, bench.PRINTING_REPORT_SQL):
-        assert f"{RULE}l.level, l.picked_from, l.picked_via, l.labelled_at) is null" in sql
+        assert "tcg.recognition_bench_label_trusted(l.id)" in sql   # 20261209100000: suspect or disputed
 
 
 def test_every_label_names_its_control():
