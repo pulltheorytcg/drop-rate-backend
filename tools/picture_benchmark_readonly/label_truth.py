@@ -148,6 +148,18 @@ LOOK_ALIKE = {
 }
 
 
+# Sunny, 11 Dec 2026: the Ninja Spinner /083 cards he scanned are KOREAN ("we only had the japanese versions so always
+# skipped those or clicked right card wrong version"). These four catalogue rows (002 Kakuna, 046 Baltoy, 064 Goomy,
+# 067 Tauros) stand for the Korean printing: any truth on them is card level, language Korean, so a Japanese printing
+# answer is never right at printing level. The library has no Korean printing of the set.
+KOREAN_CARDS = frozenset({"9ab4c57d-f21d-4ce5-ad4f-d7bb46986af6", "15f2e868-3746-43ba-bc9b-b88160518188",
+                          "8d6156f2-e756-49d1-80c7-b878d5d176da", "951fbed2-c637-4982-a219-a3cda7c01776"})
+
+
+def korean_card(truth: Mapping[str, Any]) -> bool:
+    return any(str(truth.get(k) or "").lower() in KOREAN_CARDS for k in ("selected_catalogue_id", "card_id"))
+
+
 def look_alike(truth: Mapping[str, Any], number_key: Callable) -> bool:
     numbers = LOOK_ALIKE.get(str(truth.get("truth_system") or ""), ())
     want = number_key(truth.get("truth_number"))
@@ -266,6 +278,10 @@ def merge(kept_answers: Mapping[str, Mapping], kept_reason: Mapping[str, str | N
     counts["tier_a_after"] = len(truths)
     counts["from_kept_only"] = sum(1 for t in truths.values() if t.get("truth_source") == "KEPT")
     counts["from_both"] = sum(1 for t in truths.values() if t.get("truth_source") == "BOTH")
+    for run_id, t in truths.items():           # the Korean Ninja Spinner cards: card level, Korean
+        if korean_card(t):
+            truths[run_id] = {**t, "truth_level": "CARD", "truth_language": "Korean", "korean": True}
+    counts["korean_card_level"] = sum(1 for t in truths.values() if t.get("korean"))
     # Fable, 11 Dec: the printing-unknown cards count, at card level only (their card is not in doubt).
     unknown_keys = {number_key(n) for n in unknown} if number_key is not None else unknown
     for run_id, t in truths.items():

@@ -173,6 +173,21 @@ def test_label_on_a_rank_bug_scan_is_the_remedy():
     assert m["exclusions"] == {} and m["counts"]["label_replaces_kept_rank_bug_window"] == 1
 
 
+def test_korean_ninja_spinner_cards_are_card_level_korean():
+    """Sunny, 11 Dec: the /083 cards are the Korean printing; a Japanese printing answer is never right there."""
+    kakuna = "9ab4c57d-f21d-4ce5-ad4f-d7bb46986af6"
+    k = {**kept("a", number="002/083", name="Kakuna", cat=kakuna), "truth_system": "POKEMON_TCG", "truth_language": None}
+    m = run_merge({"a": k}, [])
+    t = m["truths"]["a"]
+    assert (t["truth_level"], t["truth_language"], t["korean"]) == ("CARD", "Korean", True)
+    assert m["counts"]["korean_card_level"] == 1
+    japanese = {"number": "002/083", "name": "Kakuna", "catalogue_id": kakuna}
+    assert sb.classify(japanese, t, rr.same_number) == "RIGHT_CARD_PRINTING_OPEN"
+    lab = run_merge({}, [label("L1", "b", level="CARD", number="002/083", name="Kakuna", pid=None, cat=kakuna,
+                               game="Pokemon")])
+    assert lab["truths"]["b"]["korean"] is True and lab["truths"]["b"]["truth_language"] == "Korean"
+
+
 def test_look_alike_groups_score_at_card_level_and_never_dispute_on_printing():
     """Fable, 11 Dec: Sunny's look-alike groups are scored at card level; a printing inside them is neither right nor
     wrong, so a label naming another printing of the same card does not dispute the seller's answer."""
