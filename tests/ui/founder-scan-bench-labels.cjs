@@ -54,5 +54,21 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
   // the promo line is short and on one line (the full text on hover)
   assert.equal(facts[4][0], 'Promo (stamp not known)');
   assert.equal(tiles[4].querySelector('.dr-bench-fact-version').title, 'Promo (stamp not known)');
+  // "Right card, but my language/version isn't listed" (11 Dec): its own choice under the versions, card level.
+  const notListed = bench.querySelector('.dr-bench-not-listed');
+  assert.equal(notListed.textContent, "Right card, but my language/version isn't listed");
+  const barButtons = [...bench.querySelectorAll('.dr-bench-bar button')].filter(b => !b.hidden && !b.closest('.dr-bench-compare'));
+  assert.equal(barButtons.length, 3, 'the bar keeps three buttons');
+  w.__labels = [];
+  const api = w.__api;
+  w.__api = async (url, options) => {
+    if (url === '/api/v1/founder/scan-bench/label') { w.__labels.push(JSON.parse(options.body)); return {label_id: 'L1'}; }
+    return api(url, options);
+  };
+  notListed.click();
+  await tick(8);
+  assert.equal(w.__labels.length, 1);
+  assert.equal(w.__labels[0].level, 'CARD');
+  assert.equal(w.__labels[0].picked_via, 'VERSION_NOT_LISTED_BUTTON');
   console.log('founder-scan-bench-labels: ok');
 })().catch(error => { console.error(error); process.exit(1); });
