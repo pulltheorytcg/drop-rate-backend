@@ -369,7 +369,10 @@
         }
       }
     }
-    if (!best || Math.abs(best.aspect - CARD_ASPECT) > 0.035 || best.weakest < 3.5) return null;
+    // Fable's rule: never a wrong close-up. Measured on 74 kept photos of the four games (11 Dec 2026): with every
+    // edge at least 5.5 times the photo's median edge and the box within 0.0105 of the card's shape, 28 were found and
+    // all 28 were right; the rest (wrong boxes, slabs, toploaders, weak edges) get no close-ups.
+    if (!best || Math.abs(best.aspect - CARD_ASPECT) > 0.0105 || best.weakest < 5.5) return null;
     return best;
   }
   // Where each game prints its name and number: the shared file backend/app/static/card-boxes.json (one place for
@@ -440,7 +443,8 @@
       const img = new Image();
       img.onload = () => {
         try {
-          const places = placesFor(entry, boxes), card = places && uprightCard(img);
+          // A graded slab (the scan's own reading): the label and the case are not the card's layout. None.
+          const places = !entry.item.graded && placesFor(entry, boxes), card = places && uprightCard(img);
           if (!card) { entry.crops = {hidden: true}; resolve(entry.crops); return; }
           const cut = ([x, y, bw, bh]) => {
             const sw = card.width * bw, sh = card.height * bh, scale = Math.min(3, 900 / sw);

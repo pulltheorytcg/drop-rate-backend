@@ -30,7 +30,8 @@ def test_pokemon_number_follows_the_era_and_an_unknown_era_gets_the_whole_strip(
 def test_the_card_is_found_then_turned_upright_or_there_are_no_close_ups():
     assert "S.findCardCorners(" in JS and "S.warpCard(" in JS and "S.cardGeometry(found).straighten" in JS
     assert "const box = findCardBox(img);" in JS
-    assert "Math.abs(best.aspect - CARD_ASPECT) > 0.035 || best.weakest < 3.5) return null" in JS
+    assert "Math.abs(best.aspect - CARD_ASPECT) > 0.0105 || best.weakest < 5.5) return null" in JS
+    assert "const places = !entry.item.graded && placesFor(entry, boxes)" in JS     # graded slabs: none
     assert "if (!card) { entry.crops = {hidden: true};" in JS
     assert "return null;   // a game whose layout is not measured" in JS
     assert 'node("div", "dr-bench-crops"); crops.hidden = true;' in JS and '"Tap the photo to zoom"' in JS
