@@ -12,7 +12,9 @@ of the same shape as tcg.benchmark_kept_answers, with the kept answers' exclusio
 * Two founders who name different cards: disputed, out. A trusted label that names a different card (or, where both
   name a printing that can be compared, a different printing) from the seller's confirmation: disputed, out.
 * Same exclusions as the kept answers: pane checks, CardSight-assisted (the seller's answer, or the label picked a
-  CardSight candidate), the 8 Dec rank-bug window, the printing-unknown cards.
+  CardSight candidate), the printing-unknown cards. The 8 Dec rank-bug window excludes only a label itself made in it
+  (lead, 11 Dec): a label on a scan whose seller confirmation was bugged is the remedy and counts, even where it
+  differs from that confirmation.
 
 Pure: the database reads are in scan_bench.run; everything here is tested without a database.
 """
@@ -125,7 +127,7 @@ def resolve(label: Mapping[str, Any], candidates: Sequence[Mapping[str, Any]], c
             "truth_number": number, "truth_name": name, "truth_game": label.get("game"), "truth_system": system,
             "truth_language": language, "read_language": None, "truth_provider_ids": ids, "truth_image_urls": urls,
             "truth_level": label.get("level"), "truth_source": "LABEL", "picked_cardsight": _cardsight(cand),
-            "label_queue_reason": label.get("queue_reason")}
+            "label_queue_reason": label.get("queue_reason"), "labelled_at": str(label.get("labelled_at") or "")}
 
 
 def same_card(a: Mapping[str, Any], b: Mapping[str, Any], same_number: Callable, names_match: Callable) -> bool:
@@ -212,7 +214,8 @@ def merge(kept_answers: Mapping[str, Mapping], kept_reason: Mapping[str, str | N
         why = None
         if run_id.lower() in pane:
             why = "PANE_TEST_UPLOAD"
-        elif kept is not None and kept.get("outcome") in confirmations:
+        elif kept is not None and kept.get("outcome") in confirmations and kept_reason.get(run_id) != "RANK_BUG_WINDOW":
+            # (a confirmation from the 8 Dec rank-bug window is the bug; the founder's label is the remedy, never disputed by it)
             verdict = compare(kept, label, same_number, names_match)
             counts[f"kept_vs_label_{verdict.lower()}"] += 1
             if verdict == "DISAGREE":
@@ -221,10 +224,12 @@ def merge(kept_answers: Mapping[str, Mapping], kept_reason: Mapping[str, str | N
                 disputed.append(run_id)
         if why is None:
             fb = feedback.get(run_id) or {}
-            at = str(fb.get("created_at") or "").replace(" ", "T")
+            # Lead, 11 Dec: the window excludes the bugged seller confirmations; a founder's label on those scans
+            # (queue RANK_BUG_8DEC) is the remedy and counts. Only a label itself made in the window is excluded.
+            at = str(label.get("labelled_at") or "").replace(" ", "T")
             if fb.get("assist_provider") or label.get("picked_cardsight"):
                 why = "CARDSIGHT_ASSISTED"
-            elif (rank_bug[0] <= at[:16] < rank_bug[1]) or label.get("label_queue_reason") == "RANK_BUG_8DEC":
+            elif rank_bug[0] <= at[:16] < rank_bug[1]:
                 why = "RANK_BUG_WINDOW"
             elif str(label.get("truth_number") or "").upper() in unknown:
                 why = "PRINTING_UNKNOWN"

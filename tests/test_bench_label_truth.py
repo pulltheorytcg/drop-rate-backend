@@ -97,8 +97,8 @@ def test_two_founders_different_cards_disputed():
 
 
 def test_shared_exclusions_apply_to_labels():
-    rank = {"b": {"created_at": "2026-12-08 13:05:00+00", "assist_provider": None}}
-    assert run_merge({}, [label("L1", "b")], feedback=rank)["exclusions"]["RANK_BUG_WINDOW"] == 1
+    in_window = dict(label("L1", "b"), labelled_at="2026-12-08 13:05:00+00")
+    assert run_merge({}, [in_window])["exclusions"]["RANK_BUG_WINDOW"] == 1
     assist = {"b": {"created_at": "2026-12-09", "assist_provider": "CARDSIGHT"}}
     assert run_merge({}, [label("L1", "b")], feedback=assist)["exclusions"]["CARDSIGHT_ASSISTED"] == 1
     assert run_merge({}, [label("L1", "b", number="OP10-046")])["exclusions"]["PRINTING_UNKNOWN"] == 1
@@ -158,3 +158,11 @@ def test_sides_report_counts_only():
     assert rep["test"]["scans"] == 1 and rep["dev"]["by_language"] == {"Japanese": 1}
     assert rep["dev"]["card_level_only"] == 1
     assert "truth_number" not in str(rep)
+
+
+def test_label_on_a_rank_bug_scan_is_the_remedy():
+    rank = {"a": {"created_at": "2026-12-08 13:05:00+00", "assist_provider": None}}
+    fixed = dict(label("L1", "a", number="OP01-002", name="Nami", queue="RANK_BUG_8DEC"), labelled_at="2026-12-11 19:00")
+    m = run_merge({"a": kept("a")}, [fixed], reasons={"a": "RANK_BUG_WINDOW"}, feedback=rank)
+    assert m["truths"]["a"]["truth_source"] == "LABEL" and m["truths"]["a"]["truth_number"] == "OP01-002"
+    assert m["exclusions"] == {} and m["counts"]["label_replaces_kept_rank_bug_window"] == 1
