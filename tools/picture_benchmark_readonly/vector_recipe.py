@@ -23,8 +23,10 @@ silences), split by game and blurred / sharp, with worse_than_today and the adde
 """
 from __future__ import annotations
 
+from collections import Counter
+
 import re
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 KS = (60, 200)
 TOP_SCORED = 60      # (the lead, 11 Dec) live scores agreement only for the reader's top 60 + text + union candidates
@@ -619,3 +621,125 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
                       "record": f"add scoring {scorings_so_far + 1} (R7c, this bench version, today's date, the counts "
                                 "above, passed/failed) to bench_splits.json test_scorings and Plan 25 D2"}
     return result
+
+
+# --- R7c, voted game (Fable, 11 Dec, after the truth audit). Dev only until a new pre-registration. ---
+# The scanner does not know the game. It votes: a cleanly read number found in exactly one game decides; else a
+# cleanly read name line found in exactly one game; else the picture: each game's index gives its top VOTE_TOP
+# similarities, their mean is the game's score, and the best score wins. A picture vote whose margin over the
+# second game is under the threshold is UNCERTAIN: R7c then either abstains (today's answer stands, else silent) or
+# searches the top two games together. Same fixed point and rules as R7c.
+VOTE_TOP = 5
+VOTE_MARGINS = (0.0, 0.01, 0.02, 0.03, 0.05)
+VOTE_MODES = ("abstain", "top2")
+
+
+def game_scores(per_game: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, float]:
+    out = {}
+    for game, near in per_game.items():
+        sims = sorted((float(n.get("sim") or 0.0) for n in near), reverse=True)[:VOTE_TOP]
+        if sims:
+            out[game] = sum(sims) / len(sims)
+    return out
+
+
+def vote_game(per_game: Mapping[str, Sequence[Mapping[str, Any]]], number_games: Iterable[str],
+              name_games: Iterable[str]) -> dict[str, Any]:
+    """The scanner's own game vote, from nothing but the photo's nearest pictures and the read text."""
+    scores = game_scores(per_game)
+    ranked = sorted(scores, key=lambda g: -scores[g])
+    picture = ranked[0] if ranked else None
+    margin = (scores[ranked[0]] - scores[ranked[1]]) if len(ranked) > 1 else (1.0 if ranked else 0.0)
+    numbers, names = sorted(set(number_games)), sorted(set(name_games))
+    if len(numbers) == 1:
+        voted, by = numbers[0], "number"
+    elif not numbers and len(names) == 1:
+        voted, by = names[0], "name"
+    else:
+        voted, by = picture, "picture"
+    top2 = [g for g in dict.fromkeys([voted, *ranked]) if g][:2]
+    return {"voted": voted, "by": by, "picture_game": picture, "margin": round(margin, 4),
+            "scores": {g: round(v, 4) for g, v in scores.items()}, "top2": top2,
+            "number_games": numbers, "name_games": names}
+
+
+def uncertain(vote: Mapping[str, Any], threshold: float) -> bool:
+    return vote.get("by") == "picture" and (vote.get("voted") is None or float(vote.get("margin") or 0.0) < threshold)
+
+
+def merged_nearest(per_game: Mapping[str, Sequence[Mapping[str, Any]]], games: Sequence[str], k: int) -> list[dict]:
+    """The nearest of several games' indexes together, by similarity (the "search all games" fallback)."""
+    pool = [dict(n) for g in games for n in per_game.get(g) or ()]
+    return sorted(pool, key=lambda n: -float(n.get("sim") or 0.0))[:k]
+
+
+def voted_rows(rows: Sequence[Mapping[str, Any]], threshold: float, mode: str) -> list[dict]:
+    """Shadow rows whose candidates are what the voted game gives (rows without voted data are left out)."""
+    out = []
+    for r in rows:
+        voted = (r.get("_vector") or {}).get("voted")
+        if not voted:
+            continue
+        if uncertain(voted["vote"], threshold):
+            cands = voted.get("cands_top2") if mode == "top2" else []
+        else:
+            cands = voted.get("cands")
+        out.append({**r, "_vector": {**r["_vector"], "cands": list(cands or [])}})
+    return out
+
+
+def voted_report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome, card_of) -> dict[str, Any]:
+    """Dev only: R7c with the voted game at the fixed point, per uncertainty threshold and mode; how often the vote is
+    wrong and what R7c does on those scans (they must end silent or on today's answer, never wrong)."""
+    dev = [r for r in rows if str(r.get("split") or "").startswith("dev") and r.get("_vector")]
+    have = [r for r in dev if (r.get("_vector") or {}).get("voted")]
+    if not have:
+        return {"scans": len(dev), "note": "no voted-game data"}
+    def wrong_vote(r):
+        return r["_vector"]["voted"]["vote"].get("voted") != r.get("game")
+    by_source: dict[str, dict[str, int]] = {}
+    for r in have:
+        v = r["_vector"]["voted"]["vote"]
+        s = by_source.setdefault(v["by"], {"scans": 0, "wrong_game": 0})
+        s["scans"] += 1
+        s["wrong_game"] += int(wrong_vote(r))
+    picture_wrong = sum(1 for r in have if r["_vector"]["voted"]["vote"].get("picture_game") != r.get("game"))
+    true_game = side_path(have, recipes, right_card, today_outcome, card_of)[1] or {}
+    out: dict[str, Any] = {
+        "scans": len(dev), "with_vote": len(have),
+        "vote": {"wrong_game": sum(1 for r in have if wrong_vote(r)), "by_source": by_source,
+                 "picture_alone_wrong_game": picture_wrong,
+                 "wrong_vote_runs": [{"run": r["run"], "game": r.get("game"), "voted": r["_vector"]["voted"]["vote"]["voted"],
+                                      "by": r["_vector"]["voted"]["vote"]["by"],
+                                      "margin": r["_vector"]["voted"]["vote"]["margin"]} for r in have if wrong_vote(r)]},
+        "R7c_true_game_reference": _tally(have, true_game, today_outcome, card_of),
+        "variants": {}}
+    for threshold in VOTE_MARGINS:
+        for mode in VOTE_MODES:
+            if threshold == 0.0 and mode == "top2":
+                continue                      # nothing is uncertain at 0: the same as abstain
+            shadow = voted_rows(have, threshold, mode)
+            facts, per = side_path(shadow, recipes, right_card, today_outcome, card_of)
+            if per is None:
+                out["variants"][f"t{threshold}_{mode}"] = {"refused": facts}
+                continue
+            tally = _tally(shadow, per, today_outcome, card_of)
+            on_wrong = Counter(per[str(r["run"])][0] if not (per[str(r["run"])][1] or {}).get("today") else "TODAY"
+                               for r in shadow if wrong_vote(r))
+            tally["on_wrong_vote_scans"] = dict(on_wrong)
+            tally["uncertain_scans"] = sum(1 for r in shadow if uncertain(r["_vector"]["voted"]["vote"], threshold))
+            tally["by_game"] = {g: _tally([r for r in shadow if r.get("game") == g], per, today_outcome, card_of)
+                                for g in sorted({r.get("game") for r in shadow})}
+            out["variants"][f"t{threshold}_{mode}"] = tally
+    out["ms"] = {k: _quant([((r["_vector"]["voted"].get("ms") or {}).get(k)) for r in have
+                            if (r["_vector"]["voted"].get("ms") or {}).get(k) is not None])
+                 for k in ("all_games_calls_sequential", "live_estimate_one_embed_plus_searches", "candidates_and_agreement")}
+    return out
+
+
+def _tally(rows, per, today_outcome, card_of) -> dict[str, Any]:
+    got = [per.get(str(r["run"]), ("SILENT", None))[0] for r in rows]
+    return {"scans": len(rows), "right": got.count("RIGHT"), "wrong": got.count("WRONG"), "silent": got.count("SILENT"),
+            "today_right": sum(1 for r in rows if card_of(today_outcome(r))),
+            "new_wrong_vs_today": sum(1 for r, g in zip(rows, got) if g == "WRONG" and today_outcome(r) != "WRONG"),
+            "lost_right_vs_today": sum(1 for r, g in zip(rows, got) if card_of(today_outcome(r)) and g != "RIGHT")}

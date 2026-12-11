@@ -1,0 +1,83 @@
+"""R7c with the VOTED game (Fable, 11 Dec 2026): the scanner's own game vote, no truth; dev report only."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1] / "tools" / "picture_benchmark_readonly"
+sys.path.insert(0, str(TOOLS))
+import recipes  # noqa: E402
+import vector_recipe as vr  # noqa: E402
+
+OP, PK = "ONE_PIECE_CARD_GAME", "POKEMON_TCG"
+
+
+def near(*sims):
+    return [{"url": f"u{i}", "sim": s} for i, s in enumerate(sims)]
+
+
+def test_a_clean_number_in_one_game_decides_then_a_name_then_the_picture():
+    per_game = {OP: near(0.80, 0.79), PK: near(0.82, 0.81)}
+    assert vr.vote_game(per_game, [OP], [])["voted"] == OP
+    assert vr.vote_game(per_game, [OP], [])["by"] == "number"
+    assert vr.vote_game(per_game, [], [OP])["by"] == "name"
+    picture = vr.vote_game(per_game, [OP, PK], [])
+    assert picture["by"] == "picture" and picture["voted"] == PK and picture["margin"] > 0
+    assert picture["top2"] == [PK, OP]
+
+
+def test_uncertain_only_for_a_picture_vote_under_the_threshold():
+    vote = vr.vote_game({OP: near(0.80), PK: near(0.81)}, [], [])
+    assert vr.uncertain(vote, 0.02) and not vr.uncertain(vote, 0.0)
+    assert not vr.uncertain(vr.vote_game({OP: near(0.80), PK: near(0.81)}, [OP], []), 0.5)
+
+
+def cand(number, score, vrank=0):
+    return {"number": number, "name": "N", "sim": 0.9 - vrank * 0.01, "vrank": vrank, "source": "vector",
+            "agreement": {"score": score, "number": 1.0 if score > 0.5 else 0.0, "name": 1.0, "set": 0.0}}
+
+
+def row(run, game, today, truth, voted_game, margin, by="picture"):
+    right = [cand(truth, 0.9), cand("OP01-299", 0.1, 1)]
+    wrong = [cand("SV1-001", 0.2), cand("SV1-002", 0.1, 1)]
+    return {"run": run, "split": "dev_fold_0", "game": game, "truth_number": truth, "truth_name": "N",
+            "outcomes": {"free_reader/fr1-today": today},
+            "_vector": {"cands": right, "text": truth, "union_computed": True, "union": 0,
+                        "voted": {"vote": {"voted": voted_game, "by": by, "margin": margin, "picture_game": voted_game,
+                                           "top2": [voted_game, game]},
+                                  "cands": right if voted_game == game else wrong, "cands_top2": right,
+                                  "ms": {"all_games_calls_sequential": 900.0}}}}
+
+
+def right_card(r, c):
+    return c.get("number") == r["truth_number"]
+
+
+def card_of(o):
+    return o == "CORRECT"
+
+
+def today(r):
+    return r["outcomes"]["free_reader/fr1-today"]
+
+
+def test_voted_report_counts_wrong_votes_and_what_they_became():
+    rows = [row("a", OP, "SILENT", "OP01-001", OP, 0.10),
+            row("b", OP, "SILENT", "OP01-002", PK, 0.005),      # wrong, uncertain at 0.01+
+            row("c", OP, "CORRECT", "OP01-003", PK, 0.20)]      # wrong vote, today answers
+    out = vr.voted_report(rows, recipes, right_card, today, card_of)
+    assert out["vote"]["wrong_game"] == 2 and out["with_vote"] == 3
+    t0 = out["variants"]["t0.0_abstain"]
+    assert t0["right"] == 2 and t0["wrong"] == 0                 # c keeps today's answer; b's wrong-game list stays silent
+    assert t0["on_wrong_vote_scans"] == {"SILENT": 1, "TODAY": 1}
+    t1 = out["variants"]["t0.01_top2"]
+    assert t1["uncertain_scans"] == 1 and t1["right"] == 3       # b searched with both games
+    assert out["R7c_true_game_reference"]["right"] == 3
+    assert out["ms"]["all_games_calls_sequential"]["n"] == 3
+
+
+def test_bench_reads_every_library_game_and_never_the_truth_in_the_voted_block():
+    text = (TOOLS / "scan_bench.py").read_text(encoding="utf-8")
+    block = text[text.index("# R7c, VOTED GAME"):text.index('vector_data[run_id]["voted"] = {')]
+    assert "truth" not in block.replace("# R7c, VOTED GAME (Fable, 11 Dec): nothing the scanner would not have", "")
+    assert "VOTE_GAMES_SQL" in text and "for game in vote_games:" in block

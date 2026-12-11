@@ -48,6 +48,9 @@ PANE_TEST_UPLOADS = _pane_test_uploads()
 GALLERY_URLS_SQL = ("select distinct image_url from tcg.reference_cards "
                     "where image_url like 'https://%' and system_code = $1")
 INDEX_WAIT_S = 1800
+# 11 Dec (Fable): the voted game needs every library game's index, not only the games the kept answers name.
+VOTE_GAMES_SQL = ("select distinct system_code from tcg.reference_cards "
+                  "where image_url like 'https://%' and system_code is not null order by 1")
 
 
 async def reader_post(settings, path: str, body: dict, timeout: float = 60.0) -> tuple[int, dict]:
@@ -725,7 +728,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
 
     assert bench.statements_are_reads([GALLERY_URLS_SQL, rr.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
                                        picture_signal.REFS_SQL, DETAILS_SQL, PRINTINGS_SQL, ceiling.GALLERY_SQL,
-                                       COVERAGE_SQL, FINGERPRINTS_SQL, NAME_SEARCH_SQL])
+                                       COVERAGE_SQL, FINGERPRINTS_SQL, NAME_SEARCH_SQL, VOTE_GAMES_SQL])
     picture_cache: dict = {}
     actor_text = os.environ.get("TCG_BENCHMARK_ACTOR_USER_ID", "").strip()
     if not actor_text:
@@ -761,7 +764,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             coverage = [dict(r) for r in await connection.fetch(COVERAGE_SQL)]
             games_seen = sorted({str(a.get("truth_system")) for a in answers if a.get("truth_system")})
             gallery_rows = [dict(r) for r in await connection.fetch(ceiling.GALLERY_SQL, games_seen, GALLERY_PER_GAME)]
-            urls_by_game = await gallery_urls(connection, games_seen)
+            vote_games = [str(r["system_code"]) for r in await connection.fetch(VOTE_GAMES_SQL)]
+            urls_by_game = await gallery_urls(connection, sorted(set(games_seen) | set(vote_games)))
         # First-stage experiment (9 Dec): the reader's nearest index for each game (its own lane). Outside any
         # transaction: the database closes one left idle for 10 s, and a build takes minutes (11 Dec crash).
         reader_indexes = await build_reader_indexes(settings, urls_by_game)
@@ -1299,6 +1303,69 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                         vector_games_called.add(vector_called_now)
                     else:
                         vector_timing["refused"].append(str(near.get("error") or status))
+                    # R7c, VOTED GAME (Fable, 11 Dec): nothing the scanner would not have. The game is voted from the
+                    # photo's nearest pictures in EVERY game's index and the read text; the union and the name counts
+                    # follow the voted game (or the top two games when the vote is uncertain). Every scan; reported dev only.
+                    if run_id in vector_data:
+                        try:
+                            per_game, search_ms, embed_one = {}, [], None
+                            calls_began = time.perf_counter()
+                            image_b64 = base64.b64encode(data).decode()
+                            for game in vote_games:
+                                g_status, g_near = await reader_post(settings, "/v1/features/nearest", {
+                                    "index": game, "k": max(recall.VECTOR_KS), "fill": version_art_replay.GUIDE_FILL,
+                                    "image_b64": image_b64})
+                                if g_status == 200:
+                                    per_game[game] = g_near.get("nearest") or []
+                                    search_ms.append(float(g_near.get("search_ms") or 0.0))
+                                    embed_one = embed_one if embed_one is not None else g_near.get("embed_ms")
+                            calls_ms = (time.perf_counter() - calls_began) * 1000
+                            cand_began = time.perf_counter()
+                            all_union: list[dict] = []
+                            clean_all = sorted(vector_recipe.clean_numbers(all_text))
+                            if clean_all:
+                                async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                                    for clean in clean_all[:4]:
+                                        forms = picture_signal.number_forms(vector_recipe.lookup_forms(clean), fr.fraction_variants)
+                                        all_union += [dict(r) for r in await connection.fetch(PRINTINGS_SQL, forms)]
+                            name_keys = {g: vector_recipe.clean_name_lines(all_text, lambda k, g=g: (g, k) in name_rows)
+                                         for g in vote_games}
+                            vote = vector_recipe.vote_game(per_game, {str(r["system_code"]) for r in all_union if r.get("system_code")},
+                                                           [g for g, keys in name_keys.items() if keys])
+
+                            async def cands_for(games_):
+                                near_ = vector_recipe.merged_nearest(per_game, games_, max(recall.VECTOR_KS))
+                                rows_ = [r for r in all_union if r.get("system_code") in games_]
+                                for g in games_:
+                                    for key in name_keys.get(g) or ():
+                                        rows_ += name_rows[(g, key)]
+                                rows_ = rows_[:UNION_MAX]
+                                want_ = [u for u in dict.fromkeys(str(r.get("image_url") or "") for r in rows_ + list(text_cands))
+                                         if u and u not in picture_cache]
+                                got_ = await bench._fetch_pictures(want_) if want_ else {}
+                                for url in want_:
+                                    if got_.get(url):
+                                        with Image.open(io.BytesIO(got_[url])) as raw:
+                                            picture = raw.convert("RGB")
+                                            picture_cache[url] = (embedder.embed(picture), embedder.embed(version_art_replay.art_crop(picture)))
+                                memo_: dict = {}
+                                fallback = games_[0] if games_ else None
+                                return vector_recipe.candidates(
+                                    near_, url_rows, text_cands,
+                                    lambda url: (float(picture_cache[url][0] @ photo_whole) if url in picture_cache else None),
+                                    lambda c: recipes.agreement(all_text, c, memo_),
+                                    lambda c: len(name_index.get((c.get("system") or fallback, vector_recipe.base_name(c.get("name"))), ())),
+                                    rows_), len(rows_)
+                            voted_cands, voted_union = await cands_for([vote["voted"]] if vote["voted"] else [])
+                            top2_cands, _ = (await cands_for(vote["top2"])) if len(vote["top2"]) > 1 else (voted_cands, 0)
+                            vector_data[run_id]["voted"] = {
+                                "vote": vote, "cands": voted_cands, "cands_top2": top2_cands, "union": voted_union,
+                                "union_computed": True, "games_answered": len(per_game),
+                                "ms": {"all_games_calls_sequential": round(calls_ms, 1),
+                                       "live_estimate_one_embed_plus_searches": round(float(embed_one or 0.0) + sum(search_ms), 1),
+                                       "candidates_and_agreement": round((time.perf_counter() - cand_began) * 1000, 1)}}
+                        except Exception as exc:  # noqa: BLE001 - the voted experiment never costs the run
+                            failures[f"VOTED_{type(exc).__name__}"] += 1
                     if on_dev:
                         r2["recall"] = {"variants": variants, "voted_game": built["voted_game"], "game_wrong": built["game_wrong"],
                                         "fragments": {k: len(v) for k, v in frags.items()},
@@ -1399,6 +1466,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             "scan_references_outline_dev": scan_refs_outline,
             "card_relative_dev": card_relative.report(dev_rows, blurred),
             "R7_vector_shortlist_dev": vector_report,
+            "R7c_voted_game_dev": vector_recipe.voted_report(
+                rows, recipes, right_card, lambda r: (r.get("outcomes") or {}).get("free_reader/fr1-today", "SILENT"), card_of),
             "R7c_preregistered": r7c_report,
             "vector_firststage": {"indexes": reader_indexes, "refused": dict(Counter(vector_timing["refused"])),
                                   **{k: _quantiles(v) for k, v in vector_timing.items() if k != "refused"}},
