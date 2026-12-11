@@ -361,5 +361,16 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     assert.equal(box.querySelector('[data-scan-sell="true"]').disabled, true);
   }
 
+  // 19. Undo, then Sell again: the window line stands alone (the old "Not put on sale." is cleared).
+  {
+    const w = page(); const h = harness(w, {ready: SELL});
+    const box = w.DropRateScanSell.render(SELL, h.ctx);
+    box.querySelector('[data-scan-sell]').click(); await tick();
+    box.querySelector('[data-scan-sell-undo]').click(); await tick();
+    assert.match(box.textContent, /Not put on sale\./);
+    box.querySelector('[data-scan-sell="true"]').click(); await tick();
+    assert.equal(box.textContent, 'Going on sale at £4.20 · Undo');
+  }
+
   console.log('scan sell tile: ok');
 })().catch(error => { console.error(error); process.exit(1); });

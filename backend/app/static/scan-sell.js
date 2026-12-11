@@ -262,6 +262,7 @@
       const amount = priceMinor();
       if (!amount || busy) return;
       busy = true; undone = false;
+      status.textContent = "";                           // a past "Not put on sale." never sits under the new window
       event(ctx, "TAPPED", {price_minor: amount, offer: "SELL"});
       ctx.onState?.("GOING");
       box.replaceChildren();
