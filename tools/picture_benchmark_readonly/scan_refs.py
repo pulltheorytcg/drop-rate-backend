@@ -30,22 +30,39 @@ from collections import defaultdict
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 KS = (1, 5, 20)
+SPACES = ("photo", "outline")   # outline: query and references cut to the card outline (11 Dec, Fable)
+
+
+def _vec(data: Mapping[str, Any] | None, space: str = "photo"):
+    """The scan's vector in this space; a scan whose outline was not found keeps its photo vector (as the cuts do)."""
+    if not data:
+        return None
+    if space == "outline" and data.get("vec_outline") is not None:
+        return data["vec_outline"]
+    return data.get("vec")
+
+
+def _base(data: Mapping[str, Any], space: str = "photo"):
+    if space == "outline" and data.get("base_outline") is not None:
+        return data["base_outline"]
+    return data.get("base") or []
 WORST = 10
 
 
-def references(rows: Sequence[Mapping[str, Any]], card_key: Callable[[Mapping[str, Any]], str]) -> list[dict[str, Any]]:
+def references(rows: Sequence[Mapping[str, Any]], card_key: Callable[[Mapping[str, Any]], str],
+               space: str = "photo") -> list[dict[str, Any]]:
     """One reference per dev scan that kept its photo vector: its label, its card key and its vector."""
     refs = []
     for row in rows:
         data = row.get("_scanref")
-        if not data or data.get("vec") is None or str(row.get("split") or "") == "test":   # locked test: never
+        if _vec(data, space) is None or str(row.get("split") or "") == "test":   # locked test: never
             continue
         ids = sorted(str(i) for i in row.get("truth_ids") or [] if i)
         refs.append({"card_key": card_key(row), "run": str(row.get("run")), "sha": data.get("sha"),
                      "owner": data.get("owner"), "at": _seconds(data.get("kept_at")),
                      "number": row.get("truth_number"), "name": row.get("truth_name"),
                      "provider_id": ids[0] if ids else None, "provider_ids": ids,
-                     "image_url": f"scan:{row.get('run')}", "scan_reference": True, "vec": data["vec"]})
+                     "image_url": f"scan:{row.get('run')}", "scan_reference": True, "vec": _vec(data, space)})
     return refs
 
 
@@ -99,32 +116,33 @@ def _kept(refs: Sequence[Mapping[str, Any]], row: Mapping[str, Any], card_key, m
 
 
 def score_rows(rows: Sequence[Mapping[str, Any]], card_key, same_number, names_match,
-               mode: str = "card") -> list[dict[str, Any]]:
+               mode: str = "card", space: str = "photo") -> list[dict[str, Any]]:
     """Per dev scan: top-1/5/20 card and printing, with and without the scan references kept in this mode."""
-    assert mode in MODES
-    refs = references(rows, card_key)
+    assert mode in MODES and space in SPACES
+    refs = references(rows, card_key, space)
     out = []
     for row in rows:
         data = row.get("_scanref")
-        if not data or data.get("vec") is None:
+        if _vec(data, space) is None:
             continue
         others = _kept(refs, row, card_key, mode)
         truth = {"number": row.get("truth_number"), "name": row.get("truth_name"),
                  "ids": {str(i) for i in row.get("truth_ids") or [] if i}, "urls": set(data.get("urls") or ())}
-        base = sorted(data.get("base") or [], key=lambda pair: -pair[0])
-        extra = [(_sim(data["vec"], t["vec"]), t) for t in others]
+        base = sorted(_base(data, space), key=lambda pair: -pair[0])
+        extra = [(_sim(_vec(data, space), t["vec"]), t) for t in others]
         merged = sorted(base + extra, key=lambda pair: -pair[0])
         result: dict[str, Any] = {"run": row.get("run"), "game": row.get("game") or "?",
                                   "parallel": row.get("card_kind") not in (None, "standard"),
                                   "seen_before": any(same_number(t["number"], truth["number"])
                                                      and names_match(t["name"], truth["name"]) is not False for t in others),
-                                  "references": len(others)}
+                                  "references": len(others),
+                                  "outline_found": data.get("vec_outline") is not None}
         for label, ranking in (("without", base), ("with", merged)):
             for k in KS:
                 card, printing = _found([r for _, r in ranking[:k]], truth, same_number, names_match)
                 result[f"{label}_card_{k}"], result[f"{label}_printing_{k}"] = card, printing
         result["scan_refs_in_top20"] = sum(1 for _, r in merged[:20] if r.get("scan_reference"))
-        result["stock_sim"] = data.get("stock_sim")
+        result["stock_sim"] = data.get("stock_sim_outline" if space == "outline" else "stock_sim", data.get("stock_sim"))
         out.append(result)
     return out
 
@@ -183,8 +201,8 @@ def worst_stock(scored: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str,
     return sorted(table, key=lambda t: t["mean_sim"])[:limit]
 
 
-def _mode_report(rows, card_key, same_number, names_match, mode: str, r2) -> dict[str, Any]:
-    scored = score_rows(rows, card_key, same_number, names_match, mode)
+def _mode_report(rows, card_key, same_number, names_match, mode: str, r2, space: str = "photo") -> dict[str, Any]:
+    scored = score_rows(rows, card_key, same_number, names_match, mode, space)
     games = sorted({s["game"] for s in scored})
 
     def group(pick: Callable[[Mapping[str, Any]], bool]) -> dict[str, Any]:
@@ -195,20 +213,21 @@ def _mode_report(rows, card_key, same_number, names_match, mode: str, r2) -> dic
             "seen_before": group(lambda s: s["seen_before"]),
             "not_seen_before": group(lambda s: not s["seen_before"]),
             "scan_refs_in_top20_p50": sorted(s["scan_refs_in_top20"] for s in scored)[len(scored) // 2] if scored else None,
+            "outline_found": sum(1 for s in scored if s.get("outline_found")),
             "r2": r2(mode) if r2 else None, "_scored": scored}
 
 
 def report(rows: Sequence[Mapping[str, Any]], card_key, same_number, names_match,
-           r2: Callable[[str], Mapping[str, Any] | None] | None = None) -> dict[str, Any]:
+           r2: Callable[[str], Mapping[str, Any] | None] | None = None, space: str = "photo") -> dict[str, Any]:
     """The recipe's dev report, both modes side by side. Test rows never contribute (references() refuses them).
     `r2(mode)` gives R2's with/without counts in that mode."""
-    by_mode = {m: _mode_report(rows, card_key, same_number, names_match, m, r2) for m in MODES}
+    by_mode = {m: _mode_report(rows, card_key, same_number, names_match, m, r2, space) for m in MODES}
     side = {f"{level}_top{k}": {m: by_mode[m]["all"][f"{level}_top{k}"] for m in MODES}
             for level in ("card", "printing") for k in KS}
     scored = by_mode["card"].pop("_scored")
     for mode in MODES[1:]:
         by_mode[mode].pop("_scored")
-    return {"scans": by_mode["card"]["scans"], "references": len(references(rows, card_key)),
+    return {"space": space, "scans": by_mode["card"]["scans"], "references": len(references(rows, card_key, space)),
             "test_cards_contribute": False,
             "side_by_side": side,
             "leave_one_card_out": by_mode["card"], "leave_one_scan_out": by_mode["scan"],

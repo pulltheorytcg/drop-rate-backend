@@ -1138,11 +1138,31 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                             return None if vec is None else float(vec[0] @ photo_whole)
                         # Scan references (Plan 25 D2 addendum): kept for the post-run comparison, dev only.
                         stock = [s for u in truth_refs["urls"] if (s := vector_sim({"image_url": u})) is not None]
+                        # The same, cut to the card outline (11 Dec, Fable): desks, hands, sleeves and light shared by
+                        # whole phone photos may be what links one card's scans to another's. Stock pictures are
+                        # already just the card; the query and the scan references are what change.
+                        outline_vec, base_outline, stock_outline = None, None, None
+                        try:
+                            with Image.open(io.BytesIO(data)) as raw:
+                                straight_card = card_boxes.straighten(raw.convert("RGB"))
+                            if straight_card is not None:
+                                outline_vec = embedder.embed(straight_card.card)
+                                def outline_sim(ref):
+                                    vec = picture_cache.get(ref.get("image_url"))
+                                    return None if vec is None else float(vec[0] @ outline_vec)
+                                base_outline = [(sim, {k: r.get(k) for k in ("number", "card_number", "name", "provider_id", "image_url")}
+                                                 | {"number": r.get("number") or r.get("card_number")})
+                                                for r in built["pools"]["base"] if (sim := outline_sim(r)) is not None]
+                                so = [s for u in truth_refs["urls"] if (s := outline_sim({"image_url": u})) is not None]
+                                stock_outline = max(so) if so else None
+                        except Exception as exc:  # noqa: BLE001 - never costs the photo-space figures
+                            failures[f"SCANREF_OUTLINE_{type(exc).__name__}"] += 1
                         scanref_data[run_id] = {
                             "vec": photo_whole, "text": all_text, "urls": sorted(truth_refs["urls"]),
                             "sha": photo.get("sha256"), "owner": str(photo.get("owner_id") or ""),
                             "kept_at": photo.get("kept_at"),
                             "stock_sim": max(stock) if stock else None,
+                            "vec_outline": outline_vec, "base_outline": base_outline, "stock_sim_outline": stock_outline,
                             "base": [(sim, {k: r.get(k) for k in ("number", "card_number", "name", "provider_id", "image_url")}
                                       | {"number": r.get("number") or r.get("card_number")})
                                      for r in built["pools"]["base"] if (sim := vector_sim(r)) is not None]}
@@ -1239,6 +1259,9 @@ async def run(limit: int = 1000) -> dict[str, Any]:
         dev_rows, card_key, rr.same_number, names_match,
         r2=lambda mode: scan_refs.r2_effect(dev_rows, card_key, r2_point, recipes.r2_decide, recipes.agreement,
                                             right_card, mode))
+    # Fable 11 Dec: the same three-plus-one splits with query and references cut to the card outline. R2's shortlist
+    # sims are photo-space, so R2 is not re-run here.
+    scan_refs_outline = scan_refs.report(dev_rows, card_key, rr.same_number, names_match, space="outline")
     public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "truth_ids", "_scanref", "run_full")
                     and not (str(r.get("split")) == "test" and k in test_hidden)} for r in rows]
     for r, pr in zip(rows, public_rows):
@@ -1262,6 +1285,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             "name_language_gaps": name_language_gaps(scored), "recipes": recipe_report,
             "recall_dev": recall.report([r for r in rows if str(r.get("split") or "").startswith("dev")]),
             "scan_references_dev": scan_refs_report,
+            "scan_references_outline_dev": scan_refs_outline,
             "card_relative_dev": card_relative.report(dev_rows, blurred),
             "vector_firststage": {"indexes": reader_indexes, "refused": dict(Counter(vector_timing["refused"])),
                                   **{k: _quantiles(v) for k, v in vector_timing.items() if k != "refused"}},

@@ -138,3 +138,22 @@ def test_leave_one_day_out_drops_the_same_cards_scans_that_day_from_any_account(
     scored = {s["run"]: s for s in scan_refs.score_rows([a1, same_day_other_account, next_day], card_key, same_number,
                                                         names_match, "day")}
     assert scored["a1"]["references"] == 1, "the same card that day leaves (any account); the next day's stays"
+
+
+def test_outline_space_uses_the_cut_vectors_and_falls_back_to_the_photo_when_no_outline():
+    # Whole photos: the two cards' scans look alike (same desk); cut to the card, A's scans look like each other.
+    desk = unit(1, 0, 0)
+    a1 = row("a1", "A", "OP01-001", "Luffy", desk, [(0.5, STOCK_WRONG)], ids=("p-a",))
+    a2 = row("a2", "A", "OP01-001", "Luffy", desk, [(0.5, STOCK_WRONG)], ids=("p-a",))
+    b1 = row("b1", "B", "OP01-002", "Someone", desk, [(0.5, STOCK_WRONG)], ids=("p-b",))
+    a1["_scanref"].update(vec_outline=unit(0, 1, 0), base_outline=[(0.4, STOCK_WRONG)])
+    a2["_scanref"].update(vec_outline=unit(0, 1, 0.1), base_outline=[(0.4, STOCK_WRONG)])
+    b1["_scanref"].update(vec_outline=None)     # no outline found: keeps its photo vector
+    rows = [a1, a2, b1]
+    outline = scan_refs.report(rows, card_key, same_number, names_match, space="outline")
+    photo = scan_refs.report(rows, card_key, same_number, names_match, space="photo")
+    assert outline["space"] == "outline" and photo["space"] == "photo"
+    assert outline["leave_one_scan_out"]["outline_found"] == 2
+    scored = {s["run"]: s for s in scan_refs.score_rows(rows, card_key, same_number, names_match, "scan", "outline")}
+    assert scored["a1"]["with_card_1"], "cut to the card, A's other scan is its nearest reference"
+    assert scored["b1"]["outline_found"] is False and scored["b1"]["references"] == 2
