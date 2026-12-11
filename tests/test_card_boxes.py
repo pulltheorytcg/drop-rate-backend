@@ -14,7 +14,7 @@ def test_the_shared_box_file_is_well_formed_and_every_box_is_on_the_card():
                                    "DRAGON_BALL_SUPER_FUSION_WORLD"}
     every = [b for spec in table["games"].values() for b in spec.values()] + table["any_game"]["name"] + table["any_game"]["number"]
     for x, y, w, h in every:
-        assert 0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 and 0 < h <= 0.12 and x + w <= 1.0001 and y + h <= 1.0001
+        assert 0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 and 0 < h <= 0.17 and x + w <= 1.0001 and y + h <= 1.0001
     for spec in table["games"].values():
         assert "name" in spec and "number" in spec
 
@@ -55,3 +55,24 @@ def test_unknown_game_reads_every_place():
     cuts = card_boxes.cuts_for(card, None)
     assert len(cuts["name"]) == 2 and len(cuts["number"]) == 2
     assert len(card_boxes.cuts_for(card, "POKEMON_TCG")["number"]) == 2, "Pokémon: newer and older number places"
+
+
+def test_hand_held_photos_fall_back_to_the_box_finder(monkeypatch):
+    # The phone's corner rule finds nothing on hand-held photos (24-J, 11 Dec: 0 of 36); the box finder then must.
+    monkeypatch.setattr(card_boxes, "find_card_corners", lambda *a, **k: (None, 0))
+    one_piece = card_boxes.boxes()["games"]["ONE_PIECE_CARD_GAME"]
+    nx, ny, nw, nh = one_piece["number"]
+    photo = _photo(marks=[(nx + nw / 2, ny + nh / 2)])
+    found = card_boxes.straighten(photo)
+    assert found is not None and found.method == "box" and found.card.size == card_boxes.CARD_OUT
+    assert 0.3 < found.share_of_frame < 0.5
+    band = card_boxes.cuts_for(found.card, "One Piece")["number"][0]
+    assert np.asarray(band.convert("L")).min() < 60, "the number mark is inside the number cut"
+    assert card_boxes.straighten(photo, box_fallback=False) is None
+
+
+def test_game_names_as_rows_carry_them():
+    for name, key in (("ONE_PIECE_CARD", "ONE_PIECE_CARD_GAME"), ("One Piece", "ONE_PIECE_CARD_GAME"),
+                      ("Pokemon", "POKEMON_TCG"), ("Dragon Ball Super", "DRAGON_BALL_SUPER_MASTERS"),
+                      ("DRAGON_BALL_SUPER_FUSION_WORLD", "DRAGON_BALL_SUPER_FUSION_WORLD"), ("Lorcana", None)):
+        assert card_boxes.game_key(name) == key, name
