@@ -115,10 +115,23 @@ values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, tcg.current_user
 returning id, labelled_at
 """
 
+# The page's labels (11 Dec 2026): the same, plus the control that made the label ($14, picked_via).
+INSERT_VIA_SQL = """
+insert into tcg.recognition_bench_labels(run_id, level, candidate_id, catalogue_id, provider, provider_id, game,
+  card_number, card_name, picked_from, queue_reason, seconds_on_screen, supersedes_label_id, picked_via, labelled_by)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, tcg.current_user_id())
+returning id, labelled_at
+"""
+
+# A label that may have been a picture tap (migration 20261209090000, the one rule): kept, never truth, not counted.
+NOT_SUSPECT = ("tcg.recognition_bench_label_suspect_reason(l.level, l.picked_from, l.picked_via, l.labelled_at)"
+               " is null")
+
 COUNTS_SQL = """
 select l.level, count(*)::int as n
 from tcg.recognition_bench_label_current l
 where l.labelled_by = tcg.current_user_id()
+  and """ + NOT_SUSPECT + """
 group by l.level
 """
 
@@ -128,6 +141,7 @@ select count(*)::int from (
   select l.run_id
   from tcg.recognition_bench_label_current l
   where l.level <> 'CANT_TELL'
+    and """ + NOT_SUSPECT + """
   group by l.run_id
   having count(distinct l.labelled_by) > 1
      and count(distinct coalesce(l.level = 'NOT_IN_CATALOGUE', false)::text
@@ -341,7 +355,11 @@ class BenchLabel(BaseModel):
     # 9 Dec 2026: a card-library printing offered among a card's other versions (no candidate, no catalogue card).
     reference: "LibraryPrinting | None" = None
     picked_from: Literal["CANDIDATES", "SEARCH", "VERSIONS"] | None = None
-    queue_reason: Literal["UNLABELLED", "RANK_BUG_8DEC", "PRINTING_UNKNOWN", "FOUNDER_ADDED", "CARDSIGHT_ASSISTED",
+    # The control that made the label (11 Dec 2026); a label that names one is never a suspected picture tap.
+    picked_via: Literal["ROW_BUTTON", "TILE_BUTTON", "COMPARE_BUTTON", "SEARCH_RESULT", "NOT_SURE_BUTTON",
+                        "CANT_TELL_BUTTON", "NOT_IN_CATALOGUE_BUTTON"] | None = None
+    queue_reason: Literal["UNLABELLED", "SUSPECT_TAP_RECHECK", "RANK_BUG_8DEC", "PRINTING_UNKNOWN", "FOUNDER_ADDED",
+                          "CARDSIGHT_ASSISTED",
                           "SELLER_RECHECK", "OTHER"]
     seconds_on_screen: float | None = Field(default=None, ge=0, le=3600)
     supersedes_label_id: UUID | None = None
@@ -397,12 +415,18 @@ async def bench_label(payload: BenchLabel, request: Request,
                 raise HTTPException(422, "Library printing not found")
             game, number, name = card["system_code"], card["card_number"], card["name"]
             provider, provider_id = card["provider"], card["provider_id"]
+        # One current label per founder and scan: a new label for a scan this founder already labelled (a recheck of
+        # a suspected picture tap, or a second answer) replaces their current one, as Back does.
+        supersedes = payload.supersedes_label_id
+        if supersedes is None:
+            mine = await connection.fetchrow(MY_CURRENT_SQL, payload.run_id)
+            supersedes = mine["id"] if mine else None
         try:
             row = await connection.fetchrow(
-                INSERT_SQL, payload.run_id, payload.level, payload.candidate_id, payload.catalogue_id, provider,
+                INSERT_VIA_SQL, payload.run_id, payload.level, payload.candidate_id, payload.catalogue_id, provider,
                 provider_id, (game or None) and str(game)[:80], (number or None) and str(number)[:60],
                 (name or None) and str(name)[:200], payload.picked_from, payload.queue_reason,
-                payload.seconds_on_screen, payload.supersedes_label_id)
+                payload.seconds_on_screen, supersedes, payload.picked_via)
         except asyncpg.UniqueViolationError as exc:
             raise HTTPException(409, "That label was already replaced") from exc
         except (asyncpg.CheckViolationError, asyncpg.ObjectNotInPrerequisiteStateError,
@@ -741,6 +765,7 @@ left join lateral (
     order by pm.provider_id limit 1
 ) fm on true
 where l.level = 'PRINTING'
+  and tcg.recognition_bench_label_suspect_reason(l.level, l.picked_from, l.picked_via, l.labelled_at) is null
 """
 
 

@@ -50,3 +50,26 @@ def test_every_replay_mode_and_the_speed_check_apply_it():
     sb = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sb)
     assert sb.PRINTING_UNKNOWN is bx.PRINTING_UNKNOWN and sb.RANK_BUG is bx.RANK_BUG          # one source
+
+
+def test_suspect_picture_tap_labels_are_never_truth():
+    tap = {"level": "PRINTING", "picked_from": "CANDIDATES", "picked_via": None, "labelled_at": "2026-12-09 15:00:00+00"}
+    assert bx.excluded_reason({"truth_number": "OP01-001", "bench_label": tap}, None) == "SUSPECT_PICTURE_TAP"
+    # safe: a search pick, can't tell, card level, a recorded control, or outside the window (both ends)
+    for safe in ({**tap, "picked_from": "SEARCH"}, {**tap, "level": "CANT_TELL", "picked_from": None},
+                 {**tap, "level": "CARD"}, {**tap, "picked_via": "ROW_BUTTON"},
+                 {**tap, "labelled_at": "2026-12-08 22:47:17+00"}, {**tap, "labelled_at": bx.SUSPECT_TAP_WINDOW[1]}):
+        assert bx.bench_label_suspect_reason(safe) is None, safe
+    assert bx.bench_label_suspect_reason({**tap, "labelled_at": "2026-12-08T22:47:18Z"}) == "SUSPECT_PICTURE_TAP"
+    from datetime import datetime, timezone
+    assert bx.bench_label_suspect_reason({**tap, "labelled_at": datetime(2026, 12, 10, 7, 45, tzinfo=timezone.utc)})
+    kept, dropped = bx.apply([{"run_id": "a", "truth_number": "OP01-001", "bench_label": tap},
+                              {"run_id": "b", "truth_number": "OP01-002"}], {})
+    assert [a["run_id"] for a in kept] == ["b"] and dropped == {"SUSPECT_PICTURE_TAP": 1}
+
+
+def test_the_suspect_window_is_the_one_in_the_migration():
+    sql = (ROOT / "database/migrations/20261209090000_bench_suspect_picture_taps.sql").read_text(encoding="utf-8")
+    start, end = (t.replace("T", " ") for t in bx.SUSPECT_TAP_WINDOW)
+    assert f"p_labelled_at >= timestamptz '{start}+00'" in sql
+    assert f"p_labelled_at < timestamptz '{end}+00'" in sql
