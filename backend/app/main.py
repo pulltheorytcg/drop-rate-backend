@@ -803,6 +803,9 @@ def create_app() -> FastAPI:
     app.include_router(scan_bench_router)
     app.include_router(free_reader_speed_check_router)
     app.include_router(route_health.router)
+    # 11 Dec 2026: founder read of switches that differ from their code default (settings_drift.py).
+    from .settings_drift import router as settings_drift_router
+    app.include_router(settings_drift_router)
     app.include_router(whatnot_synced_buy_it_now_router)
     app.include_router(book_asking_router)
     return app
