@@ -20,7 +20,7 @@ import time
 from collections import Counter
 from typing import Any, Callable, Mapping, Sequence
 
-VARIANTS = ("today", "known_game", "any_game")
+VARIANTS = ("today", "known_game", "any_game", "fixed_name")   # fixed_name: today's box, the game's name place
 SMALL_SHARE = 0.45          # the card covers under this share of the photo: "small in frame"
 
 

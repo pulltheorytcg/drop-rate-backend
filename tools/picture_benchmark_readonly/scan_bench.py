@@ -856,6 +856,25 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                 cr_strip, cr_name, cr_snapped, bool(cr_record.get("would_accept")),
                                 cr_names[0] if cr_names else None, cr_reads, truth, rr.same_number, fr.name_agrees)
                             cr[f"{variant}_ms"] = round(outline_ms + timer.ms(), 1)
+                        # fixed_name (the lead and 24-J, 11 Dec): no outline at all. Today's fixed box (card_box at the
+                        # strip fill) taken as the card, only the NAME cut moved to where the game prints it (One Piece
+                        # bottom, not today's top band; Fusion World's whole name line). Number read unchanged, so no
+                        # wrong-outline risk.
+                        timer = card_relative.Timer()
+                        f_left, f_top, f_w, f_h = service.card_box((photo_rgb.width, photo_rgb.height), fr.STRIP_FILL)
+                        fixed_card = photo_rgb.crop((round(f_left), round(f_top), round(f_left + f_w), round(f_top + f_h))
+                                                    ).resize(card_boxes.CARD_OUT, Image.Resampling.BICUBIC)
+                        fx_name = card_relative.read_cuts(service.read_image_scored,
+                                                          card_boxes.cuts_for(fixed_card, truth.get("truth_system"))["name"])
+                        fx_record = fr.shadow_record(strip_text=strip_text, name_text=fx_name, prefixes=prefixes,
+                                                     candidates=candidates, paid_number=None, ms_ocr=None, ms_total=0.0)
+                        fx_snapped = fx_record.get("snapped_number")
+                        fx_names = sorted(n for n in candidates.get(fx_snapped, ())
+                                          if fr.name_agrees(f"{fx_name} | {strip_text}", [n])) if fx_snapped else []
+                        cr["fixed_name"] = card_relative.text_outcome(
+                            strip_text, fx_name, fx_snapped, bool(fx_record.get("would_accept")),
+                            fx_names[0] if fx_names else None, reads, truth, rr.same_number, fr.name_agrees)
+                        cr["fixed_name_ms"] = timer.ms()
                         card_relative_rows[run_id] = cr
                     except Exception as exc:  # noqa: BLE001 - the experiment never costs today's figures
                         failures[f"CARD_RELATIVE_{type(exc).__name__}"] += 1
