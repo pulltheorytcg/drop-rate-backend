@@ -54,3 +54,22 @@ def test_report_splits_and_find_rate():
     assert out["all"]["today"]["first_right"] == 1 and out["all"]["known_game"]["first_right"] == 2
     assert out["small_in_frame"]["scans"] == 1 and out["blurred"]["scans"] == 2 and out["sharp"]["scans"] == 1
     assert out["added_ms"]["known_game"]["p50"] == 120.0
+
+
+def test_report_splits_by_finder_and_counts_where_a_variant_did_worse():
+    def row(method, today, variant):
+        def outcome(kind):
+            right, wrong = kind == "right", kind == "wrong"
+            return {"number_read": right, "snapped_right": right, "name_matched": right, "accepted": right or wrong,
+                    "first_right": right, "first_wrong": wrong}
+        return {"game": "ONE_PIECE_CARD_GAME", "card_relative": {
+            "today": outcome(today), "known_game": outcome(variant), "any_game": outcome(variant),
+            "outline": {"found": method is not None, "method": method, "share": 0.3}}}
+    rows = [row("box", "right", "wrong"), row("box", "silent", "right"), row("corners", "right", "right"),
+            row(None, "silent", "silent")]
+    out = cr.report(rows, lambda r: None)
+    assert out["by_finder"]["box"]["scans"] == 2 and out["by_finder"]["corners"]["scans"] == 1
+    assert out["by_finder"]["none"]["scans"] == 1
+    box = out["by_finder"]["box"]["worse_than_today"]["known_game"]
+    assert box == {"new_wrong_first": 1, "lost_right_first": 1, "number_lost": 1, "snapped_elsewhere": 1}
+    assert out["worse_than_today"]["any_game"]["new_wrong_first"] == 1

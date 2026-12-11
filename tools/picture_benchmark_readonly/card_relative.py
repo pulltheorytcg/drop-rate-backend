@@ -53,6 +53,21 @@ def _table(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _harm(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Where a variant did worse than today on the same scan. A wrong outline shows as: a number read that today did
+    not read wrong (the cut landed elsewhere), a new wrong first card, or a right first card lost."""
+    out: dict[str, Any] = {}
+    for variant in VARIANTS[1:]:
+        pairs = [(r["card_relative"]["today"], r["card_relative"][variant]) for r in rows
+                 if (r.get("card_relative") or {}).get(variant)]
+        out[variant] = {"new_wrong_first": sum(1 for t, v in pairs if v.get("first_wrong") and not t.get("first_wrong")),
+                        "lost_right_first": sum(1 for t, v in pairs if t.get("first_right") and not v.get("first_right")),
+                        "number_lost": sum(1 for t, v in pairs if t.get("number_read") and not v.get("number_read")),
+                        "snapped_elsewhere": sum(1 for t, v in pairs if v.get("accepted") and not v.get("snapped_right")
+                                                 and not (t.get("accepted") and not t.get("snapped_right")))}
+    return out
+
+
 def _ms(values: Sequence[float]) -> dict[str, Any]:
     ordered = sorted(v for v in values if v is not None)
     if not ordered:
@@ -88,6 +103,13 @@ def report(rows: Sequence[Mapping[str, Any]], blurred: Callable[[Mapping[str, An
         "blurred": _table([r for r in with_cr if blurred(r)]),
         "sharp": _table([r for r in with_cr if blurred(r) is False]),
         "by_game": {g: _table([r for r in with_cr if (r.get("game") or "?") == g]) for g in games},
+        # The lead, 11 Dec: the box finder was wrong on about 7 of 41 in the page check, so split by finder and count
+        # where a variant did worse than today; a wrong outline must never become a wrong answer.
+        "by_finder": {m: {**_table([r for r in with_cr if (r["card_relative"]["outline"].get("method") or "none") == m]),
+                          "worse_than_today": _harm([r for r in with_cr
+                                                     if (r["card_relative"]["outline"].get("method") or "none") == m])}
+                      for m in ("corners", "box", "none")},
+        "worse_than_today": _harm(with_cr),
         "added_ms": {v: _ms([r["card_relative"].get(f"{v}_ms") for r in with_cr]) for v in VARIANTS[1:]},
     }
 
