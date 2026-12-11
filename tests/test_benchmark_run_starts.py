@@ -153,7 +153,8 @@ def test_scan_bench_run_reaches_and_passes_its_teardown(monkeypatch):
     assert pool.closed == 1, "the database pool is closed once, at the end"
     assert report["mode"] == "SCAN_BENCH" and "recall_dev" in report and "seconds" in report
     # The one scan is tier-A truth and reached the scan loop (its photo was unavailable), so the loop ran too.
-    assert report["truth"] == {"tier_a_scans": 0, "excluded": {}, "photo_failures": {"PHOTO_GONE": 1}}
+    assert {k: report["truth"][k] for k in ("tier_a_scans", "excluded", "photo_failures")} == \
+        {"tier_a_scans": 0, "excluded": {}, "photo_failures": {"PHOTO_GONE": 1}}
 
 
 def _pool_rebound(function: ast.AST) -> list[str]:

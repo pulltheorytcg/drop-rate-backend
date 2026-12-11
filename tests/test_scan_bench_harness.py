@@ -32,7 +32,8 @@ def test_tier_a_follows_fables_rules():
     assert sb.tier_a_reason(answer_row(), {"assist_provider": "cardsight"}, True) == "CARDSIGHT_ASSISTED"
     assert sb.tier_a_reason(answer_row(), {"created_at": "2026-12-08 13:07:53+00:00"}, True) == "RANK_BUG_WINDOW"
     assert sb.tier_a_reason(answer_row(), {"created_at": "2026-12-08 13:15:01+00:00"}, True) is None
-    assert sb.tier_a_reason(answer_row(truth_number="bt18-043"), None, True) == "PRINTING_UNKNOWN"
+    # Fable, 11 Dec: a printing-unknown card is no longer left out; label_truth.merge scores it at card level.
+    assert sb.tier_a_reason(answer_row(truth_number="bt18-043"), None, True) is None
 
 
 def test_outcome_classes_at_card_and_printing_level():

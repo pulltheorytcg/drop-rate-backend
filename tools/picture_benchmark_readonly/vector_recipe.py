@@ -507,8 +507,8 @@ R7C_POINT = (60, 0.3, 0.05)              # k, floor, margin
 R7C_RULES = frozenset({1, 2, 3, 4})
 R7C_LIST = "vector_k60_u_t"              # the reader's top 60 + text + union (rule 4), OCR-tail rescored (rule 2)
 R7C_PASS_EXTRA = 4                       # right-first at least today's + 4, and 0 wrong
-R7C_AGREE_P95_MS = 300.0
 R7C_SCORING = 2                          # the test scoring R7c was pre-registered as (Plan 25 D2); never another
+R7C_AGREE_P95_MS = 300.0
 R7C_VARIANT = "R7_k60_rules"             # the dev report's variant that is R7c's list and rules
 
 

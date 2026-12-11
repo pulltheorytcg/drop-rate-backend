@@ -15,7 +15,7 @@ First methods:
 
 Truth (tier A, Fable's rules): the seller's own confirmation with a kept photo (CONFIRMED_TOP or
 CORRECTED_* by our suggestion or our search), never CardSight-assisted, never an 8 Dec 13:03-13:15 UTC
-confirmation (rank bug), never one of the five printing-unknown cards, and only what the label policy allows.
+confirmation (rank bug), the five printing-unknown cards at card level only, and only what the label policy allows.
 Splits are PROPOSED here (by physical card, stratified by game), not frozen.
 """
 from __future__ import annotations
@@ -117,6 +117,7 @@ GALLERY_PER_GAME = 300
 UNION_PER_NAME = 40
 UNION_MAX = 80
 SPLITS_FILE = "bench_splits.json"
+LABEL_TRUTH_ENV = "BENCH_LABEL_TRUTH"   # 11 Dec: "0" = the seller's kept answers only (as before)
 # R2 (Fable, 8 Dec): the shortlist the picture proposes. Hash fingerprints narrow the whole card library to
 # HASH_SHORTLIST pictures; the text read adds the printings of any number read and of the name read; the picture
 # embedding re-ranks the union and the top 20 are scored against the text.
@@ -190,8 +191,8 @@ def tier_a_reason(answer: Mapping[str, Any], feedback: Mapping[str, Any] | None,
     at = str((feedback or {}).get("created_at") or "").replace(" ", "T")
     if RANK_BUG[0] <= at[:16] < RANK_BUG[1]:
         return "RANK_BUG_WINDOW"
-    if str(answer.get("truth_number") or "").upper() in PRINTING_UNKNOWN:
-        return "PRINTING_UNKNOWN"
+    # Fable, 11 Dec: a printing-unknown card whose card is not in doubt COUNTS, at card level only (label_truth.merge
+    # marks it); it is no longer left out.
     return None
 
 
@@ -243,6 +244,8 @@ def classify(first: Mapping[str, Any] | None, truth: Mapping[str, Any], same_num
         return "SILENT"
     if not same_number(first.get("number"), truth.get("truth_number")) or names_match(first.get("name"), truth.get("truth_name")) is False:
         return "WRONG"
+    if truth.get("truth_level") == "CARD":
+        return "RIGHT_CARD_PRINTING_OPEN"            # a card-level bench label: the card only, never the printing
     if first.get("catalogue_id"):
         return "CORRECT" if str(first["catalogue_id"]) == str(truth.get("selected_catalogue_id")) else "RIGHT_CARD_WRONG_PRINTING"
     provider_ids = {str(p) for p in truth.get("truth_provider_ids") or [] if p}
@@ -445,7 +448,9 @@ def name_language_gaps(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
 # --- Splits (proposed, then frozen) ------------------------------------------------------------------
 
 def card_key(scan: Mapping[str, Any]) -> str:
-    return str(scan.get("selected_catalogue_id") or f"{scan.get('truth_number')}|{scan.get('truth_name')}")
+    """The physical card: the printing's catalogue id, else (a bench label) the card's catalogue id, else number|name."""
+    return str(scan.get("selected_catalogue_id") or scan.get("card_id")
+               or f"{scan.get('truth_number')}|{scan.get('truth_name')}")
 
 
 def _h(text: str) -> int:
@@ -723,12 +728,13 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     import scan_refs  # noqa: PLC0415 - same folder: (a) the owner's scans as reference pictures, dev only
     import card_relative  # noqa: PLC0415 - same folder: card-relative name and number cuts, dev only
     import vector_recipe  # noqa: PLC0415 - same folder: the reader's nearest shortlist into R2's decision, dev only
+    import label_truth  # noqa: PLC0415 - same folder: the founders' bench labels as a second truth source
     from app import card_boxes  # noqa: PLC0415 - the shared per-game boxes (static/card-boxes.json)
     from app import recognition_quick_index as qi  # noqa: PLC0415
 
     assert bench.statements_are_reads([GALLERY_URLS_SQL, rr.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
                                        picture_signal.REFS_SQL, DETAILS_SQL, PRINTINGS_SQL, ceiling.GALLERY_SQL,
-                                       COVERAGE_SQL, FINGERPRINTS_SQL, NAME_SEARCH_SQL, VOTE_GAMES_SQL])
+                                       COVERAGE_SQL, FINGERPRINTS_SQL, NAME_SEARCH_SQL, VOTE_GAMES_SQL, *label_truth.SQL])
     picture_cache: dict = {}
     actor_text = os.environ.get("TCG_BENCHMARK_ACTOR_USER_ID", "").strip()
     if not actor_text:
@@ -815,16 +821,47 @@ async def run(limit: int = 1000) -> dict[str, Any]:
              "confirmed_at": _epoch((feedback.get(run) or {}).get("created_at"))
              if ph.get("label_outcome") in TIER_A_OUTCOMES else None,
              "confirmed_game": ph.get("label_system")} for run, ph in latest.items()])
-        truths: dict[str, dict] = {}
+        kept_answers: dict[str, dict] = {}
+        kept_reason: dict[str, str | None] = {}
         for answer_row in answers:
             run_id = str(answer_row["run_id"])
             if run_id not in latest:
                 continue
-            why = tier_a_reason(answer_row, feedback.get(run_id), rr.answer_allowed(answer_row))
-            if why:
-                exclusions[why] += 1
-            else:
-                truths[run_id] = answer_row
+            kept_answers[run_id] = answer_row
+            kept_reason[run_id] = tier_a_reason(answer_row, feedback.get(run_id), rr.answer_allowed(answer_row))
+        # 11 Dec (lead): the founders' trusted bench labels beside the kept answers. BENCH_LABEL_TRUTH=0 = kept only.
+        use_labels = os.getenv(LABEL_TRUTH_ENV, "1").strip() != "0"
+        label_rows: list[dict] = []
+        resolved: dict[str, dict] = {}
+        if use_labels:
+            async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                label_rows = [dict(r) for r in await connection.fetch(label_truth.LABELS_SQL, [UUID(k) for k in latest])]
+                named = [l for l in label_rows if l.get("trusted") and l.get("level") in label_truth.TRUTH_LEVELS]
+                cands = {str(l["id"]): label_truth.candidate_for(l, paid.get(str(l["run_id"]), []), rr.number_key)
+                         for l in named}
+                pids = sorted({str(x) for l in named for x in (l.get("provider_id"), (cands[str(l["id"])] or {}).get("provider_id")) if x})
+                mapping = {(str(r["provider"]), str(r["provider_id"])): str(r["catalogue_id"])
+                           for r in await connection.fetch(label_truth.MAPPING_SQL, pids)}
+                reference = {}
+                for r in await connection.fetch(label_truth.REFERENCE_SQL, pids):
+                    reference.setdefault((str(r["provider"]), str(r["provider_id"])), dict(r))
+                cat_ids = {str(x) for l in named for x in (l.get("catalogue_id"), (cands[str(l["id"])] or {}).get("catalogue_id")) if x}
+                cat_ids |= set(mapping.values())
+                catalogue = {str(r["catalogue_id"]): dict(r)
+                             for r in await connection.fetch(label_truth.CATALOGUE_SQL, [UUID(c) for c in sorted(cat_ids)])}
+            for l in named:
+                resolved[str(l["id"])] = label_truth.resolve(l, paid.get(str(l["run_id"]), []), catalogue, mapping,
+                                                             reference, rr.number_key)
+        merged = label_truth.merge(kept_answers, kept_reason, label_rows, resolved, feedback,
+                                   pane_uploads=PANE_TEST_UPLOADS, rank_bug=RANK_BUG, printing_unknown=PRINTING_UNKNOWN,
+                                   tier_a_outcomes=TIER_A_OUTCOMES, same_number=rr.same_number, names_match=names_match,
+                                   number_key=rr.number_key)
+        truths: dict[str, dict] = merged["truths"]
+        exclusions.update(merged["exclusions"])
+        # The disputed scans' frozen side (counts only): a frozen test card's scan that is now disputed leaves test.
+        disputed_frozen = Counter(
+            str(frozen_sides.get(hashed_key(card_key(kept_answers[r])), "new")).split("_")[0]
+            for r in merged["disputed_runs"] if r in kept_answers)
         for run_id in sorted(truths)[:limit]:
             photo, truth = latest[run_id], truths[run_id]
             try:
@@ -1429,10 +1466,18 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                          "_vector": vector_data.pop(run_id, None),
                          "founder_owner": str(photo.get("owner_id") or "") in own,
                          "truth_ids": [str(p) for p in truth.get("truth_provider_ids") or [] if p],
+                         "card_id": truth.get("card_id"), "truth_level": truth.get("truth_level") or "PRINTING",
+                         "truth_source": truth.get("truth_source") or "KEPT",
                          "firsts": {m: {k: v for k, v in (f or {}).items() if k in ("number", "name", "provider_id")}
                                     for m, f in firsts.items()}})
     finally:
         await pool.close()
+    # A label card known only by number and name joins the catalogue card of the same game and number (one physical
+    # card never sits on both sides).
+    aliases = label_truth.aliased_card_keys(rows, card_key, rr.number_key)
+    for r in rows:
+        if card_key(r) in aliases:
+            r["card_id"] = aliases[card_key(r)]
     splits_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), SPLITS_FILE)
     scorings_so_far = 0
     if os.path.exists(splits_path):
@@ -1471,12 +1516,19 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     r7c_report = vector_recipe.r7c_test_scoring(
         rows, recipes, right_card, lambda r: (r.get("outcomes") or {}).get("free_reader/fr1-today", "SILENT"),
         card_of, wilson, score_test, vector_report, scorings_so_far)
-    public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "truth_ids", "_scanref", "run_full", "_vector")
+    public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "card_id", "truth_ids", "_scanref", "run_full", "_vector")
                     and not (str(r.get("split")) == "test" and k in test_hidden)} for r in rows]
     for r, pr in zip(rows, public_rows):
         pr["split"] = r["split"] = splits["assignment"].get(card_key(r))
     return {"mode": "SCAN_BENCH", "version": BENCH_VERSION, "methods": list(METHODS),
-            "truth": {"tier_a_scans": len(rows), "excluded": dict(exclusions), "photo_failures": dict(failures)},
+            "truth": {"tier_a_scans": len(rows), "excluded": dict(exclusions), "photo_failures": dict(failures),
+                      "bench_labels_used": use_labels, "sources": merged["counts"], "label_levels": merged["label_levels"],
+                      "disputed_by_frozen_side": dict(disputed_frozen), "label_cards_joined_by_number": len(aliases),
+                      "frozen_cards_present": sum(1 for k in {card_key(r) for r in rows} if hashed_key(k) in frozen_sides),
+                      "new_cards_placed": splits.get("new_cards"),
+                      "sides": label_truth.sides_report(rows, card_key),
+                      "note": "tier A after = kept answers and trusted bench labels, less disputes and the shared "
+                              "exclusions; counts by scan. Sides by physical card; frozen cards keep their side."},
             "test_lock": {"scored_this_run": score_test, "test_scorings_before": scorings_so_far,
                           "unlock": f"{SCORE_TEST_ENV}={scorings_so_far + 1} scores test once more (record it in "
                                     "bench_splits.json test_scorings and Plan 25 D2)",

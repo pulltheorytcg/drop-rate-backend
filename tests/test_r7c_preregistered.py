@@ -160,3 +160,10 @@ def test_scored_test_reports_counts_only():
     assert out["precondition"]["dev_test_path_identical"] is True and out["precondition"]["dev_test_path_differences"] == 0
     assert set(out["test_facts"]) == {"scans", "no_vector_data", "union_not_computed", "union_nonempty"}
     assert "t1" not in str(out["test"]) and "t1" not in str(out["test_facts"])
+
+
+def test_r7c_refuses_any_scoring_but_its_preregistered_number():
+    rows = rows_set()
+    out = vr.r7c_test_scoring(rows, recipes, right_card, lambda r: r["outcomes"]["free_reader/fr1-today"], card_of,
+                              wilson, True, GOOD_DEV, 2)
+    assert str(out["test"]).startswith("REFUSED") and "number 3" in out["test"]
