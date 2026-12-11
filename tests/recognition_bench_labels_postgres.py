@@ -42,6 +42,7 @@ WITHDRAWN_MIGRATION = ROOT / "database" / "migrations" / "20261209080000_scan_be
 SUSPECT_MIGRATION = ROOT / "database" / "migrations" / "20261209090000_bench_suspect_picture_taps.sql"
 RECHECK_MIGRATION = ROOT / "database" / "migrations" / "20261209100000_bench_suspect_recheck_rule.sql"
 GRADED_MIGRATION = ROOT / "database" / "migrations" / "20261209110000_scan_bench_graded.sql"
+NOT_LISTED_MIGRATION = ROOT / "database" / "migrations" / "20261209180000_bench_version_not_listed.sql"
 DB_NAME = "recognition_bench_labels_test"
 
 EXTRA_FIXTURE = """
@@ -91,6 +92,7 @@ async def main() -> None:
         await db.execute(SUSPECT_MIGRATION.read_text(encoding="utf-8"))
         await db.execute(RECHECK_MIGRATION.read_text(encoding="utf-8"))
         await db.execute(GRADED_MIGRATION.read_text(encoding="utf-8"))
+        await db.execute(NOT_LISTED_MIGRATION.read_text(encoding="utf-8"))
         await db.execute("reset role")
 
         founder_owner, seller = uuid4(), uuid4()
@@ -339,6 +341,15 @@ async def main() -> None:
         assert await db.fetchval("select count(*) from tcg.recognition_bench_labels where id=$1", tap["id"]) == 1  # kept
         await expect_error(api.fetchrow(bench.INSERT_VIA_SQL, runs["plain_new"], "CANT_TELL", None, None, None, None,
                                         None, None, None, None, "UNLABELLED", 1.0, None, "PICTURE"), "23514")
+        # 11 Dec 2026: "Right card, but my language/version isn't listed": card level, flagged as a catalogue gap
+        gap = await api.fetchrow(bench.INSERT_VIA_SQL, runs["plain_old"], "CARD", cands["b"], None, None, None,
+                                 "One Piece", "OP01-024", "Luffy", "CANDIDATES", "SUSPECT_TAP_RECHECK", 7.0,
+                                 redo["id"], "VERSION_NOT_LISTED_BUTTON")
+        assert await db.fetchval("select catalogue_gap from tcg.recognition_bench_labels where id=$1", gap["id"]) is True
+        assert await db.fetchval("select catalogue_gap from tcg.recognition_bench_labels where id=$1", redo["id"]) is False
+        await expect_error(api.fetchrow(bench.INSERT_VIA_SQL, runs["plain_old"], "PRINTING", cands["b"], None, None,
+                                        None, "One Piece", "OP01-024", "Luffy", "CANDIDATES", "SUSPECT_TAP_RECHECK",
+                                        8.0, gap["id"], "VERSION_NOT_LISTED_BUTTON"), "23514")
 
         # --- queue additions: founders only, append-only, deleted scans ignored ---
         added = await api.fetch(bench.EXTRA_SQL, [runs["cardsight"], runs["deleted"], uuid4()], "printing unknown", owners)

@@ -665,7 +665,11 @@
     head.append(node("p", "dr-bench-step-title", "Which version?"),
       node("p", "dr-bench-step-card", `${card.name || "No name"} · ${card.card_number || "No number"}`));
     if ((entry.item.cards || []).length > 1) head.append(button("dr-bench-link", "← Other card", () => { entry.card = null; render(entry); }));
-    return [head, grid];
+    // 11 Dec 2026 (Sunny): the card is right but its language or version is not among these (e.g. a Korean card
+    // where only the Japanese printings are listed). A catalogue gap, not doubt; kept off the bar (three buttons).
+    const notListed = button("dr-bench-choice dr-bench-secondary dr-bench-not-listed",
+      "Right card, but my language/version isn't listed", () => versionNotListed());
+    return [head, grid, notListed];
   }
   function render(entry) {
     if (current !== entry) { current = entry; shownAt = performance.now(); }
@@ -720,6 +724,11 @@
     if (!current || !current.card) return;
     const own = current.card.printings.find(p => p.candidate_id) || current.card.printings[0];
     answer({level: "CARD", ...named(own), picked_via: "NOT_SURE_BUTTON"});
+  }
+  function versionNotListed() {
+    if (!current || !current.card) return;
+    const own = current.card.printings.find(p => p.candidate_id) || current.card.printings[0];
+    answer({level: "CARD", ...named(own), picked_via: "VERSION_NOT_LISTED_BUTTON"});
   }
   function compare(entry, card, printing, facts, choose, caption) {
     if (entry.photo) comparePhoto.src = entry.photo; else comparePhoto.removeAttribute("src");
