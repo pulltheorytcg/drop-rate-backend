@@ -418,6 +418,10 @@ class Settings:
     # 6 Dec 2026: owners (besides founders) who get the live pre-read, e.g. the owner's test
     # seller account. TCG_LIVE_PRE_READ_OWNER_IDS, comma-separated owner ids; empty = founders only.
     live_pre_read_owner_ids: tuple[str, ...] = ()
+    # Plan 27 (11 Dec 2026, scan_sell.py): "Sell for £X" on the phone scanner's result tile. Off by default;
+    # when on, founders and the owners listed in TCG_SCAN_SELL_OWNER_IDS get it.
+    scan_sell_enabled: bool = False
+    scan_sell_owner_ids: tuple[str, ...] = ()
     # 7 Dec 2026 (Fable step C): the capture gate in the scanner (sharpness and card size from the
     # preview, one cue, a ready state), founder and listed test accounts only. Off by default.
     # CAPTURE_MEASURES (106 current-size scans): blur held most misses; card width share >= 1.035
@@ -829,6 +833,8 @@ class Settings:
             ocr_picture_floor_bps=_failsafe_int("TCG_OCR_PICTURE_FLOOR_BPS", 5000, minimum=3000, maximum=9900),
             live_pre_read_enabled=_failsafe_boolean("TCG_LIVE_PRE_READ_ENABLED", False),
             live_pre_read_owner_ids=_lenient_uuid_list("TCG_LIVE_PRE_READ_OWNER_IDS"),
+            scan_sell_enabled=_failsafe_boolean("TCG_SCAN_SELL_ENABLED", False),
+            scan_sell_owner_ids=_lenient_uuid_list("TCG_SCAN_SELL_OWNER_IDS"),
             recognition_auto_accept_enabled=_boolean(
                 "TCG_RECOGNITION_AUTO_ACCEPT_ENABLED", False
             ),
