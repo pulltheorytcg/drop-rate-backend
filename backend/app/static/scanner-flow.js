@@ -277,11 +277,46 @@ window.DropRateScanner = (() => {
      and only when it differs (readNumberNote). */
   const cardNumber = card => card.card_number || card.product_code || card.base_card_id || "";
   const numberKey = value => String(value || "").toUpperCase().replace(/[^A-Z0-9/]/g, "").replace(/\d+/g, digits => String(Number(digits)));
+  /* Live scan 11 Dec 2026 (Kyros OP10-046 read as "OP10-045"): the right card was chosen, yet the tile said "Read
+     from your card: OP10-045" and doubted the card's own number. When the read is ONE character from the card's
+     number and the engine itself settled the number from the card's catalogue listing (its card_number signal is a
+     provider override that recovered exactly this number), the read is a misread, not a doubt: the card's number is
+     shown, and the raw read only under a small "Details" fold. Two or more characters apart, or no such override,
+     is as before. */
+  const oneCharApart = (a, b) => {
+    const x = String(a || "").toUpperCase().replace(/[^A-Z0-9]/g, ""), y = String(b || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!x || !y || x === y || Math.abs(x.length - y.length) > 1) return false;
+    let i = 0, j = 0, edits = 0;
+    while (i < x.length && j < y.length) {
+      if (x[i] === y[j]) { i += 1; j += 1; continue; }
+      edits += 1;
+      if (edits > 1) return false;
+      if (x.length > y.length) i += 1; else if (y.length > x.length) j += 1; else { i += 1; j += 1; }
+    }
+    return edits + (x.length - i) + (y.length - j) === 1;
+  };
+  const readConfirmedNearMiss = (candidate, read) => {
+    const signal = candidate?.signals?.card_number, own = cardNumber(snapshot(candidate || {}));
+    return Boolean(signal && signal.source === "provider_override" && Number(signal.match) >= 1 && own
+      && numberKey(signal.recovered || signal.candidate) === numberKey(own) && oneCharApart(own, read));
+  };
   const readNumberNote = item => {
     const chosen = selected(item), read = String(item.run?.ai_observation?.card_number || "").trim();
     if (!chosen || !read || book(item)) return "";
     const own = cardNumber(snapshot(chosen));
+    if (readConfirmedNearMiss(chosen, read)) return "";
     return own && numberKey(own) !== numberKey(read) ? "Read from your card: " + read : "";
+  };
+  // The read note, or for a confirmed one-character misread a "Details" fold holding the raw read.
+  const readNumberBlock = item => {
+    const note = readNumberNote(item);
+    if (note) return node("p", "dr-scan-result-read", note);
+    const chosen = selected(item), read = String(item.run?.ai_observation?.card_number || "").trim();
+    if (!chosen || !read || book(item) || !readConfirmedNearMiss(chosen, read)) return null;
+    const fold = node("details", "dr-scan-read-details");
+    fold.append(node("summary", "", "Details"),
+      node("p", "dr-scan-result-read", "Read from your card: " + read + " · matched to " + cardNumber(snapshot(chosen)) + " by its listing"));
+    return fold;
   };
   const meta = item => {
     if (book(item)) {
@@ -501,7 +536,7 @@ window.DropRateScanner = (() => {
     // Night video 6 Dec: a catalogue "58" is the card read as "58/102" (Base Set Pikachu); same number.
     const sameNumber = (a, b) => doubtNumberKey(a) === doubtNumberKey(b)
       || (!/\//.test(a) && /\//.test(b) && doubtNumberKey(a) === doubtNumberKey(b.split("/")[0]));
-    if (own && read && !sameNumber(own, read)) doubts.push("its number (" + own + ") is not the number read from your card (" + read + ")");
+    if (own && read && !sameNumber(own, read) && !readConfirmedNearMiss(candidate, read)) doubts.push("its number (" + own + ") is not the number read from your card (" + read + ")");
     // 6 Dec 2026: a printing in another language than the card reads (e.g. Korean read, Japanese printing).
     const readLanguage = String(observed.language || "").trim(), ownLanguage = String(card.language || "").trim();
     if (readLanguage && ownLanguage && !/^unknown$/i.test(readLanguage) && readLanguage.toLowerCase() !== ownLanguage.toLowerCase())
@@ -3822,7 +3857,8 @@ window.DropRateScanner = (() => {
         row.append(node("h3", "", item.status === "queued" ? "Photo queued" : item.status === "processing"
           ? (item.early ? item.early.card.name : "Recognising…") : name(item)), node("p", "dr-scan-card-meta", meta(item)));
         if (item.early) row.append(this.earlyBlock(item));
-        if (readNumberNote(item)) row.append(node("p", "dr-scan-result-read", readNumberNote(item)));
+        const readBlock = readNumberBlock(item);
+        if (readBlock) row.append(readBlock);
         // Phone test 6 Dec 2026: scoring sits at the top of the result, never below the photo choice.
         if (this.scoreShown(item)) row.append(this.scoreRow(item));
         const body = node("div", "dr-scan-review-body"); body.append(this.thumb(item, "dr-scan-review-thumb"));
@@ -4434,8 +4470,8 @@ window.DropRateScanner = (() => {
       answer.append(node("h3", "dr-scan-result-name", name(lead)));
       if (edit.selected) answer.append(node("strong", "dr-scan-result-value", valueLine(lead)),
         node("p", "dr-scan-result-identity", plainIdentity(lead)));
-      const readNote = edit.selected ? readNumberNote(lead) : "";
-      if (readNote) answer.append(node("p", "dr-scan-result-read", readNote));
+      const readBlock = edit.selected ? readNumberBlock(lead) : null;
+      if (readBlock) answer.append(readBlock);
       content.append(answer);
       const noSuggestion = !(item.candidates || []).length && !edit.selected && !book(item);
       if (noSuggestion && !graded(edit) && koreanOnly(item)) {
