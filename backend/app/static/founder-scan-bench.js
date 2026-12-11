@@ -480,7 +480,11 @@
     const left = Math.max(0, (Number(lastQueue.remaining) || 0) + held.length - gone.length);
     const done = Math.max(0, (baseDone ?? 0) + answeredTotal);
     const total = done + left;
-    progress.textContent = left ? `${done + 1} of ${total}` : `${done} of ${total}`;
+    // Plain words (Sunny, 11 Dec: "202/288" did not say what was left): never-labelled scans are "new", every
+    // other scan still in the queue (rechecks, disputes, printing unknown) is "to settle".
+    const fresh = Math.min(left, Math.max(0, Number(counts.UNLABELLED) || 0));
+    const settle = Math.max(0, left - fresh);
+    progress.textContent = left ? `${settle} to settle · ${fresh} new` : "All done";
     meter.max = Math.max(1, total); meter.value = done;
     groupLine.textContent = describeGroups({remaining_by_group: counts}) +
       (lastQueue.disputed ? ` ${lastQueue.disputed} disputed.` : "");

@@ -321,8 +321,22 @@ class Run:
         return layout
 
     def closeups(self, game: str, *, name: tuple, number: tuple) -> None:
-        """Each close-up's middle is the colour painted at that game's place on the card; the zoom hint is hidden."""
-        seen = self.page.evaluate("""() => {
+        """Each close-up's middle is the colour painted at that game's place on the card; the zoom hint is hidden.
+
+        Read until the close-ups settle (up to 5 s): WebKit can report a crop's pixels while its picture is still
+        being swapped in, which once read a half-drawn crop (11 Dec). A wrong close-up that stays still fails."""
+        near = lambda a, b: all(abs(x - y) <= 40 for x, y in zip(a, b))  # noqa: E731
+        for _ in range(25):
+            seen = self.read_closeups()
+            if seen["shown"] and not seen["hint"] and near(seen["name"], name) and near(seen["number"], number):
+                break
+            self.page.wait_for_timeout(200)
+        assert seen["shown"] and not seen["hint"], f"{game}: close-ups not shown: {seen}"
+        assert near(seen["name"], name), f"{game}: the name close-up is not from the card: {seen}"
+        assert near(seen["number"], number), f"{game}: the number close-up is not from the card: {seen}"
+
+    def read_closeups(self) -> dict:
+        return self.page.evaluate("""() => {
           const mean = img => { const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
             const x = c.getContext('2d'); x.drawImage(img, 0, 0);
             const d = x.getImageData(Math.floor(c.width * 0.3), Math.floor(c.height * 0.3), Math.max(1, Math.floor(c.width * 0.4)),
@@ -334,10 +348,6 @@ class Run:
                   shown: !document.querySelector('.dr-bench-crops').hidden,
                   hint: !document.querySelector('.dr-bench-zoom-hint').hidden};
         }""")
-        near = lambda a, b: all(abs(x - y) <= 40 for x, y in zip(a, b))  # noqa: E731
-        assert seen["shown"] and not seen["hint"], f"{game}: close-ups not shown: {seen}"
-        assert near(seen["name"], name), f"{game}: the name close-up is not from the card: {seen}"
-        assert near(seen["number"], number), f"{game}: the number close-up is not from the card: {seen}"
 
     def text(self) -> str:
         return self.page.evaluate("() => document.querySelector('.dr-bench[aria-label=\"Scan bench\"]').innerText")
@@ -354,7 +364,7 @@ class Run:
         # The close-ups are cut from the card, not the photo: One Piece name red, number blue (hand-held fixture).
         self.closeups("One Piece", name=(208, 24, 24), number=(24, 64, 208))
         header = page.evaluate("() => document.querySelector('.dr-bench-progress').textContent")
-        assert header == "1 of 3", f"header: {header}"
+        assert header == "1 to settle · 2 new", f"header: {header}"
         assert "Which card is it?" in self.text()
         self.shot("1-step-a")
         self.click("info", '.dr-bench-top [aria-label="Info"]')
@@ -394,7 +404,7 @@ class Run:
         page.wait_for_timeout(300)
         assert [(l["run_id"][-1], l["level"], l.get("candidate_id")) for l in bench.labels] == [("1", "PRINTING", "u2")], bench.labels
         header = page.evaluate("() => document.querySelector('.dr-bench-progress').textContent")
-        assert header == "2 of 3", f"after a label: {header}"
+        assert header == "1 to settle · 1 new", f"after a label: {header}"
         self.check("saved with undo", bar_count=3)
         self.shot("5-saved-undo")
 
@@ -409,7 +419,7 @@ class Run:
         assert [(l["level"], l.get("supersedes_label_id")) for l in bench.labels] == [("PRINTING", None), ("WITHDRAWN", "L1")], bench.labels
         assert bench.labelled() == set(), "after Undo the scan has no current label"
         header = page.evaluate("() => document.querySelector('.dr-bench-progress').textContent")
-        assert header == "1 of 3", f"the count must go back on Undo: {header}"
+        assert header == "1 to settle · 2 new", f"the count must go back on Undo: {header}"
         self.check("after undo", bar_count=2)
         self.shot("6-after-undo")
         self.click("one-version card", ".dr-bench-card-row .dr-bench-card-choose", "Nami")
@@ -437,7 +447,7 @@ class Run:
         entry.dispatch_event("click")
         self.wait("resumed", "() => document.querySelectorAll('.dr-bench-version').length === 1")
         header = page.evaluate("() => document.querySelector('.dr-bench-progress').textContent")
-        assert header == "2 of 3", f"resume header: {header}"
+        assert header == "1 to settle · 1 new", f"resume header: {header}"
         assert "Charizard ex" in self.text()
         self.check("resumed", bar_count=3)
         self.wait("the close-ups", "() => [...document.querySelectorAll('.dr-bench-crop')].every(i => i.getAttribute('src') && i.complete && i.naturalWidth > 0)")
