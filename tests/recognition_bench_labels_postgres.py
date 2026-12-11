@@ -39,6 +39,7 @@ REVIEW_MIGRATION = ROOT / "database" / "migrations" / "20261208230000_printing_l
 READS_MIGRATION = ROOT / "database" / "migrations" / "20261209040000_scan_bench_admin_reads.sql"
 VERSIONS_MIGRATION = ROOT / "database" / "migrations" / "20261209070000_bench_versions_pick.sql"
 WITHDRAWN_MIGRATION = ROOT / "database" / "migrations" / "20261209080000_scan_bench_withdrawn.sql"
+SUSPECT_MIGRATION = ROOT / "database" / "migrations" / "20261209090000_bench_suspect_picture_taps.sql"
 DB_NAME = "recognition_bench_labels_test"
 
 EXTRA_FIXTURE = """
@@ -80,6 +81,7 @@ async def main() -> None:
         await db.execute(READS_MIGRATION.read_text(encoding="utf-8"))
         await db.execute(VERSIONS_MIGRATION.read_text(encoding="utf-8"))
         await db.execute(WITHDRAWN_MIGRATION.read_text(encoding="utf-8"))
+        await db.execute(SUSPECT_MIGRATION.read_text(encoding="utf-8"))
         await db.execute("reset role")
 
         founder_owner, seller = uuid4(), uuid4()
@@ -263,6 +265,41 @@ async def main() -> None:
                            "OP01-024", "Luffy", "SEARCH", "SELLER_RECHECK", 5.0, None)
         report = bench.agreement([dict(r) for r in await api.fetch(bench.RECHECK_AGREEMENT_SQL, owners)])
         assert (report["scans"], report["card_agree"], report["printing_agree"], report["card_agreement_rate"]) ==             (1, 1, 1, 1.0), report
+
+        # --- a label that may have been a picture tap (20261209090000): kept, out of the counts, back in the queue ---
+        await as_user(api, founder_a)
+        tap = await api.fetchrow(bench.INSERT_SQL, runs["plain_old"], "PRINTING", cands["b"], None, None, None,
+                                 "One Piece", "OP01-024", "Luffy", "CANDIDATES", "UNLABELLED", 1.2, again["id"])
+        # the database stamps labelled_at itself; move this one into the #1534 window (test database only)
+        await db.execute("set session_replication_role = replica")
+        await db.execute("update tcg.recognition_bench_labels set labelled_at = timestamptz '2026-12-09 15:00+00' "
+                         "where id = $1", tap["id"])
+        await db.execute("set session_replication_role = origin")
+        assert await api.fetchval("select tcg.recognition_bench_label_suspect_reason(level, picked_from, picked_via, "
+                                  "labelled_at) from tcg.recognition_bench_labels where id = $1", tap["id"]) \
+            == "SUSPECT_PICTURE_TAP"
+        counts = {r["level"]: r["n"] for r in await api.fetch(bench.COUNTS_SQL)}
+        assert "PRINTING" not in counts or counts["PRINTING"] == 2, counts   # the two SEARCH picks only
+        queue = [(r["run_id"], r["queue_reason"]) for r in await api.fetch(bench.QUEUE_SQL, owners, [], 50)]
+        reasons = [reason for _, reason in queue]
+        assert (runs["plain_old"], "SUSPECT_TAP_RECHECK") in queue, queue
+        first_other = next(i for i, reason in enumerate(reasons) if reason != "UNLABELLED")
+        assert reasons[first_other] == "SUSPECT_TAP_RECHECK", queue   # straight after the never-labelled scans
+        await as_user(api, founder_b)                                  # founder B's queue is not changed by it
+        assert runs["plain_old"] not in {r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, owners, [], 50)}
+        await as_user(api, founder_a)
+        # the blind recheck: a label made with a recorded control replaces it; the scan leaves the queue
+        assert (await api.fetchrow(bench.MY_CURRENT_SQL, runs["plain_old"]))["id"] == tap["id"]
+        redo = await api.fetchrow(bench.INSERT_VIA_SQL, runs["plain_old"], "PRINTING", cands["b"], None, None, None,
+                                  "One Piece", "OP01-024", "Luffy", "CANDIDATES", "SUSPECT_TAP_RECHECK", 6.0,
+                                  tap["id"], "ROW_BUTTON")
+        assert (await api.fetchrow(bench.MY_CURRENT_SQL, runs["plain_old"]))["id"] == redo["id"]
+        assert runs["plain_old"] not in {r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, owners, [], 50)}
+        assert await db.fetchval("select picked_via from tcg.recognition_bench_labels where id=$1", redo["id"]) \
+            == "ROW_BUTTON"
+        assert await db.fetchval("select count(*) from tcg.recognition_bench_labels where id=$1", tap["id"]) == 1  # kept
+        await expect_error(api.fetchrow(bench.INSERT_VIA_SQL, runs["plain_new"], "CANT_TELL", None, None, None, None,
+                                        None, None, None, None, "UNLABELLED", 1.0, None, "PICTURE"), "23514")
 
         # --- queue additions: founders only, append-only, deleted scans ignored ---
         added = await api.fetch(bench.EXTRA_SQL, [runs["cardsight"], runs["deleted"], uuid4()], "printing unknown", owners)
