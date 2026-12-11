@@ -48,6 +48,8 @@ def harness(monkeypatch):
         "screen_error": None,
         "value_lookups": 0,
         "savepoints": 0,
+        # Same game, number and name as the scan's confirmed card (finish picked later).
+        "same_card": False, "same_card_calls": [],
     }
 
     class Connection:
@@ -73,6 +75,9 @@ def harness(monkeypatch):
             raise AssertionError(sql)
 
         async def fetchval(self, sql, *args):
+            if sql == qs.SAME_CARD_SQL:
+                state["same_card_calls"].append(args)
+                return state["same_card"]
             if "from tcg.storage_locations where owner_id=$1 and code=$2" in sql:
                 assert args == (OWNER, qs.SELLER_DISPATCH_CODE)
                 return state["dispatch"]
@@ -460,6 +465,42 @@ async def test_auto_scan_that_disagrees_with_the_saved_card_still_waits(auto, fe
     assert auto["published"] == []
     # It waits where founders can see it: the one-tap marker is always written.
     assert auto["update"]["quick_sell"]["who_posts"] == "SELF"
+
+
+@pytest.mark.asyncio
+async def test_auto_finish_picked_after_the_scan_goes_live(auto):
+    # The seller confirmed the scan, then picked Holofoil: the copy moved to
+    # the Holofoil entry of the same card, so its catalogue id changed.
+    holo = uuid4()
+    auto["detail"]["catalogue_id"] = holo
+    auto["same_card"] = True
+    result = await _sell(SELLER)
+    assert result["state"] == "LIVE"
+    assert auto["same_card_calls"] == [(CAT, holo)]
+    assert auto["update"]["status"] == "APPROVED" and len(auto["published"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_auto_different_card_after_the_scan_still_waits(auto):
+    # Another card number or name: the guard still sends it to a founder.
+    auto["detail"]["catalogue_id"] = uuid4()
+    auto["same_card"] = False
+    result = await _sell(SELLER)
+    assert result["state"] == "CHECKING" and "do not match" in result["reasons"][0]
+    assert len(auto["same_card_calls"]) == 1 and auto["published"] == []
+
+
+@pytest.mark.asyncio
+async def test_auto_same_card_does_not_excuse_a_rejected_scan(auto):
+    auto["feedback"] = {"outcome": "REJECTED_ALL", "selected_catalogue_id": str(uuid4())}
+    auto["same_card"] = True
+    result = await _sell(SELLER)
+    assert result["state"] == "CHECKING" and "do not match" in result["reasons"][0]
+
+
+@pytest.mark.asyncio
+async def test_matching_ids_never_ask_the_database(auto):
+    assert (await _sell(SELLER))["state"] == "LIVE" and auto["same_card_calls"] == []
 
 
 @pytest.mark.asyncio
