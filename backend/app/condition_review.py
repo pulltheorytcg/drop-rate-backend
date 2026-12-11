@@ -331,7 +331,7 @@ async def review_condition(
                 set condition=$3,
                     condition_review_status=$4,
                     condition_verified_at=case when $5 then clock_timestamp() else null end,
-                    condition_verified_by_user_id=case when $5 then $6 else null end,
+                    condition_verified_by_user_id=case when $5 then $6::uuid else null end,
                     version=version+1,
                     updated_at=clock_timestamp()
                 where id=$1 and owner_id=$2 and version=$7
