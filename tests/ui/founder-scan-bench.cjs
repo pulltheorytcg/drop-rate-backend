@@ -136,9 +136,9 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
   const tiles = [...bench.querySelectorAll('.dr-bench-version')];
   assert.equal(tiles.length, 3);
   assert.deepEqual([...tiles[2].querySelectorAll('.dr-bench-fact')].map(f => f.textContent),
-    ['Reprint – Starter Deck 18', 'ST18 · Starter Deck 18', 'Japanese'], 'no finish line when the finish is not known');
+    ['Reprint', 'ST18 · Starter Deck 18', 'Japanese'], 'no finish line when the finish is not known');
   assert.deepEqual([...tiles[2].querySelectorAll('mark.dr-bench-differs')].map(m => m.textContent),
-    ['Reprint – Starter Deck 18', 'ST18 · Starter Deck 18', 'Japanese'], 'version, set and language differ; finish does not');
+    ['Reprint', 'ST18 · Starter Deck 18', 'Japanese'], 'version, set and language differ; finish does not');
   // Tapping a picture opens the compare view; it never labels.
   tiles[1].querySelector('.dr-bench-version-pic').click();
   assert.ok(!compareView.hidden);

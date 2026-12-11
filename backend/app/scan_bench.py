@@ -170,7 +170,8 @@ def neutral_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "candidate_id": str(row["candidate_id"]), "pkey": str(row["candidate_id"]),
             "set_code": row.get("set_code"), "set_name": row.get("set_name"), "rarity": row.get("rarity"),
             "version": row.get("version"), "finish": row.get("finish"), "language": row.get("language"),
-            "provider": row.get("provider"), "image_url": _https(row.get("image_url")),
+            "provider": row.get("provider"), "provider_id": row.get("provider_id"),
+            "image_url": _https(row.get("image_url")),
             **({"printing_label": row["printing_label"], "label_class": row.get("label_class"),
                 "label_evidence": row.get("label_evidence") or []} if row.get("printing_label") else {}),
         })

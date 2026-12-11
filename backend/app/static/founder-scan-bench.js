@@ -372,60 +372,90 @@
     if (!best || Math.abs(best.aspect - CARD_ASPECT) > 0.035 || best.weakest < 3.5) return null;
     return best;
   }
-  // Where each game prints the name and the number, as fractions of the upright card: [x0, x1, y0, y1]. Measured on
-  // 41 kept photos of the four games (11 Dec 2026), with a margin so a box a little off still holds the words.
-  // Pokemon: name top left; number bottom left (Sword & Shield on), bottom right on older sets. One Piece: name low in
-  // the middle, number bottom right. Fusion World: name low in the middle, number at the right just above it. Dragon
-  // Ball Super Masters: name in the top bar, number bottom right.
-  const CROPS = {
-    pokemon: {name: [0, 0.75, 0, 0.13], number: [0, 0.5, 0.88, 1]},
-    pokemonOld: {name: [0, 0.75, 0, 0.13], number: [0.5, 1, 0.88, 1]},
-    onepiece: {name: [0.05, 0.95, 0.8, 0.95], number: [0.55, 1, 0.9, 1]},
-    fusion: {name: [0.05, 0.95, 0.78, 0.95], number: [0.55, 1, 0.78, 0.92]},
-    masters: {name: [0.05, 1, 0, 0.13], number: [0.5, 1, 0.9, 1]},
-  };
+  // Where each game prints its name and number: the shared file backend/app/static/card-boxes.json (one place for
+  // this page and the reader experiment; the scanner builder owns it). Boxes are [x, y, w, h] fractions of the upright
+  // card. Pokemon: the number is bottom left from Sword & Shield on and bottom right before; when the candidates do not
+  // say which era, the whole bottom strip (never a guessed corner).
+  let cardBoxes = null;
+  const loadCardBoxes = () => cardBoxes || (cardBoxes = fetch("/assets/card-boxes.json", {cache: "no-cache"})
+    .then(response => (response.ok ? response.json() : null)).catch(() => null));
+  const MODERN_POKEMON = /^(sv|swsh|s\d|svp|svi|mew|obf|pal|par|paf|tef|twm|sfa|scr|ssp|pre|jtg|dri|blk|wht|ssh|rcl|daa|viv|bst|cre|evs|fst|brs|asr|pgo|lor|sit|crz|cpa|shf|cel)\b|scarlet|violet|sword|shield|paldea|\b151\b/i;
   const OLD_POKEMON = /^(sm|xy|bw|hgss|hs|dp|pl|ex|ecard|neo|base)\d|sun\s*&\s*moon|^xy\b|black\s*&\s*white|heartgold|diamond|platinum/i;
-  function cropPlan(entry) {
-    const cards = entry.item.cards || [];
-    const game = String(cards[0]?.game || "").toLowerCase().replace(/[_-]+/g, " ");
-    if (/pok/.test(game)) {
-      const sets = cards.flatMap(card => (card.printings || []).map(p => `${p.set_code || ""} ${p.set_name || ""}`.trim()));
-      return sets.length && sets.every(set => OLD_POKEMON.test(set)) ? CROPS.pokemonOld : CROPS.pokemon;
-    }
-    if (/one\s*piece/.test(game)) return CROPS.onepiece;
-    if (/fusion/.test(game)) return CROPS.fusion;
-    if (/dragon|dbs|masters/.test(game)) return CROPS.masters;
-    return null;   // a game whose layout is not measured: no close-ups, never a guess
+  function gameKey(entry, boxes) {
+    const raw = String((entry.item.cards || [])[0]?.game || "");
+    if (boxes.games?.[raw]) return raw;
+    const key = raw.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    return boxes.aliases?.[key] || null;
   }
-  // entry.crops: {number, name} (data URLs), or {hidden: true} when there is no confident outline or plan.
+  function placesFor(entry, boxes) {
+    const key = boxes && gameKey(entry, boxes), game = key && boxes.games[key];
+    if (!game?.name || !game?.number) return null;   // a game whose layout is not measured: no close-ups, never a guess
+    if (key !== "POKEMON_TCG") return {name: game.name, number: game.number};
+    const sets = (entry.item.cards || []).flatMap(card => (card.printings || [])
+      .map(p => `${p.set_code || ""} ${p.set_name || ""}`.trim())).filter(Boolean);
+    const era = sets.length && sets.every(set => MODERN_POKEMON.test(set)) ? "number"
+      : sets.length && sets.every(set => OLD_POKEMON.test(set)) ? "number_older" : "number_unknown_era";
+    return {name: game.name, number: game[era] || game.number_unknown_era};
+  }
+  // The card, upright, on its own canvas: the phone's own corner finder first (the same rule the scanner uses when
+  // it straightens), else findCardBox (hand-held photos, where the corner finder gives up). Null: no card found.
+  function uprightCard(img) {
+    const w = img.naturalWidth, h = img.naturalHeight;
+    const canvasOf = (cw, ch) => { const c = document.createElement("canvas"); c.width = Math.round(cw); c.height = Math.round(ch); return c; };
+    const S = window.DropRateScanner;
+    if (S?.findCardCorners && S.warpCard && S.cardGeometry) {
+      try {
+        const k = Math.min(1, 400 / Math.max(w, h)), small = canvasOf(w * k, h * k);
+        const sc = small.getContext("2d", {willReadFrequently: true});
+        sc.drawImage(img, 0, 0, small.width, small.height);
+        const found = S.findCardCorners(sc.getImageData(0, 0, small.width, small.height).data, small.width, small.height);
+        if (found && S.cardGeometry(found).straighten) {
+          const full = canvasOf(w, h), fc = full.getContext("2d", {willReadFrequently: true});
+          fc.drawImage(img, 0, 0);
+          const scale = full.width / small.width;
+          const corners = found.corners.map(p => ({x: p.x * scale, y: p.y * scale}));
+          const outH = Math.round(Math.min(1400, found.height * scale)), outW = Math.round(outH * CARD_ASPECT);
+          const pixels = S.warpCard(fc.getImageData(0, 0, w, h).data, w, h, corners, outW, outH);
+          if (pixels) {
+            const card = canvasOf(outW, outH);
+            card.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(pixels), outW, outH), 0, 0);
+            return card;
+          }
+        }
+      } catch { /* fall through to the box finder */ }
+    }
+    const box = findCardBox(img);
+    if (!box) return null;
+    const upright = canvasOf(w, h), u = upright.getContext("2d");
+    u.translate(w / 2, h / 2); u.rotate(box.degrees * Math.PI / 180); u.translate(-w / 2, -h / 2);
+    u.drawImage(img, 0, 0);
+    const card = canvasOf(box.w * w, box.h * h);
+    card.getContext("2d").drawImage(upright, box.x * w, box.y * h, box.w * w, box.h * h, 0, 0, card.width, card.height);
+    return card;
+  }
+  // entry.crops: {number, name} (data URLs), or {hidden: true} when there is no card or no measured place.
   function makeCrops(entry) {
     if (!entry.photo || entry.crops) return Promise.resolve(entry.crops || null);
-    return new Promise(resolve => {
+    return loadCardBoxes().then(boxes => new Promise(resolve => {
       const img = new Image();
       img.onload = () => {
         try {
-          const plan = cropPlan(entry), box = plan && findCardBox(img);
-          if (!box) { entry.crops = {hidden: true}; resolve(entry.crops); return; }
-          const w = img.naturalWidth, h = img.naturalHeight;
-          const upright = document.createElement("canvas"); upright.width = w; upright.height = h;
-          const u = upright.getContext("2d");
-          u.translate(w / 2, h / 2); u.rotate(box.degrees * Math.PI / 180); u.translate(-w / 2, -h / 2);
-          u.drawImage(img, 0, 0);
-          const cx = box.x * w, cy = box.y * h, cw = box.w * w, ch = box.h * h;
-          const cut = ([x0, x1, y0, y1]) => {
+          const places = placesFor(entry, boxes), card = places && uprightCard(img);
+          if (!card) { entry.crops = {hidden: true}; resolve(entry.crops); return; }
+          const cut = ([x, y, bw, bh]) => {
+            const sw = card.width * bw, sh = card.height * bh, scale = Math.min(3, 900 / sw);
             const canvas = document.createElement("canvas");
-            const sw = cw * (x1 - x0), sh = ch * (y1 - y0), scale = Math.min(3, 900 / sw);
             canvas.width = Math.round(sw * scale); canvas.height = Math.round(sh * scale);
-            canvas.getContext("2d").drawImage(upright, cx + cw * x0, cy + ch * y0, sw, sh, 0, 0, canvas.width, canvas.height);
+            canvas.getContext("2d").drawImage(card, card.width * x, card.height * y, sw, sh, 0, 0, canvas.width, canvas.height);
             return canvas.toDataURL("image/jpeg", 0.9);
           };
-          entry.crops = {number: cut(plan.number), name: cut(plan.name)};
+          entry.crops = {number: cut(places.number), name: cut(places.name)};
         } catch { entry.crops = {hidden: true}; }
         resolve(entry.crops);
       };
       img.onerror = () => resolve(null);
       img.src = entry.photo;
-    });
+    }));
   }
   function describeGroups(data) {
     const counts = data.remaining_by_group || {};
@@ -501,13 +531,32 @@
   // What tells the printings of one card apart: the words that differ between them are marked.
   const FIELDS = [
     ["version", p => p.printing_label || p.version || "Base"],
-    ["set", p => [p.set_code, p.set_name].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(" · ") || "Set not known"],
+    ["set", p => [p.set_code, p.set_name].filter(v => v && !bareId(v)).filter((v, i, a) => a.indexOf(v) === i).join(" · ")
+      || "Set not known"],
     ["language", p => p.language || "Language not known"],
     // 9 Dec 2026 (owner: "finishes aren't always correct"): the stored "finish" was mostly empty, and where it was
     // set it was often a version or rarity ("Alternate Art", "Secret Rare", "Pre-Release Stamp"). A line says finish
     // only for a real finish; anything else is shown as what it is (the version line), never as a finish.
     ["finish", p => (isFinish(p.finish) ? p.finish : "")],
   ];
+  // 11 Dec 2026 (live check of step B): a set showed as a bare id ("550107"), a version line repeated the set name
+  // shown under it ("Alt art – BOOSTER PACK -TWO LEGENDS- [OP-08]"), and two versions read exactly the same. A bare
+  // numeric id is never shown; the version line drops a set name the set line already shows (so a promo reads
+  // "Promo (stamp not known)"); versions that still read the same show their reference; one printing listed twice
+  // is shown once.
+  const bareId = value => /^\d{3,}$/.test(String(value || "").trim());
+  const escapeRegExp = text => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  function versionLine(p, version) {
+    let text = String(version || "");
+    for (const name of [p.set_name, p.set_code].filter(v => v && String(v).trim().length >= 2)) {
+      text = text.replace(new RegExp(`\\s*[–-]\\s*${escapeRegExp(String(name).trim())}`, "i"), "");
+    }
+    text = text.replace(/\s*[–-]\s*\d{3,}\b/g, "").trim();
+    return !text || bareId(text) || text === p.set_name ? "Base" : text;
+  }
+  const printingIdentity = p => p.catalogue_id ? `catalogue:${p.catalogue_id}`
+    : p.reference?.provider_id ? `ref:${p.reference.provider}|${p.reference.provider_id}`
+      : p.provider_id ? `ref:${p.provider}|${p.provider_id}` : `key:${p.pkey || p.candidate_id}`;
   function isFinish(value) {
     return /^(non[- ]?foil|foil|normal|holo(foil)?|reverse[- ]?holo(foil)?|cosmos[- ]?holo|etched|textured|gold[- ]?foil|silver[- ]?foil|rainbow([- ]?foil)?|full[- ]?art[- ]?foil)$/i
       .test(String(value || "").trim());
@@ -560,13 +609,23 @@
     return [node("p", "dr-bench-step-title", "Which card is it?"), list];
   }
   function stepB(entry, card) {
-    const printings = card.printings;
+    const identities = new Set();
+    const printings = card.printings.filter(p => {
+      const id = printingIdentity(p);
+      if (identities.has(id)) return false;
+      identities.add(id);
+      return true;
+    });
     const values = printings.map(p => {
       const [version, set, language, finish] = FIELDS.map(([, get]) => get(p));
       // A stored "finish" that is really a version ("Alternate Art") joins the version line instead.
       const extra = p.finish && !finish && !String(version).toLowerCase().includes(String(p.finish).toLowerCase()) ? ` · ${p.finish}` : "";
-      return [version + extra, set, language, finish];
+      return [versionLine(p, version) + extra, set, language, finish];
     });
+    // Versions that still read the same: their reference is the one thing that tells them apart.
+    const readAs = values.map(v => v.join("|"));
+    const references = printings.map((p, i) => readAs.filter(r => r === readAs[i]).length > 1
+      ? `Ref ${p.reference?.provider_id || p.provider_id || p.set_code || String(p.pkey || "").slice(0, 8)}` : "");
     const differs = FIELDS.map((_, i) => new Set(values.map(v => v[i])).size > 1);
     const grid = node("div", printings.length > 1 ? "dr-bench-versions" : "dr-bench-versions dr-bench-versions-one");
     printings.forEach((printing, index) => {
@@ -582,8 +641,14 @@
         const line = node("p", `dr-bench-fact dr-bench-fact-${field}`);
         if (differs[i] && printings.length > 1) line.append(node("mark", "dr-bench-differs", values[index][i]));
         else line.textContent = values[index][i];
+        if (field === "version") line.title = values[index][i];
         facts.append(line);
       });
+      if (references[index]) {
+        const reference = node("p", "dr-bench-fact dr-bench-fact-ref");
+        reference.append(node("mark", "dr-bench-differs", references[index]));
+        facts.append(reference);
+      }
       const choose = button("dr-bench-choice dr-bench-primary dr-bench-this", "This one", () => choosePrinting(printing));
       tile.append(zoom, facts, choose);
       grid.append(tile);

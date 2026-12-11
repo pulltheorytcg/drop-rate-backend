@@ -380,7 +380,7 @@ class Run:
         self.wait("version pictures", "() => [...document.querySelectorAll('.dr-bench-version img')].every(i => i.complete && i.naturalWidth > 0)")
         self.check("step B", bar_count=3)
         marks = page.evaluate("() => [...document.querySelectorAll('.dr-bench-version:nth-child(3) mark')].map(m => m.textContent)")
-        assert marks == ["Reprint – Starter Deck 18", "ST18 · Starter Deck 18", "Japanese"], marks
+        assert marks == ["Reprint", "ST18 · Starter Deck 18", "Japanese"], marks
         self.shot("3-step-b")
 
         self.click("compare", ".dr-bench-version:nth-child(2) .dr-bench-version-pic")

@@ -1,32 +1,36 @@
-"""Scan bench close-ups are cut from the card, not the photo (11 Dec 2026): the page finds the card's outline itself,
-turns it upright, cuts each game's name and number places, and shows no close-ups when it is not sure. The behaviour
-on a hand-held photo is checked in the browser by tests/ui/scan-bench-e2e.py."""
+"""Scan bench close-ups are cut from the card, not the photo (11 Dec 2026). The page finds the card (the phone's own
+corner finder first, then its box finder for hand-held photos), turns it upright, and cuts the name and number at the
+places in the shared file backend/app/static/card-boxes.json; with no card or no measured place there are none.
+The behaviour on a hand-held photo is checked in the browser by tests/ui/scan-bench-e2e.py."""
 from __future__ import annotations
 
-import re
+import json
 from pathlib import Path
 
-JS = (Path(__file__).resolve().parents[1] / "backend" / "app" / "static" / "founder-scan-bench.js").read_text(encoding="utf-8")
+ROOT = Path(__file__).resolve().parents[1]
+JS = (ROOT / "backend" / "app" / "static" / "founder-scan-bench.js").read_text(encoding="utf-8")
+BOXES = json.loads((ROOT / "backend" / "app" / "static" / "card-boxes.json").read_text(encoding="utf-8"))
 
 
-def test_the_card_is_found_in_the_photo_and_turned_upright():
-    assert "function findCardBox(image)" in JS
-    assert "for (const degrees of [0, -2, 2, -4, 4])" in JS                 # small tilts, turned upright
-    assert "Math.abs(best.aspect - CARD_ASPECT) > 0.035 || best.weakest < 3.5) return null" in JS   # unsure: none
-    assert "const CARD_ASPECT = 63 / 88;" in JS
-    # the old guess (the scanner's guide box, the centre 86% of the photo) is gone
-    assert "w * 0.86" not in JS
+def test_the_places_come_from_the_shared_file():
+    assert 'fetch("/assets/card-boxes.json"' in JS
+    assert "const CROPS" not in JS and "w * 0.86" not in JS     # no second copy of the places, no fixed photo box
+    for game in ("ONE_PIECE_CARD_GAME", "POKEMON_TCG", "DRAGON_BALL_SUPER_MASTERS", "DRAGON_BALL_SUPER_FUSION_WORLD"):
+        assert {"name", "number"} <= set(BOXES["games"][game]), game
+    for alias in ("one piece card", "pokemon tcg", "dragon ball super fusion world"):   # live system codes
+        assert alias in BOXES["aliases"], alias
 
 
-def test_each_game_has_its_own_places_and_an_unknown_game_gets_none():
-    plan = JS[JS.index("const CROPS = {"):JS.index("  // entry.crops:")]
-    for game in ("pokemon", "pokemonOld", "onepiece", "fusion", "masters"):
-        assert re.search(rf"\b{game}: {{name: \[", plan), game
-    assert 'replace(/[_-]+/g, " ")' in plan          # system codes such as ONE_PIECE_CARD match too
-    assert "return null;   // a game whose layout is not measured" in plan
+def test_pokemon_number_follows_the_era_and_an_unknown_era_gets_the_whole_strip():
+    assert 'sets.every(set => MODERN_POKEMON.test(set)) ? "number"' in JS
+    assert 'sets.every(set => OLD_POKEMON.test(set)) ? "number_older" : "number_unknown_era"' in JS
+    assert BOXES["games"]["POKEMON_TCG"]["number_unknown_era"][2] == 1.0   # full width
 
 
-def test_no_close_ups_without_a_card_and_the_photo_says_it_zooms():
-    assert 'node("div", "dr-bench-crops"); crops.hidden = true;' in JS
-    assert '"Tap the photo to zoom"' in JS
-    assert "if (!box) { entry.crops = {hidden: true};" in JS
+def test_the_card_is_found_then_turned_upright_or_there_are_no_close_ups():
+    assert "S.findCardCorners(" in JS and "S.warpCard(" in JS and "S.cardGeometry(found).straighten" in JS
+    assert "const box = findCardBox(img);" in JS
+    assert "Math.abs(best.aspect - CARD_ASPECT) > 0.035 || best.weakest < 3.5) return null" in JS
+    assert "if (!card) { entry.crops = {hidden: true};" in JS
+    assert "return null;   // a game whose layout is not measured" in JS
+    assert 'node("div", "dr-bench-crops"); crops.hidden = true;' in JS and '"Tap the photo to zoom"' in JS

@@ -143,7 +143,7 @@ body.dr-bench-open { overflow: hidden; }
 .dr-bench-nopic { display: flex; align-items: center; justify-content: center; color: var(--muted); background: var(--panel-2); font-size: 14px; }
 .dr-bench-facts { display: flex; flex-direction: column; gap: 2px; }
 .dr-bench-fact { margin: 0; font-size: 16px; line-height: 1.3; overflow-wrap: anywhere; }
-.dr-bench-fact-version { font-weight: 700; font-size: 17px; }
+.dr-bench-fact-version { font-weight: 700; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dr-bench-differs { background: var(--mark-bg); color: var(--mark-text); border-radius: 4px; padding: 0 3px; }
 
 /* Buttons: plain words, at least 48 px */
