@@ -65,12 +65,21 @@ async def reader_post(settings, path: str, body: dict, timeout: float = 60.0) ->
         return 0, {"error": type(exc).__name__}
 
 
-async def build_reader_indexes(settings, connection, games: Sequence[str], wait_s: float = INDEX_WAIT_S) -> dict:
-    """One nearest index per game on the reader (one build at a time), waiting for each to be READY."""
+async def gallery_urls(connection, games: Sequence[str]) -> dict[str, list[str]]:
+    """Each game's stock picture addresses, for the reader's index. Quick reads only: the caller closes its
+    transaction before talking to the reader."""
+    return {game: [r["image_url"] for r in await connection.fetch(GALLERY_URLS_SQL, game)] for game in games}
+
+
+async def build_reader_indexes(settings, urls_by_game: Mapping[str, Sequence[str]], wait_s: float = INDEX_WAIT_S) -> dict:
+    """One nearest index per game on the reader (one build at a time), waiting for each to be READY.
+
+    Takes no database connection on purpose (11 Dec crash): the database ends a transaction idle for 10 s
+    (idle_in_transaction_session_timeout), and an index build takes minutes, so holding one across it killed the run."""
     import asyncio  # noqa: PLC0415
     out: dict[str, Any] = {}
-    for game in games:
-        urls = [r["image_url"] for r in await connection.fetch(GALLERY_URLS_SQL, game)]
+    for game, urls in urls_by_game.items():
+        urls = list(urls)
         status, body = await reader_post(settings, "/v1/features/index", {"name": game, "urls": urls}, timeout=120.0)
         if status != 202:
             out[game] = {"state": "NOT_STARTED", "status": status, "detail": body}
@@ -747,8 +756,10 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             coverage = [dict(r) for r in await connection.fetch(COVERAGE_SQL)]
             games_seen = sorted({str(a.get("truth_system")) for a in answers if a.get("truth_system")})
             gallery_rows = [dict(r) for r in await connection.fetch(ceiling.GALLERY_SQL, games_seen, GALLERY_PER_GAME)]
-            # First-stage experiment (9 Dec): the reader's nearest index for each game (read-only, its own lane).
-            reader_indexes = await build_reader_indexes(settings, connection, games_seen)
+            urls_by_game = await gallery_urls(connection, games_seen)
+        # First-stage experiment (9 Dec): the reader's nearest index for each game (its own lane). Outside any
+        # transaction: the database closes one left idle for 10 s, and a build takes minutes (11 Dec crash).
+        reader_indexes = await build_reader_indexes(settings, urls_by_game)
         vector_timing: dict[str, list] = {"round_trip_ms": [], "embed_ms": [], "search_ms": [], "refused": []}
         gallery_vecs: dict[str, list] = defaultdict(list)
         gallery_loaded = False
