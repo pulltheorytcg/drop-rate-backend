@@ -82,6 +82,23 @@ def seller_listing_check_enabled() -> bool:
 
 # Seller actions in tcg.recognition_feedback that mean "this is my card".
 SELLER_CONFIRMATION_OUTCOMES = {"CONFIRMED_TOP", "CORRECTED_TO_CANDIDATE", "CORRECTED_BY_SEARCH"}
+
+# The card the seller confirmed on the scan and the card saved now are the same
+# card (same game, card number and name) even though their catalogue ids
+# differ. That happens when the seller later picks the finish (Normal / Holo /
+# Reverse): the finish pick moves the copy to the catalogue entry for that
+# finish. A different card number or name is still a mismatch.
+SAME_CARD_SQL = """
+select exists(
+  select 1
+    from tcg.catalogue_products scanned
+    join tcg.catalogue_products saved on saved.id=$2
+   where scanned.id=$1
+     and scanned.product_type='CARD' and saved.product_type='CARD'
+     and scanned.game=saved.game
+     and nullif(upper(btrim(scanned.card_number)),'') = upper(btrim(saved.card_number))
+     and nullif(lower(btrim(scanned.name)),'') = lower(btrim(saved.name)))
+"""
 # Scanner flags meaning the card may be a different print of the same card
 # (alt art, parallel, unmapped competing printing, or two storage-catalogue
 # printings sharing a collector number): these always go to a person.
@@ -184,8 +201,13 @@ def identity_decision(
     feedback: dict[str, Any] | None,
     price_minor: int,
     prior_basis: str | None = None,
+    scan_same_card: bool = False,
 ) -> tuple[str, str | None]:
     """Return (basis, reason_to_check). ``reason_to_check`` set means CHECKING.
+
+    ``scan_same_card`` is True when the scan's confirmed card and the saved
+    card differ only by finish or printing (same game, number and name; see
+    ``SAME_CARD_SQL``). With the seller check off that counts as a match.
 
     ``prior_basis`` is the identity basis recorded by the last one-tap sale.
     A card whose identity rests only on the seller's own under-£50
@@ -209,9 +231,12 @@ def identity_decision(
         # Auto approve all. The one thing still sent to a person is a scan the
         # seller confirmed as a *different* card than the one saved: that is a
         # mismatch in the record, not a judgement call about value.
+        # A finish or printing the seller picked for the same card is not a
+        # mismatch: picking the finish legitimately changes the catalogue id.
         if run is not None and feedback is not None and (
                 feedback.get("outcome") not in SELLER_CONFIRMATION_OUTCOMES
-                or str(feedback.get("selected_catalogue_id")) != str(item.get("catalogue_id"))):
+                or (str(feedback.get("selected_catalogue_id")) != str(item.get("catalogue_id"))
+                    and not scan_same_card)):
             return "", "The scan and the saved card do not match, so Drop Rate will confirm which card this is."
         over = _graded(item) or _at_or_over_limit(item, price_minor)
         return (SELLER_BASIS_AUTO if over else SELLER_BASIS_UNDER_LIMIT), None
@@ -441,6 +466,12 @@ async def sell(
                        where run_id=$1 and owner_id=$2 order by created_at desc,id desc limit 1""",
                     UUID(str(run_id)), owner_id)
                 feedback = dict(feedback_row) if feedback_row else None
+            scan_same_card = False
+            if (feedback is not None and feedback.get("selected_catalogue_id")
+                    and item.get("catalogue_id")
+                    and str(feedback["selected_catalogue_id"]) != str(item["catalogue_id"])):
+                scan_same_card = bool(await connection.fetchval(
+                    SAME_CARD_SQL, UUID(str(feedback["selected_catalogue_id"])), UUID(str(item["catalogue_id"]))))
             seller_only = seller_only_identity(source)
             value_unavailable = False
             if not founder:
@@ -454,7 +485,7 @@ async def sell(
                               inventory_id, type(exc).__name__, _error_location(exc))
             basis, check_reason = identity_decision(
                 item, founder=founder, run=run, feedback=feedback, price_minor=payload.store_price_minor,
-                prior_basis=SELLER_BASIS_UNDER_LIMIT if seller_only else None)
+                prior_basis=SELLER_BASIS_UNDER_LIMIT if seller_only else None, scan_same_card=scan_same_card)
             if value_unavailable and seller_listing_check_enabled() and not check_reason and (
                     basis == SELLER_BASIS_UNDER_LIMIT or (basis == "ALREADY_CONFIRMED" and seller_only)):
                 # The seller's word only counts under £50; if the value cannot

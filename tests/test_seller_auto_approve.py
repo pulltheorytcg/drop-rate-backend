@@ -65,6 +65,26 @@ def test_a_scan_that_disagrees_with_the_saved_card_still_waits(feedback):
     assert basis == "" and "do not match" in reason
 
 
+def test_a_finish_picked_for_the_same_card_counts_as_a_match():
+    other = {**FEEDBACK, "selected_catalogue_id": str(uuid4())}
+    assert qs.identity_decision(_item(), founder=False, run=RUN, feedback=other, price_minor=150,
+                                scan_same_card=True) == (qs.SELLER_BASIS_UNDER_LIMIT, None)
+    # A rejected scan is still a mismatch, whatever the saved card is.
+    rejected = {**other, "outcome": "REJECTED_ALL"}
+    basis, reason = qs.identity_decision(_item(), founder=False, run=RUN, feedback=rejected, price_minor=150,
+                                         scan_same_card=True)
+    assert basis == "" and "do not match" in reason
+
+
+def test_same_card_rule_compares_game_number_and_name():
+    sql = " ".join(qs.SAME_CARD_SQL.split())
+    for part in ("scanned.game=saved.game", "upper(btrim(scanned.card_number))", "lower(btrim(scanned.name))",
+                 "scanned.product_type='CARD'"):
+        assert part in sql
+    # An empty card number never makes two cards "the same".
+    assert "nullif(upper(btrim(scanned.card_number)),'')" in sql
+
+
 def test_seller_confirmed_card_can_be_relisted_or_repriced_at_any_price():
     item = _item(identity_ready=True)
     assert qs.identity_decision(item, founder=False, run=None, feedback=None, price_minor=30_000,
