@@ -306,3 +306,77 @@ def test_identical_twin_expansions_stay_unlinked():
     products = {**expansion(1020, names, 100), **expansion(4876, names, 300)}
     links, mapping = cm.unique_name_links(checklist("DR1", names, 1), products)
     assert mapping == {} and links == {}
+
+
+def test_stale_file_date_retries_every_two_hours_when_switched_on(monkeypatch):
+    """11 Dec 2026: a pass at 00:22 UTC re-stored the 9 Dec file and checked_at then held the next
+    try for 20 hours. With the switch on, a stored file older than FRESH_FOR is retried every
+    FILE_RETRY; with it off, nothing changes."""
+    from app import r2_first_service
+    import app.db as db
+    import app.access_control as access
+
+    now = datetime(2026, 12, 11, 0, 22, tzinfo=timezone.utc)
+    state = {"checked": now - timedelta(minutes=1), "file": datetime(2026, 12, 9, 0, 36, tzinfo=timezone.utc)}
+    queries = []
+    calls = []
+
+    class Ctx:
+        async def __aenter__(self):
+            return SimpleNamespace(fetchval=self.fetchval, fetch=self.fetch)
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def fetchval(self, query, *args):
+            queries.append(query)
+            if query == cm.FILE_DATE_SQL:
+                return state["file"] if args == ("MAGIC_THE_GATHERING",) else None
+            if "source_manifest_sha256" in query:
+                return "a" * 64 if args == ("MAGIC_THE_GATHERING",) else None
+            return True if "to_regclass" in query else state["checked"]
+
+        async def fetch(self, query, *args):
+            raise AssertionError("no full-table read")
+
+    async def sources(connection):
+        return [{"system_code": "MAGIC_THE_GATHERING", "manifest_sha256": "a" * 64}]
+
+    async def admin(connection):
+        return None
+
+    async def refresh(pool, actor, fx, *, now):
+        calls.append(now)
+        return {"games": {}}
+
+    monkeypatch.setattr(r2_first_service, "sources", sources)
+    monkeypatch.setattr(r2_first_service, "enabled", lambda: True)
+    monkeypatch.setattr(db, "user_connection", lambda *a, **k: Ctx())
+    monkeypatch.setattr(access, "require_platform_admin", admin)
+    monkeypatch.setattr(cm, "refresh_r2_first_guides", refresh)
+    monkeypatch.setattr(cm, "_table_ready", False)
+
+    # Off: today's behaviour, held by our own checked_at, and the file date is never read.
+    monkeypatch.delenv("TCG_R2_GUIDE_FILE_DATE_RETRY_ENABLED", raising=False)
+    monkeypatch.setattr(cm, "_last_attempt", now - timedelta(minutes=1))
+    assert asyncio.run(cm.scheduled_pass(None, "actor", now=now + timedelta(hours=3), fx=fx())) is None
+    assert cm.FILE_DATE_SQL not in queries and calls == []
+
+    # On: the stored file is 2 days old, so the pass tries again after FILE_RETRY, not 20 hours.
+    monkeypatch.setenv("TCG_R2_GUIDE_FILE_DATE_RETRY_ENABLED", "true")
+    asyncio.run(cm.scheduled_pass(None, "actor", now=now + timedelta(hours=1), fx=fx()))
+    assert calls == []  # inside two hours of the last attempt
+    asyncio.run(cm.scheduled_pass(None, "actor", now=now + timedelta(hours=2), fx=fx()))
+    assert calls == [now + timedelta(hours=2)]
+    # Once today's file is stored, the normal 20-hour window applies again.
+    state["file"] = now + timedelta(hours=1, minutes=20)
+    state["checked"] = now + timedelta(hours=2)
+    asyncio.run(cm.scheduled_pass(None, "actor", now=now + timedelta(hours=5), fx=fx()))
+    assert calls == [now + timedelta(hours=2)]
+
+
+def test_stale_file_ignores_games_never_stored():
+    now = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+    assert cm.stale_file([None], now) is False
+    assert cm.stale_file([now - timedelta(hours=19)], now) is False
+    assert cm.stale_file([now - timedelta(hours=19), now - timedelta(hours=21)], now) is True
