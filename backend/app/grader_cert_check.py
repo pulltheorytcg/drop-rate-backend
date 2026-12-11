@@ -22,6 +22,23 @@ or absent all come from Railway variables:
 
 One call per request, an 8 second timeout and no retries. When the day's calls are used up the
 seller is told "PSA check unavailable today, try tomorrow" and no call is made.
+
+11 Dec 2026 (Fable, after PSA's written reply of 10 Dec: ordinary hosting is fine, no model training,
+caching up to 60 days, no permanent storage):
+
+  TCG_PSA_SCAN_CHECK_ENABLED       on/off, default off: a seller's scan of a PSA slab whose certificate
+                                   number was read triggers the look-up (POST /psa/scan). Needs
+                                   TCG_PSA_DEVELOPER_ENABLED too. Same cap, message and call log.
+  TCG_PSA_CACHE_ENABLED            on/off, default off: the fields shown are kept in tcg.grader_cert_cache
+                                   for TCG_PSA_CACHE_DAYS (1 to 60, default 60) and reused until they expire;
+                                   a later look-up is a fresh call against the cap. Expired rows are purged
+                                   daily (psa_cache.py). Never refreshed on a timer.
+  TCG_PSA_DEVELOPER_SECTIONS_PARAM the query parameter name for asking extra response sections; used only by
+                                   the founder probe, which records the response's SHAPE (names and kinds,
+                                   never a value) in the call log, once.
+
+Nothing from PSA goes into the scanner, the bench, training or picture matching, and PSA pictures are never
+fetched, stored or used as listing pictures.
 """
 from __future__ import annotations
 
@@ -33,7 +50,7 @@ import os
 import re
 import time
 from typing import Annotated, Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from uuid import UUID
 
 import httpx
@@ -103,8 +120,11 @@ def config() -> dict[str, Any] | None:
         fields = {}
     fields = {str(label)[:40]: str(path)[:120] for label, path in fields.items() if label and path}
     probes = [p.strip() for p in (os.getenv("TCG_PSA_DEVELOPER_PROBE_KEYS") or "").split(",") if p.strip()][:10]
+    sections_param = (os.getenv("TCG_PSA_DEVELOPER_SECTIONS_PARAM") or "").strip()
     return {"url": url, "header": header, "key": key, "hash_key": hash_key.encode(), "fields": fields,
-            "probes": probes, "limit": _number("TCG_PSA_DAILY_CALL_LIMIT", 25, 1, 1000)}
+            "probes": probes, "limit": _number("TCG_PSA_DAILY_CALL_LIMIT", 25, 1, 1000),
+            "sections_param": sections_param if HEADER_NAME.fullmatch(sections_param or "-") and sections_param else None,
+            "cache": _switch("TCG_PSA_CACHE_ENABLED"), "cache_days": _number("TCG_PSA_CACHE_DAYS", 60, 1, 60)}
 
 
 def http_client() -> httpx.AsyncClient:
@@ -151,6 +171,41 @@ def outcome_for(status: int) -> str:
     return "ERROR"
 
 
+async def _call(settings: dict[str, Any], certificate: str, *, sections: str | None = None) -> tuple[int, Any, int]:
+    """One GET to the grader: (HTTP status, JSON document or None, milliseconds). Never raises."""
+    started = time.monotonic()
+    status, document = 0, None
+    url = settings["url"].replace("{certificate}", quote(certificate, safe=""))
+    if sections and settings.get("sections_param"):
+        url += ("&" if "?" in url else "?") + urlencode({settings["sections_param"]: sections})
+    try:
+        async with http_client() as http:
+            response = await http.get(url, headers={settings["header"]: settings["key"], "Accept": "application/json"})
+            status = response.status_code
+            if status == 200:
+                document = response.json()
+    except (httpx.HTTPError, ValueError):
+        status = status or 0
+    return status, document, int((time.monotonic() - started) * 1000)
+
+
+def _answer(outcome: str, document: Any, settings: dict[str, Any], page: str, *, prepared: bool = False,
+            from_cache: bool = False) -> JSONResponse:
+    if outcome == "OK":
+        body = {"status": "OK", "fields": document if prepared else display(document, settings["fields"]),
+                "cert_page_url": page, "cached": from_cache,
+                "note": "Shown for you to check against your slab."}
+        return JSONResponse(body, headers=NO_STORE)
+    if outcome == "LIMIT":
+        return JSONResponse({"status": "LIMIT", "message": LIMIT_MESSAGE, "cert_page_url": page}, status_code=429,
+                            headers=NO_STORE)
+    if outcome == "NOT_FOUND":
+        return JSONResponse({"status": "NOT_FOUND", "message": "PSA has no certificate with that number.",
+                             "cert_page_url": page}, status_code=404, headers=NO_STORE)
+    return JSONResponse({"status": "UNAVAILABLE", "message": "PSA could not be reached. Try again later.",
+                         "cert_page_url": page}, status_code=503, headers=NO_STORE)
+
+
 class CertificateCheck(BaseModel):
     model_config = ConfigDict(extra="forbid")
     certificate_number: str = Field(min_length=7, max_length=14)
@@ -192,36 +247,14 @@ async def check_psa_certificate(payload: CertificateCheck, request: Request,
     if call_id is None:
         return JSONResponse({"status": "LIMIT", "message": LIMIT_MESSAGE, "cert_page_url": page}, status_code=429,
                             headers=NO_STORE)
-    started = time.monotonic()
-    status, document = 0, None
-    try:
-        async with http_client() as http:
-            response = await http.get(settings["url"].replace("{certificate}", quote(certificate, safe="")),
-                                      headers={settings["header"]: settings["key"], "Accept": "application/json"})
-            status = response.status_code
-            if status == 200:
-                document = response.json()
-    except (httpx.HTTPError, ValueError):
-        status = status or 0
+    status, document, duration = await _call(settings, certificate)
     outcome = outcome_for(status) if (status != 200 or document is not None) else "ERROR"
-    duration = int((time.monotonic() - started) * 1000)
     async with user_connection(pool, user.user_id, request_id) as connection:
         await connection.fetchval(FINISH_SQL, call_id, status or None, outcome, duration)
     probes = {key: isinstance(document, dict) and key in document for key in settings["probes"]}
     log.info("GRADER_CHECK provider=%s outcome=%s http=%s ms=%s probes=%s", PROVIDER, outcome, status,
              duration, json.dumps(probes, sort_keys=True))
-    if outcome == "OK":
-        body = {"status": "OK", "fields": display(document, settings["fields"]), "cert_page_url": page,
-                "note": "Shown for you to check against your slab; Drop Rate does not keep these details."}
-        return JSONResponse(body, headers=NO_STORE)
-    if outcome == "LIMIT":
-        return JSONResponse({"status": "LIMIT", "message": LIMIT_MESSAGE, "cert_page_url": page}, status_code=429,
-                            headers=NO_STORE)
-    if outcome == "NOT_FOUND":
-        return JSONResponse({"status": "NOT_FOUND", "message": "PSA has no certificate with that number.",
-                             "cert_page_url": page}, status_code=404, headers=NO_STORE)
-    return JSONResponse({"status": "UNAVAILABLE", "message": "PSA could not be reached. Try again later.",
-                         "cert_page_url": page}, status_code=503, headers=NO_STORE)
+    return _answer(outcome, document, settings, page)
 
 
 CONFIRM_SQL = """
@@ -250,3 +283,145 @@ async def confirm_psa_certificate(payload: SellerConfirmation, request: Request,
     if not done:
         raise HTTPException(404, "No PSA slab of yours with that certificate number")
     return {"status": "CONFIRMED", "cert_page_url": CERT_PAGE + certificate}
+
+
+# --- 11 Dec 2026: the look-up a seller's scan triggers, the 60-day cache, the founder probe ------------------------
+
+SCAN_RUN_SQL = """
+select r.ai_observation->>'object_type' as object_type, r.ai_observation->>'grader' as grader,
+       r.ai_observation->>'certificate_number' as certificate_number, r.inventory_id
+  from tcg.recognition_runs r where r.id=$1 and r.owner_id=$2
+"""
+CACHE_GET_SQL = "select tcg.get_grader_cert_cache($1,$2)"
+CACHE_PUT_SQL = "select tcg.put_grader_cert_cache($1,$2,$3::jsonb,$4)"
+SHAPE_SQL = "select tcg.record_grader_call_shape($1,$2::jsonb)"
+SHAPES_SQL = "select called_at, outcome, http_status, response_shape from tcg.grader_call_shapes($1)"
+
+
+def scan_certificate(run: dict[str, Any] | None) -> str | None:
+    """The certificate number our own scan read, when the slab reads as PSA with 7 to 10 digits; else None."""
+    if not run or str(run.get("object_type") or "").upper() != "GRADED_CARD":
+        return None
+    if "PSA" not in re.sub(r"[^A-Z]", "", str(run.get("grader") or "").upper()):
+        return None
+    number = re.sub(r"[\s-]+", "", str(run.get("certificate_number") or ""))
+    return number if CERTIFICATE.fullmatch(number) else None
+
+
+def shape(document: Any, depth: int = 0) -> Any:
+    """The response's shape: names and kinds only, never a value. Text says only its length, whether it is a
+    web address and whether it is inline data; lists say their length and the shape of their first item."""
+    if depth > 6:
+        return "deeper"
+    if isinstance(document, dict):
+        return {str(key)[:60]: shape(value, depth + 1) for key, value in list(document.items())[:80]}
+    if isinstance(document, list):
+        return {"list": len(document), "item": shape(document[0], depth + 1) if document else None}
+    if isinstance(document, bool):
+        return "bool"
+    if isinstance(document, (int, float)):
+        return "number"
+    if isinstance(document, str):
+        kind = "url" if document.startswith(("http://", "https://")) else "data" if document.startswith("data:") \
+            or (len(document) > 200 and re.fullmatch(r"[A-Za-z0-9+/=\s]+", document[:400])) else "text"
+        return {"text": kind, "length": len(document)}
+    return "null" if document is None else type(document).__name__
+
+
+class ScanCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    run_id: UUID
+
+
+@router.post("/psa/scan")
+async def check_psa_from_scan(payload: ScanCheck, request: Request,
+                              user: Annotated[AuthenticatedUser, Depends(require_user)]) -> JSONResponse:
+    """A seller scanned a PSA slab and our scan read its certificate number: look it up for them to see."""
+    if not (_switch("TCG_PSA_DEVELOPER_ENABLED") and _switch("TCG_PSA_SCAN_CHECK_ENABLED")):
+        raise HTTPException(404, "PSA check is not switched on")
+    settings = config()
+    if settings is None:
+        raise HTTPException(503, "PSA check is not set up")
+    request_id = getattr(request.state, "request_id", None) or "grader-scan"
+    pool = request.app.state.db_pool
+    async with user_connection(pool, user.user_id, request_id) as connection:
+        owner = await current_owner(connection)
+        row = await connection.fetchrow(SCAN_RUN_SQL, payload.run_id, owner["id"])
+        certificate = scan_certificate(dict(row) if row else None)
+        if certificate is None:
+            return JSONResponse({"status": "NOT_A_PSA_SLAB"}, headers=NO_STORE)
+        digest = cert_hmac(settings["hash_key"], certificate)
+        page = CERT_PAGE + certificate
+        if settings["cache"]:
+            cached = await connection.fetchval(CACHE_GET_SQL, PROVIDER, digest)
+            if cached is not None:
+                shown = json.loads(cached) if isinstance(cached, str) else cached
+                return _answer("OK", shown, settings, page, prepared=True, from_cache=True)
+        call_id = await connection.fetchval(RESERVE_SQL, PROVIDER, settings["limit"], "SCAN", digest, owner["id"],
+                                            row["inventory_id"])
+    if call_id is None:
+        return _answer("LIMIT", None, settings, page)
+    status, document, duration = await _call(settings, certificate)
+    outcome = outcome_for(status) if (status != 200 or document is not None) else "ERROR"
+    shown = display(document, settings["fields"]) if outcome == "OK" else None
+    async with user_connection(pool, user.user_id, request_id) as connection:
+        await connection.fetchval(FINISH_SQL, call_id, status or None, outcome, duration)
+        if shown is not None and settings["cache"]:
+            await connection.fetchval(CACHE_PUT_SQL, PROVIDER, digest, json.dumps(shown), settings["cache_days"])
+    log.info("GRADER_CHECK provider=%s purpose=SCAN outcome=%s http=%s ms=%s", PROVIDER, outcome, status, duration)
+    return _answer(outcome, shown, settings, page, prepared=True)
+
+
+class ProbeCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    certificate_number: str = Field(min_length=7, max_length=14)
+    sections: str | None = Field(default=None, max_length=80, pattern=r"^[A-Za-z0-9_,.-]+$")
+
+
+@router.post("/psa/probe")
+async def probe_psa_shape(payload: ProbeCheck, request: Request,
+                          user: Annotated[AuthenticatedUser, Depends(require_user)]) -> JSONResponse:
+    """Founders only: one look-up to learn the response's SHAPE (names and kinds, whether pictures come back,
+    web address or inline data, sizes). Counts against the day's cap. No value is returned, kept or logged."""
+    from .access_control import require_platform_admin  # noqa: PLC0415
+    if not _switch("TCG_PSA_DEVELOPER_ENABLED"):
+        raise HTTPException(404, "PSA check is not switched on")
+    settings = config()
+    if settings is None:
+        raise HTTPException(503, "PSA check is not set up")
+    if payload.sections and not settings["sections_param"]:
+        raise HTTPException(422, "TCG_PSA_DEVELOPER_SECTIONS_PARAM is not set")
+    certificate = _clean(payload.certificate_number)
+    request_id = getattr(request.state, "request_id", None) or "grader-probe"
+    pool = request.app.state.db_pool
+    async with user_connection(pool, user.user_id, request_id) as connection:
+        await require_platform_admin(connection)
+        owner = await current_owner(connection)
+        call_id = await connection.fetchval(RESERVE_SQL, PROVIDER, settings["limit"], "PROBE",
+                                            cert_hmac(settings["hash_key"], certificate), owner["id"], None)
+    if call_id is None:
+        return _answer("LIMIT", None, settings, CERT_PAGE + certificate)
+    status, document, duration = await _call(settings, certificate, sections=payload.sections)
+    outcome = outcome_for(status) if (status != 200 or document is not None) else "ERROR"
+    found = shape(document) if document is not None else None
+    async with user_connection(pool, user.user_id, request_id) as connection:
+        await connection.fetchval(FINISH_SQL, call_id, status or None, outcome, duration)
+        if found is not None:
+            await connection.fetchval(SHAPE_SQL, call_id, json.dumps(found))
+    return JSONResponse({"status": outcome, "http_status": status or None, "sections": payload.sections,
+                         "shape": found}, headers=NO_STORE)
+
+
+@router.get("/psa/shapes")
+async def psa_shapes(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Founders only: the probes' recorded shapes, newest first."""
+    from .access_control import require_platform_admin  # noqa: PLC0415
+    request_id = getattr(request.state, "request_id", None) or "grader-shapes"
+    async with user_connection(request.app.state.db_pool, user.user_id, request_id) as connection:
+        await require_platform_admin(connection)
+        rows = [dict(r) for r in await connection.fetch(SHAPES_SQL, 20)]
+    for row in rows:
+        if isinstance(row.get("response_shape"), str):
+            row["response_shape"] = json.loads(row["response_shape"])
+        row["called_at"] = row["called_at"].isoformat() if row.get("called_at") else None
+    return {"probes": rows}

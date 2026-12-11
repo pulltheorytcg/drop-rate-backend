@@ -51,6 +51,7 @@ from .reference_asking_schedule import scheduled_asking_pass
 from .r2_first_cardmarket import scheduled_pass as r2_first_cardmarket_pass
 from .reference_market import REVISION, refresh_reference_prices
 from .inventory_value_expiry import INTERVAL_SECONDS as VALUE_EXPIRY_SECONDS, expire_stale_values_pass
+from .psa_cache import INTERVAL_SECONDS as PSA_CACHE_PURGE_SECONDS, purge_pass as psa_cache_purge_pass
 from .one_piece_market import refresh_one_piece_prices
 from .pokewallet_one_piece_market import refresh_pokewallet_one_piece
 from .pokewallet_dragon_ball_market import refresh_pokewallet_dragon_ball
@@ -1072,6 +1073,7 @@ async def run_loop(pool,settings,*,shopify=False,wakeup=None):
     next_live_publication_check = 0.0
     next_market_publication_check = 0.0
     next_value_expiry_check = 0.0
+    next_psa_cache_purge = 0.0
     while True:
         # Clear BEFORE scanning: an approval during a pass must cause another
         # pass, not disappear into a subsequent clear/sleep race.
@@ -1093,6 +1095,15 @@ async def run_loop(pool,settings,*,shopify=False,wakeup=None):
                     raise
                 except Exception as exc:
                     log.error("CATALOGUE_R2_HISTORY_ARCHIVE_FAILED type=%s", type(exc).__name__)
+            # 11 Dec 2026: PSA look-ups are cached at most 60 days; expired rows are deleted daily (job PSA_CACHE_PURGE).
+            if loop_time >= next_psa_cache_purge:
+                next_psa_cache_purge = loop_time + PSA_CACHE_PURGE_SECONDS
+                try:
+                    await psa_cache_purge_pass(pool, UUID(settings.catalogue_maintenance_actor_user_id))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log.error("PSA_CACHE_PURGE_FAILED type=%s", type(exc).__name__)
             # 11 Dec 2026: stored per-copy values lapse on their own (90-day sold rule,
             # Cardmarket freshness), hourly, as the retired Trawl pass did. No money moves.
             if loop_time >= next_value_expiry_check:
