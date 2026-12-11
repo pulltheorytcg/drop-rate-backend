@@ -1,7 +1,8 @@
 // Plan 27 (Fable, 11 Dec 2026): "Sell for £X" on the scanner tile (static/scan-sell.js).
 // Undo inside the 10 s window publishes nothing; after it the card is added and sold with origin SCAN_SELL;
-// Stop selling withdraws it; missing price, finish and language are asked on the tile; OFF / VERSIONS / ADD_ONLY
-// show nothing new; a flag that arrives during the window cancels the sale.
+// Stop selling withdraws it; missing price, finish and language are asked on the tile; whenever Sell is not there the
+// tile says why (VERSIONS, ADD_ONLY, OFF for this account), but nothing while the switch is off for everyone; a flag
+// that arrives during the window cancels the sale.
 const {JSDOM} = require('jsdom');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -44,14 +45,42 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
   condition: 'Near Mint', picture: 'READY', grace_seconds: 10, catalogue_id: 'cat-1', options: {finish: [], language: []}};
 
 (async () => {
-  // 1. OFF, VERSIONS and ADD_ONLY add nothing to the tile (the tile stays exactly as today).
+  // 1. Switched off for everyone, or the check failed: nothing on the tile (exactly as today).
   {
     const w = page();
-    for (const offer of ['OFF', 'VERSIONS', 'ADD_ONLY']) assert.equal(w.DropRateScanSell.render({offer, missing: []}, {}), null);
+    for (const reasons of [['SWITCHED_OFF'], ['READY_CHECK_FAILED'], ['FLAG_OFF'], []]) {
+      assert.equal(w.DropRateScanSell.render({offer: 'OFF', reasons, missing: []}, {}), null, reasons.join());
+    }
+    assert.equal(w.DropRateScanSell.render(null, {}), null);
     const none = await w.DropRateScanSell.offer({runId: 'r', catalogueId: null, request: async () => { throw new Error('no call'); }});
     assert.equal(none.offer, 'ADD_ONLY');                          // a library card not yet in the catalogue
     const failed = await w.DropRateScanSell.offer({runId: 'r', catalogueId: 'c', request: async () => { throw new Error('500'); }});
     assert.equal(failed.offer, 'OFF');                             // the check failing never shows Sell
+  }
+
+  // 1b. Whenever Sell is not there for a reason the seller can act on, the tile says why, in one line, no button.
+  {
+    const w = page();
+    const said = (answer) => {
+      const box = w.DropRateScanSell.render({missing: [], ...answer}, {});
+      assert.ok(box, JSON.stringify(answer));
+      assert.equal(box.querySelector('button'), null, 'a reason line, never a Sell button');
+      assert.equal(box.querySelector('[data-scan-sell]'), null);
+      assert.equal(box.querySelector('[role="status"]').textContent, box.textContent);
+      return box.textContent;
+    };
+    assert.equal(said({offer: 'VERSIONS', reasons: ['PRINTING_NOT_CERTAIN']}), 'Choose your version to sell.');
+    assert.equal(said({offer: 'OFF', reasons: ['NOT_FOR_THIS_ACCOUNT']}), "Sell isn't available for this account yet. Use Add.");
+    assert.match(said({offer: 'ADD_ONLY', reasons: ['GRADED_SLAB']}), /^Graded slabs can't be sold from the scan yet/);
+    assert.equal(said({offer: 'ADD_ONLY', reasons: ['KOREAN']}), 'Korean cards can be kept but not sold.');
+    assert.match(said({offer: 'ADD_ONLY', reasons: ['NOT_FOUND']}), /isn't in our catalogue/);
+    assert.match(said({offer: 'ADD_ONLY', reasons: ['NOT_IN_CATALOGUE']}), /isn't in our catalogue/);
+    assert.match(said({offer: 'ADD_ONLY', reasons: ['NOT_A_CARD']}), /^Only single cards/);
+    assert.match(said({offer: 'ADD_ONLY', reasons: ['PAID_CHECK_FLAGGED']}), /not sure this match is right/);
+    assert.match(said({offer: 'ADD_ONLY', reasons: ['SOMETHING_NEW']}), /can't be sold from the scan/);
+    assert.equal(w.DropRateScanSell.render({offer: 'VERSIONS', missing: []}, {}).dataset.scanSellWhy, 'VERSIONS');
+    // The text is never HTML.
+    assert.equal(w.DropRateScanSell.render({offer: 'VERSIONS', missing: []}, {}).querySelectorAll('*').length, 1);
   }
 
   // 2. Sell: the price on the button, Near Mint shown, Undo inside the window publishes nothing.
@@ -124,6 +153,7 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     const box = w.DropRateScanSell.render(answer, h.ctx);
     const sell = box.querySelector('[data-scan-sell]');
     assert.equal(sell.disabled, true);
+    assert.match(box.textContent, /No price yet: enter one\./, 'the missing price is said in words');
     const input = box.querySelector('.dr-scan-sell-price input');
     input.value = '0.50'; input.dispatchEvent(new w.Event('input'));
     assert.equal(sell.disabled, true);

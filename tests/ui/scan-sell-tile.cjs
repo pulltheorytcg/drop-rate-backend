@@ -141,11 +141,32 @@ const SELL = {offer: 'SELL', catalogue_id: 'card-1', price_minor: 1250, conditio
     const tiles = f.list().querySelectorAll('[data-quick-choice]');
     assert.equal(tiles.length, 2, 'the version tiles, as today');
     assert.equal(f.list().querySelector('[data-scan-sell]'), null, 'no Sell for VERSIONS');
+    const why = f.list().querySelector('[data-scan-sell-why="VERSIONS"]');
+    assert.equal(why.textContent, 'Choose your version to sell.');
+    assert.ok(why.compareDocumentPosition(tiles[0]) & f.w.Node.DOCUMENT_POSITION_FOLLOWING, 'the reason is above the version tiles');
     tiles[1].click(); await settle();
     assert.equal(f.of('/owner/recognition-intake').length, 0, 'the tap did not add');
     assert.deepEqual([asked[1].catalogue_id, asked[1].version_tapped], ['card-2', true]);
     assert.ok(f.list().querySelector('[data-scan-sell]'), 'then Sell for the tapped version');
     f.finish(); tie = false; checks++;
+  }
+  // ADD_ONLY and OFF for this account: one line above Add, which stays and adds as before.
+  {
+    for (const [answer, text] of [[{offer: 'ADD_ONLY', reasons: ['GRADED_SLAB']}, /Graded slabs/],
+                                  [{offer: 'OFF', reasons: ['NOT_FOR_THIS_ACCOUNT']}, /this account yet/]]) {
+      const f = fixture({module: 'real', ready: async () => ({missing: [], ...answer})});
+      await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+      f.scanner.showReview(); await settle();
+      const why = f.list().querySelector('[data-scan-sell-why]');
+      assert.match(why.textContent, text);
+      const add = f.list().querySelector('[data-quick-add]');
+      assert.ok(add && !add.disabled, 'Add stays');
+      assert.ok(why.compareDocumentPosition(add) & f.w.Node.DOCUMENT_POSITION_FOLLOWING, 'the reason is above Add');
+      assert.equal(f.list().querySelector('[data-scan-sell]'), null);
+      add.click(); await settle();
+      assert.equal(f.of('/owner/recognition-intake').length, 1);
+      f.finish(); checks++;
+    }
   }
   // VERSIONS, then the tapped version is not SELL: it adds as the tap did before.
   {

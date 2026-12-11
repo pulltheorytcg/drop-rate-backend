@@ -217,3 +217,12 @@ def test_printings_count_set_and_language_in_catalogue_and_library():
     sql = " ".join(scan_sell.PRODUCT_SQL.split())
     assert "greatest(" in sql and "tcg.reference_cards" in sql and "count(distinct (r.set_id" in sql
     assert "o.variant" not in sql  # finishes of one printing are not versions
+
+
+def test_off_says_whether_the_switch_is_off_for_everyone_or_only_for_this_account():
+    # SWITCHED_OFF: the tile shows nothing. NOT_FOR_THIS_ACCOUNT: the tile says Sell isn't available here yet.
+    import inspect  # noqa: PLC0415
+    source = inspect.getsource(scan_sell.ready)
+    assert '"NOT_FOR_THIS_ACCOUNT" if getattr(settings, "scan_sell_enabled", False) else "SWITCHED_OFF"' in source
+    tile = (ROOT / "backend/app/static/scan-sell.js").read_text(encoding="utf-8")
+    assert 'reasons.includes("NOT_FOR_THIS_ACCOUNT") ? WHY.NOT_FOR_THIS_ACCOUNT : null' in tile

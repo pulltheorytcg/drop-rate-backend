@@ -37,6 +37,42 @@
     return node;
   };
 
+  /* 11 Dec 2026 (the lead, after the owner saw no Sell on a two-printing card): whenever Sell is not there, the tile
+     says why, in one line above Add or the version tiles. Nothing is said while the switch is off for everyone
+     (SWITCHED_OFF) or the check could not be asked (READY_CHECK_FAILED): the tile is then exactly as before. */
+  const WHY = {
+    VERSIONS: "Choose your version to sell.",
+    NOT_FOR_THIS_ACCOUNT: "Sell isn't available for this account yet. Use Add.",
+    GRADED_SLAB: "Graded slabs can't be sold from the scan yet. Use Add.",
+    KOREAN: "Korean cards can be kept but not sold.",
+    NOT_FOUND: "This card isn't in our catalogue for selling yet. Use Add.",
+    NOT_IN_CATALOGUE: "This card isn't in our catalogue for selling yet. Use Add.",
+    NOT_A_CARD: "Only single cards can be sold from the scan. Use Add.",
+    PAID_CHECK_FLAGGED: "We're not sure this match is right. Check it, then use Add.",
+  };
+  const ADD_ONLY_DEFAULT = "This card can't be sold from the scan. Use Add.";
+
+  function why(answer) {
+    if (!answer) return null;
+    const reasons = answer.reasons || [];
+    if (answer.offer === "VERSIONS") return WHY.VERSIONS;
+    if (answer.offer === "OFF") return reasons.includes("NOT_FOR_THIS_ACCOUNT") ? WHY.NOT_FOR_THIS_ACCOUNT : null;
+    if (answer.offer === "ADD_ONLY") {
+      for (const reason of reasons) if (WHY[reason]) return WHY[reason];
+      return ADD_ONLY_DEFAULT;
+    }
+    return null;
+  }
+
+  function hint(text, kind) {
+    const box = el("div", "dr-scan-sell dr-scan-sell-why");
+    box.dataset.scanSellWhy = kind;
+    const line = el("p", "dr-scan-sell-hint dr-scan-review-note", text);
+    line.setAttribute("role", "status");
+    box.append(line);
+    return box;
+  }
+
   async function offer({runId, catalogueId, versionTapped = false, finish = null, language = null, request}) {
     if (!runId || !catalogueId) return {offer: "ADD_ONLY", reasons: ["NOT_IN_CATALOGUE"], missing: []};
     try {
@@ -55,7 +91,11 @@
   }
 
   function render(answer, ctx) {
-    if (!answer || answer.offer !== "SELL") return null;
+    if (!answer) return null;
+    if (answer.offer !== "SELL") {
+      const text = why(answer);
+      return text ? hint(text, answer.offer) : null;
+    }
     const wait = ctx.wait || (ms => new Promise(resolve => setTimeout(resolve, ms)));
     const box = el("div", "dr-scan-sell");
     box.setAttribute("role", "group");
@@ -103,7 +143,8 @@
         box.append(chips("Which language?", current.options?.language || [], language, value => requery({language: value}), "language"));
       }
       if (missing("price") && !missing("finish")) {
-        const label = el("label", "dr-scan-sell-price", "No guide price yet. Your price: ");
+        box.append(el("p", "dr-scan-sell-hint dr-scan-review-note", "No price yet: enter one."));
+        const label = el("label", "dr-scan-sell-price", "Your price: ");
         const input = el("input");
         input.type = "text"; input.inputMode = "decimal"; input.placeholder = "£";
         input.value = typedPrice ? (typedPrice / 100).toFixed(2) : "";
@@ -233,5 +274,5 @@
     return box;
   }
 
-  window.DropRateScanSell = Object.freeze({offer, render, CONDITIONS});
+  window.DropRateScanSell = Object.freeze({offer, render, why, CONDITIONS});
 })();

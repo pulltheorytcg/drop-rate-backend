@@ -265,7 +265,10 @@ async def ready(payload: ReadyRequest, request: Request,
     settings = get_settings()
     owner_id = access["owner_id"]
     if not allowed_owner(settings, owner_id, is_founder(access)):
-        return {"offer": "OFF", "reasons": ["SWITCHED_OFF"], "missing": [], "grace_seconds": GRACE_SECONDS}
+        # SWITCHED_OFF: off for everyone (the tile shows nothing). NOT_FOR_THIS_ACCOUNT: on, but not yet for this
+        # seller (the tile says so, 11 Dec 2026).
+        reason = "NOT_FOR_THIS_ACCOUNT" if getattr(settings, "scan_sell_enabled", False) else "SWITCHED_OFF"
+        return {"offer": "OFF", "reasons": [reason], "missing": [], "grace_seconds": GRACE_SECONDS}
     options: dict[str, list[str]] = {"finish": [], "language": []}
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         product_row = await connection.fetchrow(PRODUCT_SQL, payload.catalogue_id)
