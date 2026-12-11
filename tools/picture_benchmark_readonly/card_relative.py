@@ -20,7 +20,27 @@ import time
 from collections import Counter
 from typing import Any, Callable, Mapping, Sequence
 
-VARIANTS = ("today", "known_game", "any_game", "fixed_name")   # fixed_name: today's box, the game's name place
+VARIANTS = ("today", "known_game", "any_game", "fixed_name", "box_strip")
+# fixed_name: today's box, the game's name place. box_strip (the lead, 11 Dec): when no corners are found but the box
+# finder finds the card, the photo is reframed so that card sits exactly where the scanner's guide expects it, and
+# TODAY's reader (its wide strip and name band, unchanged) reads the reframed photo; otherwise today's read stands.
+
+
+def reframe_to_guide(photo, box: Mapping[str, float], fill: float):
+    """The photo cropped (and turned by the box's small tilt) so that the found card is the guide's card box at this
+    fill: centred, ``fill`` of the width, card-shaped. Areas outside the photo are black, as the box finder's turn."""
+    from PIL import Image  # noqa: PLC0415
+    upright = photo.convert("RGB")
+    if box.get("degrees"):
+        upright = upright.rotate(-box["degrees"], resample=Image.Resampling.BICUBIC, fillcolor=(0, 0, 0))
+    left, top = box["x"] * upright.width, box["y"] * upright.height
+    card_w = box["w"] * upright.width
+    card_h = card_w * 88 / 63                 # the guide's own card shape (the box fits 63:88 within its limit)
+    width = card_w / fill
+    height = card_h * 1.2                     # room above and below; card_box centres the card vertically
+    frame_left = left - (width - card_w) / 2
+    frame_top = top - (height - card_h) / 2
+    return upright.crop((round(frame_left), round(frame_top), round(frame_left + width), round(frame_top + height)))
 SMALL_SHARE = 0.45          # the card covers under this share of the photo: "small in frame"
 
 

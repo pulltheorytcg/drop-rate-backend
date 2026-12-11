@@ -960,6 +960,30 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                             strip_text, fx_name, fx_snapped, bool(fx_record.get("would_accept")),
                             fx_names[0] if fx_names else None, reads, truth, rr.same_number, fr.name_agrees)
                         cr["fixed_name_ms"] = timer.ms()
+                        # box_strip (the lead, 11 Dec): no corners, but the box finder found the card: today's reader on
+                        # the photo reframed so the card sits in the guide. Anything else keeps today's read.
+                        timer = card_relative.Timer()
+                        if straight is not None and straight.method == "box":
+                            found = card_boxes.find_card_box(photo_rgb)
+                            framed = card_relative.reframe_to_guide(photo_rgb, found, fr.STRIP_FILL) if found else None
+                            if framed is not None:
+                                buffer = io.BytesIO()
+                                framed.save(buffer, format="JPEG", quality=92)
+                                bx_strip, bx_name, _ = rr.read_in_process(service, buffer.getvalue(), fr.read_request_body)
+                                bx_reads = fr.restricted_numbers(bx_strip, prefixes)
+                                async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                                    bx_candidates = await fr._candidates(connection, bx_reads) if bx_reads else {}
+                                bx_record = fr.shadow_record(strip_text=bx_strip, name_text=bx_name, prefixes=prefixes,
+                                                             candidates=bx_candidates, paid_number=None, ms_ocr=None,
+                                                             ms_total=0.0)
+                                bx_snapped = bx_record.get("snapped_number")
+                                bx_names = sorted(n for n in bx_candidates.get(bx_snapped, ())
+                                                  if fr.name_agrees(f"{bx_name} | {bx_strip}", [n])) if bx_snapped else []
+                                cr["box_strip"] = card_relative.text_outcome(
+                                    bx_strip, bx_name, bx_snapped, bool(bx_record.get("would_accept")),
+                                    bx_names[0] if bx_names else None, bx_reads, truth, rr.same_number, fr.name_agrees)
+                        cr.setdefault("box_strip", dict(cr["today"]))
+                        cr["box_strip_ms"] = timer.ms()
                         card_relative_rows[run_id] = cr
                     except Exception as exc:  # noqa: BLE001 - the experiment never costs today's figures
                         failures[f"CARD_RELATIVE_{type(exc).__name__}"] += 1

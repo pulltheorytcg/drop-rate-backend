@@ -73,3 +73,23 @@ def test_report_splits_by_finder_and_counts_where_a_variant_did_worse():
     box = out["by_finder"]["box"]["worse_than_today"]["known_game"]
     assert box == {"new_wrong_first": 1, "lost_right_first": 1, "number_lost": 1, "snapped_elsewhere": 1}
     assert out["worse_than_today"]["any_game"]["new_wrong_first"] == 1
+
+
+def test_reframe_puts_the_found_card_where_the_guide_expects_it():
+    """box_strip (11 Dec): after reframing, the guide's card box (ocr_reader_service.card_box at the strip fill) is
+    the found card, so today's strip and name band land on the card's own bottom and top."""
+    import sys as _sys
+    from pathlib import Path as _Path
+    from PIL import Image, ImageDraw
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1] / "tools" / "ocr_reader"))
+    import ocr_reader_service as svc
+    photo = Image.new("RGB", (1200, 1600), (20, 20, 20))
+    card = (300, 500, 300 + 315, 500 + 440)                 # a 63:88 card, small and off-centre
+    ImageDraw.Draw(photo).rectangle(card, fill=(250, 250, 250))
+    box = {"x": card[0] / 1200, "y": card[1] / 1600, "w": 315 / 1200, "h": 440 / 1600, "degrees": 0}
+    framed = cr.reframe_to_guide(photo, box, 0.86)
+    left, top, w, h = svc.card_box(framed.size, 0.86)
+    assert abs(w - 315) <= 2 and abs(h - 440) <= 3
+    inside = framed.getpixel((round(left + w / 2), round(top + h * 0.95)))      # the strip's band: on the card
+    outside = framed.getpixel((max(0, round(left - 10)), round(top + h / 2)))    # just left of the card: background
+    assert inside == (250, 250, 250) and outside[0] < 60
