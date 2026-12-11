@@ -116,6 +116,9 @@ class SellRequest(BaseModel):
     condition: str | None = Field(default=None, max_length=80)
     who_posts: Literal["SELF", "DROP_RATE"] = "SELF"
     storage_location_id: UUID | None = None
+    # Plan 27: "SCAN_SELL" when the scanner tile's one tap made this sale, so the listing can be traced to its
+    # scan (the scan's run id is already in source_record.recognition_run_id). Changes no rule.
+    origin: Literal["SCAN_SELL"] | None = None
 
 
 class StopRequest(BaseModel):
@@ -509,6 +512,13 @@ async def sell(
             "actor_user_id": str(user.user_id),
             "at": datetime.now(timezone.utc).isoformat(),
         }
+        if payload.origin:
+            quick_sell["origin"] = payload.origin
+            scan_source = locked.get("source_record") or {}
+            if isinstance(scan_source, str):
+                scan_source = json.loads(scan_source)
+            quick_sell["scan_run_id"] = (scan_source.get("recognition_run_id")
+                                         if isinstance(scan_source, dict) else None)
         row = await connection.fetchrow(
             """update tcg.inventory_items set
                  store_price_minor=$4,

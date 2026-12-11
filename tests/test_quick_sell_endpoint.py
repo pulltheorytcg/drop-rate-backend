@@ -504,6 +504,21 @@ async def test_matching_ids_never_ask_the_database(auto):
 
 
 @pytest.mark.asyncio
+async def test_a_scanner_tile_sale_is_tagged_with_its_scan(auto):
+    # Plan 27: the one tap on the scanner tile sells with origin SCAN_SELL; the listing keeps the scan's run id.
+    result = await _sell(SELLER, origin="SCAN_SELL")
+    assert result["state"] == "LIVE"
+    tag = auto["update"]["quick_sell"]
+    assert tag["origin"] == "SCAN_SELL" and tag["scan_run_id"] == str(RUN_ID)
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_sale_carries_no_scan_tag(auto):
+    await _sell(SELLER)
+    assert "origin" not in auto["update"]["quick_sell"] and "scan_run_id" not in auto["update"]["quick_sell"]
+
+
+@pytest.mark.asyncio
 async def test_auto_value_lookup_failure_does_not_hold_the_card(auto):
     auto["screen_error"] = RuntimeError("values down")
     assert (await _sell(SELLER))["state"] == "LIVE"
