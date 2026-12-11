@@ -32,8 +32,9 @@ def test_rule3_model_still_never_feeds_itself():
 
 
 def test_rule4_stored_sold_values_clear_after_the_90_day_window():
-    source = (ROOT / "live_market_refresh.py").read_text(encoding="utf-8")
-    assert "and s.newest_observation_at>=now()-interval '90 days')" in source
+    # 11 Dec 2026: the rule moved to inventory_value_expiry (hourly in catalogue maintenance).
+    source = (ROOT / "inventory_value_expiry.py").read_text(encoding="utf-8")
+    assert "and s.newest_observation_at>=$1::timestamptz-interval '90 days')" in source
 
 
 def test_rule2_browse_order_is_sold_then_uk_asks_then_eu_guide():
