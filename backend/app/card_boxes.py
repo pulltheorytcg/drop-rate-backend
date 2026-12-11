@@ -56,7 +56,11 @@ class Straightened:
 
 CARD_ASPECT = 63 / 88
 BOX_HEIGHT = 360
-BOX_TILTS = (0, -2, 2, -4, 4)       # degrees, as the page's canvas.rotate (clockwise on screen)
+BOX_TILTS = (0, -2, 2, -4, 4)
+# Accept limits, in step with founder-scan-bench.js findCardBox (#1540 f9a7b0ff, 11 Dec 2026): the bar is no wrong
+# close-ups; on 74 kept photos these accepted 28, all right (the old 0.035 / 3.5 let through ~7 wrong boxes).
+BOX_ASPECT_LIMIT = 0.0105
+BOX_WEAKEST_MIN = 5.5       # degrees, as the page's canvas.rotate (clockwise on screen)
 
 
 def _peaks(values: np.ndarray, lo: int, hi: int) -> list[tuple[int, float]]:
@@ -110,7 +114,7 @@ def find_card_box(photo: Image.Image) -> dict[str, float] | None:
                         if best is None or weight > best["weight"]:
                             best = {"weight": float(weight), "aspect": aspect, "weakest": weakest, "degrees": degrees,
                                     "x": l_at / W, "y": t_at / H, "w": w / W, "h": h / H}
-    if best is None or abs(best["aspect"] - CARD_ASPECT) > 0.035 or best["weakest"] < 3.5:
+    if best is None or abs(best["aspect"] - CARD_ASPECT) > BOX_ASPECT_LIMIT or best["weakest"] < BOX_WEAKEST_MIN:
         return None
     return best
 
