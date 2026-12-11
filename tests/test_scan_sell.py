@@ -225,4 +225,77 @@ def test_off_says_whether_the_switch_is_off_for_everyone_or_only_for_this_accoun
     source = inspect.getsource(scan_sell.ready)
     assert '"NOT_FOR_THIS_ACCOUNT" if getattr(settings, "scan_sell_enabled", False) else "SWITCHED_OFF"' in source
     tile = (ROOT / "backend/app/static/scan-sell.js").read_text(encoding="utf-8")
-    assert 'reasons.includes("NOT_FOR_THIS_ACCOUNT") ? WHY.NOT_FOR_THIS_ACCOUNT : null' in tile
+    assert 'if (reasons.includes("NOT_FOR_THIS_ACCOUNT")) return WHY.NOT_FOR_THIS_ACCOUNT;' in tile
+
+
+# --- several printings: the Sell button opens them in place, each with its own price (owner's ruling, 11 Dec) -----
+
+def _version(cid, visual=None, price=420):
+    return {"catalogue_id": cid, "visual": visual, "price_minor": price}
+
+
+def test_we_think_its_this_one_only_when_the_picture_clearly_separates_the_printings():
+    # The scan behind the owner's report: Royal Blood 0.644 vs the PRB-02 reprint 0.648. Nothing preselected.
+    assert scan_sell.likely_version([_version("royal", 0.64453), _version("prb", 0.64844)]) is None
+    assert scan_sell.likely_version([_version("a", 0.95), _version("b", 0.80)]) == "a"
+    assert scan_sell.likely_version([_version("a", 0.95), _version("b", 0.90)]) is None      # gap under 0.08
+    assert scan_sell.likely_version([_version("a", 0.85), _version("b", 0.10)]) is None      # top under 0.90
+    assert scan_sell.likely_version([_version("a", 0.95), _version("b", None)]) == "a"      # the other has no match
+    assert scan_sell.likely_version([_version("a", 0.99)]) is None                          # one printing: no choice
+    assert scan_sell.likely_version([_version("a"), _version("b")]) is None
+
+
+def test_the_printings_query_is_one_per_set_and_language_never_korean_with_this_scans_picture_match():
+    sql = " ".join(scan_sell.VERSIONS_SQL.split())
+    assert "distinct on (lower(btrim(coalesce(o.set_name,''))), lower(btrim(coalesce(o.language,''))))" in sql
+    assert "lower(btrim(coalesce(o.language,''))) <> 'korean'" in sql
+    assert "c.run_id=$2 and c.catalogue_id=o.id" in sql
+    assert "nullif(upper(btrim(o.card_number)),'')=upper(btrim(p.card_number))" in sql
+    assert scan_sell.version_label({"set_name": "Royal Blood", "language": "English", "variant": "Normal"}) == \
+        "Royal Blood · English · Normal"
+
+
+def test_ready_lists_each_printing_with_its_own_price_for_versions(monkeypatch):
+    import inspect  # noqa: PLC0415
+    from app import access_control  # noqa: PLC0415
+    run_id, owner = uuid4(), uuid4()
+    royal, prb = uuid4(), uuid4()
+    product = {"id": royal, "product_type": "CARD", "game": "One Piece", "name": "Kyros", "set_name": "Royal Blood",
+               "card_number": "OP10-046", "variant": "Normal", "language": "English", "printings": 2}
+    rows = [{**product, "visual": 0.64453},
+            {**product, "id": prb, "set_name": "PRB-02", "visual": 0.64844}]
+
+    class Connection:
+        async def fetchrow(self, sql, *args):
+            if "recognition_runs" in sql:
+                return {"id": run_id, "top_catalogue_id": royal, "object_type": "RAW_CARD", "free_live": None,
+                        "paid_check": None}
+            return product
+
+        async def fetch(self, sql, *args):
+            if "distinct on" in sql:
+                assert args == (royal, run_id)
+                return rows
+            return [{"id": royal, "variant": "Normal", "language": "English"}]
+
+        async def fetchval(self, sql, *args):
+            return True
+
+    @asynccontextmanager
+    async def connect(*args, **kwargs):
+        yield Connection()
+
+    async def price(connection, row, owner_id):
+        return (250, "eBay asking") if row["id"] == royal else (800, "eBay asking")
+
+    monkeypatch.setattr(scan_sell, "user_connection", connect)
+    monkeypatch.setattr(scan_sell, "_price", price)
+    monkeypatch.setattr(scan_sell, "get_settings", lambda: SimpleNamespace(scan_sell_enabled=True, scan_sell_owner_ids=()))
+    monkeypatch.setattr(access_control, "is_founder", lambda access: True)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)), state=SimpleNamespace(request_id="r"))
+    answer = asyncio.run(scan_sell.ready(scan_sell.ReadyRequest(run_id=run_id, catalogue_id=royal), request,
+                                         SimpleNamespace(user_id=uuid4()), {"owner_id": owner}))
+    assert answer["offer"] == "VERSIONS" and answer["likely_catalogue_id"] is None
+    assert [(v["catalogue_id"], v["label"], v["price_minor"]) for v in answer["versions"]] == [
+        (str(royal), "Royal Blood · English · Normal", 250), (str(prb), "PRB-02 · English · Normal", 800)]
+    assert inspect.iscoroutinefunction(scan_sell._versions)
