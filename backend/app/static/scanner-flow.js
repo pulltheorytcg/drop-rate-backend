@@ -3098,7 +3098,8 @@ window.DropRateScanner = (() => {
       // benchmark, replay or labelling queue ever takes it for a phone photo (app.benchmark_exclusions).
       if (testUpload === true) captureQuality = {...(captureQuality || {checks_version: "pane-check"}), test_upload: true};
       if (this.atCapacity() || !this.active() || ["processing", "queued"].includes(retryItem?.status) || retryItem?.requests || this.saving) return;
-      const item = retryItem || {id: crypto.randomUUID(), photo, mode: this.mode, quantity: 1, condition: "Near Mint", selected: null};
+      const item = retryItem || {id: crypto.randomUUID(), photo, mode: this.mode, quantity: 1, condition: "Near Mint", selected: null,
+        capturedAt: Date.now()};   // Plan 27: "seconds from scan to on sale"
       if (!retryItem) this.items.push(item);
       // A new photo carries its own check record; a retry of the same
       // photo keeps the one it had.
@@ -3849,6 +3850,9 @@ window.DropRateScanner = (() => {
             : "Adding confirms you can use this photo for selling. It will be saved to this copy for review."));
         }
         if (this.quickAddable(item)) {
+          const sellBlock = this.scanSellBlock(item);           // Plan 27: above Add, when the sell check says SELL
+          if (sellBlock) copy.append(sellBlock);
+          const sellHolds = this.scanSellHolds(item);
           const tied = versionChoices(item);
           if (tied.length > 1) {
             const pick = node("div", "dr-scan-quick-choice");
@@ -3856,16 +3860,17 @@ window.DropRateScanner = (() => {
             const versions = node("div", "dr-scan-version-row"), shownLabels = versionLabels(tied);
             this.sendVersionChoice(item, tied.length, null);
             tied.forEach((candidate, index) => {
-              const choice = button("", () => { this.sendVersionChoice(item, tied.length, index + 1, versionLabel(candidate)); this.quickAdd(item, candidate); },
+              const choice = button("", () => { this.sendVersionChoice(item, tied.length, index + 1, versionLabel(candidate));
+                if (item.scanSell?.answer?.offer === "VERSIONS") this.scanSellVersion(item, candidate); else this.quickAdd(item, candidate); },
                 "dr-scan-version-choice");
               choice.append(this.thumb(item, "dr-scan-version-thumb", ownPicturesOnly(candidate)), node("span", "dr-scan-version-label", shownLabels.get(candidate)));
               choice.setAttribute("aria-label", name({selected: candidate}) + " · " + shownLabels.get(candidate) + " · " + (meta({selected: candidate}) || ""));
-              choice.dataset.quickChoice = "true"; choice.disabled = this.saving; versions.append(choice);
+              choice.dataset.quickChoice = "true"; choice.disabled = this.saving || sellHolds; versions.append(choice);
             });
             pick.append(versions); copy.append(pick);
           } else {
             const add = button("Add", () => this.quickAdd(item, item.suggested), "dr-scan-primary");
-            add.dataset.quickAdd = "true"; add.disabled = this.saving; copy.append(add);
+            add.dataset.quickAdd = "true"; add.disabled = this.saving || sellHolds; copy.append(add);
           }
           const more = button("Edit details", () => this.openDetails(item), "dr-scan-text-button");
           more.dataset.editDetails = "true"; more.disabled = !this.editable(item); copy.append(more);
@@ -3877,6 +3882,8 @@ window.DropRateScanner = (() => {
           const edit = button(book(item) ? "Review book details" : item.status === "unresolved" ? "Confirm match" : "Add to collection", () => this.openDetails(item));
           edit.disabled = !this.editable(item); copy.append(edit);
         }
+        // Plan 27: once Sell has added the card, its block ("On sale at £X · Stop selling") stays on the tile.
+        if (!this.quickAddable(item) && item.scanSell?.done && item.scanSell.block) copy.append(item.scanSell.block);
         copy.append(this.removeControl(item));
         if (item.status === "added") copy.append(node("span", "dr-scan-added", item.autoAccept ? "Added automatically" : "Added to collection"));
         if (item.status === "added" && item.finishPick && window.DropRateFinishPick?.needed(item.finishPick)) {
@@ -4200,6 +4207,97 @@ window.DropRateScanner = (() => {
         item.psaCheckRun = runId;
       } catch { item.psaCheck = null; item.psaCheckRun = null; }
       return item.psaCheck || null;
+    }
+
+    /* Plan 27 (one-tap sell, 11 Dec 2026; interface: Plans/27-hook-interface-for-scanner-flow.md). "Sell for £X" on the
+       review tile, from scan-sell.js. Only when that module is on the page and this is the seller scanner; its check
+       answers OFF unless TCG_SCAN_SELL_ENABLED is on for the account, and then (and for ADD_ONLY) the tile is exactly
+       as before. The check is asked once per tile and candidate, in the background: Add and the version tiles are
+       drawn at once and never wait for it. The rendered block is kept on the item, so a redraw moves the same element
+       and its 10 s window keeps running. Nothing here changes how the reader's answers arrive, and the scanner never
+       calls Sell itself. */
+    scanSellBlock(item) {
+      const state = item.scanSell;
+      if (state?.done) return state.block;
+      if (!this.scanSellOn()) return null;
+      if (state?.tapped) return state.block;            // a version tile was tapped: that candidate's answer stands
+      const candidate = selected(item), runId = item.run?.id, catalogueId = candidate?.catalogue_id;
+      if (!runId || !catalogueId) return null;
+      const key = runId + ":" + catalogueId;
+      if (state?.key === key) return state.block;
+      this.scanSellAsk(item, {key, candidate, versionTapped: false});
+      return null;
+    }
+
+    scanSellOn() {
+      const sell = window.DropRateScanSell;
+      return this.options.role === "seller" && typeof sell?.offer === "function" && typeof sell?.render === "function";
+    }
+
+    /* GOING (the 10 s window) holds Add and the version tiles; so does a version tap's check while it is out. */
+    scanSellHolds(item) {
+      return Boolean(item.scanSell?.going || item.scanSell?.asking);
+    }
+
+    /* Under VERSIONS a version tap asks again for that candidate (versionTapped) instead of adding; anything but SELL
+       then adds it, as the tap did before. */
+    async scanSellVersion(item, candidate) {
+      if (!candidate?.catalogue_id || !item.run?.id || !this.scanSellOn()) { this.quickAdd(item, candidate); return; }
+      const answer = await this.scanSellAsk(item, {key: item.run.id + ":" + candidate.catalogue_id, candidate,
+        versionTapped: true, tapped: true});
+      if (answer?.offer !== "SELL" && this.active() && this.items.includes(item)) {
+        item.scanSell = null;
+        this.quickAdd(item, candidate);
+      }
+    }
+
+    async scanSellAsk(item, {key, candidate, versionTapped, tapped = false}) {
+      const sell = window.DropRateScanSell, runId = item.run.id, catalogueId = candidate.catalogue_id;
+      const state = item.scanSell = {key, candidate, answer: null, block: null, going: false, done: false,
+        tapped, asking: tapped};
+      if (tapped) this.renderReview();
+      const request = (path, options = {}) => this.request(path, {...options,
+        headers: {"Content-Type": "application/json", ...options.headers}});
+      let answer = null;
+      try { answer = await sell.offer({runId, catalogueId, versionTapped, request}); } catch { answer = null; }
+      if (item.scanSell !== state || !this.active() || !this.items.includes(item)) return null;
+      state.answer = answer; state.asking = false;
+      try {
+        state.block = sell.render(answer, {runId, catalogueId, versionTapped, request,
+          scanStartedAt: Number.isFinite(item.capturedAt) ? item.capturedAt : null,
+          add: id => this.addForSell(item, candidate, id),
+          onState: value => this.onScanSell(item, state, value)}) || null;
+      } catch { state.block = null; }
+      if ((state.block || tapped) && this.view === "review") this.renderReview();
+      return answer;
+    }
+
+    onScanSell(item, state, value) {
+      if (item.scanSell !== state) return;
+      if (value === "GOING") state.going = true;
+      else if (value === "UNDONE" || value === "CANCELLED") state.going = false;
+      else if (["LIVE", "NOT_LIVE", "STOPPED"].includes(value)) {
+        state.going = false; state.done = true;
+        if (item.status !== "added") item.status = "added";       // addForSell's quick Add has already saved it
+      }
+      if (this.active() && this.view === "review") this.renderReview();
+    }
+
+    /* scan-sell.js's add(catalogueId): this tile's quick Add, awaited (quickAdd itself is unchanged), resolved from the
+       intake answer the save keeps on the item. Another finish or language picked on the block's chips is the same
+       card's other catalogue printing: it is added by catalogue id, as a search pick is. */
+    async addForSell(item, candidate, catalogueId) {
+      let chosen = candidate;
+      if (catalogueId && catalogueId !== candidate?.catalogue_id) {
+        chosen = (item.candidates || []).find(other => other.catalogue_id === catalogueId)
+          || {...candidate, id: null, catalogue_id: catalogueId, source_kind: "CATALOGUE", candidate_snapshot: snapshot(candidate)};
+      }
+      if (item.status !== "added") await this.quickAdd(item, chosen);
+      const saved = (item.requests || []).map(pending => pending.result?.inventory).find(row => row?.id);
+      if (item.status !== "added" || !saved || !Number.isInteger(saved.version)) {
+        throw new Error(item.error || "This card was not added. Use Add instead.");
+      }
+      return {inventory_id: saved.id, version: saved.version};
     }
 
     async quickAdd(item, candidate, {queued = false} = {}) {

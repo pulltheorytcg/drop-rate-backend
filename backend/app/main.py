@@ -812,6 +812,9 @@ def create_app() -> FastAPI:
     # 11 Dec 2026: founder read of switches that differ from their code default (settings_drift.py).
     from .settings_drift import router as settings_drift_router
     app.include_router(settings_drift_router)
+    # Plan 27 (11 Dec 2026): "Sell for £X" on the scanner tile: ready check, trail, founder report.
+    from .scan_sell import router as scan_sell_router
+    app.include_router(scan_sell_router)
     app.include_router(whatnot_synced_buy_it_now_router)
     app.include_router(book_asking_router)
     return app
