@@ -38,7 +38,7 @@ from .access_control import require_platform_admin
 from .db import user_connection
 from .ebay_budget import (
     ASKED_FOR, ASKED_FOR_HOLD_BACK, CLAIMS, DEFAULT_CALLS_PER_SLOT, SLOTS_PER_RUN, STOCK, claim_of, held_back,
-    slots_for_run,
+    runs_until_release, slots_for_run,
 )
 from .ebay_official_client import EbayOfficialClient
 from .reference_applicability import DIGITAL_REFERENCE_SQL
@@ -92,6 +92,11 @@ STATE_SQL = """select
  coalesce(sum(jsonb_array_length(case when jsonb_typeof(report#>'{scope,reference_keys}')='array'
    then report#>'{scope,reference_keys}' else '[]'::jsonb end)) filter (where actor_user_id=$1 and requests>0
    and budget_day=(clock_timestamp() at time zone 'UTC')::date),0)::integer as paced_targets
+,
+ count(*) filter (where budget_day=(clock_timestamp() at time zone 'UTC')::date
+   and report->>'provider_status'='429')::integer as throttled_today,
+ coalesce(sum(requests) filter (where budget_day=(clock_timestamp() at time zone 'UTC')::date
+   and report ? 'job'),0)::integer as others_used_today
  from tcg.reference_asking_runs
  where started_at>=clock_timestamp()-interval '2 days'"""
 
@@ -185,6 +190,15 @@ select r.provider,r.system_code,r.language,r.provider_id,
 # WIDE_DAILY_CAP. Order is unchanged: stock by guide value, highest first, so the cheapest come last,
 # and a card asked about in the last three days is left out (BUSY_SQL).
 WIDE_DAILY_CAP = 2500
+# Owner, 11 Dec 2026: the wide day may use up to eBay's full allowance (4,500 after the 500
+# headroom), set by TCG_ASKING_WIDE_DAILY_CAP (default 2,500, so nothing changes until it is
+# raised). Above 2,500 two guards apply:
+# * the other ledger callers (book and new-line prices, graded markers, probes: rows with a
+#   report job) keep OTHER_CALLERS_RESERVE calls, less what they used today, until the asked-for
+#   release hour (20:00 UTC), so a full asking day cannot starve them;
+# * a 429 watch: once eBay has answered "too many requests" today, the day steps back down to
+#   WIDE_DAILY_CAP and EBAY_ASKING_429_STEP_DOWN is logged (once an hour).
+OTHER_CALLERS_RESERVE = 500
 # Lead, 7 Dec 2026: in wide mode ask about the exact printing that is held, never every printing
 # that shares its number (an un-held parallel is not priced, 30 Nov rule). The held card's own
 # VERIFIED printing link names it: the '' link, or the one keyed with the card's own finish (the
@@ -220,12 +234,40 @@ def log_skip(now, reason, **detail):
     return True
 
 
+_last_step_down_log = {"at": None}
+
+
+def log_step_down(now, **detail):
+    """EBAY_ASKING_429_STEP_DOWN at most once an hour while today's cap is stepped down."""
+    last = _last_step_down_log["at"]
+    if last is not None and timedelta(0) <= now - last < SKIP_LOG_EVERY:
+        return False
+    _last_step_down_log["at"] = now
+    log.warning("EBAY_ASKING_429_STEP_DOWN %s", json.dumps(detail, sort_keys=True, default=str))
+    return True
+
+
 def wide_stock(settings) -> bool:
     return bool(getattr(settings, "asking_wide_stock_enabled", False))
 
 
-def daily_cap(settings) -> int:
-    return min(MAX_DAILY, WIDE_DAILY_CAP) if wide_stock(settings) else MAX_DAILY
+def wide_cap_setting(settings) -> int:
+    value = getattr(settings, "asking_wide_daily_cap", WIDE_DAILY_CAP)
+    return min(MAX_DAILY, max(WIDE_DAILY_CAP, value)) if type(value) is int else WIDE_DAILY_CAP
+
+
+def daily_cap(settings, *, throttled=False, others_used=0, now=None) -> int:
+    """Today's Browse ceiling for the asking schedule."""
+    if not wide_stock(settings):
+        return MAX_DAILY
+    cap = wide_cap_setting(settings)
+    if cap <= WIDE_DAILY_CAP:
+        return cap
+    if throttled:
+        return WIDE_DAILY_CAP
+    if now is None or runs_until_release(now) > 0:
+        cap -= max(0, OTHER_CALLERS_RESERVE - max(0, others_used))
+    return max(WIDE_DAILY_CAP, cap)
 
 
 def schedule_enabled(settings):
@@ -409,12 +451,13 @@ async def catalogue_pool(connection, now):
 
 
 async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALLS_PER_SLOT,
-                         asked_for=no_asked_for, wide=False):
+                         asked_for=no_asked_for, wide=False, cap=None):
     """This run's cards: ``(targets, stock target count, plan)``.
 
     ``plan`` holds the slots each claim was given and the run's call limit.
     """
-    cap = min(MAX_DAILY, WIDE_DAILY_CAP) if wide else MAX_DAILY
+    if cap is None:
+        cap = min(MAX_DAILY, WIDE_DAILY_CAP) if wide else MAX_DAILY
     budget = cap - DAILY_HEADROOM
     reserve = reserve_for(cap)
     asked_rows, asked_used = await asked_for(connection, now)
@@ -465,16 +508,22 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
     async with user_connection(pool, actor, "asking-schedule-" + str(uuid4())) as connection:
         await require_platform_admin(connection)
         state = await connection.fetchrow(STATE_SQL, actor)
-        if not schedule_due(state["last_started"], now, state["used_today"], cap=daily_cap(settings)):
-            if state["used_today"] >= daily_cap(settings) - DAILY_HEADROOM:
-                log_skip(now, "DAILY_CAP_REACHED", used_today=state["used_today"], cap=daily_cap(settings))
+        throttled = int(state.get("throttled_today") or 0) > 0
+        cap = daily_cap(settings, throttled=throttled, others_used=int(state.get("others_used_today") or 0),
+                        now=now)
+        if throttled and wide_cap_setting(settings) > WIDE_DAILY_CAP and wide_stock(settings):
+            log_step_down(now, used_today=state["used_today"], cap=cap,
+                          throttled_runs=int(state.get("throttled_today") or 0))
+        if not schedule_due(state["last_started"], now, state["used_today"], cap=cap):
+            if state["used_today"] >= cap - DAILY_HEADROOM:
+                log_skip(now, "DAILY_CAP_REACHED", used_today=state["used_today"], cap=cap)
             return None
         used_today = state["used_today"]
         targets, held, plan = await choose_targets(
-            connection, now, used_today=used_today, asked_for=asked_for, wide=wide_stock(settings),
+            connection, now, used_today=used_today, asked_for=asked_for, wide=wide_stock(settings), cap=cap,
             per_slot=calls_per_slot(state.get("paced_requests"), state.get("paced_targets")))
     if not targets:
-        log_skip(now, (plan or {}).get("skip") or "NO_TARGETS", used_today=used_today, cap=daily_cap(settings),
+        log_skip(now, (plan or {}).get("skip") or "NO_TARGETS", used_today=used_today, cap=cap,
                  reserve=(plan or {}).get("reserve"), wide=wide_stock(settings))
         return None
     if client is None:
