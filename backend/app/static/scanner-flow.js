@@ -4254,14 +4254,33 @@ window.DropRateScanner = (() => {
        calls Sell itself. */
     scanSellBlock(item) {
       const state = item.scanSell;
-      if (state?.done) return state.block;
+      if (state?.done || state?.going) return state.block;
       if (!this.scanSellOn()) return null;
       if (state?.tapped) return state.block;            // a version tile was tapped: that candidate's answer stands
       const candidate = selected(item), runId = item.run?.id, catalogueId = candidate?.catalogue_id;
       if (!runId || !catalogueId) return null;
       const key = runId + ":" + catalogueId;
       if (state?.key === key) return state.block;
+      if (item.scanSellCache?.[key]) { item.scanSell = item.scanSellCache[key]; return item.scanSell.block; }
       this.scanSellAsk(item, {key, candidate, versionTapped: false});
+      return null;
+    }
+
+    /* 11 Dec 2026 (owner's live camera scan, run 2a3ee555): a camera scan's result is answered in the details SHEET
+       (its tiles choose a version, its Add adds); the review list is not on screen, so the review hook never ran and
+       no Sell was offered. The sheet now asks for the card it has chosen (edit.selected), once per card, and shows
+       the block above its Add. The early sheet has no run and no catalogue card yet, so it offers nothing; once the
+       answer is in, the row and this sheet do. */
+    scanSellSheetBlock(item, edit) {
+      const state = item.scanSell;
+      if (state?.done || state?.going) return state.block;
+      if (!this.scanSellOn() || book(item) || graded(edit) || item.mode === "SEALED" || item.status === "added") return null;
+      const candidate = edit.selected, runId = item.run?.id, catalogueId = candidate?.catalogue_id;
+      if (!runId || !catalogueId || !usableRun(item)) return null;
+      const key = runId + ":" + catalogueId;
+      if (state?.key === key) return state.block;
+      if (item.scanSellCache?.[key]) { item.scanSell = item.scanSellCache[key]; return item.scanSell.block; }
+      this.scanSellAsk(item, {key, candidate, versionTapped: candidate !== item.suggested || Boolean(edit.versionTapped)});
       return null;
     }
 
@@ -4291,6 +4310,7 @@ window.DropRateScanner = (() => {
       const sell = window.DropRateScanSell, runId = item.run.id, catalogueId = candidate.catalogue_id;
       const state = item.scanSell = {key, candidate, answer: null, block: null, going: false, done: false,
         tapped, asking: tapped};
+      (item.scanSellCache ||= {})[key] = state;            // once per card: the list and the sheet share answers
       if (tapped) this.renderReview();
       const request = (path, options = {}) => this.request(path, {...options,
         headers: {"Content-Type": "application/json", ...options.headers}});
@@ -4305,10 +4325,12 @@ window.DropRateScanner = (() => {
           onState: value => this.onScanSell(item, state, value)}) || null;
       } catch { state.block = null; }
       if ((state.block || tapped) && this.view === "review") this.renderReview();
+      if (state.block) this.scanSellRedrawSheet(item);
       return answer;
     }
 
     onScanSell(item, state, value) {
+      if (value === "GOING") item.scanSell = state;                 // the card going on sale is the one the item keeps
       if (item.scanSell !== state) return;
       if (value === "GOING") state.going = true;
       else if (value === "UNDONE" || value === "CANCELLED") state.going = false;
@@ -4317,6 +4339,12 @@ window.DropRateScanner = (() => {
         if (item.status !== "added") item.status = "added";       // addForSell's quick Add has already saved it
       }
       if (this.active() && this.view === "review") this.renderReview();
+      this.scanSellRedrawSheet(item);
+    }
+
+    scanSellRedrawSheet(item) {
+      if (this.active() && this.edit?.item === item && !this.sheet.hidden && !this.details.classList.contains("is-search"))
+        this.renderDetails();
     }
 
     /* scan-sell.js's add(catalogueId): this tile's quick Add, awaited (quickAdd itself is unchanged), resolved from the
@@ -4526,13 +4554,16 @@ window.DropRateScanner = (() => {
           const versionIndex = sheetVersions.indexOf(candidate);
           if (sheetVersions.length > 1 && versionIndex >= 0)
             this.sendVersionChoice(item, sheetVersions.length, versionIndex + 1, versionLabel(candidate));
-          edit.selected = candidate; edit.searchSelected = false; edit.pickedFromSearch = false; this.renderDetails();
+          edit.selected = candidate; edit.searchSelected = false; edit.pickedFromSearch = false;
+          if (sheetVersions.length > 1 && versionIndex >= 0) edit.versionTapped = true;      // Plan 27: a version tap
+          this.renderDetails();
           // Video review 6 Dec 2026: flipping between versions wrote one answer per tap (5 for one
           // scan). A tap here waits briefly; the last choice is saved once (at the latest on Add or close).
           this.recordPick(item, candidate, {fromSearch: false, settle: true});
         }, "dr-scan-alternative");
         choice.setAttribute("aria-label", name({selected: candidate}) + " · " + tiles.labels.get(candidate));
         choice.setAttribute("aria-pressed", String(edit.selected === candidate));
+        if (this.scanSellHolds(item)) choice.disabled = true;           // Plan 27: held in the 10 s window
         choice.append(this.thumb(item, "dr-scan-alternative-thumb", candidate),
           node("small", "dr-scan-candidate-meta", tiles.labels.get(candidate)));
         // Never the outside service's name: just that it is a suggestion to check.
@@ -4647,6 +4678,9 @@ window.DropRateScanner = (() => {
       }
       if (edit.selected && !edit.selected.catalogue_id) content.append(node("p", "dr-scan-review-note",
         isSealed ? "This sealed product needs Drop Rate identity review before inventory." : "Check that the artwork, edition and language match your card."));
+      // Plan 27: "Sell for £X" for the card chosen here, above Add (camera scans answer in this sheet).
+      const sellBlock = this.scanSellSheetBlock(item, edit);
+      if (sellBlock) content.append(sellBlock);
       content.append(node("p", "dr-scan-detail-message"));
       this.details.append(content);
       const footer = node("footer", "dr-scan-details-footer");
@@ -4747,7 +4781,9 @@ window.DropRateScanner = (() => {
       // (confirmDetails). A choice that failed to save does, until Retry works.
       const waitingForPick = pickBlocks(edit.item) && edit.item.pick.state === "failed";
       const korean = koreanBlocked(edit.item);
-      save.disabled = this.editBusy || !valid || waitingForPick || korean;
+      const sell = edit.item.scanSell;
+      save.disabled = this.editBusy || !valid || waitingForPick || korean || this.scanSellHolds(edit.item)
+        || Boolean(sell?.done && edit.item.status === "added");
       save.hidden = korean;                 // 7 Dec 2026: the reason is shown instead of a dead Add
       save.textContent = "Add to collection";
       this.details.querySelector(".dr-scan-detail-message").textContent = korean ? KOREAN_NOT_FOR_SALE

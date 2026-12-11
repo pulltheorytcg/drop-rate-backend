@@ -1,0 +1,139 @@
+/* Plan 27, the CAMERA path (owner's live scan 11 Dec 2026, run 2a3ee555): a camera scan's result is answered in the
+   details sheet, never in the review list, so "Sell for £X" must be offered there. The real scanner and the real
+   scan-sell.js run in jsdom; only the network is a fake. The review list is never opened in these checks.
+   - Off (no module, OFF): the sheet is exactly as before; not sellable: scan-sell.js's one line why, Add as before.
+   - SELL: the block sits above the sheet's Add, which stays usable; Sell adds once and sells that copy.
+   - The 10 s window holds the sheet's Add and its version tiles; Undo gives them back, nothing added.
+   - A version tapped in the sheet is asked for once, as versionTapped; tapping back asks nothing again. */
+const {JSDOM} = require('jsdom');
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const base = path.join(__dirname, '../../backend/app/static');
+const source = fs.readFileSync(path.join(base, 'scanner-flow.js'), 'utf8');
+const priceSource = fs.readFileSync(path.join(base, 'reference-value-display.js'), 'utf8');
+const sellSource = fs.readFileSync(path.join(base, 'scan-sell.js'), 'utf8');
+const tick = () => new Promise(resolve => setImmediate(resolve));
+async function settle() { for (let i = 0; i < 20; i++) await tick(); await new Promise(r => setTimeout(r, 5)); for (let i = 0; i < 20; i++) await tick(); }
+let checks = 0;
+
+const card = (n, extra = {}) => ({id: `candidate-${n}`, catalogue_id: `card-${n}`, rank: n, score: 0.95, source_kind: 'CATALOGUE',
+  market_value_minor: 1250, market_value_source: 'CARDMARKET_ESTIMATE', pricing_updated_at: '2026-12-02T01:41:04Z',
+  image_url: `https://example.test/card-${n}.png`,
+  candidate_snapshot: {name: 'Kyros', game: 'One Piece', set_name: 'Royal Blood', card_number: 'OP10-046', language: 'English',
+    variant: n === 1 ? 'Base' : 'Parallel', product_type: 'CARD'}, ...extra});
+const scan = () => ({run: {id: 'run-1', decision: 'NEEDS_REVIEW', top_catalogue_id: 'card-1', risk_flags: [],
+  ai_observation: {object_type: 'CARD', game: 'One Piece', language: 'English', name_guess: 'Kyros', card_number: 'OP10-046'}},
+  candidates: [card(1), card(2)]});
+const SELL = {offer: 'SELL', catalogue_id: 'card-1', price_minor: 1250, condition: 'Near Mint', missing: [], picture: 'OK',
+  grace_seconds: 0};
+
+function fixture({module = null, ready = async () => ({offer: 'OFF', reasons: ['FLAG_OFF'], missing: []})} = {}) {
+  const dom = new JSDOM('<button id="launch">Scan</button>', {url: 'https://example.test', runScripts: 'outside-only', pretendToBeVisual: true});
+  const w = dom.window;
+  w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  w.HTMLDialogElement.prototype.close = function () { this.open = false; };
+  w.HTMLMediaElement.prototype.play = async () => {};
+  w.URL.createObjectURL = () => 'blob:preview'; w.URL.revokeObjectURL = () => {};
+  w.fetch = async () => ({ok: false});
+  w.eval(priceSource); w.eval(source);
+  if (module === 'real') w.eval(sellSource);
+  else if (module) w.DropRateScanSell = module(w);
+  const calls = [];
+  let savedCatalogue = 'card-1';
+  const scanner = new w.DropRateScanner.Scanner({role: 'seller',
+    session: () => ({access_token: 'test-token', user: {id: 'account-a'}}),
+    request: async (url, options = {}) => {
+      calls.push({url, ...options});
+      if (url.endsWith('/resolve')) return scan();
+      if (url.endsWith('/scan-sell/ready')) return ready(JSON.parse(options.body));
+      if (url.endsWith('/owner/recognition-intake')) {
+        savedCatalogue = JSON.parse(options.body || '{}').catalogue_id || savedCatalogue;
+        return {inventory: {id: 'inv-1', inventory_code: 'INV-1', version: 3}};
+      }
+      if (url.endsWith('/inv-1/sell')) return {state: 'LIVE', item: {version: 4}};
+      if (url.endsWith('/owner/inventory/inv-1') && options.method === 'GET') return {catalogue_id: savedCatalogue, version: 3};
+      return {};
+    },
+    afterSave: async () => {}, viewInventory: () => {}});
+  const of = suffix => calls.filter(call => call.url.endsWith(suffix));
+  const sheet = () => scanner.details;
+  return {w, scanner, calls, of, sheet, finish: () => { scanner.destroy(); w.close(); }};
+}
+
+// The camera path: the photo is read with the camera open, and the result tile opens the sheet.
+async function cameraSheet(options) {
+  const f = fixture(options);
+  await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+  assert.notEqual(f.scanner.view, 'review', 'the review list is not opened on the camera path');
+  f.scanner.openDetails(f.scanner.items[0]); await settle();
+  return f;
+}
+
+(async () => {
+  // Off: identical sheet without the module, with OFF, ADD_ONLY, or a failed check.
+  {
+    const html = async options => { const f = await cameraSheet(options); const out = f.sheet().innerHTML; f.finish(); return out; };
+    const today = await html({});
+    assert.match(today, /data-details-save/);
+    assert.equal(await html({module: 'real'}), today, 'flag off: the sheet is exactly as before');
+    // Anything that cannot be sold gets scan-sell.js's one line saying why (the owner's ruling), never a Sell button,
+    // and the sheet's Add is untouched.
+    for (const ready of [async () => ({offer: 'ADD_ONLY', reasons: [], missing: []}), async () => { throw new Error('down'); }]) {
+      const f = await cameraSheet({module: 'real', ready});
+      assert.equal(f.sheet().querySelector('[data-scan-sell]'), null);
+      assert.ok(f.sheet().querySelector('.dr-scan-sell-why'), 'one line saying why');
+      assert.equal(f.sheet().querySelector('[data-details-save]').disabled, false);
+      f.finish();
+    }
+    checks++;
+  }
+  // SELL on the camera path: the block above Add; Add usable; Sell adds once and sells that copy.
+  {
+    const asked = [];
+    const f = await cameraSheet({module: 'real', ready: async body => { asked.push(body); return SELL; }});
+    assert.deepEqual([asked[0].run_id, asked[0].catalogue_id, asked[0].version_tapped], ['run-1', 'card-1', false]);
+    const sell = f.sheet().querySelector('[data-scan-sell]');
+    const add = f.sheet().querySelector('[data-details-save]');
+    assert.equal(sell.textContent, 'Sell for £12.50');
+    assert.ok(sell.compareDocumentPosition(add) & f.w.Node.DOCUMENT_POSITION_FOLLOWING, 'the sell block is above Add');
+    assert.equal(add.disabled, false, 'Add stays usable beside it');
+    sell.click(); await settle(); await settle();
+    assert.equal(f.of('/owner/recognition-intake').length, 1, 'one add');
+    const sold = JSON.parse(f.of('/inventory/inv-1/sell')[0].body);
+    assert.deepEqual([sold.version, sold.store_price_minor, sold.origin], [3, 1250, 'SCAN_SELL']);
+    assert.match(f.sheet().textContent, /On sale at £12\.50/);
+    assert.equal(f.sheet().querySelector('[data-details-save]').disabled, true, 'no second Add once it is on sale');
+    assert.equal(f.of('/scan-sell/ready').length >= 1 && asked.every(b => b.catalogue_id === 'card-1'), true);
+    f.finish(); checks++;
+  }
+  // The 10 s window holds the sheet's Add and version tiles; Undo gives them back; nothing added or sold.
+  {
+    const f = await cameraSheet({module: 'real', ready: async () => ({...SELL, grace_seconds: 1})});
+    f.sheet().querySelector('[data-scan-sell]').click(); await settle();
+    assert.equal(f.sheet().querySelector('[data-details-save]').disabled, true, 'Add held in the window');
+    const tiles = [...f.sheet().querySelectorAll('.dr-scan-alternative')];
+    assert.ok(tiles.length && tiles.every(t => t.disabled), 'version tiles held in the window');
+    f.sheet().querySelector('[data-scan-sell-undo]').click(); await settle();
+    assert.equal(f.sheet().querySelector('[data-details-save]').disabled, false, 'Undo gives Add back');
+    await new Promise(r => setTimeout(r, 1100)); await settle();
+    assert.equal(f.of('/owner/recognition-intake').length + f.calls.filter(c => c.url.endsWith('/sell')).length, 0);
+    f.finish(); checks++;
+  }
+  // A version tapped in the sheet: asked once as versionTapped; tapping back asks nothing again.
+  {
+    const asked = [];
+    const f = await cameraSheet({module: 'real', ready: async body => { asked.push(body); return {...SELL, catalogue_id: body.catalogue_id}; }});
+    f.sheet().querySelector('[data-not-this-card]')?.click(); await settle();
+    const other = [...f.sheet().querySelectorAll('.dr-scan-alternative')].find(t => /Parallel/.test(t.getAttribute('aria-label') || ''));
+    assert.ok(other, 'the other version is offered as a tile');
+    other.click(); await settle();
+    const tapped = asked.filter(b => b.catalogue_id === 'card-2');
+    assert.equal(tapped.length, 1); assert.equal(tapped[0].version_tapped, true);
+    const back = [...f.sheet().querySelectorAll('.dr-scan-alternative')].find(t => /Base/.test(t.getAttribute('aria-label') || ''));
+    back.click(); await settle();
+    assert.equal(asked.filter(b => b.catalogue_id === 'card-1').length, 1, 'once per card');
+    f.finish(); checks++;
+  }
+  console.log(`Scan sell on the camera sheet: ${checks} off, sell, hold-and-undo and version-tap checks passed.`);
+})().catch(error => { console.error(error); process.exit(1); });
