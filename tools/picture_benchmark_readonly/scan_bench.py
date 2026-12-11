@@ -110,6 +110,9 @@ WRONG_LIMIT = 0.02
 BLUR_THRESHOLDS = {"sharpness_bottom": 102.0, "sharpness_photo": 211.0}
 PICTURE_MARGINS = (0.0, 0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.15, 0.20)
 GALLERY_PER_GAME = 300
+# Rule 4 (Fable, 11 Dec): the union shortlist's extra candidates, capped (a common name has many printings).
+UNION_PER_NAME = 40
+UNION_MAX = 80
 SPLITS_FILE = "bench_splits.json"
 # R2 (Fable, 8 Dec): the shortlist the picture proposes. Hash fingerprints narrow the whole card library to
 # HASH_SHORTLIST pictures; the text read adds the printings of any number read and of the name read; the picture
@@ -770,8 +773,14 @@ async def run(limit: int = 1000) -> dict[str, Any]:
         library = {UUID(str(r["id"])).hex: r for r in fingerprint_rows}
         # Rule 3 (11 Dec): how many card numbers each name has in its game's catalogue.
         name_index: dict[tuple, set] = defaultdict(set)
+        name_rows: dict[tuple, list] = defaultdict(list)    # rule 4: every printing of a name, per game
         for r in fingerprint_rows:
-            name_index[(r.get("system_code"), vector_recipe.base_name(r.get("name")))].add(str(r.get("card_number") or ""))
+            key = (r.get("system_code"), vector_recipe.base_name(r.get("name")))
+            name_index[key].add(str(r.get("card_number") or ""))
+            if r.get("image_url") and len(name_rows[key]) < UNION_PER_NAME:
+                name_rows[key].append({k: r.get(k) for k in ("provider", "provider_id", "name", "language", "image_url",
+                                                              "set_id", "rarity", "system_code")}
+                                      | {"number": r.get("card_number")})
         vector_games_called: set = set()
         hash_index = qi.QuickIndex.empty().merged(qi.compact(fingerprint_rows), max_rows=500_000, stamp=None)
         del fingerprint_rows
@@ -1236,6 +1245,29 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                 variants[f"vector_k{k}"] = {"card": card, "printing": printing, "pool": len(ranked_rows[:k])}
                             # Recipe "vector shortlist" (11 Dec): these candidates into R2's decision, after the run.
                             vector_called_now = truth.get("truth_system")
+                            # Rule 4 (Fable, 11 Dec): every card carrying a cleanly read number, and every card of a
+                            # cleanly read name in this game, joins the candidates. Lookups in a short transaction;
+                            # the pictures are fetched after it closes.
+                            game_now = truth.get("truth_system")
+                            union_rows: list[dict] = []
+                            clean_now = sorted(vector_recipe.clean_numbers(all_text))
+                            if clean_now:
+                                async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                                    for clean in clean_now[:4]:
+                                        forms = picture_signal.number_forms(vector_recipe.lookup_forms(clean), fr.fraction_variants)
+                                        union_rows += [dict(r) for r in await connection.fetch(PRINTINGS_SQL, forms)
+                                                       if r["system_code"] == game_now]
+                            for key in vector_recipe.clean_name_lines(all_text, lambda k: (game_now, k) in name_rows):
+                                union_rows += name_rows[(game_now, key)]
+                            union_rows = union_rows[:UNION_MAX]
+                            want = [u for u in dict.fromkeys(str(r.get("image_url") or "") for r in list(union_rows) + list(text_cands))
+                                    if u and u not in picture_cache]
+                            fetched_union = await bench._fetch_pictures(want) if want else {}
+                            for url in want:
+                                if fetched_union.get(url):
+                                    with Image.open(io.BytesIO(fetched_union[url])) as raw:
+                                        picture = raw.convert("RGB")
+                                        picture_cache[url] = (embedder.embed(picture), embedder.embed(version_art_replay.art_crop(picture)))
                             agree_began = time.perf_counter()
                             memo: dict = {}             # one per read text: printings sharing a name are scored once
                             v_cands = vector_recipe.candidates(
@@ -1243,10 +1275,12 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                 lambda url: (float(picture_cache[url][0] @ photo_whole) if url in picture_cache else None),
                                 lambda c: recipes.agreement(all_text, c, memo),
                                 lambda c: len(name_index.get((c.get("system") or truth.get("truth_system"),
-                                                              vector_recipe.base_name(c.get("name"))), ())))
+                                                              vector_recipe.base_name(c.get("name"))), ())),
+                                union_rows)
                             vector_data[run_id] = {"ms": round(vector_timing["round_trip_ms"][-1], 1), "cands": v_cands,
                                                    "agree_ms": round((time.perf_counter() - agree_began) * 1000, 1),
                                                    "first_of_game": truth.get("truth_system") not in vector_games_called,
+                                                   "union": len(union_rows),
                                                    "text": all_text if str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev") else ""}
                             vector_games_called.add(vector_called_now)
                         else:

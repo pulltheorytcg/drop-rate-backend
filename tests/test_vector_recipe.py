@@ -124,3 +124,20 @@ def test_rule3_name_only_needs_a_unique_name_or_every_same_name_card_on_the_list
     assert vr.base_name("Jewelry Bonney (118)") == vr.base_name("Jewelry Bonney")
     row = {"_vector": {"text": "JewelryBonney | Blocker"}}
     assert vr.rule_veto(row, bonney, [bonney], 0.05) == "name_only"
+
+
+def test_rule4_union_candidates_join_only_with_the_rule_on():
+    cands = vr.candidates([{"url": "u1", "sim": 0.9}], URL_ROWS, [], lambda url: 0.3, agree_with("OP01-005"),
+                          union_rows=[{"number": "OP01-005", "name": "Name5", "image_url": "u5", "system_code": "ONE_PIECE_CARD_GAME"}])
+    assert [c["source"] for c in cands] == ["vector", "union"]
+    assert len(vr.shortlist(cands, 60)) == 1 and len(vr.shortlist(cands, 60, union=True)) == 2
+    assert vr.lookup_forms("OP06-7") == "OP06-007" and vr.lookup_forms("136/187") == "136/187"
+    known = {"jewelrybonney", "shanks"}
+    assert vr.clean_name_lines("6000 | JewelryBonney | Blocker | Shanks | Shanks the Red", known.__contains__) == ["jewelrybonney", "shanks"]
+
+
+def test_ablation_variants_switch_one_rule_off_each():
+    assert vr.rules_of("R7_k60") == set() and vr.rules_of("R7_k60_rules") == {1, 2, 3, 4}
+    assert vr.rules_of("R7_k200_rules_no3") == {1, 2, 4}
+    assert vr._list_name("R7_k60_rules") == "vector_k60_u_t" and vr._list_name("R7_k60_rules_no4") == "vector_k60_t"
+    assert vr._list_name("R7_k200_rules_no2") == "vector_k200_u" and vr._list_name("R7_k60") == "vector_k60"

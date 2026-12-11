@@ -69,6 +69,24 @@ def clean_numbers(text: str) -> set[str]:
     return out
 
 
+def lookup_forms(clean: str) -> str:
+    """A clean number as the catalogue stores it: "136/187" stays; "OP06-7" -> "OP06-007"."""
+    if "/" in clean:
+        return clean
+    prefix, _, digits = clean.partition("-")
+    return f"{prefix}-{int(digits):03d}"
+
+
+def clean_name_lines(text: str, known: Callable[[str], bool], min_len: int = 4) -> list[str]:
+    """Rule 4's cleanly read names: a line of the read that is, letter for letter, a catalogue name of the game."""
+    out = []
+    for line in str(text or "").split("|"):
+        key = base_name(line)
+        if len(key) >= min_len and known(key) and key not in out:
+            out.append(key)
+    return out
+
+
 def contradicted(text: str, chosen: Mapping[str, Any]) -> bool:
     """Rule 1: clean full numbers were read, of the chosen card's kind, and none is the chosen card's."""
     mine = norm_number(chosen.get("number"))
@@ -118,7 +136,8 @@ def name_only_ok(chosen: Mapping[str, Any], shortlist_: Sequence[Mapping[str, An
 def candidates(nearest: Sequence[Mapping[str, Any]], url_rows: Mapping[str, Mapping[str, Any]],
                text_cands: Sequence[Mapping[str, Any]], text_sim: Callable[[str], float | None],
                agreement: Callable[[Mapping[str, Any]], Mapping[str, Any]],
-               name_numbers: Callable[[Mapping[str, Any]], int] | None = None) -> list[dict[str, Any]]:
+               name_numbers: Callable[[Mapping[str, Any]], int] | None = None,
+               union_rows: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
     """One scan's candidates: the reader's nearest (in its order, its similarity) and today's text candidates not among
     them (similarity from the same pinned picture model), each with its agreement score; best similarity first."""
     out, seen = [], set()
@@ -135,6 +154,13 @@ def candidates(nearest: Sequence[Mapping[str, Any]], url_rows: Mapping[str, Mapp
             continue
         seen.add(url)
         out.append(_compact(row, sim, None, "text"))
+    for row in union_rows:                 # rule 4: every card whose cleanly read number or name it carries
+        url = str(row.get("image_url") or "")
+        sim = text_sim(url) if url else None
+        if not url or url in seen or sim is None:
+            continue
+        seen.add(url)
+        out.append(_compact(row, sim, None, "union"))
     for c in out:
         a = agreement(c)
         c["agreement"] = {k: float(a.get(k) or 0.0) for k in ("score", "number", "name", "set")}
@@ -151,9 +177,10 @@ def _compact(row: Mapping[str, Any], sim: float, rank: int | None, source: str) 
             "sim": round(sim, 4), "vrank": rank, "source": source}
 
 
-def shortlist(cands: Sequence[Mapping[str, Any]], k: int) -> list[Mapping[str, Any]]:
-    """The reader's top k plus every text candidate, still best similarity first."""
-    return [c for c in cands if c["source"] == "text" or (c["vrank"] is not None and c["vrank"] < k)]
+def shortlist(cands: Sequence[Mapping[str, Any]], k: int, union: bool = False) -> list[Mapping[str, Any]]:
+    """The reader's top k plus every text candidate (and, with rule 4, every union candidate), best similarity first."""
+    return [c for c in cands if c["source"] == "text" or (union and c["source"] == "union")
+            or (c["vrank"] is not None and c["vrank"] < k)]
 
 
 def raised(cands: Sequence[Mapping[str, Any]], photo_vec, refs: Sequence[Mapping[str, Any]], card_key, sim) -> list[dict]:
@@ -180,10 +207,14 @@ def variant_lists(rows: Sequence[Mapping[str, Any]], scan_refs, card_key_row, re
         data = row.get("_vector")
         if not data:
             continue
-        lists = {f"vector_k{k}": shortlist(data["cands"], k) for k in KS}
         text = str(data.get("text") or "")
+        lists = {}
         for k in KS:
-            lists[f"vector_k{k}_rules"] = rescored(lists[f"vector_k{k}"], text, recipes.WEIGHTS)
+            for union in (False, True):
+                base = shortlist(data["cands"], k, union)
+                key = f"vector_k{k}" + ("_u" if union else "")
+                lists[key] = base
+                lists[key + "_t"] = rescored(base, text, recipes.WEIGHTS)
         row["_vlists"] = lists
 
 
@@ -202,11 +233,21 @@ def rescored(cands: Sequence[Mapping[str, Any]], text: str, weights: Mapping[str
 
 
 def variants() -> list[str]:
-    return [f"R7_k{k}{suffix}" for k in KS for suffix in ("", "_rules")]
+    return [f"R7_k{k}{suffix}" for k in KS for suffix in ("", "_rules") + tuple(f"_rules_no{i}" for i in (1, 2, 3, 4))]
+
+
+def rules_of(variant: str) -> set[int]:
+    """Which of rules 1-4 a variant uses: none, all ("_rules"), or all but one ("_rules_noN": the ablation)."""
+    if "_rules" not in variant:
+        return set()
+    off = {int(variant[-1])} if "_rules_no" in variant else set()
+    return {1, 2, 3, 4} - off
 
 
 def _list_name(variant: str) -> str:
-    return variant.replace("R7_k", "vector_k").replace("_pergame", "")   # "_rules" keeps its own (rescored) list
+    k = variant.split("_")[1]           # "k60"
+    on = rules_of(variant)
+    return f"vector_{k}" + ("_u" if 4 in on else "") + ("_t" if 2 in on else "")
 
 
 def per_game_ok(chosen: Mapping[str, Any], game: str | None, number_min: float, name_floor: float) -> bool:
@@ -219,17 +260,18 @@ def per_game_ok(chosen: Mapping[str, Any], game: str | None, number_min: float, 
 
 
 def rule_veto(row: Mapping[str, Any], chosen: Mapping[str, Any], shortlist_: Sequence[Mapping[str, Any]],
-              margin: float) -> str | None:
-    """Rules 1 and 3 on a chosen card: the reason it is vetoed, or None."""
+              margin: float, on=frozenset({1, 3})) -> str | None:
+    """Rules 1 and 3 (those of them on) on a chosen card: the reason it is vetoed, or None."""
     text = str((row.get("_vector") or {}).get("text") or "")
-    if contradicted(text, chosen):
+    if 1 in on and contradicted(text, chosen):
         return "contradiction"
-    if float((chosen.get("agreement") or {}).get("number") or 0.0) < NAME_ONLY_BELOW and not name_only_ok(chosen, shortlist_, margin):
+    if 3 in on and float((chosen.get("agreement") or {}).get("number") or 0.0) < NAME_ONLY_BELOW \
+            and not name_only_ok(chosen, shortlist_, margin):
         return "name_only"
     return None
 
 
-def _vetoes(dev, folds, fold_of, lists, recipes) -> dict[str, Any]:
+def _vetoes(dev, folds, fold_of, lists, recipes, on=frozenset({1, 3})) -> dict[str, Any]:
     """At each fold's fitted point, which scans rules 1 and 3 silenced, and whether the vetoed card was right."""
     out: dict[str, Any] = {"contradiction": [], "name_only": []}
     for fold in folds:
@@ -238,7 +280,7 @@ def _vetoes(dev, folds, fold_of, lists, recipes) -> dict[str, Any]:
         k, floor, margin = fold["point"][:3]
         for row in (r for r in dev if fold_of(r) == fold["fold"]):
             chosen = recipes.r2_decide(row["_vlists"][lists], k, floor, margin)
-            why = chosen and rule_veto(row, chosen, row["_vlists"][lists], margin)
+            why = chosen and rule_veto(row, chosen, row["_vlists"][lists], margin, on)
             if why:
                 out[why].append({"run": str(row["run"]), "game": row.get("game"), "vetoed": chosen.get("number"),
                                  "vetoed_was_truth": str(norm_number(chosen.get("number"))) == str(norm_number(row.get("truth_number")))})
@@ -320,15 +362,15 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
 
         base_memo: dict = {}         # r2_decide does not depend on the per-game limits: computed once per point
 
-        rules = name.endswith("_rules")
+        on = rules_of(name)
+        rules = bool(on)
 
-        def decide(row, k, floor, margin, number_min=None, name_floor=None, lists=lists, base_memo=base_memo, rules=rules):
+        def decide(row, k, floor, margin, number_min=None, name_floor=None, lists=lists, base_memo=base_memo, on=on):
             slot = (str(row["run"]), k, floor, margin)
             if slot not in base_memo:
                 chosen = recipes.r2_decide(row["_vlists"][lists], k, floor, margin)
-                if chosen is not None and rules:
-                    if rule_veto(row, chosen, row["_vlists"][lists], margin):
-                        chosen = None
+                if chosen is not None and on and rule_veto(row, chosen, row["_vlists"][lists], margin, on):
+                    chosen = None
                 base_memo[slot] = chosen
             chosen = base_memo[slot]
             if chosen is not None and number_min is not None and not per_game_ok(chosen, row.get("game"), number_min, name_floor):
@@ -353,6 +395,8 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
                     "wrong": sum(1 for r in group if per[str(r["run"])][0] == "WRONG"),
                     "silent": sum(1 for r in group if per[str(r["run"])][0] == "SILENT"),
                     "card_in_shortlist": sum(1 for r in group if str(r["run"]) in in_list),
+                    "silent_truth_shortlisted": sum(1 for r in group if per[str(r["run"])][0] == "SILENT" and str(r["run"]) in in_list),
+                    "silent_truth_missing": sum(1 for r in group if per[str(r["run"])][0] == "SILENT" and str(r["run"]) not in in_list),
                     "today_right": sum(1 for r in group if today_right(r))}
 
         def summary(cv):
@@ -367,7 +411,8 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
                 g[c] = g.get(c, 0) + 1
         out["variants"][name] = {
             "R7": summary(r7), "R7_margin_0_allowed": summary(r7_m0) if r7_m0 else None, "R7u": summary(r7u),
-            "vetoes_at_fitted_points": _vetoes(dev, r7["folds"], fold_of, lists, recipes) if rules else None,
+            "rules_on": sorted(on),
+            "vetoes_at_fitted_points": _vetoes(dev, r7["folds"], fold_of, lists, recipes, on) if rules else None,
             "wrongs": {"R7": [wrong_detail(r, per7[str(r["run"])][1], r["_vlists"][lists], recipes.number_key)
                               for r in dev if per7[str(r["run"])][0] == "WRONG"],
                        "R7u": [wrong_detail(r, per7u[str(r["run"])][1], r["_vlists"][lists], recipes.number_key)
