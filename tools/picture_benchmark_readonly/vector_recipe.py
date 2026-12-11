@@ -631,7 +631,12 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
 # searches the top two games together. Same fixed point and rules as R7c.
 VOTE_TOP = 5
 VOTE_MARGINS = (0.0, 0.01, 0.02, 0.03, 0.05)
-VOTE_MODES = ("abstain", "top2")
+VOTE_MODES = ("abstain", "top2", "top2_number", "prior")
+# Fable, 11 Dec: while the game is uncertain, a NAME-only confirmation is not allowed (Dragon Ball names recur across
+# Fusion World and Masters): the top-two search must agree on the NUMBER. A read number counts from this agreement up
+# (an exact read is 1.0; rule 2's OCR tail 0.95).
+NUMBER_CONFIRMS = 0.95
+PRIOR_WINDOW_S = 1800   # the seller's last confirmed game counts for 30 minutes
 
 
 def game_scores(per_game: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, float]:
@@ -729,17 +734,64 @@ def merged_nearest(per_game: Mapping[str, Sequence[Mapping[str, Any]]], games: S
 
 
 def voted_rows(rows: Sequence[Mapping[str, Any]], threshold: float, mode: str) -> list[dict]:
-    """Shadow rows whose candidates are what the voted game gives (rows without voted data are left out)."""
+    """Shadow rows whose candidates are what the voted game gives (rows without voted data are left out).
+
+    Uncertain picture vote: abstain = no candidates (today's answer stands, else silent); top2 = the top two games
+    together; top2_number = the same, but only a NUMBER agreement may confirm; prior = the seller's last confirmed
+    game when it is one of the two (a tiebreak only: it never overrides a read number, prefix, name or words, which
+    are never uncertain), else as top2_number."""
     out = []
     for r in rows:
         voted = (r.get("_vector") or {}).get("voted")
         if not voted:
             continue
+        number_only = False
         if uncertain(voted["vote"], threshold):
-            cands = voted.get("cands_top2") if mode == "top2" else []
+            prior = voted["vote"].get("prior")
+            if mode == "abstain":
+                cands = []
+            elif mode == "prior" and prior and prior in (voted["vote"].get("top2") or []):
+                cands = voted.get("cands") if prior == voted["vote"].get("voted") else voted.get("cands_prior")
+            else:
+                cands, number_only = voted.get("cands_top2"), mode in ("top2_number", "prior")
         else:
             cands = voted.get("cands")
-        out.append({**r, "_vector": {**r["_vector"], "cands": list(cands or [])}})
+        out.append({**r, "_vector": {**r["_vector"], "cands": list(cands or []), "number_only": number_only}})
+    return out
+
+
+def number_confirmed(chosen: Mapping[str, Any] | None) -> bool:
+    return bool(chosen) and float(((chosen.get("agreement") or {}).get("number")) or 0.0) >= NUMBER_CONFIRMS
+
+
+def apply_number_only(rows: Sequence[Mapping[str, Any]], per: dict[str, tuple[str, Any]]) -> dict[str, tuple[str, Any]]:
+    """On a row searched with an uncertain game, an answer confirmed by its name alone is withdrawn (today's stands)."""
+    out = dict(per)
+    for r in rows:
+        run = str(r["run"])
+        verdict, chosen = out.get(run, ("SILENT", None))
+        if (r.get("_vector") or {}).get("number_only") and chosen and not chosen.get("today") and not number_confirmed(chosen):
+            out[run] = ("SILENT", None)
+    return out
+
+
+def session_prior(scans: Sequence[Mapping[str, Any]], window_s: float = PRIOR_WINDOW_S) -> dict[str, str]:
+    """Per scan: the game of the same seller's latest scan they had CONFIRMED before this photo was kept, within the
+    window. Only what the server knows at scan time; never this scan's own answer.
+    scans: {run, owner, kept_at (epoch s), confirmed_at (epoch s or None), confirmed_game}."""
+    by_owner: dict[str, list] = {}
+    for s_ in scans:
+        if s_.get("confirmed_at") is not None and s_.get("confirmed_game"):
+            by_owner.setdefault(str(s_["owner"]), []).append(s_)
+    out = {}
+    for s_ in scans:
+        at = s_.get("kept_at")
+        if at is None:
+            continue
+        before = [o for o in by_owner.get(str(s_["owner"]), ()) if o["run"] != s_["run"]
+                  and at - window_s <= o["confirmed_at"] < at]
+        if before:
+            out[str(s_["run"])] = max(before, key=lambda o: o["confirmed_at"])["confirmed_game"]
     return out
 
 
@@ -759,6 +811,10 @@ def voted_report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_o
         s["scans"] += 1
         s["wrong_game"] += int(wrong_vote(r))
     picture_wrong = sum(1 for r in have if r["_vector"]["voted"]["vote"].get("picture_game") != r.get("game"))
+    priors = [r["_vector"]["voted"]["vote"].get("prior") for r in have]
+    prior_facts = {"scans_with_prior": sum(1 for p in priors if p),
+                   "prior_wrong_game": sum(1 for r, p in zip(have, priors) if p and p != r.get("game")),
+                   "window_s": PRIOR_WINDOW_S}
     true_game = side_path(have, recipes, right_card, today_outcome, card_of)[1] or {}
     out: dict[str, Any] = {
         "scans": len(dev), "with_vote": len(have),
@@ -768,17 +824,27 @@ def voted_report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_o
                                       "by": r["_vector"]["voted"]["vote"]["by"],
                                       "margin": r["_vector"]["voted"]["vote"]["margin"]} for r in have if wrong_vote(r)]},
         "R7c_true_game_reference": _tally(have, true_game, today_outcome, card_of),
+        "session_prior": prior_facts,
         "variants": {}}
     for threshold in VOTE_MARGINS:
         for mode in VOTE_MODES:
-            if threshold == 0.0 and mode == "top2":
+            if threshold == 0.0 and mode != "abstain":
                 continue                      # nothing is uncertain at 0: the same as abstain
             shadow = voted_rows(have, threshold, mode)
             facts, per = side_path(shadow, recipes, right_card, today_outcome, card_of)
             if per is None:
                 out["variants"][f"t{threshold}_{mode}"] = {"refused": facts}
                 continue
+            per = apply_number_only(shadow, per)
             tally = _tally(shadow, per, today_outcome, card_of)
+            # dev only: each wrong answer, and whether a number or only the name confirmed it
+            tally["wrongs"] = [{"run": r["run"], "game": r.get("game"), "voted": r["_vector"]["voted"]["vote"].get("voted"),
+                                "by": r["_vector"]["voted"]["vote"].get("by"),
+                                "margin": r["_vector"]["voted"]["vote"].get("margin"),
+                                "uncertain": uncertain(r["_vector"]["voted"]["vote"], threshold),
+                                "chosen": {k: (per[str(r["run"])][1] or {}).get(k) for k in ("number", "name", "system")},
+                                "confirmed_by": "number" if number_confirmed(per[str(r["run"])][1]) else "name"}
+                               for r in shadow if per[str(r["run"])][0] == "WRONG"]
             on_wrong = Counter(per[str(r["run"])][0] if not (per[str(r["run"])][1] or {}).get("today") else "TODAY"
                                for r in shadow if wrong_vote(r))
             tally["on_wrong_vote_scans"] = dict(on_wrong)

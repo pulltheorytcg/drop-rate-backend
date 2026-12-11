@@ -109,3 +109,45 @@ def test_game_words_decide_or_narrow_the_picture_vote():
 def test_a_clean_number_still_comes_first():
     per_game = {FW: near(0.80), MASTERS: near(0.81)}
     assert vr.vote_game(per_game, [MASTERS], [], text="FB05-039")["voted"] == MASTERS
+
+
+def name_only(number):
+    c = cand(number, 0.9)
+    c["agreement"] = {"score": 0.9, "number": 0.0, "name": 1.0, "set": 0.0}
+    return c
+
+
+def test_uncertain_vote_needs_a_number_not_a_name():
+    """Fable, 11 Dec: Dragon Ball names recur across the two games; while the game is uncertain, only a number may
+    confirm. top2 takes a same-name card from the other game; top2_number withdraws it."""
+    r = row("b", MASTERS, "SILENT", "FB05-039", MASTERS, 0.004)
+    r["game"] = FW
+    r["_vector"]["text"] = "Son Goku"                   # no clean number read: rule 1 cannot catch it
+    r["_vector"]["voted"]["cands_top2"] = [name_only("BT23-099"), cand("OP01-299", 0.1, 1)]
+    out = vr.voted_report([r], recipes, right_card, today, card_of)
+    assert out["variants"]["t0.01_top2"]["wrong"] == 1
+    assert out["variants"]["t0.01_top2"]["wrongs"][0]["confirmed_by"] == "name"
+    assert out["variants"]["t0.01_top2_number"]["wrong"] == 0
+    assert out["variants"]["t0.01_top2_number"]["on_wrong_vote_scans"] == {"SILENT": 1}
+
+
+def test_prior_breaks_an_uncertain_tie_only():
+    r = row("c", FW, "SILENT", "FB05-001", MASTERS, 0.004)
+    r["_vector"]["voted"]["vote"].update(prior=FW, top2=[MASTERS, FW])
+    r["_vector"]["voted"]["cands_prior"] = [cand("FB05-001", 0.9)]
+    out = vr.voted_report([r], recipes, right_card, today, card_of)
+    assert out["variants"]["t0.01_prior"]["right"] == 1 and out["session_prior"]["scans_with_prior"] == 1
+    sure = row("d", FW, "SILENT", "FB05-001", MASTERS, 0.5)                 # not uncertain: the prior is not used
+    sure["_vector"]["voted"]["vote"].update(prior=FW, top2=[MASTERS, FW])
+    sure["_vector"]["voted"]["cands_prior"] = [cand("FB05-001", 0.9)]
+    assert vr.voted_report([sure], recipes, right_card, today, card_of)["variants"]["t0.01_prior"]["right"] == 0
+
+
+def test_session_prior_uses_only_earlier_confirmations_of_the_same_seller():
+    scans = [{"run": "a", "owner": "o1", "kept_at": 1000, "confirmed_at": 1100, "confirmed_game": FW},
+             {"run": "b", "owner": "o1", "kept_at": 1200, "confirmed_at": None, "confirmed_game": None},
+             {"run": "c", "owner": "o2", "kept_at": 1200, "confirmed_at": None, "confirmed_game": None},
+             {"run": "d", "owner": "o1", "kept_at": 1100 + 1801, "confirmed_at": None, "confirmed_game": None},
+             {"run": "e", "owner": "o1", "kept_at": 1050, "confirmed_at": 5000, "confirmed_game": MASTERS}]
+    prior = vr.session_prior(scans)
+    assert prior == {"b": FW}            # not another seller's, not out of the window, never a later confirmation

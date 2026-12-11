@@ -798,6 +798,23 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             import json  # noqa: PLC0415
             with open(frozen_path, encoding="utf-8") as handle:
                 frozen_sides = json.load(handle).get("sides") or {}
+        # Fable, 11 Dec: the session prior: the game of the seller's latest scan they had confirmed before this photo
+        # (what the server knows at scan time). A tiebreak for an uncertain picture vote only.
+        def _epoch(value):
+            if value is None:
+                return None
+            if hasattr(value, "timestamp"):
+                return value.timestamp()
+            from datetime import datetime  # noqa: PLC0415
+            try:
+                return datetime.fromisoformat(str(value).replace(" ", "T").replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                return None
+        prior_of = vector_recipe.session_prior([
+            {"run": run, "owner": str(ph.get("owner_id") or ""), "kept_at": _epoch(ph.get("kept_at")),
+             "confirmed_at": _epoch((feedback.get(run) or {}).get("created_at"))
+             if ph.get("label_outcome") in TIER_A_OUTCOMES else None,
+             "confirmed_game": ph.get("label_system")} for run, ph in latest.items()])
         truths: dict[str, dict] = {}
         for answer_row in answers:
             run_id = str(answer_row["run_id"])
@@ -1332,6 +1349,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                          for g in vote_games}
                             vote = vector_recipe.vote_game(per_game, {str(r["system_code"]) for r in all_union if r.get("system_code")},
                                                            [g for g, keys in name_keys.items() if keys], text=all_text)
+                            vote["prior"] = prior_of.get(run_id)
 
                             async def cands_for(games_):
                                 near_ = vector_recipe.merged_nearest(per_game, games_, max(recall.VECTOR_KS))
@@ -1367,8 +1385,13 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                             top2_cands, _ = ((await cands_for(vote["top2"]))
                                              if len(vote["top2"]) > 1 and vector_recipe.uncertain(vote, max(vector_recipe.VOTE_MARGINS))
                                              else (voted_cands, 0))
+                            prior_cands = None
+                            if (vote.get("prior") and vote["prior"] != vote["voted"] and vote["prior"] in vote["top2"]
+                                    and vector_recipe.uncertain(vote, max(vector_recipe.VOTE_MARGINS))):
+                                prior_cands, _ = await cands_for([vote["prior"]])
                             vector_data[run_id]["voted"] = {
-                                "vote": vote, "cands": voted_cands, "cands_top2": top2_cands, "union": voted_union,
+                                "vote": vote, "cands": voted_cands, "cands_top2": top2_cands, "cands_prior": prior_cands,
+                                "union": voted_union,
                                 "union_computed": True, "games_answered": len(per_game),
                                 "ms": {"all_games_calls_sequential": round(calls_ms, 1),
                                        "live_estimate_one_embed_plus_searches": round(float(embed_one or 0.0) + sum(search_ms), 1),
