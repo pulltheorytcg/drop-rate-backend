@@ -12,7 +12,7 @@ from app import scan_bench as bench
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = ROOT / "database" / "migrations"
 NEW = (MIGRATIONS / "20261209090000_bench_suspect_picture_taps.sql").read_text(encoding="utf-8").replace("\r\n", "\n")
-RULE = "tcg.recognition_bench_label_suspect_reason("
+RULE = "tcg.recognition_bench_label_trusted("
 
 
 def _function(text: str, name: str) -> str:
@@ -29,16 +29,16 @@ def _strip_queue(body: str) -> str:
             skip -= 1
             continue
         if "11 Dec 2026: a label that may have been a picture tap does not take the scan out" in line:
-            skip = 2   # the comment, the condition and its continuation
+            skip = 1   # the comment and the condition
             continue
         if "11 Dec 2026: this founder's own label may have been a picture tap" in line:
-            skip = 5   # the comment and the whole new "when ... then 'SUSPECT_TAP_RECHECK'" branch
+            skip = 4   # the comment and the whole new "when ... then 'SUSPECT_TAP_RECHECK'" branch
             continue
         out.append(line)
     text = "\n".join(out)
     text = text.replace("where l.run_id = s.run_id and l.labelled_by = tcg.current_user_id()\n",
                         "where l.run_id = s.run_id and l.labelled_by = tcg.current_user_id())\n")
-    return text.replace("array['UNLABELLED','SUSPECT_TAP_RECHECK','RANK_BUG_8DEC','PRINTING_UNKNOWN',\n"
+    return text.replace("array['SUSPECT_TAP_RECHECK','UNLABELLED','RANK_BUG_8DEC','PRINTING_UNKNOWN',\n"
                         "                                  'FOUNDER_ADDED','CARDSIGHT_ASSISTED','SELLER_RECHECK']",
                         "array['UNLABELLED','RANK_BUG_8DEC','PRINTING_UNKNOWN','FOUNDER_ADDED',\n"
                         "                                  'CARDSIGHT_ASSISTED','SELLER_RECHECK']")
@@ -56,9 +56,8 @@ def test_the_recheck_rows_are_the_current_ones_plus_only_the_filter():
     old = _function((MIGRATIONS / "20261209040000_scan_bench_admin_reads.sql").read_text(encoding="utf-8")
                     .replace("\r\n", "\n"), "scan_bench_recheck_rows")
     new = _function(NEW, "scan_bench_recheck_rows")
-    added = ("\n    -- 11 Dec 2026: a label that may have been a picture tap is not compared\n"
-             "    where tcg.recognition_bench_label_suspect_reason(l.level, l.picked_from, l.picked_via,\n"
-             "                                                     l.labelled_at) is null;")
+    added = ("\n    -- 11 Dec 2026: a label that may have been a picture tap (or a recheck that differs from one)"
+             " is not compared\n    where tcg.recognition_bench_label_trusted(l.id);")
     assert added in new
     assert new.replace(added, ";") == old
 
@@ -68,14 +67,17 @@ def test_nothing_is_deleted_or_rewritten_and_the_rule_is_one_place():
     assert "delete from" not in body and "update tcg." not in body and "insert into tcg.recognition_bench" not in body
     assert not re.search(r"\bdrop\s+(table|function|view|column)\b", body)
     assert body.count("create function tcg.recognition_bench_label_suspect_reason(") == 1
+    assert body.count("create function tcg.recognition_bench_label_trusted(") == 1
+    assert body.count("create function tcg.recognition_bench_label_recheck_state(") == 1
     assert "immutable" in body
+    assert "array['suspect_tap_recheck','unlabelled'" in body   # the rechecks come first
     assert "'suspect_picture_tap'" in body and "p_picked_via is null" in body
     assert "p_level = 'printing' and p_picked_from = 'candidates'" in body
 
 
 def test_counts_disputes_and_the_report_leave_suspects_out():
     for sql in (bench.COUNTS_SQL, bench.DISPUTED_SQL, bench.PRINTING_REPORT_SQL):
-        assert f"{RULE}l.level, l.picked_from, l.picked_via, l.labelled_at) is null" in sql
+        assert f"{RULE}l.id)" in sql
 
 
 def test_every_label_names_its_control():

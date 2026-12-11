@@ -287,18 +287,39 @@ async def main() -> None:
         queue = [(r["run_id"], r["queue_reason"]) for r in await api.fetch(bench.QUEUE_SQL, owners, [], 50)]
         reasons = [reason for _, reason in queue]
         assert (runs["plain_old"], "SUSPECT_TAP_RECHECK") in queue, queue
-        first_other = next(i for i, reason in enumerate(reasons) if reason != "UNLABELLED")
-        assert reasons[first_other] == "SUSPECT_TAP_RECHECK", queue   # straight after the never-labelled scans
+        assert reasons[0] == "SUSPECT_TAP_RECHECK", queue             # the rechecks come first
         await as_user(api, founder_b)                                  # founder B's queue is not changed by it
         assert runs["plain_old"] not in {r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, owners, [], 50)}
         await as_user(api, founder_a)
-        # the blind recheck: a label made with a recorded control replaces it; the scan leaves the queue
+        state = "select tcg.recognition_bench_label_recheck_state($1)"
+        queued = lambda rows: {r["run_id"] for r in rows}  # noqa: E731
+        # the blind recheck DIFFERS (another card): disputed, still not counted, back once more
         assert (await api.fetchrow(bench.MY_CURRENT_SQL, runs["plain_old"]))["id"] == tap["id"]
+        other = await api.fetchrow(bench.INSERT_VIA_SQL, runs["plain_old"], "PRINTING", cands["a"], None, None, None,
+                                   "One Piece", "OP01-120", "Luffy", "CANDIDATES", "SUSPECT_TAP_RECHECK", 5.0,
+                                   tap["id"], "ROW_BUTTON")
+        assert await api.fetchval(state, other["id"]) == "DIFFERS"
+        assert runs["plain_old"] in queued(await api.fetch(bench.QUEUE_SQL, owners, [], 50))
+        counts = {r["level"]: r["n"] for r in await api.fetch(bench.COUNTS_SQL)}
+        assert counts.get("PRINTING") == 2, counts
+        # an Undo during the recheck is looked past: the next answer still rechecks the suspected tap
+        undo = await api.fetchrow(bench.WITHDRAW_SQL, runs["plain_old"], "SUSPECT_TAP_RECHECK", other["id"])
+        same = await api.fetchrow(bench.INSERT_VIA_SQL, runs["plain_old"], "PRINTING", cands["b"], None, None, None,
+                                  "One Piece", "OP01-024", "Luffy", "CANDIDATES", "SUSPECT_TAP_RECHECK", 4.0,
+                                  undo["id"], "TILE_BUTTON")
+        assert await api.fetchval(state, same["id"]) == "AGREES"     # two answers agree: truth
+        assert runs["plain_old"] not in queued(await api.fetch(bench.QUEUE_SQL, owners, [], 50))
+        assert await api.fetchval("select tcg.recognition_bench_label_trusted($1)", same["id"]) is True
+        # and a third answer after a differing recheck decides, whatever it is
+        third = await api.fetchrow(bench.INSERT_VIA_SQL, runs["plain_old"], "CANT_TELL", None, None, None, None,
+                                   None, None, None, None, "SUSPECT_TAP_RECHECK", 3.0, same["id"], "CANT_TELL_BUTTON")
+        assert await api.fetchval(state, third["id"]) is None
+        assert await api.fetchval("select tcg.recognition_bench_label_trusted($1)", third["id"]) is True
         redo = await api.fetchrow(bench.INSERT_VIA_SQL, runs["plain_old"], "PRINTING", cands["b"], None, None, None,
                                   "One Piece", "OP01-024", "Luffy", "CANDIDATES", "SUSPECT_TAP_RECHECK", 6.0,
-                                  tap["id"], "ROW_BUTTON")
+                                  third["id"], "ROW_BUTTON")
         assert (await api.fetchrow(bench.MY_CURRENT_SQL, runs["plain_old"]))["id"] == redo["id"]
-        assert runs["plain_old"] not in {r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, owners, [], 50)}
+        assert runs["plain_old"] not in queued(await api.fetch(bench.QUEUE_SQL, owners, [], 50))
         assert await db.fetchval("select picked_via from tcg.recognition_bench_labels where id=$1", redo["id"]) \
             == "ROW_BUTTON"
         assert await db.fetchval("select count(*) from tcg.recognition_bench_labels where id=$1", tap["id"]) == 1  # kept

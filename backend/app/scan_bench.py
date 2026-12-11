@@ -123,9 +123,9 @@ values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, tcg.current
 returning id, labelled_at
 """
 
-# A label that may have been a picture tap (migration 20261209090000, the one rule): kept, never truth, not counted.
-NOT_SUSPECT = ("tcg.recognition_bench_label_suspect_reason(l.level, l.picked_from, l.picked_via, l.labelled_at)"
-               " is null")
+# Migration 20261209090000, the one test: a label counts unless it may have been a picture tap, or rechecks one and
+# differs (then a third answer decides). Kept either way, never changed.
+NOT_SUSPECT = "tcg.recognition_bench_label_trusted(l.id)"
 
 COUNTS_SQL = """
 select l.level, count(*)::int as n
@@ -765,7 +765,7 @@ left join lateral (
     order by pm.provider_id limit 1
 ) fm on true
 where l.level = 'PRINTING'
-  and tcg.recognition_bench_label_suspect_reason(l.level, l.picked_from, l.picked_via, l.labelled_at) is null
+  and tcg.recognition_bench_label_trusted(l.id)
 """
 
 
