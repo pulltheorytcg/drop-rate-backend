@@ -265,10 +265,15 @@ window.DropRateScanner = (() => {
     const suffix = String(printing?.provider_id || "").match(/_p(\d+)$/i)?.[1];
     return text + " · Version " + (suffix ? Number(suffix) : alike.indexOf(printing) + 1);
   };
+  // 11 Dec 2026 (live scan, Kyros OP10-046): the early card was named in Japanese (キュロス) and the list in English
+  // (Kyros), so the same card was called "not in this scan's list". Names in two scripts cannot be compared: the same
+  // number then decides, as the bench's names_match does.
+  const latinOnly = value => /^[\p{Script=Latin}\p{N}\s\p{P}]*$/u.test(String(value || ""));
   const earlySameCard = (candidate, card) => {
     if (!candidate || !card) return false;
     const s = snapshot(candidate), a = earlyNameKey(s.name), b = earlyNameKey(card.name);
-    return earlyNumberKey(s.card_number || s.base_card_id) === earlyNumberKey(card.number) && Boolean(a && b) && (a === b || a.includes(b) || b.includes(a));
+    if (earlyNumberKey(s.card_number || s.base_card_id) !== earlyNumberKey(card.number) || !a || !b) return false;
+    return a === b || a.includes(b) || b.includes(a) || latinOnly(s.name) !== latinOnly(card.name);
   };
   /* Video review 4 Dec: the line under a suggested card showed the number
      the reader guessed ("No. FB05-030" under a different Vegeta, "No. P-159"
