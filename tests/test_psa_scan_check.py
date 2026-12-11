@@ -167,7 +167,7 @@ def test_the_cache_keeps_only_the_shown_fields_never_pictures(monkeypatch):
 
 
 def test_the_cache_table_refuses_more_than_60_days_and_has_no_direct_access():
-    sql = (ROOT / "database/migrations/20261209140000_psa_scan_check_cache.sql").read_text(encoding="utf-8")
+    sql = (ROOT / "database/migrations/20261209170000_psa_scan_check_cache.sql").read_text(encoding="utf-8")
     assert "expires_at <= fetched_at + interval '60 days'" in sql
     assert "p_days < 1 or p_days > 60" in sql and "where c.provider = p_provider" in sql and "expires_at > clock_timestamp()" in sql
     assert "revoke all on tcg.grader_cert_cache from public, anon, authenticated" in sql
