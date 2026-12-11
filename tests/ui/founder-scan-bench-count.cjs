@@ -49,7 +49,7 @@ const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(re
   const groups = () => bench.querySelector('.dr-bench-groups').textContent;
   const bar = text => [...bench.querySelectorAll('.dr-bench-bar button')].find(b => b.textContent === text);
   const top = name => bench.querySelector(`.dr-bench-top [aria-label="${name}"]`);
-  // done and left, from the header ("N of total", N = done + 1) and the progress bar (value done, max total)
+  // done and left from the progress bar (value done, max total); the header says what is left in words
   const counts = () => {
     const meter = bench.querySelector('progress.dr-bench-meter');
     return {done: meter.value, left: meter.max - meter.value, text: progress()};
@@ -58,33 +58,33 @@ const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(re
   [...panel.querySelectorAll('button')].find(b => b.textContent === 'Open scan bench').click();
   await tick(12);
   assert.ok(queueCalls >= 2, 'the page fetched ahead');
-  assert.deepEqual(counts(), {done: 0, left: 10, text: '1 of 10'}, 'fetching ahead does not lower the count');
+  assert.deepEqual(counts(), {done: 0, left: 10, text: '3 to settle · 7 new'}, 'fetching ahead does not lower the count');
   assert.equal(groups(), 'Left: 7 never labelled · 3 seller rechecks. Never-labelled scans come first.');
 
   bar("Can't tell from this photo").click();   // a label
-  assert.deepEqual(counts(), {done: 1, left: 9, text: '2 of 10'}, 'the count moves at once, before any new request returns');
+  assert.deepEqual(counts(), {done: 1, left: 9, text: '3 to settle · 6 new'}, 'the count moves at once, before any new request returns');
   await tick(12);
-  assert.deepEqual(counts(), {done: 1, left: 9, text: '2 of 10'}, 'a label moves the count by one');
+  assert.deepEqual(counts(), {done: 1, left: 9, text: '3 to settle · 6 new'}, 'a label moves the count by one');
   assert.match(groups(), /^Left: 6 never labelled · 3 seller rechecks/);
 
   top('Skip').click();                // a skip
-  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'}, 'a skip lowers "left" at once');
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '3 to settle · 5 new'}, 'a skip lowers "left" at once');
   await tick(12);
-  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'});
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '3 to settle · 5 new'});
 
   await tick(20);                     // more fetching ahead, no taps
-  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'}, 'still no change without a tap');
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '3 to settle · 5 new'}, 'still no change without a tap');
 
   top('Back').click();                // back to the labelled scan: its label is withdrawn, so it is unlabelled again
-  assert.deepEqual(counts(), {done: 0, left: 9, text: '1 of 9'}, 'going back takes the label off the count at once');
+  assert.deepEqual(counts(), {done: 0, left: 9, text: '3 to settle · 6 new'}, 'going back takes the label off the count at once');
   await tick(12);
-  assert.deepEqual(counts(), {done: 0, left: 9, text: '1 of 9'}, 'and the server agrees once the withdrawal is saved');
+  assert.deepEqual(counts(), {done: 0, left: 9, text: '3 to settle · 6 new'}, 'and the server agrees once the withdrawal is saved');
   bar("Can't tell from this photo").click();   // labelled again
-  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'});
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '3 to settle · 5 new'});
   await tick(12);
-  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'}, 'labelling again counts once');
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '3 to settle · 5 new'}, 'labelling again counts once');
   await tick(20);                     // later fetches (after the withdrawal and the new label) agree
-  assert.deepEqual(counts(), {done: 1, left: 8, text: '2 of 9'});
+  assert.deepEqual(counts(), {done: 1, left: 8, text: '3 to settle · 5 new'});
   // The race seen on a phone: the queue request leaves before a label, and the server saves the label first.
   // The label must still count once ("3 of 9", never "4 of 10").
   let release; queueGate = new Promise(resolve => { release = resolve; });
@@ -92,9 +92,9 @@ const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(re
   bar("Can't tell from this photo").click();
   await tick(12);
   assert.ok(queueCalls > asked, 'a queue request is on its way');
-  assert.deepEqual(counts(), {done: 2, left: 7, text: '3 of 9'});
+  assert.deepEqual(counts(), {done: 2, left: 7, text: '3 to settle · 4 new'});
   queueGate = null; release();
   await tick(20);
-  assert.deepEqual(counts(), {done: 2, left: 7, text: '3 of 9'}, 'a label saved during a queue request counts once');
+  assert.deepEqual(counts(), {done: 2, left: 7, text: '3 to settle · 4 new'}, 'a label saved during a queue request counts once');
   console.log('founder-scan-bench-count: ok');
 })().catch(error => { console.error(error); process.exit(1); });

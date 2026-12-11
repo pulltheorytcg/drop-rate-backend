@@ -83,9 +83,17 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
   [...panel.querySelectorAll('button')].find(b => b.textContent === 'Open scan bench').click();
   await tick(8);
   assert.ok(!bench.hidden && doc.body.classList.contains('dr-bench-open'));
-  // Header: "12 of N" (11 done), a progress bar, icons with labels; the breakdown behind Info.
-  assert.equal(bench.querySelector('.dr-bench-progress').textContent, '12 of 15');
-  assert.equal(bench.querySelector('progress.dr-bench-meter').value, 11);
+  // Header: what is left, in words ("N to settle · M new", Sunny 11 Dec), a progress bar (11 done of 15), icons with
+  // labels; the breakdown behind Info.
+  const words = bench.querySelector('.dr-bench-progress').textContent.match(/^(\d+) to settle · (\d+) new$/);
+  assert.ok(words, bench.querySelector('.dr-bench-progress').textContent);
+  const meter = bench.querySelector('progress.dr-bench-meter');
+  assert.equal(meter.value, 11);
+  assert.equal(Number(words[1]) + Number(words[2]), meter.max - meter.value, 'the words add up to what is left');
+  const leftInWords = () => {
+    const m = bench.querySelector('.dr-bench-progress').textContent.match(/^(\d+) to settle · (\d+) new$/);
+    return m ? Number(m[1]) + Number(m[2]) : null;
+  };
   for (const name of ['Info', 'Back', 'Skip', 'Close']) assert.ok(byLabel(name), name);
   const info = bench.querySelector('.dr-bench-info');
   assert.ok(info.hidden);
@@ -156,7 +164,7 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
   assert.ok(!toast.hidden && toast.textContent.includes('Saved') && toast.textContent.includes('Undo'));
   assert.deepEqual([labels()[0].run_id, labels()[0].level, labels()[0].candidate_id, labels()[0].picked_from],
     ['r1', 'PRINTING', 'u2', 'CANDIDATES']);
-  assert.equal(bench.querySelector('.dr-bench-progress').textContent, '13 of 15', 'progress moves on a label');
+  assert.deepEqual([meter.value, leftInWords()], [12, 3], 'progress moves on a label');
   labelGate.release(); labelGate = null; await tick(6);
 
   // r2: one card, one printing: no step A, a single tile with "This one".
@@ -170,12 +178,12 @@ const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(re
   assert.equal(bench.querySelector('.dr-bench-step-title').textContent, 'Which card is it?', 'back on r1, from step A');
   const withdrawals = calls.filter(c => c[0] === '/api/v1/founder/scan-bench/withdraw').map(c => c[1]);
   assert.deepEqual(withdrawals, [{run_id: 'r1', label_id: 'L1'}], 'Undo withdraws at once, even if nothing else is chosen');
-  assert.equal(bench.querySelector('.dr-bench-progress').textContent, '12 of 15', 'the count goes back on Undo');
+  assert.deepEqual([meter.value, leftInWords()], [11, 4], 'the count goes back on Undo');
   [...bench.querySelectorAll('.dr-bench-card-row')][1].querySelector('.dr-bench-card-choose').click();   // Nami: one printing
   await tick(6);
   assert.deepEqual([labels()[1].run_id, labels()[1].level, labels()[1].candidate_id, labels()[1].supersedes_label_id],
     ['r1', 'PRINTING', 'n1', 'W1'], 'the new answer replaces the withdrawal');
-  assert.equal(bench.querySelector('.dr-bench-progress').textContent, '13 of 15');
+  assert.deepEqual([meter.value, leftInWords()], [12, 3]);
 
   // r2 again: "This one".
   assert.ok(bench.textContent.includes('Charizard ex'));
