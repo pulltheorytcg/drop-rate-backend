@@ -3839,6 +3839,8 @@ window.DropRateScanner = (() => {
           fields.append(node("dt", "", label), node("dd", "", value));
         }
         copy.append(fields);
+        const psaCheck = this.psaCheckBlock(item);
+        if (psaCheck) copy.append(psaCheck);
         const photoDraft = !book(item) ? this.scanPhoto(item) : null;
         if (photoDraft && item.status !== "added") {
           copy.append(window.DropRateScanPhotos.choice(photoDraft, {disabled: this.saving || Boolean(item.requests)}));
@@ -4179,6 +4181,25 @@ window.DropRateScanner = (() => {
         }
       }
       return block;
+    }
+
+    /* PSA certificate look-up on a scanned slab (11 Dec 2026), from psa-scan-check.js. Graded tiles only, once the slab
+       reading is in; the block is made once per run and kept on the item, so redraws move the same element and its one
+       look-up is never repeated. The server decides from our own scan whether there is anything to show; otherwise the
+       block stays hidden and the tile is as before. Its contents are never read here: nothing from PSA enters the
+       scanner's state. */
+    psaCheckBlock(item) {
+      const check = window.DropRatePsaScanCheck;
+      if (!graded(item) || typeof check?.render !== "function" || ["queued", "processing"].includes(item.status)) return null;
+      const runId = item.slabRunId || item.run?.id;
+      if (!runId) return null;
+      if (item.psaCheck && item.psaCheckRun === runId) return item.psaCheck;
+      try {
+        item.psaCheck = check.render({runId, request: (path, options = {}) => this.request(path, {...options,
+          headers: {"Content-Type": "application/json", ...options.headers}})});
+        item.psaCheckRun = runId;
+      } catch { item.psaCheck = null; item.psaCheckRun = null; }
+      return item.psaCheck || null;
     }
 
     async quickAdd(item, candidate, {queued = false} = {}) {
