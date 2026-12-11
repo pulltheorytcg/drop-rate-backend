@@ -15,6 +15,11 @@ included). Each pass counts what the reader could not fetch ("not_fetched").
 
 Founder routes: GET  /api/v1/founder/recognition/picture-cache        (progress and the reader's store)
                 POST /api/v1/founder/recognition/picture-cache/build  (start or resume, in the background)
+                POST /api/v1/founder/recognition/picture-cache/compact?dry_run=  (11 Dec: float32 positions
+                     to float16, after the reader's match replay agrees; dry run by default)
+                POST /api/v1/founder/recognition/picture-cache/prune?dry_run=&max_remove=  (11 Dec: remove the
+                     files of pictures no longer in the library; dry run by default, then at most max_remove)
+The two maintenance jobs run on the reader (tools/ocr_reader/feature_maintain.py); their result is in the GET.
 """
 from __future__ import annotations
 
@@ -43,6 +48,18 @@ where image_url like 'https://%' and image_url > $1
 order by image_url limit $2
 """
 COUNT_SQL = "select count(distinct image_url) from tcg.reference_cards where image_url like 'https://%'"
+# 11 Dec 2026: every picture the library still has (the reference cards and the fingerprint references), for prune.
+KEEP_URLS_SQL = """
+select image_url from tcg.reference_cards where image_url like 'https://%'
+union
+select image_url from tcg.recognition_provider_reference_fingerprints where image_url like 'https://%'
+"""
+
+
+def feature_key(url: str) -> str:
+    """The reader's file name for a picture (tools/ocr_reader/feature_cache.key)."""
+    import hashlib  # noqa: PLC0415
+    return hashlib.sha1(str(url).encode("utf-8")).hexdigest()
 
 _running: dict[str, Any] = {"task": None}
 
@@ -179,3 +196,41 @@ async def picture_cache_build(request: Request, user: Annotated[AuthenticatedUse
     if not start(request.app.state.db_pool, UUID(str(user.user_id)), settings, from_start=from_start):
         raise HTTPException(status_code=409, detail="The picture cache build is already running")
     return {"started": True, "from_start": from_start}
+
+
+async def _admin_and_reader(request: Request, user: AuthenticatedUser) -> Any:
+    settings = get_settings()
+    if not settings.ocr_reader_url or not settings.ocr_reader_secret:
+        raise HTTPException(status_code=409, detail="The free reader is not configured")
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+    return settings
+
+
+def _answer(status: int, reply: dict[str, Any]) -> dict:
+    if status != 202:
+        raise HTTPException(status_code=409, detail=f"The reader answered {status} {reply.get('error') or ''}".strip())
+    return reply
+
+
+@router.post("/compact", status_code=202)
+async def picture_cache_compact(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
+                                dry_run: bool = True) -> dict:
+    settings = await _admin_and_reader(request, user)
+    status, reply = await reader(settings, "POST", "/v1/features/maintain", {"action": "compact", "dry_run": dry_run})
+    return _answer(status, reply)
+
+
+@router.post("/prune", status_code=202)
+async def picture_cache_prune(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
+                              dry_run: bool = True, max_remove: int = 0) -> dict:
+    settings = await _admin_and_reader(request, user)
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
+                               readonly_snapshot=True) as connection:
+        urls = [r["image_url"] for r in await connection.fetch(KEEP_URLS_SQL)]
+    keep = sorted({feature_key(u) for u in urls})
+    status, reply = await reader(settings, "POST", "/v1/features/maintain",
+                                 {"action": "prune", "dry_run": dry_run, "max_remove": max(0, max_remove),
+                                  "keep_keys": keep})
+    return {**_answer(status, reply), "keep_keys": len(keep)}
