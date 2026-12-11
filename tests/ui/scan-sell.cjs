@@ -275,12 +275,13 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     tiles[1].click(); await tick();
     const asked = h.calls.filter(c => c.url.endsWith('/ready'));
     assert.deepEqual([asked[0].body.catalogue_id, asked[0].body.version_tapped], ['cat-2', true]);
-    assert.match(box.textContent, /Going on sale at £8\.00/);
+    assert.match(box.textContent, /Going on sale: PRB-02 · English · Normal at £8\.00/, 'the printing is named');
     box.querySelector('[data-scan-sell-undo]').click(); await tick();
     h.release(); await tick(10);
     assert.deepEqual(h.added, []); assert.equal(h.calls.filter(c => c.url.endsWith('/sell')).length, 0);
     assert.deepEqual(h.ctx.states, ['GOING', 'UNDONE']);
     assert.ok(box.querySelector('[data-scan-sell="true"]'), 'after Undo the chosen printing is offered again');
+    assert.match(box.textContent, /Version: PRB-02 · English · Normal/);
   }
 
   // 14. ...and without Undo the tapped printing, and only it, is added and sold at its own price.
@@ -296,7 +297,7 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     assert.deepEqual([sold.store_price_minor, sold.origin, sold.condition], [800, 'SCAN_SELL', 'Near Mint']);
     const rechecks = h.calls.filter(c => c.url.endsWith('/ready')).map(c => [c.body.catalogue_id, c.body.version_tapped]);
     assert.deepEqual(rechecks, [['cat-2', true], ['cat-2', true]], 'the check before publishing is for the tapped printing');
-    assert.match(box.textContent, /On sale at £8\.00/);
+    assert.match(box.textContent, /On sale at £8\.00 \(PRB-02 · English · Normal\)/);
   }
 
   // 15. One price for every printing: "Sell for £X" on the button, but the tap still opens the printings (never a

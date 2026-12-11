@@ -165,14 +165,14 @@ const SELL = {offer: 'SELL', catalogue_id: 'card-1', price_minor: 1250, conditio
     assert.deepEqual(prices, ['£12.50', '£40.00']);
     assert.equal(f.of('/owner/recognition-intake').length, 0, 'opening the printings adds nothing');
     f.list().querySelector('[data-scan-sell-version="card-2"]').click(); await settle();
-    assert.match(f.list().textContent, /Going on sale at £40\.00/);
+    assert.match(f.list().textContent, /Going on sale: A Fist of Divine Speed · English · Parallel at £40\.00/);
     assert.equal(f.list().querySelector('[data-quick-choice]').disabled, true, 'the scanner tiles are held in the window');
     await new Promise(r => setTimeout(r, 1100)); await settle(); await settle();
     assert.equal(f.of('/owner/recognition-intake').length, 1, 'one add');
     const sold = JSON.parse(f.of('/inventory/inv-1/sell')[0].body);
     assert.deepEqual([sold.store_price_minor, sold.origin], [4000, 'SCAN_SELL']);
     assert.match(f.of('/owner/recognition-intake')[0].body, /card-2/, 'added as the tapped printing');
-    assert.match(f.list().textContent, /On sale at £40\.00/);
+    assert.match(f.list().textContent, /On sale at £40\.00 \(A Fist of Divine Speed · English · Parallel\)/);
     f.finish(); tie = false; savedCatalogue = 'card-1'; checks++;
   }
   // ADD_ONLY and OFF for this account: one line above Add, which stays and adds as before.

@@ -112,7 +112,7 @@
     box.setAttribute("aria-label", "Sell this card");
     const versions = answer.offer === "VERSIONS" ? (answer.versions || []) : [];
     let current = answer.offer === "SELL" ? answer : null;      // the SELL answer for the printing being sold
-    let chosenId = current ? (answer.catalogue_id || ctx.catalogueId) : null, chosenByTile = false;
+    let chosenId = current ? (answer.catalogue_id || ctx.catalogueId) : null, chosenByTile = false, chosenLabel = null;
     let condition = answer.condition || "Near Mint", typedPrice = null, finish = null, language = null;
     let undone = false, busy = false, sold = null, open = false;
     const status = el("p", "dr-scan-sell-status");
@@ -165,6 +165,8 @@
         return;
       }
       current = again; chosenId = again.catalogue_id || version.catalogue_id; chosenByTile = true; open = true;
+      // The tile above still shows the scanner's suggestion, so the lines below name the printing being sold.
+      chosenLabel = version.label || [version.set_name, version.language, version.variant].filter(Boolean).join(" · ") || null;
       if (!needs().length) return tap();                       // the tapped printing sells: the 10 s window
       draw();
     }
@@ -198,9 +200,10 @@
       for (const version of ordered) {
         const tile = button("", () => chooseVersion(version), "dr-scan-sell-version" + (version.catalogue_id === likely ? " is-likely" : ""));
         tile.dataset.scanSellVersion = version.catalogue_id;
-        if (version.catalogue_id === likely) tile.append(el("span", "dr-scan-sell-version-likely", "We think it's this one"));
-        tile.append(el("span", "dr-scan-sell-version-label", version.label || [version.set_name, version.language, version.variant].filter(Boolean).join(" · ")),
-          el("span", "dr-scan-sell-version-price", Number.isInteger(version.price_minor) ? pounds(version.price_minor) : "No price yet"));
+        const text = el("span", "dr-scan-sell-version-text");
+        if (version.catalogue_id === likely) text.append(el("span", "dr-scan-sell-version-likely", "We think it's this one"));
+        text.append(el("span", "dr-scan-sell-version-label", version.label || [version.set_name, version.language, version.variant].filter(Boolean).join(" · ")));
+        tile.append(text, el("span", "dr-scan-sell-version-price", Number.isInteger(version.price_minor) ? pounds(version.price_minor) : "No price yet"));
         tile.disabled = busy;
         list.append(tile);
       }
@@ -236,6 +239,7 @@
         input.addEventListener("input", () => { typedPrice = toMinor(input.value); sell.disabled = !ready(); sell.textContent = sellText(); });
         label.append(input); box.append(label);
       }
+      if (chosenLabel) box.append(el("p", "dr-scan-sell-hint dr-scan-review-note", `Version: ${chosenLabel}`));
       box.append(conditionRow());
       if (current.picture === "NONE") box.append(el("p", "dr-scan-sell-note", NO_PICTURE));
       const sell = button(sellText(), tap, "dr-scan-primary dr-scan-sell-button");
@@ -257,7 +261,8 @@
       event(ctx, "TAPPED", {price_minor: amount, offer: "SELL"});
       ctx.onState?.("GOING");
       box.replaceChildren();
-      const line = el("p", "dr-scan-sell-going", `Going on sale at ${pounds(amount)}`);
+      const line = el("p", "dr-scan-sell-going", chosenLabel ? `Going on sale: ${chosenLabel} at ${pounds(amount)}`
+        : `Going on sale at ${pounds(amount)}`);
       const undo = button("Undo", () => {
         undone = true; busy = false;
         event(ctx, "UNDONE", {price_minor: amount});
@@ -326,7 +331,7 @@
 
     function drawSold() {
       const live = sold.state === "LIVE";
-      const line = el("p", "dr-scan-sell-done", live ? `On sale at ${pounds(sold.amount)}`
+      const line = el("p", "dr-scan-sell-done", live ? `On sale at ${pounds(sold.amount)}` + (chosenLabel ? ` (${chosenLabel})` : "")
         : (sold.reasons[0] || "Added to your collection. Not on sale yet."));
       if (live || sold.state === "QUEUED") {
         const stop = button("Stop selling", async () => {
