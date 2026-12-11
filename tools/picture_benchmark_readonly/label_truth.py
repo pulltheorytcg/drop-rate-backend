@@ -12,7 +12,7 @@ of the same shape as tcg.benchmark_kept_answers, with the kept answers' exclusio
 * Two founders who name different cards: disputed, out. A trusted label that names a different card (or, where both
   name a printing that can be compared, a different printing) from the seller's confirmation: disputed, out.
 * Same exclusions as the kept answers: pane checks, CardSight-assisted (the seller's answer, or the label picked a
-  CardSight candidate), the printing-unknown cards. The 8 Dec rank-bug window excludes only a label itself made in it
+  CardSight candidate). The printing-unknown cards count at card level only (Fable, 11 Dec). The 8 Dec rank-bug window excludes only a label itself made in it
   (lead, 11 Dec): a label on a scan whose seller confirmation was bugged is the remedy and counts, even where it
   differs from that confirmation.
 
@@ -251,8 +251,6 @@ def merge(kept_answers: Mapping[str, Mapping], kept_reason: Mapping[str, str | N
                 why = "CARDSIGHT_ASSISTED"
             elif rank_bug[0] <= at[:16] < rank_bug[1]:
                 why = "RANK_BUG_WINDOW"
-            elif str(label.get("truth_number") or "").upper() in unknown:
-                why = "PRINTING_UNKNOWN"
             elif not label.get("truth_number") or not label.get("truth_system"):
                 why = "LABEL_UNRESOLVED"
         if why:
@@ -268,6 +266,13 @@ def merge(kept_answers: Mapping[str, Mapping], kept_reason: Mapping[str, str | N
     counts["tier_a_after"] = len(truths)
     counts["from_kept_only"] = sum(1 for t in truths.values() if t.get("truth_source") == "KEPT")
     counts["from_both"] = sum(1 for t in truths.values() if t.get("truth_source") == "BOTH")
+    # Fable, 11 Dec: the printing-unknown cards count, at card level only (their card is not in doubt).
+    unknown_keys = {number_key(n) for n in unknown} if number_key is not None else unknown
+    for run_id, t in truths.items():
+        number = t.get("truth_number")
+        if (number_key(number) if number_key is not None else str(number or "").upper()) in unknown_keys:
+            truths[run_id] = {**t, "truth_level": "CARD", "printing_unknown": True}
+    counts["printing_unknown_card_level"] = sum(1 for t in truths.values() if t.get("printing_unknown"))
     if number_key is not None:                 # look-alike groups: card level only, from either source
         for run_id, t in truths.items():
             if look_alike(t, number_key):

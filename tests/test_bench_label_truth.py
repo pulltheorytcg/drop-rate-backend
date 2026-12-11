@@ -102,7 +102,11 @@ def test_shared_exclusions_apply_to_labels():
     assert run_merge({}, [in_window])["exclusions"]["RANK_BUG_WINDOW"] == 1
     assist = {"b": {"created_at": "2026-12-09", "assist_provider": "CARDSIGHT"}}
     assert run_merge({}, [label("L1", "b")], feedback=assist)["exclusions"]["CARDSIGHT_ASSISTED"] == 1
-    assert run_merge({}, [label("L1", "b", number="OP10-046")])["exclusions"]["PRINTING_UNKNOWN"] == 1
+    unknown = run_merge({}, [label("L1", "b", number="OP10-046")])       # Fable, 11 Dec: counts, card level only
+    assert unknown["exclusions"] == {} and unknown["truths"]["b"]["truth_level"] == "CARD"
+    assert unknown["truths"]["b"]["printing_unknown"] is True and unknown["counts"]["printing_unknown_card_level"] == 1
+    kept_unknown = run_merge({"a": kept("a", number="op10-111", name="Luffy")}, [])
+    assert kept_unknown["truths"]["a"]["truth_level"] == "CARD"
     m = lt.merge({}, {}, [label("L1", "b")], resolved_for([label("L1", "b")]), {}, pane_uploads=["B"],
                  rank_bug=sb.RANK_BUG, printing_unknown=(), tier_a_outcomes=sb.TIER_A_OUTCOMES,
                  same_number=rr.same_number, names_match=sb.names_match)

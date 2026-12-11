@@ -15,7 +15,7 @@ First methods:
 
 Truth (tier A, Fable's rules): the seller's own confirmation with a kept photo (CONFIRMED_TOP or
 CORRECTED_* by our suggestion or our search), never CardSight-assisted, never an 8 Dec 13:03-13:15 UTC
-confirmation (rank bug), never one of the five printing-unknown cards, and only what the label policy allows.
+confirmation (rank bug), the five printing-unknown cards at card level only, and only what the label policy allows.
 Splits are PROPOSED here (by physical card, stratified by game), not frozen.
 """
 from __future__ import annotations
@@ -188,8 +188,8 @@ def tier_a_reason(answer: Mapping[str, Any], feedback: Mapping[str, Any] | None,
     at = str((feedback or {}).get("created_at") or "").replace(" ", "T")
     if RANK_BUG[0] <= at[:16] < RANK_BUG[1]:
         return "RANK_BUG_WINDOW"
-    if str(answer.get("truth_number") or "").upper() in PRINTING_UNKNOWN:
-        return "PRINTING_UNKNOWN"
+    # Fable, 11 Dec: a printing-unknown card whose card is not in doubt COUNTS, at card level only (label_truth.merge
+    # marks it); it is no longer left out.
     return None
 
 
