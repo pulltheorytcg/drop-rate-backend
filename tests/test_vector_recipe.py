@@ -71,7 +71,26 @@ def test_report_cross_validates_each_variant_today_first_and_counts_worse_than_t
     assert all(p is None or p[2] > 0 for p in v["R7"]["points"]), "R7 requires a margin over a different number"
     assert v["R7u"]["total_held_out"]["right"] == 10 and v["ceiling_card_in_shortlist"] == 10
     assert v["R7u_worse_than_today"] == {"new_wrong": 0, "lost_right": 0}
-    assert v["R7_by_game"]["ONE_PIECE_CARD_GAME"]["right"] == 10
+    assert v["R7_by_game"]["ONE_PIECE_CARD_GAME"]["right"] == 10 and v["wrongs"]["R7"] == []
+    g = out["variants"]["R7_k60_pergame"]
+    assert g["R7"]["total_held_out"]["wrong"] == 0 and len(g["R7"]["points"][0]) == 5
     assert sum(v["R7_confirmed_by"]["ONE_PIECE_CARD_GAME"].values()) == 10
     assert set(out["variants"]) == set(vr.variants()) and out["added_ms"]["shortlist_reader_round_trip"]["p50"] == 150.0
     assert all("_vlists" not in r for r in rows)
+
+
+def test_per_game_check_number_games_need_the_number_name_games_may_use_the_name():
+    pokemon = {"system": "POKEMON_TCG", "agreement": {"number": 0.0, "name": 1.0}}
+    one_piece = {"system": "ONE_PIECE_CARD_GAME", "agreement": {"number": 0.0, "name": 0.9}}
+    assert not vr.per_game_ok(pokemon, None, 0.8, 0.9)
+    assert vr.per_game_ok({**pokemon, "agreement": {"number": 0.8, "name": 0.0}}, None, 0.8, 0.9)
+    assert vr.per_game_ok(one_piece, None, 0.8, 0.9) and not vr.per_game_ok(one_piece, None, 0.8, 1.0)
+    assert not vr.per_game_ok({"agreement": {"number": 0.0, "name": 1.0}}, "DRAGON_BALL_SUPER_MASTERS", 0.6, 0.8)
+
+
+def test_agreement_memo_gives_the_same_answers():
+    text = "Charizard ex | 006/165 | MEW | Stage 2 Evolves from Charmeleon"
+    memo = {}
+    for cand in ({"number": "006/165", "name": "Charizard ex", "set_id": "MEW"}, {"number": "006/165", "name": "Charizard ex", "set_id": "sv3pt5"},
+                 {"number": "199/165", "name": "Charizard ex", "set_id": "MEW"}, {"number": "004/165", "name": "Charmander", "set_id": "MEW"}):
+        assert recipes.agreement(text, cand, memo) == recipes.agreement(text, cand)

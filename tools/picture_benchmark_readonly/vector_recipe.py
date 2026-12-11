@@ -28,6 +28,11 @@ from typing import Any, Callable, Mapping, Sequence
 KS = (60, 200)
 DECIDE_KS = (5, 10, 20, 60, 200)
 RAISE_MODES = ("card", "session")
+# Per-game confirming check (the lead, 11 Dec, after 561b498): Pokémon and Masters print a clear collector number, so
+# the number must agree; One Piece and Fusion World may confirm by name alone, at a stricter name floor.
+NUMBER_GAMES = {"POKEMON_TCG", "DRAGON_BALL_SUPER_MASTERS"}
+NUMBER_MINS = (0.6, 0.8, 1.0)
+NAME_FLOORS = (0.8, 0.9, 1.0)
 
 
 def candidates(nearest: Sequence[Mapping[str, Any]], url_rows: Mapping[str, Mapping[str, Any]],
@@ -52,12 +57,14 @@ def candidates(nearest: Sequence[Mapping[str, Any]], url_rows: Mapping[str, Mapp
     for c in out:
         a = agreement(c)
         c["agreement"] = {k: float(a.get(k) or 0.0) for k in ("score", "number", "name", "set")}
+        c["why"] = dict(a.get("why") or {})
     return sorted(out, key=lambda c: -c["sim"])
 
 
 def _compact(row: Mapping[str, Any], sim: float, rank: int | None, source: str) -> dict[str, Any]:
     return {"number": row.get("number") or row.get("card_number"), "name": row.get("name"),
             "provider_id": row.get("provider_id"), "image_url": row.get("image_url"), "set_id": row.get("set_id"),
+            "system": row.get("system_code"),
             "sim": round(sim, 4), "vrank": rank, "source": source}
 
 
@@ -84,31 +91,45 @@ def raised(cands: Sequence[Mapping[str, Any]], photo_vec, refs: Sequence[Mapping
 
 def variant_lists(rows: Sequence[Mapping[str, Any]], scan_refs, card_key_row, recipes) -> None:
     """Fills row["_vlists"][variant] = the ordered candidate list for every variant (dev rows with vector data)."""
-    refs = {mode: scan_refs.references(rows, card_key_row) for mode in RAISE_MODES}
+    # Raise-only scan references were dropped from R7 (the lead, 11 Dec: they added 1-2 wrongs under R7u on 561b498);
+    # raised() stays for a later look.
     for row in rows:
         data = row.get("_vector")
         if not data:
             continue
-        lists = {}
-        for k in KS:
-            base = shortlist(data["cands"], k)
-            lists[f"vector_k{k}"] = base
-            vec = (row.get("_scanref") or {}).get("vec")
-            for mode in RAISE_MODES:
-                if vec is None:
-                    lists[f"vector_k{k}_raise_{mode}"] = base
-                    continue
-                kept = scan_refs._kept(refs[mode], row, card_key_row, mode)
-                lists[f"vector_k{k}_raise_{mode}"] = raised(base, vec, kept, recipes.card_key, scan_refs._sim)
-        row["_vlists"] = lists
+        row["_vlists"] = {f"vector_k{k}": shortlist(data["cands"], k) for k in KS}
 
 
 def variants() -> list[str]:
-    return [f"R7_k{k}{suffix}" for k in KS for suffix in ("", "_raise_card", "_raise_session")]
+    return [f"R7_k{k}{suffix}" for k in KS for suffix in ("", "_pergame")]
 
 
 def _list_name(variant: str) -> str:
-    return variant.replace("R7_k", "vector_k")
+    return variant.replace("R7_k", "vector_k").replace("_pergame", "")
+
+
+def per_game_ok(chosen: Mapping[str, Any], game: str | None, number_min: float, name_floor: float) -> bool:
+    """Pokémon and Masters: the number must agree. One Piece and Fusion World: the number, or the name at name_floor."""
+    a = chosen.get("agreement") or {}
+    number, name = float(a.get("number") or 0.0), float(a.get("name") or 0.0)
+    if (chosen.get("system") or game) in NUMBER_GAMES:
+        return number >= number_min
+    return number >= number_min or name >= name_floor
+
+
+def wrong_detail(row: Mapping[str, Any], chosen: Mapping[str, Any], shortlist_: Sequence[Mapping[str, Any]],
+                 number_key) -> dict[str, Any]:
+    """A dev wrong answer, named (dev scans may be looked at; never a test scan)."""
+    others = [c for c in shortlist_ if number_key(c) != number_key(chosen)]
+    runner = max(others, key=lambda c: c["agreement"]["score"], default=None)
+    truth_rank = next((i for i, c in enumerate(shortlist_) if str(c.get("number")) == str(row.get("truth_number"))), None)
+    return {"run": str(row.get("run")), "game": row.get("game"),
+            "truth": {"number": row.get("truth_number"), "name": row.get("truth_name"), "rank_in_shortlist": truth_rank},
+            "chosen": {k: chosen.get(k) for k in ("number", "name", "set_id", "system", "source", "vrank", "sim")}
+            | {"agreement": chosen.get("agreement"), "why": chosen.get("why")},
+            "runner_up_other_number": None if runner is None else
+            {k: runner.get(k) for k in ("number", "name", "sim")} | {"agreement": runner.get("agreement")},
+            "read_text": str((row.get("_vector") or {}).get("text") or "")[:400]}
 
 
 def _quant(values: Sequence[float]) -> dict[str, Any]:
@@ -145,6 +166,7 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
     variant_lists(dev, scan_refs, card_key_row, recipes)
     margins = [m for m in recipes.MARGINS if m > 0]          # Fable: a margin over a different number is required
     grid = [(k, f, m) for k in DECIDE_KS for f in recipes.FLOORS for m in margins]
+    grid_pergame = [p + (n, nf) for p in grid for n in NUMBER_MINS for nf in NAME_FLOORS]
     grid_margin0 = [(k, f, m) for k in DECIDE_KS for f in recipes.FLOORS for m in recipes.MARGINS]
 
     def fold_of(row):
@@ -166,17 +188,28 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
     for name in variants():
         lists = _list_name(name)
 
-        def decide(row, k, floor, margin, lists=lists):
-            return recipes.r2_decide(row["_vlists"][lists], k, floor, margin)
+        pergame = name.endswith("_pergame")
+
+        base_memo: dict = {}         # r2_decide does not depend on the per-game limits: computed once per point
+
+        def decide(row, k, floor, margin, number_min=None, name_floor=None, lists=lists, base_memo=base_memo):
+            slot = (str(row["run"]), k, floor, margin)
+            if slot not in base_memo:
+                base_memo[slot] = recipes.r2_decide(row["_vlists"][lists], k, floor, margin)
+            chosen = base_memo[slot]
+            if chosen is not None and number_min is not None and not per_game_ok(chosen, row.get("game"), number_min, name_floor):
+                return None
+            return chosen
+        name_grid = grid_pergame if pergame else grid
 
         def decide_u(row, *point, decide=decide):
             return {"today": True} if today_answers(row) else decide(row, *point)
 
         def right_u(row, chosen):
             return today_right(row) if chosen.get("today") else right_card(row, chosen)
-        r7 = recipes.cross_validate(dev, decide, grid, right_card, fold_of)
-        r7_m0 = recipes.cross_validate(dev, decide, grid_margin0, right_card, fold_of)
-        r7u = recipes.cross_validate(dev, decide_u, grid, right_u, fold_of)
+        r7 = recipes.cross_validate(dev, decide, name_grid, right_card, fold_of)
+        r7_m0 = recipes.cross_validate(dev, decide, grid_margin0, right_card, fold_of) if not pergame else None
+        r7u = recipes.cross_validate(dev, decide_u, name_grid, right_u, fold_of)
         per7 = _held_out(dev, decide, r7["folds"], fold_of, right_card)
         per7u = _held_out(dev, decide_u, r7u["folds"], fold_of, right_u)
         in_list = {str(r["run"]) for r in dev if any(right_card(r, c) for c in r["_vlists"][lists])}
@@ -199,7 +232,14 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
                 c = checker(chosen, recipes.WEIGHTS)
                 g[c] = g.get(c, 0) + 1
         out["variants"][name] = {
-            "R7": summary(r7), "R7_margin_0_allowed": summary(r7_m0), "R7u": summary(r7u),
+            "R7": summary(r7), "R7_margin_0_allowed": summary(r7_m0) if r7_m0 else None, "R7u": summary(r7u),
+            "wrongs": {"R7": [wrong_detail(r, per7[str(r["run"])][1], r["_vlists"][lists], recipes.number_key)
+                              for r in dev if per7[str(r["run"])][0] == "WRONG"],
+                       "R7u": [wrong_detail(r, per7u[str(r["run"])][1], r["_vlists"][lists], recipes.number_key)
+                               for r in dev if per7u[str(r["run"])][0] == "WRONG"
+                               and not per7u[str(r["run"])][1].get("today")],
+                       "R7u_today_wrong": sum(1 for r in dev if per7u[str(r["run"])][0] == "WRONG"
+                                              and per7u[str(r["run"])][1].get("today"))},
             "ceiling_card_in_shortlist": len(in_list),
             "R7_by_game": {g: split([r for r in dev if (r.get("game") or "?") == g], per7) for g in games},
             "R7u_by_game": {g: split([r for r in dev if (r.get("game") or "?") == g], per7u) for g in games},

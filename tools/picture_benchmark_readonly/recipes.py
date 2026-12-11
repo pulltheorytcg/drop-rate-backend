@@ -113,6 +113,34 @@ def _subsequence_miss(needle: str, hay: str) -> int:
     return len(needle) - j
 
 
+def _windows_worth_matching(token: str, hay: str, window: int):
+    """The window starts whose letters could reach a 0.75 match with the token. Shared letters (a multiset count kept
+    as the window slides) bound SequenceMatcher.ratio() from above, exactly as its quick_ratio() does, and only ratios
+    of 0.75 and over change the result: skipping the rest gives identical answers, fast on a long whole-card read
+    (11 Dec 2026: the agreement scoring took p95 4 s per scan)."""
+    from collections import Counter  # noqa: PLC0415
+    need = Counter(token)
+    last = max(1, len(hay) - len(token) + 1)
+    have: Counter = Counter()
+    shared = 0
+    right = 0                       # the window is hay[start:right]
+    for start in range(last):
+        end = min(len(hay), start + window)
+        while right < end:
+            ch = hay[right]
+            have[ch] += 1
+            if have[ch] <= need.get(ch, 0):
+                shared += 1
+            right += 1
+        if 2.0 * shared / (len(token) + (end - start)) >= 0.75:
+            yield start
+        ch = hay[start] if start < len(hay) else None
+        if ch is not None and start < right:
+            if have[ch] <= need.get(ch, 0):
+                shared -= 1
+            have[ch] -= 1
+
+
 def name_agreement(text: str, name: object) -> tuple[float, str]:
     """Token overlap of the candidate's name with the read text, tolerant of dropped letters (a read like
     "MijorinNorthGalaxyWarror" agrees with "Mijorin, North Galaxy Warrior"). Compared in the name's own script."""
@@ -130,7 +158,7 @@ def name_agreement(text: str, name: object) -> tuple[float, str]:
             continue
         window = max(len(token) + 2, 1)
         best = 0.0
-        for start in range(0, max(1, len(hay) - len(token) + 1)):
+        for start in _windows_worth_matching(token, hay, window):
             piece = hay[start:start + window]
             ratio = SequenceMatcher(None, token, piece).ratio()
             if ratio > best:
@@ -161,10 +189,19 @@ def set_agreement(text: str, number: object, set_id: object) -> tuple[float, str
     return 0.0, "set not read"
 
 
-def agreement(text: str, candidate: Mapping[str, Any]) -> dict[str, Any]:
-    n, why_n = number_agreement(text, candidate.get("number"))
-    m, why_m = name_agreement(text, candidate.get("name"))
-    s, why_s = set_agreement(text, candidate.get("number"), candidate.get("set_id"))
+def agreement(text: str, candidate: Mapping[str, Any], memo: dict | None = None) -> dict[str, Any]:
+    """memo: one dict per read text, so printings sharing a number, name or set are scored once (same answers)."""
+    def cached(kind, key, compute):
+        if memo is None:
+            return compute()
+        slot = (kind, key)
+        if slot not in memo:
+            memo[slot] = compute()
+        return memo[slot]
+    number, name, set_id = candidate.get("number"), candidate.get("name"), candidate.get("set_id")
+    n, why_n = cached("number", str(number), lambda: number_agreement(text, number))
+    m, why_m = cached("name", str(name), lambda: name_agreement(text, name))
+    s, why_s = cached("set", (str(number), str(set_id)), lambda: set_agreement(text, number, set_id))
     total = WEIGHTS["number"] * n + WEIGHTS["name"] * m + WEIGHTS["set"] * s
     return {"score": round(total, 4), "number": n, "name": m, "set": s,
             "why": {"number": why_n, "name": why_m, "set": why_s}}

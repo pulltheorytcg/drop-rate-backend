@@ -1231,12 +1231,14 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                 variants[f"vector_k{k}"] = {"card": card, "printing": printing, "pool": len(ranked_rows[:k])}
                             # Recipe "vector shortlist" (11 Dec): these candidates into R2's decision, after the run.
                             agree_began = time.perf_counter()
+                            memo: dict = {}             # one per read text: printings sharing a name are scored once
                             v_cands = vector_recipe.candidates(
                                 near.get("nearest") or [], url_rows, text_cands,
                                 lambda url: (float(picture_cache[url][0] @ photo_whole) if url in picture_cache else None),
-                                lambda c: recipes.agreement(all_text, c))
+                                lambda c: recipes.agreement(all_text, c, memo))
                             vector_data[run_id] = {"ms": round(vector_timing["round_trip_ms"][-1], 1), "cands": v_cands,
-                                                   "agree_ms": round((time.perf_counter() - agree_began) * 1000, 1)}
+                                                   "agree_ms": round((time.perf_counter() - agree_began) * 1000, 1),
+                                                   "text": all_text if str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev") else ""}
                         else:
                             vector_timing["refused"].append(str(near.get("error") or status))
                         r2["recall"] = {"variants": variants, "voted_game": built["voted_game"], "game_wrong": built["game_wrong"],
