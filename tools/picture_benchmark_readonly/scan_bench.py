@@ -1331,7 +1331,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                             name_keys = {g: vector_recipe.clean_name_lines(all_text, lambda k, g=g: (g, k) in name_rows)
                                          for g in vote_games}
                             vote = vector_recipe.vote_game(per_game, {str(r["system_code"]) for r in all_union if r.get("system_code")},
-                                                           [g for g, keys in name_keys.items() if keys])
+                                                           [g for g, keys in name_keys.items() if keys], text=all_text)
 
                             async def cands_for(games_):
                                 near_ = vector_recipe.merged_nearest(per_game, games_, max(recall.VECTOR_KS))
@@ -1350,14 +1350,23 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                             picture_cache[url] = (embedder.embed(picture), embedder.embed(version_art_replay.art_crop(picture)))
                                 memo_: dict = {}
                                 fallback = games_[0] if games_ else None
+                                # Agreement only where R7c's list looks (the reader's top 60, text and union): the same
+                                # answers, a fraction of the time (lead, 11 Dec: p95 was 1.7 s).
+                                skipped = {"score": 0.0, "number": 0.0, "name": 0.0, "set": 0.0}
                                 return vector_recipe.candidates(
                                     near_, url_rows, text_cands,
                                     lambda url: (float(picture_cache[url][0] @ photo_whole) if url in picture_cache else None),
-                                    lambda c: recipes.agreement(all_text, c, memo_),
+                                    lambda c: (recipes.agreement(all_text, c, memo_)
+                                               if c["source"] != "vector" or (c["vrank"] is not None
+                                                                              and c["vrank"] < vector_recipe.TOP_SCORED)
+                                               else skipped),
                                     lambda c: len(name_index.get((c.get("system") or fallback, vector_recipe.base_name(c.get("name"))), ())),
                                     rows_), len(rows_)
                             voted_cands, voted_union = await cands_for([vote["voted"]] if vote["voted"] else [])
-                            top2_cands, _ = (await cands_for(vote["top2"])) if len(vote["top2"]) > 1 else (voted_cands, 0)
+                            # The two-game set only serves an uncertain picture vote at the largest threshold.
+                            top2_cands, _ = ((await cands_for(vote["top2"]))
+                                             if len(vote["top2"]) > 1 and vector_recipe.uncertain(vote, max(vector_recipe.VOTE_MARGINS))
+                                             else (voted_cands, 0))
                             vector_data[run_id]["voted"] = {
                                 "vote": vote, "cands": voted_cands, "cands_top2": top2_cands, "union": voted_union,
                                 "union_computed": True, "games_answered": len(per_game),

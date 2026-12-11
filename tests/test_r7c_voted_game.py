@@ -81,3 +81,31 @@ def test_bench_reads_every_library_game_and_never_the_truth_in_the_voted_block()
     block = text[text.index("# R7c, VOTED GAME"):text.index('vector_data[run_id]["voted"] = {')]
     assert "truth" not in block.replace("# R7c, VOTED GAME (Fable, 11 Dec): nothing the scanner would not have", "")
     assert "VOTE_GAMES_SQL" in text and "for game in vote_games:" in block
+
+
+FW, MASTERS = "DRAGON_BALL_SUPER_FUSION_WORLD", "DRAGON_BALL_SUPER_MASTERS"
+
+
+def test_prefix_vote_decides_even_when_the_number_is_not_clean():
+    per_game = {FW: near(0.80), MASTERS: near(0.81), OP: near(0.70), PK: near(0.69)}
+    vote = vr.vote_game(per_game, [], [], text="FB05-03 | Son Goku")        # a partial number, Masters' picture ahead
+    assert (vote["voted"], vote["by"]) == (FW, "prefix")
+    assert vr.vote_game(per_game, [], [], text="0P06-04 | Luffy")["voted"] == OP          # 0 read for O
+    assert vr.vote_game(per_game, [], [], text="046/O83 Baltoy")["voted"] == PK
+    mixed = vr.vote_game(per_game, [], [], text="FB05-03 BT23-04")                        # two games: no prefix vote
+    assert mixed["by"] != "prefix"
+
+
+def test_game_words_decide_or_narrow_the_picture_vote():
+    per_game = {FW: near(0.80), MASTERS: near(0.81), OP: near(0.70), PK: near(0.82)}
+    assert vr.vote_game(per_game, [], [], text="DRAGON BALL SUPER CARD GAME FUSION WORLD")["by"] == "words"
+    narrowed = vr.vote_game(per_game, [], [], text="DRAGON BALL SUPER")                     # Pokemon's picture is best
+    assert narrowed["by"] == "picture_within_words" and narrowed["voted"] == MASTERS
+    assert narrowed["top2"] == [MASTERS, FW] and vr.uncertain(narrowed, 0.02)
+    assert vr.word_games("©BANDAI ©Nintendo") is None                                         # contradicts itself
+    assert vr.vote_game(per_game, [], [], text="")["by"] == "picture"                         # says nothing: as before
+
+
+def test_a_clean_number_still_comes_first():
+    per_game = {FW: near(0.80), MASTERS: near(0.81)}
+    assert vr.vote_game(per_game, [MASTERS], [], text="FB05-039")["voted"] == MASTERS

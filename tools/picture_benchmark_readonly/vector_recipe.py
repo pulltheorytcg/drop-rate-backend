@@ -643,28 +643,83 @@ def game_scores(per_game: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str
     return out
 
 
+FW, MASTERS, OP, PK = ("DRAGON_BALL_SUPER_FUSION_WORLD", "DRAGON_BALL_SUPER_MASTERS", "ONE_PIECE_CARD_GAME",
+                       "POKEMON_TCG")
+# v2 (lead, 11 Dec, after 08f74e6: the picture vote called 5 Fusion World scans Masters and 2 One Piece scans
+# Pokemon): the set-code PREFIX of a number read, even when the whole number is not clean, and the card's own game
+# words. The prefix is followed by the set's two digits; common misreads are allowed (0/O, 8/B, 5/S). "P-" promos
+# exist in more than one game and never vote.
+PREFIX_GAMES = (
+    (re.compile(r"(?<![A-Z0-9])F[B8S5] ?[0-9]{2}(?![0-9])"), FW),
+    (re.compile(r"(?<![A-Z0-9])(?:BT|8T|SD|5D|EX) ?[0-9]{2}(?![0-9])"), MASTERS),
+    (re.compile(r"(?<![A-Z0-9])(?:OP|0P|ST|5T|EB|E8|PRB|PR8) ?[0-9]{2}(?![0-9])"), OP),
+    (re.compile(r"(?<![0-9/])[0-9OIl]{1,3} ?/ ?[0-9OIl]{2,3}(?![0-9/])"), PK),
+)
+# The card's own words. Each names the games it can belong to; the vote is what they all agree on.
+GAME_WORDS = (
+    (("FUSIONWORLD",), {FW}),
+    (("DRAGONBALL", "ドラゴンボール"), {FW, MASTERS}),
+    (("ONEPIECE", "ワンピース"), {OP}),
+    (("POKEMON", "POKÉMON", "NINTENDO", "GAMEFREAK", "CREATURES", "ポケモン"), {PK}),
+    (("BANDAI",), {FW, MASTERS, OP, "NARUTO_BANDAI_LEGACY"}),
+)
+
+
+def prefix_games(text: str) -> dict[str, int]:
+    """How many set-code prefixes of each game the read carries (partial numbers count)."""
+    upper = str(text or "").upper()
+    out: dict[str, int] = {}
+    for pattern, game in PREFIX_GAMES:
+        hits = len(pattern.findall(upper))
+        if hits:
+            out[game] = out.get(game, 0) + hits
+    return out
+
+
+def word_games(text: str) -> set[str] | None:
+    """The games the card's own words allow (None when it says nothing about its game, or contradicts itself)."""
+    squashed = re.sub(r"[\s\-·.]+", "", str(text or "").upper())
+    allowed: set[str] | None = None
+    for words, games in GAME_WORDS:
+        if any(w in squashed for w in words):
+            allowed = set(games) if allowed is None else allowed & games
+    return allowed or None
+
+
 def vote_game(per_game: Mapping[str, Sequence[Mapping[str, Any]]], number_games: Iterable[str],
-              name_games: Iterable[str]) -> dict[str, Any]:
-    """The scanner's own game vote, from nothing but the photo's nearest pictures and the read text."""
-    scores = game_scores(per_game)
-    ranked = sorted(scores, key=lambda g: -scores[g])
-    picture = ranked[0] if ranked else None
-    margin = (scores[ranked[0]] - scores[ranked[1]]) if len(ranked) > 1 else (1.0 if ranked else 0.0)
+              name_games: Iterable[str], text: str | None = None) -> dict[str, Any]:
+    """The scanner's own game vote, from nothing but the photo's nearest pictures and the read text.
+
+    In order: a clean number found in one game; (v2, with text) a set-code prefix of one game only; a clean name line
+    found in one game; (v2) the card's own words when they leave one game; else the picture, among the games the
+    words allow (all when they say nothing)."""
     numbers, names = sorted(set(number_games)), sorted(set(name_games))
+    prefixes = prefix_games(text) if text is not None else {}
+    allowed = word_games(text) if text is not None else None
+    scores = game_scores(per_game)
+    pool = {g: v for g, v in scores.items() if allowed is None or g in allowed} or scores
+    ranked = sorted(pool, key=lambda g: -pool[g])
+    picture = ranked[0] if ranked else None
+    margin = (pool[ranked[0]] - pool[ranked[1]]) if len(ranked) > 1 else (1.0 if ranked else 0.0)
     if len(numbers) == 1:
         voted, by = numbers[0], "number"
+    elif len(prefixes) == 1:
+        voted, by = next(iter(prefixes)), "prefix"
     elif not numbers and len(names) == 1:
         voted, by = names[0], "name"
+    elif allowed is not None and len(allowed & set(scores) or allowed) == 1:
+        voted, by = next(iter(allowed & set(scores) or allowed)), "words"
     else:
-        voted, by = picture, "picture"
+        voted, by = picture, "picture" if allowed is None else "picture_within_words"
     top2 = [g for g in dict.fromkeys([voted, *ranked]) if g][:2]
     return {"voted": voted, "by": by, "picture_game": picture, "margin": round(margin, 4),
             "scores": {g: round(v, 4) for g, v in scores.items()}, "top2": top2,
-            "number_games": numbers, "name_games": names}
+            "number_games": numbers, "name_games": names, "prefix_games": prefixes,
+            "word_games": sorted(allowed) if allowed is not None else None}
 
 
 def uncertain(vote: Mapping[str, Any], threshold: float) -> bool:
-    return vote.get("by") == "picture" and (vote.get("voted") is None or float(vote.get("margin") or 0.0) < threshold)
+    return str(vote.get("by") or "").startswith("picture") and (vote.get("voted") is None or float(vote.get("margin") or 0.0) < threshold)
 
 
 def merged_nearest(per_game: Mapping[str, Sequence[Mapping[str, Any]]], games: Sequence[str], k: int) -> list[dict]:
