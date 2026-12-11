@@ -41,7 +41,8 @@ def run_merge(kept_answers, labels, reasons=None, feedback=None, resolved=None):
     reasons = reasons if reasons is not None else {r: None for r in kept_answers}
     return lt.merge(kept_answers, reasons, labels, resolved if resolved is not None else resolved_for(labels),
                     feedback or {}, pane_uploads=[], rank_bug=sb.RANK_BUG, printing_unknown=sb.PRINTING_UNKNOWN,
-                    tier_a_outcomes=sb.TIER_A_OUTCOMES, same_number=rr.same_number, names_match=sb.names_match)
+                    tier_a_outcomes=sb.TIER_A_OUTCOMES, same_number=rr.same_number, names_match=sb.names_match,
+                    number_key=rr.number_key)
 
 
 def test_sql_are_reads():
@@ -166,3 +167,20 @@ def test_label_on_a_rank_bug_scan_is_the_remedy():
     m = run_merge({"a": kept("a")}, [fixed], reasons={"a": "RANK_BUG_WINDOW"}, feedback=rank)
     assert m["truths"]["a"]["truth_source"] == "LABEL" and m["truths"]["a"]["truth_number"] == "OP01-002"
     assert m["exclusions"] == {} and m["counts"]["label_replaces_kept_rank_bug_window"] == 1
+
+
+def test_look_alike_groups_score_at_card_level_and_never_dispute_on_printing():
+    """Fable, 11 Dec: Sunny's look-alike groups are scored at card level; a printing inside them is neither right nor
+    wrong, so a label naming another printing of the same card does not dispute the seller's answer."""
+    k = kept("a", number="OP13-042", name="Luffy")
+    other = label("L1", "a", number="OP13-042", name="Luffy", pid="p7")
+    m = run_merge({"a": k}, [other], resolved=resolved_for([other], mapping={("CardTrader", "p7"): CAT2}))
+    t = m["truths"]["a"]
+    assert t["truth_level"] == "CARD" and t["look_alike"] is True and m["counts"]["look_alike_card_level"] == 1
+    assert m["exclusions"] == {} and m["counts"]["kept_vs_label_agree_card_only"] == 1
+    first = {"number": "OP13-042", "name": "Luffy", "catalogue_id": CAT2}
+    assert sb.classify(first, t, rr.same_number) == "RIGHT_CARD_PRINTING_OPEN"
+    # Outside a group, the same disagreement is still a dispute; the group is matched by game too.
+    assert lt.look_alike({"truth_system": "POKEMON_TCG", "truth_number": "OP13-042"}, rr.number_key) is False
+    assert lt.look_alike({"truth_system": "DRAGON_BALL_SUPER_MASTERS", "truth_number": "BT23-048"}, rr.number_key)
+    assert lt.look_alike({"truth_system": "ONE_PIECE_CARD_GAME", "truth_number": "P-040"}, rr.number_key)

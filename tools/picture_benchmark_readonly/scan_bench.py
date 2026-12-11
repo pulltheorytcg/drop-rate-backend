@@ -833,7 +833,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                                              reference, rr.number_key)
         merged = label_truth.merge(kept_answers, kept_reason, label_rows, resolved, feedback,
                                    pane_uploads=PANE_TEST_UPLOADS, rank_bug=RANK_BUG, printing_unknown=PRINTING_UNKNOWN,
-                                   tier_a_outcomes=TIER_A_OUTCOMES, same_number=rr.same_number, names_match=names_match)
+                                   tier_a_outcomes=TIER_A_OUTCOMES, same_number=rr.same_number, names_match=names_match,
+                                   number_key=rr.number_key)
         truths: dict[str, dict] = merged["truths"]
         exclusions.update(merged["exclusions"])
         # The disputed scans' frozen side (counts only): a frozen test card's scan that is now disputed leaves test.

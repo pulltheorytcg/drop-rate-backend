@@ -137,11 +137,30 @@ def same_card(a: Mapping[str, Any], b: Mapping[str, Any], same_number: Callable,
         and names_match(a.get("truth_name"), b.get("truth_name")) is not False
 
 
-def compare(kept: Mapping[str, Any], label: Mapping[str, Any], same_number: Callable, names_match: Callable) -> str:
-    """AGREE, AGREE_CARD_ONLY (the label's printing cannot be compared, or it is a card-level label), or DISAGREE."""
+# Fable, 11 Dec 2026: Sunny's look-alike groups, where his own answers could not settle the version (disputed, or "not
+# sure which version"). The bench scores them at CARD level only: a printing answer inside the group is neither right
+# nor wrong (the right behaviour is to name the card and show the versions). By game and number, every version.
+LOOK_ALIKE = {
+    "ONE_PIECE_CARD_GAME": ("OP13-042", "OP10-046", "OP07-029", "OP15-060", "OP06-043", "PRB02-008", "OP07-085",
+                            "EB01-003", "OP12-020", "P-003", "P-040", "OP10-111", "OP13-007"),
+    "DRAGON_BALL_SUPER_FUSION_WORLD": ("FB05-039",),
+    "DRAGON_BALL_SUPER_MASTERS": ("BT23-048",),
+}
+
+
+def look_alike(truth: Mapping[str, Any], number_key: Callable) -> bool:
+    numbers = LOOK_ALIKE.get(str(truth.get("truth_system") or ""), ())
+    want = number_key(truth.get("truth_number"))
+    return bool(want) and any(number_key(n) == want for n in numbers)
+
+
+def compare(kept: Mapping[str, Any], label: Mapping[str, Any], same_number: Callable, names_match: Callable,
+            card_only: bool = False) -> str:
+    """AGREE, AGREE_CARD_ONLY (the label's printing cannot be compared, it is a card-level label, or the card is in a
+    look-alike group), or DISAGREE."""
     if not same_card(kept, label, same_number, names_match):
         return "DISAGREE"
-    if label.get("truth_level") != "PRINTING" or not label.get("card_id"):
+    if card_only or label.get("truth_level") != "PRINTING" or not label.get("card_id"):
         return "AGREE_CARD_ONLY"
     return "AGREE" if str(label["card_id"]) == str(kept.get("selected_catalogue_id")) else "DISAGREE"
 
@@ -149,7 +168,7 @@ def compare(kept: Mapping[str, Any], label: Mapping[str, Any], same_number: Call
 def merge(kept_answers: Mapping[str, Mapping], kept_reason: Mapping[str, str | None], labels: Sequence[Mapping[str, Any]],
           resolved: Mapping[str, Mapping], feedback: Mapping[str, Mapping], *, pane_uploads: Iterable[str],
           rank_bug: tuple[str, str], printing_unknown: Iterable[str], tier_a_outcomes: Iterable[str],
-          same_number: Callable, names_match: Callable) -> dict[str, Any]:
+          same_number: Callable, names_match: Callable, number_key: Callable | None = None) -> dict[str, Any]:
     """The truth set from both sources.
 
     kept_answers: run -> kept answer row (every scan with a kept photo and a seller answer); kept_reason: run -> the
@@ -216,7 +235,8 @@ def merge(kept_answers: Mapping[str, Mapping], kept_reason: Mapping[str, str | N
             why = "PANE_TEST_UPLOAD"
         elif kept is not None and kept.get("outcome") in confirmations and kept_reason.get(run_id) != "RANK_BUG_WINDOW":
             # (a confirmation from the 8 Dec rank-bug window is the bug; the founder's label is the remedy, never disputed by it)
-            verdict = compare(kept, label, same_number, names_match)
+            verdict = compare(kept, label, same_number, names_match,
+                              card_only=bool(number_key) and (look_alike(kept, number_key) or look_alike(label, number_key)))
             counts[f"kept_vs_label_{verdict.lower()}"] += 1
             if verdict == "DISAGREE":
                 why = "DISPUTED_KEPT_VS_LABEL"
@@ -248,6 +268,11 @@ def merge(kept_answers: Mapping[str, Mapping], kept_reason: Mapping[str, str | N
     counts["tier_a_after"] = len(truths)
     counts["from_kept_only"] = sum(1 for t in truths.values() if t.get("truth_source") == "KEPT")
     counts["from_both"] = sum(1 for t in truths.values() if t.get("truth_source") == "BOTH")
+    if number_key is not None:                 # look-alike groups: card level only, from either source
+        for run_id, t in truths.items():
+            if look_alike(t, number_key):
+                truths[run_id] = {**t, "truth_level": "CARD", "look_alike": True}
+        counts["look_alike_card_level"] = sum(1 for t in truths.values() if t.get("look_alike"))
     counts["card_level_only"] = sum(1 for t in truths.values() if t.get("truth_level") == "CARD")
     return {"truths": truths, "exclusions": exclusions, "counts": dict(sorted(counts.items())), "disputed_runs": disputed,
             "label_levels": dict(sorted(label_levels.items()))}
