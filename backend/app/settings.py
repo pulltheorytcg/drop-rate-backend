@@ -289,6 +289,9 @@ class Settings:
     # the 500 headroom). Above 2,500 the other ledger callers keep a reserve until 20:00 UTC and a
     # 429 from eBay steps the day back down to 2,500 (reference_asking_schedule.daily_cap).
     asking_wide_daily_cap: int = 2500
+    # Plan 28 stage 0 (11 Dec 2026): a daily whole-catalogue coverage receipt for the founders
+    # page (library_coverage.py). Read-only queries; off until the lead switches it on.
+    library_coverage_enabled: bool = False
     # "Worth grading" marker for raw stock (owner decision 29 Nov 2026).
     # Built on UK eBay ASKING prices for graded copies; off until the owner
     # approves the migration and the switch. Money amounts are pence, rates
@@ -620,6 +623,7 @@ class Settings:
             ebay_asking_schedule_enabled=_boolean("TCG_EBAY_ASKING_SCHEDULE_ENABLED", True),
             asking_wide_stock_enabled=_failsafe_boolean("TCG_ASKING_WIDE_STOCK_ENABLED", False),
             asking_wide_daily_cap=_failsafe_int("TCG_ASKING_WIDE_DAILY_CAP", 2500, minimum=2500, maximum=4500),
+            library_coverage_enabled=_failsafe_boolean("TCG_LIBRARY_COVERAGE_ENABLED", False),
             grading_check_enabled=_boolean("TCG_GRADING_CHECK_ENABLED", False),
             grading_cost_minor=_bounded_int("TCG_GRADING_COST_MINOR", 3800, minimum=0, maximum=100000),
             grading_selling_fee_bps=_bounded_int("TCG_GRADING_SELLING_FEE_BPS", 1300, minimum=0, maximum=5000),

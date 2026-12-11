@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import logging
 import re
 import unicodedata
@@ -318,7 +319,25 @@ async def refresh_r2_first_guides(pool, actor, fx, *, snapshots=None, http_clien
 RETRY_AFTER = timedelta(hours=6)
 REPUBLISH_RETRY = timedelta(minutes=30)
 FRESH_FOR = timedelta(hours=20)
+# 11 Dec 2026: a pass just after midnight UTC re-stored the previous day's file (Cardmarket had
+# not yet published, about 01:40 UTC), and FRESH_FOR, measured on our own checked_at, then held
+# the next try for 20 hours; the day's prices arrived at 20:22. Behind
+# TCG_R2_GUIDE_FILE_DATE_RETRY_ENABLED (default off), the pass also asks whether the stored FILE
+# date is fresh, and while any game's file is older than FRESH_FOR it tries again every
+# FILE_RETRY instead.
+FILE_RETRY = timedelta(hours=2)
+FILE_DATE_SQL = ("select observed_at from tcg.r2_first_cardmarket_guides where system_code=$1 "
+                 "order by checked_at desc limit 1")
 _last_attempt: datetime | None = None
+
+
+def file_date_retry_enabled() -> bool:
+    return os.getenv("TCG_R2_GUIDE_FILE_DATE_RETRY_ENABLED", "false").lower() in {"true", "1"}
+
+
+def stale_file(file_dates, now: datetime) -> bool:
+    """True when any stored game's newest file date is older than FRESH_FOR (None = not stored)."""
+    return any(date is not None and date < now - FRESH_FOR for date in file_dates)
 
 
 async def scheduled_pass(pool, actor, *, now=None, fx=None):
@@ -346,12 +365,17 @@ async def scheduled_pass(pool, actor, *, now=None, fx=None):
         # relink leaves old-generation rows, so this still says republished. Never a
         # scan of the whole 150k-row table inside the 15-second limit.
         stored = set()
+        file_dates = []
+        check_files = file_date_retry_enabled()
         for system_code in GAMES:
             manifest = await connection.fetchval(
                 "select source_manifest_sha256 from tcg.r2_first_cardmarket_guides where system_code=$1 "
                 "order by checked_at asc limit 1", system_code)
             if manifest:
                 stored.add((system_code, manifest))
+                if check_files:
+                    # Same index (system_code, checked_at): the newest write's file date.
+                    file_dates.append(await connection.fetchval(FILE_DATE_SQL, system_code))
         active = {(p["system_code"], p["manifest_sha256"]) for p in await r2_first_service.sources(connection)
                   if p["system_code"] in GAMES}
     # A republished catalogue has new keys/generation: its guides are hidden
@@ -359,7 +383,11 @@ async def scheduled_pass(pool, actor, *, now=None, fx=None):
     priced_systems = {system for system, _ in stored}
     republished = not {pair for pair in active if pair[0] in priced_systems} <= stored
     if not republished:
-        if (_last_attempt and now - _last_attempt < RETRY_AFTER) or (
+        if check_files and stale_file(file_dates, now):
+            # Today's file has not been stored yet: try again soon, whatever checked_at says.
+            if _last_attempt and now - _last_attempt < FILE_RETRY:
+                return None
+        elif (_last_attempt and now - _last_attempt < RETRY_AFTER) or (
                 latest is not None and latest > now - FRESH_FOR):
             return None
     _last_attempt = now
