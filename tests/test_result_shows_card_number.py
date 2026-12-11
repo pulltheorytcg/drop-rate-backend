@@ -56,7 +56,11 @@ def test_no_note_when_the_numbers_agree_padding_aside_and_the_read_number_when_n
 
 
 def test_the_note_is_shown_on_the_result_and_in_the_list():
-    assert 'if (readNote) answer.append(node("p", "dr-scan-result-read", readNote));' in JS
-    assert 'if (readNumberNote(item)) row.append(node("p", "dr-scan-result-read", readNumberNote(item)));' in JS
+    # 11 Dec 2026: both places draw readNumberBlock: the note as before, or a confirmed one-character misread's fold.
+    assert "const readBlock = edit.selected ? readNumberBlock(lead) : null;" in JS
+    assert "if (readBlock) answer.append(readBlock);" in JS
+    assert "const readBlock = readNumberBlock(item);" in JS and "if (readBlock) row.append(readBlock);" in JS
+    block = JS[JS.index("  const readNumberBlock = item =>"):JS.index("  const meta = item =>")]
+    assert 'node("p", "dr-scan-result-read", note)' in block
     meta = JS[JS.index("  const meta = item =>"):JS.index("  // CardSight stopgap")]
     assert "selected(item) ? cardNumber(card) : observed.card_number" in meta
