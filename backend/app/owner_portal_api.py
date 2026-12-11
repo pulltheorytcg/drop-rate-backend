@@ -1488,7 +1488,7 @@ async def owner_graded_certificate_intake(
         # 11 Dec 2026 (owner's option A, TCG_SLAB_CERT_VERIFIES_ENABLED, default off): a PSA/ACE record that agrees
         # on certificate, card and grade verifies the slab; anything else goes to the founder check as before.
         slab_verification = {"verified": False, "reason": "SWITCHED_OFF"}
-        if slab_cert_verify.enabled(get_settings()):
+        if slab_cert_verify.enabled():
             agrees, reason = slab_cert_verify.decide(
                 provider_result, grading_company=payload.grading_company, grade=effective_grade,
                 certificate_number=payload.certificate_number, catalogue=dict(catalogue))

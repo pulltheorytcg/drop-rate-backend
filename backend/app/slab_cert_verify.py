@@ -23,6 +23,7 @@ publishes a slab, and a certificate held in two accounts still alerts the founde
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -46,8 +47,15 @@ returning *
 """
 
 
-def enabled(settings: Any) -> bool:
-    return bool(getattr(settings, "slab_cert_verifies_enabled", False))
+SWITCH = "TCG_SLAB_CERT_VERIFIES_ENABLED"
+
+
+def enabled(settings: Any = None) -> bool:
+    """The switch, off by default. Read from the environment when no settings are given, so slab intake never
+    depends on the rest of the configuration loading; an unreadable value keeps it off."""
+    if settings is not None:
+        return bool(getattr(settings, "slab_cert_verifies_enabled", False))
+    return (os.getenv(SWITCH) or "").strip().casefold() in {"1", "true", "yes", "on"}
 
 
 def _digits(value: Any) -> str:

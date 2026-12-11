@@ -76,12 +76,17 @@ def test_apply_marks_verified_with_the_basis_only_from_not_reviewed_psa_or_ace()
     assert basis["basis"] == "CERTIFICATE_LOOKUP" and basis["provider"] == "PSA" and basis["record_status"] == "VERIFIED"
 
 
-def test_off_by_default_and_wired_into_slab_intake():
+def test_off_by_default_and_wired_into_slab_intake(monkeypatch):
+    monkeypatch.delenv("TCG_SLAB_CERT_VERIFIES_ENABLED", raising=False)
+    assert sv.enabled() is False
+    for value, on in (("true", True), (" ON ", True), ("1", True), ("maybe", False), ("false", False)):
+        monkeypatch.setenv("TCG_SLAB_CERT_VERIFIES_ENABLED", value)
+        assert sv.enabled() is on, value
     assert sv.enabled(SimpleNamespace()) is False
     assert sv.enabled(SimpleNamespace(slab_cert_verifies_enabled=True)) is True
     settings = (ROOT / "backend/app/settings.py").read_text(encoding="utf-8")
     assert 'slab_cert_verifies_enabled=_failsafe_boolean("TCG_SLAB_CERT_VERIFIES_ENABLED", False)' in settings
     intake = (ROOT / "backend/app/owner_portal_api.py").read_text(encoding="utf-8")
-    assert "if slab_cert_verify.enabled(get_settings()):" in intake
+    assert "if slab_cert_verify.enabled():" in intake
     assert '"requires_drop_rate_review": not slab_verification["verified"]' in intake
     assert 'response["slab_verification"] = slab_verification' in intake
