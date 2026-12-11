@@ -783,6 +783,58 @@ def build_app():
                                           os.environ.get("OCR_READER_SECRET"), gallery_store())
         return JSONResponse(payload, status_code=status)
 
+    @api.post("/v1/features/maintain")
+    async def features_maintain(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
+        """11 Dec 2026: keep the feature volume small. action "compact" (float32 positions to float16, after a match
+        replay) or "prune" (files not in keep_keys, the sha1 of every library picture URL). dry_run defaults to true.
+        In the background, one at a time, never beside a build, pausing while any scan read is in flight."""
+        if not key_ok(x_ocr_reader_key, os.environ.get("OCR_READER_SECRET")):
+            return JSONResponse({"error": "UNAUTHORISED"}, status_code=401)
+        try:
+            body = json.loads(await request.body() or b"{}")
+        except ValueError:
+            return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        if not isinstance(body, dict) or body.get("action") not in ("compact", "prune"):
+            return JSONResponse({"error": "BAD_ACTION"}, status_code=400)
+        dry_run = body.get("dry_run", True) is not False
+        keep = body.get("keep_keys")
+        if body["action"] == "prune" and (not isinstance(keep, list) or len(keep) > MAINTAIN_MAX_KEYS or not all(
+                isinstance(k, str) and len(k) == 40 for k in keep)):
+            return JSONResponse({"error": "BAD_KEEP_KEYS"}, status_code=400)
+        try:
+            max_remove = max(0, int(body.get("max_remove") or 0))
+        except (TypeError, ValueError):
+            return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        import feature_cache  # noqa: PLC0415
+        cache = feature_cache.store()
+        if cache is None:
+            return JSONResponse({"error": "FEATURE_CACHE_OFF"}, status_code=409)
+        for job in (_build, _maintain):
+            if job.get("thread") is not None and job["thread"].is_alive():
+                return JSONResponse({"error": "BUSY", "build": _build_status(), "maintain": _maintain_status()},
+                                    status_code=409)
+        import threading  # noqa: PLC0415
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import feature_maintain  # noqa: PLC0415
+        action = body["action"]
+
+        def work():
+            began = time.perf_counter()
+            _maintain.update(state="RUNNING", action=action, dry_run=dry_run, result=None)
+            try:
+                busy = lambda: _stats["in_flight"] > 0  # noqa: E731 - any lane: maintenance never slows a scan
+                if action == "compact":
+                    result = feature_maintain.compact(cache, dry_run=dry_run, busy=busy)
+                else:
+                    result = feature_maintain.prune(cache, keep, dry_run=dry_run, max_remove=max_remove, busy=busy)
+                _maintain.update(state="DONE", result=result, seconds=round(time.perf_counter() - began, 1))
+            except Exception as exc:  # noqa: BLE001
+                _maintain.update(state="FAILED", result={"error": type(exc).__name__})
+            log.warning("FEATURE_MAINTAIN action=%s dry_run=%s state=%s", action, dry_run, _maintain.get("state"))
+        _maintain["thread"] = threading.Thread(target=work, name="feature-maintain", daemon=True)
+        _maintain["thread"].start()
+        return JSONResponse({"accepted": action, "dry_run": dry_run}, status_code=202)
+
     @api.get("/v1/features/status")
     async def features_status(x_ocr_reader_key: str | None = Header(default=None)):
         if not key_ok(x_ocr_reader_key, os.environ.get("OCR_READER_SECRET")):
@@ -790,12 +842,19 @@ def build_app():
         import feature_cache  # noqa: PLC0415
         cache = feature_cache.store()
         return JSONResponse({"enabled": cache is not None, "store": cache.stats() if cache else None,
-                             "build": _build_status(), "reads_in_flight": _stats["in_flight"]})
+                             "build": _build_status(), "maintain": _maintain_status(),
+                             "reads_in_flight": _stats["in_flight"]})
 
     return api
 
 
 _build: dict[str, Any] = {"state": "IDLE"}
+_maintain: dict[str, Any] = {"state": "IDLE"}
+MAINTAIN_MAX_KEYS = 200_000
+
+
+def _maintain_status() -> dict[str, Any]:
+    return {k: v for k, v in _maintain.items() if k != "thread"}
 
 
 def _build_status() -> dict[str, Any]:
