@@ -489,3 +489,88 @@ def _p50(values: Sequence[int]) -> int | None:
 
 
 __all__ = ["candidates", "shortlist", "raised", "variant_lists", "variants", "report", "KS", "DECIDE_KS"]
+
+
+# --- The ONE pre-registered test scoring of R7c (Plan 25 D2, written 11 Dec 2026 before the ff97458 dev run). ---
+# Fixed, never fitted on test. Changing any of these needs Fable and a new dated entry in Plan 25.
+R7C_POINT = (60, 0.3, 0.05)              # k, floor, margin
+R7C_RULES = frozenset({1, 2, 3, 4})
+R7C_LIST = "vector_k60_u_t"              # the reader's top 60 + text + union (rule 4), OCR-tail rescored (rule 2)
+R7C_PASS_EXTRA = 4                       # right-first at least today's + 4, and 0 wrong
+R7C_AGREE_P95_MS = 300.0
+
+
+def r7c_fixed(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome, card_of) -> dict[str, tuple[str, Any]]:
+    """Per scan: R7c at the pre-registered point (today first; R7 fills today's silences). Needs _vlists."""
+    k, floor, margin = R7C_POINT
+    out = {}
+    for row in rows:
+        outcome = today_outcome(row)
+        if outcome != "SILENT":
+            out[str(row["run"])] = ("RIGHT" if card_of(outcome) else "WRONG", {"today": True})
+            continue
+        lists = row.get("_vlists") or {}
+        chosen = recipes.r2_decide(lists.get(R7C_LIST) or [], k, floor, margin) if lists else None
+        if chosen is not None and rule_veto(row, chosen, lists[R7C_LIST], margin, R7C_RULES):
+            chosen = None
+        out[str(row["run"])] = ("SILENT", None) if chosen is None else (("RIGHT" if right_card(row, chosen) else "WRONG"), chosen)
+    return out
+
+
+def r7c_counts(rows, per, today_outcome, card_of, wilson) -> dict[str, Any]:
+    """Aggregate only: R7c and today on the same scans, with 95% intervals. Never a scan's detail."""
+    n = len(rows)
+    right = sum(1 for r in rows if per[str(r["run"])][0] == "RIGHT")
+    wrong = sum(1 for r in rows if per[str(r["run"])][0] == "WRONG")
+    answered = right + wrong
+    t_right = sum(1 for r in rows if card_of(today_outcome(r)))
+    t_wrong = sum(1 for r in rows if today_outcome(r) == "WRONG")
+    t_answered = sum(1 for r in rows if today_outcome(r) != "SILENT")
+    return {"scans": n, "R7c": {"answered": answered, "right": right, "wrong": wrong,
+                                "right_ci95": wilson(right, n), "wrong_ci95": wilson(wrong, answered or 0)},
+            "today": {"answered": t_answered, "right": t_right, "wrong": t_wrong,
+                      "right_ci95": wilson(t_right, n), "wrong_ci95": wilson(t_wrong, t_answered or 0)}}
+
+
+def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, score_test: bool,
+                     dev_report: Mapping[str, Any], scorings_so_far: int) -> dict[str, Any]:
+    """The dev precondition, always reported; the test side scored once, aggregate only, only when unlocked and the
+    precondition holds in this same run."""
+    dev = [r for r in rows if str(r.get("split") or "").startswith("dev") and r.get("_vector")]
+    variant_lists(dev, None, None, recipes)
+    dev_per = r7c_fixed(dev, recipes, right_card, today_outcome, card_of)
+    dev_counts = r7c_counts(dev, dev_per, today_outcome, card_of, wilson)
+    p95 = ((dev_report.get("added_ms") or {}).get("agreement_top60_plus_read_only") or {}).get("p95")
+    outside = ((dev_report.get("variants") or {}).get("R7_k60_rules") or {}).get("candidates_outside_top_scored")
+    checks = {"r7c_dev_wrong_0": dev_counts["R7c"]["wrong"] == 0,
+              "agreement_p95_under_300ms": p95 is not None and p95 < R7C_AGREE_P95_MS,
+              "top60_scoring_changes_no_answer": outside == 0}
+    held = all(checks.values())
+    result: dict[str, Any] = {
+        "preregistered": {"point": list(R7C_POINT), "rules": sorted(R7C_RULES), "list": R7C_LIST, "today_first": True,
+                          "pass_bar": f"0 wrong and right >= today's right + {R7C_PASS_EXTRA}"},
+        "dev_at_point": dev_counts, "dev_answers_at_point": {run: v[0] for run, v in sorted(dev_per.items())},
+        "precondition": {**checks, "agreement_p95_ms": p95, "held": held,
+                         "not_checked_in_run": "answers identical to bb604ec at the point: compare dev_answers_at_point "
+                                               "with the previous run's"}}
+    for r in dev:
+        r.pop("_vlists", None)
+    if not score_test:
+        result["test"] = "locked"
+        return result
+    if not held:
+        result["test"] = "REFUSED: the dev precondition did not hold in this run; the test side was not scored"
+        return result
+    test = [r for r in rows if r.get("split") == "test"]
+    with_vector = [r for r in test if r.get("_vector")]
+    variant_lists(with_vector, None, None, recipes)
+    per = r7c_fixed(test, recipes, right_card, today_outcome, card_of)
+    counts = r7c_counts(test, per, today_outcome, card_of, wilson)
+    for r in with_vector:
+        r.pop("_vlists", None)
+    passed = counts["R7c"]["wrong"] == 0 and counts["R7c"]["right"] >= counts["today"]["right"] + R7C_PASS_EXTRA
+    result["test"] = {**counts, "no_vector_data": len(test) - len(with_vector), "passed": passed,
+                      "scoring_number": scorings_so_far + 1,
+                      "record": f"add scoring {scorings_so_far + 1} (R7c, this bench version, today's date, the counts "
+                                "above, passed/failed) to bench_splits.json test_scorings and Plan 25 D2"}
+    return result

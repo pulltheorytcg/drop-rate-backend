@@ -1289,7 +1289,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                                    "agree_top_ms": round((time.perf_counter() - top_began) * 1000, 1),
                                                    "first_of_game": truth.get("truth_system") not in vector_games_called,
                                                    "union": len(union_rows),
-                                                   "text": all_text if str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev") else ""}
+                                                   # rules 1 and 3 need the read on both sides; never in the output
+                                                   "text": all_text}
                             vector_games_called.add(vector_called_now)
                         else:
                             vector_timing["refused"].append(str(near.get("error") or status))
@@ -1340,9 +1341,10 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     for r in rows:
         r["split"] = splits["assignment"].get(card_key(r))
     score_test = os.getenv(SCORE_TEST_ENV, "").strip() == str(scorings_so_far + 1)
-    # Locked (the default): every report below is dev only; the test side shows only its make-up (mix).
-    scored = rows if score_test else [r for r in rows if r.get("split") != "test"]
-    recipe_report = recipes_report(rows, recipes, rr.same_number, score_test)
+    # Scoring 2 is the ONE pre-registered scoring of R7c (Plan 25 D2, 11 Dec): the unlock scores R7c at its fixed point
+    # and today's reader on the same test scans, aggregate only. Every other report stays dev only.
+    scored = [r for r in rows if r.get("split") != "test"]
+    recipe_report = recipes_report(rows, recipes, rr.same_number, False)
     # Test is scored only when a recipe is proposed, never read scan by scan: its rows carry no recipe detail.
     test_hidden = ("r2", "r6", "recall", "outcomes", "checks", "oracle", "firsts", "pictures", "truth_number", "truth_name",
                    "selected_catalogue_id", "name_gaps", "card_relative")
@@ -1361,6 +1363,9 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     vector_report = vector_recipe.report(
         dev_rows, recipes, right_card, lambda r: (r.get("outcomes") or {}).get("free_reader/fr1-today", "SILENT"),
         card_of, blurred, scan_refs, card_key)
+    r7c_report = vector_recipe.r7c_test_scoring(
+        rows, recipes, right_card, lambda r: (r.get("outcomes") or {}).get("free_reader/fr1-today", "SILENT"),
+        card_of, wilson, score_test, vector_report, scorings_so_far)
     public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "truth_ids", "_scanref", "run_full", "_vector")
                     and not (str(r.get("split")) == "test" and k in test_hidden)} for r in rows]
     for r, pr in zip(rows, public_rows):
@@ -1370,7 +1375,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             "test_lock": {"scored_this_run": score_test, "test_scorings_before": scorings_so_far,
                           "unlock": f"{SCORE_TEST_ENV}={scorings_so_far + 1} scores test once more (record it in "
                                     "bench_splits.json test_scorings and Plan 25 D2)",
-                          "reports_cover": "dev and test" if score_test else "dev only"},
+                          "reports_cover": "dev only; the test side only in R7c_preregistered.test (aggregate)"
+                                           if score_test else "dev only"},
             "mix": mix(rows),
             "scorecard": scorecard(scored, METHODS),
             "five_checks": check_tables(scored, METHODS), "stock_picture_coverage": coverage,
@@ -1387,6 +1393,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             "scan_references_outline_dev": scan_refs_outline,
             "card_relative_dev": card_relative.report(dev_rows, blurred),
             "R7_vector_shortlist_dev": vector_report,
+            "R7c_preregistered": r7c_report,
             "vector_firststage": {"indexes": reader_indexes, "refused": dict(Counter(vector_timing["refused"])),
                                   **{k: _quantiles(v) for k, v in vector_timing.items() if k != "refused"}},
             # Pane-check suspects (9 Dec): founder-owner tier-A scans whose photo nearly matches its own stock picture.
