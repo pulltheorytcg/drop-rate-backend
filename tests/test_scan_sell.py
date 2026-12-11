@@ -190,3 +190,30 @@ def test_stop_selling_withdraws_from_shopify_ebay_and_whatnot(monkeypatch):
     assert sorted(channel for channel, _, _ in calls) == ["EBAY", "SHOPIFY", "WHATNOT"]
     assert all(ids == [str(item_id)] and reason == "PERSONAL_COLLECTION" for _, ids, reason in calls)
     assert result["channels"]["ebay"] == "WITHDRAWN" and result["inventory"]["sale_intent"] == "PERSONAL_COLLECTION"
+
+
+# --- missing finish or language: chips pick the card's own version (same set, number, name) -----------------------
+
+SIBLINGS = [{"id": "normal-en", "variant": "Normal", "language": "English"},
+            {"id": "reverse-en", "variant": "Reverse Holofoil", "language": "English"},
+            {"id": "normal-jp", "variant": "Normal", "language": "Japanese"},
+            {"id": "unknown-en", "variant": "Unknown", "language": "English"},
+            {"id": "normal-ko", "variant": "Normal", "language": "Korean"}]
+
+
+def test_chips_offer_only_known_finishes_and_sellable_languages():
+    options = scan_sell.chip_options(_product(variant="Unknown"), SIBLINGS)
+    assert options == {"finish": ["Normal", "Reverse Holofoil"], "language": ["English", "Japanese"]}
+
+
+def test_a_chip_choice_selects_that_versions_own_entry_or_nothing():
+    unknown = _product(variant="Unknown", language="English")
+    assert scan_sell.chosen_sibling(unknown, SIBLINGS, finish="Reverse Holofoil", language=None)["id"] == "reverse-en"
+    assert scan_sell.chosen_sibling(unknown, SIBLINGS, finish="Normal", language="Japanese")["id"] == "normal-jp"
+    assert scan_sell.chosen_sibling(unknown, SIBLINGS, finish="Foil", language=None) is None
+
+
+def test_printings_count_set_and_language_in_catalogue_and_library():
+    sql = " ".join(scan_sell.PRODUCT_SQL.split())
+    assert "greatest(" in sql and "tcg.reference_cards" in sql and "count(distinct (r.set_id" in sql
+    assert "o.variant" not in sql  # finishes of one printing are not versions

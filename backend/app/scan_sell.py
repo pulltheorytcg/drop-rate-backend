@@ -52,11 +52,37 @@ EVENTS = ("OFFERED", "TAPPED", "UNDONE", "LIVE", "STOPPED", "FAILED")
 
 PRODUCT_SQL = """
 select p.id, p.product_type, p.game, p.name, p.set_name, p.card_number, p.variant, p.language,
-       (select count(*) from tcg.catalogue_products o
-         where o.product_type='CARD' and o.game=p.game
-           and nullif(upper(btrim(o.card_number)),'')=upper(btrim(p.card_number))
-           and lower(btrim(o.name))=lower(btrim(p.name)))::int as printings
+       -- A printing is a set and language; finishes of one printing are asked as chips, not as versions.
+       -- Counted in the catalogue and in the reference library (which holds printings no seller has added
+       -- yet); the larger count wins, so a card is never called "single printing" too early.
+       greatest(
+         (select count(distinct (lower(btrim(coalesce(o.set_name,''))), lower(btrim(coalesce(o.language,'')))))
+            from tcg.catalogue_products o
+           where o.product_type='CARD' and o.game=p.game
+             and nullif(upper(btrim(o.card_number)),'')=upper(btrim(p.card_number))
+             and lower(btrim(o.name))=lower(btrim(p.name))),
+         (select count(distinct (r.set_id, lower(btrim(coalesce(r.language,'')))))
+            from tcg.provider_catalogue_mappings m
+            join tcg.reference_cards rc on rc.provider=m.source_provider and rc.provider_id=m.provider_id
+             and rc.language=m.provider_language
+            join tcg.reference_cards r on r.system_code=rc.system_code and r.number_key=rc.number_key
+             and lower(btrim(r.name))=lower(btrim(rc.name))
+           where m.catalogue_id=p.id and m.match_status='VERIFIED'))::int as printings
   from tcg.catalogue_products p where p.id=$1
+"""
+
+# The same card's other versions (finish or language), so a missing finish or language is asked as chips and the
+# tile adds the chosen version's own catalogue entry with its own price. Same game, set, number and name.
+SIBLINGS_SQL = """
+select o.id, o.variant, o.language
+  from tcg.catalogue_products p
+  join tcg.catalogue_products o on o.product_type='CARD' and o.game=p.game
+   and lower(btrim(coalesce(o.set_name,'')))=lower(btrim(coalesce(p.set_name,'')))
+   and nullif(upper(btrim(o.card_number)),'')=upper(btrim(p.card_number))
+   and lower(btrim(o.name))=lower(btrim(p.name))
+ where p.id=$1
+ order by o.variant, o.language, o.id
+ limit 40
 """
 
 RUN_SQL = """
@@ -188,6 +214,29 @@ class ReadyRequest(BaseModel):
     run_id: UUID
     catalogue_id: UUID
     version_tapped: bool = False
+    # The seller's chip choice when the finish or the language was missing (asked on the tile).
+    finish: str | None = Field(default=None, max_length=40)
+    language: str | None = Field(default=None, max_length=40)
+
+
+def chosen_sibling(product: dict, siblings: list[dict], *, finish: str | None, language: str | None) -> dict | None:
+    """The version of this card with the chosen finish and/or language, or None when there is no such entry."""
+    want_finish = (finish or product.get("variant") or "").strip().casefold()
+    want_language = (clean_language(language) or clean_language(product.get("language")) or "").casefold()
+    for row in siblings:
+        if (str(row.get("variant") or "").strip().casefold() == want_finish
+                and (clean_language(row.get("language")) or "").casefold() == want_language):
+            return row
+    return None
+
+
+def chip_options(product: dict, siblings: list[dict]) -> dict[str, list[str]]:
+    """The finishes and languages this card exists in (known values only), for the tile's chips."""
+    finishes = sorted({str(r.get("variant")).strip() for r in siblings
+                       if str(r.get("variant") or "").strip().casefold() in KNOWN_FINISHES})
+    languages = sorted({clean_language(r.get("language")) for r in siblings if clean_language(r.get("language"))
+                        and (clean_language(r.get("language")) or "").casefold() != KOREAN})
+    return {"finish": finishes, "language": languages}
 
 
 class SellEvent(BaseModel):
@@ -212,6 +261,7 @@ async def ready(payload: ReadyRequest, request: Request,
     owner_id = access["owner_id"]
     if not allowed_owner(settings, owner_id, is_founder(access)):
         return {"offer": "OFF", "reasons": ["SWITCHED_OFF"], "missing": [], "grace_seconds": GRACE_SECONDS}
+    options: dict[str, list[str]] = {"finish": [], "language": []}
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         product_row = await connection.fetchrow(PRODUCT_SQL, payload.catalogue_id)
         run_row = await connection.fetchrow(RUN_SQL, payload.run_id, owner_id)
@@ -219,12 +269,25 @@ async def ready(payload: ReadyRequest, request: Request,
         price_minor = price_label = None
         picture = False
         if product is not None and product.get("product_type") == "CARD":
+            siblings = [dict(r) for r in await connection.fetch(SIBLINGS_SQL, product["id"])]
+            options = chip_options(product, siblings)
+            if payload.finish or payload.language:
+                chosen = chosen_sibling(product, siblings, finish=payload.finish, language=payload.language)
+                if chosen is not None and str(chosen["id"]) != str(product["id"]):
+                    sibling_row = await connection.fetchrow(PRODUCT_SQL, chosen["id"])
+                    if sibling_row is not None:
+                        product = dict(sibling_row)
             price_minor, price_label = await _price(connection, product, owner_id)
             language = clean_language(product.get("language")) or ""
             picture = bool(await connection.fetchval(PICTURE_SQL, product["id"], language,
                                                      str(product.get("variant") or "")))
-    return decide(product, dict(run_row) if run_row else None, version_tapped=payload.version_tapped,
-                  price_minor=price_minor, price_label=price_label, picture=picture)
+    # A finish or language chip never stands in for the version choice: it is only offered once Sell is.
+    answer = decide(product, dict(run_row) if run_row else None,
+                    version_tapped=payload.version_tapped,
+                    price_minor=price_minor, price_label=price_label, picture=picture)
+    answer["catalogue_id"] = str(product["id"]) if product else None
+    answer["options"] = options
+    return answer
 
 
 @router.post("/api/v1/owner/scan-sell/events", status_code=202)

@@ -1,0 +1,219 @@
+/* Plan 27 (Fable approved 11 Dec 2026): "Sell for £X" on the phone scanner's result tile.
+   Behind TCG_SCAN_SELL_ENABLED, founders and listed test accounts (the server answers "OFF" for everyone else, and
+   the tile then shows exactly what it showed before).
+
+   The scanner calls, for a result tile whose card is a catalogue card:
+     const answer = await DropRateScanSell.offer({runId, catalogueId, versionTapped, request});
+     const block = DropRateScanSell.render(answer, {runId, scanStartedAt, request, add, onState});
+     if (block) tile.append(block);   // null: show Add / version tiles as today
+   - request(url, options): the page's API call (JSON; throws an Error whose message is the server's detail).
+   - add(catalogueId): adds that card to the collection as the scanner's Add does; resolves {inventory_id, version}.
+   - onState(state): "GOING", "UNDONE", "LIVE", "NOT_LIVE", "STOPPED", "CANCELLED" (so the tile can hide Add).
+
+   What the seller sees, with nothing missing: "Sell for £X" (the price from the one-price rule) and a
+   "Near Mint · Change" line. Tap: "Going on sale at £X · Undo" for 10 s, nothing published yet; then the card is
+   added and put on sale through the ordinary Sell (origin SCAN_SELL), and the tile says "On sale at £X · Stop
+   selling". Undo inside the 10 s publishes nothing. A missing price, finish or language is asked on the tile; a
+   card with no shop picture yet is offered "Sell when ready". Text only, never HTML. */
+"use strict";
+(function () {
+  const CONDITIONS = ["Near Mint", "Lightly Played", "Moderately Played", "Heavily Played", "Damaged"];
+  const NO_PICTURE = "No shop picture for this version yet. It goes on sale now and is listed as soon as Drop Rate adds the picture.";
+  const pounds = minor => "£" + (minor / 100).toFixed(2);
+  const toMinor = text => {
+    const number = Number(String(text || "").replace(/[£,\s]/g, ""));
+    return Number.isFinite(number) && number > 0 ? Math.round(number * 100) : null;
+  };
+  const el = (tag, className, text) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  };
+  const button = (text, onClick, className) => {
+    const node = el("button", className, text);
+    node.type = "button";
+    node.addEventListener("click", onClick);
+    return node;
+  };
+
+  async function offer({runId, catalogueId, versionTapped = false, finish = null, language = null, request}) {
+    if (!runId || !catalogueId) return {offer: "ADD_ONLY", reasons: ["NOT_IN_CATALOGUE"], missing: []};
+    try {
+      return await request("/api/v1/owner/scan-sell/ready", {method: "POST", body: JSON.stringify({
+        run_id: runId, catalogue_id: catalogueId, version_tapped: Boolean(versionTapped),
+        finish: finish || null, language: language || null})});
+    } catch {
+      return {offer: "OFF", reasons: ["READY_CHECK_FAILED"], missing: []};
+    }
+  }
+
+  function event(ctx, name, extra = {}) {
+    // The trail never blocks selling: a failure is ignored.
+    Promise.resolve().then(() => ctx.request("/api/v1/owner/scan-sell/events", {method: "POST", body: JSON.stringify({
+      run_id: ctx.runId, event: name, ...extra})})).catch(() => {});
+  }
+
+  function render(answer, ctx) {
+    if (!answer || answer.offer !== "SELL") return null;
+    const wait = ctx.wait || (ms => new Promise(resolve => setTimeout(resolve, ms)));
+    const box = el("div", "dr-scan-sell");
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", "Sell this card");
+    let current = answer, condition = answer.condition || "Near Mint", typedPrice = null, finish = null, language = null;
+    let undone = false, busy = false, sold = null;
+    const status = el("p", "dr-scan-sell-status");
+    status.setAttribute("role", "status");
+
+    const priceMinor = () => (Number.isInteger(current.price_minor) && current.price_minor >= 100 ? current.price_minor : typedPrice);
+    const missing = name => (current.missing || []).includes(name);
+
+    function chips(label, values, chosen, onPick, kind) {
+      const row = el("div", "dr-scan-sell-chips");
+      row.dataset.chips = kind;
+      row.append(el("span", "dr-scan-sell-chips-label", label));
+      for (const value of values) {
+        const chip = button(value, () => onPick(value), "dr-scan-sell-chip" + (value === chosen ? " is-chosen" : ""));
+        chip.dataset.value = value;
+        chip.setAttribute("aria-pressed", String(value === chosen));
+        row.append(chip);
+      }
+      return row;
+    }
+
+    async function requery(next) {
+      finish = next.finish ?? finish; language = next.language ?? language;
+      busy = true; draw();
+      const again = await offer({runId: ctx.runId, catalogueId: answer.catalogue_id || ctx.catalogueId,
+        versionTapped: ctx.versionTapped, finish, language, request: ctx.request});
+      busy = false;
+      if (again.offer === "SELL") current = again;
+      else status.textContent = "This version can't be sold from here. Use Add instead.";
+      draw();
+    }
+
+    function draw() {
+      box.replaceChildren();
+      if (sold) return drawSold();
+      const price = priceMinor();
+      if (missing("finish")) {
+        box.append(chips("Which finish is it?", current.options?.finish || [], finish, value => requery({finish: value}), "finish"));
+      }
+      if (missing("language")) {
+        box.append(chips("Which language?", current.options?.language || [], language, value => requery({language: value}), "language"));
+      }
+      if (missing("price") && !missing("finish")) {
+        const label = el("label", "dr-scan-sell-price", "No guide price yet. Your price: ");
+        const input = el("input");
+        input.type = "text"; input.inputMode = "decimal"; input.placeholder = "£";
+        input.value = typedPrice ? (typedPrice / 100).toFixed(2) : "";
+        input.addEventListener("input", () => { typedPrice = toMinor(input.value); sell.disabled = !ready(); sell.textContent = sellText(); });
+        label.append(input); box.append(label);
+      }
+      const conditionLine = el("p", "dr-scan-sell-condition");
+      conditionLine.append(el("span", null, condition + " · "));
+      const change = button("Change", () => { conditionLine.replaceWith(chips("Condition", CONDITIONS, condition,
+        value => { condition = value; draw(); }, "condition")); }, "dr-scan-sell-text-button");
+      change.dataset.changeCondition = "true";
+      conditionLine.append(change); box.append(conditionLine);
+      if (current.picture === "NONE") box.append(el("p", "dr-scan-sell-note", NO_PICTURE));
+      const sell = button(sellText(), tap, "dr-scan-primary dr-scan-sell-button");
+      sell.dataset.scanSell = "true";
+      sell.disabled = busy || !ready();
+      box.append(sell, status);
+      function ready() { return !missing("finish") && !missing("language") && Number.isInteger(priceMinor()) && priceMinor() >= 100; }
+      function sellText() {
+        const amount = priceMinor();
+        const verb = current.picture === "NONE" ? "Sell when ready" : "Sell";
+        return amount ? `${verb} for ${pounds(amount)}` : verb;
+      }
+    }
+
+    async function tap() {
+      const amount = priceMinor();
+      if (!amount || busy) return;
+      busy = true; undone = false;
+      event(ctx, "TAPPED", {price_minor: amount, offer: "SELL"});
+      ctx.onState?.("GOING");
+      box.replaceChildren();
+      const line = el("p", "dr-scan-sell-going", `Going on sale at ${pounds(amount)}`);
+      const undo = button("Undo", () => {
+        undone = true; busy = false;
+        event(ctx, "UNDONE", {price_minor: amount});
+        ctx.onState?.("UNDONE");
+        status.textContent = "Not put on sale.";
+        draw();
+      }, "dr-scan-sell-undo");
+      undo.dataset.scanSellUndo = "true";
+      line.append(" · ", undo);
+      box.append(line, status);
+      await wait((current.grace_seconds ?? 10) * 1000);
+      if (undone) return;
+      undo.disabled = true;
+      // Check again just before publishing: the silent paid-answer check may have flagged the answer meanwhile.
+      const latest = await offer({runId: ctx.runId, catalogueId: answer.catalogue_id || ctx.catalogueId,
+        versionTapped: ctx.versionTapped, finish, language, request: ctx.request});
+      if (undone) return;
+      if (latest.offer !== "SELL") {
+        busy = false;
+        event(ctx, "FAILED", {price_minor: amount, offer: latest.offer === "OFF" ? null : latest.offer});
+        ctx.onState?.("CANCELLED");
+        box.replaceChildren(el("p", "dr-scan-sell-status", "Not put on sale: check the version, then use Add."));
+        return;
+      }
+      try {
+        const added = await ctx.add(latest.catalogue_id || current.catalogue_id || ctx.catalogueId);
+        const result = await ctx.request(`/api/v1/owner/inventory/${encodeURIComponent(added.inventory_id)}/sell`, {
+          method: "POST", body: JSON.stringify({version: added.version, store_price_minor: amount, condition,
+            origin: "SCAN_SELL"})});
+        sold = {inventory_id: added.inventory_id, version: result?.item?.version ?? added.version + 1, amount,
+                state: result?.state, reasons: result?.reasons || []};
+        if (result?.state === "LIVE") {
+          event(ctx, "LIVE", {inventory_id: added.inventory_id, price_minor: amount,
+            seconds: ctx.scanStartedAt ? Math.max(0, Math.round((Date.now() - ctx.scanStartedAt) / 1000)) : null});
+          ctx.onState?.("LIVE");
+        } else {
+          ctx.onState?.("NOT_LIVE");
+        }
+      } catch (error) {
+        busy = false;
+        event(ctx, "FAILED", {price_minor: amount});
+        ctx.onState?.("NOT_LIVE");
+        box.replaceChildren(el("p", "dr-scan-sell-status", error?.message || "This card could not be put on sale. It may be in your collection; try Sell there."));
+        return;
+      }
+      busy = false;
+      draw();
+    }
+
+    function drawSold() {
+      const live = sold.state === "LIVE";
+      const line = el("p", "dr-scan-sell-done", live ? `On sale at ${pounds(sold.amount)}`
+        : (sold.reasons[0] || "Added to your collection. Not on sale yet."));
+      if (live || sold.state === "QUEUED") {
+        const stop = button("Stop selling", async () => {
+          stop.disabled = true;
+          try {
+            await ctx.request(`/api/v1/owner/inventory/${encodeURIComponent(sold.inventory_id)}/stop-selling`,
+              {method: "POST", body: JSON.stringify({version: sold.version})});
+            event(ctx, "STOPPED", {inventory_id: sold.inventory_id, price_minor: sold.amount});
+            ctx.onState?.("STOPPED");
+            box.replaceChildren(el("p", "dr-scan-sell-done", "Stopped. It stays in your collection."));
+          } catch (error) {
+            stop.disabled = false;
+            status.textContent = error?.message || "Could not stop selling. Try again from your collection.";
+          }
+        }, "dr-scan-sell-text-button");
+        stop.dataset.scanSellStop = "true";
+        line.append(" · ", stop);
+      }
+      box.append(line, status);
+    }
+
+    event(ctx, "OFFERED", {price_minor: priceMinor(), offer: "SELL"});
+    draw();
+    return box;
+  }
+
+  window.DropRateScanSell = Object.freeze({offer, render, CONDITIONS});
+})();

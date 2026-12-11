@@ -1,0 +1,183 @@
+// Plan 27 (Fable, 11 Dec 2026): "Sell for £X" on the scanner tile (static/scan-sell.js).
+// Undo inside the 10 s window publishes nothing; after it the card is added and sold with origin SCAN_SELL;
+// Stop selling withdraws it; missing price, finish and language are asked on the tile; OFF / VERSIONS / ADD_ONLY
+// show nothing new; a flag that arrives during the window cancels the sale.
+const {JSDOM} = require('jsdom');
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const source = fs.readFileSync(path.join(__dirname, '../../backend/app/static/scan-sell.js'), 'utf8');
+const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(resolve => setTimeout(resolve, 2)); };
+
+function page() {
+  const dom = new JSDOM('<body><div id="tile"></div></body>', {url: 'https://example.test/owner', runScripts: 'outside-only'});
+  dom.window.eval(source);
+  return dom.window;
+}
+
+function harness(w, {ready, sellState = 'LIVE'} = {}) {
+  const calls = [], added = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const answers = Array.isArray(ready) ? [...ready] : null;
+  const request = async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({url, body});
+    if (url === '/api/v1/owner/scan-sell/ready') {
+      return answers ? (answers.length > 1 ? answers.shift() : answers[0]) : typeof ready === 'function' ? ready(body) : ready;
+    }
+    if (url === '/api/v1/owner/scan-sell/events') return {kept: 1};
+    if (url.endsWith('/sell')) return {state: sellState, item: {version: body.version + 1}, reasons: sellState === 'LIVE' ? [] : ['Approved. Shopify listing is switched off right now.']};
+    if (url.endsWith('/stop-selling')) return {state: 'IN_COLLECTION'};
+    throw new Error('unexpected ' + url);
+  };
+  const ctx = {runId: 'run-1', catalogueId: 'cat-1', scanStartedAt: Date.now() - 21000, request,
+    add: async catalogueId => { added.push(catalogueId); return {inventory_id: 'inv-1', version: 1}; },
+    wait: () => gate, states: [], onState: state => ctx.states.push(state)};
+  return {ctx, calls, added, release, events: () => calls.filter(c => c.url.endsWith('/events')).map(c => c.body.event)};
+}
+
+const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_minor: 420, price_label: 'eBay asking',
+  condition: 'Near Mint', picture: 'READY', grace_seconds: 10, catalogue_id: 'cat-1', options: {finish: [], language: []}};
+
+(async () => {
+  // 1. OFF, VERSIONS and ADD_ONLY add nothing to the tile (the tile stays exactly as today).
+  {
+    const w = page();
+    for (const offer of ['OFF', 'VERSIONS', 'ADD_ONLY']) assert.equal(w.DropRateScanSell.render({offer, missing: []}, {}), null);
+    const none = await w.DropRateScanSell.offer({runId: 'r', catalogueId: null, request: async () => { throw new Error('no call'); }});
+    assert.equal(none.offer, 'ADD_ONLY');                          // a library card not yet in the catalogue
+    const failed = await w.DropRateScanSell.offer({runId: 'r', catalogueId: 'c', request: async () => { throw new Error('500'); }});
+    assert.equal(failed.offer, 'OFF');                             // the check failing never shows Sell
+  }
+
+  // 2. Sell: the price on the button, Near Mint shown, Undo inside the window publishes nothing.
+  {
+    const w = page(); const h = harness(w, {ready: SELL});
+    const box = w.DropRateScanSell.render(SELL, h.ctx); w.document.getElementById('tile').append(box);
+    const sell = box.querySelector('[data-scan-sell]');
+    assert.equal(sell.textContent, 'Sell for £4.20');
+    assert.match(box.textContent, /Near Mint · Change/);
+    sell.click(); await tick();
+    assert.match(box.textContent, /Going on sale at £4\.20 · Undo/);
+    box.querySelector('[data-scan-sell-undo]').click(); await tick();
+    h.release(); await tick();
+    assert.deepEqual(h.added, [], 'Undo must not add the card');
+    assert.equal(h.calls.filter(c => c.url.endsWith('/sell')).length, 0, 'Undo must not publish');
+    assert.deepEqual(h.events(), ['OFFERED', 'TAPPED', 'UNDONE']);
+    assert.equal(box.querySelector('[data-scan-sell]').textContent, 'Sell for £4.20');   // the offer is back
+  }
+
+  // 3. After the window: re-checked, added, sold with origin SCAN_SELL, then Stop selling withdraws it.
+  {
+    const w = page(); const h = harness(w, {ready: SELL});
+    const box = w.DropRateScanSell.render(SELL, h.ctx);
+    box.querySelector('[data-scan-sell]').click(); await tick();
+    h.release(); await tick(10);
+    const sale = h.calls.find(c => c.url === '/api/v1/owner/inventory/inv-1/sell');
+    assert.deepEqual(sale.body, {version: 1, store_price_minor: 420, condition: 'Near Mint', origin: 'SCAN_SELL'});
+    assert.deepEqual(h.added, ['cat-1']);
+    assert.equal(h.calls.filter(c => c.url === '/api/v1/owner/scan-sell/ready').length, 1, 'checked again before publishing');
+    assert.match(box.textContent, /On sale at £4\.20 · Stop selling/);
+    const live = h.calls.find(c => c.url.endsWith('/events') && c.body.event === 'LIVE');
+    assert.ok(live.body.seconds >= 21 && live.body.inventory_id === 'inv-1');
+    box.querySelector('[data-scan-sell-stop]').click(); await tick();
+    const stop = h.calls.find(c => c.url === '/api/v1/owner/inventory/inv-1/stop-selling');
+    assert.deepEqual(stop.body, {version: 2});
+    assert.match(box.textContent, /Stopped\. It stays in your collection\./);
+    assert.deepEqual(h.events(), ['OFFERED', 'TAPPED', 'LIVE', 'STOPPED']);
+    assert.deepEqual(h.ctx.states, ['GOING', 'LIVE', 'STOPPED']);
+  }
+
+  // 4. A paid-answer flag that arrives during the window cancels the sale: nothing added or published.
+  {
+    const w = page(); const h = harness(w, {ready: {offer: 'ADD_ONLY', reasons: ['PAID_CHECK_FLAGGED'], missing: []}});
+    const box = w.DropRateScanSell.render(SELL, h.ctx);
+    box.querySelector('[data-scan-sell]').click(); await tick();
+    h.release(); await tick(8);
+    assert.deepEqual(h.added, []);
+    assert.equal(h.calls.filter(c => c.url.endsWith('/sell')).length, 0);
+    assert.match(box.textContent, /Not put on sale/);
+    assert.deepEqual(h.ctx.states, ['GOING', 'CANCELLED']);
+  }
+
+  // 5. Condition: one tap to change, chips from the app's list; the sale carries the choice.
+  {
+    const w = page(); const h = harness(w, {ready: SELL});
+    const box = w.DropRateScanSell.render(SELL, h.ctx);
+    box.querySelector('[data-change-condition]').click();
+    const chips = [...box.querySelectorAll('[data-chips="condition"] button')].map(b => b.textContent);
+    assert.deepEqual(chips, ['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged']);
+    box.querySelector('[data-chips="condition"] [data-value="Lightly Played"]').click();
+    assert.match(box.textContent, /Lightly Played · Change/);
+    box.querySelector('[data-scan-sell]').click(); await tick(); h.release(); await tick(10);
+    assert.equal(h.calls.find(c => c.url.endsWith('/sell')).body.condition, 'Lightly Played');
+  }
+
+  // 6. Missing price: typed on the tile (at least £1) before Sell is possible.
+  {
+    const w = page(); const answer = {...SELL, price_minor: null, missing: ['price']};
+    const h = harness(w, {ready: answer});
+    const box = w.DropRateScanSell.render(answer, h.ctx);
+    const sell = box.querySelector('[data-scan-sell]');
+    assert.equal(sell.disabled, true);
+    const input = box.querySelector('.dr-scan-sell-price input');
+    input.value = '0.50'; input.dispatchEvent(new w.Event('input'));
+    assert.equal(sell.disabled, true);
+    input.value = '3.75'; input.dispatchEvent(new w.Event('input'));
+    assert.equal(sell.disabled, false); assert.equal(sell.textContent, 'Sell for £3.75');
+    sell.click(); await tick(); h.release(); await tick(10);
+    assert.equal(h.calls.find(c => c.url.endsWith('/sell')).body.store_price_minor, 375);
+  }
+
+  // 7. Missing finish: chips; the choice asks again and sells the chosen version's own card at its own price.
+  {
+    const w = page();
+    const unknown = {...SELL, price_minor: null, missing: ['finish', 'price'], options: {finish: ['Normal', 'Reverse Holofoil'], language: []}};
+    const chosen = {...SELL, price_minor: 150, catalogue_id: 'cat-reverse'};
+    const h = harness(w, {ready: body => (body.finish === 'Reverse Holofoil' ? chosen : unknown)});
+    const box = w.DropRateScanSell.render(unknown, h.ctx);
+    assert.equal(box.querySelector('[data-scan-sell]').disabled, true);
+    assert.equal(box.querySelector('.dr-scan-sell-price'), null, 'price waits for the finish');
+    box.querySelector('[data-chips="finish"] [data-value="Reverse Holofoil"]').click(); await tick(6);
+    assert.equal(box.querySelector('[data-scan-sell]').textContent, 'Sell for £1.50');
+    box.querySelector('[data-scan-sell]').click(); await tick(); h.release(); await tick(10);
+    assert.deepEqual(h.added, ['cat-reverse']);
+  }
+
+  // 8. Missing language: chips, as for finish.
+  {
+    const w = page();
+    const blank = {...SELL, missing: ['language'], options: {finish: [], language: ['English', 'Japanese']}};
+    const h = harness(w, {ready: body => (body.language === 'Japanese' ? {...SELL, catalogue_id: 'cat-jp', price_minor: 900} : blank)});
+    const box = w.DropRateScanSell.render(blank, h.ctx);
+    box.querySelector('[data-chips="language"] [data-value="Japanese"]').click(); await tick(6);
+    assert.equal(box.querySelector('[data-scan-sell]').textContent, 'Sell for £9.00');
+  }
+
+  // 9. No shop picture: offered as "Sell when ready" with the reason on the tile; a non-LIVE answer is said plainly.
+  {
+    const w = page(); const answer = {...SELL, picture: 'NONE'};
+    const h = harness(w, {ready: answer, sellState: 'QUEUED'});
+    const box = w.DropRateScanSell.render(answer, h.ctx);
+    assert.equal(box.querySelector('[data-scan-sell]').textContent, 'Sell when ready for £4.20');
+    assert.match(box.textContent, /No shop picture for this version yet/);
+    box.querySelector('[data-scan-sell]').click(); await tick(); h.release(); await tick(10);
+    assert.match(box.textContent, /Shopify listing is switched off/);
+    assert.ok(box.querySelector('[data-scan-sell-stop]'), 'a queued sale can still be stopped');
+    assert.deepEqual(h.ctx.states, ['GOING', 'NOT_LIVE']);
+  }
+
+  // 10. Text only, never HTML.
+  {
+    const w = page(); const h = harness(w, {ready: SELL, sellState: 'CHECKING'});
+    h.ctx.request = (orig => async (url, options) => (url.endsWith('/sell')
+      ? {state: 'CHECKING', item: {version: 2}, reasons: ['<img src=x onerror=alert(1)>']} : orig(url, options)))(h.ctx.request);
+    const box = w.DropRateScanSell.render(SELL, h.ctx);
+    box.querySelector('[data-scan-sell]').click(); await tick(); h.release(); await tick(10);
+    assert.equal(box.querySelector('img'), null);
+    assert.match(box.textContent, /<img src=x/);
+  }
+
+  console.log('scan sell tile: ok');
+})().catch(error => { console.error(error); process.exit(1); });
