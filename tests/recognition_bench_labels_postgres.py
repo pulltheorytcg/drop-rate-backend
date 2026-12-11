@@ -41,6 +41,7 @@ VERSIONS_MIGRATION = ROOT / "database" / "migrations" / "20261209070000_bench_ve
 WITHDRAWN_MIGRATION = ROOT / "database" / "migrations" / "20261209080000_scan_bench_withdrawn.sql"
 SUSPECT_MIGRATION = ROOT / "database" / "migrations" / "20261209090000_bench_suspect_picture_taps.sql"
 RECHECK_MIGRATION = ROOT / "database" / "migrations" / "20261209100000_bench_suspect_recheck_rule.sql"
+GRADED_MIGRATION = ROOT / "database" / "migrations" / "20261209110000_scan_bench_graded.sql"
 DB_NAME = "recognition_bench_labels_test"
 
 EXTRA_FIXTURE = """
@@ -79,6 +80,7 @@ async def main() -> None:
         # into 20261209090000's queue).
         await db.execute("alter table tcg.recognition_runs add column if not exists provider_evidence jsonb "
                          "not null default '{}'::jsonb")
+        await db.execute("alter table tcg.recognition_runs add column if not exists ai_observation jsonb")
         await db.execute("set role tcg_owner")
         await db.execute(MIGRATION.read_text(encoding="utf-8"))
         await db.execute(BENCH_MIGRATION.read_text(encoding="utf-8"))
@@ -88,6 +90,7 @@ async def main() -> None:
         await db.execute(WITHDRAWN_MIGRATION.read_text(encoding="utf-8"))
         await db.execute(SUSPECT_MIGRATION.read_text(encoding="utf-8"))
         await db.execute(RECHECK_MIGRATION.read_text(encoding="utf-8"))
+        await db.execute(GRADED_MIGRATION.read_text(encoding="utf-8"))
         await db.execute("reset role")
 
         founder_owner, seller = uuid4(), uuid4()
@@ -175,6 +178,15 @@ async def main() -> None:
                           "CARDSIGHT_ASSISTED": 1, "SELLER_RECHECK": 1}, counts
         assert await db.fetchval("select count(*) from tcg.audit_events where action='SCAN_BENCH_QUEUE_READ'") >= 3
         assert [r["run_id"] for r in await api.fetch(bench.QUEUE_SQL, owners, [runs["plain_old"]], 1)] == [runs["plain_new"]]
+
+        # --- graded slabs (20261209110000): only the named in-scope runs the scan read as a slab, audited ---
+        await db.execute("update tcg.recognition_runs set ai_observation = '{\"object_type\": \"GRADED_CARD\"}'::jsonb "
+                         "where id = $1", runs["plain_new"])
+        graded = [r["run_id"] for r in await api.fetch(bench.GRADED_SQL, [runs["plain_old"], runs["plain_new"]], owners)]
+        assert graded == [runs["plain_new"]], graded
+        assert await api.fetch(bench.GRADED_SQL, [runs["plain_new"]], []) == []      # not in scope without the owner
+        assert await db.fetchval("select count(*) from tcg.audit_events where action='SCAN_BENCH_GRADED_READ'") == 2
+        await expect_error(api.fetch(bench.GRADED_SQL, [uuid4() for _ in range(51)], owners), "22023")
 
         # --- candidates: identity and picture only, CardSight never ---
         rows = [dict(r) for r in await api.fetch(bench.CANDIDATES_SQL, runs["plain_old"], owners)]

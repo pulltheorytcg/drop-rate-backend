@@ -36,7 +36,7 @@ def test_candidates_are_grouped_by_card_in_a_neutral_order_never_by_rank():
     assert [p["set_name"] for p in groups[1]["printings"]] == ["A", "B"]
     printing_keys = {key for g in groups for p in g["printings"] for key in p}
     assert printing_keys == {"candidate_id", "pkey", "set_code", "set_name", "rarity", "version", "finish", "language",
-                             "provider", "image_url"}
+                             "provider", "provider_id", "image_url"}
 
 
 def test_duplicates_are_shown_once_and_only_https_pictures_pass():

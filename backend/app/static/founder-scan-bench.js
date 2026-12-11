@@ -308,49 +308,158 @@
     }
     pumpPictures();
   }
-  // Two close-ups cut from the photo: where the card sits in a bench photo (the scanner's guide fills about 86%
-  // of the width, card shape 63:88, centred), the corner with the card number and the name line, enlarged.
-  // Where they sit depends on the game: Pokemon prints the number bottom left and the name at the top;
-  // One Piece and Dragon Ball Super print the number bottom right (One Piece: the name low in the middle).
-  // Fractions of the card: [x0, x1, y0, y1].
-  const CROPS = {
-    pokemon: {number: [0, 0.55, 0.86, 1], name: [0, 1, 0, 0.14]},
-    onepiece: {number: [0.45, 1, 0.86, 1], name: [0.05, 0.95, 0.76, 0.9]},
-    dbs: {number: [0.45, 1, 0.86, 1], name: [0, 1, 0, 0.14]},
-    other: {number: [0, 1, 0.86, 1], name: [0, 1, 0, 0.14]},
-  };
-  function cropPlan(entry) {
-    const game = String((entry.item.cards || [])[0]?.game || "").toLowerCase();
-    if (/pok/.test(game)) return CROPS.pokemon;
-    if (/one\s*piece/.test(game)) return CROPS.onepiece;
-    if (/dragon|dbs|fusion/.test(game)) return CROPS.dbs;
-    return CROPS.other;
+  // Two close-ups cut from the CARD, not from the photo (11 Dec 2026, owner: on a hand-held One Piece card a third
+  // of the frame, "Name" showed cardboard and "Number" his fingers). The phone straightens a card only when its own
+  // corner finder is sure; hand-held photos arrive as the whole guide crop. So the bench finds the card's outline
+  // itself (findCardBox), turns it upright, and cuts the name line and the number from the card at the place each
+  // game prints them. No confident outline: no close-ups (an empty or wrong close-up is worse than none), and the
+  // photo says it can be tapped to zoom.
+  const CARD_ASPECT = 63 / 88;
+  // The card inside a bench photo (11 Dec 2026). Hand-held photos are not straightened on the phone when its corner
+  // finder gives up, so the card can be a third of the frame with fingers and a sleeve around it. Edge-strength
+  // profiles across the photo (only edges running along the line counted), at a few small tilts; the card is the
+  // strongest set of four edges whose box is card-shaped. Null unless confident: then the close-ups are hidden.
+  function findCardBox(image) {
+    const H = 360, scale = H / image.naturalHeight, W = Math.max(40, Math.round(image.naturalWidth * scale));
+    const canvas = document.createElement("canvas"); canvas.width = W; canvas.height = H;
+    const context = canvas.getContext("2d", {willReadFrequently: true});
+    if (!context) return null;
+    let best = null;
+    for (const degrees of [0, -2, 2, -4, 4]) {
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.fillStyle = "#000"; context.fillRect(0, 0, W, H);
+      context.translate(W / 2, H / 2); context.rotate(degrees * Math.PI / 180); context.translate(-W / 2, -H / 2);
+      context.drawImage(image, 0, 0, W, H);
+      const data = context.getImageData(0, 0, W, H).data;
+      const grey = new Float32Array(W * H);
+      for (let i = 0; i < W * H; i += 1) grey[i] = data[i * 4] * 0.299 + data[i * 4 + 1] * 0.587 + data[i * 4 + 2] * 0.114;
+      const columns = new Float32Array(W), rows = new Float32Array(H);
+      for (let y = 1; y < H - 1; y += 1) {
+        for (let x = 1; x < W - 1; x += 1) {
+          const i = y * W + x;
+          const gx = (grey[i - W + 1] + 2 * grey[i + 1] + grey[i + W + 1]) - (grey[i - W - 1] + 2 * grey[i - 1] + grey[i + W - 1]);
+          const gy = (grey[i + W - 1] + 2 * grey[i + W] + grey[i + W + 1]) - (grey[i - W - 1] + 2 * grey[i - W] + grey[i - W + 1]);
+          if (Math.abs(gx) > Math.abs(gy) * 1.5 && y > H * 0.3 && y < H * 0.7) columns[x] += Math.abs(gx);
+          if (Math.abs(gy) > Math.abs(gx) * 1.5 && x > W * 0.3 && x < W * 0.7) rows[y] += Math.abs(gy);
+        }
+      }
+      const peaks = (values, lo, hi) => {
+        const sorted = Array.from(values.slice(lo, hi + 1)).sort((a, b) => a - b);
+        const median = Math.max(1, sorted[Math.floor(sorted.length / 2)]);
+        const found = [];
+        for (let i = lo; i <= hi; i += 1) {
+          let top = true;
+          for (let j = Math.max(lo, i - 5); j <= Math.min(hi, i + 5); j += 1) if (values[j] > values[i]) { top = false; break; }
+          if (top) found.push({at: i, strength: values[i] / median});
+        }
+        return found.sort((a, b) => b.strength - a.strength).slice(0, 4);
+      };
+      const lefts = peaks(columns, Math.round(W * 0.01), Math.round(W * 0.45));
+      const rights = peaks(columns, Math.round(W * 0.55), Math.round(W * 0.99));
+      const tops = peaks(rows, Math.round(H * 0.01), Math.round(H * 0.45));
+      const bottoms = peaks(rows, Math.round(H * 0.55), Math.round(H * 0.99));
+      for (const l of lefts) for (const r of rights) for (const t of tops) for (const b of bottoms) {
+        const width = r.at - l.at, height = b.at - t.at;
+        if (width < W * 0.3 || height < H * 0.3) continue;
+        const aspect = width / height, weakest = Math.min(l.strength, r.strength, t.strength, b.strength);
+        const weight = Math.exp(-(((aspect - CARD_ASPECT) / 0.025) ** 2)) * (l.strength + r.strength + t.strength + b.strength)
+          * Math.min(1, weakest / 3);
+        if (!best || weight > best.weight) {
+          best = {weight, aspect, weakest, degrees, x: l.at / W, y: t.at / H, w: width / W, h: height / H};
+        }
+      }
+    }
+    // Fable's rule: never a wrong close-up. Measured on 74 kept photos of the four games (11 Dec 2026): with every
+    // edge at least 5.5 times the photo's median edge and the box within 0.0105 of the card's shape, 28 were found and
+    // all 28 were right; the rest (wrong boxes, slabs, toploaders, weak edges) get no close-ups.
+    if (!best || Math.abs(best.aspect - CARD_ASPECT) > 0.0105 || best.weakest < 5.5) return null;
+    return best;
   }
+  // Where each game prints its name and number: the shared file backend/app/static/card-boxes.json (one place for
+  // this page and the reader experiment; the scanner builder owns it). Boxes are [x, y, w, h] fractions of the upright
+  // card. Pokemon: the number is bottom left from Sword & Shield on and bottom right before; when the candidates do not
+  // say which era, the whole bottom strip (never a guessed corner).
+  let cardBoxes = null;
+  const loadCardBoxes = () => cardBoxes || (cardBoxes = fetch("/assets/card-boxes.json", {cache: "no-cache"})
+    .then(response => (response.ok ? response.json() : null)).catch(() => null));
+  const MODERN_POKEMON = /^(sv|swsh|s\d|svp|svi|mew|obf|pal|par|paf|tef|twm|sfa|scr|ssp|pre|jtg|dri|blk|wht|ssh|rcl|daa|viv|bst|cre|evs|fst|brs|asr|pgo|lor|sit|crz|cpa|shf|cel)\b|scarlet|violet|sword|shield|paldea|\b151\b/i;
+  const OLD_POKEMON = /^(sm|xy|bw|hgss|hs|dp|pl|ex|ecard|neo|base)\d|sun\s*&\s*moon|^xy\b|black\s*&\s*white|heartgold|diamond|platinum/i;
+  function gameKey(entry, boxes) {
+    const raw = String((entry.item.cards || [])[0]?.game || "");
+    if (boxes.games?.[raw]) return raw;
+    const key = raw.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    return boxes.aliases?.[key] || null;
+  }
+  function placesFor(entry, boxes) {
+    const key = boxes && gameKey(entry, boxes), game = key && boxes.games[key];
+    if (!game?.name || !game?.number) return null;   // a game whose layout is not measured: no close-ups, never a guess
+    if (key !== "POKEMON_TCG") return {name: game.name, number: game.number};
+    const sets = (entry.item.cards || []).flatMap(card => (card.printings || [])
+      .map(p => `${p.set_code || ""} ${p.set_name || ""}`.trim())).filter(Boolean);
+    const era = sets.length && sets.every(set => MODERN_POKEMON.test(set)) ? "number"
+      : sets.length && sets.every(set => OLD_POKEMON.test(set)) ? "number_older" : "number_unknown_era";
+    return {name: game.name, number: game[era] || game.number_unknown_era};
+  }
+  // The card, upright, on its own canvas: the phone's own corner finder first (the same rule the scanner uses when
+  // it straightens), else findCardBox (hand-held photos, where the corner finder gives up). Null: no card found.
+  function uprightCard(img) {
+    const w = img.naturalWidth, h = img.naturalHeight;
+    const canvasOf = (cw, ch) => { const c = document.createElement("canvas"); c.width = Math.round(cw); c.height = Math.round(ch); return c; };
+    const S = window.DropRateScanner;
+    if (S?.findCardCorners && S.warpCard && S.cardGeometry) {
+      try {
+        const k = Math.min(1, 400 / Math.max(w, h)), small = canvasOf(w * k, h * k);
+        const sc = small.getContext("2d", {willReadFrequently: true});
+        sc.drawImage(img, 0, 0, small.width, small.height);
+        const found = S.findCardCorners(sc.getImageData(0, 0, small.width, small.height).data, small.width, small.height);
+        if (found && S.cardGeometry(found).straighten) {
+          const full = canvasOf(w, h), fc = full.getContext("2d", {willReadFrequently: true});
+          fc.drawImage(img, 0, 0);
+          const scale = full.width / small.width;
+          const corners = found.corners.map(p => ({x: p.x * scale, y: p.y * scale}));
+          const outH = Math.round(Math.min(1400, found.height * scale)), outW = Math.round(outH * CARD_ASPECT);
+          const pixels = S.warpCard(fc.getImageData(0, 0, w, h).data, w, h, corners, outW, outH);
+          if (pixels) {
+            const card = canvasOf(outW, outH);
+            card.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(pixels), outW, outH), 0, 0);
+            return card;
+          }
+        }
+      } catch { /* fall through to the box finder */ }
+    }
+    const box = findCardBox(img);
+    if (!box) return null;
+    const upright = canvasOf(w, h), u = upright.getContext("2d");
+    u.translate(w / 2, h / 2); u.rotate(box.degrees * Math.PI / 180); u.translate(-w / 2, -h / 2);
+    u.drawImage(img, 0, 0);
+    const card = canvasOf(box.w * w, box.h * h);
+    card.getContext("2d").drawImage(upright, box.x * w, box.y * h, box.w * w, box.h * h, 0, 0, card.width, card.height);
+    return card;
+  }
+  // entry.crops: {number, name} (data URLs), or {hidden: true} when there is no card or no measured place.
   function makeCrops(entry) {
     if (!entry.photo || entry.crops) return Promise.resolve(entry.crops || null);
-    return new Promise(resolve => {
+    return loadCardBoxes().then(boxes => new Promise(resolve => {
       const img = new Image();
       img.onload = () => {
         try {
-          const w = img.naturalWidth, h = img.naturalHeight;
-          let cw = w * 0.86, ch = cw * 88 / 63;
-          if (ch > h * 0.96) { ch = h * 0.96; cw = ch * 63 / 88; }
-          const cx = (w - cw) / 2, cy = (h - ch) / 2;
-          const cut = ([x0, x1, y0, y1]) => {
+          // A graded slab (the scan's own reading): the label and the case are not the card's layout. None.
+          const places = !entry.item.graded && placesFor(entry, boxes), card = places && uprightCard(img);
+          if (!card) { entry.crops = {hidden: true}; resolve(entry.crops); return; }
+          const cut = ([x, y, bw, bh]) => {
+            const sw = card.width * bw, sh = card.height * bh, scale = Math.min(3, 900 / sw);
             const canvas = document.createElement("canvas");
-            const sw = cw * (x1 - x0), sh = ch * (y1 - y0), scale = Math.min(3, 900 / sw);
             canvas.width = Math.round(sw * scale); canvas.height = Math.round(sh * scale);
-            canvas.getContext("2d").drawImage(img, cx + cw * x0, cy + ch * y0, sw, sh, 0, 0, canvas.width, canvas.height);
+            canvas.getContext("2d").drawImage(card, card.width * x, card.height * y, sw, sh, 0, 0, canvas.width, canvas.height);
             return canvas.toDataURL("image/jpeg", 0.9);
           };
-          const plan = cropPlan(entry);
-          entry.crops = {number: cut(plan.number), name: cut(plan.name)};
-        } catch { entry.crops = null; }
+          entry.crops = {number: cut(places.number), name: cut(places.name)};
+        } catch { entry.crops = {hidden: true}; }
         resolve(entry.crops);
       };
       img.onerror = () => resolve(null);
       img.src = entry.photo;
-    });
+    }));
   }
   function describeGroups(data) {
     const counts = data.remaining_by_group || {};
@@ -405,27 +514,53 @@
         "Nothing left to label. Thank you."));
     }
   }
+  // Close-ups only once they are cut from a found card; otherwise none, and the photo says "Tap to zoom".
+  function showCrops(crops) {
+    const box = body.querySelector(".dr-bench-crops"), hint = body.querySelector(".dr-bench-zoom-hint");
+    const number = body.querySelector(".dr-bench-crop-number"), name = body.querySelector(".dr-bench-crop-name");
+    const ok = Boolean(crops && !crops.hidden && number && name);
+    if (ok) { number.src = crops.number; name.src = crops.name; }
+    if (box) box.hidden = !ok;
+    if (hint) hint.hidden = Boolean(ok || !crops);
+  }
   function showPhoto(entry) {
     const img = body.querySelector(".dr-bench-photo");
     if (img && entry.photo) img.src = entry.photo;
     makeCrops(entry).then(crops => {
       if (current !== entry || !crops) return;
-      const number = body.querySelector(".dr-bench-crop-number"), name = body.querySelector(".dr-bench-crop-name");
-      if (number) number.src = crops.number;
-      if (name) name.src = crops.name;
+      showCrops(crops);
     });
   }
 
   // What tells the printings of one card apart: the words that differ between them are marked.
   const FIELDS = [
     ["version", p => p.printing_label || p.version || "Base"],
-    ["set", p => [p.set_code, p.set_name].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(" · ") || "Set not known"],
+    ["set", p => [p.set_code, p.set_name].filter(v => v && !bareId(v)).filter((v, i, a) => a.indexOf(v) === i).join(" · ")
+      || "Set not known"],
     ["language", p => p.language || "Language not known"],
     // 9 Dec 2026 (owner: "finishes aren't always correct"): the stored "finish" was mostly empty, and where it was
     // set it was often a version or rarity ("Alternate Art", "Secret Rare", "Pre-Release Stamp"). A line says finish
     // only for a real finish; anything else is shown as what it is (the version line), never as a finish.
     ["finish", p => (isFinish(p.finish) ? p.finish : "")],
   ];
+  // 11 Dec 2026 (live check of step B): a set showed as a bare id ("550107"), a version line repeated the set name
+  // shown under it ("Alt art – BOOSTER PACK -TWO LEGENDS- [OP-08]"), and two versions read exactly the same. A bare
+  // numeric id is never shown; the version line drops a set name the set line already shows (so a promo reads
+  // "Promo (stamp not known)"); versions that still read the same show their reference; one printing listed twice
+  // is shown once.
+  const bareId = value => /^\d{3,}$/.test(String(value || "").trim());
+  const escapeRegExp = text => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  function versionLine(p, version) {
+    let text = String(version || "");
+    for (const name of [p.set_name, p.set_code].filter(v => v && String(v).trim().length >= 2)) {
+      text = text.replace(new RegExp(`\\s*[–-]\\s*${escapeRegExp(String(name).trim())}`, "i"), "");
+    }
+    text = text.replace(/\s*[–-]\s*\d{3,}\b/g, "").trim();
+    return !text || bareId(text) || text === p.set_name ? "Base" : text;
+  }
+  const printingIdentity = p => p.catalogue_id ? `catalogue:${p.catalogue_id}`
+    : p.reference?.provider_id ? `ref:${p.reference.provider}|${p.reference.provider_id}`
+      : p.provider_id ? `ref:${p.provider}|${p.provider_id}` : `key:${p.pkey || p.candidate_id}`;
   function isFinish(value) {
     return /^(non[- ]?foil|foil|normal|holo(foil)?|reverse[- ]?holo(foil)?|cosmos[- ]?holo|etched|textured|gold[- ]?foil|silver[- ]?foil|rainbow([- ]?foil)?|full[- ]?art[- ]?foil)$/i
       .test(String(value || "").trim());
@@ -478,13 +613,23 @@
     return [node("p", "dr-bench-step-title", "Which card is it?"), list];
   }
   function stepB(entry, card) {
-    const printings = card.printings;
+    const identities = new Set();
+    const printings = card.printings.filter(p => {
+      const id = printingIdentity(p);
+      if (identities.has(id)) return false;
+      identities.add(id);
+      return true;
+    });
     const values = printings.map(p => {
       const [version, set, language, finish] = FIELDS.map(([, get]) => get(p));
       // A stored "finish" that is really a version ("Alternate Art") joins the version line instead.
       const extra = p.finish && !finish && !String(version).toLowerCase().includes(String(p.finish).toLowerCase()) ? ` · ${p.finish}` : "";
-      return [version + extra, set, language, finish];
+      return [versionLine(p, version) + extra, set, language, finish];
     });
+    // Versions that still read the same: their reference is the one thing that tells them apart.
+    const readAs = values.map(v => v.join("|"));
+    const references = printings.map((p, i) => readAs.filter(r => r === readAs[i]).length > 1
+      ? `Ref ${p.reference?.provider_id || p.provider_id || p.set_code || String(p.pkey || "").slice(0, 8)}` : "");
     const differs = FIELDS.map((_, i) => new Set(values.map(v => v[i])).size > 1);
     const grid = node("div", printings.length > 1 ? "dr-bench-versions" : "dr-bench-versions dr-bench-versions-one");
     printings.forEach((printing, index) => {
@@ -500,8 +645,14 @@
         const line = node("p", `dr-bench-fact dr-bench-fact-${field}`);
         if (differs[i] && printings.length > 1) line.append(node("mark", "dr-bench-differs", values[index][i]));
         else line.textContent = values[index][i];
+        if (field === "version") line.title = values[index][i];
         facts.append(line);
       });
+      if (references[index]) {
+        const reference = node("p", "dr-bench-fact dr-bench-fact-ref");
+        reference.append(node("mark", "dr-bench-differs", references[index]));
+        facts.append(reference);
+      }
       const choose = button("dr-bench-choice dr-bench-primary dr-bench-this", "This one", () => choosePrinting(printing, "TILE_BUTTON"));
       tile.append(zoom, facts, choose);
       grid.append(tile);
@@ -523,22 +674,23 @@
     photo.setAttribute("aria-label", "Your photo (tap to see it full size)");
     if (entry.photo) photo.src = entry.photo;
     photo.addEventListener("click", () => { if (!current?.photo) return; viewerImg.src = current.photo; viewer.hidden = false; });
-    const crops = node("div", "dr-bench-crops");
+    const crops = node("div", "dr-bench-crops"); crops.hidden = true;
     const number = node("img", "dr-bench-crop dr-bench-crop-number"); number.alt = "";
     number.setAttribute("aria-label", "Close-up: card number");
     const name = node("img", "dr-bench-crop dr-bench-crop-name"); name.alt = "";
     name.setAttribute("aria-label", "Close-up: name line");
-    if (entry.crops) { number.src = entry.crops.number; name.src = entry.crops.name; }
     const numberFig = node("figure", "dr-bench-crop-fig"); numberFig.append(number, node("figcaption", "", "Number"));
     const nameFig = node("figure", "dr-bench-crop-fig"); nameFig.append(name, node("figcaption", "", "Name"));
     crops.append(nameFig, numberFig);
-    const photoBox = node("div", "dr-bench-photo-box"); photoBox.append(photo, crops);
+    const zoomHint = node("p", "dr-bench-zoom-hint", "Tap the photo to zoom"); zoomHint.hidden = true;
+    const photoBox = node("div", "dr-bench-photo-box"); photoBox.append(photo, zoomHint, crops);
     const parts = [photoBox];
     if (item.queue_reason !== "UNLABELLED") parts.push(node("p", "dr-bench-note", "Recheck: the earlier answer is hidden"));
     if (entry.step === "A") parts.push(...stepA(entry));
     else if (entry.step === "B") parts.push(...stepB(entry, entry.card));
     else parts.push(node("p", "dr-bench-msg", "No suggestions for this photo. Use “None of these” to search, or “Can't tell from this photo”."));
     body.replaceChildren(...parts); body.scrollTop = 0;
+    if (entry.crops) showCrops(entry.crops);
     // The bar: never more than three buttons; "not sure which version" only in step B.
     unsureButton.hidden = entry.step !== "B";
     bar.classList.toggle("dr-bench-bar-two", unsureButton.hidden);

@@ -150,6 +150,8 @@ select count(*)::int from (
 """
 
 EXTRA_SQL = "select run_id from tcg.scan_bench_queue_add($1::uuid[], $2, $3::uuid[])"
+# 11 Dec 2026: which of these scans are graded slabs (the scan's own reading), so the page shows no close-ups for them.
+GRADED_SQL = "select run_id from tcg.scan_bench_graded($1::uuid[], $2::uuid[])"
 
 
 def _https(url: Any) -> str | None:
@@ -184,7 +186,8 @@ def neutral_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "candidate_id": str(row["candidate_id"]), "pkey": str(row["candidate_id"]),
             "set_code": row.get("set_code"), "set_name": row.get("set_name"), "rarity": row.get("rarity"),
             "version": row.get("version"), "finish": row.get("finish"), "language": row.get("language"),
-            "provider": row.get("provider"), "image_url": _https(row.get("image_url")),
+            "provider": row.get("provider"), "provider_id": row.get("provider_id"),
+            "image_url": _https(row.get("image_url")),
             **({"printing_label": row["printing_label"], "label_class": row.get("label_class"),
                 "label_evidence": row.get("label_evidence") or []} if row.get("printing_label") else {}),
         })
@@ -287,6 +290,10 @@ async def bench_queue(request: Request, user: Annotated[AuthenticatedUser, Depen
             items.append({"run_id": str(row["run_id"]), "queue_reason": row["queue_reason"],
                           "photo_url": f"/api/v1/founder/scan-bench/photo/{row['run_id']}",
                           "cards": cards})
+        graded = {r["run_id"] for r in await connection.fetch(GRADED_SQL, [row["run_id"] for row in rows], owners)
+                  } if rows else set()
+        for item in items:
+            item["graded"] = UUID(item["run_id"]) in graded
         counts = {r["level"]: r["n"] for r in await connection.fetch(COUNTS_SQL)}
         disputed = await connection.fetchval(DISPUTED_SQL)
     remaining = int(rows[0]["remaining"]) if rows else 0
