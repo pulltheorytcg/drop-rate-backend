@@ -77,3 +77,10 @@ def test_the_point_is_a_constant_never_fitted():
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "r7c_test_scoring")
     called = {getattr(c.func, "attr", getattr(c.func, "id", None)) for c in ast.walk(fn) if isinstance(c, ast.Call)}
     assert not called & {"fit", "cross_validate"}
+
+
+def test_r7c_refuses_any_scoring_but_its_preregistered_number():
+    rows = rows_set()
+    out = vr.r7c_test_scoring(rows, recipes, right_card, lambda r: r["outcomes"]["free_reader/fr1-today"], card_of,
+                              wilson, True, GOOD_DEV, 2)
+    assert str(out["test"]).startswith("REFUSED") and "number 3" in out["test"]

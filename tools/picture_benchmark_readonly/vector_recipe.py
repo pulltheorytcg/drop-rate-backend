@@ -497,6 +497,7 @@ R7C_POINT = (60, 0.3, 0.05)              # k, floor, margin
 R7C_RULES = frozenset({1, 2, 3, 4})
 R7C_LIST = "vector_k60_u_t"              # the reader's top 60 + text + union (rule 4), OCR-tail rescored (rule 2)
 R7C_PASS_EXTRA = 4                       # right-first at least today's + 4, and 0 wrong
+R7C_SCORING = 2                          # the test scoring R7c was pre-registered as (Plan 25 D2); never another
 R7C_AGREE_P95_MS = 300.0
 
 
@@ -557,6 +558,10 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
         r.pop("_vlists", None)
     if not score_test:
         result["test"] = "locked"
+        return result
+    if scorings_so_far != R7C_SCORING - 1:
+        result["test"] = (f"REFUSED: R7c's one pre-registered scoring is number {R7C_SCORING}; this would be number "
+                          f"{scorings_so_far + 1}. A new test scoring needs a new pre-registration.")
         return result
     if not held:
         result["test"] = "REFUSED: the dev precondition did not hold in this run; the test side was not scored"
