@@ -61,6 +61,10 @@ class FakeWhatnot:
         self.failures: list[dict] = []
         self.before: dict[tuple[str, str], object] = {}   # (method, path regex) -> callable run first
         self.tokens_seen: set[str] = set()
+        # webhook id -> the event's own timestamp. Whatnot redelivers an event with the same id and the
+        # very same body; rebuilding the body with a fresh "now" made the redelivery's bytes differ
+        # whenever the clock crossed a second in between, and the API rightly answered 409.
+        self.event_stamps: dict[str, str] = {}
         self._id = 5000
         self.transport = httpx.MockTransport(self._handle)
 
@@ -120,11 +124,13 @@ class FakeWhatnot:
     def webhook(self, order_id: str, *, topic: str = "orders.created", webhook_id: str | None = None,
                 secret: str = WEBHOOK_SECRET, timestamp: int | None = None,
                 seller_id: str = SELLER_ID) -> tuple[bytes, dict[str, str]]:
-        """(raw body, headers) of a signed delivery for this order."""
+        """(raw body, headers) of a signed delivery for this order. Passing the ``webhook_id`` of an
+        earlier delivery is a redelivery: the body is byte for byte the same unless the order changed."""
 
-        body = json.dumps({"type": topic, "timestamp": _recent_stamp(), "data": self.orders[order_id],
-                           "version": "v2", "seller_id": seller_id}).encode()
         webhook_id = webhook_id or str(uuid4())
+        event_stamp = self.event_stamps.setdefault(webhook_id, _recent_stamp())
+        body = json.dumps({"type": topic, "timestamp": event_stamp, "data": self.orders[order_id],
+                           "version": "v2", "seller_id": seller_id}).encode()
         stamp = str(int(time.time()) if timestamp is None else timestamp)
         return body, {"webhook-id": webhook_id, "webhook-timestamp": stamp,
                       "webhook-signature": sign(body, webhook_id=webhook_id, timestamp=stamp, secret=secret),

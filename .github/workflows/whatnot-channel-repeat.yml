@@ -1,0 +1,59 @@
+name: "Whatnot channel: repeat the end-to-end test 300 times (flake check)"
+# Runs tests/whatnot_channel_postgres.py 10 times in each of 30 parallel jobs, so a
+# timing-dependent failure shows up as a count instead of an occasional red check.
+# It runs on a pull request only when the test, its fake Whatnot or this file changes,
+# and by hand from the Actions tab.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'tests/whatnot_fake.py'
+      - 'tests/whatnot_channel_postgres.py'
+      - '.github/workflows/whatnot-channel-repeat.yml'
+permissions:
+  contents: read
+jobs:
+  repeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: disposable-ci-only
+          POSTGRES_DB: ebay_channel_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      EBAY_CHANNEL_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/ebay_channel_test
+      PGPASSWORD: disposable-ci-only
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --requirement requirements.txt
+      - name: Whatnot channel end to end, 10 times from an empty database
+        run: |
+          failed=0
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -q \
+              -c "drop database if exists ebay_channel_test" -c "create database ebay_channel_test"
+            if PYTHONPATH=backend python tests/whatnot_channel_postgres.py > "run-$attempt.log" 2>&1; then
+              echo "shard ${{ matrix.shard }} attempt $attempt: passed"
+            else
+              failed=$((failed + 1))
+              echo "::error::shard ${{ matrix.shard }} attempt $attempt: FAILED"
+              tail -n 25 "run-$attempt.log"
+            fi
+          done
+          echo "REPEAT_RESULT shard=${{ matrix.shard }} runs=10 failed=$failed"
+          test "$failed" -eq 0
