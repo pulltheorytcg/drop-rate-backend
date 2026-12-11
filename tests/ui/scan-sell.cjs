@@ -343,5 +343,23 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     assert.deepEqual([offered.event, offered.offer, offered.price_minor], ['OFFERED', 'VERSIONS', null]);
   }
 
+  // 18. A guide price under the £1 minimum is said, never pre-filled: on the printing tiles and in the price box.
+  {
+    const w = page();
+    const low = {...VERSIONS, versions: [{catalogue_id: 'cat-1', label: 'Royal Blood · English · Foil', price_minor: null, guide_minor: 13},
+                                         {catalogue_id: 'cat-2', label: 'PRB-02 · English · Foil', price_minor: null, guide_minor: null}]};
+    const h = harness(w, {ready: body => ({...SELL, catalogue_id: body.catalogue_id, price_minor: null, missing: ['price'],
+      guide_minor: body.catalogue_id === 'cat-1' ? 13 : undefined})});
+    const box = w.DropRateScanSell.render(low, h.ctx);
+    assert.equal(box.querySelector('[data-scan-sell="versions"]').textContent, 'Sell · choose version');
+    box.querySelector('[data-scan-sell="versions"]').click();
+    const prices = [...box.querySelectorAll('.dr-scan-sell-version-price')].map(p => p.textContent);
+    assert.deepEqual(prices, ['Guide £0.13 (under £1)', 'No price yet']);
+    box.querySelector('[data-scan-sell-version="cat-1"]').click(); await tick();
+    assert.match(box.textContent, /Guide £0\.13 \(under £1 minimum\): set your price\./);
+    assert.equal(box.querySelector('.dr-scan-sell-price input').value, '', 'never pre-filled');
+    assert.equal(box.querySelector('[data-scan-sell="true"]').disabled, true);
+  }
+
   console.log('scan sell tile: ok');
 })().catch(error => { console.error(error); process.exit(1); });

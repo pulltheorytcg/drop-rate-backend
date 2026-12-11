@@ -340,3 +340,13 @@ def test_ready_lists_each_printing_with_its_own_price_for_versions(monkeypatch):
     assert [(v["catalogue_id"], v["label"], v["price_minor"]) for v in answer["versions"]] == [
         (str(royal), "Royal Blood · English · Normal", 250), (str(prb), "PRB-02 · English · Normal", 800)]
     assert inspect.iscoroutinefunction(scan_sell._versions)
+
+
+def test_a_guide_under_the_one_pound_minimum_is_said_never_prefilled():
+    answer = _decide(price=13)
+    assert answer["offer"] == "SELL" and answer["price_minor"] is None and "price" in answer["missing"]
+    assert answer["guide_minor"] == 13
+    assert "guide_minor" not in _decide(price=None) and "guide_minor" not in _decide(price=0)
+    assert _decide(price=420).get("guide_minor") is None
+    assert scan_sell.under_minimum(99) == 99 and scan_sell.under_minimum(100) is None
+    assert scan_sell.under_minimum(True) is None and scan_sell.under_minimum(None) is None
