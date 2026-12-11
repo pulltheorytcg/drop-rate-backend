@@ -706,6 +706,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     import recipes  # noqa: PLC0415 - same folder: R2-R6
     import recall  # noqa: PLC0415 - same folder: (a) shortlist recall, dev only
     import scan_refs  # noqa: PLC0415 - same folder: (a) the owner's scans as reference pictures, dev only
+    import card_relative  # noqa: PLC0415 - same folder: card-relative name and number cuts, dev only
+    from app import card_boxes  # noqa: PLC0415 - the shared per-game boxes (static/card-boxes.json)
     from app import recognition_quick_index as qi  # noqa: PLC0415
 
     assert bench.statements_are_reads([GALLERY_URLS_SQL, rr.ANSWERS_SQL, fr.PREFIXES_SQL, fr.CANDIDATES_SQL, fr.FRACTION_SQL,
@@ -721,7 +723,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     failures: Counter = Counter()
     exclusions: Counter = Counter()
     rows: list[dict[str, Any]] = []
-    scanref_data: dict[str, dict] = {}      # dev scans: photo vector, text, base-pool similarities (never in the output)
+    scanref_data: dict[str, dict] = {}
+    card_relative_rows: dict[str, dict] = {}   # dev scans: the card-relative cuts recipe (never in the test rows)      # dev scans: photo vector, text, base-pool similarities (never in the output)
     pool = await create_pool(settings, min_size=1, max_size=2, context="scan_bench", application_name="scan-bench")
     request_id = f"scan-bench:{uuid4()}"
     try:
@@ -813,6 +816,48 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                 blur["sharpness_bottom"] = sharpness_of(rgb, (left, top_ + card_h * service.LOWER_BAND[0], left + card_w,
                                                               min(rgb.shape[0], top_ + card_h * service.LOWER_BAND[1])))
                 ms["free_read_only"] = round((time.perf_counter() - started) * 1000, 1)
+                # Card-relative cuts (11 Dec), dev scans only: the card straightened, the name and number cut where
+                # the game prints them, read by the same recogniser, through today's reader logic unchanged.
+                if str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev"):
+                    try:
+                        today_names = sorted(n for n in candidates.get(snapped, ())
+                                             if fr.name_agrees(f"{name_text} | {strip_text}", [n])) if snapped else []
+                        cr: dict[str, Any] = {"today": card_relative.text_outcome(
+                            strip_text, name_text, snapped, bool(record.get("would_accept")),
+                            today_names[0] if today_names else None, reads, truth, rr.same_number, fr.name_agrees)}
+                        with Image.open(io.BytesIO(data)) as raw:
+                            photo_rgb = raw.convert("RGB")
+                        timer = card_relative.Timer()
+                        straight = card_boxes.straighten(photo_rgb)
+                        outline_ms = timer.ms()
+                        relaxed = straight or card_boxes.straighten(photo_rgb, relaxed=True)
+                        cr["outline"] = {"found": straight is not None, "found_relaxed": relaxed is not None,
+                                         "share": (straight or relaxed).share_of_frame if (straight or relaxed) else None,
+                                         "sides": (straight or relaxed).sides_found if (straight or relaxed) else 0,
+                                         "ms": outline_ms}
+                        for variant, game in (("known_game", truth.get("truth_system")), ("any_game", None)):
+                            if straight is None:          # no outline: today's cuts are kept, so nothing gets worse
+                                cr[variant], cr[f"{variant}_ms"] = dict(cr["today"]), outline_ms
+                                continue
+                            timer = card_relative.Timer()
+                            cuts = card_boxes.cuts_for(straight.card, game)
+                            cr_strip = card_relative.read_cuts(service.read_image_scored, cuts["number"])
+                            cr_name = card_relative.read_cuts(service.read_image_scored, cuts["name"])
+                            cr_reads = fr.restricted_numbers(cr_strip, prefixes)
+                            async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                                cr_candidates = await fr._candidates(connection, cr_reads) if cr_reads else {}
+                            cr_record = fr.shadow_record(strip_text=cr_strip, name_text=cr_name, prefixes=prefixes,
+                                                         candidates=cr_candidates, paid_number=None, ms_ocr=None, ms_total=0.0)
+                            cr_snapped = cr_record.get("snapped_number")
+                            cr_names = sorted(n for n in cr_candidates.get(cr_snapped, ())
+                                              if fr.name_agrees(f"{cr_name} | {cr_strip}", [n])) if cr_snapped else []
+                            cr[variant] = card_relative.text_outcome(
+                                cr_strip, cr_name, cr_snapped, bool(cr_record.get("would_accept")),
+                                cr_names[0] if cr_names else None, cr_reads, truth, rr.same_number, fr.name_agrees)
+                            cr[f"{variant}_ms"] = round(outline_ms + timer.ms(), 1)
+                        card_relative_rows[run_id] = cr
+                    except Exception as exc:  # noqa: BLE001 - the experiment never costs today's figures
+                        failures[f"CARD_RELATIVE_{type(exc).__name__}"] += 1
                 refs, measured = [], {}
                 if snapped:
                     async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
@@ -1159,6 +1204,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                          "pictures": pictures_row, "name_gaps": name_gaps, **blur, "r2": r2, "r6": r6,
                          "recall": r2.pop("recall", None) if isinstance(r2, dict) else None,
                          "_scanref": scanref_data.pop(run_id, None), "run_full": run_id,
+                         "card_relative": card_relative_rows.pop(run_id, None),
                          "founder_owner": str(photo.get("owner_id") or "") in own,
                          "truth_ids": [str(p) for p in truth.get("truth_provider_ids") or [] if p],
                          "firsts": {m: {k: v for k, v in (f or {}).items() if k in ("number", "name", "provider_id")}
@@ -1183,7 +1229,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     recipe_report = recipes_report(rows, recipes, rr.same_number, score_test)
     # Test is scored only when a recipe is proposed, never read scan by scan: its rows carry no recipe detail.
     test_hidden = ("r2", "r6", "recall", "outcomes", "checks", "oracle", "firsts", "pictures", "truth_number", "truth_name",
-                   "selected_catalogue_id", "name_gaps")
+                   "selected_catalogue_id", "name_gaps", "card_relative")
     dev_rows = [r for r in rows if str(r.get("split") or "").startswith("dev")]
 
     def right_card(row, chosen):
@@ -1216,6 +1262,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             "name_language_gaps": name_language_gaps(scored), "recipes": recipe_report,
             "recall_dev": recall.report([r for r in rows if str(r.get("split") or "").startswith("dev")]),
             "scan_references_dev": scan_refs_report,
+            "card_relative_dev": card_relative.report(dev_rows, blurred),
             "vector_firststage": {"indexes": reader_indexes, "refused": dict(Counter(vector_timing["refused"])),
                                   **{k: _quantiles(v) for k, v in vector_timing.items() if k != "refused"}},
             # Pane-check suspects (9 Dec): founder-owner tier-A scans whose photo nearly matches its own stock picture.
