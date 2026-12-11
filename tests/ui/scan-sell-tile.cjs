@@ -21,7 +21,7 @@ const card = (n, extra = {}) => ({id: `candidate-${n}`, catalogue_id: `card-${n}
   pricing_updated_at: '2026-12-02T01:41:04Z', image_url: `https://example.test/card-${n}.png`,
   candidate_snapshot: {name: 'Helmeppo', game: 'One Piece', set_name: 'A Fist of Divine Speed', card_number: `OP11-09${n}`,
     language: 'English', variant: 'Foil', product_type: 'CARD'}, ...extra});
-let tie = false;
+let tie = false, savedCatalogue = 'card-1';
 const scan = () => tie ? ({run: {id: 'run-1', decision: 'NEEDS_REVIEW', top_catalogue_id: 'card-1', risk_flags: [],
   ai_observation: {object_type: 'CARD', game: 'One Piece', language: 'English', name_guess: 'Helmeppo', card_number: 'OP11-091'}},
   candidates: [card(1, {score: 0.95, candidate_snapshot: {...card(1).candidate_snapshot, card_number: 'OP11-091', variant: 'Foil'}}),
@@ -50,7 +50,7 @@ function fixture({module = null, ready = async () => ({offer: 'OFF', reasons: ['
       if (url.endsWith('/owner/recognition-intake')) return {inventory: {id: 'inv-1', inventory_code: 'INV-1', version: 3}};
       if (url.endsWith('/inv-1/sell')) return {state: 'LIVE', item: {version: 4}};
       // scan-sell.js reads the saved copy back before selling (it must be the version shown).
-      if (url.endsWith('/owner/inventory/inv-1') && options.method === 'GET') return {catalogue_id: 'card-1', version: 3};
+      if (url.endsWith('/owner/inventory/inv-1') && options.method === 'GET') return {catalogue_id: savedCatalogue, version: 3};
       return {};
     },
     afterSave: async () => {}, viewInventory: () => {}});
@@ -140,12 +140,58 @@ const SELL = {offer: 'SELL', catalogue_id: 'card-1', price_minor: 1250, conditio
     f.scanner.showReview(); await settle();
     const tiles = f.list().querySelectorAll('[data-quick-choice]');
     assert.equal(tiles.length, 2, 'the version tiles, as today');
-    assert.equal(f.list().querySelector('[data-scan-sell]'), null, 'no Sell for VERSIONS');
+    const sell = f.list().querySelector('[data-scan-sell="versions"]');
+    assert.equal(sell.textContent, 'Sell · choose version', 'Sell is there even with several printings');
+    assert.ok(sell.compareDocumentPosition(tiles[0]) & f.w.Node.DOCUMENT_POSITION_FOLLOWING, 'Sell is above the version tiles');
     tiles[1].click(); await settle();
     assert.equal(f.of('/owner/recognition-intake').length, 0, 'the tap did not add');
     assert.deepEqual([asked[1].catalogue_id, asked[1].version_tapped], ['card-2', true]);
     assert.ok(f.list().querySelector('[data-scan-sell]'), 'then Sell for the tapped version');
     f.finish(); tie = false; checks++;
+  }
+  // VERSIONS, Sell tapped: the printings open in place with their prices; the tapped one goes into the 10 s window
+  // (Add and the scanner's own tiles are held), then is added as that printing and sold at its own price.
+  {
+    tie = true; savedCatalogue = 'card-2';
+    const versions = [{catalogue_id: 'card-1', label: 'A Fist of Divine Speed · English · Foil', price_minor: 1250},
+                      {catalogue_id: 'card-2', label: 'A Fist of Divine Speed · English · Parallel', price_minor: 4000}];
+    const f = fixture({module: 'real', ready: async body => body.version_tapped
+      ? {...SELL, catalogue_id: body.catalogue_id, price_minor: body.catalogue_id === 'card-2' ? 4000 : 1250, grace_seconds: 1}
+      : {offer: 'VERSIONS', reasons: ['PRINTING_NOT_CERTAIN'], missing: [], catalogue_id: 'card-1', versions}});
+    await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    f.scanner.showReview(); await settle();
+    f.list().querySelector('[data-scan-sell="versions"]').click(); await settle();
+    const prices = [...f.list().querySelectorAll('[data-scan-sell-version]')].map(t => t.querySelector('.dr-scan-sell-version-price').textContent);
+    assert.deepEqual(prices, ['£12.50', '£40.00']);
+    assert.equal(f.of('/owner/recognition-intake').length, 0, 'opening the printings adds nothing');
+    f.list().querySelector('[data-scan-sell-version="card-2"]').click(); await settle();
+    assert.match(f.list().textContent, /Going on sale: A Fist of Divine Speed · English · Parallel at £40\.00/);
+    assert.equal(f.list().querySelector('[data-quick-choice]').disabled, true, 'the scanner tiles are held in the window');
+    await new Promise(r => setTimeout(r, 1100)); await settle(); await settle();
+    assert.equal(f.of('/owner/recognition-intake').length, 1, 'one add');
+    const sold = JSON.parse(f.of('/inventory/inv-1/sell')[0].body);
+    assert.deepEqual([sold.store_price_minor, sold.origin], [4000, 'SCAN_SELL']);
+    assert.match(f.of('/owner/recognition-intake')[0].body, /card-2/, 'added as the tapped printing');
+    assert.match(f.list().textContent, /On sale at £40\.00 \(A Fist of Divine Speed · English · Parallel\)/);
+    f.finish(); tie = false; savedCatalogue = 'card-1'; checks++;
+  }
+  // ADD_ONLY and OFF for this account: one line above Add, which stays and adds as before.
+  {
+    for (const [answer, text] of [[{offer: 'ADD_ONLY', reasons: ['GRADED_SLAB']}, /Graded slabs/],
+                                  [{offer: 'OFF', reasons: ['NOT_FOR_THIS_ACCOUNT']}, /this account yet/]]) {
+      const f = fixture({module: 'real', ready: async () => ({missing: [], ...answer})});
+      await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+      f.scanner.showReview(); await settle();
+      const why = f.list().querySelector('[data-scan-sell-why]');
+      assert.match(why.textContent, text);
+      const add = f.list().querySelector('[data-quick-add]');
+      assert.ok(add && !add.disabled, 'Add stays');
+      assert.ok(why.compareDocumentPosition(add) & f.w.Node.DOCUMENT_POSITION_FOLLOWING, 'the reason is above Add');
+      assert.equal(f.list().querySelector('[data-scan-sell]'), null);
+      add.click(); await settle();
+      assert.equal(f.of('/owner/recognition-intake').length, 1);
+      f.finish(); checks++;
+    }
   }
   // VERSIONS, then the tapped version is not SELL: it adds as the tap did before.
   {

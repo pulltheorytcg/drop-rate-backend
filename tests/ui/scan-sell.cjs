@@ -1,7 +1,9 @@
 // Plan 27 (Fable, 11 Dec 2026): "Sell for £X" on the scanner tile (static/scan-sell.js).
 // Undo inside the 10 s window publishes nothing; after it the card is added and sold with origin SCAN_SELL;
-// Stop selling withdraws it; missing price, finish and language are asked on the tile; OFF / VERSIONS / ADD_ONLY
-// show nothing new; a flag that arrives during the window cancels the sale.
+// Stop selling withdraws it. The owner's ruling (11 Dec 2026): on a sellable raw card the Sell button is always
+// there; a missing price, finish or language is opened by the button; several printings open in place, each with its
+// price, and a tapped printing sells (never a silent pick); a card that cannot be sold gets one line saying why;
+// nothing only while the switch is off for everyone; a flag that arrives during the window cancels the sale.
 const {JSDOM} = require('jsdom');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -40,18 +42,54 @@ function harness(w, {ready, sellState = 'LIVE'} = {}) {
   return {ctx, calls, added, copy, release, events: () => calls.filter(c => c.url.endsWith('/events')).map(c => c.body.event)};
 }
 
+const openIt = (box, label) => {
+  const button = box.querySelector('[data-scan-sell="open"]');
+  assert.ok(button, 'the Sell button is there');
+  if (label) assert.equal(button.textContent, label);
+  assert.equal(button.disabled, false);
+  button.click();
+};
+
 const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_minor: 420, price_label: 'eBay asking',
   condition: 'Near Mint', picture: 'READY', grace_seconds: 10, catalogue_id: 'cat-1', options: {finish: [], language: []}};
 
 (async () => {
-  // 1. OFF, VERSIONS and ADD_ONLY add nothing to the tile (the tile stays exactly as today).
+  // 1. Switched off for everyone: nothing on the tile (exactly as today).
   {
     const w = page();
-    for (const offer of ['OFF', 'VERSIONS', 'ADD_ONLY']) assert.equal(w.DropRateScanSell.render({offer, missing: []}, {}), null);
+    for (const reasons of [['SWITCHED_OFF'], ['FLAG_OFF'], []]) {
+      assert.equal(w.DropRateScanSell.render({offer: 'OFF', reasons, missing: []}, {}), null, reasons.join());
+    }
+    assert.equal(w.DropRateScanSell.render(null, {}), null);
     const none = await w.DropRateScanSell.offer({runId: 'r', catalogueId: null, request: async () => { throw new Error('no call'); }});
     assert.equal(none.offer, 'ADD_ONLY');                          // a library card not yet in the catalogue
     const failed = await w.DropRateScanSell.offer({runId: 'r', catalogueId: 'c', request: async () => { throw new Error('500'); }});
     assert.equal(failed.offer, 'OFF');                             // the check failing never shows Sell
+  }
+
+  // 1b. Whenever Sell is not there for a reason the seller can act on, the tile says why, in one line, no button.
+  {
+    const w = page();
+    const said = (answer) => {
+      const box = w.DropRateScanSell.render({missing: [], ...answer}, {});
+      assert.ok(box, JSON.stringify(answer));
+      assert.equal(box.querySelector('button'), null, 'a reason line, never a Sell button');
+      assert.equal(box.querySelector('[data-scan-sell]'), null);
+      assert.equal(box.querySelector('[role="status"]').textContent, box.textContent);
+      return box.textContent;
+    };
+    assert.match(said({offer: 'OFF', reasons: ['READY_CHECK_FAILED']}), /couldn't be checked just now/);
+    assert.equal(said({offer: 'OFF', reasons: ['NOT_FOR_THIS_ACCOUNT']}), "Sell isn't available for this account yet. Use Add.");
+    assert.match(said({offer: 'ADD_ONLY', reasons: ['GRADED_SLAB']}), /^Graded slabs can't be sold from the scan yet/);
+    assert.equal(said({offer: 'ADD_ONLY', reasons: ['KOREAN']}), 'Korean cards can be kept but not sold.');
+    assert.match(said({offer: 'ADD_ONLY', reasons: ['NOT_FOUND']}), /isn't in our catalogue/);
+    assert.match(said({offer: 'ADD_ONLY', reasons: ['NOT_IN_CATALOGUE']}), /isn't in our catalogue/);
+    assert.match(said({offer: 'ADD_ONLY', reasons: ['NOT_A_CARD']}), /^Only single cards/);
+    assert.match(said({offer: 'ADD_ONLY', reasons: ['PAID_CHECK_FLAGGED']}), /not sure this match is right/);
+    assert.match(said({offer: 'ADD_ONLY', reasons: ['SOMETHING_NEW']}), /can't be sold from the scan/);
+    assert.equal(w.DropRateScanSell.render({offer: 'ADD_ONLY', reasons: ['KOREAN'], missing: []}, {}).dataset.scanSellWhy, 'ADD_ONLY');
+    // The text is never HTML.
+    assert.equal(w.DropRateScanSell.render({offer: 'ADD_ONLY', reasons: ['KOREAN'], missing: []}, {}).querySelectorAll('*').length, 1);
   }
 
   // 2. Sell: the price on the button, Near Mint shown, Undo inside the window publishes nothing.
@@ -122,8 +160,12 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     const w = page(); const answer = {...SELL, price_minor: null, missing: ['price']};
     const h = harness(w, {ready: answer});
     const box = w.DropRateScanSell.render(answer, h.ctx);
-    const sell = box.querySelector('[data-scan-sell]');
+    assert.equal(box.querySelector('.dr-scan-sell-price'), null, 'the price box waits for the tap');
+    assert.match(box.textContent, /Near Mint · Change/, 'the condition is shown before the tap');
+    openIt(box, 'Sell · set price');
+    const sell = box.querySelector('[data-scan-sell="true"]');
     assert.equal(sell.disabled, true);
+    assert.match(box.textContent, /No price yet: enter one\./, 'the missing price is said in words');
     const input = box.querySelector('.dr-scan-sell-price input');
     input.value = '0.50'; input.dispatchEvent(new w.Event('input'));
     assert.equal(sell.disabled, true);
@@ -140,6 +182,7 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     const chosen = {...SELL, price_minor: 150, catalogue_id: 'cat-reverse'};
     const h = harness(w, {ready: body => (body.finish === 'Reverse Holofoil' ? chosen : unknown)});
     const box = w.DropRateScanSell.render(unknown, h.ctx);
+    openIt(box, 'Sell · choose finish');
     assert.equal(box.querySelector('[data-scan-sell]').disabled, true);
     assert.equal(box.querySelector('.dr-scan-sell-price'), null, 'price waits for the finish');
     box.querySelector('[data-chips="finish"] [data-value="Reverse Holofoil"]').click(); await tick(6);
@@ -154,6 +197,7 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     const blank = {...SELL, missing: ['language'], options: {finish: [], language: ['English', 'Japanese']}};
     const h = harness(w, {ready: body => (body.language === 'Japanese' ? {...SELL, catalogue_id: 'cat-jp', price_minor: 900} : blank)});
     const box = w.DropRateScanSell.render(blank, h.ctx);
+    openIt(box, 'Sell · choose language');
     box.querySelector('[data-chips="language"] [data-value="Japanese"]').click(); await tick(6);
     assert.equal(box.querySelector('[data-scan-sell]').textContent, 'Sell for £9.00');
   }
@@ -191,6 +235,7 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     const h = harness(w, {ready: body => (body.finish === 'Reverse Holofoil' ? chosen : unknown)});
     h.copy.forceSaved = 'cat-1'; h.copy.finishTarget = 'cat-reverse';     // the scanner added its own suggestion
     const box = w.DropRateScanSell.render(unknown, h.ctx);
+    openIt(box);
     box.querySelector('[data-chips="finish"] [data-value="Reverse Holofoil"]').click(); await tick(6);
     box.querySelector('[data-scan-sell]').click(); await tick(); h.release(); await tick(14);
     assert.deepEqual(h.calls.find(c => c.url === '/api/v1/inventory/inv-1/finish').body, {finish: 'Reverse Holofoil'});
@@ -207,6 +252,95 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     assert.equal(h.calls.filter(c => c.url.endsWith('/sell')).length, 0);
     assert.match(box.textContent, /not put on sale: choose the version there/);
     assert.deepEqual(h.ctx.states, ['GOING', 'NOT_LIVE']);
+  }
+
+  // 13. Several printings, different prices: "Sell · choose version" opens them in place, each with its price; the
+  //     tapped printing is asked again (version_tapped) and goes straight into the 10 s window; Undo sells nothing.
+  const VERSIONS = {offer: 'VERSIONS', reasons: ['PRINTING_NOT_CERTAIN'], missing: [], catalogue_id: 'cat-1', condition: 'Near Mint',
+    versions: [{catalogue_id: 'cat-1', label: 'Royal Blood · English · Normal', price_minor: 250},
+               {catalogue_id: 'cat-2', label: 'PRB-02 · English · Normal', price_minor: 800}], likely_catalogue_id: null};
+  {
+    const w = page();
+    const h = harness(w, {ready: body => ({...SELL, catalogue_id: body.catalogue_id, price_minor: body.catalogue_id === 'cat-2' ? 800 : 250})});
+    const box = w.DropRateScanSell.render(VERSIONS, h.ctx);
+    const sell = box.querySelector('[data-scan-sell="versions"]');
+    assert.equal(sell.textContent, 'Sell · choose version');
+    assert.match(box.textContent, /Near Mint · Change/);
+    assert.equal(box.querySelector('[data-scan-sell-version]'), null, 'the printings open on the tap');
+    sell.click();
+    const tiles = [...box.querySelectorAll('[data-scan-sell-version]')];
+    assert.deepEqual(tiles.map(t => t.textContent), ['Royal Blood · English · Normal£2.50', 'PRB-02 · English · Normal£8.00']);
+    assert.equal(box.querySelector('.is-likely'), null, 'none preselected when the picture does not separate them');
+    assert.deepEqual(h.added, []); assert.equal(h.events().includes('TAPPED'), false, 'opening the printings sells nothing');
+    tiles[1].click(); await tick();
+    const asked = h.calls.filter(c => c.url.endsWith('/ready'));
+    assert.deepEqual([asked[0].body.catalogue_id, asked[0].body.version_tapped], ['cat-2', true]);
+    assert.match(box.textContent, /Going on sale: PRB-02 · English · Normal at £8\.00/, 'the printing is named');
+    box.querySelector('[data-scan-sell-undo]').click(); await tick();
+    h.release(); await tick(10);
+    assert.deepEqual(h.added, []); assert.equal(h.calls.filter(c => c.url.endsWith('/sell')).length, 0);
+    assert.deepEqual(h.ctx.states, ['GOING', 'UNDONE']);
+    assert.ok(box.querySelector('[data-scan-sell="true"]'), 'after Undo the chosen printing is offered again');
+    assert.match(box.textContent, /Version: PRB-02 · English · Normal/);
+  }
+
+  // 14. ...and without Undo the tapped printing, and only it, is added and sold at its own price.
+  {
+    const w = page();
+    const h = harness(w, {ready: body => ({...SELL, catalogue_id: body.catalogue_id, price_minor: body.catalogue_id === 'cat-2' ? 800 : 250})});
+    const box = w.DropRateScanSell.render(VERSIONS, h.ctx);
+    box.querySelector('[data-scan-sell="versions"]').click();
+    box.querySelector('[data-scan-sell-version="cat-2"]').click(); await tick();
+    h.release(); await tick(12);
+    assert.deepEqual(h.added, ['cat-2']);
+    const sold = h.calls.find(c => c.url.endsWith('/sell')).body;
+    assert.deepEqual([sold.store_price_minor, sold.origin, sold.condition], [800, 'SCAN_SELL', 'Near Mint']);
+    const rechecks = h.calls.filter(c => c.url.endsWith('/ready')).map(c => [c.body.catalogue_id, c.body.version_tapped]);
+    assert.deepEqual(rechecks, [['cat-2', true], ['cat-2', true]], 'the check before publishing is for the tapped printing');
+    assert.match(box.textContent, /On sale at £8\.00 \(PRB-02 · English · Normal\)/);
+  }
+
+  // 15. One price for every printing: "Sell for £X" on the button, but the tap still opens the printings (never a
+  //     silent pick). A picture that clearly separates them puts that one first as "We think it's this one".
+  {
+    const w = page(); const h = harness(w, {ready: SELL});
+    const same = {...VERSIONS, likely_catalogue_id: 'cat-2', versions: VERSIONS.versions.map(v => ({...v, price_minor: 420}))};
+    const box = w.DropRateScanSell.render(same, h.ctx);
+    const sell = box.querySelector('[data-scan-sell="versions"]');
+    assert.equal(sell.textContent, 'Sell for £4.20');
+    sell.click(); await tick();
+    assert.deepEqual(h.added, []); assert.equal(h.calls.filter(c => c.url.endsWith('/ready')).length, 0);
+    const tiles = [...box.querySelectorAll('[data-scan-sell-version]')];
+    assert.equal(tiles[0].dataset.scanSellVersion, 'cat-2');
+    assert.match(tiles[0].textContent, /^We think it's this one/);
+    assert.equal(tiles.length, 2, 'the others stay one tap away');
+  }
+
+  // 16. A printing that cannot be sold says why; nothing is added. A printing without a price opens the price box.
+  {
+    const w = page();
+    const h = harness(w, {ready: body => (body.catalogue_id === 'cat-2' ? {offer: 'ADD_ONLY', reasons: ['KOREAN'], missing: []}
+      : {...SELL, catalogue_id: 'cat-1', price_minor: null, missing: ['price']})});
+    const box = w.DropRateScanSell.render(VERSIONS, h.ctx);
+    box.querySelector('[data-scan-sell="versions"]').click();
+    box.querySelector('[data-scan-sell-version="cat-2"]').click(); await tick();
+    assert.match(box.textContent, /Korean cards can be kept but not sold/);
+    box.querySelector('[data-scan-sell-version="cat-1"]').click(); await tick();
+    assert.ok(box.querySelector('.dr-scan-sell-price input'), 'the price box is open');
+    assert.deepEqual(h.added, []);
+    const input = box.querySelector('.dr-scan-sell-price input');
+    input.value = '5'; input.dispatchEvent(new w.Event('input'));
+    box.querySelector('[data-scan-sell="true"]').click(); await tick(); h.release(); await tick(12);
+    assert.deepEqual(h.added, ['cat-1']);
+    assert.equal(h.calls.find(c => c.url.endsWith('/sell')).body.store_price_minor, 500);
+  }
+
+  // 17. The OFFERED trail says which kind of offer it was.
+  {
+    const w = page(); const h = harness(w, {ready: SELL});
+    w.DropRateScanSell.render(VERSIONS, h.ctx); await tick();
+    const offered = h.calls.find(c => c.url.endsWith('/events')).body;
+    assert.deepEqual([offered.event, offered.offer, offered.price_minor], ['OFFERED', 'VERSIONS', null]);
   }
 
   console.log('scan sell tile: ok');

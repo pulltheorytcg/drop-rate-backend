@@ -37,6 +37,45 @@
     return node;
   };
 
+  /* 11 Dec 2026: whenever Sell cannot be offered, the tile says why, in one line above Add or the version tiles.
+     Nothing is said only while the switch is off for everyone (SWITCHED_OFF): the tile is then exactly as before. */
+  const WHY = {
+    VERSIONS: "Choose your version to sell.",
+    NOT_FOR_THIS_ACCOUNT: "Sell isn't available for this account yet. Use Add.",
+    GRADED_SLAB: "Graded slabs can't be sold from the scan yet. Use Add.",
+    KOREAN: "Korean cards can be kept but not sold.",
+    NOT_FOUND: "This card isn't in our catalogue for selling yet. Use Add.",
+    NOT_IN_CATALOGUE: "This card isn't in our catalogue for selling yet. Use Add.",
+    NOT_A_CARD: "Only single cards can be sold from the scan. Use Add.",
+    PAID_CHECK_FLAGGED: "We're not sure this match is right. Check it, then use Add.",
+    READY_CHECK_FAILED: "Sell couldn't be checked just now. Use Add, or scan again.",
+  };
+  const ADD_ONLY_DEFAULT = "This card can't be sold from the scan. Use Add.";
+
+  function why(answer) {
+    if (!answer) return null;
+    const reasons = answer.reasons || [];
+    if (answer.offer === "VERSIONS") return WHY.VERSIONS;
+    if (answer.offer === "OFF") {
+      if (reasons.includes("NOT_FOR_THIS_ACCOUNT")) return WHY.NOT_FOR_THIS_ACCOUNT;
+      return reasons.includes("READY_CHECK_FAILED") ? WHY.READY_CHECK_FAILED : null;
+    }
+    if (answer.offer === "ADD_ONLY") {
+      for (const reason of reasons) if (WHY[reason]) return WHY[reason];
+      return ADD_ONLY_DEFAULT;
+    }
+    return null;
+  }
+
+  function hint(text, kind) {
+    const box = el("div", "dr-scan-sell dr-scan-sell-why");
+    box.dataset.scanSellWhy = kind;
+    const line = el("p", "dr-scan-sell-hint dr-scan-review-note", text);
+    line.setAttribute("role", "status");
+    box.append(line);
+    return box;
+  }
+
   async function offer({runId, catalogueId, versionTapped = false, finish = null, language = null, request}) {
     if (!runId || !catalogueId) return {offer: "ADD_ONLY", reasons: ["NOT_IN_CATALOGUE"], missing: []};
     try {
@@ -54,19 +93,42 @@
       run_id: ctx.runId, event: name, ...extra})})).catch(() => {});
   }
 
+  /* The owner's ruling (11 Dec 2026): on a sellable raw card the Sell button is always there; what a tap does depends
+     on what is still unknown. One printing with a price: the 10 s window, then sold. Several printings: the button
+     ("Sell for £X" when every printing has that one price, else "Sell · choose version") opens the printings in
+     place, each with its own price; tapping one sells that one. None is ever picked silently: only when the picture
+     clearly points at one is it shown first as "We think it's this one". No price, finish or language: the button
+     ("Sell · set price", "Sell · choose finish", "Sell · choose language") opens what is needed. A card that cannot
+     be sold gets one line saying why instead. */
   function render(answer, ctx) {
-    if (!answer || answer.offer !== "SELL") return null;
+    if (!answer) return null;
+    if (answer.offer !== "SELL" && answer.offer !== "VERSIONS") {
+      const text = why(answer);
+      return text ? hint(text, answer.offer) : null;
+    }
     const wait = ctx.wait || (ms => new Promise(resolve => setTimeout(resolve, ms)));
     const box = el("div", "dr-scan-sell");
     box.setAttribute("role", "group");
     box.setAttribute("aria-label", "Sell this card");
-    let current = answer, condition = answer.condition || "Near Mint", typedPrice = null, finish = null, language = null;
-    let undone = false, busy = false, sold = null;
+    const versions = answer.offer === "VERSIONS" ? (answer.versions || []) : [];
+    let current = answer.offer === "SELL" ? answer : null;      // the SELL answer for the printing being sold
+    let chosenId = current ? (answer.catalogue_id || ctx.catalogueId) : null, chosenByTile = false, chosenLabel = null;
+    let condition = answer.condition || "Near Mint", typedPrice = null, finish = null, language = null;
+    let undone = false, busy = false, sold = null, open = false;
     const status = el("p", "dr-scan-sell-status");
     status.setAttribute("role", "status");
 
-    const priceMinor = () => (Number.isInteger(current.price_minor) && current.price_minor >= 100 ? current.price_minor : typedPrice);
-    const missing = name => (current.missing || []).includes(name);
+    const priceMinor = () => (current && Number.isInteger(current.price_minor) && current.price_minor >= 100
+      ? current.price_minor : typedPrice);
+    const missing = name => Boolean(current) && (current.missing || []).includes(name);
+    const needs = () => ["finish", "language", "price"].filter(missing);
+    const tapped = () => Boolean(ctx.versionTapped) || chosenByTile;
+    const ask = () => offer({runId: ctx.runId, catalogueId: chosenId, versionTapped: tapped(), finish, language,
+      request: ctx.request});
+    const sharedPrice = () => {
+      const prices = versions.map(v => v.price_minor);
+      return prices.length && prices.every(p => Number.isInteger(p) && p >= 100 && p === prices[0]) ? prices[0] : null;
+    };
 
     function chips(label, values, chosen, onPick, kind) {
       const row = el("div", "dr-scan-sell-chips");
@@ -84,18 +146,84 @@
     async function requery(next) {
       finish = next.finish ?? finish; language = next.language ?? language;
       busy = true; draw();
-      const again = await offer({runId: ctx.runId, catalogueId: answer.catalogue_id || ctx.catalogueId,
-        versionTapped: ctx.versionTapped, finish, language, request: ctx.request});
+      const again = await ask();
       busy = false;
       if (again.offer === "SELL") current = again;
-      else status.textContent = "This version can't be sold from here. Use Add instead.";
+      else status.textContent = why(again) || "This version can't be sold from here. Use Add instead.";
       draw();
+    }
+
+    async function chooseVersion(version) {
+      if (busy) return;
+      busy = true; status.textContent = ""; draw();
+      const again = await offer({runId: ctx.runId, catalogueId: version.catalogue_id, versionTapped: true,
+        request: ctx.request});
+      busy = false;
+      if (again.offer !== "SELL") {
+        status.textContent = why(again) || "This version can't be sold from here. Use Add instead.";
+        draw();
+        return;
+      }
+      current = again; chosenId = again.catalogue_id || version.catalogue_id; chosenByTile = true; open = true;
+      // The tile above still shows the scanner's suggestion, so the lines below name the printing being sold.
+      chosenLabel = version.label || [version.set_name, version.language, version.variant].filter(Boolean).join(" · ") || null;
+      if (!needs().length) return tap();                       // the tapped printing sells: the 10 s window
+      draw();
+    }
+
+    function conditionRow() {
+      const conditionLine = el("p", "dr-scan-sell-condition");
+      conditionLine.append(el("span", null, condition + " · "));
+      const change = button("Change", () => { conditionLine.replaceWith(chips("Condition", CONDITIONS, condition,
+        value => { condition = value; draw(); }, "condition")); }, "dr-scan-sell-text-button");
+      change.dataset.changeCondition = "true";
+      conditionLine.append(change);
+      return conditionLine;
+    }
+
+    function drawVersions() {
+      box.append(conditionRow());
+      if (!open) {
+        const shared = sharedPrice();
+        const sell = button(shared ? `Sell for ${pounds(shared)}` : "Sell · choose version",
+          () => { open = true; draw(); }, "dr-scan-primary dr-scan-sell-button");
+        sell.dataset.scanSell = "versions";
+        sell.disabled = busy || !versions.length;
+        box.append(sell, status);
+        if (!versions.length) status.textContent = "Choose your version below to sell.";
+        return;
+      }
+      const likely = answer.likely_catalogue_id || null;
+      const ordered = likely ? [...versions].sort((a, b) => (b.catalogue_id === likely) - (a.catalogue_id === likely)) : versions;
+      box.append(el("p", "dr-scan-sell-hint dr-scan-review-note", "Which version is yours? Tap it to sell."));
+      const list = el("div", "dr-scan-sell-versions");
+      for (const version of ordered) {
+        const tile = button("", () => chooseVersion(version), "dr-scan-sell-version" + (version.catalogue_id === likely ? " is-likely" : ""));
+        tile.dataset.scanSellVersion = version.catalogue_id;
+        const text = el("span", "dr-scan-sell-version-text");
+        if (version.catalogue_id === likely) text.append(el("span", "dr-scan-sell-version-likely", "We think it's this one"));
+        text.append(el("span", "dr-scan-sell-version-label", version.label || [version.set_name, version.language, version.variant].filter(Boolean).join(" · ")));
+        tile.append(text, el("span", "dr-scan-sell-version-price", Number.isInteger(version.price_minor) ? pounds(version.price_minor) : "No price yet"));
+        tile.disabled = busy;
+        list.append(tile);
+      }
+      box.append(list, status);
     }
 
     function draw() {
       box.replaceChildren();
       if (sold) return drawSold();
-      const price = priceMinor();
+      if (!current) return drawVersions();
+      if (needs().length && !open) {
+        const label = missing("finish") ? "Sell · choose finish" : missing("language") ? "Sell · choose language" : "Sell · set price";
+        box.append(conditionRow());
+        const sell = button(label, () => { open = true; draw(); box.querySelector(".dr-scan-sell-price input")?.focus(); },
+          "dr-scan-primary dr-scan-sell-button");
+        sell.dataset.scanSell = "open";
+        sell.disabled = busy;
+        box.append(sell, status);
+        return;
+      }
       if (missing("finish")) {
         box.append(chips("Which finish is it?", current.options?.finish || [], finish, value => requery({finish: value}), "finish"));
       }
@@ -103,19 +231,16 @@
         box.append(chips("Which language?", current.options?.language || [], language, value => requery({language: value}), "language"));
       }
       if (missing("price") && !missing("finish")) {
-        const label = el("label", "dr-scan-sell-price", "No guide price yet. Your price: ");
+        box.append(el("p", "dr-scan-sell-hint dr-scan-review-note", "No price yet: enter one."));
+        const label = el("label", "dr-scan-sell-price", "Your price: ");
         const input = el("input");
         input.type = "text"; input.inputMode = "decimal"; input.placeholder = "£";
         input.value = typedPrice ? (typedPrice / 100).toFixed(2) : "";
         input.addEventListener("input", () => { typedPrice = toMinor(input.value); sell.disabled = !ready(); sell.textContent = sellText(); });
         label.append(input); box.append(label);
       }
-      const conditionLine = el("p", "dr-scan-sell-condition");
-      conditionLine.append(el("span", null, condition + " · "));
-      const change = button("Change", () => { conditionLine.replaceWith(chips("Condition", CONDITIONS, condition,
-        value => { condition = value; draw(); }, "condition")); }, "dr-scan-sell-text-button");
-      change.dataset.changeCondition = "true";
-      conditionLine.append(change); box.append(conditionLine);
+      if (chosenLabel) box.append(el("p", "dr-scan-sell-hint dr-scan-review-note", `Version: ${chosenLabel}`));
+      box.append(conditionRow());
       if (current.picture === "NONE") box.append(el("p", "dr-scan-sell-note", NO_PICTURE));
       const sell = button(sellText(), tap, "dr-scan-primary dr-scan-sell-button");
       sell.dataset.scanSell = "true";
@@ -136,7 +261,8 @@
       event(ctx, "TAPPED", {price_minor: amount, offer: "SELL"});
       ctx.onState?.("GOING");
       box.replaceChildren();
-      const line = el("p", "dr-scan-sell-going", `Going on sale at ${pounds(amount)}`);
+      const line = el("p", "dr-scan-sell-going", chosenLabel ? `Going on sale: ${chosenLabel} at ${pounds(amount)}`
+        : `Going on sale at ${pounds(amount)}`);
       const undo = button("Undo", () => {
         undone = true; busy = false;
         event(ctx, "UNDONE", {price_minor: amount});
@@ -151,8 +277,7 @@
       if (undone) return;
       undo.disabled = true;
       // Check again just before publishing: the silent paid-answer check may have flagged the answer meanwhile.
-      const latest = await offer({runId: ctx.runId, catalogueId: answer.catalogue_id || ctx.catalogueId,
-        versionTapped: ctx.versionTapped, finish, language, request: ctx.request});
+      const latest = await ask();
       if (undone) return;
       if (latest.offer !== "SELL") {
         busy = false;
@@ -162,7 +287,7 @@
         return;
       }
       try {
-        const target = latest.catalogue_id || current.catalogue_id || ctx.catalogueId;
+        const target = latest.catalogue_id || chosenId;
         const added = await ctx.add(target);
         // Sell only the exact version shown: read the saved copy back. A finish chosen on the chips is applied with
         // the ordinary finish route; anything else that differs stays added, unsold, with a plain message.
@@ -206,7 +331,7 @@
 
     function drawSold() {
       const live = sold.state === "LIVE";
-      const line = el("p", "dr-scan-sell-done", live ? `On sale at ${pounds(sold.amount)}`
+      const line = el("p", "dr-scan-sell-done", live ? `On sale at ${pounds(sold.amount)}` + (chosenLabel ? ` (${chosenLabel})` : "")
         : (sold.reasons[0] || "Added to your collection. Not on sale yet."));
       if (live || sold.state === "QUEUED") {
         const stop = button("Stop selling", async () => {
@@ -228,10 +353,10 @@
       box.append(line, status);
     }
 
-    event(ctx, "OFFERED", {price_minor: priceMinor(), offer: "SELL"});
+    event(ctx, "OFFERED", {price_minor: current ? priceMinor() : sharedPrice(), offer: answer.offer});
     draw();
     return box;
   }
 
-  window.DropRateScanSell = Object.freeze({offer, render, CONDITIONS});
+  window.DropRateScanSell = Object.freeze({offer, render, why, CONDITIONS});
 })();
