@@ -364,7 +364,7 @@ class BenchLabel(BaseModel):
     picked_from: Literal["CANDIDATES", "SEARCH", "VERSIONS"] | None = None
     # The control that made the label (11 Dec 2026); a label that names one is never a suspected picture tap.
     # 11 Dec 2026: VERSION_NOT_LISTED_BUTTON, "Right card, but my language/version isn't listed" (card level; the
-    # database flags it as a catalogue gap, migration 20261209150000).
+    # database flags it as a catalogue gap, migration 20261209180000).
     picked_via: Literal["ROW_BUTTON", "TILE_BUTTON", "COMPARE_BUTTON", "SEARCH_RESULT", "NOT_SURE_BUTTON",
                         "CANT_TELL_BUTTON", "NOT_IN_CATALOGUE_BUTTON", "VERSION_NOT_LISTED_BUTTON"] | None = None
     queue_reason: Literal["UNLABELLED", "SUSPECT_TAP_RECHECK", "RANK_BUG_8DEC", "PRINTING_UNKNOWN", "FOUNDER_ADDED",

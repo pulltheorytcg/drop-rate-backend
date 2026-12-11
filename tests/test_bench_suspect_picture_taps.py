@@ -82,8 +82,8 @@ def test_every_label_names_its_control():
     assert "picked_via" in bench.INSERT_VIA_SQL and "$14" in bench.INSERT_VIA_SQL
     controls = set(bench.BenchLabel.model_fields["picked_via"].annotation.__args__[0].__args__)
     in_sql = set(re.findall(r"'([A-Z_]+)'", NEW.split("add column picked_via", 1)[1].split(";", 1)[0]))
-    # 11 Dec 2026: the latest picked_via check (migration 20261209150000) adds VERSION_NOT_LISTED_BUTTON.
-    latest = (MIGRATIONS / "20261209150000_bench_version_not_listed.sql").read_text(encoding="utf-8")
+    # 11 Dec 2026: the latest picked_via check (migration 20261209180000) adds VERSION_NOT_LISTED_BUTTON.
+    latest = (MIGRATIONS / "20261209180000_bench_version_not_listed.sql").read_text(encoding="utf-8")
     in_latest = set(re.findall(r"'([A-Z_]+)'", latest.split("add constraint recognition_bench_labels_picked_via_check", 1)[1]
                                .split(";", 1)[0]))
     assert in_sql <= in_latest and in_latest - in_sql == {"VERSION_NOT_LISTED_BUTTON"}

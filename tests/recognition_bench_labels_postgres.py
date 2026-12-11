@@ -42,7 +42,7 @@ WITHDRAWN_MIGRATION = ROOT / "database" / "migrations" / "20261209080000_scan_be
 SUSPECT_MIGRATION = ROOT / "database" / "migrations" / "20261209090000_bench_suspect_picture_taps.sql"
 RECHECK_MIGRATION = ROOT / "database" / "migrations" / "20261209100000_bench_suspect_recheck_rule.sql"
 GRADED_MIGRATION = ROOT / "database" / "migrations" / "20261209110000_scan_bench_graded.sql"
-NOT_LISTED_MIGRATION = ROOT / "database" / "migrations" / "20261209150000_bench_version_not_listed.sql"
+NOT_LISTED_MIGRATION = ROOT / "database" / "migrations" / "20261209180000_bench_version_not_listed.sql"
 DB_NAME = "recognition_bench_labels_test"
 
 EXTRA_FIXTURE = """
