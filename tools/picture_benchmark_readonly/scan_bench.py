@@ -716,6 +716,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     import recall  # noqa: PLC0415 - same folder: (a) shortlist recall, dev only
     import scan_refs  # noqa: PLC0415 - same folder: (a) the owner's scans as reference pictures, dev only
     import card_relative  # noqa: PLC0415 - same folder: card-relative name and number cuts, dev only
+    import vector_recipe  # noqa: PLC0415 - same folder: the reader's nearest shortlist into R2's decision, dev only
     from app import card_boxes  # noqa: PLC0415 - the shared per-game boxes (static/card-boxes.json)
     from app import recognition_quick_index as qi  # noqa: PLC0415
 
@@ -733,6 +734,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     exclusions: Counter = Counter()
     rows: list[dict[str, Any]] = []
     scanref_data: dict[str, dict] = {}
+    vector_data: dict[str, dict] = {}         # the vector-shortlist recipe's candidates (never in the output)
     card_relative_rows: dict[str, dict] = {}   # dev scans: the card-relative cuts recipe (never in the test rows)      # dev scans: photo vector, text, base-pool similarities (never in the output)
     pool = await create_pool(settings, min_size=1, max_size=2, context="scan_bench", application_name="scan-bench")
     request_id = f"scan-bench:{uuid4()}"
@@ -1227,6 +1229,13 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                             for k in recall.VECTOR_KS:
                                 card, printing = recall.found(ranked_rows[:k], truth_refs, rr.same_number, names_match)
                                 variants[f"vector_k{k}"] = {"card": card, "printing": printing, "pool": len(ranked_rows[:k])}
+                            # Recipe "vector shortlist" (11 Dec): these candidates into R2's decision, after the run.
+                            vector_data[run_id] = {
+                                "ms": round(vector_timing["round_trip_ms"][-1], 1),
+                                "cands": vector_recipe.candidates(
+                                    near.get("nearest") or [], url_rows, text_cands,
+                                    lambda url: (float(picture_cache[url][0] @ photo_whole) if url in picture_cache else None),
+                                    lambda c: recipes.agreement(all_text, c))}
                         else:
                             vector_timing["refused"].append(str(near.get("error") or status))
                         r2["recall"] = {"variants": variants, "voted_game": built["voted_game"], "game_wrong": built["game_wrong"],
@@ -1256,6 +1265,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                          "recall": r2.pop("recall", None) if isinstance(r2, dict) else None,
                          "_scanref": scanref_data.pop(run_id, None), "run_full": run_id,
                          "card_relative": card_relative_rows.pop(run_id, None),
+                         "_vector": vector_data.pop(run_id, None),
                          "founder_owner": str(photo.get("owner_id") or "") in own,
                          "truth_ids": [str(p) for p in truth.get("truth_provider_ids") or [] if p],
                          "firsts": {m: {k: v for k, v in (f or {}).items() if k in ("number", "name", "provider_id")}
@@ -1293,7 +1303,10 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     # Fable 11 Dec: the same three-plus-one splits with query and references cut to the card outline. R2's shortlist
     # sims are photo-space, so R2 is not re-run here.
     scan_refs_outline = scan_refs.report(dev_rows, card_key, rr.same_number, names_match, space="outline")
-    public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "truth_ids", "_scanref", "run_full")
+    vector_report = vector_recipe.report(
+        dev_rows, recipes, right_card, lambda r: (r.get("outcomes") or {}).get("free_reader/fr1-today", "SILENT"),
+        card_of, blurred, scan_refs, card_key)
+    public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "truth_ids", "_scanref", "run_full", "_vector")
                     and not (str(r.get("split")) == "test" and k in test_hidden)} for r in rows]
     for r, pr in zip(rows, public_rows):
         pr["split"] = r["split"] = splits["assignment"].get(card_key(r))
@@ -1318,6 +1331,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             "scan_references_dev": scan_refs_report,
             "scan_references_outline_dev": scan_refs_outline,
             "card_relative_dev": card_relative.report(dev_rows, blurred),
+            "vector_shortlist_dev": vector_report,
             "vector_firststage": {"indexes": reader_indexes, "refused": dict(Counter(vector_timing["refused"])),
                                   **{k: _quantiles(v) for k, v in vector_timing.items() if k != "refused"}},
             # Pane-check suspects (9 Dec): founder-owner tier-A scans whose photo nearly matches its own stock picture.

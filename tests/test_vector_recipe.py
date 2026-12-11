@@ -1,0 +1,74 @@
+"""Recipe "vector shortlist" (11 Dec 2026): the reader's nearest shortlist into R2's decision; scan references are
+RAISE-ONLY (lift a candidate already on the shortlist, never add one). Dev only."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+
+TOOLS = Path(__file__).resolve().parents[1] / "tools" / "picture_benchmark_readonly"
+sys.path.insert(0, str(TOOLS))
+import recipes  # noqa: E402
+import scan_refs  # noqa: E402
+import vector_recipe as vr  # noqa: E402
+
+
+def agree_with(text):
+    return lambda c: recipes.agreement(text, c)
+
+
+URL_ROWS = {f"u{i}": {"card_number": f"OP01-{i:03d}", "name": f"Name{i}", "provider_id": f"p{i}", "image_url": f"u{i}"}
+            for i in range(300)}
+
+
+def test_candidates_keep_the_readers_order_add_text_ones_and_score_agreement():
+    nearest = [{"url": "u5", "sim": 0.9}, {"url": "u7", "sim": 0.8}, {"url": "missing", "sim": 0.7}]
+    text = [{"number": "OP01-009", "name": "Name9", "image_url": "u9"}, {"number": "OP01-005", "name": "Name5", "image_url": "u5"}]
+    cands = vr.candidates(nearest, URL_ROWS, text, lambda url: 0.85, agree_with("OP01-009 Name9"))
+    assert [c["image_url"] for c in cands] == ["u5", "u9", "u7"]
+    assert [c["source"] for c in cands] == ["vector", "text", "vector"]
+    assert cands[1]["agreement"]["score"] > cands[0]["agreement"]["score"]
+
+
+def test_shortlist_depth_keeps_text_candidates():
+    cands = [{"source": "vector", "vrank": i, "sim": 1 - i / 1000} for i in range(200)] + [{"source": "text", "vrank": None, "sim": 0.1}]
+    assert len(vr.shortlist(cands, 60)) == 61 and len(vr.shortlist(cands, 200)) == 201
+
+
+def test_raise_only_lifts_a_candidate_on_the_list_and_never_adds_one():
+    def unit(*v):
+        a = np.array(v, dtype=float)
+        return a / np.linalg.norm(a)
+    cands = [{"number": "OP01-001", "name": "A", "sim": 0.5, "source": "vector", "vrank": 0},
+             {"number": "OP01-002", "name": "B", "sim": 0.4, "source": "vector", "vrank": 1}]
+    refs = [{"number": "OP01-002", "name": "B", "vec": unit(1, 0)},      # B's scan: very like the photo
+            {"number": "OP01-099", "name": "Z", "vec": unit(1, 0.01)}]   # a card not on the list: never added
+    out = vr.raised(cands, unit(1, 0), refs, recipes.card_key, scan_refs._sim)
+    assert [c["name"] for c in out] == ["B", "A"] and out[0]["raised"] and len(out) == 2
+
+
+def test_report_cross_validates_each_variant_today_first_and_counts_worse_than_today():
+    rows = []
+    for i in range(10):
+        right = f"OP01-{i:03d}"
+        cands = [{"number": right, "name": f"Name{i}", "provider_id": f"p{i}", "image_url": f"u{i}", "sim": 0.9,
+                  "vrank": 0, "source": "vector", "agreement": {"score": 0.9}},
+                 {"number": "OP01-299", "name": "Other", "provider_id": "px", "image_url": "ux", "sim": 0.8,
+                  "vrank": 1, "source": "vector", "agreement": {"score": 0.1}}]
+        rows.append({"run": f"r{i}", "split": f"dev_fold_{i % 2}", "game": "ONE_PIECE_CARD_GAME",
+                     "truth_number": right, "truth_name": f"Name{i}", "card": right,
+                     "outcomes": {"free_reader/fr1-today": "RIGHT_CARD" if i < 3 else "SILENT"},
+                     "_vector": {"ms": 150.0, "cands": cands}})
+
+    def right_card(row, chosen):
+        return chosen.get("number") == row["truth_number"]
+    out = vr.report(rows, recipes, right_card, lambda r: r["outcomes"]["free_reader/fr1-today"],
+                    lambda o: o.startswith("RIGHT"), lambda r: None, scan_refs, lambda r: r["card"])
+    v = out["variants"]["vector_k60"]
+    assert out["today"]["right"] == 3
+    assert v["alone"]["total_held_out"]["right"] == 10 and v["alone"]["total_held_out"]["wrong"] == 0
+    assert v["today_first"]["total_held_out"]["right"] == 10
+    assert v["worse_than_today"] == {"new_wrong": 0, "lost_right": 0}
+    assert set(out["variants"]) == set(vr.variants()) and out["added_ms"]["reader_round_trip"]["p50"] == 150.0
+    assert all("_vlists" not in r for r in rows)
