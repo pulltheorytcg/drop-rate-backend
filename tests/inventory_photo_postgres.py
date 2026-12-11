@@ -21,7 +21,7 @@ from uuid import UUID, uuid4
 
 import asyncpg
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from PIL import Image
 
 from app import comic_listing_preparation as photos
@@ -39,6 +39,20 @@ MIGRATIONS = [
     "20260928224759_sealed_product_media.sql",
     "20261101203926_platform_comic_photo_review.sql",
 ]
+# 11 Dec 2026, seller slabs: applied only in this file's own check (seller_photo_review_postgres imports
+# SCHEMA and MIGRATIONS and needs the earlier state), together with production-shaped owner/inventory policies.
+SELLER_SLAB_MIGRATIONS = [
+    "20261103191403_platform_seller_photo_review.sql",
+    "20261209120000_condition_review_seller_slabs.sql",
+]
+PRODUCTION_SHAPED_POLICIES = """
+drop policy own_owner on tcg.owners;
+create policy own_owner on tcg.owners for select to tcg_api
+ using(active and (tcg.is_platform_admin() or id in(select owner_id from tcg.owner_memberships)));
+drop policy own_inventory on tcg.inventory_items;
+create policy own_inventory on tcg.inventory_items for all to tcg_api
+ using(owner_id in(select id from tcg.owners)) with check(owner_id in(select id from tcg.owners));
+"""
 SCHEMA = """
 create schema tcg; create schema auth;
 create role tcg_api nologin nosuperuser nobypassrls;
@@ -229,6 +243,10 @@ async def check(pglite=False):
                     assert response.status_code == 409
                 assert provider.creates == 7, "Denied calls must not contact Shopify"
 
+        # Seller slabs (11 Dec 2026): production-shaped owner/inventory policies and the two seller migrations.
+        await db.execute(PRODUCTION_SHAPED_POLICIES)
+        for filename in SELLER_SLAB_MIGRATIONS:
+            await db.execute((ROOT / "database/migrations" / filename).read_text())
         # Real queue SQL must include product_type. Otherwise the policy thinks
         # every selected card is an unrelated product and silently empties it.
         # The value-based photo rule is optional since the owner rule of 29 Nov 2026; switch it on to exercise the queue.
@@ -236,8 +254,93 @@ async def check(pglite=False):
             request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=db)),
                                       state=SimpleNamespace(request_id="founder-condition-queue"))
             queue = await condition_review.condition_review_queue(request, SimpleNamespace(user_id=actors[2]))
-            assert [row["id"] for row in queue["items"]] == [str(founder_card)]
-            assert queue["items"][0]["product_type"] == "CARD" and not queue["items"][0]["photo_ready"]
+            # The founder's own card, and each seller's graded slab (11 Dec 2026); never a seller's raw card.
+            assert {row["id"] for row in queue["items"]} == {
+                str(founder_card), str(copies[0, "GRADED_CARD"]), str(copies[1, "GRADED_CARD"])}, queue["items"]
+            assert all(row["product_type"] == "CARD" and not row["photo_ready"] for row in queue["items"])
+            assert {row["id"]: row["seller_item"] for row in queue["items"]}[str(founder_card)] is False
+            assert {row["id"]: row["seller_item"] for row in queue["items"]}[str(copies[0, "GRADED_CARD"])] is True
+
+        # A founder verifies a SELLER's slab (11 Dec 2026). The seller's own FRONT receipt above plus a BACK
+        # are approved as a founder's photo review would, then the condition review runs with real RLS.
+        slab = copies[0, "GRADED_CARD"]
+        await db.execute("""insert into tcg.media_assets
+            select (jsonb_populate_record(null::tcg.media_assets, to_jsonb(m) || jsonb_build_object(
+              'id', gen_random_uuid(), 'side', 'BACK',
+              'source_reference', m.source_reference || '-back',
+              'content_sha256', md5(m.content_sha256) || md5(m.content_sha256)))).*
+            from tcg.media_assets m where m.id=$1""", receipt_ids["GRADED_CARD"])
+        await db.execute("""update tcg.media_assets set approval_status='APPROVED',rights_status='VERIFIED',
+            rights_basis='Synthetic first-party capture',approved_by_user_id=$2,approved_at=now(),
+            alt_text=coalesce(nullif(btrim(alt_text),''),'Synthetic graded slab'),shopify_file_status='READY',
+            shopify_file_gid=coalesce(nullif(btrim(shopify_file_gid),''),'gid://shopify/MediaImage/synthetic-'||side)
+            where inventory_id=$1""", slab, actors[2])
+        version = await db.fetchval("select version from tcg.inventory_items where id=$1", slab)
+        verify = condition_review.ConditionReviewRequest(version=version, decision="VERIFY_GRADED")
+
+        def review_request(name):
+            return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=db)),
+                                   state=SimpleNamespace(request_id=name))
+
+        with patch.object(condition_review, "user_connection", connection), patch.object(condition_review, "get_settings", return_value=settings):
+            # A seller (not a founder) is refused, as before.
+            try:
+                await condition_review.review_condition(slab, verify, review_request("seller-review"),
+                                                        SimpleNamespace(user_id=actors[1]))
+                raise AssertionError("A seller reviewed card condition")
+            except HTTPException as exc:
+                assert exc.status_code == 403, exc.detail
+            # A seller's RAW card is still out of the founder's reach.
+            try:
+                await condition_review.review_condition(
+                    copies[0, "CARD"], condition_review.ConditionReviewRequest(version=3, decision="APPROVE_NEAR_MINT"),
+                    review_request("raw-seller-card"), SimpleNamespace(user_id=actors[2]))
+                raise AssertionError("A founder reviewed a seller's raw card")
+            except HTTPException as exc:
+                assert exc.status_code == 404, exc.detail
+            # The founder verifies the seller's slab.
+            result = await condition_review.review_condition(slab, verify, review_request("founder-seller-slab"),
+                                                             SimpleNamespace(user_id=actors[2]))
+            assert result["condition_review_status"] == "VERIFIED_GRADED" and result["shopify_eligible_condition"]
+        row = await db.fetchrow("select * from tcg.inventory_items where id=$1", slab)
+        # PGlite answers uuids as text, so compare as text.
+        assert str(row["owner_id"]) == str(owners[0]) and row["condition_review_status"] == "VERIFIED_GRADED", dict(row)
+        assert str(row["condition_verified_by_user_id"]) == str(actors[2]) and row["version"] == version + 1, dict(row)
+        event = await db.fetchrow("select * from tcg.condition_review_events where inventory_id=$1", slab)
+        assert (str(event["owner_id"]), str(event["created_by_user_id"]), event["decision"]) == (
+            str(owners[0]), str(actors[2]), "VERIFY_GRADED"), dict(event)
+        # With VERIFIED_GRADED the slab passes the listing gate's condition check (shopify_pipeline).
+        from app.shopify_pipeline import _test_sync_missing
+        assert "graded slab verification" not in _test_sync_missing({
+            "status": "APPROVED", "identity_confirmed": True, "acquisition_cost_minor": 100, "product_type": "CARD",
+            "grading_company": row["grading_company"], "grade": row["grade"], "condition": None,
+            "condition_review_status": row["condition_review_status"], "seal_status": None, "language": "English",
+            "catalogue_language": None, "store_price_minor": 7500, "storage_location_id": "location-id",
+            "registered_location_id": "location-id", "registered_location_active": True})
+        # A non-founder still cannot write an audit row for another owner's card (RLS, not just the API).
+        front_id, back_id = event["front_media_asset_id"], event["back_media_asset_id"]
+        try:
+            async with connection(db, actors[1], "non-founder-foreign-event") as c:
+                await c.execute("""insert into tcg.condition_review_events(owner_id,inventory_id,front_media_asset_id,
+                    back_media_asset_id,decision,notes,created_by_user_id) values($1,$2,$3,$4,'VERIFY_GRADED','',$5)""",
+                    owners[0], slab, front_id, back_id, actors[1])
+            raise AssertionError("A non-founder wrote a condition review for another owner")
+        except (asyncpg.InsufficientPrivilegeError, RuntimeError) as exc:
+            assert "row-level security" in str(exc), str(exc)
+        # Nor may a founder write one in someone else's name.
+        try:
+            async with connection(db, actors[2], "founder-as-someone-else") as c:
+                await c.execute("""insert into tcg.condition_review_events(owner_id,inventory_id,front_media_asset_id,
+                    back_media_asset_id,decision,notes,created_by_user_id) values($1,$2,$3,$4,'VERIFY_GRADED','',$5)""",
+                    owners[0], slab, front_id, back_id, actors[0])
+            raise AssertionError("A founder wrote a condition review as another user")
+        except (asyncpg.InsufficientPrivilegeError, RuntimeError) as exc:
+            assert "row-level security" in str(exc), str(exc)
+        # The seller sees the audit row for their own slab; another seller does not.
+        async with connection(db, actors[0], "seller-reads-review") as c:
+            assert await c.fetchval("select count(*) from tcg.condition_review_events where inventory_id=$1", slab) == 1
+        async with connection(db, actors[1], "other-seller-reads-review") as c:
+            assert await c.fetchval("select count(*) from tcg.condition_review_events where inventory_id=$1", slab) == 0
 
         async with connection(db, actors[1], "foreign-rls") as c:
             assert await c.fetchval("select count(*) from tcg.media_assets") == 0
@@ -258,7 +361,7 @@ async def check(pglite=False):
         await db.execute("update tcg.owner_memberships set active=false where user_id=$1", actors[0])
         async with connection(db, actors[0], "revoked-member") as c:
             assert await c.fetchval("select count(*) from tcg.media_assets") == 0
-        print("PASS: six real media migrations; CARD/COMIC/SEALED/FIGURE/COLLECTION and graded-card pending receipts; exact-byte replay; legacy comic recovery; invalid FileCreate recovery; processing poll without duplicate; unchanged inventory versions; native audit, ownership/revocation RLS and immutable physical-identity trigger; inactive-item denial; no approvals or product writes")
+        print("PASS: eight real media migrations; a founder verifies a seller's slab (seller 403, raw seller card 404, audit under the seller's account); CARD/COMIC/SEALED/FIGURE/COLLECTION and graded-card pending receipts; exact-byte replay; legacy comic recovery; invalid FileCreate recovery; processing poll without duplicate; unchanged inventory versions; native audit, ownership/revocation RLS and immutable physical-identity trigger; inactive-item denial; no approvals or product writes")
     finally:
         await db.close()
 
