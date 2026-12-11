@@ -221,13 +221,15 @@ async def early_card(connection: Any, record: Mapping[str, Any]) -> dict[str, An
     if not number or not record.get("would_accept"):
         return None
     pick = record.get("picture_pick") or {}
-    name = pick.get("name")
-    if not name:
-        # The late name read (NAME_BAND) keeps the name it read in name_band_text, as choose() reads it.
-        text = f"{record.get('name_text') or ''} | {record.get('strip_text') or ''} | {record.get('name_band_text') or ''}"
-        names = (await _candidates(connection, [number])).get(number) or set()
-        agreeing = sorted(n for n in names if name_agrees(text, [n]))
-        name = agreeing[0] if agreeing else None
+    # The late name read (NAME_BAND) keeps the name it read in name_band_text, as choose() reads it.
+    text = f"{record.get('name_text') or ''} | {record.get('strip_text') or ''} | {record.get('name_band_text') or ''}"
+    names = (await _candidates(connection, [number])).get(number) or set()
+    agreeing = sorted(n for n in names if name_agrees(text, [n]))
+    # 11 Dec 2026 (owner's live scan 2a3ee555, Kyros OP10-046): the picture picked a Japanese printing (the same art as
+    # the English one) and its name "キュロス" was shown, though the strip read "Kyros". A picture cannot tell the
+    # language: its name stands only when the read agrees with it, or when no name agrees at all.
+    name = pick.get("name") if pick.get("name") and (not agreeing or pick.get("name") in agreeing) else None
+    name = name or (agreeing[0] if agreeing else None)
     if not name:
         return None
     rows = [dict(r) for r in await connection.fetch(EARLY_PRINTINGS_SQL, number_forms(number))]
