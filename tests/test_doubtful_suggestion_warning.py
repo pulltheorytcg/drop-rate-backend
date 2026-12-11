@@ -20,8 +20,10 @@ JS = (ROOT / "backend" / "app" / "static" / "scanner-flow.js").read_text(encodin
 
 def _doubts(item: dict) -> list[str]:
     body = JS[JS.index("  const doubtNumberKey = "):JS.index("  // Set, number, language and version as a seller reads them.")]
+    # 11 Dec 2026: the number doubt also asks the shared read-number helpers (a confirmed one-character misread).
+    helpers = JS[JS.index("  const cardNumber = card =>"):JS.index("  const meta = item =>")]
     script = ("const snapshot = c => (c && c.candidate_snapshot) || c || {}; const book = () => false;"
-              "const graded = () => false;\n" + body
+              "const graded = () => false;\n" + helpers + body
               + f"\nconst item = {json.dumps(item)};"
               + "\nprocess.stdout.write(JSON.stringify(suggestionDoubts(item, item.suggested)));")
     return json.loads(subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True).stdout)

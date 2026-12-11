@@ -8,7 +8,9 @@ offer that one tap, and keeps a small trail so every listing made this way can b
 POST /api/v1/owner/scan-sell/ready  {run_id, catalogue_id, version_tapped}
     offer:
       SELL      one tap may sell: the price comes from the owner's one-price rule and is on the button
-      VERSIONS  show the version tiles first; the tile tap replaces the Sell tap (printing not certain enough)
+      VERSIONS  several printings, none certain: the Sell button still shows and opens the printings in place, each
+                with its own price (versions[]); a tapped printing is asked again with version_tapped and sells.
+                likely_catalogue_id names one only when the scan's picture clearly separates them (owner, 11 Dec)
       ADD_ONLY  Add only, no Sell (graded slab, Korean, the silent paid-answer check flagged the answer)
       OFF       the switch is off for this account
     missing:  facts the tile asks for inline before Sell (price, finish, language), never a founder queue
@@ -23,7 +25,11 @@ POST /api/v1/owner/scan-sell/events  the tile's trail: OFFERED, TAPPED, UNDONE, 
 GET  /api/v1/founder/scan-sell/report  how often Sell was offered, tapped, undone, stopped within a minute,
      and the seconds from scan to live
 
-Behind TCG_SCAN_SELL_ENABLED (default off), for founders and the owners in TCG_SCAN_SELL_OWNER_IDS.
+Behind TCG_SCAN_SELL_ENABLED (default off), for founders and the owners in TCG_SCAN_SELL_OWNER_IDS. With
+TCG_SCAN_SELL_ALL_SELLERS also on (default off; owner's yes 11 Dec 2026, switched on only after Sunny's own real scan
+works), every seller account gets the tile. Widening who sees it changes nothing else: the same offer rules apply
+(slab, Korean, flagged answer: no Sell), and the tap still goes through the ordinary add and /sell routes with every
+listing check, the one-price rule and the database's Korean guard.
 """
 from __future__ import annotations
 
@@ -85,6 +91,31 @@ select o.id, o.variant, o.language
  limit 40
 """
 
+# The card's printings for the VERSIONS answer (owner's ruling, 11 Dec 2026: the Sell button is always there; with
+# several printings a tap opens them in place, each with its own price). One entry per set and language (the
+# scanned finish preferred), never Korean (kept, never sold), with the picture match this scan gave that entry.
+VERSIONS_SQL = """
+select distinct on (lower(btrim(coalesce(o.set_name,''))), lower(btrim(coalesce(o.language,''))))
+       o.id, o.product_type, o.game, o.name, o.set_name, o.card_number, o.variant, o.language,
+       (select max(nullif(c.signals->'visual'->>'match','')::float8) from tcg.recognition_candidates c
+         where c.run_id=$2 and c.catalogue_id=o.id and coalesce(c.signals->'visual'->>'available','true')<>'false')
+         as visual
+  from tcg.catalogue_products p
+  join tcg.catalogue_products o on o.product_type='CARD' and o.game=p.game
+   and nullif(upper(btrim(o.card_number)),'')=upper(btrim(p.card_number))
+   and lower(btrim(o.name))=lower(btrim(p.name))
+   and lower(btrim(coalesce(o.language,''))) <> 'korean'
+ where p.id=$1
+ order by lower(btrim(coalesce(o.set_name,''))), lower(btrim(coalesce(o.language,''))),
+          (lower(btrim(coalesce(o.variant,'')))=lower(btrim(coalesce(p.variant,'')))) desc, o.id
+ limit 12
+"""
+
+# "We think it's this one": only when the scan's picture match clearly separates the printings, by the same rule
+# that lets the scanner accept a printing on its own (recognition_auto_accept: top at least 0.90, ahead by 0.08).
+LIKELY_MIN_VISUAL = 0.90
+LIKELY_MIN_GAP = 0.08
+
 RUN_SQL = """
 select r.id, r.top_catalogue_id, r.ai_observation->>'object_type' as object_type,
        r.provider_evidence->'free_reader_live' as free_live,
@@ -131,6 +162,8 @@ def allowed_owner(settings: Any, owner_id: Any, founder: bool) -> bool:
         return False
     if founder:
         return True
+    if getattr(settings, "scan_sell_all_sellers", False):
+        return True                                     # every seller; the offer rules and /sell checks still apply
     listed = {str(o).lower() for o in (getattr(settings, "scan_sell_owner_ids", ()) or ())}
     return str(owner_id).lower() in listed
 
@@ -192,6 +225,8 @@ def decide(product: dict | None, run: dict | None, *, version_tapped: bool, pric
         answer["price_minor"], answer["price_label"] = price_minor, price_label
     else:
         answer["missing"].append("price")
+        if "finish" not in answer["missing"] and under_minimum(price_minor):
+            answer["guide_minor"] = under_minimum(price_minor)   # "Guide £0.13 (under £1 minimum): set your price"
     answer["offer"] = "SELL"
     return answer
 
@@ -222,6 +257,29 @@ class ReadyRequest(BaseModel):
     # The seller's chip choice when the finish or the language was missing (asked on the tile).
     finish: str | None = Field(default=None, max_length=40)
     language: str | None = Field(default=None, max_length=40)
+
+
+def under_minimum(price_minor: Any) -> int | None:
+    """A guide price that exists but is under the £1 selling minimum (shown, never pre-filled; 11 Dec 2026)."""
+    if isinstance(price_minor, int) and not isinstance(price_minor, bool) and 0 < price_minor < 100:
+        return price_minor
+    return None
+
+
+def likely_version(versions: list[dict]) -> str | None:
+    """The printing the picture clearly points at, or None (then none is preselected: never a silent pick)."""
+    scored = sorted((float(v["visual"]), str(v["catalogue_id"])) for v in versions
+                    if isinstance(v.get("visual"), (int, float)) and not isinstance(v.get("visual"), bool))
+    if len(versions) < 2 or not scored:
+        return None
+    top_visual, top_id = scored[-1]
+    runner_up = scored[-2][0] if len(scored) > 1 else 0.0
+    return top_id if top_visual >= LIKELY_MIN_VISUAL and top_visual - runner_up >= LIKELY_MIN_GAP else None
+
+
+def version_label(row: dict) -> str:
+    parts = [str(row.get(k) or "").strip() for k in ("set_name", "language", "variant")]
+    return " · ".join(p for p in parts if p)
 
 
 def chosen_sibling(product: dict, siblings: list[dict], *, finish: str | None, language: str | None) -> dict | None:
@@ -265,7 +323,10 @@ async def ready(payload: ReadyRequest, request: Request,
     settings = get_settings()
     owner_id = access["owner_id"]
     if not allowed_owner(settings, owner_id, is_founder(access)):
-        return {"offer": "OFF", "reasons": ["SWITCHED_OFF"], "missing": [], "grace_seconds": GRACE_SECONDS}
+        # SWITCHED_OFF: off for everyone (the tile shows nothing). NOT_FOR_THIS_ACCOUNT: on, but not yet for this
+        # seller (the tile says so, 11 Dec 2026).
+        reason = "NOT_FOR_THIS_ACCOUNT" if getattr(settings, "scan_sell_enabled", False) else "SWITCHED_OFF"
+        return {"offer": "OFF", "reasons": [reason], "missing": [], "grace_seconds": GRACE_SECONDS}
     options: dict[str, list[str]] = {"finish": [], "language": []}
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         product_row = await connection.fetchrow(PRODUCT_SQL, payload.catalogue_id)
@@ -292,7 +353,29 @@ async def ready(payload: ReadyRequest, request: Request,
                     price_minor=price_minor, price_label=price_label, picture=picture)
     answer["catalogue_id"] = str(product["id"]) if product else None
     answer["options"] = options
+    if answer["offer"] == "VERSIONS" and product is not None:
+        answer["versions"] = await _versions(request, user, product, payload.run_id, owner_id)
+        answer["likely_catalogue_id"] = likely_version(answer["versions"])
     return answer
+
+
+async def _versions(request: Request, user: AuthenticatedUser, product: dict, run_id: UUID,
+                    owner_id: Any) -> list[dict[str, Any]]:
+    """Each printing of the card with its own price and picture, for the tile's in-place version tiles."""
+    out: list[dict[str, Any]] = []
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        for row in [dict(r) for r in await connection.fetch(VERSIONS_SQL, product["id"], run_id)]:
+            price_minor, price_label = await _price(connection, row, owner_id)
+            language = clean_language(row.get("language")) or ""
+            picture = bool(await connection.fetchval(PICTURE_SQL, row["id"], language, str(row.get("variant") or "")))
+            out.append({"catalogue_id": str(row["id"]), "label": version_label(row), "set_name": row.get("set_name"),
+                        "card_number": row.get("card_number"), "language": row.get("language"),
+                        "variant": row.get("variant"), "picture": picture,
+                        "price_minor": price_minor if isinstance(price_minor, int) and price_minor >= 100 else None,
+                        "guide_minor": under_minimum(price_minor),
+                        "price_label": price_label,
+                        "visual": float(row["visual"]) if row.get("visual") is not None else None})
+    return out
 
 
 @router.post("/api/v1/owner/scan-sell/events", status_code=202)

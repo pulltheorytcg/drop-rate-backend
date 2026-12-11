@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -104,6 +105,46 @@ def test_off_by_default_and_founders_or_listed_owners_only():
     assert not scan_sell.allowed_owner(on, uuid4(), False)
     settings_source = (ROOT / "backend/app/settings.py").read_text(encoding="utf-8")
     assert 'scan_sell_enabled=_failsafe_boolean("TCG_SCAN_SELL_ENABLED", False)' in settings_source
+
+
+def test_the_all_sellers_switch_is_off_by_default_and_needs_the_main_switch():
+    seller = uuid4()
+    settings_source = (ROOT / "backend/app/settings.py").read_text(encoding="utf-8")
+    assert 'scan_sell_all_sellers=_failsafe_boolean("TCG_SCAN_SELL_ALL_SELLERS", False)' in settings_source
+    assert "scan_sell_all_sellers: bool = False" in settings_source
+    # Off: founders and listed owners only, as before.
+    assert not scan_sell.allowed_owner(SimpleNamespace(scan_sell_enabled=True, scan_sell_owner_ids=()), seller, False)
+    assert not scan_sell.allowed_owner(SimpleNamespace(scan_sell_enabled=True, scan_sell_owner_ids=(),
+                                                       scan_sell_all_sellers=False), seller, False)
+    # On, with the main switch: any seller.
+    every = SimpleNamespace(scan_sell_enabled=True, scan_sell_owner_ids=(), scan_sell_all_sellers=True)
+    assert scan_sell.allowed_owner(every, seller, False) and scan_sell.allowed_owner(every, uuid4(), True)
+    # On, but the main switch off: nobody, founders included.
+    main_off = SimpleNamespace(scan_sell_enabled=False, scan_sell_owner_ids=(), scan_sell_all_sellers=True)
+    assert not scan_sell.allowed_owner(main_off, seller, False) and not scan_sell.allowed_owner(main_off, seller, True)
+
+
+@pytest.mark.parametrize("changes, reason", [
+    ({"run": {"object_type": "GRADED_CARD"}}, "GRADED_SLAB"),
+    ({"product": {"language": "Korean"}}, "KOREAN"),
+    ({"run": {"paid_check": {"flag": True}}}, "PAID_CHECK_FLAGGED"),
+])
+def test_every_seller_check_still_applies_when_all_sellers_get_the_tile(changes, reason):
+    # Who sees the tile is decided before decide(); decide() takes no account of who the seller is, so a slab, a
+    # Korean card or a flagged answer gets no Sell for every seller exactly as for founders.
+    assert "owner" not in inspect.signature(scan_sell.decide).parameters
+    answer = _decide(product=_product(**changes.get("product", {})), run=_run(**changes.get("run", {})))
+    assert answer["offer"] == "ADD_ONLY" and reason in answer["reasons"]
+
+
+def test_the_tap_still_goes_through_the_ordinary_sell_route_for_every_seller():
+    # The tile never lists anything itself: it adds through the scanner intake and sells through /sell, where the
+    # listing checks and the one-price rule live; the database's Korean guard stands behind both.
+    tile = (ROOT / "backend/app/static/scan-sell.js").read_text(encoding="utf-8")
+    assert "/sell" in tile and "shopify" not in tile.casefold()
+    ready_source = inspect.getsource(scan_sell.ready)
+    assert "allowed_owner(settings, owner_id, is_founder(access))" in ready_source
+    assert ready_source.index("allowed_owner(") < ready_source.index("decide(")
 
 
 # --- the tag: every listing made this way can be traced to its scan (Fable addition 4) ----------------------------
@@ -217,3 +258,95 @@ def test_printings_count_set_and_language_in_catalogue_and_library():
     sql = " ".join(scan_sell.PRODUCT_SQL.split())
     assert "greatest(" in sql and "tcg.reference_cards" in sql and "count(distinct (r.set_id" in sql
     assert "o.variant" not in sql  # finishes of one printing are not versions
+
+
+def test_off_says_whether_the_switch_is_off_for_everyone_or_only_for_this_account():
+    # SWITCHED_OFF: the tile shows nothing. NOT_FOR_THIS_ACCOUNT: the tile says Sell isn't available here yet.
+    import inspect  # noqa: PLC0415
+    source = inspect.getsource(scan_sell.ready)
+    assert '"NOT_FOR_THIS_ACCOUNT" if getattr(settings, "scan_sell_enabled", False) else "SWITCHED_OFF"' in source
+    tile = (ROOT / "backend/app/static/scan-sell.js").read_text(encoding="utf-8")
+    assert 'if (reasons.includes("NOT_FOR_THIS_ACCOUNT")) return WHY.NOT_FOR_THIS_ACCOUNT;' in tile
+
+
+# --- several printings: the Sell button opens them in place, each with its own price (owner's ruling, 11 Dec) -----
+
+def _version(cid, visual=None, price=420):
+    return {"catalogue_id": cid, "visual": visual, "price_minor": price}
+
+
+def test_we_think_its_this_one_only_when_the_picture_clearly_separates_the_printings():
+    # The scan behind the owner's report: Royal Blood 0.644 vs the PRB-02 reprint 0.648. Nothing preselected.
+    assert scan_sell.likely_version([_version("royal", 0.64453), _version("prb", 0.64844)]) is None
+    assert scan_sell.likely_version([_version("a", 0.95), _version("b", 0.80)]) == "a"
+    assert scan_sell.likely_version([_version("a", 0.95), _version("b", 0.90)]) is None      # gap under 0.08
+    assert scan_sell.likely_version([_version("a", 0.85), _version("b", 0.10)]) is None      # top under 0.90
+    assert scan_sell.likely_version([_version("a", 0.95), _version("b", None)]) == "a"      # the other has no match
+    assert scan_sell.likely_version([_version("a", 0.99)]) is None                          # one printing: no choice
+    assert scan_sell.likely_version([_version("a"), _version("b")]) is None
+
+
+def test_the_printings_query_is_one_per_set_and_language_never_korean_with_this_scans_picture_match():
+    sql = " ".join(scan_sell.VERSIONS_SQL.split())
+    assert "distinct on (lower(btrim(coalesce(o.set_name,''))), lower(btrim(coalesce(o.language,''))))" in sql
+    assert "lower(btrim(coalesce(o.language,''))) <> 'korean'" in sql
+    assert "c.run_id=$2 and c.catalogue_id=o.id" in sql
+    assert "nullif(upper(btrim(o.card_number)),'')=upper(btrim(p.card_number))" in sql
+    assert scan_sell.version_label({"set_name": "Royal Blood", "language": "English", "variant": "Normal"}) == \
+        "Royal Blood · English · Normal"
+
+
+def test_ready_lists_each_printing_with_its_own_price_for_versions(monkeypatch):
+    import inspect  # noqa: PLC0415
+    from app import access_control  # noqa: PLC0415
+    run_id, owner = uuid4(), uuid4()
+    royal, prb = uuid4(), uuid4()
+    product = {"id": royal, "product_type": "CARD", "game": "One Piece", "name": "Kyros", "set_name": "Royal Blood",
+               "card_number": "OP10-046", "variant": "Normal", "language": "English", "printings": 2}
+    rows = [{**product, "visual": 0.64453},
+            {**product, "id": prb, "set_name": "PRB-02", "visual": 0.64844}]
+
+    class Connection:
+        async def fetchrow(self, sql, *args):
+            if "recognition_runs" in sql:
+                return {"id": run_id, "top_catalogue_id": royal, "object_type": "RAW_CARD", "free_live": None,
+                        "paid_check": None}
+            return product
+
+        async def fetch(self, sql, *args):
+            if "distinct on" in sql:
+                assert args == (royal, run_id)
+                return rows
+            return [{"id": royal, "variant": "Normal", "language": "English"}]
+
+        async def fetchval(self, sql, *args):
+            return True
+
+    @asynccontextmanager
+    async def connect(*args, **kwargs):
+        yield Connection()
+
+    async def price(connection, row, owner_id):
+        return (250, "eBay asking") if row["id"] == royal else (800, "eBay asking")
+
+    monkeypatch.setattr(scan_sell, "user_connection", connect)
+    monkeypatch.setattr(scan_sell, "_price", price)
+    monkeypatch.setattr(scan_sell, "get_settings", lambda: SimpleNamespace(scan_sell_enabled=True, scan_sell_owner_ids=()))
+    monkeypatch.setattr(access_control, "is_founder", lambda access: True)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)), state=SimpleNamespace(request_id="r"))
+    answer = asyncio.run(scan_sell.ready(scan_sell.ReadyRequest(run_id=run_id, catalogue_id=royal), request,
+                                         SimpleNamespace(user_id=uuid4()), {"owner_id": owner}))
+    assert answer["offer"] == "VERSIONS" and answer["likely_catalogue_id"] is None
+    assert [(v["catalogue_id"], v["label"], v["price_minor"]) for v in answer["versions"]] == [
+        (str(royal), "Royal Blood · English · Normal", 250), (str(prb), "PRB-02 · English · Normal", 800)]
+    assert inspect.iscoroutinefunction(scan_sell._versions)
+
+
+def test_a_guide_under_the_one_pound_minimum_is_said_never_prefilled():
+    answer = _decide(price=13)
+    assert answer["offer"] == "SELL" and answer["price_minor"] is None and "price" in answer["missing"]
+    assert answer["guide_minor"] == 13
+    assert "guide_minor" not in _decide(price=None) and "guide_minor" not in _decide(price=0)
+    assert _decide(price=420).get("guide_minor") is None
+    assert scan_sell.under_minimum(99) == 99 and scan_sell.under_minimum(100) is None
+    assert scan_sell.under_minimum(True) is None and scan_sell.under_minimum(None) is None

@@ -353,6 +353,33 @@ def bounded_item_detail(payload, item_id):
     return row
 
 
+BATCH_DETAIL_STRATEGY = "GET_ITEMS_BATCH_V1"
+BATCH_DETAIL_SIZE = 20  # eBay's getItems limit
+
+
+def batch_detail_ids(item_ids):
+    """Distinct item IDs in order, in getItems-sized batches (one batch for the usual six)."""
+    ordered = list(dict.fromkeys(item_ids))
+    return [ordered[start:start + BATCH_DETAIL_SIZE] for start in range(0, len(ordered), BATCH_DETAIL_SIZE)]
+
+
+def batch_item_details(payload, item_ids):
+    """``{item_id: bounded detail or None}`` for every requested ID.
+
+    The same evidence as one getItem per listing: each returned item goes through
+    bounded_item_detail bound to its own ID. A listing eBay left out (ended, or in the
+    payload's errors list) is None, exactly like an invalid single response, so it is
+    never filled from the search summary or from another listing.
+    """
+    items = payload.get("items") if isinstance(payload, dict) else None
+    by_id = {}
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict) and isinstance(item.get("itemId"), str) and item["itemId"] not in by_id:
+                by_id[item["itemId"]] = item
+    return {item_id: bounded_item_detail(by_id.get(item_id), item_id) for item_id in item_ids}
+
+
 def quota_windows(payload, *, now):
     """Validate every window of exact buy.browse, never the unrelated bulk API."""
     if not isinstance(payload, dict) or not isinstance(payload.get("rateLimits"), list):
@@ -436,11 +463,47 @@ def conservative_quota_windows(windows, budget):
 
 
 async def refreshed_quota(store, client, *, quota_reader, clock):
-    windows = quota_windows(await quota_reader(client), now=clock())
+    payload = await quota_reader(client)
+    windows = quota_windows(payload, now=clock())
     budget = await store.quota_budget(windows)
     return {"resource": "buy.browse", "headroom": HEADROOM,
             "windows": conservative_quota_windows(windows, budget),
-            "global_requests_at_refresh": budget["total_requests"]}
+            "global_requests_at_refresh": budget["total_requests"],
+            # Read from the same analytics answer; recorded so the true bulk allowance is known.
+            "bulk": bulk_quota(payload)}
+
+
+BULK_RESOURCE = "buy.browse.item.bulk"
+BULK_HEADROOM = 5
+
+
+def bulk_quota(payload):
+    """eBay's separate getItems allowance from the analytics answer: the tightest window, or None.
+
+    eBay restricts bulk getItems to selected partners, so this is often absent or tiny. Never
+    raises: an unreadable bulk entry only means batches are not used (one getItem per listing).
+    """
+    tightest = None
+    groups = payload.get("rateLimits") if isinstance(payload, dict) else None
+    for group in groups if isinstance(groups, list) else []:
+        if not isinstance(group, dict) or str(group.get("apiName", "")).lower() != "browse":
+            continue
+        for resource in group.get("resources") or []:
+            if not isinstance(resource, dict) or resource.get("name") != BULK_RESOURCE:
+                continue
+            for rate in resource.get("rates") or []:
+                limit = rate.get("limit") if isinstance(rate, dict) else None
+                remaining = rate.get("remaining") if isinstance(rate, dict) else None
+                if type(limit) is not int or type(remaining) is not int or not 0 <= remaining <= limit:
+                    return None
+                if tightest is None or remaining < tightest["remaining"]:
+                    tightest = {"limit": limit, "remaining": remaining}
+    return tightest
+
+
+def bulk_allows(bulk, used):
+    """Room for one more getItems call, keeping BULK_HEADROOM of eBay's bulk allowance."""
+    return isinstance(bulk, dict) and bulk.get("remaining", 0) - used - 1 >= BULK_HEADROOM
 
 
 async def read_browse_quota(client):
@@ -788,7 +851,7 @@ class SqlBackfillStore:
 async def execute_backfill(store, client, report, *, quota_reader=read_browse_quota,
                            checkpoint=lambda report: None, clock=utcnow, sleep=asyncio.sleep,
                            monotonic=time.monotonic, multi_query=False, one_call=False,
-                           observe=None):
+                           observe=None, batch_details=False):
     """Orchestration separated from SQL so failure/commit ordering is testable.
 
     The opt-in Lovable-derived plan discovers more eBay summaries, but every
@@ -805,6 +868,11 @@ async def execute_backfill(store, client, report, *, quota_reader=read_browse_qu
     named_targets = (report.get("scope") or {}).get("reference_keys") is not None
     for key in ("search_requests", "detail_requests", "details_observed", "detail_cache_hits"):
         report["stats"].setdefault(key, 0)
+    if batch_details:
+        report["detail_strategy"] = BATCH_DETAIL_STRATEGY
+        for key in ("batch_detail_requests", "details_in_batches", "batch_fallback_no_bulk_allowance"):
+            report["stats"].setdefault(key, 0)
+    bulk_used = {"quota": (), "used": 0}  # getItems calls since the last quota read
     if one_call:
         report["discovery_strategy"] = ONE_CALL_STRATEGY
         report["stats"].setdefault("summary_only_ready", 0)
@@ -1015,6 +1083,39 @@ async def execute_backfill(store, client, report, *, quota_reader=read_browse_qu
                 details = []
                 selected_ids = item_detail_candidates(reference, summaries, limit=detail_limit)
                 report["funnel"]["selected_detail_candidates"] += len(selected_ids)
+                uncached = [item_id for item_id in selected_ids if item_id not in detail_cache]
+                # Each charged call saves a copy of the report, so a quota read is told apart
+                # by its own markers, not by object identity.
+                quota_read = ((report.get("quota") or {}).get("global_requests_at_refresh"),
+                              (report.get("quota") or {}).get("session_requests_at_refresh"))
+                if bulk_used["quota"] != quota_read:
+                    bulk_used.update(quota=quota_read, used=0)
+                batch_room = batch_details and bulk_allows((report.get("quota") or {}).get("bulk"),
+                                                           bulk_used["used"])
+                if batch_details and uncached and not batch_room:
+                    report["stats"]["batch_fallback_no_bulk_allowance"] += 1
+                if batch_room and uncached:
+                    # getItems (TCG_ASKING_BATCH_DETAILS_ENABLED): every selected listing in
+                    # one call (20 per batch), each batch reserved on the same durable ledger
+                    # as one Browse call, before the request. The per-listing loop below then
+                    # reads the same bounded evidence from the cache.
+                    for batch in batch_detail_ids(uncached):
+                        if not bulk_allows(report["quota"].get("bulk"), bulk_used["used"]):
+                            break
+                        performed, payload = await request(
+                            reference, lambda ids=tuple(batch): client.get_items(list(ids)), "detail_requests")
+                        if not performed:
+                            break
+                        acquired = clock()
+                        bulk_used["used"] += 1
+                        report["stats"]["batch_detail_requests"] += 1
+                        report["stats"]["details_in_batches"] += len(batch)
+                        for item_id, detail in batch_item_details(payload, batch).items():
+                            detail_cache[item_id] = (detail, acquired)
+                            report["stats"]["details_observed"] += int(detail is not None)
+                            report["funnel"]["full_details_retrieved"] += int(detail is not None)
+                    # Out of calls or time: the loop below finds no cached detail, asks once,
+                    # is refused by the same limit, and the card is recorded as before.
                 for item_id in selected_ids:
                     if item_id in detail_cache:
                         detail, acquired = detail_cache[item_id]
@@ -1093,9 +1194,13 @@ async def backfill_reference_asking(pool, actor, client=None, *, run=False, appl
                                     include_priced=False, reference_keys=None,
                                     postcode=None, checkpoint=lambda report: None, clock=utcnow,
                                     quota_reader=read_browse_quota, multi_query=False,
-                                    one_call=False, auto_continue=False, observe=None):
-    if type(multi_query) is not bool or type(one_call) is not bool or type(auto_continue) is not bool:
-        raise ValueError("search modes and auto_continue must be booleans")
+                                    one_call=False, auto_continue=False, observe=None,
+                                    batch_details=False):
+    if (type(multi_query) is not bool or type(one_call) is not bool or type(auto_continue) is not bool
+            or type(batch_details) is not bool):
+        raise ValueError("search modes, auto_continue and batch_details must be booleans")
+    if batch_details and one_call:
+        raise ValueError("ONE_CALL_MODE_CONFLICT")
     if (multi_query and one_call) or (auto_continue and (not one_call or not run or resume_run is not None)):
         raise ValueError("ONE_CALL_MODE_CONFLICT")
     max_allowed = ONE_CALL_DAILY_LIMIT if one_call else MAX_DAILY
@@ -1170,7 +1275,7 @@ async def backfill_reference_asking(pool, actor, client=None, *, run=False, appl
             return await execute_backfill(store, client, report, quota_reader=quota_reader,
                                           checkpoint=checkpoint, clock=clock,
                                           multi_query=multi_query, one_call=one_call,
-                                          observe=observe)
+                                          observe=observe, batch_details=batch_details)
         finally:
             await connection.fetchval("select pg_advisory_unlock(hashtextextended($1,0))", LOCK_NAME)
 

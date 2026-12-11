@@ -289,6 +289,11 @@ class Settings:
     # the 500 headroom). Above 2,500 the other ledger callers keep a reserve until 20:00 UTC and a
     # 429 from eBay steps the day back down to 2,500 (reference_asking_schedule.daily_cap).
     asking_wide_daily_cap: int = 2500
+    # Plan 28 stage 2 (11 Dec 2026), each default off: read a card's selected eBay listings with one
+    # getItems call instead of one getItem each; and rest dead-end cards (2+ tries, never priced)
+    # 14 days, or 30 after 3+ tries, outside stock and asked-for (reference_asking_schedule.py).
+    asking_batch_details_enabled: bool = False
+    asking_dead_end_backoff_enabled: bool = False
     # Plan 28 stage 0 (11 Dec 2026): a daily whole-catalogue coverage receipt for the founders
     # page (library_coverage.py). Read-only queries; off until the lead switches it on.
     library_coverage_enabled: bool = False
@@ -432,6 +437,9 @@ class Settings:
     # verifies a seller's slab without a founder. Off by default.
     slab_cert_verifies_enabled: bool = False
     scan_sell_owner_ids: tuple[str, ...] = ()
+    # 11 Dec 2026 (owner's yes): with scan_sell_enabled, every seller gets "Sell for £X", not only founders and the
+    # listed owners. Off by default; switched on only after Sunny's own real scan works.
+    scan_sell_all_sellers: bool = False
     # 7 Dec 2026 (Fable step C): the capture gate in the scanner (sharpness and card size from the
     # preview, one cue, a ready state), founder and listed test accounts only. Off by default.
     # CAPTURE_MEASURES (106 current-size scans): blur held most misses; card width share >= 1.035
@@ -623,6 +631,8 @@ class Settings:
             ebay_asking_schedule_enabled=_boolean("TCG_EBAY_ASKING_SCHEDULE_ENABLED", True),
             asking_wide_stock_enabled=_failsafe_boolean("TCG_ASKING_WIDE_STOCK_ENABLED", False),
             asking_wide_daily_cap=_failsafe_int("TCG_ASKING_WIDE_DAILY_CAP", 2500, minimum=2500, maximum=4500),
+            asking_batch_details_enabled=_failsafe_boolean("TCG_ASKING_BATCH_DETAILS_ENABLED", False),
+            asking_dead_end_backoff_enabled=_failsafe_boolean("TCG_ASKING_DEAD_END_BACKOFF_ENABLED", False),
             library_coverage_enabled=_failsafe_boolean("TCG_LIBRARY_COVERAGE_ENABLED", False),
             grading_check_enabled=_boolean("TCG_GRADING_CHECK_ENABLED", False),
             grading_cost_minor=_bounded_int("TCG_GRADING_COST_MINOR", 3800, minimum=0, maximum=100000),
@@ -848,6 +858,7 @@ class Settings:
             scan_sell_enabled=_failsafe_boolean("TCG_SCAN_SELL_ENABLED", False),
             slab_cert_verifies_enabled=_failsafe_boolean("TCG_SLAB_CERT_VERIFIES_ENABLED", False),
             scan_sell_owner_ids=_lenient_uuid_list("TCG_SCAN_SELL_OWNER_IDS"),
+            scan_sell_all_sellers=_failsafe_boolean("TCG_SCAN_SELL_ALL_SELLERS", False),
             recognition_auto_accept_enabled=_boolean(
                 "TCG_RECOGNITION_AUTO_ACCEPT_ENABLED", False
             ),

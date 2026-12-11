@@ -402,6 +402,9 @@
 .dr-scanner .dr-scan-score-done { margin: 6px 0; font-size: 12px; color: var(--scan-accent); }
 /* Video review 4 Dec: the number read from the card, shown only when it differs from the suggested card's own. */
 .dr-scanner .dr-scan-result-read { margin: 2px 0 0; font-size: 12px; color: var(--scan-muted, #5b6472); }
+/* 11 Dec: a confirmed one-character misread sits in a small fold, not as a doubt. */
+.dr-scanner .dr-scan-read-details { margin: 2px 0 0; font-size: 12px; color: var(--scan-muted, #5b6472); }
+.dr-scanner .dr-scan-read-details summary { cursor: pointer; }
 
 /* Phone test 6 Dec 2026: versions of one card number side by side, by their artwork. */
 .dr-scan-version-row { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 8px; }
