@@ -77,3 +77,34 @@ def test_the_point_is_a_constant_never_fitted():
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "r7c_test_scoring")
     called = {getattr(c.func, "attr", getattr(c.func, "id", None)) for c in ast.walk(fn) if isinstance(c, ast.Call)}
     assert not called & {"fit", "cross_validate"}
+
+
+def test_r7c_refuses_when_a_test_scan_has_no_vector_data():
+    """11 Dec: the scoring-2 run had no vector data on any test scan, so R7c equalled today's reader. Never again."""
+    rows = rows_set()
+    for r in rows:
+        if r["split"] == "test" and r["run"] == "t4":
+            r.pop("_vector")
+    out = run_it(rows, True)
+    assert str(out["test"]).startswith("REFUSED: 1 of 10 test scans have no vector data")
+
+
+def test_r7c_dev_self_check_needs_vector_data_on_every_dev_scan():
+    rows = rows_set()
+    rows[0].pop("_vector")
+    out = run_it(rows, True)
+    assert out["precondition"]["dev_every_scan_has_vector_data"] is False and out["precondition"]["dev_no_vector_data"] == 1
+    assert str(out["test"]).startswith("REFUSED: the dev precondition")
+
+
+def test_bench_runs_the_vector_first_stage_on_every_scan_not_only_dev():
+    """The reader-nearest call and the union sit beside the dev flag, not under it (the scoring-2 run's cause)."""
+    from pathlib import Path
+    lines = (Path(__file__).resolve().parents[1] / "tools/picture_benchmark_readonly/scan_bench.py").read_text(
+        encoding="utf-8").splitlines()
+    flag = next(l for l in lines if l.strip().startswith("on_dev = "))
+    call = next(l for l in lines if l.strip().startswith("status, near = await reader_post(") and "nearest" in "".join(
+        lines[lines.index(l):lines.index(l) + 2]))
+    store = next(l for l in lines if l.strip().startswith("vector_data[run_id] = "))
+    indent = lambda l: len(l) - len(l.lstrip())  # noqa: E731
+    assert indent(call) == indent(flag) and indent(store) == indent(flag) + 4

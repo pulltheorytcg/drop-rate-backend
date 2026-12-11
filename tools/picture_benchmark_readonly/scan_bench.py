@@ -1161,8 +1161,10 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                 picture_cache[url] = (embedder.embed(picture), embedder.embed(version_art_replay.art_crop(picture)))
                     stock_sims = [float(picture_cache[u][0] @ photo_whole) for u in stock_urls if u in picture_cache]
                     r2["stock_match"] = round(max(stock_sims), 4) if stock_sims else None
-                    # (a) Shortlist recall variants, dev scans only (a card not yet in the frozen file counts as unknown).
-                    if str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev"):
+                    # (a) Shortlist recall variants and scan references: dev scans only (a card not yet in the frozen file counts
+                    # as unknown). The vector first stage below runs on EVERY scan (11 Dec fix: R7c's test scoring needs it).
+                    on_dev = str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev")
+                    if on_dev:
                         order = hash_order(hash_index, photo_hashes)
                         truth_refs = {"number": truth_card["number"], "name": truth_card["name"], "ids": ids,
                                       "urls": {str(u) for u in truth.get("truth_image_urls") or [] if u}}
@@ -1228,72 +1230,75 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                             top = recall.ranked(candidates, vector_sim)
                             card, printing = recall.found(top, truth_refs, rr.same_number, names_match)
                             variants[name] = {"card": card, "printing": printing, "pool": len(candidates)}
-                        # First stage replaced (9 Dec): the reader's top K over the true game's whole gallery.
-                        url_rows = {str(r.get("image_url")): r for r in library.values() if r.get("image_url")}
-                        sent = time.perf_counter()
-                        status, near = await reader_post(settings, "/v1/features/nearest", {
-                            "index": truth.get("truth_system"), "k": max(recall.VECTOR_KS),
-                            "fill": version_art_replay.GUIDE_FILL, "image_b64": base64.b64encode(data).decode()})
-                        if status == 200:
-                            vector_timing["round_trip_ms"].append((time.perf_counter() - sent) * 1000)
-                            vector_timing["embed_ms"].append(near.get("embed_ms"))
-                            vector_timing["search_ms"].append(near.get("search_ms"))
-                            ranked_rows = [{**url_rows[n["url"]], "number": url_rows[n["url"]].get("card_number")}
-                                           for n in near.get("nearest") or [] if n.get("url") in url_rows]
+                    # First stage replaced (9 Dec): the reader's top K over the true game's whole gallery.
+                    text_cands = [r for r in pool_rows if r["source"] != "hash"]
+                    url_rows = {str(r.get("image_url")): r for r in library.values() if r.get("image_url")}
+                    sent = time.perf_counter()
+                    status, near = await reader_post(settings, "/v1/features/nearest", {
+                        "index": truth.get("truth_system"), "k": max(recall.VECTOR_KS),
+                        "fill": version_art_replay.GUIDE_FILL, "image_b64": base64.b64encode(data).decode()})
+                    if status == 200:
+                        vector_timing["round_trip_ms"].append((time.perf_counter() - sent) * 1000)
+                        vector_timing["embed_ms"].append(near.get("embed_ms"))
+                        vector_timing["search_ms"].append(near.get("search_ms"))
+                        ranked_rows = [{**url_rows[n["url"]], "number": url_rows[n["url"]].get("card_number")}
+                                       for n in near.get("nearest") or [] if n.get("url") in url_rows]
+                        if on_dev:              # recall against the truth: dev only
                             for k in recall.VECTOR_KS:
                                 card, printing = recall.found(ranked_rows[:k], truth_refs, rr.same_number, names_match)
                                 variants[f"vector_k{k}"] = {"card": card, "printing": printing, "pool": len(ranked_rows[:k])}
-                            # Recipe "vector shortlist" (11 Dec): these candidates into R2's decision, after the run.
-                            vector_called_now = truth.get("truth_system")
-                            # Rule 4 (Fable, 11 Dec): every card carrying a cleanly read number, and every card of a
-                            # cleanly read name in this game, joins the candidates. Lookups in a short transaction;
-                            # the pictures are fetched after it closes.
-                            game_now = truth.get("truth_system")
-                            union_rows: list[dict] = []
-                            clean_now = sorted(vector_recipe.clean_numbers(all_text))
-                            if clean_now:
-                                async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
-                                    for clean in clean_now[:4]:
-                                        forms = picture_signal.number_forms(vector_recipe.lookup_forms(clean), fr.fraction_variants)
-                                        union_rows += [dict(r) for r in await connection.fetch(PRINTINGS_SQL, forms)
-                                                       if r["system_code"] == game_now]
-                            for key in vector_recipe.clean_name_lines(all_text, lambda k: (game_now, k) in name_rows):
-                                union_rows += name_rows[(game_now, key)]
-                            union_rows = union_rows[:UNION_MAX]
-                            want = [u for u in dict.fromkeys(str(r.get("image_url") or "") for r in list(union_rows) + list(text_cands))
-                                    if u and u not in picture_cache]
-                            fetched_union = await bench._fetch_pictures(want) if want else {}
-                            for url in want:
-                                if fetched_union.get(url):
-                                    with Image.open(io.BytesIO(fetched_union[url])) as raw:
-                                        picture = raw.convert("RGB")
-                                        picture_cache[url] = (embedder.embed(picture), embedder.embed(version_art_replay.art_crop(picture)))
-                            agree_began = time.perf_counter()
-                            memo: dict = {}             # one per read text: printings sharing a name are scored once
-                            v_cands = vector_recipe.candidates(
-                                near.get("nearest") or [], url_rows, text_cands,
-                                lambda url: (float(picture_cache[url][0] @ photo_whole) if url in picture_cache else None),
-                                lambda c: recipes.agreement(all_text, c, memo),
-                                lambda c: len(name_index.get((c.get("system") or truth.get("truth_system"),
-                                                              vector_recipe.base_name(c.get("name"))), ())),
-                                union_rows)
-                            agree_ms_all = round((time.perf_counter() - agree_began) * 1000, 1)
-                            # The live path (the lead, 11 Dec): agreement only for the reader's top 60 plus the text and
-                            # union candidates, with a fresh per-text cache. Timed apart; the answers use the same scores.
-                            top_began, memo_top = time.perf_counter(), {}
-                            for c in v_cands:
-                                if c["source"] != "vector" or (c["vrank"] is not None and c["vrank"] < vector_recipe.TOP_SCORED):
-                                    recipes.agreement(all_text, c, memo_top)
-                            vector_data[run_id] = {"ms": round(vector_timing["round_trip_ms"][-1], 1), "cands": v_cands,
-                                                   "agree_ms": agree_ms_all,
-                                                   "agree_top_ms": round((time.perf_counter() - top_began) * 1000, 1),
-                                                   "first_of_game": truth.get("truth_system") not in vector_games_called,
-                                                   "union": len(union_rows),
-                                                   # rules 1 and 3 need the read on both sides; never in the output
-                                                   "text": all_text}
-                            vector_games_called.add(vector_called_now)
-                        else:
-                            vector_timing["refused"].append(str(near.get("error") or status))
+                        # Recipe "vector shortlist" (11 Dec): these candidates into R2's decision, after the run.
+                        vector_called_now = truth.get("truth_system")
+                        # Rule 4 (Fable, 11 Dec): every card carrying a cleanly read number, and every card of a
+                        # cleanly read name in this game, joins the candidates. Lookups in a short transaction;
+                        # the pictures are fetched after it closes.
+                        game_now = truth.get("truth_system")
+                        union_rows: list[dict] = []
+                        clean_now = sorted(vector_recipe.clean_numbers(all_text))
+                        if clean_now:
+                            async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                                for clean in clean_now[:4]:
+                                    forms = picture_signal.number_forms(vector_recipe.lookup_forms(clean), fr.fraction_variants)
+                                    union_rows += [dict(r) for r in await connection.fetch(PRINTINGS_SQL, forms)
+                                                   if r["system_code"] == game_now]
+                        for key in vector_recipe.clean_name_lines(all_text, lambda k: (game_now, k) in name_rows):
+                            union_rows += name_rows[(game_now, key)]
+                        union_rows = union_rows[:UNION_MAX]
+                        want = [u for u in dict.fromkeys(str(r.get("image_url") or "") for r in list(union_rows) + list(text_cands))
+                                if u and u not in picture_cache]
+                        fetched_union = await bench._fetch_pictures(want) if want else {}
+                        for url in want:
+                            if fetched_union.get(url):
+                                with Image.open(io.BytesIO(fetched_union[url])) as raw:
+                                    picture = raw.convert("RGB")
+                                    picture_cache[url] = (embedder.embed(picture), embedder.embed(version_art_replay.art_crop(picture)))
+                        agree_began = time.perf_counter()
+                        memo: dict = {}             # one per read text: printings sharing a name are scored once
+                        v_cands = vector_recipe.candidates(
+                            near.get("nearest") or [], url_rows, text_cands,
+                            lambda url: (float(picture_cache[url][0] @ photo_whole) if url in picture_cache else None),
+                            lambda c: recipes.agreement(all_text, c, memo),
+                            lambda c: len(name_index.get((c.get("system") or truth.get("truth_system"),
+                                                          vector_recipe.base_name(c.get("name"))), ())),
+                            union_rows)
+                        agree_ms_all = round((time.perf_counter() - agree_began) * 1000, 1)
+                        # The live path (the lead, 11 Dec): agreement only for the reader's top 60 plus the text and
+                        # union candidates, with a fresh per-text cache. Timed apart; the answers use the same scores.
+                        top_began, memo_top = time.perf_counter(), {}
+                        for c in v_cands:
+                            if c["source"] != "vector" or (c["vrank"] is not None and c["vrank"] < vector_recipe.TOP_SCORED):
+                                recipes.agreement(all_text, c, memo_top)
+                        vector_data[run_id] = {"ms": round(vector_timing["round_trip_ms"][-1], 1), "cands": v_cands,
+                                               "agree_ms": agree_ms_all,
+                                               "agree_top_ms": round((time.perf_counter() - top_began) * 1000, 1),
+                                               "first_of_game": truth.get("truth_system") not in vector_games_called,
+                                               "union": len(union_rows),
+                                               # rules 1 and 3 need the read on both sides; never in the output
+                                               "text": all_text}
+                        vector_games_called.add(vector_called_now)
+                    else:
+                        vector_timing["refused"].append(str(near.get("error") or status))
+                    if on_dev:
                         r2["recall"] = {"variants": variants, "voted_game": built["voted_game"], "game_wrong": built["game_wrong"],
                                         "fragments": {k: len(v) for k, v in frags.items()},
                                         "audit": recall.audit(order, library, truth_refs,

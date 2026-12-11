@@ -536,7 +536,8 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
                      dev_report: Mapping[str, Any], scorings_so_far: int) -> dict[str, Any]:
     """The dev precondition, always reported; the test side scored once, aggregate only, only when unlocked and the
     precondition holds in this same run."""
-    dev = [r for r in rows if str(r.get("split") or "").startswith("dev") and r.get("_vector")]
+    dev_all = [r for r in rows if str(r.get("split") or "").startswith("dev")]
+    dev = [r for r in dev_all if r.get("_vector")]
     variant_lists(dev, None, None, recipes)
     dev_per = r7c_fixed(dev, recipes, right_card, today_outcome, card_of)
     dev_counts = r7c_counts(dev, dev_per, today_outcome, card_of, wilson)
@@ -544,13 +545,15 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
     outside = ((dev_report.get("variants") or {}).get("R7_k60_rules") or {}).get("candidates_outside_top_scored")
     checks = {"r7c_dev_wrong_0": dev_counts["R7c"]["wrong"] == 0,
               "agreement_p95_under_300ms": p95 is not None and p95 < R7C_AGREE_P95_MS,
-              "top60_scoring_changes_no_answer": outside == 0}
+              "top60_scoring_changes_no_answer": outside == 0,
+              # 11 Dec fix: every dev scan has the vector first stage (the scoring-2 run found the test side had none)
+              "dev_every_scan_has_vector_data": len(dev) == len(dev_all) > 0}
     held = all(checks.values())
     result: dict[str, Any] = {
         "preregistered": {"point": list(R7C_POINT), "rules": sorted(R7C_RULES), "list": R7C_LIST, "today_first": True,
                           "pass_bar": f"0 wrong and right >= today's right + {R7C_PASS_EXTRA}"},
         "dev_at_point": dev_counts, "dev_answers_at_point": {run: v[0] for run, v in sorted(dev_per.items())},
-        "precondition": {**checks, "agreement_p95_ms": p95, "held": held,
+        "precondition": {**checks, "agreement_p95_ms": p95, "held": held, "dev_no_vector_data": len(dev_all) - len(dev),
                          "not_checked_in_run": "answers identical to bb604ec at the point: compare dev_answers_at_point "
                                                "with the previous run's"}}
     for r in dev:
@@ -563,6 +566,11 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
         return result
     test = [r for r in rows if r.get("split") == "test"]
     with_vector = [r for r in test if r.get("_vector")]
+    if not test or len(with_vector) != len(test):
+        # 11 Dec: without the vector first stage R7c is just today's reader; such a run shows no test figure at all.
+        result["test"] = (f"REFUSED: {len(test) - len(with_vector)} of {len(test)} test scans have no vector data; "
+                          "the test side was not scored")
+        return result
     variant_lists(with_vector, None, None, recipes)
     per = r7c_fixed(test, recipes, right_card, today_outcome, card_of)
     counts = r7c_counts(test, per, today_outcome, card_of, wilson)
