@@ -38,9 +38,21 @@ MIGRATIONS = [
     "20260927160758_media_rights_resolver.sql",
     "20260928224759_sealed_product_media.sql",
     "20261101203926_platform_comic_photo_review.sql",
+]
+# 11 Dec 2026, seller slabs: applied only in this file's own check (seller_photo_review_postgres imports
+# SCHEMA and MIGRATIONS and needs the earlier state), together with production-shaped owner/inventory policies.
+SELLER_SLAB_MIGRATIONS = [
     "20261103191403_platform_seller_photo_review.sql",
     "20261209120000_condition_review_seller_slabs.sql",
 ]
+PRODUCTION_SHAPED_POLICIES = """
+drop policy own_owner on tcg.owners;
+create policy own_owner on tcg.owners for select to tcg_api
+ using(active and (tcg.is_platform_admin() or id in(select owner_id from tcg.owner_memberships)));
+drop policy own_inventory on tcg.inventory_items;
+create policy own_inventory on tcg.inventory_items for all to tcg_api
+ using(owner_id in(select id from tcg.owners)) with check(owner_id in(select id from tcg.owners));
+"""
 SCHEMA = """
 create schema tcg; create schema auth;
 create role tcg_api nologin nosuperuser nobypassrls;
@@ -70,11 +82,10 @@ alter table tcg.owner_memberships enable row level security;
 alter table tcg.owner_memberships force row level security;
 create policy own_memberships on tcg.owner_memberships for select to tcg_api using(user_id=tcg.current_user_id() and active);
 alter table tcg.owners enable row level security; alter table tcg.owners force row level security;
-create policy own_owner on tcg.owners for select to tcg_api
- using(active and (tcg.is_platform_admin() or id in(select owner_id from tcg.owner_memberships)));
+create policy own_owner on tcg.owners for select to tcg_api using(id in(select owner_id from tcg.owner_memberships));
 alter table tcg.inventory_items enable row level security; alter table tcg.inventory_items force row level security;
 create policy own_inventory on tcg.inventory_items for all to tcg_api
- using(owner_id in(select id from tcg.owners)) with check(owner_id in(select id from tcg.owners));
+ using(owner_id in(select owner_id from tcg.owner_memberships)) with check(owner_id in(select owner_id from tcg.owner_memberships));
 """
 
 
@@ -232,6 +243,10 @@ async def check(pglite=False):
                     assert response.status_code == 409
                 assert provider.creates == 7, "Denied calls must not contact Shopify"
 
+        # Seller slabs (11 Dec 2026): production-shaped owner/inventory policies and the two seller migrations.
+        await db.execute(PRODUCTION_SHAPED_POLICIES)
+        for filename in SELLER_SLAB_MIGRATIONS:
+            await db.execute((ROOT / "database/migrations" / filename).read_text())
         # Real queue SQL must include product_type. Otherwise the policy thinks
         # every selected card is an unrelated product and silently empties it.
         # The value-based photo rule is optional since the owner rule of 29 Nov 2026; switch it on to exercise the queue.
