@@ -768,6 +768,11 @@ async def run(limit: int = 1000) -> dict[str, Any]:
         async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
             fingerprint_rows = [dict(r) for r in await connection.fetch(FINGERPRINTS_SQL)]
         library = {UUID(str(r["id"])).hex: r for r in fingerprint_rows}
+        # Rule 3 (11 Dec): how many card numbers each name has in its game's catalogue.
+        name_index: dict[tuple, set] = defaultdict(set)
+        for r in fingerprint_rows:
+            name_index[(r.get("system_code"), vector_recipe.base_name(r.get("name")))].add(str(r.get("card_number") or ""))
+        vector_games_called: set = set()
         hash_index = qi.QuickIndex.empty().merged(qi.compact(fingerprint_rows), max_rows=500_000, stamp=None)
         del fingerprint_rows
         from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
@@ -1230,15 +1235,20 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                 card, printing = recall.found(ranked_rows[:k], truth_refs, rr.same_number, names_match)
                                 variants[f"vector_k{k}"] = {"card": card, "printing": printing, "pool": len(ranked_rows[:k])}
                             # Recipe "vector shortlist" (11 Dec): these candidates into R2's decision, after the run.
+                            vector_called_now = truth.get("truth_system")
                             agree_began = time.perf_counter()
                             memo: dict = {}             # one per read text: printings sharing a name are scored once
                             v_cands = vector_recipe.candidates(
                                 near.get("nearest") or [], url_rows, text_cands,
                                 lambda url: (float(picture_cache[url][0] @ photo_whole) if url in picture_cache else None),
-                                lambda c: recipes.agreement(all_text, c, memo))
+                                lambda c: recipes.agreement(all_text, c, memo),
+                                lambda c: len(name_index.get((c.get("system") or truth.get("truth_system"),
+                                                              vector_recipe.base_name(c.get("name"))), ())))
                             vector_data[run_id] = {"ms": round(vector_timing["round_trip_ms"][-1], 1), "cands": v_cands,
                                                    "agree_ms": round((time.perf_counter() - agree_began) * 1000, 1),
+                                                   "first_of_game": truth.get("truth_system") not in vector_games_called,
                                                    "text": all_text if str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev") else ""}
+                            vector_games_called.add(vector_called_now)
                         else:
                             vector_timing["refused"].append(str(near.get("error") or status))
                         r2["recall"] = {"variants": variants, "voted_game": built["voted_game"], "game_wrong": built["game_wrong"],

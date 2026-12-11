@@ -23,6 +23,7 @@ silences), split by game and blurred / sharp, with worse_than_today and the adde
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Mapping, Sequence
 
 KS = (60, 200)
@@ -34,10 +35,90 @@ NUMBER_GAMES = {"POKEMON_TCG", "DRAGON_BALL_SUPER_MASTERS"}
 NUMBER_MINS = (0.6, 0.8, 1.0)
 NAME_FLOORS = (0.8, 0.9, 1.0)
 
+# The three rules from the named dev wrongs of 746a468 (the lead, 11 Dec):
+#  1 CONTRADICTION VETO: the read text holds a clean, well-formed full number (Pokémon NNN/NNN, XX00-000) and the chosen
+#    card's number is not among them: abstain (Pokémon 71b6cabe: "136/187" read cleanly twice, 020/187 confirmed by
+#    "last digits 020" from "020#X305X-0").
+#  2 OCR TAIL: a read number that starts with a candidate's full number, with stray digits after it, is a near-full
+#    match, above a one-digit-off match (One Piece c177ce1d: "OP06-0072" scored OP06-012 0.8 and OP06-007 0.25).
+#  3 NAME-ONLY: a card confirmed by its name with no number read only if that name has ONE number in the game's
+#    catalogue, or every same-name number is on the shortlist and the picture separates them by the margin (One Piece
+#    24248231: Jewelry Bonney OP08-105 confirmed by name; the truth was OP12-118, not on the shortlist).
+CLEAN_FRACTION = re.compile(r"(?<![0-9/])([0-9]{1,3})/([0-9]{2,3})(?![0-9/])")
+CLEAN_PREFIXED = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,4}[0-9]{1,2})-([0-9]{3})(?![0-9])")
+TAIL_PREFIXED = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,4}[0-9]{1,2})\s*[-‐–—]\s*([0-9]{4,5})(?![0-9])")
+TAIL_SCORE = 0.95
+NAME_ONLY_BELOW = 0.5          # a number agreement under this is "no number read" (prefix alone, or nothing)
+
+
+def norm_number(number: object) -> str | None:
+    """A card number in the clean form the veto compares: "136/187" -> "136/187", "OP06-007" -> "OP06-7"."""
+    text = str(number or "").upper().replace(" ", "")
+    fraction = re.fullmatch(r"0*([0-9]{1,3})/0*([0-9]{2,3})", text)
+    if fraction:
+        return f"{int(fraction.group(1))}/{int(fraction.group(2))}"
+    prefixed = re.fullmatch(r"([A-Z]{1,4}[0-9]{1,2})-0*([0-9]{1,3})", text)
+    if prefixed:
+        return f"{prefixed.group(1)}-{int(prefixed.group(2))}"
+    return None
+
+
+def clean_numbers(text: str) -> set[str]:
+    out = {f"{int(m.group(1))}/{int(m.group(2))}" for m in CLEAN_FRACTION.finditer(text or "")}
+    out |= {f"{m.group(1).upper()}-{int(m.group(2))}" for m in CLEAN_PREFIXED.finditer(text or "")}
+    return out
+
+
+def contradicted(text: str, chosen: Mapping[str, Any]) -> bool:
+    """Rule 1: clean full numbers were read, of the chosen card's kind, and none is the chosen card's."""
+    mine = norm_number(chosen.get("number"))
+    if mine is None:
+        return False
+    kind = "/" in mine
+    read = {n for n in clean_numbers(text) if ("/" in n) == kind}
+    return bool(read) and mine not in read
+
+
+def tail_score(text: str, number: object) -> float:
+    """Rule 2: a read like OP06-0072 for OP06-007 (the full number, then stray digits)."""
+    mine = str(number or "").upper().replace(" ", "")
+    if "-" not in mine:
+        return 0.0
+    prefix, _, digits = mine.partition("-")
+    digits = re.sub(r"[^0-9]", "", digits)
+    for m in TAIL_PREFIXED.finditer(text or ""):
+        if m.group(1).upper() == prefix and digits and m.group(2).startswith(digits):
+            return TAIL_SCORE
+    return 0.0
+
+
+def base_name(name: object) -> str:
+    """A name as the catalogue repeats it across numbers: "Jewelry Bonney (118)" -> "jewelrybonney"."""
+    text = re.sub(r"\s*[(（][^)）]*[)）]", "", str(name or ""))
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
+def name_only_ok(chosen: Mapping[str, Any], shortlist_: Sequence[Mapping[str, Any]], margin: float) -> bool:
+    """Rule 3 for a name-only confirmation."""
+    numbers = int(chosen.get("name_numbers") or 0)
+    if numbers <= 1:
+        return True
+    mine = norm_number(chosen.get("number")) or str(chosen.get("number"))
+    same = {}
+    for c in shortlist_:
+        if base_name(c.get("name")) == base_name(chosen.get("name")):
+            key = norm_number(c.get("number")) or str(c.get("number"))
+            same[key] = max(same.get(key, -1.0), float(c.get("sim") or 0.0))
+    if len(same) < numbers:
+        return False                     # a same-name card is missing from the shortlist: the picture cannot rule it out
+    others = [v for k, v in same.items() if k != mine]
+    return not others or float(chosen.get("sim") or 0.0) - max(others) >= margin
+
 
 def candidates(nearest: Sequence[Mapping[str, Any]], url_rows: Mapping[str, Mapping[str, Any]],
                text_cands: Sequence[Mapping[str, Any]], text_sim: Callable[[str], float | None],
-               agreement: Callable[[Mapping[str, Any]], Mapping[str, Any]]) -> list[dict[str, Any]]:
+               agreement: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+               name_numbers: Callable[[Mapping[str, Any]], int] | None = None) -> list[dict[str, Any]]:
     """One scan's candidates: the reader's nearest (in its order, its similarity) and today's text candidates not among
     them (similarity from the same pinned picture model), each with its agreement score; best similarity first."""
     out, seen = [], set()
@@ -58,6 +139,8 @@ def candidates(nearest: Sequence[Mapping[str, Any]], url_rows: Mapping[str, Mapp
         a = agreement(c)
         c["agreement"] = {k: float(a.get(k) or 0.0) for k in ("score", "number", "name", "set")}
         c["why"] = dict(a.get("why") or {})
+        if name_numbers is not None:
+            c["name_numbers"] = name_numbers(c)
     return sorted(out, key=lambda c: -c["sim"])
 
 
@@ -97,15 +180,33 @@ def variant_lists(rows: Sequence[Mapping[str, Any]], scan_refs, card_key_row, re
         data = row.get("_vector")
         if not data:
             continue
-        row["_vlists"] = {f"vector_k{k}": shortlist(data["cands"], k) for k in KS}
+        lists = {f"vector_k{k}": shortlist(data["cands"], k) for k in KS}
+        text = str(data.get("text") or "")
+        for k in KS:
+            lists[f"vector_k{k}_rules"] = rescored(lists[f"vector_k{k}"], text, recipes.WEIGHTS)
+        row["_vlists"] = lists
+
+
+def rescored(cands: Sequence[Mapping[str, Any]], text: str, weights: Mapping[str, float]) -> list[dict[str, Any]]:
+    """Rule 2 applied: a candidate's number agreement is at least its OCR-tail score; the total is recomputed."""
+    out = []
+    for c in cands:
+        tail = tail_score(text, c.get("number"))
+        a = dict(c.get("agreement") or {})
+        if tail > float(a.get("number") or 0.0):
+            a["number"] = tail
+            a["score"] = round(sum(weights[k] * float(a.get(k) or 0.0) for k in ("number", "name", "set")), 4)
+            c = {**c, "agreement": a, "why": {**(c.get("why") or {}), "number": "read with stray digits after it"}}
+        out.append(c)
+    return out
 
 
 def variants() -> list[str]:
-    return [f"R7_k{k}{suffix}" for k in KS for suffix in ("", "_pergame")]
+    return [f"R7_k{k}{suffix}" for k in KS for suffix in ("", "_rules")]
 
 
 def _list_name(variant: str) -> str:
-    return variant.replace("R7_k", "vector_k").replace("_pergame", "")
+    return variant.replace("R7_k", "vector_k").replace("_pergame", "")   # "_rules" keeps its own (rescored) list
 
 
 def per_game_ok(chosen: Mapping[str, Any], game: str | None, number_min: float, name_floor: float) -> bool:
@@ -115,6 +216,33 @@ def per_game_ok(chosen: Mapping[str, Any], game: str | None, number_min: float, 
     if (chosen.get("system") or game) in NUMBER_GAMES:
         return number >= number_min
     return number >= number_min or name >= name_floor
+
+
+def rule_veto(row: Mapping[str, Any], chosen: Mapping[str, Any], shortlist_: Sequence[Mapping[str, Any]],
+              margin: float) -> str | None:
+    """Rules 1 and 3 on a chosen card: the reason it is vetoed, or None."""
+    text = str((row.get("_vector") or {}).get("text") or "")
+    if contradicted(text, chosen):
+        return "contradiction"
+    if float((chosen.get("agreement") or {}).get("number") or 0.0) < NAME_ONLY_BELOW and not name_only_ok(chosen, shortlist_, margin):
+        return "name_only"
+    return None
+
+
+def _vetoes(dev, folds, fold_of, lists, recipes) -> dict[str, Any]:
+    """At each fold's fitted point, which scans rules 1 and 3 silenced, and whether the vetoed card was right."""
+    out: dict[str, Any] = {"contradiction": [], "name_only": []}
+    for fold in folds:
+        if fold["point"] is None:
+            continue
+        k, floor, margin = fold["point"][:3]
+        for row in (r for r in dev if fold_of(r) == fold["fold"]):
+            chosen = recipes.r2_decide(row["_vlists"][lists], k, floor, margin)
+            why = chosen and rule_veto(row, chosen, row["_vlists"][lists], margin)
+            if why:
+                out[why].append({"run": str(row["run"]), "game": row.get("game"), "vetoed": chosen.get("number"),
+                                 "vetoed_was_truth": str(norm_number(chosen.get("number"))) == str(norm_number(row.get("truth_number")))})
+    return out
 
 
 def wrong_detail(row: Mapping[str, Any], chosen: Mapping[str, Any], shortlist_: Sequence[Mapping[str, Any]],
@@ -192,10 +320,16 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
 
         base_memo: dict = {}         # r2_decide does not depend on the per-game limits: computed once per point
 
-        def decide(row, k, floor, margin, number_min=None, name_floor=None, lists=lists, base_memo=base_memo):
+        rules = name.endswith("_rules")
+
+        def decide(row, k, floor, margin, number_min=None, name_floor=None, lists=lists, base_memo=base_memo, rules=rules):
             slot = (str(row["run"]), k, floor, margin)
             if slot not in base_memo:
-                base_memo[slot] = recipes.r2_decide(row["_vlists"][lists], k, floor, margin)
+                chosen = recipes.r2_decide(row["_vlists"][lists], k, floor, margin)
+                if chosen is not None and rules:
+                    if rule_veto(row, chosen, row["_vlists"][lists], margin):
+                        chosen = None
+                base_memo[slot] = chosen
             chosen = base_memo[slot]
             if chosen is not None and number_min is not None and not per_game_ok(chosen, row.get("game"), number_min, name_floor):
                 return None
@@ -233,6 +367,7 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
                 g[c] = g.get(c, 0) + 1
         out["variants"][name] = {
             "R7": summary(r7), "R7_margin_0_allowed": summary(r7_m0) if r7_m0 else None, "R7u": summary(r7u),
+            "vetoes_at_fitted_points": _vetoes(dev, r7["folds"], fold_of, lists, recipes) if rules else None,
             "wrongs": {"R7": [wrong_detail(r, per7[str(r["run"])][1], r["_vlists"][lists], recipes.number_key)
                               for r in dev if per7[str(r["run"])][0] == "WRONG"],
                        "R7u": [wrong_detail(r, per7u[str(r["run"])][1], r["_vlists"][lists], recipes.number_key)
@@ -253,6 +388,12 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
         }
     out["added_ms"] = {
         "shortlist_reader_round_trip": _quant([(r.get("_vector") or {}).get("ms") for r in dev]),
+        "reader_round_trip_first_call_per_game": [(r.get("game"), (r.get("_vector") or {}).get("ms")) for r in dev
+                                                  if (r.get("_vector") or {}).get("first_of_game")],
+        "reader_round_trip_after_first_per_game": _quant([(r.get("_vector") or {}).get("ms") for r in dev
+                                                          if not (r.get("_vector") or {}).get("first_of_game")]),
+        "reader_round_trip_by_game": {g: _quant([(r.get("_vector") or {}).get("ms") for r in dev if r.get("game") == g])
+                                      for g in sorted({str(r.get("game")) for r in dev})},
         "agreement_over_shortlist": _quant([(r.get("_vector") or {}).get("agree_ms") for r in dev]),
         "note": "on top of the shortlist: the agreement scoring over it, reusing today's whole-card read (no new read); "
                 "raising and the decision are under 1 ms. Live, the reader call runs beside today's read."}

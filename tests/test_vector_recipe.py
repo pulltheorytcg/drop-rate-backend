@@ -72,8 +72,8 @@ def test_report_cross_validates_each_variant_today_first_and_counts_worse_than_t
     assert v["R7u"]["total_held_out"]["right"] == 10 and v["ceiling_card_in_shortlist"] == 10
     assert v["R7u_worse_than_today"] == {"new_wrong": 0, "lost_right": 0}
     assert v["R7_by_game"]["ONE_PIECE_CARD_GAME"]["right"] == 10 and v["wrongs"]["R7"] == []
-    g = out["variants"]["R7_k60_pergame"]
-    assert g["R7"]["total_held_out"]["wrong"] == 0 and len(g["R7"]["points"][0]) == 5
+    g = out["variants"]["R7_k60_rules"]
+    assert g["R7"]["total_held_out"]["wrong"] == 0 and g["vetoes_at_fitted_points"] is not None
     assert sum(v["R7_confirmed_by"]["ONE_PIECE_CARD_GAME"].values()) == 10
     assert set(out["variants"]) == set(vr.variants()) and out["added_ms"]["shortlist_reader_round_trip"]["p50"] == 150.0
     assert all("_vlists" not in r for r in rows)
@@ -94,3 +94,33 @@ def test_agreement_memo_gives_the_same_answers():
     for cand in ({"number": "006/165", "name": "Charizard ex", "set_id": "MEW"}, {"number": "006/165", "name": "Charizard ex", "set_id": "sv3pt5"},
                  {"number": "199/165", "name": "Charizard ex", "set_id": "MEW"}, {"number": "004/165", "name": "Charmander", "set_id": "MEW"}):
         assert recipes.agreement(text, cand, memo) == recipes.agreement(text, cand)
+
+
+def test_rule1_a_clean_full_number_vetoes_a_different_card():
+    text = "7230 | 136/187豪 | 020#X305X-0 | 8d136/187健建"
+    assert vr.contradicted(text, {"number": "020/187"}) and not vr.contradicted(text, {"number": "136/187"})
+    assert not vr.contradicted("020#X305X-0 garbage", {"number": "020/187"}), "no clean full number: no veto"
+    assert vr.contradicted("OP06-007 | Shanks", {"number": "OP06-012"})
+    assert not vr.contradicted("OP06-0072 | Shanks", {"number": "OP06-012"}), "OP06-0072 is not a clean number"
+    assert not vr.contradicted("136/187", {"number": "OP06-012"}), "a fraction never vetoes a prefixed number"
+
+
+def test_rule2_a_read_with_stray_digits_after_the_full_number():
+    text = "Shanks | OP06-0072"
+    assert vr.tail_score(text, "OP06-007") == vr.TAIL_SCORE and vr.tail_score(text, "OP06-012") == 0.0
+    cands = [{"number": "OP06-012", "name": "X", "agreement": {"score": 0.4, "number": 0.8, "name": 0.0, "set": 0.0}},
+             {"number": "OP06-007", "name": "Shanks", "agreement": {"score": 0.475, "number": 0.25, "name": 1.0, "set": 0.0}}]
+    out = vr.rescored(cands, text, recipes.WEIGHTS)
+    assert out[1]["agreement"]["number"] == vr.TAIL_SCORE and out[1]["agreement"]["score"] > out[0]["agreement"]["score"]
+
+
+def test_rule3_name_only_needs_a_unique_name_or_every_same_name_card_on_the_list():
+    bonney = {"number": "OP08-105", "name": "Jewelry Bonney", "sim": 0.65, "name_numbers": 5,
+              "agreement": {"number": 0.0, "name": 1.0}}
+    assert not vr.name_only_ok(bonney, [bonney], 0.05)
+    assert vr.name_only_ok({**bonney, "name_numbers": 1}, [bonney], 0.05)
+    two = [{**bonney, "name_numbers": 2}, {"number": "OP12-118", "name": "Jewelry Bonney (118)", "sim": 0.5}]
+    assert vr.name_only_ok(two[0], two, 0.05) and not vr.name_only_ok(two[0], two, 0.2)
+    assert vr.base_name("Jewelry Bonney (118)") == vr.base_name("Jewelry Bonney")
+    row = {"_vector": {"text": "JewelryBonney | Blocker"}}
+    assert vr.rule_veto(row, bonney, [bonney], 0.05) == "name_only"
