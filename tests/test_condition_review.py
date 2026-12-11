@@ -155,8 +155,29 @@ def test_condition_decisions_fail_closed_and_reshoot_reopens_media_capture() -> 
     assert "approval_status='REJECTED'" in source
     assert '"NEEDS_RESHOOT"' in source
     assert "condition_review_events" in source
-    assert "where i.id=$1 and i.owner_id=$2" in source
+    assert "where i.id=$1 and (i.owner_id=$2 or \"\"\" + SELLER_SLAB_SQL + \"\"\")" in source
     assert "for update of i" in source
+
+
+def test_a_founder_reaches_a_sellers_slab_but_not_a_sellers_raw_card() -> None:
+    # 11 Dec 2026: the review finds an active seller's GRADED card as well as
+    # the founder's own stock; the evidence, update and audit row use the
+    # item's own account. Raw seller cards are not opened up.
+    rule = " ".join(condition_review.SELLER_SLAB_SQL.split())
+    assert "o.owner_type='CONSIGNOR' and o.active" in rule
+    assert "nullif(btrim(i.grading_company),'') is not null" in rule
+    assert "nullif(btrim(i.grade),'') is not null" in rule
+    source = SOURCE.read_text()
+    assert 'item_owner_id = item["owner_id"]' in source
+    assert source.count("item_owner_id,") == 4  # photo evidence, reshoot media, inventory update, audit row
+    assert "owner_id=item_owner_id" in source  # the photo evidence
+    # Founder-only access is unchanged.
+    assert "Only a founder can review card condition" in source
+    migration = (ROOT / "database" / "migrations" / "20261209120000_condition_review_seller_slabs.sql").read_text()
+    assert "create policy platform_admin_seller_slab_review_inserts" in migration
+    assert "created_by_user_id=(select tcg.current_user_id())" in migration
+    assert "o.owner_type='CONSIGNOR' and o.active" in migration
+    assert "grant" not in migration.casefold().replace("no role, membership, grant", "")
 
 
 def test_condition_review_router_is_wired_and_never_publishes() -> None:

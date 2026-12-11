@@ -27,6 +27,18 @@ RAW_CONDITIONS = {
 }
 
 
+# 11 Dec 2026 (Fable): a founder verifies a SELLER's graded slab too. Before,
+# the review only found items in the founder's own account, so a seller's slab
+# could never reach VERIFIED_GRADED and never list. The rule is unchanged: the
+# same founder-only access, the same photo evidence, the same decisions and the
+# same audit row; only the item may now belong to an active seller (consignor)
+# when it is a graded card. Raw seller cards are not opened up here.
+SELLER_SLAB_SQL = (
+    "(o.owner_type='CONSIGNOR' and o.active"
+    " and nullif(btrim(i.grading_company),'') is not null and nullif(btrim(i.grade),'') is not null)"
+)
+
+
 class ConditionReviewRequest(BaseModel):
     version: int = Field(ge=1)
     decision: str = Field(
@@ -93,7 +105,9 @@ async def condition_review_queue(
         rows = await connection.fetch(
             """
             select
-                i.id,i.inventory_code,i.version,i.status,i.condition,
+                i.id,i.owner_id,o.display_name as owner_display_name,
+                (i.owner_id<>$1) as seller_item,
+                i.inventory_code,i.version,i.status,i.condition,
                 i.condition_review_status,i.grading_company,i.grade,
                 i.identity_confirmed,i.language,i.store_price_minor,
                 i.market_value_minor,i.recommended_retail_minor,
@@ -106,6 +120,7 @@ async def condition_review_queue(
                 back.shopify_cdn_url as back_image_url
             from tcg.inventory_items i
             join tcg.catalogue_products p on p.id=i.catalogue_id
+            join tcg.owners o on o.id=i.owner_id
             left join lateral (
                 select m.id,m.capture_context,m.shopify_cdn_url
                 from tcg.media_assets m
@@ -134,7 +149,7 @@ async def condition_review_queue(
                 order by m.created_at desc,m.id desc
                 limit 1
             ) back on true
-            where i.owner_id=$1
+            where (i.owner_id=$1 or """ + SELLER_SLAB_SQL + """)
               and i.status in ('DRAFT','INSPECTION','APPROVED')
               and p.product_type='CARD'
             order by
@@ -212,7 +227,8 @@ async def review_condition(
                 select i.*,p.product_type
                 from tcg.inventory_items i
                 join tcg.catalogue_products p on p.id=i.catalogue_id
-                where i.id=$1 and i.owner_id=$2
+                join tcg.owners o on o.id=i.owner_id
+                where i.id=$1 and (i.owner_id=$2 or """ + SELLER_SLAB_SQL + """)
                 for update of i
                 """,
                 inventory_id,
@@ -220,6 +236,8 @@ async def review_condition(
             )
             if item is None:
                 raise HTTPException(status_code=404, detail="Inventory item not found")
+            # The account that holds the card: the founder's own, or the seller's.
+            item_owner_id = item["owner_id"]
             if item["product_type"] != "CARD":
                 raise HTTPException(status_code=422, detail="Condition review is only for cards")
             if item["version"] != payload.version:
@@ -230,7 +248,7 @@ async def review_condition(
 
             evidence = await _ready_evidence(
                 connection,
-                owner_id=owner["id"],
+                owner_id=item_owner_id,
                 inventory_id=inventory_id,
             )
             front = evidence.get("FRONT")
@@ -300,7 +318,7 @@ async def review_condition(
                         version=version+1
                     where owner_id=$1 and id=any($2::uuid[])
                     """,
-                    owner["id"],
+                    item_owner_id,
                     asset_ids,
                 )
                 status = "NEEDS_RESHOOT"
@@ -320,7 +338,7 @@ async def review_condition(
                 returning *
                 """,
                 inventory_id,
-                owner["id"],
+                item_owner_id,
                 condition,
                 status,
                 verified_at,
@@ -337,7 +355,7 @@ async def review_condition(
                     decision,observed_condition,reshoot_side,notes,created_by_user_id
                 ) values($1,$2,$3,$4,$5,$6,$7,$8,$9)
                 """,
-                owner["id"],
+                item_owner_id,
                 inventory_id,
                 front["id"],
                 back["id"],
