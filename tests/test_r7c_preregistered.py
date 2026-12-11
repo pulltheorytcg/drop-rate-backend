@@ -132,6 +132,7 @@ def test_refused_when_the_test_path_on_dev_differs_from_the_dev_path():
     out = run_it(rows, True, answers=answers)
     assert out["precondition"]["test_path_on_dev_identical_to_dev_path"] is False
     assert out["precondition"]["test_path_vs_dev_path_differing_runs"] == ["d3"]
+    assert out["precondition"]["dev_test_path_identical"] is False and out["precondition"]["dev_test_path_differences"] == 1
     assert str(out["test"]).startswith("REFUSED: the dev precondition")
 
 
@@ -156,5 +157,6 @@ def test_refused_when_a_union_was_not_computed():
 def test_scored_test_reports_counts_only():
     out = run_it(rows_set(), True)
     assert out["precondition"]["held"] is True and out["test"]["no_vector_data"] == 0
+    assert out["precondition"]["dev_test_path_identical"] is True and out["precondition"]["dev_test_path_differences"] == 0
     assert set(out["test_facts"]) == {"scans", "no_vector_data", "union_not_computed", "union_nonempty"}
     assert "t1" not in str(out["test"]) and "t1" not in str(out["test_facts"])

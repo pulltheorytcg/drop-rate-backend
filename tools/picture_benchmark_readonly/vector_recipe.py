@@ -590,6 +590,9 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
         "dev_at_point": dev_counts, "dev_facts": dev_facts,
         "dev_answers_at_point": test_path_on_dev,
         "precondition": {**checks, "agreement_p95_ms": p95, "held": held,
+                         # Fable's names for the same check (the test scoring function on dev vs the CV path)
+                         "dev_test_path_identical": differing == [],
+                         "dev_test_path_differences": len(differing) if differing is not None else None,
                          "test_path_vs_dev_path_differing_runs": differing}}
     if not score_test:
         result["test"] = "locked"
