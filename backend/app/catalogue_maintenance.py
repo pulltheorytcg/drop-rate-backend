@@ -29,6 +29,7 @@ from .drop_rate_daily_model import (
     run_daily_reference_model,
 )
 from .db import user_connection
+from .library_coverage import scheduled_pass as library_coverage_pass
 from .job_database import lock_session
 from .fx import EcbHistoricalFxProvider
 from .database_capacity import check_database_capacity
@@ -638,6 +639,12 @@ async def daily_pass(pool,settings):
                 await freshness_pass(pool,actor,now)
             except Exception as exc:
                 log.error('SOURCE_FRESHNESS_FAILED %s',type(exc).__name__)
+            # Plan 28 stage 0: the whole-catalogue coverage receipt, once a day, read
+            # only, behind TCG_LIBRARY_COVERAGE_ENABLED. Never raises into this pass.
+            try:
+                await library_coverage_pass(pool,actor,settings,now=now)
+            except Exception as exc:
+                log.error('LIBRARY_COVERAGE_PASS_FAILED %s',type(exc).__name__)
             latest={r['job']:r for r in jobs}
             latest[TCGCSV_JOB]=last.get(TCGCSV_JOB)
             sealed_refreshed=False
