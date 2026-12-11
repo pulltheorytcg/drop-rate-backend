@@ -21,7 +21,11 @@ const card = (n, extra = {}) => ({id: `candidate-${n}`, catalogue_id: `card-${n}
   pricing_updated_at: '2026-12-02T01:41:04Z', image_url: `https://example.test/card-${n}.png`,
   candidate_snapshot: {name: 'Helmeppo', game: 'One Piece', set_name: 'A Fist of Divine Speed', card_number: `OP11-09${n}`,
     language: 'English', variant: 'Foil', product_type: 'CARD'}, ...extra});
-const scan = () => ({run: {id: 'run-1', decision: 'NEEDS_REVIEW', top_catalogue_id: 'card-1', risk_flags: [],
+let tie = false;
+const scan = () => tie ? ({run: {id: 'run-1', decision: 'NEEDS_REVIEW', top_catalogue_id: 'card-1', risk_flags: [],
+  ai_observation: {object_type: 'CARD', game: 'One Piece', language: 'English', name_guess: 'Helmeppo', card_number: 'OP11-091'}},
+  candidates: [card(1, {score: 0.95, candidate_snapshot: {...card(1).candidate_snapshot, card_number: 'OP11-091', variant: 'Foil'}}),
+               card(2, {score: 0.95, candidate_snapshot: {...card(1).candidate_snapshot, card_number: 'OP11-091', variant: 'Parallel'}})]}) : ({run: {id: 'run-1', decision: 'NEEDS_REVIEW', top_catalogue_id: 'card-1', risk_flags: [],
   ai_observation: {object_type: 'CARD', game: 'One Piece', language: 'English', name_guess: 'Helmeppo', card_number: 'OP11-091'}},
   candidates: [card(1), card(2)]});
 
@@ -98,7 +102,9 @@ const SELL = {offer: 'SELL', catalogue_id: 'card-1', price_minor: 1250, conditio
     assert.deepEqual([asked[0].run_id, asked[0].catalogue_id, asked[0].version_tapped], ['run-1', 'card-1', false]);
     const sell = f.list().querySelector('[data-scan-sell]');
     assert.equal(sell.textContent, 'Sell for £12.50');
-    assert.ok(f.list().querySelector('[data-quick-add]'), 'Add stays beside it');
+    const add = f.list().querySelector('[data-quick-add]');
+    assert.ok(add, 'Add stays, as the second button');
+    assert.ok(sell.compareDocumentPosition(add) & f.w.Node.DOCUMENT_POSITION_FOLLOWING, 'the sell block is above Add');
     // A redraw keeps the same element.
     f.scanner.renderReview();
     assert.equal(f.list().querySelector('[data-scan-sell]'), sell);
@@ -110,15 +116,57 @@ const SELL = {offer: 'SELL', catalogue_id: 'card-1', price_minor: 1250, conditio
     assert.equal(f.scanner.items[0].status, 'added');
     f.finish(); checks++;
   }
-  // Several versions: nothing is offered until the seller has chosen one (a version tile adds on tap).
+  // GOING holds Add; Undo re-enables it and nothing is added or sold.
   {
+    const f = fixture({module: 'real', ready: async () => ({...SELL, grace_seconds: 1})});
+    await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    f.scanner.showReview(); await settle();
+    f.list().querySelector('[data-scan-sell]').click(); await settle();
+    assert.equal(f.list().querySelector('[data-quick-add]').disabled, true, 'Add is held in the 10 s window');
+    f.list().querySelector('[data-scan-sell-undo]').click(); await settle();
+    assert.equal(f.list().querySelector('[data-quick-add]').disabled, false, 'Undo gives Add back');
+    await new Promise(r => setTimeout(r, 1100)); await settle();
+    assert.equal(f.of('/owner/recognition-intake').length + f.calls.filter(c => c.url.endsWith('/sell')).length, 0);
+    assert.notEqual(f.scanner.items[0].status, 'added');
+    f.finish(); checks++;
+  }
+  // VERSIONS: today's version tiles; a tap asks again for that version instead of adding, then offers Sell.
+  {
+    tie = true;
     const asked = [];
-    const f = fixture({module: 'real', ready: async body => { asked.push(body); return SELL; }});
+    const f = fixture({module: 'real', ready: async body => { asked.push(body);
+      return body.version_tapped ? {...SELL, catalogue_id: body.catalogue_id} : {offer: 'VERSIONS', missing: []}; }});
+    await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    f.scanner.showReview(); await settle();
+    const tiles = f.list().querySelectorAll('[data-quick-choice]');
+    assert.equal(tiles.length, 2, 'the version tiles, as today');
+    assert.equal(f.list().querySelector('[data-scan-sell]'), null, 'no Sell for VERSIONS');
+    tiles[1].click(); await settle();
+    assert.equal(f.of('/owner/recognition-intake').length, 0, 'the tap did not add');
+    assert.deepEqual([asked[1].catalogue_id, asked[1].version_tapped], ['card-2', true]);
+    assert.ok(f.list().querySelector('[data-scan-sell]'), 'then Sell for the tapped version');
+    f.finish(); tie = false; checks++;
+  }
+  // VERSIONS, then the tapped version is not SELL: it adds as the tap did before.
+  {
+    tie = true;
+    const f = fixture({module: 'real', ready: async body => body.version_tapped ? {offer: 'ADD_ONLY'} : {offer: 'VERSIONS'}});
+    await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
+    f.scanner.showReview(); await settle();
+    f.list().querySelectorAll('[data-quick-choice]')[0].click(); await settle();
+    assert.equal(f.of('/owner/recognition-intake').length, 1);
+    f.finish(); tie = false; checks++;
+  }
+  // add() with the same card's other printing (picked on the block's chips): added by catalogue id, as a search pick.
+  {
+    const f = fixture({});
     await f.scanner.recognise('data:image/jpeg;base64,AA=='); await settle();
     const item = f.scanner.items[0];
-    assert.equal(f.scanner.scanSellBlock(item, 2), null);
-    await settle();
-    assert.equal(asked.length, 0);
+    const saved = await f.scanner.addForSell(item, item.suggested, 'card-9');
+    assert.deepEqual([saved.inventory_id, saved.version], ['inv-1', 3]);
+    const feedback = JSON.parse(f.of('/feedback')[0].body);
+    assert.deepEqual([feedback.outcome, feedback.selected_catalogue_id], ['CORRECTED_BY_SEARCH', 'card-9']);
+    assert.equal(f.of('/owner/recognition-intake').length, 1);
     f.finish(); checks++;
   }
   console.log(`scan-sell-tile: ${checks} checks passed`);
