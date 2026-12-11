@@ -830,10 +830,11 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                         timer = card_relative.Timer()
                         straight = card_boxes.straighten(photo_rgb)
                         outline_ms = timer.ms()
-                        relaxed = straight or card_boxes.straighten(photo_rgb, relaxed=True)
+                        relaxed = straight or card_boxes.straighten(photo_rgb, relaxed=True, box_fallback=False)
                         cr["outline"] = {"found": straight is not None, "found_relaxed": relaxed is not None,
                                          "share": (straight or relaxed).share_of_frame if (straight or relaxed) else None,
                                          "sides": (straight or relaxed).sides_found if (straight or relaxed) else 0,
+                                         "method": straight.method if straight else None,
                                          "ms": outline_ms}
                         for variant, game in (("known_game", truth.get("truth_system")), ("any_game", None)):
                             if straight is None:          # no outline: today's cuts are kept, so nothing gets worse

@@ -74,6 +74,7 @@ def report(rows: Sequence[Mapping[str, Any]], blurred: Callable[[Mapping[str, An
         "scans": len(with_cr),
         "outline": {"found_strict": sum(1 for o in outline if o.get("found")),
                     "found_relaxed": sum(1 for o in outline if o.get("found_relaxed")),
+                    "by_method": dict(Counter(o.get("method") or "none" for o in outline)),
                     "by_game": {g: {"scans": sum(1 for r in with_cr if (r.get("game") or "?") == g),
                                     "found": sum(1 for r in with_cr if (r.get("game") or "?") == g
                                                  and r["card_relative"]["outline"].get("found"))} for g in games},
