@@ -23,7 +23,11 @@ POST /api/v1/owner/scan-sell/events  the tile's trail: OFFERED, TAPPED, UNDONE, 
 GET  /api/v1/founder/scan-sell/report  how often Sell was offered, tapped, undone, stopped within a minute,
      and the seconds from scan to live
 
-Behind TCG_SCAN_SELL_ENABLED (default off), for founders and the owners in TCG_SCAN_SELL_OWNER_IDS.
+Behind TCG_SCAN_SELL_ENABLED (default off), for founders and the owners in TCG_SCAN_SELL_OWNER_IDS. With
+TCG_SCAN_SELL_ALL_SELLERS also on (default off; owner's yes 11 Dec 2026, switched on only after Sunny's own real scan
+works), every seller account gets the tile. Widening who sees it changes nothing else: the same offer rules apply
+(slab, Korean, flagged answer: no Sell), and the tap still goes through the ordinary add and /sell routes with every
+listing check, the one-price rule and the database's Korean guard.
 """
 from __future__ import annotations
 
@@ -131,6 +135,8 @@ def allowed_owner(settings: Any, owner_id: Any, founder: bool) -> bool:
         return False
     if founder:
         return True
+    if getattr(settings, "scan_sell_all_sellers", False):
+        return True                                     # every seller; the offer rules and /sell checks still apply
     listed = {str(o).lower() for o in (getattr(settings, "scan_sell_owner_ids", ()) or ())}
     return str(owner_id).lower() in listed
 

@@ -425,6 +425,9 @@ class Settings:
     # verifies a seller's slab without a founder. Off by default.
     slab_cert_verifies_enabled: bool = False
     scan_sell_owner_ids: tuple[str, ...] = ()
+    # 11 Dec 2026 (owner's yes): with scan_sell_enabled, every seller gets "Sell for £X", not only founders and the
+    # listed owners. Off by default; switched on only after Sunny's own real scan works.
+    scan_sell_all_sellers: bool = False
     # 7 Dec 2026 (Fable step C): the capture gate in the scanner (sharpness and card size from the
     # preview, one cue, a ready state), founder and listed test accounts only. Off by default.
     # CAPTURE_MEASURES (106 current-size scans): blur held most misses; card width share >= 1.035
@@ -839,6 +842,7 @@ class Settings:
             scan_sell_enabled=_failsafe_boolean("TCG_SCAN_SELL_ENABLED", False),
             slab_cert_verifies_enabled=_failsafe_boolean("TCG_SLAB_CERT_VERIFIES_ENABLED", False),
             scan_sell_owner_ids=_lenient_uuid_list("TCG_SCAN_SELL_OWNER_IDS"),
+            scan_sell_all_sellers=_failsafe_boolean("TCG_SCAN_SELL_ALL_SELLERS", False),
             recognition_auto_accept_enabled=_boolean(
                 "TCG_RECOGNITION_AUTO_ACCEPT_ENABLED", False
             ),

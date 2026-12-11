@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -104,6 +105,46 @@ def test_off_by_default_and_founders_or_listed_owners_only():
     assert not scan_sell.allowed_owner(on, uuid4(), False)
     settings_source = (ROOT / "backend/app/settings.py").read_text(encoding="utf-8")
     assert 'scan_sell_enabled=_failsafe_boolean("TCG_SCAN_SELL_ENABLED", False)' in settings_source
+
+
+def test_the_all_sellers_switch_is_off_by_default_and_needs_the_main_switch():
+    seller = uuid4()
+    settings_source = (ROOT / "backend/app/settings.py").read_text(encoding="utf-8")
+    assert 'scan_sell_all_sellers=_failsafe_boolean("TCG_SCAN_SELL_ALL_SELLERS", False)' in settings_source
+    assert "scan_sell_all_sellers: bool = False" in settings_source
+    # Off: founders and listed owners only, as before.
+    assert not scan_sell.allowed_owner(SimpleNamespace(scan_sell_enabled=True, scan_sell_owner_ids=()), seller, False)
+    assert not scan_sell.allowed_owner(SimpleNamespace(scan_sell_enabled=True, scan_sell_owner_ids=(),
+                                                       scan_sell_all_sellers=False), seller, False)
+    # On, with the main switch: any seller.
+    every = SimpleNamespace(scan_sell_enabled=True, scan_sell_owner_ids=(), scan_sell_all_sellers=True)
+    assert scan_sell.allowed_owner(every, seller, False) and scan_sell.allowed_owner(every, uuid4(), True)
+    # On, but the main switch off: nobody, founders included.
+    main_off = SimpleNamespace(scan_sell_enabled=False, scan_sell_owner_ids=(), scan_sell_all_sellers=True)
+    assert not scan_sell.allowed_owner(main_off, seller, False) and not scan_sell.allowed_owner(main_off, seller, True)
+
+
+@pytest.mark.parametrize("changes, reason", [
+    ({"run": {"object_type": "GRADED_CARD"}}, "GRADED_SLAB"),
+    ({"product": {"language": "Korean"}}, "KOREAN"),
+    ({"run": {"paid_check": {"flag": True}}}, "PAID_CHECK_FLAGGED"),
+])
+def test_every_seller_check_still_applies_when_all_sellers_get_the_tile(changes, reason):
+    # Who sees the tile is decided before decide(); decide() takes no account of who the seller is, so a slab, a
+    # Korean card or a flagged answer gets no Sell for every seller exactly as for founders.
+    assert "owner" not in inspect.signature(scan_sell.decide).parameters
+    answer = _decide(product=_product(**changes.get("product", {})), run=_run(**changes.get("run", {})))
+    assert answer["offer"] == "ADD_ONLY" and reason in answer["reasons"]
+
+
+def test_the_tap_still_goes_through_the_ordinary_sell_route_for_every_seller():
+    # The tile never lists anything itself: it adds through the scanner intake and sells through /sell, where the
+    # listing checks and the one-price rule live; the database's Korean guard stands behind both.
+    tile = (ROOT / "backend/app/static/scan-sell.js").read_text(encoding="utf-8")
+    assert "/sell" in tile and "shopify" not in tile.casefold()
+    ready_source = inspect.getsource(scan_sell.ready)
+    assert "allowed_owner(settings, owner_id, is_founder(access))" in ready_source
+    assert ready_source.index("allowed_owner(") < ready_source.index("decide(")
 
 
 # --- the tag: every listing made this way can be traced to its scan (Fable addition 4) ----------------------------
