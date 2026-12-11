@@ -27,6 +27,7 @@ import re
 from typing import Any, Callable, Mapping, Sequence
 
 KS = (60, 200)
+TOP_SCORED = 60      # (the lead, 11 Dec) live scores agreement only for the reader's top 60 + text + union candidates
 DECIDE_KS = (5, 10, 20, 60, 200)
 RAISE_MODES = ("card", "session")
 # Per-game confirming check (the lead, 11 Dec, after 561b498): Pokémon and Masters print a clear collector number, so
@@ -388,6 +389,22 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
         r7u = recipes.cross_validate(dev, decide_u, name_grid, right_u, fold_of)
         per7 = _held_out(dev, decide, r7["folds"], fold_of, right_card)
         per7u = _held_out(dev, decide_u, r7u["folds"], fold_of, right_u)
+        # R7c (the lead, 11 Dec): today's answer stands; R7 at R7's OWN fitted point (not refitted on today's
+        # silences) fills today's silences.
+        per7c: dict[str, tuple[str, Any]] = {}
+        disagree = []
+        for r in dev:
+            run = str(r["run"])
+            if today_answers(r):
+                per7c[run] = ("RIGHT" if today_right(r) else "WRONG", {"today": True})
+                verdict, chosen = per7[run]
+                if chosen is not None and verdict != ("RIGHT" if today_right(r) else "WRONG"):
+                    today_first = (r.get("firsts") or {}).get("free_reader/fr1-today") or {}
+                    disagree.append({"run": run, "game": r.get("game"), "today": today_outcome(r),
+                                     "today_card": {k: today_first.get(k) for k in ("number", "name")} if today_first else None,
+                                     "r7": verdict, "r7_card": {k: chosen.get(k) for k in ("number", "name")}})
+            else:
+                per7c[run] = per7[run]
         in_list = {str(r["run"]) for r in dev if any(right_card(r, c) for c in r["_vlists"][lists])}
 
         def split(group, per):
@@ -411,6 +428,18 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
                 g[c] = g.get(c, 0) + 1
         out["variants"][name] = {
             "R7": summary(r7), "R7_margin_0_allowed": summary(r7_m0) if r7_m0 else None, "R7u": summary(r7u),
+            "R7c": {"total_held_out": {"scans": len(dev),
+                                       "answered": sum(1 for v in per7c.values() if v[0] != "SILENT"),
+                                       "right": sum(1 for v in per7c.values() if v[0] == "RIGHT"),
+                                       "wrong": sum(1 for v in per7c.values() if v[0] == "WRONG")},
+                    "points": [f["point"] for f in r7["folds"]],
+                    "R7_answers_where_today_answers_differently": disagree,
+                    "worse_than_today": {
+                        "new_wrong": sum(1 for r in dev if per7c[str(r["run"])][0] == "WRONG" and not today_wrong(r)),
+                        "lost_right": sum(1 for r in dev if today_right(r) and per7c[str(r["run"])][0] != "RIGHT")}},
+            "R7c_by_game": {g: split([r for r in dev if (r.get("game") or "?") == g], per7c) for g in games},
+            "candidates_outside_top_scored": sum(1 for r in dev for c in r["_vlists"][lists]
+                                                 if c.get("source") == "vector" and (c.get("vrank") or 0) >= TOP_SCORED),
             "rules_on": sorted(on),
             "vetoes_at_fitted_points": _vetoes(dev, r7["folds"], fold_of, lists, recipes, on) if rules else None,
             "wrongs": {"R7": [wrong_detail(r, per7[str(r["run"])][1], r["_vlists"][lists], recipes.number_key)
@@ -440,6 +469,10 @@ def report(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome
         "reader_round_trip_by_game": {g: _quant([(r.get("_vector") or {}).get("ms") for r in dev if r.get("game") == g])
                                       for g in sorted({str(r.get("game")) for r in dev})},
         "agreement_over_shortlist": _quant([(r.get("_vector") or {}).get("agree_ms") for r in dev]),
+        "agreement_top60_plus_read_only": _quant([(r.get("_vector") or {}).get("agree_top_ms") for r in dev]),
+        "top_scored_note": "k60 variants use only the reader's top 60 plus text and union candidates, so scoring only "
+                           "those gives them identical answers (candidates_outside_top_scored counts any exception); "
+                           "k200 variants need the full scoring.",
         "note": "on top of the shortlist: the agreement scoring over it, reusing today's whole-card read (no new read); "
                 "raising and the decision are under 1 ms. Live, the reader call runs beside today's read."}
     out["note"] = ("dev only, cross-validated over the dev folds (fit on the others, scored on each). R7 requires a "

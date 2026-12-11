@@ -1277,8 +1277,16 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                 lambda c: len(name_index.get((c.get("system") or truth.get("truth_system"),
                                                               vector_recipe.base_name(c.get("name"))), ())),
                                 union_rows)
+                            agree_ms_all = round((time.perf_counter() - agree_began) * 1000, 1)
+                            # The live path (the lead, 11 Dec): agreement only for the reader's top 60 plus the text and
+                            # union candidates, with a fresh per-text cache. Timed apart; the answers use the same scores.
+                            top_began, memo_top = time.perf_counter(), {}
+                            for c in v_cands:
+                                if c["source"] != "vector" or (c["vrank"] is not None and c["vrank"] < vector_recipe.TOP_SCORED):
+                                    recipes.agreement(all_text, c, memo_top)
                             vector_data[run_id] = {"ms": round(vector_timing["round_trip_ms"][-1], 1), "cands": v_cands,
-                                                   "agree_ms": round((time.perf_counter() - agree_began) * 1000, 1),
+                                                   "agree_ms": agree_ms_all,
+                                                   "agree_top_ms": round((time.perf_counter() - top_began) * 1000, 1),
                                                    "first_of_game": truth.get("truth_system") not in vector_games_called,
                                                    "union": len(union_rows),
                                                    "text": all_text if str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev") else ""}

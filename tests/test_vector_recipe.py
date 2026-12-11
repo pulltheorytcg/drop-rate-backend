@@ -71,6 +71,8 @@ def test_report_cross_validates_each_variant_today_first_and_counts_worse_than_t
     assert all(p is None or p[2] > 0 for p in v["R7"]["points"]), "R7 requires a margin over a different number"
     assert v["R7u"]["total_held_out"]["right"] == 10 and v["ceiling_card_in_shortlist"] == 10
     assert v["R7u_worse_than_today"] == {"new_wrong": 0, "lost_right": 0}
+    assert v["R7c"]["total_held_out"]["right"] == 10 and v["R7c"]["R7_answers_where_today_answers_differently"] == []
+    assert v["R7c"]["worse_than_today"] == {"new_wrong": 0, "lost_right": 0} and v["candidates_outside_top_scored"] == 0
     assert v["R7_by_game"]["ONE_PIECE_CARD_GAME"]["right"] == 10 and v["wrongs"]["R7"] == []
     g = out["variants"]["R7_k60_rules"]
     assert g["R7"]["total_held_out"]["wrong"] == 0 and g["vetoes_at_fitted_points"] is not None

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Any, Iterable, Mapping, Sequence
 
 # OCR confusions between letters and digits, and between digits that look alike on small print.
@@ -113,6 +114,28 @@ def _subsequence_miss(needle: str, hay: str) -> int:
     return len(needle) - j
 
 
+@lru_cache(maxsize=64)
+def _letters_cached(text: str) -> str:
+    return _letters(text)
+
+
+@lru_cache(maxsize=20000)
+def _token_found(token: str, hay: str) -> float:
+    """One name word against the read letters: 1 (read), 0.5 (close), 0 (not read). Cached: card names share words
+    across printings and languages, and one read is scored against hundreds of candidates (11 Dec 2026)."""
+    if token in hay:
+        return 1.0
+    window = max(len(token) + 2, 1)
+    best = 0.0
+    for start in _windows_worth_matching(token, hay, window):
+        ratio = SequenceMatcher(None, token, hay[start:start + window]).ratio()
+        if ratio > best:
+            best = ratio
+        if best >= 0.95:
+            break
+    return 1.0 if best >= 0.85 else 0.5 if best >= 0.75 else 0.0
+
+
 def _windows_worth_matching(token: str, hay: str, window: int):
     """The window starts whose letters could reach a 0.75 match with the token. Shared letters (a multiset count kept
     as the window slides) bound SequenceMatcher.ratio() from above, exactly as its quick_ratio() does, and only ratios
@@ -148,29 +171,19 @@ def name_agreement(text: str, name: object) -> tuple[float, str]:
     if not tokens:
         whole = _letters(name)
         return (1.0, "short name read") if whole and whole in _letters(text) else (0.0, "short name not read")
-    hay = _letters(text)
+    hay = _letters_cached(text)
     if not hay:
         return 0.0, "no text"
     found = 0.0
     for token in tokens:
-        if token in hay:
-            found += 1
-            continue
-        window = max(len(token) + 2, 1)
-        best = 0.0
-        for start in _windows_worth_matching(token, hay, window):
-            piece = hay[start:start + window]
-            ratio = SequenceMatcher(None, token, piece).ratio()
-            if ratio > best:
-                best = ratio
-            if best >= 0.95:
-                break
-        found += 1.0 if best >= 0.85 else 0.5 if best >= 0.75 else 0.0
+        found += _token_found(token, hay)
     whole = _letters(name)
     if whole and len(whole) >= 8:
-        for start in range(0, len(hay)):
-            if hay[start] == whole[0] and _subsequence_miss(whole, hay[start:start + len(whole) + 4]) <= max(1, len(whole) // 10):
+        start = hay.find(whole[0])
+        while start != -1:          # only starts at the name's first letter can match (same as testing every start)
+            if _subsequence_miss(whole, hay[start:start + len(whole) + 4]) <= max(1, len(whole) // 10):
                 return 1.0, "name read with a few letters dropped"
+            start = hay.find(whole[0], start + 1)
     score = found / len(tokens)
     return round(score, 3), f"{found:g} of {len(tokens)} name words read"
 
