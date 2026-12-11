@@ -285,6 +285,9 @@ class Settings:
     # Owner rule 7 Dec 2026: also ask about held DRAFT cards, cards under GBP 3 and library-made
     # Masters cards, with the day capped at 2,500 Browse calls (reference_asking_schedule.py).
     asking_wide_stock_enabled: bool = False
+    # Plan 28 stage 0 (11 Dec 2026): a daily whole-catalogue coverage receipt for the founders
+    # page (library_coverage.py). Read-only queries; off until the lead switches it on.
+    library_coverage_enabled: bool = False
     # "Worth grading" marker for raw stock (owner decision 29 Nov 2026).
     # Built on UK eBay ASKING prices for graded copies; off until the owner
     # approves the migration and the switch. Money amounts are pence, rates
@@ -612,6 +615,7 @@ class Settings:
             book_ebay_context_probe_isbn=_optional("TCG_BOOK_EBAY_CONTEXT_PROBE_ISBN"),
             ebay_asking_schedule_enabled=_boolean("TCG_EBAY_ASKING_SCHEDULE_ENABLED", True),
             asking_wide_stock_enabled=_failsafe_boolean("TCG_ASKING_WIDE_STOCK_ENABLED", False),
+            library_coverage_enabled=_failsafe_boolean("TCG_LIBRARY_COVERAGE_ENABLED", False),
             grading_check_enabled=_boolean("TCG_GRADING_CHECK_ENABLED", False),
             grading_cost_minor=_bounded_int("TCG_GRADING_COST_MINOR", 3800, minimum=0, maximum=100000),
             grading_selling_fee_bps=_bounded_int("TCG_GRADING_SELLING_FEE_BPS", 1300, minimum=0, maximum=5000),
