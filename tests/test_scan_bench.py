@@ -251,7 +251,8 @@ def test_the_page_is_blind_never_auto_fills_and_streams_the_photo():
     for words in ("Which card is it?", "Which version?", "None of these", "Can't tell from this photo",
                   "Not in our catalogue", "This one", "Undo", "Saved"):
         assert words in js, words
-    assert "of ${total}" in js and 'node("progress"' in js          # "12 of 294" with a progress bar
+    # "9 to settle · 0 new" in plain words (Sunny, 11 Dec) with a progress bar
+    assert "to settle · ${fresh} new" in js and '"All done"' in js and 'node("progress"' in js
     assert "Help train the scanner: we show you a photo you scanned, you tap the card it really is." in js
     assert 'node("details", "dr-bench-advanced")' in js           # the scan id box sits behind "Advanced"
     # the page's CSP (style-src 'self') blocks injected styles: never a <style> element or style attribute
