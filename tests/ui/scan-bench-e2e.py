@@ -55,7 +55,30 @@ def png(width: int, height: int, colour: str, lines: list[tuple[int, str]]) -> b
     return out.getvalue()
 
 
-PHOTO = png(900, 1200, "#3b4252", [(130, "NAME: USOPP"), (600, "scan photo"), (1060, "OP05-067  R")])
+def hand_held() -> bytes:
+    """A hand-held photo (11 Dec 2026): the card about a third of the frame, cardboard and a hand around it. Each
+    game's name and number places are painted one colour on the card, so a close-up cut from the card (not from the
+    photo) shows that colour: One Piece name red, number blue; Pokemon name green, number yellow."""
+    image = Image.new("RGB", (900, 1200), "#8a7458")             # cardboard
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([0, 520, 300, 1200], fill="#c99b7a")          # a hand at the left
+    draw.rectangle([560, 980, 900, 1200], fill="#c99b7a")        # fingers below the card
+    draw.rectangle([40, 60, 260, 200], fill="#5c4a36")           # clutter
+    left, top, width = 330, 380, 300
+    height = round(width * 88 / 63)
+    box = lambda x0, x1, y0, y1: [left + width * x0, top + height * y0, left + width * x1, top + height * y1]  # noqa: E731
+    draw.rectangle([left - 6, top - 6, left + width + 6, top + height + 6], fill="#0b0f18")   # border
+    draw.rectangle(box(0, 1, 0, 1), fill="#20304a")
+    draw.rectangle(box(0.15, 0.85, 0.85, 0.92), fill="#d01818")  # One Piece name
+    draw.rectangle(box(0.7, 0.97, 0.93, 0.99), fill="#1840d0")   # One Piece number
+    draw.rectangle(box(0.04, 0.7, 0.02, 0.11), fill="#18a018")   # Pokemon name
+    draw.rectangle(box(0.04, 0.42, 0.9, 0.99), fill="#e0c020")   # Pokemon number
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    return out.getvalue()
+
+
+PHOTO = hand_held()
 STOCK = {name: png(630, 880, colour, [(60, name), (800, name)])
          for name, colour in (("u1", "#24406b"), ("u2", "#6b2440"), ("u3", "#2b6b24"), ("n1", "#6b5a24"), ("c1", "#a04010"))}
 
@@ -67,14 +90,14 @@ def printing(pid: str, set_code: str, set_name: str, label: str, language: str =
 
 SCANS = [
     {"run_id": "11111111-1111-4111-8111-000000000001", "queue_reason": "UNLABELLED", "cards": [
-        {"game": "One Piece", "card_number": "OP05-067", "name": "Usopp", "printings": [
+        {"game": "ONE_PIECE_CARD", "card_number": "OP05-067", "name": "Usopp", "printings": [
             printing("u1", "OP05", "Awakening of the New Era", "Base"),
             printing("u2", "OP05", "Awakening of the New Era", "Parallel (alt art)"),
             printing("u3", "ST18", "Starter Deck 18", "Reprint – Starter Deck 18", "Japanese")]},
-        {"game": "One Piece", "card_number": "OP05-068", "name": "Nami", "printings": [
+        {"game": "ONE_PIECE_CARD", "card_number": "OP05-068", "name": "Nami", "printings": [
             printing("n1", "OP05", "Awakening of the New Era", "Base")]}]},
     {"run_id": "11111111-1111-4111-8111-000000000002", "queue_reason": "UNLABELLED", "cards": [
-        {"game": "Pokemon", "card_number": "006/165", "name": "Charizard ex", "printings": [
+        {"game": "POKEMON_TCG", "card_number": "006/165", "name": "Charizard ex", "printings": [
             printing("c1", "MEW", "151", "Base")]}]},
     {"run_id": "11111111-1111-4111-8111-000000000003", "queue_reason": "SELLER_RECHECK", "cards": []},
 ]
@@ -297,6 +320,25 @@ class Run:
             raise AssertionError(f"{state}: " + "; ".join(problems))
         return layout
 
+    def closeups(self, game: str, *, name: tuple, number: tuple) -> None:
+        """Each close-up's middle is the colour painted at that game's place on the card; the zoom hint is hidden."""
+        seen = self.page.evaluate("""() => {
+          const mean = img => { const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+            const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+            const d = x.getImageData(Math.floor(c.width * 0.3), Math.floor(c.height * 0.3), Math.max(1, Math.floor(c.width * 0.4)),
+                                     Math.max(1, Math.floor(c.height * 0.4))).data;
+            const s = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) { s[0] += d[i]; s[1] += d[i + 1]; s[2] += d[i + 2]; }
+            const n = d.length / 4; return s.map(v => Math.round(v / n)); };
+          return {name: mean(document.querySelector('.dr-bench-crop-name')),
+                  number: mean(document.querySelector('.dr-bench-crop-number')),
+                  shown: !document.querySelector('.dr-bench-crops').hidden,
+                  hint: !document.querySelector('.dr-bench-zoom-hint').hidden};
+        }""")
+        near = lambda a, b: all(abs(x - y) <= 40 for x, y in zip(a, b))  # noqa: E731
+        assert seen["shown"] and not seen["hint"], f"{game}: close-ups not shown: {seen}"
+        assert near(seen["name"], name), f"{game}: the name close-up is not from the card: {seen}"
+        assert near(seen["number"], number), f"{game}: the number close-up is not from the card: {seen}"
+
     def text(self) -> str:
         return self.page.evaluate("() => document.querySelector('.dr-bench[aria-label=\"Scan bench\"]').innerText")
 
@@ -309,6 +351,8 @@ class Run:
         self.wait("the photo and pictures", "() => [...document.querySelectorAll('.dr-bench-photo, .dr-bench-card-row img')].every(i => i.complete && i.naturalWidth > 0)")
         self.wait("the close-ups", "() => [...document.querySelectorAll('.dr-bench-crop')].every(i => i.getAttribute('src') && i.complete && i.naturalWidth > 0)")
         self.check("step A", bar_count=2)
+        # The close-ups are cut from the card, not the photo: One Piece name red, number blue (hand-held fixture).
+        self.closeups("One Piece", name=(208, 24, 24), number=(24, 64, 208))
         header = page.evaluate("() => document.querySelector('.dr-bench-progress').textContent")
         assert header == "1 of 3", f"header: {header}"
         assert "Which card is it?" in self.text()
@@ -396,6 +440,8 @@ class Run:
         assert header == "2 of 3", f"resume header: {header}"
         assert "Charizard ex" in self.text()
         self.check("resumed", bar_count=3)
+        self.wait("the close-ups", "() => [...document.querySelectorAll('.dr-bench-crop')].every(i => i.getAttribute('src') && i.complete && i.naturalWidth > 0)")
+        self.closeups("Pokemon", name=(24, 160, 24), number=(224, 192, 32))
         self.shot("9-resumed")
 
         self.wait("the photo", "() => { const i = document.querySelector('.dr-bench-photo'); return i && i.complete && i.naturalWidth > 0; }")

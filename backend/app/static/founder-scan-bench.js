@@ -308,44 +308,119 @@
     }
     pumpPictures();
   }
-  // Two close-ups cut from the photo: where the card sits in a bench photo (the scanner's guide fills about 86%
-  // of the width, card shape 63:88, centred), the corner with the card number and the name line, enlarged.
-  // Where they sit depends on the game: Pokemon prints the number bottom left and the name at the top;
-  // One Piece and Dragon Ball Super print the number bottom right (One Piece: the name low in the middle).
-  // Fractions of the card: [x0, x1, y0, y1].
-  const CROPS = {
-    pokemon: {number: [0, 0.55, 0.86, 1], name: [0, 1, 0, 0.14]},
-    onepiece: {number: [0.45, 1, 0.86, 1], name: [0.05, 0.95, 0.76, 0.9]},
-    dbs: {number: [0.45, 1, 0.86, 1], name: [0, 1, 0, 0.14]},
-    other: {number: [0, 1, 0.86, 1], name: [0, 1, 0, 0.14]},
-  };
-  function cropPlan(entry) {
-    const game = String((entry.item.cards || [])[0]?.game || "").toLowerCase();
-    if (/pok/.test(game)) return CROPS.pokemon;
-    if (/one\s*piece/.test(game)) return CROPS.onepiece;
-    if (/dragon|dbs|fusion/.test(game)) return CROPS.dbs;
-    return CROPS.other;
+  // Two close-ups cut from the CARD, not from the photo (11 Dec 2026, owner: on a hand-held One Piece card a third
+  // of the frame, "Name" showed cardboard and "Number" his fingers). The phone straightens a card only when its own
+  // corner finder is sure; hand-held photos arrive as the whole guide crop. So the bench finds the card's outline
+  // itself (findCardBox), turns it upright, and cuts the name line and the number from the card at the place each
+  // game prints them. No confident outline: no close-ups (an empty or wrong close-up is worse than none), and the
+  // photo says it can be tapped to zoom.
+  const CARD_ASPECT = 63 / 88;
+  // The card inside a bench photo (11 Dec 2026). Hand-held photos are not straightened on the phone when its corner
+  // finder gives up, so the card can be a third of the frame with fingers and a sleeve around it. Edge-strength
+  // profiles across the photo (only edges running along the line counted), at a few small tilts; the card is the
+  // strongest set of four edges whose box is card-shaped. Null unless confident: then the close-ups are hidden.
+  function findCardBox(image) {
+    const H = 360, scale = H / image.naturalHeight, W = Math.max(40, Math.round(image.naturalWidth * scale));
+    const canvas = document.createElement("canvas"); canvas.width = W; canvas.height = H;
+    const context = canvas.getContext("2d", {willReadFrequently: true});
+    if (!context) return null;
+    let best = null;
+    for (const degrees of [0, -2, 2, -4, 4]) {
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.fillStyle = "#000"; context.fillRect(0, 0, W, H);
+      context.translate(W / 2, H / 2); context.rotate(degrees * Math.PI / 180); context.translate(-W / 2, -H / 2);
+      context.drawImage(image, 0, 0, W, H);
+      const data = context.getImageData(0, 0, W, H).data;
+      const grey = new Float32Array(W * H);
+      for (let i = 0; i < W * H; i += 1) grey[i] = data[i * 4] * 0.299 + data[i * 4 + 1] * 0.587 + data[i * 4 + 2] * 0.114;
+      const columns = new Float32Array(W), rows = new Float32Array(H);
+      for (let y = 1; y < H - 1; y += 1) {
+        for (let x = 1; x < W - 1; x += 1) {
+          const i = y * W + x;
+          const gx = (grey[i - W + 1] + 2 * grey[i + 1] + grey[i + W + 1]) - (grey[i - W - 1] + 2 * grey[i - 1] + grey[i + W - 1]);
+          const gy = (grey[i + W - 1] + 2 * grey[i + W] + grey[i + W + 1]) - (grey[i - W - 1] + 2 * grey[i - W] + grey[i - W + 1]);
+          if (Math.abs(gx) > Math.abs(gy) * 1.5 && y > H * 0.3 && y < H * 0.7) columns[x] += Math.abs(gx);
+          if (Math.abs(gy) > Math.abs(gx) * 1.5 && x > W * 0.3 && x < W * 0.7) rows[y] += Math.abs(gy);
+        }
+      }
+      const peaks = (values, lo, hi) => {
+        const sorted = Array.from(values.slice(lo, hi + 1)).sort((a, b) => a - b);
+        const median = Math.max(1, sorted[Math.floor(sorted.length / 2)]);
+        const found = [];
+        for (let i = lo; i <= hi; i += 1) {
+          let top = true;
+          for (let j = Math.max(lo, i - 5); j <= Math.min(hi, i + 5); j += 1) if (values[j] > values[i]) { top = false; break; }
+          if (top) found.push({at: i, strength: values[i] / median});
+        }
+        return found.sort((a, b) => b.strength - a.strength).slice(0, 4);
+      };
+      const lefts = peaks(columns, Math.round(W * 0.01), Math.round(W * 0.45));
+      const rights = peaks(columns, Math.round(W * 0.55), Math.round(W * 0.99));
+      const tops = peaks(rows, Math.round(H * 0.01), Math.round(H * 0.45));
+      const bottoms = peaks(rows, Math.round(H * 0.55), Math.round(H * 0.99));
+      for (const l of lefts) for (const r of rights) for (const t of tops) for (const b of bottoms) {
+        const width = r.at - l.at, height = b.at - t.at;
+        if (width < W * 0.3 || height < H * 0.3) continue;
+        const aspect = width / height, weakest = Math.min(l.strength, r.strength, t.strength, b.strength);
+        const weight = Math.exp(-(((aspect - CARD_ASPECT) / 0.025) ** 2)) * (l.strength + r.strength + t.strength + b.strength)
+          * Math.min(1, weakest / 3);
+        if (!best || weight > best.weight) {
+          best = {weight, aspect, weakest, degrees, x: l.at / W, y: t.at / H, w: width / W, h: height / H};
+        }
+      }
+    }
+    if (!best || Math.abs(best.aspect - CARD_ASPECT) > 0.035 || best.weakest < 3.5) return null;
+    return best;
   }
+  // Where each game prints the name and the number, as fractions of the upright card: [x0, x1, y0, y1]. Measured on
+  // 41 kept photos of the four games (11 Dec 2026), with a margin so a box a little off still holds the words.
+  // Pokemon: name top left; number bottom left (Sword & Shield on), bottom right on older sets. One Piece: name low in
+  // the middle, number bottom right. Fusion World: name low in the middle, number at the right just above it. Dragon
+  // Ball Super Masters: name in the top bar, number bottom right.
+  const CROPS = {
+    pokemon: {name: [0, 0.75, 0, 0.13], number: [0, 0.5, 0.88, 1]},
+    pokemonOld: {name: [0, 0.75, 0, 0.13], number: [0.5, 1, 0.88, 1]},
+    onepiece: {name: [0.05, 0.95, 0.8, 0.95], number: [0.55, 1, 0.9, 1]},
+    fusion: {name: [0.05, 0.95, 0.78, 0.95], number: [0.55, 1, 0.78, 0.92]},
+    masters: {name: [0.05, 1, 0, 0.13], number: [0.5, 1, 0.9, 1]},
+  };
+  const OLD_POKEMON = /^(sm|xy|bw|hgss|hs|dp|pl|ex|ecard|neo|base)\d|sun\s*&\s*moon|^xy\b|black\s*&\s*white|heartgold|diamond|platinum/i;
+  function cropPlan(entry) {
+    const cards = entry.item.cards || [];
+    const game = String(cards[0]?.game || "").toLowerCase().replace(/[_-]+/g, " ");
+    if (/pok/.test(game)) {
+      const sets = cards.flatMap(card => (card.printings || []).map(p => `${p.set_code || ""} ${p.set_name || ""}`.trim()));
+      return sets.length && sets.every(set => OLD_POKEMON.test(set)) ? CROPS.pokemonOld : CROPS.pokemon;
+    }
+    if (/one\s*piece/.test(game)) return CROPS.onepiece;
+    if (/fusion/.test(game)) return CROPS.fusion;
+    if (/dragon|dbs|masters/.test(game)) return CROPS.masters;
+    return null;   // a game whose layout is not measured: no close-ups, never a guess
+  }
+  // entry.crops: {number, name} (data URLs), or {hidden: true} when there is no confident outline or plan.
   function makeCrops(entry) {
     if (!entry.photo || entry.crops) return Promise.resolve(entry.crops || null);
     return new Promise(resolve => {
       const img = new Image();
       img.onload = () => {
         try {
+          const plan = cropPlan(entry), box = plan && findCardBox(img);
+          if (!box) { entry.crops = {hidden: true}; resolve(entry.crops); return; }
           const w = img.naturalWidth, h = img.naturalHeight;
-          let cw = w * 0.86, ch = cw * 88 / 63;
-          if (ch > h * 0.96) { ch = h * 0.96; cw = ch * 63 / 88; }
-          const cx = (w - cw) / 2, cy = (h - ch) / 2;
+          const upright = document.createElement("canvas"); upright.width = w; upright.height = h;
+          const u = upright.getContext("2d");
+          u.translate(w / 2, h / 2); u.rotate(box.degrees * Math.PI / 180); u.translate(-w / 2, -h / 2);
+          u.drawImage(img, 0, 0);
+          const cx = box.x * w, cy = box.y * h, cw = box.w * w, ch = box.h * h;
           const cut = ([x0, x1, y0, y1]) => {
             const canvas = document.createElement("canvas");
             const sw = cw * (x1 - x0), sh = ch * (y1 - y0), scale = Math.min(3, 900 / sw);
             canvas.width = Math.round(sw * scale); canvas.height = Math.round(sh * scale);
-            canvas.getContext("2d").drawImage(img, cx + cw * x0, cy + ch * y0, sw, sh, 0, 0, canvas.width, canvas.height);
+            canvas.getContext("2d").drawImage(upright, cx + cw * x0, cy + ch * y0, sw, sh, 0, 0, canvas.width, canvas.height);
             return canvas.toDataURL("image/jpeg", 0.9);
           };
-          const plan = cropPlan(entry);
           entry.crops = {number: cut(plan.number), name: cut(plan.name)};
-        } catch { entry.crops = null; }
+        } catch { entry.crops = {hidden: true}; }
         resolve(entry.crops);
       };
       img.onerror = () => resolve(null);
@@ -405,14 +480,21 @@
         "Nothing left to label. Thank you."));
     }
   }
+  // Close-ups only once they are cut from a found card; otherwise none, and the photo says "Tap to zoom".
+  function showCrops(crops) {
+    const box = body.querySelector(".dr-bench-crops"), hint = body.querySelector(".dr-bench-zoom-hint");
+    const number = body.querySelector(".dr-bench-crop-number"), name = body.querySelector(".dr-bench-crop-name");
+    const ok = Boolean(crops && !crops.hidden && number && name);
+    if (ok) { number.src = crops.number; name.src = crops.name; }
+    if (box) box.hidden = !ok;
+    if (hint) hint.hidden = Boolean(ok || !crops);
+  }
   function showPhoto(entry) {
     const img = body.querySelector(".dr-bench-photo");
     if (img && entry.photo) img.src = entry.photo;
     makeCrops(entry).then(crops => {
       if (current !== entry || !crops) return;
-      const number = body.querySelector(".dr-bench-crop-number"), name = body.querySelector(".dr-bench-crop-name");
-      if (number) number.src = crops.number;
-      if (name) name.src = crops.name;
+      showCrops(crops);
     });
   }
 
@@ -523,22 +605,23 @@
     photo.setAttribute("aria-label", "Your photo (tap to see it full size)");
     if (entry.photo) photo.src = entry.photo;
     photo.addEventListener("click", () => { if (!current?.photo) return; viewerImg.src = current.photo; viewer.hidden = false; });
-    const crops = node("div", "dr-bench-crops");
+    const crops = node("div", "dr-bench-crops"); crops.hidden = true;
     const number = node("img", "dr-bench-crop dr-bench-crop-number"); number.alt = "";
     number.setAttribute("aria-label", "Close-up: card number");
     const name = node("img", "dr-bench-crop dr-bench-crop-name"); name.alt = "";
     name.setAttribute("aria-label", "Close-up: name line");
-    if (entry.crops) { number.src = entry.crops.number; name.src = entry.crops.name; }
     const numberFig = node("figure", "dr-bench-crop-fig"); numberFig.append(number, node("figcaption", "", "Number"));
     const nameFig = node("figure", "dr-bench-crop-fig"); nameFig.append(name, node("figcaption", "", "Name"));
     crops.append(nameFig, numberFig);
-    const photoBox = node("div", "dr-bench-photo-box"); photoBox.append(photo, crops);
+    const zoomHint = node("p", "dr-bench-zoom-hint", "Tap the photo to zoom"); zoomHint.hidden = true;
+    const photoBox = node("div", "dr-bench-photo-box"); photoBox.append(photo, zoomHint, crops);
     const parts = [photoBox];
     if (item.queue_reason !== "UNLABELLED") parts.push(node("p", "dr-bench-note", "Recheck: the earlier answer is hidden"));
     if (entry.step === "A") parts.push(...stepA(entry));
     else if (entry.step === "B") parts.push(...stepB(entry, entry.card));
     else parts.push(node("p", "dr-bench-msg", "No suggestions for this photo. Use “None of these” to search, or “Can't tell from this photo”."));
     body.replaceChildren(...parts); body.scrollTop = 0;
+    if (entry.crops) showCrops(entry.crops);
     // The bar: never more than three buttons; "not sure which version" only in step B.
     unsureButton.hidden = entry.step !== "B";
     bar.classList.toggle("dr-bench-bar-two", unsureButton.hidden);
