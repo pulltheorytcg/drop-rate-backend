@@ -74,6 +74,10 @@ async def main() -> None:
         assert not await db.fetchval("select exists(select 1 from pg_namespace where nspname='tcg')")
         await db.execute(FIXTURE)
         await db.execute(EXTRA_FIXTURE)
+        # The live table has provider_evidence; the queue skips pane checks tagged in it (20261209060000, carried
+        # into 20261209090000's queue).
+        await db.execute("alter table tcg.recognition_runs add column if not exists provider_evidence jsonb "
+                         "not null default '{}'::jsonb")
         await db.execute("set role tcg_owner")
         await db.execute(MIGRATION.read_text(encoding="utf-8"))
         await db.execute(BENCH_MIGRATION.read_text(encoding="utf-8"))
