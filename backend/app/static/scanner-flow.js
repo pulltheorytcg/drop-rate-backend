@@ -3915,8 +3915,13 @@ window.DropRateScanner = (() => {
           const view = button("View details", () => this.openDetails(item), "dr-scan-text-button");
           view.dataset.koreanDetails = "true"; view.disabled = !this.editable(item); copy.append(view);
         } else {
+          // Plan 27 (owner, 11 Dec: Sell is always there on a sellable raw card): a card already chosen (Right, or a
+          // version picked) is no longer a quick Add, yet it is still offered for sale, above its Add link.
+          const sellable = item.status === "matched" && this.sellableChosen(item);
+          const sellBlock = sellable ? this.scanSellBlock(item) : null;
+          if (sellBlock) copy.append(sellBlock);
           const edit = button(book(item) ? "Review book details" : item.status === "unresolved" ? "Confirm match" : "Add to collection", () => this.openDetails(item));
-          edit.disabled = !this.editable(item); copy.append(edit);
+          edit.disabled = !this.editable(item) || (sellable && this.scanSellHolds(item)); copy.append(edit);
         }
         // Plan 27: once Sell has added the card, its block ("On sale at £X · Stop selling") stays on the tile.
         if (!this.quickAddable(item) && item.scanSell?.done && item.scanSell.block) copy.append(item.scanSell.block);
@@ -4262,8 +4267,14 @@ window.DropRateScanner = (() => {
       const key = runId + ":" + catalogueId;
       if (state?.key === key) return state.block;
       if (item.scanSellCache?.[key]) { item.scanSell = item.scanSellCache[key]; return item.scanSell.block; }
-      this.scanSellAsk(item, {key, candidate, versionTapped: false});
+      this.scanSellAsk(item, {key, candidate, versionTapped: Boolean(item.selected) && candidate !== item.suggested});
       return null;
+    }
+
+    // A chosen raw card that the scanner itself could add (no slab, book, sealed item or Korean card; nothing saving).
+    sellableChosen(item) {
+      return Boolean(item.selected?.catalogue_id) && !graded(item) && !book(item) && item.mode !== "SEALED"
+        && !koreanBlocked(item) && !item.requests && this.editable(item) && usableRun(item);
     }
 
     /* 11 Dec 2026 (owner's live camera scan, run 2a3ee555): a camera scan's result is answered in the details SHEET
@@ -4356,12 +4367,31 @@ window.DropRateScanner = (() => {
         chosen = (item.candidates || []).find(other => other.catalogue_id === catalogueId)
           || {...candidate, id: null, catalogue_id: catalogueId, source_kind: "CATALOGUE", candidate_snapshot: snapshot(candidate)};
       }
-      if (item.status !== "added") await this.quickAdd(item, chosen);
+      if (item.status !== "added") {
+        if (this.quickAddable(item)) await this.quickAdd(item, chosen);
+        else await this.addChosen(item, chosen);
+      }
       const saved = (item.requests || []).map(pending => pending.result?.inventory).find(row => row?.id);
       if (item.status !== "added" || !saved || !Number.isInteger(saved.version)) {
         throw new Error(item.error || "This card was not added. Use Add instead.");
       }
       return {inventory_id: saved.id, version: saved.version};
+    }
+
+    /* Plan 27: a card already chosen (its pick saved, status "matched") is added through the scanner's own save, as
+       its Add would: if Sell names another printing (the block's finish or language chips), that one is recorded as the
+       pick first. The pick's answer is never sent twice (freeze sees it saved). */
+    async addChosen(item, chosen) {
+      if (this.saving || this.editBusy || item.status !== "matched" || !this.sellableChosen(item) || !chosen?.catalogue_id) return;
+      if (chosen.catalogue_id !== item.selected?.catalogue_id) {
+        const offered = (item.candidates || []).some(other => other.catalogue_id === chosen.catalogue_id);
+        this.recordPick(item, chosen, {fromSearch: !offered});
+      }
+      this.flushPick(item);
+      await item.pickChain;
+      if (!this.active() || !this.items.includes(item) || item.pick?.state === "failed"
+          || item.selected?.catalogue_id !== chosen.catalogue_id) return;
+      await this.saveAll([item]);
     }
 
     async quickAdd(item, candidate, {queued = false} = {}) {

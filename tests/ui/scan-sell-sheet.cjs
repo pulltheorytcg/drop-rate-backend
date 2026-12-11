@@ -135,5 +135,29 @@ async function cameraSheet(options) {
     assert.equal(asked.filter(b => b.catalogue_id === 'card-1').length, 1, 'once per card');
     f.finish(); checks++;
   }
+  // Right tapped first (the pick is saved; the scan is no longer a quick Add): Sell is still there, in the sheet and
+  // on the list tile, and still adds once and sells (owner, 11 Dec: always there on a sellable raw card).
+  for (const where of ['sheet', 'list']) {
+    const f = await cameraSheet({module: 'real', ready: async () => SELL});
+    f.sheet().querySelector('[data-score="right"]').click(); await settle();
+    const item = f.scanner.items[0];
+    assert.equal(item.status, 'matched', 'the pick is saved');
+    assert.equal(f.scanner.quickAddable(item), false);
+    let scope;
+    if (where === 'list') { f.scanner.closeDetails(); f.scanner.showReview(); await settle(); scope = f.scanner.dialog.querySelector('.dr-scan-review-list'); }
+    else { f.scanner.renderDetails(); await settle(); scope = f.sheet(); }
+    const sell = scope.querySelector('[data-scan-sell]');
+    assert.ok(sell, `Sell after Right (${where})`);
+    if (where === 'list') {
+      const addLink = [...scope.querySelectorAll('button')].find(b => b.textContent === 'Add to collection');
+      assert.ok(addLink && (sell.compareDocumentPosition(addLink) & f.w.Node.DOCUMENT_POSITION_FOLLOWING), 'above its Add');
+    }
+    sell.click(); await settle(); await settle();
+    assert.equal(f.of('/owner/recognition-intake').length, 1, `one add (${where})`);
+    assert.equal(f.of('/inventory/inv-1/sell').length, 1, `sold (${where})`);
+    assert.equal(f.of('/feedback').length, 1, 'the saved pick is not sent twice');
+    assert.equal(item.status, 'added');
+    f.finish(); checks++;
+  }
   console.log(`Scan sell on the camera sheet: ${checks} off, sell, hold-and-undo and version-tap checks passed.`);
 })().catch(error => { console.error(error); process.exit(1); });
