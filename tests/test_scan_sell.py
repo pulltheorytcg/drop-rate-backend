@@ -62,8 +62,23 @@ def test_both_readers_agreeing_on_the_printing_offers_sell():
     assert _decide(_product(printings=3), text)["offer"] == "SELL"
 
 
+def test_a_printing_only_flag_asks_for_the_version_and_a_tap_then_sells():
+    flag = {"flag": True, "disagreed": ["picture_printing"]}
+    asked = _decide(_product(printings=2), _run(paid_check=flag))
+    assert asked["offer"] == "VERSIONS" and asked["reasons"] == ["PRINTING_FLAGGED"]
+    # Even when both readers agree, the doubted printing is the seller's to choose.
+    agree = _run(paid_check=json.dumps(flag), free_live={"used": True, "candidate_id": str(CAT)})
+    assert _decide(_product(printings=2), agree)["offer"] == "VERSIONS"
+    assert _decide(_product(printings=2), _run(paid_check=flag), tapped=True)["offer"] == "SELL"
+    # A card that exists in one printing only has nothing to choose.
+    assert _decide(_product(printings=1), _run(paid_check=flag))["offer"] == "SELL"
+    assert 'answer["likely_catalogue_id"] = (None if "PRINTING_FLAGGED" in answer["reasons"]' in \
+        (ROOT / "backend/app/scan_sell.py").read_text(encoding="utf-8")
+
+
 def test_a_paid_check_flag_means_add_and_versions_never_sell():
-    for flag in ({"flag": True, "disagreed": ["number"]}, json.dumps({"flag": True})):
+    for flag in ({"flag": True, "disagreed": ["number"]}, {"flag": True, "disagreed": ["picture_printing", "number"]},
+                 {"flag": True, "disagreed": ["picture_card"]}, json.dumps({"flag": True})):
         answer = _decide(run=_run(paid_check=flag), tapped=True)
         assert answer["offer"] == "ADD_ONLY" and answer["reasons"] == ["PAID_CHECK_FLAGGED"]
     assert _decide(run=_run(paid_check={"flag": False}))["offer"] == "SELL"
