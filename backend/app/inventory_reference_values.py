@@ -38,7 +38,7 @@ REFERENCE_VALUES_SQL = """
 select d.snapshot_id,d.catalogue_id,d.basis_condition,d.basis_language,
  d.grading_company,d.grade,d.seal_status,d.market_value_minor,d.recommended_retail_minor,d.confidence,
  d.evidence_checked_at,d.oldest_sale_at,d.calculated_at,d.algorithm_version,
- d.method,d.limitation,d.input_sale_count,d.comps,d.book_identity_digest,d.guide_reference,
+ d.method,d.limitation,d.input_sale_count,d.comps,d.book_identity_digest,d.guide_reference,d.guide_role,
  case when d.method='CATALOGUE_CARDMARKET_V1'
       then tcg.cardmarket_reference_current(d.evidence) else true end as reference_current
 from (
@@ -51,6 +51,7 @@ select distinct on(s.catalogue_id,s.basis_condition,s.basis_language,s.grading_c
  s.evidence->'comps' as comps,
  s.evidence->>'book_identity_digest' as book_identity_digest,
  s.evidence->'reference' as guide_reference,
+ s.evidence->'quote'->>'valuation_role' as guide_role,
  s.evidence
 from tcg.catalogue_market_snapshots s
 join tcg.catalogue_products p on p.id=s.catalogue_id
@@ -109,6 +110,8 @@ def verified_graded_sales(comps: Any) -> bool:
 
 def resolve_reference_value(item: dict, snapshots: list[dict], *, now: datetime) -> dict:
     """Select a reference, not a seller's price or another owner's valuation."""
+    from .market_price import mixed_guide_label_only, mixed_language_role
+    label_only = mixed_guide_label_only()
     result = {"version": "SHARED_CATALOGUE_V1", "status": "UNAVAILABLE", "currency": "GBP",
               "market_value_minor": None, "recommended_retail_minor": None, "last_known_minor": None, "snapshot_id": None,
               "checked_at": None, "method": None, "basis": None,
@@ -162,6 +165,8 @@ def resolve_reference_value(item: dict, snapshots: list[dict], *, now: datetime)
             if (kind != "CARD" or company or grade or seal or condition not in {"", "near mint"}
                     or row.get("grading_company") or row.get("grade") or row.get("seal_status")):
                 continue
+            if label_only and mixed_language_role(row.get("guide_role")):
+                continue  # 12 Dec 2026: a mixed-language guide is a labelled reference only, never the value
         else:
             continue
         value, checked, calculated = row.get("market_value_minor"), _time(row.get("evidence_checked_at")), _time(row.get("calculated_at"))

@@ -72,6 +72,22 @@ def enabled() -> bool:
     return os.getenv(SETTING, "false").strip().lower() in {"1", "true", "yes", "on"}
 
 
+# Owner decision 12 Dec 2026 (delegated): a mixed-language Cardmarket guide (Cardmarket's all-languages
+# figure for English One Piece and Dragon Ball; the non-English one for Japanese One Piece) is a labelled
+# guide only, never the price. Behind its own switch, off by default: on, such a guide is never a card's
+# value, so never the Sell prefill; it still shows, labelled, as the catalogue reference beside "No value yet".
+MIXED_GUIDE_SETTING = "TCG_MIXED_GUIDE_LABEL_ONLY"
+
+
+def mixed_guide_label_only() -> bool:
+    return os.getenv(MIXED_GUIDE_SETTING, "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def mixed_language_role(role: Any) -> bool:
+    """A guide whose valuation role says it combines languages (MIXED_LANGUAGE_/MIXED_NON_ENGLISH_REFERENCE)."""
+    return isinstance(role, str) and role.startswith("MIXED_")
+
+
 def _text(value: Any) -> str:
     return " ".join(str(value or "").split()).casefold()
 
@@ -101,6 +117,7 @@ def cardmarket_quote(quotes: Any, *, finish: str, language: str, checked: Any, n
     for quote in quotes:
         if (not isinstance(quote, dict) or quote.get("source") not in CARDMARKET_QUOTE_SOURCES
                 or quote.get("physical_valuation_eligible") is False
+                or (mixed_guide_label_only() and mixed_language_role(quote.get("valuation_role")))
                 or quote.get("finish") not in accepted):
             continue
         quoted_language = quote.get("reference_language")
