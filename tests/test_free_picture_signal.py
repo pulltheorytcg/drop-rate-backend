@@ -132,3 +132,22 @@ def test_pick_scores_each_picture_and_skips_what_could_not_be_fetched():
     assert scores[0]["whole"] > scores[1]["whole"] and scores[2] == {"index": 2, "error": "NOT_FETCHED"}
     assert scores[3] == {"index": 3, "error": "BAD_PICTURE"}
     assert picture_pick.fetch("http://plain.example/x.png") is None                      # https only
+
+
+def test_with_the_exact_number_switch_a_one_character_snap_is_not_confirmed_by_the_picture(monkeypatch):
+    """12 Dec 2026 (bench b05e769, run 9455f753): BT13-126 read as BT13-125 (snapped one character) and the picture
+    accepted the misread card. TCG_FREE_FIRST_PICTURE_EXACT_NUMBER (off by default) keeps such a scan with the paid
+    answer; an exact read still answers."""
+    async def fake_pick(data, urls, settings):
+        return {"scores": [{"index": 0, "whole": 0.9, "art": 0.88, "orb": 40}, {"index": 1, "whole": 0.7, "art": 0.6, "orb": 3}]}
+    monkeypatch.setattr(fr, "_pick", fake_pick)
+    exact_on = SimpleNamespace(**{**vars(SETTINGS), "ocr_picture_exact_number": True})
+    snapped = asyncio.run(fr.add_picture_signal({**SILENT, "snap_distance": 1}, b"j", connect, exact_on))
+    assert not snapped["would_accept"] and snapped.get("accepted_by") is None
+    assert snapped["silence_cause"] == "PICTURE_NUMBER_NOT_EXACT"
+    exact = asyncio.run(fr.add_picture_signal({**SILENT, "snap_distance": 0}, b"j", connect, exact_on))
+    assert exact["would_accept"] and exact["accepted_by"] == "PICTURE"
+    off = asyncio.run(fr.add_picture_signal({**SILENT, "snap_distance": 1}, b"j", connect, SETTINGS))
+    assert off["would_accept"] and off["accepted_by"] == "PICTURE", "off by default: unchanged"
+    from app.settings import Settings
+    assert Settings.__dataclass_fields__["ocr_picture_exact_number"].default is False
