@@ -27,6 +27,9 @@ from app.auth import require_user
     ("PSA", "Authentic", None), ("PSA", "PRISTINE 10", None), ("CGC", "BLACK LABEL 10", None),
     ("BGS", "GEM MINT 10", None), ("PSA", "", None), ("PSA", "11", None), ("PSA", "0", None),
     ("BCCG", "4", None), ("BCCG", "5", "5"), ("PSA", "10 or 9", None),
+    # 12 Dec 2026 (Graded-mode ACE scan, run 1fe88d42): the number first, as ACE prints it; the same checks apply.
+    ("ACE", "10 GEM MINT", "10"), ("PSA", "10 GEM MT", "10"), ("BGS", "9.5 GEM MINT", "9.5"),
+    ("PSA", "9 GEM MT", None), ("BGS", "10 GEM MINT", None), ("PSA", "10 OC GEM MT", None),
 ])
 def test_grade_conversion_is_literal_bounded_and_preserves_designation(grader, label, expected):
     assert grade_value(grader, label) == expected

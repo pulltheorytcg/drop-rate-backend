@@ -358,3 +358,25 @@ async def test_tag_certificate_is_normalized_and_always_requires_manual_verifica
     assert result.verification_url=='https://taggrading.com/pages/cert-search'
     for invalid in ('123','123456789','/1234567','abc<script>'):
         with pytest.raises(ValueError): normalize_certificate_number(GradingProvider.TAG,invalid)
+
+
+def test_ace_number_first_grade_is_not_a_conflict() -> None:
+    """12 Dec 2026, Graded mode (run 1fe88d42): ACE's label reads "10 GEM MINT" and its record says grade 10. That used
+    to be a GRADE_CONFLICT, which blanked the grade and stopped the catalogue search; Auto mode read the slab fully."""
+    from datetime import datetime, timezone
+
+    from app.grading_certificates import CertificateLookupStatus, GradingCertificateResult, GradingProvider
+
+    observation = GradingSlabObservation(
+        grader="ACE", certificate_number="590532", grade="10 GEM MINT", card_name="NICO ROBIN",
+        card_number="OP01-017", set_name="ROMANCE DAWN / ONE PIECE FILM RED PREMIUM CARD COLLECTION",
+        year="2023", language="", label_lines=[], confidence=0.97,
+    )
+    provider = GradingCertificateResult(
+        provider=GradingProvider.ACE, certificate_number="590532", status=list(CertificateLookupStatus)[0],
+        automated=True, verified=True, source="ACE", verification_url="https://acegrading.com/cert/590532",
+        fetched_at=datetime.now(timezone.utc), subject="Nico Robin", card_number="OP01-017", grade="10",
+    )
+    assert grading_provider_conflicts(observation, provider) == []
+    observation_9 = observation.model_copy(update={"grade": "9 MINT"})
+    assert grading_provider_conflicts(observation_9, provider) == ["GRADE_CONFLICT"]

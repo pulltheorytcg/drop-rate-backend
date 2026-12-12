@@ -29,6 +29,12 @@ def grade_value(grader: str, label: str | None) -> str | None:
         return "Pristine 10"
     # Do not strip qualifiers (OC, altered, authentic) or collapse Black Label
     # and Pristine into ordinary 10. No other numbers on the label are searched.
+    # 12 Dec 2026 (owner's Graded-mode scan of an ACE slab, run 1fe88d42): ACE prints the number first, "10 GEM MINT".
+    # It is read as "GEM MINT 10", with the same checks; it used to be unreadable, which the certificate check then
+    # reported as a grade conflict.
+    after = re.fullmatch(r"(\d{1,2}(?:\.[05])?) (GEM MT|GEM MINT|MINT|NEAR MINT|NM-MT|NM|EX-MT|EX|VG-EX|VG|GOOD|FAIR|POOR)", text)
+    if after:
+        text = f"{after.group(2)} {after.group(1)}"
     match = re.fullmatch(r"(?:(?:GEM MT|GEM MINT|MINT|NEAR MINT|NM-MT|NM|EX-MT|EX|VG-EX|VG|GOOD|FAIR|POOR|GRADE)\s+)?(\d{1,2}(?:\.[05])?)", text)
     if not match:
         return None
