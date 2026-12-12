@@ -3652,6 +3652,9 @@ window.DropRateScanner = (() => {
                 cache: "no-store", signal: controller.signal});
               if (response.status === 404) this.missingImages.add(key);
               if (!response.ok || !/^image\/(jpeg|png|webp)$/i.test(response.headers.get("content-type")?.split(";")[0] || "")) return null;
+              // 12 Dec 2026: an English card with no English picture anywhere may be shown with the Japanese
+              // printing's picture (server flag): it is labelled, never passed off as the English card.
+              if (response.headers.get("x-picture-language") === "Japanese") (this.standInImages ||= new Set()).add(key);
               blob = await response.blob();
               if (blob.size > 8 * 1024 * 1024) return null;
             }
@@ -3663,7 +3666,14 @@ window.DropRateScanner = (() => {
       }
       const url = await this.images.get(key);
       if (!this.active(epoch)) return;
-      if (url) { image.hidden = false; image.src = url; }
+      if (url) {
+        image.hidden = false; image.src = url;
+        if (this.standInImages?.has(key)) {
+          const label = image.parentElement?.querySelector(".dr-scan-capture-label");
+          if (label) { label.textContent = "Japanese version shown"; label.hidden = false; label.dataset.standIn = "japanese"; }
+          image.alt = (image.alt ? image.alt + " · " : "") + "Japanese version shown";
+        }
+      }
       else { this.images.delete(key); this.failedImages.set(key, Date.now()); scannedFallback("Image could not load · reopen to retry"); }
     }
 
