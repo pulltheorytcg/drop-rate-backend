@@ -523,9 +523,12 @@ __all__ = ["candidates", "shortlist", "raised", "variant_lists", "variants", "re
 # proposed re-registration (k200, number or prefix required: 64/0 held-out at (200, .3, .05) in every fold), so the
 # two paths agree by construction. BENCH_R7C_REGISTRATION picks one; v1 stays the default until Fable agrees.
 R7C_REGISTRATIONS = {
-    "v1": {"point": (60, 0.3, 0.05), "rules": frozenset({1, 2, 3, 4}), "list": "vector_k60_u_t", "variant": "R7_k60_rules"},
+    "v1": {"point": (60, 0.3, 0.05), "rules": frozenset({1, 2, 3, 4}), "list": "vector_k60_u_t", "variant": "R7_k60_rules",
+           "bar": "wrong"},
+    # Fable, 12 Dec 2026 (approved for scoring 2): pass = 0 NEW wrongs vs today's reader (R7c answers today first, so
+    # today's own wrongs are not R7c's) AND right >= today's right + 4; the dev precondition uses the same count.
     "v2": {"point": (200, 0.3, 0.05), "rules": frozenset({1, 2, 4, 6}), "list": "vector_k200_u_t",
-           "variant": "R7_k200_rules_prefixreq"},
+           "variant": "R7_k200_rules_prefixreq", "bar": "new_wrong"},
 }
 
 
@@ -543,6 +546,7 @@ R7C_PASS_EXTRA = 4                       # right-first at least today's + 4, and
 R7C_SCORING = 2                          # the test scoring R7c was pre-registered as (Plan 25 D2); never another
 R7C_AGREE_P95_MS = 300.0
 R7C_VARIANT = _R7C["variant"]            # the dev report's variant that is R7c's list and rules
+R7C_BAR = _R7C["bar"]                    # which wrongs the bar counts: all R7c wrongs (v1) or new ones vs today (v2)
 
 
 def side_path(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome, card_of
@@ -583,14 +587,21 @@ def r7c_counts(rows, per, today_outcome, card_of, wilson) -> dict[str, Any]:
     n = len(rows)
     right = sum(1 for r in rows if per[str(r["run"])][0] == "RIGHT")
     wrong = sum(1 for r in rows if per[str(r["run"])][0] == "WRONG")
+    new_wrong = sum(1 for r in rows if per[str(r["run"])][0] == "WRONG" and today_outcome(r) != "WRONG")
     answered = right + wrong
     t_right = sum(1 for r in rows if card_of(today_outcome(r)))
     t_wrong = sum(1 for r in rows if today_outcome(r) == "WRONG")
     t_answered = sum(1 for r in rows if today_outcome(r) != "SILENT")
-    return {"scans": n, "R7c": {"answered": answered, "right": right, "wrong": wrong,
+    return {"scans": n, "R7c": {"answered": answered, "right": right, "wrong": wrong, "new_wrong_vs_today": new_wrong,
                                 "right_ci95": wilson(right, n), "wrong_ci95": wilson(wrong, answered or 0)},
             "today": {"answered": t_answered, "right": t_right, "wrong": t_wrong,
                       "right_ci95": wilson(t_right, n), "wrong_ci95": wilson(t_wrong, t_answered or 0)}}
+
+
+def bar_wrongs(counts: Mapping[str, Any]) -> int:
+    """The wrongs the registered bar counts (R7C_BAR)."""
+    r7c = counts["R7c"]
+    return int(r7c["new_wrong_vs_today"] if R7C_BAR == "new_wrong" else r7c["wrong"])
 
 
 def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, score_test: bool,
@@ -612,7 +623,7 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
                  if test_path_on_dev is not None and report_answers is not None else None)
     dev_counts = r7c_counts(dev, dev_per, today_outcome, card_of, wilson) if dev_per is not None else None
     checks = {"dev_every_scan_has_vector_data_and_union": dev_per is not None,
-              "r7c_dev_wrong_0": bool(dev_counts) and dev_counts["R7c"]["wrong"] == 0,
+              "r7c_dev_wrong_0": bool(dev_counts) and bar_wrongs(dev_counts) == 0,
               "dev_report_at_the_point_in_every_fold": bool(report_points) and all(
                   tuple(p) == R7C_POINT for p in report_points),
               "test_path_on_dev_identical_to_dev_path": differing == [],
@@ -620,9 +631,10 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
               "top60_scoring_changes_no_answer": outside == 0}
     held = all(checks.values())
     result: dict[str, Any] = {
-        "preregistered": {"registration": r7c_registration(), "variant": R7C_VARIANT,
+        "preregistered": {"registration": r7c_registration(), "variant": R7C_VARIANT, "bar_counts": R7C_BAR,
                           "point": list(R7C_POINT), "rules": sorted(R7C_RULES), "list": R7C_LIST, "today_first": True,
-                          "pass_bar": f"0 wrong and right >= today's right + {R7C_PASS_EXTRA}"},
+                          "pass_bar": (f"0 {'new wrongs vs today' if R7C_BAR == 'new_wrong' else 'wrong'} and "
+                                       f"right >= today's right + {R7C_PASS_EXTRA}")},
         "dev_at_point": dev_counts, "dev_facts": dev_facts,
         "dev_answers_at_point": test_path_on_dev,
         "precondition": {**checks, "agreement_p95_ms": p95, "held": held,
@@ -650,7 +662,7 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
                           f"data and {test_facts['union_not_computed']} no computed union; the test side was not scored")
         return result
     counts = r7c_counts(test, per, today_outcome, card_of, wilson)
-    passed = counts["R7c"]["wrong"] == 0 and counts["R7c"]["right"] >= counts["today"]["right"] + R7C_PASS_EXTRA
+    passed = bar_wrongs(counts) == 0 and counts["R7c"]["right"] >= counts["today"]["right"] + R7C_PASS_EXTRA
     result["test"] = {**counts, "no_vector_data": 0, "passed": passed,
                       "scoring_number": scorings_so_far + 1,
                       "record": f"add scoring {scorings_so_far + 1} (R7c, this bench version, today's date, the counts "

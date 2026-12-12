@@ -80,7 +80,8 @@ def test_refused_when_the_dev_precondition_fails_in_the_same_run():
 def test_scored_once_in_aggregate_with_todays_figure_and_the_pass_bar():
     out = run_it(rows_set(), True)
     t = out["test"]
-    assert t["R7c"] == {"answered": 10, "right": 10, "wrong": 0, "right_ci95": [0.0, 1.0], "wrong_ci95": [0.0, 1.0]}
+    assert t["R7c"] == {"answered": 10, "right": 10, "wrong": 0, "new_wrong_vs_today": 0, "right_ci95": [0.0, 1.0],
+                        "wrong_ci95": [0.0, 1.0]}
     assert t["today"]["right"] == 3 and t["passed"] is True and t["scoring_number"] == 2
     assert not any(str(k).startswith("t") for k in out["dev_answers_at_point"]), "no test scan is listed"
     assert "t0" not in str(t)

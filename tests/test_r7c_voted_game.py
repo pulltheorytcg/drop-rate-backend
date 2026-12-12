@@ -194,3 +194,18 @@ def test_r7c_registrations_name_their_own_list_and_variant(monkeypatch):
     assert vr.r7c_registration() == "v2"
     monkeypatch.setenv("BENCH_R7C_REGISTRATION", "nonsense")
     assert vr.r7c_registration() == "v1"
+
+
+def test_the_v2_bar_counts_new_wrongs_vs_today_v1_all_wrongs(monkeypatch):
+    """Fable, 12 Dec 2026: scoring 2 passes on 0 NEW wrongs vs today's reader; R7c answers today first, so today's own
+    wrongs are not R7c's. v1's bar is unchanged."""
+    rows = [{"run": "a"}, {"run": "b"}, {"run": "c"}]
+    per = {"a": ("WRONG", {"today": True}), "b": ("RIGHT", {}), "c": ("WRONG", {})}
+    today = {"a": "WRONG", "b": "SILENT", "c": "SILENT"}
+    counts = vr.r7c_counts(rows, per, lambda r: today[r["run"]], lambda o: o not in ("WRONG", "SILENT"), lambda *a: None)
+    assert counts["R7c"]["wrong"] == 2 and counts["R7c"]["new_wrong_vs_today"] == 1
+    assert vr.R7C_REGISTRATIONS["v2"]["bar"] == "new_wrong" and vr.R7C_REGISTRATIONS["v1"]["bar"] == "wrong"
+    monkeypatch.setattr(vr, "R7C_BAR", "new_wrong")
+    assert vr.bar_wrongs(counts) == 1
+    monkeypatch.setattr(vr, "R7C_BAR", "wrong")
+    assert vr.bar_wrongs(counts) == 2
