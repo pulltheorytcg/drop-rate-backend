@@ -198,6 +198,28 @@ CACHED_REFERENCE_MS = 7.0
 # Test is locked (Fable, 8 Dec): scored once (R1-R6, bench b9909b3, 8 Dec 2026). A further scoring needs
 # BENCH_SCORE_TEST set to the next scoring's number (the file's test_scorings count + 1), and is then recorded.
 SCORE_TEST_ENV = "BENCH_SCORE_TEST"
+# 12 Dec 2026 (R7c live part 2): a path here writes each DEV scan's R7c inputs (read text, nearest list, candidates,
+# picture similarities, today's answer) to a local JSON file, so tests/test_r7c_bench_replay.py can replay them through
+# the live path. Dev scans only, never a test scan; the file holds the founders' read text: never commit it.
+R7C_DUMP_ENV = "BENCH_R7C_DUMP"
+
+
+def r7c_dump_row(run_id: str, text: str, nearest: Sequence[Mapping[str, Any]], url_rows: Mapping[str, Mapping[str, Any]],
+                 text_cands: Sequence[Mapping[str, Any]], union_rows: Sequence[Mapping[str, Any]], sim_of: Callable,
+                 today: Mapping[str, Any] | None, game: str | None) -> dict[str, Any]:
+    """One dev scan's R7c inputs, as vector_recipe.candidates receives them (JSON-ready)."""
+    fields = ("number", "card_number", "name", "provider_id", "image_url", "set_id", "system_code", "source")
+
+    def slim(row):
+        return {k: (str(row.get(k)) if row.get(k) is not None else None) for k in fields}
+    urls = {str(n.get("url")) for n in nearest}
+    wanted = [str(r.get("image_url") or "") for r in list(text_cands) + list(union_rows)]
+    return {"run": run_id, "game": game, "text": text,
+            "nearest": [{"url": str(n.get("url")), "sim": float(n.get("sim") or 0.0)} for n in nearest],
+            "url_rows": {u: slim(r) for u, r in url_rows.items() if u in urls},
+            "text_cands": [slim(r) for r in text_cands], "union_rows": [slim(r) for r in union_rows],
+            "text_sims": {u: sim_of(u) for u in dict.fromkeys(wanted) if u},
+            "today": None if not today else {k: today.get(k) for k in ("number", "name")}}
 FOLDS = 5
 OUTCOMES = ("CORRECT", "RIGHT_CARD_WRONG_PRINTING", "RIGHT_CARD_PRINTING_OPEN", "WRONG", "SILENT")
 
@@ -906,6 +928,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     scanref_data: dict[str, dict] = {}
     vector_data: dict[str, dict] = {}         # the vector-shortlist recipe's candidates (never in the output)
+    r7c_dump: list[dict] = []                 # BENCH_R7C_DUMP: dev scans' R7c inputs (a local file, never the output)
     card_relative_rows: dict[str, dict] = {}   # dev scans: the card-relative cuts recipe (never in the test rows)      # dev scans: photo vector, text, base-pool similarities (never in the output)
     pool = await create_pool(settings, min_size=1, max_size=2, context="scan_bench", application_name="scan-bench")
     request_id = f"scan-bench:{uuid4()}"
@@ -1556,6 +1579,11 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                                # rules 1 and 3 need the read on both sides; never in the output
                                                "text": all_text}
                         vector_games_called.add(vector_called_now)
+                        if on_dev and os.getenv(R7C_DUMP_ENV):
+                            r7c_dump.append(r7c_dump_row(
+                                run_id, all_text, near.get("nearest") or [], url_rows, text_cands, union_rows,
+                                lambda url: (float(picture_cache[url][0] @ photo_whole) if url in picture_cache else None),
+                                firsts.get("free_reader/fr1-today"), truth.get("truth_system")))
                     else:
                         vector_timing["refused"].append(str(near.get("error") or status))
                     # R7c, VOTED GAME (Fable, 11 Dec): nothing the scanner would not have. The game is voted from the
@@ -1676,6 +1704,11 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                     for m, f in firsts.items()}})
     finally:
         await pool.close()
+    if r7c_dump and os.getenv(R7C_DUMP_ENV):
+        import json  # noqa: PLC0415
+        with open(os.getenv(R7C_DUMP_ENV), "w", encoding="utf-8") as handle:
+            json.dump({"bench_version": BENCH_VERSION, "scans": r7c_dump}, handle)
+        progress(f"R7c inputs of {len(r7c_dump)} dev scans written to {R7C_DUMP_ENV}")
     # A label card known only by number and name joins the catalogue card of the same game and number (one physical
     # card never sits on both sides).
     aliases = label_truth.aliased_card_keys(rows, card_key, rr.number_key)
