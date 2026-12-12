@@ -1,3 +1,8 @@
+## 12 December 2026 — R7c live part 2: the recipe in the backend, one copy shared with the bench (`backend/app/r7c.py`; no flag, nothing calls it live yet; no migration)
+
+- **What:** the scored decision code (bench commit c1c8389, registration v2: point (200, 0.3, 0.05), rules 1 2 4 6, list `vector_k200_u_t`, today first), moved verbatim, plus the live composition (`candidates` → top-60 agreement → `r7c_list` → `decide` → `answer`). The bench imports it, so there is one copy.
+- **Drift guard:** `tests/test_r7c_recipe.py` replays 240 generated scans and must give exactly the decisions the scored bench files gave (`tests/fixtures/r7c_golden.json`). Every verbatim definition is checked byte for byte. The cases cover both vetoes, the OCR tail, all three candidate sources and the top-60 rule.
+- **Risks:** live inputs differ from the bench's: stored float16 vectors for text and union candidates, and the voted game rather than the true one. Part 3 records both. Doc: [docs/R7C_LIVE.md](docs/R7C_LIVE.md).
 ## 12 December 2026 — R7c live part 1: the reader's nearest-picture indexes survive a restart (flag `TCG_R7C_READER_INDEXES`, off; no migration)
 
 - **Why:** R7c, the free scanner's recipe that passed test scoring 2, starts from the reader's nearest library pictures for a game. Only the bench built those indexes, in reader memory, so a restart dropped them.
