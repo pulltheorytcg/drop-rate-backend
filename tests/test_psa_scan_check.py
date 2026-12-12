@@ -181,10 +181,30 @@ def test_the_cache_table_refuses_more_than_60_days_and_has_no_direct_access():
 def test_shape_names_kinds_and_sizes_never_values():
     found = gc.shape(GOOD)
     text = json.dumps(found)
-    assert SENTINEL not in text and "QUJD" not in text and "img.example" not in text
+    assert SENTINEL not in text and "QUJD" not in text
+    # 12 Dec 2026: a web address gives its host only, never its path.
+    assert all(part not in text for part in GOOD["images"][0]["url"].split("img.example", 1)[1:] if part)
     assert found["images"]["list"] == 1
-    assert found["images"]["item"]["url"] == {"text": "url", "length": len(GOOD["images"][0]["url"])}
+    assert found["images"]["item"]["url"] == {"text": "url", "length": len(GOOD["images"][0]["url"]),
+                                              "host": "img.example"}
     assert found["images"]["item"]["data"]["text"] == "data"
+
+
+def test_shape_records_label_values_of_list_items_but_never_names_or_numbers():
+    pictures = [{"imageSide": "Front", "imageSize": "Original", "imageType": "Slab Image",
+                 "imageUrl": "https://images.psa.example/cert/113437109/front.jpg"},
+                {"imageSide": "Back", "imageSize": "Small", "imageType": "Slab Image",
+                 "imageUrl": "https://images.psa.example/cert/113437109/back.jpg"},
+                {"imageSide": "Front", "imageSize": "113437109", "imageType": "https://x.example/a"}]
+    found = gc.shape({"imageDetails": pictures, "subjectDetails": [{"name": "EEVEE", "type": "Card"}]})
+    images = found["imageDetails"]
+    assert images["labels"] == {"imageSide": ["Back", "Front"], "imageSize": ["Original", "Small"],
+                                "imageType": ["Slab Image"]}
+    assert images["item"]["imageUrl"] == {"text": "url", "length": len(pictures[0]["imageUrl"]),
+                                          "host": "images.psa.example"}
+    text = json.dumps(found)
+    assert "113437109" not in text and "/cert/" not in text and "EEVEE" not in text
+    assert found["subjectDetails"]["labels"] == {"type": ["Card"]}
 
 
 def test_the_probe_is_founder_only_counts_against_the_cap_and_records_the_shape(monkeypatch):

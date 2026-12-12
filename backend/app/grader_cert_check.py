@@ -308,15 +308,38 @@ def scan_certificate(run: dict[str, Any] | None) -> str | None:
     return number if CERTIFICATE.fullmatch(number) else None
 
 
+# 12 Dec 2026 (lead): label-like fields of list items whose distinct VALUES the probe may record (e.g. PSA's
+# imageSide "Front"/"Back", imageSize, imageType): short enum labels, never names, numbers or addresses.
+LABEL_KEY = re.compile(r"(side|size|type)$", re.I)
+LABEL_VALUE = re.compile(r"^[A-Za-z][A-Za-z _-]{0,23}$")
+
+
+def _labels(items: list) -> dict[str, list[str]]:
+    found: dict[str, set[str]] = {}
+    for item in items[:50]:
+        if not isinstance(item, dict):
+            continue
+        for key, value in item.items():
+            if LABEL_KEY.search(str(key)) and isinstance(value, str) and LABEL_VALUE.fullmatch(value):
+                found.setdefault(str(key)[:60], set()).add(value)
+    return {key: sorted(values)[:12] for key, values in found.items()}
+
+
 def shape(document: Any, depth: int = 0) -> Any:
-    """The response's shape: names and kinds only, never a value. Text says only its length, whether it is a
-    web address and whether it is inline data; lists say their length and the shape of their first item."""
+    """The response's shape: names and kinds, never a value, with two exceptions (12 Dec 2026): a web address also
+    gives its HOSTNAME (never the path or query), and a list of objects gives the distinct values of its label-like
+    fields (side/size/type; short words only). Text says only its length, whether it is a web address and whether it
+    is inline data; lists say their length and the shape of their first item."""
     if depth > 6:
         return "deeper"
     if isinstance(document, dict):
         return {str(key)[:60]: shape(value, depth + 1) for key, value in list(document.items())[:80]}
     if isinstance(document, list):
-        return {"list": len(document), "item": shape(document[0], depth + 1) if document else None}
+        found = {"list": len(document), "item": shape(document[0], depth + 1) if document else None}
+        labels = _labels(document)
+        if labels:
+            found["labels"] = labels
+        return found
     if isinstance(document, bool):
         return "bool"
     if isinstance(document, (int, float)):
@@ -324,6 +347,8 @@ def shape(document: Any, depth: int = 0) -> Any:
     if isinstance(document, str):
         kind = "url" if document.startswith(("http://", "https://")) else "data" if document.startswith("data:") \
             or (len(document) > 200 and re.fullmatch(r"[A-Za-z0-9+/=\s]+", document[:400])) else "text"
+        if kind == "url":
+            return {"text": kind, "length": len(document), "host": (urlsplit(document).hostname or "")[:100]}
         return {"text": kind, "length": len(document)}
     return "null" if document is None else type(document).__name__
 
