@@ -17,6 +17,8 @@ Routes:
     POST /v1/features/index, GET /v1/features/index, POST /v1/features/nearest
                          9 Dec 2026, read-only: a photo's nearest library pictures over one game's whole gallery
                          (nearest.py), in its own lane, refused at once while any live read runs (key needed)
+    POST /v1/features/indexes  12 Dec 2026: several games at once, queued; "persist" keeps each game's list so the
+                         reader rebuilds it on start (nearest.py)
 
 Load (phone test 7 Dec 2026): with one CPU, several scans in flight and the pre-read frames, every
 read queued past the API's time limit. Reads now run in lanes with a fixed number of slots each
@@ -616,6 +618,7 @@ def build_app():
     @api.on_event("startup")
     async def _load() -> None:
         engine()
+        restore_saved_indexes()
 
     @api.exception_handler(RequestValidationError)
     async def _rejected(_request, exc: RequestValidationError):
@@ -733,8 +736,26 @@ def build_app():
             cache = feature_cache.store()
             if cache is None:
                 return None
-            galleries["value"] = nearest.Galleries(nearest.store_loader(cache), busy=lambda: live_busy(lanes))
+            galleries["value"] = nearest.Galleries(nearest.store_loader(cache), busy=lambda: live_busy(lanes),
+                                                   save_dir=nearest.saved_dir())
         return galleries["value"]
+
+    def restore_saved_indexes() -> None:
+        """12 Dec 2026 (R7c live, part 1): the games a caller asked to keep are rebuilt after a restart, in the
+        background, pausing while live reads run. Nothing saved (the default): nothing happens. Never raises."""
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            store = gallery_store()
+            if store is None:
+                return
+            status, payload = store.restore()
+            if payload.get("queued") or payload.get("error"):
+                log.warning("NEAREST_INDEXES_RESTORE status=%s queued=%s error=%s", status,
+                            ",".join(payload.get("queued") or []) or "-", payload.get("error") or "-")
+        except Exception as exc:  # noqa: BLE001 - reads never depend on the indexes
+            log.warning("NEAREST_INDEXES_RESTORE_FAILED type=%s", type(exc).__name__)
+
+    api.state.restore_saved_indexes = restore_saved_indexes
 
     @api.post("/v1/features/index")
     async def features_index(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
@@ -754,6 +775,27 @@ def build_app():
         if store is None:
             return JSONResponse({"error": "FEATURE_CACHE_OFF"}, status_code=409)
         status, payload = store.start(str(body.get("name") or ""), urls)
+        return JSONResponse(payload, status_code=status)
+
+    @api.post("/v1/features/indexes")
+    async def features_indexes(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
+        """Several games' indexes, built one after another in the background (12 Dec 2026, R7c live part 1).
+        "persist": true keeps each game's picture list so the reader rebuilds it after a restart."""
+        if not key_ok(x_ocr_reader_key, os.environ.get("OCR_READER_SECRET")):
+            return JSONResponse({"error": "UNAUTHORISED"}, status_code=401)
+        try:
+            body = json.loads(await request.body() or b"{}")
+        except ValueError:
+            return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import nearest  # noqa: PLC0415
+        items = nearest.valid_batch(body)
+        if items is None:
+            return JSONResponse({"error": "BAD_INDEXES"}, status_code=400)
+        store = gallery_store()
+        if store is None:
+            return JSONResponse({"error": "FEATURE_CACHE_OFF"}, status_code=409)
+        status, payload = store.start_many(items, persist=bool(body.get("persist")))
         return JSONResponse(payload, status_code=status)
 
     @api.get("/v1/features/index")

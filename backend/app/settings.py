@@ -416,6 +416,9 @@ class Settings:
     free_reader_name_band_mode: str = "band"
     # 8 Dec 2026 (Fable, R6): the paid-answer check, silent, in the free reader's shadow (paid_check_shadow.py). Off.
     paid_check_shadow_enabled: bool = False
+    # 12 Dec 2026 (R7c live, part 1): the founder route that asks the reader to build and keep one nearest-picture
+    # index per game (reader_indexes.py). Off by default: off, nothing is sent and the reader keeps no list.
+    r7c_reader_indexes_enabled: bool = False
     # 8 Dec 2026 (route_health.py): founder alert when a route fails on >20% of >=20 calls in 15 min. On by default.
     route_error_watch_enabled: bool = True
     # 11 Dec 2026 (job_health.py): founder alert when a scheduled job has failed 2 days running. On by default.
@@ -850,6 +853,7 @@ class Settings:
             free_reader_name_band_det=_failsafe_choice("TCG_FREE_READER_NAME_BAND_DET", "960", {"960", "2000"}),
             free_reader_name_band_mode=_failsafe_choice("TCG_FREE_READER_NAME_BAND_MODE", "band", {"band", "whole"}),
             paid_check_shadow_enabled=_failsafe_boolean("TCG_PAID_CHECK_SHADOW_ENABLED", False),
+            r7c_reader_indexes_enabled=_failsafe_boolean("TCG_R7C_READER_INDEXES", False),
             route_error_watch_enabled=_failsafe_boolean("TCG_ROUTE_ERROR_WATCH_ENABLED", True),
             job_failure_watch_enabled=_failsafe_boolean("TCG_JOB_FAILURE_WATCH_ENABLED", True),
             free_first_early_sheet_enabled=_failsafe_boolean("TCG_FREE_FIRST_EARLY_SHEET", False),

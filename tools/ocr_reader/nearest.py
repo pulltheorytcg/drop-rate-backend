@@ -13,12 +13,24 @@ Read-only and internal: it never writes the store, never changes a scan read, an
 Bounds: at most MAX_INDEXES indexes and MAX_ROWS rows in all (float16, 384 wide: about 0.75 KB a row); the build
 reads the stored files directly (the live picture cache's memory is left alone) and pauses while any read is in
 flight; a nearest call runs in its own lane with one slot and is refused at once while any live read runs.
+
+12 Dec 2026 (R7c live, part 1): indexes that survive a restart.
+    POST /v1/features/indexes  {"indexes": [{"name", "urls"}, ...], "persist": true}  several games, built one after
+                               another in one background thread; a game already READY for the same pictures is kept.
+With "persist", each game's picture list is saved beside the feature store (SAVED_DIR, one JSON file per game) and the
+reader rebuilds the saved games when it starts (restore). Nothing is saved unless a caller asks, so a reader nobody
+asked keeps no list and starts exactly as before. A status says how long its build stood aside for live reads
+(paused_s) and whether it came from a saved list (restored).
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import threading
 import time
-from typing import Any, Callable
+from pathlib import Path
+from typing import Any, Callable, Sequence
 
 import numpy as np
 
@@ -26,6 +38,26 @@ MAX_INDEXES = 6
 MAX_ROWS = 160_000
 MAX_K = 200
 NAME_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+SAVED_SUFFIX = ".urls.json"
+
+
+def saved_dir(environ: dict[str, str] | None = None) -> Path:
+    """Where the persisted picture lists live: beside the feature store (OCR_FEATURE_DIR), on the same volume."""
+    environ = os.environ if environ is None else environ
+    return Path(environ.get("OCR_FEATURE_DIR", "/data/features")) / "nearest-indexes"
+
+
+def clean_urls(urls: Sequence[Any]) -> list[str]:
+    return sorted({u for u in urls if isinstance(u, str) and u.startswith("https://")})
+
+
+def urls_digest(urls: Sequence[str]) -> str:
+    """One short fingerprint of a picture list (sorted, de-duplicated): the same pictures give the same digest."""
+    return hashlib.sha256("\n".join(urls).encode("utf-8")).hexdigest()[:16]
+
+
+def name_ok(name: str) -> bool:
+    return bool(name) and not set(name) - NAME_CHARS and len(name) <= 64
 
 
 class Index:
@@ -34,30 +66,37 @@ class Index:
         self.state, self.rows, self.missing, self.seconds = "BUILDING", 0, 0, None
         self.matrix: np.ndarray | None = None
         self.kept: list[str] = []
+        self.digest = urls_digest(urls)
+        self.paused_s = 0.0
+        self.persisted = False
+        self.restored = False
 
     def status(self) -> dict[str, Any]:
         megabytes = None if self.matrix is None else round(self.matrix.nbytes / 2**20, 1)
         return {"state": self.state, "urls": len(self.urls), "rows": self.rows, "missing": self.missing,
-                "seconds": self.seconds, "megabytes": megabytes}
+                "seconds": self.seconds, "megabytes": megabytes, "digest": self.digest,
+                "paused_s": round(self.paused_s, 1), "persisted": self.persisted, "restored": self.restored}
 
 
 class Galleries:
     """The game indexes. One build at a time, in a background thread."""
 
-    def __init__(self, load_whole: Callable[[str], np.ndarray | None], busy: Callable[[], bool] = lambda: False):
+    def __init__(self, load_whole: Callable[[str], np.ndarray | None], busy: Callable[[], bool] = lambda: False,
+                 save_dir: Path | None = None):
         self.load_whole, self.busy = load_whole, busy
         self.indexes: dict[str, Index] = {}
         self.lock = threading.Lock()
         self.thread: threading.Thread | None = None
+        self.save_dir = save_dir
 
     def status(self) -> dict[str, Any]:
         with self.lock:
             return {name: index.status() for name, index in self.indexes.items()}
 
     def start(self, name: str, urls: list[str], *, run_in_thread: bool = True) -> tuple[int, dict[str, Any]]:
-        if not name or set(name) - NAME_CHARS or len(name) > 64:
+        if not name_ok(name):
             return 400, {"error": "BAD_NAME"}
-        clean = sorted({u for u in urls if isinstance(u, str) and u.startswith("https://")})
+        clean = clean_urls(urls)
         if not clean:
             return 400, {"error": "BAD_URLS"}
         with self.lock:
@@ -77,13 +116,112 @@ class Galleries:
             self._build(index)
         return 202, {"accepted": len(clean), "index": name}
 
+    def start_many(self, items: Sequence[tuple[str, Sequence[Any]]], *, persist: bool = False, restored: bool = False,
+                   run_in_thread: bool = True) -> tuple[int, dict[str, Any]]:
+        """Several games, built one after another in one background thread (12 Dec 2026, R7c live part 1).
+
+        All or nothing at the door: a bad name or list, too many indexes or rows, or a build already running refuses
+        the whole request and changes nothing. A game already READY for exactly the same pictures is kept as it is
+        (no rebuild, no pause in its searches). With persist, each game's list is saved before its build starts, so
+        a restart during a build still rebuilds it."""
+        wanted: dict[str, list[str]] = {}
+        for name, urls in items:
+            if not name_ok(str(name)):
+                return 400, {"error": "BAD_NAME", "index": str(name)[:64]}
+            clean = clean_urls(urls)
+            if not clean:
+                return 400, {"error": "BAD_URLS", "index": name}
+            wanted[str(name)] = clean
+        if not wanted:
+            return 400, {"error": "NO_INDEXES"}
+        with self.lock:
+            if self.thread is not None and self.thread.is_alive():
+                return 409, {"error": "BUSY"}
+            kept = sorted(n for n, urls in wanted.items() if (i := self.indexes.get(n)) is not None
+                          and i.state == "READY" and i.digest == urls_digest(urls))
+            after = {n: len(i.urls) for n, i in self.indexes.items()} | {n: len(u) for n, u in wanted.items()}
+            if len(after) > MAX_INDEXES:
+                return 409, {"error": "TOO_MANY_INDEXES"}
+            if sum(after.values()) > MAX_ROWS:
+                return 409, {"error": "TOO_MANY_ROWS"}
+            queue = []
+            for name, urls in wanted.items():
+                if name in kept:
+                    self.indexes[name].persisted = self.indexes[name].persisted or persist
+                    continue
+                index = Index(name, urls)
+                index.state, index.restored = "QUEUED", restored
+                self.indexes[name] = index
+                queue.append(index)
+        if persist:
+            for name, urls in wanted.items():
+                if self.save(name, urls):
+                    with self.lock:
+                        if name in self.indexes:
+                            self.indexes[name].persisted = True
+
+        def work():
+            for index in queue:
+                with self.lock:
+                    if self.indexes.get(index.name) is not index:
+                        continue                    # replaced meanwhile
+                    index.state = "BUILDING"
+                self._build(index)
+        if run_in_thread:
+            self.thread = threading.Thread(target=work, name="index-queue", daemon=True)
+            self.thread.start()
+        else:
+            work()
+        return 202, {"queued": [i.name for i in queue], "kept": kept,
+                     "accepted": {i.name: len(i.urls) for i in queue}, "persisted": bool(persist and self.save_dir)}
+
+    def save(self, name: str, urls: Sequence[str]) -> bool:
+        """The game's picture list on the volume (written to a temporary name, then renamed). False when not saved."""
+        if self.save_dir is None:
+            return False
+        try:
+            self.save_dir.mkdir(parents=True, exist_ok=True)
+            final = self.save_dir / f"{name}{SAVED_SUFFIX}"
+            temp = final.with_suffix(".tmp")
+            temp.write_text(json.dumps({"name": name, "urls": list(urls), "digest": urls_digest(list(urls)),
+                                        "saved_at": round(time.time())}), encoding="utf-8")
+            os.replace(temp, final)
+            return True
+        except OSError:
+            return False
+
+    def saved(self) -> list[tuple[str, list[str]]]:
+        """The saved games, by name; a damaged or foreign file is skipped."""
+        if self.save_dir is None or not self.save_dir.is_dir():
+            return []
+        out = []
+        for path in sorted(self.save_dir.glob(f"*{SAVED_SUFFIX}")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                name, urls = str(data.get("name") or ""), clean_urls(data.get("urls") or [])
+            except (OSError, ValueError, AttributeError):
+                continue
+            if name_ok(name) and urls and path.name == f"{name}{SAVED_SUFFIX}":
+                out.append((name, urls))
+        return out
+
+    def restore(self, *, run_in_thread: bool = True) -> tuple[int, dict[str, Any]]:
+        """On start: rebuild every saved game (nothing saved: nothing happens)."""
+        items = self.saved()
+        if not items:
+            return 200, {"restored": []}
+        return self.start_many(items, restored=True, run_in_thread=run_in_thread)
+
     def _build(self, index: Index) -> None:
         began = time.perf_counter()
         vectors, kept, missing = [], [], 0
         try:
             for n, url in enumerate(index.urls):
-                while self.busy():          # a live read is running: the build waits, never competes
-                    time.sleep(0.05)
+                if self.busy():             # a live read is running: the build waits, never competes
+                    paused = time.perf_counter()
+                    while self.busy():
+                        time.sleep(0.05)
+                    index.paused_s += time.perf_counter() - paused
                 whole = self.load_whole(url)
                 if whole is None:
                     missing += 1
@@ -127,6 +265,21 @@ def store_loader(store) -> Callable[[str], np.ndarray | None]:
         except Exception:  # noqa: BLE001 - not stored (or unreadable): counted as missing
             return None
     return load
+
+
+def valid_batch(raw: Any) -> list[tuple[str, list[str]]] | None:
+    """{"indexes": [{"name": ..., "urls": [...]}, ...]} as (name, urls) pairs; None when malformed or too large."""
+    items = raw.get("indexes") if isinstance(raw, dict) else None
+    if not isinstance(items, list) or not 0 < len(items) <= MAX_INDEXES:
+        return None
+    out, total = [], 0
+    for item in items:
+        urls = valid_urls(item.get("urls") if isinstance(item, dict) else None)
+        if urls is None:
+            return None
+        total += len(urls)
+        out.append((str(item.get("name") or ""), urls))
+    return out if total <= MAX_ROWS else None
 
 
 def valid_urls(raw: Any) -> list[str] | None:
