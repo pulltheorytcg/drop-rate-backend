@@ -17,7 +17,7 @@ from catalogue_r2_cache_postgres import PGliteConnection
 from shared_reference_fixture import install_reference_schema
 from shared_reference_postgres import SCHEMA
 
-# The statement as it was at 7fcc504a (function evaluated on every history row).
+# The statement as it was at 7fcc504a (function evaluated on every history row), plus guide_role (12 Dec 2026).
 LEGACY_REFERENCE_VALUES_SQL = """
 select distinct on(s.catalogue_id,s.basis_condition,s.basis_language,s.grading_company,s.grade,s.seal_status,s.evidence->>'method')
  s.id as snapshot_id,s.catalogue_id,s.basis_condition,s.basis_language,
@@ -28,6 +28,7 @@ select distinct on(s.catalogue_id,s.basis_condition,s.basis_language,s.grading_c
  s.evidence->'comps' as comps,
  s.evidence->>'book_identity_digest' as book_identity_digest,
  s.evidence->'reference' as guide_reference,
+ s.evidence->'quote'->>'valuation_role' as guide_role,  -- the one column added since (12 Dec 2026)
  case when s.evidence->>'method'='CATALOGUE_CARDMARKET_V1'
       then tcg.cardmarket_reference_current(s.evidence) else true end as reference_current
 from tcg.catalogue_market_snapshots s
