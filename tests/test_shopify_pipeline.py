@@ -662,7 +662,7 @@ def test_shopify_titles_always_show_structured_card_language() -> None:
         "grade": None,
         "condition": "Near Mint",
     }
-    assert _title(item) == "Eiscue ex · JP · 178 · Foil · Near Mint"
+    assert _title(item) == "Eiscue ex 178 Foil – Japanese – Near Mint"
 
 
 def test_shopify_title_does_not_duplicate_existing_language_tag() -> None:
@@ -676,7 +676,7 @@ def test_shopify_title_does_not_duplicate_existing_language_tag() -> None:
         "grade": "10",
         "condition": None,
     }
-    assert _title(item) == "Eiscue ex · JP · 178 · PSA 10"
+    assert _title(item) == "Eiscue ex 178 – Japanese – PSA 10"
 
 
 def test_founder_media_upload_target_is_fail_closed_and_scope_gated() -> None:

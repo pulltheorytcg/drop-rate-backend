@@ -15,6 +15,14 @@ OWNER, USER, ITEM = uuid4(), uuid4(), uuid4()
 CODE = "INV-PKM-000123"
 HANDLE = "drop-rate-inv-pkm-000123"
 PRODUCT = "gid://shopify/Product/99"
+# Plan 30: a draft made since 12 Dec 2026 carries the readable address.
+READABLE = "seel-021-094-phantasmal-flames-english-pkm000"
+ITEM_ROW = {
+    "inventory_code": CODE, "language": "English", "condition": "Near Mint", "grading_company": None,
+    "grade": None, "seal_status": None, "product_type": "CARD", "game": "Pokemon", "name": "Seel",
+    "set_name": "Phantasmal Flames", "card_number": "021/094", "variant": "Normal",
+    "catalogue_language": "English",
+}
 
 
 class World:
@@ -32,10 +40,14 @@ class Shopify:
         self.deleted: list[str] = []
         self.keep_after_delete = False
         self.delete_error: Exception | None = None
+        self.lookups: list[str] = []
 
     async def find_product_by_handle(self, handle):
-        assert handle == HANDLE
-        return self.remote
+        assert handle in {READABLE, HANDLE}
+        self.lookups.append(handle)
+        if self.remote is not None and self.remote.get("handle") == handle:
+            return self.remote
+        return None
 
     async def delete_product(self, *, product_id):
         if self.delete_error:
@@ -69,11 +81,14 @@ def world(monkeypatch):
             if "pg_advisory_unlock" in sql:
                 state.locks.append("unlock")
                 return True
-            if "select i.inventory_code from tcg.inventory_items" in sql:
-                assert "not exists(select 1 from tcg.shopify_inventory_links" in sql
-                assert args == (ITEM, OWNER)
-                return state.item_code
             raise AssertionError(sql)
+
+        async def fetchrow(self, sql, *args):
+            state.sql.append(sql)
+            assert "select i.inventory_code, i.language" in sql
+            assert "not exists(select 1 from tcg.shopify_inventory_links" in sql
+            assert args == (ITEM, OWNER)
+            return None if state.item_code is None else {**ITEM_ROW, "inventory_code": state.item_code}
 
         async def execute(self, sql, *args):
             # tcg_api has no INSERT on tcg.audit_events: only the SECURITY DEFINER writer.
@@ -191,3 +206,21 @@ async def test_bulk_withdrawals_do_not_fan_out_remote_lookups(world, monkeypatch
     ids = [str(ITEM)] + [str(uuid4()) for _ in range(pipeline.ORPHAN_DRAFT_CHECK_LIMIT)]
     assert await _withdraw(world, shopify, monkeypatch, ids=ids) == []
     assert shopify.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_orphan_draft_with_the_readable_address_is_found_first(world, monkeypatch):
+    shopify = Shopify(remote=_draft(handle=READABLE))
+    results = await _withdraw(world, shopify, monkeypatch)
+    assert results == [{"inventory_id": str(ITEM), "status": "ORPHAN_DRAFT_DELETED", "retryable": False}]
+    assert shopify.lookups[0] == READABLE
+    (actor, request_id, entity, old), = world.audit
+    assert json.loads(old)["handle"] == READABLE
+
+
+@pytest.mark.asyncio
+async def test_orphan_draft_with_the_old_address_is_still_found(world, monkeypatch):
+    shopify = Shopify(remote=_draft())
+    await _withdraw(world, shopify, monkeypatch)
+    assert shopify.lookups[:2] == [READABLE, HANDLE]
+    assert shopify.deleted == [PRODUCT]
