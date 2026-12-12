@@ -372,5 +372,25 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     assert.equal(box.textContent, 'Going on sale at £4.20 · Undo');
   }
 
+  // 20. A slab (12 Dec 2026): no raw condition line; its price is set by the seller; sold only if it came back
+  //     VERIFIED_GRADED from its grader's record; otherwise it stays added, unsold, said plainly.
+  {
+    const SLAB = {offer: 'SELL', graded: true, reasons: ['SLAB_VERIFIED_AT_ADD'], missing: ['price'], price_minor: null,
+      condition: null, picture: 'READY', grace_seconds: 10, catalogue_id: 'cat-1', options: {finish: [], language: []}};
+    for (const [review, sells] of [['VERIFIED_GRADED', true], ['NOT_REVIEWED', false]]) {
+      const w = page(); const h = harness(w, {ready: SLAB});
+      h.ctx.request = (orig => async (url, options = {}) => (url === '/api/v1/owner/inventory/inv-1' && options.method === 'GET'
+        ? {catalogue_id: 'cat-1', version: 1, condition_review_status: review} : orig(url, options)))(h.ctx.request);
+      const box = w.DropRateScanSell.render(SLAB, h.ctx);
+      assert.doesNotMatch(box.textContent, /Near Mint/);
+      assert.match(box.textContent, /Graded slab · verified by its grader's record when added/);
+      openIt(box, 'Sell · set price');
+      const input = box.querySelector('.dr-scan-sell-price input'); input.value = '120'; input.dispatchEvent(new w.Event('input'));
+      box.querySelector('[data-scan-sell="true"]').click(); await tick(); h.release(); await tick(12);
+      assert.equal(h.calls.filter(c => c.url.endsWith('/sell')).length, sells ? 1 : 0, review);
+      if (!sells) assert.match(box.textContent, /Drop Rate checks this slab before it goes on sale/);
+    }
+  }
+
   console.log('scan sell tile: ok');
 })().catch(error => { console.error(error); process.exit(1); });
