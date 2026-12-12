@@ -38,4 +38,6 @@ card name, and descriptions ended in internal text (Inventory ID, media-policy s
 3. `POST /api/v1/shopify/copy-groups/refresh` with `{"confirm":"REFRESH_COPY_GROUPS","catalogue_ids":[…≤20]}`
    for the `copy_group_catalogue_ids` each apply returns.
 
-Pooled listings take the address of the copy whose inventory id the product carries.
+Pooled listings take the address of the copy whose inventory id the product carries. A pooled product's
+`drop_rate.inventory_id` holds the anchor copy's inventory UUID (single listings hold the INV code), so
+the re-sync matches either (fix of 12 Dec: 19 pooled listings were skipped as `REMOTE_INVENTORY_ID_NOT_LINKED`).

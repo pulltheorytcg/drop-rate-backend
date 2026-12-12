@@ -75,6 +75,55 @@ where p.id=any($1::uuid[]) group by p.id
 """
 
 
+def japanese_stand_in_enabled() -> bool:
+    """The same switch as the scanner's (recognition.japanese_stand_in_enabled): off by default."""
+    import os  # noqa: PLC0415
+    return (os.getenv("TCG_JAPANESE_STAND_IN_PICTURE_ENABLED") or "").strip().casefold() in {"1", "true", "yes", "on"}
+
+
+# 12 Dec 2026 (owner's delegation, via the lead): an English One Piece card with no English picture anywhere shows the
+# Japanese base printing of its number on the collection screen, labelled "Japanese version shown". Kept in its own
+# fields (stand_in_*), never in reference_image_url, so nothing that builds listing pictures can pick it up.
+STAND_IN_SQL = r"""
+select p.id, r.image_url
+  from tcg.catalogue_products p
+  join tcg.catalogue_product_profiles pr on pr.catalogue_id=p.id and pr.system_code='ONE_PIECE_CARD_GAME'
+  join lateral (
+      select r.image_url from tcg.reference_cards r
+       where r.system_code='ONE_PIECE_CARD_GAME' and r.language='Japanese' and r.image_url like 'https://%'
+         and upper(btrim(r.card_number))=upper(btrim(p.card_number)) and r.provider_id=upper(btrim(p.card_number))
+       order by r.provider limit 1) r on true
+ where p.id=any($1::uuid[]) and p.product_type='CARD' and lower(coalesce(p.language,''))='english'
+   and coalesce(p.variant,'') || ' ' || coalesce(p.name,'') || ' ' || coalesce(p.rarity,'')
+       !~* '(parallel|alternate|alt[ .-]?art|\ysp\y|manga|_p[0-9])'
+"""
+
+
+async def add_japanese_stand_in(connection, raw_items) -> None:
+    if not japanese_stand_in_enabled():
+        return
+    for item in raw_items:
+        item.pop("stand_in_image_path", None)
+        item.pop("stand_in_language", None)
+    wanted = [item for item in raw_items if item.get("catalogue_id") and item.get("id") and not item.get("reference_image_path")]
+    if not wanted:
+        return
+    rows = await connection.fetch(STAND_IN_SQL, list({item["catalogue_id"] for item in wanted}))
+    found = {row["id"] for row in rows if _trusted_reference_url(row["image_url"])}
+    for item in wanted:
+        if item["catalogue_id"] in found:
+            item["stand_in_image_path"] = f"/api/v1/owner/inventory/{item['id']}/reference-image?stand_in=japanese"
+            item["stand_in_language"] = "Japanese"
+
+
+async def japanese_stand_in_url(connection, catalogue_id) -> str | None:
+    if not japanese_stand_in_enabled() or not catalogue_id:
+        return None
+    rows = await connection.fetch(STAND_IN_SQL, [catalogue_id])
+    url = rows[0]["image_url"] if rows else None
+    return url if url and _trusted_reference_url(url) else None
+
+
 async def add_reference_artwork(connection, items):
     for item in items:
         item.pop('reference_image_url', None)
@@ -99,6 +148,7 @@ async def add_reference_artwork(connection, items):
         if len(urls) == 1 and _trusted_reference_url(urls[0]):
             item["reference_image_url"] = urls[0]
             item["reference_image_path"] = f"/api/v1/owner/inventory/{item['id']}/reference-image"
+    await add_japanese_stand_in(connection, raw_items)
     await add_saved_book_artwork(connection, raw_items)
     return items
 
@@ -332,7 +382,8 @@ async def details(inventory_id: UUID, request: Request,
 @router.get("/{inventory_id}/reference-image")
 async def reference_image(inventory_id: UUID, request: Request,
                           user: Annotated[AuthenticatedUser, Depends(require_user)],
-                          access: Annotated[dict, Depends(require_owner_portal_request)]):
+                          access: Annotated[dict, Depends(require_owner_portal_request)],
+                          stand_in: Literal["japanese"] | None = None):
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         row = await connection.fetchrow("""select i.id,i.catalogue_id,i.language,p.product_type,
             i.grading_company,i.grade,i.certificate_number
@@ -343,15 +394,18 @@ async def reference_image(inventory_id: UUID, request: Request,
             raise HTTPException(404, "Inventory item not found")
         item = dict(row)
         await add_reference_artwork(connection, [item])
-    if not item.get("reference_image_url"):
+        stand_in_url = None
+        if not item.get("reference_image_url") and stand_in == "japanese" and not is_graded_item(item):
+            stand_in_url = await japanese_stand_in_url(connection, item.get("catalogue_id"))
+    if not item.get("reference_image_url") and not stand_in_url:
         raise HTTPException(404, "No exact reference image is available")
-    payload = await reference_thumbnail(item["reference_image_url"])
+    payload = await reference_thumbnail(item.get("reference_image_url") or stand_in_url)
     if payload is None:
         raise HTTPException(502, "Reference image is temporarily unavailable")
-    return Response(payload.data, media_type=payload.content_type,
-                    # The owner's own browser may keep catalogue art briefly.
-                    headers={"Cache-Control": "private, max-age=300", "Vary": "Authorization",
-                             "X-Drop-Rate-Image": "REFERENCE_ONLY"})
+    headers = {"Cache-Control": "private, max-age=300", "Vary": "Authorization", "X-Drop-Rate-Image": "REFERENCE_ONLY"}
+    if stand_in_url and not item.get("reference_image_url"):
+        headers["X-Picture-Language"] = "Japanese"      # the collection labels it "Japanese version shown"
+    return Response(payload.data, media_type=payload.content_type, headers=headers)
 
 
 class VersionRequest(BaseModel):

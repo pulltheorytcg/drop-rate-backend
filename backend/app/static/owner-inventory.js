@@ -131,6 +131,11 @@ window.DropRateInventory = (() => {
     if (reference && reference !== direct) attempts.push({url: reference});
     const referencePath = `/api/v1/owner/inventory/${inventoryId}/reference-image`;
     if (!graded && validId && item.reference_image_path === referencePath) attempts.push({path: referencePath});
+    // 12 Dec 2026 (server flag, off by default): an English card with no English picture anywhere may show the Japanese
+    // printing's picture, labelled. Only on this screen; it is never the item's listing picture.
+    if (!graded && validId && item.stand_in_image_path === `${referencePath}?stand_in=japanese`) {
+      attempts.push({path: item.stand_in_image_path, standIn: "Japanese"});
+    }
     if (community) {
       attempts.push({url: community.image_url});
       if (!item.image_url && !item.reference_image_path && cls !== "owner-item-art") {
@@ -168,7 +173,14 @@ window.DropRateInventory = (() => {
           const blob = await response.blob();
           if (!current()) return;
           if (!/^image\/(png|jpeg|webp)$/.test(blob.type) || blob.size > 12 * 1024 * 1024) throw new Error("Invalid image response");
-          objectUrl = URL.createObjectURL(blob); img.src = objectUrl; return;
+          objectUrl = URL.createObjectURL(blob); img.src = objectUrl;
+          if (attempt.standIn && response.headers.get("x-picture-language") === attempt.standIn) {
+            const label = document.createElement("span");
+            label.className = "owner-item-stand-in"; label.textContent = "Japanese version shown";
+            if (!wrap.style.position && getComputedStyle(wrap).position === "static") wrap.style.position = "relative";
+            wrap.append(label); img.alt = `${item.name || "Card"} · Japanese version shown`;
+          }
+          return;
         } catch (_) { /* Try only the next bounded, authenticated source. */ }
         finally {loading = false;}
       }
