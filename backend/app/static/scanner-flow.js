@@ -3903,6 +3903,10 @@ window.DropRateScanner = (() => {
         copy.append(fields);
         const psaCheck = this.psaCheckBlock(item);
         if (psaCheck) copy.append(psaCheck);
+        if (graded(item)) {
+          const slabPicture = this.slabPictureNode(item, "tile");
+          if (slabPicture) copy.append(slabPicture);
+        }
         const photoDraft = !book(item) ? this.scanPhoto(item) : null;
         if (photoDraft && item.status !== "added") {
           copy.append(window.DropRateScanPhotos.choice(photoDraft, {disabled: this.saving || Boolean(item.requests)}));
@@ -4261,6 +4265,38 @@ window.DropRateScanner = (() => {
        look-up is never repeated. The server decides from our own scan whether there is anything to show; otherwise the
        block stays hidden and the tile is as before. Its contents are never read here: nothing from PSA enters the
        scanner's state. */
+    /* 12 Dec 2026, agreed with 24-J: static/slab-picture.js shows the grader's own photo of a verified slab, fetched
+       from our own route (never the grader's address). render(ctx) is synchronous and never throws; its node says
+       ready (dataset.ready, "slabpicture:ready") once the picture has loaded, and stays hidden otherwise. One node per
+       place (sheet, tile), kept per slab run and certificate, so redraws reuse it. */
+    slabPictureNode(item, place) {
+      const module = window.DropRateSlabPicture;
+      if (!graded(item) || typeof module?.render !== "function" || ["queued", "processing"].includes(item.status)) return null;
+      const runId = item.slabRunId || item.run?.id;
+      const provider = item.slabRecord?.provider || item.grading_company, certificate = item.slabRecord?.certificate || item.certificate_number;
+      if (!runId || !provider || !certificate) return null;
+      const key = [runId, provider, certificate].join(":");
+      if (item.slabPicture?.key !== key) item.slabPicture = {key};
+      if (!(place in item.slabPicture)) {
+        try {
+          item.slabPicture[place] = module.render({runId, provider, certificate, verified: item.slabRecord?.verified === true,
+            session: this.options.session}) || null;
+        } catch { item.slabPicture[place] = null; }
+      }
+      return item.slabPicture[place];
+    }
+
+    /* The sheet's card-art figure keeps its art until the grader's photo has loaded, then shows the photo instead. */
+    slabPictureInto(figure, item, place) {
+      const picture = this.slabPictureNode(item, place);
+      if (!picture) return;
+      const art = [...figure.children];
+      const show = () => { art.forEach(child => { child.hidden = true; }); picture.hidden = false; };
+      figure.append(picture);
+      if (picture.dataset.ready === "true") show();
+      else { picture.hidden = true; picture.addEventListener("slabpicture:ready", show, {once: true}); }
+    }
+
     psaCheckBlock(item) {
       const check = window.DropRatePsaScanCheck;
       if (!graded(item) || typeof check?.render !== "function" || ["queued", "processing"].includes(item.status)) return null;
@@ -4310,10 +4346,13 @@ window.DropRateScanner = (() => {
     scanSellSheetBlock(item, edit) {
       const state = item.scanSell;
       if (state?.done || state?.going) return state.block;
-      if (!this.scanSellOn() || book(item) || graded(edit) || item.mode === "SEALED" || item.status === "added") return null;
-      const candidate = edit.selected, runId = item.run?.id, catalogueId = candidate?.catalogue_id;
-      if (!runId || !catalogueId || !usableRun(item)) return null;
-      const key = runId + ":" + catalogueId;
+      if (!this.scanSellOn() || book(item) || item.mode === "SEALED" || item.status === "added") return null;
+      // 12 Dec 2026 (24-J, #1573): a slab is offered too, once its Add could add it (a catalogue card, a grade and a
+      // certificate, no label conflict); the server answers ADD_ONLY unless slab selling is on, and verifies at Add.
+      const slab = graded(edit);
+      const candidate = edit.selected, runId = slab ? item.slabRunId || item.run?.id : item.run?.id, catalogueId = candidate?.catalogue_id;
+      if (!runId || !catalogueId || (slab ? !this.slabSellReady(edit) : !usableRun(item))) return null;
+      const key = runId + ":" + catalogueId + (slab ? ":" + [edit.grading_company, edit.certificate_number, edit.grade].join(":") : "");
       if (state?.key === key) return state.block;
       if (item.scanSellCache?.[key]) { item.scanSell = item.scanSellCache[key]; return item.scanSell.block; }
       this.scanSellAsk(item, {key, candidate, versionTapped: candidate !== item.suggested || Boolean(edit.versionTapped)});
@@ -4342,8 +4381,14 @@ window.DropRateScanner = (() => {
       }
     }
 
+    slabSellReady(edit) {
+      return Boolean(edit.selected?.catalogue_id) && !(edit.slab || edit.item.slab)?.conflicts?.length && edit.quantity === 1
+        && gradeValid({...edit.item, ...edit}) && certificateValid(edit);
+    }
+
     async scanSellAsk(item, {key, candidate, versionTapped, tapped = false}) {
-      const sell = window.DropRateScanSell, runId = item.run.id, catalogueId = candidate.catalogue_id;
+      const sell = window.DropRateScanSell, runId = graded(item) && item.slabRunId ? item.slabRunId : item.run.id;
+      const catalogueId = candidate.catalogue_id;
       const state = item.scanSell = {key, candidate, answer: null, block: null, going: false, done: false,
         tapped, asking: tapped};
       (item.scanSellCache ||= {})[key] = state;            // once per card: the list and the sheet share answers
@@ -4393,7 +4438,8 @@ window.DropRateScanner = (() => {
           || {...candidate, id: null, catalogue_id: catalogueId, source_kind: "CATALOGUE", candidate_snapshot: snapshot(candidate)};
       }
       if (item.status !== "added") {
-        if (this.quickAddable(item)) await this.quickAdd(item, chosen);
+        if (graded(this.edit?.item === item ? this.edit : item)) await this.addSlabForSell(item, chosen);
+        else if (this.quickAddable(item)) await this.quickAdd(item, chosen);
         else await this.addChosen(item, chosen);
       }
       const saved = (item.requests || []).map(pending => pending.result?.inventory).find(row => row?.id);
@@ -4401,6 +4447,21 @@ window.DropRateScanner = (() => {
         throw new Error(item.error || "This card was not added. Use Add instead.");
       }
       return {inventory_id: saved.id, version: saved.version};
+    }
+
+    /* A slab's Sell adds it as the sheet's Add would (confirmDetails), through the graded intake: the sheet's slab
+       details, then the scanner's own save. The sheet stays open, so the block can say what happened. */
+    async addSlabForSell(item, chosen) {
+      const edit = this.edit?.item === item ? this.edit : null;
+      if (!edit || this.saving || this.editBusy || !chosen?.catalogue_id || !this.slabSellReady({...edit, selected: chosen})) return;
+      this.flushPick(item);
+      await item.pickChain;
+      if (!this.active() || !this.items.includes(item) || pickBlocks(item)) return;
+      Object.assign(item, {selected: chosen, mode: edit.mode, quantity: 1, condition: null, status: "matched", error: null,
+        searchSelected: edit.searchSelected, pickedFromSearch: edit.pickedFromSearch || false,
+        grading_company: edit.grading_company, grade: edit.grade, certificate_number: edit.certificate_number,
+        slab: edit.slab, savedGradedValue: null});
+      await this.saveAll([item]);
     }
 
     /* Plan 27: a card already chosen (its pick saved, status "matched") is added through the scanner's own save, as
@@ -4544,6 +4605,8 @@ window.DropRateScanner = (() => {
         [!edit.selected ? "No verified reference artwork" : graded(edit) ? "Card art · not slab photo"
           : item.status === "matched" ? "Selected match" : "Suggested match", false]]) {
         const figure = node("figure"); figure.append(this.thumb(item, "dr-scan-detail-thumb", edit.selected, captured), node("figcaption", "", label)); pair.append(figure);
+        // 12 Dec 2026 (24-J, #1571): the grader's own photo of this slab takes the card art's place once it has loaded.
+        if (!captured && graded(edit)) this.slabPictureInto(figure, item, "sheet");
       }
       content.append(pair);
       // Identity and value first: the answer to "is this your card?".
