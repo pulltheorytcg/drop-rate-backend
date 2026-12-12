@@ -387,3 +387,59 @@ def test_a_slab_is_offered_sell_only_with_both_switches_and_asks_its_price(monke
     monkeypatch.setenv("TCG_SLAB_CERT_VERIFIES_ENABLED", "true")
     assert scan_sell.slabs_enabled() is True
     assert "slabs=slabs_enabled()" in (ROOT / "backend/app/scan_sell.py").read_text(encoding="utf-8")
+
+
+def test_a_library_printing_is_answered_as_the_catalogue_card_it_is_verified_to(monkeypatch):
+    """12 Dec 2026 (owner's Garp OP12-056 scan, run 78d9d0ae): every pick on the sheet was a library printing with no
+    catalogue id, so no Sell and no reason showed. Bandai OP12-056_p2 (Japanese) is verified to catalogue 9cf9633c."""
+    from app import access_control  # noqa: PLC0415
+    run_id, owner, garp = uuid4(), uuid4(), uuid4()
+    product = {"id": garp, "product_type": "CARD", "game": "One Piece", "name": "モンキー・Ｄ・ガープ",
+               "set_name": "OP-17", "card_number": "OP12-056", "variant": "Foil", "language": "Japanese", "printings": 1}
+    asked = []
+
+    class Connection:
+        async def fetchrow(self, sql, *args):
+            if "recognition_runs" in sql:
+                return {"id": run_id, "top_catalogue_id": None, "object_type": "CARD", "free_live": None, "paid_check": None}
+            assert args == (garp,)
+            return product
+
+        async def fetch(self, sql, *args):
+            return [{"id": garp, "variant": "Foil", "language": "Japanese"}]
+
+        async def fetchval(self, sql, *args):
+            if sql is scan_sell.REFERENCE_CATALOGUE_SQL:
+                asked.append(args)
+                return garp if args[2] == "OP12-056_p2" else None
+            return True
+
+    @asynccontextmanager
+    async def connect(*args, **kwargs):
+        yield Connection()
+
+    async def price(connection, row, owner_id):
+        return None, None                                 # this printing has no price yet: the seller sets it
+
+    monkeypatch.setattr(scan_sell, "user_connection", connect)
+    monkeypatch.setattr(scan_sell, "_price", price)
+    monkeypatch.setattr(scan_sell, "get_settings", lambda: SimpleNamespace(scan_sell_enabled=True, scan_sell_owner_ids=()))
+    monkeypatch.setattr(access_control, "is_founder", lambda access: True)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)), state=SimpleNamespace(request_id="r"))
+
+    def ask(provider_id):
+        ref = scan_sell.ReferenceSelection(provider="Bandai Official", system_code="ONE_PIECE_CARD_GAME",
+                                           language="Japanese", provider_id=provider_id)
+        return asyncio.run(scan_sell.ready(scan_sell.ReadyRequest(run_id=run_id, reference=ref), request,
+                                           SimpleNamespace(user_id=uuid4()), {"owner_id": owner}))
+    answer = ask("OP12-056_p2")
+    assert answer["offer"] == "SELL" and answer["catalogue_id"] == str(garp) and "price" in answer["missing"]
+    assert asked[0] == ("Bandai Official", "ONE_PIECE_CARD_GAME", "OP12-056_p2", "Japanese")
+    unmapped = ask("OP11-095_p1")
+    assert unmapped["offer"] == "ADD_ONLY" and unmapped["reasons"] == ["NOT_IN_CATALOGUE"] and unmapped["catalogue_id"] is None
+    # Read only: the look-up is a select on the verified mappings, nothing is created.
+    assert scan_sell.REFERENCE_CATALOGUE_SQL.lstrip().lower().startswith("select")
+    assert "match_status='VERIFIED'" in scan_sell.REFERENCE_CATALOGUE_SQL
+    with pytest.raises(Exception):
+        asyncio.run(scan_sell.ready(scan_sell.ReadyRequest(run_id=run_id), request,
+                                    SimpleNamespace(user_id=uuid4()), {"owner_id": owner}))

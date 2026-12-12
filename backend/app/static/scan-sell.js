@@ -78,12 +78,14 @@
     return box;
   }
 
-  async function offer({runId, catalogueId, versionTapped = false, finish = null, language = null, request}) {
-    if (!runId || !catalogueId) return {offer: "ADD_ONLY", reasons: ["NOT_IN_CATALOGUE"], missing: []};
+  /* reference (12 Dec 2026, run 78d9d0ae): a library printing with no catalogue id yet ({provider, system_code,
+     language, provider_id}); the server answers it as the catalogue card it is verified to, or NOT_IN_CATALOGUE. */
+  async function offer({runId, catalogueId, versionTapped = false, finish = null, language = null, request, reference = null}) {
+    if (!runId || (!catalogueId && !reference)) return {offer: "ADD_ONLY", reasons: ["NOT_IN_CATALOGUE"], missing: []};
     try {
       return await request("/api/v1/owner/scan-sell/ready", {method: "POST", body: JSON.stringify({
-        run_id: runId, catalogue_id: catalogueId, version_tapped: Boolean(versionTapped),
-        finish: finish || null, language: language || null})});
+        run_id: runId, version_tapped: Boolean(versionTapped), finish: finish || null, language: language || null,
+        ...(catalogueId ? {catalogue_id: catalogueId} : {reference})})});
     } catch {
       return {offer: "OFF", reasons: ["READY_CHECK_FAILED"], missing: []};
     }
