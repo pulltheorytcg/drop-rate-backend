@@ -159,5 +159,46 @@ async function cameraSheet(options) {
     assert.equal(item.status, 'added');
     f.finish(); checks++;
   }
-  console.log(`Scan sell on the camera sheet: ${checks} off, sell, hold-and-undo and version-tap checks passed.`);
+  // 12 Dec 2026 (24-J's recording review, 375x812): Sell sits right under the card's name and price, in the sheet and
+  // on the list tile, above the details, the version tiles and Add.
+  {
+    const f = await cameraSheet({module: 'real', ready: async () => SELL});
+    const block = f.sheet().querySelector('[data-scan-sell]').closest('.dr-scan-sell');
+    assert.ok(block.previousElementSibling.classList.contains('dr-scan-detail-identity'), 'sheet: right under the name and price');
+    for (const later of ['.dr-scan-choices', '[data-not-this-card]', '[data-details-save]']) {
+      const node = f.sheet().querySelector(later);
+      if (node) assert.ok(block.compareDocumentPosition(node) & f.w.Node.DOCUMENT_POSITION_FOLLOWING, `sheet: above ${later}`);
+    }
+    f.scanner.closeDetails(); await f.scanner.showReview(); await settle();
+    const tile = f.w.document.querySelector('.dr-scan-review-item [data-scan-sell]');
+    assert.ok(tile, 'the list tile offers Sell');
+    const slot = tile.closest('.dr-scan-sell-slot');
+    assert.ok(slot && slot.previousElementSibling.classList.contains('dr-scan-card-value'), 'tile: right under the price');
+    assert.ok(slot.compareDocumentPosition(slot.parentElement.querySelector('dl')) & f.w.Node.DOCUMENT_POSITION_FOLLOWING,
+      'tile: above the details');
+    f.finish(); checks++;
+  }
+  // The redraw on Sell keeps the block where it was on screen (it used to jump: the shorter sheet could not keep its
+  // scroll, and Undo landed under the thumb). jsdom has no layout, so the block's place on screen is faked: it moves
+  // up 57 px when the sheet is redrawn; the sheet scrolls back by the same 57 px.
+  {
+    const f = await cameraSheet({module: 'real', ready: async () => ({...SELL, grace_seconds: 1})});
+    const content = () => f.sheet().querySelector('.dr-scan-details-content');
+    content().scrollTop = 100;
+    let redrawn = false;
+    const original = f.w.HTMLElement.prototype.getBoundingClientRect;
+    f.w.HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.classList.contains('dr-scan-sell')) return {top: redrawn ? 343 : 400, bottom: 0, left: 0, right: 0, width: 0, height: 0};
+      if (this.classList.contains('dr-scan-details-content')) return {top: 100, bottom: 0, left: 0, right: 0, width: 0, height: 0};
+      return original.call(this);
+    };
+    const render = f.scanner.renderDetails.bind(f.scanner);
+    f.scanner.renderDetails = () => { render(); redrawn = true; };
+    f.sheet().querySelector('[data-scan-sell]').click(); await settle();
+    assert.match(f.sheet().textContent, /Going on sale/);
+    assert.equal(content().scrollTop, 43, 'the sheet keeps the block in place: 100 - 57');
+    f.sheet().querySelector('[data-scan-sell-undo]').click(); await settle();
+    f.finish(); checks++;
+  }
+  console.log(`Scan sell on the camera sheet: ${checks} off, sell, hold-and-undo, version-tap, placement and scroll checks passed.`);
 })().catch(error => { console.error(error); process.exit(1); });
