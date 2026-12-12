@@ -1890,6 +1890,9 @@ async def _resolve(payload: RecognitionRequest, request: Request, user: Authenti
     schedule_capture_quality(background_tasks, request, user, kept, payload.capture_quality)
     # Plan 25 stage 0: the free reader's shadow read, after the answer is sent (off by default).
     schedule_free_reader_shadow(background_tasks, request, user, kept)
+    # 12 Dec 2026 (R7c live part 3): the free scanner's own recipe, silent, after the free reader's shadow (off).
+    from .r7c_shadow import schedule as schedule_r7c_shadow  # noqa: PLC0415
+    schedule_r7c_shadow(background_tasks, request, user, kept)
     return result
 
 

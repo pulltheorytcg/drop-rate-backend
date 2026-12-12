@@ -416,6 +416,9 @@ class Settings:
     free_reader_name_band_mode: str = "band"
     # 8 Dec 2026 (Fable, R6): the paid-answer check, silent, in the free reader's shadow (paid_check_shadow.py). Off.
     paid_check_shadow_enabled: bool = False
+    # 12 Dec 2026 (R7c live, part 3): the free scanner's own recipe R7c, run silently after a founder or test scan's
+    # answer is sent, kept as provider_evidence.r7c_shadow (r7c_shadow.py). Off by default: off, nothing runs.
+    r7c_shadow_enabled: bool = False
     # 12 Dec 2026 (R7c live, part 1): the founder route that asks the reader to build and keep one nearest-picture
     # index per game (reader_indexes.py). Off by default: off, nothing is sent and the reader keeps no list.
     r7c_reader_indexes_enabled: bool = False
@@ -853,6 +856,7 @@ class Settings:
             free_reader_name_band_det=_failsafe_choice("TCG_FREE_READER_NAME_BAND_DET", "960", {"960", "2000"}),
             free_reader_name_band_mode=_failsafe_choice("TCG_FREE_READER_NAME_BAND_MODE", "band", {"band", "whole"}),
             paid_check_shadow_enabled=_failsafe_boolean("TCG_PAID_CHECK_SHADOW_ENABLED", False),
+            r7c_shadow_enabled=_failsafe_boolean("TCG_R7C_SHADOW", False),
             r7c_reader_indexes_enabled=_failsafe_boolean("TCG_R7C_READER_INDEXES", False),
             route_error_watch_enabled=_failsafe_boolean("TCG_ROUTE_ERROR_WATCH_ENABLED", True),
             job_failure_watch_enabled=_failsafe_boolean("TCG_JOB_FAILURE_WATCH_ENABLED", True),
