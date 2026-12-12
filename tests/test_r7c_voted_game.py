@@ -179,3 +179,18 @@ def test_voted_number_always_withdraws_name_only_answers_on_every_scan():
     out = vr.voted_report([r], recipes, right_card, today, card_of)
     assert out["variants"]["t0.01_abstain"]["right"] == 1                          # the name alone confirmed it
     assert out["variants"]["t0.01_number_always"]["right"] == 0                    # withdrawn: no number agreed
+
+
+def test_r7c_registrations_name_their_own_list_and_variant(monkeypatch):
+    """12 Dec 2026 (b05e769): the dev/test path check compares the test path with the dev report's variant; each
+    registration's list must be the one its variant builds, or the paths cannot agree."""
+    for name, reg in vr.R7C_REGISTRATIONS.items():
+        assert vr.rules_of(reg["variant"]) == set(reg["rules"]), name
+        assert vr._list_name(reg["variant"]) == reg["list"], name
+        assert reg["variant"].startswith(f"R7_k{reg['point'][0]}_"), name
+    monkeypatch.delenv("BENCH_R7C_REGISTRATION", raising=False)
+    assert vr.r7c_registration() == "v1"                        # unchanged until Fable agrees
+    monkeypatch.setenv("BENCH_R7C_REGISTRATION", "v2")
+    assert vr.r7c_registration() == "v2"
+    monkeypatch.setenv("BENCH_R7C_REGISTRATION", "nonsense")
+    assert vr.r7c_registration() == "v1"

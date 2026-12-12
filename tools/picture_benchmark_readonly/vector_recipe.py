@@ -517,13 +517,32 @@ __all__ = ["candidates", "shortlist", "raised", "variant_lists", "variants", "re
 
 # --- The ONE pre-registered test scoring of R7c (Plan 25 D2, written 11 Dec 2026 before the ff97458 dev run). ---
 # Fixed, never fitted on test. Changing any of these needs Fable and a new dated entry in Plan 25.
-R7C_POINT = (60, 0.3, 0.05)              # k, floor, margin
-R7C_RULES = frozenset({1, 2, 3, 4})
-R7C_LIST = "vector_k60_u_t"              # the reader's top 60 + text + union (rule 4), OCR-tail rescored (rule 2)
-R7C_PASS_EXTRA = 4                       # right-first at least today's + 4, and 0 wrong
+# The pre-registrations. "v1" is the one made on 11 Dec. 12 Dec (b05e769): the test path on dev differed from the dev
+# report on 10 scans, all because no fold fitted v1's point any more (the folds chose (60, .4, .05) x2, (60, .3, .1) x2
+# and (200, .3, .05)). Not a code difference: the dev report answers each fold at its own fitted point. "v2" is the
+# proposed re-registration (k200, number or prefix required: 64/0 held-out at (200, .3, .05) in every fold), so the
+# two paths agree by construction. BENCH_R7C_REGISTRATION picks one; v1 stays the default until Fable agrees.
+R7C_REGISTRATIONS = {
+    "v1": {"point": (60, 0.3, 0.05), "rules": frozenset({1, 2, 3, 4}), "list": "vector_k60_u_t", "variant": "R7_k60_rules"},
+    "v2": {"point": (200, 0.3, 0.05), "rules": frozenset({1, 2, 4, 6}), "list": "vector_k200_u_t",
+           "variant": "R7_k200_rules_prefixreq"},
+}
+
+
+def r7c_registration() -> str:
+    import os  # noqa: PLC0415
+    name = (os.getenv("BENCH_R7C_REGISTRATION") or "v1").strip()
+    return name if name in R7C_REGISTRATIONS else "v1"
+
+
+_R7C = R7C_REGISTRATIONS[r7c_registration()]
+R7C_POINT = _R7C["point"]                # k, floor, margin
+R7C_RULES = _R7C["rules"]
+R7C_LIST = _R7C["list"]                  # the reader's top k + text + union (rule 4), OCR-tail rescored (rule 2)
+R7C_PASS_EXTRA = 4                       # right-first at least today's + 4, and 0 (new) wrong
 R7C_SCORING = 2                          # the test scoring R7c was pre-registered as (Plan 25 D2); never another
 R7C_AGREE_P95_MS = 300.0
-R7C_VARIANT = "R7_k60_rules"             # the dev report's variant that is R7c's list and rules
+R7C_VARIANT = _R7C["variant"]            # the dev report's variant that is R7c's list and rules
 
 
 def side_path(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome, card_of
@@ -601,7 +620,8 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
               "top60_scoring_changes_no_answer": outside == 0}
     held = all(checks.values())
     result: dict[str, Any] = {
-        "preregistered": {"point": list(R7C_POINT), "rules": sorted(R7C_RULES), "list": R7C_LIST, "today_first": True,
+        "preregistered": {"registration": r7c_registration(), "variant": R7C_VARIANT,
+                          "point": list(R7C_POINT), "rules": sorted(R7C_RULES), "list": R7C_LIST, "today_first": True,
                           "pass_bar": f"0 wrong and right >= today's right + {R7C_PASS_EXTRA}"},
         "dev_at_point": dev_counts, "dev_facts": dev_facts,
         "dev_answers_at_point": test_path_on_dev,
@@ -609,7 +629,8 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
                          # Fable's names for the same check (the test scoring function on dev vs the CV path)
                          "dev_test_path_identical": differing == [],
                          "dev_test_path_differences": len(differing) if differing is not None else None,
-                         "test_path_vs_dev_path_differing_runs": differing}}
+                         "test_path_vs_dev_path_differing_runs": differing,
+                         "fold_points_in_dev_report": [list(p) if p else None for p in report_points]}}
     if not score_test:
         result["test"] = "locked"
         return result
