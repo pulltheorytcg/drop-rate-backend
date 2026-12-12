@@ -1,3 +1,9 @@
+## 12 December 2026 — R7c live part 4: the founders' R7c shadow health card (read only; migration `20261212230000_r7c_shadow_health_rows.sql`, NOT applied)
+
+- **What:** `GET /api/v1/founder/recognition/r7c-shadow-health` and a founders' card. It compares the shadow's card with the seller's confirmed card: our own suggestion or search, no CardSight. It shows agreed / answered, the Wilson 95% interval, the split by branch (today first / R7c fill-in) and by game vote, silences and every wrong.
+- **Gate line:** the lower bound must be at least 98%. That takes 188 answered with 0 wrong, 279 with 1, 360 with 2.
+- **Migration:** `tcg.r7c_shadow_health_rows` (platform admins, read only, shadowed runs only, no owner or person) counts the test accounts too. Until it is applied, the card covers the founder's own accounts and says so. Doc: [docs/R7C_LIVE.md](docs/R7C_LIVE.md).
+- **Tests:** `tests/test_r7c_health.py` (9), `tests/ui/founder-r7c-health.cjs`.
 ## 12 December 2026 — R7c live part 3: the silent R7c shadow after founder and test scans (flag `TCG_R7C_SHADOW`, off; no migration)
 
 - **What:** after the answer is sent, today's free answer first; otherwise R7c on the photo (`backend/app/r7c_shadow.py`): whole-card read, text and union candidates, the voted game (number, then vote; silent when the picture vote is uncertain), the reader's nearest k200, then `r7c.answer`. Kept as `provider_evidence.r7c_shadow` = {by, answer, number, confirmed_by, game, game_by, veto, reason, ms}. Never shown, never raises, no read text stored.
