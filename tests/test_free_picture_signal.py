@@ -151,3 +151,58 @@ def test_with_the_exact_number_switch_a_one_character_snap_is_not_confirmed_by_t
     assert off["would_accept"] and off["accepted_by"] == "PICTURE", "off by default: unchanged"
     from app.settings import Settings
     assert Settings.__dataclass_fields__["ocr_picture_exact_number"].default is False
+
+
+def test_confusable_neighbours_vary_the_card_digits_only():
+    n = fr.confusable_neighbours("BT13-125")
+    assert "BT13-126" in n and "BT13-128" in n and "BT13-123" in n and "BT13-125" not in n
+    assert all(x.startswith("BT13-") for x in n), "the set code is never varied"
+    assert "058/102" not in fr.confusable_neighbours("058/102") and "068/102" in fr.confusable_neighbours("058/102")
+    assert all(x.endswith("/102") for x in fr.confusable_neighbours("058/102"))
+
+
+def test_with_the_neighbour_check_the_picture_must_beat_the_look_alike_digit_cards(monkeypatch):
+    """Scoring 2's dev run (9455f753): "BT13-125" was read EXACTLY (a misread 6), one card has that number (Bardock),
+    and the picture cleared the one-card floor. With TCG_FREE_FIRST_PICTURE_NEIGHBOURS the picture is asked again over
+    BT13-125 and its neighbours (BT13-126 Goku ...); it answers only if BT13-125 still wins."""
+    bardock = [{"card_number": "BT13-125", "name": "Bardock", "provider_id": "125", "image_url": "https://x/125"}]
+    goku = {"card_number": "BT13-126", "name": "Son Goku", "provider_id": "126", "image_url": "https://x/126"}
+
+    class C:
+        async def fetch(self, sql, forms):
+            return bardock if "BT13-125" in forms else [goku]
+
+    @contextlib.asynccontextmanager
+    async def conn():
+        yield C()
+
+    async def pick_goku_wins(data, urls, settings):
+        if len(urls) == 1:
+            return {"scores": [{"index": 0, "whole": 0.8, "art": 0.7, "orb": 10}]}          # one card: clears the floor
+        return {"scores": [{"index": 0, "whole": 0.8, "art": 0.70, "orb": 2},
+                           {"index": 1, "whole": 0.9, "art": 0.85, "orb": 30}]}               # the neighbour Goku wins
+    monkeypatch.setattr(fr, "_pick", pick_goku_wins)
+    on = SimpleNamespace(**{**vars(SETTINGS), "ocr_picture_neighbour_check": True})
+    record = {"snapped_number": "BT13-125", "would_accept": False, "silence_cause": "NO_SECOND_SIGNAL", "snap_distance": 0}
+    out = asyncio.run(fr.add_picture_signal(dict(record), b"j", conn, on))
+    assert not out.get("would_accept") and out["silence_cause"] == "PICTURE_NEIGHBOUR_NOT_BEATEN"
+    assert out["picture_neighbour_pick"] == "BT13-126"
+    off = asyncio.run(fr.add_picture_signal(dict(record), b"j", conn, SETTINGS))
+    assert off["would_accept"] and off["accepted_by"] == "PICTURE", "off by default: unchanged"
+
+    async def pick_bardock_wins(data, urls, settings):
+        if len(urls) == 1:
+            return {"scores": [{"index": 0, "whole": 0.9, "art": 0.9, "orb": 30}]}
+        return {"scores": [{"index": 0, "whole": 0.9, "art": 0.9, "orb": 30},
+                           {"index": 1, "whole": 0.6, "art": 0.5, "orb": 1}]}
+    monkeypatch.setattr(fr, "_pick", pick_bardock_wins)
+    kept = asyncio.run(fr.add_picture_signal(dict(record), b"j", conn, on))
+    assert kept["would_accept"] and kept["accepted_by"] == "PICTURE" and kept["picture_neighbours"] == 1
+
+    async def broken(data, urls, settings):
+        if len(urls) == 1:
+            return {"scores": [{"index": 0, "whole": 0.9, "art": 0.9, "orb": 30}]}
+        raise RuntimeError("down")
+    monkeypatch.setattr(fr, "_pick", broken)
+    failed = asyncio.run(fr.add_picture_signal(dict(record), b"j", conn, on))
+    assert not failed.get("would_accept") and failed["picture_neighbour_error"] == "RuntimeError"

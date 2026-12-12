@@ -87,6 +87,22 @@ order by image_url, provider_id
 limit 40
 """
 PICTURE_MAX_REFERENCES = 12
+# Digits an OCR read confuses (12 Dec 2026: BT13-126 read as BT13-125). Used only to find a read number's neighbours.
+DIGIT_CONFUSIONS = {"0": "869", "1": "74", "2": "7", "3": "859", "4": "19", "5": "638", "6": "580", "7": "12",
+                    "8": "03695", "9": "8043"}
+
+
+def confusable_neighbours(number: object) -> list[str]:
+    """The numbers one look-alike digit away from a read number, in its card part only (after the set code's hyphen,
+    or before a fraction's slash): BT13-125 -> BT13-825, BT13-725, BT13-425, BT13-175, BT13-126, BT13-123, BT13-128."""
+    text = str(number or "").upper().strip()
+    head, sep, tail = text.rpartition("-") if "-" in text else ("", "", text)
+    part, slash, rest = tail.partition("/")
+    out = []
+    for i, ch in enumerate(part):
+        for alt in DIGIT_CONFUSIONS.get(ch, ""):
+            out.append(f"{head}{sep}{part[:i]}{alt}{part[i + 1:]}{slash}{rest}")
+    return [n for n in dict.fromkeys(out) if n != text]
 PICK_TIMEOUT_SECONDS = 15.0
 RUN_SQL = "select ai_observation from tcg.recognition_runs where id=$1 and owner_id=$2"
 RECORD_SQL = """
@@ -586,6 +602,18 @@ async def add_picture_signal(record: dict[str, Any], data: bytes, connection_fac
     # 12 Dec 2026 (TCG_FREE_FIRST_PICTURE_EXACT_NUMBER, off by default): a number snapped from a one-character misread
     # (BT13-125 for BT13-126) is not confirmed by the picture alone; the scan stays with the paid answer.
     inexact = bool(getattr(settings, "ocr_picture_exact_number", False)) and (record.get("snap_distance") or 0) != 0
+    if verdict["picture_accepts"] and not record.get("would_accept") and not inexact \
+            and getattr(settings, "ocr_picture_neighbour_check", False):
+        try:
+            beaten = await _neighbours_beaten(record, refs, data, connection_factory, settings)
+        except Exception as exc:  # noqa: BLE001 - shadow only; when the check cannot run, the picture does not answer
+            beaten = {"ok": False, "neighbours": None, "error": type(exc).__name__}
+            out["picture_neighbour_error"] = type(exc).__name__
+        out["picture_neighbours"] = beaten["neighbours"]
+        if not beaten["ok"]:
+            verdict = {**verdict, "picture_accepts": False}
+            out["silence_cause"] = "PICTURE_NEIGHBOUR_NOT_BEATEN"
+            out["picture_neighbour_pick"] = beaten.get("pick")
     if verdict["picture_accepts"] and not record.get("would_accept") and inexact:
         out["silence_cause"] = "PICTURE_NUMBER_NOT_EXACT"
     elif verdict["picture_accepts"] and not record.get("would_accept"):
@@ -595,6 +623,28 @@ async def add_picture_signal(record: dict[str, Any], data: bytes, connection_fac
     elif record.get("would_accept"):
         out["accepted_by"] = "NAME"
     return out
+
+
+async def _neighbours_beaten(record: Mapping[str, Any], refs: Sequence[Mapping[str, Any]], data: bytes,
+                             connection_factory, settings: Any) -> dict[str, Any]:
+    """Does the read number's card beat its look-alike-digit neighbours' cards? The picture is asked again over both,
+    with the same rule; it passes only when its pick is the read number. No neighbour in the library: passes."""
+    number = record["snapped_number"]
+    forms = [f for n in confusable_neighbours(number) for f in number_forms(n)]
+    if not forms:
+        return {"ok": True, "neighbours": 0}
+    async with connection_factory() as connection:
+        near = [dict(r) for r in await connection.fetch(REFS_SQL, forms)]
+    near = [r for r in near if bare(r.get("card_number")) != bare(number)]
+    if not near:
+        return {"ok": True, "neighbours": 0}
+    both = list(refs)[:PICTURE_MAX_REFERENCES] + near[:max(1, PICTURE_MAX_REFERENCES - len(refs))]
+    reply = await _pick(data, [r["image_url"] for r in both], settings)
+    verdict = picture_verdict(reply, both, margin=settings.ocr_picture_margin_bps / 10000,
+                              floor=settings.ocr_picture_floor_bps / 10000)
+    pick = verdict.get("picture_pick") or {}
+    ok = bool(verdict["picture_accepts"]) and bare(pick.get("card_number")) == bare(number)
+    return {"ok": ok, "neighbours": len(near), "pick": pick.get("card_number")}
 
 
 async def add_variant_picture(record: dict[str, Any], reply: Mapping[str, Any], data: bytes, connection_factory,
