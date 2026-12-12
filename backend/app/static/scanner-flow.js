@@ -3889,6 +3889,8 @@ window.DropRateScanner = (() => {
         const body = node("div", "dr-scan-review-body"); body.append(this.thumb(item, "dr-scan-review-thumb"));
         const copy = node("div", "dr-scan-review-copy");
         copy.append(node("strong", "dr-scan-card-value", priceText(item)));
+        // 12 Dec 2026 (375x812): the tile's Sell block sits right under the price, above the details and Add.
+        const sellSlot = node("div", "dr-scan-sell-slot"); copy.append(sellSlot);
         const fields = node("dl");
         const card = snapshot(selected(item));
         const bookFields = item.bookResult?.fields || {};
@@ -3911,8 +3913,8 @@ window.DropRateScanner = (() => {
             : "Adding confirms you can use this photo for selling. It will be saved to this copy for review."));
         }
         if (this.quickAddable(item)) {
-          const sellBlock = this.scanSellBlock(item);           // Plan 27: above Add, when the sell check says SELL
-          if (sellBlock) copy.append(sellBlock);
+          const sellBlock = this.scanSellBlock(item);           // Plan 27: under the price, when the sell check says SELL
+          if (sellBlock) sellSlot.append(sellBlock);
           const sellHolds = this.scanSellHolds(item);
           const tied = versionChoices(item);
           if (tied.length > 1) {
@@ -3944,12 +3946,13 @@ window.DropRateScanner = (() => {
           // version picked) is no longer a quick Add, yet it is still offered for sale, above its Add link.
           const sellable = item.status === "matched" && this.sellableChosen(item);
           const sellBlock = sellable ? this.scanSellBlock(item) : null;
-          if (sellBlock) copy.append(sellBlock);
+          if (sellBlock) sellSlot.append(sellBlock);
           const edit = button(book(item) ? "Review book details" : item.status === "unresolved" ? "Confirm match" : "Add to collection", () => this.openDetails(item));
           edit.disabled = !this.editable(item) || (sellable && this.scanSellHolds(item)); copy.append(edit);
         }
         // Plan 27: once Sell has added the card, its block ("On sale at £X · Stop selling") stays on the tile.
-        if (!this.quickAddable(item) && item.scanSell?.done && item.scanSell.block) copy.append(item.scanSell.block);
+        if (!this.quickAddable(item) && item.scanSell?.done && item.scanSell.block && !sellSlot.contains(item.scanSell.block))
+          sellSlot.append(item.scanSell.block);
         copy.append(this.removeControl(item));
         if (item.status === "added") copy.append(node("span", "dr-scan-added", item.autoAccept ? "Added automatically" : "Added to collection"));
         if (item.status === "added" && item.finishPick && window.DropRateFinishPick?.needed(item.finishPick)) {
@@ -4378,9 +4381,21 @@ window.DropRateScanner = (() => {
       this.scanSellRedrawSheet(item);
     }
 
+    /* 12 Dec 2026 (24-J's recording review, Luffy OP10-111): Sell redraws the sheet, and the redrawn sheet is shorter
+       ("Going on sale · Undo" is one line), so the saved scroll could not be restored and the sheet jumped, putting
+       Undo under the thumb. The block is the same node before and after: it is kept at the same place on screen. */
     scanSellRedrawSheet(item) {
-      if (this.active() && this.edit?.item === item && !this.sheet.hidden && !this.details.classList.contains("is-search"))
-        this.renderDetails();
+      if (!(this.active() && this.edit?.item === item && !this.sheet.hidden && !this.details.classList.contains("is-search"))) return;
+      const block = item.scanSell?.block;
+      const content = () => this.details.querySelector(".dr-scan-details-content");
+      const offset = () => block?.isConnected && content() ? block.getBoundingClientRect().top - content().getBoundingClientRect().top : null;
+      const before = offset();
+      this.renderDetails();
+      const after = offset();
+      if (before !== null && after !== null && Math.abs(after - before) >= 1) {
+        content().scrollTop += after - before;
+        if (this.edit) this.edit.detailScroll = content().scrollTop;
+      }
     }
 
     /* scan-sell.js's add(catalogueId): this tile's quick Add, awaited (quickAdd itself is unchanged), resolved from the
@@ -4556,6 +4571,10 @@ window.DropRateScanner = (() => {
       const readBlock = edit.selected ? readNumberBlock(lead) : null;
       if (readBlock) answer.append(readBlock);
       content.append(answer);
+      // 12 Dec 2026 (24-J's recording review, 375x812): Sell sits right under the card's name and price, above the
+      // fold, not below "Save scan as", the grader chips and the version tiles.
+      const sellBlock = this.scanSellSheetBlock(item, edit);
+      if (sellBlock) content.append(sellBlock);
       const noSuggestion = !(item.candidates || []).length && !edit.selected && !book(item);
       if (noSuggestion && !graded(edit) && koreanOnly(item)) {
         const missing = node("div", "dr-scan-no-suggestion dr-scan-korean-note");
@@ -4735,9 +4754,6 @@ window.DropRateScanner = (() => {
       }
       if (edit.selected && !edit.selected.catalogue_id) content.append(node("p", "dr-scan-review-note",
         isSealed ? "This sealed product needs Drop Rate identity review before inventory." : "Check that the artwork, edition and language match your card."));
-      // Plan 27: "Sell for £X" for the card chosen here, above Add (camera scans answer in this sheet).
-      const sellBlock = this.scanSellSheetBlock(item, edit);
-      if (sellBlock) content.append(sellBlock);
       content.append(node("p", "dr-scan-detail-message"));
       this.details.append(content);
       const footer = node("footer", "dr-scan-details-footer");
