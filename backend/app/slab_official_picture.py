@@ -17,6 +17,7 @@ Saving the picture as a listing picture stays where it is (slab_official_photo.s
 from __future__ import annotations
 
 import os
+import re
 from typing import Annotated
 from urllib.parse import quote
 
@@ -73,13 +74,16 @@ def _content_type(data: bytes) -> str | None:
     return None
 
 
-@router.get(ROUTE)
+@router.get("/api/v1/grading-certificates/official-picture")
 async def official_picture(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
-                           provider: str = Query(min_length=2, max_length=10),
-                           certificate: str = Query(min_length=3, max_length=20),
-                           side: str = Query(default="FRONT", pattern="^(FRONT|BACK)$")) -> Response:
+                           provider: str = Query(min_length=2, max_length=40),
+                           certificate: str = Query(min_length=3, max_length=40),
+                           side: str = Query(default="FRONT", max_length=40)) -> Response:
     if not enabled():
         raise HTTPException(404, "Official slab pictures are switched off")
+    side = side.strip().upper()
+    if side not in {"FRONT", "BACK"} or not re.fullmatch(r"[A-Za-z0-9-]{3,20}", certificate.strip()):
+        raise HTTPException(404, "No such grader picture")
     from .grading_certificates import _require_active_owner, lookup_grading_certificate  # noqa: PLC0415
     from .slab_official_photo import _download  # noqa: PLC0415
     await _require_active_owner(request, user)
