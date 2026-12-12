@@ -48,6 +48,7 @@ PANE_TEST_UPLOADS = _pane_test_uploads()
 GALLERY_URLS_SQL = ("select distinct image_url from tcg.reference_cards "
                     "where image_url like 'https://%' and system_code = $1")
 INDEX_WAIT_S = 1800
+STALL_S = 300            # a build whose rows have not moved for 5 min is stalled, not slow
 # 11 Dec (Fable): the voted game needs every library game's index, not only the games the kept answers name.
 VOTE_GAMES_SQL = ("select distinct system_code from tcg.reference_cards "
                   "where image_url like 'https://%' and system_code is not null order by 1")
@@ -74,35 +75,74 @@ async def gallery_urls(connection, games: Sequence[str]) -> dict[str, list[str]]
     return {game: [r["image_url"] for r in await connection.fetch(GALLERY_URLS_SQL, game)] for game in games}
 
 
-async def build_reader_indexes(settings, urls_by_game: Mapping[str, Sequence[str]], wait_s: float = INDEX_WAIT_S) -> dict:
+async def build_reader_indexes(settings, urls_by_game: Mapping[str, Sequence[str]], wait_s: float = INDEX_WAIT_S,
+                               poll_s: float = 5.0) -> dict:
     """One nearest index per game on the reader (one build at a time), waiting for each to be READY.
 
     Takes no database connection on purpose (11 Dec crash): the database ends a transaction idle for 10 s
-    (idle_in_transaction_session_timeout), and an index build takes minutes, so holding one across it killed the run."""
+    (idle_in_transaction_session_timeout), and an index build takes minutes, so holding one across it killed the run.
+
+    12 Dec 2026 (81a47af sat 3 h at ~1% CPU): the reader replaces an index on every POST and answers 409 BUSY while
+    another build runs, and a build stands still while a live read holds a lane. So: an index already READY for the
+    same pictures is kept; a 409 waits for the running build; a build whose rows stop moving for STALL_S is reported
+    STALLED and the wait ends; every game's state is printed."""
     import asyncio  # noqa: PLC0415
     out: dict[str, Any] = {}
-    for game, urls in urls_by_game.items():
-        urls = list(urls)
-        status, body = await reader_post(settings, "/v1/features/index", {"name": game, "urls": urls}, timeout=120.0)
-        if status != 202:
-            out[game] = {"state": "NOT_STARTED", "status": status, "detail": body}
-            continue
-        began = time.perf_counter()
-        progress(f"index {game}: build started, {len(urls)} pictures")
+
+    async def states() -> dict:
+        _, state = await reader_post(settings, "/v1/features/index", None)
+        return (state or {}).get("indexes") or {}
+
+    async def wait_for(game: str, began: float) -> dict:
+        index, last_rows, moved = {}, None, time.perf_counter()
         polls = 0
         while time.perf_counter() - began < wait_s:
-            await asyncio.sleep(5)
-            _, state = await reader_post(settings, "/v1/features/index", None)
-            index = (state.get("indexes") or {}).get(game) or {}
+            await asyncio.sleep(poll_s)
+            index = (await states()).get(game) or {}
             polls += 1
+            if index.get("rows") != last_rows:
+                last_rows, moved = index.get("rows"), time.perf_counter()
             if polls % 12 == 0:
                 progress(f"index {game}: {index.get('state')} after {time.perf_counter() - began:.0f} s "
-                         f"({index.get('done', index.get('built', '?'))}/{len(urls)})")
+                         f"(rows {index.get('rows')}, missing {index.get('missing')} of {index.get('urls')})")
             if index.get("state") != "BUILDING":
-                break
+                return index
+            if time.perf_counter() - moved >= STALL_S:
+                return {**index, "state": "STALLED"}
+        return {**index, "state": index.get("state") or "TIMED_OUT"}
+
+    for game, urls in urls_by_game.items():
+        urls = sorted({u for u in urls if isinstance(u, str) and u.startswith("https://")})
+        began = time.perf_counter()
+        current = (await states()).get(game) or {}
+        if current.get("state") == "READY" and current.get("urls") == len(urls):
+            progress(f"index {game}: already READY ({current.get('rows')} rows), kept")
+            out[game] = {**current, "urls_sent": 0, "reused": True, "wait_s": 0}
+            continue
+        status, body = await reader_post(settings, "/v1/features/index", {"name": game, "urls": urls}, timeout=120.0)
+        if status == 409 and (body or {}).get("error") == "BUSY":
+            busy_with = next((n for n, i in (await states()).items() if i.get("state") == "BUILDING"), None)
+            progress(f"index {game}: reader busy building {busy_with}; waiting for it")
+            if busy_with:
+                done = await wait_for(busy_with, began)
+                if done.get("state") == "STALLED":
+                    out[game] = {"state": "NOT_STARTED", "status": 409, "detail": f"{busy_with} STALLED"}
+                    progress(f"index {game}: not started, {busy_with} is stalled (a live read holds a lane?)")
+                    continue
+            status, body = await reader_post(settings, "/v1/features/index", {"name": game, "urls": urls}, timeout=120.0)
+        if status != 202:
+            out[game] = {"state": "NOT_STARTED", "status": status, "detail": body}
+            progress(f"index {game}: NOT STARTED ({status} {body})")
+            continue
+        progress(f"index {game}: build started, {len(urls)} pictures")
+        index = await wait_for(game, began)
         progress(f"index {game}: {index.get('state')} in {time.perf_counter() - began:.0f} s")
         out[game] = {**index, "urls_sent": len(urls), "wait_s": round(time.perf_counter() - began)}
     return out
+
+
+def indexes_ready(reader_indexes: Mapping[str, Any], games: Sequence[str]) -> bool:
+    return all((reader_indexes.get(g) or {}).get("state") == "READY" for g in games)
 
 
 def progress(message: str) -> None:
@@ -830,6 +870,9 @@ async def run(limit: int = 1000) -> dict[str, Any]:
         # First-stage experiment (9 Dec): the reader's nearest index for each game (its own lane). Outside any
         # transaction: the database closes one left idle for 10 s, and a build takes minutes (11 Dec crash).
         reader_indexes = await build_reader_indexes(settings, urls_by_game)
+        if not indexes_ready(reader_indexes, sorted(urls_by_game)):
+            progress("WARNING: not every reader index is READY: the vector first stage and voted-game results are void "
+                     + str({g: (i or {}).get("state") for g, i in reader_indexes.items()}))
         vector_timing: dict[str, list] = {"round_trip_ms": [], "embed_ms": [], "search_ms": [], "refused": []}
         gallery_vecs: dict[str, list] = defaultdict(list)
         gallery_loaded = False
@@ -1624,7 +1667,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             "R7c_voted_game_dev": vector_recipe.voted_report(
                 rows, recipes, right_card, lambda r: (r.get("outcomes") or {}).get("free_reader/fr1-today", "SILENT"), card_of),
             "R7c_preregistered": r7c_report,
-            "vector_firststage": {"indexes": reader_indexes, "refused": dict(Counter(vector_timing["refused"])),
+            "vector_firststage": {"indexes": reader_indexes,
+                                  "all_indexes_ready": indexes_ready(reader_indexes, sorted(reader_indexes)), "refused": dict(Counter(vector_timing["refused"])),
                                   **{k: _quantiles(v) for k, v in vector_timing.items() if k != "refused"}},
             # Pane-check suspects (9 Dec): founder-owner tier-A scans whose photo nearly matches its own stock picture.
             # For review only: a reviewed run joins app/data/pane_test_uploads.json. Run ids in full (this report is

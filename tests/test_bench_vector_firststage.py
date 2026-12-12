@@ -27,7 +27,9 @@ class Connection:
 def test_indexes_are_built_one_game_at_a_time_and_waited_for(monkeypatch):
     bench = load()
     calls = []
-    states = iter(["BUILDING", "READY", "READY"])
+    import itertools
+    # 12 Dec: the step first reads the states (an index READY for the same pictures is kept), then polls.
+    states = itertools.chain(["BUILDING", "BUILDING", "READY"], itertools.repeat("READY"))
 
     async def fake_post(settings, path, body, timeout=60.0):
         calls.append((path, None if body is None else body.get("name"), None if body is None else len(body["urls"])))
@@ -43,7 +45,8 @@ def test_indexes_are_built_one_game_at_a_time_and_waited_for(monkeypatch):
     urls = asyncio.run(bench.gallery_urls(Connection(), ["ONE_PIECE_CARD_GAME", "POKEMON_TCG"]))
     out = asyncio.run(bench.build_reader_indexes(types.SimpleNamespace(), urls))
     assert out["ONE_PIECE_CARD_GAME"]["state"] == "READY" and out["ONE_PIECE_CARD_GAME"]["urls_sent"] == 3
-    assert calls[0] == ("/v1/features/index", "ONE_PIECE_CARD_GAME", 3)
+    posts = [c for c in calls if c[1] is not None]
+    assert posts[0] == ("/v1/features/index", "ONE_PIECE_CARD_GAME", 3)
     assert ("/v1/features/index", "POKEMON_TCG", 3) in calls
 
 
