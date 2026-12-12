@@ -142,6 +142,7 @@ from .don_cards_cardtrader import router as don_cards_cardtrader_router
 from .one_piece_japanese_official import router as one_piece_japanese_official_router
 from .one_piece_english_promos import router as one_piece_english_promos_router
 from .free_reader_health import router as free_reader_health_router
+from .reader_indexes import router as reader_indexes_router
 from .inventory_finish import router as inventory_finish_router
 from .picture_feature_build import router as picture_feature_build_router
 from .founder_exports import router as founder_exports_router
@@ -789,6 +790,7 @@ def create_app() -> FastAPI:
     app.include_router(one_piece_japanese_official_router)
     app.include_router(one_piece_english_promos_router)
     app.include_router(free_reader_health_router)
+    app.include_router(reader_indexes_router)
     app.include_router(inventory_finish_router)
     app.include_router(picture_feature_build_router)
     app.include_router(founder_exports_router)

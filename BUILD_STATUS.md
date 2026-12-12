@@ -1,3 +1,10 @@
+## 12 December 2026 — R7c live part 1: the reader's nearest-picture indexes survive a restart (flag `TCG_R7C_READER_INDEXES`, off; no migration)
+
+- **Why:** R7c, the free scanner's recipe that passed test scoring 2, starts from the reader's nearest library pictures for a game. Only the bench built those indexes, in reader memory, so a restart dropped them.
+- **Reader:** `POST /v1/features/indexes` queues several games and builds them one after another. A game READY for the same pictures is kept. With `persist`, each game's list is saved on the feature volume and rebuilt when the reader starts. Nothing is saved unless asked. Each status adds `paused_s` (time standing aside for live reads), `persisted`, `restored` and `digest`.
+- **Backend:** founder `GET /api/v1/founder/recognition/reader-indexes` shows the library count beside the reader state per game (READY / STALE / QUEUED / BUILDING / FAILED / MISSING) and `all_ready`. `POST` (flag on) sends the bench's own picture list (`GALLERY_URLS_SQL`) for every game, with persist.
+- **Risks:** about 50 MB of float16 vectors for six games (68,300 pictures); builds pause while live reads run; a changed list replaces a READY index until its rebuild ends. Doc: [docs/R7C_LIVE.md](docs/R7C_LIVE.md).
+- **Tests:** `tests/test_reader_indexes_persist.py` (17).
 ## 12 December 2026 — Plan 30 B: readable product addresses (old ones redirect), full headings, clean descriptions, Google condition (branch `feat/plan30-readable-listings`; no migration)
 
 - **Problem:** Merchant Center suspended the store for "Misrepresentation" (3 Dec). Addresses were `drop-rate-inv-<hex>`, the theme's H1 showed only the card name (text before the first ` · `), and descriptions ended in "Inventory ID" and a media-policy sentence.
