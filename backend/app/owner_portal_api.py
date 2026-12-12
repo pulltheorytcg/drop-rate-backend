@@ -1306,6 +1306,9 @@ async def owner_graded_certificate_intake(
 
     provider_result = None
     provider_error = None
+    # 12 Dec 2026: an Add may spend one PSA developer call (psa_developer_lookup; the day's cap applies).
+    from . import psa_developer_lookup  # noqa: PLC0415
+    psa_developer_lookup.allow_request(request, user, "SELLER_ADD")
     try:
         provider_result = await lookup_grading_certificate(
             payload.grading_company,
