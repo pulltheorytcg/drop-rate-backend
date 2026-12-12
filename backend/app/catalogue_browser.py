@@ -114,6 +114,12 @@ def provider_reference_artwork_url(value, provider: str, system_code: str) -> bo
 
 def with_artwork_path(row):
     item = dict(row)
+    mapped = {name: item.pop('mapped_' + name, None) for name in ('provider', 'language', 'provider_id', 'image_url')}
+    if (item.get('source_kind') == 'CATALOGUE' and not item.get('display_image_url') and mapped['image_url']
+            and provider_reference_artwork_url(mapped['image_url'], mapped['provider'], item.get('system_code'))):
+        item['reference_image_path'] = '/api/v1/catalogue-browser/reference-image?' + urlencode({
+            'provider': mapped['provider'], 'system_code': item.get('system_code'), 'language': mapped['language'],
+            'provider_id': mapped['provider_id'], 'v': reference_version(mapped['image_url'])})
     sealed=item.get('source_kind')=='SEALED_REFERENCE'
     if ((item.get('source_kind') == 'REFERENCE' and provider_reference_artwork_url(
             item.get('image_url'), item.get('provider'), item.get('system_code')))
@@ -502,8 +508,21 @@ select 'c:'||p.id::text as key,p.id as catalogue_id,p.product_type,
        p.card_number,p.variant,p.rarity,coalesce(p.language,'Unknown') as language,
        p.system_code,p.release_date,'CATALOGUE'::text as source_kind,
        media.url as display_image_url,media.url as fallback_image_url,
-       media.r2_object_key
+       media.r2_object_key,
+       mapped.provider as mapped_provider,mapped.language as mapped_language,
+       mapped.provider_id as mapped_provider_id,mapped.image_url as mapped_image_url
 from selected p left join lateral (
+  -- 12 Dec 2026 (Graded-mode scans, runs a7ba3108 / 1fe88d42): a catalogue card with no approved photo of its own
+  -- shows its verified mapping's library picture, served by /reference-image as the library rows are.
+  select r.provider,r.language,r.provider_id,r.image_url
+  from tcg.provider_catalogue_mappings m
+  join tcg.reference_cards r on r.provider=m.source_provider and r.provider_id=m.provider_id
+   and r.system_code=m.system_code and (m.provider_language='' or r.language=m.provider_language)
+  where m.catalogue_id=p.id and m.match_status='VERIFIED' and m.provider_entity_type='CARD_PRINTING'
+    and nullif(btrim(r.image_url),'') is not null
+  order by m.verified_at desc nulls last,m.id limit 1
+) mapped on true
+left join lateral (
   select coalesce(m.shopify_cdn_url,m.public_source_url) as url,
          mirror.object_key as r2_object_key
   from tcg.media_assets m

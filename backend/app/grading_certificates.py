@@ -455,7 +455,7 @@ async def lookup_psa_certificate(
                        isinstance(root.get("PSACert"), dict))
         lowered = server_message.casefold()
         if response.status_code in {401, 403}:
-            raise CertificateProviderUpstreamError("PSA refused the API token", "PSA_AUTH_FAILED")
+            raise CertificateProviderUpstreamError("PSA check not available", "PSA_AUTH_FAILED")
         if response.status_code == 429 or "limit" in lowered or "too many" in lowered:
             raise CertificateProviderUpstreamError("PSA's daily call limit was reached", "PSA_RATE_LIMITED")
         if response.status_code >= 500:
@@ -611,7 +611,8 @@ async def lookup_certificate_by_number(
                 failures.append("PSA_INVALID_REQUEST")
             return record, False, tried
         agrees = certificate_agrees(record, card_number=card_number, card_name=card_name)
-        if agrees and provider is GradingProvider.PSA and not record.front_image_url:
+        if agrees and provider is GradingProvider.PSA and not record.front_image_url \
+                and record.source != "PSA_DEVELOPER_API":
             # GetByCertNumber has no pictures: one more call, only for a record that matches the card.
             front, back = await psa_certificate_images(
                 certificate, token=(settings or get_settings()).psa_public_api_token, client=client)
@@ -619,10 +620,13 @@ async def lookup_certificate_by_number(
         return record, agrees, tried
     raw = re.sub(r"[\s-]+", "", str(certificate_number or ""))
     effective = settings or get_settings()
-    if PSA_CERT_PATTERN.fullmatch(raw) and effective.psa_public_api_token:
+    from . import psa_developer_lookup  # noqa: PLC0415
+    developer = psa_developer_lookup.active()
+    if PSA_CERT_PATTERN.fullmatch(raw) and (developer or effective.psa_public_api_token):
         tried.append("PSA")
         try:
-            record = await lookup_psa_certificate(raw, token=effective.psa_public_api_token, client=client)
+            record = (await psa_developer_lookup.lookup(raw) if developer
+                      else await lookup_psa_certificate(raw, token=effective.psa_public_api_token, client=client))
             if certificate_agrees(record, card_number=card_number, card_name=card_name):
                 return record, True, tried
         except (CertificateProviderConfigurationError, CertificateProviderUpstreamError):
@@ -684,6 +688,11 @@ async def lookup_grading_certificate(
     certificate = normalize_certificate_number(provider, certificate_number)
 
     if provider is GradingProvider.PSA:
+        # 12 Dec 2026: with PSA's developer API switched on, every automatic PSA look-up uses it (the old route
+        # answers 403; owner, 8 Dec: the old automatic path goes off once the new one answers).
+        from . import psa_developer_lookup  # noqa: PLC0415
+        if psa_developer_lookup.active():
+            return await psa_developer_lookup.lookup(certificate)
         effective_settings = settings or get_settings()
         return await lookup_psa_certificate(
             certificate,
@@ -1097,6 +1106,8 @@ async def grading_slab_scan(
     user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> dict[str, Any]:
     await _require_active_owner(request, user)
+    from . import psa_developer_lookup  # noqa: PLC0415
+    psa_developer_lookup.allow_request(request, user, "SCAN")
     timings_ms: dict[str, float] = {}
     started = time.perf_counter()
     try:
@@ -1140,6 +1151,8 @@ async def grading_certificate_lookup(
     user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> GradingCertificateResult:
     await _require_active_owner(request, user)
+    from . import psa_developer_lookup  # noqa: PLC0415
+    psa_developer_lookup.allow_request(request, user, "SELLER_ADD")
     try:
         result = await lookup_grading_certificate(
             payload.grader,
@@ -1155,9 +1168,10 @@ async def grading_certificate_lookup(
         result = manual_provider_result(provider, certificate)
         result.warnings.append("PROVIDER_NOT_CONFIGURED")
     except CertificateProviderUpstreamError as exc:
+        # 12 Dec 2026: say what happened ("PSA check not available", the day's limit), not "provider unavailable".
         raise HTTPException(
             status_code=502,
-            detail="Grading certificate provider is unavailable",
+            detail=str(exc) or "Grading certificate provider is unavailable",
         ) from exc
 
     result.display_grade = grade_value(result.provider.value, result.grade)
@@ -1220,6 +1234,8 @@ async def grading_certificate_lookup_by_number(
     slab's identity for the scanner to show first, never an automatic add.
     """
     await _require_active_owner(request, user)
+    from . import psa_developer_lookup  # noqa: PLC0415
+    psa_developer_lookup.allow_request(request, user, "SCAN")
     certificate = re.sub(r"[\s-]+", "", payload.certificate_number)
     try:
         record, agrees, tried = await lookup_certificate_by_number(

@@ -128,6 +128,11 @@ async def save_official_slab_photo(connection: Any, *, owner_id: Any, inventory_
                                    record: Any, card_name: str, card_number: str, grade: str) -> dict[str, Any]:
     """At add: save the grader photos; the copy and the Shopify file follow in the background."""
     del owner_id, user_id  # the database function binds the item's owner and the signed-in user
+    if getattr(record, "source", None) == "PSA_DEVELOPER_API":
+        # 12 Dec 2026 (Fable, from PSA's terms): a PSA picture on Shopify/eBay must be refreshed or removed within
+        # 60 days of the look-up. Until that refresh job exists, PSA developer pictures are shown (our own
+        # route, <= 60-day cache) but never saved as listing pictures.
+        return {"saved": False, "reason": "PSA_LISTING_PICTURES_NOT_YET", "media_ids": []}
     rows = photo_rows(record, card_name=card_name, card_number=card_number, grade=grade)
     if not rows:
         return {"saved": False, "reason": "NO_MATCHING_OFFICIAL_IMAGE", "media_ids": []}
