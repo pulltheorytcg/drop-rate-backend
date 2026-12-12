@@ -88,14 +88,27 @@ async def build_reader_indexes(settings, urls_by_game: Mapping[str, Sequence[str
             out[game] = {"state": "NOT_STARTED", "status": status, "detail": body}
             continue
         began = time.perf_counter()
+        progress(f"index {game}: build started, {len(urls)} pictures")
+        polls = 0
         while time.perf_counter() - began < wait_s:
             await asyncio.sleep(5)
             _, state = await reader_post(settings, "/v1/features/index", None)
             index = (state.get("indexes") or {}).get(game) or {}
+            polls += 1
+            if polls % 12 == 0:
+                progress(f"index {game}: {index.get('state')} after {time.perf_counter() - began:.0f} s "
+                         f"({index.get('done', index.get('built', '?'))}/{len(urls)})")
             if index.get("state") != "BUILDING":
                 break
-        out[game] = {**index, "urls_sent": len(urls)}
+        progress(f"index {game}: {index.get('state')} in {time.perf_counter() - began:.0f} s")
+        out[game] = {**index, "urls_sent": len(urls), "wait_s": round(time.perf_counter() - began)}
     return out
+
+
+def progress(message: str) -> None:
+    """12 Dec 2026 (81a47af ran 3 h with no sign of where): one stderr line per stage, never in the output JSON."""
+    import sys  # noqa: PLC0415
+    print(f"[scan-bench {time.strftime('%H:%M:%S')}] {message}", file=sys.stderr, flush=True)
 
 
 def _quantiles(values: Sequence[float]) -> dict[str, Any]:
@@ -904,7 +917,10 @@ async def run(limit: int = 1000) -> dict[str, Any]:
         disputed_frozen = Counter(
             str(frozen_sides.get(hashed_key(card_key(kept_answers[r])), "new")).split("_")[0]
             for r in merged["disputed_runs"] if r in kept_answers)
-        for run_id in sorted(truths)[:limit]:
+        progress(f"scanning {min(len(truths), limit) if limit else len(truths)} scans")
+        for done_count, run_id in enumerate(sorted(truths)[:limit]):
+            if done_count and done_count % 20 == 0:
+                progress(f"{done_count} scans in {time.perf_counter() - began:.0f} s; failures {dict(failures.most_common(4))}")
             photo, truth = latest[run_id], truths[run_id]
             try:
                 data = await read_kept_photo_bytes(photo["object_key"], photo["sha256"], photo["size_bytes"])
