@@ -119,6 +119,9 @@ class SellRequest(BaseModel):
     # Plan 27: "SCAN_SELL" when the scanner tile's one tap made this sale, so the listing can be traced to its
     # scan (the scan's run id is already in source_record.recognition_run_id). Changes no rule.
     origin: Literal["SCAN_SELL"] | None = None
+    # 12 Dec 2026 (language_check.py, TCG_LANGUAGE_CHECK_ENABLED, off): the seller confirms the recorded language
+    # when our scan read a Pokemon card as the other of English/Japanese. Ignored while the check is off.
+    language_confirmed: bool | None = None
 
 
 class StopRequest(BaseModel):
@@ -443,6 +446,12 @@ async def sell(
         reasons = sell_blockers(item, condition=condition, price_minor=payload.store_price_minor)
         if reasons:
             raise HTTPException(422, {"state": "BLOCKED", "reasons": reasons})
+        language_record = None
+        from . import language_check  # noqa: PLC0415
+        if language_check.enabled():
+            # 12 Dec 2026: what our own scans read for this card against its recorded language (off by default).
+            language_record = await language_check.sell_check(
+                connection, item, locked, language_confirmed=payload.language_confirmed, user_id=user.user_id)
 
         if not founder and payload.who_posts == "DROP_RATE":
             target, basis, check_reason = "INSPECTION", "", None
@@ -527,13 +536,15 @@ async def sell(
                  status=$7,
                  sale_intent='FOR_SALE',
                  identity_confirmed=case when $8 then true else identity_confirmed end,
-                 source_record=coalesce(source_record,'{}'::jsonb) || jsonb_build_object('quick_sell',$9::jsonb),
+                 source_record=coalesce(source_record,'{}'::jsonb) || jsonb_build_object('quick_sell',$9::jsonb)
+                   || coalesce($10::jsonb,'{}'::jsonb),
                  version=version+1,
                  updated_at=clock_timestamp()
                where id=$1 and owner_id=$2 and version=$3
                returning id,inventory_code,status,sale_intent,version,store_price_minor""",
             inventory_id, owner_id, payload.version, payload.store_price_minor, condition,
             location_id, target, target == "APPROVED", json.dumps(quick_sell),
+            json.dumps({"language_check": language_record}) if language_record else None,
         )
         if row is None:
             raise HTTPException(409, "This card changed. Refresh and try again.")

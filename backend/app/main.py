@@ -819,6 +819,9 @@ def create_app() -> FastAPI:
     # Plan 27 (11 Dec 2026): "Sell for £X" on the scanner tile: ready check, trail, founder report.
     from .scan_sell import router as scan_sell_router
     app.include_router(scan_sell_router)
+    # 12 Dec 2026: language check at listing (language_check.py, TCG_LANGUAGE_CHECK_ENABLED, off): founder report.
+    from .language_check import router as language_check_router
+    app.include_router(language_check_router)
     app.include_router(whatnot_synced_buy_it_now_router)
     app.include_router(book_asking_router)
     return app
