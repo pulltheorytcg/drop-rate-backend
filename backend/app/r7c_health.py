@@ -98,9 +98,17 @@ def same_card(answer: Mapping[str, Any], number: object, name: object) -> bool:
 
 
 def confirmed(row: Mapping[str, Any]) -> bool:
-    """The bench's tier-A rule: a seller confirmation of our own suggestion or search, a card, no CardSight."""
-    return (row.get("feedback_outcome") in CONFIRMED_OUTCOMES and row.get("label_provenance") in CONFIRMED_PROVENANCE
-            and not row.get("assist_provider") and bool(row.get("confirmed_number")))
+    """A measuring label under the CardSight label policy (recognition_label_policy: our engine's accuracy only on our
+    own labels, never a known-wrong or pane-test scan), and the bench's stricter tier-A rule on top: a seller
+    confirmation of our own suggestion or search, a card, and no CardSight assist at all."""
+    from .recognition_label_policy import (  # noqa: PLC0415
+        EXCLUDED_LABEL_RUN_IDS, PANE_TEST_UPLOAD_RUN_IDS, SHADOW_REPORT_LABEL_SOURCES, training_allowed)
+    provenance, outcome = row.get("label_provenance"), row.get("feedback_outcome")
+    run = str(row.get("run_id") or "").lower()
+    return (outcome in CONFIRMED_OUTCOMES and provenance in CONFIRMED_PROVENANCE
+            and training_allowed(provenance, outcome, SHADOW_REPORT_LABEL_SOURCES)
+            and not row.get("assist_provider") and bool(row.get("confirmed_number"))
+            and run not in EXCLUDED_LABEL_RUN_IDS and run not in PANE_TEST_UPLOAD_RUN_IDS)
 
 
 def _shadow(row: Mapping[str, Any]) -> dict[str, Any]:

@@ -46,9 +46,13 @@ def test_card_level_agreement():
 
 def test_only_confirmations_of_our_own_answers_without_cardsight_count():
     rows = [row(1), row(2, assist="cardsight"), row(3, provenance="CARDSIGHT_ACCEPTED"), row(4, outcome="REJECTED_ALL"),
-            row(5, provenance=None), row(6, confirmed=None), row(7, by="today"), row(8, error="RuntimeError")]
+            row(5, provenance=None), row(6, confirmed=None), row(7, by="today"), row(8, error="RuntimeError"),
+            row(9, provenance="CARDSIGHT_CORRECTED_BY_SEARCH", outcome="CORRECTED_BY_SEARCH")]
+    excluded = row(10)
+    excluded["run_id"] = "56875b17-1878-44ca-999f-1856b2809202"            # the policy's known-wrong scan
+    rows.append(excluded)
     out = h.report(rows)
-    assert out["shadowed"] == 8 and out["shadow_errors"] == 1
+    assert out["shadowed"] == 10 and out["shadow_errors"] == 1
     assert out["overall"]["answered"] == 2 and out["overall"]["agreed"] == 2
 
 
