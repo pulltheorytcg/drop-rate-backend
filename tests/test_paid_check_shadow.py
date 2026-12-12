@@ -85,3 +85,35 @@ def test_a_reader_error_is_left_alone_and_a_failure_never_raises(monkeypatch):
     record = {"snapped_number": "OP01-001"}
     asyncio.run(pc.attach(Broken(), record, "run-1", SimpleNamespace(paid_check_shadow_enabled=True)))
     assert "paid_check" not in record
+
+
+def test_the_12_dec_false_alarms_are_gone():
+    """Owner session 12 Dec 12:23 (SCAN-REVIEW-2026-12-12.md): 5 of 6 R6 flags were false."""
+    # Rayleigh OP13-066: two suppliers' ids, verified to one catalogue card.
+    out = pc.check({"snapped_number": "OP13-066", "picture_pick": {"card_number": "OP13-066", "provider_id": "OP13-066"}},
+                   {"provider_id": "569113/OP13-066", "number": "OP13-066", "catalogue_id": "85a94d5b"}, ["85a94d5b"])
+    assert out["flag"] is False and out["checks"]["picture_printing"] == "agrees"
+    # Pikachu: the catalogue's bare "58" is the card read as "58/102" (no longer "58102" != "58").
+    out = pc.check({"snapped_number": "58/102", "picture_pick": {"card_number": "58/102", "provider_id": "base1-58"}},
+                   {"provider_id": "base1-58", "number": "58", "catalogue_id": "fd53496c"})
+    assert out["flag"] is False and out["checks"]["number"] == "agrees" and out["checks"]["picture_card"] == "agrees"
+    # Piccolo BT23-048 and Kyros OP10-046: look-alike groups are judged at card level only.
+    for number, pick in (("BT23-048", "428023:BT23-048.png"), ("OP10-046", "OP10-046_r1")):
+        out = pc.check({"snapped_number": number, "picture_pick": {"card_number": number, "provider_id": pick}},
+                       {"provider_id": "x", "number": number, "catalogue_id": "c1"}, ["c2"])
+        assert out["flag"] is False and out["checks"]["picture_printing"] == "not_read"
+
+
+def test_real_disagreements_still_flag():
+    # Another printing, not verified to the paid card's catalogue card.
+    out = pc.check({"snapped_number": "OP06-119", "picture_pick": {"card_number": "OP06-119", "provider_id": "OP06-119_p1"}},
+                   {"provider_id": "OP06-119", "number": "OP06-119", "catalogue_id": "c1"}, ["c2"])
+    assert out["disagreed"] == ["picture_printing"]
+    # Another card, another set size, another number: still disagree.
+    assert pc.check({"snapped_number": "58/64"}, {"number": "58/102"})["checks"]["number"] == "disagrees"
+    assert pc.check({"snapped_number": "OP10-045"}, {"number": "OP10-046"})["checks"]["number"] == "disagrees"
+
+
+def test_same_number_rule():
+    assert pc.same_number("019/64", "019/064") and pc.same_number("58", "58/102") and pc.same_number("op06-119", "OP06-119")
+    assert not pc.same_number("58/64", "58/102") and not pc.same_number("", "") and not pc.same_number("580", "58/102")

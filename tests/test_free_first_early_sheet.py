@@ -72,6 +72,31 @@ def test_free_first_then_result_on_one_request(app, monkeypatch):
     assert events(response.text)[0][1]["card"]["name"] == "Silvers Rayleigh"
 
 
+def test_the_early_card_is_stamped_ready_written_and_the_result_written(app, monkeypatch):
+    """12 Dec 2026: the early card was ready about 2 s after the photo yet reached the phone with the paid answer when
+    scans overlapped. The stream stamps, in ms from the request's start, when the card was ready, when it was written,
+    and when the result was written; the stored record shares the dict, so stamps written later are kept."""
+    seen = {}
+
+    async def fake_resolve(payload, request, user, background_tasks, settings, *, on_free=None, early=None):
+        seen["early"] = early
+        await on_free(FREE)
+        await asyncio.sleep(0.05)
+        return {"run": {"id": "r"}, "candidates": []}
+    monkeypatch.setattr(recognition, "_resolve", fake_resolve)
+    response = TestClient(app).post("/api/v1/recognition/resolve", json=BODY, headers={"Accept": "text/event-stream"})
+    assert [name for name, _ in events(response.text)] == ["free", "result"]
+    early = seen["early"]
+    assert {"ready_ms", "written_ms", "result_written_ms"} <= set(early)
+    assert early["ready_ms"] <= early["written_ms"] <= early["result_written_ms"]
+    assert early["result_written_ms"] - early["written_ms"] >= 40        # the card went out before the result
+
+
+def test_the_stored_record_shares_the_live_early_dict():
+    source = Path(recognition.__file__).read_text(encoding="utf-8")
+    assert 'kept["free_record"]["early"] = early' in source
+
+
 @pytest.mark.parametrize("raised,status", [(HTTPException(429, "Too many", headers={"Retry-After": "2"}), 429),
                                            (RuntimeError("boom"), 500)])
 def test_failures_are_error_events_so_the_scanner_retries_as_today(app, monkeypatch, raised, status):

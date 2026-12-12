@@ -168,13 +168,27 @@ def allowed_owner(settings: Any, owner_id: Any, founder: bool) -> bool:
     return str(owner_id).lower() in listed
 
 
-def _flagged(paid_check: Any) -> bool:
+def _flag_kind(paid_check: Any) -> str | None:
+    """None (no flag), "PRINTING" (only the picture step's printing disagreed) or "BLOCK" (anything else).
+
+    Lead's ruling, 12 Dec 2026 (Sunny's scans: the shown answer was the paid reader's own printing four times, and
+    only the picture step leaned elsewhere): a printing-only doubt asks the seller to choose the version, never
+    preselected; a number or card disagreement, or a flag that does not say what disagreed, blocks Sell."""
     if isinstance(paid_check, str):
         try:
             paid_check = json.loads(paid_check)
         except ValueError:
-            return False
-    return isinstance(paid_check, dict) and bool(paid_check.get("flag"))
+            return None
+    if not isinstance(paid_check, dict) or not paid_check.get("flag"):
+        return None
+    disagreed = paid_check.get("disagreed")
+    if isinstance(disagreed, list) and disagreed and set(disagreed) == {"picture_printing"}:
+        return "PRINTING"
+    return "BLOCK"
+
+
+def _flagged(paid_check: Any) -> bool:
+    return _flag_kind(paid_check) is not None
 
 
 def _readers_agree(run: dict, catalogue_id: Any) -> bool:
@@ -189,8 +203,17 @@ def _readers_agree(run: dict, catalogue_id: Any) -> bool:
     return str(live.get("candidate_id")) == str(catalogue_id) == str(run.get("top_catalogue_id"))
 
 
+def slabs_enabled() -> bool:
+    """Sell on a slab scan (12 Dec 2026): TCG_SCAN_SELL_SLABS_ENABLED and option A (a matching PSA/ACE record
+    verifies the slab, TCG_SLAB_CERT_VERIFIES_ENABLED) must both be on. Off by default."""
+    import os  # noqa: PLC0415
+    from . import slab_cert_verify  # noqa: PLC0415
+    own = (os.getenv("TCG_SCAN_SELL_SLABS_ENABLED") or "").strip().casefold() in {"1", "true", "yes", "on"}
+    return own and slab_cert_verify.enabled()
+
+
 def decide(product: dict | None, run: dict | None, *, version_tapped: bool, price_minor: int | None,
-           price_label: str | None, picture: bool) -> dict[str, Any]:
+           price_label: str | None, picture: bool, slabs: bool = False) -> dict[str, Any]:
     """The tile's offer for one scanned card. Pure: everything it needs is passed in."""
     answer: dict[str, Any] = {"offer": "ADD_ONLY", "reasons": [], "missing": [], "price_minor": None,
                               "price_label": None, "condition": CONDITION_DEFAULT,
@@ -202,19 +225,30 @@ def decide(product: dict | None, run: dict | None, *, version_tapped: bool, pric
         answer["reasons"].append("NOT_A_CARD")
         return answer
     if str(run.get("object_type") or "").upper() == "GRADED_CARD":
-        answer["reasons"].append("GRADED_SLAB")         # slabs: Sunny's choice in the status page, Part 4b
+        if not slabs or (clean_language(product.get("language")) or "").casefold() == KOREAN:
+            answer["reasons"].append("GRADED_SLAB" if not slabs else "KOREAN")  # Part 4b; Korean never sold
+            return answer
+        # 12 Dec 2026: a slab is identified by its certificate, not by printing tiles. Sell is offered; the slab
+        # is verified at Add by its grader's record (option A) and the tile sells it only if it came back
+        # VERIFIED_GRADED (scan-sell.js reads it back). A raw card's Near Mint price never stands for a slab:
+        # the seller sets the slab's price. The grader's photo saved at Add is its listing picture.
+        answer.update({"offer": "SELL", "graded": True, "condition": None, "picture": "READY"})
+        answer["reasons"].append("SLAB_VERIFIED_AT_ADD")
+        answer["missing"].append("price")
         return answer
     if (clean_language(product.get("language")) or "").casefold() == KOREAN:
         answer["reasons"].append("KOREAN")              # owner rule 7 Dec: kept, never sold
         return answer
-    if _flagged(run.get("paid_check")):
-        answer["reasons"].append("PAID_CHECK_FLAGGED")  # R6: Add and version tiles, never Sell
+    flag = _flag_kind(run.get("paid_check"))
+    if flag == "BLOCK":
+        answer["reasons"].append("PAID_CHECK_FLAGGED")  # R6: number or card disagreed: Add and version tiles only
         return answer
     single = int(product.get("printings") or 0) <= 1
-    agree = _readers_agree(run, product.get("id"))
+    # A printing-only flag: the readers' agreement no longer settles the printing; the seller's tap does.
+    agree = _readers_agree(run, product.get("id")) and flag != "PRINTING"
     if not (single or version_tapped or agree):
         answer["offer"] = "VERSIONS"
-        answer["reasons"].append("PRINTING_NOT_CERTAIN")
+        answer["reasons"].append("PRINTING_FLAGGED" if flag == "PRINTING" else "PRINTING_NOT_CERTAIN")
         return answer
     answer["reasons"].append("SINGLE_PRINTING" if single else "VERSION_TAPPED" if version_tapped else "READERS_AGREE")
     if str(product.get("variant") or "").strip().casefold() not in KNOWN_FINISHES:
@@ -350,12 +384,14 @@ async def ready(payload: ReadyRequest, request: Request,
     # A finish or language chip never stands in for the version choice: it is only offered once Sell is.
     answer = decide(product, dict(run_row) if run_row else None,
                     version_tapped=payload.version_tapped,
-                    price_minor=price_minor, price_label=price_label, picture=picture)
+                    price_minor=price_minor, price_label=price_label, picture=picture, slabs=slabs_enabled())
     answer["catalogue_id"] = str(product["id"]) if product else None
     answer["options"] = options
     if answer["offer"] == "VERSIONS" and product is not None:
         answer["versions"] = await _versions(request, user, product, payload.run_id, owner_id)
-        answer["likely_catalogue_id"] = likely_version(answer["versions"])
+        # A printing the picture check doubted is never preselected (12 Dec 2026).
+        answer["likely_catalogue_id"] = (None if "PRINTING_FLAGGED" in answer["reasons"]
+                                         else likely_version(answer["versions"]))
     return answer
 
 

@@ -62,8 +62,23 @@ def test_both_readers_agreeing_on_the_printing_offers_sell():
     assert _decide(_product(printings=3), text)["offer"] == "SELL"
 
 
+def test_a_printing_only_flag_asks_for_the_version_and_a_tap_then_sells():
+    flag = {"flag": True, "disagreed": ["picture_printing"]}
+    asked = _decide(_product(printings=2), _run(paid_check=flag))
+    assert asked["offer"] == "VERSIONS" and asked["reasons"] == ["PRINTING_FLAGGED"]
+    # Even when both readers agree, the doubted printing is the seller's to choose.
+    agree = _run(paid_check=json.dumps(flag), free_live={"used": True, "candidate_id": str(CAT)})
+    assert _decide(_product(printings=2), agree)["offer"] == "VERSIONS"
+    assert _decide(_product(printings=2), _run(paid_check=flag), tapped=True)["offer"] == "SELL"
+    # A card that exists in one printing only has nothing to choose.
+    assert _decide(_product(printings=1), _run(paid_check=flag))["offer"] == "SELL"
+    assert 'answer["likely_catalogue_id"] = (None if "PRINTING_FLAGGED" in answer["reasons"]' in \
+        (ROOT / "backend/app/scan_sell.py").read_text(encoding="utf-8")
+
+
 def test_a_paid_check_flag_means_add_and_versions_never_sell():
-    for flag in ({"flag": True, "disagreed": ["number"]}, json.dumps({"flag": True})):
+    for flag in ({"flag": True, "disagreed": ["number"]}, {"flag": True, "disagreed": ["picture_printing", "number"]},
+                 {"flag": True, "disagreed": ["picture_card"]}, json.dumps({"flag": True})):
         answer = _decide(run=_run(paid_check=flag), tapped=True)
         assert answer["offer"] == "ADD_ONLY" and answer["reasons"] == ["PAID_CHECK_FLAGGED"]
     assert _decide(run=_run(paid_check={"flag": False}))["offer"] == "SELL"
@@ -350,3 +365,25 @@ def test_a_guide_under_the_one_pound_minimum_is_said_never_prefilled():
     assert _decide(price=420).get("guide_minor") is None
     assert scan_sell.under_minimum(99) == 99 and scan_sell.under_minimum(100) is None
     assert scan_sell.under_minimum(True) is None and scan_sell.under_minimum(None) is None
+
+
+# --- slabs (12 Dec 2026): Sell on a slab scan, verified at Add by its grader's record ---------------------------
+
+def test_a_slab_is_offered_sell_only_with_both_switches_and_asks_its_price(monkeypatch):
+    slab = _run(object_type="GRADED_CARD")
+    assert _decide(run=slab)["reasons"] == ["GRADED_SLAB"]
+    answer = scan_sell.decide(_product(printings=3), slab, version_tapped=False, price_minor=420, price_label="x",
+                              picture=False, slabs=True)
+    assert answer["offer"] == "SELL" and answer["graded"] is True and answer["reasons"] == ["SLAB_VERIFIED_AT_ADD"]
+    assert answer["missing"] == ["price"] and answer["price_minor"] is None   # a raw price never stands for a slab
+    korean = scan_sell.decide(_product(language="Korean"), slab, version_tapped=False, price_minor=None,
+                              price_label=None, picture=True, slabs=True)
+    assert korean["offer"] == "ADD_ONLY" and korean["reasons"] == ["KOREAN"]
+    monkeypatch.delenv("TCG_SCAN_SELL_SLABS_ENABLED", raising=False)
+    assert scan_sell.slabs_enabled() is False
+    monkeypatch.setenv("TCG_SCAN_SELL_SLABS_ENABLED", "true")
+    monkeypatch.delenv("TCG_SLAB_CERT_VERIFIES_ENABLED", raising=False)
+    assert scan_sell.slabs_enabled() is False                               # option A must be on too
+    monkeypatch.setenv("TCG_SLAB_CERT_VERIFIES_ENABLED", "true")
+    assert scan_sell.slabs_enabled() is True
+    assert "slabs=slabs_enabled()" in (ROOT / "backend/app/scan_sell.py").read_text(encoding="utf-8")
