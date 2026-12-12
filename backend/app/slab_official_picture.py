@@ -51,6 +51,9 @@ def picture_url(record: object, side: str = "FRONT") -> str | None:
         return None
     provider = getattr(getattr(record, "provider", None), "value", getattr(record, "provider", None))
     url = str(getattr(record, "front_image_url" if side == "FRONT" else "back_image_url", "") or "")
+    if provider == "PSA" and getattr(record, "source", None) == "PSA_DEVELOPER_API":
+        # The address came from PSA's own authenticated answer (server side, never the browser): PSA's host.
+        return url if url.startswith("https://") else None
     hosts = allowed_hosts(str(provider or ""))
     return url if url and any(url.startswith(h.rstrip("/") + "/") or url == h for h in hosts) else None
 
@@ -90,6 +93,13 @@ async def official_picture(request: Request, user: Annotated[AuthenticatedUser, 
     name = provider.strip().upper()
     if name not in {"ACE", "PSA"}:
         raise HTTPException(404, "No automatic pictures for this grader")
+    if name == "PSA":
+        # Each view must not spend one of the day's 25 PSA calls: PSA pictures need the <= 60-day cache.
+        from . import grader_cert_check, psa_developer_lookup  # noqa: PLC0415
+        settings = grader_cert_check.config()
+        if not (psa_developer_lookup.active() and settings and settings["cache"]):
+            raise HTTPException(404, "PSA pictures need the PSA look-up and its 60-day cache switched on")
+        psa_developer_lookup.allow_request(request, user, "SCAN")
     try:
         record = await lookup_grading_certificate(name, certificate)
     except Exception as exc:  # noqa: BLE001 - the picture is optional; never a 500

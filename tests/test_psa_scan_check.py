@@ -274,4 +274,7 @@ def test_nothing_from_psa_reaches_scanner_bench_training_or_matching():
     users = sorted(p.name for p in (ROOT / "backend/app").rglob("*.py")
                    if re.search(r"grader_cert_cache|get_grader_cert_cache|grader_cert_check", p.read_text(encoding="utf-8"))
                    and p.name not in {"grader_cert_check.py", "psa_cache.py"})
-    assert users == ["main.py"], users
+    # 12 Dec 2026 (Fable's ruling from PSA's terms, via the lead): slab look-ups/intake (psa_developer_lookup) and
+    # showing PSA's slab picture through our own route (slab_official_picture) may read it; still nothing for the
+    # scanner's reading, the bench, training or picture matching.
+    assert users == ["main.py", "psa_developer_lookup.py", "slab_official_picture.py"], users

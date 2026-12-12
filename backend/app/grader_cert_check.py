@@ -37,8 +37,10 @@ caching up to 60 days, no permanent storage):
                                    the founder probe, which records the response's SHAPE (names and kinds,
                                    never a value) in the call log, once.
 
-Nothing from PSA goes into the scanner, the bench, training or picture matching, and PSA pictures are never
-fetched, stored or used as listing pictures.
+Nothing from PSA goes into the scanner, the bench, training or picture matching. 12 Dec 2026 (Fable's ruling from
+PSA's terms): slab look-ups and intake use this route too (psa_developer_lookup.py), and PSA's picture of a slab
+may be SHOWN on the scan result and our item page through our own route from the <= 60-day cache
+(slab_official_picture.py). PSA pictures are not saved as listing pictures until the 60-day refresh job exists.
 """
 from __future__ import annotations
 

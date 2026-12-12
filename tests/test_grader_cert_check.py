@@ -181,7 +181,9 @@ def test_nothing_about_the_graders_api_is_in_the_public_code():
 def test_no_scanner_training_or_matching_code_uses_the_check():
     users = sorted(p.name for p in (ROOT / "backend/app").rglob("*.py")
                    if "grader_cert_check" in p.read_text(encoding="utf-8") and p.name != "grader_cert_check.py")
-    assert users == ["main.py"], users
+    # 12 Dec 2026 (Fable's ruling via the lead): slab look-ups/intake and showing PSA's slab picture through our own
+    # route may use it; still nothing for the scanner's reading, training or picture matching.
+    assert users == ["main.py", "psa_developer_lookup.py", "slab_official_picture.py"], users
 
 
 def test_the_call_log_holds_no_grader_data_and_counts_the_pacific_day():

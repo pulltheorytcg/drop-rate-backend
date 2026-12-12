@@ -10,6 +10,31 @@ window.DropRateInventory = (() => {
   // must not erase the other side or the seller's unsaved preparation fields.
   let comicDraft = null;
   const comicPreviewUrls = new Set();
+  /* 12 Dec 2026: the grader's own picture of a verified PSA/ACE slab, through Drop Rate's own address
+     (slab_official_picture.py; nothing stored, PSA within its 60-day rule). Hidden when unavailable or switched off. */
+  function graderPicture(item, content) {
+    const grader = String(item.grading_company || "").trim().toUpperCase();
+    if (!["PSA", "ACE"].includes(grader) || !String(item.certificate_number || "").trim()) return;
+    const box = el("figure", "owner-item-section owner-grader-picture"); box.hidden = true;
+    const img = el("img"); img.alt = `${grader}'s photo of this slab`; img.loading = "lazy";
+    box.append(img, el("figcaption", "", `${grader}'s photo of this slab, from its certificate record`));
+    content.append(box);
+    const path = `/api/v1/grading-certificates/official-picture?provider=${encodeURIComponent(grader)}`
+      + `&certificate=${encodeURIComponent(String(item.certificate_number).trim())}&side=FRONT`;
+    (async () => {
+      try {
+        const response = await fetch(path, {headers: {Authorization: `Bearer ${state.session.access_token}`}, cache: "no-store"});
+        if (!response.ok) return;
+        const blob = await response.blob();
+        if (!/^image\/(png|jpeg|webp)$/.test(blob.type) || !box.isConnected) return;
+        const url = URL.createObjectURL(blob);
+        img.addEventListener("load", () => { box.hidden = false; }, {once: true});
+        img.addEventListener("error", () => URL.revokeObjectURL(url), {once: true});
+        img.src = url;
+      } catch (_) { /* optional: the slab's own photos still show */ }
+    })();
+  }
+
   function releaseComicPreviews() {
     for (const url of comicPreviewUrls) URL.revokeObjectURL(url);
     comicPreviewUrls.clear();
@@ -749,6 +774,11 @@ window.DropRateInventory = (() => {
         ["Printing", book.printing_number], ["Cover / variant", book.cover_code],
         ["Cover artist", book.cover_artist], ["ISBN / barcode", book.barcode_gtin], ["Notes", book.notes]);
     }
+    // 12 Dec 2026: a slab verified by its grader's record (option A) says so.
+    const slabCheck = item.slab_verification && typeof item.slab_verification === "object" ? item.slab_verification : null;
+    if (item.condition_review_status === "VERIFIED_GRADED" && slabCheck?.basis === "CERTIFICATE_LOOKUP") {
+      rows.push(["Verified", `By ${slabCheck.provider || item.grading_company} look-up · grade ${item.grade} matches`]);
+    }
     for (const [labelText, valueText] of rows) {
       if (valueText == null || String(valueText).trim() === "") continue;
       const pair = el("div", "owner-item-fact");
@@ -756,6 +786,7 @@ window.DropRateInventory = (() => {
       list.append(pair);
     }
     facts.append(list); content.append(facts);
+    graderPicture(item, content);
     // 7 Dec 2026 (#1464): a card in finish "Unknown" is never priced; one tap sets its finish.
     if (active(item) && window.DropRateFinishPick?.needed(item)) {
       const finish = el("section", "owner-item-section owner-item-finish");

@@ -106,6 +106,7 @@ async def add_reference_artwork(connection, items):
 DETAIL_SQL = """
 select i.id,i.inventory_code,i.catalogue_id,i.version,i.status,i.sale_intent,
  i.condition,i.seal_status,i.grading_company,i.grade,i.certificate_number,i.condition_review_status,
+ to_jsonb(i)->'source_record'->'slab_verification' as slab_verification,
  o.owner_type,p.language as catalogue_language,pr.identity_status as catalogue_identity_status,
  pr.attributes->'sports_card' as sports_card,pr.attributes->'figure_details' as figure_details,
  pr.attributes->>'identity_source' as identity_source,
