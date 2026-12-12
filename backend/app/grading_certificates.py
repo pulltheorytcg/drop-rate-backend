@@ -1234,6 +1234,11 @@ async def grading_certificate_lookup_by_number(
                                       grader=hint_grader, card_number=payload.card_number)
     logger.info("grading_certificate_by_number tried=%s found=%s agrees=%s stock_hint=%s user_id=%s",
                 ",".join(tried) or "-", record.provider.value if record else "-", agrees, len(hint), user.user_id)
+    # 12 Dec 2026 (slab_official_picture.py, off by default): our own address for the grader's picture of a
+    # verified slab, for the scan result to show. Nothing is fetched or stored here.
+    from .slab_official_picture import picture_path  # noqa: PLC0415
+    official_picture = picture_path(record) if record is not None and agrees else None
     return {"result": record.model_dump(mode="json") if record is not None else None, "agrees": agrees,
+            "official_picture": official_picture,
             "tried": tried, "stock_catalogue_ids": hint,
             "requires_human_confirmation": True, "auto_mutates_inventory": False}
