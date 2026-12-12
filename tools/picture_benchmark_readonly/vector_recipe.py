@@ -52,6 +52,7 @@ CLEAN_PREFIXED = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,4}[0-9]{1,2})-([0-9]{3
 TAIL_PREFIXED = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,4}[0-9]{1,2})\s*[-‐–—]\s*([0-9]{4,5})(?![0-9])")
 TAIL_SCORE = 0.95
 NAME_ONLY_BELOW = 0.5          # a number agreement under this is "no number read" (prefix alone, or nothing)
+PREFIX_ONLY = 0.25             # recipes.number_agreement's score for the set prefix alone
 
 
 def norm_number(number: object) -> str | None:
@@ -236,13 +237,19 @@ def rescored(cands: Sequence[Mapping[str, Any]], text: str, weights: Mapping[str
 
 
 def variants() -> list[str]:
-    return [f"R7_k{k}{suffix}" for k in KS for suffix in ("", "_rules") + tuple(f"_rules_no{i}" for i in (1, 2, 3, 4))]
+    # 12 Dec (lead): "_rules_numreq": rules 1, 2 and 4, and rule 5 (a number must confirm; never the name alone).
+    return [f"R7_k{k}{suffix}" for k in KS
+            for suffix in ("", "_rules", "_rules_numreq", "_rules_prefixreq") + tuple(f"_rules_no{i}" for i in (1, 2, 3, 4))]
 
 
 def rules_of(variant: str) -> set[int]:
     """Which of rules 1-4 a variant uses: none, all ("_rules"), or all but one ("_rules_noN": the ablation)."""
     if "_rules" not in variant:
         return set()
+    if variant.endswith("_rules_numreq"):
+        return {1, 2, 4, 5}
+    if variant.endswith("_rules_prefixreq"):
+        return {1, 2, 4, 6}
     off = {int(variant[-1])} if "_rules_no" in variant else set()
     return {1, 2, 3, 4} - off
 
@@ -271,12 +278,19 @@ def rule_veto(row: Mapping[str, Any], chosen: Mapping[str, Any], shortlist_: Seq
     if 3 in on and float((chosen.get("agreement") or {}).get("number") or 0.0) < NAME_ONLY_BELOW \
             and not name_only_ok(chosen, shortlist_, margin):
         return "name_only"
+    # Rule 5 (12 Dec, the lead, after 7249026: all 4 of R7c's dev wrongs were confirmed by the name alone): a number
+    # must confirm the answer; a name never does on its own.
+    if 5 in on and float((chosen.get("agreement") or {}).get("number") or 0.0) < NAME_ONLY_BELOW:
+        return "no_number"
+    # Rule 6: the same, but the set prefix alone (0.25) is enough; the name alone (0) never is.
+    if 6 in on and float((chosen.get("agreement") or {}).get("number") or 0.0) < PREFIX_ONLY:
+        return "no_number"
     return None
 
 
 def _vetoes(dev, folds, fold_of, lists, recipes, on=frozenset({1, 3})) -> dict[str, Any]:
     """At each fold's fitted point, which scans rules 1 and 3 silenced, and whether the vetoed card was right."""
-    out: dict[str, Any] = {"contradiction": [], "name_only": []}
+    out: dict[str, Any] = {"contradiction": [], "name_only": [], "no_number": []}
     for fold in folds:
         if fold["point"] is None:
             continue
@@ -631,7 +645,7 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
 # searches the top two games together. Same fixed point and rules as R7c.
 VOTE_TOP = 5
 VOTE_MARGINS = (0.0, 0.01, 0.02, 0.03, 0.05)
-VOTE_MODES = ("abstain", "top2", "top2_number", "prior")
+VOTE_MODES = ("abstain", "top2", "top2_number", "prior", "number_always")
 # Fable, 11 Dec: while the game is uncertain, a NAME-only confirmation is not allowed (Dragon Ball names recur across
 # Fusion World and Masters): the top-two search must agree on the NUMBER. A read number counts from this agreement up
 # (an exact read is 1.0; rule 2's OCR tail 0.95).
@@ -745,7 +759,7 @@ def voted_rows(rows: Sequence[Mapping[str, Any]], threshold: float, mode: str) -
         voted = (r.get("_vector") or {}).get("voted")
         if not voted:
             continue
-        number_only = False
+        number_only = mode == "number_always"            # 12 Dec: a number must confirm on every scan
         if uncertain(voted["vote"], threshold):
             prior = voted["vote"].get("prior")
             if mode == "abstain":
@@ -753,7 +767,7 @@ def voted_rows(rows: Sequence[Mapping[str, Any]], threshold: float, mode: str) -
             elif mode == "prior" and prior and prior in (voted["vote"].get("top2") or []):
                 cands = voted.get("cands") if prior == voted["vote"].get("voted") else voted.get("cands_prior")
             else:
-                cands, number_only = voted.get("cands_top2"), mode in ("top2_number", "prior")
+                cands, number_only = voted.get("cands_top2"), mode in ("top2_number", "prior", "number_always")
         else:
             cands = voted.get("cands")
         out.append({**r, "_vector": {**r["_vector"], "cands": list(cands or []), "number_only": number_only}})

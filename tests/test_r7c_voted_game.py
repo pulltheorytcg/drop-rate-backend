@@ -151,3 +151,31 @@ def test_session_prior_uses_only_earlier_confirmations_of_the_same_seller():
              {"run": "e", "owner": "o1", "kept_at": 1050, "confirmed_at": 5000, "confirmed_game": MASTERS}]
     prior = vr.session_prior(scans)
     assert prior == {"b": FW}            # not another seller's, not out of the window, never a later confirmation
+
+
+def test_number_required_rules_veto_a_name_only_answer():
+    """12 Dec (lead, after 7249026: R7c's 4 dev wrongs were all name-confirmed). Rule 5: a number (last digits or better)
+    must confirm; rule 6: the set prefix is enough; the name alone never is."""
+    def chosen(number_score):
+        return {"number": "OP13-042", "name": "Luffy", "sim": 0.9, "name_numbers": 1,
+                "agreement": {"score": 0.8, "number": number_score, "name": 1.0, "set": 0.0}}
+    row = {"_vector": {"text": "Luffy"}}
+    assert vr.rules_of("R7_k60_rules_numreq") == {1, 2, 4, 5}
+    assert vr.rules_of("R7_k60_rules_prefixreq") == {1, 2, 4, 6}
+    assert "R7_k60_rules_numreq" in vr.variants() and "R7_k200_rules_prefixreq" in vr.variants()
+    assert vr.rule_veto(row, chosen(0.0), [], 0.05, {5}) == "no_number"
+    assert vr.rule_veto(row, chosen(0.25), [], 0.05, {5}) == "no_number"          # a prefix is not a number
+    assert vr.rule_veto(row, chosen(0.5), [], 0.05, {5}) is None
+    assert vr.rule_veto(row, chosen(0.25), [], 0.05, {6}) is None                  # rule 6: the prefix is enough
+    assert vr.rule_veto(row, chosen(0.0), [], 0.05, {6}) == "no_number"
+    assert vr.rule_veto(row, chosen(0.0), [], 0.05, {3}) is None                   # rule 3 lets a unique name stand
+
+
+def test_voted_number_always_withdraws_name_only_answers_on_every_scan():
+    r = row("e", FW, "SILENT", "FB05-001", FW, 0.5, by="number")
+    r["_vector"]["text"] = "Son Goku"
+    named = name_only("FB05-001")
+    r["_vector"]["voted"]["cands"] = [named, cand("OP01-299", 0.1, 1)]
+    out = vr.voted_report([r], recipes, right_card, today, card_of)
+    assert out["variants"]["t0.01_abstain"]["right"] == 1                          # the name alone confirmed it
+    assert out["variants"]["t0.01_number_always"]["right"] == 0                    # withdrawn: no number agreed
