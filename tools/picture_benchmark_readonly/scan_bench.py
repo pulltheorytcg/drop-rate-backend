@@ -800,7 +800,10 @@ def review_dev_wrongs(rows: Sequence[Mapping[str, Any]], vector_report: Mapping[
 # --- The run ----------------------------------------------------------------------------------------
 
 METHODS = ("free_reader/fr1-today", "paid_stored/v1", "oracle/v1", "paid_catalogue_first_name/v1",
-           "paid_catalogue_first_any/v1")
+           "paid_catalogue_first_any/v1", "free_reader/fr1-exact-number")
+# 12 Dec 2026 (#1593, TCG_FREE_FIRST_PICTURE_EXACT_NUMBER): today's reader with the number + picture branch answering
+# only on an exactly read number (snap distance 0). The bench replays today's branches itself, so the live flag would
+# not change its "today" column; this method prices the rule. Dev only (a test scan keeps today's answer).
 # 12 Dec 2026 (Garp OP12-056, run 78d9d0ae; Fable's ranking question): the stored paid answer re-ranked so a catalogue
 # card outranks library rows. Dev only (a test scan keeps the stored paid answer, never re-ranked or scored).
 #   name: a catalogue card of the same base name as a top library row goes first.
@@ -1021,6 +1024,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             started = time.perf_counter()
             first, reachable_card, reachable_printing, sharpness = None, False, False, None
             today_branch = None           # 12 Dec: which live branch gave today's answer (number+name / number+picture)
+            record: dict[str, Any] = {}   # this scan's free-reader record (never the previous scan's, if the read fails)
             strip_text = name_text = ""
             reads, card, snapped = [], None, None
             fetch_ms = 0.0
@@ -1169,6 +1173,10 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             ms["paid_stored/v1"] = paid_ms.get(run_id)
             # Ranking question (12 Dec): dev scans only; a test scan keeps the stored paid answer as it was.
             dev_side = str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev")
+            snap_distance = record.get("snap_distance") if isinstance(record, dict) else None
+            inexact_picture = today_branch == "NUMBER_PICTURE" and (snap_distance or 0) != 0
+            firsts["free_reader/fr1-exact-number"] = None if (dev_side and inexact_picture) else firsts["free_reader/fr1-today"]
+            ms["free_reader/fr1-exact-number"] = ms.get("free_reader/fr1-today")
             rerank_changed = {}
             for mode in ("name", "any"):
                 method = f"paid_catalogue_first_{mode}/v1"
@@ -1619,7 +1627,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                          "kept": kept[:10], "selected_catalogue_id": truth.get("selected_catalogue_id"),
                          "truth_number": truth.get("truth_number"), "truth_name": truth.get("truth_name"),
                          "outcomes": outcomes, "ms": ms, "checks": checks, "oracle": oracle, "card_kind": card_kind,
-                         "rerank_changed": rerank_changed, "pictures": pictures_row, "name_gaps": name_gaps, **blur, "r2": r2, "r6": r6,
+                         "rerank_changed": rerank_changed, "pictures": pictures_row,
+                         "today_snap_distance": snap_distance, "name_gaps": name_gaps, **blur, "r2": r2, "r6": r6,
                          "recall": r2.pop("recall", None) if isinstance(r2, dict) else None,
                          "_scanref": scanref_data.pop(run_id, None), "run_full": run_id,
                          "card_relative": card_relative_rows.pop(run_id, None),

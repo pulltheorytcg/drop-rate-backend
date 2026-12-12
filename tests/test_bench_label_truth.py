@@ -254,3 +254,13 @@ def test_a_label_on_an_unlinked_supplier_printing_is_judged_at_card_level():
     other = {"run_id": "x", "truth_level": "PRINTING", "truth_provider_ids": ["334687"], "label_provider": "Punk Records"}
     assert lt.unlinked_label_printing(robin) and not lt.unlinked_label_printing(other)
     assert lt.UNLINKED_LABEL_PRINTINGS == frozenset({("CardTrader", "334687")}), "frozen before scoring 2"
+
+
+def test_the_exact_number_method_is_listed_and_dev_only():
+    """#1593 priced on the bench: today's reader with picture answers on a snapped number withheld (dev only)."""
+    import scan_bench as sb
+    from pathlib import Path
+    assert "free_reader/fr1-exact-number" in sb.METHODS
+    src = Path(sb.__file__).read_text(encoding="utf-8")
+    assert 'firsts["free_reader/fr1-exact-number"] = None if (dev_side and inexact_picture) else firsts["free_reader/fr1-today"]' in src
+    assert "record: dict[str, Any] = {}" in src
