@@ -89,3 +89,51 @@ The module is pure: no database, network or clock. Nothing calls it live until p
 - Live sees only the game it votes for, while the bench used the true game.
 
 Part 3 records which game was used and how, so the health card can show both.
+
+## Part 3: the silent shadow (`TCG_R7C_SHADOW`, off)
+
+`backend/app/r7c_shadow.py` runs after a founder or test account's scan answer has been sent, as a background task queued after the free reader's shadow. It keeps `provider_evidence.r7c_shadow`:
+
+- `by`: `today` / `r7c` / null;
+- `answer` (number, name, printing, game, source, reader rank, similarity);
+- `number`;
+- `confirmed_by`: `today:<branch>`, or the check that carried R7c's choice (number / name / set);
+- `game` and `game_by`;
+- `veto`;
+- `reason`: why it is silent;
+- `today_known`;
+- `ms` and `ms_parts`;
+- `error`.
+
+It is never shown, never changes the answer, never raises, and stores no read text.
+
+**Steps** (each as `scan_bench` did them):
+1. **Today first.** The live free record, or the stored `free_reader_shadow`. When today answered, that is the answer and nothing else runs.
+2. **The read.** Today's whole strip and name texts, kept in memory only (`free_read` → `_texts`, dropped by `run_shadow` before it stores). Without a live record, the strip, name and lower cuts are read again. Plus the reader's new `card` cut: the guide-framed card read at detector 2000, the bench's whole-card read. `all_text` = name | strip | whole.
+3. **Text candidates and union rows.** Today's text candidates (`PRINTINGS_SQL` for the first three numbers read, `NAME_SEARCH_SQL` for the name's three longest words), and the clean numbers' printings in every game.
+4. **The game: number, then vote** (the lead's choice; the bench used the true game). `r7c.vote_game` decides by, in order:
+   1. a clean number of one game;
+   2. a set-code prefix;
+   3. a clean name line;
+   4. the card's own words;
+   5. the pictures.
+
+   For the pictures, one reader call embeds the photo once and searches every game's index. A picture vote with a margin under 0.05 (the most cautious threshold the bench measured) leaves R7c silent (`GAME_UNCERTAIN`).
+5. **The voted game's nearest k200** in one reader call. The same call returns the photo's similarity to every text and union candidate (`sims_for`, from the same stored vectors).
+6. **The decision.** `r7c.candidates` with top-60 agreement, then `r7c.answer`.
+
+**Reader additions:**
+- `card` cut;
+- `shadow` lane: one slot, never a live lane, refused at once with `BUSY_LIVE` while any live read runs;
+- nearest's `indexes` (several games, one embedding) and `sims_for` (up to 400 URLs).
+
+**Risks**
+- **The game is voted, not known.** Scoring 2 used the true game. `game_by` lets the health card split by how the game was chosen. An uncertain picture vote is silent, never a guess.
+- **Inputs differ from the bench's:**
+  - text and union candidates' similarities come from the stored float16 vectors (the bench embedded those pictures itself with the same model);
+  - a candidate whose picture is not in the store is dropped, as the bench dropped one it could not fetch.
+- **Reader load:** a whole-card read at detector 2000 is about 1.7 s of reader CPU per silent founder scan. It starts only while no live read runs, but a live read arriving during it shares the CPU.
+- **Readiness:** the reader indexes from part 1 must be READY (`NEAREST_NO_INDEX` / `NEAREST_INDEX_NOT_READY` otherwise).
+- **API memory:** the name cache holds about 66,000 fingerprint ids by (game, name), refreshed every 6 hours.
+
+**Tests:** `tests/test_r7c_shadow.py`.

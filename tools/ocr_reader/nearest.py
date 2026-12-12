@@ -238,6 +238,17 @@ class Galleries:
             with self.lock:
                 index.state, index.seconds = f"FAILED:{type(exc).__name__}", round(time.perf_counter() - began, 1)
 
+    def sims(self, vector: np.ndarray, urls: Sequence[Any]) -> dict[str, float | None]:
+        """12 Dec 2026 (R7c live part 3): the photo's similarity to given library pictures (the shadow's text and union
+        candidates), from the same stored float16 vectors the indexes hold; None for a picture not in the store."""
+        query = np.asarray(vector, np.float32).reshape(-1)
+        out: dict[str, float | None] = {}
+        for url in dict.fromkeys(u for u in urls if isinstance(u, str)):
+            whole = self.load_whole(url) if url.startswith("https://") else None
+            out[url] = None if whole is None else round(float(np.asarray(whole, np.float16).astype(np.float32)
+                                                              .reshape(-1) @ query), 4)
+        return out
+
     def nearest(self, name: str, vector: np.ndarray, k: int) -> tuple[int, dict[str, Any]]:
         with self.lock:
             index = self.indexes.get(name)

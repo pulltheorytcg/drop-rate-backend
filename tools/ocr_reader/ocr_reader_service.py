@@ -96,7 +96,9 @@ LOWER_UPSCALE = _lower_upscale()
 # can be accepted when two variants agree: as is, contrast-equalised, glare-reduced, and larger.
 STRIP_VARIANTS = ("strip_eq", "strip_deglare", "strip_big")
 STRIP_BIG_UPSCALE = 4.0
-CUT_NAMES = ("strip", "name", "photo", "lower", *STRIP_VARIANTS)
+# 12 Dec 2026 (R7c live part 3): "card" is the whole card as the guide frames it (card_box at the cut's fill), read
+# with the larger detector: the bench's whole-card read (scan_bench whole_reader on guide_card), used by the R7c shadow.
+CUT_NAMES = ("strip", "name", "photo", "lower", "card", *STRIP_VARIANTS)
 MAX_CUTS = 8
 _engine: Any = None
 # 8 Dec 2026: a name-band cut may ask for a larger text detector (NAME_BAND_REPLAY); one engine per size,
@@ -147,6 +149,9 @@ LANES = {
     # 9 Dec 2026: nearest pictures over a game's gallery (bench first stage): one slot, its own lane, never a scan
     # slot; besides, a call is refused at once while any live lane below has a read running (live_busy).
     "nearest": (1, 0.2),
+    # 12 Dec 2026 (R7c live part 3): the silent R7c shadow's read, after a scan's answer was sent. Never a live lane;
+    # refused at once while any live read runs (as the nearest lane), so it never delays a scan's start.
+    "shadow": (1, 0.2),
 }
 LIVE_LANES = ("scan", "pre_read", "pick", "late")
 # Threads one read may use: the CPUs shared by the scan slots (pre-read and pick reads are small).
@@ -237,6 +242,8 @@ def cut(image, name: str, fill: float, band_shares: tuple[float, float] | None =
     if name == "photo":
         return image
     left, top, card_w, card_h = card_box(image.size, fill)
+    if name == "card":
+        return image.crop((round(left), round(top), round(left + card_w), round(top + card_h)))
     low, high = {"strip": STRIP, "lower": LOWER_BAND}.get(name, STRIP if name in STRIP_VARIANTS else NAME_BAND)
     if name == "name" and band_shares is not None:
         low, high = band_shares
@@ -396,7 +403,7 @@ def parse_extras(raw: Any) -> list[dict[str, Any]]:
     out = []
     for item in cuts[:MAX_CUTS]:
         band, det = item.get("band"), item.get("det")
-        if (band is not None and item.get("name") != "name") or (det is not None and item.get("name") not in ("name", "photo")):
+        if (band is not None and item.get("name") != "name") or (det is not None and item.get("name") not in ("name", "photo", "card")):
             raise ValueError("BAD_CUT")
         if band is not None:
             if not isinstance(band, list) or len(band) != 2:
@@ -516,13 +523,32 @@ def handle_nearest(body: dict, given_key: str | None, expected_key: str | None, 
         if picture_pick.embedder() is None:
             return 503, {"error": "PICTURE_MODEL_UNAVAILABLE"}
         embed_fn = picture_pick.embed
+    names = body.get("indexes")
+    sims_for = body.get("sims_for")
+    if names is not None and (not isinstance(names, list) or not 0 < len(names) <= 8
+                              or not all(isinstance(n, str) for n in names)):
+        return 400, {"error": "BAD_INDEXES"}
+    if sims_for is not None and (not isinstance(sims_for, list) or len(sims_for) > SIMS_MAX
+                                 or not all(isinstance(u, str) for u in sims_for)):
+        return 400, {"error": "BAD_SIMS_FOR"}
     left, top, card_w, card_h = card_box(image.size, fill)
     card = image.crop((round(left), round(top), round(left + card_w), round(top + card_h)))
     began = time.perf_counter()
     vector = embed_fn(card)
     embed_ms = round((time.perf_counter() - began) * 1000, 1)
+    extra = {"sims": galleries.sims(vector, sims_for)} if sims_for is not None else {}
+    if names is not None:
+        # 12 Dec 2026 (R7c live part 3): one embedding, several games' indexes (the shadow's game vote).
+        by_index = {}
+        for name in dict.fromkeys(names):
+            one_status, one = galleries.nearest(name, vector, k)
+            by_index[name] = {"status": one_status, **one}
+        return 200, {"by_index": by_index, "embed_ms": embed_ms, **extra}
     status, payload = galleries.nearest(str(body.get("index") or ""), vector, k)
-    return status, {**payload, "embed_ms": embed_ms}
+    return status, {**payload, "embed_ms": embed_ms, **extra}
+
+
+SIMS_MAX = 400          # the R7c shadow's text and union candidates (at most 80 union rows, 3 numbers, 60 names)
 
 
 def live_busy(lanes) -> bool:
@@ -532,7 +558,7 @@ def live_busy(lanes) -> bool:
 
 def lane_of(body: Any) -> str:
     lane = body.get("lane") if isinstance(body, dict) else None
-    return lane if lane in ("scan", "pre_read", "late") else "scan"
+    return lane if lane in ("scan", "pre_read", "late", "shadow") else "scan"
 
 
 class Lanes:
@@ -672,6 +698,8 @@ def build_app():
             return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        if lane_of(body) == "shadow" and live_busy(lanes):
+            return JSONResponse({"error": "BUSY_LIVE", "lane": "shadow"}, status_code=503)
         status, payload = await lanes.run(lane_of(body), handle_read, body, x_ocr_reader_key,
                                           os.environ.get("OCR_READER_SECRET"), gone=request.is_disconnected)
         return JSONResponse(payload, status_code=status)

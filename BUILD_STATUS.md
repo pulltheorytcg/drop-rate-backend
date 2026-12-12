@@ -1,3 +1,9 @@
+## 12 December 2026 — R7c live part 3: the silent R7c shadow after founder and test scans (flag `TCG_R7C_SHADOW`, off; no migration)
+
+- **What:** after the answer is sent, today's free answer first; otherwise R7c on the photo (`backend/app/r7c_shadow.py`): whole-card read, text and union candidates, the voted game (number, then vote; silent when the picture vote is uncertain), the reader's nearest k200, then `r7c.answer`. Kept as `provider_evidence.r7c_shadow` = {by, answer, number, confirmed_by, game, game_by, veto, reason, ms}. Never shown, never raises, no read text stored.
+- **Reader:** `card` cut (the guide-framed card at detector 2000), a `shadow` lane that stands aside for live reads, and nearest over several games in one call with the candidates' similarities (`sims_for`).
+- **Risks:** the game is voted, not known as in scoring 2 (split by `game_by`); stored float16 vectors for text candidates; about 1.7 s of reader CPU per silent founder scan. Doc: [docs/R7C_LIVE.md](docs/R7C_LIVE.md).
+- **Tests:** `tests/test_r7c_shadow.py` (16).
 ## 12 December 2026 — R7c live part 2: the recipe in the backend, one copy shared with the bench (`backend/app/r7c.py`; no flag, nothing calls it live yet; no migration)
 
 - **What:** the scored decision code (bench commit c1c8389, registration v2: point (200, 0.3, 0.05), rules 1 2 4 6, list `vector_k200_u_t`, today first), moved verbatim, plus the live composition (`candidates` → top-60 agreement → `r7c_list` → `decide` → `answer`). The bench imports it, so there is one copy.
