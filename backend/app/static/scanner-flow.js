@@ -4421,7 +4421,7 @@ window.DropRateScanner = (() => {
       if (item.scanSell !== state || !this.active() || !this.items.includes(item)) return null;
       state.answer = answer; state.asking = false;
       try {
-        state.block = sell.render(answer, {runId, catalogueId, versionTapped, request,
+        state.block = sell.render(answer, {runId, catalogueId, versionTapped, request, reference,
           scanStartedAt: Number.isFinite(item.capturedAt) ? item.capturedAt : null,
           add: id => this.addForSell(item, candidate, id),
           onState: value => this.onScanSell(item, state, value)}) || null;
@@ -4469,6 +4469,12 @@ window.DropRateScanner = (() => {
       if (catalogueId && catalogueId !== candidate?.catalogue_id) {
         chosen = (item.candidates || []).find(other => other.catalogue_id === catalogueId)
           || {...candidate, id: null, catalogue_id: catalogueId, source_kind: "CATALOGUE", candidate_snapshot: snapshot(candidate)};
+      }
+      if (item.status !== "added" && !chosen?.catalogue_id && chosen?.reference_selection && !this.quickAddable(item)
+          && !graded(this.edit?.item === item ? this.edit : item)) {
+        // A library printing with no catalogue card yet (TCG_SCAN_SELL_LIBRARY_ENABLED): its card is made the way
+        // Add makes it (the same idempotent add-from-library path), then the pick is added as that card.
+        chosen = (await this.linkCandidate(item, chosen, false)).candidate;
       }
       if (item.status !== "added") {
         if (graded(this.edit?.item === item ? this.edit : item)) await this.addSlabForSell(item, chosen);

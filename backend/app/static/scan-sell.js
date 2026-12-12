@@ -48,6 +48,9 @@
     KOREAN: "Korean cards can be kept but not sold.",
     NOT_FOUND: "This card isn't in our catalogue for selling yet. Use Add.",
     NOT_IN_CATALOGUE: "This card isn't in our catalogue for selling yet. Use Add.",
+    // 12 Dec 2026 (library printings, flag TCG_SCAN_SELL_LIBRARY_ENABLED): a card with the same number and language
+    // is already in the catalogue, so a new one is not made beside it.
+    CHECK_EXISTING_CARD: "This card may already be in our catalogue: search for it and pick it to sell, or use Add.",
     NOT_A_CARD: "Only single cards can be sold from the scan. Use Add.",
     PAID_CHECK_FLAGGED: "We're not sure this match is right. Check it, then use Add.",
     READY_CHECK_FAILED: "Sell couldn't be checked just now. Use Add, or scan again.",
@@ -128,7 +131,7 @@
     const needs = () => ["finish", "language", "price"].filter(missing);
     const tapped = () => Boolean(ctx.versionTapped) || chosenByTile;
     const ask = () => offer({runId: ctx.runId, catalogueId: chosenId, versionTapped: tapped(), finish, language,
-      request: ctx.request});
+      request: ctx.request, reference: chosenId ? null : ctx.reference || null});
     const sharedPrice = () => {
       const prices = versions.map(v => v.price_minor);
       return prices.length && prices.every(p => Number.isInteger(p) && p >= 100 && p === prices[0]) ? prices[0] : null;
@@ -224,6 +227,12 @@
       if (needs().length && !open) {
         const label = missing("finish") ? "Sell · choose finish" : missing("language") ? "Sell · choose language" : "Sell · set price";
         box.append(conditionRow());
+        // 12 Dec 2026 (owner): with no value the tile says so, before the tap, never just a different button.
+        if (missing("price") && !underGuide(current.guide_minor)) {
+          box.append(el("p", "dr-scan-sell-hint dr-scan-review-note dr-scan-sell-no-value", current.creates_catalogue_card
+            ? "No value yet for this card (new to our catalogue): you set the price."
+            : "No value yet for this card: you set the price."));
+        }
         const sell = button(label, () => { open = true; draw(); box.querySelector(".dr-scan-sell-price input")?.focus(); },
           "dr-scan-primary dr-scan-sell-button");
         sell.dataset.scanSell = "open";
@@ -296,12 +305,15 @@
         return;
       }
       try {
-        const target = latest.catalogue_id || chosenId;
+        let target = latest.catalogue_id || chosenId;
         const added = await ctx.add(target);
         // Sell only the exact version shown: read the saved copy back. A finish chosen on the chips is applied with
         // the ordinary finish route; anything else that differs stays added, unsold, with a plain message.
         const copyPath = `/api/v1/owner/inventory/${encodeURIComponent(added.inventory_id)}`;
         let saved = await ctx.request(copyPath, {method: "GET"});
+        // A library printing (no catalogue card before the tap): Add made its catalogue card from that very printing,
+        // so the card saved is the one shown.
+        if (!target && latest.creates_catalogue_card && saved?.catalogue_id) target = saved.catalogue_id;
         if (String(saved?.catalogue_id) !== String(target) && finish) {
           await ctx.request(`/api/v1/inventory/${encodeURIComponent(added.inventory_id)}/finish`,
             {method: "POST", body: JSON.stringify({finish})});

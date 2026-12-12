@@ -203,6 +203,66 @@ def _readers_agree(run: dict, catalogue_id: Any) -> bool:
     return str(live.get("candidate_id")) == str(catalogue_id) == str(run.get("top_catalogue_id"))
 
 
+def library_enabled() -> bool:
+    """Sell on a library printing with no catalogue card yet (Fable, 12 Dec 2026; run 78d9d0ae): the tap creates the
+    catalogue card through the existing add-from-library path (tcg.materialize_reference_printing, idempotent), then
+    sells. TCG_SCAN_SELL_LIBRARY_ENABLED, off by default; off, such a printing says NOT_IN_CATALOGUE."""
+    import os  # noqa: PLC0415
+    return (os.getenv("TCG_SCAN_SELL_LIBRARY_ENABLED") or "").strip().casefold() in {"1", "true", "yes", "on"}
+
+
+# The library printing itself, released, with its certain finish (as the add-from-library path would record it) and
+# how many printings of the same card the library holds (same number and name, by set and language).
+LIBRARY_SQL = """
+select c.name, c.card_number, c.rarity, c.language, s.name as set_name,
+       tcg.reference_certain_finish(c.provider, c.system_code, c.language, c.provider_id) as finish,
+       (select count(distinct (o.set_id, lower(btrim(o.language))))
+          from tcg.reference_cards o
+         where o.system_code=c.system_code and o.number_key=c.number_key
+           and lower(btrim(o.name))=lower(btrim(c.name)))::int as printings
+  from tcg.reference_cards c
+  join tcg.reference_sets s on s.provider=c.provider and s.system_code=c.system_code and s.language=c.language
+   and s.set_id=c.set_id
+ where c.provider=$1 and c.system_code=$2 and c.language=$3 and c.provider_id=$4
+   and btrim(c.card_number)<>'' and (s.release_date is null or s.release_date<=current_date)
+"""
+# Duplicate guard: catalogue cards from any source with the same game, number and language. Exactly one, of the same
+# finish, is the card itself (answered as it); several, or one of another finish, are left to the seller (Add and
+# search), never a new card beside them.
+EXISTING_SQL = """
+select p.id, p.variant
+  from tcg.catalogue_products p
+  join tcg.catalogue_product_profiles pr on pr.catalogue_id=p.id
+ where p.product_type='CARD' and pr.system_code=$1
+   and upper(btrim(p.card_number))=upper(btrim($2)) and lower(btrim(p.language))=lower(btrim($3))
+ limit 5
+"""
+GAME_BY_SYSTEM = {"POKEMON_TCG": "Pokemon", "ONE_PIECE_CARD_GAME": "One Piece",
+                  "DRAGON_BALL_SUPER_MASTERS": "Dragon Ball Super Masters",
+                  "DRAGON_BALL_SUPER_FUSION_WORLD": "Dragon Ball Super Fusion World"}
+
+
+async def library_answer(connection, ref: "ReferenceSelection") -> tuple[dict | None, Any, str | None]:
+    """(virtual product, existing catalogue id, reason) for a library printing with no verified catalogue card."""
+    if ref.system_code not in GAME_BY_SYSTEM:
+        return None, None, "NOT_IN_CATALOGUE"
+    row = await connection.fetchrow(LIBRARY_SQL, ref.provider, ref.system_code, ref.language or "", ref.provider_id)
+    if row is None:
+        return None, None, "NOT_IN_CATALOGUE"
+    lib = dict(row)
+    finish = (lib.get("finish") or "Unknown").strip()
+    existing = [dict(r) for r in await connection.fetch(EXISTING_SQL, ref.system_code, lib["card_number"], lib["language"])]
+    if existing:
+        same = [r for r in existing if str(r.get("variant") or "").strip().casefold() == finish.casefold()]
+        if len(existing) == 1 and same:
+            return None, same[0]["id"], None
+        return None, None, "CHECK_EXISTING_CARD"
+    product = {"id": None, "product_type": "CARD", "game": GAME_BY_SYSTEM[ref.system_code], "name": lib["name"],
+               "set_name": lib["set_name"], "card_number": lib["card_number"], "variant": finish,
+               "language": lib["language"], "printings": int(lib.get("printings") or 1)}
+    return product, None, None
+
+
 def slabs_enabled() -> bool:
     """Sell on a slab scan (12 Dec 2026): TCG_SCAN_SELL_SLABS_ENABLED and option A (a matching PSA/ACE record
     verifies the slab, TCG_SLAB_CERT_VERIFIES_ENABLED) must both be on. Off by default."""
@@ -395,10 +455,26 @@ async def ready(payload: ReadyRequest, request: Request,
             ref = payload.reference
             catalogue_id = await connection.fetchval(REFERENCE_CATALOGUE_SQL, ref.provider, ref.system_code,
                                                      ref.provider_id, ref.language or "")
-            if catalogue_id is None:
+            library = None
+            if catalogue_id is None and library_enabled():
+                library, catalogue_id, why_not = await library_answer(connection, ref)
+            else:
+                why_not = None if catalogue_id is not None else "NOT_IN_CATALOGUE"
+            if catalogue_id is None and library is None:
                 # The tile says why (owner rule): this printing has no catalogue card to sell yet.
-                return {"offer": "ADD_ONLY", "reasons": ["NOT_IN_CATALOGUE"], "missing": [], "catalogue_id": None,
-                        "options": options, "grace_seconds": GRACE_SECONDS}
+                return {"offer": "ADD_ONLY", "reasons": [why_not or "NOT_IN_CATALOGUE"], "missing": [],
+                        "catalogue_id": None, "options": options, "grace_seconds": GRACE_SECONDS}
+            if library is not None:
+                # No catalogue card yet: the tap creates it (add-from-library) and then sells. It has no market
+                # snapshot until the pricing run reaches it, so the seller sets the price (the tile says so).
+                run_row = await connection.fetchrow(RUN_SQL, payload.run_id, owner_id)
+                answer = decide(library, dict(run_row) if run_row else None, version_tapped=payload.version_tapped,
+                                price_minor=None, price_label=None, picture=True, slabs=slabs_enabled())
+                if answer["offer"] == "VERSIONS":       # no catalogue versions to list: the tap of the pick decides
+                    answer.update({"offer": "ADD_ONLY", "reasons": ["NOT_IN_CATALOGUE"]})
+                answer.update({"catalogue_id": None, "options": options, "creates_catalogue_card": True,
+                               "no_value_yet": True})
+                return answer
         product_row = await connection.fetchrow(PRODUCT_SQL, catalogue_id)
         run_row = await connection.fetchrow(RUN_SQL, payload.run_id, owner_id)
         product = dict(product_row) if product_row else None

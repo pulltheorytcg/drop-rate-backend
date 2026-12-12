@@ -443,3 +443,66 @@ def test_a_library_printing_is_answered_as_the_catalogue_card_it_is_verified_to(
     with pytest.raises(Exception):
         asyncio.run(scan_sell.ready(scan_sell.ReadyRequest(run_id=run_id), request,
                                     SimpleNamespace(user_id=uuid4()), {"owner_id": owner}))
+
+
+def test_an_unlinked_library_printing_sells_by_creating_its_card_at_the_tap_only_with_the_flag(monkeypatch):
+    """Fable, 12 Dec 2026 (run 78d9d0ae): about a third of scans end on a library printing with no catalogue card.
+    With TCG_SCAN_SELL_LIBRARY_ENABLED the Sell check answers it read only (the tap makes the card, as Add does), with
+    a duplicate guard; off, it says NOT_IN_CATALOGUE."""
+    from app import access_control  # noqa: PLC0415
+    run_id, owner, other = uuid4(), uuid4(), uuid4()
+    library = {"name": "モンキー・Ｄ・ガープ", "card_number": "OP12-056", "rarity": "SR", "language": "Japanese",
+               "set_name": "OP-12", "finish": "Foil", "printings": 1}
+    state = {"existing": []}
+
+    class Connection:
+        async def fetchrow(self, sql, *args):
+            if sql is scan_sell.LIBRARY_SQL:
+                return library
+            if "recognition_runs" in sql:
+                return {"id": run_id, "top_catalogue_id": None, "object_type": "CARD", "free_live": None, "paid_check": None}
+            return {"id": other, "product_type": "CARD", "game": "One Piece", "name": "Garp", "set_name": "OP-12",
+                    "card_number": "OP12-056", "variant": "Foil", "language": "Japanese", "printings": 1}
+
+        async def fetch(self, sql, *args):
+            if sql is scan_sell.EXISTING_SQL:
+                return state["existing"]
+            return []
+
+        async def fetchval(self, sql, *args):
+            return None if sql is scan_sell.REFERENCE_CATALOGUE_SQL else True
+
+    @asynccontextmanager
+    async def connect(*args, **kwargs):
+        yield Connection()
+
+    async def price(connection, row, owner_id):
+        return None, None
+
+    monkeypatch.setattr(scan_sell, "user_connection", connect)
+    monkeypatch.setattr(scan_sell, "_price", price)
+    monkeypatch.setattr(scan_sell, "get_settings", lambda: SimpleNamespace(scan_sell_enabled=True, scan_sell_owner_ids=()))
+    monkeypatch.setattr(access_control, "is_founder", lambda access: True)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)), state=SimpleNamespace(request_id="r"))
+    ref = scan_sell.ReferenceSelection(provider="Punk Records", system_code="ONE_PIECE_CARD_GAME", language="Japanese",
+                                       provider_id="OP12-056")
+
+    def ask():
+        return asyncio.run(scan_sell.ready(scan_sell.ReadyRequest(run_id=run_id, reference=ref), request,
+                                           SimpleNamespace(user_id=uuid4()), {"owner_id": owner}))
+    monkeypatch.delenv("TCG_SCAN_SELL_LIBRARY_ENABLED", raising=False)
+    assert ask()["reasons"] == ["NOT_IN_CATALOGUE"], "off by default"
+    monkeypatch.setenv("TCG_SCAN_SELL_LIBRARY_ENABLED", "1")
+    made = ask()
+    assert made["offer"] == "SELL" and made["catalogue_id"] is None and made["creates_catalogue_card"] is True
+    assert "price" in made["missing"] and made["no_value_yet"] is True and "finish" not in made["missing"]
+    # Duplicate guard: one catalogue card of the same number, language and finish is the card itself.
+    state["existing"] = [{"id": other, "variant": "Foil"}]
+    same = ask()
+    assert same["catalogue_id"] == str(other) and not same.get("creates_catalogue_card")
+    # Several, or one of another finish: never a new card beside them.
+    for existing in ([{"id": other, "variant": "Foil"}, {"id": uuid4(), "variant": "Foil"}], [{"id": other, "variant": "Normal"}]):
+        state["existing"] = existing
+        assert ask()["reasons"] == ["CHECK_EXISTING_CARD"]
+    for sql in (scan_sell.LIBRARY_SQL, scan_sell.EXISTING_SQL):
+        assert sql.lstrip().lower().startswith("select")
