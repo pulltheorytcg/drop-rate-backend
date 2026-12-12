@@ -1050,7 +1050,10 @@ async def recognition_candidate_image(
                 -- has no approved artwork yet: show that printing's library
                 -- reference picture (3 Dec 2026: Kid & Killer EB01-003_p2
                 -- answered 404 to every request). Display only; not media.
-                nullif(ref.image_url,'')
+                nullif(ref.image_url,''),
+                -- 12 Dec 2026 (owner scan 7488eec2, EB01-003 _p3/_p4): a catalogue card verified against a library
+                -- printing shows that printing's library picture, so every version tile has one. Display only.
+                nullif(mapped.image_url,'')
             )
             from tcg.recognition_candidates rc
             join tcg.recognition_runs rr on rr.id=rc.run_id
@@ -1062,6 +1065,15 @@ async def recognition_candidate_image(
              and ref.system_code=pr.system_code
              and ref.language=pr.attributes->>'provider_language'
              and ref.provider_id=pr.attributes->>'provider_id'
+            left join lateral (
+                select lib.image_url
+                from tcg.provider_catalogue_mappings m
+                join tcg.reference_cards lib on lib.provider=m.source_provider and lib.provider_id=m.provider_id
+                where m.catalogue_id=rc.catalogue_id and m.match_status='VERIFIED'
+                  and m.provider_entity_type='CARD_PRINTING' and lib.image_url like 'https://%'
+                order by (lib.language = coalesce(rc.candidate_snapshot->>'language', lib.language)) desc, lib.provider_id
+                limit 1
+            ) mapped on rc.catalogue_id is not null
             where rr.id=$1
               and rr.owner_id=$2
               and rc.id=$3
