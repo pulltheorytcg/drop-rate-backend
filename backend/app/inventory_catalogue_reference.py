@@ -229,11 +229,19 @@ def reference_candidates(product, rows, language):
     title = normalized(product.get('set_name'))
     if title == '500yearsinthefuture':
         title = '500yearsintothefuture'
+    # 12 Dec 2026 (owner's linking delegation): Punk Records stops at OP14 (its EB04 only 011-041). For a number
+    # it has NO English row for, Bandai Official's English base printing is accepted under the same exact rules.
+    # Where Punk Records has the number, it alone is used: the two sources never compete.
+    number = collector_key(product.get('card_number'))
+    providers = {'Punk Records'}
+    if not any(r['provider'] == 'Punk Records' and r['language'] == 'English'
+               and collector_key(r['card_number']) == number for r in rows):
+        providers.add('Bandai Official')
     for row in rows:
         release = release_identity(row['set_name'], include_starters=False)
         rarity = rarity_key(row.get('rarity'))
         expected = {'C': 'Normal', 'UC': 'Normal', 'L': 'Normal', 'R': 'Foil', 'SR': 'Foil', 'SEC': 'Foil'}.get(rarity)
-        if (row['provider'] == 'Punk Records' and row['language'] == 'English'
+        if (row['provider'] in providers and row['language'] == 'English'
                 and row['provider_id'] == row['card_number'] and release and release[0] == title
                 and collector_key(product.get('card_number')) == collector_key(row['card_number'])
                 and bandai_name(product.get('name'), product.get('card_number')) == bandai_name(row['name'], row['card_number'])
