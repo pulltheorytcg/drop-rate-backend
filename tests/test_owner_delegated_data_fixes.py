@@ -37,3 +37,16 @@ def test_eb01_003_is_one_human_verified_mapping_to_p2_and_nothing_else():
     assert "'VERIFIED', 'HUMAN', 1.0" in sql and "on conflict" in sql
     assert "if not exists (select 1 from tcg.catalogue_products where id = '963b7d91-efe2-47c3-bd72-bf8a5bb14e1a') then return;" in sql
     assert "-- Reverse:" in EB01
+
+
+GARP = (ROOT / "database/migrations/20261209220000_op12_056_haki_sp_link.sql").read_text(encoding="utf-8")
+
+
+def test_op12_056_haki_sp_is_one_human_verified_mapping_to_bandai_p2_and_nothing_else():
+    sql = " ".join(body(GARP).split())
+    assert sql.count("insert into") == 1 and "update " not in sql and "delete " not in sql
+    assert ("'f1bd836d-7bb4-4d35-989f-d61aba93d296', 'ONE_PIECE_CARD_GAME', 'Bandai Official', 'CARD_PRINTING', "
+            "'OP12-056_p2', 'collectr-haki-sp-ver', 'Japanese'") in sql
+    assert "'VERIFIED', 'HUMAN', 1.0" in sql and "on conflict" in sql
+    assert "if not exists (select 1 from tcg.catalogue_products where id = 'f1bd836d-7bb4-4d35-989f-d61aba93d296') then return;" in sql
+    assert "-- Reverse:" in GARP
