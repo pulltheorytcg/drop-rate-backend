@@ -264,3 +264,16 @@ def test_the_exact_number_method_is_listed_and_dev_only():
     src = Path(sb.__file__).read_text(encoding="utf-8")
     assert 'firsts["free_reader/fr1-exact-number"] = None if (dev_side and inexact_picture) else firsts["free_reader/fr1-today"]' in src
     assert "record: dict[str, Any] = {}" in src
+
+
+def test_the_neighbour_method_mirrors_the_live_rule():
+    """#1594 priced on dev: the bench's neighbour list is the live one (BT13-125 -> BT13-126 ...), dev only."""
+    import scan_bench as sb
+    from pathlib import Path
+    n = sb.confusable_neighbours("BT13-125")
+    assert "BT13-126" in n and all(x.startswith("BT13-") for x in n) and "BT13-125" not in n
+    assert all(x.endswith("/102") for x in sb.confusable_neighbours("058/102"))
+    assert "free_reader/fr1-neighbours" in sb.METHODS
+    src = Path(sb.__file__).read_text(encoding="utf-8")
+    assert 'firsts["free_reader/fr1-neighbours"] = None if neighbour_kept is False else firsts["free_reader/fr1-today"]' in src
+    assert 'if str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev"):' in src

@@ -800,7 +800,21 @@ def review_dev_wrongs(rows: Sequence[Mapping[str, Any]], vector_report: Mapping[
 # --- The run ----------------------------------------------------------------------------------------
 
 METHODS = ("free_reader/fr1-today", "paid_stored/v1", "oracle/v1", "paid_catalogue_first_name/v1",
-           "paid_catalogue_first_any/v1", "free_reader/fr1-exact-number")
+           "paid_catalogue_first_any/v1", "free_reader/fr1-exact-number", "free_reader/fr1-neighbours")
+# 12 Dec 2026 (#1594, TCG_FREE_FIRST_PICTURE_NEIGHBOURS): today's reader with a number + picture answer kept only when
+# the picture also beats the cards of the read number's look-alike-digit neighbours (9455f753 read "BT13-125" exactly).
+DIGIT_CONFUSIONS = {"0": "869", "1": "74", "2": "7", "3": "859", "4": "19", "5": "638", "6": "580", "7": "12",
+                    "8": "03695", "9": "8043"}
+
+
+def confusable_neighbours(number: object) -> list[str]:
+    """As free_number_reader.confusable_neighbours (#1594): one look-alike digit away, in the card part only."""
+    text = str(number or "").upper().strip()
+    head, sep, tail = text.rpartition("-") if "-" in text else ("", "", text)
+    part, slash, rest = tail.partition("/")
+    out = [f"{head}{sep}{part[:i]}{alt}{part[i + 1:]}{slash}{rest}"
+           for i, ch in enumerate(part) for alt in DIGIT_CONFUSIONS.get(ch, "")]
+    return [n for n in dict.fromkeys(out) if n != text]
 # 12 Dec 2026 (#1593, TCG_FREE_FIRST_PICTURE_EXACT_NUMBER): today's reader with the number + picture branch answering
 # only on an exactly read number (snap distance 0). The bench replays today's branches itself, so the live flag would
 # not change its "today" column; this method prices the rule. Dev only (a test scan keeps today's answer).
@@ -1027,6 +1041,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             first, reachable_card, reachable_printing, sharpness = None, False, False, None
             today_branch = None           # 12 Dec: which live branch gave today's answer (number+name / number+picture)
             record: dict[str, Any] = {}   # this scan's free-reader record (never the previous scan's, if the read fails)
+            neighbour_kept = None         # #1594 on dev: None = not asked; True/False = the picture beat the neighbours
             strip_text = name_text = ""
             reads, card, snapped = [], None, None
             fetch_ms = 0.0
@@ -1148,6 +1163,20 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                         first = card_ref(number=measured.get("pick_number") or snapped, name=measured.get("pick_name"),
                                          printing_right=picture_signal.picture_right(measured, rule), printing_known=True)
                         today_branch = "NUMBER_PICTURE"
+                        if str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev"):
+                            forms = [f for n in confusable_neighbours(snapped) for f in picture_signal.number_forms(n, fr.fraction_variants)]
+                            async with user_connection(pool, actor, request_id, readonly_snapshot=True) as connection:
+                                near = [dict(r) for r in await connection.fetch(picture_signal.REFS_SQL, forms)] if forms else []
+                            near = [r for r in near if not rr.same_number(r.get("card_number") or r.get("number"), snapped)]
+                            if not near:
+                                neighbour_kept = True
+                            else:
+                                both = refs[:picture_signal.MAX_REFERENCES] + near[:max(1, picture_signal.MAX_REFERENCES - len(refs))]
+                                both_pictures = await bench._fetch_pictures([r["image_url"] for r in both])
+                                again = picture_signal.measure(card, both, both_pictures, embedder, version_art_replay.art_crop,
+                                                               truth, orb=(bench.orb_prepare, bench.orb_match))
+                                neighbour_kept = bool(picture_signal.picture_accepts(again, margin, floor, rule)
+                                                      and rr.same_number(again.get("pick_number") or "", snapped))
                 # 3. Oracle: is the true card reachable from what was read (a number read, or the name)?
                 want = truth.get("truth_number")
                 reachable_card = (any(rr.same_number(k, want) for k in candidates)
@@ -1178,6 +1207,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             snap_distance = record.get("snap_distance") if isinstance(record, dict) else None
             inexact_picture = today_branch == "NUMBER_PICTURE" and (snap_distance or 0) != 0
             firsts["free_reader/fr1-exact-number"] = None if (dev_side and inexact_picture) else firsts["free_reader/fr1-today"]
+            firsts["free_reader/fr1-neighbours"] = None if neighbour_kept is False else firsts["free_reader/fr1-today"]
+            ms["free_reader/fr1-neighbours"] = ms.get("free_reader/fr1-today")
             ms["free_reader/fr1-exact-number"] = ms.get("free_reader/fr1-today")
             rerank_changed = {}
             for mode in ("name", "any"):
