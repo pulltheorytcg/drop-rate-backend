@@ -702,6 +702,48 @@ def propose_splits(scans: Sequence[Mapping[str, Any]], test_min: int = TEST_MIN,
             "by_game": by_game_sizes, "assignment": assign}
 
 
+def review_dev_wrongs(rows: Sequence[Mapping[str, Any]], vector_report: Mapping[str, Any], wilson_fn) -> dict[str, Any]:
+    """Dev only (12 Dec, Fable): every wrong answer of today's live reader and of R7c, with what decides whether it is a
+    real wrong card or label noise, and today's precision by branch with 95% intervals. Never a test row."""
+    dev = [r for r in rows if str(r.get("split") or "").startswith("dev")]
+
+    def detail(r, answer):
+        return {"run": r.get("run"), "game": r.get("game"), "language": r.get("language"),
+                "truth": {"number": r.get("truth_number"), "name": r.get("truth_name"), "level": r.get("truth_level"),
+                          "source": r.get("truth_source"), "flags": r.get("truth_flags") or []},
+                "answer": answer, "card_kind": r.get("card_kind")}
+    today = "free_reader/fr1-today"
+    today_wrongs = [dict(detail(r, (r.get("firsts") or {}).get(today)), branch=r.get("today_branch"),
+                         outcome=(r.get("outcomes") or {}).get(today))
+                    for r in dev if (r.get("outcomes") or {}).get(today) in ("WRONG", "RIGHT_CARD_WRONG_PRINTING")]
+    branches: dict[str, dict[str, int]] = {}
+    for r in dev:
+        outcome = (r.get("outcomes") or {}).get(today, "SILENT")
+        if outcome == "SILENT":
+            continue
+        b = branches.setdefault(r.get("today_branch") or "UNKNOWN", {"answered": 0, "card_wrong": 0, "printing_wrong": 0})
+        b["answered"] += 1
+        b["card_wrong"] += int(outcome == "WRONG")
+        b["printing_wrong"] += int(outcome == "RIGHT_CARD_WRONG_PRINTING")
+    for b in branches.values():
+        right = b["answered"] - b["card_wrong"]
+        b["card_precision"] = round(right / b["answered"], 4) if b["answered"] else None
+        b["card_precision_ci95"] = wilson_fn(right, b["answered"])
+    variant = (vector_report.get("variants") or {}).get("R7_k60_rules") or {}
+    per = variant.get("R7c_per_run") or {}
+    by_run = {str(r.get("run")): r for r in dev}
+    r7c_wrongs = [detail(by_run[run], {"verdict": v[0], "number": v[1]}) for run, v in sorted(per.items())
+                  if v and v[0] == "WRONG" and run in by_run]
+    named = {w.get("run"): w for w in (variant.get("wrongs") or {}).get("R7") or []}
+    for w in r7c_wrongs:
+        if w["run"] in named:
+            w["r7_detail"] = named[w["run"]]
+    return {"dev_scans": len(dev), "today_wrongs": today_wrongs, "today_precision_by_branch": branches,
+            "today_branches_not_replayed": ["late name read (NAME_BAND)"], "r7c_wrongs": r7c_wrongs,
+            "note": "dev only. A wrong may be label noise: truth level CARD (look-alike, Korean, printing unknown) or a "
+                    "truth from a bench label; judge each before counting it."}
+
+
 # --- The run ----------------------------------------------------------------------------------------
 
 METHODS = ("free_reader/fr1-today", "paid_stored/v1", "oracle/v1")
@@ -874,6 +916,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
             # 1. Today's free reader: number + name, then number + picture (the live free-first branches).
             started = time.perf_counter()
             first, reachable_card, reachable_printing, sharpness = None, False, False, None
+            today_branch = None           # 12 Dec: which live branch gave today's answer (number+name / number+picture)
             strip_text = name_text = ""
             reads, card, snapped = [], None, None
             fetch_ms = 0.0
@@ -975,6 +1018,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                     first = card_ref(number=snapped, name=names[0] if names else None,
                                      provider_id=(one or {}).get("provider_id"), image_url=(one or {}).get("image_url"),
                                      language=(one or {}).get("language"), printing_known=one is not None)
+                    today_branch = "NUMBER_NAME"
                 if snapped and refs:
                     fetch_began = time.perf_counter()
                     pictures = await bench._fetch_pictures([r["image_url"] for r in refs[:picture_signal.MAX_REFERENCES]])
@@ -993,6 +1037,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                     if not record.get("would_accept") and picture_signal.picture_accepts(measured, margin, floor, rule):
                         first = card_ref(number=measured.get("pick_number") or snapped, name=measured.get("pick_name"),
                                          printing_right=picture_signal.picture_right(measured, rule), printing_known=True)
+                        today_branch = "NUMBER_PICTURE"
                 # 3. Oracle: is the true card reachable from what was read (a number read, or the name)?
                 want = truth.get("truth_number")
                 reachable_card = (any(rr.same_number(k, want) for k in candidates)
@@ -1468,6 +1513,8 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                          "truth_ids": [str(p) for p in truth.get("truth_provider_ids") or [] if p],
                          "card_id": truth.get("card_id"), "truth_level": truth.get("truth_level") or "PRINTING",
                          "truth_source": truth.get("truth_source") or "KEPT",
+                         "today_branch": today_branch,
+                         "truth_flags": [k for k in ("look_alike", "korean", "printing_unknown") if truth.get(k)],
                          "firsts": {m: {k: v for k, v in (f or {}).items() if k in ("number", "name", "provider_id")}
                                     for m, f in firsts.items()}})
     finally:
@@ -1516,11 +1563,19 @@ async def run(limit: int = 1000) -> dict[str, Any]:
     r7c_report = vector_recipe.r7c_test_scoring(
         rows, recipes, right_card, lambda r: (r.get("outcomes") or {}).get("free_reader/fr1-today", "SILENT"),
         card_of, wilson, score_test, vector_report, scorings_so_far)
+    dev_review = review_dev_wrongs(rows, vector_report, wilson)
+    # 12 Dec: the 7249026 log line was cut at about 1 MB inside the rows. Rows are compact unless BENCH_FULL_ROWS=1.
+    if os.getenv("BENCH_FULL_ROWS", "").strip() != "1":
+        rows_out_keys = {"run", "split", "game", "language", "truth_level", "truth_source", "truth_flags", "outcomes",
+                         "today_branch", "card_kind", "photo_px", "sharpness", "kept", "photo_era", "ms"}
+    else:
+        rows_out_keys = None
     public_rows = [{k: v for k, v in r.items() if k not in ("selected_catalogue_id", "card_id", "truth_ids", "_scanref", "run_full", "_vector")
+                    and (rows_out_keys is None or k in rows_out_keys)
                     and not (str(r.get("split")) == "test" and k in test_hidden)} for r in rows]
     for r, pr in zip(rows, public_rows):
         pr["split"] = r["split"] = splits["assignment"].get(card_key(r))
-    return {"mode": "SCAN_BENCH", "version": BENCH_VERSION, "methods": list(METHODS),
+    return {"mode": "SCAN_BENCH", "version": BENCH_VERSION, "methods": list(METHODS), "dev_review": dev_review,
             "truth": {"tier_a_scans": len(rows), "excluded": dict(exclusions), "photo_failures": dict(failures),
                       "bench_labels_used": use_labels, "sources": merged["counts"], "label_levels": merged["label_levels"],
                       "disputed_by_frozen_side": dict(disputed_frozen), "label_cards_joined_by_number": len(aliases),

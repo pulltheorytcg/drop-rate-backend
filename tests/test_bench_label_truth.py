@@ -203,3 +203,24 @@ def test_look_alike_groups_score_at_card_level_and_never_dispute_on_printing():
     assert lt.look_alike({"truth_system": "POKEMON_TCG", "truth_number": "OP13-042"}, rr.number_key) is False
     assert lt.look_alike({"truth_system": "DRAGON_BALL_SUPER_MASTERS", "truth_number": "BT23-048"}, rr.number_key)
     assert lt.look_alike({"truth_system": "ONE_PIECE_CARD_GAME", "truth_number": "P-040"}, rr.number_key)
+
+
+def test_dev_review_lists_wrongs_and_precision_by_branch_dev_only():
+    """12 Dec (Fable): today's and R7c's dev wrongs, each with what decides label noise; never a test row."""
+    def row(run, split, outcome, branch, level="PRINTING", flags=()):
+        return {"run": run, "split": split, "game": "ONE_PIECE_CARD_GAME", "truth_number": "OP13-042", "truth_name": "X",
+                "truth_level": level, "truth_source": "LABEL", "truth_flags": list(flags), "today_branch": branch,
+                "outcomes": {"free_reader/fr1-today": outcome},
+                "firsts": {"free_reader/fr1-today": {"number": "OP13-042", "name": "X"}}}
+    rows = [row("a", "dev_fold_0", "CORRECT", "NUMBER_NAME"), row("b", "dev_fold_1", "WRONG", "NUMBER_NAME"),
+            row("c", "dev_fold_2", "RIGHT_CARD_WRONG_PRINTING", "NUMBER_PICTURE", "CARD", ["look_alike"]),
+            row("d", "dev_fold_0", "SILENT", None), row("t", "test", "WRONG", "NUMBER_NAME")]
+    vector = {"variants": {"R7_k60_rules": {"R7c_per_run": {"a": ["RIGHT", "today"], "d": ["WRONG", "OP01-001"],
+                                                            "t": ["WRONG", "OP01-001"]}}}}
+    out = sb.review_dev_wrongs(rows, vector, sb.wilson)
+    assert out["dev_scans"] == 4 and [w["run"] for w in out["today_wrongs"]] == ["b", "c"]
+    assert out["today_wrongs"][1]["truth"]["flags"] == ["look_alike"] and out["today_wrongs"][1]["branch"] == "NUMBER_PICTURE"
+    nn = out["today_precision_by_branch"]["NUMBER_NAME"]
+    assert (nn["answered"], nn["card_wrong"], nn["card_precision"]) == (2, 1, 0.5)
+    assert [w["run"] for w in out["r7c_wrongs"]] == ["d"]                        # the test row never appears
+    assert "t" not in {w["run"] for w in out["today_wrongs"] + out["r7c_wrongs"]}
