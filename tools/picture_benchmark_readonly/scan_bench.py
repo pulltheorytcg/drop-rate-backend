@@ -799,7 +799,52 @@ def review_dev_wrongs(rows: Sequence[Mapping[str, Any]], vector_report: Mapping[
 
 # --- The run ----------------------------------------------------------------------------------------
 
-METHODS = ("free_reader/fr1-today", "paid_stored/v1", "oracle/v1")
+METHODS = ("free_reader/fr1-today", "paid_stored/v1", "oracle/v1", "paid_catalogue_first_name/v1",
+           "paid_catalogue_first_any/v1")
+# 12 Dec 2026 (Garp OP12-056, run 78d9d0ae; Fable's ranking question): the stored paid answer re-ranked so a catalogue
+# card outranks library rows. Dev only (a test scan keeps the stored paid answer, never re-ranked or scored).
+#   name: a catalogue card of the same base name as a top library row goes first.
+#   any:  a top library row with no number read gives way to the first catalogue card in the top RERANK_DEPTH.
+RERANK_DEPTH = 15
+
+
+def _base_name(name: object) -> str:
+    text = re.sub(r"\(.*?\)|（.*?）", " ", str(name or "")).casefold()
+    return re.sub(r"[^0-9a-z\u3040-\u30ff\u4e00-\u9fff]+", "", text)
+
+
+def catalogue_first(cands: Sequence[Mapping[str, Any]], mode: str) -> Mapping[str, Any] | None:
+    if not cands:
+        return None
+    top = cands[0]
+    if top.get("catalogue_id"):
+        return top
+    if mode == "name":
+        base = _base_name(top.get("name"))
+        return next((c for c in cands[1:RERANK_DEPTH] if c.get("catalogue_id") and base and _base_name(c.get("name")) == base), top)
+    if mode == "any" and not str(top.get("number") or "").strip():
+        return next((c for c in cands[1:RERANK_DEPTH] if c.get("catalogue_id")), top)
+    return top
+
+
+def rerank_report(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Dev only: how many scans each re-ranking changes, and whether each change helps or harms."""
+    right = lambda o: card_of(o)  # noqa: E731
+    out: dict[str, Any] = {}
+    for method in ("paid_catalogue_first_name/v1", "paid_catalogue_first_any/v1"):
+        c = Counter()
+        for r in rows:
+            before, after = r["outcomes"].get("paid_stored/v1"), r["outcomes"].get(method)
+            if r.get("rerank_changed", {}).get(method):
+                c["changed"] += 1
+                c["card_wrong_to_right" if right(after) and not right(before) else
+                  "card_right_to_wrong" if right(before) and not right(after) else "card_same"] += 1
+                c["printing_" + ("fixed" if after == "CORRECT" and before != "CORRECT" else
+                                 "broken" if before == "CORRECT" and after != "CORRECT" else "same")] += 1
+                if after == "WRONG" and before != "WRONG":
+                    c["new_wrong"] += 1
+        out[method] = {"scans": len(rows), **dict(c)}
+    return out
 
 
 async def run(limit: int = 1000) -> dict[str, Any]:
@@ -1122,6 +1167,17 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                                 catalogue_id=top.get("catalogue_id"), provider_id=top.get("provider_id"),
                                                 image_url=top.get("image_url"), printing_known=True) if top else None
             ms["paid_stored/v1"] = paid_ms.get(run_id)
+            # Ranking question (12 Dec): dev scans only; a test scan keeps the stored paid answer as it was.
+            dev_side = str(frozen_sides.get(hashed_key(card_key(truth)), "")).startswith("dev")
+            rerank_changed = {}
+            for mode in ("name", "any"):
+                method = f"paid_catalogue_first_{mode}/v1"
+                pick = catalogue_first(usable, mode) if dev_side else top
+                rerank_changed[method] = bool(dev_side and pick is not top)
+                firsts[method] = (card_ref(number=pick.get("number"), name=pick.get("name"), language=pick.get("language"),
+                                           catalogue_id=pick.get("catalogue_id"), provider_id=pick.get("provider_id"),
+                                           image_url=pick.get("image_url"), printing_known=True) if pick else None)
+                ms[method] = paid_ms.get(run_id)
             firsts["oracle/v1"] = (card_ref(number=truth.get("truth_number"), name=truth.get("truth_name"),
                                             catalogue_id=truth.get("selected_catalogue_id") if reachable_printing else None,
                                             printing_known=reachable_printing)
@@ -1563,7 +1619,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                          "kept": kept[:10], "selected_catalogue_id": truth.get("selected_catalogue_id"),
                          "truth_number": truth.get("truth_number"), "truth_name": truth.get("truth_name"),
                          "outcomes": outcomes, "ms": ms, "checks": checks, "oracle": oracle, "card_kind": card_kind,
-                         "pictures": pictures_row, "name_gaps": name_gaps, **blur, "r2": r2, "r6": r6,
+                         "rerank_changed": rerank_changed, "pictures": pictures_row, "name_gaps": name_gaps, **blur, "r2": r2, "r6": r6,
                          "recall": r2.pop("recall", None) if isinstance(r2, dict) else None,
                          "_scanref": scanref_data.pop(run_id, None), "run_full": run_id,
                          "card_relative": card_relative_rows.pop(run_id, None),
@@ -1650,6 +1706,7 @@ async def run(limit: int = 1000) -> dict[str, Any]:
                                            if score_test else "dev only"},
             "mix": mix(rows),
             "scorecard": scorecard(scored, METHODS),
+            "rerank_catalogue_first": rerank_report(scored),
             "five_checks": check_tables(scored, METHODS), "stock_picture_coverage": coverage,
             "oracle_by_signal": oracle_by_signal(scored), "misses_by_blur": misses_by_blur(scored, METHODS),
             "picture_margins": {"same_number_all": picture_margins(scored, "same_number"),

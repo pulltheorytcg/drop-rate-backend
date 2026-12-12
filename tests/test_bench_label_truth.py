@@ -224,3 +224,24 @@ def test_dev_review_lists_wrongs_and_precision_by_branch_dev_only():
     assert (nn["answered"], nn["card_wrong"], nn["card_precision"]) == (2, 1, 0.5)
     assert [w["run"] for w in out["r7c_wrongs"]] == ["d"]                        # the test row never appears
     assert "t" not in {w["run"] for w in out["today_wrongs"] + out["r7c_wrongs"]}
+
+
+def test_catalogue_first_reranking_is_dev_only_and_reported():
+    """12 Dec 2026 (Garp OP12-056): the paid answer re-ranked so a catalogue card outranks library rows."""
+    import scan_bench as sb
+    lib = lambda n, name, number="": {"catalogue_id": None, "name": name, "number": number, "provider_id": n}  # noqa: E731
+    cat = lambda i, name, number="OP12-056": {"catalogue_id": i, "name": name, "number": number}  # noqa: E731
+    cands = [lib("OP11-095_p1", "モンキー・D・ガープ"), lib("OP06-055", "モンキー・D・ガープ"),
+             cat("f1bd836d", "Monkey.D.Garp (Haki SP Ver.)"), cat("9cf9633c", "モンキー・Ｄ・ガープ")]
+    assert sb.catalogue_first(cands, "any")["catalogue_id"] == "f1bd836d"       # no number read: first catalogue card
+    assert sb.catalogue_first(cands, "name")["catalogue_id"] is None            # full-width Ｄ: not the same base name
+    same = [lib("x", "Monkey D. Garp"), cat("c1", "Monkey D. Garp (Promo)")]
+    assert sb.catalogue_first(same, "name")["catalogue_id"] == "c1"
+    read = [lib("x", "Garp", number="OP11-095"), cat("c1", "Garp")]
+    assert sb.catalogue_first(read, "any") is read[0]                           # a number was read: left alone
+    rows = [{"outcomes": {"paid_stored/v1": "WRONG", "paid_catalogue_first_name/v1": "WRONG",
+                          "paid_catalogue_first_any/v1": "CORRECT"},
+             "rerank_changed": {"paid_catalogue_first_any/v1": True}}]
+    out = sb.rerank_report(rows)["paid_catalogue_first_any/v1"]
+    assert out["changed"] == 1 and out["card_wrong_to_right"] == 1 and out.get("new_wrong", 0) == 0
+    assert "paid_catalogue_first_any/v1" in sb.METHODS
