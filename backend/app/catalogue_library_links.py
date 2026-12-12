@@ -557,15 +557,22 @@ class _RowSkipped(Exception):
 
 
 def predict_language_links(rows: list[Mapping[str, Any]], inputs: Any, *,
-                           finish_keys: bool = False) -> dict[str, dict[str, Any]]:
+                           finish_keys: bool = False,
+                           chosen: Mapping[str, str] | None = None) -> dict[str, dict[str, Any]]:
     """For each RESOLVABLE_SHOPIFY_AGREES row: the link the plan would make once its language is set.
 
     All agreed languages are put in at once, so two rows that would take the
     same printing show as duplicates here, before anything is written.
     """
     products, references, linked, _ = inputs
-    agreed = {r["catalogue_id"]: r for r in rows if r["verdict"] == "RESOLVABLE_SHOPIFY_AGREES"}
-    patched = [{**p, "language": agreed[str(p["id"])]["single_candidate_language"]} if str(p["id"]) in agreed else p
+    # chosen (12 Dec 2026, held-copies mode): the rows to predict, each with the language to set.
+    if chosen is None:
+        agreed = {r["catalogue_id"]: r for r in rows if r["verdict"] == "RESOLVABLE_SHOPIFY_AGREES"}
+        language_of = {cid: row["single_candidate_language"] for cid, row in agreed.items()}
+    else:
+        agreed = {r["catalogue_id"]: r for r in rows if r["catalogue_id"] in chosen}
+        language_of = {cid: chosen[cid] for cid in agreed}
+    patched = [{**p, "language": language_of[str(p["id"])]} if str(p["id"]) in agreed else p
                for p in products]
     proposals = plan_links(patched, references, linked, now=datetime.now(timezone.utc), finish_keys=finish_keys)
     out = {}
@@ -575,7 +582,7 @@ def predict_language_links(rows: list[Mapping[str, Any]], inputs: Any, *,
             continue
         out[entry["catalogue_id"]] = {
             "catalogue_id": entry["catalogue_id"], "game": entry.get("game"), "name": entry.get("name"),
-            "card_number": entry.get("card_number"), "language": row["single_candidate_language"],
+            "card_number": entry.get("card_number"), "language": language_of[entry["catalogue_id"]],
             "link_status": entry["status"], "target": entry.get("target"),
             "variant": next((p.get("variant") for p in products if str(p["id"]) == entry["catalogue_id"]), None),
             "gains_current_value": bool(entry.get("gains_current_value")),
@@ -678,6 +685,81 @@ async def library_links_language_apply(payload: LanguageApply, request: Request,
     predicted = predict_language_links(rows, inputs)
     verdicts = {r["catalogue_id"]: r["verdict"] for r in rows}
     return await _apply_language_links(request, user, payload.catalogue_ids, predicted, verdicts, rule=LANGUAGE_RULE)
+
+
+# --- Held copies agree (12 Dec 2026, owner's delegation via the lead; Plan 28's "ready" One Piece cards) ---
+#
+# A One Piece row with no language whose held copies all record the same language, and whose own Shopify words
+# are silent or name that same language; it is linked only when the link planner finds exactly one printing in
+# that language. The existing apply
+# needs the Shopify words to name it (RESOLVABLE_SHOPIFY_AGREES), which these rows do not; Plan 28 counted 63.
+# Same per-row savepoint, the same audited language setter, its own rule and confirm word. Never Korean.
+
+HELD_RULE = "LEGACY_LANGUAGE_FROM_HELD_COPIES_20261212"
+HELD_CONFIRMATION = "SET_LANGUAGE_FROM_HELD_COPIES_AND_LINK"
+
+
+def held_copies_language(row: Mapping[str, Any]) -> str | None:
+    """The language every held copy records, when it is the safe one to set; else None."""
+    if "one piece" not in str(row.get("game") or "").casefold():
+        return None
+    held = list(row.get("seller_languages") or [])
+    if len(held) != 1 or not row.get("seller_holds"):
+        return None
+    language = held[0]
+    if str(language).casefold() in {"korean", "unknown"}:
+        return None
+    # The printing is NOT taken from this report's own candidate count: the link planner (plan_links, the same one
+    # the apply uses) decides, and only EXACTLY_ONE printing in this language is ever linked (live 12 Dec: the
+    # report counted no candidates for 93 rows the planner links to one printing each).
+    shopify = row.get("shopify_languages")
+    if shopify is None or (shopify and set(shopify) != {language}):
+        return None                    # Shopify not read, or its words name another language
+    return language
+
+
+def held_copies_chosen(rows: list[Mapping[str, Any]]) -> dict[str, str]:
+    return {r["catalogue_id"]: lang for r in rows if (lang := held_copies_language(r))}
+
+
+@router.get("/held-language/report")
+async def library_links_held_language_report(request: Request,
+                                             user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Dry run: rows whose held copies agree on one language with one printing, and the link each would get."""
+    rows, inputs, shopify_read = await language_rows(request, user)
+    if not shopify_read:
+        return {"mode": "DRY_RUN", "shopify_read": False, "note": "Shopify could not be read; nothing to propose."}
+    predicted = predict_language_links(rows, inputs, chosen=held_copies_chosen(rows))
+    counts: dict[str, int] = defaultdict(int)
+    for item in predicted.values():
+        counts[item["link_status"]] += 1
+    ready = [p for p in predicted.values() if p["link_status"] == "EXACTLY_ONE"]
+    return {"mode": "DRY_RUN", "shopify_read": True, "rows": len(predicted), "link_status": dict(counts),
+            "ready_total": len(ready), "ready_ids": [p["catalogue_id"] for p in ready],
+            "gains_current_value": sum(1 for p in ready if p["gains_current_value"]),
+            "not_ready": [p for p in predicted.values() if p["link_status"] != "EXACTLY_ONE"],
+            "apply": {"confirm": HELD_CONFIRMATION, "max_per_call": MAX_APPLY},
+            "note": "Nothing was changed. Apply sets the language and adds the link together, per row."}
+
+
+class HeldLanguageApply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: Literal["SET_LANGUAGE_FROM_HELD_COPIES_AND_LINK"]
+    catalogue_ids: list[UUID] = Field(min_length=1, max_length=MAX_APPLY)
+
+
+@router.post("/held-language/apply")
+async def library_links_held_language_apply(payload: HeldLanguageApply, request: Request,
+                                            user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Set the held copies' language and link, one savepoint per row; rows no longer in the set are skipped."""
+    rows, inputs, shopify_read = await language_rows(request, user)
+    if not shopify_read:
+        raise HTTPException(503, "Shopify could not be read, so its words cannot be checked. Try again.")
+    chosen = held_copies_chosen(rows)
+    predicted = predict_language_links(rows, inputs, chosen=chosen)
+    verdicts = {r["catalogue_id"]: r["verdict"] for r in rows}
+    return await _apply_language_links(request, user, payload.catalogue_ids, predicted, verdicts, rule=HELD_RULE,
+                                       only=set(chosen))
 
 
 # --- Finish twins: rows that differ only in a finish priced apart (4 Dec 2026) ---

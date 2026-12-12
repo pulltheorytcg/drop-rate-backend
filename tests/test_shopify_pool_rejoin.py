@@ -705,6 +705,14 @@ class SingleCopyShopify:
         return {"id": PIKACHU_PRODUCT, "handle": handle, "status": self.status,
                 "metafield": {"value": "INV-OWN"}}
 
+    async def find_product_by_id(self, product_id):
+        # Plan 30: a listing whose address changed is found by its linked id.
+        self.calls.append(("find_by_id", product_id))
+        if self.gone:
+            return None
+        return {"id": product_id, "handle": "pikachu-58-base-set-english-own000", "status": self.status,
+                "metafield": {"value": "INV-OWN"}}
+
     async def find_product_snapshot(self, product_id):
         self.calls.append(("find_snapshot", product_id))
         return None if self.gone else {"id": product_id}
@@ -850,8 +858,9 @@ async def test_product_gone_without_the_migration_fails_closed_before_creating(s
 
 
 @pytest.mark.asyncio
-async def test_handle_miss_with_product_still_present_stays_a_repair_case(single_copy_pipeline):
-    # Search can miss a product that still exists: never create a duplicate.
+async def test_handle_miss_with_product_still_present_never_creates_a_duplicate(single_copy_pipeline):
+    # Search can miss a product that still exists (or its address changed,
+    # Plan 30): the linked product is found by its id, never duplicated.
     db = SingleLinkDB(_single_link())
     shopify = SingleCopyShopify(media=())
 
@@ -859,6 +868,29 @@ async def test_handle_miss_with_product_still_present_stays_a_repair_case(single
         return None
 
     shopify.find_product_by_handle = handle_miss
+    try:
+        await _publish_single(db, shopify)
+    except HTTPException:
+        pass  # any later refusal is fine; what matters is which product was touched
+    assert ("find_by_id", PIKACHU_PRODUCT) in shopify.calls
+    assert ("create_product",) not in shopify.calls
+    assert ("update_product", PIKACHU_PRODUCT) in shopify.calls
+
+
+@pytest.mark.asyncio
+async def test_linked_product_carrying_another_items_id_is_refused(single_copy_pipeline):
+    db = SingleLinkDB(_single_link())
+    shopify = SingleCopyShopify(media=())
+
+    async def handle_miss(handle):
+        return None
+
+    async def other_item(product_id):
+        return {"id": product_id, "handle": "x", "status": "DRAFT", "metafield": {"value": "INV-SOMEONE-ELSE"}}
+
+    shopify.find_product_by_handle = handle_miss
+    shopify.find_product_by_id = other_item
     with pytest.raises(HTTPException) as exc:
         await _publish_single(db, shopify)
-    assert exc.value.status_code == 409 and ("create_product",) not in shopify.calls
+    assert exc.value.status_code == 409
+    assert not any(call[0] in {"create_product", "update_product"} for call in shopify.calls)

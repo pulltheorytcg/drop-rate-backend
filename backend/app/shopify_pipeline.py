@@ -45,7 +45,9 @@ from .shopify_completeness import (
     build_shopify_product_plan,
     media_completeness,
     product_completeness,
+    legacy_product_handle,
     product_create_input,
+    product_handle,
     product_title,
     verify_remote_product,
 )
@@ -267,19 +269,29 @@ async def _discard_one_orphan_draft(
     request_id: str,
 ) -> dict[str, Any] | None:
     async with user_connection(pool, actor_user_id, request_id) as connection:
-        inventory_code = await connection.fetchval(
+        row = await connection.fetchrow(
             """
-            select i.inventory_code from tcg.inventory_items i
+            select i.inventory_code, i.language, i.condition, i.grading_company, i.grade,
+                   i.seal_status, p.product_type, p.game, p.name, p.set_name, p.card_number,
+                   p.variant, p.language as catalogue_language
+            from tcg.inventory_items i
+            left join tcg.catalogue_products p on p.id=i.catalogue_id
             where i.id=$1 and i.owner_id=$2
               and not exists(select 1 from tcg.shopify_inventory_links l where l.inventory_id=i.id)
             """,
             inventory_id,
             owner_id,
         )
+    inventory_code = row["inventory_code"] if row is not None else None
     if not inventory_code:
         return None  # unknown item, or Drop Rate already tracks its Shopify product
-    handle = _handle(str(inventory_code))
-    remote = await client.find_product_by_handle(handle)
+    # A draft made since Plan 30 carries the readable address; older ones the code address.
+    remote, handle = None, _handle(str(inventory_code))
+    for candidate in dict.fromkeys((product_handle(dict(row)), handle)):
+        remote = await client.find_product_by_handle(candidate)
+        if remote is not None:
+            handle = candidate
+            break
     if remote is None:
         return None
     metafield = remote.get("metafield")
@@ -530,7 +542,37 @@ def _title(item: asyncpg.Record) -> str:
 
 
 def _handle(inventory_code: str) -> str:
-    return f"drop-rate-{inventory_code.casefold().replace('_', '-').replace(' ', '-')}"
+    """The pre-Plan-30 address (``drop-rate-inv-<hex>``), still used to find old listings."""
+    return legacy_product_handle(inventory_code)
+
+
+async def find_remote_listing(
+    shopify: Any,
+    *,
+    item: Any,
+    existing_product_gid: str | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """Find an item's Shopify product: readable address, old address, then the linked id.
+
+    Plan 30 (12 Dec 2026) moved listings from ``drop-rate-inv-<hex>`` to a
+    readable address. A product may carry either until it is re-synced, and a
+    renamed product is no longer found by its old address (Shopify redirects
+    the storefront URL, not an Admin search), so the stored link's product id
+    is the last resort. Returns the product (or ``None``) and the readable
+    handle the product should carry. Every caller still checks the product's
+    ``drop_rate.inventory_id`` before using it.
+    """
+
+    handle = product_handle(item)
+    for candidate in dict.fromkeys((handle, _handle(str(item["inventory_code"])))):
+        remote = await shopify.find_product_by_handle(candidate)
+        if remote is not None:
+            return remote, handle
+    if existing_product_gid:
+        remote = await shopify.find_product_by_id(str(existing_product_gid))
+        if remote is not None:
+            return remote, handle
+    return None, handle
 
 
 def _test_sync_missing(
@@ -2679,12 +2721,19 @@ async def publish_inventory_to_shopify(
                 },
             )
 
-        handle = _handle(str(item["inventory_code"]))
         listing_key = (
             f"test:{inventory_id}" if test_mode else f"inventory:{inventory_id}"
         )
+        remote, handle = await find_remote_listing(
+            shopify,
+            item=item,
+            existing_product_gid=(
+                str(existing["shopify_product_gid"])
+                if existing is not None and existing.get("shopify_product_gid")
+                else None
+            ),
+        )
         product_payload = product_create_input(plan, handle=handle)
-        remote = await shopify.find_product_by_handle(handle)
         if (
             existing is not None
             and remote is None
@@ -2727,9 +2776,13 @@ async def publish_inventory_to_shopify(
                     status_code=409,
                     detail="The deterministic Shopify handle belongs to a different inventory item",
                 )
+            update_payload = dict(product_payload)
+            if str(remote.get("handle") or "") != handle:
+                # Plan 30: Shopify keeps a 301 from the old address to the new one.
+                update_payload["redirectNewHandle"] = True
             product = await shopify.update_product(
                 product_id=str(remote["id"]),
-                product=product_payload,
+                product=update_payload,
             )
         else:
             product = await shopify.create_product(product_payload)
