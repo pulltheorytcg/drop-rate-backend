@@ -209,3 +209,26 @@ def test_the_v2_bar_counts_new_wrongs_vs_today_v1_all_wrongs(monkeypatch):
     assert vr.bar_wrongs(counts) == 1
     monkeypatch.setattr(vr, "R7C_BAR", "wrong")
     assert vr.bar_wrongs(counts) == 2
+
+
+def test_top_scored_only_blanks_agreement_beyond_the_top_60_vector_candidates(monkeypatch):
+    """v2 is k200: the precondition runs the test path on dev as live scores it (agreement for the top 60 only)."""
+    monkeypatch.setattr(vr, "R7C_LIST", "L")
+    seen = {}
+
+    def lists(rows, *a):
+        for r in rows:
+            r["_vlists"] = {"L": [{"source": "vector", "vrank": 3, "agreement": {"score": 1}},
+                                  {"source": "vector", "vrank": 70, "agreement": {"score": 1}},
+                                  {"source": "text", "vrank": None, "agreement": {"score": 1}}]}
+    monkeypatch.setattr(vr, "variant_lists", lists)
+
+    def fixed(rows, *a):
+        seen["L"] = [c["agreement"]["score"] for c in rows[0]["_vlists"]["L"]]
+        return {}
+    monkeypatch.setattr(vr, "r7c_fixed", fixed)
+    rows = [{"run": "a", "_vector": {"union_computed": True}}]
+    vr.side_path(rows, None, None, None, None, top_scored_only=True)
+    assert seen["L"] == [1, 0.0, 1]
+    vr.side_path(rows, None, None, None, None)
+    assert seen["L"] == [1, 1, 1]

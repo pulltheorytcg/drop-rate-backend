@@ -549,8 +549,11 @@ R7C_VARIANT = _R7C["variant"]            # the dev report's variant that is R7c'
 R7C_BAR = _R7C["bar"]                    # which wrongs the bar counts: all R7c wrongs (v1) or new ones vs today (v2)
 
 
-def side_path(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome, card_of
-              ) -> tuple[dict[str, Any], dict[str, tuple[str, Any]] | None]:
+TOP_UNSCORED = {"score": 0.0, "number": 0.0, "name": 0.0, "set": 0.0}
+
+
+def side_path(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outcome, card_of,
+              top_scored_only: bool = False) -> tuple[dict[str, Any], dict[str, tuple[str, Any]] | None]:
     """THE code path the test side is scored by, usable on any side: the vector-data checks, the lists, R7c at the
     fixed point. (facts, per-scan answers); answers are None when a scan lacks vector data or a computed union."""
     facts = {"scans": len(rows), "no_vector_data": sum(1 for r in rows if not r.get("_vector")),
@@ -559,6 +562,15 @@ def side_path(rows: Sequence[Mapping[str, Any]], recipes, right_card, today_outc
     if not rows or facts["no_vector_data"] or facts["union_not_computed"]:
         return facts, None
     variant_lists(rows, None, None, recipes)
+    if top_scored_only:
+        # As the live reader would score it (the lead, 11 Dec): agreement only for its top TOP_SCORED vector candidates
+        # (plus the text and union ones); a vector candidate further down keeps its similarity, with no agreement.
+        for r in rows:
+            lists = r.get("_vlists") or {}
+            if R7C_LIST in lists:
+                lists[R7C_LIST] = [{**c, "agreement": dict(TOP_UNSCORED)}
+                                   if c.get("source") == "vector" and (c.get("vrank") or 0) >= TOP_SCORED else c
+                                   for c in lists[R7C_LIST]]
     per = r7c_fixed(rows, recipes, right_card, today_outcome, card_of)
     for r in rows:
         r.pop("_vlists", None)
@@ -622,13 +634,19 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
                         if test_path_on_dev.get(run) != report_answers.get(run))
                  if test_path_on_dev is not None and report_answers is not None else None)
     dev_counts = r7c_counts(dev, dev_per, today_outcome, card_of, wilson) if dev_per is not None else None
+    # 12 Dec 2026 (v2 is k200): the check is that scoring only the top TOP_SCORED, as live does, changes no dev answer.
+    # For k <= TOP_SCORED no candidate is beyond it, as before; for k200 the test path is run on dev both ways.
+    top_changes = None
+    if R7C_POINT[0] > TOP_SCORED and dev_per is not None:
+        _, dev_top = side_path(dev, recipes, right_card, today_outcome, card_of, top_scored_only=True)
+        top_changes = sorted(run for run in dev_per if dev_top is None or dev_top.get(run) != dev_per.get(run))
     checks = {"dev_every_scan_has_vector_data_and_union": dev_per is not None,
               "r7c_dev_wrong_0": bool(dev_counts) and bar_wrongs(dev_counts) == 0,
               "dev_report_at_the_point_in_every_fold": bool(report_points) and all(
                   tuple(p) == R7C_POINT for p in report_points),
               "test_path_on_dev_identical_to_dev_path": differing == [],
               "agreement_p95_under_300ms": p95 is not None and p95 < R7C_AGREE_P95_MS,
-              "top60_scoring_changes_no_answer": outside == 0}
+              "top60_scoring_changes_no_answer": (outside == 0) if R7C_POINT[0] <= TOP_SCORED else top_changes == []}
     held = all(checks.values())
     result: dict[str, Any] = {
         "preregistered": {"registration": r7c_registration(), "variant": R7C_VARIANT, "bar_counts": R7C_BAR,
@@ -637,6 +655,7 @@ def r7c_test_scoring(rows, recipes, right_card, today_outcome, card_of, wilson, 
                                        f"right >= today's right + {R7C_PASS_EXTRA}")},
         "dev_at_point": dev_counts, "dev_facts": dev_facts,
         "dev_answers_at_point": test_path_on_dev,
+        "top_scored_only_changed_dev_runs": top_changes,
         "precondition": {**checks, "agreement_p95_ms": p95, "held": held,
                          # Fable's names for the same check (the test scoring function on dev vs the CV path)
                          "dev_test_path_identical": differing == [],
