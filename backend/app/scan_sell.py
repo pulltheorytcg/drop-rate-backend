@@ -263,6 +263,44 @@ async def library_answer(connection, ref: "ReferenceSelection") -> tuple[dict | 
     return product, None, None
 
 
+def picture_as_at_sell_enabled() -> bool:
+    """12 Dec 2026 (owner's live test, run 116620f7, ST26-005): the tile said "No shop picture" for a card whose
+    listing picture exists or is made at Sell. TCG_SCAN_SELL_PICTURE_AS_AT_SELL, off by default."""
+    import os  # noqa: PLC0415
+    return (os.getenv("TCG_SCAN_SELL_PICTURE_AS_AT_SELL") or "").strip().casefold() in {"1", "true", "yes", "on"}
+
+
+# The card's shop picture in the language the seller chose on the chips, or in any language while the card's own
+# language is still unknown (the catalogue row has none), for the same finish.
+PICTURE_ANY_LANGUAGE_SQL = """
+select exists(select 1 from tcg.media_assets
+ where catalogue_id=$1 and scope='CANONICAL_CARD' and side='FRONT'
+   and rights_tier='STOREFRONT_ALLOWED' and source_status='ACTIVE' and revoked_at is null
+   and approval_status<>'REJECTED'
+   and lower(btrim(coalesce(media_variant,'')))=lower(btrim($2)))
+"""
+
+
+async def picture_at_sell(connection, product: dict, chosen_language: str | None) -> bool:
+    """Will this card have a listing picture when it is sold? The same question Sell answers
+    (stock_listing_image.ensure_stock_image): its shop picture in the copy's language, or the one verified library
+    picture of that printing, which Sell makes into the stock picture (owner rule 29 Nov 2026). Never raises."""
+    try:
+        variant = str(product.get("variant") or "")
+        language = clean_language(product.get("language")) or clean_language(chosen_language) or ""
+        if language:
+            if await connection.fetchval(PICTURE_SQL, product["id"], language, variant):
+                return True
+        elif await connection.fetchval(PICTURE_ANY_LANGUAGE_SQL, product["id"], variant):
+            return True
+        from .stock_listing_image import _reference_url  # noqa: PLC0415
+        return bool(await _reference_url(connection, {"id": "scan-sell", "catalogue_id": product["id"],
+                                                      "language": language or None}))
+    except Exception as exc:  # noqa: BLE001 - the tile falls back to "no shop picture yet"
+        log.warning("SCAN_SELL_PICTURE_CHECK_FAILED catalogue_id=%s type=%s", product.get("id"), type(exc).__name__)
+        return False
+
+
 def slabs_enabled() -> bool:
     """Sell on a slab scan (12 Dec 2026): TCG_SCAN_SELL_SLABS_ENABLED and option A (a matching PSA/ACE record
     verifies the slab, TCG_SLAB_CERT_VERIFIES_ENABLED) must both be on. Off by default."""
@@ -493,6 +531,8 @@ async def ready(payload: ReadyRequest, request: Request,
             language = clean_language(product.get("language")) or ""
             picture = bool(await connection.fetchval(PICTURE_SQL, product["id"], language,
                                                      str(product.get("variant") or "")))
+            if not picture and picture_as_at_sell_enabled():
+                picture = await picture_at_sell(connection, product, payload.language)
     # A finish or language chip never stands in for the version choice: it is only offered once Sell is.
     answer = decide(product, dict(run_row) if run_row else None,
                     version_tapped=payload.version_tapped,

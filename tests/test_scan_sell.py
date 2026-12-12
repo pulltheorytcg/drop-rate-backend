@@ -506,3 +506,52 @@ def test_an_unlinked_library_printing_sells_by_creating_its_card_at_the_tap_only
         assert ask()["reasons"] == ["CHECK_EXISTING_CARD"]
     for sql in (scan_sell.LIBRARY_SQL, scan_sell.EXISTING_SQL):
         assert sql.lstrip().lower().startswith("select")
+
+
+def test_the_tile_picture_check_asks_what_sell_will_do_with_the_flag(monkeypatch):
+    """12 Dec 2026 (owner's live test, run 116620f7, ST26-005): the tile said "No shop picture" though the card has an
+    APPROVED, READY English Foil shop picture: the catalogue row has no language, so the language-exact check failed.
+    And 95 of 103 held cards with no shop picture have the one verified library picture Sell makes the stock picture
+    from. With TCG_SCAN_SELL_PICTURE_AS_AT_SELL the tile asks the same question as Sell."""
+    from app import stock_listing_image
+
+    class Connection:
+        def __init__(self, shop_any=False, shop_lang=False):
+            self.shop_any, self.shop_lang, self.asked = shop_any, shop_lang, []
+
+        async def fetchval(self, sql, *args):
+            self.asked.append(sql)
+            if sql is scan_sell.PICTURE_ANY_LANGUAGE_SQL:
+                return self.shop_any
+            if sql is scan_sell.PICTURE_SQL:
+                return self.shop_lang
+            raise AssertionError(sql)
+
+    luffy = {"id": "fcb3016e", "language": None, "variant": "Foil"}
+    # No catalogue language and no chip yet: the shop picture in any language of that finish counts.
+    c = Connection(shop_any=True)
+    assert asyncio.run(scan_sell.picture_at_sell(c, luffy, None)) is True
+    assert c.asked == [scan_sell.PICTURE_ANY_LANGUAGE_SQL]
+    # A chip language: checked in that language.
+    c = Connection(shop_lang=True)
+    assert asyncio.run(scan_sell.picture_at_sell(c, luffy, "English")) is True and c.asked == [scan_sell.PICTURE_SQL]
+
+    # No shop picture: the one verified library picture Sell would use counts (the same function as Sell).
+    async def one_reference(connection, item):
+        assert item["catalogue_id"] == "masquerain" and item["language"] == "English"
+        return "https://assets.tcgdex.net/en/me/me06/003/high.webp"
+    monkeypatch.setattr(stock_listing_image, "_reference_url", one_reference)
+    masquerain = {"id": "masquerain", "language": "English", "variant": "Unknown"}
+    assert asyncio.run(scan_sell.picture_at_sell(Connection(), masquerain, None)) is True
+
+    async def none(connection, item):
+        return None
+    monkeypatch.setattr(stock_listing_image, "_reference_url", none)
+    assert asyncio.run(scan_sell.picture_at_sell(Connection(), masquerain, None)) is False
+
+    async def broken(connection, item):
+        raise RuntimeError("down")
+    monkeypatch.setattr(stock_listing_image, "_reference_url", broken)
+    assert asyncio.run(scan_sell.picture_at_sell(Connection(), masquerain, None)) is False, "never raises"
+    monkeypatch.delenv("TCG_SCAN_SELL_PICTURE_AS_AT_SELL", raising=False)
+    assert scan_sell.picture_as_at_sell_enabled() is False, "off by default"
