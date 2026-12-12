@@ -392,6 +392,9 @@ class Settings:
     # show its card first (founder and listed test accounts; free_first.py). One setting per branch,
     # off by default; off leaves the scanner exactly as on 6 December.
     ocr_free_first_number_picture: bool = False
+    # 12 Dec 2026 (bench b05e769, run 9455f753: BT13-126 read as BT13-125, one digit off, and the picture accepted
+    # the misread card): the number + picture branch answers only when the number was read exactly.
+    ocr_picture_exact_number: bool = False
     ocr_free_first_number_name: bool = False
     # 7 Dec 2026 (#1444): on a scan nothing else answered, numbers from any strip variant, picture decides.
     ocr_free_first_variant_picture: bool = False
@@ -836,6 +839,7 @@ class Settings:
             ocr_picture_signal_enabled=_failsafe_boolean("TCG_OCR_PICTURE_SIGNAL_ENABLED", False),
             ocr_picture_one_card_versions=_failsafe_boolean("TCG_OCR_PICTURE_ONE_CARD_VERSIONS", False),
             ocr_free_first_number_picture=_failsafe_boolean("TCG_FREE_FIRST_NUMBER_PICTURE", False),
+            ocr_picture_exact_number=_failsafe_boolean("TCG_FREE_FIRST_PICTURE_EXACT_NUMBER", False),
             ocr_free_first_number_name=_failsafe_boolean("TCG_FREE_FIRST_NUMBER_NAME", False),
             ocr_free_first_variant_picture=_failsafe_boolean("TCG_FREE_FIRST_VARIANT_PICTURE", False),
             paid_picture_check_enabled=_failsafe_boolean("TCG_PAID_PICTURE_CHECK_ENABLED", False),

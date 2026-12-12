@@ -583,7 +583,12 @@ async def add_picture_signal(record: dict[str, Any], data: bytes, connection_fac
            # Where the picture time went (reader's own figures; the live-speed check reports them).
            **{f"ms_pick_{part}": reply.get(f"ms_{part}") for part in ("fetch", "embed", "orb")},
            "pick_cache_hits": reply.get("cache_hits"), "pick_cache_misses": reply.get("cache_misses")}
-    if verdict["picture_accepts"] and not record.get("would_accept"):
+    # 12 Dec 2026 (TCG_FREE_FIRST_PICTURE_EXACT_NUMBER, off by default): a number snapped from a one-character misread
+    # (BT13-125 for BT13-126) is not confirmed by the picture alone; the scan stays with the paid answer.
+    inexact = bool(getattr(settings, "ocr_picture_exact_number", False)) and (record.get("snap_distance") or 0) != 0
+    if verdict["picture_accepts"] and not record.get("would_accept") and inexact:
+        out["silence_cause"] = "PICTURE_NUMBER_NOT_EXACT"
+    elif verdict["picture_accepts"] and not record.get("would_accept"):
         out["would_accept"] = True
         out["accepted_by"] = "PICTURE"
         out["silence_cause"] = None
