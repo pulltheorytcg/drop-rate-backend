@@ -89,6 +89,11 @@ window.DropRateScanner = (() => {
     style: "currency", currency: "GBP",
   }).format(value / 100);
   const snapshot = candidate => candidate?.candidate_snapshot || candidate || {};
+  // Plan 27 (12 Dec 2026, run 78d9d0ae): what the Sell check is asked for: a catalogue card, or a library printing.
+  const referenceKey = ref => ref ? ["ref", ref.provider, ref.system_code, ref.language || "", ref.provider_id].join("|") : "";
+  const sellKey = candidate => candidate?.catalogue_id || referenceKey(candidate?.reference_selection) || "none";
+  const sameReference = (picked, chosen) => Boolean(picked && chosen && !picked.catalogue_id && picked.reference_selection
+    && referenceKey(picked.reference_selection) === referenceKey(chosen.reference_selection));
   const selected = item => item.selected || item.suggested;
   const book = item => item.mode === "COMIC";
   const shopifyPhotoUrl = value => {
@@ -4327,8 +4332,8 @@ window.DropRateScanner = (() => {
       if (!this.scanSellOn()) return null;
       if (state?.tapped) return state.block;            // a version tile was tapped: that candidate's answer stands
       const candidate = selected(item), runId = item.run?.id, catalogueId = candidate?.catalogue_id;
-      if (!runId || !catalogueId) return null;
-      const key = runId + ":" + catalogueId;
+      if (!runId || !candidate) return null;
+      const key = runId + ":" + sellKey(candidate);
       if (state?.key === key) return state.block;
       if (item.scanSellCache?.[key]) { item.scanSell = item.scanSellCache[key]; return item.scanSell.block; }
       this.scanSellAsk(item, {key, candidate, versionTapped: Boolean(item.selected) && candidate !== item.suggested});
@@ -4337,7 +4342,7 @@ window.DropRateScanner = (() => {
 
     // A chosen raw card that the scanner itself could add (no slab, book, sealed item or Korean card; nothing saving).
     sellableChosen(item) {
-      return Boolean(item.selected?.catalogue_id) && !graded(item) && !book(item) && item.mode !== "SEALED"
+      return Boolean(item.selected?.catalogue_id || item.selected?.reference_selection) && !graded(item) && !book(item) && item.mode !== "SEALED"
         && !koreanBlocked(item) && !item.requests && this.editable(item) && usableRun(item);
     }
 
@@ -4354,8 +4359,10 @@ window.DropRateScanner = (() => {
       // certificate, no label conflict); the server answers ADD_ONLY unless slab selling is on, and verifies at Add.
       const slab = graded(edit);
       const candidate = edit.selected, runId = slab ? item.slabRunId || item.run?.id : item.run?.id, catalogueId = candidate?.catalogue_id;
-      if (!runId || !catalogueId || (slab ? !this.slabSellReady(edit) : !usableRun(item))) return null;
-      const key = runId + ":" + catalogueId + (slab ? ":" + [edit.grading_company, edit.certificate_number, edit.grade].join(":") : "");
+      // 12 Dec 2026 (run 78d9d0ae): a library printing (no catalogue id) is asked too: the server answers it as the
+      // catalogue card it is verified to, or the block says why it can't be sold. A slab still needs its card.
+      if (!runId || !candidate || (slab ? !catalogueId || !this.slabSellReady(edit) : !usableRun(item))) return null;
+      const key = runId + ":" + sellKey(candidate) + (slab ? ":" + [edit.grading_company, edit.certificate_number, edit.grade].join(":") : "");
       if (state?.key === key) return state.block;
       if (item.scanSellCache?.[key]) { item.scanSell = item.scanSellCache[key]; return item.scanSell.block; }
       this.scanSellAsk(item, {key, candidate, versionTapped: candidate !== item.suggested || Boolean(edit.versionTapped)});
@@ -4391,7 +4398,8 @@ window.DropRateScanner = (() => {
 
     async scanSellAsk(item, {key, candidate, versionTapped, tapped = false}) {
       const sell = window.DropRateScanSell, runId = graded(item) && item.slabRunId ? item.slabRunId : item.run.id;
-      const catalogueId = candidate.catalogue_id;
+      const catalogueId = candidate.catalogue_id || null;
+      const reference = catalogueId ? null : candidate.reference_selection || null;
       const state = item.scanSell = {key, candidate, answer: null, block: null, going: false, done: false,
         tapped, asking: tapped};
       (item.scanSellCache ||= {})[key] = state;            // once per card: the list and the sheet share answers
@@ -4399,7 +4407,7 @@ window.DropRateScanner = (() => {
       const request = (path, options = {}) => this.request(path, {...options,
         headers: {"Content-Type": "application/json", ...options.headers}});
       let answer = null;
-      try { answer = await sell.offer({runId, catalogueId, versionTapped, request}); } catch { answer = null; }
+      try { answer = await sell.offer({runId, catalogueId, versionTapped, request, reference}); } catch { answer = null; }
       if (item.scanSell !== state || !this.active() || !this.items.includes(item)) return null;
       state.answer = answer; state.asking = false;
       try {
@@ -4484,7 +4492,11 @@ window.DropRateScanner = (() => {
        pick first. The pick's answer is never sent twice (freeze sees it saved). */
     async addChosen(item, chosen) {
       if (this.saving || this.editBusy || item.status !== "matched" || !this.sellableChosen(item) || !chosen?.catalogue_id) return;
-      if (chosen.catalogue_id !== item.selected?.catalogue_id) {
+      if (sameReference(item.selected, chosen)) {
+        // The library printing picked is the catalogue card Sell resolved it to: the same pick, now with its id.
+        item.selected = chosen;
+        if (this.edit?.item === item) this.edit.selected = chosen;
+      } else if (chosen.catalogue_id !== item.selected?.catalogue_id) {
         const offered = (item.candidates || []).some(other => other.catalogue_id === chosen.catalogue_id);
         this.recordPick(item, chosen, {fromSearch: !offered});
       }

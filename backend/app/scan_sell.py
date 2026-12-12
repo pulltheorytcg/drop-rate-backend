@@ -283,10 +283,35 @@ async def _price(connection, product: dict, owner_id: Any) -> tuple[int | None, 
     return (int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None), label
 
 
+class ReferenceSelection(BaseModel):
+    """A library printing the scanner shows (a paid-run provider row or a search pick): its supplier identity."""
+    model_config = ConfigDict(extra="forbid")
+    provider: str = Field(min_length=1, max_length=80)
+    system_code: str = Field(min_length=1, max_length=80)
+    language: str = Field(default="", max_length=40)
+    provider_id: str = Field(min_length=1, max_length=160)
+
+
+# 12 Dec 2026 (owner's Garp OP12-056 scan, run 78d9d0ae): every pick on the sheet was a library printing with no
+# catalogue id, so no Sell and no reason was shown, though the printing has a catalogue card it is verified to. The
+# library printing is answered as the catalogue card it is verified to; read only, nothing is created here (Add still
+# links it as before).
+REFERENCE_CATALOGUE_SQL = """
+select m.catalogue_id
+from tcg.provider_catalogue_mappings m
+where m.source_provider=$1 and m.system_code=$2 and m.provider_id=$3
+  and m.provider_entity_type='CARD_PRINTING' and m.match_status='VERIFIED'
+  and (m.provider_language='' or m.provider_language=$4)
+order by (m.provider_variant_key='') desc, m.verified_at desc nulls last, m.id
+limit 1
+"""
+
+
 class ReadyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     run_id: UUID
-    catalogue_id: UUID
+    catalogue_id: UUID | None = None
+    reference: ReferenceSelection | None = None
     version_tapped: bool = False
     # The seller's chip choice when the finish or the language was missing (asked on the tile).
     finish: str | None = Field(default=None, max_length=40)
@@ -362,8 +387,19 @@ async def ready(payload: ReadyRequest, request: Request,
         reason = "NOT_FOR_THIS_ACCOUNT" if getattr(settings, "scan_sell_enabled", False) else "SWITCHED_OFF"
         return {"offer": "OFF", "reasons": [reason], "missing": [], "grace_seconds": GRACE_SECONDS}
     options: dict[str, list[str]] = {"finish": [], "language": []}
+    if payload.catalogue_id is None and payload.reference is None:
+        raise HTTPException(422, "catalogue_id or reference is required")
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
-        product_row = await connection.fetchrow(PRODUCT_SQL, payload.catalogue_id)
+        catalogue_id = payload.catalogue_id
+        if catalogue_id is None:
+            ref = payload.reference
+            catalogue_id = await connection.fetchval(REFERENCE_CATALOGUE_SQL, ref.provider, ref.system_code,
+                                                     ref.provider_id, ref.language or "")
+            if catalogue_id is None:
+                # The tile says why (owner rule): this printing has no catalogue card to sell yet.
+                return {"offer": "ADD_ONLY", "reasons": ["NOT_IN_CATALOGUE"], "missing": [], "catalogue_id": None,
+                        "options": options, "grace_seconds": GRACE_SECONDS}
+        product_row = await connection.fetchrow(PRODUCT_SQL, catalogue_id)
         run_row = await connection.fetchrow(RUN_SQL, payload.run_id, owner_id)
         product = dict(product_row) if product_row else None
         price_minor = price_label = None

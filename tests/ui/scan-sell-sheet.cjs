@@ -28,7 +28,7 @@ const scan = () => ({run: {id: 'run-1', decision: 'NEEDS_REVIEW', top_catalogue_
 const SELL = {offer: 'SELL', catalogue_id: 'card-1', price_minor: 1250, condition: 'Near Mint', missing: [], picture: 'OK',
   grace_seconds: 0};
 
-function fixture({module = null, ready = async () => ({offer: 'OFF', reasons: ['FLAG_OFF'], missing: []})} = {}) {
+function fixture({module = null, ready = async () => ({offer: 'OFF', reasons: ['FLAG_OFF'], missing: []}), result = scan} = {}) {
   const dom = new JSDOM('<button id="launch">Scan</button>', {url: 'https://example.test', runScripts: 'outside-only', pretendToBeVisual: true});
   const w = dom.window;
   w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -39,16 +39,17 @@ function fixture({module = null, ready = async () => ({offer: 'OFF', reasons: ['
   w.eval(priceSource); w.eval(source);
   if (module === 'real') w.eval(sellSource);
   else if (module) w.DropRateScanSell = module(w);
-  const calls = [];
+  const calls = [], intakes = [];
   let savedCatalogue = 'card-1';
   const scanner = new w.DropRateScanner.Scanner({role: 'seller',
     session: () => ({access_token: 'test-token', user: {id: 'account-a'}}),
     request: async (url, options = {}) => {
       calls.push({url, ...options});
-      if (url.endsWith('/resolve')) return scan();
+      if (url.endsWith('/resolve')) return result();
       if (url.endsWith('/scan-sell/ready')) return ready(JSON.parse(options.body));
       if (url.endsWith('/owner/recognition-intake')) {
-        savedCatalogue = JSON.parse(options.body || '{}').catalogue_id || savedCatalogue;
+        intakes.push(JSON.parse(options.body || '{}'));
+        { const sent = JSON.parse(options.body || '{}'); savedCatalogue = sent.selected_catalogue_id || sent.catalogue_id || savedCatalogue; }
         return {inventory: {id: 'inv-1', inventory_code: 'INV-1', version: 3}};
       }
       if (url.endsWith('/inv-1/sell')) return {state: 'LIVE', item: {version: 4}};
@@ -58,7 +59,7 @@ function fixture({module = null, ready = async () => ({offer: 'OFF', reasons: ['
     afterSave: async () => {}, viewInventory: () => {}});
   const of = suffix => calls.filter(call => call.url.endsWith(suffix));
   const sheet = () => scanner.details;
-  return {w, scanner, calls, of, sheet, finish: () => { scanner.destroy(); w.close(); }};
+  return {w, scanner, calls, of, sheet, intakes, finish: () => { scanner.destroy(); w.close(); }};
 }
 
 // The camera path: the photo is read with the camera open, and the result tile opens the sheet.
@@ -199,6 +200,42 @@ async function cameraSheet(options) {
     assert.equal(content().scrollTop, 43, 'the sheet keeps the block in place: 100 - 57');
     f.sheet().querySelector('[data-scan-sell-undo]').click(); await settle();
     f.finish(); checks++;
+  }
+  // 12 Dec 2026 (Garp OP12-056, run 78d9d0ae): the sheet's picks were library printings (no catalogue id), and the sheet
+  // showed neither Sell nor why. A library printing is asked for by its supplier identity: the server answers it as the
+  // catalogue card it is verified to (Sell, here with no price yet), or NOT_IN_CATALOGUE, which the block says.
+  {
+    const ref = n => ({provider: 'Bandai Official', system_code: 'ONE_PIECE_CARD_GAME', language: 'Japanese', provider_id: `OP12-056_p${n}`});
+    const library = n => ({id: `candidate-${n}`, catalogue_id: null, rank: n === 2 ? 1 : 2, score: 0.6, source_kind: 'PROVIDER',
+      provider: 'Bandai Official', provider_id: `OP12-056_p${n}`, reference_selection: ref(n),
+      candidate_snapshot: {name: 'モンキー・D・ガープ', game: 'One Piece', card_number: 'OP12-056', language: 'Japanese',
+        variant: `OP12-056_p${n}`, product_type: 'CARD'}});
+    const result = () => ({run: {id: 'run-1', decision: 'NEEDS_REVIEW', top_catalogue_id: null, risk_flags: [],
+      ai_observation: {object_type: 'CARD', game: 'One Piece', language: 'Japanese', name_guess: 'モンキー・D・ガープ', card_number: ''}},
+      candidates: [library(2), library(1)]});
+    const asked = [];
+    const ready = async body => { asked.push(body);
+      return body.reference?.provider_id === 'OP12-056_p2' || body.catalogue_id === 'card-9'
+        ? {offer: 'SELL', catalogue_id: 'card-9', price_minor: null, condition: 'Near Mint', missing: ['price'], picture: 'NONE', grace_seconds: 0}
+        : {offer: 'ADD_ONLY', reasons: ['NOT_IN_CATALOGUE'], missing: [], catalogue_id: null}; };
+    const f = await cameraSheet({module: 'real', ready, result});
+    assert.deepEqual(asked[0].reference, ref(2), 'asked by the library printing');
+    assert.equal(asked[0].catalogue_id, undefined);
+    const open = f.sheet().querySelector('[data-scan-sell="open"]');
+    assert.ok(open, 'Sell on a library pick verified to a catalogue card');
+    assert.equal(open.textContent, 'Sell · set price');
+    open.click(); await settle();
+    const input = f.sheet().querySelector('.dr-scan-sell-price input'); input.value = '45'; input.dispatchEvent(new f.w.Event('input'));
+    f.sheet().querySelector('[data-scan-sell="true"]').click(); await settle(); await settle();
+    assert.equal(f.intakes.length, 1, 'one add');
+    assert.equal(f.intakes[0].selected_catalogue_id, 'card-9', 'added as the catalogue card it is verified to');
+    assert.equal(f.of('/inventory/inv-1/sell').length, 1, 'sold');
+    f.finish(); checks++;
+    // An unmapped library printing: the block says why, never nothing.
+    const g = await cameraSheet({module: 'real', ready, result: () => ({...result(), candidates: [library(1)]})});
+    assert.equal(g.sheet().querySelector('[data-scan-sell]'), null);
+    assert.match(g.sheet().querySelector('.dr-scan-sell-why')?.textContent || '', /isn't in our catalogue for selling yet/);
+    g.finish(); checks++;
   }
   console.log(`Scan sell on the camera sheet: ${checks} off, sell, hold-and-undo, version-tap, placement and scroll checks passed.`);
 })().catch(error => { console.error(error); process.exit(1); });
