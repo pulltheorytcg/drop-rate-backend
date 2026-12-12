@@ -39,13 +39,14 @@ function fixture({module = null, ready = async () => ({offer: 'OFF', reasons: ['
   w.eval(priceSource); w.eval(source);
   if (module === 'real') w.eval(sellSource);
   else if (module) w.DropRateScanSell = module(w);
-  const calls = [], intakes = [];
+  const calls = [], intakes = [], selects = [];
   let savedCatalogue = 'card-1';
   const scanner = new w.DropRateScanner.Scanner({role: 'seller',
     session: () => ({access_token: 'test-token', user: {id: 'account-a'}}),
     request: async (url, options = {}) => {
       calls.push({url, ...options});
       if (url.endsWith('/resolve')) return result();
+      if (url.endsWith('/references/select')) { selects.push(JSON.parse(options.body)); return {catalogue_id: 'card-new', selected: {}}; }
       if (url.endsWith('/scan-sell/ready')) return ready(JSON.parse(options.body));
       if (url.endsWith('/owner/recognition-intake')) {
         intakes.push(JSON.parse(options.body || '{}'));
@@ -59,7 +60,7 @@ function fixture({module = null, ready = async () => ({offer: 'OFF', reasons: ['
     afterSave: async () => {}, viewInventory: () => {}});
   const of = suffix => calls.filter(call => call.url.endsWith(suffix));
   const sheet = () => scanner.details;
-  return {w, scanner, calls, of, sheet, intakes, finish: () => { scanner.destroy(); w.close(); }};
+  return {w, scanner, calls, of, sheet, intakes, selects, finish: () => { scanner.destroy(); w.close(); }};
 }
 
 // The camera path: the photo is read with the camera open, and the result tile opens the sheet.
@@ -231,6 +232,25 @@ async function cameraSheet(options) {
     assert.equal(f.intakes[0].selected_catalogue_id, 'card-9', 'added as the catalogue card it is verified to');
     assert.equal(f.of('/inventory/inv-1/sell').length, 1, 'sold');
     f.finish(); checks++;
+    // With TCG_SCAN_SELL_LIBRARY_ENABLED the server answers an unlinked library printing as SELL with no catalogue card
+    // yet: the tile says there's no value, and the tap makes the card (add-from-library), adds it and sells it.
+    {
+      const made = [];
+      const libReady = async body => { made.push(body);
+        return {offer: 'SELL', catalogue_id: null, creates_catalogue_card: true, no_value_yet: true, price_minor: null,
+          condition: 'Near Mint', missing: ['price'], picture: 'READY', grace_seconds: 0, reasons: ['VERSION_TAPPED']}; };
+      const h = await cameraSheet({module: 'real', ready: libReady, result: () => ({...result(), candidates: [library(1)]})});
+      assert.match(h.sheet().querySelector('.dr-scan-sell-no-value')?.textContent || '', /No value yet for this card \(new to our catalogue\)/);
+      h.sheet().querySelector('[data-scan-sell="open"]').click(); await settle();
+      const price = h.sheet().querySelector('.dr-scan-sell-price input'); price.value = '30'; price.dispatchEvent(new h.w.Event('input'));
+      h.sheet().querySelector('[data-scan-sell="true"]').click(); await settle(); await settle();
+      assert.ok(made.length >= 2 && made.every(b => b.reference?.provider_id === 'OP12-056_p1'), 'asked by the library printing each time');
+      assert.equal(h.selects.length, 1, 'the card is made once, the way Add makes it');
+      assert.deepEqual(h.selects[0], ref(1));
+      assert.equal(h.intakes.length, 1); assert.equal(h.intakes[0].selected_catalogue_id, 'card-new');
+      assert.equal(h.of('/inventory/inv-1/sell').length, 1, 'sold as the new card');
+      h.finish(); checks++;
+    }
     // An unmapped library printing: the block says why, never nothing.
     const g = await cameraSheet({module: 'real', ready, result: () => ({...result(), candidates: [library(1)]})});
     assert.equal(g.sheet().querySelector('[data-scan-sell]'), null);
