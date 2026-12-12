@@ -168,13 +168,27 @@ def allowed_owner(settings: Any, owner_id: Any, founder: bool) -> bool:
     return str(owner_id).lower() in listed
 
 
-def _flagged(paid_check: Any) -> bool:
+def _flag_kind(paid_check: Any) -> str | None:
+    """None (no flag), "PRINTING" (only the picture step's printing disagreed) or "BLOCK" (anything else).
+
+    Lead's ruling, 12 Dec 2026 (Sunny's scans: the shown answer was the paid reader's own printing four times, and
+    only the picture step leaned elsewhere): a printing-only doubt asks the seller to choose the version, never
+    preselected; a number or card disagreement, or a flag that does not say what disagreed, blocks Sell."""
     if isinstance(paid_check, str):
         try:
             paid_check = json.loads(paid_check)
         except ValueError:
-            return False
-    return isinstance(paid_check, dict) and bool(paid_check.get("flag"))
+            return None
+    if not isinstance(paid_check, dict) or not paid_check.get("flag"):
+        return None
+    disagreed = paid_check.get("disagreed")
+    if isinstance(disagreed, list) and disagreed and set(disagreed) == {"picture_printing"}:
+        return "PRINTING"
+    return "BLOCK"
+
+
+def _flagged(paid_check: Any) -> bool:
+    return _flag_kind(paid_check) is not None
 
 
 def _readers_agree(run: dict, catalogue_id: Any) -> bool:
@@ -207,14 +221,16 @@ def decide(product: dict | None, run: dict | None, *, version_tapped: bool, pric
     if (clean_language(product.get("language")) or "").casefold() == KOREAN:
         answer["reasons"].append("KOREAN")              # owner rule 7 Dec: kept, never sold
         return answer
-    if _flagged(run.get("paid_check")):
-        answer["reasons"].append("PAID_CHECK_FLAGGED")  # R6: Add and version tiles, never Sell
+    flag = _flag_kind(run.get("paid_check"))
+    if flag == "BLOCK":
+        answer["reasons"].append("PAID_CHECK_FLAGGED")  # R6: number or card disagreed: Add and version tiles only
         return answer
     single = int(product.get("printings") or 0) <= 1
-    agree = _readers_agree(run, product.get("id"))
+    # A printing-only flag: the readers' agreement no longer settles the printing; the seller's tap does.
+    agree = _readers_agree(run, product.get("id")) and flag != "PRINTING"
     if not (single or version_tapped or agree):
         answer["offer"] = "VERSIONS"
-        answer["reasons"].append("PRINTING_NOT_CERTAIN")
+        answer["reasons"].append("PRINTING_FLAGGED" if flag == "PRINTING" else "PRINTING_NOT_CERTAIN")
         return answer
     answer["reasons"].append("SINGLE_PRINTING" if single else "VERSION_TAPPED" if version_tapped else "READERS_AGREE")
     if str(product.get("variant") or "").strip().casefold() not in KNOWN_FINISHES:
@@ -355,7 +371,9 @@ async def ready(payload: ReadyRequest, request: Request,
     answer["options"] = options
     if answer["offer"] == "VERSIONS" and product is not None:
         answer["versions"] = await _versions(request, user, product, payload.run_id, owner_id)
-        answer["likely_catalogue_id"] = likely_version(answer["versions"])
+        # A printing the picture check doubted is never preselected (12 Dec 2026).
+        answer["likely_catalogue_id"] = (None if "PRINTING_FLAGGED" in answer["reasons"]
+                                         else likely_version(answer["versions"]))
     return answer
 
 
