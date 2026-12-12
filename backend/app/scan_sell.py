@@ -189,8 +189,17 @@ def _readers_agree(run: dict, catalogue_id: Any) -> bool:
     return str(live.get("candidate_id")) == str(catalogue_id) == str(run.get("top_catalogue_id"))
 
 
+def slabs_enabled() -> bool:
+    """Sell on a slab scan (12 Dec 2026): TCG_SCAN_SELL_SLABS_ENABLED and option A (a matching PSA/ACE record
+    verifies the slab, TCG_SLAB_CERT_VERIFIES_ENABLED) must both be on. Off by default."""
+    import os  # noqa: PLC0415
+    from . import slab_cert_verify  # noqa: PLC0415
+    own = (os.getenv("TCG_SCAN_SELL_SLABS_ENABLED") or "").strip().casefold() in {"1", "true", "yes", "on"}
+    return own and slab_cert_verify.enabled()
+
+
 def decide(product: dict | None, run: dict | None, *, version_tapped: bool, price_minor: int | None,
-           price_label: str | None, picture: bool) -> dict[str, Any]:
+           price_label: str | None, picture: bool, slabs: bool = False) -> dict[str, Any]:
     """The tile's offer for one scanned card. Pure: everything it needs is passed in."""
     answer: dict[str, Any] = {"offer": "ADD_ONLY", "reasons": [], "missing": [], "price_minor": None,
                               "price_label": None, "condition": CONDITION_DEFAULT,
@@ -202,7 +211,16 @@ def decide(product: dict | None, run: dict | None, *, version_tapped: bool, pric
         answer["reasons"].append("NOT_A_CARD")
         return answer
     if str(run.get("object_type") or "").upper() == "GRADED_CARD":
-        answer["reasons"].append("GRADED_SLAB")         # slabs: Sunny's choice in the status page, Part 4b
+        if not slabs or (clean_language(product.get("language")) or "").casefold() == KOREAN:
+            answer["reasons"].append("GRADED_SLAB" if not slabs else "KOREAN")  # Part 4b; Korean never sold
+            return answer
+        # 12 Dec 2026: a slab is identified by its certificate, not by printing tiles. Sell is offered; the slab
+        # is verified at Add by its grader's record (option A) and the tile sells it only if it came back
+        # VERIFIED_GRADED (scan-sell.js reads it back). A raw card's Near Mint price never stands for a slab:
+        # the seller sets the slab's price. The grader's photo saved at Add is its listing picture.
+        answer.update({"offer": "SELL", "graded": True, "condition": None, "picture": "READY"})
+        answer["reasons"].append("SLAB_VERIFIED_AT_ADD")
+        answer["missing"].append("price")
         return answer
     if (clean_language(product.get("language")) or "").casefold() == KOREAN:
         answer["reasons"].append("KOREAN")              # owner rule 7 Dec: kept, never sold
@@ -350,7 +368,7 @@ async def ready(payload: ReadyRequest, request: Request,
     # A finish or language chip never stands in for the version choice: it is only offered once Sell is.
     answer = decide(product, dict(run_row) if run_row else None,
                     version_tapped=payload.version_tapped,
-                    price_minor=price_minor, price_label=price_label, picture=picture)
+                    price_minor=price_minor, price_label=price_label, picture=picture, slabs=slabs_enabled())
     answer["catalogue_id"] = str(product["id"]) if product else None
     answer["options"] = options
     if answer["offer"] == "VERSIONS" and product is not None:

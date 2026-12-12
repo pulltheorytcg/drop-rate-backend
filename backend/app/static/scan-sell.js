@@ -174,6 +174,8 @@
     }
 
     function conditionRow() {
+      // A slab's grade is its condition (12 Dec 2026): no raw-card condition line.
+      if (answer.graded) return el("p", "dr-scan-sell-hint dr-scan-review-note", "Graded slab · verified by its grader's record when added.");
       const conditionLine = el("p", "dr-scan-sell-condition");
       conditionLine.append(el("span", null, condition + " · "));
       const change = button("Change", () => { conditionLine.replaceWith(chips("Condition", CONDITIONS, condition,
@@ -301,6 +303,15 @@
           await ctx.request(`/api/v1/inventory/${encodeURIComponent(added.inventory_id)}/finish`,
             {method: "POST", body: JSON.stringify({finish})});
           saved = await ctx.request(copyPath, {method: "GET"});
+        }
+        if (answer.graded && saved?.condition_review_status !== "VERIFIED_GRADED") {
+          // The grader's record did not verify this slab at Add: it stays added, unsold, for Drop Rate to check.
+          busy = false;
+          event(ctx, "FAILED", {inventory_id: added.inventory_id, price_minor: amount});
+          ctx.onState?.("NOT_LIVE");
+          box.replaceChildren(el("p", "dr-scan-sell-status",
+            "Added to your collection. Drop Rate checks this slab before it goes on sale."));
+          return;
         }
         if (String(saved?.catalogue_id) !== String(target)) {
           busy = false;
