@@ -683,3 +683,71 @@ def test_unknown_language_rows_are_only_offered_for_cards_with_no_number():
     numbered = product(IDS[0], name="Basil Hawkins (Alt)")
     [row] = links.printing_questions(([numbered], {IDS[0]: REFS + [{**ref("OP07-029_x", "Unknown")}]}, {}, [IDS[0]]))
     assert all(c["language"] == "English" for c in row["candidates"])
+
+
+# --- Held copies agree (12 Dec 2026): One Piece rows whose held copies all record one language ---
+
+def held_row(cid, *, held=("English",), shop=("English",), game="One Piece", holds=True):
+    return {"catalogue_id": cid, "verdict": "NOT_SINGLE_CANDIDATE", "game": game, "seller_holds": holds,
+            "seller_languages": list(held), "shopify_languages": None if shop is None else list(shop),
+            "matches_by_language": {}, "single_candidate_language": None, "shopify_title": "x",
+            "seller_language_from_import_only": False}
+
+
+def test_held_copies_language_is_narrow():
+    assert links.held_copies_language(held_row("a")) == "English"
+    assert links.held_copies_language(held_row("a", shop=())) == "English"          # Shopify silent
+    assert links.held_copies_language(held_row("a", shop=("Japanese",))) is None     # Shopify names another
+    assert links.held_copies_language(held_row("a", shop=("English", "Japanese"))) is None
+    assert links.held_copies_language(held_row("a", shop=None)) is None             # Shopify not read
+    assert links.held_copies_language(held_row("a", held=("English", "Unknown"))) is None
+    assert links.held_copies_language(held_row("a", held=())) is None
+    assert links.held_copies_language(held_row("a", held=("Korean",), shop=())) is None
+    assert links.held_copies_language(held_row("a", game="Pokemon")) is None
+    assert links.held_copies_language(held_row("a", holds=False)) is None
+
+
+def test_held_copies_rows_link_only_when_the_planner_finds_exactly_one_printing():
+    products = [product("a", language=None), product("b", language=None)]
+    inputs = (products, {"a": REFS, "b": [ref("OP07-029", "Japanese")]}, {}, [])
+    chosen = links.held_copies_chosen([held_row("a"), held_row("b")])
+    predicted = links.predict_language_links([held_row("a"), held_row("b")], inputs, chosen=chosen)
+    assert predicted["a"]["link_status"] == "EXACTLY_ONE" and predicted["a"]["target"]["provider_id"] == "OP07-029"
+    assert predicted["a"]["language"] == "English"
+    assert predicted["b"]["link_status"] != "EXACTLY_ONE"     # no English printing: never linked
+    # The existing Shopify-agrees apply is unchanged: these rows are not in it.
+    assert links.predict_language_links([held_row("a")], inputs) == {}
+
+
+def test_held_copies_apply_uses_its_own_rule_confirm_word_and_set(monkeypatch):
+    import contextlib
+    from types import SimpleNamespace
+    connection = LanguageConnection()
+
+    @contextlib.asynccontextmanager
+    async def user_connection(*args, **kwargs):
+        yield connection
+
+    async def admin(_):
+        return None
+
+    async def rows(request, user):
+        number = {cid: f"OP07-0{i + 10}" for i, cid in enumerate(IDS)}
+        products = [{**product(cid, language=None), "card_number": number[cid]} for cid in IDS]
+        refs = {cid: [{**ref(number[cid]), "card_number": number[cid]}] for cid in IDS}
+        held = [held_row(IDS[0]), held_row(IDS[1], shop=("Japanese",)), held_row(IDS[2], held=("Korean",)),
+                held_row(IDS[3])]
+        return held, (products, refs, {}, []), True
+
+    monkeypatch.setattr(links, "user_connection", user_connection)
+    monkeypatch.setattr(links, "require_platform_admin", admin)
+    monkeypatch.setattr(links, "language_rows", rows)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)), state=SimpleNamespace(request_id="r"))
+    payload = links.HeldLanguageApply(confirm="SET_LANGUAGE_FROM_HELD_COPIES_AND_LINK", catalogue_ids=IDS)
+    result = asyncio.run(links.library_links_held_language_apply(payload, request, SimpleNamespace(user_id="u")))
+    status = {row["catalogue_id"]: row["status"] for row in result["results"]}
+    assert status[IDS[0]] == status[IDS[3]] == "LANGUAGE_SET_AND_LINKED"
+    assert status[IDS[1]] == status[IDS[2]] == "SKIPPED"
+    assert {evidence["rule"] for _, _, evidence in connection.languages} == {links.HELD_RULE}
+    with pytest.raises(ValidationError):
+        links.HeldLanguageApply(confirm="SET_LANGUAGE_AND_LINK", catalogue_ids=[IDS[0]])
