@@ -137,3 +137,20 @@ It is never shown, never changes the answer, never raises, and stores no read te
 - **API memory:** the name cache holds about 66,000 fingerprint ids by (game, name), refreshed every 6 hours.
 
 **Tests:** `tests/test_r7c_shadow.py`.
+
+## Part 4: the founders' health card
+
+The founders' page has a "Free scanner R7c (shadow)" card, loaded on request from `GET /api/v1/founder/recognition/r7c-shadow-health?since=YYYY-MM-DD` (`backend/app/r7c_health.py`). The route is founder only and read only.
+
+- **Counted:** a shadowed scan counts when its latest feedback confirms our own suggestion or search (CONFIRMED_TOP / CORRECTED_TO_CANDIDATE / CORRECTED_BY_SEARCH, provenance OUR_MODEL_SUGGESTION / OUR_SEARCH), with a catalogue card and no CardSight assist. This is the bench's tier-A rule, so a CardSight answer is never measured against.
+- **Agreement:** at card level, as the bench judged R7c: the same collector number (padding ignored) and names that do not disagree (different scripts are compared on the number).
+- **Shown:**
+  - agreed / answered with the Wilson 95% interval;
+  - the split by branch (today first / R7c fill-in) and by how R7c's game was chosen;
+  - silences by reason;
+  - every wrong (run, date, what the shadow said, what was confirmed);
+  - the gate line.
+- **The gate:** the lower bound must be at least 98%. That takes 188 answered with 0 wrong, 279 with 1 and 360 with 2 (exact Wilson figures).
+- **Every account:** the test accounts are other owners, so the card reads through `tcg.r7c_shadow_health_rows` (migration `20261212230000`). That function is for platform admins only, read only, and covers shadowed runs only. It returns the shadow and the latest feedback's confirmed card, and names no owner or person. Until the migration is applied, the card reads the founder's own accounts and says so.
+
+**Tests:** `tests/test_r7c_health.py`, `tests/ui/founder-r7c-health.cjs`.
