@@ -60,3 +60,32 @@ The recipe's first stage is the reader's nearest library pictures over one game'
 2. `POST` the route once.
 3. Watch the GET until `all_ready`.
 4. Restart the reader once and check that it reports `restored: true` and READY again.
+
+## Part 2: the recipe in the backend (`backend/app/r7c.py`)
+
+One module, imported by the live app and by the bench. It holds the decision code from the scored bench commit c1c8389, moved verbatim from `recipes.py` (number, name and set agreement; `r2_decide`) and `vector_recipe.py` (candidates, shortlist, the OCR tail, the vetoes, and the game vote's pure parts). Its own live composition sits at the end:
+
+1. `candidates()`: the reader's nearest k200, then today's text candidates, then rule 4's union.
+2. `live_agreement()`: agreement is scored only on the reader's top 60 plus every text and union candidate.
+3. `r7c_list()`: `vector_k200_u_t`, with rule 2's rescoring, then the top-60 rule.
+4. `decide()`: `r2_decide` at (200, 0.3, 0.05), then `rule_veto` with rules 1 and 6.
+5. `answer()`: today's free reader first; R7c fills its silences.
+
+The module is pure: no database, network or clock. Nothing calls it live until part 3.
+
+**Never drifting**
+- `tests/fixtures/r7c_golden.json` holds the decision the scored bench files themselves made on 240 generated scans (`tests/r7c_replay_cases.py`, fixed seed), through the bench's test path with top-60 scoring (`side_path(top_scored_only=True)`).
+- `tests/test_r7c_recipe.py` checks that:
+  - the module gives every one of those decisions;
+  - the inputs are unchanged (digest);
+  - every verbatim definition is byte for byte the scored one (a digest per definition).
+- The cases cover today answering, silences, both vetoes (contradiction, no number), answers from vector, text and union candidates, the OCR tail, and the top-60 rule (41 cases decide differently under full scoring).
+- The bench branch imports these names from `app.r7c` instead of keeping its own copy. Its replay test runs the same cases through the bench's own path.
+
+**Not real scans:** the bench never writes a scan's read text out, and test-side scans are never looked at, so the replay inputs are generated. The bench branch adds an optional dump of dev-side inputs (`BENCH_R7C_DUMP`) that the same comparison can replay locally. Those files are never committed.
+
+**Risks:** these are the inputs, not the decision.
+- Live similarities for text and union candidates come from the reader's stored float16 vectors. The bench embedded those pictures itself with the same pinned model.
+- Live sees only the game it votes for, while the bench used the true game.
+
+Part 3 records which game was used and how, so the health card can show both.
