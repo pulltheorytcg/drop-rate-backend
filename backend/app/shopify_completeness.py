@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import re
+import unicodedata
 from html import escape
 from html.parser import HTMLParser
 from typing import Any, Mapping
 
 from .brands import brand_for_game
 from .postage_profiles import is_standard_funko_pop
-from .language import clean_language, display_title, language_code
+from .language import clean_language, parse_title_language
 from .tcg_series import (
     card_series,
     game_full_name,
@@ -133,36 +135,180 @@ def _book_label(item: Mapping[str, Any]) -> str:
     return "manga volume" if _is_manga(item) else "comic book"
 
 
+TITLE_SEP = " – "
+# Shopify allows 255; a readable address is kept far shorter than that.
+HANDLE_MAX = 120
+HANDLE_SHORT_ID_LENGTH = 6
+LEGACY_HANDLE_PREFIX = "drop-rate-"
+
+
+def _plain_name(item: Mapping[str, Any]) -> str:
+    """The product name without a trailing "· EN" style language marker."""
+
+    base, _ = parse_title_language(item.get("name"))
+    return _text(base)
+
+
+def _title_finish(item: Mapping[str, Any]) -> str:
+    # "Normal" only says "not foil"; it is noise in a heading.
+    finish = _known(item.get("variant"))
+    return "" if finish.casefold() == "normal" else finish
+
+
 def product_title(item: Mapping[str, Any]) -> str:
+    """The page heading and the product name Google reads.
+
+    Plan 30 (12 Dec 2026): ``Name Number – Set – Language – Condition or Grade``
+    with whole words ("Japanese", not "JP"). The finish is kept next to the
+    number when it is not plain "Normal", because it tells printings apart.
+    """
+
     language = _language(item)
+    name = _plain_name(item)
     if _is_sealed_product(item):
-        return _trim(display_title(item.get("name"), language), PRODUCT_TITLE_MAX)
+        set_name = _known(item.get("set_name"))
+        return _trim(TITLE_SEP.join(part for part in (
+            name,
+            _not_in(set_name, name),
+            language,
+            "Sealed" if _text(item.get("seal_status")).upper() == "SEALED" else "",
+        ) if part), PRODUCT_TITLE_MAX)
     if _is_comic(item):
-        return _trim(" · ".join(part for part in (
-            display_title(item.get("name"), language),
-            _text(item.get("variant")),
+        return _trim(TITLE_SEP.join(part for part in (
+            name,
+            _known(item.get("variant")),
+            language,
             _condition_label(item),
         ) if part), PRODUCT_TITLE_MAX)
+    number = _not_in(_known(item.get("card_number")), name)
+    finish = _not_in(_title_finish(item), name)
     parts = [
-        display_title(item.get("name"), language),
-        _text(item.get("card_number")),
-        _text(item.get("set_name")),
-        _text(item.get("variant")),
+        _words(name, number, finish),
+        _known(item.get("set_name")),
+        language,
         _condition_label(item),
     ]
-    return _trim(" · ".join(part for part in parts if part), PRODUCT_TITLE_MAX)
+    return _trim(TITLE_SEP.join(part for part in parts if part), PRODUCT_TITLE_MAX)
+
+
+def _slug(value: object) -> str:
+    text = unicodedata.normalize("NFKD", _text(value))
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    text = text.casefold().replace("&", " and ").replace("'", "").replace("’", "")
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+
+
+def _cut_slug(slug: str, limit: int) -> str:
+    if len(slug) <= limit:
+        return slug
+    cut = slug[:limit]
+    if "-" in cut and slug[limit:limit + 1] != "-":
+        cut = cut.rsplit("-", 1)[0]
+    return cut.strip("-")
+
+
+def legacy_product_handle(inventory_code: object) -> str:
+    """The address every listing had before Plan 30 (``drop-rate-inv-<hex>``)."""
+
+    clean = _text(inventory_code)
+    if not clean:
+        raise ValueError("Inventory code is required")
+    return f"{LEGACY_HANDLE_PREFIX}{clean.casefold().replace('_', '-').replace(' ', '-')}"
+
+
+def handle_short_id(inventory_code: object) -> str:
+    """A few characters of the inventory code, so two copies never clash."""
+
+    code = _slug(inventory_code)
+    if code.startswith("inv-"):
+        code = code[4:]
+    code = code.replace("-", "")
+    if not code:
+        raise ValueError("Inventory code is required")
+    return code[:HANDLE_SHORT_ID_LENGTH]
+
+
+def product_handle(item: Mapping[str, Any]) -> str:
+    """Readable Shopify address: ``name-number-set-language[-grade]-shortid``.
+
+    Example: ``basil-hawkins-op07-029-prb02-one-piece-card-the-best-vol-2-japanese-0570a3``.
+    Deterministic for one physical item; the short id from the inventory code
+    keeps copies of the same card apart. Parts already in the name are not
+    repeated. Never empty: with no usable words it is ``card-<shortid>``.
+    """
+
+    short_id = handle_short_id(item.get("inventory_code"))
+    name = _slug(_plain_name(item))
+    language = _slug(_language(item))
+    if _is_sealed_product(item):
+        parts = [name, _slug(_not_in(_known(item.get("set_name")), _plain_name(item))), language, "sealed"]
+    elif _is_comic(item):
+        parts = [name, _slug(_known(item.get("variant"))), language, _slug(_seo_condition(item))]
+    else:
+        grading_company = _known(item.get("grading_company"))
+        grade = _known(item.get("grade"))
+        parts = [
+            name,
+            _slug(_not_in(_known(item.get("card_number")), _plain_name(item))),
+            _cut_slug(_slug(_known(item.get("set_name"))), 48),
+            language,
+            _slug(f"{grading_company} {grade}") if grading_company and grade else "",
+        ]
+    words: list[str] = []
+    for part in parts:
+        if part and part not in words:
+            words.append(part)
+    body = _cut_slug("-".join(words), HANDLE_MAX - len(short_id) - 1)
+    return f"{body or 'card'}-{short_id}"
+
+
+# Plain-English meaning of the grading words sellers pick, for buyers who do
+# not know the abbreviations. Unknown words are shown as they are.
+_CONDITION_WORDS = {
+    "mint": "Mint: no visible wear.",
+    "near mint": "Near Mint: looks unplayed, at most a tiny mark under close inspection.",
+    "excellent": "Excellent: light wear such as minor edge or corner whitening.",
+    "lightly played": "Lightly Played: light wear such as minor edge or corner whitening.",
+    "good": "Good: visible wear on edges, corners or surface.",
+    "moderately played": "Moderately Played: visible wear on edges, corners or surface.",
+    "played": "Played: clear wear; still a complete card.",
+    "heavily played": "Heavily Played: heavy wear; still a complete card.",
+    "poor": "Poor: heavy wear or damage.",
+    "damaged": "Damaged: heavy wear or damage.",
+}
+
+
+def condition_in_words(item: Mapping[str, Any]) -> str:
+    grading_company = _known(item.get("grading_company"))
+    grade = _known(item.get("grade"))
+    if grading_company and grade:
+        return f"Graded {grading_company} {grade}, sealed in the grader's case."
+    condition = _known(item.get("condition"))
+    if not condition:
+        return ""
+    return _CONDITION_WORDS.get(condition.casefold(), f"{condition}.")
+
+
+SINGLE_COPY_NOTE = "You are buying one physical card: this exact copy, posted from the UK."
+SEALED_NOTE = "You are buying one factory-sealed product: this exact item, posted from the UK."
 
 
 def product_description_html(item: Mapping[str, Any]) -> str:
+    """Buyer-facing description. Plan 30: facts in plain words, no internal text.
+
+    The inventory id lives only in the ``drop_rate.inventory_id`` metafield.
+    """
+
     sealed = _is_sealed_product(item)
     comic = _is_comic(item)
-    fields = (
+    facts = _card_facts(item)
+    rows_source = (
         [
-            ("Game", _text(item.get("game"))),
-            ("Set / Series", _text(item.get("set_name"))),
+            ("Game", facts["game_full"]),
+            ("Series", facts["series"]),
+            ("Set", _known(item.get("set_name"))),
             ("Language", _language(item)),
-            ("Seal status", _text(item.get("seal_status"))),
-            ("Inventory ID", _text(item.get("inventory_code"))),
+            ("Seal status", _known(item.get("seal_status")).capitalize()),
         ]
         if sealed
         else [
@@ -171,43 +317,37 @@ def product_description_html(item: Mapping[str, Any]) -> str:
             ("Issue / volume", _text(item.get("card_number"))),
             ("Printing / cover variant", _text(item.get("variant"))),
             ("Language", _language(item)),
-            ("Condition", _condition_label(item)),
-            ("Inventory ID", _text(item.get("inventory_code"))),
+            ("Condition", condition_in_words(item) if _known(item.get("grading_company")) else _condition_label(item)),
         ] if comic
         else [
-            ("Game", _text(item.get("game"))),
-            ("Set", _text(item.get("set_name"))),
-            ("Card number", _text(item.get("card_number"))),
+            ("Game", facts["game_full"]),
+            ("Series", card_series(item.get("game"), _language(item), _known(item.get("set_name")))),
+            ("Set", _known(item.get("set_name"))),
+            ("Card number", _known(item.get("card_number"))),
+            ("Rarity", rarity_long_name(item.get("game"), _known(item.get("rarity"))) if _known(item.get("rarity")) else ""),
+            ("Finish", _title_finish(item)),
             ("Language", _language(item)),
-            ("Condition", _condition_label(item)),
-            ("Rarity", _known(item.get("rarity"))),
-            ("Variant", _text(item.get("variant"))),
-            ("Inventory ID", _text(item.get("inventory_code"))),
+            ("Condition", condition_in_words(item)),
         ]
     )
     rows = "".join(
         f"<li><strong>{escape(label)}:</strong> {escape(value)}</li>"
-        for label, value in fields
+        for label, value in rows_source
         if value
     )
-    name = escape(_text(item.get("name")))
-    if _is_sealed_product(item):
+    name = escape(_plain_name(item))
+    if sealed:
+        lead = seo_description_lead(item)
         return (
-            f"<p><strong>{name}</strong> is an individually tracked sealed TCG product "
-            "from Drop Rate inventory.</p>"
+            f"<p>{escape(lead)}</p>"
             f"<ul>{rows}</ul>"
-            "<p>Product identity, language/region, seal status and price are controlled by "
-            "the Drop Rate inventory system. Storefront media is governed by Drop Rate's "
-            "item-specific media policy and must clear its publication checks.</p>"
+            f"<p>{escape(SEALED_NOTE)}</p>"
         )
     if comic:
         return (
-            f"<p><strong>{name}</strong> is an individually tracked physical "
-            f"{escape(_book_label(item))} from Drop Rate inventory.</p>"
+            f"<p><strong>{name}</strong>: one physical {escape(_book_label(item))}, "
+            "the exact copy listed, posted from the UK.</p>"
             f"<ul>{rows}</ul>"
-            "<p>Issue/volume, printing, cover, language and condition must match "
-            "the approved physical copy. Storefront media must be approved "
-            "photography of that specific copy.</p>"
         )
     reference_image_note = ""
     set_name = _text(item.get("set_name")).casefold()
@@ -234,14 +374,34 @@ def product_description_html(item: Mapping[str, Any]) -> str:
             "printing or event markings may differ from the reference image.</p>"
         )
     return (
-        f"<p><strong>{name}</strong> is an individually tracked physical trading card "
-        "from Drop Rate inventory.</p>"
+        f"<p>{escape(seo_description_lead(item))}</p>"
         f"<ul>{rows}</ul>"
         f"{reference_image_note}"
-        "<p>Card identity, language, condition and price are controlled by the "
-        "Drop Rate inventory system. Storefront media is governed by Drop Rate's "
-        "item-specific media policy and must clear its publication checks.</p>"
+        f"<p>{escape(SINGLE_COPY_NOTE)}</p>"
     )
+
+
+def google_condition(item: Mapping[str, Any]) -> str:
+    """Google Shopping condition: factory-sealed is new, every opened single is used.
+
+    Google: "used" covers items whose original packaging was opened, which is
+    every single pulled from a pack and every graded slab.
+    """
+
+    if _is_sealed_product(item) and _text(item.get("seal_status")).upper() == "SEALED":
+        return "new"
+    return "used"
+
+
+def google_metafields(item: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Product metafields Shopify's Google & YouTube channel reads."""
+
+    return [{
+        "namespace": "mm-google-shopping",
+        "key": "condition",
+        "type": "single_line_text_field",
+        "value": google_condition(item),
+    }]
 
 
 def _seo_condition(item: Mapping[str, Any]) -> str:
@@ -386,7 +546,9 @@ def _origin_phrase(facts: Mapping[str, str]) -> str:
 
     parts: list[str] = []
     if facts["set"]:
-        parts.append(f"from the {facts['set']} set")
+        # "from The World's Strongest…", never "from the The World's…".
+        the = "" if facts["set"].casefold().startswith("the ") else "the "
+        parts.append(f"from {the}{facts['set']} set")
     if facts["series"]:
         parts.append(f"in the {facts['series']} series")
     if facts["game_full"]:
@@ -400,6 +562,26 @@ def _fit_description(sentences: list[str], trailer: str) -> str:
     if len(with_trailer) <= SEO_DESCRIPTION_MAX:
         return with_trailer
     return _trim(body, SEO_DESCRIPTION_MAX)
+
+
+def seo_description_lead(item: Mapping[str, Any]) -> str:
+    """The first sentence of the SEO description: what the item is and where it is from."""
+
+    facts = _card_facts(item)
+    if _is_sealed_product(item):
+        kind = f"sealed {facts['game_full']} product" if facts["game_full"] else "sealed product"
+        origin = " ".join(
+            part for part in (
+                f"from the {facts['set']} set" if _not_in(facts["set"], facts["name"]) else "",
+                f"in the {facts['series']} series" if facts["series"] else "",
+            ) if part
+        )
+        return f"{_words(_plain_name(item), 'is a ' + kind, origin)}."
+    rarity = rarity_long_name(item.get("game"), facts["rarity"]) if facts["rarity"] else ""
+    kind = _words(rarity, facts["finish"])
+    lead = _words(_plain_name(item), facts["number"])
+    card = f"is {_article(kind)} {kind} card" if kind else "is a trading card"
+    return f"{_words(lead, card, _origin_phrase(facts))}."
 
 
 def seo_description(item: Mapping[str, Any]) -> str:
@@ -918,6 +1100,9 @@ def build_shopify_product_plan(
         "template": DEFAULT_THEME_TEMPLATE,
         "requiredCollections": required_collection_titles(item),
         "metafields": product_metafields(item),
+        # Written with the product, not compared by verify_remote_product
+        # (which reads the drop_rate namespace only).
+        "googleMetafields": google_metafields(item),
         "mediaPolicy": media_policy(
             item,
             threshold_minor=physical_photo_threshold_minor,
@@ -941,7 +1126,7 @@ def product_create_input(plan: Mapping[str, Any], *, handle: str) -> dict[str, A
         "productType": plan["productType"],
         "tags": plan["tags"],
         "seo": plan["seo"],
-        "metafields": plan["metafields"],
+        "metafields": [*plan["metafields"], *plan.get("googleMetafields", [])],
     }
     if plan.get("category"):
         payload["category"] = plan["category"]

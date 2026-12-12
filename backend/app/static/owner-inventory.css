@@ -324,3 +324,8 @@ body.premium-hub .owner-comic-review-status button{justify-self:start;min-height
 /* 7 Dec 2026: one tap to set an Unknown finish (finish-pick.js). */
 .owner-finish-pick-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
 .owner-finish-pick-buttons button { min-height: 40px; padding: 0 14px; }
+/* 12 Dec 2026: the grader's photo of a slab on the item page (owner-inventory.js graderPicture). PSA's picture is
+   1140x1899: without a limit it ran off the phone's screen (real-page check, Eevee 113437109). */
+.owner-grader-picture { margin: 12px 0; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.owner-grader-picture img { display: block; width: auto; max-width: 100%; max-height: 360px; height: auto; object-fit: contain; border-radius: 8px; }
+.owner-grader-picture figcaption { font-size: 12px; opacity: .8; text-align: center; }

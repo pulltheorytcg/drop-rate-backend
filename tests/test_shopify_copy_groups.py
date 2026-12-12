@@ -25,8 +25,14 @@ class FakeConnection:
 
 
 class FakeClient:
-    def __init__(self):
+    def __init__(self, live_handles=None):
         self.calls = []
+        self.live_handles = live_handles or {}
+        self.handle_lookups = []
+
+    async def product_handles(self, product_ids):
+        self.handle_lookups.append(list(product_ids))
+        return {gid: handle for gid, handle in self.live_handles.items() if gid in product_ids}
 
     async def set_product_metafields(self, *, product_id, metafields):
         self.calls.append((product_id, metafields))
@@ -201,3 +207,36 @@ async def test_shopify_client_sets_metafields_without_exposing_credentials() -> 
     }
     assert "client" not in json.dumps(captured)
     assert "secret" not in json.dumps(captured)
+
+
+@pytest.mark.asyncio
+async def test_copy_group_sync_uses_each_products_live_readable_address() -> None:
+    # Plan 30: the theme looks copies up with all_products[handle], which does
+    # not follow redirects, so a renamed listing must be listed by its new address.
+    rows = [
+        {"shopify_product_gid": "gid://shopify/Product/1", "inventory_code": "INV-OP-001",
+         "store_price_minor": 100, "linked_at": None},
+        {"shopify_product_gid": "gid://shopify/Product/2", "inventory_code": "INV-OP-002",
+         "store_price_minor": 200, "linked_at": None},
+        # A pooled copy shares product 2: one address, listed once.
+        {"shopify_product_gid": "gid://shopify/Product/2", "inventory_code": "INV-OP-003",
+         "store_price_minor": 200, "linked_at": None},
+    ]
+    client = FakeClient(live_handles={
+        # product 1 not returned by Shopify: falls back to its old address
+        "gid://shopify/Product/2": "luffy-op01-001-romance-dawn-english-op002",
+    })
+
+    await sync_shopify_copy_group_metadata(
+        FakeConnection(rows), client,  # type: ignore[arg-type]
+        catalogue_id="29e6be41-c8a4-407d-a12a-6cfbbfb19ae1",
+    )
+
+    assert client.handle_lookups == [[
+        "gid://shopify/Product/1", "gid://shopify/Product/2", "gid://shopify/Product/2",
+    ]]
+    _, metafields = client.calls[0]
+    assert json.loads({row["key"]: row for row in metafields}["copy_handles"]["value"]) == [
+        "drop-rate-inv-op-001",
+        "luffy-op01-001-romance-dawn-english-op002",
+    ]
