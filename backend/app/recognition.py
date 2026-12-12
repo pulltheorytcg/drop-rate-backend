@@ -1027,6 +1027,40 @@ async def recognition_run(
         return jsonable_encoder(await _run_payload(connection, run_id))
 
 
+def japanese_stand_in_enabled() -> bool:
+    """12 Dec 2026 (owner's delegation, via the lead): an English One Piece card with no English picture anywhere shows
+    the Japanese picture of the same printing, labelled "Japanese version shown", on the scan screens only; never a
+    listing picture. TCG_JAPANESE_STAND_IN_PICTURE_ENABLED, off by default."""
+    import os  # noqa: PLC0415
+    return (os.getenv("TCG_JAPANESE_STAND_IN_PICTURE_ENABLED") or "").strip().casefold() in {"1", "true", "yes", "on"}
+
+
+# One Piece card numbers are the same in every language. The Japanese printing with the candidate's own library id
+# (OP11-040_p1 -> OP11-040_p1), or for a catalogue card with none, the base printing of its number; a parallel,
+# alternate art, SP or manga card without an id is never given the base art.
+JAPANESE_STAND_IN_SQL = """
+select ref.image_url
+from tcg.recognition_candidates rc
+join tcg.recognition_runs rr on rr.id=rc.run_id
+left join tcg.catalogue_products p on p.id=rc.catalogue_id
+join lateral (
+    select r.image_url
+    from tcg.reference_cards r
+    where r.system_code='ONE_PIECE_CARD_GAME' and r.language='Japanese' and r.image_url like 'https://%'
+      and upper(btrim(r.card_number))=upper(btrim(coalesce(p.card_number, rc.candidate_snapshot->>'card_number')))
+      and r.provider_id=coalesce(nullif(rc.provider_id,''), upper(btrim(coalesce(p.card_number, rc.candidate_snapshot->>'card_number'))))
+    order by r.provider
+    limit 1
+) ref on true
+where rr.id=$1 and rr.owner_id=$2 and rc.id=$3
+  and coalesce(rc.system_code, rr.system_code)='ONE_PIECE_CARD_GAME'
+  and lower(coalesce(p.language, rc.candidate_snapshot->>'language', ''))='english'
+  and (nullif(rc.provider_id,'') is not null
+       or coalesce(p.variant,'') || ' ' || coalesce(p.name,'') || ' ' || coalesce(p.rarity,'')
+          !~* '(parallel|alternate|alt[ .-]?art|\\ysp\\y|manga|_p[0-9])')
+"""
+
+
 @router.get("/runs/{run_id}/candidates/{candidate_id}/image")
 async def recognition_candidate_image(
     run_id: UUID,
@@ -1083,6 +1117,11 @@ async def recognition_candidate_image(
             candidate_id,
         )
 
+        stand_in = False
+        if not image_url and japanese_stand_in_enabled():
+            image_url = await connection.fetchval(JAPANESE_STAND_IN_SQL, run_id, owner["id"], candidate_id)
+            stand_in = bool(image_url)
+
     if not image_url:
         raise HTTPException(status_code=404, detail="Candidate reference image not found")
 
@@ -1090,11 +1129,11 @@ async def recognition_candidate_image(
     if payload is None:
         raise HTTPException(status_code=502, detail="Candidate reference image is unavailable")
 
-    return Response(
-        content=payload.data,
-        media_type=payload.content_type,
-        headers={"Content-Disposition": "inline"},
-    )
+    headers = {"Content-Disposition": "inline"}
+    if stand_in:
+        # The scanner labels it "Japanese version shown". Scan screens only: listing pictures never use this route.
+        headers.update({"X-Picture-Language": "Japanese", "Cache-Control": "no-store"})
+    return Response(content=payload.data, media_type=payload.content_type, headers=headers)
 
 
 @router.post("/runs/{run_id}/feedback")
