@@ -666,6 +666,7 @@ window.DropRateScanner = (() => {
     return {...candidate, image_url: null, display_image_url: null,
       candidate_snapshot: {...card, image_url: null, display_image_url: null}};
   };
+  const MAX_VERSION_TILES = 12;
   const tiedPrintings = item => {
     const flags = Array.isArray(item.run?.risk_flags) ? item.run.risk_flags : [];
     const top = item.suggested;
@@ -681,8 +682,11 @@ window.DropRateScanner = (() => {
       const score = Number(candidate.score);
       if (!tieFlag && Number.isFinite(topScore) && Number.isFinite(score) && topScore - score > VERSION_SCORE_BAND) return false;
       seen.add(key); return true;
-    }).slice(0, 4);
+    }).slice(0, MAX_VERSION_TILES);
   };
+  // 12 Dec 2026 (owner scan 7488eec2): EB01-003 has nine printings of one number; the row kept four and the sheet
+  // three, so his participation-pack printing was off screen and he had to search. Every printing of the number the
+  // answer holds is a tile now (up to this many).
   /* Offered only when the versions can be told apart by their label as well as their art:
      two records both saying "Foil" are not a question the seller can answer. */
   const versionChoices = item => {
@@ -715,10 +719,25 @@ window.DropRateScanner = (() => {
     }
     return labels;
   };
+  /* 12 Dec 2026 (owner scan bd0c7f35, BT23-048): the SR and the SPR showed as "… · Foil" and "…": nothing said which
+     was his Super Rare, so he searched. Versions of one number that differ in rarity always say their rarity. */
+  const withRarity = (candidates, labels) => {
+    const byNumber = new Map();
+    candidates.forEach(c => byNumber.set(printingNumber(c), [...(byNumber.get(printingNumber(c)) || []), c]));
+    for (const group of byNumber.values()) {
+      const rarities = group.map(c => readable(snapshot(c).rarity || c.rarity));
+      if (new Set(rarities).size < 2) continue;
+      group.forEach((c, i) => {
+        const rarity = rarities[i];
+        if (rarity && !String(labels.get(c) || "").includes(rarity)) labels.set(c, labels.get(c) + " · " + rarity);
+      });
+    }
+    return labels;
+  };
   const versionLabels = candidates => {
     const labels = new Map(candidates.map(c => [c, versionLabel(c)]));
     groupByLabel(candidates, labels).forEach(group => addTellingField(group, labels));
-    return numberAlike(candidates, labels);
+    return withRarity(candidates, numberAlike(candidates, labels));
   };
   const tileLabels = (candidates, base, title = () => "") => {
     const labels = new Map(), keys = new Map(), hidden = new Set();
@@ -738,6 +757,7 @@ window.DropRateScanner = (() => {
       if (new Set(group.map(title)).size > 1) group.forEach(c => labels.set(c, labels.get(c) + " · " + (title(c) || "Standard")));
     }
     numberAlike(shown, labels);
+    withRarity(shown, labels);
     return {labels, hidden};
   };
   const waitingText = count => count === 1 ? "1 card waiting to be added" : count + " cards waiting to be added";
@@ -4576,8 +4596,10 @@ window.DropRateScanner = (() => {
       const bestScore = Number(allCandidates[0]?.score || 0);
       // A doubtful first suggestion always shows the next choices, however their scores compare.
       const doubtful = Boolean(suggestionDoubts(item, item.suggested).length) && !item.selected;
-      const shortlist = allCandidates.filter(candidate => candidate === edit.selected || doubtful
+      const closest = allCandidates.filter(candidate => candidate === edit.selected || doubtful
         || Number(candidate.score || 0) >= bestScore - 0.10).slice(0, 3);
+      // 12 Dec 2026: every version of the number is shown, not only the closest three.
+      const shortlist = [...new Set([...(sheetVersions.length > 1 ? sheetVersions : []), ...closest])];
       const listed = edit.showAllCandidates ? allCandidates : shortlist;
       const tiles = tileLabels(listed, candidate => meta({selected: candidate}), candidate => name({selected: candidate}));
       const shownTiles = listed.filter(candidate => candidate === edit.selected || !tiles.hidden.has(candidate));
