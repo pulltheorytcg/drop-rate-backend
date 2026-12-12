@@ -245,3 +245,12 @@ def test_catalogue_first_reranking_is_dev_only_and_reported():
     out = sb.rerank_report(rows)["paid_catalogue_first_any/v1"]
     assert out["changed"] == 1 and out["card_wrong_to_right"] == 1 and out.get("new_wrong", 0) == 0
     assert "paid_catalogue_first_any/v1" in sb.METHODS
+
+
+def test_a_label_on_an_unlinked_supplier_printing_is_judged_at_card_level():
+    """Scoring-2 precondition (12 Dec 2026): CardTrader 334687 (ST26-003 Robin) is linked to no library printing."""
+    import label_truth as lt
+    robin = {"run_id": "3261c9b2", "truth_level": "PRINTING", "truth_provider_ids": ["334687"], "label_provider": "CardTrader"}
+    other = {"run_id": "x", "truth_level": "PRINTING", "truth_provider_ids": ["334687"], "label_provider": "Punk Records"}
+    assert lt.unlinked_label_printing(robin) and not lt.unlinked_label_printing(other)
+    assert lt.UNLINKED_LABEL_PRINTINGS == frozenset({("CardTrader", "334687")}), "frozen before scoring 2"

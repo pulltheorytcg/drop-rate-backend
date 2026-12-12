@@ -127,7 +127,8 @@ def resolve(label: Mapping[str, Any], candidates: Sequence[Mapping[str, Any]], c
             "truth_number": number, "truth_name": name, "truth_game": label.get("game"), "truth_system": system,
             "truth_language": language, "read_language": None, "truth_provider_ids": ids, "truth_image_urls": urls,
             "truth_level": label.get("level"), "truth_source": "LABEL", "picked_cardsight": _cardsight(cand),
-            "label_queue_reason": label.get("queue_reason"), "labelled_at": str(label.get("labelled_at") or "")}
+            "label_queue_reason": label.get("queue_reason"), "labelled_at": str(label.get("labelled_at") or ""),
+            "label_provider": provider}
 
 
 def same_card(a: Mapping[str, Any], b: Mapping[str, Any], same_number: Callable, names_match: Callable) -> bool:
@@ -154,6 +155,18 @@ LOOK_ALIKE = {
 # answer is never right at printing level. The library has no Korean printing of the set.
 KOREAN_CARDS = frozenset({"9ab4c57d-f21d-4ce5-ad4f-d7bb46986af6", "15f2e868-3746-43ba-bc9b-b88160518188",
                           "8d6156f2-e756-49d1-80c7-b878d5d176da", "951fbed2-c637-4982-a219-a3cda7c01776"})
+
+
+# 12 Dec 2026 (Fable's scoring-2 precondition; b05e769 runs 3261c9b2, cc172fc6): labels naming a supplier printing id that
+# is linked to no library printing, for a number the library holds in one printing only. The bench cannot match the
+# printing, so they are judged at CARD level (the label itself is frozen, unchanged). CardTrader 334687 = ST26-003
+# Nico Robin (English), whose only library printing is Punk Records ST26-003. Fixed before scoring 2; never edited after.
+UNLINKED_LABEL_PRINTINGS = frozenset({("CardTrader", "334687")})
+
+
+def unlinked_label_printing(truth: Mapping[str, Any]) -> bool:
+    return any((str(truth.get("label_provider") or ""), str(p)) in UNLINKED_LABEL_PRINTINGS
+               for p in truth.get("truth_provider_ids") or [])
 
 
 def korean_card(truth: Mapping[str, Any]) -> bool:
@@ -282,6 +295,10 @@ def merge(kept_answers: Mapping[str, Mapping], kept_reason: Mapping[str, str | N
         if korean_card(t):
             truths[run_id] = {**t, "truth_level": "CARD", "truth_language": "Korean", "korean": True}
     counts["korean_card_level"] = sum(1 for t in truths.values() if t.get("korean"))
+    for run_id, t in truths.items():           # labels on an unlinked supplier printing: card level (scoring-2 rule)
+        if unlinked_label_printing(t):
+            truths[run_id] = {**t, "truth_level": "CARD", "unlinked_printing": True}
+    counts["unlinked_printing_card_level"] = sum(1 for t in truths.values() if t.get("unlinked_printing"))
     # Fable, 11 Dec: the printing-unknown cards count, at card level only (their card is not in doubt).
     unknown_keys = {number_key(n) for n in unknown} if number_key is not None else unknown
     for run_id, t in truths.items():
