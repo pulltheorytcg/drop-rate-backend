@@ -812,6 +812,9 @@ def create_app() -> FastAPI:
     app.include_router(printing_pick_router)
     app.include_router(scan_bench_router)
     app.include_router(free_reader_speed_check_router)
+    # 12 Dec 2026: the grader's own picture of a verified slab, through our address (slab_official_picture.py, off).
+    from .slab_official_picture import router as slab_official_picture_router
+    app.include_router(slab_official_picture_router)
     app.include_router(route_health.router)
     # 11 Dec 2026: founder read of switches that differ from their code default (settings_drift.py).
     from .settings_drift import router as settings_drift_router
