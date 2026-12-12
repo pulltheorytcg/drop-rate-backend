@@ -1727,10 +1727,17 @@ async def recognize_card(
     from fastapi.responses import StreamingResponse  # noqa: PLC0415
     early: dict[str, Any] = {"shown": False}
     queue: asyncio.Queue = asyncio.Queue()
+    # 12 Dec 2026 (owner session 12:23): the early card was ready about 2 s after the photo on every scan, yet the phone
+    # drew it with the paid answer whenever scans overlapped. These stamps (ms from this request's start, stored with
+    # the shadow record's "early") say whether the server wrote it late or it was held on the way.
+    began = time.perf_counter()
+
+    def since() -> int:
+        return round((time.perf_counter() - began) * 1000)
 
     async def on_free(card: dict[str, Any]) -> None:
         early.update(shown=True, number=card.get("card", {}).get("number"), name=card.get("card", {}).get("name"),
-                     printings=len(card.get("printings") or []))
+                     printings=len(card.get("printings") or []), ready_ms=since())
         await queue.put(card)
 
     job = asyncio.create_task(_resolve(payload, request, user, background_tasks, settings, on_free=on_free, early=early))
@@ -1744,6 +1751,7 @@ async def recognize_card(
             if getter in done:
                 if not sent_free:
                     sent_free = True
+                    early["written_ms"] = since()
                     yield _sse("free", getter.result())
                 continue
             getter.cancel()
@@ -1757,6 +1765,7 @@ async def recognize_card(
             logger.warning("EARLY_SHEET_RESULT_FAILED code=%s", type(exc).__name__)
             yield _sse("error", {"status": 500, "detail": "Recognition failed"})
             return
+        early["result_written_ms"] = since()
         yield _sse("result", result)
 
     # The answer is read to the end even if the phone hangs up (as today: the run is stored and charged once).
@@ -1814,7 +1823,9 @@ async def _resolve(payload: RecognitionRequest, request: Request, user: Authenti
     if early is not None and kept.get("free_record") is not None:
         # The early sheet: what was shown early and whether the paid answer's first card agreed (stored with the
         # shadow record; the phone reports its own time to the first card, on its own clock).
-        kept["free_record"]["early"] = {**early, "agreed": free_first.early_agrees(early, result) if early.get("shown") else None}
+        # The same dict, not a copy: the stream writes its stamps after this point (the record is saved later).
+        early["agreed"] = free_first.early_agrees(early, result) if early.get("shown") else None
+        kept["free_record"]["early"] = early
     # 7 Dec 2026 (phone test): the paid answer's version or card is checked by the picture before it is
     # shown first (paid_picture_check.py). Off by default; order only; a failure changes nothing.
     from . import paid_picture_check  # noqa: PLC0415
