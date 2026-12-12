@@ -384,6 +384,9 @@ def test_listing_scope_groups_carry_addresses_and_catalogue_ids() -> None:
     item = _card()
     (product,) = group_products([_row("gid://shopify/Product/1", item)], scope=LISTING)
     assert product["handles"] == {item["inventory_code"]: READABLE}
+    with_id = {**item, "id": "1CF5162D-65F0-4758-8505-5483443756F5"}
+    (product,) = group_products([_row("gid://shopify/Product/1", with_id)], scope=LISTING)
+    assert product["handles"]["1cf5162d-65f0-4758-8505-5483443756f5"] == READABLE
     assert product["catalogue_ids"] == [item["catalogue_id"]]
     with pytest.raises(ValueError):
         group_products([], scope="everything")
@@ -410,3 +413,21 @@ def test_retryable_error_on_listing_write_is_reported() -> None:
     report = _resync([_row(gid, item)], client, apply=True)
     assert report["results"][0]["status"] == "ERROR"
     assert report["results"][0]["write_sent"] is True
+
+
+def test_pooled_listing_carrying_the_anchor_copys_uuid_takes_its_address() -> None:
+    # 12 Dec 2026 live run: 19 pooled listings store the anchor copy's
+    # inventory id (UUID), not its INV code, in drop_rate.inventory_id.
+    anchor = _card(inventory_code="INV-1CF5162D65F0475885055483443756F5",
+                   id="1cf5162d-65f0-4758-8505-5483443756f5")
+    member = _card(inventory_code="INV-5328F594CA154E2D8539C6652A7BB5AD",
+                   id="5328f594-ca15-4e2d-8539-c6652a7bb5ad")
+    gid = "gid://shopify/Product/9"
+    snapshot = _snapshot(anchor, gid, handle="drop-rate-inv-1cf5162d65f0475885055483443756f5",
+                         inventory_id="1cf5162d-65f0-4758-8505-5483443756f5")
+    snapshot["variants"]["nodes"][0]["inventoryItem"]["sku"] = "DRP-POOL"
+    client = ListingShopify({gid: snapshot})
+    report = _resync([_row(gid, anchor, pooled=True, sku="DRP-POOL"),
+                      _row(gid, member, pooled=True, sku="DRP-POOL")], client, apply=True)
+    assert report["counts"] == {"UPDATED": 1}
+    assert client.updates[0][1]["handle"].endswith("-1cf516")

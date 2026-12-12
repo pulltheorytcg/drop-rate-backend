@@ -203,9 +203,14 @@ def group_products(rows: Iterable[Mapping[str, Any]], *, scope: str = SEO) -> li
             entry["sku"] = next(iter(skus))
             if scope == LISTING:
                 entry["listing"] = json.loads(next(iter(listing_options)))
-                entry["handles"] = {
-                    _text(item.get("inventory_code")): product_handle(item) for item in items
-                }
+                # A single listing's drop_rate.inventory_id holds the INV code;
+                # a pooled listing's holds the anchor copy's inventory id (UUID).
+                entry["handles"] = {}
+                for item in items:
+                    handle = product_handle(item)
+                    for key in (_text(item.get("inventory_code")), _text(item.get("id")).casefold()):
+                        if key:
+                            entry["handles"][key] = handle
                 entry["catalogue_ids"] = sorted(
                     {_text(item.get("catalogue_id")) for item in items if _text(item.get("catalogue_id"))}
                 )
@@ -456,7 +461,8 @@ async def resync_seo_text(
                 consecutive_errors = 0
                 continue
             if scope == LISTING:
-                handle = product["handles"].get(_remote_inventory_id(before))
+                remote_id = _remote_inventory_id(before)
+                handle = product["handles"].get(remote_id) or product["handles"].get(remote_id.casefold())
                 if not handle:
                     results.append({**base, "status": "SKIPPED", "reason": "REMOTE_INVENTORY_ID_NOT_LINKED"})
                     consecutive_errors = 0
