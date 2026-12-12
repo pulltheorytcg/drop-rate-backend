@@ -285,6 +285,10 @@ class Settings:
     # Owner rule 7 Dec 2026: also ask about held DRAFT cards, cards under GBP 3 and library-made
     # Masters cards, with the day capped at 2,500 Browse calls (reference_asking_schedule.py).
     asking_wide_stock_enabled: bool = False
+    # Owner, 11 Dec 2026: the wide asking day's Browse ceiling, 2,500 to 4,500 (eBay's 5,000 less
+    # the 500 headroom). Above 2,500 the other ledger callers keep a reserve until 20:00 UTC and a
+    # 429 from eBay steps the day back down to 2,500 (reference_asking_schedule.daily_cap).
+    asking_wide_daily_cap: int = 2500
     # Plan 28 stage 2 (11 Dec 2026), each default off: read a card's selected eBay listings with one
     # getItems call instead of one getItem each; and rest dead-end cards (2+ tries, never priced)
     # 14 days, or 30 after 3+ tries, outside stock and asked-for (reference_asking_schedule.py).
@@ -626,6 +630,7 @@ class Settings:
             book_ebay_context_probe_isbn=_optional("TCG_BOOK_EBAY_CONTEXT_PROBE_ISBN"),
             ebay_asking_schedule_enabled=_boolean("TCG_EBAY_ASKING_SCHEDULE_ENABLED", True),
             asking_wide_stock_enabled=_failsafe_boolean("TCG_ASKING_WIDE_STOCK_ENABLED", False),
+            asking_wide_daily_cap=_failsafe_int("TCG_ASKING_WIDE_DAILY_CAP", 2500, minimum=2500, maximum=4500),
             asking_batch_details_enabled=_failsafe_boolean("TCG_ASKING_BATCH_DETAILS_ENABLED", False),
             asking_dead_end_backoff_enabled=_failsafe_boolean("TCG_ASKING_DEAD_END_BACKOFF_ENABLED", False),
             library_coverage_enabled=_failsafe_boolean("TCG_LIBRARY_COVERAGE_ENABLED", False),
