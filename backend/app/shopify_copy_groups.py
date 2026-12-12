@@ -6,16 +6,15 @@ from typing import Any
 from uuid import UUID
 
 from .shopify_client import ShopifyAdminClient
+from .shopify_completeness import legacy_product_handle
 
 
 MAX_COPY_HANDLES = 20
 
 
 def product_handle_for_inventory(inventory_code: str) -> str:
-    clean = str(inventory_code or "").strip()
-    if not clean:
-        raise ValueError("Inventory code is required")
-    return f"drop-rate-{clean.casefold().replace('_', '-').replace(' ', '-')}"
+    """The pre-Plan-30 address; used only when Shopify gives no current handle."""
+    return legacy_product_handle(inventory_code)
 
 
 def copy_group_metafields(
@@ -63,16 +62,27 @@ def copy_group_metafields(
     ]
 
 
+def _row_handle(row: Mapping[str, Any], live_handles: Mapping[str, str] | None) -> str:
+    # Plan 30: listings now have readable addresses, and the theme looks copies
+    # up with all_products[handle], which does not follow redirects. Use the
+    # product's live handle; the old code address only if Shopify gave none.
+    live = (live_handles or {}).get(str(row.get("shopify_product_gid") or ""))
+    return live or product_handle_for_inventory(str(row["inventory_code"]))
+
+
 def _handles_for_row(
     rows: Sequence[Mapping[str, Any]],
     *,
     current_inventory_code: str,
+    live_handles: Mapping[str, str] | None = None,
 ) -> list[str]:
-    ordered = [
-        product_handle_for_inventory(str(row["inventory_code"]))
-        for row in rows
-    ]
-    current = product_handle_for_inventory(current_inventory_code)
+    # Pooled copies share one product, so one handle; list it once.
+    ordered = list(dict.fromkeys(_row_handle(row, live_handles) for row in rows))
+    current_row = next(
+        (row for row in rows if str(row["inventory_code"]) == current_inventory_code),
+        {"inventory_code": current_inventory_code},
+    )
+    current = _row_handle(current_row, live_handles)
     if len(ordered) <= MAX_COPY_HANDLES:
         return ordered
     if current in ordered[:MAX_COPY_HANDLES]:
@@ -120,10 +130,14 @@ async def sync_shopify_copy_group_metadata(
 
     updated = 0
     total = len(normalized)
+    live_handles = await client.product_handles(
+        [str(row["shopify_product_gid"]) for row in normalized][:100]
+    )
     for row in normalized:
         handles = _handles_for_row(
             normalized,
             current_inventory_code=str(row["inventory_code"]),
+            live_handles=live_handles,
         )
         await client.set_product_metafields(
             product_id=str(row["shopify_product_gid"]),

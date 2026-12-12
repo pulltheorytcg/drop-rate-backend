@@ -36,7 +36,7 @@ def _card(**overrides):
 
 def test_card_product_plan_fills_customer_and_merchant_fields() -> None:
     plan = build_shopify_product_plan(_card())
-    assert plan["title"] == "Seel · EN · 021/094 · Phantasmal Flames · Normal · Near Mint"
+    assert plan["title"] == "Seel 021/094 – Phantasmal Flames – English – Near Mint"
     assert plan["category"] == CARD_CATEGORY_GID
     assert plan["categoryName"] == "Non-Sports Trading Cards"
     assert plan["vendor"] == "Pokémon"
@@ -84,7 +84,9 @@ def test_sealed_product_plan_uses_sealed_storefront_contract() -> None:
     assert plan["productType"] == "Sealed TCG Product"
     assert plan["shippingProfileKey"] == "SEALED_60D5B80E39B94311AA28599A1D0DE9B2"
     assert plan["requiredCollections"] == ["Sealed", "One Piece"]
-    assert plan["title"] == "Premium Card Collection -6 assort vol.1- · JP"
+    assert plan["title"] == (
+        "Premium Card Collection -6 assort vol.1- – One Piece Promotion Cards – Japanese – Sealed"
+    )
     assert "Sealed Product" in plan["tags"]
     assert "Variant:Normal" not in plan["tags"]
     sealed_fields = {row["key"]: row["value"] for row in plan["metafields"]}
@@ -95,9 +97,10 @@ def test_sealed_product_plan_uses_sealed_storefront_contract() -> None:
     assert "Raw Card" not in plan["tags"]
     assert "Graded Card" not in plan["tags"]
     assert "Trading Card" not in plan["tags"]
-    assert "sealed TCG product" in plan["descriptionHtml"]
+    assert "sealed One Piece Card Game product" in plan["descriptionHtml"]
+    assert "one factory-sealed product" in plan["descriptionHtml"]
     assert "physical trading card" not in plan["descriptionHtml"]
-    assert "<strong>Seal status:</strong> SEALED" in plan["descriptionHtml"]
+    assert "<strong>Seal status:</strong> Sealed" in plan["descriptionHtml"]
     assert "<strong>Variant:</strong>" not in plan["descriptionHtml"]
     assert "<strong>Condition:</strong>" not in plan["descriptionHtml"]
     assert "sealed TCG product" in plan["seo"]["description"]
@@ -226,10 +229,22 @@ def test_product_metafields_are_listing_facts_not_private_finance_or_owner_data(
     assert "cost" not in fields
 
 
-def test_description_explains_governed_item_specific_media_policy() -> None:
+def test_description_has_no_internal_text_and_keeps_the_id_in_a_metafield() -> None:
+    # Plan 30 (12 Dec 2026): Merchant Center "Misrepresentation"; buyers see
+    # facts in plain words, never our inventory id or internal policy wording.
     plan = build_shopify_product_plan(_card())
-    assert "item-specific media policy" in plan["descriptionHtml"]
-    assert "Images may be representative" not in plan["descriptionHtml"]
+    html = plan["descriptionHtml"]
+    for internal in ("Inventory ID", "INV-", "media policy", "publication checks",
+                     "inventory system", "individually tracked"):
+        assert internal.casefold() not in html.casefold()
+    assert "Images may be representative" not in html
+    assert "<strong>Game:</strong> Pokémon Trading Card Game" in html
+    assert "<strong>Series:</strong> Mega Evolution" in html
+    assert "<strong>Condition:</strong> Near Mint: " in html
+    assert "<strong>Finish:</strong>" not in html  # "Normal" says nothing
+    assert "one physical card: this exact copy, posted from the UK" in html
+    fields = {row["key"]: row["value"] for row in plan["metafields"]}
+    assert fields["inventory_id"] == _card()["inventory_code"]
 
 
 def test_pre_release_description_discloses_reference_image_difference() -> None:
@@ -554,7 +569,10 @@ def test_product_create_input_contains_complete_deterministic_shopify_fields() -
     assert payload["vendor"] == "Pokémon"
     assert payload["productType"] == "Trading Card"
     assert payload["tags"] == plan["tags"]
-    assert payload["metafields"] == plan["metafields"]
+    assert payload["metafields"] == [*plan["metafields"], {
+        "namespace": "mm-google-shopping", "key": "condition",
+        "type": "single_line_text_field", "value": "used",
+    }]
     assert payload["status"] == "DRAFT"
     # Shopify's default template is represented by omitting templateSuffix.
     assert "templateSuffix" not in payload

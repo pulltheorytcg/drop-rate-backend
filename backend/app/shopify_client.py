@@ -1082,6 +1082,73 @@ class ShopifyAdminClient:
             raise ShopifyApiError("Shopify product handle is not unique")
         return exact[0]
 
+    async def find_product_by_id(self, product_id: str) -> dict[str, Any] | None:
+        """Same shape as ``find_product_by_handle``, looked up by product id.
+
+        ``None`` when Shopify answers ``product: null`` (deleted); transport
+        and API errors still raise.
+        """
+
+        data = await self.graphql(
+            query="""
+            query DropRateProductById($id: ID!) {
+              product(id: $id) {
+                id
+                handle
+                status
+                metafield(namespace: "drop_rate", key: "inventory_id") {
+                  value
+                }
+                variants(first: 1) {
+                  nodes {
+                    id
+                    price
+                    inventoryItem {
+                      id
+                      sku
+                      tracked
+                    }
+                  }
+                }
+              }
+            }
+            """,
+            variables={"id": product_id},
+        )
+        if not isinstance(data, dict) or "product" not in data:
+            raise ShopifyApiError("Shopify product lookup returned an invalid response")
+        product = data.get("product")
+        if product is None:
+            return None
+        if not isinstance(product, dict) or str(product.get("id") or "") != product_id:
+            raise ShopifyApiError("Shopify product lookup returned an invalid response")
+        return product
+
+    async def product_handles(self, product_ids: list[str]) -> dict[str, str]:
+        """Current handle of each product id (missing products are left out)."""
+
+        ids = list(dict.fromkeys(str(value) for value in product_ids if str(value)))
+        if not ids:
+            return {}
+        if len(ids) > 100:
+            raise ValueError("At most 100 product ids per handle lookup")
+        data = await self.graphql(
+            query="""
+            query DropRateProductHandles($ids: [ID!]!) {
+              nodes(ids: $ids) { ... on Product { id handle } }
+            }
+            """,
+            variables={"ids": ids},
+        )
+        nodes = data.get("nodes") if isinstance(data, dict) else None
+        if not isinstance(nodes, list):
+            raise ShopifyApiError("Shopify handle lookup returned an invalid response")
+        return {
+            str(node["id"]): str(node["handle"])
+            for node in nodes
+            if isinstance(node, dict) and node.get("id") and node.get("handle")
+        }
+
     async def get_product_snapshot(self, product_id: str) -> dict[str, Any]:
         product = await self.find_product_snapshot(product_id)
         if product is None:
@@ -1113,6 +1180,9 @@ class ShopifyAdminClient:
                 category { id }
                 metafields(first: 50, namespace: "drop_rate") {
                   nodes { key value type }
+                }
+                googleCondition: metafield(namespace: "mm-google-shopping", key: "condition") {
+                  value
                 }
                 collections(first: 100) {
                   nodes { id title }

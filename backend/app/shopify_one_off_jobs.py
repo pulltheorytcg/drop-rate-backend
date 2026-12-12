@@ -28,8 +28,10 @@ Rules (CLAUDE.md §2, §11):
 * Every product the apply step changed (or tried to) gets one
   ``tcg.marketplace_audit_events`` row per linked inventory item, written as
   the signed-in founder straight after that product.
-* Nothing here runs automatically or on a schedule. No route changes product
-  title, handle, price, stock or publication.
+* Nothing here runs automatically or on a schedule. No route changes price,
+  stock or publication. Only the Plan 30 listing re-sync (12 Dec 2026)
+  changes title, description and handle (Shopify keeps a redirect from the
+  old address); copy-groups/refresh rewrites only ``drop_rate.copy_handles``.
 """
 from __future__ import annotations
 
@@ -50,8 +52,9 @@ from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .listing_image_backfill import MAX_PRODUCTS, run_backfill
 from .settings import get_settings
-from .shopify_client import ShopifyAdminClient
-from .shopify_seo_resync import CANDIDATES_SQL, group_products, resync_seo_text
+from .shopify_client import ShopifyAdminClient, ShopifyApiError
+from .shopify_copy_groups import sync_shopify_copy_group_metadata
+from .shopify_seo_resync import CANDIDATES_SQL, LISTING, SEO, group_products, resync_seo_text
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +67,8 @@ router = APIRouter(
 SEO_CONFIRMATION = "RESYNC_SEO_TEXT"
 IMAGES_CONFIRMATION = "ENLARGE_SMALL_IMAGES"
 SEO_MAX_PER_CALL = 50
+LISTING_MAX_PER_CALL = 25  # each write also renames the address
+COPY_GROUPS_MAX_PER_CALL = 20
 IMAGES_MAX_PER_CALL = 10
 IMAGES_REPORT_PAGE = 200  # products per report page; follow next_after for the rest
 # No new product is started after this many seconds. One SEO product already
@@ -108,12 +113,13 @@ async def _insert_audit(connection: Any, *, owner_id: Any, actor: UUID, action: 
 
 # --- SEO text re-sync ---------------------------------------------------------
 
-async def _seo_products(request: Request, user: AuthenticatedUser, request_id: str) -> list[dict[str, Any]]:
+async def _seo_products(request: Request, user: AuthenticatedUser, request_id: str,
+                        scope: str = SEO) -> list[dict[str, Any]]:
     async with user_connection(request.app.state.db_pool, user.user_id, request_id,
                                readonly_snapshot=True) as connection:
         await require_platform_admin(connection)
         rows = [dict(row) for row in await connection.fetch(CANDIDATES_SQL)]
-    return sorted(group_products(rows), key=lambda product: product["product_gid"])
+    return sorted(group_products(rows, scope=scope), key=lambda product: product["product_gid"])
 
 
 def _not_reached_tail(results: list[dict[str, Any]], after: str | None) -> tuple[int, str | None]:
@@ -130,28 +136,23 @@ def _seo_row(row: Mapping[str, Any]) -> dict[str, Any]:
     return {key: row[key] for key in keep if key in row}
 
 
-@router.get("/seo-resync/report")
-async def seo_resync_report(
-    request: Request,
-    user: Annotated[AuthenticatedUser, Depends(require_user)],
-    limit: int = Query(default=20, ge=1, le=SEO_MAX_PER_CALL),
-    after: str | None = Query(default=None, max_length=200),
-) -> dict:
-    """Dry run: which live products would get new SEO text, before and after. Writes nothing."""
-
-    request_id = _request_id(request, "shopify-seo-resync-report")
-    products = await _seo_products(request, user, request_id)
+async def _resync_report(request: Request, user: AuthenticatedUser, *, limit: int, after: str | None,
+                         scope: str) -> dict:
+    request_id = _request_id(request, f"shopify-{scope}-resync-report")
+    products = await _seo_products(request, user, request_id, scope)
     if after:
         products = [product for product in products if product["product_gid"] > after]
     client = shopify_client_for(get_settings())
     async with client.session():
         report = await resync_seo_text(products, client=client, apply=False, limit=limit,
-                                       deadline=clock() + SEO_TIME_BUDGET_SECONDS, clock=clock, sleep=sleep)
+                                       deadline=clock() + SEO_TIME_BUDGET_SECONDS, clock=clock, sleep=sleep,
+                                       scope=scope)
     results = report["results"]
     remaining, resume_after = _not_reached_tail(results, after)
     would = [_seo_row(row) for row in results if row["status"] == "WOULD_UPDATE"]
     return jsonable_encoder({
         "mode": "DRY_RUN",
+        "scope": scope,
         "products_considered": report["products_considered"],
         "counts": report["counts"],
         "stopped": report["stopped"],
@@ -164,9 +165,101 @@ async def seo_resync_report(
     })
 
 
+@router.get("/seo-resync/report")
+async def seo_resync_report(
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+    limit: int = Query(default=20, ge=1, le=SEO_MAX_PER_CALL),
+    after: str | None = Query(default=None, max_length=200),
+) -> dict:
+    """Dry run: which live products would get new SEO text, before and after. Writes nothing."""
+
+    return await _resync_report(request, user, limit=limit, after=after, scope=SEO)
+
+
+@router.get("/listing-resync/report")
+async def listing_resync_report(
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+    limit: int = Query(default=20, ge=1, le=SEO_MAX_PER_CALL),
+    after: str | None = Query(default=None, max_length=200),
+) -> dict:
+    """Plan 30 dry run: new heading, description, SEO text, address and Google condition. Writes nothing."""
+
+    return await _resync_report(request, user, limit=limit, after=after, scope=LISTING)
+
+
 class SeoResyncApply(BaseModel):
     confirm: Literal["RESYNC_SEO_TEXT"]
     product_ids: list[ProductGid] = Field(min_length=1, max_length=SEO_MAX_PER_CALL)
+
+
+async def _resync_apply(request: Request, user: AuthenticatedUser, wanted_ids: list[str], *, scope: str) -> dict:
+    request_id = _request_id(request, f"shopify-{scope}-resync-apply")
+    wanted = _unique(wanted_ids)
+    products = await _seo_products(request, user, request_id, scope)
+    known = {product["product_gid"] for product in products}
+    unknown = [gid for gid in wanted if gid not in known]
+    if unknown:
+        raise HTTPException(status_code=422, detail={
+            "message": "These are not published Drop Rate Shopify listings; nothing was changed.",
+            "product_ids": unknown})
+    listing = scope == LISTING
+    done_action, unverified_action = (
+        ("SHOPIFY_LISTING_TEXT_RESYNCED", "SHOPIFY_LISTING_TEXT_RESYNC_UNVERIFIED") if listing
+        else ("SHOPIFY_SEO_TEXT_RESYNCED", "SHOPIFY_SEO_TEXT_RESYNC_UNVERIFIED"))
+    field = "listing" if listing else "seo"
+    notes = ("Title, description, SEO text, address (old address redirected) and Google condition "
+             "(founder route, Plan 30 listing re-sync)." if listing
+             else "SEO title/description only (founder route, shopify_seo_resync).")
+
+    async def on_written(product: Mapping[str, Any], result: dict[str, Any]) -> None:
+        action = done_action if result["status"] == "UPDATED" else unverified_action
+        try:
+            async with user_connection(request.app.state.db_pool, user.user_id, request_id) as connection:
+                await require_platform_admin(connection)
+                for link in product["links"]:
+                    await _insert_audit(
+                        connection, owner_id=link["owner_id"], actor=user.user_id, action=action,
+                        link_id=link["link_id"],
+                        old={"shopify_product_gid": product["product_gid"], "inventory_id": link["inventory_id"],
+                             field: result.get("before")},
+                        new={field: result.get("after"), "status": result["status"],
+                             "reason": result.get("reason"), "fields": result.get("fields"),
+                             "read_back": result.get("read_back")},
+                        notes=notes)
+            result["audit_recorded"] = True
+        except Exception as exc:  # noqa: BLE001 - Shopify already changed; report it, never hide it
+            log.error("SHOPIFY_%s_RESYNC_AUDIT_FAILED product=%s type=%s", field.upper(),
+                      product["product_gid"], type(exc).__name__)
+            result["audit_recorded"] = False
+
+    client = shopify_client_for(get_settings())
+    async with client.session():
+        report = await resync_seo_text(products, client=client, apply=True, only_product_gids=wanted,
+                                       deadline=clock() + SEO_TIME_BUDGET_SECONDS, clock=clock, sleep=sleep,
+                                       on_written=on_written, scope=scope)
+    results = report["results"]
+    finished = {row["product_gid"] for row in results if row["status"] != "NOT_REACHED"}
+    response: dict[str, Any] = {
+        "mode": "APPLY",
+        "scope": scope,
+        "counts": report["counts"],
+        "stopped": report["stopped"],
+        "time_budget_reached": report["time_budget_reached"],
+        "products": [_seo_row(row) for row in results if row["status"] != "NOT_REACHED"],
+        "remaining_product_ids": [gid for gid in wanted if gid not in finished],
+    }
+    if listing:
+        # The theme finds sibling copies by address (drop_rate.copy_handles);
+        # these catalogue groups need /copy-groups/refresh after the rename.
+        by_gid = {product["product_gid"]: product for product in products}
+        response["copy_group_catalogue_ids"] = sorted({
+            catalogue_id
+            for row in results if row["status"] == "UPDATED"
+            for catalogue_id in by_gid[row["product_gid"]].get("catalogue_ids", [])
+        })
+    return jsonable_encoder(response)
 
 
 @router.post("/seo-resync/apply")
@@ -177,52 +270,62 @@ async def seo_resync_apply(
 ) -> dict:
     """Write the new SEO title and description to exactly the named products, then read each back."""
 
-    request_id = _request_id(request, "shopify-seo-resync-apply")
-    wanted = _unique(payload.product_ids)
-    products = await _seo_products(request, user, request_id)
-    known = {product["product_gid"] for product in products}
-    unknown = [gid for gid in wanted if gid not in known]
-    if unknown:
-        raise HTTPException(status_code=422, detail={
-            "message": "These are not published Drop Rate Shopify listings; nothing was changed.",
-            "product_ids": unknown})
+    return await _resync_apply(request, user, payload.product_ids, scope=SEO)
 
-    async def on_written(product: Mapping[str, Any], result: dict[str, Any]) -> None:
-        action = "SHOPIFY_SEO_TEXT_RESYNCED" if result["status"] == "UPDATED" else "SHOPIFY_SEO_TEXT_RESYNC_UNVERIFIED"
-        try:
-            async with user_connection(request.app.state.db_pool, user.user_id, request_id) as connection:
-                await require_platform_admin(connection)
-                for link in product["links"]:
-                    await _insert_audit(
-                        connection, owner_id=link["owner_id"], actor=user.user_id, action=action,
-                        link_id=link["link_id"],
-                        old={"shopify_product_gid": product["product_gid"], "inventory_id": link["inventory_id"],
-                             "seo": result.get("before")},
-                        new={"seo": result.get("after"), "status": result["status"],
-                             "reason": result.get("reason"), "fields": result.get("fields"),
-                             "read_back": result.get("read_back")},
-                        notes="SEO title/description only (founder route, shopify_seo_resync).")
-            result["audit_recorded"] = True
-        except Exception as exc:  # noqa: BLE001 - Shopify already changed; report it, never hide it
-            log.error("SHOPIFY_SEO_RESYNC_AUDIT_FAILED product=%s type=%s", product["product_gid"],
-                      type(exc).__name__)
-            result["audit_recorded"] = False
 
+class ListingResyncApply(BaseModel):
+    confirm: Literal["RESYNC_LISTING_TEXT"]
+    product_ids: list[ProductGid] = Field(min_length=1, max_length=LISTING_MAX_PER_CALL)
+
+
+@router.post("/listing-resync/apply")
+async def listing_resync_apply(
+    payload: ListingResyncApply,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict:
+    """Plan 30: write heading, description, SEO text, readable address and Google condition, read each back."""
+
+    return await _resync_apply(request, user, payload.product_ids, scope=LISTING)
+
+
+class CopyGroupRefresh(BaseModel):
+    confirm: Literal["REFRESH_COPY_GROUPS"]
+    catalogue_ids: list[UUID] = Field(min_length=1, max_length=COPY_GROUPS_MAX_PER_CALL)
+
+
+@router.post("/copy-groups/refresh")
+async def copy_groups_refresh(
+    payload: CopyGroupRefresh,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict:
+    """Rewrite drop_rate.copy_handles for the named catalogue cards from their live addresses."""
+
+    request_id = _request_id(request, "shopify-copy-groups-refresh")
+    deadline = clock() + SEO_TIME_BUDGET_SECONDS
+    results: list[dict[str, Any]] = []
     client = shopify_client_for(get_settings())
     async with client.session():
-        report = await resync_seo_text(products, client=client, apply=True, only_product_gids=wanted,
-                                       deadline=clock() + SEO_TIME_BUDGET_SECONDS, clock=clock, sleep=sleep,
-                                       on_written=on_written)
-    results = report["results"]
-    finished = {row["product_gid"] for row in results if row["status"] != "NOT_REACHED"}
-    return jsonable_encoder({
-        "mode": "APPLY",
-        "counts": report["counts"],
-        "stopped": report["stopped"],
-        "time_budget_reached": report["time_budget_reached"],
-        "products": [_seo_row(row) for row in results if row["status"] != "NOT_REACHED"],
-        "remaining_product_ids": [gid for gid in wanted if gid not in finished],
-    })
+        async with user_connection(request.app.state.db_pool, user.user_id, request_id,
+                                   readonly_snapshot=True) as connection:
+            await require_platform_admin(connection)
+            for catalogue_id in dict.fromkeys(payload.catalogue_ids):
+                if clock() >= deadline:
+                    results.append({"catalogue_id": str(catalogue_id), "status": "NOT_REACHED"})
+                    continue
+                try:
+                    results.append(await sync_shopify_copy_group_metadata(
+                        connection, client, catalogue_id=catalogue_id))
+                except ShopifyApiError as exc:
+                    log.warning("SHOPIFY_COPY_GROUP_REFRESH_ERROR catalogue=%s retryable=%s",
+                                catalogue_id, exc.retryable)
+                    results.append({"catalogue_id": str(catalogue_id), "status": "ERROR",
+                                    "retryable": bool(exc.retryable)})
+    counts: dict[str, int] = {}
+    for row in results:
+        counts[row["status"]] = counts.get(row["status"], 0) + 1
+    return jsonable_encoder({"counts": counts, "results": results})
 
 
 # --- Small listing pictures ---------------------------------------------------

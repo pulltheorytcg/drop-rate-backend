@@ -51,7 +51,15 @@ import time
 from typing import Any, Awaitable, Callable, Collection, Iterable, Mapping
 
 from .shopify_client import ShopifyApiError
-from .shopify_completeness import seo_description, seo_title
+from .shopify_completeness import (
+    _description_tokens,
+    google_condition,
+    product_description_html,
+    product_handle,
+    product_title,
+    seo_description,
+    seo_title,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -125,12 +133,36 @@ def desired_seo(item: Mapping[str, Any]) -> dict[str, str]:
     return {"title": seo_title(item), "description": seo_description(item)}
 
 
-def group_products(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+SEO = "seo"
+# Plan 30 (12 Dec 2026): heading, description, SEO text, readable address
+# (Shopify keeps a 301 from the old one) and Google condition.
+LISTING = "listing"
+SCOPES = (SEO, LISTING)
+
+
+def desired_listing(item: Mapping[str, Any]) -> dict[str, Any]:
+    """Everything a listing-scope re-sync writes, except the per-copy address."""
+
+    return {
+        "title": product_title(item),
+        "descriptionHtml": product_description_html(item),
+        "seo": desired_seo(item),
+        "googleCondition": google_condition(item),
+    }
+
+
+def group_products(rows: Iterable[Mapping[str, Any]], *, scope: str = SEO) -> list[dict[str, Any]]:
     """One entry per Shopify product with its single agreed SEO text.
 
     A product is BLOCKED (never written) when its linked copies disagree on
-    the SEO text or on the SKU the remote variant should carry.
+    the SEO text or on the SKU the remote variant should carry. With
+    ``scope="listing"`` they must also agree on title, description and Google
+    condition; the address is chosen per product at write time (the copy
+    whose inventory id the live product carries), so pooled copies may differ.
     """
+
+    if scope not in SCOPES:
+        raise ValueError(f"scope must be one of {SCOPES}")
 
     grouped: dict[str, list[Mapping[str, Any]]] = {}
     for row in rows:
@@ -158,13 +190,25 @@ def group_products(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 for member in members
             ),
         }
-        if len(seo_options) != 1:
+        listing_options = (
+            {json.dumps(desired_listing(item), sort_keys=True) for item in items}
+            if scope == LISTING else set()
+        )
+        if len(seo_options) != 1 or (scope == LISTING and len(listing_options) != 1):
             entry["blocked"] = "COPIES_DISAGREE_ON_TEXT"
         elif len(skus) != 1 or not next(iter(skus)):
             entry["blocked"] = "COPIES_DISAGREE_ON_SKU"
         else:
             entry["seo"] = dict(next(iter(seo_options)))
             entry["sku"] = next(iter(skus))
+            if scope == LISTING:
+                entry["listing"] = json.loads(next(iter(listing_options)))
+                entry["handles"] = {
+                    _text(item.get("inventory_code")): product_handle(item) for item in items
+                }
+                entry["catalogue_ids"] = sorted(
+                    {_text(item.get("catalogue_id")) for item in items if _text(item.get("catalogue_id"))}
+                )
         products.append(entry)
     return products
 
@@ -200,6 +244,47 @@ def remote_seo(snapshot: Mapping[str, Any]) -> dict[str, str]:
     seo = snapshot.get("seo")
     seo = seo if isinstance(seo, Mapping) else {}
     return {"title": _text(seo.get("title")), "description": _text(seo.get("description"))}
+
+
+def _remote_inventory_id(snapshot: Mapping[str, Any]) -> str:
+    metafields = snapshot.get("metafields")
+    nodes = metafields.get("nodes") if isinstance(metafields, Mapping) else None
+    for node in nodes or []:
+        if isinstance(node, Mapping) and _text(node.get("key")) == "inventory_id":
+            return _text(node.get("value"))
+    return ""
+
+
+def remote_listing(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    google = snapshot.get("googleCondition")
+    return {
+        "title": _text(snapshot.get("title")),
+        "description": _description_tokens(snapshot.get("descriptionHtml")),
+        "seo": remote_seo(snapshot),
+        "handle": _text(snapshot.get("handle")),
+        "googleCondition": _text(google.get("value")) if isinstance(google, Mapping) else "",
+    }
+
+
+def wanted_listing(product: Mapping[str, Any], handle: str) -> dict[str, Any]:
+    listing = product["listing"]
+    return {
+        "title": _text(listing["title"]),
+        "description": _description_tokens(listing["descriptionHtml"]),
+        "seo": {key: _text(value) for key, value in listing["seo"].items()},
+        "handle": handle,
+        "googleCondition": listing["googleCondition"],
+    }
+
+
+def _listing_summary(listing: Mapping[str, Any]) -> dict[str, Any]:
+    return {"title": listing["title"], "handle": listing["handle"], "seo": listing["seo"],
+            "googleCondition": listing["googleCondition"]}
+
+
+# Fields a listing-scope write is meant to change; every other guarded field
+# must read back exactly as it was.
+LISTING_FIELDS = ("title", "descriptionHtml", "handle")
 
 
 def guarded_fields(snapshot: Mapping[str, Any]) -> dict[str, Any]:
@@ -297,9 +382,17 @@ async def resync_seo_text(
     deadline: float | None = None,
     clock: Clock = time.monotonic,
     on_written: OnWritten | None = None,
+    scope: str = SEO,
 ) -> dict[str, Any]:
-    """Compare (and with ``apply`` rewrite) live SEO text, product by product."""
+    """Compare (and with ``apply`` rewrite) live SEO text, product by product.
 
+    ``scope="listing"`` (products grouped with the same scope) also rewrites
+    title, description, address (with Shopify's redirect from the old one)
+    and the Google condition, and reads all of them back.
+    """
+
+    if scope not in SCOPES:
+        raise ValueError(f"scope must be one of {SCOPES}")
     if limit is not None and limit < 1:
         raise ValueError("limit must be at least 1")
     if pause_seconds < 0 or pause_seconds > 60:
@@ -362,13 +455,37 @@ async def resync_seo_text(
                 results.append({**base, "status": "SKIPPED", "reason": problem})
                 consecutive_errors = 0
                 continue
-            current = remote_seo(before)
-            wanted = {key: _text(value) for key, value in product["seo"].items()}
+            if scope == LISTING:
+                handle = product["handles"].get(_remote_inventory_id(before))
+                if not handle:
+                    results.append({**base, "status": "SKIPPED", "reason": "REMOTE_INVENTORY_ID_NOT_LINKED"})
+                    consecutive_errors = 0
+                    continue
+                current = remote_listing(before)
+                wanted = wanted_listing(product, handle)
+                payload: dict[str, Any] = {
+                    "title": product["listing"]["title"],
+                    "descriptionHtml": product["listing"]["descriptionHtml"],
+                    "seo": dict(product["listing"]["seo"]),
+                    "handle": handle,
+                    "metafields": [{
+                        "namespace": "mm-google-shopping", "key": "condition",
+                        "type": "single_line_text_field", "value": product["listing"]["googleCondition"],
+                    }],
+                }
+                if current["handle"] != handle:
+                    payload["redirectNewHandle"] = True
+                summary_before, summary_after = _listing_summary(current), _listing_summary(wanted)
+            else:
+                current = remote_seo(before)
+                wanted = {key: _text(value) for key, value in product["seo"].items()}
+                payload = {"seo": dict(product["seo"])}
+                summary_before, summary_after = current, wanted
             if current == wanted:
                 results.append({**base, "status": "UNCHANGED"})
                 consecutive_errors = 0
                 continue
-            change = {**base, "before": current, "after": wanted}
+            change = {**base, "before": summary_before, "after": summary_after}
             if not apply:
                 results.append({**change, "status": "WOULD_UPDATE"})
                 writes += 1
@@ -376,9 +493,7 @@ async def resync_seo_text(
                 continue
 
             sent = True
-            await call(lambda: client.update_product(
-                product_id=gid, product={"seo": dict(product["seo"])},
-            ))
+            await call(lambda: client.update_product(product_id=gid, product=payload))
             writes += 1
             after = await call(lambda: client.get_product_snapshot(gid))
         except TimeBudgetReached as exc:
@@ -417,16 +532,25 @@ async def resync_seo_text(
 
         consecutive_errors = 0
         mismatched = []
-        if remote_seo(after) != wanted:
-            mismatched.append("seo")
+        if scope == LISTING:
+            read_back = remote_listing(after)
+            mismatched.extend(key for key in wanted if read_back[key] != wanted[key])
+            read_back_summary: Any = _listing_summary(read_back)
+            allowed = set(LISTING_FIELDS)
+        else:
+            if remote_seo(after) != wanted:
+                mismatched.append("seo")
+            read_back_summary = remote_seo(after)
+            allowed = set()
         before_fields, after_fields = guarded_fields(before), guarded_fields(after)
         mismatched.extend(
-            key for key in before_fields if before_fields[key] != after_fields[key]
+            key for key in before_fields
+            if key not in allowed and before_fields[key] != after_fields[key]
         )
         if mismatched:
             result = {
                 **change, "status": "MISMATCH", "fields": mismatched,
-                "read_back": remote_seo(after),
+                "read_back": read_back_summary,
             }
             results.append(result)
             if on_written is not None:
