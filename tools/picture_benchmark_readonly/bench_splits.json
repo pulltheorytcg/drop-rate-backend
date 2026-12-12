@@ -44,6 +44,7 @@
    "bench_commit": "b9909b3",
    "recipes": "R1-R6",
    "by": "Fable's first recipe round"
-  }
+  },
+  {"n": 2, "date": "2026-12-12", "bench_commit": "c1c8389", "recipes": "R7c v2", "registration": "point (200, 0.3, 0.05), rules 1 2 4 6, list vector_k200_u_t, today first; pass = 0 new wrongs vs today and right >= today + 4", "test": "178 scans; R7c 93 right / 3 wrong of 96 (0 new vs today), right CI95 0.449-0.595; today 76 / 3 of 79", "passed": true, "preconditions_held": true, "by": "Fable approved the pre-registration (12 Dec); run by the lead"}
  ]
 }

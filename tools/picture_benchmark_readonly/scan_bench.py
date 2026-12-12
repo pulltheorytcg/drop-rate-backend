@@ -846,7 +846,9 @@ def rerank_report(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                                  "broken" if before == "CORRECT" and after != "CORRECT" else "same")] += 1
                 if after == "WRONG" and before != "WRONG":
                     c["new_wrong"] += 1
-        out[method] = {"scans": len(rows), **dict(c)}
+        keys = ("changed", "card_wrong_to_right", "card_right_to_wrong", "card_same", "printing_fixed", "printing_broken",
+                "printing_same", "new_wrong")
+        out[method] = {"scans": len(rows), **{k: c.get(k, 0) for k in keys}}
     return out
 
 
