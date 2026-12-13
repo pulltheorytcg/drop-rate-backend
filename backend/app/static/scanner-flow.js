@@ -784,6 +784,8 @@ window.DropRateScanner = (() => {
   // alone is NOT evidence of a trading card: patterned tables, hands, posters,
   // reflections and empty rooms can be extremely detailed. Fail closed when
   // we cannot establish a centered rectangular object with four visible edges.
+  // The presence grid: the guide plus this margin on each side. The wider one is tried only with the capture gate.
+  const PRESENCE_MARGIN = 0.11, PRESENCE_WIDE_MARGIN = 0.30;
   const analyzeCardPresence = (pixels, width, height, mode = "RAW") => {
     const empty = {present: false, box: null, edgeConfidence: 0};
     if (!pixels || width < 32 || height < 44 || pixels.length < width * height * 4) return empty;
@@ -2545,14 +2547,36 @@ window.DropRateScanner = (() => {
       if (!context) return null;
       // Include a narrow margin outside the visible guide so an actual
       // card's FOUR outer edges can be distinguished from a textured surface.
-      const xMargin = crop.sw * 0.11, yMargin = crop.sh * 0.11;
-      const sx = Math.max(0, crop.sx - xMargin), sy = Math.max(0, crop.sy - yMargin);
-      const sw = Math.min(this.video.videoWidth - sx, crop.sw + 2 * xMargin);
-      const sh = Math.min(this.video.videoHeight - sy, crop.sh + 2 * yMargin);
-      if (!(sw > 0 && sh > 0)) return null;
-      context.drawImage(this.video, sx, sy, sw, sh, 0, 0, width, height);
-      const pixels = context.getImageData(0, 0, width, height).data;
-      const detected = analyzeCardPresence(pixels, width, height, this.mode);
+      const sample = margin => {
+        const xMargin = crop.sw * margin, yMargin = crop.sh * margin;
+        const sx = Math.max(0, crop.sx - xMargin), sy = Math.max(0, crop.sy - yMargin);
+        const sw = Math.min(this.video.videoWidth - sx, crop.sw + 2 * xMargin);
+        const sh = Math.min(this.video.videoHeight - sy, crop.sh + 2 * yMargin);
+        if (!(sw > 0 && sh > 0)) return null;
+        context.drawImage(this.video, sx, sy, sw, sh, 0, 0, width, height);
+        const pixels = context.getImageData(0, 0, width, height).data;
+        return {pixels, sx, sy, sw, sh, detected: analyzeCardPresence(pixels, width, height, this.mode)};
+      };
+      const near = sample(PRESENCE_MARGIN);
+      if (!near) return null;
+      const {pixels} = near;
+      let detected = near.detected;
+      // 13 Dec 2026 (camera trial round B, capture gate only): at 2x zoom the card is larger than the guide, so
+      // its edges fall outside the usual margin and no frame is "present": the ready cue and the automatic capture
+      // never fire. When the gate is on and nothing is found, look again over a wider margin. The box is given back
+      // in the usual grid's units, so the gate's fill reading (over 1 = larger than the guide) stays right.
+      if (!detected.present && this.gate && this.mode === "RAW") {
+        const wide = sample(PRESENCE_WIDE_MARGIN);
+        if (wide?.detected.present) {
+          const originX = crop.sx - crop.sw * PRESENCE_MARGIN, originY = crop.sy - crop.sh * PRESENCE_MARGIN;
+          const spanX = crop.sw * (1 + 2 * PRESENCE_MARGIN), spanY = crop.sh * (1 + 2 * PRESENCE_MARGIN);
+          const x = value => (wide.sx + value / width * wide.sw - originX) / spanX * width;
+          const y = value => (wide.sy + value / height * wide.sh - originY) / spanY * height;
+          const box = wide.detected.box;
+          detected = {...wide.detected, overfilled: true,
+            box: {left: x(box.left), right: x(box.right), top: y(box.top), bottom: y(box.bottom)}};
+        }
+      }
       const fingerprint = new Uint8Array(width * height);
       for (let index = 0; index < fingerprint.length; index += 1) {
         const pixel = index * 4;
@@ -2759,8 +2783,11 @@ window.DropRateScanner = (() => {
       if (!analysis) return;
       this.cardInGuide = Boolean(analysis.present);
       this.preReadTick(Boolean(analysis.present));
-      // Frames are being scored: let them finish, unless the card has gone.
-      if (this.burst) { if (analysis.present) return; this.burst = null; }
+      // Frames are being scored: let them finish, unless the card has gone. 13 Dec 2026 (camera trial round B, run of
+      // live presses at 2x zoom on an iPhone Triple camera): the card overflowed the guide, so no frame was "present",
+      // and this cancelled every pressed burst: the shutter took nothing. A press is never cancelled here; only an
+      // automatic burst stops when the card is no longer seen.
+      if (this.burst) { if (analysis.present || this.burst.auto === false) return; this.burst = null; }
       if (!analysis.present) {
         this.presenceFrames = 0; this.stableFrames = 0; this.absenceFrames += 1;
         this.previous = analysis.fingerprint;
@@ -2848,7 +2875,7 @@ window.DropRateScanner = (() => {
       const reading = {fill: null, sharp_bottom: null, sharp_guide: null};
       const box = analysis?.box;
       // The presence check's grid is the guide plus an 11% margin on each side (frame()).
-      if (box && Number.isFinite(box.left) && Number.isFinite(box.right)) reading.fill = (box.right - box.left) / (48 / 1.22);
+      if (box && Number.isFinite(box.left) && Number.isFinite(box.right)) reading.fill = (box.right - box.left) / (48 / (1 + 2 * PRESENCE_MARGIN));
       try {
         const draw = (sx, sy, sw, sh) => {
           if (!(sw > 0 && sh > 0)) return null;
@@ -3109,7 +3136,7 @@ window.DropRateScanner = (() => {
        sharpest that passes. If none passes the seller gets the hint of the
        best one and the scanner keeps trying (photoGate counts one refusal). */
     async captureBurst({auto = true} = {}) {
-      const C = PHOTO_CHECKS, token = this.burst = {}, revision = this.cameraRevision, epoch = this.epoch;
+      const C = PHOTO_CHECKS, token = this.burst = {auto}, revision = this.cameraRevision, epoch = this.epoch;
       let best = null, frames = 0;
       try {
         for (let index = 0; index < C.burstFrames; index += 1) {
