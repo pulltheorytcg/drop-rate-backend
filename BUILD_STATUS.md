@@ -1,3 +1,9 @@
+## 13 December 2026 — Plan 30: SAMPLE-picture One Piece listings kept off Google (standing rule + founder route; no migration)
+
+- **Owner decision 13 Dec:** listings whose picture is Bandai's card-list image (large "SAMPLE" mark, rejected by Google as a promotional overlay) stay on the shop, eBay and Whatnot but are not offered to the Google & YouTube channel until the card has our own photo.
+- **Rule (`shopify_google_channel.py`):** `google_withhold_reason(connection, inventory_ids)` reads our own picture records (approved image from `*.onepiece-cardgame.com`, no approved first-party inventory photo) and `sync_google_channel(..., withhold_reason=)` unpublishes from the Google publication only, read back. Used at all three publish points (`shopify_pipeline` publish and pool re-join, `shopify_pooling`). A failed check withholds (`WITHHOLD_CHECK_FAILED`), never fails the shop publication.
+- **Live listings:** `GET /api/v1/shopify/google-sample/report` (count, how many still on Google) and `POST /google-sample/apply` (`WITHHOLD_SAMPLE_PICTURES_FROM_GOOGLE`, ≤50, read back, one audit row per copy). Live count 13 Dec: 258 listings.
+- **Tests:** `tests/test_plan30_google_sample.py`.
 ## 12 December 2026 — Plan 30 B: readable product addresses (old ones redirect), full headings, clean descriptions, Google condition (branch `feat/plan30-readable-listings`; no migration)
 
 - **Problem:** Merchant Center suspended the store for "Misrepresentation" (3 Dec). Addresses were `drop-rate-inv-<hex>`, the theme's H1 showed only the card name (text before the first ` · `), and descriptions ended in "Inventory ID" and a media-policy sentence.

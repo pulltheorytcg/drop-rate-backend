@@ -54,6 +54,7 @@ from .listing_image_backfill import MAX_PRODUCTS, run_backfill
 from .settings import get_settings
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
 from .shopify_copy_groups import sync_shopify_copy_group_metadata
+from .shopify_google_channel import SAMPLE_WATERMARK_PICTURE, SAMPLE_WATERMARK_SQL
 from .shopify_seo_resync import CANDIDATES_SQL, LISTING, SEO, group_products, resync_seo_text
 
 log = logging.getLogger(__name__)
@@ -409,3 +410,152 @@ async def small_images_apply(
     done = {row["product_id"] for row in report["results"] if row["status"] != "NOT_REACHED"}
     report["remaining_product_ids"] = [gid for gid in wanted if gid not in done]
     return jsonable_encoder(report)
+
+
+
+# --- Plan 30: SAMPLE-picture One Piece listings off the Google channel ---------
+#
+# Owner decision 13 Dec 2026. The same check new listings get at publication
+# (shopify_google_channel.google_withhold_reason) applied to listings that are
+# already live: only the Google & YouTube publication changes; the shop,
+# eBay and Whatnot listings are untouched.
+
+GOOGLE_SAMPLE_CONFIRMATION = "WITHHOLD_SAMPLE_PICTURES_FROM_GOOGLE"
+GOOGLE_SAMPLE_MAX_PER_CALL = 50
+
+GOOGLE_SAMPLE_CANDIDATES_SQL = """
+select sil.shopify_product_gid,
+       jsonb_agg(jsonb_build_object('link_id', sil.id, 'owner_id', sil.owner_id,
+                                    'inventory_id', sil.inventory_id)) as links
+from tcg.shopify_inventory_links sil
+where sil.sync_state = 'PUBLISHED' and not sil.test_mode and sil.shopify_product_gid is not null
+group by sil.shopify_product_gid
+order by sil.shopify_product_gid
+"""
+
+
+async def _sample_products(request: Request, user: AuthenticatedUser, request_id: str) -> list[dict[str, Any]]:
+    async with user_connection(request.app.state.db_pool, user.user_id, request_id,
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        rows = [dict(row) for row in await connection.fetch(GOOGLE_SAMPLE_CANDIDATES_SQL)]
+        out = []
+        for row in rows:
+            links = row["links"]
+            links = json.loads(links) if isinstance(links, (str, bytes)) else list(links or [])
+            ids = [str(link["inventory_id"]) for link in links]
+            if await connection.fetchval(SAMPLE_WATERMARK_SQL, ids):
+                out.append({"shopify_product_gid": row["shopify_product_gid"], "links": links})
+    return out
+
+
+def _google_publication() -> str:
+    publication = get_settings().shopify_google_publication_gid
+    if not publication:
+        raise HTTPException(status_code=503, detail="The Google & YouTube publication is not configured")
+    return publication
+
+
+async def _on_google(client: ShopifyAdminClient, product_ids: list[str], publication: str) -> dict[str, bool]:
+    states: dict[str, bool] = {}
+    for start in range(0, len(product_ids), 50):
+        chunk = product_ids[start:start + 50]
+        data = await client.graphql(
+            query="""
+            query DropRateGooglePublished($ids: [ID!]!, $publication: ID!) {
+              nodes(ids: $ids) { ... on Product { id publishedOnPublication(publicationId: $publication) } }
+            }
+            """,
+            variables={"ids": chunk, "publication": publication},
+        )
+        for node in (data.get("nodes") or []):
+            if isinstance(node, dict) and node.get("id"):
+                states[str(node["id"])] = bool(node.get("publishedOnPublication"))
+    return states
+
+
+@router.get("/google-sample/report")
+async def google_sample_report(
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict:
+    """Dry run: live listings whose picture carries Bandai's SAMPLE mark, and how many are on Google now."""
+
+    request_id = _request_id(request, "shopify-google-sample-report")
+    products = await _sample_products(request, user, request_id)
+    publication = _google_publication()
+    client = shopify_client_for(get_settings())
+    async with client.session():
+        states = await _on_google(client, [row["shopify_product_gid"] for row in products], publication)
+    on_google = [row["shopify_product_gid"] for row in products if states.get(row["shopify_product_gid"])]
+    return jsonable_encoder({
+        "mode": "DRY_RUN",
+        "reason": SAMPLE_WATERMARK_PICTURE,
+        "sample_picture_listings": len(products),
+        "on_google_now": len(on_google),
+        "product_ids_to_apply": on_google,
+    })
+
+
+class GoogleSampleApply(BaseModel):
+    confirm: Literal["WITHHOLD_SAMPLE_PICTURES_FROM_GOOGLE"]
+    product_ids: list[ProductGid] = Field(min_length=1, max_length=GOOGLE_SAMPLE_MAX_PER_CALL)
+
+
+@router.post("/google-sample/apply")
+async def google_sample_apply(
+    payload: GoogleSampleApply,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict:
+    """Take exactly the named SAMPLE-picture listings off the Google channel; read each back; audit."""
+
+    request_id = _request_id(request, "shopify-google-sample-apply")
+    wanted = _unique(payload.product_ids)
+    products = {row["shopify_product_gid"]: row for row in await _sample_products(request, user, request_id)}
+    unknown = [gid for gid in wanted if gid not in products]
+    if unknown:
+        raise HTTPException(status_code=422, detail={
+            "message": "These are not live listings with a SAMPLE picture; nothing was changed.",
+            "product_ids": unknown})
+    publication = _google_publication()
+    deadline = clock() + SEO_TIME_BUDGET_SECONDS
+    results: list[dict[str, Any]] = []
+    client = shopify_client_for(get_settings())
+    async with client.session():
+        for gid in wanted:
+            if clock() >= deadline:
+                results.append({"product_gid": gid, "status": "NOT_REACHED"})
+                continue
+            try:
+                await client.unpublish_product(product_id=gid, publication_id=publication)
+                still = await client.product_published_on_publication(product_id=gid, publication_id=publication)
+                status = "WITHHELD" if not still else "STILL_ON_GOOGLE"
+            except ShopifyApiError as exc:
+                log.warning("SHOPIFY_GOOGLE_SAMPLE_ERROR product=%s retryable=%s", gid, exc.retryable)
+                status = "ERROR"
+            row = products[gid]
+            try:
+                async with user_connection(request.app.state.db_pool, user.user_id, request_id) as connection:
+                    await require_platform_admin(connection)
+                    for link in row["links"]:
+                        await _insert_audit(
+                            connection, owner_id=link["owner_id"], actor=user.user_id,
+                            action="SHOPIFY_GOOGLE_CHANNEL_WITHHELD", link_id=link["link_id"],
+                            old={"shopify_product_gid": gid, "inventory_id": link["inventory_id"], "google": True},
+                            new={"google": status != "WITHHELD", "status": status,
+                                 "reason": SAMPLE_WATERMARK_PICTURE},
+                            notes="Google & YouTube channel only (Plan 30, owner decision 13 Dec 2026).")
+                audit = True
+            except Exception as exc:  # noqa: BLE001 - Shopify already changed; report it, never hide it
+                log.error("SHOPIFY_GOOGLE_SAMPLE_AUDIT_FAILED product=%s type=%s", gid, type(exc).__name__)
+                audit = False
+            results.append({"product_gid": gid, "status": status, "audit_recorded": audit})
+            await sleep(0.3)
+    counts: dict[str, int] = {}
+    for row in results:
+        counts[row["status"]] = counts.get(row["status"], 0) + 1
+    return jsonable_encoder({
+        "mode": "APPLY", "counts": counts, "results": results,
+        "remaining_product_ids": [row["product_gid"] for row in results if row["status"] == "NOT_REACHED"],
+    })

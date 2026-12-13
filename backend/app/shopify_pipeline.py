@@ -53,7 +53,7 @@ from .shopify_completeness import (
 )
 from .shopify_client import ShopifyAdminClient, ShopifyApiError, ShopifyFileNotFound
 from .shopify_copy_groups import sync_shopify_copy_group_metadata
-from .shopify_google_channel import sync_google_channel
+from .shopify_google_channel import google_withhold_reason, sync_google_channel
 from .shopify_whatnot_channel import sync_whatnot_channel
 from .shopify_pool_join import join_existing_raw_pool
 from .shopify_pool_rejoin import (
@@ -2663,7 +2663,8 @@ async def publish_inventory_to_shopify(
                         }
                     if rejoined["pool"].get("reactivated"):
                         rejoined["google_channel"] = await sync_google_channel(
-                            shopify, settings=settings, product_id=rejoined["pool"]["product_gid"])
+                            shopify, settings=settings, product_id=rejoined["pool"]["product_gid"],
+                            withhold_reason=await google_withhold_reason(connection, [inventory_id]))
                     # A relisted card goes back on Whatnot too (a no-op if already there).
                     rejoined["whatnot_channel"] = await sync_whatnot_channel(
                         shopify, settings=settings, product_id=rejoined["pool"]["product_gid"])
@@ -3137,7 +3138,10 @@ async def publish_inventory_to_shopify(
         google_channel = (
             {"status": "SKIPPED_TEST_ITEM"}
             if test_mode
-            else await sync_google_channel(shopify, settings=settings, product_id=product_id)
+            else await sync_google_channel(
+                shopify, settings=settings, product_id=product_id,
+                withhold_reason=await google_withhold_reason(connection, [inventory_id]),
+            )
         )
         # Whatnot's Shopify sales channel: after the shop publication, never undoing it.
         whatnot_channel = (
