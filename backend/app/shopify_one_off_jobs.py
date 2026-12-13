@@ -598,6 +598,8 @@ async def card_pages_report(
 class CardPagesRun(BaseModel):
     confirm: Literal["WRITE_CARD_PAGES"]
     limit: int | None = Field(default=None, ge=1, le=10000)
+    # Pages made for the first time in this pass (default: TCG_CARD_PAGES_NEW_PER_PASS).
+    new_pages: int | None = Field(default=None, ge=0, le=5000)
 
 
 @router.post("/card-pages/run")
@@ -621,7 +623,8 @@ async def card_pages_run(
         try:
             async with client.session():
                 card_pages_state["last"] = await card_pages.run_pass(pool, client, actor, apply=True,
-                                                                     limit=payload.limit)
+                                                                     limit=payload.limit,
+                                                                     new_pages=payload.new_pages)
         except Exception as exc:  # noqa: BLE001 - reported through the status route
             card_pages_state["last"] = {"mode": "APPLY", "error": type(exc).__name__, "detail": str(exc)[:300]}
             log.error("CARD_PAGES_RUN_FAILED type=%s", type(exc).__name__)
@@ -629,4 +632,4 @@ async def card_pages_run(
             card_pages_state["running"] = False
 
     card_pages_state["task"] = asyncio.create_task(run())
-    return {"status": "STARTED", "limit": payload.limit}
+    return {"status": "STARTED", "limit": payload.limit, "new_pages": payload.new_pages}

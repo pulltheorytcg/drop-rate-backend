@@ -6,8 +6,11 @@ One page per card printing (``/pages/card/<handle>``) and per set (``/pages/set/
 filled from our own data, no paid calls per run:
 
 * **Which cards:** every printing in the sets we stock (live Shopify listings linked to a
-  reference printing). First batch: One Piece, English and Japanese. Japanese Pokémon waits
-  for an English name source (our library holds Japanese names only).
+  reference printing). First batch: One Piece, English and Japanese. Japanese Pokémon (Plan 31,
+  13 Dec): sets we stock first, then every Japanese set with a known English name, newest first,
+  at most ``TCG_CARD_PAGES_NEW_PER_PASS`` new pages a night. A Japanese Pokémon card gets a page
+  only with an English name (PokeAPI species names, else our own catalogue's name for that exact
+  printing); its set only with an English set name (our Japanese set table).
 * **One page per printing:** One Piece printings come from two sources (Punk Records and
   Bandai Official) with the same ids; Punk Records is kept, Bandai Official only fills gaps.
 * **Price:** the existing rule (``market_price``): eBay UK asking from 3+ distinct sellers,
@@ -45,7 +48,35 @@ SET_TYPE = "card_set"
 PREFERRED_PROVIDER = "Punk Records"
 FALLBACK_PROVIDER = "Bandai Official"
 FIRST_BATCH = (("ONE_PIECE_CARD_GAME", "English"), ("ONE_PIECE_CARD_GAME", "Japanese"))
-GAME_NAMES = {"ONE_PIECE_CARD_GAME": "One Piece Card Game"}
+GAME_NAMES = {"ONE_PIECE_CARD_GAME": "One Piece Card Game", "POKEMON_TCG": "Pokémon Trading Card Game"}
+POKEMON = "POKEMON_TCG"
+JP_POKEMON = (POKEMON, "Japanese")
+NEW_PAGES_SETTING = "TCG_CARD_PAGES_NEW_PER_PASS"
+NEW_PAGES_DEFAULT = 1000
+
+# TCGdex Japanese set id -> English set name. The names are the catalogue's own spellings in
+# tcg_series._POKEMON_JAPANESE (each checked there against its TCGdex id); a test keeps them equal.
+# A Japanese set not listed here gets no pages until its English name is added.
+JP_POKEMON_SET_NAMES = {
+    "S8b": "VMAX Climax", "S12a": "VSTAR Universe",
+    "SV1S": "Scarlet ex", "SV1V": "Violet ex", "SV1a": "Triplet Beat", "SV2D": "Clay Burst",
+    "SV2P": "Snow Hazard", "SV2a": "Pokémon Card 151", "SV3": "Ruler of the Black Flame",
+    "SV3a": "Raging Surf", "SV4K": "Ancient Roar", "SV4M": "Future Flash", "SV4a": "Shiny Treasure ex",
+    "SV5K": "Wild Force", "SV5M": "Cyber Judge", "SV5a": "Crimson Haze", "SV6": "Mask of Change",
+    "SV6a": "Night Wanderer", "SV7": "Stellar Miracle", "SV7a": "Paradise Dragona",
+    "SV8": "Super Electric Breaker", "SV8a": "Terastal Festival ex", "SV9": "Battle Partners",
+    "SV9a": "Heat Wave Arena", "SV10": "Glory of Team Rocket", "SV11B": "Black Bolt",
+    "SV11W": "White Flare",
+    "M1L": "Mega Brave", "M1S": "Mega Symphonia", "M2": "Inferno X", "M2a": "MEGA Dream ex",
+    "M3": "Nihil Zero", "M4": "Ninja Spinner", "M5": "Abyss Eye",
+}
+
+
+def new_pages_per_pass() -> int:
+    try:
+        return max(0, int(os.getenv(NEW_PAGES_SETTING, str(NEW_PAGES_DEFAULT)).strip()))
+    except ValueError:
+        return NEW_PAGES_DEFAULT
 RELATED_CARDS = 6
 TOP_CARDS = 10
 MAX_SET_CARDS = 1000  # Shopify lists hold up to 1,024 references
@@ -117,7 +148,7 @@ def card_handle(card: Mapping[str, Any]) -> str:
 
 
 def _derived_card_handle(name: Any, card: Mapping[str, Any]) -> str:
-    parts = [slug(name), slug(card["number"])]
+    parts = [slug(name), slug(card["number"]), slug(card.get("code"))]
     label = printing_label(card["provider_id"])
     if label:
         parts.append(slug(label))
@@ -159,7 +190,7 @@ def money(minor: int | None) -> str:
 
 def card_title(card: Mapping[str, Any]) -> str:
     label = printing_label(card["provider_id"])
-    return " ".join(p for p in (card["name_en"], card["number"], label, card["language"]) if p)
+    return " ".join(p for p in (card["name_en"], card["number"], card.get("code"), label, card["language"]) if p)
 
 
 def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[str],
@@ -179,8 +210,13 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
     lines = [f"{card['name_en']} {card['number']} is a {rarity + ' ' if rarity else ''}card from "
              f"{set_name} in the {GAME_NAMES.get(card['system_code'], card['system_code'])}, "
              f"{card['language']} printing{', ' + printing_label(card['provider_id']).lower() if printing_label(card['provider_id']) else ''}."]
+    pokemon = card["system_code"] == POKEMON
+    if pokemon and card["language"] == "Japanese" and _text(card.get("name")) != card["name_en"]:
+        lines.append(f"This is the Japanese-language card; its Japanese name is {_text(card['name'])}.")
     if has_value:
         lines.append(f"UK price: {money(minor)} ({basis}, checked {checked_date}).")
+    elif pokemon:
+        lines.append("No current UK price for this card.")
     else:
         lines.append("We don't have enough UK price evidence for this card yet.")
     lines.append(f"We have {len(stock)} {'copy' if len(stock) == 1 else 'copies'} in stock." if stock
@@ -230,7 +266,8 @@ def set_fields(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], card
                *, now: datetime, card_handles: Mapping[str, str] | None = None) -> dict[str, Any]:
     title = set_title(card_set["name_en"])
     priced = [c for c in cards if (c.get("price") or {}).get("market_value_minor")]
-    top = sorted(priced, key=lambda c: -c["price"]["market_value_minor"])[:TOP_CARDS]
+    top = sorted((c for c in priced if c.get("named", True)),
+                 key=lambda c: -c["price"]["market_value_minor"])[:TOP_CARDS]
     stock = list(dict.fromkeys(gid for c in cards for gid in (c.get("stock") or [])))
     ordered = [card_gids[c["key"]] for c in cards if c["key"] in card_gids][:MAX_SET_CARDS]
     language = card_set["language"]
@@ -241,7 +278,7 @@ def set_fields(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], card
              + (f" We have {len(stock)} in stock." if stock else ""))
     fields = {
         "name": title,
-        "code": set_code(card_set["name_en"]),
+        "code": card_set.get("code") or set_code(card_set["name_en"]),
         "game": GAME_NAMES.get(card_set["system_code"], card_set["system_code"]),
         "language": language,
         "release_date": card_set["release_date"].isoformat() if card_set.get("release_date") else "",
@@ -407,6 +444,54 @@ def code_key(code: str) -> str:
     return f"{match.group(1)}{int(match.group(2)):02d}" if match else ""
 
 
+# Japanese Pokémon sets with an English name (all of them, not only stocked ones).
+JP_POKEMON_SETS_SQL = """
+select provider, system_code, language, set_id from tcg.reference_sets
+where system_code = 'POKEMON_TCG' and language = 'Japanese' and set_id = any($1::text[])
+"""
+
+# Our own catalogue's English name for an exact Japanese Pokémon printing (verified links only):
+# covers trainers and items the species list cannot name.
+JP_POKEMON_CATALOGUE_NAMES_SQL = """
+select m.source_provider as provider, m.provider_id, p.name
+from tcg.provider_catalogue_mappings m
+join tcg.catalogue_products p on p.id = m.catalogue_id
+where m.provider_entity_type = 'CARD_PRINTING' and m.match_status = 'VERIFIED'
+  and m.system_code = 'POKEMON_TCG' and m.provider_language = 'Japanese' and p.language = 'Japanese'
+"""
+
+
+def catalogue_name_map(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], str]:
+    """(provider, printing id) -> English name, only where every linked catalogue row agrees."""
+    seen: dict[tuple[str, str], set[str]] = {}
+    for row in rows:
+        name = _text(row.get("name"))
+        seen.setdefault((str(row["provider"]), str(row["provider_id"])), set()).add(
+            name if name and _LATIN.search(name) and not _JAPANESE_RUN.search(name) else "")
+    return {key: next(iter(names)) for key, names in seen.items() if len(names) == 1 and "" not in names}
+
+
+# "Trainer's Pokémon" cards (Journey Together, Destined Rivals, Battle Partners, Glory of Team Rocket):
+# the trainers' official English names. Only the owner part is matched here; the Pokémon part must
+# still be a known species, else the card gets no name.
+TRAINER_OWNERS = {
+    "N": "N's", "ナンジャモ": "Iono's", "ペパー": "Arven's", "シロナ": "Cynthia's", "ヒビキ": "Ethan's",
+    "ホップ": "Hop's", "リーリエ": "Lillie's", "カスミ": "Misty's", "マリィ": "Marnie's", "ダイゴ": "Steven's",
+}
+
+
+def japanese_pokemon_name(card: Mapping[str, Any], catalogue: Mapping[tuple[str, str], str]) -> str | None:
+    """English name for a Japanese Pokémon printing, or None (then it gets no page)."""
+    from .pokemon_japanese_names import english_pokemon_name
+    name = english_pokemon_name(card.get("name"))
+    if not name:
+        owner = re.match(r"^(.+?)の(.+)$", unicodedata.normalize("NFKC", _text(card.get("name"))))
+        if owner and owner.group(1) in TRAINER_OWNERS:
+            pokemon = english_pokemon_name(owner.group(2))
+            name = f"{TRAINER_OWNERS[owner.group(1)]} {pokemon}" if pokemon else None
+    return name or catalogue.get((card["provider"], card["provider_id"]))
+
+
 EN_SET_NAMES_SQL = """
 select rs.name from tcg.reference_sets rs
 where rs.provider = $1 and rs.system_code = $2 and rs.language = 'English'
@@ -424,12 +509,28 @@ def choose_printings(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return list(chosen.values())
 
 
-async def load_batch(connection: Any, *, now: datetime, scope=FIRST_BATCH) -> dict[str, Any]:
+BATCH_SCOPE = FIRST_BATCH + (JP_POKEMON,)
+
+
+async def load_batch(connection: Any, *, now: datetime, scope=BATCH_SCOPE) -> dict[str, Any]:
     stocked = [dict(r) for r in await connection.fetch(STOCKED_SETS_SQL, json.dumps([list(s) for s in scope]))]
+    stocked_keys = {(r["system_code"], r["language"], r["set_id"]) for r in stocked}
+    if JP_POKEMON in scope:
+        for r in await connection.fetch(JP_POKEMON_SETS_SQL, sorted(JP_POKEMON_SET_NAMES)):
+            r = dict(r)
+            if (r["system_code"], r["language"], r["set_id"]) not in stocked_keys:
+                stocked.append(r)
     if not stocked:
         return {"sets": [], "cards": []}
     rows = [dict(r) for r in await connection.fetch(CARDS_SQL, json.dumps(stocked, default=str))]
+    for row in rows:
+        if row["system_code"] == POKEMON:
+            # TCGdex English ids are another numbering; an equal id is not the same card (13 Dec: 14 clash).
+            row["name_en"] = None
     cards = choose_printings(rows)
+    catalogue_names: dict[tuple[str, str], str] = {}
+    if any(c["system_code"] == POKEMON and c["language"] == "Japanese" for c in cards):
+        catalogue_names = catalogue_name_map(dict(r) for r in await connection.fetch(JP_POKEMON_CATALOGUE_NAMES_SQL))
     stock_rows = [dict(r) for r in await connection.fetch(STOCK_SQL)]
     en_sets: dict[str, str] = {}
     for provider in {c["provider"] for c in cards}:
@@ -439,11 +540,14 @@ async def load_batch(connection: Any, *, now: datetime, scope=FIRST_BATCH) -> di
                 en_sets.setdefault(code, r["name"])
                 en_sets.setdefault("key:" + code_key(code), r["name"])
     names: dict[str, str] = {}
-    for system in sorted({c["system_code"] for c in cards if c["language"] == "Japanese"}):
+    for system in sorted({c["system_code"] for c in cards if c["language"] == "Japanese" and c["system_code"] != POKEMON}):
         names.update(english_name_map(dict(r) for r in await connection.fetch(NAME_PAIRS_SQL, system)))
     for card in cards:
         card["key"] = "|".join((card["provider"], card["system_code"], card["language"], card["provider_id"]))
         card["number"] = _text(card["card_number"])
+        if card["system_code"] == POKEMON and card["language"] == "Japanese":
+            _japanese_pokemon(card, catalogue_names)
+            continue
         card["name_en"] = _text(card.get("name_en") or card["name"])
         if not _LATIN.search(card["name_en"]) and names.get(_text(card["name"])):
             legacy = _derived_card_handle(card["name_en"], card)
@@ -457,6 +561,7 @@ async def load_batch(connection: Any, *, now: datetime, scope=FIRST_BATCH) -> di
             # The English release combined codes ("OP14-EB04"): its name, with the Japanese set's own code.
             card["set_name_en"] = f'{_CODE_RE.sub("", en_sets["key:" + code_key(code)]).strip()} [{code}]'
         card["set_name_en"] = english_set_name(card["set_name_en"])
+    for card in cards:
         identity = (card["provider"], card["system_code"], card["language"], card["provider_id"])
         card["stock"] = list(dict.fromkeys(
             r["product"] for r in stock_rows
@@ -466,19 +571,68 @@ async def load_batch(connection: Any, *, now: datetime, scope=FIRST_BATCH) -> di
     for card in cards:
         card["price"] = prices.get(card["key"])
     sets: dict[tuple, dict[str, Any]] = {}
+    unnamed_sets: set[tuple] = set()
     for card in cards:
-        key = (card["system_code"], card["language"], set_code(card["set_name"]) or card["set_id"])
+        if card.get("set_name_en") is None:  # a Japanese Pokémon set without an English name: no pages
+            unnamed_sets.add((card["system_code"], card["language"], card["set_id"]))
+            continue
+        if card["system_code"] == POKEMON:
+            key = (card["system_code"], card["language"], card["set_id"])
+        else:
+            key = (card["system_code"], card["language"], set_code(card["set_name"]) or card["set_id"])
         entry = sets.setdefault(key, {"system_code": card["system_code"], "language": card["language"],
                                       "name_en": card["set_name_en"], "release_date": card.get("release_date"),
                                       "name_legacy": card["set_name_legacy"], "set_id": card["set_id"],
+                                      "code": card.get("code") or "",
+                                      "stocked": (card["system_code"], card["language"], card["set_id"]) in stocked_keys,
                                       "cards": []})
         entry["cards"].append(card)
     for entry in sets.values():
+        if not entry["code"]:
+            del entry["code"]
         entry["handle"] = set_handle(entry)
         legacy = set_handle({"name_en": entry["name_legacy"], "language": entry["language"]})
         if legacy != entry["handle"]:
             entry["handle_legacy"] = legacy
-    return {"sets": sorted(sets.values(), key=lambda s: (s["language"], str(s["set_id"]))), "cards": cards}
+    cards = [c for c in cards if c.get("set_name_en") is not None]
+    link_twins(cards)
+    return {"sets": sorted(sets.values(), key=set_priority), "cards": cards,
+            "unnamed_sets": sorted("/".join(k) for k in unnamed_sets)}
+
+
+def set_priority(entry: Mapping[str, Any]) -> tuple:
+    """One Piece as before; then Japanese Pokémon sets we stock; then the rest, newest first."""
+    release = entry.get("release_date")
+    return (entry["system_code"] == POKEMON, not entry.get("stocked", True),
+            -(release.toordinal() if entry["system_code"] == POKEMON and release else 0),
+            entry["language"], str(entry["set_id"]))
+
+
+def _japanese_pokemon(card: dict[str, Any], catalogue_names: Mapping[tuple[str, str], str]) -> None:
+    """English name, set name and set code for a Japanese Pokémon printing (in place)."""
+    name = japanese_pokemon_name(card, catalogue_names)
+    card["named"] = bool(name)
+    card["name_en"] = name or _text(card["name"])
+    card["code"] = str(card["set_id"])
+    english_set = JP_POKEMON_SET_NAMES.get(str(card["set_id"]))
+    card["set_name_en"] = f"{english_set} ({card['set_id']})" if english_set else None
+    card["set_name_legacy"] = card["set_name_en"]
+
+
+def link_twins(cards: list[dict[str, Any]]) -> None:
+    """The same printing in the other language, where our library pairs them by printing id.
+
+    One Piece only: Japanese and English printings share ids there. Pokémon ids are not shared
+    (Japanese and English numbering differ), so Pokémon cards get no twin.
+    """
+    by_id: dict[tuple, list[dict[str, Any]]] = {}
+    for card in cards:
+        if card["system_code"] != POKEMON:
+            by_id.setdefault((card["provider"], card["system_code"], card["provider_id"]), []).append(card)
+    for group in by_id.values():
+        if len(group) != 2 or group[0]["language"] == group[1]["language"]:
+            continue
+        group[0]["twin"], group[1]["twin"] = group[1]["key"], group[0]["key"]
 
 
 def keep_existing_addresses(sets: list[dict[str, Any]], cards: list[dict[str, Any]],
@@ -520,14 +674,37 @@ async def price_printings(connection: Any, cards: list[Mapping[str, Any]], *, no
     out = {}
     for card in cards:
         quoted, checked = quotes.get(card["key"], (None, None))
+        asking = views.get(card["key"])
         # A One Piece printing is one printing: its printing guide is quoted as "Normal".
-        cardmarket = market_price.cardmarket_quote(quoted, finish="Normal", language=card["language"],
-                                                   checked=checked, now=now)
-        decision = market_price.decide(asking=views.get(card["key"]), cardmarket_minor=cardmarket)
+        finish = "Normal"
+        if card["system_code"] == POKEMON:
+            # A Pokémon printing id can be quoted in one finish (Holofoil for an ex) or several;
+            # only a single quoted finish is this card's own, and asking in another finish is dropped.
+            finish = single_finish(quoted)
+            if asking and finish and asking.get("finish") and \
+                    asking["finish"] != market_price.ASKING_FINISHES.get(finish):
+                asking = None
+        cardmarket = market_price.cardmarket_quote(quoted, finish=finish, language=card["language"],
+                                                   checked=checked, now=now) if finish else None
+        decision = market_price.decide(asking=asking, cardmarket_minor=cardmarket)
         if decision["source"] == market_price.CARDMARKET:
             decision["checked_at"] = checked
         out[card["key"]] = decision
     return out
+
+
+def single_finish(quotes: Any) -> str | None:
+    """The one finish a printing's Cardmarket quotes are in, or None if none or several."""
+    if not isinstance(quotes, list):
+        return None
+    finishes = {q.get("finish") for q in quotes if isinstance(q, dict)
+                and q.get("source") in market_price.CARDMARKET_QUOTE_SOURCES
+                and q.get("physical_valuation_eligible") is not False}
+    finishes.discard(None)
+    if len(finishes) != 1:
+        return None
+    finish = finishes.pop()
+    return finish if finish in market_price.QUOTE_FINISHES else None
 
 
 # --- Writing to Shopify -----------------------------------------------------------
@@ -691,67 +868,127 @@ async def link_products(client: Any, links: Mapping[str, str], counts: dict[str,
             await sleep(WRITE_PAUSE_SECONDS)
 
 
+def _group(card: Mapping[str, Any]) -> str:
+    return f"{card['system_code']}/{card['language']}"
+
+
+def _counts(cards: list[Mapping[str, Any]]) -> dict[str, int]:
+    priced = lambda c: bool((c.get("price") or {}).get("market_value_minor"))  # noqa: E731
+    return {"cards": len(cards), "cards_named": sum(1 for c in cards if c.get("named", True)),
+            "cards_priced": sum(1 for c in cards if priced(c)),
+            "cards_in_stock": sum(1 for c in cards if c.get("stock")),
+            "cards_indexable": sum(1 for c in cards if c.get("named", True) and (priced(c) or c.get("stock")))}
+
+
+def name_check_sample(cards: list[Mapping[str, Any]], size: int = 20) -> list[dict[str, Any]]:
+    """An even spread of named Japanese Pokémon cards with a page, for a person to check names."""
+    pool = [c for c in cards if c["system_code"] == POKEMON and c.get("named")
+            and ((c.get("price") or {}).get("market_value_minor") or c.get("stock"))]
+    step = max(1, len(pool) // size)
+    return [{"japanese": _text(c["name"]), "english": c["name_en"], "title": card_title(c),
+             "set": set_title(c["set_name_en"]), "handle": card_handle(c),
+             "price": money((c.get("price") or {}).get("market_value_minor")),
+             "basis": (c.get("price") or {}).get("label"), "stock": len(c.get("stock") or [])}
+            for c in pool[::step][:size]]
+
+
 async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, limit: int | None = None,
-                   now: datetime | None = None, sleep=asyncio.sleep) -> dict[str, Any]:
-    """Build every page of the batch; with ``apply`` write the changed ones. Never deletes."""
+                   new_pages: int | None = None, now: datetime | None = None,
+                   sleep=asyncio.sleep) -> dict[str, Any]:
+    """Build every page of the batch; with ``apply`` write the changed ones. Never deletes.
+
+    ``limit`` caps writes of any kind; ``new_pages`` caps pages made for the first time (default
+    ``TCG_CARD_PAGES_NEW_PER_PASS``), so a large line arrives over several nights inside
+    Shopify's limits. Existing pages are always refreshed.
+    """
     now = now or datetime.now(timezone.utc)
     async with user_connection(pool, actor_user_id, f"card-pages:{uuid4()}", readonly_snapshot=True) as connection:
         batch = await load_batch(connection, now=now)
     sets, cards = batch["sets"], batch["cards"]
-    counts = {"sets": len(sets), "cards": len(cards),
-              "cards_priced": sum(1 for c in cards if (c.get("price") or {}).get("market_value_minor")),
-              "cards_in_stock": sum(1 for c in cards if c.get("stock")),
-              "written": 0, "unchanged": 0, "errors": 0}
-    counts["cards_indexable"] = sum(1 for c in cards if (c.get("price") or {}).get("market_value_minor") or c.get("stock"))
+    counts: dict[str, Any] = {"sets": len(sets), **_counts(cards), "written": 0, "unchanged": 0, "errors": 0,
+                              "created": 0, "sets_deferred": 0, "duplicate_handles": 0}
+    groups: dict[str, list] = {}
+    for card in cards:
+        groups.setdefault(_group(card), []).append(card)
+    counts["by_group"] = {group: {**_counts(members), "sets": sum(1 for e in sets if _group(e) == group)}
+                          for group, members in sorted(groups.items())}
+    counts["sets_without_english_name"] = batch.get("unnamed_sets", [])
     if not apply:
         sample = [{"handle": card_handle(c), "title": card_title(c),
                    "price": money((c.get("price") or {}).get("market_value_minor")),
                    "basis": (c.get("price") or {}).get("label")} for c in cards[:10]]
-        return {"mode": "DRY_RUN", "counts": counts, "sample": sample,
-                "sets": [{"handle": s["handle"], "cards": len(s["cards"])} for s in sets]}
+        return {"mode": "DRY_RUN", "counts": counts, "sample": sample, "name_check": name_check_sample(cards),
+                "sets": [{"handle": s["handle"], "cards": len(s["cards"]), "stocked": s.get("stocked", True)}
+                         for s in sets]}
     if not await page_types_ready(client):
         raise CardPagesNotReady("The Shopify page types card and card_set do not exist yet")
     budget = limit if limit is not None else 10 ** 9
+    fresh = new_pages if new_pages is not None else new_pages_per_pass()
     known_sets = await existing_pages(client, SET_TYPE)
     known_cards = await existing_pages(client, CARD_TYPE)
     keep_existing_addresses(sets, cards, known_sets, known_cards)
-    set_gids: dict[str, str] = {}
-    for entry in sets:  # first pass: make missing set pages (no card lists yet) so cards can point at them
-        if entry["handle"] in known_sets:
-            set_gids[entry["handle"]] = known_sets[entry["handle"]][0]
-            continue
-        fields = set_fields(entry, entry["cards"], {}, now=now)
-        gid, wrote = await _safe(client, SET_TYPE, entry["handle"], fields, counts, known=known_sets)
-        if gid:
-            set_gids[entry["handle"]] = gid
-        if wrote:
-            budget -= 1
-            await sleep(WRITE_PAUSE_SECONDS)
+    set_gids: dict[str, str] = {entry["handle"]: known_sets[entry["handle"]][0]
+                                for entry in sets if entry["handle"] in known_sets}
+    deferred: set[str] = set()
     # Existing card page ids first, so related cards point at real pages and every card is
     # written at most once per night (a new card's neighbours fill in the night after).
     card_gids = {card["key"]: known_cards[card_handle(card)][0] for card in cards
                  if card_handle(card) in known_cards}
-    for entry in sets:
+    seen_handles: set[str] = set()
+    for entry in sets:  # sets in priority order; a new set page is made just before its own cards
+        if entry["handle"] not in set_gids:
+            if fresh <= 0 or budget <= 0:  # tonight's new pages are used up: this set starts another night
+                deferred.add(entry["handle"])
+                counts["sets_deferred"] += 1
+                continue
+            fields = set_fields(entry, entry["cards"], {}, now=now)
+            gid, wrote = await _safe(client, SET_TYPE, entry["handle"], fields, counts, known=known_sets)
+            if not gid:
+                deferred.add(entry["handle"])
+                continue
+            set_gids[entry["handle"]] = gid
+            if wrote:
+                budget -= 1
+                fresh -= 1
+                counts["created"] += 1
+                await sleep(WRITE_PAUSE_SECONDS)
         ordered = sorted(entry["cards"], key=lambda c: (_number_value(c["number"]), c["provider_id"]))
         for index, card in enumerate(ordered):
             if budget <= 0:
                 break
-            related = [card_gids[c["key"]] for c in related_cards(ordered, index) if c["key"] in card_gids]
-            fields = card_fields(card, set_gid=set_gids.get(entry["handle"]), related=related, now=now)
-            gid, wrote = await _safe(client, CARD_TYPE, card_handle(card), fields, counts,
-                                     create=fields["noindex"] == "false", known=known_cards)
+            if not card.get("named", True):  # no English name: no page (it stays in the set's list)
+                continue
+            handle = card_handle(card)
+            if handle in seen_handles:  # two printings may never share one page
+                counts["duplicate_handles"] += 1
+                continue
+            seen_handles.add(handle)
+            neighbours = [card_gids[c["key"]] for c in related_cards(ordered, index) if c["key"] in card_gids]
+            twin = card_gids.get(card.get("twin") or "")
+            related = ([twin] if twin else []) + [gid for gid in neighbours if gid != twin]
+            fields = card_fields(card, set_gid=set_gids.get(entry["handle"]), related=related[:RELATED_CARDS],
+                                 now=now)
+            is_new = handle not in known_cards
+            gid, wrote = await _safe(client, CARD_TYPE, handle, fields, counts,
+                                     create=fields["noindex"] == "false" and fresh > 0, known=known_cards)
             if gid:
                 card_gids[card["key"]] = gid
             if wrote:
                 budget -= 1
+                if is_new:
+                    fresh -= 1
+                    counts["created"] += 1
                 await sleep(WRITE_PAUSE_SECONDS)
     handles = {card["key"]: card_handle(card) for card in cards if card["key"] in card_gids}
     for entry in sets:  # second pass: card lists and top cards now that card ids exist
+        if entry["handle"] in deferred:
+            continue
         fields = set_fields(entry, entry["cards"], card_gids, now=now, card_handles=handles)
         await _safe(client, SET_TYPE, entry["handle"], fields, counts, known=known_sets)
     await link_products(client, product_links(cards, card_gids), counts, sleep=sleep)
-    log.info("CARD_PAGES_PASS sets=%s cards=%s written=%s unchanged=%s errors=%s",
-             counts["sets"], counts["cards"], counts["written"], counts["unchanged"], counts["errors"])
+    log.info("CARD_PAGES_PASS sets=%s cards=%s written=%s created=%s unchanged=%s errors=%s deferred_sets=%s",
+             counts["sets"], counts["cards"], counts["written"], counts["created"], counts["unchanged"],
+             counts["errors"], counts["sets_deferred"])
     return {"mode": "APPLY", "counts": counts}
 
 
