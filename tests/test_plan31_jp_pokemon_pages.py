@@ -71,7 +71,7 @@ ROWS = [
     _row("SV3", "021/108", "ふしぎなアメ"),  # an item: the species list cannot name it
     _row("SV3", "022/108", "リザードンex"),
     _row("SV2a", "006/165", "リザードンex", set_name="ポケモンカード151", release=date(2023, 6, 16)),
-    _row("S6K", "045/070", "マタドガス", set_name="漆黒のガイスト", release=date(2021, 4, 23)),
+    _row("S6K", "045/70", "マタドガス", set_name="漆黒のガイスト", release=date(2021, 4, 23)),
 ]
 
 
@@ -220,6 +220,24 @@ def test_asking_in_another_finish_is_not_this_cards_price(monkeypatch) -> None:
     assert decision["market_value_minor"] == 115
     same = dict(view, finish="Holo", estimate_minor=130)
     assert _priced(monkeypatch, QUOTE, NOW - timedelta(days=1), same)["market_value_minor"] == 130
+
+
+@pytest.mark.parametrize(("stored", "printed"), [
+    ("067/83", "067/083"), ("001/63", "001/063"), ("020/108", "020/108"), ("106/100", "106/100"),
+    ("SV-P 001", "SV-P 001"), ("", ""),
+])
+def test_numbers_read_as_printed_on_the_card(stored, printed) -> None:
+    assert cp.printed_number(stored) == printed
+
+
+def test_a_short_stored_number_gets_its_printed_address(monkeypatch) -> None:
+    db = Db([_row("M4", "067/83", "ケンタロス", set_name="ニンジャスピナー", release=date(2026, 3, 13))],
+            stocked=())
+    _world(monkeypatch, db, {})
+    card = asyncio.run(cp.load_batch(db, now=NOW))["cards"][0]
+    assert card["number"] == "067/083"
+    assert cp.card_handle(card) == "tauros-067-083-m4-japanese"
+    assert cp.card_title(card) == "Tauros 067/083 M4 Japanese"
 
 
 @pytest.mark.parametrize(("japanese", "english"), [
