@@ -24,6 +24,7 @@ from .seller_channel_sync import router as seller_channel_sync_router
 from .seller_hub_launch import router as seller_hub_launch_router
 from .store_boost import router as store_boost_router
 from .growth_report import router as growth_report_router
+from .store_own_stock import router as store_own_stock_router
 from .price_badge import router as price_badge_router
 from .search_console import router as search_console_router
 from .stream_probe import router as stream_probe_router
@@ -398,6 +399,11 @@ def create_app() -> FastAPI:
             from . import card_pages
             maintenance_tasks.append(asyncio.create_task(card_pages.run_loop(
                 job_db, settings, settings.catalogue_maintenance_actor_user_id)))
+            # Plan 31 P3: nightly drop_rate.own_stock marks for the own-stock basket discount
+            # (TCG_OWN_STOCK_MARKER_ENABLED, default off).
+            from . import store_own_stock
+            maintenance_tasks.append(asyncio.create_task(store_own_stock.run_loop(
+                job_db, settings, settings.catalogue_maintenance_actor_user_id)))
             # Plan 31: daily Search Console read (quiet until TCG_GSC_SERVICE_ACCOUNT_JSON is set).
             from . import search_console
             maintenance_tasks.append(asyncio.create_task(search_console.run_loop(
@@ -698,6 +704,7 @@ def create_app() -> FastAPI:
     app.include_router(seller_hub_launch_router)
     app.include_router(store_boost_router)
     app.include_router(growth_report_router)
+    app.include_router(store_own_stock_router)
     app.include_router(price_badge_router)
     app.include_router(search_console_router)
     app.include_router(stream_probe_router)
