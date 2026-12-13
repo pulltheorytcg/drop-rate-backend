@@ -1,0 +1,514 @@
+"""Plan 30 part 2: permanent card and set pages with UK prices (Shopify metaobject pages).
+
+Owner, 13 Dec 2026: "start the card and set pages … we want an automated system".
+
+One page per card printing (``/pages/card/<handle>``) and per set (``/pages/set/<handle>``),
+filled from our own data, no paid calls per run:
+
+* **Which cards:** every printing in the sets we stock (live Shopify listings linked to a
+  reference printing). First batch: One Piece, English and Japanese. Japanese Pokémon waits
+  for an English name source (our library holds Japanese names only).
+* **One page per printing:** One Piece printings come from two sources (Punk Records and
+  Bandai Official) with the same ids; Punk Records is kept, Bandai Official only fills gaps.
+* **Price:** the existing rule (``market_price``): eBay UK asking from 3+ distinct sellers,
+  else Cardmarket, else no price. "Based on N UK sellers, checked <date>".
+* **Google's rule on mass-made pages:** a card page is shown to search only when it carries a
+  real UK price or our stock; otherwise it is kept but marked ``noindex`` (never deleted).
+* **Pictures:** none (rights notes of 7 Dec; Bandai pictures carry a SAMPLE mark).
+* **Writes:** ``metaobjectUpsert`` by handle (idempotent); an entry whose ``data_digest`` is
+  unchanged is not written again. Never deletes, never changes prices or listings.
+
+Switched off unless ``TCG_CARD_PAGES_ENABLED`` is on and both Shopify page types
+(``card_set``, ``card``) exist; the job checks for them and does nothing otherwise.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import unicodedata
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterable, Mapping
+from uuid import UUID, uuid4
+
+from . import market_price
+from .db import user_connection
+
+log = logging.getLogger(__name__)
+
+SETTING = "TCG_CARD_PAGES_ENABLED"
+CARD_TYPE = "card"
+SET_TYPE = "card_set"
+PREFERRED_PROVIDER = "Punk Records"
+FALLBACK_PROVIDER = "Bandai Official"
+FIRST_BATCH = (("ONE_PIECE_CARD_GAME", "English"), ("ONE_PIECE_CARD_GAME", "Japanese"))
+GAME_NAMES = {"ONE_PIECE_CARD_GAME": "One Piece Card Game"}
+RELATED_CARDS = 6
+TOP_CARDS = 10
+MAX_SET_CARDS = 1000  # Shopify lists hold up to 1,024 references
+LOOP_FIRST_DELAY_SECONDS = 15 * 60
+LOOP_SECONDS = 24 * 60 * 60
+WRITE_PAUSE_SECONDS = 0.25
+
+_RARITY = {
+    "common": "Common", "uncommon": "Uncommon", "rare": "Rare", "superrare": "Super Rare",
+    "secretrare": "Secret Rare", "leader": "Leader", "special": "Special", "promo": "Promo",
+    "treasurerare": "Treasure Rare", "sp": "Special",
+}
+
+
+def enabled() -> bool:
+    return os.getenv(SETTING, "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _text(value: Any) -> str:
+    return " ".join(str(value or "").split())
+
+
+def slug(value: Any) -> str:
+    text = unicodedata.normalize("NFKD", _text(value))
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    text = text.casefold().replace("&", " and ").replace("'", "").replace("’", "")
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+
+
+def rarity_words(value: Any) -> str:
+    key = re.sub(r"[^a-z]", "", _text(value).casefold())
+    return _RARITY.get(key, _text(value))
+
+
+_CODE_RE = re.compile(r"[\[【]\s*([A-Z]{1,4}\s*-?\s*\d{1,3}(?:\s*-\s*[A-Z]{1,4}\d{0,3})?)\s*[\]】]")
+
+
+def set_code(name: Any) -> str:
+    """"OP-09" from "BOOSTER PACK -EMPERORS IN THE NEW WORLD- [OP-09]" or "…【OP-09】"."""
+    match = _CODE_RE.search(_text(name))
+    return re.sub(r"\s+", "", match.group(1)).upper() if match else ""
+
+
+def set_title(name: Any) -> str:
+    """Readable English set title: "Emperors in the New World (OP-09)"."""
+    text = _text(name)
+    code = set_code(text)
+    text = _CODE_RE.sub("", text).strip()
+    inner = re.search(r"-\s*(.+?)\s*-\s*$", text)
+    if inner:
+        text = inner.group(1)
+    small = {"in", "the", "of", "and", "a", "to", "on", "for", "at"}
+    words = text.lower().split()
+    if text.isupper() or text.islower():
+        text = " ".join(w if (i and w in small) else w[:1].upper() + w[1:] for i, w in enumerate(words))
+    return f"{text} ({code})" if code else text
+
+
+def printing_label(provider_id: Any) -> str:
+    """"Parallel 2" for an ``_p2`` printing, "" for the base printing."""
+    match = re.search(r"_p(\d+)$", _text(provider_id))
+    return f"Parallel {match.group(1)}" if match else ""
+
+
+def card_handle(card: Mapping[str, Any]) -> str:
+    parts = [slug(card["name_en"]), slug(card["number"])]
+    label = printing_label(card["provider_id"])
+    if label:
+        parts.append(slug(label))
+    parts.append(slug(card["language"]))
+    return "-".join(part for part in parts if part)[:200]
+
+
+def set_handle(card_set: Mapping[str, Any]) -> str:
+    return "-".join(p for p in (slug(set_title(card_set["name_en"])), slug(card_set["language"])) if p)[:200]
+
+
+def money(minor: int | None) -> str:
+    return "" if not minor else f"£{minor / 100:,.2f}"
+
+
+def card_title(card: Mapping[str, Any]) -> str:
+    label = printing_label(card["provider_id"])
+    return " ".join(p for p in (card["name_en"], card["number"], label, card["language"]) if p)
+
+
+def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[str],
+                now: datetime) -> dict[str, Any]:
+    """The card page's fields (strings, as Shopify takes them) plus its digest."""
+    price = card.get("price") or {}
+    minor = price.get("market_value_minor")
+    title = card_title(card)
+    set_name = set_title(card["set_name_en"])
+    rarity = rarity_words(card.get("rarity"))
+    basis = price.get("label") or ""
+    checked = price.get("checked_at")
+    checked_date = checked.date().isoformat() if isinstance(checked, datetime) else (
+        str(checked)[:10] if checked else now.date().isoformat())
+    stock = list(card.get("stock") or [])
+    has_value = bool(minor)
+    lines = [f"{card['name_en']} {card['number']} is a {rarity + ' ' if rarity else ''}card from "
+             f"{set_name} in the {GAME_NAMES.get(card['system_code'], card['system_code'])}, "
+             f"{card['language']} printing{', ' + printing_label(card['provider_id']).lower() if printing_label(card['provider_id']) else ''}."]
+    if has_value:
+        lines.append(f"UK price: {money(minor)} ({basis}, checked {checked_date}).")
+    else:
+        lines.append("We don't have enough UK price evidence for this card yet.")
+    lines.append(f"We have {len(stock)} {'copy' if len(stock) == 1 else 'copies'} in stock." if stock
+                 else "None in stock right now. Sell yours with Drop Rate.")
+    description = " ".join(lines)
+    fields = {
+        "display_title": title,
+        "name": card["name_en"],
+        "number": card["number"],
+        "game": GAME_NAMES.get(card["system_code"], card["system_code"]),
+        "language": card["language"],
+        "rarity": rarity,
+        "printing": printing_label(card["provider_id"]),
+        "set": set_gid or "",
+        "price_gbp": f"{minor / 100:.2f}" if has_value else "",
+        "price_basis": basis if has_value else "",
+        "price_sellers": str(price["seller_count"]) if has_value and price.get("seller_count") else "",
+        "price_checked": checked_date if has_value else "",
+        "in_stock": json.dumps(stock) if stock else "",
+        "related": json.dumps(related) if related else "",
+        "intro": description,
+        "seo_title": f"{title} UK Price" + (f" {money(minor)}" if has_value else "") + " | Drop Rate",
+        "seo_description": description[:320],
+        "noindex": "false" if (has_value or stock) else "true",
+    }
+    fields["seo_title"] = fields["seo_title"][:70]
+    return _with_digest(fields, now)
+
+
+def set_fields(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], card_gids: Mapping[str, str],
+               *, now: datetime) -> dict[str, Any]:
+    title = set_title(card_set["name_en"])
+    priced = [c for c in cards if (c.get("price") or {}).get("market_value_minor")]
+    top = sorted(priced, key=lambda c: -c["price"]["market_value_minor"])[:TOP_CARDS]
+    stock = list(dict.fromkeys(gid for c in cards for gid in (c.get("stock") or [])))
+    ordered = [card_gids[c["key"]] for c in cards if c["key"] in card_gids][:MAX_SET_CARDS]
+    language = card_set["language"]
+    intro = (f"{title} is a {language} set for the {GAME_NAMES.get(card_set['system_code'], '')}. "
+             f"{len(cards)} printings, {len(priced)} with a UK price"
+             + (f"; the most valuable is {top[0]['name_en']} {top[0]['number']} at "
+                f"{money(top[0]['price']['market_value_minor'])}." if top else ".")
+             + (f" We have {len(stock)} in stock." if stock else ""))
+    fields = {
+        "name": title,
+        "code": set_code(card_set["name_en"]),
+        "game": GAME_NAMES.get(card_set["system_code"], card_set["system_code"]),
+        "language": language,
+        "release_date": card_set["release_date"].isoformat() if card_set.get("release_date") else "",
+        "card_count": str(len(cards)),
+        "priced_count": str(len(priced)),
+        "intro": intro,
+        "in_stock": json.dumps(stock[:250]) if stock else "",
+        "cards": json.dumps(ordered) if ordered else "",
+        "top_cards": json.dumps([card_gids[c["key"]] for c in top if c["key"] in card_gids]) or "",
+        "seo_title": f"{title} {language} Card List & UK Prices | Drop Rate"[:70],
+        "seo_description": intro[:320],
+        "noindex": "false" if (priced or stock) else "true",
+    }
+    if fields["top_cards"] == "[]":
+        fields["top_cards"] = ""
+    return _with_digest(fields, now)
+
+
+def _with_digest(fields: dict[str, Any], now: datetime) -> dict[str, Any]:
+    digest = hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:32]
+    return {**fields, "data_digest": digest, "refreshed_at": now.replace(microsecond=0).isoformat()}
+
+
+def related_cards(cards: list[Mapping[str, Any]], index: int) -> list[Mapping[str, Any]]:
+    """Up to 6 neighbours in the same set by number, priced ones first."""
+    target = cards[index]
+    others = [c for i, c in enumerate(cards) if i != index]
+    others.sort(key=lambda c: (not (c.get("price") or {}).get("market_value_minor"),
+                               abs(_number_value(c["number"]) - _number_value(target["number"]))))
+    return others[:RELATED_CARDS]
+
+
+def _number_value(number: str) -> int:
+    digits = re.findall(r"\d+", _text(number))
+    return int(digits[-1]) if digits else 0
+
+
+# --- Loading from our own data --------------------------------------------------
+
+STOCKED_SETS_SQL = """
+select distinct rc.provider, rc.system_code, rc.language, rc.set_id
+from tcg.shopify_inventory_links l
+join tcg.inventory_items i on i.id = l.inventory_id
+join tcg.provider_catalogue_mappings m on m.catalogue_id = i.catalogue_id
+  and m.provider_entity_type = 'CARD_PRINTING' and m.match_status = 'VERIFIED'
+join tcg.reference_cards rc on (rc.provider, rc.system_code, rc.language, rc.provider_id)
+  = (m.source_provider, m.system_code, m.provider_language, m.provider_id)
+where l.sync_state = 'PUBLISHED' and not l.test_mode
+  and (rc.system_code, rc.language) in (select x->>0, x->>1 from jsonb_array_elements($1::jsonb) x)
+"""
+
+CARDS_SQL = """
+select rc.provider, rc.system_code, rc.language, rc.provider_id, rc.set_id, rc.name, rc.card_number,
+       rc.rarity, rs.name as set_name, rs.release_date,
+       (select en.name from tcg.reference_cards en
+         where en.provider = rc.provider and en.system_code = rc.system_code
+           and en.language = 'English' and en.provider_id = rc.provider_id limit 1) as name_en
+from tcg.reference_cards rc
+join tcg.reference_sets rs using (provider, system_code, language, set_id)
+where (rc.provider, rc.system_code, rc.language, rc.set_id) in (
+  select x->>'provider', x->>'system_code', x->>'language', x->>'set_id' from jsonb_array_elements($1::jsonb) x)
+order by rc.set_id, rc.card_number, rc.provider_id
+"""
+
+STOCK_SQL = """
+select m.source_provider as provider, m.system_code, m.provider_language as language, m.provider_id,
+       array_agg(distinct l.shopify_product_gid) as products
+from tcg.shopify_inventory_links l
+join tcg.inventory_items i on i.id = l.inventory_id
+join tcg.provider_catalogue_mappings m on m.catalogue_id = i.catalogue_id
+  and m.provider_entity_type = 'CARD_PRINTING' and m.match_status = 'VERIFIED'
+where l.sync_state = 'PUBLISHED' and not l.test_mode and l.sold_at is null
+  and l.shopify_product_gid is not null
+group by 1, 2, 3, 4
+"""
+
+EN_SET_NAMES_SQL = """
+select rs.name from tcg.reference_sets rs
+where rs.provider = $1 and rs.system_code = $2 and rs.language = 'English'
+"""
+
+
+def choose_printings(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One row per (system, language, printing id): Punk Records first, Bandai Official fills gaps."""
+    chosen: dict[tuple, dict[str, Any]] = {}
+    for row in rows:
+        key = (row["system_code"], row["language"], row["provider_id"])
+        current = chosen.get(key)
+        if current is None or (current["provider"] != PREFERRED_PROVIDER and row["provider"] == PREFERRED_PROVIDER):
+            chosen[key] = dict(row)
+    return list(chosen.values())
+
+
+async def load_batch(connection: Any, *, now: datetime, scope=FIRST_BATCH) -> dict[str, Any]:
+    stocked = [dict(r) for r in await connection.fetch(STOCKED_SETS_SQL, json.dumps([list(s) for s in scope]))]
+    if not stocked:
+        return {"sets": [], "cards": []}
+    rows = [dict(r) for r in await connection.fetch(CARDS_SQL, json.dumps(stocked, default=str))]
+    cards = choose_printings(rows)
+    stock = {(r["provider"], r["system_code"], r["language"], r["provider_id"]): list(r["products"])
+             for r in await connection.fetch(STOCK_SQL)}
+    en_sets: dict[str, str] = {}
+    for provider in {c["provider"] for c in cards}:
+        for r in await connection.fetch(EN_SET_NAMES_SQL, provider, "ONE_PIECE_CARD_GAME"):
+            code = set_code(r["name"])
+            if code:
+                en_sets.setdefault(code, r["name"])
+    for card in cards:
+        card["key"] = "|".join((card["provider"], card["system_code"], card["language"], card["provider_id"]))
+        card["number"] = _text(card["card_number"])
+        card["name_en"] = _text(card.get("name_en") or card["name"])
+        code = set_code(card["set_name"])
+        card["set_name_en"] = en_sets.get(code, card["set_name"]) if card["language"] != "English" else card["set_name"]
+        card["stock"] = stock.get((card["provider"], card["system_code"], card["language"], card["provider_id"]), [])
+    prices = await price_printings(connection, cards, now=now)
+    for card in cards:
+        card["price"] = prices.get(card["key"])
+    sets: dict[tuple, dict[str, Any]] = {}
+    for card in cards:
+        key = (card["system_code"], card["language"], set_code(card["set_name"]) or card["set_id"])
+        entry = sets.setdefault(key, {"system_code": card["system_code"], "language": card["language"],
+                                      "name_en": card["set_name_en"], "release_date": card.get("release_date"),
+                                      "cards": []})
+        entry["cards"].append(card)
+    for entry in sets.values():
+        entry["handle"] = set_handle(entry)
+    return {"sets": list(sets.values()), "cards": cards}
+
+
+async def price_printings(connection: Any, cards: list[Mapping[str, Any]], *, now: datetime) -> dict[str, dict]:
+    """The existing price rule per reference printing: eBay asking 3+ sellers, else Cardmarket."""
+    from .reference_asking_display import ASKING_DISPLAY_SQL, asking_estimate_view
+    keys = [{"key": c["key"], "provider": c["provider"], "system_code": c["system_code"],
+             "language": c["language"], "provider_id": c["provider_id"]} for c in cards]
+    views: dict[str, dict] = {}
+    quotes: dict[str, tuple] = {}
+    for start in range(0, len(keys), 100):
+        chunk = json.dumps(keys[start:start + 100])
+        for record in await connection.fetch(ASKING_DISPLAY_SQL, chunk, now):
+            view = asking_estimate_view(dict(record), now=now)
+            if view:
+                views[record["key"]] = view
+        for record in await connection.fetch(market_price.QUOTES_SQL, chunk):
+            key = "|".join((record["provider"], record["system_code"], record["language"], record["provider_id"]))
+            raw = record["quotes"]
+            quotes[key] = (json.loads(raw) if isinstance(raw, str) else raw, record["pricing_updated_at"])
+    out = {}
+    for card in cards:
+        quoted, checked = quotes.get(card["key"], (None, None))
+        # A One Piece printing is one printing: its printing guide is quoted as "Normal".
+        cardmarket = market_price.cardmarket_quote(quoted, finish="Normal", language=card["language"],
+                                                   checked=checked, now=now)
+        decision = market_price.decide(asking=views.get(card["key"]), cardmarket_minor=cardmarket)
+        if decision["source"] == market_price.CARDMARKET:
+            decision["checked_at"] = checked
+        out[card["key"]] = decision
+    return out
+
+
+# --- Writing to Shopify -----------------------------------------------------------
+
+DEFINITIONS_QUERY = """
+query DropRateCardPageTypes { metaobjectDefinitions(first: 50) { nodes { type } } }
+"""
+
+UPSERT_MUTATION = """
+mutation DropRateCardPageUpsert($handle: MetaobjectHandleInput!, $metaobject: MetaobjectUpsertInput!) {
+  metaobjectUpsert(handle: $handle, metaobject: $metaobject) {
+    metaobject { id handle fields { key value } }
+    userErrors { field message code }
+  }
+}
+"""
+
+EXISTING_QUERY = """
+query DropRateCardPageDigest($handle: MetaobjectHandleInput!) {
+  metaobjectByHandle(handle: $handle) { id field(key: "data_digest") { value } }
+}
+"""
+
+
+class CardPagesNotReady(RuntimeError):
+    pass
+
+
+async def page_types_ready(client: Any) -> bool:
+    data = await client.graphql(query=DEFINITIONS_QUERY)
+    nodes = ((data.get("metaobjectDefinitions") or {}).get("nodes")) or []
+    return {CARD_TYPE, SET_TYPE} <= {n.get("type") for n in nodes if isinstance(n, dict)}
+
+
+async def upsert(client: Any, kind: str, handle: str, fields: Mapping[str, str], *,
+                 create: bool = True) -> tuple[str | None, bool]:
+    """Write one page if its digest changed; returns (gid, written). Fails closed on userErrors.
+
+    With ``create=False`` a page that does not exist yet is not made (Google's rule on
+    mass-made pages: a new page needs a real price or our stock); an existing one is
+    still updated, e.g. to ``noindex`` when its price evidence went away.
+    """
+    existing = await client.graphql(query=EXISTING_QUERY, variables={"handle": {"type": kind, "handle": handle}})
+    found = existing.get("metaobjectByHandle")
+    if not found and not create:
+        return None, False
+    if found and ((found.get("field") or {}).get("value")) == fields["data_digest"]:
+        return str(found["id"]), False
+    payload = {"fields": [{"key": k, "value": str(v)} for k, v in fields.items()],
+               "capabilities": {"publishable": {"status": "ACTIVE"}}}
+    data = await client.graphql(query=UPSERT_MUTATION,
+                                variables={"handle": {"type": kind, "handle": handle}, "metaobject": payload})
+    result = data.get("metaobjectUpsert") or {}
+    if result.get("userErrors"):
+        raise RuntimeError(f"Shopify refused {kind} {handle}: {result['userErrors'][:2]}")
+    written = result.get("metaobject") or {}
+    values = {f.get("key"): f.get("value") for f in written.get("fields") or []}
+    if values.get("data_digest") != fields["data_digest"]:
+        raise RuntimeError(f"Shopify read-back differs for {kind} {handle}")
+    return str(written["id"]), True
+
+
+async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, limit: int | None = None,
+                   now: datetime | None = None, sleep=asyncio.sleep) -> dict[str, Any]:
+    """Build every page of the batch; with ``apply`` write the changed ones. Never deletes."""
+    now = now or datetime.now(timezone.utc)
+    async with user_connection(pool, actor_user_id, f"card-pages:{uuid4()}", readonly_snapshot=True) as connection:
+        batch = await load_batch(connection, now=now)
+    sets, cards = batch["sets"], batch["cards"]
+    counts = {"sets": len(sets), "cards": len(cards),
+              "cards_priced": sum(1 for c in cards if (c.get("price") or {}).get("market_value_minor")),
+              "cards_in_stock": sum(1 for c in cards if c.get("stock")),
+              "written": 0, "unchanged": 0, "errors": 0}
+    counts["cards_indexable"] = sum(1 for c in cards if (c.get("price") or {}).get("market_value_minor") or c.get("stock"))
+    if not apply:
+        sample = [{"handle": card_handle(c), "title": card_title(c),
+                   "price": money((c.get("price") or {}).get("market_value_minor")),
+                   "basis": (c.get("price") or {}).get("label")} for c in cards[:10]]
+        return {"mode": "DRY_RUN", "counts": counts, "sample": sample,
+                "sets": [{"handle": s["handle"], "cards": len(s["cards"])} for s in sets]}
+    if not await page_types_ready(client):
+        raise CardPagesNotReady("The Shopify page types card and card_set do not exist yet")
+    budget = limit if limit is not None else 10 ** 9
+    set_gids: dict[str, str] = {}
+    for entry in sets:  # first pass: make missing set pages (no card lists yet) so cards can point at them
+        found = await _existing(client, SET_TYPE, entry["handle"])
+        if found:
+            set_gids[entry["handle"]] = found
+            continue
+        fields = set_fields(entry, entry["cards"], {}, now=now)
+        gid, wrote = await _safe(client, SET_TYPE, entry["handle"], fields, counts)
+        if gid:
+            set_gids[entry["handle"]] = gid
+        if wrote:
+            budget -= 1
+            await sleep(WRITE_PAUSE_SECONDS)
+    # Existing card page ids first, so related cards point at real pages and every card is
+    # written at most once per night (a new card's neighbours fill in the night after).
+    card_gids: dict[str, str] = {}
+    for card in cards:
+        found = await _existing(client, CARD_TYPE, card_handle(card))
+        if found:
+            card_gids[card["key"]] = found
+    for entry in sets:
+        ordered = sorted(entry["cards"], key=lambda c: (_number_value(c["number"]), c["provider_id"]))
+        for index, card in enumerate(ordered):
+            if budget <= 0:
+                break
+            related = [card_gids[c["key"]] for c in related_cards(ordered, index) if c["key"] in card_gids]
+            fields = card_fields(card, set_gid=set_gids.get(entry["handle"]), related=related, now=now)
+            gid, wrote = await _safe(client, CARD_TYPE, card_handle(card), fields, counts,
+                                     create=fields["noindex"] == "false")
+            if gid:
+                card_gids[card["key"]] = gid
+            if wrote:
+                budget -= 1
+                await sleep(WRITE_PAUSE_SECONDS)
+    for entry in sets:  # second pass: card lists and top cards now that card ids exist
+        fields = set_fields(entry, entry["cards"], card_gids, now=now)
+        await _safe(client, SET_TYPE, entry["handle"], fields, counts)
+    log.info("CARD_PAGES_PASS sets=%s cards=%s written=%s unchanged=%s errors=%s",
+             counts["sets"], counts["cards"], counts["written"], counts["unchanged"], counts["errors"])
+    return {"mode": "APPLY", "counts": counts}
+
+
+async def _existing(client, kind, handle) -> str | None:
+    data = await client.graphql(query=EXISTING_QUERY, variables={"handle": {"type": kind, "handle": handle}})
+    found = data.get("metaobjectByHandle")
+    return str(found["id"]) if found and found.get("id") else None
+
+
+async def _safe(client, kind, handle, fields, counts, *, create=True):
+    try:
+        gid, wrote = await upsert(client, kind, handle, fields, create=create)
+    except Exception as exc:  # noqa: BLE001 - one bad page never stops the pass
+        counts["errors"] += 1
+        log.warning("CARD_PAGES_WRITE_FAILED kind=%s handle=%s type=%s", kind, handle, type(exc).__name__)
+        return None, False
+    counts["written" if wrote else "unchanged"] += 1
+    return gid, wrote
+
+
+async def run_loop(pool: Any, settings: Any, actor_user_id: str) -> None:
+    """Nightly: refresh prices and stock on every page and add pages for newly priced cards."""
+    from .shopify_one_off_jobs import shopify_client_for
+    await asyncio.sleep(LOOP_FIRST_DELAY_SECONDS)
+    while True:
+        if enabled():
+            try:
+                client = shopify_client_for(settings)
+                async with client.session():
+                    await run_pass(pool, client, UUID(str(actor_user_id)), apply=True)
+            except asyncio.CancelledError:
+                raise
+            except CardPagesNotReady:
+                log.warning("CARD_PAGES_NOT_READY page types missing; nothing written")
+            except Exception as exc:  # noqa: BLE001 - background loop must keep running
+                log.error("CARD_PAGES_PASS_FAILED type=%s", type(exc).__name__)
+        await asyncio.sleep(LOOP_SECONDS)

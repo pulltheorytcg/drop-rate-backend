@@ -559,3 +559,66 @@ async def google_sample_apply(
         "mode": "APPLY", "counts": counts, "results": results,
         "remaining_product_ids": [row["product_gid"] for row in results if row["status"] == "NOT_REACHED"],
     })
+
+
+
+# --- Plan 30 part 2: card and set pages ----------------------------------------
+#
+# The nightly job (card_pages.run_loop, TCG_CARD_PAGES_ENABLED) does this every
+# night; these routes let a founder see the batch first and start a pass now.
+
+CARD_PAGES_CONFIRMATION = "WRITE_CARD_PAGES"
+card_pages_state: dict[str, Any] = {"running": False, "last": None}
+
+
+@router.get("/card-pages/report")
+async def card_pages_report(
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict:
+    """Dry run: how many set and card pages the batch makes, priced and in stock. Writes nothing."""
+    from . import card_pages
+    request_id = _request_id(request, "card-pages-report")
+    async with user_connection(request.app.state.db_pool, user.user_id, request_id,
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+    report = await card_pages.run_pass(request.app.state.db_pool, None, user.user_id, apply=False)
+    state = {key: value for key, value in card_pages_state.items() if key != "task"}
+    return jsonable_encoder({**report, "enabled": card_pages.enabled(), "state": state})
+
+
+class CardPagesRun(BaseModel):
+    confirm: Literal["WRITE_CARD_PAGES"]
+    limit: int | None = Field(default=None, ge=1, le=10000)
+
+
+@router.post("/card-pages/run")
+async def card_pages_run(
+    payload: CardPagesRun,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+) -> dict:
+    """Start one pass now, in the background (a full pass takes about an hour). Never deletes."""
+    from . import card_pages
+    request_id = _request_id(request, "card-pages-run")
+    async with user_connection(request.app.state.db_pool, user.user_id, request_id) as connection:
+        await require_platform_admin(connection)
+    if card_pages_state["running"]:
+        raise HTTPException(status_code=409, detail="A card pages pass is already running")
+    client = shopify_client_for(get_settings())
+    pool, actor = request.app.state.db_pool, user.user_id
+
+    async def run() -> None:
+        card_pages_state["running"] = True
+        try:
+            async with client.session():
+                card_pages_state["last"] = await card_pages.run_pass(pool, client, actor, apply=True,
+                                                                     limit=payload.limit)
+        except Exception as exc:  # noqa: BLE001 - reported through the status route
+            card_pages_state["last"] = {"mode": "APPLY", "error": type(exc).__name__, "detail": str(exc)[:300]}
+            log.error("CARD_PAGES_RUN_FAILED type=%s", type(exc).__name__)
+        finally:
+            card_pages_state["running"] = False
+
+    card_pages_state["task"] = asyncio.create_task(run())
+    return {"status": "STARTED", "limit": payload.limit}
