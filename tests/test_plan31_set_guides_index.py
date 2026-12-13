@@ -202,3 +202,12 @@ def test_migration_keeps_the_table_private_and_only_records_changes() -> None:
                  "card_price_mark_range()"):
         assert f"grant execute on function tcg_private.{name} to tcg_api" in sql
     assert "delete" not in sql.lower().replace("deleted", "")
+
+
+def test_first_day_says_records_start_instead_of_unchanged() -> None:
+    rows = [_row(i, 1000, 1000, start_on=date(2026, 12, 13)) for i in range(1, 30)]
+    fields = pi.build_month("ONE_PIECE_CARD_GAME", date(2026, 12, 1), rows, today=date(2026, 12, 13))
+    assert "start on 13 Dec 2026, with 29 cards priced" in fields["intro"]
+    assert "unchanged" not in fields["intro"] and "compares" not in fields["intro"]
+    assert json.loads(fields["set_averages"]) == [] and json.loads(fields["summary"])["tracked"] == 0
+    assert fields["noindex"] == "true"
