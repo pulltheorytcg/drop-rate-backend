@@ -388,6 +388,12 @@ def create_app() -> FastAPI:
             from .recognition_scan_photos import run_scan_photo_cleanup_loop
             maintenance_tasks.append(asyncio.create_task(run_scan_photo_cleanup_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
+        # Plan 30 part 2: nightly card and set pages (TCG_CARD_PAGES_ENABLED, default off; the loop
+        # checks the switch each night and writes nothing until the Shopify page types exist).
+        if settings.catalogue_maintenance_actor_user_id:
+            from . import card_pages
+            maintenance_tasks.append(asyncio.create_task(card_pages.run_loop(
+                job_db, settings, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
         for enabled,shopify in ((settings.catalogue_daily_refresh_enabled,False),(settings.shopify_auto_sync_enabled,True)):

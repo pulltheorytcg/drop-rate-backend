@@ -1,3 +1,11 @@
+## 13 December 2026 — Plan 30 part 2: card and set pages (Shopify metaobject pages), nightly job, switched off (no migration)
+
+- **What:** `card_pages.py` builds one page per card printing (`/pages/card/<handle>`) and per set (`/pages/set/<handle>`) from our own data: the sets we stock, the existing price rule (`market_price`: eBay UK asking from 3+ sellers, else Cardmarket, else none, with seller count and date), our live copies (product references), related cards and set top 10. No pictures, no paid calls.
+- **First batch:** One Piece, English and Japanese (Japanese with English names): 4,878 printings in 33 sets on 13 Dec. Japanese Pokémon waits for an English name source.
+- **Rules:** a new card page is made only with a UK price or our stock; an existing one losing both is kept and marked `noindex`. Idempotent: a page is written only when its `data_digest` changes; every write is read back; one failure never stops the pass; never deletes.
+- **Switches:** nightly loop (`card_pages.run_loop`) runs only with `TCG_CARD_PAGES_ENABLED` and only when the Shopify page types `card` and `card_set` exist. Founder routes: `GET /api/v1/shopify/card-pages/report` (dry run), `POST /api/v1/shopify/card-pages/run` (`WRITE_CARD_PAGES`, optional `limit`, background).
+- **Not done:** the Shopify page types (owner, spec in `PLAN30-PENDING-ACTIONS-2026-12-13.md`), the two theme templates, the switch.
+- **Tests:** `tests/test_plan30_card_pages.py`.
 ## 13 December 2026 — Plan 30: SAMPLE-picture One Piece listings kept off Google (standing rule + founder route; no migration)
 
 - **Owner decision 13 Dec:** listings whose picture is Bandai's card-list image (large "SAMPLE" mark, rejected by Google as a promotional overlay) stay on the shop, eBay and Whatnot but are not offered to the Google & YouTube channel until the card has our own photo.

@@ -1,0 +1,277 @@
+"""Plan 30 part 2: card and set pages (Shopify metaobject pages) built from our own data."""
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+
+from app import card_pages as cp
+
+NOW = datetime(2026, 12, 13, 18, 0, tzinfo=timezone.utc)
+
+
+def _card(provider_id="OP09-119", number="OP09-119", name="Monkey.D.Luffy", language="English",
+          price=None, stock=(), set_name="BOOSTER PACK -EMPERORS IN THE NEW WORLD- [OP-09]", rarity="SecretRare"):
+    card = {"provider": "Punk Records", "system_code": "ONE_PIECE_CARD_GAME", "language": language,
+            "provider_id": provider_id, "set_id": "569109", "name": name, "card_number": number, "number": number,
+            "name_en": name, "rarity": rarity, "set_name": set_name, "set_name_en": set_name, "release_date": None,
+            "stock": list(stock)}
+    card["key"] = "|".join((card["provider"], card["system_code"], language, provider_id))
+    card["price"] = price
+    return card
+
+
+EBAY = {"market_value_minor": 4250, "source": "EBAY_ASKING", "label": "eBay asking · 5 sellers",
+        "seller_count": 5, "checked_at": NOW - timedelta(days=1)}
+NONE = {"market_value_minor": None, "source": None, "label": "No value yet", "seller_count": None, "checked_at": None}
+
+
+# --- Names, codes and addresses ----------------------------------------------
+
+@pytest.mark.parametrize(("name", "title", "code"), [
+    ("BOOSTER PACK -EMPERORS IN THE NEW WORLD- [OP-09]", "Emperors in the New World (OP-09)", "OP-09"),
+    ("ブースターパック 新たなる皇帝【OP-09】", "ブースターパック 新たなる皇帝 (OP-09)", "OP-09"),
+    ("EXTRA BOOSTER -ONE PIECE HEROINES EDITION- [EB-03]", "One Piece Heroines Edition (EB-03)", "EB-03"),
+    ("Premium Booster", "Premium Booster", ""),
+])
+def test_set_titles_and_codes(name, title, code) -> None:
+    assert cp.set_title(name) == title
+    assert cp.set_code(name) == code
+
+
+def test_card_and_set_addresses_are_readable_and_tell_printings_apart() -> None:
+    base = _card()
+    parallel = _card(provider_id="OP09-119_p2")
+    japanese = _card(language="Japanese")
+    assert cp.card_handle(base) == "monkey-d-luffy-op09-119-english"
+    assert cp.card_handle(parallel) == "monkey-d-luffy-op09-119-parallel-2-english"
+    assert cp.card_handle(japanese) == "monkey-d-luffy-op09-119-japanese"
+    assert cp.set_handle({"name_en": base["set_name"], "language": "English"}) == \
+        "emperors-in-the-new-world-op-09-english"
+
+
+def test_one_page_per_printing_prefers_punk_records_and_keeps_bandai_only_sets() -> None:
+    rows = [
+        {"provider": "Bandai Official", "system_code": "S", "language": "English", "provider_id": "OP09-119"},
+        {"provider": "Punk Records", "system_code": "S", "language": "English", "provider_id": "OP09-119"},
+        {"provider": "Bandai Official", "system_code": "S", "language": "English", "provider_id": "OP18-098"},
+    ]
+    chosen = {(r["provider_id"], r["provider"]) for r in cp.choose_printings(rows)}
+    assert chosen == {("OP09-119", "Punk Records"), ("OP18-098", "Bandai Official")}
+
+
+# --- Page fields ---------------------------------------------------------------
+
+def test_priced_card_shows_price_with_its_evidence_and_is_searchable() -> None:
+    fields = cp.card_fields(_card(price=EBAY, stock=["gid://shopify/Product/1"]), set_gid="gid://shopify/Metaobject/9",
+                            related=["gid://shopify/Metaobject/2"], now=NOW)
+    assert fields["price_gbp"] == "42.50"
+    assert fields["price_basis"] == "eBay asking · 5 sellers"
+    assert fields["price_sellers"] == "5"
+    assert fields["price_checked"] == "2026-12-12"
+    assert fields["noindex"] == "false"
+    assert json.loads(fields["in_stock"]) == ["gid://shopify/Product/1"]
+    assert "£42.50" in fields["intro"] and "1 copy in stock" in fields["intro"]
+    assert len(fields["seo_title"]) <= 70 and len(fields["seo_description"]) <= 320
+    assert fields["rarity"] == "Secret Rare"
+
+
+def test_card_without_price_or_stock_shows_no_price_and_is_hidden_from_search() -> None:
+    fields = cp.card_fields(_card(price=NONE), set_gid=None, related=[], now=NOW)
+    assert fields["price_gbp"] == "" and fields["price_basis"] == ""
+    assert fields["noindex"] == "true"
+    assert "Sell yours" in fields["intro"]
+
+
+def test_digest_changes_only_when_the_data_changes() -> None:
+    a = cp.card_fields(_card(price=EBAY), set_gid=None, related=[], now=NOW)
+    b = cp.card_fields(_card(price=EBAY), set_gid=None, related=[], now=NOW + timedelta(hours=5))
+    c = cp.card_fields(_card(price={**EBAY, "market_value_minor": 4300}), set_gid=None, related=[], now=NOW)
+    assert a["data_digest"] == b["data_digest"] != c["data_digest"]
+
+
+def test_set_page_lists_cards_and_top_ten_by_value() -> None:
+    cards = [_card(provider_id=f"OP09-{n:03d}", number=f"OP09-{n:03d}",
+                   price={**EBAY, "market_value_minor": n * 100}) for n in range(1, 13)]
+    cards.append(_card(provider_id="OP09-200", number="OP09-200", price=NONE))
+    gids = {c["key"]: f"gid://shopify/Metaobject/{i}" for i, c in enumerate(cards)}
+    fields = cp.set_fields({"name_en": cards[0]["set_name"], "language": "English",
+                            "system_code": "ONE_PIECE_CARD_GAME"}, cards, gids, now=NOW)
+    assert fields["card_count"] == "13" and fields["priced_count"] == "12"
+    top = json.loads(fields["top_cards"])
+    assert len(top) == 10 and top[0] == gids[cards[11]["key"]]
+    assert "OP09-012 at £12.00" in fields["intro"]
+    assert fields["code"] == "OP-09"
+
+
+def test_related_cards_are_priced_neighbours_in_the_same_set() -> None:
+    cards = [_card(provider_id=f"OP09-{n:03d}", number=f"OP09-{n:03d}",
+                   price=EBAY if n % 2 else NONE) for n in range(1, 20)]
+    related = cp.related_cards(cards, 9)
+    assert len(related) == 6
+    assert all((c["price"] or {}).get("market_value_minor") for c in related)
+
+
+# --- Writing to Shopify ------------------------------------------------------------
+
+class Shopify:
+    def __init__(self, *, ready=True, errors=None, corrupt=False):
+        self.ready, self.errors, self.corrupt = ready, errors, corrupt
+        self.pages: dict[tuple, dict] = {}
+        self.writes: list[tuple] = []
+
+    @asynccontextmanager
+    async def session(self):
+        yield self
+
+    async def graphql(self, *, query, variables=None):
+        if "metaobjectDefinitions" in query:
+            types = [{"type": "card"}, {"type": "card_set"}] if self.ready else []
+            return {"metaobjectDefinitions": {"nodes": types}}
+        handle = variables["handle"]
+        key = (handle["type"], handle["handle"])
+        if "metaobjectByHandle" in query:
+            page = self.pages.get(key)
+            return {"metaobjectByHandle": page and {"id": page["id"], "field": {"value": page["digest"]}}}
+        if self.errors:
+            return {"metaobjectUpsert": {"userErrors": self.errors}}
+        fields = {f["key"]: f["value"] for f in variables["metaobject"]["fields"]}
+        assert variables["metaobject"]["capabilities"] == {"publishable": {"status": "ACTIVE"}}
+        page = self.pages.setdefault(key, {"id": f"gid://shopify/Metaobject/{len(self.pages) + 1}"})
+        page["digest"] = fields["data_digest"]
+        page["fields"] = fields
+        self.writes.append(key)
+        echoed = dict(fields, data_digest="other") if self.corrupt else fields
+        return {"metaobjectUpsert": {"metaobject": {"id": page["id"], "handle": key[1],
+                                                    "fields": [{"key": k, "value": v} for k, v in echoed.items()]},
+                                     "userErrors": []}}
+
+
+def _fields(**overrides):
+    return cp.card_fields(_card(price=EBAY, **overrides), set_gid=None, related=[], now=NOW)
+
+
+def test_upsert_writes_once_and_skips_unchanged_pages() -> None:
+    shop = Shopify()
+    gid, wrote = asyncio.run(cp.upsert(shop, "card", "h", _fields()))
+    assert wrote and gid
+    again = asyncio.run(cp.upsert(shop, "card", "h", _fields()))
+    assert again == (gid, False)
+    assert shop.writes == [("card", "h")]
+
+
+def test_new_page_without_price_or_stock_is_not_created_but_an_existing_one_is_updated() -> None:
+    shop = Shopify()
+    assert asyncio.run(cp.upsert(shop, "card", "h", _fields(), create=False)) == (None, False)
+    assert shop.writes == []
+    asyncio.run(cp.upsert(shop, "card", "h", _fields()))
+    hidden = cp.card_fields(_card(price=NONE), set_gid=None, related=[], now=NOW)
+    gid, wrote = asyncio.run(cp.upsert(shop, "card", "h", hidden, create=False))
+    assert wrote and shop.pages[("card", "h")]["fields"]["noindex"] == "true"
+
+
+def test_shopify_refusal_or_bad_read_back_fails_closed() -> None:
+    with pytest.raises(RuntimeError, match="refused"):
+        asyncio.run(cp.upsert(Shopify(errors=[{"message": "bad"}]), "card", "h", _fields()))
+    with pytest.raises(RuntimeError, match="read-back"):
+        asyncio.run(cp.upsert(Shopify(corrupt=True), "card", "h", _fields()))
+
+
+class Db:
+    def __init__(self, cards):
+        self.cards = cards
+
+    async def fetch(self, sql, *args):
+        if sql == cp.STOCKED_SETS_SQL:
+            return [{"provider": "Punk Records", "system_code": "ONE_PIECE_CARD_GAME", "language": "English",
+                     "set_id": "569109"}]
+        if sql == cp.CARDS_SQL:
+            return [dict(c) for c in self.cards]
+        if sql == cp.STOCK_SQL:
+            return [{"provider": "Punk Records", "system_code": "ONE_PIECE_CARD_GAME", "language": "English",
+                     "provider_id": "OP09-002", "products": ["gid://shopify/Product/77"]}]
+        return []  # names, asking and quotes: none
+
+
+@pytest.fixture
+def world(monkeypatch):
+    rows = [{"provider": "Punk Records", "system_code": "ONE_PIECE_CARD_GAME", "language": "English",
+             "provider_id": f"OP09-{n:03d}", "set_id": "569109", "name": f"Card {n}", "card_number": f"OP09-{n:03d}",
+             "rarity": "Rare", "set_name": "BOOSTER PACK -EMPERORS IN THE NEW WORLD- [OP-09]", "release_date": None,
+             "name_en": f"Card {n}"} for n in range(1, 4)]
+    db = Db(rows)
+
+    @asynccontextmanager
+    async def fake_user_connection(pool, user_id, request_id, *, readonly_snapshot=False):
+        assert readonly_snapshot
+        yield db
+
+    async def fake_prices(connection, cards, *, now):
+        return {c["key"]: (EBAY if c["provider_id"] == "OP09-001" else NONE) for c in cards}
+
+    monkeypatch.setattr(cp, "user_connection", fake_user_connection)
+    monkeypatch.setattr(cp, "price_printings", fake_prices)
+    return db
+
+
+async def _no_sleep(_seconds):
+    return None
+
+
+def test_dry_run_counts_the_batch_and_writes_nothing(world) -> None:
+    report = asyncio.run(cp.run_pass(object(), None, uuid4(), apply=False, now=NOW))
+    assert report["mode"] == "DRY_RUN"
+    assert report["counts"]["cards"] == 3 and report["counts"]["cards_priced"] == 1
+    assert report["counts"]["cards_in_stock"] == 1 and report["counts"]["cards_indexable"] == 2
+
+
+def test_apply_refuses_until_the_shopify_page_types_exist(world) -> None:
+    with pytest.raises(cp.CardPagesNotReady):
+        asyncio.run(cp.run_pass(object(), Shopify(ready=False), uuid4(), apply=True, now=NOW, sleep=_no_sleep))
+
+
+def test_apply_creates_only_pages_with_a_price_or_stock_and_is_idempotent(world) -> None:
+    shop = Shopify()
+    first = asyncio.run(cp.run_pass(object(), shop, uuid4(), apply=True, now=NOW, sleep=_no_sleep))
+    cards = {h for t, h in shop.pages if t == "card"}
+    assert cards == {"card-1-op09-001-english", "card-2-op09-002-english"}  # 003: no price, no stock
+    assert ("card_set", "emperors-in-the-new-world-op-09-english") in shop.pages
+    assert first["counts"]["errors"] == 0
+    second = asyncio.run(cp.run_pass(object(), shop, uuid4(), apply=True, now=NOW, sleep=_no_sleep))
+    # The night after, new cards' neighbours fill in; the night after that nothing changes.
+    third_writes = len(shop.writes)
+    asyncio.run(cp.run_pass(object(), shop, uuid4(), apply=True, now=NOW, sleep=_no_sleep))
+    assert len(shop.writes) == third_writes
+    assert second["counts"]["errors"] == 0
+
+
+def test_a_failed_page_is_counted_and_never_stops_the_pass(world) -> None:
+    shop = Shopify(errors=[{"message": "bad"}])
+    report = asyncio.run(cp.run_pass(object(), shop, uuid4(), apply=True, now=NOW, sleep=_no_sleep))
+    assert report["counts"]["errors"] > 0 and report["counts"]["written"] == 0
+
+
+def test_switch_is_off_by_default(monkeypatch) -> None:
+    monkeypatch.delenv(cp.SETTING, raising=False)
+    assert cp.enabled() is False
+    monkeypatch.setenv(cp.SETTING, "true")
+    assert cp.enabled() is True
+
+
+# --- Founder routes ---------------------------------------------------------------
+
+from test_shopify_one_off_jobs import env  # noqa: E402,F401 - fixture
+
+
+def test_routes_are_platform_admin_only_and_run_needs_the_confirmation_word(env, world) -> None:
+    env.shop = Shopify()
+    report = env.client.get("/api/v1/shopify/card-pages/report").json()
+    assert report["mode"] == "DRY_RUN" and report["counts"]["cards"] == 3
+    assert env.client.post("/api/v1/shopify/card-pages/run", json={"confirm": "yes"}).status_code == 422
+    env.role = "OWNER"
+    assert env.client.get("/api/v1/shopify/card-pages/report").status_code in {401, 403}
+    assert env.shop.writes == []
