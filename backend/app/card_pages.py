@@ -703,12 +703,19 @@ def set_priority(entry: Mapping[str, Any]) -> tuple:
 def _japanese_pokemon(card: dict[str, Any], catalogue_names: Mapping[tuple[str, str], str]) -> None:
     """English name, set name and set code for a Japanese Pokémon printing (in place)."""
     name = japanese_pokemon_name(card, catalogue_names)
+    card["number"] = printed_number(card["number"])
     card["named"] = bool(name)
     card["name_en"] = name or _text(card["name"])
     card["code"] = str(card["set_id"])
     english_set = JP_POKEMON_SET_NAMES.get(str(card["set_id"]))
     card["set_name_en"] = f"{english_set} ({card['set_id']})" if english_set else None
     card["set_name_legacy"] = card["set_name_en"]
+
+
+def printed_number(number: str) -> str:
+    """"067/083" as printed on a modern Japanese card; our library stores "067/83" (13 Dec)."""
+    match = re.fullmatch(r"(\d{3})/(\d{1,2})", number or "")
+    return f"{match.group(1)}/{int(match.group(2)):03d}" if match else number
 
 
 def link_twins(cards: list[dict[str, Any]]) -> None:
