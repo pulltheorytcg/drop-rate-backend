@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from pathlib import Path
 
@@ -184,6 +185,38 @@ def test_migration_keeps_wants_private_and_capped():
 def test_script_links_products_to_their_card_page_and_states_the_free_postage_rule():
     js = SCRIPT.read_text(encoding="utf-8")
     assert "var FREE_POSTAGE_PENCE = 5000;" in js  # Royal Mail Tracked 48 is free from £50 (13 Dec)
-    assert "data-card-page" in js and "'/pages/card/' + handle" in js
-    assert "/^[a-z0-9][a-z0-9-]{1,198}[a-z0-9]$/.test(handle)" in js
-    assert "fetch('/cart.js'" in js
+    # Links Google must read are server-rendered, never injected by the script (owner limit, 13 Dec).
+    code = re.sub(r"/\*.*?\*/", "", js, flags=re.S)
+    assert "/pages/card/" not in code and "createElement('a')" not in code and "el('a'" not in code
+    assert "get('/cart.js'" in js
+
+
+def test_script_has_a_hard_timeout_and_waits_for_the_switch():
+    js = SCRIPT.read_text(encoding="utf-8")
+    assert "var TIMEOUT_MS = 3000;" in js and "controller.abort()" in js
+    assert js.count("fetch(") == 1  # every request goes through the timed helper
+    assert "config.enabled === true" in js
+    code = re.sub(r"/\*.*?\*/", "", js, flags=re.S).replace("total_price", "")
+    for forbidden in ("/cart/add", "/cart/change", "/cart/update", "checkout", "price"):
+        assert forbidden not in code
+
+
+def test_switch_reads_off_only_when_set_off(monkeypatch):
+    from app import store_boost as sb
+    monkeypatch.delenv("TCG_STORE_BOOST_ENABLED", raising=False)
+    assert sb.boost_enabled() is True
+    for off in ("false", "0", "off", "No"):
+        monkeypatch.setenv("TCG_STORE_BOOST_ENABLED", off)
+        assert sb.boost_enabled() is False
+
+
+@pytest.mark.asyncio
+async def test_switched_off_the_script_shows_nothing_and_wants_are_refused(monkeypatch):
+    monkeypatch.setenv("TCG_STORE_BOOST_ENABLED", "false")
+    app, connection = make_app(monkeypatch)
+    async with client(app) as c:
+        cfg = await c.get("/api/v1/public/store/config", headers={"Origin": STORE})
+        want = await c.post("/api/v1/public/store/want", json={"card": "shanks-st16-004-japanese"},
+                            headers={"Origin": STORE})
+    assert cfg.json() == {"enabled": False, "features": {"want": False, "postage": False}}
+    assert want.status_code == 404 and connection.calls == []

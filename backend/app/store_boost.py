@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import os
 import re
 from datetime import date
 
@@ -33,6 +34,14 @@ STORE_ORIGINS = frozenset({
     "https://www.droprate.co.uk",
 })
 UNAVAILABLE = "Temporarily unavailable. Please try again shortly."
+
+
+SWITCH = "TCG_STORE_BOOST_ENABLED"
+
+
+def boost_enabled() -> bool:
+    """The one off switch for everything boost.js shows (on unless set to false)."""
+    return os.getenv(SWITCH, "true").strip().lower() not in {"0", "false", "no", "off"}
 
 
 def allowed_origin(request: Request) -> str | None:
@@ -90,10 +99,24 @@ async def store_preflight(request: Request) -> Response:
     return Response(status_code=204, headers=cors_headers(request))
 
 
+@router.api_route("/api/v1/public/store/config", methods=["OPTIONS"], include_in_schema=False)
+async def store_config_preflight(request: Request) -> Response:
+    return Response(status_code=204, headers=cors_headers(request))
+
+
+@router.get("/api/v1/public/store/config")
+async def store_config(request: Request) -> JSONResponse:
+    """What boost.js may show. With the switch off it shows nothing and the store is unchanged."""
+    on = boost_enabled()
+    return JSONResponse({"enabled": on, "features": {"want": on, "postage": on}}, headers=cors_headers(request))
+
+
 @router.post("/api/v1/public/store/want")
 async def want_card(payload: CardWant, request: Request) -> JSONResponse:
     handle = clean_handle(payload.card)
     headers = cors_headers(request)
+    if not boost_enabled():
+        return JSONResponse({"detail": "Switched off"}, status_code=404, headers=headers)
     if payload.website.strip():
         return JSONResponse({"status": "recorded", "wants": None}, headers=headers)
     secret = want_secret(request)

@@ -422,3 +422,9 @@ def test_mixed_japanese_set_names_lose_the_japanese_words() -> None:
 def test_combined_english_codes_match_the_japanese_set() -> None:
     assert cp.code_key("OP-14") == cp.code_key("OP14-EB04") == "OP14"
     assert cp.code_key("ST-01") == "ST01" and cp.code_key("") == ""
+
+
+def test_shortened_titles_never_end_on_a_dangling_word() -> None:
+    title = cp.seo_title_text("Emperors in the New World (OP-09) English Card List & UK Prices")
+    assert title == "Emperors in the New World (OP-09) English Card List | Drop Rate"
+    assert len(title) <= 70
