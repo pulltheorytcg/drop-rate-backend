@@ -9,7 +9,12 @@ Owner decision 13 Dec 2026 (Plan 30): One Piece listings whose picture is
 Bandai's official card-list image carry a large "SAMPLE" watermark, which
 Google rejects as a promotional overlay and which counts against the
 Merchant Center misrepresentation review. They stay on the shop, eBay and
-Whatnot but are not offered to Google until the card has our own photo.
+Whatnot but are not offered to Google until a clean official picture is set
+(owner rule 13 Dec 2026: stock pictures only, never our own photo or an altered one).
+
+Owner decision 13 Dec 2026 (Plan 31 P2): Dragon Ball Pre-Release printings whose
+picture is Bandai's standard card-list image show a different printing from the
+one sold (CLAUDE.md section 9). They stay on the shop but are not offered to Google.
 
 This runs after the shop publication succeeded, so it must never undo or fail
 that publication: every problem becomes a status in the returned dict.
@@ -48,6 +53,25 @@ select exists(
 """
 
 
+PRE_RELEASE_STANDARD_PICTURE = "PRE_RELEASE_STANDARD_PICTURE"
+# Bandai's Dragon Ball card-list pictures show the standard print.
+STANDARD_PRINT_HOST_PATTERN = r"^https?://([a-z0-9-]+\.)*dbs-cardgame\.com/images/cardlist/"
+
+# True when the copies are a Pre-Release printing whose approved picture is the
+# standard print's card-list image. Read-only.
+PRE_RELEASE_STANDARD_SQL = f"""
+select exists(
+  select 1 from tcg.inventory_items i
+  join tcg.catalogue_products p on p.id = i.catalogue_id
+  join tcg.media_assets a on a.catalogue_id = i.catalogue_id or a.inventory_id = i.id
+  where i.id = any($1::uuid[])
+    and p.set_name ~* 'pre-?release'
+    and a.approval_status = 'APPROVED' and a.revoked_at is null
+    and coalesce(a.media_kind, 'IMAGE') = 'IMAGE'
+    and a.public_source_url ~* '{STANDARD_PRINT_HOST_PATTERN}'
+)
+"""
+
 async def google_withhold_reason(connection: Any, inventory_ids: list[Any]) -> str | None:
     """Why these copies' Shopify product must not be offered to Google, or None.
 
@@ -59,11 +83,14 @@ async def google_withhold_reason(connection: Any, inventory_ids: list[Any]) -> s
     if not ids:
         return None
     try:
-        withheld = await connection.fetchval(SAMPLE_WATERMARK_SQL, ids)
+        for reason, sql in ((SAMPLE_WATERMARK_PICTURE, SAMPLE_WATERMARK_SQL),
+                            (PRE_RELEASE_STANDARD_PICTURE, PRE_RELEASE_STANDARD_SQL)):
+            if await connection.fetchval(sql, ids):
+                return reason
     except Exception:  # noqa: BLE001 - the shop publication must never fail here
         logger.exception("Google withhold check failed for inventory %s", ids)
         return "WITHHOLD_CHECK_FAILED"
-    return SAMPLE_WATERMARK_PICTURE if withheld else None
+    return None
 
 
 def google_image_ok(size: tuple[int, int] | None) -> bool:
