@@ -1,12 +1,29 @@
-/* Plan 31: Drop Rate store boost, loaded by the live theme from app.droprate.co.uk.
-   The theme holds only hidden slots; this script fills them, so store features change
-   without a theme publish. It sets no cookies and stores nothing on the device.
-   If anything fails, the slot stays hidden and the page is unchanged. */
+/* Plan 31: Drop Rate store boost, loaded (defer) by the live theme from app.droprate.co.uk.
+   Limits (owner-accepted, 13 Dec 2026):
+   - interface extras only ("Want this card", sign-ups, postage bar, basket rows); anything
+     Google must read (links, prices, stock, structured data) stays server-rendered in Liquid;
+   - never changes prices shown, checkout or what is added to the cart;
+   - fails silent and fast: every request has a hard timeout, the store works fully without it;
+   - one switch: TCG_STORE_BOOST_ENABLED=false on Railway turns all of it off;
+   - sets no cookies, stores nothing on the device, sends no personal data. */
 (function () {
   'use strict';
   var API = 'https://app.droprate.co.uk/api/v1/public/store';
   var root = document.getElementById('dr-boost');
   if (!root || !window.fetch) return;
+
+  var TIMEOUT_MS = 3000;
+
+  // fetch with a hard timeout: a slow or missing API never holds anything up.
+  function get(url, options) {
+    options = options || {};
+    var controller = window.AbortController ? new AbortController() : null;
+    if (controller) {
+      options.signal = controller.signal;
+      setTimeout(function () { controller.abort(); }, TIMEOUT_MS);
+    }
+    return fetch(url, options);
+  }
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -47,14 +64,14 @@
     slot.appendChild(box);
     slot.hidden = false;
 
-    fetch(API + '/card/' + encodeURIComponent(card), { credentials: 'omit' })
+    get(API + '/card/' + encodeURIComponent(card), { credentials: 'omit' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) { if (d) count.textContent = wantsText(d.wants); })
       .catch(function () {});
 
     button.addEventListener('click', function () {
       button.disabled = true;
-      fetch(API + '/want', {
+      get(API + '/want', {
         method: 'POST',
         credentials: 'omit',
         headers: { 'Content-Type': 'application/json' },
@@ -75,19 +92,6 @@
   // Free UK postage threshold, matching the store's Royal Mail Tracked 48 rate (free at £50).
   var FREE_POSTAGE_PENCE = 5000;
 
-  function cardPageLink() {
-    var handle = root.getAttribute('data-card-page');
-    if (!handle || !/^[a-z0-9][a-z0-9-]{1,198}[a-z0-9]$/.test(handle)) return;
-    var anchor = document.querySelector('.dr-pdp-summary');
-    if (!anchor || document.querySelector('.dr-cardlink')) return;
-    style();
-    var p = el('p', 'dr-cardlink');
-    var a = el('a', '', "This card's UK price and every copy we have");
-    a.href = '/pages/card/' + handle;
-    p.appendChild(a);
-    anchor.parentNode.insertBefore(p, anchor.nextSibling);
-  }
-
   function postageBar() {
     var anchor = document.querySelector('.dr-pdp-summary') || document.querySelector('main form[action="/cart"]');
     if (!anchor) return;
@@ -98,7 +102,7 @@
       bar.setAttribute('role', 'status');
       anchor.parentNode.insertBefore(bar, anchor);
     }
-    fetch('/cart.js', { credentials: 'same-origin' })
+    get('/cart.js', { credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (cart) {
         if (!cart) return;
@@ -110,14 +114,19 @@
       .catch(function () {});
   }
 
-  function run() {
+  function start() {
+    // The off switch: nothing is shown unless the API says the boost is on.
+    get(API + '/config', { credentials: 'omit' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (config) { if (config && config.enabled === true) run(config.features || {}); })
+      .catch(function () {});
+  }
+
+  function run(features) {
     var slots = document.querySelectorAll('[data-dr-slot="want"]');
-    for (var i = 0; i < slots.length; i++) wantSlot(slots[i]);
+    if (features.want !== false) for (var i = 0; i < slots.length; i++) wantSlot(slots[i]);
     var template = root.getAttribute('data-template') || '';
-    if (template.indexOf('product') === 0) {
-      cardPageLink();
-      postageBar();
-    } else if (template.indexOf('cart') === 0) {
+    if (features.postage !== false && (template.indexOf('product') === 0 || template.indexOf('cart') === 0)) {
       postageBar();
     }
     document.addEventListener('cart:update', function () {
@@ -125,6 +134,6 @@
     });
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);
-  else run();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
 })();

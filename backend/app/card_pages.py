@@ -142,7 +142,15 @@ def seo_title_text(main: str) -> str:
     main = _text(main)
     if len(main) > room:
         main = main[:room].rsplit(" ", 1)[0].rstrip(" -–|,")
+        # Never end on a dangling joiner: "Card List & UK" read as broken (13 Dec).
+        words = main.split()
+        while len(words) > 1 and words[-1].casefold() in _DANGLING:
+            words.pop()
+        main = " ".join(words)
     return main + SUFFIX
+
+
+_DANGLING = {"&", "and", "uk", "-", "–", "|", ",", "of", "the", "in", "for", "with"}
 
 
 def money(minor: int | None) -> str:
