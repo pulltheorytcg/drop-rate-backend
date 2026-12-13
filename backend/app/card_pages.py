@@ -504,6 +504,75 @@ async def upsert(client: Any, kind: str, handle: str, fields: Mapping[str, str],
     return str(written["id"]), True
 
 
+PRODUCT_LINK_NAMESPACE, PRODUCT_LINK_KEY = "drop_rate", "card_page"
+PRODUCT_LINK_BATCH = 25
+
+PRODUCT_LINKS_QUERY = """
+query DropRateProductCardPages($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on Product { id metafield(namespace: "drop_rate", key: "card_page") { value } } }
+}
+"""
+
+PRODUCT_LINK_MUTATION = """
+mutation DropRateProductCardPage($metafields: [MetafieldsSetInput!]!) {
+  metafieldsSet(metafields: $metafields) { metafields { key value } userErrors { field message } }
+}
+"""
+
+
+def product_links(cards: list[Mapping[str, Any]], card_gids: Mapping[str, str]) -> dict[str, str]:
+    """{product gid: card page handle} for every stocked copy whose card has a page.
+
+    The store's product page reads ``drop_rate.card_page`` (through the store hook) to link the
+    copy to its card's price page. A product is linked to one page only: the first printing
+    that lists it (stock is already limited to the copy's own set, see stock_matches_set).
+    """
+    links: dict[str, str] = {}
+    for card in cards:
+        if card["key"] not in card_gids:
+            continue
+        for gid in card.get("stock") or []:
+            links.setdefault(str(gid), card_handle(card))
+    return links
+
+
+async def link_products(client: Any, links: Mapping[str, str], counts: dict[str, Any], *, sleep=asyncio.sleep) -> None:
+    """Set ``drop_rate.card_page`` on products whose value differs. Never removes a link."""
+    counts.setdefault("products_linked", 0)
+    counts.setdefault("products_link_unchanged", 0)
+    counts.setdefault("product_link_errors", 0)
+    items = sorted(links.items())
+    for start in range(0, len(items), 100):
+        chunk = items[start:start + 100]
+        try:
+            data = await client.graphql(query=PRODUCT_LINKS_QUERY, variables={"ids": [gid for gid, _ in chunk]})
+        except Exception as exc:  # noqa: BLE001 - links are optional; pages are already written
+            counts["product_link_errors"] += len(chunk)
+            log.warning("CARD_PAGES_PRODUCT_READ_FAILED type=%s", type(exc).__name__)
+            continue
+        current = {str(node["id"]): ((node.get("metafield") or {}).get("value"))
+                   for node in data.get("nodes") or [] if node and node.get("id")}
+        changed = [(gid, handle) for gid, handle in chunk if gid in current and current[gid] != handle]
+        counts["products_link_unchanged"] += sum(1 for gid, handle in chunk if current.get(gid) == handle)
+        for offset in range(0, len(changed), PRODUCT_LINK_BATCH):
+            batch = changed[offset:offset + PRODUCT_LINK_BATCH]
+            try:
+                result = (await client.graphql(query=PRODUCT_LINK_MUTATION, variables={"metafields": [
+                    {"ownerId": gid, "namespace": PRODUCT_LINK_NAMESPACE, "key": PRODUCT_LINK_KEY,
+                     "type": "single_line_text_field", "value": handle} for gid, handle in batch]})
+                          ).get("metafieldsSet") or {}
+                if result.get("userErrors"):
+                    raise RuntimeError("metafieldsSet refused")
+                written = sorted(str(m.get("value")) for m in result.get("metafields") or [])
+                if written != sorted(handle for _, handle in batch):
+                    raise RuntimeError("metafieldsSet read-back differs")
+                counts["products_linked"] += len(batch)
+            except Exception as exc:  # noqa: BLE001 - one bad batch never stops the pass
+                counts["product_link_errors"] += len(batch)
+                log.warning("CARD_PAGES_PRODUCT_LINK_FAILED type=%s", type(exc).__name__)
+            await sleep(WRITE_PAUSE_SECONDS)
+
+
 async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, limit: int | None = None,
                    now: datetime | None = None, sleep=asyncio.sleep) -> dict[str, Any]:
     """Build every page of the batch; with ``apply`` write the changed ones. Never deletes."""
@@ -561,6 +630,7 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
     for entry in sets:  # second pass: card lists and top cards now that card ids exist
         fields = set_fields(entry, entry["cards"], card_gids, now=now, card_handles=handles)
         await _safe(client, SET_TYPE, entry["handle"], fields, counts, known=known_sets)
+    await link_products(client, product_links(cards, card_gids), counts, sleep=sleep)
     log.info("CARD_PAGES_PASS sets=%s cards=%s written=%s unchanged=%s errors=%s",
              counts["sets"], counts["cards"], counts["written"], counts["unchanged"], counts["errors"])
     return {"mode": "APPLY", "counts": counts}
