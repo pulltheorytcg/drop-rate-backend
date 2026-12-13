@@ -705,6 +705,28 @@ async function matched(scanner, quantity = 1) {
     assert.equal(burst && burst.auto, false); assert.equal(s.gateTaken, 'PRESS');
     const record = s.gateRecord();
     assert.equal(record.taken, 'PRESS'); assert.equal(record.cue, 'HOLD_STEADY'); assert.equal(record.ready, false);
+    // 13 Dec 2026 (camera trial round B): pressed while the card is never "present" (2x zoom, the card overflows the
+    // guide), with the frame loop running. The real burst must finish and send; the loop never cancels a press.
+    {
+      delete s.captureBurst;
+      let sent = 0; present = false;
+      s.takeShot = () => ({quality: {ok: true}, photo: () => 'data:image/jpeg;base64,AA==', score: 1});
+      s.sendShot = () => { sent += 1; };
+      s.awaitingRemoval = false; s.burst = null; s.view = 'camera'; s.edit = null; s.mode = 'RAW';
+      s.stream = s.stream || {getTracks: () => [], getVideoTracks: () => []};
+      s.capture({auto: false});
+      const loop = setInterval(() => s.tick(), 50);           // the loop keeps seeing no card
+      await new Promise(r => setTimeout(r, 1400));
+      clearInterval(loop);
+      assert.equal(sent, 1, 'a press while not ready still takes the picture');
+      // An automatic burst still stops when the card is not seen.
+      sent = 0; s.awaitingRemoval = false; s.burst = null;
+      const loop2 = setInterval(() => s.tick(), 50);
+      s.captureBurst({auto: true});
+      await new Promise(r => setTimeout(r, 1400));
+      clearInterval(loop2);
+      assert.equal(sent, 0, 'an automatic burst is still cancelled when the card goes');
+    }
     // Off (sellers): no gate at all.
     s.gate = null; assert.equal(s.gateHolds({}), false); assert.equal(s.gateRecord(), null);
     f.finish(); checks += 1;

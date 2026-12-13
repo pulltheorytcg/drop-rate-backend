@@ -2759,8 +2759,11 @@ window.DropRateScanner = (() => {
       if (!analysis) return;
       this.cardInGuide = Boolean(analysis.present);
       this.preReadTick(Boolean(analysis.present));
-      // Frames are being scored: let them finish, unless the card has gone.
-      if (this.burst) { if (analysis.present) return; this.burst = null; }
+      // Frames are being scored: let them finish, unless the card has gone. 13 Dec 2026 (camera trial round B, run of
+      // live presses at 2x zoom on an iPhone Triple camera): the card overflowed the guide, so no frame was "present",
+      // and this cancelled every pressed burst: the shutter took nothing. A press is never cancelled here; only an
+      // automatic burst stops when the card is no longer seen.
+      if (this.burst) { if (analysis.present || this.burst.auto === false) return; this.burst = null; }
       if (!analysis.present) {
         this.presenceFrames = 0; this.stableFrames = 0; this.absenceFrames += 1;
         this.previous = analysis.fingerprint;
@@ -3109,7 +3112,7 @@ window.DropRateScanner = (() => {
        sharpest that passes. If none passes the seller gets the hint of the
        best one and the scanner keeps trying (photoGate counts one refusal). */
     async captureBurst({auto = true} = {}) {
-      const C = PHOTO_CHECKS, token = this.burst = {}, revision = this.cameraRevision, epoch = this.epoch;
+      const C = PHOTO_CHECKS, token = this.burst = {auto}, revision = this.cameraRevision, epoch = this.epoch;
       let best = null, frames = 0;
       try {
         for (let index = 0; index < C.burstFrames; index += 1) {
