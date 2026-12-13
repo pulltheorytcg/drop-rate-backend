@@ -124,6 +124,18 @@ select r.id, r.top_catalogue_id, r.ai_observation->>'object_type' as object_type
   from tcg.recognition_runs r where r.id=$1 and r.owner_id=$2
 """
 
+# 13 Dec 2026 (owner's live test, run eca684f6, ST26-005): a catalogue row with no language (27 One Piece cards held)
+# asked "Which language?" with no choices, so Sell could never be tapped. The copy Sell adds is saved in the language
+# of the scan's candidate for that card (scanner-flow freeze: card.language), so that is the card's language here; else
+# the language the scan read off the card.
+LANGUAGE_HINT_SQL = """
+select coalesce(
+         (select nullif(c.candidate_snapshot->>'language', '') from tcg.recognition_candidates c
+           where c.run_id = r.id and c.catalogue_id = $3 order by c.rank nulls last limit 1),
+         nullif(r.ai_observation->>'language', ''))
+  from tcg.recognition_runs r where r.id = $1 and r.owner_id = $2
+"""
+
 PICTURE_SQL = """
 select exists(select 1 from tcg.media_assets
  where catalogue_id=$1 and scope='CANONICAL_CARD' and side='FRONT'
@@ -527,6 +539,11 @@ async def ready(payload: ReadyRequest, request: Request,
                     sibling_row = await connection.fetchrow(PRODUCT_SQL, chosen["id"])
                     if sibling_row is not None:
                         product = dict(sibling_row)
+            if not clean_language(product.get("language")):
+                hint = clean_language(await connection.fetchval(LANGUAGE_HINT_SQL, payload.run_id, owner_id,
+                                                                product["id"])) or clean_language(payload.language)
+                if hint:
+                    product = {**product, "language": hint}
             price_minor, price_label = await _price(connection, product, owner_id)
             language = clean_language(product.get("language")) or ""
             picture = bool(await connection.fetchval(PICTURE_SQL, product["id"], language,

@@ -23,7 +23,10 @@
   // A guide price under the £1 selling minimum is shown, never pre-filled (11 Dec 2026).
   const underGuide = minor => Number.isInteger(minor) && minor > 0 && minor < 100;
   const toMinor = text => {
-    const number = Number(String(text || "").replace(/[£,\s]/g, ""));
+    // 13 Dec 2026: "12,50" is twelve pounds fifty (a comma keyboard), never £1,250; "1,250" and "1,250.00" stay thousands.
+    let raw = String(text || "").replace(/[£\s]/g, "");
+    if (/^\d+,\d{1,2}$/.test(raw)) raw = raw.replace(",", ".");
+    const number = Number(raw.replace(/,/g, ""));
     return Number.isFinite(number) && number > 0 ? Math.round(number * 100) : null;
   };
   const el = (tag, className, text) => {

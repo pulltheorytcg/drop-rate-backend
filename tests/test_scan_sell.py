@@ -555,3 +555,52 @@ def test_the_tile_picture_check_asks_what_sell_will_do_with_the_flag(monkeypatch
     assert asyncio.run(scan_sell.picture_at_sell(Connection(), masquerain, None)) is False, "never raises"
     monkeypatch.delenv("TCG_SCAN_SELL_PICTURE_AS_AT_SELL", raising=False)
     assert scan_sell.picture_as_at_sell_enabled() is False, "off by default"
+
+
+def test_a_catalogue_card_with_no_language_takes_the_scans_language(monkeypatch):
+    """13 Dec 2026 (owner's live test, run eca684f6, ST26-005): the catalogue row has no language, the tile asked
+    "Which language?" with no choices, and Sell could never be tapped. The copy is saved in the scan candidate's
+    language, so that is the card's language for the Sell check; Korean still blocks."""
+    from app import access_control  # noqa: PLC0415
+    run_id, owner, luffy = uuid4(), uuid4(), uuid4()
+    product = {"id": luffy, "product_type": "CARD", "game": "One Piece", "name": "Monkey.D.Luffy (ST26-005)",
+               "set_name": "Starter Deck 26", "card_number": "ST26-005", "variant": "Foil", "language": None,
+               "printings": 1}
+    hint = {"value": "English"}
+
+    class Connection:
+        async def fetchrow(self, sql, *args):
+            if "recognition_runs" in sql:
+                return {"id": run_id, "top_catalogue_id": luffy, "object_type": "CARD", "free_live": None, "paid_check": None}
+            return product
+
+        async def fetch(self, sql, *args):
+            return [{"id": luffy, "variant": "Foil", "language": None}]
+
+        async def fetchval(self, sql, *args):
+            if sql is scan_sell.LANGUAGE_HINT_SQL:
+                assert args == (run_id, owner, luffy)
+                return hint["value"]
+            return True
+
+    @asynccontextmanager
+    async def connect(*args, **kwargs):
+        yield Connection()
+
+    async def price(connection, row, owner_id):
+        assert row["language"] == hint["value"]
+        return None, None
+
+    monkeypatch.setattr(scan_sell, "user_connection", connect)
+    monkeypatch.setattr(scan_sell, "_price", price)
+    monkeypatch.setattr(scan_sell, "get_settings", lambda: SimpleNamespace(scan_sell_enabled=True, scan_sell_owner_ids=()))
+    monkeypatch.setattr(access_control, "is_founder", lambda access: True)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)), state=SimpleNamespace(request_id="r"))
+
+    def ask():
+        return asyncio.run(scan_sell.ready(scan_sell.ReadyRequest(run_id=run_id, catalogue_id=luffy), request,
+                                           SimpleNamespace(user_id=uuid4()), {"owner_id": owner}))
+    answer = ask()
+    assert answer["offer"] == "SELL" and answer["missing"] == ["price"], answer
+    hint["value"] = "Korean"
+    assert ask()["reasons"] == ["KOREAN"]
