@@ -6,7 +6,7 @@ The nightly card-pages job already decides each printing's UK price with the exi
 and the monthly UK price index can compare the start and end of a month.
 
 Only public price facts are stored. The table is reached through three fixed database
-functions (migration ``20261213233000_card_price_marks.sql``); nothing here deletes.
+functions (migration ``20261214001000_card_price_marks.sql``); nothing here deletes.
 """
 from __future__ import annotations
 

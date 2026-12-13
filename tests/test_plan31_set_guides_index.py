@@ -14,7 +14,7 @@ from app import set_guides as sg
 
 NOW = datetime(2026, 12, 20, 3, 0, tzinfo=timezone.utc)
 ROOT = Path(__file__).parents[1]
-MIGRATION = ROOT / "database" / "migrations" / "20261213233000_card_price_marks.sql"
+MIGRATION = ROOT / "database" / "migrations" / "20261214001000_card_price_marks.sql"
 
 
 def _card(number, price=None, *, rarity="Common", stock=(), source="CARDMARKET", sellers=None, name=None):
