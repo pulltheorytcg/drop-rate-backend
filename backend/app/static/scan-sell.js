@@ -274,9 +274,23 @@
       }
     }
 
-    async function tap() {
+    // 13 Dec 2026 (owner's live test, run 9cc1446a): the add succeeded, then the API restarted and the sale step failed,
+    // leaving the card added and unsold. A temporary failure (no answer, or a 5xx) is tried once more; a refusal (4xx)
+    // is not. If the sale step still fails after the add, "Try again" reuses the same copy (the add is never repeated:
+    // the scanner returns the copy it already added) and sells it without the 10 s window again.
+    const once = async fn => {
+      try { return await fn(); } catch (error) {
+        if (error && Number.isInteger(error.status) && error.status < 500) throw error;
+        await wait(1500);
+        return fn();
+      }
+    };
+    let added = null;
+
+    async function tap(resume = false) {
       const amount = priceMinor();
       if (!amount || busy) return;
+      if (resume && added) return sellAdded(amount, true);
       busy = true; undone = false;
       status.textContent = "";                           // a past "Not put on sale." never sits under the new window
       event(ctx, "TAPPED", {price_minor: amount, offer: "SELL"});
@@ -307,20 +321,46 @@
         box.replaceChildren(el("p", "dr-scan-sell-status", "Not put on sale: check the version, then use Add."));
         return;
       }
+      let target = latest.catalogue_id || chosenId;
       try {
-        let target = latest.catalogue_id || chosenId;
-        const added = await ctx.add(target);
+        added = await ctx.add(target);
+      } catch (error) {
+        busy = false;
+        event(ctx, "FAILED", {price_minor: amount});
+        ctx.onState?.("NOT_LIVE");
+        box.replaceChildren(el("p", "dr-scan-sell-status", error?.message || "This card could not be added. Use Add instead."));
+        return;
+      }
+      added.target = target;
+      added.createsCard = Boolean(latest.creates_catalogue_card);
+      return sellAdded(amount, false);
+    }
+
+    // The sale step for a copy already added (the tap, or "Try again" after a failure): never adds again.
+    async function sellAdded(amount, resumed) {
+      busy = true;
+      if (resumed) {
+        event(ctx, "TAPPED", {price_minor: amount, offer: "SELL"});
+        ctx.onState?.("GOING");
+        box.replaceChildren(el("p", "dr-scan-sell-going", `Putting it on sale at ${pounds(amount)}…`), status);
+      }
+      let target = added.target;
+      try {
         // Sell only the exact version shown: read the saved copy back. A finish chosen on the chips is applied with
         // the ordinary finish route; anything else that differs stays added, unsold, with a plain message.
         const copyPath = `/api/v1/owner/inventory/${encodeURIComponent(added.inventory_id)}`;
-        let saved = await ctx.request(copyPath, {method: "GET"});
+        // 13 Dec 2026 (owner's live test, run 89417c8d): the copy route answers {item, copies}. Reading its fields at the
+        // top level found no catalogue id, so every raw card stopped at "choose the version there": no Sell had ever
+        // gone live. The copy is the answer's item.
+        const readCopy = async () => (await ctx.request(copyPath, {method: "GET"}))?.item || null;
+        let saved = await once(readCopy);
         // A library printing (no catalogue card before the tap): Add made its catalogue card from that very printing,
         // so the card saved is the one shown.
-        if (!target && latest.creates_catalogue_card && saved?.catalogue_id) target = saved.catalogue_id;
+        if (!target && added.createsCard && saved?.catalogue_id) target = added.target = saved.catalogue_id;
         if (String(saved?.catalogue_id) !== String(target) && finish) {
-          await ctx.request(`/api/v1/inventory/${encodeURIComponent(added.inventory_id)}/finish`,
-            {method: "POST", body: JSON.stringify({finish})});
-          saved = await ctx.request(copyPath, {method: "GET"});
+          await once(() => ctx.request(`/api/v1/inventory/${encodeURIComponent(added.inventory_id)}/finish`,
+            {method: "POST", body: JSON.stringify({finish})}));
+          saved = await once(readCopy);
         }
         if (answer.graded && saved?.condition_review_status !== "VERIFIED_GRADED") {
           // The grader's record did not verify this slab at Add: it stays added, unsold, for Drop Rate to check.
@@ -336,12 +376,20 @@
           event(ctx, "FAILED", {inventory_id: added.inventory_id, price_minor: amount});
           ctx.onState?.("NOT_LIVE");
           box.replaceChildren(el("p", "dr-scan-sell-status",
-            "Added to your collection, not put on sale: choose the version there, then Sell."));
+            // Owner rule (13 Dec): the recognised version is sold, never chosen after the tap. This only fires if the add
+            // saved another catalogue card than the one shown (it never should), and then nothing is sold as the wrong one.
+            "Added to your collection, not put on sale: it was saved as a different printing from the one shown."));
           return;
         }
-        const result = await ctx.request(`${copyPath}/sell`, {
-          method: "POST", body: JSON.stringify({version: Number.isInteger(saved?.version) ? saved.version : added.version,
-            store_price_minor: amount, condition, origin: "SCAN_SELL"})});
+        const result = await once(async () => {
+          // A retry re-reads the copy first: if the first attempt did reach the server, its version moved on.
+          const fresh = saved && saved.__tried ? await readCopy() : saved;
+          if (saved) saved.__tried = true;
+          if (fresh && fresh.sale_intent === "FOR_SALE" && fresh.store_price_minor === amount) return {state: "QUEUED", item: fresh};
+          return ctx.request(`${copyPath}/sell`, {
+            method: "POST", body: JSON.stringify({version: Number.isInteger(fresh?.version) ? fresh.version : added.version,
+              store_price_minor: amount, condition, origin: "SCAN_SELL"})});
+        });
         sold = {inventory_id: added.inventory_id, version: result?.item?.version ?? added.version + 1, amount,
                 state: result?.state, reasons: result?.reasons || []};
         if (result?.state === "LIVE") {
@@ -353,9 +401,13 @@
         }
       } catch (error) {
         busy = false;
-        event(ctx, "FAILED", {price_minor: amount});
+        event(ctx, "FAILED", {inventory_id: added.inventory_id, price_minor: amount});
         ctx.onState?.("NOT_LIVE");
-        box.replaceChildren(el("p", "dr-scan-sell-status", error?.message || "This card could not be put on sale. It may be in your collection; try Sell there."));
+        // The copy is in the collection: "Try again" sells that same copy (no second add).
+        const again = button("Try again", () => tap(true), "dr-scan-primary dr-scan-sell-button");
+        again.dataset.scanSellRetry = "true";
+        box.replaceChildren(el("p", "dr-scan-sell-status", (error?.message ? error.message + " " : "")
+          + "It's in your collection, not on sale yet."), again);
         return;
       }
       busy = false;
