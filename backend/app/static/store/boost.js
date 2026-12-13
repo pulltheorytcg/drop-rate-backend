@@ -1,4 +1,5 @@
 /* Plan 31: Drop Rate store boost, loaded (defer) by the live theme from app.droprate.co.uk.
+   Shows: "Want this card" and the value-badge button on card pages; the free-postage bar.
    Limits (owner-accepted, 13 Dec 2026):
    - interface extras only ("Want this card", sign-ups, postage bar, basket rows); anything
      Google must read (links, prices, stock, structured data) stays server-rendered in Liquid;
@@ -89,6 +90,22 @@
     });
   }
 
+  // Value badge: a small button under the card's want box that opens the badge page on
+  // app.droprate.co.uk (the backend badge module), where blogs and forums copy the embed code. A button,
+  // not an injected link: links Google reads stay server-rendered.
+  function badgeButton(slot) {
+    var card = slot.getAttribute('data-card');
+    if (!card || slot.querySelector('.dr-badge-link')) return;
+    style();
+    var b = el('button', 'dr-badge-link', "Put this card's UK value on your site or forum");
+    b.type = 'button';
+    b.addEventListener('click', function () {
+      window.open('https://app.droprate.co.uk/api/v1/public/badge/' + encodeURIComponent(card), '_blank', 'noopener');
+    });
+    slot.appendChild(b);
+    slot.hidden = false;
+  }
+
   // Free UK postage threshold, matching the store's Royal Mail Tracked 48 rate (free at £50).
   var FREE_POSTAGE_PENCE = 5000;
 
@@ -125,6 +142,7 @@
   function run(features) {
     var slots = document.querySelectorAll('[data-dr-slot="want"]');
     if (features.want !== false) for (var i = 0; i < slots.length; i++) wantSlot(slots[i]);
+    if (features.badge === true) for (var j = 0; j < slots.length; j++) badgeButton(slots[j]);
     var template = root.getAttribute('data-template') || '';
     if (features.postage !== false && (template.indexOf('product') === 0 || template.indexOf('cart') === 0)) {
       postageBar();

@@ -24,6 +24,8 @@ from .seller_channel_sync import router as seller_channel_sync_router
 from .seller_hub_launch import router as seller_hub_launch_router
 from .store_boost import router as store_boost_router
 from .growth_report import router as growth_report_router
+from .price_badge import router as price_badge_router
+from .search_console import router as search_console_router
 from .stream_probe import router as stream_probe_router
 from .seller_hub_shopify_sync import run_shopify_waitlist_sync
 from .device_storage import router as device_storage_router
@@ -396,6 +398,10 @@ def create_app() -> FastAPI:
             from . import card_pages
             maintenance_tasks.append(asyncio.create_task(card_pages.run_loop(
                 job_db, settings, settings.catalogue_maintenance_actor_user_id)))
+            # Plan 31: daily Search Console read (quiet until TCG_GSC_SERVICE_ACCOUNT_JSON is set).
+            from . import search_console
+            maintenance_tasks.append(asyncio.create_task(search_console.run_loop(
+                job_db, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
         for enabled,shopify in ((settings.catalogue_daily_refresh_enabled,False),(settings.shopify_auto_sync_enabled,True)):
@@ -577,7 +583,14 @@ def create_app() -> FastAPI:
         static_asset = (request.method.upper() in {'GET', 'HEAD'}
             and request.url.path.startswith('/assets/')
             and response.status_code in {200, 304})
-        if static_asset:
+        # The embeddable price badge (price_badge.py) is shown on other sites: its own public
+        # cache time stands, so every page view of a blog does not reach this API.
+        public_badge = (request.method.upper() in {'GET', 'HEAD'}
+            and request.url.path.startswith('/api/v1/public/badge/')
+            and response.status_code == 200)
+        if public_badge:
+            pass
+        elif static_asset:
             # ?v= equal to the file's current fingerprint: a year, immutable.
             # A hand-written ?v= tag: a day. No ?v=: revalidate (asset_versions.py).
             response.headers["Cache-Control"] = asset_cache_control(
@@ -685,6 +698,8 @@ def create_app() -> FastAPI:
     app.include_router(seller_hub_launch_router)
     app.include_router(store_boost_router)
     app.include_router(growth_report_router)
+    app.include_router(price_badge_router)
+    app.include_router(search_console_router)
     app.include_router(stream_probe_router)
     app.include_router(access_control_router)
     app.include_router(founder_accounts_router)

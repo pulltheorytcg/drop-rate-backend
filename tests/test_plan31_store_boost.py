@@ -218,5 +218,5 @@ async def test_switched_off_the_script_shows_nothing_and_wants_are_refused(monke
         cfg = await c.get("/api/v1/public/store/config", headers={"Origin": STORE})
         want = await c.post("/api/v1/public/store/want", json={"card": "shanks-st16-004-japanese"},
                             headers={"Origin": STORE})
-    assert cfg.json() == {"enabled": False, "features": {"want": False, "postage": False}}
+    assert cfg.json() == {"enabled": False, "features": {"want": False, "postage": False, "badge": False}}
     assert want.status_code == 404 and connection.calls == []
