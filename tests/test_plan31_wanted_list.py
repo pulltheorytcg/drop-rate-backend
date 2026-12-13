@@ -360,11 +360,13 @@ def test_scan_note_is_text_only_and_never_a_step():
     js = (STATIC / "scanner-flow.js").read_text(encoding="utf-8")
     start = js.index("    wantedNote(item, candidate) {")
     body = js[start:js.index("    scanSellOn() {", start)]
-    assert "window.DropRateScanWanted" in body and '.catch(() => {})' in body
+    assert "window.DropRateScanWanted" in body and '.catch(() => {})' in body and "reference_selection" in body
     for forbidden in ("button(", "confirm(", "innerHTML", "await "):
         assert forbidden not in body
     module = (STATIC / "scan-wanted.js").read_text(encoding="utf-8")
-    assert "/api/v1/wanted/check?catalogue_id=" in module and ".catch(() => null)" in module
+    assert '"/api/v1/wanted/check?" + key' in module and ".catch(() => null)" in module
+    for name in ("catalogue_id", "system_code", "language", "provider_id"):
+        assert f'params.set("{name}"' in module
     for forbidden in ("button", "confirm(", "innerHTML", "localStorage"):
         assert forbidden not in module.split("*/", 1)[1]
     assert '<script src="/assets/scan-wanted.js" defer></script>' in (STATIC / "owner.html").read_text(encoding="utf-8")
@@ -395,3 +397,40 @@ async def test_public_page_answers_through_the_app(monkeypatch):
     async with _client(app) as c:
         r = await c.get("/wanted")
     assert r.status_code == 200 and "Cards we want" in r.text and "£13.00" in r.text
+
+
+class SeqConn(ValConn):
+    def __init__(self, answers):
+        super().__init__()
+        self.answers = list(answers)
+
+    async def fetchval(self, sql, *args):
+        self.calls.append((sql, args))
+        return self.answers.pop(0)
+
+
+def test_scan_check_falls_back_to_the_exact_printing_and_needs_one_or_the_other(monkeypatch):
+    user = SimpleNamespace(user_id=uuid4())
+    found = json.dumps({"price_minor": 3720, "price_label": "eBay asking · 3 sellers", "reasons": ["UK price up 10%"]})
+    conn = SeqConn([None, found])
+    monkeypatch.setattr(cd, "user_connection", lambda *a, **k: _fake_user_connection(conn))
+    answer = asyncio.run(cd.wanted_check(_req(), user, CAT_A, "POKEMON_TCG", "Japanese", "SV8a-206"))
+    assert answer["wanted"] is True and answer["price_minor"] == 3720
+    assert "wanted_for_catalogue" in conn.calls[0][0]
+    assert "wanted_for_printing" in conn.calls[1][0] and conn.calls[1][1] == ("POKEMON_TCG", "Japanese", "SV8a-206")
+    only_printing = SeqConn([found])
+    monkeypatch.setattr(cd, "user_connection", lambda *a, **k: _fake_user_connection(only_printing))
+    assert asyncio.run(cd.wanted_check(_req(), user, None, "POKEMON_TCG", "Japanese", "SV8a-206"))["wanted"] is True
+    assert len(only_printing.calls) == 1
+    none = SeqConn([])
+    monkeypatch.setattr(cd, "user_connection", lambda *a, **k: _fake_user_connection(none))
+    assert asyncio.run(cd.wanted_check(_req(), user, None, "POKEMON_TCG", None, "SV8a-206")) == {"wanted": False}
+    assert none.calls == []
+
+
+def test_printing_migration_is_read_only_and_granted_to_the_api_only():
+    sql = (MIGRATIONS / "20261214030000_wanted_for_printing.sql").read_text(encoding="utf-8")
+    assert "stable" in sql and "security definer" in sql
+    for word in ("insert ", "update ", "delete ", "truncate"):
+        assert word not in sql.lower()
+    assert "grant execute on function tcg_private.wanted_for_printing(text, text, text) to tcg_api" in sql

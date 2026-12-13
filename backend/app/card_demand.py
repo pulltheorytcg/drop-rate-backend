@@ -351,12 +351,23 @@ async def wanted_for_sellers(request: Request, user: Annotated[AuthenticatedUser
 
 @router.get("/api/v1/wanted/check")
 async def wanted_check(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
-                       catalogue_id: UUID) -> dict[str, Any]:
-    """The scan-time note. Never an error the scanner must handle: anything wrong answers "not wanted"."""
+                       catalogue_id: UUID | None = None,
+                       system_code: Annotated[str | None, Query(max_length=60)] = None,
+                       language: Annotated[str | None, Query(max_length=40)] = None,
+                       provider_id: Annotated[str | None, Query(max_length=80)] = None) -> dict[str, Any]:
+    """The scan-time note, for a catalogue card or for the exact library printing a scan names
+    (reference_selection). Never an error the scanner must handle: anything wrong answers "not wanted"."""
+    printing = (system_code, language, provider_id)
+    if catalogue_id is None and not all(printing):
+        return {"wanted": False}
     try:
         async with user_connection(request.app.state.db_pool, user.user_id, f"wanted-check:{uuid4()}",
                                    readonly_snapshot=True) as connection:
-            raw = await connection.fetchval("select tcg_private.wanted_for_catalogue($1)", catalogue_id)
+            raw = None
+            if catalogue_id is not None:
+                raw = await connection.fetchval("select tcg_private.wanted_for_catalogue($1)", catalogue_id)
+            if raw is None and all(printing):
+                raw = await connection.fetchval("select tcg_private.wanted_for_printing($1, $2, $3)", *printing)
     except _DB_ERRORS as exc:
         log.warning("WANTED_CHECK_FAILED type=%s", type(exc).__name__)
         return {"wanted": False}
