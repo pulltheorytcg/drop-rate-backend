@@ -22,13 +22,11 @@
 
   function style() {
     if (document.getElementById('dr-boost-style')) return;
-    var s = document.createElement('style');
-    s.id = 'dr-boost-style';
-    s.textContent = '.dr-want{border:1px solid #e2e8f0;border-radius:8px;padding:14px 16px;margin:20px 0;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}'
-      + '.dr-want__count{color:#4a5568;font-size:14px}'
-      + '.dr-want__note{flex-basis:100%;margin:0;color:#4a5568;font-size:13px}'
-      + '.dr-want button[disabled]{opacity:.7;cursor:default}';
-    document.head.appendChild(s);
+    var link = document.createElement('link');
+    link.id = 'dr-boost-style';
+    link.rel = 'stylesheet';
+    link.href = 'https://app.droprate.co.uk/assets/store/boost.css';
+    document.head.appendChild(link);
   }
 
   function wantSlot(slot) {

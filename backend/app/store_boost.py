@@ -84,8 +84,9 @@ class CardWant(BaseModel):
     website: str = Field(default="", max_length=200)
 
 
-@router.options("/api/v1/public/store/{path:path}", include_in_schema=False)
-async def store_preflight(path: str, request: Request) -> Response:
+@router.api_route("/api/v1/public/store/want", methods=["OPTIONS"], include_in_schema=False)
+@router.api_route("/api/v1/public/store/card/{handle}", methods=["OPTIONS"], include_in_schema=False)
+async def store_preflight(request: Request) -> Response:
     return Response(status_code=204, headers=cors_headers(request))
 
 
