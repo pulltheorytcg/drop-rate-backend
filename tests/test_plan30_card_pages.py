@@ -314,3 +314,22 @@ def test_a_reprint_copy_is_never_shown_as_stock_for_the_original_printing(catalo
 def test_reprint_copy_is_left_off_the_card_page(world) -> None:
     report = asyncio.run(cp.run_pass(object(), None, uuid4(), apply=False, now=NOW))
     assert report["counts"]["cards_in_stock"] == 1  # OP09-003's PRB02 copy is not counted
+
+
+def test_long_titles_keep_the_whole_drop_rate_suffix() -> None:
+    long = cp.seo_title_text("Donquixote Rosinante OP04-119 Parallel 2 English UK Price £65.84")
+    assert long.endswith(" | Drop Rate") and len(long) <= 70 and "| Drop |" not in long
+    assert cp.seo_title_text("Seel UK Price") == "Seel UK Price | Drop Rate"
+
+
+def test_set_page_card_table_lists_every_card_not_just_fifty() -> None:
+    cards = [_card(provider_id=f"OP09-{n:03d}", number=f"OP09-{n:03d}",
+                   price={**EBAY, "market_value_minor": n * 10} if n % 2 else NONE) for n in range(1, 160)]
+    handles = {c["key"]: cp.card_handle(c) for c in cards if (c["price"] or {}).get("market_value_minor")}
+    fields = cp.set_fields({"name_en": cards[0]["set_name"], "language": "English",
+                            "system_code": "ONE_PIECE_CARD_GAME"}, cards, {}, now=NOW, card_handles=handles)
+    table = json.loads(fields["card_table"])
+    assert len(table) == 159
+    assert table[0] == {"t": "Monkey.D.Luffy", "n": "OP09-001", "r": "Secret Rare", "p": 0.1,
+                        "h": "monkey-d-luffy-op09-001-english"}
+    assert table[1]["p"] is None and table[1]["h"] is None
