@@ -63,12 +63,12 @@ def _card(key, name, number, price=None, stock=(), language="English", set_name=
 def test_searches_without_a_click_are_shared_over_matching_cards_we_do_not_hold():
     cards = [_card("a", "Monkey.D.Luffy", "OP01-024", 900), _card("b", "Monkey.D.Luffy", "OP05-119", 4000),
              _card("c", "Monkey.D.Luffy", "ST01-001", 100, stock=["gid://shopify/Product/1"]),
-             _card("d", "Roronoa Zoro", "OP01-025", 500)]
+             _card("d", "Roronoa Zoro", "OP01-025", 500), _card("e", "Monkey.D.Luffy", "OP09-001")]
     shares, unmatched = cd.search_shares([{"term": "Luffy", "searches": 3, "clicks": 1},
                                           {"term": "charizard", "searches": 1, "clicks": 0},
                                           {"term": "zoro", "searches": 2, "clicks": 2},
                                           {"term": "op05-119", "searches": 1, "clicks": 0}], cards)
-    assert shares == {"a": 1.0, "b": 2.0}           # 2 missed over 2 Luffys; op05-119 adds 1 to b; c is in stock
+    assert shares == {"a": 1.0, "b": 2.0}           # 2 missed over 2 Luffys; op05-119 adds 1 to b; c in stock, e unpriced
     assert unmatched == [{"term": "charizard", "missed": 1.0}]
 
 

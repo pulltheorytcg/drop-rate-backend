@@ -118,7 +118,9 @@ def search_shares(terms: Iterable[Mapping[str, Any]], cards: list[Mapping[str, A
 
     A term matching more than MAX_SEARCH_MATCHES cards goes to the highest-priced ones (a buyer typing "luffy"
     is not asking for every Luffy). Terms matching nothing are returned for the founders' report."""
-    texts = [(card, card_text(card)) for card in cards if not card.get("stock")]
+    # Only priced cards we do not hold can go on the list, so only they share a search.
+    texts = [(card, card_text(card)) for card in cards
+             if not card.get("stock") and ((card.get("price") or {}).get("market_value_minor") or 0) > 0]
     shares: dict[str, float] = {}
     unmatched: list[dict] = []
     for term in terms:
