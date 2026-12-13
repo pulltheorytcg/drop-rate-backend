@@ -261,16 +261,37 @@ order by rc.set_id, rc.card_number, rc.provider_id
 """
 
 STOCK_SQL = """
-select m.source_provider as provider, m.system_code, m.provider_language as language, m.provider_id,
-       array_agg(distinct l.shopify_product_gid) as products
+select distinct m.source_provider as provider, m.system_code, m.provider_language as language, m.provider_id,
+       l.shopify_product_gid as product, p.set_name as catalogue_set
 from tcg.shopify_inventory_links l
 join tcg.inventory_items i on i.id = l.inventory_id
+join tcg.catalogue_products p on p.id = i.catalogue_id
 join tcg.provider_catalogue_mappings m on m.catalogue_id = i.catalogue_id
   and m.provider_entity_type = 'CARD_PRINTING' and m.match_status = 'VERIFIED'
 where l.sync_state = 'PUBLISHED' and not l.test_mode and l.sold_at is null
   and l.shopify_product_gid is not null
-group by 1, 2, 3, 4
 """
+
+_CATALOGUE_CODE_RE = re.compile(r"\b(PRB|OP|EB|ST)\s*-?\s*(\d{1,2})\b", re.IGNORECASE)
+
+
+def _code_key(code: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", code.upper())
+
+
+def stock_matches_set(catalogue_set: Any, reference_set: Any) -> bool:
+    """A copy is shown as stock for a card only if its own set does not name another set code.
+
+    13 Dec 2026: a PRB02 reprint copy was linked to the original ST16-004 printing; showing
+    it as stock for the original would substitute one printing for another (CLAUDE.md §9).
+    A catalogue set with no code (e.g. "Egghead Crisis") is accepted.
+    """
+    match = _CATALOGUE_CODE_RE.search(_text(catalogue_set))
+    if not match:
+        return True
+    own = _code_key(match.group(1) + match.group(2).zfill(2))
+    reference = _code_key(set_code(reference_set))
+    return bool(reference) and reference.startswith(own)
 
 EN_SET_NAMES_SQL = """
 select rs.name from tcg.reference_sets rs
@@ -295,8 +316,7 @@ async def load_batch(connection: Any, *, now: datetime, scope=FIRST_BATCH) -> di
         return {"sets": [], "cards": []}
     rows = [dict(r) for r in await connection.fetch(CARDS_SQL, json.dumps(stocked, default=str))]
     cards = choose_printings(rows)
-    stock = {(r["provider"], r["system_code"], r["language"], r["provider_id"]): list(r["products"])
-             for r in await connection.fetch(STOCK_SQL)}
+    stock_rows = [dict(r) for r in await connection.fetch(STOCK_SQL)]
     en_sets: dict[str, str] = {}
     for provider in {c["provider"] for c in cards}:
         for r in await connection.fetch(EN_SET_NAMES_SQL, provider, "ONE_PIECE_CARD_GAME"):
@@ -309,7 +329,11 @@ async def load_batch(connection: Any, *, now: datetime, scope=FIRST_BATCH) -> di
         card["name_en"] = _text(card.get("name_en") or card["name"])
         code = set_code(card["set_name"])
         card["set_name_en"] = en_sets.get(code, card["set_name"]) if card["language"] != "English" else card["set_name"]
-        card["stock"] = stock.get((card["provider"], card["system_code"], card["language"], card["provider_id"]), [])
+        identity = (card["provider"], card["system_code"], card["language"], card["provider_id"])
+        card["stock"] = list(dict.fromkeys(
+            r["product"] for r in stock_rows
+            if (r["provider"], r["system_code"], r["language"], r["provider_id"]) == identity
+            and stock_matches_set(r.get("catalogue_set"), card["set_name"])))
     prices = await price_printings(connection, cards, now=now)
     for card in cards:
         card["price"] = prices.get(card["key"])
