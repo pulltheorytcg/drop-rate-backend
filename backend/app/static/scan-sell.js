@@ -376,7 +376,9 @@
           event(ctx, "FAILED", {inventory_id: added.inventory_id, price_minor: amount});
           ctx.onState?.("NOT_LIVE");
           box.replaceChildren(el("p", "dr-scan-sell-status",
-            "Added to your collection, not put on sale: choose the version there, then Sell."));
+            // Owner rule (13 Dec): the recognised version is sold, never chosen after the tap. This only fires if the add
+            // saved another catalogue card than the one shown (it never should), and then nothing is sold as the wrong one.
+            "Added to your collection, not put on sale: it was saved as a different printing from the one shown."));
           return;
         }
         const result = await once(async () => {

@@ -280,6 +280,35 @@ async function cameraSheet(options) {
     assert.equal(JSON.parse(sold[0].body).store_price_minor, minor);
     f.finish(); checks++;
   }
+  // 13 Dec 2026 (owner's live test, run 89417c8d): his exact case end to end. One printing (ST26-005 Foil, no catalogue
+  // language, no value): scan -> sheet -> "Sell · set price" -> type 12.50 -> Sell -> sold as the recognised card. No
+  // version choice after the tap; the copy is read back from the route's real {item, copies} answer.
+  {
+    const st26 = () => ({run: {id: 'run-st26', decision: 'NEEDS_REVIEW', top_catalogue_id: 'card-1', risk_flags: [],
+      ai_observation: {object_type: 'CARD', game: 'One Piece', language: 'English', name_guess: 'Monkey.D.Luffy', card_number: 'ST29-005'}},
+      candidates: [card(1, {candidate_snapshot: {name: 'Monkey.D.Luffy (ST26-005)', game: 'One Piece',
+        set_name: 'Starter Deck 26: PURPLE/BLACK Monkey.D.Luffy', card_number: 'ST26-005', language: 'English',
+        variant: 'Foil', product_type: 'CARD'}, market_value_minor: null})]});
+    const asked = [];
+    const single = async body => { asked.push(body); return {offer: 'SELL', catalogue_id: 'card-1', price_minor: null,
+      condition: 'Near Mint', missing: ['price'], picture: 'READY', grace_seconds: 0, reasons: ['SINGLE_PRINTING'],
+      options: {finish: [], language: []}}; };
+    const f = await cameraSheet({module: 'real', ready: single, result: st26});
+    f.sheet().querySelector('[data-scan-sell="open"]').click(); await settle();
+    const input = f.sheet().querySelector('.dr-scan-sell-price input');
+    input.value = '12.50'; input.dispatchEvent(new f.w.Event('input', {bubbles: true}));
+    f.sheet().querySelector('[data-scan-sell="true"]').click(); await settle(); await settle(); await settle();
+    assert.ok(asked.every(body => body.catalogue_id === 'card-1'), 'the ready check asks about the recognised card');
+    assert.equal(f.intakes.length, 1, 'added once');
+    assert.equal(f.of('/owner/inventory/inv-1').length >= 1, true, 'the copy is read back');
+    const sold = f.of('/inventory/inv-1/sell');
+    assert.equal(sold.length, 1, 'sold with no version step');
+    assert.deepEqual({price: JSON.parse(sold[0].body).store_price_minor, version: JSON.parse(sold[0].body).version},
+      {price: 1250, version: 3}, 'at the typed price, on the copy as saved');
+    assert.doesNotMatch(f.sheet().textContent, /choose the version|not put on sale/);
+    assert.match(f.sheet().textContent, /On sale at £12\.50/);
+    f.finish(); checks++;
+  }
   // 13 Dec 2026 (owner's live test, run 9cc1446a): the add worked, then the API restarted and the sale step failed.
   // (a) a temporary failure (no status / 5xx) is tried once more and sells; (b) failing twice leaves the copy added
   // with "Try again", which sells that same copy with no second add; (c) a refusal (4xx) is not retried.
