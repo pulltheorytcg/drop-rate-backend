@@ -257,5 +257,28 @@ async function cameraSheet(options) {
     assert.match(g.sheet().querySelector('.dr-scan-sell-why')?.textContent || '', /isn't in our catalogue for selling yet/);
     g.finish(); checks++;
   }
+  // 13 Dec 2026 (owner's live test, run eca684f6, ST26-005): no value, so the tile asks for a price. Typing it must
+  // enable Sell and the tap must sell at that price, whether typed "12.50", "£12.50" or "12,50" (a comma keyboard).
+  for (const [typed, minor] of [['12.50', 1250], ['£12.50', 1250], ['12,50', 1250], ['3', 300]]) {
+    const noValue = async () => ({offer: 'SELL', catalogue_id: 'card-1', price_minor: null, condition: 'Near Mint',
+      missing: ['price'], picture: 'READY', grace_seconds: 0, options: {finish: [], language: []}});
+    const f = await cameraSheet({module: 'real', ready: noValue});
+    const open = f.sheet().querySelector('[data-scan-sell="open"]');
+    assert.equal(open.textContent, 'Sell · set price');
+    open.click(); await settle();
+    const input = f.sheet().querySelector('.dr-scan-sell-price input');
+    const sell = () => f.sheet().querySelector('[data-scan-sell="true"]');
+    assert.equal(sell().disabled, true, 'greyed until a price is typed');
+    for (let i = 1; i <= typed.length; i++) {                // one keystroke at a time, as a phone types
+      input.value = typed.slice(0, i); input.dispatchEvent(new f.w.Event('input', {bubbles: true}));
+    }
+    assert.equal(sell().disabled, false, `Sell enabled after typing ${typed}`);
+    assert.equal(sell().textContent, `Sell for £${(minor / 100).toFixed(2)}`);
+    sell().click(); await settle(); await settle();
+    const sold = f.of('/inventory/inv-1/sell');
+    assert.equal(sold.length, 1, `sold after typing ${typed}`);
+    assert.equal(JSON.parse(sold[0].body).store_price_minor, minor);
+    f.finish(); checks++;
+  }
   console.log(`Scan sell on the camera sheet: ${checks} off, sell, hold-and-undo, version-tap, placement and scroll checks passed.`);
 })().catch(error => { console.error(error); process.exit(1); });
