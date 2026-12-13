@@ -107,8 +107,10 @@ async def store_config_preflight(request: Request) -> Response:
 @router.get("/api/v1/public/store/config")
 async def store_config(request: Request) -> JSONResponse:
     """What boost.js may show. With the switch off it shows nothing and the store is unchanged."""
+    from .price_badge import enabled as badge_enabled
     on = boost_enabled()
-    return JSONResponse({"enabled": on, "features": {"want": on, "postage": on}}, headers=cors_headers(request))
+    return JSONResponse({"enabled": on, "features": {"want": on, "postage": on, "badge": on and badge_enabled()}},
+                        headers=cors_headers(request))
 
 
 @router.post("/api/v1/public/store/want")

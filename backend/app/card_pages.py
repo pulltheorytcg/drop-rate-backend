@@ -303,6 +303,98 @@ def _with_digest(fields: dict[str, Any], now: datetime) -> dict[str, Any]:
     return {**fields, "data_digest": digest, "refreshed_at": now.replace(microsecond=0).isoformat()}
 
 
+# --- Weekly improver changes (Plan 31) -------------------------------------------------------
+# The weekly improver records changes in tcg.seo_page_changes (search title, search description,
+# which cards the related row features). They sit on top of the page built from data, so undoing
+# one (tcg_private.seo_change_revert) puts the built text back the same night. A change that would
+# show a price the page itself does not show, or breaks the length limits, is skipped and logged.
+
+OVERRIDE_FIELDS = {CARD_TYPE: {"seo_title", "seo_description", "related"},
+                   SET_TYPE: {"seo_title", "seo_description"}}
+SEO_DESCRIPTION_MAX = 320
+_MONEY_RE = re.compile(r"£\s?[\d,]+(?:\.\d{1,2})?")
+
+
+def override_map(raw: Any) -> dict[tuple[str, str], dict[str, str]]:
+    """{(kind, handle): {field: value}} from tcg_private.seo_page_overrides()."""
+    rows = json.loads(raw) if isinstance(raw, str) else (raw or [])
+    out: dict[tuple[str, str], dict[str, str]] = {}
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        kind, field = str(row.get("kind") or ""), str(row.get("field") or "")
+        if field in OVERRIDE_FIELDS.get(kind, set()):
+            out.setdefault((kind, str(row.get("handle") or "")), {})[field] = str(row.get("value") or "")
+    return out
+
+
+def _amounts(text: str) -> set[str]:
+    return {re.sub(r"\s", "", m) for m in _MONEY_RE.findall(text or "")}
+
+
+def checked_override(field: str, value: str, built: Mapping[str, Any],
+                     gid_for: Any = None) -> str | None:
+    """The value to write, or None when the change is not safe to apply."""
+    if field == "related":
+        try:
+            handles = json.loads(value)
+        except ValueError:
+            return None
+        gids = [gid_for(h) for h in handles if isinstance(h, str)] if gid_for and isinstance(handles, list) else []
+        gids = list(dict.fromkeys(g for g in gids if g))[:RELATED_CARDS]
+        return json.dumps(gids) if gids else None
+    text = _text(value)
+    if field == "seo_title":
+        if not text.endswith(SUFFIX):
+            text += SUFFIX
+        if not len(SUFFIX) + 10 <= len(text) <= SEO_TITLE_MAX:
+            return None
+    elif field == "seo_description":
+        if not 50 <= len(text) <= SEO_DESCRIPTION_MAX:
+            return None
+    else:
+        return None
+    # Never a price the page does not already show (prices change only through the price rule).
+    shown = _amounts(" ".join(str(built.get(k) or "") for k in ("intro", "seo_title", "seo_description")))
+    if built.get("price_gbp"):
+        shown.add(money(round(float(built["price_gbp"]) * 100)))
+    if not _amounts(text) <= shown:
+        return None
+    return text
+
+
+def with_overrides(fields: Mapping[str, Any], changes: Mapping[str, str] | None, *, now: datetime,
+                   counts: dict[str, Any] | None = None, gid_for: Any = None) -> dict[str, Any]:
+    """The built page with its live improver changes applied, digest recomputed."""
+    if not changes:
+        return dict(fields)
+    base = {k: v for k, v in fields.items() if k not in {"data_digest", "refreshed_at"}}
+    applied = False
+    for field, value in sorted(changes.items()):
+        safe = checked_override(field, value, base, gid_for)
+        if safe is None:
+            if counts is not None:
+                counts["overrides_rejected"] = counts.get("overrides_rejected", 0) + 1
+            log.warning("CARD_PAGES_OVERRIDE_SKIPPED field=%s", field)
+            continue
+        base[field] = safe
+        applied = True
+        if counts is not None:
+            counts["overrides_applied"] = counts.get("overrides_applied", 0) + 1
+    return _with_digest(base, now) if applied else dict(fields)
+
+
+async def load_overrides(pool: Any, actor_user_id: UUID) -> dict[tuple[str, str], dict[str, str]]:
+    """Live improver changes; none (and the pass carries on) when they cannot be read."""
+    try:
+        async with user_connection(pool, actor_user_id, f"card-pages-overrides:{uuid4()}",
+                                   readonly_snapshot=True) as connection:
+            return override_map(await connection.fetchval("select tcg_private.seo_page_overrides()"))
+    except Exception as exc:  # noqa: BLE001 - pages are still written as built
+        log.warning("CARD_PAGES_OVERRIDES_UNAVAILABLE type=%s", type(exc).__name__)
+        return {}
+
+
 def related_cards(cards: list[Mapping[str, Any]], index: int) -> list[Mapping[str, Any]]:
     """Up to 6 neighbours in the same set by number, priced ones first."""
     target = cards[index]
@@ -922,6 +1014,7 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
                          for s in sets]}
     if not await page_types_ready(client):
         raise CardPagesNotReady("The Shopify page types card and card_set do not exist yet")
+    overrides = await load_overrides(pool, actor_user_id)
     budget = limit if limit is not None else 10 ** 9
     fresh = new_pages if new_pages is not None else new_pages_per_pass()
     known_sets = await existing_pages(client, SET_TYPE)
@@ -968,6 +1061,8 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
             related = ([twin] if twin else []) + [gid for gid in neighbours if gid != twin]
             fields = card_fields(card, set_gid=set_gids.get(entry["handle"]), related=related[:RELATED_CARDS],
                                  now=now)
+            fields = with_overrides(fields, overrides.get((CARD_TYPE, handle)), now=now,
+                                    counts=counts, gid_for=lambda h: (known_cards.get(h) or (None,))[0])
             is_new = handle not in known_cards
             gid, wrote = await _safe(client, CARD_TYPE, handle, fields, counts,
                                      create=fields["noindex"] == "false" and fresh > 0, known=known_cards)
@@ -984,6 +1079,7 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
         if entry["handle"] in deferred:
             continue
         fields = set_fields(entry, entry["cards"], card_gids, now=now, card_handles=handles)
+        fields = with_overrides(fields, overrides.get((SET_TYPE, entry["handle"])), now=now, counts=counts)
         await _safe(client, SET_TYPE, entry["handle"], fields, counts, known=known_sets)
     await link_products(client, product_links(cards, card_gids), counts, sleep=sleep)
     log.info("CARD_PAGES_PASS sets=%s cards=%s written=%s created=%s unchanged=%s errors=%s deferred_sets=%s",
