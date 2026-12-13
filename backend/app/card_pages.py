@@ -123,6 +123,22 @@ def set_handle(card_set: Mapping[str, Any]) -> str:
     return "-".join(p for p in (slug(set_title(card_set["name_en"])), slug(card_set["language"])) if p)[:200]
 
 
+SEO_TITLE_MAX = 70
+SUFFIX = " | Drop Rate"
+
+
+def seo_title_text(main: str) -> str:
+    """Fit the page title in 70 characters, cutting the main part at a word, never the suffix.
+
+    A cut "| Drop" made the theme add its own " – Drop Rate" (seen 13 Dec).
+    """
+    room = SEO_TITLE_MAX - len(SUFFIX)
+    main = _text(main)
+    if len(main) > room:
+        main = main[:room].rsplit(" ", 1)[0].rstrip(" -–|,")
+    return main + SUFFIX
+
+
 def money(minor: int | None) -> str:
     return "" if not minor else f"£{minor / 100:,.2f}"
 
@@ -172,16 +188,32 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
         "in_stock": json.dumps(stock) if stock else "",
         "related": json.dumps(related) if related else "",
         "intro": description,
-        "seo_title": f"{title} UK Price" + (f" {money(minor)}" if has_value else "") + " | Drop Rate",
+        "seo_title": seo_title_text(f"{title} UK Price" + (f" {money(minor)}" if has_value else "")),
         "seo_description": description[:320],
         "noindex": "false" if (has_value or stock) else "true",
     }
-    fields["seo_title"] = fields["seo_title"][:70]
     return _with_digest(fields, now)
 
 
+def card_table(cards: list[Mapping[str, Any]], card_handles: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Every card of the set for the set page's list (a JSON field: Liquid lists stop at 50).
+
+    ``h`` (the card page address) only for cards that have a page.
+    """
+    ordered = sorted(cards, key=lambda c: (_number_value(c["number"]), c["provider_id"]))
+    rows = []
+    for card in ordered:
+        minor = (card.get("price") or {}).get("market_value_minor")
+        rows.append({"t": card["name_en"] + (f" ({printing_label(card['provider_id'])})"
+                                             if printing_label(card["provider_id"]) else ""),
+                     "n": card["number"], "r": rarity_words(card.get("rarity")),
+                     "p": round(minor / 100, 2) if minor else None,
+                     "h": card_handles.get(card["key"])})
+    return rows
+
+
 def set_fields(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], card_gids: Mapping[str, str],
-               *, now: datetime) -> dict[str, Any]:
+               *, now: datetime, card_handles: Mapping[str, str] | None = None) -> dict[str, Any]:
     title = set_title(card_set["name_en"])
     priced = [c for c in cards if (c.get("price") or {}).get("market_value_minor")]
     top = sorted(priced, key=lambda c: -c["price"]["market_value_minor"])[:TOP_CARDS]
@@ -205,7 +237,8 @@ def set_fields(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], card
         "in_stock": json.dumps(stock[:250]) if stock else "",
         "cards": json.dumps(ordered) if ordered else "",
         "top_cards": json.dumps([card_gids[c["key"]] for c in top if c["key"] in card_gids]) or "",
-        "seo_title": f"{title} {language} Card List & UK Prices | Drop Rate"[:70],
+        "seo_title": seo_title_text(f"{title} {language} Card List & UK Prices"),
+        "card_table": json.dumps(card_table(cards, card_handles or {}), ensure_ascii=False),
         "seo_description": intro[:320],
         "noindex": "false" if (priced or stock) else "true",
     }
@@ -524,8 +557,9 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
             if wrote:
                 budget -= 1
                 await sleep(WRITE_PAUSE_SECONDS)
+    handles = {card["key"]: card_handle(card) for card in cards if card["key"] in card_gids}
     for entry in sets:  # second pass: card lists and top cards now that card ids exist
-        fields = set_fields(entry, entry["cards"], card_gids, now=now)
+        fields = set_fields(entry, entry["cards"], card_gids, now=now, card_handles=handles)
         await _safe(client, SET_TYPE, entry["handle"], fields, counts, known=known_sets)
     log.info("CARD_PAGES_PASS sets=%s cards=%s written=%s unchanged=%s errors=%s",
              counts["sets"], counts["cards"], counts["written"], counts["unchanged"], counts["errors"])
