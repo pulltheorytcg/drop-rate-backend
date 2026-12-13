@@ -251,7 +251,7 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     const box = w.DropRateScanSell.render(SELL, h.ctx);
     box.querySelector('[data-scan-sell]').click(); await tick(); h.release(); await tick(12);
     assert.equal(h.calls.filter(c => c.url.endsWith('/sell')).length, 0);
-    assert.match(box.textContent, /not put on sale: choose the version there/);
+    assert.match(box.textContent, /not put on sale: it was saved as a different printing/);
     assert.deepEqual(h.ctx.states, ['GOING', 'NOT_LIVE']);
   }
 
