@@ -54,7 +54,11 @@ from .listing_image_backfill import MAX_PRODUCTS, run_backfill
 from .settings import get_settings
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
 from .shopify_copy_groups import sync_shopify_copy_group_metadata
-from .shopify_google_channel import SAMPLE_WATERMARK_PICTURE, SAMPLE_WATERMARK_SQL
+from .shopify_google_channel import (
+    PRE_RELEASE_STANDARD_PICTURE,
+    SAMPLE_WATERMARK_PICTURE,
+    google_withhold_reason,
+)
 from .shopify_seo_resync import CANDIDATES_SQL, LISTING, SEO, group_products, resync_seo_text
 
 log = logging.getLogger(__name__)
@@ -444,8 +448,10 @@ async def _sample_products(request: Request, user: AuthenticatedUser, request_id
             links = row["links"]
             links = json.loads(links) if isinstance(links, (str, bytes)) else list(links or [])
             ids = [str(link["inventory_id"]) for link in links]
-            if await connection.fetchval(SAMPLE_WATERMARK_SQL, ids):
-                out.append({"shopify_product_gid": row["shopify_product_gid"], "links": links})
+            reason = await google_withhold_reason(connection, ids)
+            if reason in (SAMPLE_WATERMARK_PICTURE, PRE_RELEASE_STANDARD_PICTURE):
+                out.append({"shopify_product_gid": row["shopify_product_gid"], "links": links,
+                            "reason": reason})
     return out
 
 
@@ -491,6 +497,8 @@ async def google_sample_report(
     return jsonable_encoder({
         "mode": "DRY_RUN",
         "reason": SAMPLE_WATERMARK_PICTURE,
+        "reasons": {r: sum(1 for p in products if p.get("reason") == r)
+                    for r in (SAMPLE_WATERMARK_PICTURE, PRE_RELEASE_STANDARD_PICTURE)},
         "sample_picture_listings": len(products),
         "on_google_now": len(on_google),
         "product_ids_to_apply": on_google,
@@ -544,8 +552,8 @@ async def google_sample_apply(
                             action="SHOPIFY_GOOGLE_CHANNEL_WITHHELD", link_id=link["link_id"],
                             old={"shopify_product_gid": gid, "inventory_id": link["inventory_id"], "google": True},
                             new={"google": status != "WITHHELD", "status": status,
-                                 "reason": SAMPLE_WATERMARK_PICTURE},
-                            notes="Google & YouTube channel only (Plan 30, owner decision 13 Dec 2026).")
+                                 "reason": row.get("reason", SAMPLE_WATERMARK_PICTURE)},
+                            notes="Google & YouTube channel only (Plan 30/31, owner decisions 13 Dec 2026).")
                 audit = True
             except Exception as exc:  # noqa: BLE001 - Shopify already changed; report it, never hide it
                 log.error("SHOPIFY_GOOGLE_SAMPLE_AUDIT_FAILED product=%s type=%s", gid, type(exc).__name__)

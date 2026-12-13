@@ -104,7 +104,9 @@ def test_withhold_reason_comes_from_the_copies_own_picture_records() -> None:
     item = uuid4()
     assert asyncio.run(google.google_withhold_reason(conn, [item, None])) == google.SAMPLE_WATERMARK_PICTURE
     assert conn.calls == [(google.SAMPLE_WATERMARK_SQL, ([str(item)],))]
-    assert asyncio.run(google.google_withhold_reason(Conn(answer=False), [item])) is None
+    none = Conn(answer=False)
+    assert asyncio.run(google.google_withhold_reason(none, [item])) is None
+    assert [sql for sql, _ in none.calls] == [google.SAMPLE_WATERMARK_SQL, google.PRE_RELEASE_STANDARD_SQL]
     assert asyncio.run(google.google_withhold_reason(Conn(answer=True), [])) is None
 
 
@@ -143,8 +145,8 @@ def test_every_publish_point_asks_for_the_withhold_reason() -> None:
 # --- Founder route for live listings ------------------------------------------
 
 class SampleDb:
-    def __init__(self, products, sample):
-        self.products, self.sample = products, sample
+    def __init__(self, products, sample, pre_release=()):
+        self.products, self.sample, self.pre_release = products, sample, set(pre_release)
         self.audits, self.readonly = [], []
 
     async def fetch(self, sql, *args):
@@ -152,8 +154,10 @@ class SampleDb:
         return [{"shopify_product_gid": gid, "links": json.dumps(links)} for gid, links in self.products.items()]
 
     async def fetchval(self, sql, *args):
-        assert sql == google.SAMPLE_WATERMARK_SQL
-        return any(link_id in self.sample for link_id in args[0])
+        if sql == google.SAMPLE_WATERMARK_SQL:
+            return any(link_id in self.sample for link_id in args[0])
+        assert sql == google.PRE_RELEASE_STANDARD_SQL
+        return any(link_id in self.pre_release for link_id in args[0])
 
     async def execute(self, sql, *args):
         assert sql == jobs.AUDIT_SQL
@@ -214,3 +218,34 @@ def test_apply_needs_the_exact_confirmation_word_and_a_platform_admin(env) -> No
     refused = env.client.get("/api/v1/shopify/google-sample/report")
     assert refused.status_code in {401, 403}
     assert env.shop.calls == []
+
+
+class PreReleaseConn:
+    async def fetchval(self, sql, *args):
+        return sql == google.PRE_RELEASE_STANDARD_SQL
+
+
+def test_pre_release_with_the_standard_print_picture_is_withheld() -> None:
+    reason = asyncio.run(google.google_withhold_reason(PreReleaseConn(), [uuid4()]))
+    assert reason == google.PRE_RELEASE_STANDARD_PICTURE
+
+
+def test_pre_release_rule_matches_only_bandai_dragon_ball_card_list_pictures() -> None:
+    import re
+    pattern = re.compile(google.STANDARD_PRINT_HOST_PATTERN, re.I)
+    assert pattern.search("https://www.dbs-cardgame.com/images/cardlist/cardimg/BT18-004.png")
+    assert not pattern.search("https://dbs-cardgame.com.evil.example/images/cardlist/x.png")
+    assert "pre-?release" in google.PRE_RELEASE_STANDARD_SQL
+
+
+def test_report_and_apply_include_pre_release_listings(env) -> None:
+    a = str(uuid4())
+    products = {"gid://shopify/Product/9": [{"link_id": str(uuid4()), "owner_id": str(OWNER), "inventory_id": a}]}
+    env.db = SampleDb(products, sample=set(), pre_release={a})
+    env.shop = Shop(published=True)
+    body = env.client.get("/api/v1/shopify/google-sample/report").json()
+    assert body["reasons"][google.PRE_RELEASE_STANDARD_PICTURE] == 1
+    assert body["product_ids_to_apply"] == ["gid://shopify/Product/9"]
+    applied = env.client.post("/api/v1/shopify/google-sample/apply", json={
+        "confirm": jobs.GOOGLE_SAMPLE_CONFIRMATION, "product_ids": ["gid://shopify/Product/9"]}).json()
+    assert applied["counts"] == {"WITHHELD": 1}
