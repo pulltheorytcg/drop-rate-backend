@@ -387,16 +387,46 @@ async def page_types_ready(client: Any) -> bool:
     return {CARD_TYPE, SET_TYPE} <= {n.get("type") for n in nodes if isinstance(n, dict)}
 
 
+LIST_QUERY = """
+query DropRateCardPagesList($type: String!, $after: String) {
+  metaobjects(type: $type, first: 250, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { id handle field(key: "data_digest") { value } }
+  }
+}
+"""
+
+
+async def existing_pages(client: Any, kind: str) -> dict[str, tuple[str, str]]:
+    """{handle: (id, digest)} for every page of a type: ~20 calls instead of one per card."""
+    pages: dict[str, tuple[str, str]] = {}
+    after = None
+    while True:
+        data = await client.graphql(query=LIST_QUERY, variables={"type": kind, "after": after})
+        block = data.get("metaobjects") or {}
+        for node in block.get("nodes") or []:
+            pages[str(node["handle"])] = (str(node["id"]), str((node.get("field") or {}).get("value") or ""))
+        info = block.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            return pages
+        after = info.get("endCursor")
+
+
 async def upsert(client: Any, kind: str, handle: str, fields: Mapping[str, str], *,
-                 create: bool = True) -> tuple[str | None, bool]:
+                 create: bool = True, known: dict[str, tuple[str, str]] | None = None) -> tuple[str | None, bool]:
     """Write one page if its digest changed; returns (gid, written). Fails closed on userErrors.
 
     With ``create=False`` a page that does not exist yet is not made (Google's rule on
     mass-made pages: a new page needs a real price or our stock); an existing one is
     still updated, e.g. to ``noindex`` when its price evidence went away.
     """
-    existing = await client.graphql(query=EXISTING_QUERY, variables={"handle": {"type": kind, "handle": handle}})
-    found = existing.get("metaobjectByHandle")
+    if known is not None:
+        entry = known.get(handle)
+        found = {"id": entry[0], "field": {"value": entry[1]}} if entry else None
+    else:
+        existing = await client.graphql(query=EXISTING_QUERY,
+                                        variables={"handle": {"type": kind, "handle": handle}})
+        found = existing.get("metaobjectByHandle")
     if not found and not create:
         return None, False
     if found and ((found.get("field") or {}).get("value")) == fields["data_digest"]:
@@ -412,6 +442,8 @@ async def upsert(client: Any, kind: str, handle: str, fields: Mapping[str, str],
     values = {f.get("key"): f.get("value") for f in written.get("fields") or []}
     if values.get("data_digest") != fields["data_digest"]:
         raise RuntimeError(f"Shopify read-back differs for {kind} {handle}")
+    if known is not None:
+        known[handle] = (str(written["id"]), fields["data_digest"])
     return str(written["id"]), True
 
 
@@ -436,14 +468,15 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
     if not await page_types_ready(client):
         raise CardPagesNotReady("The Shopify page types card and card_set do not exist yet")
     budget = limit if limit is not None else 10 ** 9
+    known_sets = await existing_pages(client, SET_TYPE)
+    known_cards = await existing_pages(client, CARD_TYPE)
     set_gids: dict[str, str] = {}
     for entry in sets:  # first pass: make missing set pages (no card lists yet) so cards can point at them
-        found = await _existing(client, SET_TYPE, entry["handle"])
-        if found:
-            set_gids[entry["handle"]] = found
+        if entry["handle"] in known_sets:
+            set_gids[entry["handle"]] = known_sets[entry["handle"]][0]
             continue
         fields = set_fields(entry, entry["cards"], {}, now=now)
-        gid, wrote = await _safe(client, SET_TYPE, entry["handle"], fields, counts)
+        gid, wrote = await _safe(client, SET_TYPE, entry["handle"], fields, counts, known=known_sets)
         if gid:
             set_gids[entry["handle"]] = gid
         if wrote:
@@ -451,11 +484,8 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
             await sleep(WRITE_PAUSE_SECONDS)
     # Existing card page ids first, so related cards point at real pages and every card is
     # written at most once per night (a new card's neighbours fill in the night after).
-    card_gids: dict[str, str] = {}
-    for card in cards:
-        found = await _existing(client, CARD_TYPE, card_handle(card))
-        if found:
-            card_gids[card["key"]] = found
+    card_gids = {card["key"]: known_cards[card_handle(card)][0] for card in cards
+                 if card_handle(card) in known_cards}
     for entry in sets:
         ordered = sorted(entry["cards"], key=lambda c: (_number_value(c["number"]), c["provider_id"]))
         for index, card in enumerate(ordered):
@@ -464,7 +494,7 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
             related = [card_gids[c["key"]] for c in related_cards(ordered, index) if c["key"] in card_gids]
             fields = card_fields(card, set_gid=set_gids.get(entry["handle"]), related=related, now=now)
             gid, wrote = await _safe(client, CARD_TYPE, card_handle(card), fields, counts,
-                                     create=fields["noindex"] == "false")
+                                     create=fields["noindex"] == "false", known=known_cards)
             if gid:
                 card_gids[card["key"]] = gid
             if wrote:
@@ -472,21 +502,15 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
                 await sleep(WRITE_PAUSE_SECONDS)
     for entry in sets:  # second pass: card lists and top cards now that card ids exist
         fields = set_fields(entry, entry["cards"], card_gids, now=now)
-        await _safe(client, SET_TYPE, entry["handle"], fields, counts)
+        await _safe(client, SET_TYPE, entry["handle"], fields, counts, known=known_sets)
     log.info("CARD_PAGES_PASS sets=%s cards=%s written=%s unchanged=%s errors=%s",
              counts["sets"], counts["cards"], counts["written"], counts["unchanged"], counts["errors"])
     return {"mode": "APPLY", "counts": counts}
 
 
-async def _existing(client, kind, handle) -> str | None:
-    data = await client.graphql(query=EXISTING_QUERY, variables={"handle": {"type": kind, "handle": handle}})
-    found = data.get("metaobjectByHandle")
-    return str(found["id"]) if found and found.get("id") else None
-
-
-async def _safe(client, kind, handle, fields, counts, *, create=True):
+async def _safe(client, kind, handle, fields, counts, *, create=True, known=None):
     try:
-        gid, wrote = await upsert(client, kind, handle, fields, create=create)
+        gid, wrote = await upsert(client, kind, handle, fields, create=create, known=known)
     except Exception as exc:  # noqa: BLE001 - one bad page never stops the pass
         counts["errors"] += 1
         log.warning("CARD_PAGES_WRITE_FAILED kind=%s handle=%s type=%s", kind, handle, type(exc).__name__)
