@@ -17,6 +17,7 @@ import logging
 import os
 import re
 from datetime import date
+from typing import Any
 
 import asyncpg
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -136,6 +137,27 @@ async def want_card(payload: CardWant, request: Request) -> JSONResponse:
     return JSONResponse({"status": "recorded", "wants": int(wants or 0)}, headers=headers)
 
 
+# Crawlers run page scripts too; their loads are not buyers looking at a card.
+BOT_AGENT = re.compile(r"bot|crawl|spider|slurp|lighthouse|headless|inspectiontool|preview|monitor|python|curl|wget",
+                       re.IGNORECASE)
+
+
+async def record_view(connection: Any, request: Request, handle: str) -> None:
+    """Plan 31 wanted list: a card page loaded by a browser counts as one view per visitor per day.
+
+    Same privacy as wants (a daily keyed hash, nothing personal). Only from the store's own pages, never
+    from a crawler, and never at the cost of the answer: a failure here is logged and ignored."""
+    agent = request.headers.get("user-agent") or ""
+    secret = want_secret(request)
+    if not secret or allowed_origin(request) is None or not agent or BOT_AGENT.search(agent):
+        return
+    key = visitor_key(secret, _client_network_identity(request), agent, date.today())
+    try:
+        await connection.execute("select tcg_private.record_store_card_view($1, $2)", handle, key)
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError) as exc:
+        logger.warning("Store card view not recorded: %s", type(exc).__name__)
+
+
 @router.get("/api/v1/public/store/card/{handle}")
 async def card_context(handle: str, request: Request) -> JSONResponse:
     clean = clean_handle(handle)
@@ -144,6 +166,7 @@ async def card_context(handle: str, request: Request) -> JSONResponse:
         async with request.app.state.db_pool.acquire() as connection:
             wants = await connection.fetchval(
                 "select tcg_private.store_card_want_count($1)", clean)
+            await record_view(connection, request, clean)
     except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError) as exc:
         logger.warning("Store card context unavailable: %s", type(exc).__name__)
         return JSONResponse({"detail": UNAVAILABLE}, status_code=503, headers=headers)

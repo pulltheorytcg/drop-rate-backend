@@ -3931,6 +3931,9 @@ window.DropRateScanner = (() => {
         const body = node("div", "dr-scan-review-body"); body.append(this.thumb(item, "dr-scan-review-thumb"));
         const copy = node("div", "dr-scan-review-copy");
         copy.append(node("strong", "dr-scan-card-value", priceText(item)));
+        // Plan 31 (13 Dec 2026): a card on the wanted list gets one line of text under its price. Never a step.
+        const wantedTile = item.status === "queued" || item.status === "processing" ? null : this.wantedNote(item, selected(item));
+        if (wantedTile) copy.append(wantedTile);
         // 12 Dec 2026 (375x812): the tile's Sell block sits right under the price, above the details and Add.
         const sellSlot = node("div", "dr-scan-sell-slot"); copy.append(sellSlot);
         const fields = node("dl");
@@ -4406,6 +4409,29 @@ window.DropRateScanner = (() => {
       return null;
     }
 
+    /* Plan 31 (13 Dec 2026): "Buyers are looking for this one" on a scanned card that is on the wanted list, from
+       scan-wanted.js (only when that module is on the page). Asked once per catalogue card, in the background; the
+       tile is drawn at once and redrawn only if the answer is yes. Text only: no button, no step, no confirmation,
+       and any failure shows nothing. Raw single cards only (the wanted price is a raw card's price). */
+    wantedNote(item, candidate) {
+      const wanted = window.DropRateScanWanted, id = candidate?.catalogue_id;
+      if (typeof wanted?.check !== "function" || !id || this.options.role !== "seller" || graded(item) || book(item)
+        || item.mode === "SEALED") return null;
+      const known = this.wantedAnswers || (this.wantedAnswers = new Map());
+      if (!known.has(id)) {
+        known.set(id, null);
+        wanted.check(id, path => this.request(path)).then(answer => {
+          if (!answer) return;
+          known.set(id, answer);
+          if (!this.active()) return;
+          if (this.view === "review") this.renderReview();
+          if (this.edit && !this.sheet.hidden && !this.details.classList.contains("is-search")) this.renderDetails();
+        }).catch(() => {});
+        return null;
+      }
+      return known.get(id) ? wanted.note(known.get(id)) : null;
+    }
+
     scanSellOn() {
       const sell = window.DropRateScanSell;
       return this.options.role === "seller" && typeof sell?.offer === "function" && typeof sell?.render === "function";
@@ -4691,6 +4717,8 @@ window.DropRateScanner = (() => {
       content.append(answer);
       // 12 Dec 2026 (24-J's recording review, 375x812): Sell sits right under the card's name and price, above the
       // fold, not below "Save scan as", the grader chips and the version tiles.
+      const wantedSheet = edit.selected ? this.wantedNote(item, edit.selected) : null;
+      if (wantedSheet) content.append(wantedSheet);
       const sellBlock = this.scanSellSheetBlock(item, edit);
       if (sellBlock) content.append(sellBlock);
       const noSuggestion = !(item.candidates || []).length && !edit.selected && !book(item);
