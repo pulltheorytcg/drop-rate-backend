@@ -90,10 +90,16 @@ def build_guide(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], *,
             + (f", and {over_ten} {'card is' if over_ten == 1 else 'cards are'} worth £10 or more." if over_ten
                else "; none is worth £10 or more right now."))
         top = max(priced, key=_minor)
-        paragraphs.append(
-            f"The most valuable card is {top['name_en']} {top['number']} at {cp.money(_minor(top))}. "
-            f"{ebay} of the prices are the middle of UK eBay asking prices from three or more sellers; "
-            f"{len(priced) - ebay} are the Cardmarket guide in pounds.")
+        if ebay == 0:
+            basis = (f"All {len(priced)} prices are the Cardmarket guide in pounds; no card has three or more "
+                     f"UK eBay sellers yet.") if len(priced) > 1 else "The price is the Cardmarket guide in pounds."
+        elif ebay == len(priced):
+            basis = (f"All {len(priced)} prices are the middle of UK eBay asking prices from three or more sellers."
+                     if len(priced) > 1 else "The price is the middle of UK eBay asking prices from three or more sellers.")
+        else:
+            basis = (f"{ebay} of the prices are the middle of UK eBay asking prices from three or more sellers; "
+                     f"{len(priced) - ebay} are the Cardmarket guide in pounds.")
+        paragraphs.append(f"The most valuable card is {top['name_en']} {top['number']} at {cp.money(_minor(top))}. {basis}")
     else:
         paragraphs.append("We don't have enough UK price evidence for any card in this set yet.")
     paragraphs.append(f"We have {len(stock)} {'card' if len(stock) == 1 else 'cards'} from this set in stock."
@@ -107,7 +113,7 @@ def build_guide(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], *,
             rarities.setdefault(word, []).append(_minor(card))
     rarity_rows = sorted(({"r": word, "n": counts[word], "priced": len(rarities.get(word, [])),
                            "avg": _p(int(sum(rarities[word]) / len(rarities[word]))) if rarities.get(word) else None}
-                          for word in counts), key=lambda r: -(r["avg"] or 0))
+                          for word in counts), key=lambda r: -(r["avg"] or 0)) if priced else []
     cheapest = sorted(priced, key=lambda c: (_minor(c), c["number"]))[:CHEAPEST]
     risers, fallers = movers(cards, before or {}, handles) if has_week else ([], [])
     if has_week:
