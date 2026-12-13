@@ -125,6 +125,9 @@ class Shopify:
         self.writes: list[tuple] = []
         self.list_calls = 0
         self.lookups = 0
+        self.product_links: dict[str, str] = {}
+        self.link_writes: list[tuple] = []
+        self.link_errors = None
 
     @asynccontextmanager
     async def session(self):
@@ -139,6 +142,19 @@ class Shopify:
             nodes = [{"id": page["id"], "handle": h, "field": {"value": page["digest"]}}
                      for (t, h), page in self.pages.items() if t == variables["type"]]
             return {"metaobjects": {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+        if "nodes(ids:" in query:
+            return {"nodes": [{"id": gid, "metafield": ({"value": self.product_links[gid]}
+                                                        if gid in self.product_links else None)}
+                              for gid in variables["ids"]]}
+        if "metafieldsSet" in query:
+            if self.link_errors:
+                return {"metafieldsSet": {"metafields": [], "userErrors": self.link_errors}}
+            for m in variables["metafields"]:
+                assert (m["namespace"], m["key"], m["type"]) == ("drop_rate", "card_page", "single_line_text_field")
+                self.product_links[m["ownerId"]] = m["value"]
+                self.link_writes.append((m["ownerId"], m["value"]))
+            return {"metafieldsSet": {"metafields": [{"key": "card_page", "value": m["value"]}
+                                                     for m in variables["metafields"]], "userErrors": []}}
         handle = variables["handle"]
         key = (handle["type"], handle["handle"])
         if "metaobjectByHandle" in query:
@@ -333,3 +349,29 @@ def test_set_page_card_table_lists_every_card_not_just_fifty() -> None:
     assert table[0] == {"t": "Monkey.D.Luffy", "n": "OP09-001", "r": "Secret Rare", "p": 0.1,
                         "h": "monkey-d-luffy-op09-001-english"}
     assert table[1]["p"] is None and table[1]["h"] is None
+
+
+def test_stocked_products_link_to_their_card_page_once_and_never_to_a_reprint(world) -> None:
+    shop = Shopify()
+    first = asyncio.run(cp.run_pass(object(), shop, uuid4(), apply=True, now=NOW, sleep=_no_sleep))
+    # Product 77 is OP09-002's own copy; product 78 is a PRB02 reprint, never shown as OP09-003 stock.
+    assert shop.product_links == {"gid://shopify/Product/77": "card-2-op09-002-english"}
+    assert first["counts"]["products_linked"] == 1 and first["counts"]["product_link_errors"] == 0
+    asyncio.run(cp.run_pass(object(), shop, uuid4(), apply=True, now=NOW, sleep=_no_sleep))
+    assert shop.link_writes == [("gid://shopify/Product/77", "card-2-op09-002-english")]
+
+
+def test_a_refused_product_link_is_counted_and_pages_still_written(world) -> None:
+    shop = Shopify()
+    shop.link_errors = [{"field": ["metafields"], "message": "bad"}]
+    report = asyncio.run(cp.run_pass(object(), shop, uuid4(), apply=True, now=NOW, sleep=_no_sleep))
+    assert report["counts"]["product_link_errors"] == 1 and report["counts"]["errors"] == 0
+    assert shop.product_links == {}
+    assert ("card", "card-2-op09-002-english") in shop.pages
+
+
+def test_product_links_skip_cards_without_a_page() -> None:
+    cards = [dict(_card(provider_id="OP09-001", number="OP09-001"), key="a", stock=["gid://shopify/Product/1"]),
+             dict(_card(provider_id="OP09-002", number="OP09-002"), key="b", stock=["gid://shopify/Product/2"])]
+    links = cp.product_links(cards, {"a": "gid://shopify/Metaobject/1"})
+    assert list(links) == ["gid://shopify/Product/1"]

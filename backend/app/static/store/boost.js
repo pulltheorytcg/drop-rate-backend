@@ -72,9 +72,57 @@
     });
   }
 
+  // Free UK postage threshold, matching the store's Royal Mail Tracked 48 rate (free at £50).
+  var FREE_POSTAGE_PENCE = 5000;
+
+  function cardPageLink() {
+    var handle = root.getAttribute('data-card-page');
+    if (!handle || !/^[a-z0-9][a-z0-9-]{1,198}[a-z0-9]$/.test(handle)) return;
+    var anchor = document.querySelector('.dr-pdp-summary');
+    if (!anchor || document.querySelector('.dr-cardlink')) return;
+    style();
+    var p = el('p', 'dr-cardlink');
+    var a = el('a', '', "This card's UK price and every copy we have");
+    a.href = '/pages/card/' + handle;
+    p.appendChild(a);
+    anchor.parentNode.insertBefore(p, anchor.nextSibling);
+  }
+
+  function postageBar() {
+    var anchor = document.querySelector('.dr-pdp-summary') || document.querySelector('main form[action="/cart"]');
+    if (!anchor) return;
+    style();
+    var bar = document.querySelector('.dr-postage');
+    if (!bar) {
+      bar = el('p', 'dr-postage');
+      bar.setAttribute('role', 'status');
+      anchor.parentNode.insertBefore(bar, anchor);
+    }
+    fetch('/cart.js', { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (cart) {
+        if (!cart) return;
+        var left = FREE_POSTAGE_PENCE - (cart.total_price || 0);
+        if (left <= 0) bar.textContent = 'Your basket has free UK postage.';
+        else if (cart.item_count > 0) bar.textContent = 'Add \u00a3' + (left / 100).toFixed(2) + ' more for free UK postage.';
+        else bar.textContent = 'Free UK postage on orders of \u00a350 or more.';
+      })
+      .catch(function () {});
+  }
+
   function run() {
     var slots = document.querySelectorAll('[data-dr-slot="want"]');
     for (var i = 0; i < slots.length; i++) wantSlot(slots[i]);
+    var template = root.getAttribute('data-template') || '';
+    if (template.indexOf('product') === 0) {
+      cardPageLink();
+      postageBar();
+    } else if (template.indexOf('cart') === 0) {
+      postageBar();
+    }
+    document.addEventListener('cart:update', function () {
+      if (document.querySelector('.dr-postage')) postageBar();
+    });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);

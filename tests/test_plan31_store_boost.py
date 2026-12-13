@@ -179,3 +179,11 @@ def test_migration_keeps_wants_private_and_capped():
     assert "on conflict (card_handle, visitor_key, wanted_on) do nothing" in sql
     for personal in ("email", " ip ", "ip_address", "cookie text"):
         assert personal not in sql.split("begin;", 1)[1]
+
+
+def test_script_links_products_to_their_card_page_and_states_the_free_postage_rule():
+    js = SCRIPT.read_text(encoding="utf-8")
+    assert "var FREE_POSTAGE_PENCE = 5000;" in js  # Royal Mail Tracked 48 is free from £50 (13 Dec)
+    assert "data-card-page" in js and "'/pages/card/' + handle" in js
+    assert "/^[a-z0-9][a-z0-9-]{1,198}[a-z0-9]$/.test(handle)" in js
+    assert "fetch('/cart.js'" in js

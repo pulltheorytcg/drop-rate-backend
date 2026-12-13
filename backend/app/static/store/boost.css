@@ -3,3 +3,5 @@
 .dr-want__count{color:#4a5568;font-size:14px}
 .dr-want__note{flex-basis:100%;margin:0;color:#4a5568;font-size:13px}
 .dr-want button[disabled]{opacity:.7;cursor:default}
+.dr-cardlink{margin:12px 0;font-size:14px}
+.dr-postage{margin:0 0 12px;padding:8px 12px;border-radius:6px;background:#f4f7fb;font-size:14px}
