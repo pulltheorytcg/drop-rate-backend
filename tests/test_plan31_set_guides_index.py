@@ -63,7 +63,7 @@ def test_guide_without_any_price_says_so() -> None:
     cards = [_card("OP99-010")]
     guide = sg.build_guide(_set(cards), cards, handles={}, now=NOW)
     assert "We don't have enough UK price evidence for any card in this set yet." in guide["paragraphs"]
-    assert guide["cheapest"] == [] and guide["total"] is None
+    assert guide["cheapest"] == [] and guide["total"] is None and guide["rarities"] == []
 
 
 def test_movers_need_five_percent_and_25p() -> None:
@@ -202,3 +202,21 @@ def test_migration_keeps_the_table_private_and_only_records_changes() -> None:
                  "card_price_mark_range()"):
         assert f"grant execute on function tcg_private.{name} to tcg_api" in sql
     assert "delete" not in sql.lower().replace("deleted", "")
+
+
+def test_first_day_says_records_start_instead_of_unchanged() -> None:
+    rows = [_row(i, 1000, 1000, start_on=date(2026, 12, 13)) for i in range(1, 30)]
+    fields = pi.build_month("ONE_PIECE_CARD_GAME", date(2026, 12, 1), rows, today=date(2026, 12, 13))
+    assert "start on 13 Dec 2026, with 29 cards priced" in fields["intro"]
+    assert "unchanged" not in fields["intro"] and "compares" not in fields["intro"]
+    assert json.loads(fields["set_averages"]) == [] and json.loads(fields["summary"])["tracked"] == 0
+    assert fields["noindex"] == "true"
+
+
+def test_price_basis_sentence_reads_naturally() -> None:
+    cm = [_card("OP99-001", 120), _card("OP99-002", 80)]
+    text = " ".join(sg.build_guide(_set(cm), cm, handles={}, now=NOW)["paragraphs"])
+    assert "All 2 prices are the Cardmarket guide in pounds; no card has three or more UK eBay sellers yet." in text
+    eb = [_card("OP99-001", 120, source="EBAY_ASKING", sellers=3), _card("OP99-002", 80, source="EBAY_ASKING", sellers=4)]
+    text = " ".join(sg.build_guide(_set(eb), eb, handles={}, now=NOW)["paragraphs"])
+    assert "All 2 prices are the middle of UK eBay asking prices" in text and "0 of" not in text

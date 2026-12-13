@@ -127,7 +127,14 @@ def build_month(system_code: str, first: date, rows: list[Mapping[str, Any]], *,
     days = (end_day - period_start).days if period_start else 0
     game = game_name(system_code)
     name = title(system_code, first)
-    if tracked and period_start:
+    if tracked and period_start and days < 1:
+        # Day one of our records: nothing to compare yet. Say so plainly instead of "unchanged".
+        intro = (f"Our UK price records for {game} cards start on {_d(period_start)}, with "
+                 f"{len(tracked)} cards priced. The first comparison appears here once we have a few days "
+                 f"of prices. {RULE}")
+        risers, fallers, set_rows, up, down, moves, basket = [], [], [], [], [], [], None
+        tracked = []
+    elif tracked and period_start:
         direction = "rose" if basket and basket > 0 else "fell" if basket and basket < 0 else "were unchanged"
         intro = (f"The {game} UK price index for {first:%B} {first.year} compares the UK price of "
                  f"{len(tracked)} {game} cards on {_d(period_start)} with {_d(end_day)}. "
