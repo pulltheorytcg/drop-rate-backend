@@ -1,0 +1,13 @@
+/* Plan 31: "Wanted now" on the seller's Home, and the scan-time note. */
+.owner-wanted-panel{margin-top:16px}
+.owner-wanted-list{list-style:none;margin:0;padding:4px 18px 4px}
+.owner-wanted-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid #eef2f6}
+.owner-wanted-row:last-child{border-bottom:0}
+.owner-wanted-text{display:flex;flex-direction:column;min-width:0}
+.owner-wanted-name{font-weight:600;overflow-wrap:anywhere}
+.owner-wanted-meta,.owner-wanted-why{font-size:.85em;color:#5b6573}
+.owner-wanted-why{color:#1f6f43}
+.owner-wanted-price{font-weight:700;white-space:nowrap}
+.owner-wanted-status{margin:0;padding:0 18px 4px;font-size:.85em;color:#5b6573}
+.owner-wanted-more{margin:0 18px 14px}
+.dr-scan-wanted-note{margin:6px 0 0;padding:6px 10px;border-radius:8px;background:#e9f7ef;color:#1f6f43;font-size:.9em;font-weight:600}

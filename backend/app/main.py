@@ -27,6 +27,7 @@ from .growth_report import router as growth_report_router
 from .store_own_stock import router as store_own_stock_router
 from .price_badge import router as price_badge_router
 from .search_console import router as search_console_router
+from .card_demand import router as wanted_router, founder_router as wanted_founder_router
 from .stream_probe import router as stream_probe_router
 from .seller_hub_shopify_sync import run_shopify_waitlist_sync
 from .device_storage import router as device_storage_router
@@ -408,6 +409,10 @@ def create_app() -> FastAPI:
             from . import search_console
             maintenance_tasks.append(asyncio.create_task(search_console.run_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
+            # Plan 31 engine 2: the wanted list (demand per card), nightly (TCG_WANTED_LIST_ENABLED, default on).
+            from . import card_demand
+            maintenance_tasks.append(asyncio.create_task(card_demand.run_loop(
+                job_db, settings, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
         for enabled,shopify in ((settings.catalogue_daily_refresh_enabled,False),(settings.shopify_auto_sync_enabled,True)):
@@ -707,6 +712,8 @@ def create_app() -> FastAPI:
     app.include_router(store_own_stock_router)
     app.include_router(price_badge_router)
     app.include_router(search_console_router)
+    app.include_router(wanted_router)
+    app.include_router(wanted_founder_router)
     app.include_router(stream_probe_router)
     app.include_router(access_control_router)
     app.include_router(founder_accounts_router)
