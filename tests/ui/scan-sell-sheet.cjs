@@ -28,7 +28,7 @@ const scan = () => ({run: {id: 'run-1', decision: 'NEEDS_REVIEW', top_catalogue_
 const SELL = {offer: 'SELL', catalogue_id: 'card-1', price_minor: 1250, condition: 'Near Mint', missing: [], picture: 'OK',
   grace_seconds: 0};
 
-function fixture({module = null, ready = async () => ({offer: 'OFF', reasons: ['FLAG_OFF'], missing: []}), result = scan} = {}) {
+function fixture({module = null, ready = async () => ({offer: 'OFF', reasons: ['FLAG_OFF'], missing: []}), result = scan, sellFails = []} = {}) {
   const dom = new JSDOM('<button id="launch">Scan</button>', {url: 'https://example.test', runScripts: 'outside-only', pretendToBeVisual: true});
   const w = dom.window;
   w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -53,7 +53,7 @@ function fixture({module = null, ready = async () => ({offer: 'OFF', reasons: ['
         { const sent = JSON.parse(options.body || '{}'); savedCatalogue = sent.selected_catalogue_id || sent.catalogue_id || savedCatalogue; }
         return {inventory: {id: 'inv-1', inventory_code: 'INV-1', version: 3}};
       }
-      if (url.endsWith('/inv-1/sell')) return {state: 'LIVE', item: {version: 4}};
+      if (url.endsWith('/inv-1/sell')) { const fail = sellFails.shift(); if (fail) { const e = new Error(fail.message || 'Bad gateway'); if (fail.status) e.status = fail.status; throw e; } return {state: 'LIVE', item: {version: 4}}; }
       if (url.endsWith('/owner/inventory/inv-1') && options.method === 'GET') return {catalogue_id: savedCatalogue, version: 3};
       return {};
     },
@@ -279,6 +279,37 @@ async function cameraSheet(options) {
     assert.equal(sold.length, 1, `sold after typing ${typed}`);
     assert.equal(JSON.parse(sold[0].body).store_price_minor, minor);
     f.finish(); checks++;
+  }
+  // 13 Dec 2026 (owner's live test, run 9cc1446a): the add worked, then the API restarted and the sale step failed.
+  // (a) a temporary failure (no status / 5xx) is tried once more and sells; (b) failing twice leaves the copy added
+  // with "Try again", which sells that same copy with no second add; (c) a refusal (4xx) is not retried.
+  {
+    const fast = async () => ({...SELL, grace_seconds: 0});
+    const f = await cameraSheet({module: 'real', ready: fast, sellFails: [{status: 502}]});
+    f.sheet().querySelector('[data-scan-sell]').click();
+    await new Promise(r => setTimeout(r, 1700)); await settle(); await settle();
+    assert.equal(f.of('/inventory/inv-1/sell').length, 2, 'a 502 is tried once more');
+    assert.equal(f.of('/owner/recognition-intake').length, 1, 'one add');
+    assert.match(f.sheet().textContent, /On sale at £12\.50/);
+    f.finish(); checks++;
+
+    const g = await cameraSheet({module: 'real', ready: fast, sellFails: [{}, {}]});
+    g.sheet().querySelector('[data-scan-sell]').click();
+    await new Promise(r => setTimeout(r, 1700)); await settle(); await settle();
+    const again = g.sheet().querySelector('[data-scan-sell-retry]');
+    assert.ok(again, 'Try again after the sale step failed twice');
+    assert.match(g.sheet().textContent, /in your collection, not on sale yet/);
+    again.click(); await settle(); await settle();
+    assert.equal(g.of('/owner/recognition-intake').length, 1, 'Try again never adds a second copy');
+    assert.equal(g.of('/inventory/inv-1/sell').length, 3);
+    assert.match(g.sheet().textContent, /On sale at £12\.50/);
+    g.finish(); checks++;
+
+    const h = await cameraSheet({module: 'real', ready: fast, sellFails: [{status: 409, message: 'Version changed'}]});
+    h.sheet().querySelector('[data-scan-sell]').click(); await settle(); await settle();
+    assert.equal(h.of('/inventory/inv-1/sell').length, 1, 'a 4xx is not retried');
+    assert.ok(h.sheet().querySelector('[data-scan-sell-retry]'));
+    h.finish(); checks++;
   }
   console.log(`Scan sell on the camera sheet: ${checks} off, sell, hold-and-undo, version-tap, placement and scroll checks passed.`);
 })().catch(error => { console.error(error); process.exit(1); });
