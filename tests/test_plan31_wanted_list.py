@@ -129,7 +129,7 @@ def test_rows_join_every_signal_to_the_right_printing(monkeypatch):
                       {"system_code": "ONE_PIECE_CARD_GAME", "language": "Japanese", "provider_id": "OP01-024", "sold": 1}],
                 asking=[{"system_code": "ONE_PIECE_CARD_GAME", "language": "English", "provider_id": "OP01-024",
                          "then_minor": 2000, "now_minor": 2500}])
-    shop = {"terms": [{"term": "luffy", "searches": 2, "clicks": 0}], "landings": {handle: 5}}
+    shop = {"terms": [{"term": "luffy", "searches": 2, "clicks": 0}], "landings": {handle: 5}, "pages": {jp_handle}}
     rows = {r["language"]: r for r in asyncio.run(cd.build_rows(conn, shop, now=NOW))["rows"]}
     a, b = rows["English"], rows["Japanese"]
     assert a["catalogue_ids"] == [str(CAT_A)] and b["catalogue_ids"] == [str(CAT_B)]
@@ -139,6 +139,13 @@ def test_rows_join_every_signal_to_the_right_printing(monkeypatch):
     assert a["demand_score"] == 2 * 5 + 5 + 6 + 8 + 2.5 and a["rank_score"] > a["demand_score"]
     assert b["in_stock"] and b["views"] == 0 and b["sold_out"] == 0 and b["searches"] == 0
     assert b["wants"] == 4                      # wants still recorded on a stocked card (wants more copies)
+    assert a["card_handle"] is None and b["card_handle"] == jp_handle   # links only to pages that exist
+
+
+def test_links_only_to_existing_pages_current_address_first():
+    assert cd.page_handle(["new", "old"], {"old", "new"}) == "new"
+    assert cd.page_handle(["new", "old"], {"old"}) == "old"
+    assert cd.page_handle(["new"], set()) is None and cd.page_handle(["new"], None) is None
 
 
 def test_own_price_points_give_movement_when_ebay_history_has_none(monkeypatch):
@@ -186,6 +193,9 @@ class Shop:
     async def graphql(self, *, query, variables=None):
         if self.fail:
             raise RuntimeError("down")
+        if "type" in variables:
+            return {"metaobjects": {"nodes": [{"handle": "nami-op01-016-english", "id": "gid://1", "field": None}],
+                                    "pageInfo": {"hasNextPage": False}}}
         q = variables["q"]
         if q.startswith("FROM search_queries"):
             rows = [{"search_query": "luffy", "search_queries": "3", "search_queries_with_clicks": "1"}]
@@ -199,6 +209,7 @@ def test_shop_signals_read_searches_and_card_landings_and_never_raise():
     out = asyncio.run(cd.shop_signals(Shop()))
     assert out["status"] == "OK" and out["terms"] == [{"term": "luffy", "searches": 3.0, "clicks": 1.0}]
     assert out["landings"] == {"nami-op01-016-english": 2}
+    assert out["pages"] == {"nami-op01-016-english"}
     assert asyncio.run(cd.shop_signals(Shop(fail=True)))["status"] == "UNAVAILABLE"
     assert asyncio.run(cd.shop_signals(None))["status"] == "UNAVAILABLE"
 

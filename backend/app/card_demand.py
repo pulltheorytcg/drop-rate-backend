@@ -189,9 +189,16 @@ def _rows(data: Any) -> list[dict]:
 
 async def shop_signals(client: Any) -> dict[str, Any]:
     """Store searches and card-page landings from Shopify's analytics (needs read_reports). Never raises."""
-    out: dict[str, Any] = {"status": "UNAVAILABLE", "terms": [], "landings": {}}
+    out: dict[str, Any] = {"status": "UNAVAILABLE", "terms": [], "landings": {}, "pages": None}
     if client is None:
         return out
+    try:
+        async with client.session():
+            # The card pages that exist on the store: the list links only to these (13 Dec: new
+            # Japanese Pokémon pages are written in nightly batches, so a priced card may have none yet).
+            out["pages"] = set(await card_pages.existing_pages(client, card_pages.CARD_TYPE))
+    except Exception as exc:  # noqa: BLE001 - without the page list nothing is linked
+        log.warning("WANTED_CARD_PAGES_UNREADABLE type=%s", type(exc).__name__)
     try:
         async with client.session():
             searches = _rows(await client.graphql(query=SHOPIFYQL_QUERY, variables={"q": SEARCH_QL}))
@@ -208,6 +215,13 @@ async def shop_signals(client: Any) -> dict[str, Any]:
             handle = path[len("/pages/card/"):].split("?", 1)[0].strip("/").lower()
             out["landings"][handle] = out["landings"].get(handle, 0) + int(float(r.get("sessions") or 0))
     return out
+
+
+def page_handle(handles: Iterable[str], pages: set[str] | None) -> str | None:
+    """The card's page address, only when that page exists on the store (no page list: no link)."""
+    if not pages:
+        return None
+    return next((h for h in handles if h in pages), None)
 
 
 def _identity(row: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -230,11 +244,12 @@ async def build_rows(connection: Any, shop: Mapping[str, Any], *, now: datetime)
     past = json.loads(raw_past) if isinstance(raw_past, str) else dict(raw_past or {})
     shares, unmatched = search_shares(shop.get("terms") or [], cards)
     landings = shop.get("landings") or {}
+    pages = shop.get("pages")
     rows = []
     for card in cards:
         identity = _identity(card)
         handle = card_pages.card_handle(card)
-        handles = {h for h in (handle, card.get("handle_legacy")) if h}
+        handles = list(dict.fromkeys(h for h in (handle, card.get("handle_legacy")) if h))
         price = card.get("price") or {}
         price_minor = price.get("market_value_minor")
         in_stock = bool(card.get("stock"))
@@ -250,7 +265,7 @@ async def build_rows(connection: Any, shop: Mapping[str, Any], *, now: datetime)
                                 sold_out=sold_out, change_pct=change)
         rows.append({
             "card_key": card["key"], "system_code": card["system_code"], "language": card["language"],
-            "provider_id": card["provider_id"], "card_handle": handle if price_minor or in_stock else None,
+            "provider_id": card["provider_id"], "card_handle": page_handle(handles, pages),
             "name": card.get("name_en") or card.get("name") or card["provider_id"], "card_number": card.get("number"),
             "set_name": card.get("set_name_en"), "catalogue_ids": [str(i) for i in ids.get(identity, [])],
             "price_minor": price_minor, "price_label": price.get("label"), "in_stock": in_stock,
