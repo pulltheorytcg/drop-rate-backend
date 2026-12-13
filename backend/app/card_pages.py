@@ -111,7 +111,13 @@ def printing_label(provider_id: Any) -> str:
 
 
 def card_handle(card: Mapping[str, Any]) -> str:
-    parts = [slug(card["name_en"]), slug(card["number"])]
+    if card.get("handle_override"):
+        return str(card["handle_override"])
+    return _derived_card_handle(card["name_en"], card)
+
+
+def _derived_card_handle(name: Any, card: Mapping[str, Any]) -> str:
+    parts = [slug(name), slug(card["number"])]
     label = printing_label(card["provider_id"])
     if label:
         parts.append(slug(label))
@@ -326,6 +332,56 @@ def stock_matches_set(catalogue_set: Any, reference_set: Any) -> bool:
     reference = _code_key(set_code(reference_set))
     return bool(reference) and reference.startswith(own)
 
+# 13 Dec 2026: Japanese-only printings (sets not yet released in English, promos) carried their
+# Japanese name into the page title, which UK searchers never type. Our own library pairs the same
+# printing id in both languages; a Japanese name that always maps to one English name is used.
+NAME_PAIRS_SQL = """
+select jp.name as jp_name, en.name as en_name, count(*) as pairs
+from tcg.reference_cards jp
+join tcg.reference_cards en on en.provider = jp.provider and en.system_code = jp.system_code
+  and en.provider_id = jp.provider_id and en.language = 'English'
+where jp.system_code = $1 and jp.language = 'Japanese'
+group by 1, 2
+"""
+
+_LATIN = re.compile(r"[A-Za-z]")
+
+# Japanese set-name words with a fixed English form (Bandai's own English product names).
+JP_SET_WORDS = [
+    ("プレミアムブースター", "Premium Booster"),
+    ("エクストラブースター", "Extra Booster"),
+    ("ブースターパック", "Booster Pack"),
+    ("スタートデッキ", "Starter Deck"),
+    ("アルティメットデッキ", "Ultimate Deck"),
+    ("ファミリーデッキセット", "Family Deck Set"),
+    ("プロモーションカード", "Promotion Cards"),
+    ("限定商品収録カード", "Limited Product Cards"),
+]
+
+
+def english_name_map(pairs: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """Japanese name -> English name, only where the library agrees on one English name."""
+    seen: dict[str, dict[str, int]] = {}
+    for row in pairs:
+        jp, en = _text(row["jp_name"]), _text(row["en_name"])
+        if jp and en and _LATIN.search(en):
+            seen.setdefault(jp, {})
+            seen[jp][en] = seen[jp].get(en, 0) + int(row.get("pairs") or 1)
+    return {jp: next(iter(names)) for jp, names in seen.items() if len(names) == 1}
+
+
+def english_set_name(name: Any) -> str:
+    """"Booster Pack [OP-15]" for "ブースターパック 神の島の冒険【OP-15】"; unchanged when already English."""
+    text = _text(name)
+    if not text or _LATIN.search(_CODE_RE.sub("", text)):
+        return text
+    code = set_code(text)
+    words = next((english for japanese, english in JP_SET_WORDS if japanese in text), "")
+    if not words:
+        return text
+    return f"{words} [{code}]" if code else words
+
+
 EN_SET_NAMES_SQL = """
 select rs.name from tcg.reference_sets rs
 where rs.provider = $1 and rs.system_code = $2 and rs.language = 'English'
@@ -356,12 +412,22 @@ async def load_batch(connection: Any, *, now: datetime, scope=FIRST_BATCH) -> di
             code = set_code(r["name"])
             if code:
                 en_sets.setdefault(code, r["name"])
+    names: dict[str, str] = {}
+    for system in sorted({c["system_code"] for c in cards if c["language"] == "Japanese"}):
+        names.update(english_name_map(dict(r) for r in await connection.fetch(NAME_PAIRS_SQL, system)))
     for card in cards:
         card["key"] = "|".join((card["provider"], card["system_code"], card["language"], card["provider_id"]))
         card["number"] = _text(card["card_number"])
         card["name_en"] = _text(card.get("name_en") or card["name"])
+        if not _LATIN.search(card["name_en"]) and names.get(_text(card["name"])):
+            legacy = _derived_card_handle(card["name_en"], card)
+            card["name_en"] = names[_text(card["name"])]
+            if legacy != _derived_card_handle(card["name_en"], card):
+                card["handle_legacy"] = legacy
         code = set_code(card["set_name"])
         card["set_name_en"] = en_sets.get(code, card["set_name"]) if card["language"] != "English" else card["set_name"]
+        card["set_name_legacy"] = card["set_name_en"]
+        card["set_name_en"] = english_set_name(card["set_name_en"])
         identity = (card["provider"], card["system_code"], card["language"], card["provider_id"])
         card["stock"] = list(dict.fromkeys(
             r["product"] for r in stock_rows
@@ -375,11 +441,34 @@ async def load_batch(connection: Any, *, now: datetime, scope=FIRST_BATCH) -> di
         key = (card["system_code"], card["language"], set_code(card["set_name"]) or card["set_id"])
         entry = sets.setdefault(key, {"system_code": card["system_code"], "language": card["language"],
                                       "name_en": card["set_name_en"], "release_date": card.get("release_date"),
+                                      "name_legacy": card["set_name_legacy"], "set_id": card["set_id"],
                                       "cards": []})
         entry["cards"].append(card)
     for entry in sets.values():
         entry["handle"] = set_handle(entry)
-    return {"sets": list(sets.values()), "cards": cards}
+        legacy = set_handle({"name_en": entry["name_legacy"], "language": entry["language"]})
+        if legacy != entry["handle"]:
+            entry["handle_legacy"] = legacy
+    return {"sets": sorted(sets.values(), key=lambda s: (s["language"], str(s["set_id"]))), "cards": cards}
+
+
+def keep_existing_addresses(sets: list[dict[str, Any]], cards: list[dict[str, Any]],
+                            known_sets: Mapping[str, Any], known_cards: Mapping[str, Any]) -> None:
+    """A page that already exists keeps its address when names improve (never a duplicate page).
+
+    An old address shared by two sets (two code-less Japanese sets were both "japanese") goes to
+    the first set only; the other gets its new address.
+    """
+    taken = {entry["handle"] for entry in sets}
+    for entry in sets:
+        legacy = entry.get("handle_legacy")
+        if legacy and entry["handle"] not in known_sets and legacy in known_sets and legacy not in taken:
+            entry["handle"] = legacy
+            taken.add(legacy)
+    for card in cards:
+        legacy = card.get("handle_legacy")
+        if legacy and card_handle(card) not in known_cards and legacy in known_cards:
+            card["handle_override"] = legacy
 
 
 async def price_printings(connection: Any, cards: list[Mapping[str, Any]], *, now: datetime) -> dict[str, dict]:
@@ -596,6 +685,7 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
     budget = limit if limit is not None else 10 ** 9
     known_sets = await existing_pages(client, SET_TYPE)
     known_cards = await existing_pages(client, CARD_TYPE)
+    keep_existing_addresses(sets, cards, known_sets, known_cards)
     set_gids: dict[str, str] = {}
     for entry in sets:  # first pass: make missing set pages (no card lists yet) so cards can point at them
         if entry["handle"] in known_sets:

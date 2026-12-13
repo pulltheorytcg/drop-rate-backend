@@ -375,3 +375,37 @@ def test_product_links_skip_cards_without_a_page() -> None:
              dict(_card(provider_id="OP09-002", number="OP09-002"), key="b", stock=["gid://shopify/Product/2"])]
     links = cp.product_links(cards, {"a": "gid://shopify/Metaobject/1"})
     assert list(links) == ["gid://shopify/Product/1"]
+
+
+def test_japanese_names_map_to_english_only_when_the_library_agrees() -> None:
+    pairs = [{"jp_name": "ゼフ", "en_name": "Zeff", "pairs": 3},
+             {"jp_name": "ルフィ", "en_name": "Monkey.D.Luffy", "pairs": 5},
+             {"jp_name": "ルフィ", "en_name": "Luffy", "pairs": 1},      # two English names: not used
+             {"jp_name": "ナミ", "en_name": "ナミ", "pairs": 2}]          # no English letters: not used
+    assert cp.english_name_map(pairs) == {"ゼフ": "Zeff"}
+
+
+def test_japanese_set_names_get_their_english_product_words() -> None:
+    assert cp.english_set_name("ブースターパック 神の島の冒険【OP-15】") == "Booster Pack [OP-15]"
+    assert cp.set_title(cp.english_set_name("ブースターパック 神の島の冒険【OP-15】")) == "Booster Pack (OP-15)"
+    assert cp.english_set_name("プロモーションカード") == "Promotion Cards"
+    assert cp.english_set_name("限定商品収録カード") == "Limited Product Cards"
+    assert cp.english_set_name("BOOSTER PACK -EMPERORS IN THE NEW WORLD- [OP-09]") == \
+        "BOOSTER PACK -EMPERORS IN THE NEW WORLD- [OP-09]"
+    assert cp.english_set_name("知らないセット") == "知らないセット"
+
+
+def test_existing_pages_keep_their_address_and_a_shared_one_goes_to_one_set_only() -> None:
+    sets = [{"handle": "promotion-cards-japanese", "handle_legacy": "japanese", "set_id": "1"},
+            {"handle": "limited-product-cards-japanese", "handle_legacy": "japanese", "set_id": "2"},
+            {"handle": "booster-pack-op-15-japanese", "handle_legacy": "op-15-japanese", "set_id": "3"}]
+    card = dict(_card(provider_id="EB04-004", number="EB04-004", language="Japanese"), name_en="Zeff",
+                handle_legacy="eb04-004-japanese")
+    fresh = dict(_card(provider_id="EB04-005", number="EB04-005", language="Japanese"), name_en="Law",
+                 handle_legacy="eb04-005-japanese")
+    cp.keep_existing_addresses(sets, [card, fresh], {"japanese": 1, "op-15-japanese": 1},
+                               {"eb04-004-japanese": 1})
+    assert [s["handle"] for s in sets] == ["japanese", "limited-product-cards-japanese", "op-15-japanese"]
+    assert cp.card_handle(card) == "eb04-004-japanese"     # existing page: same address, English title
+    assert cp.card_handle(fresh) == "law-eb04-005-japanese"  # new page: English address
+    assert cp.card_title(card) == "Zeff EB04-004 Japanese"
