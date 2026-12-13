@@ -731,6 +731,71 @@ async function matched(scanner, quantity = 1) {
     s.gate = null; assert.equal(s.gateHolds({}), false); assert.equal(s.gateRecord(), null);
     f.finish(); checks += 1;
   }
+  // 13 Dec 2026 (camera trial round B): at 2x zoom the card is larger than the guide. A real picture: a printed card
+  // 1.25x the guide on a plain desk. Without the gate it is not found (as today); with the gate the wider look finds
+  // it, the box is in the usual grid's units (fill about 1.25), and the automatic capture then fires. A card that
+  // fits the guide is still found by the usual look, and an empty desk is found by neither.
+  {
+    const f = fixture('seller'); const s = f.scanner;
+    Object.defineProperty(s.video, 'videoWidth', {value: 1920}); Object.defineProperty(s.video, 'videoHeight', {value: 1440});
+    const crop = {sx: 760, sy: 330, sw: 400, sh: 560};
+    s.crop = () => crop; s.mode = 'RAW';
+    let card = null;
+    const scene = (vx, vy) => {
+      if (card && vx >= card.left && vx <= card.right && vy >= card.top && vy <= card.bottom) {
+        const edge = Math.min(vx - card.left, card.right - vx, vy - card.top, card.bottom - vy) < 18;
+        if (edge) return [15, 28, 48];
+        const cx = Math.floor(vx / 12), cy = Math.floor(vy / 12);
+        return [55 + (cx * 7 + cy * 11) % 120, 52 + (cx * 13 + cy * 3) % 90, 70 + (cx * 5 + cy * 17) % 120];
+      }
+      return [193, 189, 183];
+    };
+    const real = f.w.HTMLCanvasElement.prototype.getContext;
+    f.w.HTMLCanvasElement.prototype.getContext = function () {
+      const canvas = this; let rect = null;
+      return {
+        drawImage(_video, sx, sy, sw, sh) { rect = {sx, sy, sw, sh}; },
+        getImageData(_x, _y, w, h) {
+          const data = new Uint8ClampedArray(w * h * 4);
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            const rgb = scene(rect.sx + (x + 0.5) / w * rect.sw, rect.sy + (y + 0.5) / h * rect.sh), i = (y * w + x) * 4;
+            data[i] = rgb[0]; data[i + 1] = rgb[1]; data[i + 2] = rgb[2]; data[i + 3] = 255;
+          }
+          return {data, width: canvas.width, height: canvas.height};
+        },
+      };
+    };
+    const centre = {x: crop.sx + crop.sw / 2, y: crop.sy + crop.sh / 2};
+    const sized = k => ({left: centre.x - crop.sw * k / 2, right: centre.x + crop.sw * k / 2,
+      top: centre.y - crop.sh * k / 2, bottom: centre.y + crop.sh * k / 2});
+    // Fits the guide: found by the usual look, gate or not.
+    card = sized(0.92); s.gate = null;
+    assert.equal(s.frame().present, true, 'a card that fits the guide is found');
+    // Larger than the guide: not found without the gate (unchanged for sellers) ...
+    card = sized(1.25);
+    assert.equal(s.frame().present, false, 'over-filled, gate off: not found, as today');
+    // ... found with it, measured as larger than the guide.
+    s.gate = {relative: 0.9, window: 6, bottom_min: 0, guide_min: 0, fill_max: 1.5, fill_min: 0.7, ready_ms: 0,
+      auto_anyway_ms: 4000, zoom: 2, lens: 'default'};
+    const over = s.frame();
+    assert.equal(over.present, true, 'over-filled, gate on: found by the wider look');
+    assert.equal(over.overfilled, true);
+    const fill = (over.box.right - over.box.left) / (48 / 1.22);
+    assert.ok(fill > 1.1 && fill < 1.4, 'fill reads as larger than the guide: ' + fill);
+    // An empty desk: found by neither look.
+    card = null; assert.equal(s.frame().present, false, 'empty desk, gate on: nothing');
+    // End to end: the frame loop sees the over-filled card and the gate takes it automatically.
+    card = sized(1.25);
+    let captured = 0;
+    s.capture = () => { captured += 1; s.awaitingRemoval = true; s.stableFrames = 0; };
+    s.gateRead = analysis => ({fill: (analysis.box.right - analysis.box.left) / (48 / 1.22), sharp_bottom: 300, sharp_guide: 400});
+    s.view = 'camera'; s.edit = null; s.stream = {getTracks: () => [], getVideoTracks: () => []};
+    s.stableFrames = 0; s.presenceFrames = 0; s.absenceFrames = 0; s.autoArmed = true; s.auto = true;
+    for (let i = 0; i < 12 && !captured; i++) s.tick();
+    assert.equal(captured, 1, 'the over-filled card is captured automatically'); assert.equal(s.gateTaken, 'READY');
+    f.w.HTMLCanvasElement.prototype.getContext = real;
+    f.finish(); checks += 1;
+  }
   // 7 Dec 2026 (capture trial): each arm's status answer reaches the scanner as the runbook says, the zoom
   // follows the arm, and a lens that cannot be selected leaves today's camera with no error.
   {
