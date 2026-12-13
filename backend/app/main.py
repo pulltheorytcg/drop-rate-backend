@@ -22,6 +22,7 @@ from .request_deadlines import REQUEST_TOO_SLOW, request_deadline_seconds
 from .job_database import JobDatabase
 from .seller_channel_sync import router as seller_channel_sync_router
 from .seller_hub_launch import router as seller_hub_launch_router
+from .store_boost import router as store_boost_router
 from .stream_probe import router as stream_probe_router
 from .seller_hub_shopify_sync import run_shopify_waitlist_sync
 from .device_storage import router as device_storage_router
@@ -681,6 +682,7 @@ def create_app() -> FastAPI:
     app.mount("/assets", VersionedStaticFiles(directory=STATIC_DIR), name="assets")
     app.include_router(router)
     app.include_router(seller_hub_launch_router)
+    app.include_router(store_boost_router)
     app.include_router(stream_probe_router)
     app.include_router(access_control_router)
     app.include_router(founder_accounts_router)
