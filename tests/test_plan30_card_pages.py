@@ -123,6 +123,8 @@ class Shopify:
         self.ready, self.errors, self.corrupt = ready, errors, corrupt
         self.pages: dict[tuple, dict] = {}
         self.writes: list[tuple] = []
+        self.list_calls = 0
+        self.lookups = 0
 
     @asynccontextmanager
     async def session(self):
@@ -132,9 +134,15 @@ class Shopify:
         if "metaobjectDefinitions" in query:
             types = [{"type": "card"}, {"type": "card_set"}] if self.ready else []
             return {"metaobjectDefinitions": {"nodes": types}}
+        if "metaobjects(type:" in query:
+            self.list_calls += 1
+            nodes = [{"id": page["id"], "handle": h, "field": {"value": page["digest"]}}
+                     for (t, h), page in self.pages.items() if t == variables["type"]]
+            return {"metaobjects": {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}}
         handle = variables["handle"]
         key = (handle["type"], handle["handle"])
         if "metaobjectByHandle" in query:
+            self.lookups += 1
             page = self.pages.get(key)
             return {"metaobjectByHandle": page and {"id": page["id"], "field": {"value": page["digest"]}}}
         if self.errors:
@@ -275,3 +283,11 @@ def test_routes_are_platform_admin_only_and_run_needs_the_confirmation_word(env,
     env.role = "OWNER"
     assert env.client.get("/api/v1/shopify/card-pages/report").status_code in {401, 403}
     assert env.shop.writes == []
+
+
+def test_a_pass_lists_existing_pages_in_bulk_instead_of_one_lookup_per_card(world) -> None:
+    shop = Shopify()
+    asyncio.run(cp.run_pass(object(), shop, uuid4(), apply=True, now=NOW, sleep=_no_sleep))
+    asyncio.run(cp.run_pass(object(), shop, uuid4(), apply=True, now=NOW, sleep=_no_sleep))
+    assert shop.lookups == 0
+    assert shop.list_calls == 4  # card and card_set, once per pass
