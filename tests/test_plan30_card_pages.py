@@ -409,3 +409,16 @@ def test_existing_pages_keep_their_address_and_a_shared_one_goes_to_one_set_only
     assert cp.card_handle(card) == "eb04-004-japanese"     # existing page: same address, English title
     assert cp.card_handle(fresh) == "law-eb04-005-japanese"  # new page: English address
     assert cp.card_title(card) == "Zeff EB04-004 Japanese"
+
+
+def test_mixed_japanese_set_names_lose_the_japanese_words() -> None:
+    assert cp.english_set_name("エクストラブースター EGGHEAD CRISIS【EB-04】") == "Extra Booster Egghead Crisis [EB-04]"
+    assert cp.set_title(cp.english_set_name("エクストラブースター EGGHEAD CRISIS【EB-04】")) == \
+        "Extra Booster Egghead Crisis (EB-04)"
+    assert cp.english_set_name("プレミアムブースター ONE PIECE CARD THE BEST vol.2【PRB-02】") == \
+        "Premium Booster One Piece Card The Best vol.2 [PRB-02]"
+
+
+def test_combined_english_codes_match_the_japanese_set() -> None:
+    assert cp.code_key("OP-14") == cp.code_key("OP14-EB04") == "OP14"
+    assert cp.code_key("ST-01") == "ST01" and cp.code_key("") == ""

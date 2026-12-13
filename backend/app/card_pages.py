@@ -370,16 +370,33 @@ def english_name_map(pairs: Iterable[Mapping[str, Any]]) -> dict[str, str]:
     return {jp: next(iter(names)) for jp, names in seen.items() if len(names) == 1}
 
 
+_JAPANESE_RUN = re.compile(r"[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]+")
+
+
 def english_set_name(name: Any) -> str:
-    """"Booster Pack [OP-15]" for "ブースターパック 神の島の冒険【OP-15】"; unchanged when already English."""
+    """"Booster Pack [OP-15]" for "ブースターパック 神の島の冒険【OP-15】"; English names unchanged.
+
+    Bandai's Japanese product words become their English form, remaining Japanese text is dropped,
+    and shouted words are put in title case ("Extra Booster Egghead Crisis [EB-04]").
+    """
     text = _text(name)
-    if not text or _LATIN.search(_CODE_RE.sub("", text)):
+    if not text or not _JAPANESE_RUN.search(_CODE_RE.sub("", text)):
         return text
     code = set_code(text)
-    words = next((english for japanese, english in JP_SET_WORDS if japanese in text), "")
-    if not words:
+    rest = _CODE_RE.sub("", text)
+    for japanese, english in JP_SET_WORDS:
+        rest = rest.replace(japanese, f" {english} ")
+    rest = _text(_JAPANESE_RUN.sub(" ", rest))
+    if not rest:
         return text
-    return f"{words} [{code}]" if code else words
+    rest = " ".join(word.capitalize() if word.isupper() and len(word) > 1 else word for word in rest.split())
+    return f"{rest} [{code}]" if code else rest
+
+
+def code_key(code: str) -> str:
+    """"OP14" for "OP-14" and for the combined English code "OP14-EB04"."""
+    match = re.match(r"([A-Z]+)-?(\d+)", code or "")
+    return f"{match.group(1)}{int(match.group(2)):02d}" if match else ""
 
 
 EN_SET_NAMES_SQL = """
@@ -412,6 +429,7 @@ async def load_batch(connection: Any, *, now: datetime, scope=FIRST_BATCH) -> di
             code = set_code(r["name"])
             if code:
                 en_sets.setdefault(code, r["name"])
+                en_sets.setdefault("key:" + code_key(code), r["name"])
     names: dict[str, str] = {}
     for system in sorted({c["system_code"] for c in cards if c["language"] == "Japanese"}):
         names.update(english_name_map(dict(r) for r in await connection.fetch(NAME_PAIRS_SQL, system)))
@@ -427,6 +445,9 @@ async def load_batch(connection: Any, *, now: datetime, scope=FIRST_BATCH) -> di
         code = set_code(card["set_name"])
         card["set_name_en"] = en_sets.get(code, card["set_name"]) if card["language"] != "English" else card["set_name"]
         card["set_name_legacy"] = card["set_name_en"]
+        if card["language"] != "English" and code and code not in en_sets and en_sets.get("key:" + code_key(code)):
+            # The English release combined codes ("OP14-EB04"): its name, with the Japanese set's own code.
+            card["set_name_en"] = f'{_CODE_RE.sub("", en_sets["key:" + code_key(code)]).strip()} [{code}]'
         card["set_name_en"] = english_set_name(card["set_name_en"])
         identity = (card["provider"], card["system_code"], card["language"], card["provider_id"])
         card["stock"] = list(dict.fromkeys(
