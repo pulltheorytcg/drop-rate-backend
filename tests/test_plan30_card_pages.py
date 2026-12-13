@@ -201,7 +201,11 @@ class Db:
             return [dict(c) for c in self.cards]
         if sql == cp.STOCK_SQL:
             return [{"provider": "Punk Records", "system_code": "ONE_PIECE_CARD_GAME", "language": "English",
-                     "provider_id": "OP09-002", "products": ["gid://shopify/Product/77"]}]
+                     "provider_id": "OP09-002", "product": "gid://shopify/Product/77",
+                     "catalogue_set": "Emperors in the New World"},
+                    {"provider": "Punk Records", "system_code": "ONE_PIECE_CARD_GAME", "language": "English",
+                     "provider_id": "OP09-003", "product": "gid://shopify/Product/78",
+                     "catalogue_set": "PRB02 - One Piece Card the Best Vol. 2"}]
         return []  # names, asking and quotes: none
 
 
@@ -291,3 +295,22 @@ def test_a_pass_lists_existing_pages_in_bulk_instead_of_one_lookup_per_card(worl
     asyncio.run(cp.run_pass(object(), shop, uuid4(), apply=True, now=NOW, sleep=_no_sleep))
     assert shop.lookups == 0
     assert shop.list_calls == 4  # card and card_set, once per pass
+
+
+@pytest.mark.parametrize(("catalogue", "reference", "shown"), [
+    ("Egghead Crisis", "エクストラブースター EGGHEAD CRISIS【EB-04】", True),
+    ("PRB02 - One Piece Card the Best Vol. 2", "プレミアムブースター ONE PIECE CARD THE BEST vol.2【PRB-02】", True),
+    ("PRB02 - One Piece Card the Best Vol. 2", "スタートデッキ 緑 ウタ【ST-16】", False),
+    ("PRB01 - One Piece Card the Best", "ブースターパック 新時代の主役【OP-05】", False),
+    ("BOOSTER PACK -ROYAL BLOOD- [OP-10]", "BOOSTER PACK -ROYAL BLOOD- [OP-10]", True),
+    ("Starter Deck 14: 3D2Y", "STARTER DECK -3D2Y- [ST-14]", True),
+    ("The Azure Sea's Seven", "BOOSTER PACK -THE AZURE SEA’S SEVEN- [OP14-EB04]", True),
+    ("OP-14 something", "BOOSTER PACK -THE AZURE SEA’S SEVEN- [OP14-EB04]", True),
+])
+def test_a_reprint_copy_is_never_shown_as_stock_for_the_original_printing(catalogue, reference, shown) -> None:
+    assert cp.stock_matches_set(catalogue, reference) is shown
+
+
+def test_reprint_copy_is_left_off_the_card_page(world) -> None:
+    report = asyncio.run(cp.run_pass(object(), None, uuid4(), apply=False, now=NOW))
+    assert report["counts"]["cards_in_stock"] == 1  # OP09-003's PRB02 copy is not counted
