@@ -50,7 +50,7 @@ function fixture({module = null, ready = async () => ({offer: 'OFF', reasons: ['
       if (url.endsWith('/owner/recognition-intake')) return {inventory: {id: 'inv-1', inventory_code: 'INV-1', version: 3}};
       if (url.endsWith('/inv-1/sell')) return {state: 'LIVE', item: {version: 4}};
       // scan-sell.js reads the saved copy back before selling (it must be the version shown).
-      if (url.endsWith('/owner/inventory/inv-1') && options.method === 'GET') return {catalogue_id: savedCatalogue, version: 3};
+      if (url.endsWith('/owner/inventory/inv-1') && options.method === 'GET') return {item: {catalogue_id: savedCatalogue, version: 3}, copies: []};
       return {};
     },
     afterSave: async () => {}, viewInventory: () => {}});

@@ -54,7 +54,7 @@ function fixture({module = null, ready = async () => ({offer: 'OFF', reasons: ['
         return {inventory: {id: 'inv-1', inventory_code: 'INV-1', version: 3}};
       }
       if (url.endsWith('/inv-1/sell')) { const fail = sellFails.shift(); if (fail) { const e = new Error(fail.message || 'Bad gateway'); if (fail.status) e.status = fail.status; throw e; } return {state: 'LIVE', item: {version: 4}}; }
-      if (url.endsWith('/owner/inventory/inv-1') && options.method === 'GET') return {catalogue_id: savedCatalogue, version: 3};
+      if (url.endsWith('/owner/inventory/inv-1') && options.method === 'GET') return {item: {catalogue_id: savedCatalogue, version: 3}, copies: []};
       return {};
     },
     afterSave: async () => {}, viewInventory: () => {}});

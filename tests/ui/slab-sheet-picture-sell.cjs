@@ -52,7 +52,7 @@ function fixture({picture = true, sell = false, ready = async () => SELL, review
       if (url.endsWith('/scan-sell/ready')) return ready(JSON.parse(options.body));
       if (url.endsWith('/owner/graded-certificate-intake')) return {inventory: {id: 'inv-1', inventory_code: 'INV-1', version: 3}};
       if (url.endsWith('/owner/inventory/inv-1') && options.method === 'GET')
-        return {catalogue_id: 'card-1', version: 3, condition_review_status: review};
+        return {item: {catalogue_id: 'card-1', version: 3, condition_review_status: review}, copies: []};
       if (url.endsWith('/inv-1/sell')) return {state: 'LIVE', item: {version: 4}};
       return {};
     },

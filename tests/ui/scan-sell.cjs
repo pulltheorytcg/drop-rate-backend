@@ -30,7 +30,8 @@ function harness(w, {ready, sellState = 'LIVE'} = {}) {
       return answers ? (answers.length > 1 ? answers.shift() : answers[0]) : typeof ready === 'function' ? ready(body) : ready;
     }
     if (url === '/api/v1/owner/scan-sell/events') return {kept: 1};
-    if (url === '/api/v1/owner/inventory/inv-1' && options.method === 'GET') return {...copy};
+    // The copy route answers {item, copies} (owner_inventory.details), never a bare copy.
+    if (url === '/api/v1/owner/inventory/inv-1' && options.method === 'GET') return {item: {...copy}, copies: []};
     if (url === '/api/v1/inventory/inv-1/finish') { copy.catalogue_id = copy.finishTarget || copy.catalogue_id; copy.version += 1; return {catalogue_id: copy.catalogue_id}; }
     if (url.endsWith('/sell')) return {state: sellState, item: {version: body.version + 1}, reasons: sellState === 'LIVE' ? [] : ['Approved. Shopify listing is switched off right now.']};
     if (url.endsWith('/stop-selling')) return {state: 'IN_COLLECTION'};
@@ -380,7 +381,7 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     for (const [review, sells] of [['VERIFIED_GRADED', true], ['NOT_REVIEWED', false]]) {
       const w = page(); const h = harness(w, {ready: SLAB});
       h.ctx.request = (orig => async (url, options = {}) => (url === '/api/v1/owner/inventory/inv-1' && options.method === 'GET'
-        ? {catalogue_id: 'cat-1', version: 1, condition_review_status: review} : orig(url, options)))(h.ctx.request);
+        ? {item: {catalogue_id: 'cat-1', version: 1, condition_review_status: review}, copies: []} : orig(url, options)))(h.ctx.request);
       const box = w.DropRateScanSell.render(SLAB, h.ctx);
       assert.doesNotMatch(box.textContent, /Near Mint/);
       assert.match(box.textContent, /Graded slab · verified by its grader's record when added/);

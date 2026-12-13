@@ -349,14 +349,18 @@
         // Sell only the exact version shown: read the saved copy back. A finish chosen on the chips is applied with
         // the ordinary finish route; anything else that differs stays added, unsold, with a plain message.
         const copyPath = `/api/v1/owner/inventory/${encodeURIComponent(added.inventory_id)}`;
-        let saved = await once(() => ctx.request(copyPath, {method: "GET"}));
+        // 13 Dec 2026 (owner's live test, run 89417c8d): the copy route answers {item, copies}. Reading its fields at the
+        // top level found no catalogue id, so every raw card stopped at "choose the version there": no Sell had ever
+        // gone live. The copy is the answer's item.
+        const readCopy = async () => (await ctx.request(copyPath, {method: "GET"}))?.item || null;
+        let saved = await once(readCopy);
         // A library printing (no catalogue card before the tap): Add made its catalogue card from that very printing,
         // so the card saved is the one shown.
         if (!target && added.createsCard && saved?.catalogue_id) target = added.target = saved.catalogue_id;
         if (String(saved?.catalogue_id) !== String(target) && finish) {
           await once(() => ctx.request(`/api/v1/inventory/${encodeURIComponent(added.inventory_id)}/finish`,
             {method: "POST", body: JSON.stringify({finish})}));
-          saved = await once(() => ctx.request(copyPath, {method: "GET"}));
+          saved = await once(readCopy);
         }
         if (answer.graded && saved?.condition_review_status !== "VERIFIED_GRADED") {
           // The grader's record did not verify this slab at Add: it stays added, unsold, for Drop Rate to check.
@@ -377,7 +381,7 @@
         }
         const result = await once(async () => {
           // A retry re-reads the copy first: if the first attempt did reach the server, its version moved on.
-          const fresh = saved && saved.__tried ? await ctx.request(copyPath, {method: "GET"}) : saved;
+          const fresh = saved && saved.__tried ? await readCopy() : saved;
           if (saved) saved.__tried = true;
           if (fresh && fresh.sale_intent === "FOR_SALE" && fresh.store_price_minor === amount) return {state: "QUEUED", item: fresh};
           return ctx.request(`${copyPath}/sell`, {
