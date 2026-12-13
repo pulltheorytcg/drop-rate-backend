@@ -118,7 +118,9 @@ def search_shares(terms: Iterable[Mapping[str, Any]], cards: list[Mapping[str, A
 
     A term matching more than MAX_SEARCH_MATCHES cards goes to the highest-priced ones (a buyer typing "luffy"
     is not asking for every Luffy). Terms matching nothing are returned for the founders' report."""
-    texts = [(card, card_text(card)) for card in cards if not card.get("stock")]
+    # Only priced cards we do not hold can go on the list, so only they share a search.
+    texts = [(card, card_text(card)) for card in cards
+             if not card.get("stock") and ((card.get("price") or {}).get("market_value_minor") or 0) > 0]
     shares: dict[str, float] = {}
     unmatched: list[dict] = []
     for term in terms:
@@ -189,9 +191,16 @@ def _rows(data: Any) -> list[dict]:
 
 async def shop_signals(client: Any) -> dict[str, Any]:
     """Store searches and card-page landings from Shopify's analytics (needs read_reports). Never raises."""
-    out: dict[str, Any] = {"status": "UNAVAILABLE", "terms": [], "landings": {}}
+    out: dict[str, Any] = {"status": "UNAVAILABLE", "terms": [], "landings": {}, "pages": None}
     if client is None:
         return out
+    try:
+        async with client.session():
+            # The card pages that exist on the store: the list links only to these (13 Dec: new
+            # Japanese Pokémon pages are written in nightly batches, so a priced card may have none yet).
+            out["pages"] = set(await card_pages.existing_pages(client, card_pages.CARD_TYPE))
+    except Exception as exc:  # noqa: BLE001 - without the page list nothing is linked
+        log.warning("WANTED_CARD_PAGES_UNREADABLE type=%s", type(exc).__name__)
     try:
         async with client.session():
             searches = _rows(await client.graphql(query=SHOPIFYQL_QUERY, variables={"q": SEARCH_QL}))
@@ -208,6 +217,13 @@ async def shop_signals(client: Any) -> dict[str, Any]:
             handle = path[len("/pages/card/"):].split("?", 1)[0].strip("/").lower()
             out["landings"][handle] = out["landings"].get(handle, 0) + int(float(r.get("sessions") or 0))
     return out
+
+
+def page_handle(handles: Iterable[str], pages: set[str] | None) -> str | None:
+    """The card's page address, only when that page exists on the store (no page list: no link)."""
+    if not pages:
+        return None
+    return next((h for h in handles if h in pages), None)
 
 
 def _identity(row: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -230,11 +246,12 @@ async def build_rows(connection: Any, shop: Mapping[str, Any], *, now: datetime)
     past = json.loads(raw_past) if isinstance(raw_past, str) else dict(raw_past or {})
     shares, unmatched = search_shares(shop.get("terms") or [], cards)
     landings = shop.get("landings") or {}
+    pages = shop.get("pages")
     rows = []
     for card in cards:
         identity = _identity(card)
         handle = card_pages.card_handle(card)
-        handles = {h for h in (handle, card.get("handle_legacy")) if h}
+        handles = list(dict.fromkeys(h for h in (handle, card.get("handle_legacy")) if h))
         price = card.get("price") or {}
         price_minor = price.get("market_value_minor")
         in_stock = bool(card.get("stock"))
@@ -250,7 +267,7 @@ async def build_rows(connection: Any, shop: Mapping[str, Any], *, now: datetime)
                                 sold_out=sold_out, change_pct=change)
         rows.append({
             "card_key": card["key"], "system_code": card["system_code"], "language": card["language"],
-            "provider_id": card["provider_id"], "card_handle": handle if price_minor or in_stock else None,
+            "provider_id": card["provider_id"], "card_handle": page_handle(handles, pages),
             "name": card.get("name_en") or card.get("name") or card["provider_id"], "card_number": card.get("number"),
             "set_name": card.get("set_name_en"), "catalogue_ids": [str(i) for i in ids.get(identity, [])],
             "price_minor": price_minor, "price_label": price.get("label"), "in_stock": in_stock,
@@ -351,12 +368,23 @@ async def wanted_for_sellers(request: Request, user: Annotated[AuthenticatedUser
 
 @router.get("/api/v1/wanted/check")
 async def wanted_check(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
-                       catalogue_id: UUID) -> dict[str, Any]:
-    """The scan-time note. Never an error the scanner must handle: anything wrong answers "not wanted"."""
+                       catalogue_id: UUID | None = None,
+                       system_code: Annotated[str | None, Query(max_length=60)] = None,
+                       language: Annotated[str | None, Query(max_length=40)] = None,
+                       provider_id: Annotated[str | None, Query(max_length=80)] = None) -> dict[str, Any]:
+    """The scan-time note, for a catalogue card or for the exact library printing a scan names
+    (reference_selection). Never an error the scanner must handle: anything wrong answers "not wanted"."""
+    printing = (system_code, language, provider_id)
+    if catalogue_id is None and not all(printing):
+        return {"wanted": False}
     try:
         async with user_connection(request.app.state.db_pool, user.user_id, f"wanted-check:{uuid4()}",
                                    readonly_snapshot=True) as connection:
-            raw = await connection.fetchval("select tcg_private.wanted_for_catalogue($1)", catalogue_id)
+            raw = None
+            if catalogue_id is not None:
+                raw = await connection.fetchval("select tcg_private.wanted_for_catalogue($1)", catalogue_id)
+            if raw is None and all(printing):
+                raw = await connection.fetchval("select tcg_private.wanted_for_printing($1, $2, $3)", *printing)
     except _DB_ERRORS as exc:
         log.warning("WANTED_CHECK_FAILED type=%s", type(exc).__name__)
         return {"wanted": False}

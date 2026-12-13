@@ -4414,13 +4414,16 @@ window.DropRateScanner = (() => {
        tile is drawn at once and redrawn only if the answer is yes. Text only: no button, no step, no confirmation,
        and any failure shows nothing. Raw single cards only (the wanted price is a raw card's price). */
     wantedNote(item, candidate) {
-      const wanted = window.DropRateScanWanted, id = candidate?.catalogue_id;
-      if (typeof wanted?.check !== "function" || !id || this.options.role !== "seller" || graded(item) || book(item)
+      const wanted = window.DropRateScanWanted;
+      if (typeof wanted?.check !== "function" || !candidate || this.options.role !== "seller" || graded(item) || book(item)
         || item.mode === "SEALED") return null;
+      const card = {catalogue_id: candidate.catalogue_id || null, reference_selection: candidate.reference_selection || null};
+      const id = wanted.query(card);
+      if (!id) return null;
       const known = this.wantedAnswers || (this.wantedAnswers = new Map());
       if (!known.has(id)) {
         known.set(id, null);
-        wanted.check(id, path => this.request(path)).then(answer => {
+        wanted.check(card, path => this.request(path)).then(answer => {
           if (!answer) return;
           known.set(id, answer);
           if (!this.active()) return;
