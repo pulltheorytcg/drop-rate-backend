@@ -1020,6 +1020,8 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
     known_sets = await existing_pages(client, SET_TYPE)
     known_cards = await existing_pages(client, CARD_TYPE)
     keep_existing_addresses(sets, cards, known_sets, known_cards)
+    from . import set_guides  # Plan 31: price marks feed the set guides and the monthly index
+    guide_marks = await set_guides.prepare(pool, actor_user_id, cards, now=now, counts=counts)
     set_gids: dict[str, str] = {entry["handle"]: known_sets[entry["handle"]][0]
                                 for entry in sets if entry["handle"] in known_sets}
     deferred: set[str] = set()
@@ -1079,9 +1081,16 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
         if entry["handle"] in deferred:
             continue
         fields = set_fields(entry, entry["cards"], card_gids, now=now, card_handles=handles)
+        fields = set_guides.guided_fields(fields, entry, handles=handles, marks=guide_marks, now=now)
         fields = with_overrides(fields, overrides.get((SET_TYPE, entry["handle"])), now=now, counts=counts)
         await _safe(client, SET_TYPE, entry["handle"], fields, counts, known=known_sets)
     await link_products(client, product_links(cards, card_gids), counts, sleep=sleep)
+    try:  # Plan 31: monthly UK price index pages, from the same price marks
+        from . import price_index
+        await price_index.run_pass(pool, client, actor_user_id, now=now, counts=counts)
+    except Exception as exc:  # noqa: BLE001 - the index never stops the card pages
+        counts["index_error"] = type(exc).__name__
+        log.warning("PRICE_INDEX_PASS_FAILED type=%s", type(exc).__name__)
     log.info("CARD_PAGES_PASS sets=%s cards=%s written=%s created=%s unchanged=%s errors=%s deferred_sets=%s",
              counts["sets"], counts["cards"], counts["written"], counts["created"], counts["unchanged"],
              counts["errors"], counts["sets_deferred"])
