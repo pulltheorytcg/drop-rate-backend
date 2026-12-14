@@ -302,3 +302,28 @@ def test_a_card_page_links_its_other_language_version_first(monkeypatch) -> None
     english = shop.pages[("card", "card-1-op09-001-english")]["fields"]
     japanese_id = shop.pages[("card", "card-1-op09-001-japanese")]["id"]
     assert json.loads(english["related"])[0] == japanese_id
+
+
+def test_the_original_printing_owns_a_shared_address_whatever_the_set_order(monkeypatch) -> None:
+    from test_plan30_card_pages import Db as OpDb
+    base = {"provider": "Punk Records", "system_code": "ONE_PIECE_CARD_GAME", "language": "English",
+            "name": "Nami", "card_number": "OP03-003", "rarity": "Rare", "release_date": None, "name_en": "Nami"}
+    original = dict(base, provider_id="OP03-003", set_id="569103",
+                    set_name="BOOSTER PACK -PILLARS OF STRENGTH- [OP-03]")
+    reprint = dict(base, provider_id="OP03-003_r1", set_id="569015", set_name="STARTER DECK -THE SEVEN WARLORDS- [ST-03]")
+    db = OpDb([reprint, original])
+
+    async def stocked(sql, *args):
+        if sql == cp.STOCKED_SETS_SQL:
+            return [{"provider": "Punk Records", "system_code": "ONE_PIECE_CARD_GAME", "language": "English",
+                     "set_id": s} for s in ("569015", "569103")]
+        return await OpDb.fetch(db, sql, *args)
+
+    db.fetch = stocked
+    _world(monkeypatch, db, {"OP03-003": EBAY, "OP03-003_r1": dict(EBAY, market_value_minor=99)})
+    shop = Shopify()
+    report = asyncio.run(cp.run_pass(object(), shop, uuid4(), apply=True, now=NOW, sleep=_no_sleep))
+    page = shop.pages[("card", "nami-op03-003-english")]["fields"]
+    assert page["price_gbp"] == "42.50"  # the original's price, not the reprint's
+    assert page["set"] == shop.pages[("card_set", "pillars-of-strength-op-03-english")]["id"]
+    assert report["counts"]["duplicate_handles"] == 1
