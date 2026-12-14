@@ -65,6 +65,15 @@ class FakeConnection:
             if self.candidate_batches:
                 return self.candidate_batches.pop(0)
             return []
+        if "shopify_price_sync_candidate(" in normalized:
+            # The look immediately before the Shopify write: nothing changed.
+            self.recheck_calls = getattr(self, "recheck_calls", 0) + 1
+            return {**_candidate(), "sync_state": "PUBLISHED", "pooled": False,
+                    "reserved": False, "eligible": True}
+        if "record_shopify_price_written" in normalized:
+            self.written_calls = getattr(self, "written_calls", [])
+            self.written_calls.append(args)
+            return {"status": "CURRENT"}
         if "finalize_shopify_price_sync" in normalized:
             self.finalize_calls += 1
             self.finalize_args = args
@@ -197,6 +206,11 @@ async def test_dr02_stale_post_shopify_state_requires_retry() -> None:
     assert result["synced_count"] == 0
     assert result["retry_required_count"] == 1
     assert connection.finalize_calls == 1
+    # Shopify was written but the link could not record it: the link is told
+    # what Shopify was given, so a newer saved price is sent again.
+    assert connection.written_calls == [
+        (LINK_ID, OWNER_ID, INVENTORY_ID, "gid://shopify/ProductVariant/20", 650, "request-stale")
+    ]
 
 
 @pytest.mark.asyncio

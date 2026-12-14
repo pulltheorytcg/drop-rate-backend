@@ -34,6 +34,7 @@ from .inventory_reference_media import add_shared_inventory_media, is_graded_ite
 from .book_research import add_saved_book_artwork
 from .media_resolver import resolve_storefront_media
 from .shopify_completeness import shipping_profile_key
+from .shopify_pipeline import push_listing_price_now
 from .listing_shipping import ensure_listing_profile, missing_shipping_profile
 from .postage_profiles import seller_postage
 
@@ -494,8 +495,55 @@ async def save_selling_price(inventory_id, payload, request, user, access, *, ap
             result = None
         if result is None:
             result = await _save_review_price(connection, inventory_id, payload, item, access, approval_request)
+    # The price is saved and committed. A card that was already on sale is sent
+    # to the shop now instead of waiting for the next background pass.
+    await _send_saved_price_to_shop(request, user, access, inventory_id, item, result)
     request_shopify_sync(request)
     return result
+
+
+# What the seller is told about the shop after changing the price of a card
+# that is on sale. ``shop_price`` in the answer carries the key.
+SHOP_PRICE_MESSAGES = {
+    "UPDATED": "Price saved. The shop shows the new price now.",
+    "PENDING": "Price saved. The shop will show it within a few minutes.",
+    # Only a card on a listing shared with other copies: one copy's price is never written to it.
+    "NOT_UPDATED": "Price saved. The shop still shows the old price.",
+}
+
+
+def _shop_price_push_enabled(settings) -> bool:
+    # All three switches: publishing, seller sync, and the automatic pass that
+    # retries a failed push. With any of them off nothing changes here.
+    return all(getattr(settings, name, False) is True for name in (
+        "shopify_publish_enabled", "shopify_seller_sync_enabled", "shopify_auto_sync_enabled"))
+
+
+async def _send_saved_price_to_shop(request, user, access, inventory_id, before, result) -> None:
+    """Push one on-sale listing's new price to Shopify and say truthfully what happened.
+
+    Never raises and never undoes the save. Adds ``shop_price`` and replaces
+    ``message`` only when it knows what the shop shows; otherwise the answer
+    is exactly what it was before this step existed.
+    """
+
+    saved = result.get("item") or {}
+    if before.get("status") != "APPROVED" or before.get("sale_intent") != "FOR_SALE":
+        return      # not on sale before this change: publication carries the price
+    if saved.get("status") != "APPROVED" or saved.get("sale_intent") != "FOR_SALE":
+        return
+    price = saved.get("store_price_minor")
+    if price is None or price == before.get("store_price_minor"):
+        return
+    if not _shop_price_push_enabled(get_settings()):
+        return
+    pool = request.app.state.db_pool
+    outcome = await push_listing_price_now(
+        pool, inventory_id=inventory_id, inventory_version=saved["version"],
+        price_minor=price, request_id=request.state.request_id)
+    if outcome in SHOP_PRICE_MESSAGES:
+        result["shop_price"] = outcome
+        result["message"] = SHOP_PRICE_MESSAGES[outcome]
 
 
 # Mirrors quick_sell.SELLER_CONFIRMATION_LIMIT_MINOR / SELLER_BASIS_UNDER_LIMIT
