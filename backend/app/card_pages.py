@@ -213,7 +213,8 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
              f"{set_name} in the {GAME_NAMES.get(card['system_code'], card['system_code'])}, "
              f"{card['language']} printing{', ' + printing_label(card['provider_id']).lower() if printing_label(card['provider_id']) else ''}."]
     pokemon = card["system_code"] == POKEMON
-    if pokemon and card["language"] == "Japanese" and _text(card.get("name")) != card["name_en"]:
+    if card["language"] == "Japanese" and _JAPANESE_RUN.search(_text(card.get("name"))) \
+            and _text(card.get("name")) != card["name_en"]:
         lines.append(f"This is the Japanese-language card; its Japanese name is {_text(card['name'])}.")
     if has_value:
         lines.append(f"UK price: {money(minor)} ({basis}, checked {checked_date}).")
@@ -430,7 +431,12 @@ select rc.provider, rc.system_code, rc.language, rc.provider_id, rc.set_id, rc.n
        rc.rarity, rs.name as set_name, rs.release_date,
        (select en.name from tcg.reference_cards en
          where en.provider = rc.provider and en.system_code = rc.system_code
-           and en.language = 'English' and en.provider_id = rc.provider_id limit 1) as name_en
+           and en.language = 'English' and en.provider_id = rc.provider_id limit 1) as name_en,
+       -- 14 Dec: the same printing id's English name from the other library (e.g. Bandai Official
+       -- for a Punk Records Japanese-only card), only when that library gives exactly one name.
+       (select case when count(distinct en.name) = 1 then min(en.name) end from tcg.reference_cards en
+         where en.provider <> rc.provider and en.system_code = rc.system_code
+           and en.language = 'English' and en.provider_id = rc.provider_id) as name_en_other
 from tcg.reference_cards rc
 join tcg.reference_sets rs using (provider, system_code, language, set_id)
 where (rc.provider, rc.system_code, rc.language, rc.set_id) in (
@@ -643,6 +649,12 @@ async def load_batch(connection: Any, *, now: datetime, scope=BATCH_SCOPE) -> di
             _japanese_pokemon(card, catalogue_names)
             continue
         card["name_en"] = _text(card.get("name_en") or card["name"])
+        other = _text(card.get("name_en_other"))
+        if not _LATIN.search(card["name_en"]) and other and _LATIN.search(other) and not _JAPANESE_RUN.search(other):
+            legacy = _derived_card_handle(card["name_en"], card)
+            card["name_en"] = other
+            if legacy != _derived_card_handle(card["name_en"], card):
+                card["handle_legacy"] = legacy
         if not _LATIN.search(card["name_en"]) and names.get(_text(card["name"])):
             legacy = _derived_card_handle(card["name_en"], card)
             card["name_en"] = names[_text(card["name"])]
