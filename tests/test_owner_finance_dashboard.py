@@ -45,7 +45,7 @@ def test_owner_finance_ui_exposes_transparency_without_internal_profit_or_cost()
         "Sales revenue",
         "Commission",
         "Your proceeds",
-        "Available to withdraw",
+        "Ready to be paid",
         "Awaiting clearance",
         "Payouts in progress",
         "Paid to you",
@@ -65,6 +65,9 @@ def test_owner_finance_ui_exposes_transparency_without_internal_profit_or_cost()
         "Platform admin",
     ):
         assert forbidden not in html
+
+    # No Withdraw button since 14 Dec 2026, so nothing is "to withdraw".
+    assert "to withdraw" not in html.lower()
 
 
 def test_owner_payout_schedule_is_only_business_mutation_in_finance_dashboard() -> None:
