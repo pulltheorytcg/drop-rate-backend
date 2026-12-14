@@ -12,6 +12,8 @@ build/
 coverage.xml
 htmlcov/
 node_modules/
+# also a symlink named node_modules (no trailing slash)
+node_modules
 
 # A price accuracy report built from the live database holds production price
 # data; the repository is public. Only docs/PRICE_ACCURACY_EXAMPLE.* is committed.
