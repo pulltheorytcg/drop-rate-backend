@@ -5,6 +5,13 @@
 - **Still asked:** an account with no recorded answer at all (accounts older than the tick box), and everyone again when the storage notice changes.
 - **Unchanged:** nothing is kept on a device without that device's own recorded yes (a yes given elsewhere does not switch this device on); the setting in Settings; the sign-up tick; the server routes and table.
 - **Tests:** `tests/ui/device-storage.cjs` (26 groups, 5 new), `tests/ui/hub-load-on-demand.cjs`, `tests/test_device_storage.py`.
+## 14 December 2026 — Seller app cut list, item 2: orders page in plain words; Shopify checks for founders only (branch `cut/2-orders-text`; no migration)
+
+- **Why:** the orders panel told sellers "Shipping-label purchase and dispatch confirmation are not available in the app yet", showed a "Verify Shopify" button, and listed up to 22 technical reasons per order. Two of those reasons are set on every order (`owner_fulfillment.evaluate_dispatch_review`), so every order read "Requires review".
+- **Sellers now see:** one plain sentence per order, only when something is wrong, saying what happened and what to do (6 sentences replace the 22 lines; the most serious reason wins; reasons true of every order are not shown). The order tag reads To post / Posted / Drop Rate posts / On hold. Page, list and order-dialog wording rewritten (`owner.html`, `owner-fulfillment.js`, `owner-fulfill-wizard.js`).
+- **Founders keep** (same test as the server: `business_allowed` from `/api/v1/access/me`): "Verify Shopify", the per-order "Check Shopify", and the technical reason lines, in the list and in the order dialog.
+- **Not changed:** no route removed (`/api/v1/fulfilment/shopify-status` and `/to-ship/{id}/shopify` are still used by the founder buttons and the order dialog), no reason code or API value, no posting rule. Left for a later pass: steps 3 and 4 of the order dialog ("Royal Mail shipping label", "Confirm dispatched") still describe label printing that is switched off.
+- **Tests:** `tests/ui/owner-fulfillment.cjs` (22 scenarios, 4 new: seller view, every reason code gives one plain sentence, refunded order as seller and founder, order dialog), `order-labels.cjs`, `owner-labels.cjs`, `tests/test_owner_fulfillment_ui.py`.
 ## 14 December 2026 — Seller app cut list, item 1: no "Withdraw" button beside automatic payouts (branch `cut/1-withdraw-button`; no migration)
 
 - **Why:** sellers are paid automatically after delivery (`auto_payouts.py`, unchanged). The Payouts page still showed "Withdraw £X" with "Tap again to confirm", a second way to do the same job.
