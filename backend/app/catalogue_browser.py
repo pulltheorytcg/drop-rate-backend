@@ -82,6 +82,8 @@ REFERENCE_IMAGE_PROVIDER_HOSTS = {
     ('Bandai Official', 'DRAGON_BALL_SUPER_FUSION_WORLD'): frozenset({'www.dbs-cardgame.com'}),
     ('Naruto Card Game Archive', 'NARUTO_BANDAI_LEGACY'): frozenset({'narutocardgame.gg'}),
     ('Naruto Card Game Archive', 'NARUTO_KAYOU'): frozenset({'narutocardgame.gg'}),
+    # Football checklist front pictures (football_checklist.py), copied on demand only.
+    ('sportscardchecklist', 'SPORTS_CARDS'): frozenset({'stock-photos.gletech.com'}),
 }
 
 
@@ -98,6 +100,9 @@ def provider_reference_artwork_url(value, provider: str, system_code: str) -> bo
         parsed = urlsplit(value)
         if parsed.hostname == 'cardtrader.com' and not re.fullmatch(
                 r'/uploads/blueprints/image/[0-9]+/[A-Za-z0-9_.()-]+\.(?:png|webp|jpg|jpeg)', parsed.path, flags=re.I):
+            return False
+        if parsed.hostname == 'stock-photos.gletech.com' and not re.fullmatch(
+                r'/Soccer/[0-9]{4}(?:-[0-9]{2})?/[1-9][0-9]{0,9}/front_[1-9][0-9]{0,11}\.jpg', parsed.path):
             return False
         if parsed.hostname == 'narutocardgame.gg':
             directory = 'classic' if system_code == 'NARUTO_BANDAI_LEGACY' else 'kayou'

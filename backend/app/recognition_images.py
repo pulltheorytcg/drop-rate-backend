@@ -29,6 +29,8 @@ TRUSTED_REFERENCE_HOSTS = {
     "cardtrader.com",
     "www.dbs-cardgame.com",
     "narutocardgame.gg",
+    # Football checklist front pictures, only via the catalogue_browser gate (exact path).
+    "stock-photos.gletech.com",
     # Scryfall's card-image host, for Magic only (owner decision 28 Nov 2026).
     # No other Scryfall host, and no Yu-Gi-Oh! or Lorcana picture source.
     "cards.scryfall.io",
