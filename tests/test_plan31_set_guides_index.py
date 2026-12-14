@@ -237,10 +237,10 @@ def test_guide_labels_figures_when_rarer_cards_have_no_price() -> None:
 
 def test_index_labels_set_average_that_misses_rarer_cards() -> None:
     rows = [_row(i, 100, 100, start_on=date(2026, 12, 1)) for i in range(1, 5)]
-    cover = {"Test Set (OP-99)": {"cards": 20, "covered": False}}
+    cover = {"Test Set (OP-99)": {"cards": 20, "covered": False, "rare": 6, "rare_priced": 2}}
     fields = pi.build_month("ONE_PIECE_CARD_GAME", date(2026, 12, 1), rows, today=date(2026, 12, 20), coverage=cover)
     row = json.loads(fields["set_averages"])[0]
-    assert row["s"] == "Test Set (OP-99) · average of the 4 cards with a price (of 20; most rarer cards unpriced)"
+    assert row["s"] == "Test Set (OP-99) · average of the 4 cards with a price (of 20; 4 of 6 rarer cards unpriced)"
     assert row["covered"] is False
     plain = json.loads(pi.build_month("ONE_PIECE_CARD_GAME", date(2026, 12, 1), rows,
                                       today=date(2026, 12, 20))["set_averages"])[0]
