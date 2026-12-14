@@ -50,7 +50,7 @@ def test_guide_is_plain_facts_from_our_data() -> None:
     assert "The middle price is £3.00" in text  # 80, 120, 300, 1200, 2500
     assert "about £42.00" in text and "2 cards are worth £10 or more" in text
     assert "Card OP99-003 OP99-003 at £25.00" in text
-    assert "1 of the prices are the middle of UK eBay asking prices" in text
+    assert "1 of the prices is the middle of UK eBay asking prices" in text and "4 are the Cardmarket guide" in text
     assert "We have 1 card from this set in stock." in text
     assert [row["n"] for row in guide["cheapest"]] == ["OP99-002", "OP99-001", "OP99-005", "OP99-006", "OP99-003"]
     assert guide["cheapest"][0]["p"] == 0.8 and guide["cheapest"][0]["h"] == "card-op99-002-op99-002-english"
@@ -75,7 +75,7 @@ def test_movers_need_five_percent_and_25p() -> None:
     assert [(m["n"], m["pct"], m["from"]) for m in risers] == [("OP99-003", 25.0, 20.0)]
     assert [(m["n"], m["pct"]) for m in fallers] == [("OP99-006", -20.0)]
     guide = sg.build_guide(_set(CARDS), CARDS, handles={}, before=before, has_week=True, now=NOW)
-    assert "Over the last 7 days 1 of the tracked cards rose and 1 fell by 5% or more." in guide["paragraphs"]
+    assert "Over the last 7 days 1 card rose and 1 fell by 5% or more." in guide["paragraphs"]
 
 
 def test_guide_date_alone_never_forces_a_rewrite() -> None:
@@ -245,3 +245,15 @@ def test_index_labels_set_average_that_misses_rarer_cards() -> None:
     plain = json.loads(pi.build_month("ONE_PIECE_CARD_GAME", date(2026, 12, 1), rows,
                                       today=date(2026, 12, 20))["set_averages"])[0]
     assert plain["s"] == "Test Set (OP-99)" and plain["covered"] is True
+
+
+def test_counts_agree_with_their_verbs() -> None:
+    cards = [_card(f"OP99-0{i:02d}", 10) for i in range(10)] + [_card("OP99-100", None, rarity="SuperRare")] + \
+            [_card(f"OP99-1{i:02d}", 50, rarity="SuperRare") for i in range(1, 3)]
+    cover = sg.coverage(cards)
+    assert cover["covered"] is False  # 2 of 3 rarer cards priced
+    text = " ".join(sg.build_guide(_set(cards), cards, handles={}, now=NOW)["paragraphs"])
+    assert "1 of the set's 3 rarer cards has no UK price yet" in text
+    mixed = [_card("OP99-001", 100, source="EBAY_ASKING", sellers=3), _card("OP99-002", 80)]
+    text = " ".join(sg.build_guide(_set(mixed), mixed, handles={}, now=NOW)["paragraphs"])
+    assert "1 of the prices is the middle of UK eBay asking prices from three or more sellers; 1 is the Cardmarket" in text

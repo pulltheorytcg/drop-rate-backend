@@ -116,7 +116,8 @@ def build_guide(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], *,
             paragraphs.append(
                 f"Among the cards with a price ({len(priced)} of {len(cards)}, {cover['pct']}% of the set), the middle "
                 f"price is {cp.money(median)} and one copy of each comes to about {cp.money(sum(values))}" + worth
-                + f" {missing} of the set's {cover['rare']} rarer cards have no UK price yet, so these figures "
+                + f" {missing} of the set's {cover['rare']} rarer {'card' if cover['rare'] == 1 else 'cards'} "
+                f"{'has' if missing == 1 else 'have'} no UK price yet, so these figures "
                 f"understate the set.")
         top = max(priced, key=_minor)
         if ebay == 0:
@@ -126,8 +127,9 @@ def build_guide(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], *,
             basis = (f"All {len(priced)} prices are the middle of UK eBay asking prices from three or more sellers."
                      if len(priced) > 1 else "The price is the middle of UK eBay asking prices from three or more sellers.")
         else:
-            basis = (f"{ebay} of the prices are the middle of UK eBay asking prices from three or more sellers; "
-                     f"{len(priced) - ebay} are the Cardmarket guide in pounds.")
+            cm = len(priced) - ebay
+            basis = (f"{ebay} of the prices {'is' if ebay == 1 else 'are'} the middle of UK eBay asking prices "
+                     f"from three or more sellers; {cm} {'is' if cm == 1 else 'are'} the Cardmarket guide in pounds.")
         paragraphs.append(f"The most valuable card is {top['name_en']} {top['number']} at {cp.money(_minor(top))}. {basis}")
     else:
         paragraphs.append("We don't have enough UK price evidence for any card in this set yet.")
@@ -147,7 +149,8 @@ def build_guide(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], *,
     risers, fallers = movers(cards, before or {}, handles) if has_week else ([], [])
     if has_week:
         paragraphs.append(
-            f"Over the last 7 days {len(risers)} of the tracked cards rose and {len(fallers)} fell by 5% or more."
+            f"Over the last 7 days {len(risers)} {'card' if len(risers) == 1 else 'cards'} rose and "
+            f"{len(fallers)} fell by 5% or more."
             if (risers or fallers) else "No card in this set moved by 5% or more over the last 7 days.")
     return {"v": GUIDE_VERSION, "paragraphs": paragraphs, "cheapest": [_row(c, handles) for c in cheapest],
             "rarities": rarity_rows, "risers": risers, "fallers": fallers, "has_week": has_week,
