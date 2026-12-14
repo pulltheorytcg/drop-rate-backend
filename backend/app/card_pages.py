@@ -1210,11 +1210,12 @@ async def run_loop(pool: Any, settings: Any, actor_user_id: str) -> None:
     from . import card_pages_progress as progress
     from .shopify_one_off_jobs import shopify_client_for
     await asyncio.sleep(LOOP_FIRST_DELAY_SECONDS)
+    finished_on = None  # backstop if the progress record cannot be read: at most one full pass a day
     while True:
-        due = enabled()
+        today = datetime.now(timezone.utc).date()
+        due = enabled() and finished_on != today
         if due:
             try:
-                today = datetime.now(timezone.utc).date()
                 due = not (await progress.get(pool, UUID(str(actor_user_id)), today))["finished_at"]
             except asyncio.CancelledError:
                 raise
@@ -1225,6 +1226,7 @@ async def run_loop(pool: Any, settings: Any, actor_user_id: str) -> None:
                 client = shopify_client_for(settings)
                 async with client.session():
                     await run_pass(pool, client, UUID(str(actor_user_id)), apply=True)
+                finished_on = today
             except asyncio.CancelledError:
                 raise
             except CardPagesNotReady:

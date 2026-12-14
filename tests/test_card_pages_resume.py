@@ -146,3 +146,26 @@ def test_progress_table_is_private_and_reached_only_through_fixed_functions():
         assert f"grant execute on function tcg_private.{function} to tcg_api" in sql
     assert sql.count("security definer") == 3 and sql.count("set search_path = pg_catalog, tcg") == 3
     assert "delete" not in sql.lower()
+
+
+def test_progress_that_cannot_be_read_or_written_never_stops_the_pass(monkeypatch):
+    from datetime import date
+    from app import card_pages_progress as progress
+
+    @asynccontextmanager
+    async def broken(*_a, **_k):
+        raise RuntimeError("function tcg_private.card_pages_progress_get does not exist")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(progress, "user_connection", broken)
+    on = date(2026, 12, 14)
+    got = asyncio.run(progress.get(object(), uuid4(), on))
+    assert got["done"] == set() and got["finished_at"] is None
+    assert asyncio.run(progress.mark(object(), uuid4(), on, ["a"], {})) == 0
+    asyncio.run(progress.finish(object(), uuid4(), on, {}))
+
+
+def test_coverage_keys_survive_the_round_trip():
+    from app import card_pages_progress as progress
+    cov = {("ONE_PIECE_CARD_GAME", "Set | with bar"): {"covered": True}}
+    assert progress.coverage_in(progress.coverage_out(cov)) == cov
