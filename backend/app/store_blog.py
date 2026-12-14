@@ -127,9 +127,26 @@ def paragraph(text: str) -> str:
 
 
 def _article(*, handle: str, title: str, body: str, summary: str, tags: list[str], kind: str,
-             seo_description: str) -> dict[str, Any]:
+             seo_description: str, picture: Mapping[str, Any] | None = None) -> dict[str, Any]:
     return {"handle": handle, "title": title, "body": body, "summary": esc(summary), "tags": tags, "kind": kind,
-            "seo_title": cp.seo_title_text(title), "seo_description": seo_description[:cp.SEO_DESCRIPTION_MAX]}
+            "seo_title": cp.seo_title_text(title), "seo_description": seo_description[:cp.SEO_DESCRIPTION_MAX],
+            "picture": dict(picture) if picture else None}
+
+
+# Lead decision 14 Dec 2026: a post may carry the top card's official picture, unaltered, only where the
+# stored picture has no SAMPLE mark and is that exact printing's own; otherwise no picture.
+# Bandai's card list (onepiece-cardgame.com) stamps SAMPLE on every image; pokemon-card.com allows
+# personal use only (7 Dec rights check). So today only TCGdex pictures qualify.
+PICTURE_HOSTS = frozenset({"assets.tcgdex.net"})
+
+
+def picture(card: Mapping[str, Any] | None) -> dict[str, str] | None:
+    from urllib.parse import urlparse
+    url = str((card or {}).get("image_url") or "")
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname not in PICTURE_HOSTS:
+        return None
+    return {"url": url, "altText": f"{card.get('name_en') or ''} {card.get('number') or ''} official card picture".strip()}
 
 
 def stock_section(product_gids: Iterable[str], products: Mapping[str, Mapping[str, Any]], heading: str) -> str:
@@ -204,7 +221,7 @@ def new_set_article(entry: Mapping[str, Any], *, handles: Mapping[str, str], pro
                f"the top cards and what we have in stock.")
     return _article(handle=cp.slug(f"{name} {language} uk card prices"), title=title, body="".join(p for p in parts if p),
                     summary=summary, tags=[game_short(entry["system_code"]), "New set", "UK prices"], kind="new_set",
-                    seo_description=summary)
+                    seo_description=summary, picture=picture(top[0]))
 
 
 def plan_new_sets(sets: list[Mapping[str, Any]], known: list[str] | None, today: date) -> tuple[list, list[str]]:
@@ -290,7 +307,8 @@ def movers_article(system_code: str, cards: list[Mapping[str, Any]], before: Map
     summary = f"The {game} cards whose UK price moved most in the 7 days to {day_text(today)}: {up} up, {down} down."
     return _article(handle=cp.slug(f"{game} uk price movers {year} week {week}"), title=title,
                     body="".join(p for p in parts if p), summary=summary,
-                    tags=[game, "Price movers", "UK prices"], kind="movers", seo_description=summary)
+                    tags=[game, "Price movers", "UK prices"], kind="movers", seo_description=summary,
+                    picture=picture(risers[0]["card"] if risers else None))
 
 
 # --- Most wanted this week ---------------------------------------------------------------
@@ -397,6 +415,7 @@ def article_input(blog_id: str, article: Mapping[str, Any], *, now: datetime, pu
     return {"blogId": blog_id, "title": article["title"], "handle": article["handle"], "body": article["body"],
             "summary": article["summary"], "tags": article["tags"], "author": {"name": AUTHOR},
             "isPublished": publish, **({"publishDate": now.isoformat()} if publish else {}),
+            **({"image": dict(article["picture"])} if article.get("picture") else {}),
             "metafields": [
                 {"namespace": "global", "key": "title_tag", "type": "single_line_text_field",
                  "value": article["seo_title"]},

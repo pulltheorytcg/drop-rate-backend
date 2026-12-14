@@ -80,7 +80,8 @@ def new_pages_per_pass() -> int:
 RELATED_CARDS = 6
 TOP_CARDS = 10
 MAX_SET_CARDS = 1000  # Shopify lists hold up to 1,024 references
-LOOP_FIRST_DELAY_SECONDS = 15 * 60
+LOOP_FIRST_DELAY_SECONDS = 5 * 60
+LOOP_CHECK_SECONDS = 60 * 60  # is today's pass finished? (resumes one cut short by a deploy)
 LOOP_SECONDS = 24 * 60 * 60
 WRITE_PAUSE_SECONDS = 0.25
 
@@ -428,7 +429,7 @@ where l.sync_state = 'PUBLISHED' and not l.test_mode
 
 CARDS_SQL = """
 select rc.provider, rc.system_code, rc.language, rc.provider_id, rc.set_id, rc.name, rc.card_number,
-       rc.rarity, rs.name as set_name, rs.release_date,
+       rc.rarity, rs.name as set_name, rs.release_date, rc.image_url,
        (select en.name from tcg.reference_cards en
          where en.provider = rc.provider and en.system_code = rc.system_code
            and en.language = 'English' and en.provider_id = rc.provider_id limit 1) as name_en,
@@ -617,7 +618,9 @@ def choose_printings(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
 BATCH_SCOPE = FIRST_BATCH + (JP_POKEMON,)
 
 
-async def load_batch(connection: Any, *, now: datetime, scope=BATCH_SCOPE) -> dict[str, Any]:
+async def load_batch(connection: Any, *, now: datetime, scope=BATCH_SCOPE, with_prices: bool = True) -> dict[str, Any]:
+    """Sets and card printings of the batch; ``with_prices=False`` leaves pricing to the caller (the pass
+    prices a few sets at a time so a restart does not repeat it all)."""
     stocked = [dict(r) for r in await connection.fetch(STOCKED_SETS_SQL, json.dumps([list(s) for s in scope]))]
     stocked_keys = {(r["system_code"], r["language"], r["set_id"]) for r in stocked}
     if JP_POKEMON in scope:
@@ -678,7 +681,7 @@ async def load_batch(connection: Any, *, now: datetime, scope=BATCH_SCOPE) -> di
             r["product"] for r in stock_rows
             if (r["provider"], r["system_code"], r["language"], r["provider_id"]) == identity
             and stock_matches_set(r.get("catalogue_set"), card["set_name"])))
-    prices = await price_printings(connection, cards, now=now)
+    prices = await price_printings(connection, cards, now=now) if with_prices else {}
     for card in cards:
         card["price"] = prices.get(card["key"])
     sets: dict[tuple, dict[str, Any]] = {}
@@ -1042,7 +1045,8 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
     """
     now = now or datetime.now(timezone.utc)
     async with user_connection(pool, actor_user_id, f"card-pages:{uuid4()}", readonly_snapshot=True) as connection:
-        batch = await load_batch(connection, now=now)
+        # A dry run prices everything for its sample; a real pass prices set by set below.
+        batch = await load_batch(connection, now=now, with_prices=not apply)
     sets, cards = batch["sets"], batch["cards"]
     counts: dict[str, Any] = {"sets": len(sets), **_counts(cards), "written": 0, "unchanged": 0, "errors": 0,
                               "created": 0, "sets_deferred": 0, "duplicate_handles": 0}
@@ -1061,14 +1065,19 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
                          for s in sets]}
     if not await page_types_ready(client):
         raise CardPagesNotReady("The Shopify page types card and card_set do not exist yet")
+    from . import card_pages_progress as progress
+    from . import set_guides  # Plan 31: price marks feed the set guides and the monthly index
+    today = now.date()
+    done = await progress.get(pool, actor_user_id, today)
+    if done["finished_at"]:  # today's pass already finished: this one (e.g. a founder's) starts over
+        done = {"done": set(), "coverage": {}}
+    counts["resumed_sets"] = len(done["done"])
     overrides = await load_overrides(pool, actor_user_id)
     budget = limit if limit is not None else 10 ** 9
     fresh = new_pages if new_pages is not None else new_pages_per_pass()
     known_sets = await existing_pages(client, SET_TYPE)
     known_cards = await existing_pages(client, CARD_TYPE)
     keep_existing_addresses(sets, cards, known_sets, known_cards)
-    from . import set_guides  # Plan 31: price marks feed the set guides and the monthly index
-    guide_marks = await set_guides.prepare(pool, actor_user_id, cards, now=now, counts=counts)
     set_gids: dict[str, str] = {entry["handle"]: known_sets[entry["handle"]][0]
                                 for entry in sets if entry["handle"] in known_sets}
     deferred: set[str] = set()
@@ -1077,71 +1086,108 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
     owners = handle_owners(cards)
     card_gids = {card["key"]: known_cards[card_handle(card)][0] for card in cards
                  if card_handle(card) in known_cards and owners.get(card_handle(card)) == card["key"]}
-    for entry in sets:  # sets in priority order; a new set page is made just before its own cards
-        if entry["handle"] not in set_gids:
-            if fresh <= 0 or budget <= 0:  # tonight's new pages are used up: this set starts another night
-                deferred.add(entry["handle"])
-                counts["sets_deferred"] += 1
-                continue
-            fields = set_fields(entry, entry["cards"], {}, now=now)
-            gid, wrote = await _safe(client, SET_TYPE, entry["handle"], fields, counts, known=known_sets)
-            if not gid:
-                deferred.add(entry["handle"])
-                continue
-            set_gids[entry["handle"]] = gid
-            if wrote:
-                budget -= 1
-                fresh -= 1
-                counts["created"] += 1
-                await sleep(WRITE_PAUSE_SECONDS)
-        ordered = sorted(entry["cards"], key=lambda c: (_number_value(c["number"]), c["provider_id"]))
-        for index, card in enumerate(ordered):
-            if budget <= 0:
-                break
-            if not card.get("named", True):  # no English name: no page (it stays in the set's list)
-                continue
-            handle = card_handle(card)
-            if owners.get(handle) != card["key"]:  # two printings may never share one page
-                counts["duplicate_handles"] += 1
-                continue
-            neighbours = [card_gids[c["key"]] for c in related_cards(ordered, index) if c["key"] in card_gids]
-            twin = card_gids.get(card.get("twin") or "")
-            related = ([twin] if twin else []) + [gid for gid in neighbours if gid != twin]
-            fields = card_fields(card, set_gid=set_gids.get(entry["handle"]), related=related[:RELATED_CARDS],
-                                 now=now)
-            fields = with_overrides(fields, overrides.get((CARD_TYPE, handle)), now=now,
-                                    counts=counts, gid_for=lambda h: (known_cards.get(h) or (None,))[0])
-            is_new = handle not in known_cards
-            gid, wrote = await _safe(client, CARD_TYPE, handle, fields, counts,
-                                     create=fields["noindex"] == "false" and fresh > 0, known=known_cards)
-            if gid:
-                card_gids[card["key"]] = gid
-            if wrote:
-                budget -= 1
-                if is_new:
+    coverage = dict(done["coverage"])
+    # 14 Dec 2026: the pass works a slice of sets at a time (price, write, record as done), so a deploy
+    # part-way through costs one slice, not the whole night; sets finished earlier today are skipped.
+    todo = [entry for entry in sets if entry["handle"] not in done["done"]]
+    for group in slices(todo):
+        group_cards = [card for entry in group for card in entry["cards"]]
+        async with user_connection(pool, actor_user_id, f"card-pages-prices:{uuid4()}",
+                                   readonly_snapshot=True) as connection:
+            prices = await price_printings(connection, group_cards, now=now)
+        for card in group_cards:
+            card["price"] = prices.get(card["key"])
+        guide_marks = await set_guides.prepare(pool, actor_user_id, group_cards, now=now, counts=counts)
+        finished: list[str] = []
+        for entry in group:
+            if entry["handle"] not in set_gids:
+                if fresh <= 0 or budget <= 0:  # tonight's new pages are used up: this set starts another night
+                    deferred.add(entry["handle"])
+                    counts["sets_deferred"] += 1
+                    continue
+                fields = set_fields(entry, entry["cards"], {}, now=now)
+                gid, wrote = await _safe(client, SET_TYPE, entry["handle"], fields, counts, known=known_sets)
+                if not gid:
+                    deferred.add(entry["handle"])
+                    continue
+                set_gids[entry["handle"]] = gid
+                if wrote:
+                    budget -= 1
                     fresh -= 1
                     counts["created"] += 1
-                await sleep(WRITE_PAUSE_SECONDS)
-    handles = {card["key"]: card_handle(card) for card in cards if card["key"] in card_gids}
-    for entry in sets:  # second pass: card lists and top cards now that card ids exist
-        if entry["handle"] in deferred:
-            continue
-        fields = set_fields(entry, entry["cards"], card_gids, now=now, card_handles=handles)
-        fields = set_guides.guided_fields(fields, entry, handles=handles, marks=guide_marks, now=now)
-        fields = with_overrides(fields, overrides.get((SET_TYPE, entry["handle"])), now=now, counts=counts)
-        await _safe(client, SET_TYPE, entry["handle"], fields, counts, known=known_sets)
+                    await sleep(WRITE_PAUSE_SECONDS)
+            ordered = sorted(entry["cards"], key=lambda c: (_number_value(c["number"]), c["provider_id"]))
+            for index, card in enumerate(ordered):
+                if budget <= 0:
+                    break
+                if not card.get("named", True):  # no English name: no page (it stays in the set's list)
+                    continue
+                handle = card_handle(card)
+                if owners.get(handle) != card["key"]:  # two printings may never share one page
+                    counts["duplicate_handles"] += 1
+                    continue
+                neighbours = [card_gids[c["key"]] for c in related_cards(ordered, index) if c["key"] in card_gids]
+                twin = card_gids.get(card.get("twin") or "")
+                related = ([twin] if twin else []) + [gid for gid in neighbours if gid != twin]
+                fields = card_fields(card, set_gid=set_gids.get(entry["handle"]), related=related[:RELATED_CARDS],
+                                     now=now)
+                fields = with_overrides(fields, overrides.get((CARD_TYPE, handle)), now=now,
+                                        counts=counts, gid_for=lambda h: (known_cards.get(h) or (None,))[0])
+                is_new = handle not in known_cards
+                gid, wrote = await _safe(client, CARD_TYPE, handle, fields, counts,
+                                         create=fields["noindex"] == "false" and fresh > 0, known=known_cards)
+                if gid:
+                    card_gids[card["key"]] = gid
+                if wrote:
+                    budget -= 1
+                    if is_new:
+                        fresh -= 1
+                        counts["created"] += 1
+                    await sleep(WRITE_PAUSE_SECONDS)
+            # The set's card list, top cards and guide, now that its card ids exist.
+            handles = {card["key"]: card_handle(card) for card in entry["cards"] if card["key"] in card_gids}
+            fields = set_fields(entry, entry["cards"], card_gids, now=now, card_handles=handles)
+            fields = set_guides.guided_fields(fields, entry, handles=handles, marks=guide_marks, now=now)
+            fields = with_overrides(fields, overrides.get((SET_TYPE, entry["handle"])), now=now, counts=counts)
+            await _safe(client, SET_TYPE, entry["handle"], fields, counts, known=known_sets)
+            finished.append(entry["handle"])
+        coverage.update(guide_marks.get("coverage") or {})
+        if finished:
+            counts["sets_done"] = await progress.mark(pool, actor_user_id, today, finished,
+                                                      guide_marks.get("coverage") or {})
     await link_products(client, product_links(cards, card_gids), counts, sleep=sleep)
     try:  # Plan 31: monthly UK price index pages, from the same price marks
         from . import price_index
-        await price_index.run_pass(pool, client, actor_user_id, now=now, counts=counts,
-                                   coverage=guide_marks.get("coverage"))
+        await price_index.run_pass(pool, client, actor_user_id, now=now, counts=counts, coverage=coverage)
     except Exception as exc:  # noqa: BLE001 - the index never stops the card pages
         counts["index_error"] = type(exc).__name__
         log.warning("PRICE_INDEX_PASS_FAILED type=%s", type(exc).__name__)
-    log.info("CARD_PAGES_PASS sets=%s cards=%s written=%s created=%s unchanged=%s errors=%s deferred_sets=%s",
-             counts["sets"], counts["cards"], counts["written"], counts["created"], counts["unchanged"],
-             counts["errors"], counts["sets_deferred"])
+    await progress.finish(pool, actor_user_id, today, {k: v for k, v in counts.items()
+                                                       if k not in ("by_group", "sets_without_english_name")})
+    log.info("CARD_PAGES_PASS sets=%s cards=%s written=%s created=%s unchanged=%s errors=%s deferred_sets=%s "
+             "resumed_sets=%s", counts["sets"], counts["cards"], counts["written"], counts["created"],
+             counts["unchanged"], counts["errors"], counts["sets_deferred"], counts["resumed_sets"])
     return {"mode": "APPLY", "counts": counts}
+
+
+SLICE_CARDS = 600  # cards priced and written between progress records (about a minute of pricing)
+
+
+def slices(sets: list[Mapping[str, Any]], size: int | None = None) -> list[list[Mapping[str, Any]]]:
+    """Consecutive sets grouped until each group holds about ``size`` cards (a set is never split)."""
+    size = size or SLICE_CARDS
+    out: list[list[Mapping[str, Any]]] = []
+    current: list[Mapping[str, Any]] = []
+    total = 0
+    for entry in sets:
+        current.append(entry)
+        total += len(entry["cards"])
+        if total >= size:
+            out.append(current)
+            current, total = [], 0
+    if current:
+        out.append(current)
+    return out
 
 
 async def _safe(client, kind, handle, fields, counts, *, create=True, known=None):
@@ -1156,19 +1202,35 @@ async def _safe(client, kind, handle, fields, counts, *, create=True, known=None
 
 
 async def run_loop(pool: Any, settings: Any, actor_user_id: str) -> None:
-    """Nightly: refresh prices and stock on every page and add pages for newly priced cards."""
+    """Daily: refresh prices and stock on every page and add pages for newly priced cards.
+
+    Checks every hour whether today's (UTC) pass has finished; if not, runs it, carrying on from the
+    sets already done today. A deploy part-way through therefore costs one slice, not the day.
+    """
+    from . import card_pages_progress as progress
     from .shopify_one_off_jobs import shopify_client_for
     await asyncio.sleep(LOOP_FIRST_DELAY_SECONDS)
+    finished_on = None  # backstop if the progress record cannot be read: at most one full pass a day
     while True:
-        if enabled():
+        today = datetime.now(timezone.utc).date()
+        due = enabled() and finished_on != today
+        if due:
+            try:
+                due = not (await progress.get(pool, UUID(str(actor_user_id)), today))["finished_at"]
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - without the record, run the pass anyway
+                log.warning("CARD_PAGES_PROGRESS_UNREADABLE type=%s", type(exc).__name__)
+        if due:
             try:
                 client = shopify_client_for(settings)
                 async with client.session():
                     await run_pass(pool, client, UUID(str(actor_user_id)), apply=True)
+                finished_on = today
             except asyncio.CancelledError:
                 raise
             except CardPagesNotReady:
                 log.warning("CARD_PAGES_NOT_READY page types missing; nothing written")
             except Exception as exc:  # noqa: BLE001 - background loop must keep running
                 log.error("CARD_PAGES_PASS_FAILED type=%s", type(exc).__name__)
-        await asyncio.sleep(LOOP_SECONDS)
+        await asyncio.sleep(LOOP_CHECK_SECONDS)

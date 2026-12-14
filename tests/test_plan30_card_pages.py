@@ -243,7 +243,34 @@ def world(monkeypatch):
 
     monkeypatch.setattr(cp, "user_connection", fake_user_connection)
     monkeypatch.setattr(cp, "price_printings", fake_prices)
+    fake_progress(monkeypatch)
     return db
+
+
+def fake_progress(monkeypatch, store=None):
+    """Today's pass progress kept in memory (the real one is a database row)."""
+    from app import card_pages_progress as progress
+    store = {} if store is None else store
+
+    async def get(_pool, _actor, on):
+        row = store.get(on) or {}
+        return {"done": set(row.get("done", ())), "coverage": dict(row.get("coverage", {})),
+                "finished_at": row.get("finished_at"), "started_at": None}
+
+    async def mark(_pool, _actor, on, handles, coverage):
+        row = store.setdefault(on, {"done": set(), "coverage": {}})
+        row["done"] = set(row.get("done", ())) | set(handles)
+        row.setdefault("coverage", {}).update(coverage)
+        return len(row["done"])
+
+    async def finish(_pool, _actor, on, report):
+        store.setdefault(on, {"done": set(), "coverage": {}})["finished_at"] = "now"
+        store[on]["report"] = report
+
+    monkeypatch.setattr(progress, "get", get)
+    monkeypatch.setattr(progress, "mark", mark)
+    monkeypatch.setattr(progress, "finish", finish)
+    return store
 
 
 async def _no_sleep(_seconds):

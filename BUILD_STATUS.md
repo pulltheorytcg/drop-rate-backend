@@ -1,3 +1,9 @@
+## 14 December 2026 — Card-pages pass resumes after a deploy; blog posts may carry an official picture (migration `20261214190000_card_pages_progress.sql`)
+
+- **Why:** on 14 Dec deploys landed every 10–15 minutes and each restarted the nightly card-pages pass, which prices ~10,000 printings (~7 s per 100) before writing; no pass finished, so pages, set guides and the price index went stale.
+- **Change (`card_pages.py`, `card_pages_progress.py`):** the pass loads the batch without prices, then works in slices of whole sets (~600 cards): price, write cards and set (with guide), record the sets done in `tcg.card_pages_progress` (one row per UTC day; private, three fixed `tcg_private` functions). After a restart it skips the sets done today; once today's pass has finished a new run starts over. The loop starts 5 min after boot and checks hourly whether today's pass has finished. Set coverage for the monthly index is kept per day so a resumed pass still has every set's.
+- **Blog picture (lead decision 14 Dec):** a post carries the top card's stored official picture, unaltered, only from an allowed source (`assets.tcgdex.net`); Bandai's SAMPLE-marked pictures and pokemon-card.com (personal use only) never. `CARDS_SQL` now also reads `image_url`.
+- **Tests:** `tests/test_card_pages_resume.py`, `tests/test_plan31_store_blog.py` (+2), fixtures in `test_plan30_card_pages.py` / `test_plan31_jp_pokemon_pages.py`.
 ## 14 December 2026 — Sell sheet, item 3 of 3: "Sell when ready" when the shop picture is missing (branch `claude/sell-sheet-3-sell-when-ready`; no migration, no new flag)
 
 - **Why:** for a card whose exact printing has no stock picture yet, the collection Sell answered "Not on sale yet: There is no stock picture for this exact printing yet, so it cannot be listed. Try List it again in a few minutes; if it keeps happening, tell Drop Rate." Pressing again could not help. The scan tile offers "Sell when ready" for the same card.
