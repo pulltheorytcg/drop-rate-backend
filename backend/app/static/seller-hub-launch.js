@@ -12,7 +12,7 @@
     if (!form.reportValidity() || submit.disabled) return;
 
     submit.disabled = true;
-    submit.textContent = 'Joining the list…';
+    submit.textContent = 'Saving…';
     message.className = 'form-message';
     message.textContent = '';
 
@@ -38,7 +38,7 @@
 
       form.reset();
       message.className = 'form-message success';
-      message.textContent = "You're on the list! We'll be in touch with Seller Hub launch news.";
+      message.textContent = "You're on the list. We'll email you Seller Hub launch news.";
       submit.textContent = 'You’re on the list ✓';
       return;
     } catch {
