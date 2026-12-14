@@ -203,3 +203,34 @@ def test_choose_link_prefers_the_plain_link_and_never_guesses():
 def test_link_query_reads_only_the_plain_or_own_finish_link():
     assert "m.provider_variant_key = '' or m.provider_variant_key = p.variant" in mp.LINK_SQL
     assert "m.match_status = 'VERIFIED'" in mp.LINK_SQL and "m.provider_language = p.language" in mp.LINK_SQL
+
+
+# --- 14 Dec 2026: exact CardTrader -> Cardmarket product matches for English bases count ---------
+
+def _exact(amount, printing="OP01-001", **extra):
+    base = {"source": "CARDMARKET_BULK_SINGLES", "finish": "Printing guide", "price_gbp_minor": amount,
+            "physical_valuation_eligible": False, "source_field": "trend",
+            "match_basis": "CARDTRADER_ONE_PIECE_BLUEPRINT_ENGLISH_CARDMARKET_ID",
+            "reference_printing_id": printing}
+    return {**base, **extra}
+
+
+def test_exact_cardtrader_id_base_quote_counts():
+    assert mp.cardmarket_quote([_exact(303)], finish="Normal", language="English", checked=NOW, now=NOW) == 303
+
+
+@pytest.mark.parametrize("change", [
+    {"reference_printing_id": "OP01-001_p1"},                                   # parallel: reference only (30 Nov)
+    {"match_basis": "EXACT_STARTER_RELEASE_ALIAS_UNIQUE_PRINTING"},             # release alias, not one product
+    {"match_basis": "EXACT_PREMIUM_RELEASE_UNIQUE_PRINTING"},                   # premium reprints
+    {"source_field": "avg30", "guide_window_days": 30},                         # 30-day fallback
+    {"reference_printing_id": None},
+])
+def test_other_ineligible_quotes_still_never_count(change):
+    assert mp.cardmarket_quote([_exact(303, **change)], finish="Normal", language="English",
+                               checked=NOW, now=NOW) is None
+
+
+def test_exact_id_quotes_have_an_off_switch(monkeypatch):
+    monkeypatch.setenv("TCG_EXACT_ID_CARDMARKET_QUOTES", "false")
+    assert mp.cardmarket_quote([_exact(303)], finish="Normal", language="English", checked=NOW, now=NOW) is None
