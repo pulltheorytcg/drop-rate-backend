@@ -1633,3 +1633,6 @@
 
 /* Readable missing-value labels within the existing compact mobile KPI grid. */
 .owner-portal-page .owner-kpi-card>strong.owner-value-unavailable{font-size:1rem;line-height:1.25;overflow-wrap:anywhere}
+
+/* Status words (In collection · On sale · Sold; "Not on sale yet: reason"): the reason may need a second line. */
+.owner-portal-page .owner-status-pill{max-width:100%;width:auto;white-space:normal;overflow-wrap:anywhere;text-align:left;line-height:1.3;padding-block:3px}

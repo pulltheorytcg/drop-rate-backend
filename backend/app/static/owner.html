@@ -201,11 +201,11 @@
                   <button type="button" class="owner-link-button" data-owner-jump="inventory">Open collection →</button>
                 </div>
                 <div class="owner-pipeline-list">
-                  <div class="owner-pipeline-row"><div><span class="owner-stage-dot draft"></span><strong>Preparing to sell</strong></div><span id="owner-pipeline-draft">0</span><div class="owner-stage-bar"><i id="owner-pipeline-draft-bar"></i></div></div>
-                  <div class="owner-pipeline-row"><div><span class="owner-stage-dot inspection"></span><strong>Listing review</strong></div><span id="owner-pipeline-inspection">0</span><div class="owner-stage-bar"><i id="owner-pipeline-inspection-bar"></i></div></div>
-                  <div class="owner-pipeline-row"><div><span class="owner-stage-dot approved"></span><strong>Ready to sell</strong></div><span id="owner-pipeline-approved">0</span><div class="owner-stage-bar"><i id="owner-pipeline-approved-bar"></i></div></div>
-                  <div class="owner-pipeline-row"><div><span class="owner-stage-dot approved"></span><strong>Listed on Drop Rate</strong></div><span id="owner-pipeline-listed">0</span><div class="owner-stage-bar"><i id="owner-pipeline-listed-bar"></i></div></div>
-                  <div class="owner-pipeline-row"><div><span class="owner-stage-dot reserved"></span><strong>Reserved</strong></div><span id="owner-pipeline-reserved">0</span><div class="owner-stage-bar"><i id="owner-pipeline-reserved-bar"></i></div></div>
+                  <div class="owner-pipeline-row"><div><span class="owner-stage-dot draft"></span><strong>Not on sale yet: the listing is not finished</strong></div><span id="owner-pipeline-draft">0</span><div class="owner-stage-bar"><i id="owner-pipeline-draft-bar"></i></div></div>
+                  <div class="owner-pipeline-row"><div><span class="owner-stage-dot inspection"></span><strong>Not on sale yet: Drop Rate is checking it</strong></div><span id="owner-pipeline-inspection">0</span><div class="owner-stage-bar"><i id="owner-pipeline-inspection-bar"></i></div></div>
+                  <div class="owner-pipeline-row"><div><span class="owner-stage-dot approved"></span><strong>Not on sale yet: it is being listed</strong></div><span id="owner-pipeline-approved">0</span><div class="owner-stage-bar"><i id="owner-pipeline-approved-bar"></i></div></div>
+                  <div class="owner-pipeline-row"><div><span class="owner-stage-dot approved"></span><strong>On sale</strong></div><span id="owner-pipeline-listed">0</span><div class="owner-stage-bar"><i id="owner-pipeline-listed-bar"></i></div></div>
+                  <div class="owner-pipeline-row"><div><span class="owner-stage-dot reserved"></span><strong>On sale: held for a buyer</strong></div><span id="owner-pipeline-reserved">0</span><div class="owner-stage-bar"><i id="owner-pipeline-reserved-bar"></i></div></div>
                 </div>
               </section>
 
@@ -577,10 +577,7 @@
                 </div>
                 <select id="owner-inventory-status" aria-label="Filter inventory by status">
                   <option value="">Active collection</option>
-                  <option value="DRAFT">Not listed</option>
-                  <option value="INSPECTION">Listing review</option>
-                  <option value="APPROVED">Approved</option>
-                  <option value="RESERVED">Reserved</option>
+                  <option value="RESERVED">On sale: held for a buyer</option>
                   <option value="SOLD">Sold</option>
                 </select>
                 <div class="owner-import-menu-wrap hub-legacy-add">

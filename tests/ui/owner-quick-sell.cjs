@@ -73,7 +73,7 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     await tick();
     assert.equal(f.calls.filter(call => call.method !== 'GET').length, 0, 'opening the sheet saves nothing');
     assert.equal(sheetOf(f).querySelector('[data-sell-price]').value, '1.20');
-    assert.match(sheetOf(f).textContent, /In your collection, not on sale/);
+    assert.match(sheetOf(f).textContent, /In collection\./);
     f.responses.push({data: {state: 'LIVE', reasons: [], item: {store_price_minor: 120, version: 4, status: 'APPROVED', sale_intent: 'FOR_SALE'}}});
     await press(f, 'List it');
     const sent = f.calls.find(call => call.method === 'POST');
@@ -102,7 +102,7 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     ]);
     const host = f.w.document.getElementById('host');
     f.quick.render(host, answer);
-    assert.equal(host.querySelector('strong').textContent, 'Checking version');
+    assert.equal(host.querySelector('strong').textContent, 'Not on sale yet: Drop Rate is checking it');
     assert.match(host.textContent, /£50 or more/);
     f.dom.window.close(); checks++;
   }
@@ -114,7 +114,7 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     const blocked = await f.quick.sell({id: 'a', version: 3}, {store_price_minor: 150});
     const host = f.w.document.getElementById('host');
     f.quick.render(host, blocked);
-    assert.equal(host.querySelector('strong').textContent, "Can't sell yet");
+    assert.equal(host.querySelector('strong').textContent, 'Not on sale yet');
     assert.match(host.textContent, /Only Near Mint/);
     f.responses.push({error: new Error('Network connection lost')});
     const offline = await f.quick.sell({id: 'a', version: 3}, {store_price_minor: 150});
@@ -236,12 +236,17 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     const host = f.w.document.getElementById('host');
     f.quick.render(host, {state: 'QUEUED', retrying: false, item: {store_price_minor: 521},
       reasons: ['Not on sale yet: this copy used to share a Shopify listing with other copies of the same card.']});
-    assert.equal(host.querySelector('strong').textContent, 'Approved, but not on sale yet');
+    assert.equal(host.querySelector('strong').textContent, 'Not on sale yet: the shop could not list it');
     assert.match(host.className, /is-warning/);
     assert.match(host.textContent, /used to share a Shopify listing/);
     assert.match(host.textContent, /Selling price £5\.21\./);
     f.quick.render(host, {state: 'QUEUED', retrying: true, item: {store_price_minor: 813}, reasons: []});
-    assert.equal(host.querySelector('strong').textContent, 'Approved · listing shortly');
+    assert.equal(host.querySelector('strong').textContent, 'Not on sale yet: it is being listed');
+    // Cut list 14 Dec 2026, item 3: every answer's heading starts with one of the three words or "Not on sale yet".
+    for (const state of ['LIVE', 'QUEUED', 'NOT_LISTED', 'CHECKING', 'SEND_TO_DROP_RATE', 'BLOCKED', 'IN_COLLECTION', 'SOMETHING_NEW']) {
+      f.quick.render(host, {state, retrying: state !== 'NOT_LISTED', item: {store_price_minor: 813}, reasons: []});
+      assert.match(host.querySelector('strong').textContent, /^(On sale|In collection|Not on sale yet(: [a-zD].+)?)$/, state);
+    }
     f.quick.render(host, {state: 'BLOCKED', item: {store_price_minor: 813}, reasons: ['No']});
     assert.doesNotMatch(host.textContent, /Selling price/, 'no price line when nothing was put on sale');
     f.dom.window.close(); checks++;
