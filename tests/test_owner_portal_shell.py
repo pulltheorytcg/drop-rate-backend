@@ -8,7 +8,8 @@ MAIN = ROOT / "backend" / "app" / "main.py"
 HTML = ROOT / "backend" / "app" / "static" / "owner.html"
 JS = ROOT / "backend" / "app" / "static" / "owner-portal.js"
 CSS = ROOT / "backend" / "app" / "static" / "owner-portal.css"
-RECOGNITION_JS = ROOT / "backend" / "app" / "static" / "owner-recognition.js"
+SCAN_LAUNCH_JS = ROOT / "backend" / "app" / "static" / "owner-scan-launch.js"
+SCANNER_FLOW_JS = ROOT / "backend" / "app" / "static" / "scanner-flow.js"
 
 
 def test_owner_portal_is_served_separately_from_founder_hq() -> None:
@@ -18,7 +19,8 @@ def test_owner_portal_is_served_separately_from_founder_hq() -> None:
     assert '@app.get("/owner", include_in_schema=False)' in main
     assert 'STATIC_DIR / "owner.html"' in main
     assert '<script src="/assets/owner-portal.js?v=channel-fees-20261202" defer></script>' in html
-    assert '<script src="/assets/owner-recognition.js?v=scan-speed-20261202" defer></script>' in html
+    assert '<script src="/assets/owner-scan-launch.js?v=1" defer></script>' in html
+    assert "owner-recognition.js" not in html
 
     for founder_script in (
         "dashboard-shell.js",
@@ -197,45 +199,56 @@ def test_owner_portal_v2_isolated_design_system_and_responsive_navigation() -> N
 
 def test_owner_portal_scan_workspace_uses_shared_recognition_safely() -> None:
     html = HTML.read_text()
-    js = RECOGNITION_JS.read_text()
+    js = SCAN_LAUNCH_JS.read_text()
+    shared = SCANNER_FLOW_JS.read_text()
     css = CSS.read_text()
 
     assert 'data-owner-view="scan"' in html
     assert 'data-owner-view-panel="scan"' in html
-    assert 'id="owner-scan-file"' in html
-    assert 'capture="environment"' in html
-    assert 'id="owner-scan-video"' in html
+    assert 'class="dr-mobile-scan-entry"' in html
+    assert 'id="owner-mobile-scan-heading"' in html
+    assert 'id="owner-mobile-open-scanner"' in html
+    assert 'id="owner-scan-message"' in html
     assert "Scan an item" in html
 
+    # The Scan screen only opens the one shared scanner, as a seller.
+    assert "new window.DropRateScanner.Scanner({" in js
+    assert 'role: "seller", session: () => state.session,' in js
+    assert "/api/v1/recognition/status" in js
     for path in (
         "/api/v1/recognition/status",
         "/api/v1/recognition/resolve",
         "/api/v1/recognition/runs/",
         "/api/v1/owner/recognition-intake",
     ):
-        assert path in js
+        assert path in shared
 
     assert "/api/v1/inventory/intake" not in js
-    assert "/api/v1/pricing" not in js
-    assert "/api/v1/shopify" not in js
-    assert "/api/v1/storage-locations" not in js
-    assert 'headers: {"Idempotency-Key": state.ownerRecognition.intakeKey}' in js
-    assert "crypto.randomUUID()" in js
-    assert ".owner-scan-camera-viewport" in css
+    assert 'this.options.role === "seller" ? "/api/v1/owner/recognition-intake" : "/api/v1/inventory/intake"' in shared
+    for source in (js, shared):
+        assert "/api/v1/pricing" not in source
+        assert "/api/v1/shopify" not in source
+        assert "/api/v1/storage-locations" not in source
+    assert 'method: "POST", headers: {"Idempotency-Key": pending.key}, body: pending.body,' in shared
+    assert "() => ({key: crypto.randomUUID(), body: JSON.stringify(payload), result: null})" in shared
     assert "grid-template-columns:repeat(7,1fr)" in css
 
 
 def test_owner_scan_requires_confirmation_before_intake() -> None:
-    js = RECOGNITION_JS.read_text()
+    js = SCANNER_FLOW_JS.read_text()
 
-    feedback_call = "apiRequest(`/api/v1/recognition/runs/${run.id}/feedback`"
-    intake_call = 'apiRequest("/api/v1/owner/recognition-intake"'
-    assert feedback_call in js
-    assert intake_call in js
-    assert js.index(feedback_call) < js.index(intake_call)
+    # The seller's answer about the match is recorded before the item is added,
+    # and a failed answer stops the add unless it was optional.
+    feedback_call = ('await this.saveRequest("/api/v1/recognition/runs/" + (item.feedbackRunId || item.run.id) + "/feedback", '
+                     '{method: "POST", body: item.feedback});')
+    intake_call = 'this.options.role === "seller" ? "/api/v1/owner/recognition-intake" : "/api/v1/inventory/intake"'
+    assert js.count(feedback_call) == 1
+    assert js.count(intake_call) == 1
+    assert js.index("if (!item.feedbackSaved) {") < js.index(feedback_call) < js.index(intake_call)
+    assert "catch (error) { if (!item.feedbackOptional) throw error; }" in js
+    assert "{...physical, recognition_run_id: item.run.id, selected_catalogue_id: item.selected.catalogue_id}" in js
     assert '"CONFIRMED_TOP"' in js
     assert '"CORRECTED_TO_CANDIDATE"' in js
-
 
 
 def test_mobile_scan_has_one_camera_entry_and_no_legacy_upload_screen() -> None:
@@ -243,12 +256,14 @@ def test_mobile_scan_has_one_camera_entry_and_no_legacy_upload_screen() -> None:
     shared = (ROOT / "backend/app/static/scanner-flow.js").read_text()
     shared_css = (ROOT / "backend/app/static/scanner-flow.css").read_text()
     founder = (ROOT / "backend/app/static/recognition-scanner.js").read_text()
-    seller = RECOGNITION_JS.read_text()
+    seller = SCAN_LAUNCH_JS.read_text()
 
-    # Legacy upload remains available on desktop; do not delete the controls
-    # relied on by founder/seller desktop handlers.
-    assert 'id="owner-scan-file"' in html
+    # The seller hub has the one entry card at every width (its desktop upload
+    # panel was removed); the founder upload page remains on desktop.
+    assert 'id="owner-scan-file"' not in html
     assert 'id="owner-mobile-open-scanner"' in html
+    assert 'byId("owner-mobile-open-scanner")?.addEventListener("click", ownerRecognitionLaunchCamera);' in seller
+    assert '#owner-view-scan .dr-mobile-scan-entry { display: grid; }' in shared_css
     assert 'id="recognition-mobile-open-scanner"' in founder
     assert 'recognition-file' in founder
     assert '@media (max-width: 900px)' in shared_css
@@ -260,50 +275,14 @@ def test_mobile_scan_has_one_camera_entry_and_no_legacy_upload_screen() -> None:
     # callback must be guarded by the currently visible tab.
     assert 'this.options.onClose?.();' in shared
     assert 'activateOwnerView("overview", true)' in seller
+    assert '!byId("owner-view-scan")?.classList.contains("hidden")' in seller
     assert 'activateSellerView("dashboard", true)' in founder
     assert 'mobileScannerOnly() || this.atCapacity()' in shared
     assert 'if (mobileScannerOnly()) { this.status(' in shared
 
 
-def test_mobile_batch_scanner_is_camera_first_and_locally_gated() -> None:
-    html = HTML.read_text()
-    js = RECOGNITION_JS.read_text()
-    css = CSS.read_text()
-
-    for element_id in (
-        "owner-batch-camera-state",
-        "owner-batch-count",
-        "owner-batch-total",
-        "owner-batch-unresolved",
-        "owner-batch-strip",
-        "owner-batch-review-button",
-        "owner-batch-review-list",
-        "owner-batch-search-input",
-        "owner-batch-search-results",
-    ):
-        assert f'id="{element_id}"' in html
-
-    assert "ownerBatchFrameAnalysis" in js
-    assert "ownerBatchFingerprintDelta" in js
-    assert "batch.stableFrames < 3" in js
-    assert "if (!analysis.present)" in js
-    assert "batch.awaitingRemoval" in js
-    assert "window.setInterval(ownerBatchTick, 420)" in js
-    assert "MediaRecorder" not in js
-    assert "RTCPeerConnection" not in js
-    assert "getUserMedia" in js
-    # Task 17c: a capture never forces a second paid reading of the same photo.
-    assert "force_refresh: true" not in js
-
-    assert ".owner-portal-page .owner-batch-sheet" in css
-    assert ".owner-portal-page.owner-batch-camera-open" in css
-    assert "position:fixed;inset:0;z-index:1000" in css
-    assert "height:100dvh" in css
-
-
 def test_scanner_autocapture_rejects_texture_only_card_presence() -> None:
     shared = (ROOT / "backend/app/static/scanner-flow.js").read_text()
-    legacy = RECOGNITION_JS.read_text()
     html = HTML.read_text()
 
     assert "const analyzeCardPresence = (pixels, width, height, mode = \"RAW\") =>" in shared
@@ -315,119 +294,37 @@ def test_scanner_autocapture_rejects_texture_only_card_presence() -> None:
     assert '"Clear the guide briefly, then place your item inside"' in shared
     assert "|| deviation >= 0.18" not in shared
 
-    # The existing mobile fallback must never retain the old 'busy
-    # background means card' heuristic when the shared module is missing.
-    assert "window.DropRateScanner?.analyzeCardPresence?.(pixels, width, height, ownerScanMode().toUpperCase())" in legacy
-    assert "present: detected?.present === true" in legacy
-    assert "batch.absenceFrames >= 3" in legacy
-    assert "|| deviation >= 0.18" not in legacy
+    # There is no second card-presence check beside the shared one: the Scan
+    # screen only opens the shared scanner, and says so when it is missing.
+    launch = SCAN_LAUNCH_JS.read_text()
+    assert "analyzeCardPresence" not in launch
+    assert "|| deviation >= 0.18" not in launch
+    assert 'throw new Error("The scanner is temporarily unavailable. Reload the page and try again.");' in launch
     assert 'src="/assets/scanner-flow.js?v=scan-speed-20261202"' in html
-    assert 'src="/assets/owner-recognition.js?v=scan-speed-20261202"' in html
-
-
-def test_mobile_batch_scanner_keeps_unresolved_cards_and_supports_search_correction() -> None:
-    js = RECOGNITION_JS.read_text()
-
-    assert 'status: autoRecognised ? "recognised" : "unresolved"' in js
-    assert 'outcome: "CORRECTED_BY_SEARCH"' in js
-    assert "/api/v1/owner/catalogue-search" in js
-    assert "ownerBatchOpenCorrection" in js
-    assert "ownerBatchUnresolvedCount" in js
-    assert "ownerBatchReferenceTotal" in js
-    assert "Fix match" in js
-    assert 'headers: {"Idempotency-Key": item.intakeKey}' in js
-    assert 'item.status = "added"' in js
-
-
-def test_mobile_batch_scan_only_commits_confirmed_items_as_draft_inventory() -> None:
-    js = RECOGNITION_JS.read_text()
-
-    feedback_index = js.index("await ownerBatchEnsureFeedback(item)")
-    intake_index = js.index('apiRequest("/api/v1/owner/recognition-intake"', feedback_index)
-    assert feedback_index < intake_index
-    assert 'selected_catalogue_id: item.selected.catalogue_id' in js
-    assert "ownerBatchUnresolvedCount()" in js
-
-
-def test_mobile_batch_scanner_has_manual_capture_fallback() -> None:
-    html = HTML.read_text()
-    js = RECOGNITION_JS.read_text()
-    css = CSS.read_text()
-
-    assert 'id="owner-batch-capture-now"' in html
-    assert "Capture now" in html
-    assert "Use this if auto-scan has not fired" in html
-    assert "async function ownerBatchCaptureNow()" in js
-    assert 'byId("owner-batch-capture-now").addEventListener("click", ownerBatchCaptureNow)' in js
-    assert "ownerBatchCaptureDataUrl(video)" in js
-    assert "await ownerBatchRecognise(dataUrl)" in js
-    assert 'ownerBatchSetCameraState("Auto-scan on · tap Capture now any time")' in js
-    assert ".owner-portal-page .owner-batch-capture-now{display:none}" in css
-    assert "display:grid;grid-template-columns:auto auto 1fr" in css
-
-
-def test_mobile_scanner_v2_keeps_latest_match_in_camera_flow() -> None:
-    html = HTML.read_text()
-    js = RECOGNITION_JS.read_text()
-    css = CSS.read_text()
-
-    for element_id in (
-        "owner-batch-latest",
-        "owner-batch-latest-thumb",
-        "owner-batch-latest-status",
-        "owner-batch-latest-name",
-        "owner-batch-latest-meta",
-        "owner-batch-latest-value",
-        "owner-batch-latest-fix",
-        "owner-batch-latest-remove",
-    ):
-        assert f'id="{element_id}"' in html
-
-    assert "function ownerBatchRenderLatest()" in js
-    assert "ownerBatchSelectedName(item)" in js
-    assert "ownerBatchSelectedMeta(item)" in js
-    assert "ownerBatchFormatValue(ownerBatchMarketValue(item))" in js
-    assert "ownerBatchRenderLatest();" in js
-    assert ".owner-portal-page .owner-batch-latest" in css
-    assert ".owner-batch-latest-status.unresolved" in css
+    assert 'src="/assets/owner-scan-launch.js?v=1"' in html
 
 
 def test_mobile_scanner_v2_requires_item_removal_before_rearming() -> None:
-    js = RECOGNITION_JS.read_text()
+    js = SCANNER_FLOW_JS.read_text()
 
-    assert "batch.awaitingRemoval = true" in js
-    assert "batch.absenceFrames >= 3" in js
-    assert "batch.awaitingRemoval = false" in js
-    assert "batch.armed = true" in js
-    assert 'ownerBatchSetCameraState("Item scanned · remove it before showing the next one")' in js
-    assert 'ownerBatchSetCameraState("Ready · place the next item in the guide")' in js
+    assert "this.awaitingRemoval = true; this.stableFrames = 0;" in js
+    assert "if (this.absenceFrames >= 3) {" in js
+    rearm = js[js.index("if (this.absenceFrames >= 3) {"):js.index('"Remove the scanned item to continue"')]
+    assert "this.autoArmed = true;" in rearm
+    assert "this.awaitingRemoval = false; this.repeatHeld = false;" in rearm
+    assert 'this.status(this.awaitingRemoval ? "Remove the scanned item to continue" : this.guideMessage());' in js
+    assert '"Photo captured · remove this item before scanning another copy"' in js
 
 
 def test_mobile_scanner_v2_pauses_auto_scan_during_match_correction() -> None:
-    js = RECOGNITION_JS.read_text()
+    js = SCANNER_FLOW_JS.read_text()
 
-    open_start = js.index("function ownerBatchOpenCorrection")
-    search_start = js.index("function ownerBatchSearchResultCard", open_start)
-    open_block = js[open_start:search_start]
-    close_start = js.index("function ownerBatchCloseCorrection")
-    open_start = js.index("function ownerBatchOpenCorrection", close_start)
-    close_block = js[close_start:open_start]
-
-    assert "batch.paused = true" in open_block
-    assert "batch.stableFrames = 0" in open_block
-    assert "batch.paused = false" in close_block
-    assert "batch.previousFingerprint = null" in close_block
-
-
-def test_mobile_scanner_v2_can_fix_or_remove_latest_match_without_leaving_camera() -> None:
-    js = RECOGNITION_JS.read_text()
-
-    assert 'byId("owner-batch-latest-fix").addEventListener("click"' in js
-    assert 'byId("owner-batch-latest-remove").addEventListener("click"' in js
-    assert "ownerBatchOpenCorrection(item.id)" in js
-    assert "ownerBatchRemoveItem(item.id)" in js
-    assert "function ownerBatchRemoveItem(itemId)" in js
-    assert "batch.latestResultId = batch.items[batch.items.length - 1]?.id || null" in js
+    # While a match is being corrected (this.edit) no frame is read and a
+    # running burst sends nothing.
+    tick = js[js.index("    tick() {"):js.index("const analysis = this.frame();")]
+    assert 'if (this.edit || this.view !== "camera" || !this.stream || !this.video.videoWidth) return;' in tick
+    assert ('|| this.edit || this.mode !== "RAW" || this.view !== "camera" || this.awaitingRemoval || this.atCapacity()) return;'
+            in js)
 
 
 def test_seller_hub_branding_is_neutral_and_not_founder_hq() -> None:
@@ -506,7 +403,6 @@ def test_valuation_ui_shows_market_values_without_retail_metrics():
     html = HTML.read_text()
     assert "Recommended retail" not in html
     assert 'id="owner-scan-store-value"' not in html
-    assert 'id="owner-scan-market-value"' in html
     for name in ("owner-inventory.js", "owner-portal.js", "scanner-flow.js"):
         source = (STATIC / name).read_text()
         assert "Recommended retail:" not in source

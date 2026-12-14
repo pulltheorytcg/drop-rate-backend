@@ -64,13 +64,15 @@ def test_session_storage_key_belongs_to_one_file():
 def test_refresh_requests_come_from_the_session_file_only():
     # recognition-scanner.js (founder scanner) still names the request; it is
     # being edited by another work package and is listed here so a new caller
-    # anywhere else fails this test. owner-recognition.js passes a callback
+    # anywhere else fails this test. owner-scan-launch.js passes a callback
     # that hub-session.js no longer calls.
-    allowed = {"hub-session.js", "recognition-scanner.js", "owner-recognition.js"}
+    allowed = {"hub-session.js", "recognition-scanner.js", "owner-scan-launch.js"}
     callers = {path.name for path in STATIC.glob("*.js")
                if "grant_type=refresh_token" in path.read_text(encoding="utf-8")}
     assert callers <= allowed, callers - allowed
     assert "hub-session.js" in callers
+    launch = (STATIC / "owner-scan-launch.js").read_text(encoding="utf-8")
+    assert 'await window.PullTheoryHubSession.refresh(() => authRequest("/token?grant_type=refresh_token", {' in launch
 
 
 def test_session_file_puts_no_token_in_a_url_and_logs_nothing():

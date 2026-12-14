@@ -33,7 +33,7 @@ from scan_e2e_server import USER_ID, Harness, Scenario, token  # noqa: E402
 
 OUT = Path(os.getenv("SCAN_E2E_DIR", "/tmp/scan-early-e2e"))
 # Scripts whose page errors fail this test (other panels see stubbed data and may complain; they are reported).
-SCANNER_SCRIPTS = ("scanner-flow.js", "owner-recognition.js", "recognition-scanner.js", "hub-session.js", "scan-photos.js",
+SCANNER_SCRIPTS = ("scanner-flow.js", "owner-scan-launch.js", "recognition-scanner.js", "hub-session.js", "scan-photos.js",
                    "owner-portal.js", "app.js")
 TIMEOUT = 15000
 
@@ -300,39 +300,27 @@ class Run:
         self.pass_("owner-cut-stream-retried")
 
     # ---- the other doors ---------------------------------------------------------------------------------------
-    def case_owner_single_photo(self) -> None:
+    def case_owner_one_door(self) -> None:
+        """On a computer the Scan screen has one way in. The old desktop page (photo upload with "Recognise card",
+        and the batch scanner) was removed on 14 Dec 2026; a photo is chosen inside the scanner itself."""
         self.harness.account = "owner"
         self.harness.flag(True)
         page = self.open("/owner#scan")
         # Opened straight on #scan, the page reads the scanner status by itself, with no tap from the seller (8 Dec:
-        # it could enter Scan before owner-recognition.js had run, and "Recognise card" stayed disabled).
+        # it could enter Scan before the launcher script had run).
         self.wait("the scanner status read on a page opened on #scan", "() => state.ownerRecognition?.status?.configured === true")
+        left = page.evaluate("""() => ['owner-scan-file', 'owner-scan-run', 'owner-scan-result', 'owner-scan-intake-form', 'owner-batch-sheet']
+          .filter(id => document.getElementById(id)).concat(typeof ownerBatchRecognise === 'undefined' ? [] : ['ownerBatchRecognise'])""")
+        assert left == [], left
+        page = self.owner_scanner(True)
+        assert page.evaluate("() => window.dropRateScanner.find('[data-action=\"gallery\"]').disabled") is False
         self.harness.scenario = Scenario(KID_FREE, kid_result())
-        before = len(self.harness.resolves)
-        data = base64.b64decode(self.photo(5).split(",", 1)[1])
-        page.locator("#owner-scan-file").set_input_files({"name": "card.jpg", "mimeType": "image/jpeg", "buffer": data})
-        self.wait("", "() => !document.getElementById('owner-scan-run').disabled")
-        page.evaluate("() => document.getElementById('owner-scan-run').click()")
-        self.wait("", "() => document.getElementById('owner-scan-result').textContent.includes('Kid & Killer')")
-        call = self.harness.resolves[before]
-        assert "text/event-stream" not in call["accept"], call
-        self.shot("owner-single-photo")
-        self.pass_("owner-single-photo")
-
-    def case_owner_batch(self) -> None:
-        self.harness.account = "owner"
-        self.harness.flag(True)
-        page = self.open("/owner#scan")
-        self.wait("", "() => !document.body.classList.contains('hub-restoring')")
-        self.harness.scenario = Scenario(KID_FREE, kid_result())
-        before = len(self.harness.resolves)
-        page.evaluate("d => ownerBatchRecognise(d)", self.photo(6))
-        self.wait("", "() => !state.ownerRecognition.batch.processing")
-        call = self.harness.resolves[before]
-        assert "text/event-stream" not in call["accept"], call
-        batch = page.evaluate("() => (state.ownerRecognition.batch.items || []).map(i => i.guess)")
-        assert batch and "Kid & Killer" in json.dumps(batch), batch
-        self.pass_("owner-batch")
+        self.scan(5)   # the scanner's own file picker
+        self.wait("", "() => { const i = window.dropRateScanner.items[0]; return i && i.status !== 'processing'; }")
+        item = page.evaluate("() => { const i = window.dropRateScanner.items[0]; return {error: i.error, top: i.candidates?.[0]?.candidate_snapshot?.name}; }")
+        assert item["top"] == "Kid & Killer" and not item["error"], item
+        self.shot("owner-one-door")
+        self.pass_("owner-one-door")
 
     def case_founders_off(self) -> None:
         self.case_founders(False)
@@ -376,7 +364,7 @@ def main() -> None:
                         cases = [run.case_flag_off, run.case_early, run.case_server_json, run.case_cut_stream,
                                  run.case_founders_off, run.case_founders_on]
                         if not run.mobile:
-                            cases += [run.case_owner_single_photo, run.case_owner_batch]
+                            cases += [run.case_owner_one_door]
                         for case in cases:
                             name = case.__name__
                             try:
@@ -400,7 +388,7 @@ def main() -> None:
                                                   "stubbed": sorted(set(harness.stubbed))}, indent=2))
     if failures:
         raise SystemExit("FAILED:\n" + "\n".join(failures))
-    print(f"PASS: {len(results)} early-sheet end-to-end cases on the real pages (owner scanner, single photo, batch, founders)")
+    print(f"PASS: {len(results)} early-sheet end-to-end cases on the real pages (owner scanner, one door on a computer, founders)")
 
 
 if __name__ == "__main__":

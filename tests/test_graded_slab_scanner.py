@@ -4,34 +4,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OWNER_API = ROOT / "backend" / "app" / "owner_portal_api.py"
 GRADING = ROOT / "backend" / "app" / "grading_certificates.py"
-SCANNER = ROOT / "backend" / "app" / "static" / "owner-recognition.js"
-OWNER_HTML = ROOT / "backend" / "app" / "static" / "owner.html"
+SCANNER = ROOT / "backend" / "app" / "static" / "scanner-flow.js"
 MIGRATION = ROOT / "database" / "migrations" / "20261001034809_unique_graded_certificate.sql"
 
 
 def test_graded_slab_scanner_is_qr_first_with_photo_fallback() -> None:
     source = SCANNER.read_text()
-    html = OWNER_HTML.read_text()
 
-    assert 'name="owner-scan-mode"' in html
-    assert 'value="graded"' in html
-    assert 'id="owner-slab-certificate"' in html
-    assert 'id="owner-slab-lookup"' in html
     assert '"BarcodeDetector" in globalThis' in source
     assert 'const SLAB_CODE_FORMATS = ["qr_code", "code_128", "code_39"];' in source
+    assert "SLAB_CODE_FORMATS.filter(format => supported.includes(format))" in source
     assert "new BarcodeDetector({formats})" in source
     assert '"/api/v1/grading-certificates/qr/resolve"' in source
     assert '"/api/v1/grading-certificates/scan"' in source
     assert '"/api/v1/grading-certificates/lookup"' in source
-    assert 'ownerScanMode() === "raw" && ownerBatchIsMobile()' in source
 
 
 def test_graded_scanner_keeps_raw_recognition_path_intact() -> None:
     source = SCANNER.read_text()
 
     assert '"/api/v1/recognition/resolve"' in source
-    assert 'if (ownerScanMode() === "graded")' in source
-    assert "await ownerSlabScanPhoto()" in source
     assert '"/api/v1/owner/graded-certificate-intake"' in source
     assert '"/api/v1/owner/recognition-intake"' in source
 
@@ -99,12 +91,9 @@ def test_slab_label_barcode_reads_the_certificate_number_without_a_model() -> No
         GradingQrResolveRequest(qr_value="1", code_format="ean_13")
 
 
-def test_both_scanners_prefer_an_official_link_then_a_digits_only_barcode() -> None:
-    flow = (ROOT / "backend" / "app" / "static" / "scanner-flow.js").read_text()
-    owner = SCANNER.read_text()
-    for source in (flow, owner):
-        assert '["qr_code", "code_128", "code_39"]' in source
-        assert r"/^[0-9\s-]{4,20}$/" in source
-        assert "code_format" in source
+def test_the_scanner_prefers_an_official_link_then_a_digits_only_barcode() -> None:
+    flow = SCANNER.read_text()
+    assert '["qr_code", "code_128", "code_39"]' in flow
+    assert r"/^[0-9\s-]{4,20}$/" in flow
+    assert "code_format" in flow
     assert "pickSlabCode(await detector.detect(this.video))" in flow
-    assert "return ownerSlabPickCode(await detector.detect(source));" in owner

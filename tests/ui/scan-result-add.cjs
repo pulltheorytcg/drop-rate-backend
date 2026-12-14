@@ -233,7 +233,7 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
   }
   // The hub's scanner hands its Add to that newest-first view.
   {
-    const recognition = fs.readFileSync(path.join(base, 'owner-recognition.js'), 'utf8');
+    const recognition = fs.readFileSync(path.join(base, 'owner-scan-launch.js'), 'utf8');
     assert.match(recognition, /afterSave: \(\) => Promise\.all\(\[loadOwnerOverview\(\),\s*window\.DropRateCollection\?\.showNewestAfterAdd/);
     checks++;
   }

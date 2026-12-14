@@ -22,7 +22,7 @@ function fixture({mobile=false}={}){
  w.HTMLMediaElement.prototype.play=async()=>{};
  w.fetch=async()=>({ok:true,json:async()=>({})});
  const run=code=>vm.runInContext(code,ctx);
- for(const filename of ['hub-session.js','owner-portal.js','scanner-flow.js','owner-recognition.js']){
+ for(const filename of ['hub-session.js','owner-portal.js','scanner-flow.js','owner-scan-launch.js']){
   const source=fs.readFileSync(path.join(root,filename),'utf8')
     .replace(/\ninitialise\(\);\s*$/,'');
   run(source);

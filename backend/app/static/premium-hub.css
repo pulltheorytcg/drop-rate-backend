@@ -300,8 +300,7 @@ body.premium-hub .collector-hello { font-size: 13px; color: var(--hub-muted); fo
 body.premium-hub.collector-workspace .collector-hero .collector-intro { color: var(--hub-muted) !important; font-size: 14px !important; line-height: 1.7 !important; max-width: 560px !important; }
 body.premium-hub .collector-hero-actions { margin-top: 24px; gap: 10px; }
 body.premium-hub .collector-button { min-height: 46px; padding: 12px 18px; font-size: 13px; font-weight: 550; border-radius: 8px; transform: none; }
-body.premium-hub :is(.collector-primary, .owner-hero-primary, .owner-header-action.primary, .owner-primary-action,
-  .owner-scan-confirm-button, .owner-import-primary, .owner-item-dialog button.primary,
+body.premium-hub :is(.collector-primary, .owner-hero-primary, .owner-header-action.primary, .owner-primary-action, .owner-import-primary, .owner-item-dialog button.primary,
   .founder-workspace .primary-button, .modal .primary-button, .business-button:not(.secondary)) {
   background: var(--hub-action) !important;
   color: var(--hub-action-ink) !important;
@@ -375,7 +374,7 @@ body.premium-hub #owner-view-overview :is(.collector-stats-heading, .owner-kpi-g
 body.premium-hub :is(.owner-panel, .inventory-panel, .founder-workspace .dashboard-action-panel,
   .collector-appearance, .app-more-link, .owner-channel-card, .owner-payout-tracker,
   .business-intro, .business-tools, .business-seller-card, .business-table-wrap, .business-entry,
-  .owner-book-scanner, .owner-book-market, .owner-scan-hero, .intake-methods article) {
+  .owner-book-scanner, .owner-book-market, .intake-methods article) {
   border: 1px solid var(--hub-line) !important;
   border-radius: var(--hub-radius) !important;
   background: var(--hub-panel) !important;
@@ -387,7 +386,7 @@ body.premium-hub .owner-panel-heading h3 { font-size: 20px !important; font-weig
 body.premium-hub :is(.owner-panel-heading, .owner-section-header, .owner-card-prices) { border-color: var(--hub-line) !important; }
 body.premium-hub .owner-panel > .owner-panel-heading { padding: 0 0 18px; }
 body.premium-hub .owner-latest-grid { padding: 0; }
-body.premium-hub :is(.owner-panel-heading p, .owner-section-header p, .collector-appearance p, .owner-scan-hero p) { color: var(--hub-muted) !important; font-size: 13px; line-height: 1.65; }
+body.premium-hub :is(.owner-panel-heading p, .owner-section-header p, .collector-appearance p) { color: var(--hub-muted) !important; font-size: 13px; line-height: 1.65; }
 body.premium-hub .owner-latest-card { border: 1px solid var(--hub-line) !important; background: var(--hub-input) !important; border-radius: 9px !important; box-shadow: none !important; }
 body.premium-hub :is(.owner-latest-image, .owner-card-image-wrap, .owner-table-mini-image, .owner-insight-thumb) { background: var(--hub-art) !important; color: var(--hub-art-ink); border-color: var(--hub-line) !important; }
 body.premium-hub :is(.owner-image-placeholder, .owner-card-image-placeholder, .owner-artwork-reference-placeholder) { color: var(--hub-art-ink) !important; }
@@ -581,18 +580,14 @@ body.premium-hub :is(.form-grid label, .bulk-controls label) { color: var(--hub-
 body.premium-hub .modal .icon-button { background: var(--hub-panel-2) !important; color: var(--hub-text) !important; border: 1px solid var(--hub-control-line); min-width: 44px; min-height: 44px; }
 body.premium-hub :is(.owner-item-facts, .owner-item-values, .owner-item-channel, .owner-item-confirmation,
   .owner-comic-preparation, .owner-ebay-preparation, .owner-comic-photo-row, .owner-import-summary > div,
-  .owner-book-actions, .owner-book-candidate, .owner-channel-metrics > div, .owner-slab-tools,
-  .owner-slab-evidence-grid > div, .owner-scan-evidence-grid > div, .owner-scan-value-grid > div,
-  .owner-scan-guardrail, .owner-scan-selected-card, .owner-batch-review-summary > div) {
+  .owner-book-actions, .owner-book-candidate, .owner-channel-metrics > div) {
   background: var(--hub-input) !important;
   color: var(--hub-text) !important;
   border-color: var(--hub-line) !important;
   box-shadow: none !important;
 }
-body.premium-hub :is(.owner-item-art, .owner-book-cover, .owner-scan-selected-image, .owner-scan-candidate-image,
-  .owner-scan-preview, .owner-batch-review-thumb) { background: var(--hub-art) !important; color: var(--hub-art-ink); }
-body.premium-hub :is(.owner-book-cover span, .owner-scan-preview small),
-body.premium-hub .owner-scan-candidate-image.image-missing::after { color: var(--hub-art-ink) !important; }
+body.premium-hub :is(.owner-item-art, .owner-book-cover) { background: var(--hub-art) !important; color: var(--hub-art-ink); }
+body.premium-hub :is(.owner-book-cover span) { color: var(--hub-art-ink) !important; }
 body.premium-hub .owner-item-fact dd { color: var(--hub-text); font-weight: 550; }
 body.premium-hub .owner-item-fact dt { color: var(--hub-muted); font-size: 12px; }
 body.premium-hub .owner-item-values strong { color: var(--hub-text); font-weight: 550; }
@@ -611,8 +606,8 @@ body.premium-hub .owner-item-dialog button.danger { color: #ffb9b5; background: 
 body.premium-hub :is(.owner-item-quantity-value.unsaved, .owner-comic-retake-reason) { background: #382e1d; color: var(--hub-warning); border-color: #5d4a2d; }
 body.premium-hub :is(.owner-item-message, .owner-import-message, .owner-global-message:not(:empty)) { background: var(--hub-input) !important; color: var(--hub-link) !important; border-color: var(--hub-line) !important; }
 body.premium-hub :is(.owner-item-message.error, .owner-import-message.is-error, .owner-global-message.error,
-  .business-message.is-error, .owner-slab-conflict) { background: #39232a !important; color: #ffb5b5 !important; border-color: #70434a !important; }
-body.premium-hub :is(.owner-import-message.is-success, .owner-scan-valuation-note.success) { background: #15382e !important; color: #a1e8c3 !important; }
+  .business-message.is-error) { background: #39232a !important; color: #ffb5b5 !important; border-color: #70434a !important; }
+body.premium-hub :is(.owner-import-message.is-success) { background: #15382e !important; color: #a1e8c3 !important; }
 body.premium-hub .owner-import-close { background: var(--hub-panel-2); color: var(--hub-text); border-color: var(--hub-control-line); min-width: 44px; min-height: 44px; }
 body.premium-hub :is(.owner-import-summary strong, .owner-import-row strong, .owner-import-history-row strong) { color: var(--hub-text); }
 body.premium-hub :is(.owner-import-dialog-header p, .owner-import-fields label, .owner-import-fields label small,
@@ -689,14 +684,6 @@ body.premium-hub .dr-scanner :is(.dr-scan-primary, .dr-scan-next) { background: 
 body.premium-hub :is(.dr-scan-game, .dr-scan-certificate, .dr-mobile-scan-entry) { background: var(--hub-panel) !important; color: var(--hub-text) !important; border-color: var(--hub-line) !important; box-shadow: none !important; }
 body.premium-hub .dr-mobile-scan-entry button { background: var(--hub-action); color: var(--hub-action-ink); box-shadow: none; border-radius: 8px; }
 body.premium-hub .dr-mobile-scan-entry p { color: var(--hub-muted); }
-body.premium-hub :is(.owner-scan-camera-button, .owner-scan-dropzone, .owner-scan-candidate, .owner-batch-correction-card) { background: var(--hub-input) !important; color: var(--hub-text) !important; border-color: var(--hub-line) !important; box-shadow: none !important; }
-body.premium-hub :is(.owner-scan-camera-icon, .owner-scan-dropzone > span, .owner-scan-empty > span) { background: var(--hub-panel-2) !important; color: var(--hub-link) !important; }
-body.premium-hub .owner-scan-preview strong { color: var(--hub-art-ink) !important; }
-body.premium-hub :is(.owner-scan-candidate-body > strong, .owner-batch-review-copy strong, .owner-scan-value-grid strong) { color: var(--hub-text) !important; }
-body.premium-hub :is(.owner-scan-decision, .owner-scan-valuation-note) { background: var(--hub-panel-2) !important; color: var(--hub-muted) !important; border-color: var(--hub-line) !important; }
-body.premium-hub .owner-scan-state-toggle span { background: var(--hub-input); color: var(--hub-muted); border-color: var(--hub-line); }
-body.premium-hub .owner-scan-state-toggle input:checked + span { background: var(--hub-selected); color: var(--hub-text); border-color: var(--hub-selected-line); }
-body.premium-hub .owner-batch-search-result { background: var(--hub-panel-2) !important; color: var(--hub-text) !important; border-color: var(--hub-line); }
 
 /* Camera chrome uses the navy shell while keeping the live feed legible. */
 body.premium-hub .dr-scan-camera::after { background: linear-gradient(#071b3f44, transparent 25%, transparent 60%, #071b3f44); }

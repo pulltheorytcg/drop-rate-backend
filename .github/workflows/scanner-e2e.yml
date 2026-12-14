@@ -11,7 +11,7 @@ on:
       - 'backend/app/static/scan-photos.*'
       - 'backend/app/static/hub-session.js'
       - 'backend/app/static/owner-portal.js'
-      - 'backend/app/static/owner-recognition.js'
+      - 'backend/app/static/owner-scan-launch.js'
       - 'backend/app/static/recognition-scanner.js'
       - 'backend/app/static/app.js'
       - 'backend/app/static/inventory-state.js'
@@ -32,7 +32,7 @@ on:
     paths:
       - 'backend/app/static/scanner-flow.js'
       - 'backend/app/static/hub-session.js'
-      - 'backend/app/static/owner-recognition.js'
+      - 'backend/app/static/owner-scan-launch.js'
       - 'backend/app/recognition.py'
       - '.github/workflows/scanner-e2e.yml'
 permissions:

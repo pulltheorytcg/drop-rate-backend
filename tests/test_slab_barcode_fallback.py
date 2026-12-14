@@ -30,7 +30,7 @@ def test_the_library_is_only_referenced_inside_the_lazy_template():
         assert TEMPLATE in page
         assert '<script src="/assets/slab-barcode-fallback.js' in page
         assert page.count("zxing-library-0.23.0.min.js") == 1          # never a plain <script> tag
-    for name in ("scanner-flow.js", "owner-recognition.js"):
+    for name in ("scanner-flow.js", "owner-scan-launch.js"):
         assert "zxing" not in (STATIC / name).read_text(encoding="utf-8").casefold()
 
 
@@ -50,9 +50,6 @@ def test_the_fallback_loads_only_without_barcode_detector_and_only_from_the_scan
     assert 'document.getElementById("dr-slab-barcode-reader")' in helper
     assert "https://" not in helper.split("*/", 1)[1]                      # self-hosted only, no CDN
     flow = (STATIC / "scanner-flow.js").read_text(encoding="utf-8")
-    owner = (STATIC / "owner-recognition.js").read_text(encoding="utf-8")
-    assert flow.count("DropRateSlabBarcode") == 1 and owner.count("DropRateSlabBarcode") == 1
+    assert flow.count("DropRateSlabBarcode") == 1
     slab_qr = flow[flow.index("async captureSlabQr()"):flow.index("manualSlab(parsed = {})")]
     assert "DropRateSlabBarcode" in slab_qr
-    ensure = owner[owner.index("async function ownerSlabEnsureQrDetector"):owner.index("async function ownerSlabDetectQr")]
-    assert "DropRateSlabBarcode" in ensure

@@ -27,6 +27,6 @@ def test_shared_market_value_hubs_use_one_version_per_asset():
 
 def test_owner_storefront_valuation_does_not_call_retail_market_value():
     owner=(ROOT/"static"/"owner.html").read_text(encoding="utf8")
-    assert "<span>Market value</span>" in owner
+    assert "<th>Market value</th>" in owner
     assert "<span>Recommended retail</span>" not in owner
     assert "<span>Guide estimate</span>" not in owner

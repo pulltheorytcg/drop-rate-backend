@@ -44,7 +44,7 @@ function expiredSessionFixture(role,refreshResponse){
    ['inventory','.owner-inventory-panel .owner-section-header h2','Collection'],
    ['sales','#owner-view-sales .owner-section-header h2','Your sold cards'],
    ['settlements','#owner-view-settlements .owner-section-header h2','Sale breakdowns'],
-   ['scan','#owner-view-scan .owner-scan-hero h2','Scan it. Confirm it. Add it.'],
+   ['scan','#owner-view-scan .dr-mobile-scan-entry h2','Scan your collection'],
    ['channels','#owner-view-channels .owner-channel-main-title','Channels'],
   ];
   const header=f.w.document.querySelector('.owner-page-header');

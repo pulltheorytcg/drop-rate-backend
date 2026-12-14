@@ -16,7 +16,7 @@
       if (!window.dropRateCatalogue || !window.dropRateCatalogue.active()) {
         window.dropRateCatalogue?.destroy();
         window.dropRateCatalogue = new window.DropRateCatalogue.Browser({host,client:scanner(),navigate,
-          scan:async mode=>{if(seller)ownerScanStopCamera();else stopRecognitionCamera();await scanner().open(mode);},
+          scan:async mode=>{if(!seller)stopRecognitionCamera();await scanner().open(mode);},
           graded:async row=>{const current=scanner();await current.open("GRADED");current.manualSlab();
             if(row.catalogue_id&&current.edit){const candidate={...row,catalogue_id:row.catalogue_id,candidate_snapshot:row,market_value_minor:null,image_url:row.display_image_url};
               current.edit.item.candidates=[candidate];current.edit.selected=candidate;current.renderSlabDetails();}},
