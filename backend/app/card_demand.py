@@ -47,7 +47,9 @@ from .store_boost import UNAVAILABLE, boost_enabled, cors_headers
 log = logging.getLogger(__name__)
 
 SETTING = "TCG_WANTED_LIST_ENABLED"
-LOOP_FIRST_DELAY_SECONDS = 25 * 60   # after card pages' first pass (15 min)
+# 14 Dec 2026: deploys landed every 10-15 minutes, and a first run 25 minutes after start never came.
+# The pass is short (reads, one write, one Shopify entry) and safe to repeat, so it starts 5 minutes in.
+LOOP_FIRST_DELAY_SECONDS = 5 * 60
 LOOP_SECONDS = 24 * 60 * 60
 SIGNAL_DAYS = 30
 SOLD_DAYS = 90
@@ -362,7 +364,7 @@ def _shopify_client(settings: Any) -> Any:
 
 
 async def run_loop(pool: Any, settings: Any, actor_user_id: str) -> None:
-    """Nightly, 25 minutes after each start and then every 24 hours."""
+    """5 minutes after each start, then every 24 hours."""
     await asyncio.sleep(LOOP_FIRST_DELAY_SECONDS)
     while True:
         if enabled():
