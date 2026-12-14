@@ -132,16 +132,17 @@ def test_movers_ignore_pennies_and_cards_without_pages():
 
 # --- Wanted ----------------------------------------------------------------------
 
-def _wanted(n=10, reasons=("Searched for in our store", "Sold out recently")):
+def _wanted(n=10, single=False):
+    signals = {"views": 1} if single else {"searches": 0.1, "sold_out": 1}
     return {"cards": [{"handle": f"c{i}", "name": f"Card {i}", "number": str(i), "set_name": "S", "language": "English",
-                       "price_minor": 250, "reasons": [reasons[i % len(reasons)]]} for i in range(n)]}
+                       "price_minor": 250, **signals} for i in range(n)]}
 
 
 def test_wanted_post_only_with_enough_linked_cards_and_signals():
     pages = {f"c{i}" for i in range(10)}
     post = sb.wanted_article(_wanted(), pages=pages, today=TODAY)
     assert post and post["body"].count("/pages/card/") == 10
-    assert sb.wanted_article(_wanted(reasons=("Searched for in our store",)), pages=pages, today=TODAY) is None
+    assert sb.wanted_article(_wanted(single=True), pages=pages, today=TODAY) is None
     assert sb.wanted_article(_wanted(), pages={"c1", "c2"}, today=TODAY) is None
     assert sb.wanted_article({}, pages=pages, today=TODAY) is None
 
@@ -382,3 +383,37 @@ def test_wanted_names_only_ebay_prices_from_three_sellers():
         card["price_label"] = "eBay asking · 4 sellers" if i == 0 else "Cardmarket"
     post = sb.wanted_article(data, pages={f"c{i}" for i in range(10)}, today=TODAY)
     assert post["body"].count("£2.50") == 1 and "on the card page" in post["body"]
+
+
+def _w(i, **signals):
+    return {"handle": f"c{i}", "name": f"Card {i}", "number": str(i), "set_name": "S", "language": "English",
+            "price_minor": 250, "price_label": "Cardmarket", **signals}
+
+
+@pytest.mark.parametrize("signals,ok", [
+    ({"views": 1}, False),                      # a single page view is never demand
+    ({"views": 1, "price_change_pct": 12}, True),
+    ({"price_change_pct": 30}, False),          # a price rise alone is not demand
+    ({"searches": 0.06}, False),
+    ({"searches": 0.06, "sold_out": 1}, True),
+    ({"views": 2}, True), ({"wants": 2}, True), ({"sold_out": 2}, True), ({"wants": 1}, False)])
+def test_which_wanted_cards_qualify(signals, ok):
+    assert sb.wanted_qualifies(_w(0, **signals)) is ok
+
+
+def test_wanted_post_skips_the_week_without_eight_qualifying_cards():
+    pages = {f"c{i}" for i in range(20)}
+    thin = {"cards": [_w(i, views=1) for i in range(15)]}
+    assert sb.wanted_article(thin, pages=pages, today=TODAY) is None
+    some = {"cards": [_w(i, views=2) for i in range(7)] + [_w(i, views=1) for i in range(7, 15)]}
+    assert sb.wanted_article(some, pages=pages, today=TODAY) is None
+    enough = {"cards": [_w(i, views=3, sold_out=1) for i in range(8)]}
+    assert sb.wanted_article(enough, pages=pages, today=TODAY) is not None
+
+
+def test_wanted_post_words_have_no_counts_and_no_single_view_demand():
+    data = {"cards": [_w(i, views=1, sold_out=2) for i in range(8)] + [_w(8, views=5, wants=3)]}
+    body = sb.wanted_article(data, pages={f"c{i}" for i in range(9)}, today=TODAY)["body"]
+    assert "Sold out in our store" in body and "Looked at repeatedly" in body and "Buyers asked for it" in body
+    assert body.count("Looked at repeatedly") == 1          # single views on the other cards are not mentioned
+    assert not any(f"{n} " in body.split("Why it")[1] for n in ("2 sold", "5 visits", "3 wants"))
