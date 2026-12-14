@@ -6,6 +6,13 @@
 - **Status filter:** its three options that filtered by saved status (Not listed, Listing review, Approved) are removed; "Selling status" just above offers the same choices in the one set of words. A saved choice of one of them is cleared.
 - **Not changed:** no database status value, API field or filter value; pill colours; founder dashboard (`index.html`, `app.js`). A reserved copy shows "On sale" ("On sale: held for a buyer" in Home's rows and the filter). A removed copy still says "Removed".
 - **Tests:** `tests/ui/owner-inventory.cjs` (94 scenarios; every status, intent and shop state gives only the four allowed wordings; the old words are gone from the four files), `owner-quick-sell.cjs`, `hub-experience.cjs`.
+## 14 December 2026 — Seller app cut list, item 1: no "Withdraw" button beside automatic payouts (branch `cut/1-withdraw-button`; no migration)
+
+- **Why:** sellers are paid automatically after delivery (`auto_payouts.py`, unchanged). The Payouts page still showed "Withdraw £X" with "Tap again to confirm", a second way to do the same job.
+- **Removed:** the button, its confirm step and its message (`owner.html`, `owner-portal.js`: `renderWithdrawButton`, `withdrawAvailable`), and the seller route `POST /api/v1/owner/finance/payouts`, which only that button called. The seller finance surface is read-only again.
+- **Kept:** `GET /api/v1/owner/finance/payouts` (history), the founder routes `POST /api/v1/finance/payouts` and `/cancel`, and the Stripe approval routes.
+- **Now:** the available-money card says when it is paid: automatically 7 days after the buyer receives each card, the date of a scheduled payout, or that no date is set.
+- **Tests:** `tests/ui/owner-payout-when.cjs` (replaces `owner-withdraw.cjs`); `tests/test_owner_portal_finance.py` (no seller write route; founder routes still there).
 ## 14 December 2026 — Payouts above the limit are automatic; founders get a notice, not a task (no migration)
 
 - **Owner decision 14 Dec:** no founder check on payouts. Before, an automatic payout above `TCG_AUTO_PAYOUT_MAX_MINOR` (default £250) was created and then waited for a founder to approve it (`PAYOUT_WAITING_APPROVAL`).

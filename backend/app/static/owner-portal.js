@@ -705,6 +705,17 @@ function renderOwnerPayoutTracker(data) {
   const scheduled = payout.scheduled_for || null;
   const amount = Number(payout.amount_minor || 0);
 
+  /* Payouts page: there is no button to ask for money. The card says when it
+     is paid. Sellers are paid automatically; a scheduled payout shows its date. */
+  const when = byId("owner-payout-when");
+  if (when) {
+    when.textContent = status === "AUTOMATIC"
+      ? "Paid to your Stripe account automatically 7 days after the buyer receives each card. You do not need to ask."
+      : scheduled
+        ? `Next payout: ${formatDateTime(scheduled)}.`
+        : "No payout date is set for this account.";
+  }
+
   if (status === "AUTOMATIC") {
     byId("owner-next-payout-date").textContent = "7 days after delivery";
     byId("owner-next-payout-amount").textContent = formatMoney(amount);
@@ -1566,7 +1577,6 @@ async function loadOwnerFinanceSummary() {
   byId("owner-financial-completeness").textContent =
     data.financials_complete ? "COMPLETE" : `${Number(data.unreconciled_sales || 0)} PENDING`;
   byId("owner-available-balance").textContent = formatMoney(data.available_to_withdraw_minor);
-  renderWithdrawButton(Number(data.available_to_withdraw_minor || 0));
   byId("owner-pending-balance").textContent = formatMoney(data.pending_minor);
   byId("owner-reserved-payouts").textContent = formatMoney(data.reserved_payout_minor);
   byId("owner-paid-out").textContent = formatMoney(data.paid_out_minor);
@@ -1766,49 +1776,6 @@ function renderPayouts(items) {
       row.append(cell);
     }
     body.append(row);
-  }
-}
-
-/* Plan 16 WP-C4.1: the seller asks for their available money. Two taps (no
-   browser pop-up): the first shows the amount to confirm, the second sends the
-   request. The server re-checks the amount against the available balance. */
-let withdrawConfirmMinor = 0;
-
-function renderWithdrawButton(availableMinor) {
-  const button = byId("owner-withdraw");
-  if (!button) return;
-  withdrawConfirmMinor = 0;
-  button.disabled = false;
-  button.classList.toggle("hidden", !(availableMinor > 0));
-  button.dataset.amountMinor = String(availableMinor > 0 ? availableMinor : 0);
-  button.textContent = `Withdraw ${formatMoney(availableMinor)}`;
-}
-
-async function withdrawAvailable() {
-  const button = byId("owner-withdraw");
-  const message = byId("owner-withdraw-message");
-  const amount = Number(button.dataset.amountMinor || 0);
-  if (!(amount > 0)) return;
-  if (withdrawConfirmMinor !== amount) {
-    withdrawConfirmMinor = amount;
-    button.textContent = `Tap again to confirm ${formatMoney(amount)}`;
-    message.textContent = "The money goes to the bank account in your Stripe payout account.";
-    return;
-  }
-  button.disabled = true;
-  message.textContent = "Sending your request…";
-  try {
-    await apiRequest("/api/v1/owner/finance/payouts", {
-      method: "POST",
-      body: JSON.stringify({amount_minor: amount, notes: "Requested from the seller app"}),
-    });
-    message.textContent = "Requested. Drop Rate approves payouts and you'll see it under Payouts.";
-    await Promise.all([loadOwnerFinanceSummary(), loadOwnerPayouts()]);
-  } catch (error) {
-    withdrawConfirmMinor = 0;
-    button.disabled = false;
-    button.textContent = `Withdraw ${formatMoney(amount)}`;
-    message.textContent = error?.message ? String(error.message) : "Could not request the payout. Try again.";
   }
 }
 
@@ -2669,7 +2636,6 @@ byId("owner-email-form").addEventListener("submit", changeOwnerEmail);
 byId("owner-password-form").addEventListener("submit", changeOwnerPassword);
 
 byId("owner-payout-cadence").addEventListener("change", updateOwnerPayoutFields);
-byId("owner-withdraw")?.addEventListener("click", withdrawAvailable);
 byId("owner-payout-save").addEventListener("click", saveOwnerPayoutPreference);
 
 byId("owner-stripe-refresh").addEventListener("click", syncOwnerStripeStatus);
