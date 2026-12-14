@@ -1,3 +1,10 @@
+## 14 December 2026 — Seller app cut list, item 4: the hub no longer repeats the sign-up question "Open faster on this device?" (branch `cut/4-first-visit`; no migration)
+
+- **Why:** sign-up (`owner-join.html`) asks with a tick box whether to keep the collection on the device. The hub asked the same thing again on the first visit from any device that had no answer of its own.
+- **Change (`owner-portal.js`):** a device with no answer of its own reads `GET /api/v1/owner/device-storage-consent` (an existing owner-guarded route) once. If the account has a recorded answer for the current notice, the hub does not ask; that fact is remembered on the device (user id and notice number only). If the check fails, the hub does not ask.
+- **Still asked:** an account with no recorded answer at all (accounts older than the tick box), and everyone again when the storage notice changes.
+- **Unchanged:** nothing is kept on a device without that device's own recorded yes (a yes given elsewhere does not switch this device on); the setting in Settings; the sign-up tick; the server routes and table.
+- **Tests:** `tests/ui/device-storage.cjs` (26 groups, 5 new), `tests/ui/hub-load-on-demand.cjs`, `tests/test_device_storage.py`.
 ## 14 December 2026 — Plan 31: store blog from our own data, one post per real event (no migration; switch `TCG_STORE_BLOG_ENABLED`, default off)
 
 - **What:** `store_blog.py` writes templated posts to the Shopify blog `/blogs/uk-card-prices` at the end of the nightly card-pages pass: a **new-set** post (set released in the last 120 days, ≥20 priced cards, ≥5 at £1+, set page exists), a weekly **UK price movers** post per game (needs 7+ days of `card_price_marks`, ≥100 cards compared, ≥6 moves of 5%+ and 25p+ on £1+ cards with card pages), and **most wanted this week** (≥8 wanted cards with card pages and ≥2 kinds of signal). Links to card pages, the set guide, the monthly price index and live products in stock.

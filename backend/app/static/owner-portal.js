@@ -2304,12 +2304,35 @@ function showOwnerOnboardingWelcome() {
 function sendDeviceStorageChoice(payload) {
   return apiRequest("/api/v1/owner/device-storage-consent", {method: "POST", body: JSON.stringify(payload)});
 }
+/* The hub asks only an account that has never answered. Sign-up asks everyone
+   with a tick box, so an account that answered there (or anywhere) is not asked
+   again when it opens the hub, on this or another device: nothing is kept on a
+   device without its own yes, and the choice stays in Settings. */
+let deviceStorageAskUser = null;
 function showDeviceStorageChoice() {
   const device = window.DropRateDeviceStore, user = state.session?.user?.id;
   const record = device && user ? device.choice(user) : null;
   const box = byId("owner-device-storage-switch");
   if (box) { box.checked = record?.choice === "GRANTED"; box.disabled = !device || !user; }
-  byId("owner-device-storage-prompt")?.classList.toggle("hidden", Boolean(!device || !user || record));
+  byId("owner-device-storage-prompt")?.classList.toggle("hidden",
+    Boolean(!device || !user || record || deviceStorageAskUser !== user));
+}
+/* True when the server holds no answer from this account for the current notice.
+   "Already answered" is remembered on the device (a user id and notice number,
+   nothing else), so the server is asked once, not on every visit. */
+const DEVICE_STORAGE_ANSWERED_KEY = "drop_rate_device_storage_account_answered";
+async function accountNeverAnsweredDeviceStorage(user) {
+  const notice = Number(window.DropRateDeviceStore?.NOTICE_VERSION);
+  let known = {};
+  try { known = JSON.parse(window.localStorage.getItem(DEVICE_STORAGE_ANSWERED_KEY) || "{}") || {}; } catch (_error) { known = {}; }
+  if (known.user === user && Number(known.notice_version) === notice) return false;
+  const answer = await apiRequest("/api/v1/owner/device-storage-consent");
+  const consent = answer?.consent || null;
+  const answered = Boolean(consent) && Number(consent.notice_version) === Number(answer.notice_version);
+  if (answered && Number(answer.notice_version) === notice) {
+    try { window.localStorage.setItem(DEVICE_STORAGE_ANSWERED_KEY, JSON.stringify({user, notice_version: notice})); } catch (_error) { /* storage blocked: ask the server next time */ }
+  }
+  return !answered;
 }
 async function chooseDeviceStorage(on, source) {
   const device = window.DropRateDeviceStore, user = state.session?.user?.id;
@@ -2346,7 +2369,17 @@ async function startDeviceStorage() {
   const wasAllowed = device.allowed(user);
   await device.flush(user, sendDeviceStorageChoice);
   try { checkSession(); } catch (_error) { return; }
+  deviceStorageAskUser = null;
   showDeviceStorageChoice();
+  if (!device.choice(user)) {
+    // No answer on this device. Ask here only if the account has never answered;
+    // if that cannot be checked, do not ask (the setting is in Settings).
+    let never = false;
+    try { never = await accountNeverAnsweredDeviceStorage(user); } catch (_error) { never = false; }
+    try { checkSession(); } catch (_error) { return; }
+    if (never) deviceStorageAskUser = user;
+    showDeviceStorageChoice();
+  }
   if (device.allowed(user)) {
     if (wasAllowed) device.registerShell();
     followCollectionChanges();
