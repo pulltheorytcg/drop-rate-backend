@@ -234,3 +234,14 @@ def test_other_ineligible_quotes_still_never_count(change):
 def test_exact_id_quotes_have_an_off_switch(monkeypatch):
     monkeypatch.setenv("TCG_EXACT_ID_CARDMARKET_QUOTES", "false")
     assert mp.cardmarket_quote([_exact(303)], finish="Normal", language="English", checked=NOW, now=NOW) is None
+
+
+
+def test_parallel_cardmarket_price_needs_an_exact_product_match():
+    name_number = {"source": "CARDMARKET_BULK_SINGLES", "match_basis": "UNIQUE_RELEASE_NAME_NUMBER_IN_BOTH_CHECKLISTS",
+                   "price_gbp_minor": 351539}
+    assert mp.cardmarket_verified([name_number], "EB04-061_p2") is False
+    assert mp.cardmarket_verified([name_number], "EB04-061") is True          # bases unaffected
+    jp = {**name_number, "match_basis": "CARDTRADER_ONE_PIECE_BASE_BLUEPRINT_NONENGLISH_CARDMARKET_ID"}
+    assert mp.cardmarket_verified([jp], "OP09-001_p1") is True
+    assert mp.cardmarket_verified([], "OP09-001_p1") is False
