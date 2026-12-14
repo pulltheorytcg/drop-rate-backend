@@ -161,6 +161,23 @@ def official_base_with_parallels(refs):
     return base
 
 
+# The English "Promotion card" checklist has no release title naming a
+# Cardmarket expansion. Cardmarket's English promo singles sit in expansion
+# 5230 (opened with the English launch, 28 Dec 2022, beside OP-01 5229); its
+# Asia-region promos are a separate, unlabelled expansion and are never used.
+ENGLISH_PROMO_SET = ('569901', 'Promotion card')
+ENGLISH_PROMO_EXPANSION = 5230
+PROMO_BASIS = 'EXACT_EN_PROMO_NUMBER_UNIQUE_IN_PROMO_EXPANSION'
+
+
+def promo_expansion(ref, number):
+    """True only for an English promotion-checklist base with a P-### number."""
+    return ((ref.get('set_id'), ref.get('set_name')) == ENGLISH_PROMO_SET
+            and ref.get('language') == 'English'
+            and ref.get('provider_id') == number
+            and bool(re.fullmatch(r'P-\d{3}', str(number))))
+
+
 def matched_products(references, singles, packaging):
     expansions = expansion_index(packaging)
     cards = defaultdict(list)
@@ -188,6 +205,8 @@ def matched_products(references, singles, packaging):
             if ref is None:
                 continue
         expansion = expansions.get(release_identity(ref['set_name']))
+        if promo_expansion(ref, number):
+            expansion = ENGLISH_PROMO_EXPANSION
         candidates = cards.get((expansion, number), []) if expansion else []
         # Bandai's published catalogue occasionally HTML-escapes ampersands
         # ("&amp;") while Cardmarket's export uses the visible card name.
@@ -297,7 +316,9 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False,
                             'original_currency':'EUR','original_minor':original,'price_gbp_minor':gbp,
                             'observed_at':observed.isoformat(),'finish':'Printing guide',
                             'valuation_role':'MIXED_LANGUAGE_REFERENCE','physical_language_confirmed':False,
-                            'condition_specific':False,'match_basis':('EXACT_PREMIUM_RELEASE_UNIQUE_PRINTING'
+                            'condition_specific':False,'match_basis':(PROMO_BASIS
+                                if promo_expansion(ref, ref['card_number']) and ref['provider_id'] in matches
+                                else 'EXACT_PREMIUM_RELEASE_UNIQUE_PRINTING'
                                 if release_identity(ref['set_name'])[1] in {'PRB01','PRB02'}
                                 else 'UNIQUE_RELEASE_NAME_NUMBER_IN_BOTH_CHECKLISTS'),
                             'reference_printing_id':ref['provider_id'],'reference_rarity':ref.get('rarity'),
@@ -309,7 +330,7 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False,
                     pass
             if quote and quote.get('source_field') == 'avg30':
                 quote.update(guide_window_days=30, physical_valuation_eligible=False)
-            if quote and quote.get('match_basis')=='EXACT_PREMIUM_RELEASE_UNIQUE_PRINTING':
+            if quote and quote.get('match_basis') in {'EXACT_PREMIUM_RELEASE_UNIQUE_PRINTING', PROMO_BASIS}:
                 quote['physical_valuation_eligible']=False
             if (quote and ref['language']=='English'
                     and (ref['set_id'], ref['card_number']) in official_base_groups

@@ -343,3 +343,75 @@ async def test_eb03_refresh_writes_only_verified_global_reference_guides(monkeyp
     assert quote['valuation_role'] == 'MIXED_LANGUAGE_REFERENCE'
     assert quote['physical_language_confirmed'] is False
     assert quote['condition_specific'] is False
+
+
+# --- English promotion card checklist -> Cardmarket English promo expansion (14 Dec) ---
+
+NOW = datetime(2026, 12, 14, 9, tzinfo=timezone.utc)
+
+
+def promo_fixtures():
+    ref = dict(provider='Punk Records', system_code='ONE_PIECE_CARD_GAME', language='English',
+               provider_id='P-002', card_number='P-002', name='I Smell Adventure Ahead!',
+               set_id='569901', set_name='Promotion card', rarity='P')
+    singles = {'1': {'idProduct': 700002, 'name': 'I Smell Adventure Ahead! (P-002)', 'idCategory': 1621,
+                     'categoryName': 'One Piece Single', 'idExpansion': market.ENGLISH_PROMO_EXPANSION},
+               # Same number in the Asia-region promo expansion is a different printing.
+               '2': {'idProduct': 800002, 'name': 'I Smell Adventure Ahead! (P-002)', 'idCategory': 1621,
+                     'categoryName': 'One Piece Single', 'idExpansion': 5511}}
+    return ref, singles
+
+
+def test_english_promo_base_matches_unique_number_in_english_promo_expansion():
+    ref, singles = promo_fixtures()
+    assert market.matched_products([ref], singles, {}) == {'P-002': singles['1']}
+    # Quoted names ("Captain") compare as visible text.
+    ref.update(provider_id='P-003', card_number='P-003', name='Eustass"Captain"Kid')
+    singles['1']['name'] = 'Eustass""Captain""Kid (P-003)'
+    assert market.matched_products([ref], singles, {})['P-003']['idProduct'] == 700002
+
+
+@pytest.mark.parametrize('change', ['two products at number', 'parallel in checklist', 'not a base id',
+                                    'other set', 'japanese', 'name differs', 'not a P number',
+                                    'asia expansion only'])
+def test_english_promo_ambiguous_or_bad_data_stays_unpriced(change):
+    ref, singles = promo_fixtures()
+    refs = [ref]
+    if change == 'two products at number': singles['3'] = {**singles['1'], 'idProduct': 700003}
+    if change == 'parallel in checklist': refs.append({**ref, 'provider_id': 'P-002_p1'})
+    if change == 'not a base id': ref['provider_id'] = 'P-002_p1'
+    if change == 'other set': ref['set_name'] = 'Other Product Card'
+    if change == 'japanese': ref['language'] = 'Japanese'
+    if change == 'name differs': singles['1']['name'] = 'Monkey.D.Luffy (P-002)'
+    if change == 'not a P number': ref['card_number'] = ref['provider_id'] = 'P-02'
+    if change == 'asia expansion only': del singles['1']
+    assert 'P-002' not in market.matched_products(refs, singles, {}), change
+
+
+@pytest.mark.asyncio
+async def test_daily_job_labels_english_promo_reference_only_and_is_repeatable(monkeypatch):
+    ref, singles = promo_fixtures()
+    other = dict(ref, provider_id='P-090', card_number='P-090', name='Nobody')  # unmatched, no crash
+    writes = []
+    async def download(client, path, **kwargs):
+        if 'nonsingles' in path: return {}, NOW
+        if 'singles' in path: return singles, NOW
+        return {'700002': {'idProduct': 700002, 'idCategory': 1621, 'trend': 2.0}}, NOW
+    class Connection:
+        async def fetch(self, sql): return [ref, other]
+        async def executemany(self, sql, rows): writes.extend(rows)
+    @asynccontextmanager
+    async def connection(*args): yield Connection()
+    class FX:
+        async def quote(self, **kwargs):
+            return FxQuote('EUR', 'GBP', Decimal('.85'), NOW, NOW, 'ECB_EURO_REFERENCE_RATES')
+    monkeypatch.setattr(market, 'download', download)
+    monkeypatch.setattr(market, 'user_connection', connection)
+    for _ in range(2):
+        writes.clear()
+        report = await market.refresh_one_piece_prices(object(), uuid4(), FX())
+        assert report['provider_failures'] == 0 and report['priced'] == 1
+        rows = {w[3]: w for w in writes}
+        quote = rows['P-002'][4][0]
+        assert quote['match_basis'] == market.PROMO_BASIS and quote['physical_valuation_eligible'] is False
+        assert rows['P-002'][5] == 170 and rows['P-090'][5] is None

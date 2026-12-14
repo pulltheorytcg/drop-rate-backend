@@ -181,6 +181,88 @@ def numbered_fusion_matches(references, singles, packaging):
     return result
 
 
+# Promotion checklists have no release title that names a Cardmarket
+# expansion. Cardmarket keeps Masters promos in one expansion (no card numbers
+# in its names) and Fusion World promos under printed FP numbers.
+MASTERS_PROMO_SET = '428901'          # Bandai "Promotion Cards" (Masters, English)
+MASTERS_PROMO_EXPANSION = 2081        # Cardmarket Masters promotional singles
+MASTERS_PROMO_BASIS = 'EXACT_MASTERS_PROMO_NAME_UNIQUE_IN_PROMO_EXPANSION'
+FUSION_PROMO_SET = '583901'           # Bandai "Promotion Card" (Fusion World, English)
+FUSION_PROMO_BASIS = 'EXACT_FUSION_PROMO_NUMBER_UNIQUE_IN_CARDMARKET_FILE'
+
+
+def _visible_name(value):
+    return normalized(html.unescape(str(value or '')))
+
+
+def masters_promo_matches(references, singles):
+    """Masters promos by a name that is unique on both sides, and nowhere else.
+
+    The name must occur once in the official promotion checklist (so a promo
+    and its ``_PR`` reprint, which share a name, both stay unpriced), in no
+    other English Masters checklist (a booster card's promo reprint could
+    carry it), and on exactly one single in Cardmarket's promo expansion.
+    """
+    in_promo_set, elsewhere = defaultdict(list), set()
+    for ref in references:
+        if (ref.get('provider'), ref.get('system_code'), ref.get('language')) != (
+                'Bandai Official', MASTERS, 'English'):
+            continue
+        key = _visible_name(ref.get('name'))
+        if ref.get('set_id') == MASTERS_PROMO_SET:
+            in_promo_set[key].append(ref)
+        else:
+            elsewhere.add(key)
+    products = defaultdict(list)
+    for product in singles.values():
+        name = str(product.get('name') or '')
+        if ((product.get('idCategory'), product.get('categoryName')) == (1049, 'Dragon Ball Super Singles')
+                and product.get('idExpansion') == MASTERS_PROMO_EXPANSION
+                and '[Fusion World]' not in name):
+            products[_visible_name(name)].append(product)
+    result = {}
+    for key, refs in in_promo_set.items():
+        if not key or len(refs) != 1 or key in elsewhere or len(products.get(key, [])) != 1:
+            continue
+        result[(MASTERS, refs[0]['provider_id'])] = products[key][0]
+    return result
+
+
+def fusion_promo_matches(references, singles):
+    """English Fusion World FP promos by a number printed on one product only.
+
+    The number must belong to exactly one English Fusion World reference (the
+    base row of the promotion checklist) and appear in exactly one product
+    name in the whole Cardmarket game file, whose card name must agree.
+    """
+    refs_by_number = defaultdict(list)
+    for ref in references:
+        if (ref.get('provider'), ref.get('system_code'), ref.get('language')) == (
+                'Bandai Official', FUSION, 'English'):
+            refs_by_number[str(ref.get('card_number') or '')].append(ref)
+    products_by_number = defaultdict(list)
+    for product in singles.values():
+        if (product.get('idCategory'), product.get('categoryName')) != (1049, 'Dragon Ball Super Singles'):
+            continue
+        # Count unhyphenated labels too: they still collide with the number.
+        for digits in set(re.findall(r'\bFP-?(\d{3})\b', str(product.get('name') or ''))):
+            products_by_number['FP-' + digits].append(product)
+    result = {}
+    for number, refs in refs_by_number.items():
+        if not re.fullmatch(r'FP-\d{3}', number) or len(refs) != 1:
+            continue
+        ref = refs[0]
+        if ref.get('set_id') != FUSION_PROMO_SET or ref.get('provider_id') != f'{FUSION_PROMO_SET}:{number}':
+            continue
+        candidates = products_by_number.get(number, [])
+        if len(candidates) != 1:
+            continue
+        match = re.fullmatch(r'(.+) \((FP-\d{3})\) \[Fusion World\]', str(candidates[0].get('name') or ''))
+        if match and match[2] == number and _visible_name(match[1]) and _visible_name(match[1]) == _visible_name(ref.get('name')):
+            result[(FUSION, ref['provider_id'])] = candidates[0]
+    return result
+
+
 def guide_quotes(ref, product, price, observed, conversion):
     if not price or price.get('idCategory') != product['idCategory']:
         return []
@@ -273,6 +355,19 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
             numbered_matches.pop(key, None)
         numbered_recoveries = {key: product for key, product in numbered_matches.items() if key not in matches}
         matches.update(numbered_recoveries)
+        # Promotion checklists: only an identity unique on every side. A
+        # product another printing already claims is never shared.
+        promo_bases = {}
+        for key, product in {**masters_promo_matches(references, singles),
+                             **fusion_promo_matches(references, singles)}.items():
+            claimed = {other for other, claim in matches.items()
+                       if claim['idProduct'] == product['idProduct']}
+            if key in matches or claimed - {key}:
+                continue
+            promo_bases[key] = MASTERS_PROMO_BASIS if key[0] == MASTERS else FUSION_PROMO_BASIS
+            matches[key] = product
+        if any(r['set_id'] in {MASTERS_PROMO_SET, FUSION_PROMO_SET} for r in references):
+            report.update(promo_matched=len(promo_bases))
         from .dragon_ball_leader_market import paired_leader_matches, MATCH_BASIS as LEADER_BASIS
         leader_matches = paired_leader_matches(references, singles, packaging)
         leader_conflicts = {key for key, match in leader_matches.items()
@@ -387,6 +482,10 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
                     for quote in quotes:
                         quote.update(match_basis='EXACT_FUSION_RELEASE_NAME_NUMBER_REFERENCE',
                                      physical_valuation_eligible=False)
+                promo_basis = promo_bases.get((ref['system_code'], ref['provider_id']))
+                if promo_basis:
+                    for quote in quotes:
+                        quote.update(match_basis=promo_basis, physical_valuation_eligible=False)
                 leader = leader_recoveries.get((ref['system_code'], ref['provider_id']))
                 if leader:
                     for quote in quotes:
@@ -425,6 +524,9 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
             report['masters_leader_faces_priced'] = sum(
                 v[5] is not None and (v[1], v[3]) in leader_recoveries for v in values
             )
+        if 'promo_matched' in report:
+            report['promo_priced'] = sum(
+                v[5] is not None and (v[1], v[3]) in promo_bases for v in values)
         if 'fusion_numbered_recovered' in report:
             report['fusion_numbered_priced'] = sum(
                 v[5] is not None and (v[1], v[3]) in numbered_recoveries for v in values
