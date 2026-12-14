@@ -57,6 +57,7 @@ def test_new_set_post_has_real_figures_links_and_stock():
     assert "Hero &lt;b&gt;" in body and "Hero <b>" not in body     # names escaped
     assert "display:none" not in body and "hidden" not in body     # nothing hidden
     assert len(post["seo_title"]) <= 70
+    assert "1 of 1" in body and "31 priced cards" in body          # averages say how many cards they rest on
 
 
 @pytest.mark.parametrize("change", ["thin", "old", "no_page", "future"])
@@ -280,3 +281,16 @@ def test_loop_skips_while_a_founder_pass_runs(monkeypatch):
     finally:
         sb.state["running"] = False
     assert calls == []
+
+
+@pytest.mark.parametrize("granted,ok", [({"write_content"}, True), ({"write_online_store_pages"}, True),
+                                        ({"read_products", "write_metaobjects"}, False)])
+def test_scope_check_names_the_missing_permission(granted, ok):
+    class Client:
+        async def access_scopes(self):
+            return granted
+    if ok:
+        asyncio.run(sb.check_scopes(Client()))
+    else:
+        with pytest.raises(sb.BlogScopeMissing, match="write_content"):
+            asyncio.run(sb.check_scopes(Client()))
