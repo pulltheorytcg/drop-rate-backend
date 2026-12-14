@@ -53,6 +53,8 @@
       who_posts: choices.who_posts || "SELF",
     };
     if (choices.storage_location_id) body.storage_location_id = choices.storage_location_id;
+    // The language tapped on the sheet, for a card that has none recorded (the server asks: needs "language").
+    if (choices.language) body.language = choices.language;
     try {
       return await postWithRetry(`/api/v1/owner/inventory/${encodeURIComponent(item.id)}/sell`, item.id, body);
     } catch (error) {
@@ -281,6 +283,15 @@
       loadLocations(location);
       sheet._locationWrap = wrap;
     }
+    // 14 Dec 2026: a card with no language recorded was refused with nowhere to add it. The server now asks
+    // (needs "language" with the choices) and the sheet shows them as chips, as the scan tile does; one tap
+    // sends the same sale again with the language. Korean is offered so that it can be answered plainly.
+    const languageRow = document.createElement("div");
+    languageRow.className = "owner-sell-sheet-chips";
+    languageRow.setAttribute("role", "group");
+    languageRow.setAttribute("aria-label", "Which language?");
+    languageRow.setAttribute("data-sell-languages", "");
+    languageRow.hidden = true;
     const actions = document.createElement("div");
     actions.className = "owner-sell-sheet-actions";
     const result = document.createElement("p");
@@ -318,10 +329,25 @@
     }
 
     async function busy(work) {
-      actions.querySelectorAll("button").forEach(control => { control.disabled = true; });
+      // One request at a time: a second press while the first is being answered does nothing.
+      const controls = () => [...actions.querySelectorAll("button"), ...languageRow.querySelectorAll("button")];
+      controls().forEach(control => { control.disabled = true; });
       try { return await work(); } finally {
-        actions.querySelectorAll("button").forEach(control => { control.disabled = false; });
+        controls().forEach(control => { control.disabled = false; });
       }
+    }
+
+    function askLanguage(languages, chosen = null) {
+      const label = document.createElement("span");
+      label.className = "owner-sell-sheet-chips-label";
+      label.textContent = "Which language?";
+      languageRow.replaceChildren(label, ...languages.map(name => {
+        const chip = action(name, () => listIt(name), name === chosen ? "owner-sell-sheet-chip" : "owner-sell-sheet-chip is-stop");
+        chip.setAttribute("data-language", name);
+        chip.setAttribute("aria-pressed", String(name === chosen));
+        return chip;
+      }));
+      languageRow.hidden = false;
     }
 
     function settle(answer, minor) {
@@ -340,12 +366,31 @@
       onChange?.(current, answer);
     }
 
-    const listIt = () => busy(async () => {
+    const listIt = language => busy(async () => {
       const minor = chosenPrice();
       if (!minor || needsConfirm(minor)) return;
       const choices = {store_price_minor: minor, condition: current.grading_company ? null : (current.condition || null)};
       if (location?.value) choices.storage_location_id = location.value;
-      settle(await sell(current, choices), minor);
+      if (typeof language === "string" && language) choices.language = language;
+      const answer = await sell(current, choices);
+      if (answer?.needs === "language" && Array.isArray(answer.languages) && answer.languages.length) {
+        // A question, not a refusal: nothing was saved, and one tap on a chip carries the sale on.
+        askLanguage(answer.languages);
+        renderLine(result, {tone: "info", text: `Which language is this card? Tap one and it goes on sale at ${pounds(minor)}.`});
+        return;
+      }
+      if (choices.language && /^korean$/i.test(choices.language) && !["LIVE", "QUEUED", "CHECKING"].includes(answer?.state)) {
+        // Owner rule, 7 Dec 2026 (the server refuses; nothing was saved): kept, never sold.
+        askLanguage([...languageRow.querySelectorAll("[data-language]")].map(chip => chip.dataset.language), choices.language);
+        renderLine(result, {tone: "info", text: "In collection. Korean cards can be kept but not sold."});
+        return;
+      }
+      if (["LIVE", "QUEUED", "CHECKING", "SEND_TO_DROP_RATE"].includes(answer?.state)) {
+        if (choices.language) current = {...current, language: choices.language};
+        languageRow.hidden = true;
+        languageRow.replaceChildren();
+      }
+      settle(answer, minor);
     });
 
     const changePrice = () => busy(async () => {
@@ -391,13 +436,13 @@
       condition.textContent = `Condition: ${conditionText(current)}`;
       actions.replaceChildren(...(selling
         ? [action("Change price", changePrice, "is-primary"), action("Stop selling", stopSelling, "is-stop")]
-        : [action("List it", listIt, "is-primary")]));
+        : [action("List it", () => listIt(), "is-primary")]));
     }
 
     price.addEventListener("input", () => { confirm.hidden = true; confirmPrice = null; });
     draw();
     sheet.append(head, status, priceLabel, value, confirm, condition,
-      ...(sheet._locationWrap ? [sheet._locationWrap] : []), where, actions, result);
+      ...(sheet._locationWrap ? [sheet._locationWrap] : []), where, languageRow, actions, result);
     const written = [["Shopify", "Lists now"], ["eBay", "Not available yet"]];
     const fill = rows => where.replaceChildren(...rows.map(([name, note]) => {
       const row = document.createElement("li");

@@ -25,7 +25,10 @@ Rules (deterministic, server side):
   dispatch location so a sale can be recorded against an exact place; a
   seller who sends it to Drop Rate waits until it is received.
 * Raw cards must be Near Mint to publish today, a price of at least £1 and a
-  language are required, and graded cards are reviewed by Drop Rate.
+  language are required, and graded cards are reviewed by Drop Rate. A card
+  with no language recorded is asked for it on the Sell sheet (``needs:
+  "language"`` with the choices); the answer is saved with the sale. Korean is
+  a choice so that it can be refused in plain words: kept, never sold.
 
 Publication still runs every existing Shopify gate and database check; this
 module never bypasses them.
@@ -52,6 +55,8 @@ from .db import user_connection
 from .ebay_sales import EbayListRequest, publish_inventory_to_ebay
 from .inventory_reference_values import add_shared_reference_values
 from .inventory_sale_intent import change_inventory_sale_intent
+from .korean_collection import KOREAN_KEEP_NOT_SELL, is_korean
+from .language import clean_language
 from .owner_inventory import ACTIVE, CARD_CONDITIONS, DETAIL_SQL
 from .postage_profiles import DEFAULT_SHIPPING_PROFILES, ensure_standard_profile  # noqa: F401
 from .schemas import InventorySaleIntentChange
@@ -122,6 +127,9 @@ class SellRequest(BaseModel):
     # 12 Dec 2026 (language_check.py, TCG_LANGUAGE_CHECK_ENABLED, off): the seller confirms the recorded language
     # when our scan read a Pokemon card as the other of English/Japanese. Ignored while the check is off.
     language_confirmed: bool | None = None
+    # 14 Dec 2026: the language the seller tapped on the Sell sheet. Used only when the card has no language
+    # recorded; a recorded language is never overwritten from here.
+    language: str | None = Field(default=None, max_length=40)
 
 
 class StopRequest(BaseModel):
@@ -173,6 +181,50 @@ def seller_only_identity(source_record: Any) -> bool:
     return isinstance(quick, dict) and quick.get("identity_basis") == SELLER_BASIS_UNDER_LIMIT
 
 
+# 14 Dec 2026: a card with no language recorded used to be refused ("Add the card's language.") with nowhere on
+# the Sell sheet to add it. The sheet now asks, as the scan tile does ("Which language?" chips), and the sale
+# carries on with the answer. The choices are the languages this game's catalogue cards are held in, in this
+# order, with Korean always last: a Korean card must be nameable so that it is refused in plain words
+# (korean_collection: kept, never sold) and never sold under another language.
+ASK_LANGUAGE = "Which language?"
+SELL_LANGUAGE_ORDER = ("English", "Japanese", "Chinese", "French", "German", "Italian", "Spanish", "Portuguese")
+SELL_LANGUAGE_DEFAULT = ("English", "Japanese")
+KOREAN_LABEL = "Korean"
+GAME_LANGUAGES_SQL = """
+select distinct btrim(language) as language from tcg.catalogue_products
+ where product_type='CARD' and game=$1 and nullif(btrim(language),'') is not null
+ limit 40
+"""
+
+
+def language_missing(item: dict[str, Any]) -> bool:
+    language = (item.get("language") or "").strip()
+    return not language or language.casefold() == "unknown"
+
+
+async def sell_languages(connection: Any, game: Any) -> list[str]:
+    """The language chips for a card of ``game``: known languages only, Korean last."""
+
+    held = {clean_language(row["language"]) for row in await connection.fetch(GAME_LANGUAGES_SQL, game)}
+    offered = [language for language in SELL_LANGUAGE_ORDER if language in held] or list(SELL_LANGUAGE_DEFAULT)
+    return [*offered, KOREAN_LABEL]
+
+
+async def language_for_sale(connection: Any, item: dict[str, Any], chosen: str | None) -> str:
+    """The language to record for a card that has none, from the seller's tap. Raises to ask or to refuse."""
+
+    wanted = clean_language(chosen)
+    if is_korean(wanted):
+        # Nothing is written: the card stays in the collection exactly as it was.
+        raise HTTPException(status_code=409, detail=KOREAN_KEEP_NOT_SELL)
+    languages = await sell_languages(connection, item.get("game"))
+    match = next((language for language in languages if wanted and language.casefold() == wanted.casefold()), None)
+    if match is None:
+        raise HTTPException(422, {"state": "BLOCKED", "reasons": [ASK_LANGUAGE], "needs": "language",
+                                  "languages": languages})
+    return match
+
+
 def _graded(item: dict[str, Any]) -> bool:
     return bool((item.get("grading_company") or "").strip() or (item.get("grade") or "").strip())
 
@@ -186,8 +238,7 @@ def sell_blockers(item: dict[str, Any], *, condition: str | None, price_minor: i
         return reasons
     if price_minor < 100:
         reasons.append("Set a price of at least £1.")
-    language = (item.get("language") or "").strip()
-    if not language or language.casefold() == "unknown":
+    if language_missing(item):
         reasons.append("Add the card's language.")
     if not _graded(item):
         if not condition:
@@ -443,6 +494,11 @@ async def sell(
             # Owner decision 28 Nov 2026: an ungraded card with no condition
             # recorded sells as Near Mint. The seller can change it first.
             condition = PUBLISHABLE_RAW_CONDITION
+        chosen_language = None
+        if item.get("product_type") == "CARD" and language_missing(item):
+            # Ask on the sheet instead of refusing; the answer is saved with the sale, in this transaction.
+            chosen_language = await language_for_sale(connection, item, payload.language)
+            item["language"] = chosen_language
         reasons = sell_blockers(item, condition=condition, price_minor=payload.store_price_minor)
         if reasons:
             raise HTTPException(422, {"state": "BLOCKED", "reasons": reasons})
@@ -533,6 +589,7 @@ async def sell(
                  store_price_minor=$4,
                  condition=case when coalesce(grading_company,'')='' and coalesce(grade,'')='' then $5 else condition end,
                  storage_location_id=coalesce($6,storage_location_id),
+                 language=coalesce($11,language),
                  status=$7,
                  sale_intent='FOR_SALE',
                  identity_confirmed=case when $8 then true else identity_confirmed end,
@@ -545,6 +602,7 @@ async def sell(
             inventory_id, owner_id, payload.version, payload.store_price_minor, condition,
             location_id, target, target == "APPROVED", json.dumps(quick_sell),
             json.dumps({"language_check": language_record}) if language_record else None,
+            chosen_language,
         )
         if row is None:
             raise HTTPException(409, "This card changed. Refresh and try again.")
