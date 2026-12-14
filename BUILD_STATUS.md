@@ -1,3 +1,9 @@
+## 15 December 2026 — Football card library from Sports Card Checklist (migration `20261215100000_football_checklist_staging.sql`, not applied; switch `TCG_FOOTBALL_CHECKLIST_LOAD_ENABLED`, default off)
+
+- **What:** `football_checklist.py` politely crawls Soccer checklists (2018 on, Topps and Panini lines, newest season first). It keeps robots.txt, waits 2.5 s per request and stops for the day on any block. Base and insert cards become the R2-first partition `sportscardchecklist`, which search, browse, add and scan lookup read. Parallels are kept as a list per subset, not as rows.
+- **Job:** started from `main.py`; runs hourly with a daily request ceiling (`TCG_FOOTBALL_CHECKLIST_DAILY_REQUESTS`, default 6000). Publishes a season when it is complete and valid, re-checks finished seasons weekly, honours the bulk hold, uses one advisory lock and writes receipts to `reference_sync_runs`.
+- **Seller:** the add form offers the card's parallels (fills Parallel and Number produced). Adding or opening a card copies that one card's front picture into our storage (`reference-image?reference_kind=r2`). Grid tiles never fetch.
+- **Tests:** `tests/test_football_checklist.py`.
 ## 14 December 2026 — Pooled listings carry their copies' agreed Store Price to Shopify (migration `20261214210000_shopify_pool_price_sync.sql`; switch `TCG_POOL_PRICE_SYNC_ENABLED`, default off)
 
 - **Why:** a pooled listing (one Shopify product shared by several copies, `shopify-pool:...`) never received a changed Store Price: every per-copy price path skips pools on purpose, and the listing-level sync they refer to did not exist. An owner-approved price change on pooled copies stayed off the store.
