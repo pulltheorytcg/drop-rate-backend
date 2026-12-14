@@ -57,6 +57,7 @@ def test_new_set_post_has_real_figures_links_and_stock():
     assert "Hero &lt;b&gt;" in body and "Hero <b>" not in body     # names escaped
     assert "display:none" not in body and "hidden" not in body     # nothing hidden
     assert len(post["seo_title"]) <= 70
+    assert "1 of 1" in body and "31 priced cards" in body          # averages say how many cards they rest on
 
 
 @pytest.mark.parametrize("change", ["thin", "old", "no_page", "future"])

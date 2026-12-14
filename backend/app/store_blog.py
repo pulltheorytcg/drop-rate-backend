@@ -171,7 +171,7 @@ def new_set_article(entry: Mapping[str, Any], *, handles: Mapping[str, str], pro
     parts = [paragraph(intro),
              paragraph(f"The middle price is {cp.money(int(statistics.median(values)))}. "
                        f"{over_ten} {'card is' if over_ten == 1 else 'cards are'} worth £10 or more, and one copy "
-                       f"of every priced card comes to about {cp.money(sum(values))}. "
+                       f"of each of the {len(priced)} priced cards comes to about {cp.money(sum(values))}. "
                        f"{ebay} of the prices come from UK eBay sellers and {len(priced) - ebay} from Cardmarket."),
              "<h2>Top cards by UK price</h2>"]
     top = sorted(priced, key=lambda c: (-minor_of(c), c["number"]))[:TOP_CARDS]
@@ -179,12 +179,18 @@ def new_set_article(entry: Mapping[str, Any], *, handles: Mapping[str, str], pro
                        [(card_link(handles.get(c["key"]), c["name_en"]), esc(c["number"]),
                          esc(cp.rarity_words(c.get("rarity")) or "–"), esc(cp.money(minor_of(c)))) for c in top]))
     rarities: dict[str, list[int]] = {}
-    for card in priced:
-        rarities.setdefault(cp.rarity_words(card.get("rarity")) or "Other", []).append(minor_of(card))
+    totals: dict[str, int] = {}
+    for card in cards:
+        word = cp.rarity_words(card.get("rarity")) or "Other"
+        totals[word] = totals.get(word, 0) + 1
+        if minor_of(card):
+            rarities.setdefault(word, []).append(minor_of(card))
     rows = sorted(((word, len(v), int(sum(v) / len(v))) for word, v in rarities.items()), key=lambda r: -r[2])
     parts.append("<h2>Average UK price by rarity</h2>")
-    parts.append(table(("Rarity", "Priced cards", "Average"),
-                       [(esc(w), str(n), esc(cp.money(avg))) for w, n, avg in rows]))
+    parts.append(paragraph("Averages cover only the cards with a UK price; where few cards of a rarity are "
+                           "priced, the average rests on those few."))
+    parts.append(table(("Rarity", "Cards priced", "Average of those"),
+                       [(esc(w), esc(f"{n} of {totals[w]}"), esc(cp.money(avg))) for w, n, avg in rows]))
     cheap = sorted((c for c in over_pound), key=lambda c: (minor_of(c), c["number"]))[:5]
     if cheap:
         parts.append("<h2>Good-value cards from £1</h2><ul>" + "".join(
