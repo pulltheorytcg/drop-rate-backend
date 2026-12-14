@@ -256,6 +256,28 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
   }
 
   {
+    // Lead review: the price is changed after the chips appear, so the language tap is followed by the far-price
+    // "tap again". The next press carries the chosen language; the chips are not asked a second time.
+    const f = fixture('CONSIGNOR');
+    f.quick.openSheet(noLanguage); await tick();
+    f.responses.push(needsLanguage());
+    await press(f, 'List it');
+    const priceBox = sheetOf(f).querySelector('[data-sell-price]');
+    priceBox.value = '9.00';
+    priceBox.dispatchEvent(new f.w.Event('input'));
+    chips(f).find(chip => chip.textContent === 'Japanese').click(); await tick(6);
+    assert.equal(posts(f).length, 1, 'the far price is confirmed before anything is sent');
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-confirm').textContent, /£9\.00 is far from today's value/);
+    assert.equal(chips(f).find(chip => chip.textContent === 'Japanese').getAttribute('aria-pressed'), 'true', 'the choice stays shown');
+    f.responses.push({data: {state: 'LIVE', reasons: [], item: {store_price_minor: 900, version: 6, status: 'APPROVED', sale_intent: 'FOR_SALE'}}});
+    await press(f, 'List it');
+    assert.deepEqual(posts(f).map(call => [call.body.store_price_minor, call.body.language]), [[250, undefined], [900, 'Japanese']]);
+    assert.equal(line(f).textContent, 'On sale at £9.00.');
+    assert.equal(chips(f).length, 0);
+    f.dom.window.close(); checks++;
+  }
+
+  {
     // Someone else's card (or one that has gone): the plain refusal, nothing on sale; a stale version retries with the language.
     const f = fixture('CONSIGNOR');
     f.quick.openSheet(noLanguage); await tick();

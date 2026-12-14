@@ -661,8 +661,40 @@ async def test_busy_or_slow_publication_is_retried(harness):
 
 # 14 Dec 2026: a card with no language recorded is asked for it on the Sell sheet, not refused.
 def _no_language(harness, value=None):
-    harness["detail"].update(language=value, game="One Piece")
+    # Neither the copy nor its catalogue card has a language.
+    harness["detail"].update(language=value, catalogue_language=None, game="One Piece")
     return harness
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded", ["Unknown", "unknown", "", "  "])
+@pytest.mark.parametrize("tapped", [None, "Japanese", "Klingon"])
+async def test_catalogue_language_wins_no_question_and_the_tap_cannot_override_it(auto, recorded, tapped):
+    # Lead review, 14 Dec: coalesce(i.language, p.language) keeps '' and 'Unknown' from the copy, so a copy marked
+    # "Unknown" on an English printing was asked and could be sold as Japanese. The printing's language is used.
+    auto["detail"].update(language=recorded, catalogue_language="English", game="One Piece")
+    result = await _sell(SELLER, **({"language": tapped} if tapped else {}))
+    assert result["state"] == "LIVE"
+    assert auto["update"]["language"] == "English", "the catalogue language is written to the copy"
+    assert "language_lookups" not in auto, "no chips are worked out: nothing is asked"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tapped", [None, "English"])
+async def test_unknown_copy_of_a_korean_printing_is_refused_whatever_is_tapped(auto, tapped):
+    auto["detail"].update(language="Unknown", catalogue_language="Korean", game="Pokemon")
+    with pytest.raises(HTTPException) as refused:
+        await _sell(SELLER, **({"language": tapped} if tapped else {}))
+    assert refused.value.status_code == 409
+    assert refused.value.detail == "Korean cards can be kept in your collection but not sold on Drop Rate yet"
+    assert auto["update"] is None and auto["published"] == []
+
+
+@pytest.mark.asyncio
+async def test_catalogue_language_alias_is_written_in_its_clean_form(auto):
+    auto["detail"].update(language=None, catalogue_language="jp", game="One Piece")
+    assert (await _sell(SELLER))["state"] == "LIVE"
+    assert auto["update"]["language"] == "Japanese"
 
 
 @pytest.mark.asyncio

@@ -185,7 +185,9 @@ def seller_only_identity(source_record: Any) -> bool:
 # the Sell sheet to add it. The sheet now asks, as the scan tile does ("Which language?" chips), and the sale
 # carries on with the answer. The choices are the languages this game's catalogue cards are held in, in this
 # order, with Korean always last: a Korean card must be nameable so that it is refused in plain words
-# (korean_collection: kept, never sold) and never sold under another language.
+# (korean_collection: kept, never sold) and never sold under another language. Review fix, same day: the
+# question is asked only when the catalogue card has no language either; a known catalogue language is used
+# as it is, so a listing can never say one language on a product of another.
 ASK_LANGUAGE = "Which language?"
 SELL_LANGUAGE_ORDER = ("English", "Japanese", "Chinese", "French", "German", "Italian", "Spanish", "Portuguese")
 SELL_LANGUAGE_DEFAULT = ("English", "Japanese")
@@ -197,9 +199,13 @@ select distinct btrim(language) as language from tcg.catalogue_products
 """
 
 
+def _known_language(value: Any) -> str | None:
+    language = clean_language(value)
+    return None if not language or language.casefold() == "unknown" else language
+
+
 def language_missing(item: dict[str, Any]) -> bool:
-    language = (item.get("language") or "").strip()
-    return not language or language.casefold() == "unknown"
+    return _known_language(item.get("language")) is None
 
 
 async def sell_languages(connection: Any, game: Any) -> list[str]:
@@ -211,8 +217,19 @@ async def sell_languages(connection: Any, game: Any) -> list[str]:
 
 
 async def language_for_sale(connection: Any, item: dict[str, Any], chosen: str | None) -> str:
-    """The language to record for a card that has none, from the seller's tap. Raises to ask or to refuse."""
+    """The language to record for a card that has none. Raises to ask or to refuse.
 
+    The catalogue card's own language wins (as on the scan tile, ``scan_sell.picture_at_sell``): a copy
+    marked blank or "Unknown" on a printing whose language is known is that language, without asking, and
+    the seller's tap can never put another language on that printing. The seller is asked only when the
+    catalogue card has no language either.
+    """
+
+    printed = _known_language(item.get("catalogue_language"))
+    if printed is not None:
+        if is_korean(printed):
+            raise HTTPException(status_code=409, detail=KOREAN_KEEP_NOT_SELL)
+        return printed
     wanted = clean_language(chosen)
     if is_korean(wanted):
         # Nothing is written: the card stays in the collection exactly as it was.

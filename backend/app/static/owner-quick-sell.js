@@ -366,27 +366,42 @@
       onChange?.(current, answer);
     }
 
+    // The language tapped on a chip while a question is still open (a price to enter, or the far-price
+    // "tap again"): the next press carries it, so the chips are not asked a second time.
+    let heldLanguage = null;
     const listIt = language => busy(async () => {
+      if (typeof language === "string" && language) {
+        heldLanguage = language;
+        // Mark the choice on the chips already shown (they stay off while this press is answered).
+        for (const chip of languageRow.querySelectorAll("[data-language]")) {
+          const chosen = chip.dataset.language === language;
+          chip.setAttribute("aria-pressed", String(chosen));
+          chip.classList.toggle("is-stop", !chosen);
+        }
+      }
       const minor = chosenPrice();
       if (!minor || needsConfirm(minor)) return;
       const choices = {store_price_minor: minor, condition: current.grading_company ? null : (current.condition || null)};
       if (location?.value) choices.storage_location_id = location.value;
-      if (typeof language === "string" && language) choices.language = language;
+      if (heldLanguage) choices.language = heldLanguage;
       const answer = await sell(current, choices);
       if (answer?.needs === "language" && Array.isArray(answer.languages) && answer.languages.length) {
         // A question, not a refusal: nothing was saved, and one tap on a chip carries the sale on.
+        heldLanguage = null;
         askLanguage(answer.languages);
         renderLine(result, {tone: "info", text: `Which language is this card? Tap one and it goes on sale at ${pounds(minor)}.`});
         return;
       }
       if (choices.language && /^korean$/i.test(choices.language) && !["LIVE", "QUEUED", "CHECKING"].includes(answer?.state)) {
         // Owner rule, 7 Dec 2026 (the server refuses; nothing was saved): kept, never sold.
+        heldLanguage = null;
         askLanguage([...languageRow.querySelectorAll("[data-language]")].map(chip => chip.dataset.language), choices.language);
         renderLine(result, {tone: "info", text: "In collection. Korean cards can be kept but not sold."});
         return;
       }
       if (["LIVE", "QUEUED", "CHECKING", "SEND_TO_DROP_RATE"].includes(answer?.state)) {
         if (choices.language) current = {...current, language: choices.language};
+        heldLanguage = null;
         languageRow.hidden = true;
         languageRow.replaceChildren();
       }

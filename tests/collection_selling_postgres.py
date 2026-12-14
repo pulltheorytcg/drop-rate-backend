@@ -85,5 +85,12 @@ async def verify_collection_selling(db,pool,request,user,access,foreign):
         except HTTPException as e:assert e.status_code==409
         assert await db.fetchrow('select * from tcg.inventory_items where id=$1',nolang)==row
         assert (await db.fetchrow('select * from tcg.inventory_items where id=$1',raw))['language']=='Japanese','a recorded language is untouched'
+        # Review fix: a copy marked "Unknown" on a printing whose language is known is not asked and cannot be
+        # sold in another language: the printing's language (Japanese here) is used and written to the copy.
+        marked=uuid4()
+        await db.execute("insert into tcg.inventory_items(id,owner_id,catalogue_id,inventory_code,status,sale_intent,language) values($1,$2,$3,'INV-LIST-UNKNOWN','DRAFT','PERSONAL_COLLECTION','Unknown')",marked,access['owner_id'],card)
+        result=await qs.sell(marked,qs.SellRequest(version=1,store_price_minor=1500,language='English'),request,user,access)
+        row=await db.fetchrow('select * from tcg.inventory_items where id=$1',marked)
+        assert result['state']=='QUEUED' and row['language']=='Japanese' and row['sale_intent']=='FOR_SALE'
     assert await db.fetchrow('select * from tcg.inventory_items where id=$1',other)==next(r for r in before if r['id']==other)
     print('PASS: restricted-role seller listing is approved by the one-tap rules with condition/price/intent written atomically; nothing waits in INSPECTION; foreign/invalid/stale requests are refused; price-only save stays personal. No real publication.')
