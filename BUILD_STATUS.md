@@ -5,6 +5,13 @@
 - **Kept:** the page's look; the App Store and Google Play "coming soon" badges (the phone apps are not released); the launch-news form, lower on the page and introduced by the phone apps. Its route (`POST /api/v1/public/seller-hub/waitlist`), fields, consent sentence and storage are unchanged.
 - **Left for the owner to decide:** the six feature cards still carry "In development" / "Planned" labels and "working towards" wording. They are product claims, so they were not rewritten here.
 - **Tests:** `tests/ui/seller-hub-launch.cjs`, `tests/test_seller_hub_launch.py`.
+## 14 December 2026 — Seller app cut list, item 1: no "Withdraw" button beside automatic payouts (branch `cut/1-withdraw-button`; no migration)
+
+- **Why:** sellers are paid automatically after delivery (`auto_payouts.py`, unchanged). The Payouts page still showed "Withdraw £X" with "Tap again to confirm", a second way to do the same job.
+- **Removed:** the button, its confirm step and its message (`owner.html`, `owner-portal.js`: `renderWithdrawButton`, `withdrawAvailable`), and the seller route `POST /api/v1/owner/finance/payouts`, which only that button called. The seller finance surface is read-only again.
+- **Kept:** `GET /api/v1/owner/finance/payouts` (history), the founder routes `POST /api/v1/finance/payouts` and `/cancel`, and the Stripe approval routes.
+- **Now:** the available-money card says when it is paid: automatically 7 days after the buyer receives each card, the date of a scheduled payout, or that no date is set.
+- **Tests:** `tests/ui/owner-payout-when.cjs` (replaces `owner-withdraw.cjs`); `tests/test_owner_portal_finance.py` (no seller write route; founder routes still there).
 ## 14 December 2026 — Payouts above the limit are automatic; founders get a notice, not a task (no migration)
 
 - **Owner decision 14 Dec:** no founder check on payouts. Before, an automatic payout above `TCG_AUTO_PAYOUT_MAX_MINOR` (default £250) was created and then waited for a founder to approve it (`PAYOUT_WAITING_APPROVAL`).
