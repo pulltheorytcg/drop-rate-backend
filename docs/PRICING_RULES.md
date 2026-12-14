@@ -64,6 +64,18 @@ The first available value is shown:
 
 The internal Drop Rate model never supplies a displayed value.
 
+## Pooled listings: one shared price (14 Dec 2026)
+
+A pooled listing is one Shopify product shared by several physical copies of the same card (same printing, language, condition and Store Price; listing key `shopify-pool:...`). Shopify holds one price for it, but each copy keeps its own Store Price and its own owner, and the copies can belong to different owners (founders and consignors). The rule:
+
+1. **The shared price is the Store Price of the copy that sells next**, by the owner-approved sale order of 4 Dec 2026 (first listed sells first: allocation priority, then date linked, then inventory ID). Only copies that are live on the listing count (published, not sold, not test).
+2. **It is written only when every live copy agrees.** Every copy must be approved for sale, have a Store Price of at least £1.00, and all Store Prices must be the same. Then the copy that sells next and every later copy sell at their own price, so no copy, a consignor's included, is ever sold below its owner's Store Price.
+3. **When copies disagree, the listing is held, never guessed.** No average, no lowest or highest pick, no automatic split. The listing keeps its current Shopify price and is reported with each copy's price and owner (founder route `GET /api/v1/founder/pool-prices/report`, status `HELD_PRICES_DISAGREE`). The owner either sets the copies to one price or the listing is split into separate listings. The same hold applies when a copy is no longer for sale, has no Store Price, or the copies point at more than one Shopify variant.
+4. **A listing held for a buyer mid-checkout waits** (`WAIT_RESERVED`) and is written on a later pass.
+5. **It never computes a price.** The only price it writes is an owner-set Store Price. Market Value, eBay asking and Cardmarket are never read.
+
+How it runs: `tcg.shopify_pool_price_plan` (status per listing), then the Shopify write and read-back, then `tcg.record_shopify_pool_price`, which records on every live copy what Shopify now holds (`SYNCED` when the copies are exactly those planned, `RECORDED` when something changed meanwhile, so the next pass re-plans). It is a step of the automatic Shopify sync behind `TCG_POOL_PRICE_SYNC_ENABLED` (default off), with a founder dry run (`GET .../pool-prices/report`, which also shows each listing's live Shopify price and any listing whose Shopify price differs from the record) and an apply limited to named listings (`POST .../pool-prices/apply`, confirm `SYNC_POOL_PRICES`). Code: `backend/app/shopify_pool_prices.py`, migration `20261214210000_shopify_pool_price_sync.sql`.
+
 ## Coverage tiers (owner decision A1 of 1 Dec 2026)
 
 The daily coverage receipt (`CATALOGUE_COVERAGE`, block `summary.by_line`) counts every product line and language in three tiers. A card is in exactly one.
@@ -105,6 +117,7 @@ A marker on raw cards, not a price. It never changes Market Value, Store Price, 
 - **US exclusion:** `backend/app/drop_rate_daily_model.py` (`_peer`).
 - **Stale clearing:** `backend/app/live_market_refresh.py`.
 - **Health page wording:** `backend/app/pricing_health.py`.
+- **Pooled listing price (Shopify):** `backend/app/shopify_pool_prices.py` with `tcg.shopify_pool_price_plan` / `tcg.record_shopify_pool_price`.
 
 ## Known gaps
 - The "not yet" rows in the table above.
