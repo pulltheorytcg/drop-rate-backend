@@ -506,3 +506,8 @@ def test_public_page_says_add_then_sell_from_the_collection():
     html = cd.wanted_page_html({})
     assert "then choose it in your collection and press Sell" in html
     assert "Scan it in the Drop Rate app and press Sell" not in html
+
+
+
+def test_first_run_comes_soon_after_a_start_because_deploys_are_frequent():
+    assert cd.LOOP_FIRST_DELAY_SECONDS <= 5 * 60 and cd.LOOP_SECONDS == 24 * 60 * 60
