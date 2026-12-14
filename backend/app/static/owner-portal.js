@@ -464,8 +464,19 @@ function renderInventoryRows(items) {
     const statusCell = document.createElement("td");statusCell.className="owner-collection-status-cell";
     const status = document.createElement("span");
     status.className = `owner-status-pill ${statusClass(collectionStatusMixed(item) ? "mixed" : item.status)}`;
-    status.textContent = collectionStatus(item);
-    status.title = availabilityDescription(item);
+    // The word, then the rest of the line in its own span: a narrow screen
+    // shows the word alone (CSS), like a tile; the full line stays the label.
+    const statusLine = collectionStatus(item), statusWord = collectionStatusShort(item);
+    if (statusLine.startsWith(statusWord) && statusLine !== statusWord) {
+      const rest = document.createElement("span");
+      rest.className = "owner-status-rest";
+      rest.textContent = statusLine.slice(statusWord.length);
+      status.append(statusWord, rest);
+    } else {
+      status.textContent = statusLine;
+    }
+    status.setAttribute("aria-label", statusLine);
+    status.title = `${statusLine} (${availabilityDescription(item)})`;
     statusCell.append(status);
 
     const marketCell = document.createElement("td");marketCell.className="owner-collection-market-cell";
