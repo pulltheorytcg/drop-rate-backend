@@ -46,6 +46,26 @@ def _minor(card: Mapping[str, Any]) -> int | None:
     return value if isinstance(value, int) and value > 0 else None
 
 
+LOW_RARITIES = {"Common", "Uncommon", ""}
+COVERED_SHARE = 0.8  # the rarer cards count as priced when at least 80% of them have a UK price
+
+
+def coverage(cards: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """How much of a set has a UK price, and whether its rarer cards do.
+
+    Lead decision 14 Dec 2026: a set's average or total is shown as the set's only when its higher
+    rarities are priced; otherwise it is labelled "the cards with a price" with how many it covers.
+    (13 Dec: OP-01 read £0.11 a card because no Leader, Super Rare or Secret Rare had a price.)
+    """
+    cards = list(cards)
+    rare = [c for c in cards if cp.rarity_words(c.get("rarity")) not in LOW_RARITIES]
+    rare_priced = sum(1 for c in rare if _minor(c))
+    priced = sum(1 for c in cards if _minor(c))
+    return {"cards": len(cards), "priced": priced, "rare": len(rare), "rare_priced": rare_priced,
+            "covered": not rare or rare_priced >= COVERED_SHARE * len(rare),
+            "pct": round(priced / len(cards) * 100) if cards else 0}
+
+
 def movers(cards: Iterable[Mapping[str, Any]], before: Mapping[str, int],
            handles: Mapping[str, str]) -> tuple[list[dict], list[dict]]:
     """(risers, fallers) over the last week: at least 5% and 25p, biggest percentage first."""
@@ -84,11 +104,20 @@ def build_guide(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], *,
     if values:
         median = int(statistics.median(values))
         over_ten = sum(1 for v in values if v >= 1000)
-        paragraphs.append(
-            f"The middle price is {cp.money(median)}. One copy of every priced card comes to about "
-            f"{cp.money(sum(values))} at today's UK prices"
-            + (f", and {over_ten} {'card is' if over_ten == 1 else 'cards are'} worth £10 or more." if over_ten
-               else "; none is worth £10 or more right now."))
+        cover = coverage(cards)
+        worth = (f", and {over_ten} {'card is' if over_ten == 1 else 'cards are'} worth £10 or more." if over_ten
+                 else "; none is worth £10 or more right now.")
+        if cover["covered"]:
+            paragraphs.append(
+                f"The middle price is {cp.money(median)}. One copy of every priced card comes to about "
+                f"{cp.money(sum(values))} at today's UK prices" + worth)
+        else:
+            missing = cover["rare"] - cover["rare_priced"]
+            paragraphs.append(
+                f"Among the cards with a price ({len(priced)} of {len(cards)}, {cover['pct']}% of the set), the middle "
+                f"price is {cp.money(median)} and one copy of each comes to about {cp.money(sum(values))}" + worth
+                + f" {missing} of the set's {cover['rare']} rarer cards have no UK price yet, so these figures "
+                f"understate the set.")
         top = max(priced, key=_minor)
         if ebay == 0:
             basis = (f"All {len(priced)} prices are the Cardmarket guide in pounds; no card has three or more "
@@ -123,7 +152,7 @@ def build_guide(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], *,
     return {"v": GUIDE_VERSION, "paragraphs": paragraphs, "cheapest": [_row(c, handles) for c in cheapest],
             "rarities": rarity_rows, "risers": risers, "fallers": fallers, "has_week": has_week,
             "stock": len(stock), "priced": len(priced), "cards": len(cards),
-            "total": _p(sum(values)) if values else None,
+            "total": _p(sum(values)) if values else None, "covered": coverage(cards)["covered"],
             "updated": now.date().isoformat()}
 
 
@@ -168,7 +197,11 @@ async def prepare(pool: Any, actor_user_id: Any, cards: list[Mapping[str, Any]],
         import logging
         logging.getLogger(__name__).warning("SET_GUIDES_MARKS_FAILED type=%s", type(exc).__name__)
         has_week = False
-    return {"before": before, "has_week": has_week}
+    sets: dict[tuple[str, str], list] = {}
+    for card in cards:
+        sets.setdefault((card["system_code"], set_names[card["key"]]), []).append(card)
+    return {"before": before, "has_week": has_week,
+            "coverage": {key: coverage(members) for key, members in sets.items()}}
 
 
 def guided_fields(fields: Mapping[str, Any], card_set: Mapping[str, Any], *, handles: Mapping[str, str],

@@ -1128,7 +1128,8 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
     await link_products(client, product_links(cards, card_gids), counts, sleep=sleep)
     try:  # Plan 31: monthly UK price index pages, from the same price marks
         from . import price_index
-        await price_index.run_pass(pool, client, actor_user_id, now=now, counts=counts)
+        await price_index.run_pass(pool, client, actor_user_id, now=now, counts=counts,
+                                   coverage=guide_marks.get("coverage"))
     except Exception as exc:  # noqa: BLE001 - the index never stops the card pages
         counts["index_error"] = type(exc).__name__
         log.warning("PRICE_INDEX_PASS_FAILED type=%s", type(exc).__name__)
