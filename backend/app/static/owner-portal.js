@@ -44,24 +44,76 @@ function statusClass(value) {
   return String(value || "").trim().toLowerCase();
 }
 
+/* One set of status words, everywhere a seller sees a card's state (cut list
+   14 Dec 2026, item 3): In collection · On sale · Sold. A card that is waiting
+   says "Not on sale yet: <plain reason>". Only the words shown change: database
+   status values and API fields are read as they are. */
+const CARD_STATUS = Object.freeze({
+  collection: "In collection",
+  onSale: "On sale",
+  sold: "Sold",
+  waiting: "Not on sale yet",
+  // A copy taken out of the collection. It is no longer one of the seller's cards.
+  removed: "Removed",
+  // Why a card the seller asked to sell is not on sale, by its saved status.
+  reasons: Object.freeze({
+    DRAFT: "the listing is not finished",
+    INSPECTION: "Drop Rate is checking it",
+    APPROVED: "it is being listed",
+  }),
+  heldForBuyer: "On sale: held for a buyer",
+});
+
+function cardStatusKey(item) {
+  if (item.status === "SOLD") return "sold";
+  if (item.status === "WITHDRAWN") return "removed";
+  // A buyer is paying for it: it is still a live listing, not yet sold.
+  if (item.status === "RESERVED") return "onSale";
+  // Still live in the shop means a buyer can buy it, whatever was asked for.
+  if (item.shopify_state === "PUBLISHED") return "onSale";
+  if (item.sale_intent === "PERSONAL_COLLECTION") return "collection";
+  // Asked to sell but not live in the shop is not on sale: the old "ready" and
+  // "approved" wording read as done (3 Dec 2026 video review).
+  return "waiting";
+}
+
+function cardWaitingLine(item) {
+  return `${CARD_STATUS.waiting}: ${CARD_STATUS.reasons[item.status] || CARD_STATUS.reasons.DRAFT}`;
+}
+
+function cardStatusKeys(item) {
+  if (item.group_members?.length > 1) {
+    const keys = new Set(item.group_members.map(cardStatusKey));
+    return ["onSale", "waiting", "collection", "sold", "removed"].filter(key => keys.has(key));
+  }
+  return [cardStatusKey(item)];
+}
+
+function collectionStatusMixed(item) {
+  return cardStatusKeys(item).length > 1 || item.group_status_label === "Mixed status";
+}
+
 function collectionStatus(item) {
   if (item.group_members?.length > 1) {
-    const labels = [...new Set(item.group_members.map(collectionStatus))];
-    return labels.length > 1 ? "Mixed availability" : labels[0];
+    const keys = cardStatusKeys(item);
+    if (keys.length > 1) return keys.map(key => CARD_STATUS[key]).join(" · ");
+    const lines = [...new Set(item.group_members.map(collectionStatus))];
+    return lines.length === 1 ? lines[0] : CARD_STATUS[keys[0]];
   }
-  if (item.group_status_label === "Mixed status") return "Mixed availability";
-  if (item.status === "SOLD") return "Sold";
-  if (item.status === "RESERVED") return "Reserved";
-  if (item.status === "WITHDRAWN") return "Removed";
-  if (item.sale_intent === "PERSONAL_COLLECTION") return item.shopify_state === "PUBLISHED" ? "Listing needs review" : "In collection";
-  // 24-G: one set of words for cards: In collection · On sale · Sold.
-  if (item.shopify_state === "PUBLISHED") return "On sale";
-  // An approved card for sale that is not live on Shopify is not on sale:
-  // "Ready to sell" read as done (3 Dec 2026 video review). A card has no
-  // review state a seller can act on, so it never says "Listing review".
-  if (item.product_type === "CARD") return "Not on sale yet";
-  return {DRAFT: "Not listed", INSPECTION: "Listing review", APPROVED: "Not on sale yet"}[item.status] || "In collection";
+  const key = cardStatusKey(item);
+  return key === "waiting" ? cardWaitingLine(item) : CARD_STATUS[key];
 }
+/* A collection tile is narrow: it shows the word alone ("Not on sale yet"), and
+   for copies in different states the first word and how many copies differ
+   ("On sale +2"). The full line is its tooltip and spoken label, and is shown
+   in the list, on the card's own screen and on the sell sheet. */
+function collectionStatusShort(item) {
+  const keys = cardStatusKeys(item);
+  if (keys.length < 2) return CARD_STATUS[keys[0]];
+  const others = item.group_members.filter(copy => cardStatusKey(copy) !== keys[0]).length;
+  return `${CARD_STATUS[keys[0]]} +${others}`;
+}
+window.DropRateCardStatus = {words: CARD_STATUS, key: cardStatusKey, line: collectionStatus, waitingLine: cardWaitingLine};
 
 function sellingCopies(item) {
   return (item.group_members || [item]).filter(copy => copy.sale_intent !== "PERSONAL_COLLECTION");
@@ -79,7 +131,7 @@ function sellingPriceText(item) {
 function availabilityDescription(item) {
   const counts = new Map();
   for (const copy of item.group_members || [item]) {
-    const label = collectionStatus(copy);
+    const label = CARD_STATUS[cardStatusKey(copy)];
     counts.set(label, (counts.get(label) || 0) + 1);
   }
   return [...counts].map(([label, count]) => `${count} ${label.toLowerCase()}`).join(" · ");
@@ -176,7 +228,7 @@ function restoreCollectionView() {
           && (saved.defaultSortVersion === 2 || saved.sort !== "updated")) state.inventory.sort = saved.sort;
       if (["grid","list"].includes(saved.layout)) state.inventory.layout = saved.layout;
       if (Number.isInteger(saved.offset) && saved.offset >= 0 && saved.offset <= 100000) state.inventory.offset = saved.offset;
-      if (state.inventory.status === "WITHDRAWN") {state.inventory.status = "";state.inventory.offset = 0;}
+      if (["WITHDRAWN","DRAFT","INSPECTION","APPROVED"].includes(state.inventory.status)) {state.inventory.status = "";state.inventory.offset = 0;}
     }
   } catch (_) { /* Ignore an obsolete or corrupt view preference. */ }
   updateCollectionControls();
@@ -244,6 +296,8 @@ function updateCollectionControls() {
     const status=byId("owner-inventory-status");
     if(status){
       status.querySelector('option[value="WITHDRAWN"]')?.remove();
+      // Old saved-status choices are covered by "Selling status" above, in the one set of words.
+      for(const old of ["DRAFT","INSPECTION","APPROVED"])status.querySelector(`option[value="${old}"]`)?.remove();
       const all=status.querySelector('option[value=""]');if(all)all.textContent="Active collection";
       const label=document.createElement("label");label.textContent="Inventory status";label.append(status);sellingFields.append(label);
     }
@@ -283,7 +337,7 @@ function updateCollectionControls() {
   setOptions("format",[["","Cards & sealed"],["CARD","Cards"],["SEALED","Sealed products"]]);
   byId("owner-collection-format").disabled = ["COMICS","MANGA","FIGURES"].includes(category);
   byId("owner-collection-format").closest("label").hidden=byId("owner-collection-format").disabled;
-  setOptions("listing_state",[["","All states"],["PERSONAL","Personal collection"],["ALL_FOR_SALE","All items for sale"],["PREPARING","Preparing to sell"],["REVIEW","Under review"],["READY","Ready to publish"],["LISTED","Live on Drop Rate"]]);
+  setOptions("listing_state",[["","All states"],["PERSONAL",CARD_STATUS.collection],["ALL_FOR_SALE",`${CARD_STATUS.onSale} or ${CARD_STATUS.waiting.toLowerCase()}`],["LISTED",CARD_STATUS.onSale],...[["PREPARING","DRAFT"],["REVIEW","INSPECTION"],["READY","APPROVED"]].map(([value,status])=>[value,`${CARD_STATUS.waiting}: ${CARD_STATUS.reasons[status]}`])]);
   byId("owner-collection-sort").value=state.inventory.sort || "updated";
   byId("owner-collection-value-sort-note").hidden=!["value_desc","value_asc"].includes(state.inventory.sort);
   if (byId("owner-inventory-search")) byId("owner-inventory-search").value=state.inventory.search || "";
@@ -409,9 +463,22 @@ function renderInventoryRows(items) {
 
     const statusCell = document.createElement("td");statusCell.className="owner-collection-status-cell";
     const status = document.createElement("span");
-    status.className = `owner-status-pill ${statusClass(collectionStatus(item) === "Mixed availability" ? "mixed" : item.status)}`;
-    status.textContent = collectionStatus(item);
-    status.title = availabilityDescription(item);
+    status.className = `owner-status-pill ${statusClass(collectionStatusMixed(item) ? "mixed" : item.status)}`;
+    // The word, then the rest of the line in its own span: a narrow screen
+    // shows the word alone (CSS), like a tile; the full line stays the label.
+    const statusLine = collectionStatus(item), statusWord = collectionStatusShort(item);
+    if (statusLine.startsWith(statusWord) && statusLine !== statusWord) {
+      // One inner span, so the pill (a flex box) lays the line out as one piece of text.
+      const line = document.createElement("span"), rest = document.createElement("span");
+      rest.className = "owner-status-rest";
+      rest.textContent = statusLine.slice(statusWord.length);
+      line.append(statusWord, rest);
+      status.append(line);
+    } else {
+      status.textContent = statusLine;
+    }
+    status.setAttribute("aria-label", statusLine);
+    status.title = `${statusLine} (${availabilityDescription(item)})`;
     statusCell.append(status);
 
     const marketCell = document.createElement("td");marketCell.className="owner-collection-market-cell";
@@ -505,9 +572,10 @@ function renderInventoryCards(items) {
     subtitle.textContent = inventoryCardSubtitle(item);
     title.append(name, subtitle);
     const status = document.createElement("span");
-    status.className = `owner-status-pill ${statusClass(collectionStatus(item) === "Mixed availability" ? "mixed" : item.status)}`;
-    status.textContent = collectionStatus(item);
-    status.title = availabilityDescription(item);
+    status.className = `owner-status-pill ${statusClass(collectionStatusMixed(item) ? "mixed" : item.status)}`;
+    status.textContent = collectionStatusShort(item);
+    status.title = `${collectionStatus(item)} (${availabilityDescription(item)})`;
+    status.setAttribute("aria-label", collectionStatus(item));
     heading.append(title, status);
 
     const prices = document.createElement("div");
@@ -917,8 +985,8 @@ function renderOwnerChannelState(item, code) {
     && savedState === (code === "SHOPIFY" ? "PUBLISHED" : "LIVE");
   const badge = document.createElement("span");
   badge.className = "owner-status-pill " + ownerChannelStatusClass(testOnly ? "TEST_ONLY" : needsReview ? "REVIEW_REQUIRED" : savedState);
-  badge.textContent = testOnly ? "Test listing" : needsReview ? "Listing needs review" : savedState.replaceAll("_", " ");
-  if (needsReview) badge.title = "This copy is in your personal collection, but its saved channel status is published. Drop Rate needs to review the listing.";
+  badge.textContent = testOnly ? "Test listing" : needsReview ? CARD_STATUS.onSale : savedState.replaceAll("_", " ");
+  if (needsReview) badge.title = "You took this card off sale, but it is still showing in the shop. Tell Drop Rate if it is still there tomorrow.";
   return badge;
 }
 
@@ -1036,7 +1104,7 @@ function renderOwnerChannelsRows(items, channels = []) {
       } else {
         const note = document.createElement("small");
         note.className = "owner-channel-price";
-        note.textContent = !eligible ? (item.sale_intent === "PERSONAL_COLLECTION" ? "Personal collection" : "Awaiting approval") : blocker || "Seller sync not enabled yet";
+        note.textContent = !eligible ? (item.sale_intent === "PERSONAL_COLLECTION" ? CARD_STATUS.collection : cardWaitingLine(item)) : blocker || "Seller sync not enabled yet";
         cell.append(note);
       }
       if (code === "EBAY" && item.product_type === "CARD") {

@@ -36,7 +36,7 @@ function fixture({reduced=false,motionOff=false,cachedOverview=null}={}){
   for(const userId of ['a','other']){
     const f=fixture({cachedOverview:{userId,summary:{total_inventory_count:5,collection_states:{review:2,for_sale:2}}}});
     assert.equal(f.doc.querySelector('.hub-attention').hidden,userId!=='a');
-    if(userId==='a')assert.match(f.doc.querySelector('.hub-attention').textContent,/2 listings in review/);
+    if(userId==='a')assert.match(f.doc.querySelector('.hub-attention').textContent,/2 not on sale yet.*Drop Rate is checking them/);
     f.close();checks++;
   }
   {
@@ -107,7 +107,7 @@ function fixture({reduced=false,motionOff=false,cachedOverview=null}={}){
     assert.match(f.doc.querySelector('.collector-headline').textContent,/starts here/);
     assert.equal(f.doc.querySelector('.hub-attention').hidden,true);
     f.doc.dispatchEvent(new f.w.CustomEvent('hub:overview-updated',{detail:{summary:{total_inventory_count:5,collection_states:{review:2}}}}));
-    assert.match(f.doc.querySelector('.hub-attention').textContent,/2 listings in review/);
+    assert.match(f.doc.querySelector('.hub-attention').textContent,/2 not on sale yet.*Drop Rate is checking them/);
     f.close();checks++;
   }
   console.log(`Hub experience: ${checks} navigation, add, keyboard, motion, finance and account reset groups passed.`);
