@@ -17,15 +17,10 @@ def test_owner_finance_surface_is_read_only_and_owner_guarded() -> None:
 
     assert 'router = APIRouter(prefix="/api/v1/owner/finance"' in source
     assert source.count("Depends(require_owner_portal_request)") >= 4
-    # The one write (plan 16 WP-C4.1, owner-approved Withdraw button) is the
-    # owner-guarded payout request, delegated to the balance-checked
-    # finance.request_payout. Nothing else may write.
-    assert source.count("@router.post(") == 1
-    assert '@router.post("/payouts", status_code=201)' in source
-    withdraw = source[source.index('@router.post("/payouts"'):]
-    assert "Depends(require_owner_portal_request)" in withdraw
-    assert "return await request_payout(payload, request, user)" in withdraw
-    for mutation in ("@router.put(", "@router.patch(", "@router.delete("):
+    # Sellers are paid automatically (auto_payouts): the seller surface has no
+    # write at all since the Withdraw button was removed (cut list 14 Dec 2026).
+    assert "request_payout" not in source
+    for mutation in ("@router.post(", "@router.put(", "@router.patch(", "@router.delete("):
         assert mutation not in source
 
 
@@ -109,3 +104,29 @@ def test_owner_payout_history_excludes_internal_ids_notes_and_versions() -> None
 
     for internal_field in ("notes", "version", "stripe_transfer_id", "last_error"):
         assert internal_field not in payouts
+
+
+def test_seller_has_no_payout_request_route_and_founders_keep_theirs() -> None:
+    """Cut list 14 Dec 2026, item 1: sellers are paid automatically, so the seller
+    portal neither shows a Withdraw button nor offers a route to ask for a payout."""
+    from app import finance, owner_portal_finance
+
+    seller_routes = {
+        (route.path, method)
+        for route in owner_portal_finance.router.routes
+        for method in route.methods
+    }
+    assert ("/api/v1/owner/finance/payouts", "GET") in seller_routes
+    assert not any(method != "GET" for _, method in seller_routes), seller_routes
+
+    founder_routes = {
+        (route.path, method) for route in finance.router.routes for method in route.methods
+    }
+    assert ("/api/v1/finance/payouts", "POST") in founder_routes
+    assert ("/api/v1/finance/payouts/{payout_id}/cancel", "POST") in founder_routes
+
+    script = (ROOT / "backend" / "app" / "static" / "owner-portal.js").read_text()
+    page = (ROOT / "backend" / "app" / "static" / "owner.html").read_text()
+    for gone in ("owner-withdraw", "Tap again to confirm", "withdrawAvailable"):
+        assert gone not in script and gone not in page
+    assert 'id="owner-payout-when"' in page
