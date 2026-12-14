@@ -104,7 +104,7 @@ function fixture(item,api={}){
     const wizard=f.d.getElementById("owner-fulfill-print-label");
     assert.equal(wizard.disabled,true);
     assert.equal(wizard.textContent,"Print Shopify shipping label");
-    assert.match(f.d.getElementById("owner-fulfill-label-note").textContent,/not available to purchase or print here yet/);
+    assert.match(f.d.getElementById("owner-fulfill-label-note").textContent,/^The postage label for this order cannot be printed here\.$/);
     assert.equal(f.d.getElementById("owner-fulfill-status").textContent,"Order checked. Your packing slip is ready to print.");
     f.finish();checks++;
   }
