@@ -22,7 +22,7 @@ Sports cards and figures have no reference card (their identity is the catalogue
 collector yet. This module builds their exact eBay query from the profile and refuses one whose
 identity is too thin to name one card; held items are counted in the run plan
 (``no_cardmarket_catalogue``) so the gap is visible. Storing their prices needs the migration
-``20261214200000_catalogue_asking_prices.sql`` (not applied) and a collector pass for it.
+``20261214230000_catalogue_asking_prices.sql`` (not applied) and a collector pass for it.
 Only allowed sports (allowed_sports, TCG_ALLOWED_SPORTS; football by default) are ever queued.
 """
 from __future__ import annotations
