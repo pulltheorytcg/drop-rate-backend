@@ -1,0 +1,251 @@
+"""Plan 31: the store blog written from our own data (made-up numbers only)."""
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import date, datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+
+from app import store_blog as sb
+
+NOW = datetime(2026, 12, 21, 3, 0, tzinfo=timezone.utc)   # a Monday
+TODAY = NOW.date()
+
+
+def _card(number, price, *, system="ONE_PIECE_CARD_GAME", rarity="Common", stock=(), source="CARDMARKET",
+          set_name="BOOSTER PACK -TEST SET- [OP-99]", name=None):
+    card = {"provider": "P", "system_code": system, "language": "English", "provider_id": number,
+            "name_en": name or f"Card {number}", "number": number, "rarity": rarity, "set_name_en": set_name,
+            "stock": list(stock)}
+    card["key"] = f"P|{system}|English|{number}"
+    card["price"] = {"market_value_minor": price, "source": source} if price else None
+    return card
+
+
+def _set(cards, *, released=date(2026, 11, 20), handle="test-set-op-99-english", system="ONE_PIECE_CARD_GAME"):
+    return {"system_code": system, "language": "English", "name_en": "BOOSTER PACK -TEST SET- [OP-99]",
+            "release_date": released, "handle": handle, "cards": cards}
+
+
+def _rich_set(**kw):
+    cards = [_card(f"OP99-{i:03d}", 40 + i * 30, stock=["gid://shopify/Product/1"] if i == 29 else ())
+             for i in range(30)]
+    cards.append(_card("OP99-100", 125000, rarity="SecretRare", name="Hero <b>"))
+    return _set(cards, **kw)
+
+
+def _handles(cards):
+    return {c["key"]: c["number"].lower() for c in cards}
+
+
+PRODUCTS = {"gid://shopify/Product/1": {"handle": "card-op99-029", "title": "Card OP99-029"}}
+
+
+# --- New set ---------------------------------------------------------------------
+
+def test_new_set_post_has_real_figures_links_and_stock():
+    entry = _rich_set()
+    post = sb.new_set_article(entry, handles=_handles(entry["cards"]), products=PRODUCTS,
+                              set_pages={entry["handle"]}, today=TODAY)
+    assert post and post["kind"] == "new_set"
+    body = post["body"]
+    assert "£1,250.00" in body                                    # the top card's real price
+    assert "/pages/card/op99-100" in body and "/pages/set/test-set-op-99-english" in body
+    assert "/products/card-op99-029" in body                      # in stock, linked
+    assert "Hero &lt;b&gt;" in body and "Hero <b>" not in body     # names escaped
+    assert "display:none" not in body and "hidden" not in body     # nothing hidden
+    assert len(post["seo_title"]) <= 70
+
+
+@pytest.mark.parametrize("change", ["thin", "old", "no_page", "future"])
+def test_new_set_post_refused_when_thin_old_or_without_a_page(change):
+    entry = _rich_set()
+    pages = {entry["handle"]}
+    if change == "thin":
+        entry["cards"] = entry["cards"][:10]
+    elif change == "old":
+        entry["release_date"] = TODAY - timedelta(days=sb.NEW_SET_DAYS + 1)
+    elif change == "no_page":
+        pages = set()
+    else:
+        entry["release_date"] = TODAY + timedelta(days=3)
+    assert sb.new_set_article(entry, handles=_handles(entry["cards"]), products={}, set_pages=pages,
+                              today=TODAY) is None
+
+
+def test_first_run_seeds_only_the_newest_new_set_per_game():
+    old = _set([], released=date(2025, 1, 1), handle="old")
+    newer = _set([], released=date(2026, 12, 1), handle="newer")
+    newish = _set([], released=date(2026, 10, 1), handle="newish")
+    poke = _set([], released=date(2026, 11, 1), handle="poke", system="POKEMON_TCG")
+    post, known = sb.plan_new_sets([old, newer, newish, poke], None, TODAY)
+    assert {s["handle"] for s in post} == {"newer", "poke"}
+    assert set(known) == {"old", "newish"}
+
+
+def test_later_runs_post_unknown_new_sets_and_settle_old_ones():
+    sets = [_set([], released=date(2026, 12, 10), handle="fresh"), _set([], released=date(2020, 1, 1), handle="back"),
+            _set([], released=date(2026, 12, 1), handle="seen")]
+    post, known = sb.plan_new_sets(sets, ["seen"], TODAY)
+    assert [s["handle"] for s in post] == ["fresh"]
+    assert known == ["back"]                # an old set newly added is never posted as new
+
+
+# --- Movers ----------------------------------------------------------------------
+
+def _movers_cards(n=120, moved=8):
+    cards = [_card(f"OP99-{i:03d}", 500) for i in range(n)]
+    before = {c["key"]: 500 for c in cards}
+    for i in range(moved):
+        before[cards[i]["key"]] = 400 if i % 2 else 600   # +25% / -16.7%
+    return cards, before
+
+
+def test_movers_post_needs_seven_days_enough_cards_and_moves():
+    cards, before = _movers_cards()
+    args = dict(handles=_handles(cards), products={}, today=TODAY, index_handle="one-piece-uk-price-index-december-2026")
+    assert sb.movers_article("ONE_PIECE_CARD_GAME", cards, before, history_days=6, **args) is None
+    post = sb.movers_article("ONE_PIECE_CARD_GAME", cards, before, history_days=8, **args)
+    assert post and "Biggest risers" in post["body"] and "Biggest fallers" in post["body"]
+    assert "+25.0%" in post["body"] and "/pages/price-index/one-piece-uk-price-index-december-2026" in post["body"]
+    assert post["handle"] == "one-piece-uk-price-movers-2026-week-52"
+    few, before_few = _movers_cards(moved=3)
+    assert sb.movers_article("ONE_PIECE_CARD_GAME", few, before_few, history_days=8, **args) is None
+    small, before_small = _movers_cards(n=50)
+    assert sb.movers_article("ONE_PIECE_CARD_GAME", small, before_small, history_days=8, **args) is None
+
+
+def test_movers_ignore_pennies_and_cards_without_pages():
+    cheap = _card("A", 60)
+    no_page = _card("B", 900)
+    moves = sb.movers([cheap, no_page], {cheap["key"]: 30, no_page["key"]: 300}, {cheap["key"]: "a"})
+    assert moves == []
+
+
+# --- Wanted ----------------------------------------------------------------------
+
+def _wanted(n=10, reasons=("Searched for in our store", "Sold out recently")):
+    return {"cards": [{"handle": f"c{i}", "name": f"Card {i}", "number": str(i), "set_name": "S", "language": "English",
+                       "price_minor": 250, "reasons": [reasons[i % len(reasons)]]} for i in range(n)]}
+
+
+def test_wanted_post_only_with_enough_linked_cards_and_signals():
+    pages = {f"c{i}" for i in range(10)}
+    post = sb.wanted_article(_wanted(), pages=pages, today=TODAY)
+    assert post and post["body"].count("/pages/card/") == 10
+    assert sb.wanted_article(_wanted(reasons=("Searched for in our store",)), pages=pages, today=TODAY) is None
+    assert sb.wanted_article(_wanted(), pages={"c1", "c2"}, today=TODAY) is None
+    assert sb.wanted_article({}, pages=pages, today=TODAY) is None
+
+
+# --- The pass against a fake Shopify ---------------------------------------------------
+
+class FakeShopify:
+    def __init__(self, *, blog=False, known=None, articles=(), refuse=False):
+        self.blog = {"id": "gid://shopify/Blog/1", "handle": sb.BLOG_HANDLE} if blog else None
+        self.known = known
+        self.articles = list(articles)
+        self.refuse = refuse
+        self.calls: list[str] = []
+
+    async def graphql(self, *, query, variables=None):
+        name = query.split("(")[0].split()[-1]
+        self.calls.append(name)
+        if name == "DropRateBlog":
+            if not self.blog:
+                return {"blogs": {"nodes": []}}
+            mf = {"value": json.dumps(self.known)} if self.known is not None else None
+            return {"blogs": {"nodes": [{**self.blog, "metafield": mf}]}}
+        if name == "DropRateBlogCreate":
+            self.blog = {"id": "gid://shopify/Blog/1", "handle": variables["blog"]["handle"]}
+            return {"blogCreate": {"blog": self.blog, "userErrors": []}}
+        if name == "DropRateBlogArticles":
+            return {"blog": {"articles": {"pageInfo": {"hasNextPage": False},
+                                          "nodes": [{"handle": h} for h in self.articles]}}}
+        if name == "DropRateArticleCreate":
+            if self.refuse:
+                return {"articleCreate": {"article": None, "userErrors": [{"message": "no"}]}}
+            article = variables["article"]
+            assert article["isPublished"] is True and article["author"]["name"] == "Drop Rate"
+            self.articles.append(article["handle"])
+            return {"articleCreate": {"article": {"id": "gid://shopify/Article/9", "handle": article["handle"],
+                                                  "isPublished": True}, "userErrors": []}}
+        if name == "DropRateBlogKnown":
+            self.known = json.loads(variables["metafields"][0]["value"])
+            return {"metafieldsSet": {"metafields": [{"id": "m"}], "userErrors": []}}
+        if name == "DropRateBlogProducts":
+            return {"nodes": [{"id": "gid://shopify/Product/1", "handle": "card-op99-029", "title": "Card OP99-029",
+                               "status": "ACTIVE", "onlineStoreUrl": "https://x"}]}
+        raise AssertionError(name)
+
+
+@pytest.fixture
+def no_db(monkeypatch):
+    async def before(*_a, **_k):
+        return {}, {"ONE_PIECE_CARD_GAME": 1}
+
+    async def wanted(*_a, **_k):
+        return {}
+    monkeypatch.setattr(sb, "week_before", before)
+    monkeypatch.setattr(sb, "wanted_data", wanted)
+
+
+def _run(client, entry, *, apply=True, extra_sets=()):
+    sets = [entry, *extra_sets]
+    return asyncio.run(sb.run_pass(None, client, uuid4(), sets=sets, cards=entry["cards"],
+                                   handles=_handles(entry["cards"]), set_pages={s["handle"] for s in sets},
+                                   now=NOW, apply=apply))
+
+
+def test_first_pass_makes_the_blog_publishes_once_and_remembers_sets(no_db):
+    entry = _rich_set()
+    old = _set([], released=date(2024, 1, 1), handle="old-set")
+    client = FakeShopify()
+    result = _run(client, entry, extra_sets=[old])
+    assert [p["kind"] for p in result["published"]] == ["new_set"]
+    assert result["skipped"]["movers_thin"] == ["ONE_PIECE_CARD_GAME"] and result["skipped"]["wanted_thin"]
+    assert set(client.known) == {"old-set", entry["handle"]}
+    again = _run(client, entry, extra_sets=[old])        # retry / next night: nothing new
+    assert again["published"] == [] and client.calls.count("DropRateArticleCreate") == 1
+
+
+def test_dry_run_writes_nothing(no_db):
+    client = FakeShopify()
+    result = _run(client, _rich_set(), apply=False)
+    assert result["published"] and result["mode"] == "DRY_RUN"
+    assert not {"DropRateBlogCreate", "DropRateArticleCreate", "DropRateBlogKnown"} & set(client.calls)
+
+
+def test_refused_post_is_reported_and_the_set_tried_again(no_db):
+    entry = _rich_set()
+    client = FakeShopify(blog=True, known=[], refuse=True)
+    result = _run(client, entry)
+    assert result["published"] == [] and result["errors"]
+    assert entry["handle"] not in (client.known or [])
+
+
+def test_post_already_on_the_blog_is_not_written_again(no_db):
+    entry = _rich_set()
+    post = sb.new_set_article(entry, handles=_handles(entry["cards"]), products={}, set_pages={entry["handle"]},
+                              today=TODAY)
+    client = FakeShopify(blog=True, known=[], articles=[post["handle"]])
+    result = _run(client, entry)
+    assert result["already"] == [post["handle"]] and "DropRateArticleCreate" not in client.calls
+    assert entry["handle"] in client.known
+
+
+def test_switch_is_off_by_default(monkeypatch):
+    monkeypatch.delenv(sb.SETTING, raising=False)
+    assert sb.enabled() is False
+    monkeypatch.setenv(sb.SETTING, "true")
+    assert sb.enabled() is True
+
+
+def test_founder_routes_are_registered():
+    from pathlib import Path
+    paths = {route.path for route in sb.founder_router.routes}
+    assert paths == {"/api/v1/founder/blog/run", "/api/v1/founder/blog/status"}
+    main = (Path(__file__).parents[1] / "backend" / "app" / "main.py").read_text(encoding="utf-8")
+    assert "app.include_router(blog_founder_router)" in main

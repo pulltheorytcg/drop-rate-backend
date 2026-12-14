@@ -1,3 +1,9 @@
+## 14 December 2026 — Plan 31: store blog from our own data, one post per real event (no migration; switch `TCG_STORE_BLOG_ENABLED`, default off)
+
+- **What:** `store_blog.py` writes templated posts to the Shopify blog `/blogs/uk-card-prices` at the end of the nightly card-pages pass: a **new-set** post (set released in the last 120 days, ≥20 priced cards, ≥5 at £1+, set page exists), a weekly **UK price movers** post per game (needs 7+ days of `card_price_marks`, ≥100 cards compared, ≥6 moves of 5%+ and 25p+ on £1+ cards with card pages), and **most wanted this week** (≥8 wanted cards with card pages and ≥2 kinds of signal). Links to card pages, the set guide, the monthly price index and live products in stock.
+- **Rules:** each post is written once (handle per set / per ISO week; an existing handle is never rewritten); at most 3 posts a night; first run records every existing set as known and posts only the newest new set per game; set list kept in blog metafield `drop_rate.blog_known_sets`; never deletes. Article structured data comes from the theme (`main-blog-post`: `article | structured_data`).
+- **Founder routes:** `POST /api/v1/founder/blog/run` (`{"apply": false}` dry run; apply needs the switch) and `GET /api/v1/founder/blog/status`.
+- **Tests:** `tests/test_plan31_store_blog.py`.
 ## 13 December 2026 — Plan 30 part 2: card and set pages (Shopify metaobject pages), nightly job, switched off (no migration)
 
 - **What:** `card_pages.py` builds one page per card printing (`/pages/card/<handle>`) and per set (`/pages/set/<handle>`) from our own data: the sets we stock, the existing price rule (`market_price`: eBay UK asking from 3+ sellers, else Cardmarket, else none, with seller count and date), our live copies (product references), related cards and set top 10. No pictures, no paid calls.
