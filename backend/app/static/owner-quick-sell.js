@@ -53,6 +53,8 @@
       who_posts: choices.who_posts || "SELF",
     };
     if (choices.storage_location_id) body.storage_location_id = choices.storage_location_id;
+    // The language tapped on the sheet, for a card that has none recorded (the server asks: needs "language").
+    if (choices.language) body.language = choices.language;
     try {
       return await postWithRetry(`/api/v1/owner/inventory/${encodeURIComponent(item.id)}/sell`, item.id, body);
     } catch (error) {
@@ -177,6 +179,8 @@
     const body = {version: copy.version, store_price_minor: choices.store_price_minor,
       condition: choices.condition ?? null, who_posts: "SELF"};
     if (choices.storage_location_id) body.storage_location_id = choices.storage_location_id;
+    // The language tapped on the sheet, for copies with none recorded; the server uses it only then.
+    if (choices.language) body.language = choices.language;
     try {
       return await apiRequest(path, {method: "POST", body: JSON.stringify(body)});
     } catch (error) {
@@ -327,6 +331,15 @@
     copyLines.className = "owner-sell-sheet-copies";
     copyLines.setAttribute("aria-label", "Each copy");
     copyLines.hidden = true;
+    // 14 Dec 2026: a card with no language recorded was refused with nowhere to add it. The server now asks
+    // (needs "language" with the choices) and the sheet shows them as chips, as the scan tile does; one tap
+    // sends the same sale again with the language. Korean is offered so that it can be answered plainly.
+    const languageRow = document.createElement("div");
+    languageRow.className = "owner-sell-sheet-chips";
+    languageRow.setAttribute("role", "group");
+    languageRow.setAttribute("aria-label", "Which language?");
+    languageRow.setAttribute("data-sell-languages", "");
+    languageRow.hidden = true;
     const actions = document.createElement("div");
     actions.className = "owner-sell-sheet-actions";
     const result = document.createElement("p");
@@ -367,7 +380,8 @@
       // One job at a time: a second press while the first is being answered does nothing.
       if (working) return undefined;
       working = true;
-      const controls = () => [...actions.querySelectorAll("button"), ...countRow.querySelectorAll("button")];
+      const controls = () => [...actions.querySelectorAll("button"), ...countRow.querySelectorAll("button"),
+        ...languageRow.querySelectorAll("button")];
       controls().forEach(control => { control.disabled = true; });
       try { return await work(); } finally {
         working = false;
@@ -404,13 +418,26 @@
 
     // Put the chosen number of copies on sale at the shown price, oldest-added first, one request per copy.
     // A copy that is refused is reported on its own line; the copies before and after it are not affected.
-    const listCopies = () => busy(async () => {
+    // Copies with no language recorded (item 1's question): the server asks on the first copy, the sheet shows
+    // the same chips, and the tapped language is sent with that copy and every copy after it on this sheet.
+    let copiesLanguage = null;
+    const markLanguage = language => {
+      for (const chip of languageRow.querySelectorAll("[data-language]")) {
+        const chosen = chip.dataset.language === language;
+        chip.setAttribute("aria-pressed", String(chosen));
+        chip.classList.toggle("is-stop", !chosen);
+      }
+    };
+    const listCopies = language => busy(async () => {
+      if (typeof language === "string" && language) { copiesLanguage = language; markLanguage(language); }
       const minor = chosenPrice();
       if (!minor || needsConfirm(minor)) return;
       const chosen = freeCopies().slice(0, count);
       if (!chosen.length) return;
       const choices = {store_price_minor: minor, condition: current.condition || null};
       if (location?.value) choices.storage_location_id = location.value;
+      if (copiesLanguage) choices.language = copiesLanguage;
+      let question = null;
       copyLines.hidden = true;
       copyLines.replaceChildren();
       const done = [];
@@ -418,6 +445,21 @@
         renderLine(result, {tone: "info", text: chosen.length === 1 ? "Putting it on sale…"
           : `Putting copy ${index + 1} of ${chosen.length} on sale…`});
         const answer = await sellCopy(copy, choices);
+        if (answer?.needs === "language" && Array.isArray(answer.languages) && answer.languages.length) {
+          // A question, not a refusal: nothing was saved for this copy and no later copy is sent until it
+          // is answered. One tap on a chip carries on with the copies still not on sale.
+          copiesLanguage = null;
+          askLanguage(answer.languages);
+          question = {tone: "info", text: `Which language are these cards? Tap one and ${chosen.length === 1 ? "it goes" : "they go"} on sale at ${pounds(minor)}${chosen.length === 1 ? "" : " each"}.`};
+          break;
+        }
+        if (choices.language && /^korean$/i.test(choices.language) && !["LIVE", "QUEUED", "CHECKING", "ALREADY_ON_SALE"].includes(answer?.state)) {
+          // Owner rule, 7 Dec 2026 (the server refuses; nothing was saved): kept, never sold. No other copy is sent.
+          copiesLanguage = null;
+          markLanguage(choices.language);
+          question = {tone: "info", text: "In collection. Korean cards can be kept but not sold."};
+          break;
+        }
         done.push({copy, answer});
         const accepted = ["LIVE", "QUEUED", "CHECKING", "ALREADY_ON_SALE"].includes(answer?.state);
         const next = answer?.item || {};
@@ -425,6 +467,14 @@
           version: next.version || row.version,
           sale_intent: accepted ? "FOR_SALE" : (next.sale_intent || row.sale_intent),
           status: next.status || (accepted ? "APPROVED" : row.status)});
+      }
+      if (question && !done.length) {
+        renderLine(result, question);
+        return;
+      }
+      if (!question) {
+        languageRow.hidden = true;
+        languageRow.replaceChildren();
       }
       const onSaleNow = done.filter(({answer}) => ["LIVE", "ALREADY_ON_SALE"].includes(answer?.state)).length;
       const waiting = done.filter(({answer}) => ["QUEUED", "CHECKING"].includes(answer?.state)).length;
@@ -454,6 +504,19 @@
       onChange?.(current, done.at(-1).answer, line);
     });
 
+    function askLanguage(languages, chosen = null) {
+      const label = document.createElement("span");
+      label.className = "owner-sell-sheet-chips-label";
+      label.textContent = "Which language?";
+      languageRow.replaceChildren(label, ...languages.map(name => {
+        const chip = action(name, () => (group ? listCopies(name) : listIt(name)), name === chosen ? "owner-sell-sheet-chip" : "owner-sell-sheet-chip is-stop");
+        chip.setAttribute("data-language", name);
+        chip.setAttribute("aria-pressed", String(name === chosen));
+        return chip;
+      }));
+      languageRow.hidden = false;
+    }
+
     function settle(answer, minor) {
       const line = oneLine(answer, minor);
       renderLine(result, line);
@@ -470,12 +533,46 @@
       onChange?.(current, answer);
     }
 
-    const listIt = () => busy(async () => {
+    // The language tapped on a chip while a question is still open (a price to enter, or the far-price
+    // "tap again"): the next press carries it, so the chips are not asked a second time.
+    let heldLanguage = null;
+    const listIt = language => busy(async () => {
+      if (typeof language === "string" && language) {
+        heldLanguage = language;
+        // Mark the choice on the chips already shown (they stay off while this press is answered).
+        for (const chip of languageRow.querySelectorAll("[data-language]")) {
+          const chosen = chip.dataset.language === language;
+          chip.setAttribute("aria-pressed", String(chosen));
+          chip.classList.toggle("is-stop", !chosen);
+        }
+      }
       const minor = chosenPrice();
       if (!minor || needsConfirm(minor)) return;
       const choices = {store_price_minor: minor, condition: current.grading_company ? null : (current.condition || null)};
       if (location?.value) choices.storage_location_id = location.value;
-      settle(await sell(current, choices), minor);
+      if (heldLanguage) choices.language = heldLanguage;
+      const answer = await sell(current, choices);
+      if (answer?.needs === "language" && Array.isArray(answer.languages) && answer.languages.length) {
+        // A question, not a refusal: nothing was saved, and one tap on a chip carries the sale on.
+        heldLanguage = null;
+        askLanguage(answer.languages);
+        renderLine(result, {tone: "info", text: `Which language is this card? Tap one and it goes on sale at ${pounds(minor)}.`});
+        return;
+      }
+      if (choices.language && /^korean$/i.test(choices.language) && !["LIVE", "QUEUED", "CHECKING"].includes(answer?.state)) {
+        // Owner rule, 7 Dec 2026 (the server refuses; nothing was saved): kept, never sold.
+        heldLanguage = null;
+        askLanguage([...languageRow.querySelectorAll("[data-language]")].map(chip => chip.dataset.language), choices.language);
+        renderLine(result, {tone: "info", text: "In collection. Korean cards can be kept but not sold."});
+        return;
+      }
+      if (["LIVE", "QUEUED", "CHECKING", "SEND_TO_DROP_RATE"].includes(answer?.state)) {
+        if (choices.language) current = {...current, language: choices.language};
+        heldLanguage = null;
+        languageRow.hidden = true;
+        languageRow.replaceChildren();
+      }
+      settle(answer, minor);
     });
 
     const changePrice = () => busy(async () => {
@@ -517,7 +614,7 @@
       value.textContent = today ? `Today's value: about ${pounds(today)} each.`
         : "There is no guide value for this card yet. Enter your price.";
       condition.textContent = `Condition: ${conditionText(current)}`;
-      actions.replaceChildren(free ? action("List it", listCopies, "is-primary") : action("Done", closeSheet, "is-stop"));
+      actions.replaceChildren(free ? action("List it", () => listCopies(), "is-primary") : action("Done", closeSheet, "is-stop"));
       drawCount();
     }
 
@@ -537,13 +634,13 @@
       condition.textContent = `Condition: ${conditionText(current)}`;
       actions.replaceChildren(...(selling
         ? [action("Change price", changePrice, "is-primary"), action("Stop selling", stopSelling, "is-stop")]
-        : [action("List it", listIt, "is-primary")]));
+        : [action("List it", () => listIt(), "is-primary")]));
     }
 
     price.addEventListener("input", () => { confirm.hidden = true; confirmPrice = null; });
     draw();
     sheet.append(head, status, priceLabel, value, confirm, condition,
-      ...(sheet._locationWrap ? [sheet._locationWrap] : []), where, countRow, actions, result, copyLines);
+      ...(sheet._locationWrap ? [sheet._locationWrap] : []), where, languageRow, countRow, actions, result, copyLines);
     if (group) {
       // The server's list of this card's copies: all of them (the page may hold only some), oldest first,
       // with each one's current version. Read only; the group shown is used until it answers.

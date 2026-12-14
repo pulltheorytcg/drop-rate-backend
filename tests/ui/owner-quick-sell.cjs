@@ -157,11 +157,159 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     assert.equal(f.calls.filter(call => call.method === 'POST').length, 0);
     assert.equal(line(f).textContent, 'Not on sale yet: enter a price of at least £1.');
     sheetOf(f).querySelector('[data-sell-price]').value = '2.50';
-    f.responses.push({data: {state: 'BLOCKED', reasons: ["Add the card's language."]}});
+    f.responses.push({data: {state: 'BLOCKED', reasons: ['Only Near Mint raw cards can be listed right now.']}});
     await press(f, 'List it');
     assert.equal(f.calls.find(call => call.method === 'POST').body.store_price_minor, 250);
-    assert.equal(line(f).textContent, "Not on sale yet: Add the card's language.");
+    assert.equal(line(f).textContent, 'Not on sale yet: Only Near Mint raw cards can be listed right now.');
+    assert.equal(sheetOf(f).querySelector('[data-sell-languages]').hidden, true, 'no language question unless the server asks');
     f.dom.window.close(); checks++;
+  }
+
+  // 14 Dec 2026: a card with no language recorded is asked for it on the sheet; one tap carries the sale on.
+  const needsLanguage = () => ({error: httpError(422, {state: 'BLOCKED', reasons: ['Which language?'], needs: 'language',
+    languages: ['English', 'Japanese', 'Korean']})});
+  const chips = f => [...sheetOf(f).querySelectorAll('[data-sell-languages] button')];
+  const noLanguage = {id: 'n', name: 'Nami', version: 5, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION',
+    market_value_minor: 250, condition: 'Near Mint', language: null, grouped_quantity: 1};
+  const posts = f => f.calls.filter(call => call.method === 'POST');
+
+  {
+    const f = fixture('CONSIGNOR');
+    let changed = 0;
+    f.w.document.addEventListener('owner-inventory-changed', () => changed++);
+    f.quick.openSheet(noLanguage); await tick();
+    assert.equal(chips(f).length, 0, 'nothing is asked before the seller presses List it');
+    f.responses.push(needsLanguage());
+    await press(f, 'List it');
+    assert.deepEqual(chips(f).map(chip => chip.textContent), ['English', 'Japanese', 'Korean'], "the server's choices, in its order");
+    assert.equal(sheetOf(f).querySelector('[data-sell-languages]').getAttribute('aria-label'), 'Which language?');
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-chips-label').textContent, /^Which language\?$/);
+    assert.equal(line(f).textContent, 'Which language is this card? Tap one and it goes on sale at £2.50.');
+    assert.doesNotMatch(line(f).textContent, /Not on sale yet|Add the card/, 'a question, not a refusal');
+    assert.equal(changed, 0, 'asking changes nothing');
+    assert.equal(posts(f)[0].body.language, undefined);
+    // One tap: the same sale again, with the language.
+    f.responses.push({data: {state: 'LIVE', reasons: [], item: {store_price_minor: 250, version: 6, status: 'APPROVED', sale_intent: 'FOR_SALE'}}});
+    chips(f).find(chip => chip.textContent === 'Japanese').click();
+    await tick(6);
+    assert.deepEqual(posts(f)[1], {path: '/api/v1/owner/inventory/n/sell', method: 'POST',
+      body: {version: 5, store_price_minor: 250, condition: 'Near Mint', who_posts: 'SELF', language: 'Japanese'}});
+    assert.equal(line(f).textContent, 'On sale at £2.50.');
+    assert.equal(sheetOf(f).querySelector('[data-sell-languages]').hidden, true);
+    assert.equal(chips(f).length, 0);
+    assert.equal(changed, 1);
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // Korean: said plainly, nothing listed, the card stays in the collection; another language can still be tapped.
+    const f = fixture('CONSIGNOR');
+    let changed = 0;
+    f.w.document.addEventListener('owner-inventory-changed', () => changed++);
+    f.quick.openSheet(noLanguage); await tick();
+    f.responses.push(needsLanguage());
+    await press(f, 'List it');
+    f.responses.push({error: httpError(409, 'Korean cards can be kept in your collection but not sold on Drop Rate yet',
+      'Korean cards can be kept in your collection but not sold on Drop Rate yet')}, {data: {item: {version: 5}}});
+    chips(f).find(chip => chip.textContent === 'Korean').click();
+    await tick(8);
+    assert.equal(posts(f)[1].body.language, 'Korean', 'the server decides; the sheet only asks');
+    assert.equal(posts(f).length, 2, 'an unchanged version is not sent again');
+    assert.equal(line(f).textContent, 'In collection. Korean cards can be kept but not sold.');
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, /^In collection\.$/);
+    assert.equal(changed, 0);
+    assert.deepEqual(chips(f).map(chip => [chip.textContent, chip.getAttribute('aria-pressed')]),
+      [['English', 'false'], ['Japanese', 'false'], ['Korean', 'true']]);
+    assert.ok([...sheetOf(f).querySelectorAll('.owner-sell-sheet-actions button')].some(b => b.textContent === 'List it'), 'still not on sale');
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // Pressing a language twice sends one sale: the chips and List it are off while the first is answered.
+    const f = fixture('CONSIGNOR');
+    f.quick.openSheet(noLanguage); await tick();
+    f.responses.push(needsLanguage());
+    await press(f, 'List it');
+    let release;
+    f.responses.push({wait: new Promise(resolve => { release = resolve; })});
+    const english = chips(f).find(chip => chip.textContent === 'English');
+    english.click(); await tick(2);
+    assert.ok(chips(f).every(chip => chip.disabled), 'chips are off while the sale is being answered');
+    english.click(); chips(f)[1].click();
+    [...sheetOf(f).querySelectorAll('.owner-sell-sheet-actions button')].forEach(b => b.click());
+    await tick(4);
+    assert.equal(posts(f).length, 2, 'one question, one sale');
+    release({state: 'LIVE', reasons: [], item: {store_price_minor: 250, version: 6, status: 'APPROVED', sale_intent: 'FOR_SALE'}});
+    await tick(6);
+    assert.equal(line(f).textContent, 'On sale at £2.50.');
+    assert.equal(posts(f).length, 2);
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // The 25% price check stays in front of the question, and is not asked again for the language tap.
+    const f = fixture('CONSIGNOR');
+    f.quick.openSheet(noLanguage); await tick();
+    sheetOf(f).querySelector('[data-sell-price]').value = '9.00';
+    await press(f, 'List it');
+    assert.equal(posts(f).length, 0);
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-confirm').textContent, /£9\.00 is far from today's value of about £2\.50/);
+    f.responses.push(needsLanguage());
+    await press(f, 'List it');
+    f.responses.push({data: {state: 'LIVE', reasons: [], item: {store_price_minor: 900, version: 6, status: 'APPROVED', sale_intent: 'FOR_SALE'}}});
+    chips(f)[0].click(); await tick(6);
+    assert.deepEqual(posts(f).map(call => [call.body.store_price_minor, call.body.language]), [[900, undefined], [900, 'English']]);
+    assert.equal(line(f).textContent, 'On sale at £9.00.');
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // Lead review: the price is changed after the chips appear, so the language tap is followed by the far-price
+    // "tap again". The next press carries the chosen language; the chips are not asked a second time.
+    const f = fixture('CONSIGNOR');
+    f.quick.openSheet(noLanguage); await tick();
+    f.responses.push(needsLanguage());
+    await press(f, 'List it');
+    const priceBox = sheetOf(f).querySelector('[data-sell-price]');
+    priceBox.value = '9.00';
+    priceBox.dispatchEvent(new f.w.Event('input'));
+    chips(f).find(chip => chip.textContent === 'Japanese').click(); await tick(6);
+    assert.equal(posts(f).length, 1, 'the far price is confirmed before anything is sent');
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-confirm').textContent, /£9\.00 is far from today's value/);
+    assert.equal(chips(f).find(chip => chip.textContent === 'Japanese').getAttribute('aria-pressed'), 'true', 'the choice stays shown');
+    f.responses.push({data: {state: 'LIVE', reasons: [], item: {store_price_minor: 900, version: 6, status: 'APPROVED', sale_intent: 'FOR_SALE'}}});
+    await press(f, 'List it');
+    assert.deepEqual(posts(f).map(call => [call.body.store_price_minor, call.body.language]), [[250, undefined], [900, 'Japanese']]);
+    assert.equal(line(f).textContent, 'On sale at £9.00.');
+    assert.equal(chips(f).length, 0);
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // Someone else's card (or one that has gone): the plain refusal, nothing on sale; a stale version retries with the language.
+    const f = fixture('CONSIGNOR');
+    f.quick.openSheet(noLanguage); await tick();
+    f.responses.push(needsLanguage());
+    await press(f, 'List it');
+    f.responses.push({error: httpError(404, 'Inventory item not found', 'Inventory item not found')});
+    chips(f)[0].click(); await tick(6);
+    assert.equal(line(f).textContent, 'Not on sale yet: Inventory item not found');
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, /^In collection\.$/);
+    f.responses.push({error: httpError(409, 'This card changed. Refresh and try again.')}, {data: {item: {version: 6}}},
+      {data: {state: 'LIVE', reasons: [], item: {store_price_minor: 250, version: 7, status: 'APPROVED', sale_intent: 'FOR_SALE'}}});
+    chips(f)[1].click(); await tick(8);
+    assert.deepEqual(posts(f).slice(-2).map(call => [call.body.version, call.body.language]), [[5, 'Japanese'], [6, 'Japanese']]);
+    assert.equal(line(f).textContent, 'On sale at £2.50.');
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // Phone first: the chips are at least 44 px and the row wraps.
+    const css = fs.readFileSync(path.join(base, 'owner-quick-sell.css'), 'utf8');
+    assert.match(css, /\.owner-sell-sheet-chips\{[^}]*flex-wrap:wrap/);
+    assert.match(css, /\.owner-sell-sheet-chips \.owner-sell-sheet-chip\{[^}]*min-height:44px;min-width:44px/);
+    assert.match(css, /\.owner-sell-sheet-chips\[hidden\]\{display:none\}/);
+    checks++;
   }
 
   {
@@ -362,7 +510,6 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     sale_intent: 'PERSONAL_COLLECTION', created_at: created, name: 'Uta', product_type: 'CARD', condition: 'Near Mint',
     market_value_minor: 120, ...extra});
   const groupItem = (...members) => ({...members[0], grouped_quantity: members.length, group_members: members});
-  const posts = f => f.calls.filter(call => call.method === 'POST');
   const liveAnswer = (version = 3) => ({data: {state: 'LIVE', reasons: [], item: {store_price_minor: 120, version, status: 'APPROVED', sale_intent: 'FOR_SALE'}}});
   const count = f => sheetOf(f).querySelector('[data-sell-count]').textContent;
   const step = (f, name) => sheetOf(f).querySelector(`.owner-sell-sheet-count button[aria-label="${name}"]`);
@@ -528,6 +675,63 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     assert.deepEqual(posts(f).map(call => call.body.store_price_minor), [500, 500]);
     assert.ok(posts(f).every(call => !('storage_location_id' in call.body)));
     f.dom.window.close(); checks++;
+  }
+
+  {
+    // Lead review: copies with no language recorded. The server asks on the first copy; the sheet shows the same
+    // chips as for a single card, sends nothing more until one is tapped, then sends the language with every copy.
+    const f = fixture('CONSIGNOR');
+    const ask = () => ({error: httpError(422, {state: 'BLOCKED', reasons: ['Which language?'], needs: 'language',
+      languages: ['English', 'Japanese', 'Korean']})});
+    const langChips = () => [...sheetOf(f).querySelectorAll('[data-sell-languages] button')];
+    f.responses.push({data: {}});
+    f.quick.openSheet(groupItem(copyRow('c1', 'INV-1', '2026-12-01T10:00:00Z', {language: null}),
+      copyRow('c2', 'INV-2', '2026-12-02T10:00:00Z', {language: null}), copyRow('c3', 'INV-3', '2026-12-03T10:00:00Z', {language: null})));
+    await tick();
+    step(f, 'One more').click();
+    f.responses.push(ask());
+    await press(f, 'List it');
+    assert.equal(posts(f).length, 1, 'the second copy is not sent while the question is open');
+    assert.deepEqual(langChips().map(chip => chip.textContent), ['English', 'Japanese', 'Korean']);
+    assert.equal(line(f).textContent, 'Which language are these cards? Tap one and they go on sale at £1.20 each.');
+    assert.doesNotMatch(line(f).textContent, /Not on sale yet/);
+    assert.deepEqual(copyLines(f), [], 'no copy is reported as refused');
+    assert.equal(count(f), '2', 'the number chosen is kept');
+    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, 'You have 3 copies. On sale: 0. In collection: 3.');
+    // Korean: said plainly, no copy listed, no further copy sent.
+    f.responses.push({error: httpError(409, 'Korean cards can be kept in your collection but not sold on Drop Rate yet')}, {data: {item: {version: 2}}});
+    langChips().find(chip => chip.textContent === 'Korean').click(); await tick(8);
+    assert.deepEqual(posts(f).slice(1).map(call => [call.path, call.body.language]), [['/api/v1/owner/inventory/c1/sell', 'Korean']]);
+    assert.equal(line(f).textContent, 'In collection. Korean cards can be kept but not sold.');
+    assert.equal(langChips().find(chip => chip.textContent === 'Korean').getAttribute('aria-pressed'), 'true');
+    // One tap on a language: both chosen copies go on sale with it, oldest first.
+    f.responses.push(liveAnswer(), liveAnswer());
+    langChips().find(chip => chip.textContent === 'Japanese').click(); await tick(8);
+    assert.deepEqual(posts(f).slice(2).map(call => [call.path, call.body.language, call.body.version]),
+      [['/api/v1/owner/inventory/c1/sell', 'Japanese', 2], ['/api/v1/owner/inventory/c2/sell', 'Japanese', 2]]);
+    assert.equal(line(f).textContent, '2 copies on sale at £1.20 each.');
+    assert.equal(sheetOf(f).querySelector('[data-sell-languages]').hidden, true);
+    // The last copy on the same sheet is not asked again.
+    f.responses.push(liveAnswer());
+    await press(f, 'List it');
+    assert.deepEqual([posts(f).at(-1).path, posts(f).at(-1).body.language], ['/api/v1/owner/inventory/c3/sell', 'Japanese']);
+    // While copies are being sent, the chips are off too (the merged busy covers both rows).
+    const g = fixture('CONSIGNOR');
+    g.responses.push({data: {}});
+    g.quick.openSheet(groupItem(copyRow('c1', 'INV-1', '2026-12-01T10:00:00Z'), copyRow('c2', 'INV-2', '2026-12-02T10:00:00Z')));
+    await tick();
+    g.responses.push(ask());
+    await press(g, 'List it');
+    let release;
+    g.responses.push({wait: new Promise(resolve => { release = resolve; })});
+    const chipsG = () => [...sheetOf(g).querySelectorAll('[data-sell-languages] button')];
+    chipsG()[0].click(); await tick(2);
+    assert.ok(chipsG().every(chip => chip.disabled) && step(g, 'One more').disabled);
+    chipsG()[1].click(); chipsG()[0].click(); await tick(2);
+    assert.equal(posts(g).length, 2, 'one question, one sale');
+    release(liveAnswer().data); await tick(6);
+    assert.equal(line(g).textContent, 'On sale at £1.20.');
+    f.dom.window.close(); g.dom.window.close(); checks++;
   }
 
   {
