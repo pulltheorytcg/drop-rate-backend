@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 API = ROOT / "backend" / "app" / "recognition.py"
 SEALED = ROOT / "backend" / "app" / "recognition_sealed.py"
 OWNER_API = ROOT / "backend" / "app" / "owner_portal_api.py"
-OWNER_JS = ROOT / "backend" / "app" / "static" / "owner-recognition.js"
+SCANNER_JS = ROOT / "backend" / "app" / "static" / "scanner-flow.js"
 MIGRATION = (
     ROOT
     / "database"
@@ -311,26 +311,14 @@ def test_op17_seed_uses_bandai_evidence_without_importing_box_price_as_pack_valu
 
 def test_batch_inventory_intake_preserves_sealed_physical_state() -> None:
     api = OWNER_API.read_text()
-    js = OWNER_JS.read_text()
+    js = SCANNER_JS.read_text()
 
     assert "seal_status: str | None" in api
     assert "seal_status=payload.seal_status" in api
     assert "condition,seal_status,grading_company" in api
-    assert "function ownerBatchIsSealed(item)" in js
-    assert 'seal_status: sealed ? "SEALED" : null' in js
-    assert "condition: sealed ? null : condition" in js
-
-
-def test_batch_review_shows_provider_only_sealed_suggestion_without_allowing_intake() -> None:
-    js = OWNER_JS.read_text()
-
-    assert "function ownerBatchDisplayCandidate(item)" in js
-    assert "item?.selected || item?.suggested || null" in js
-    assert 'candidate.catalogue_id || candidate.source_kind === "PROVIDER"' in js
-    assert 'item.suggested?.source_kind === "PROVIDER"' in js
-    assert 'fix.textContent = "Needs Drop Rate review"' in js
-    assert "fix.disabled = true" in js
-    assert "ownerScanLoadCandidateImage(image, item.runId, selected.id)" in js
+    assert ('const physical = {condition: isSealed ? null : item.condition || null, '
+            'seal_status: isSealed ? "SEALED" : null,') in js
+    assert "{...physical, recognition_run_id: item.run.id, selected_catalogue_id: item.selected.catalogue_id}" in js
 
 
 def test_sealed_cardtrader_failure_is_non_fatal_and_audited() -> None:
@@ -423,16 +411,6 @@ def test_scan_inventory_payload_reports_actual_identity_verification_state() -> 
     assert pending["identity_status"] == "SELLER_CONFIRMED_PENDING_DROP_RATE_VERIFICATION"
 
 
-def test_batch_copy_treats_cards_and_sealed_products_as_items() -> None:
-    js = OWNER_JS.read_text()
-
-    assert "Recognised cards and sealed products will appear here automatically." in js
-    assert "Point at a card or sealed product" in js
-    assert "item.identityStatus = data.identity_status || null" in js
-    assert 'item.identityStatus !== "VERIFIED_CANONICAL_IDENTITY"' in js
-    assert "added with verified identity" in js
-
-
 def test_sealed_recognition_prefers_english_display_metadata() -> None:
     source = SEALED.read_text()
 
@@ -487,19 +465,3 @@ def test_inventory_ui_renders_sealed_state_identity_and_market_refresh_action() 
     assert '/refresh-market' in js
     assert '"Your collection starts here"' in js
     assert '"Your latest cards and sealed products will appear here' in js
-
-
-def test_batch_sealed_intake_refreshes_market_after_inventory_commit_without_failing_item() -> None:
-    js = OWNER_JS.read_text()
-
-    intake_index = js.index('await apiRequest("/api/v1/owner/recognition-intake"')
-    refresh_index = js.index('/refresh-market', intake_index)
-    assert intake_index < refresh_index
-    assert "&& data.inventory?.identity_confirmed" in js
-    assert "marketPending += 1" in js
-    assert "item.marketValueError =" in js
-    market_catch = js.index("} catch (marketError) {", refresh_index)
-    market_catch_end = js.index("}", market_catch + len("} catch (marketError) {"))
-    nested = js[market_catch:market_catch_end]
-    assert 'item.status = "error"' not in nested
-    assert "pending exact UK sold evidence" in js

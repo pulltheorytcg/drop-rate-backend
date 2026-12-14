@@ -5,7 +5,7 @@ from app.recognition import _candidate_materialization_reason
 
 ROOT = Path(__file__).resolve().parents[1]
 API = ROOT / "backend" / "app" / "recognition.py"
-SCANNER = ROOT / "backend" / "app" / "static" / "owner-recognition.js"
+SCANNER = ROOT / "backend" / "app" / "static" / "scanner-flow.js"
 MIGRATION = ROOT / "database" / "migrations" / "20261001143000_fix_recognition_materialization_immutability.sql"
 
 
@@ -105,11 +105,14 @@ def test_db_materialization_function_is_narrowly_scoped_and_revalidates_identity
 def test_owner_scanner_displays_unmapped_provider_candidates_and_routes_confirmation() -> None:
     source = SCANNER.read_text()
 
-    assert 'candidate.catalogue_id || candidate.source_kind === "PROVIDER"' in source
-    assert "ownerScanCanMaterializeCandidate(candidate)" in source
-    assert "This is my card · add to Drop Rate" in source
-    assert "/materialize" in source
-    assert "await ownerScanConfirmCandidate(data.run || run, updated)" in source
+    assert '(candidate.catalogue_id || (candidate.source_kind === "PROVIDER"' in source
+    assert ('await this.request("/api/v1/recognition/runs/" + item.run.id + "/candidates/" + candidate.id + "/materialize", '
+            '{method: "POST"});') in source
+    # The seller's choice is only used once the library printing has become a catalogue card.
+    assert "const made = (data.candidates || []).find(row => row.id === candidate.id);" in source
+    assert ('if (!made?.catalogue_id) throw new Error("This printing still needs Drop Rate review. '
+            'Choose a catalogue match or search manually.");') in source
+    assert "return {candidate: made, original: candidate, bySearch: false};" in source
 
 
 def test_run_payload_resolves_verified_provider_mapping_without_rewriting_candidate() -> None:

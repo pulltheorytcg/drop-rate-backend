@@ -89,7 +89,7 @@ const shownFirst = async f => { await f.scanner.recognise('data:image/jpeg;base6
   }
   checks++;
   // Every client list that sorts by rank treats 0 as a rank, not as missing.
-  for (const name of ['scanner-flow.js', 'owner-recognition.js', 'recognition-scanner.js']) {
+  for (const name of ['scanner-flow.js', 'owner-scan-launch.js', 'recognition-scanner.js']) {
     assert.doesNotMatch(fs.readFileSync(path.join(base, name), 'utf8'), /rank \|\| 9999/, name);
   }
   checks++;

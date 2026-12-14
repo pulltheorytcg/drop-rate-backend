@@ -325,7 +325,7 @@ const item={id:'d715b0e9-b3c4-451b-a909-5fa233f8a0e5',catalogue_id:'verified-op1
    // Genuine Chromium tap: Scan launches the camera modal and calls
    // getUserMedia immediately. Keep permission unresolved to prove the UI
    // does not wait on camera approval or a recognition API response.
-   for(const name of ['scanner-flow.js','owner-recognition.js']){
+   for(const name of ['scanner-flow.js','owner-scan-launch.js']){
     await page.addScriptTag({content:fs.readFileSync(path.join(base,name),'utf8')});
    }
    await page.evaluate(()=>{

@@ -85,7 +85,7 @@ class Harness:
             "TCG_AUTH_AUDIENCE": "authenticated",
             "TCG_SUPABASE_PUBLISHABLE_KEY": "e2e-public-key",
             "TCG_LIVE_PRE_READ": "false",
-            # The page offers "Recognise card" only when a reader is configured; the stubbed reader never uses it.
+            # The page offers its scanner only when a reader is configured; the stubbed reader never uses it.
             "TCG_OPENAI_API_KEY": "e2e-not-a-key",
         })
         self.flag(False)

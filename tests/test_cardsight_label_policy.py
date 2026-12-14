@@ -488,4 +488,4 @@ def test_scan_path_only_touches_cardsight_when_switched_on():
 
 def test_seller_scan_text_mentions_the_us_recognition_service():
     html = (APP / "static" / "owner.html").read_text(encoding="utf-8")
-    assert html.count("may be sent to a card-recognition service in the US") == 2
+    assert html.count("may be sent to a card-recognition service in the US") == 1

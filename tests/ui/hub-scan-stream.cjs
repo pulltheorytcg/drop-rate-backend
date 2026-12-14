@@ -110,7 +110,7 @@ function dashboard() {
     }
     const scannerHosts = fs.readdirSync(base).filter(n => n.endsWith('.js')
       && /new window\.DropRateScanner\.Scanner\(/.test(fs.readFileSync(path.join(base, n), 'utf8')));
-    assert.deepEqual(scannerHosts.sort(), ['owner-recognition.js', 'recognition-scanner.js']);
+    assert.deepEqual(scannerHosts.sort(), ['owner-scan-launch.js', 'recognition-scanner.js']);
     for (const host of scannerHosts) {
       const source = fs.readFileSync(path.join(base, host), 'utf8');
       assert.ok(!/streams: true/.test(source), `${host}: never asks for a stream without the page saying it can read one`);

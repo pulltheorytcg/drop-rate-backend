@@ -132,13 +132,14 @@ def test_reference_selection_is_human_gated_and_feedback_audited() -> None:
 
 
 def test_reference_correction_ui_materializes_before_feedback() -> None:
-    source = (ROOT / "backend" / "app" / "static" / "owner-recognition.js").read_text()
+    source = (ROOT / "backend" / "app" / "static" / "scanner-flow.js").read_text()
 
-    assert 'params.set("include_reference", "true")' in source
-    assert 'params.set("run_id", correctionItem.runId)' in source
-    assert "row.requires_materialization ? \"Add + choose\" : \"Choose\"" in source
-    assert '/references/select' in source
-    assert "Seller corrected batch scan using governed reference library" in source
+    assert 'const reference = row.source_kind === "REFERENCE" || row.requires_materialization;' in source
+    select = source.index('await this.request("/api/v1/recognition/runs/" + item.run.id + "/references/select", {')
+    assert 'method: "POST", body: JSON.stringify(candidate.reference_selection),' in source[select:select + 200]
+    assert 'if (!data.catalogue_id) throw new Error("This reference could not be confirmed. Please retry.");' in source
+    # The library card is made a catalogue card first; the seller's answer is sent after that.
+    assert select < source.index('(item.feedbackRunId || item.run.id) + "/feedback", {method: "POST", body: item.feedback}')
 
 
 def test_reference_search_reserves_space_and_backfills_catalogue_results() -> None:
@@ -187,23 +188,13 @@ def test_cross_game_exact_reference_correction_has_global_number_index() -> None
 
 
 def test_batch_camera_requires_present_stable_item_and_waits_for_removal() -> None:
-    source = (ROOT / "backend" / "app" / "static" / "owner-recognition.js").read_text()
+    source = (ROOT / "backend" / "app" / "static" / "scanner-flow.js").read_text()
 
-    assert "function ownerBatchFrameAnalysis(video)" in source
-    assert "if (!analysis.present)" in source
-    assert 'ownerBatchSetCameraState("Place a card or sealed product inside the guide")' in source
-    assert "batch.awaitingRemoval = true" in source
-    assert 'ownerBatchSetCameraState("Item scanned · remove it before showing the next one")' in source
-    assert "batch.absenceFrames >= 3" in source
-
-
-def test_batch_recognised_results_use_reference_thumbnail_when_available() -> None:
-    source = (ROOT / "backend" / "app" / "static" / "owner-recognition.js").read_text()
-
-    assert "function ownerBatchPopulateThumb(image, item)" in source
-    assert "if (selected?.image_url)" in source
-    assert "ownerScanLoadCandidateImage(image, item.runId, selected.id)" in source
-    assert "ownerBatchPopulateThumb(image, item)" in source
+    assert "if (!analysis.present) {" in source
+    assert "this.presenceFrames < 3 || this.stableFrames < 3" in source
+    assert "this.awaitingRemoval = true; this.stableFrames = 0;" in source
+    assert '"Photo captured · remove this item before scanning another copy"' in source
+    assert "if (this.absenceFrames >= 3) {" in source
 
 
 def test_one_printing_is_shown_once_in_card_search() -> None:

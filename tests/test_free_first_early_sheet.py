@@ -200,7 +200,7 @@ def test_the_status_route_tells_founder_and_test_accounts_only():
         assert "apiRequest.supportsStreams = true;" in js, page
     shared = (ROOT / "backend/app/static/hub-session.js").read_text(encoding="utf-8")
     assert 'error.code = "STREAM_UNREADABLE"' in shared
-    owner = (ROOT / "backend/app/static/owner-recognition.js").read_text(encoding="utf-8")
+    owner = (ROOT / "backend/app/static/owner-scan-launch.js").read_text(encoding="utf-8")
     assert 'streams: typeof apiRequest === "function" && apiRequest.supportsStreams === true,' in owner
 
 

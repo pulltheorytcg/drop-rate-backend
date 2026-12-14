@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../../backend/app/static/scanner-flow.js'), 'utf8');
 const priceSource = fs.readFileSync(path.join(__dirname, '../../backend/app/static/reference-value-display.js'), 'utf8');
 const photoSource = fs.readFileSync(path.join(__dirname, '../../backend/app/static/scan-photos.js'), 'utf8');
-const recognitionSource = fs.readFileSync(path.join(__dirname, '../../backend/app/static/owner-recognition.js'), 'utf8');
+const recognitionSource = fs.readFileSync(path.join(__dirname, '../../backend/app/static/owner-scan-launch.js'), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const PHOTO = 'data:image/jpeg;base64,AA==';
 let checks = 0;
