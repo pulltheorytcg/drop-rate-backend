@@ -66,6 +66,7 @@ from .catalogue_coverage import record_coverage
 from .cardmarket_valuations import refresh_cardmarket_values, REVISION as CARDMARKET_VALUE_REVISION
 from .catalogue_valuations import REVISION as CATALOGUE_VALUE_REVISION, refresh_catalogue_values
 from .shopify_pipeline import publish_inventory_to_shopify, reconcile_shopify_product_prices
+from . import shopify_pool_prices
 from .stock_listing_image import ensure_stock_image
 from .shopify_client import ShopifyMediaScopeRequired
 from .shopify_graded_photo_audit import audit_published_graded_media
@@ -1058,13 +1059,17 @@ async def shopify_pass(pool,settings):
             # PSA's limit) and the founders see "Slabs that need a grader photo". Never raises.
             grader_photos=await run_slab_grader_retry(pool,actor,settings=settings)
             prices=await reconcile_shopify_product_prices(pool,limit=25,request_id=str(uuid4()))
-            if candidates or prices['candidate_count'] or previous is None or previous<datetime.now(timezone.utc)-timedelta(hours=1):
-                status='INCOMPLETE' if publication_failures or publication_incomplete or graded_audit_failed or prices.get('failed_count') or prices.get('retry_required_count') else 'COMPLETE'
+            # 14 Dec 2026: shared listings (pools) carry their copies' agreed Store Price
+            # (docs/PRICING_RULES.md, "Pooled listings"). Off unless TCG_POOL_PRICE_SYNC_ENABLED.
+            from .shopify_pipeline import _client as _shopify_client
+            pool_prices=await shopify_pool_prices.automatic_step(pool,_shopify_client)
+            if candidates or prices['candidate_count'] or (pool_prices or {}).get('ready') or previous is None or previous<datetime.now(timezone.utc)-timedelta(hours=1):
+                status='INCOMPLETE' if publication_failures or publication_incomplete or graded_audit_failed or prices.get('failed_count') or prices.get('retry_required_count') or (pool_prices or {}).get('failed') or (pool_prices or {}).get('failed_type') else 'COMPLETE'
                 await receipt(pool,actor,'SHOPIFY_SYNC',status,{'publication_candidates':len(candidates),
                     'publication_failures':publication_failures,'publication_incomplete':publication_incomplete,
                     'publication_needs_review':publication_needs_review,
                     'price_candidates':prices['candidate_count'],'prices_synced':prices['synced_count'],
-                    'price_failures':prices.get('failed_count',0),'graded_media_audit':graded_audit,
+                    'price_failures':prices.get('failed_count',0),'pool_prices':pool_prices,'graded_media_audit':graded_audit,
                     'slab_grader_photos':grader_photos,'heartbeat':True})
                 log.warning('Automatic Shopify sync candidates=%s needs_review=%s prices=%s status=%s',
                             len(candidates),publication_needs_review,prices['synced_count'],status)
