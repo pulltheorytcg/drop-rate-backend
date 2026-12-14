@@ -81,7 +81,8 @@ def _p(minor: int) -> float:
 
 
 def build_month(system_code: str, first: date, rows: list[Mapping[str, Any]], *, today: date,
-                previous: str = "", following: str = "") -> dict[str, Any]:
+                previous: str = "", following: str = "",
+                coverage: Mapping[str, Mapping[str, Any]] | None = None) -> dict[str, Any]:
     """The month page's fields (before digest) from every card's start and end price."""
     last = month_end(first)
     final = today > last
@@ -121,8 +122,14 @@ def build_month(system_code: str, first: date, rows: list[Mapping[str, Any]], *,
         if len(members) < MIN_SET_CARDS:
             continue
         s, e = sum(r["start_minor"] for r in members), sum(r["end_minor"] for r in members)
-        set_rows.append({"s": name, "n": len(members), "from": _p(s // len(members)), "to": _p(e // len(members)),
-                         "pct": round((e - s) / s * 100, 1)})
+        cover = (coverage or {}).get(name)
+        label = name
+        if cover and not cover.get("covered"):
+            # Lead decision 14 Dec: say what the average covers when the rarer cards have no price.
+            label = (f"{name} · average of the {len(members)} cards with a price "
+                     f"(of {cover['cards']}; most rarer cards unpriced)")
+        set_rows.append({"s": label, "n": len(members), "from": _p(s // len(members)), "to": _p(e // len(members)),
+                         "pct": round((e - s) / s * 100, 1), "covered": bool(not cover or cover.get("covered"))})
     set_rows.sort(key=lambda r: (-r["to"], r["s"]))
     days = (end_day - period_start).days if period_start else 0
     game = game_name(system_code)
@@ -177,7 +184,7 @@ def build_month(system_code: str, first: date, rows: list[Mapping[str, Any]], *,
 
 
 async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, now: datetime,
-                   counts: dict[str, Any]) -> None:
+                   counts: dict[str, Any], coverage: Mapping[tuple[str, str], Mapping[str, Any]] | None = None) -> None:
     """Write (or refresh) every month page of every game with price marks."""
     today = now.date()
     counts.setdefault("index_written", 0)
@@ -195,7 +202,9 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, now: datetime
                                              first - timedelta(days=1), min(month_end(first), today))
             fields = build_month(system_code, first, rows, today=today,
                                  previous=handles[position - 1] if position else "",
-                                 following=handles[position + 1] if position + 1 < len(handles) else "")
+                                 following=handles[position + 1] if position + 1 < len(handles) else "",
+                                 coverage={name: c for (system, name), c in (coverage or {}).items()
+                                           if system == system_code})
             fields = cp._with_digest(fields, now)
             try:
                 _gid, wrote = await cp.upsert(client, INDEX_TYPE, handles[position], fields, known=known)

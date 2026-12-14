@@ -140,7 +140,7 @@ def test_month_in_progress_is_hidden_from_search_until_it_has_enough() -> None:
                        "pct": 50.0}]
     assert json.loads(fields["fallers"])[0]["pct"] == -30.0
     assert json.loads(fields["set_averages"]) == [{"s": "Test Set (OP-99)", "n": 3, "from": 8.33, "to": 9.03,
-                                                   "pct": 8.4}]
+                                                   "pct": 8.4, "covered": True}]
 
 
 def test_finished_month_is_final_searchable_and_linked() -> None:
@@ -220,3 +220,28 @@ def test_price_basis_sentence_reads_naturally() -> None:
     eb = [_card("OP99-001", 120, source="EBAY_ASKING", sellers=3), _card("OP99-002", 80, source="EBAY_ASKING", sellers=4)]
     text = " ".join(sg.build_guide(_set(eb), eb, handles={}, now=NOW)["paragraphs"])
     assert "All 2 prices are the middle of UK eBay asking prices" in text and "0 of" not in text
+
+
+def test_guide_labels_figures_when_rarer_cards_have_no_price() -> None:
+    cards = [_card(f"OP99-0{i:02d}", 10) for i in range(10)] + [_card(f"OP99-1{i:02d}", None, rarity="SuperRare")
+                                                               for i in range(5)]
+    cover = sg.coverage(cards)
+    assert cover == {"cards": 15, "priced": 10, "rare": 5, "rare_priced": 0, "covered": False, "pct": 67}
+    guide = sg.build_guide(_set(cards), cards, handles={}, now=NOW)
+    text = " ".join(guide["paragraphs"])
+    assert "Among the cards with a price (10 of 15, 67% of the set)" in text
+    assert "5 of the set's 5 rarer cards have no UK price yet" in text and guide["covered"] is False
+    full = sg.build_guide(_set(CARDS), CARDS, handles={}, now=NOW)  # its rarer cards are priced
+    assert full["covered"] is True and "The middle price is" in " ".join(full["paragraphs"])
+
+
+def test_index_labels_set_average_that_misses_rarer_cards() -> None:
+    rows = [_row(i, 100, 100, start_on=date(2026, 12, 1)) for i in range(1, 5)]
+    cover = {"Test Set (OP-99)": {"cards": 20, "covered": False}}
+    fields = pi.build_month("ONE_PIECE_CARD_GAME", date(2026, 12, 1), rows, today=date(2026, 12, 20), coverage=cover)
+    row = json.loads(fields["set_averages"])[0]
+    assert row["s"] == "Test Set (OP-99) · average of the 4 cards with a price (of 20; most rarer cards unpriced)"
+    assert row["covered"] is False
+    plain = json.loads(pi.build_month("ONE_PIECE_CARD_GAME", date(2026, 12, 1), rows,
+                                      today=date(2026, 12, 20))["set_averages"])[0]
+    assert plain["s"] == "Test Set (OP-99)" and plain["covered"] is True
