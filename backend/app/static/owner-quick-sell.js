@@ -6,14 +6,14 @@
 (function () {
   const STATE_TEXT = {
     LIVE: {title: "On sale", tone: "success", body: "Live on Shopify."},
-    QUEUED: {title: "Approved · listing shortly", tone: "info", body: "It goes on sale as soon as Shopify listing runs."},
+    QUEUED: {title: "Not on sale yet: it is being listed", tone: "info", body: "Nothing to do. It goes on sale in the next few minutes."},
     // The server says retrying: false when nothing will list it by itself
-    // (3 Dec 2026 video review: "Ready to sell" cards that never went live).
-    NOT_LISTED: {title: "Approved, but not on sale yet", tone: "warning", body: "Shopify could not list it:"},
-    CHECKING: {title: "Checking version", tone: "warning", body: "Drop Rate confirms the exact version, then it goes on sale."},
-    SEND_TO_DROP_RATE: {title: "Send it to Drop Rate", tone: "info", body: "It goes on sale when it arrives."},
-    BLOCKED: {title: "Can't sell yet", tone: "error", body: ""},
-    IN_COLLECTION: {title: "In your collection", tone: "info", body: "Taken off Shopify and eBay."},
+    // (3 Dec 2026 video review: cards shown as ready that never went live).
+    NOT_LISTED: {title: "Not on sale yet: the shop could not list it", tone: "warning", body: "What went wrong:"},
+    CHECKING: {title: "Not on sale yet: Drop Rate is checking it", tone: "warning", body: "Drop Rate confirms the exact version, then it goes on sale."},
+    SEND_TO_DROP_RATE: {title: "Not on sale yet: send it to Drop Rate", tone: "info", body: "It goes on sale when it arrives."},
+    BLOCKED: {title: "Not on sale yet", tone: "error", body: ""},
+    IN_COLLECTION: {title: "In collection", tone: "info", body: "Taken off Shopify and eBay."},
   };
 
   function isFounder() {
@@ -381,7 +381,7 @@
       const today = todaysValue(current);
       status.textContent = selling
         ? (Number.isSafeInteger(current.store_price_minor) ? `On sale at ${pounds(current.store_price_minor)}.` : "On sale.")
-        : "In your collection, not on sale.";
+        : "In collection.";
       if (document.activeElement !== price) {
         const start = selling ? current.store_price_minor : priceFromValues(current);
         price.value = Number.isSafeInteger(start) ? (start / 100).toFixed(2) : "";
@@ -434,7 +434,10 @@
     const button = document.createElement("button");
     button.type = "button";
     button.className = forSale ? "owner-quick-sell-button is-stop" : "owner-quick-sell-button";
-    button.textContent = forSale ? "On sale" : "Sell";
+    // The same words as the tile's status (owner-portal.js): a card asked to
+    // sell that is not live in the shop is not on sale yet.
+    const waiting = forSale && window.DropRateCardStatus?.key(item) === "waiting";
+    button.textContent = waiting ? "Not on sale yet" : forSale ? "On sale" : "Sell";
     const result = document.createElement("div");
     result.className = "owner-quick-sell-result";
     result.hidden = true;

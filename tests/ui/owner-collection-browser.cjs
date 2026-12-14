@@ -65,7 +65,9 @@ const samples=[
    if(viewport.width<=760)assert.equal(await rows.locator('td').evaluateAll(cells=>cells.every(cell=>getComputedStyle(cell).borderBottomWidth==='0px')),true,'Mobile rows must have one row divider, not individual cell borders');
    assert.equal(await page.locator('#owner-inventory-table-wrap').evaluate(node=>node.scrollWidth<=node.clientWidth+1),true,'List requires horizontal scrolling');
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,'Collection overflows viewport');
-   assert.match(await rows.nth(0).innerText(),/Deadpool \/ Batman #1[\s\S]*English · Mint[\s\S]*Listing review/);
+   // The status says why in full where there is room; a narrow list shows the word alone and keeps the full line as its label.
+   assert.match(await rows.nth(0).innerText(),viewport.width>760?/Deadpool \/ Batman #1[\s\S]*English · Mint[\s\S]*Not on sale yet: Drop Rate is checking it/i:/Deadpool \/ Batman #1[\s\S]*English · Mint[\s\S]*Not on sale yet(?!:)/i);
+   assert.equal(await rows.nth(0).locator('.owner-status-pill').getAttribute('aria-label'),'Not on sale yet: Drop Rate is checking it');
    // Pricing rule 4: last-known amount tagged "Historical value", then the selling price.
    assert.match(await rows.nth(2).innerText(),/£825\.00[\s\S]*Historical value[\s\S]*£850\.00/);
    assert.equal(await page.getByRole('button',{name:'List view',exact:true}).getAttribute('aria-pressed'),'true');
