@@ -29,6 +29,7 @@ from .masters_cardtrader_market import (
 )
 from .one_piece_market import normalized
 from .pokewallet_one_piece_market import WRITE_SQL
+from .pokemon_japanese_names import english_pokemon_name
 from .pokemon_cardtrader_market import (
     SINGLE_CATEGORIES as POKEMON_CATEGORIES,
     blueprint_card_name, blueprint_number_key, cardtrader_release_titles,
@@ -61,21 +62,42 @@ READ_SQL = """select r.provider,r.system_code,r.language,r.provider_id,
  join tcg.reference_sets s using(provider,system_code,language,set_id)
  left join tcg.reference_market_prices p using(provider,system_code,language,provider_id)
  left join tcg.reference_catalogue_prices b using(provider,system_code,language,provider_id)
- where r.language='English'
- and ((r.provider='Bandai Official' and r.system_code='DRAGON_BALL_SUPER_MASTERS')
-   or (r.provider='TCGdex' and r.system_code='POKEMON_TCG'))
+ where ((r.language='English'
+   and ((r.provider='Bandai Official' and r.system_code='DRAGON_BALL_SUPER_MASTERS')
+     or (r.provider='TCGdex' and r.system_code='POKEMON_TCG')))
+  -- Japanese Pokémon only for reviewed Japanese CardTrader expansions, and
+  -- only for artwork: missing() keeps every price English-only.
+  or (r.language='Japanese' and r.provider='TCGdex' and r.system_code='POKEMON_TCG'
+      and r.set_id=any($1::text[])))
  and (s.release_date is null or s.release_date<=current_date)"""
+
+# Reviewed Japanese TCGdex set_id -> exact CardTrader expansion name. An entry
+# is used only when exactly one CardTrader Pokémon expansion has that name and
+# the name itself marks it Japanese; blueprint art in any other expansion is
+# the English printing (CLAUDE.md §9). Empty until the live /expansions list is
+# reviewed with the production token: CardTrader's catalogue is not readable
+# without it, so no Japanese expansion has been verified yet.
+JAPANESE_CARDTRADER_EXPANSIONS: dict[str, str] = {}
+JAPANESE_EXPANSION_MARK = re.compile(r"\b(?:japanese|jp|jpn)\b", re.I)
 
 
 def missing(ref):
-    return (not ref.get("has_detail") and not ref.get("has_catalogue")
+    # Prices come from English (language=en) offers only; Japanese printings
+    # are read for artwork and never priced here.
+    return (ref.get("language", "English") == "English"
+            and not ref.get("has_detail") and not ref.get("has_catalogue")
             and (not ref.get("has_any_catalogue") or
                  ref.get("existing_catalogue_source") == SOURCE))
 
 
 def missing_artwork(ref):
     return (ref.get('provider') == 'TCGdex' and ref.get('system_code') == 'POKEMON_TCG'
-            and ref.get('language') == 'English' and not str(ref.get('image_url') or '').strip())
+            and ref.get('language') in {'English', 'Japanese'}
+            and not str(ref.get('image_url') or '').strip())
+
+
+def japanese_expansion(expansion):
+    return bool(JAPANESE_EXPANSION_MARK.search(str(expansion.get("name") or "")))
 
 
 def masters_printings(refs, blueprints, expansion, categories):
@@ -144,17 +166,28 @@ def pokemon_printings(refs, blueprints, expansion, categories):
             continue
         by_blueprint[blueprint_number_key(bp, expansion)].append(bp)
     result = {}
+    japanese = refs[0].get("language") == "Japanese"
+    if japanese and not japanese_expansion(expansion):
+        return {}
     for number, group in by_ref.items():
         candidates = by_blueprint.get(number, [])
         if number is None or len(group) != 1 or len(candidates) != 1:
             continue
         ref, bp = group[0], candidates[0]
         prefix = ref["set_id"] + "-"
+        if japanese:
+            # Japanese names cannot equal CardTrader's English names. Accept
+            # the unique number inside the Japanese expansion; when the name
+            # is a Pokémon we can translate, it must still agree.
+            english = english_pokemon_name(ref["name"])
+            names_agree = english is None or normalized(english) == normalized(blueprint_card_name(bp))
+        else:
+            names_agree = (normalized(ref["name"]) == normalized(blueprint_card_name(bp)) and
+                           (("◇" in ref["name"]) == ("◇" in blueprint_card_name(bp))))
         if (type(bp.get("id")) is not int or bp["id"] <= 0 or
                 not ref["provider_id"].startswith(prefix) or
                 pokemon_number(ref["provider_id"][len(prefix):]) != number or
-                normalized(ref["name"]) != normalized(blueprint_card_name(bp)) or
-                (("◇" in ref["name"]) != ("◇" in blueprint_card_name(bp)))):
+                not names_agree):
             continue
         result[ref["provider_id"]] = bp["id"]
     return result
@@ -368,9 +401,23 @@ def selected_releases(refs, games, categories, expansions, *, previous_cursor=No
             game_ids[system] = ids.pop()
     grouped = defaultdict(list)
     for ref in refs:
-        grouped[(ref["system_code"], ref["set_id"])].append(ref)
+        grouped[(ref["system_code"], ref.get("language", "English"), ref["set_id"])].append(ref)
     candidates = []
-    for (system, set_id), group in grouped.items():
+    for (system, language, set_id), group in grouped.items():
+        if language == "Japanese":
+            # Artwork only, and only through a reviewed Japanese expansion.
+            title = JAPANESE_CARDTRADER_EXPANSIONS.get(set_id)
+            if (system != "POKEMON_TCG" or system not in game_ids or pricing_only or not title
+                    or not JAPANESE_EXPANSION_MARK.search(title)
+                    or not any(missing_artwork(r) for r in group)):
+                continue
+            possible = [e for e in expansions if e.get("game_id") == game_ids[system]
+                        and e.get("name") == title]
+            category_ids = {c["id"] for c in categories if c.get("game_id") == game_ids[system]
+                            and source_normalized(c.get("name")) in POKEMON_CATEGORIES}
+            if len(possible) == 1 and type(possible[0].get("id")) is int and category_ids:
+                candidates.append((f"{system}:ja:{set_id}", group, possible[0], category_ids))
+            continue
         if system not in game_ids or not any(
             missing(r) if pricing_only else (missing(r) or missing_artwork(r))
             for r in group
@@ -437,7 +484,7 @@ async def refresh_cardtrader_expansion_guides(pool, actor, fx_provider, client, 
     report['artwork_cursors'] = dict(previous_artwork_cursors or {})
     async with user_connection(pool, actor, str(uuid4())) as connection:
         await require_platform_admin(connection)
-        rows = await connection.fetch(READ_SQL)
+        rows = await connection.fetch(READ_SQL, sorted(JAPANESE_CARDTRADER_EXPANSIONS))
     refs = [dict(row) for row in rows]
     fx_cache = {}
     try:
@@ -458,7 +505,8 @@ async def refresh_cardtrader_expansion_guides(pool, actor, fx_provider, client, 
                        "with_three_matching_sellers": 0, "rejection_counts": {}}
             report["by_release"][cursor] = release
             try:
-                if read_offers:
+                # Japanese releases are read for artwork only: no offer request.
+                if read_offers and group[0].get("language", "English") == "English":
                     report["provider_calls"] += 2
                     blueprints, offers_by_blueprint = await asyncio.gather(
                         client.list_blueprints(expansion_id=expansion["id"]),
@@ -478,7 +526,9 @@ async def refresh_cardtrader_expansion_guides(pool, actor, fx_provider, client, 
                 artwork = await recover_reference_artwork(
                     pool, actor, group, blueprints, matches,
                     limit=MAX_PROBES-report['artwork_probes'], dry_run=dry_run,
-                    previous_cursor=report['artwork_cursors'].get(cursor))
+                    previous_cursor=report['artwork_cursors'].get(cursor),
+                    japanese_expansion=(group[0].get("language") == "Japanese"
+                                        and japanese_expansion(expansion)))
                 report['artwork_probes'] += artwork['probed']
                 report['artwork_verified'] += artwork['verified']
                 report['artwork_written'] += artwork['written']

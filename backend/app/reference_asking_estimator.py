@@ -33,7 +33,7 @@ _GAMES = {
     "ONE_PIECE_CARD_GAME": ("one piece",),
     "DRAGON_BALL_SUPER_FUSION_WORLD": ("fusion world",),
     "DRAGON_BALL_SUPER_MASTERS": ("dragon ball super masters", "dbs masters"),
-    "NARUTO_BANDAI_LEGACY": ("naruto bandai",),
+    "NARUTO_BANDAI_LEGACY": ("naruto bandai", "naruto ccg"),
     "NARUTO_KAYOU": ("naruto kayou",),
 }
 _LANGUAGES = {
@@ -177,6 +177,50 @@ _BASE_EXCLUDED_WORDS = re.compile(
 _ASIAN_PRINT = re.compile(r"\b(?:asia|asian|thai|thailand|indonesian?|taiwan(?:ese)?|hong\s*kong)\b", re.I)
 
 
+# Naruto (14 Dec 2026, the NO_CARDMARKET asking feed). The community checklist records every
+# Naruto card with language "Unknown" (language_unverified) and no finish. Only these two lines
+# accept an "Unknown" reference; every other game still needs a named language. Such a reference
+# accepts a listing that names no language, or names only the language the line was printed in
+# (Kayou: Chinese; the Bandai CCG: English). A Japanese release code still rejects.
+NARUTO_SYSTEMS = frozenset({"NARUTO_KAYOU", "NARUTO_BANDAI_LEGACY"})
+UNKNOWN_LANGUAGE = "unknown"
+_UNKNOWN_LANGUAGE_ACCEPTS = {"NARUTO_KAYOU": frozenset({"chinese"}),
+                             "NARUTO_BANDAI_LEGACY": frozenset({"english"})}
+# UK sellers title the Bandai game "Naruto CCG" far more often than "Naruto Bandai". A Kayou
+# listing that also says "CCG" is still Kayou: "kayou" in the text wins (see _other_game_named).
+_NARUTO_BANDAI_CCG = "naruto ccg"
+# Kayou boxes are sold by tier and wave ("T3W1", "Tier 3 Wave 1"); the checklist's set label
+# ("Kayou T3 W1") is rarely written. The box code and the tier/wave words are set alternatives.
+_KAYOU_TIER_WAVE = re.compile(r"^T(\d{1,2})$|^W(\d{1,2})$", re.I)
+
+
+def unknown_language_allowed(system_code: object) -> bool:
+    """Only the two Naruto lines may be priced with an "Unknown" reference language."""
+    return system_code in NARUTO_SYSTEMS
+
+
+def _naruto_set_alternatives(reference: Mapping[str, Any], evidence: Mapping[str, Any]) -> tuple[tuple[str, ...], ...]:
+    if reference.get("system_code") != "NARUTO_KAYOU":
+        return ()
+    tier, wave = evidence.get("tier"), evidence.get("wave")
+    options: list[tuple[str, ...]] = []
+    box = evidence.get("box_code")
+    if isinstance(box, str) and re.fullmatch(r"[A-Za-z0-9]{3,16}", box.strip()):
+        options.append((box.strip(),))
+    if isinstance(tier, str) and isinstance(wave, str):
+        t, w = _KAYOU_TIER_WAVE.match(tier.strip()), _KAYOU_TIER_WAVE.match(wave.strip())
+        if t and t.group(1) and w and w.group(2):
+            options.append((f"tier {int(t.group(1))}", f"wave {int(w.group(2))}"))
+            options.append((f"t{int(t.group(1))}", f"w{int(w.group(2))}"))
+    return tuple(options)
+
+
+def _line_unique_number(reference: Mapping[str, Any]) -> bool:
+    """The card's number names one card in its whole Naruto line (counted by the caller's SQL)."""
+    count = reference.get("line_number_count")
+    return (reference.get("system_code") in NARUTO_SYSTEMS and type(count) is int and count == 1)
+
+
 def base_rule_rejection(title: str, aspects: Mapping[str, str]) -> str | None:
     """Why a listing is not the plain base card, or None."""
     if _BASE_EXCLUDED_WORDS.search(title) or _BASE_EXCLUDED_WORDS.search(aspects.get("features", "")):
@@ -274,6 +318,21 @@ def _matches_game(text: str, reference: Mapping[str, Any], spec: Mapping[str, An
             aliases = (*aliases, "dragon ball super", "dbs")
     return (any(_game_words(text, alias) for alias in aliases)
             and not _explicitly_denies(text, aliases))
+
+
+def _other_game_named(text: str, game: str) -> bool:
+    """Another game's words are in the listing text.
+
+    A Kayou listing that also says "CCG" ("Naruto Kayou CCG") names Kayou, not the Bandai game.
+    """
+    for other, aliases in _GAMES.items():
+        if other == game:
+            continue
+        if game == "NARUTO_KAYOU" and other == "NARUTO_BANDAI_LEGACY" and "bandai" not in text.split():
+            aliases = tuple(alias for alias in aliases if alias != _NARUTO_BANDAI_CCG)
+        if any(_game_words(text, alias) for alias in aliases):
+            return True
+    return False
 
 
 def _variant_markers(text: str) -> set[str]:
@@ -379,7 +438,8 @@ def _reference_spec(reference: Mapping[str, Any]) -> tuple[dict[str, Any] | None
         return None, "MISSING_CANONICAL_IDENTITY"
     game = reference["system_code"]
     language = _text(reference["language"])
-    if game not in _GAMES or language not in _LANGUAGES:
+    if game not in _GAMES or (language not in _LANGUAGES
+                              and not (language == UNKNOWN_LANGUAGE and unknown_language_allowed(game))):
         return None, "UNSUPPORTED_GAME_OR_LANGUAGE"
     evidence = reference.get("evidence")
     evidence = evidence if isinstance(evidence, Mapping) else {}
@@ -458,6 +518,10 @@ def _reference_spec(reference: Mapping[str, Any]) -> tuple[dict[str, Any] | None
             set_alternatives += ((alias,),)
             set_conflicts = tuple(other for other in _MASTERS_SET_ALIASES.values() if other != alias)
             set_alias_source = "https://www.dbs-cardgame.com/us-en/cardlist/?search=true&category=" + reference["set_id"]
+    if "set_title_terms" not in evidence:
+        for option in _naruto_set_alternatives(reference, evidence):
+            if option not in set_alternatives:
+                set_alternatives += (option,)
     english_name, english_titles = english_twin(reference)
     names: tuple[str, ...] = (reference["name"],) + ((english_name,) if english_name else ())
     for english_title in english_titles:
@@ -478,7 +542,17 @@ def _reference_spec(reference: Mapping[str, Any]) -> tuple[dict[str, Any] | None
           and re.fullmatch(r"(?:OP|ST|EB|PRB)\d{1,3}-\d{1,4}", reference["provider_id"], re.I)):
         # Base printings only: parallels and reprints carry a suffix.
         implied_finish = _ONE_PIECE_FINISH_BY_RARITY.get(rarity)
+    # Naruto has no recorded finish. A Kayou number carries its rarity (SS-AR-004, NRB08-SR-015),
+    # so the number is the one printing and its own finish is used whatever a seller writes. A
+    # Bandai CCG number may also exist as a foil, so a listing that states a finish is refused and
+    # one that states none is taken as the plain card. Recorded as "Normal" on the evidence.
+    unstated_finish = None
+    if finish is None and game == "NARUTO_KAYOU":
+        implied_finish = "normal"
+    elif finish is None and game == "NARUTO_BANDAI_LEGACY":
+        unstated_finish = "normal"
     return {"game": game, "language": language, "finish": finish, "implied_finish": implied_finish,
+            "unstated_finish": unstated_finish, "line_unique_number": _line_unique_number(reference),
             "names": names, "set_terms": set_terms,
             "set_alternatives": set_alternatives, "set_conflicts": set_conflicts,
             "set_alias_source": set_alias_source, "variant_terms": proof, "markers": markers,
@@ -654,6 +728,8 @@ def _listing_finish(row: Mapping[str, Any], spec: Mapping[str, Any]) -> str | No
         # printings of the same number (parallels, alt arts, promos) are
         # rejected by their own markers before this point.
         return implied
+    if expected is None and spec.get("unstated_finish") is not None:
+        return spec["unstated_finish"] if found is None else None
     return found if expected is None or found == expected else None
 
 
@@ -704,7 +780,7 @@ def _matches(row: Mapping[str, Any], reference: Mapping[str, Any], spec: Mapping
         for option in spec["set_alternatives"])
     if not (_matches_game(game_text, reference, spec) or (names_release and not aspects.get("game"))):
         return "GAME_MISMATCH"
-    if any(any(_game_words(game_text, alias) for alias in aliases) for game, aliases in _GAMES.items() if game != spec["game"]):
+    if _other_game_named(game_text, spec["game"]):
         return "GAME_MISMATCH"
     if spec["game"] == "DRAGON_BALL_SUPER_MASTERS" and _phrase(game_text, "fusion world"):
         return "GAME_MISMATCH"
@@ -712,10 +788,14 @@ def _matches(row: Mapping[str, Any], reference: Mapping[str, Any], spec: Mapping
         return "GAME_MISMATCH"
     language_text = " ".join((title, aspects.get("language", "")))
     found_languages = {lang for lang, aliases in _LANGUAGES.items() if any(_phrase(language_text, alias) for alias in aliases)}
-    if (found_languages - {spec["language"]}
+    if spec["language"] == UNKNOWN_LANGUAGE:
+        if (found_languages - _UNKNOWN_LANGUAGE_ACCEPTS.get(spec["game"], frozenset())
+                or _JAPANESE_RELEASE_CODE.search(title)):
+            return "LANGUAGE_MISMATCH_OR_UNKNOWN"
+    elif (found_languages - {spec["language"]}
             or _explicitly_denies(language_text, _LANGUAGES[spec["language"]])):
         return "LANGUAGE_MISMATCH_OR_UNKNOWN"
-    if not found_languages:
+    elif not found_languages:
         # UK sellers rarely write "English" on an English card. With no
         # language named anywhere and no Japanese release code in the title,
         # an English reference accepts the listing. Every other language must
@@ -747,6 +827,11 @@ def _matches(row: Mapping[str, Any], reference: Mapping[str, Any], spec: Mapping
         and not aspects.get("set")
         and number_code in release_codes
         and _RELEASE_CODED_NUMBER.fullmatch(reference["card_number"])
+        and _title_number(str(raw_title), reference["card_number"]))
+    # Naruto: a number that names one card in its whole line (counted from the catalogue) names
+    # the release too, when the listing gives no set specific. A reprinted Bandai number does not.
+    number_names_set = number_names_set or bool(
+        spec.get("line_unique_number") and not aspects.get("set")
         and _title_number(str(raw_title), reference["card_number"]))
     if (not (number_names_set or any(all(_phrase(set_text, term) for term in option) for option in set_options))
             or _explicitly_denies(set_text, all_set_terms)

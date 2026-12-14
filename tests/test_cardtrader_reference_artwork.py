@@ -66,7 +66,8 @@ async def test_recovery_is_bounded_resumes_failures_and_only_writes_verified_exa
     result = await art.recover_reference_artwork(None, None, refs, blueprints, matches, dry_run=False)
     assert (result['probed'], result['verified'], result['written'], result['cursor']) == (100, 99, 99, 'svp-100')
     assert peak <= 4 and len(downloads) == 100 and len(writes) == 99
-    evidence = json.loads(writes[0][-1])
+    evidence = json.loads(writes[0][-2])
+    assert writes[0][-1] == 'English'
     assert evidence['scope'] == 'REFERENCE_ONLY_NOT_APPROVED_MEDIA'
     assert evidence['blueprint_id'] == 2 and len(evidence['content_sha256']) == 64
     downloads.clear(); writes.clear()
@@ -85,14 +86,32 @@ def test_database_rechecks_identity_and_does_not_overwrite_existing_art(tmp_path
         '{"provider_local_id":"001"}',null);"""
     r = reference()
     args = [r['provider_id'], r['set_id'], r['name'], r['card_number'], r['source_url'],
-            r['rarity'], '001', blueprint()['image_url'], json.dumps({'scope': 'REFERENCE_ONLY_NOT_APPROVED_MEDIA'})]
+            r['rarity'], '001', blueprint()['image_url'], json.dumps({'scope': 'REFERENCE_ONLY_NOT_APPROVED_MEDIA'}),
+            'English']
     def statement(values):
         return re.sub(r'\$(\d+)', lambda match: "'"+values[int(match[1])-1].replace("'", "''")+"'",
                       art.WRITE_SQL.replace('tcg.', 'art_test.'))
     changed = args.copy(); changed[2] = 'Different printing'
-    result = run_sql(tmp_path, [statement(changed), statement(args), statement(args)],
+    japanese = args.copy(); japanese[9] = 'Japanese'
+    result = run_sql(tmp_path, [statement(changed), statement(japanese), statement(args), statement(args)],
                      setup=setup, inspect='select image_url,evidence from art_test.reference_cards')
     assert all(row['ok'] for row in result['results']), result
-    assert [len(row['rows']) for row in result['results']] == [0, 1, 0]
+    # A wrong name or the other language's row is never touched; a re-run is a no-op.
+    assert [len(row['rows']) for row in result['results']] == [0, 0, 1, 0]
     assert result['inspected'][0]['image_url'] == args[7]
     assert result['inspected'][0]['evidence']['provider_local_id'] == '001'
+
+
+def test_japanese_art_needs_a_japanese_expansion_and_never_crosses_language():
+    jp = {**reference(), 'language': 'Japanese', 'set_id': 'SV11B', 'provider_id': 'SV11B-001'}
+    matches = {'SV11B-001': 1}
+    # An ordinary expansion's blueprint picture is the English printing.
+    assert not art.artwork_candidates([jp], [blueprint()], matches)
+    assert not art.artwork_candidates([jp], [blueprint()], matches, japanese_expansion='yes')
+    assert art.artwork_candidates([jp], [blueprint()], matches, japanese_expansion=True) == [
+        (jp, 1, blueprint()['image_url'])]
+    english = reference()
+    assert art.artwork_candidates([english], [blueprint()], {'svp-001': 1}, japanese_expansion=True)
+    other = {**reference(), 'language': 'Korean', 'provider_id': 'x-1'}
+    assert not art.artwork_candidates([other], [blueprint()], {'x-1': 1}, japanese_expansion=True)
+    assert "r.language=$10 and $10 in ('English','Japanese')" in art.WRITE_SQL

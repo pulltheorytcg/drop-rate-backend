@@ -2,6 +2,10 @@
 
 Reuses the existing permitted expansion export and its unique-printing matcher.
 Never approves publication media, replaces an image, or modifies physical stock.
+
+Japanese printings are accepted only from a CardTrader expansion that is itself
+Japanese (the caller passes ``japanese_expansion=True`` after checking it):
+blueprint art in an ordinary expansion is the English printing (CLAUDE.md §9).
 """
 from __future__ import annotations
 
@@ -23,7 +27,8 @@ MAX_PROBES = 100
 WRITE_SQL = """
 update tcg.reference_cards r set image_url=$8,
  evidence=r.evidence || jsonb_build_object('image_reference',$9::jsonb)
-where (r.provider,r.system_code,r.language,r.provider_id)=('TCGdex','POKEMON_TCG','English',$1)
+where (r.provider,r.system_code,r.provider_id)=('TCGdex','POKEMON_TCG',$1)
+ and r.language=$10 and $10 in ('English','Japanese')
  and r.set_id=$2 and r.name=$3 and r.card_number=$4
  and r.source_url=$5 and r.rarity is not distinct from $6
  and r.evidence->>'provider_local_id' is not distinct from $7
@@ -32,14 +37,15 @@ returning r.provider_id
 """
 
 
-def artwork_candidates(refs, blueprints, matches):
+def artwork_candidates(refs, blueprints, matches, *, japanese_expansion=False):
+    languages = {'English', 'Japanese'} if japanese_expansion is True else {'English'}
     by_id = {}
     for blueprint in blueprints:
         by_id.setdefault(blueprint.get('id'), []).append(blueprint)
     output = []
     for ref in refs:
-        if ((ref.get('provider'), ref.get('system_code'), ref.get('language')) !=
-                ('TCGdex', 'POKEMON_TCG', 'English') or str(ref.get('image_url') or '').strip()):
+        if ((ref.get('provider'), ref.get('system_code')) != ('TCGdex', 'POKEMON_TCG')
+                or ref.get('language') not in languages or str(ref.get('image_url') or '').strip()):
             continue
         blueprint_id = matches.get(ref['provider_id'])
         choices = by_id.get(blueprint_id, [])
@@ -59,10 +65,12 @@ def artwork_candidates(refs, blueprints, matches):
     return output
 
 
-async def recover_reference_artwork(pool, actor, refs, blueprints, matches, *, limit=MAX_PROBES, dry_run=True, previous_cursor=None):
+async def recover_reference_artwork(pool, actor, refs, blueprints, matches, *, limit=MAX_PROBES, dry_run=True,
+                                    previous_cursor=None, japanese_expansion=False):
     if type(limit) is not int or not 0 <= limit <= MAX_PROBES:
         raise ValueError('Invalid artwork probe limit')
-    candidates = sorted(artwork_candidates(refs, blueprints, matches), key=lambda row: row[0]['provider_id'])
+    candidates = sorted(artwork_candidates(refs, blueprints, matches, japanese_expansion=japanese_expansion),
+                        key=lambda row: row[0]['provider_id'])
     if previous_cursor:
         candidates = ([c for c in candidates if c[0]['provider_id'] > previous_cursor]
                       + [c for c in candidates if c[0]['provider_id'] <= previous_cursor])
@@ -85,7 +93,8 @@ async def recover_reference_artwork(pool, actor, refs, blueprints, matches, *, l
             'verified_at': datetime.now(timezone.utc).isoformat(),
         }
         return (ref['provider_id'], ref['set_id'], ref['name'], ref['card_number'],
-                ref['source_url'], ref.get('rarity'), (ref.get('evidence') or {}).get('provider_local_id'), url, json.dumps(evidence))
+                ref['source_url'], ref.get('rarity'), (ref.get('evidence') or {}).get('provider_local_id'), url,
+                json.dumps(evidence), ref['language'])
 
     selected = candidates[:limit]
     if selected:

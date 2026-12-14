@@ -324,3 +324,107 @@ async def test_japanese_wrong_release_never_inherits_matching_english_product(mo
     assert result['japanese_priced']==0
     assert writes[0][2]=='English' and writes[0][5]==255
     assert writes[1][2]=='Japanese' and writes[1][5] is None
+
+
+# --- Bandai Official Japanese boosters (OP-16 on; Punk Records stops at OP-15) ---
+
+from app.one_piece_japanese_market import BANDAI_JP_MATCH_BASIS
+
+
+def op16_sources():
+    """Live-shaped: Bandai's English and Japanese lists use the same abbreviations."""
+    en = {
+        'provider':'Bandai Official','system_code':'ONE_PIECE_CARD_GAME',
+        'language':'English','provider_id':'OP16-002','card_number':'OP16-002',
+        'set_id':'569116','set_name':'The Time of Battle [OP-16]',
+        'name':'Izo','rarity':'C'
+    }
+    jp = {**en,'language':'Japanese','set_id':'550116',
+          'set_name':'ブースターパック 決戦の刻【OP-16】','name':'イゾウ'}
+    singles = {'izo':{'idProduct':870002,'name':'Izo (OP16-002)','idCategory':1621,
+                      'categoryName':'One Piece Single','idExpansion':6606}}
+    packs = {'region':{'idProduct':869000,'name':'The Time of Battle Booster (Asia Region Legal)',
+                       'idCategory':1622,'categoryName':'One Piece Booster','idExpansion':6606}}
+    return en, jp, singles, packs
+
+
+def test_bandai_japanese_base_with_unique_number_gets_region_guide():
+    en, jp, singles, packs = op16_sources()
+    match = matched_japanese_products([en, jp], singles, packs)['OP16-002']
+    assert match['product']['idProduct'] == 870002
+    assert match['match_basis'] == BANDAI_JP_MATCH_BASIS
+    assert match['japanese_provider'] == 'Bandai Official' and match['japanese_set_id'] == '550116'
+    quote = japanese_nonenglish_quote(jp, match, {'idProduct':870002,'idCategory':1621,'trend':'2.00'}, NOW, fx())
+    assert quote['price_gbp_minor'] == 170
+    assert quote['match_basis'] == BANDAI_JP_MATCH_BASIS
+    assert quote['physical_valuation_eligible'] is False
+    assert quote['valuation_role'] == 'MIXED_NON_ENGLISH_REFERENCE'
+    # Idempotent and pure: same inputs, same answer, inputs untouched.
+    before = deepcopy((en, jp, singles, packs))
+    assert matched_japanese_products([en, jp], singles, packs) == {'OP16-002': match}
+    assert (en, jp, singles, packs) == before
+
+
+@pytest.mark.parametrize('mutation', [
+    'Base and parallel share the number on Cardmarket', 'Other name at the number on Cardmarket',
+    'Japanese checklist has a parallel at the number', 'Japanese parallel', 'Japanese promo set',
+    'Rarity differs', 'Parallel-only rarity', 'Two English counterparts', 'No English counterpart',
+    'English name differs', 'Two Asia expansions for the title', 'English-only expansion',
+    'Wrong release code', 'Missing rarity', 'Malformed number',
+])
+def test_bandai_japanese_ambiguous_or_bad_data_stays_unpriced(mutation):
+    en, jp, singles, packs = op16_sources()
+    refs = [en, jp]
+    if mutation == 'Base and parallel share the number on Cardmarket':
+        singles['p1'] = {**singles['izo'], 'idProduct':870003}
+    if mutation == 'Other name at the number on Cardmarket':
+        singles['p1'] = {**singles['izo'], 'idProduct':870003, 'name':'Izo Parallel (OP16-002)'}
+    if mutation == 'Japanese checklist has a parallel at the number':
+        refs.append({**jp, 'provider_id':'OP16-002_p1'})
+    if mutation == 'Japanese parallel': jp['provider_id'] = 'OP16-002_p1'
+    if mutation == 'Japanese promo set': jp['set_name'] = 'プロモーションカード'
+    if mutation == 'Rarity differs': jp['rarity'] = 'UC'
+    if mutation == 'Parallel-only rarity': en['rarity'] = jp['rarity'] = 'SP CARD'
+    if mutation == 'Two English counterparts': refs.append({**en, 'set_id':'569999'})
+    if mutation == 'No English counterpart': refs.remove(en)
+    if mutation == 'English name differs': en['name'] = 'Izou'
+    if mutation == 'Two Asia expansions for the title':
+        packs['other'] = {**packs['region'], 'idProduct':869001, 'idExpansion':6607}
+    if mutation == 'English-only expansion': packs['region']['name'] = 'The Time of Battle Booster'
+    if mutation == 'Wrong release code': jp['set_name'] = 'ブースターパック 決戦の刻【OP-17】'
+    if mutation == 'Missing rarity': en['rarity'] = jp['rarity'] = None
+    if mutation == 'Malformed number': jp['card_number'] = jp['provider_id'] = 'OP16-2'
+    assert 'OP16-002' not in matched_japanese_products(refs, singles, packs), mutation
+
+
+@pytest.mark.asyncio
+async def test_daily_job_prices_bandai_japanese_and_never_shares_a_match_across_checklists(monkeypatch):
+    en, jp, singles, packs = op16_sources()
+    # Bandai's Japanese list reuses Punk Records ids; a same-id row from a
+    # non-booster Bandai set must not inherit the booster's match.
+    promo = {**jp, 'set_id':'550901', 'set_name':'プロモーションカード'}
+    punk = {**jp, 'provider':'Punk Records'}
+    writes = []
+    async def download(client, path, **kwargs):
+        if 'nonsingles' in path: return packs, NOW
+        if 'singles' in path: return singles, NOW
+        return {'870002':{'idProduct':870002,'idCategory':1621,'trend':'2.00'}}, NOW
+    class Connection:
+        async def fetch(self, sql):
+            assert "r.language='Japanese'" in sql and "r.provider='Punk Records'" not in sql
+            return [en, jp, promo, punk]
+        async def executemany(self, sql, rows): writes.extend(rows)
+    @asynccontextmanager
+    async def connection(*args): yield Connection()
+    class FX:
+        async def quote(self, **kwargs): return fx()
+    monkeypatch.setattr(english, 'download', download)
+    monkeypatch.setattr(english, 'user_connection', connection)
+    for _ in range(2):  # a re-run writes the same rows
+        writes.clear()
+        report = await english.refresh_one_piece_prices(object(), uuid4(), FX())
+        by_row = {(w[0], w[2], w[13]): w for w in writes}
+        assert by_row[('Bandai Official', 'Japanese', jp['set_name'])][5] == 170
+        assert by_row[('Bandai Official', 'Japanese', 'プロモーションカード')][5] is None
+        assert by_row[('Punk Records', 'Japanese', jp['set_name'])][5] is None
+        assert report['provider_failures'] == 0
