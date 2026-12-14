@@ -29,7 +29,7 @@ const paidItem={
 const result=(items=[],total=items.length)=>({
  total,limit:25,offset:0,capabilities:disabled,items,
 });
-function fixture(handler=async()=>result()){
+function fixture(handler=async()=>result(),setup={}){
   const html=fs.readFileSync(path.join(root,"owner.html"),"utf8")
     .replace(/<script[^>]*><\/script>/g,"");
   const dom=new JSDOM(html,{
@@ -72,7 +72,7 @@ function fixture(handler=async()=>result()){
     if(/^\/api\/v1\/fulfilment\/to-ship\/[a-f0-9-]+\/shopify$/i.test(url))
       return {
         shopify_connected:true,state:"REVIEW_REQUIRED",
-        blockers:["PHYSICAL_SHIPPER_UNVERIFIED","SHOPIFY_LABEL_QUOTE_AND_PURCHASE_JOURNAL_PENDING"],
+        blockers:setup.remoteBlockers||["PHYSICAL_SHIPPER_UNVERIFIED","SHOPIFY_LABEL_QUOTE_AND_PURCHASE_JOURNAL_PENDING"],
         can_buy_label:false,can_confirm_dispatched:false,
         shipping_address:"must not be shown",customer_email:"must not be shown",
       };
@@ -86,7 +86,8 @@ function fixture(handler=async()=>result()){
   run(`state.session={access_token:"test-owner-token",user:{id:"owner-a"}};
     document.getElementById("owner-portal-view").classList.remove("hidden");
     document.getElementById("owner-auth-view").classList.add("hidden");
-    activateOwnerView("sales",false);`);
+    activateOwnerView("sales",false);
+    state.access={business_allowed:${setup.founder===true}};`);
   w.document.dispatchEvent(new w.Event("hub-ready"));
   return {
     w,requests,run,posted,
@@ -101,8 +102,8 @@ function fixture(handler=async()=>result()){
     const f=fixture();
     await tick();await tick();
     assert.equal(f.requests.length,1);
-    assert.match(f.list().textContent,/No paid Shopify order items/);
-    assert.match(f.status(),/Carrier labels are not yet connected/);
+    assert.equal(f.list().textContent,"No orders to post right now.");
+    assert.equal(f.status(),"When one of your cards sells, it appears here.");
     assert.equal(f.list().querySelectorAll(".owner-dispatch-item").length,0);
     assert.equal(f.w.document.querySelectorAll(".owner-dispatch-item button").length,0);
     f.finish();checks++;
@@ -116,11 +117,10 @@ function fixture(handler=async()=>result()){
     assert.equal(f.list().querySelectorAll(".owner-dispatch-item").length,1);
     assert.equal(f.list().querySelectorAll("script").length,0);
     assert.match(f.list().textContent,/<script>alert\('x'\)<\/script>/);
-    assert.match(f.list().textContent,/Sender \/ custody not verified/);
     assert.doesNotMatch(f.list().textContent,/buyer@example.test|Private buyer home/);
-    assert.equal(f.list().querySelectorAll(".owner-dispatch-remote-check").length,1);
+    assert.equal(f.list().querySelectorAll(".owner-dispatch-remote-check").length,0,"sellers get no Check Shopify button");
     assert.equal(f.list().querySelectorAll(".owner-dispatch-fulfill").length,1);
-    assert.equal(f.list().querySelectorAll("button:not(.owner-dispatch-remote-check):not(.owner-dispatch-fulfill)").length,0);
+    assert.equal(f.list().querySelectorAll("button:not(.owner-dispatch-fulfill)").length,0);
     f.finish();checks++;
   }
   {
@@ -151,13 +151,15 @@ function fixture(handler=async()=>result()){
   {
     const f=fixture(async()=>{throw new Error("Private provider failure and buyer info");});
     await tick();await tick();
-    assert.match(f.status(),/Unable to verify dispatch/);
+    assert.equal(f.status(),"Could not load your orders. Press Refresh, or sign in again.");
     assert.doesNotMatch(f.status(),/Private provider|buyer info/);
     f.finish();checks++;
   }
   {
-    const f=fixture(async()=>result([paidItem]));
+    // Founders keep the per-order Shopify check and its technical reasons.
+    const f=fixture(async()=>result([paidItem]),{founder:true});
     await tick();await tick();
+    assert.match(f.list().textContent,/Sender \/ custody not verified/);
     const button=f.list().querySelector(".owner-dispatch-remote-check");
     assert.equal(button.textContent,"Check Shopify");
     button.click();await tick();await tick();
@@ -168,8 +170,11 @@ function fixture(handler=async()=>result()){
     f.finish();checks++;
   }
   {
-    const f=fixture();
+    // Founders keep "Verify Shopify"; it is shown to them only.
+    const f=fixture(async()=>result(),{founder:true});
     await tick();await tick();
+    assert.ok(!f.w.document.getElementById("owner-dispatch-shopify-check").classList.contains("hidden"));
+    assert.ok(!f.w.document.getElementById("owner-dispatch-shopify-status").classList.contains("hidden"));
     f.w.document.getElementById("owner-dispatch-shopify-check").click();
     await tick();await tick();
     assert.match(f.w.document.getElementById("owner-dispatch-shopify-status").textContent,/Shopify connected/);
@@ -359,6 +364,92 @@ function fixture(handler=async()=>result()){
       "Overdue: post by Fri 27 Nov · Royal Mail Special Delivery"]);
     assert.equal(f.list().querySelectorAll(".owner-dispatch-deadline.is-overdue").length,1);
     f.finish();checks++;
+  }
+  {
+    // Cut list 14 Dec 2026, item 2. A seller: no "Verify Shopify", no "Check Shopify", no technical
+    // reasons, no stale "not available yet" wording. An order with nothing wrong shows no problem line.
+    const f=fixture(async()=>result([{...paidItem,who_posts:"SELF",can_mark_posted:true,posting:{posted_at:null}}]));
+    await tick();await tick();
+    const d=f.w.document;
+    const verify=d.getElementById("owner-dispatch-shopify-check");
+    assert.ok(verify.classList.contains("hidden"),"Verify Shopify is hidden from sellers");
+    assert.ok(d.getElementById("owner-dispatch-shopify-status").classList.contains("hidden"));
+    verify.click();await tick();
+    assert.ok(!f.requests.includes("/api/v1/fulfilment/shopify-status"),"a hidden button asks nothing");
+    const panel=d.getElementById("owner-dispatch-review");
+    const shown=[...panel.querySelectorAll("*")].filter(n=>!n.closest(".hidden")&&!n.children.length).map(n=>n.textContent).join(" | ");
+    assert.doesNotMatch(shown,/not available|not yet|Verify Shopify|Check Shopify|custody|Requires review|allocated|dispatch review|[A-Z]{4,}_[A-Z_]{3,}/);
+    assert.equal(f.list().querySelectorAll(".owner-dispatch-problem,.owner-dispatch-blockers").length,0);
+    assert.equal(f.list().querySelector(".owner-dispatch-pill").textContent,"To post");
+    assert.equal(f.status(),"Each sold card below says what to do next.");
+    f.finish();checks++;
+  }
+  {
+    // Every reason code a seller can be sent gives exactly one plain sentence, with no code in it.
+    const source=fs.readFileSync(path.join(root,"owner-fulfillment.js"),"utf8");
+    const codes=[...source.slice(source.indexOf("const reasonLabels"),source.indexOf("const standingReasons")).matchAll(/^\s+([A-Z_]+):/gm)].map(m=>m[1]);
+    assert.equal(codes.length,22,"the founder list still names every reason");
+    const f=fixture();
+    await tick();await tick();
+    const say=f.w.DropRateOrderProblems.sellerSentence;
+    const standing=["PHYSICAL_SHIPPER_UNVERIFIED","CARRIER_AND_SHOPIFY_FULFILMENT_NOT_CONNECTED","SHOPIFY_LABEL_QUOTE_AND_PURCHASE_JOURNAL_PENDING"];
+    assert.equal(say(standing),"","reasons true of every order ask nothing of the seller");
+    assert.equal(say([]),"");assert.equal(say(null),"");
+    const sentences=new Set();
+    for(const code of [...codes,"EBAY_ALLOCATION_INCOMPLETE","SHOPIFY_ORDER_NOT_FOUND","SHOPIFY_CHECK_UNAVAILABLE","A_CODE_ADDED_LATER"]){
+      if(standing.includes(code)) continue;
+      const sentence=say([...standing,code]);
+      assert.ok(sentence.length>30,code+" has a sentence");
+      assert.doesNotMatch(sentence,/[A-Z]{3,}_[A-Z]|Shopify|fulfil|allocation|custody|verification|review/,code+" is in plain words");
+      assert.match(sentence,/Do not post|contact Drop Rate|try again/,code+" says what to do");
+      sentences.add(sentence);
+    }
+    assert.equal(sentences.size,6,"six plain sentences replace the technical list");
+    assert.match(say(["SHOPIFY_ORDER_CANCELLED","SHOPIFY_ORDER_PAYMENT_NOT_VERIFIED"]),/cancelled or refunded/,"the most serious reason wins");
+    f.finish();checks++;
+  }
+  {
+    // A refunded order: the seller sees one sentence and "On hold"; a founder also sees the technical lines.
+    const refunded={...paidItem,order_status:"REFUNDED",state:"REVIEW_REQUIRED",
+      blockers:["ORDER_REFUND_REVIEW_REQUIRED","SHOPIFY_ALLOCATION_INCOMPLETE",...paidItem.blockers]};
+    const seller=fixture(async()=>result([refunded]));
+    await tick();await tick();
+    const problems=seller.list().querySelectorAll(".owner-dispatch-problem");
+    assert.equal(problems.length,1,"one sentence, however many reasons");
+    assert.equal(problems[0].textContent,"This order has been cancelled or refunded. Do not post the card. If you have already posted it, contact Drop Rate.");
+    assert.equal(seller.list().querySelector(".owner-dispatch-pill").textContent,"On hold");
+    assert.equal(seller.list().querySelectorAll(".owner-dispatch-blockers").length,0);
+    seller.finish();
+    const founder=fixture(async()=>result([refunded]),{founder:true});
+    await tick();await tick();
+    assert.equal(founder.list().querySelectorAll(".owner-dispatch-problem").length,1);
+    assert.deepEqual([...founder.list().querySelectorAll(".owner-dispatch-blockers li")].map(n=>n.textContent),
+      ["Refund review needed","Shopify item allocation requires review","Sender / custody not verified","Label and tracking connection pending"]);
+    founder.finish();checks++;
+  }
+  {
+    // The order dialog: a seller sees one sentence (or none); a founder keeps the technical list.
+    const open=async(options)=>{
+      const f=fixture(async()=>result([paidItem]),options);
+      await tick();await tick();
+      f.list().querySelector(".owner-dispatch-fulfill").click();
+      await tick();await tick();
+      return {f,lines:[...f.w.document.querySelectorAll("#owner-fulfill-blockers li")].map(n=>n.textContent),
+        text:f.w.document.getElementById("owner-fulfill-dialog").textContent};
+    };
+    const fine=await open({});
+    assert.deepEqual(fine.lines,[]);
+    assert.match(fine.text,/Order checked\. Your packing slip is ready to print\./);
+    assert.doesNotMatch(fine.text,/not available here yet|platform review/);
+    fine.f.finish();
+    const held=await open({remoteBlockers:["PHYSICAL_SHIPPER_UNVERIFIED","SHOPIFY_ORDER_PAYMENT_NOT_VERIFIED","FULFILMENT_ORDER_NOT_UNIQUE"]});
+    assert.deepEqual(held.lines,["The buyer's payment has not gone through yet. Do not post the card until this message has gone."]);
+    assert.match(held.text,/This order is on hold\. Nothing can be printed or posted yet\./);
+    assert.equal(held.f.w.document.getElementById("owner-fulfill-print-packing").disabled,true);
+    held.f.finish();
+    const founder=await open({founder:true});
+    assert.deepEqual(founder.lines,["Your physical shipping location needs verification.","The actual carrier cost and purchase record must be verified."]);
+    founder.f.finish();checks++;
   }
   console.log("Seller dispatch review: "+checks+" DOM scenarios passed.");
 })().catch(error=>{console.error(error);process.exitCode=1;});
