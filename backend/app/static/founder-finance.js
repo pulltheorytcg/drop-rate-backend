@@ -314,7 +314,7 @@ function ensureFounderFinanceUI() {
         <div>
           <p class="eyebrow">Payout control</p>
           <h3>Approval queue</h3>
-          <p class="muted">Seller payouts up to £250 are approved and sent automatically 7 days after delivery. Larger payouts, and any that could not be sent, wait here for you.</p>
+          <p class="muted">Seller payouts are approved and sent automatically 7 days after delivery. A payout above the limit is paid automatically too, and a notice appears on Action Required; there is nothing to approve. Only a payout a seller asked for needs the Approve button here. A payout that could not be sent stays listed here.</p>
         </div>
       </div>
       <div id="stripe-payout-queue-message" class="message panel-message" role="status"></div>
