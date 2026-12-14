@@ -1,0 +1,7 @@
+# Sitemap
+Sitemap: https://www.sportscardchecklist.com/site_maps/sitemap.xml
+
+# All Bots
+User-agent: *
+Disallow: /?*
+Disallow: /*.htm$

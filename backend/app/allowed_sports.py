@@ -16,8 +16,11 @@ import os
 
 DEFAULT = "Football"
 _SAME = {"soccer": "football", "association football": "football"}
-# Reviewed R2 sports sources and their one sport (r2_first_sports, r2_first_topps_heritage).
-PUBLICATION_SPORTS = {"cardcollectorcapital": "Baseball", "cardcollectorcapital_heritage": "Baseball"}
+# Reviewed R2 sports sources and their one sport (r2_first_sports, r2_first_topps_heritage,
+# football_checklist).
+PUBLICATION_SPORTS = {"cardcollectorcapital": "Baseball", "cardcollectorcapital_heritage": "Baseball",
+                      # Soccer checklists only (football_checklist.py refuses any other sport).
+                      "sportscardchecklist": "Football"}
 
 
 def _key(sport: object) -> str:
