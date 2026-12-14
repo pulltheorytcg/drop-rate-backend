@@ -582,7 +582,9 @@ async def founder_run(payload: BlogRun, request: Request,
         raise HTTPException(status_code=409, detail="A blog pass is already running")
     from .shopify_one_off_jobs import shopify_client_for
     client = shopify_client_for(request.app.state.settings)
-    pool, actor = request.app.state.db_pool, user.user_id
+    # The job pool, as the nightly pass uses: loading the card batch takes longer than a web request may.
+    pool = getattr(request.app.state, "job_db", None) or request.app.state.db_pool
+    actor = user.user_id
 
     async def run() -> None:
         state["running"] = True

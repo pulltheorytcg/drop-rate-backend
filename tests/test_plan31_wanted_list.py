@@ -170,6 +170,7 @@ def test_dry_run_writes_nothing_and_apply_writes_once(monkeypatch):
     assert dry["shopify_analytics"] == "UNAVAILABLE"
     done = asyncio.run(cd.run_pass(None, None, uuid4(), apply=True, now=NOW))
     assert done["written"] == 1 and len(conn.writes) == 1 and conn.writes[0][0]["card_key"] == "k1"
+    assert done["store_list"] == "NO_SHOPIFY"
 
 
 def test_summary_keeps_cheap_and_stocked_cards_off_the_list():
@@ -445,3 +446,63 @@ def test_printing_migration_is_read_only_and_granted_to_the_api_only():
     for word in ("insert ", "update ", "delete ", "truncate"):
         assert word not in sql.lower()
     assert "grant execute on function tcg_private.wanted_for_printing(text, text, text) to tcg_api" in sql
+
+
+
+def _row(key, price, demand=5.0, stock=False, handle=None, rank=None):
+    return {"card_key": key, "name": f"Card {key}", "card_number": "OP01-001", "set_name": "Romance Dawn",
+            "language": "English", "price_minor": price, "in_stock": stock, "demand_score": demand,
+            "rank_score": rank if rank is not None else demand, "card_handle": handle, "wants": 3, "reasons": ["x"]}
+
+
+def test_store_list_holds_public_fields_only_and_the_same_rule_as_the_app():
+    rows = [_row("a", 1300, handle="card-a", rank=9), _row("b", 99), _row("c", 900, stock=True), _row("d", 500, demand=0),
+            _row("e", 250000, rank=3)]
+    fields = cd.store_list(rows, now=NOW)
+    cards = json.loads(fields["cards"])
+    assert cards == [{"name": "Card a", "number": "OP01-001", "set": "Romance Dawn", "language": "English",
+                      "price": "£13.00", "url": "/pages/card/card-a"},
+                     {"name": "Card e", "number": "OP01-001", "set": "Romance Dawn", "language": "English",
+                      "price": "£2,500.00", "url": ""}]
+    assert fields["updated_on"] == "13 December 2026" and len(fields["data_digest"]) == 32
+    assert "wants" not in fields["cards"] and "score" not in fields["cards"]
+    assert cd.store_list(rows, now=NOW) == fields
+    assert cd.store_list(rows, now=datetime(2026, 12, 14, 1, tzinfo=timezone.utc))["data_digest"] != fields["data_digest"]
+
+
+class StoreShop:
+    def __init__(self, types=("card", "card_set", "wanted_list"), fail=False):
+        self.types, self.fail, self.writes = types, fail, []
+
+    @asynccontextmanager
+    async def session(self):
+        yield self
+
+    async def graphql(self, *, query, variables=None):
+        if self.fail:
+            raise RuntimeError("down")
+        if "metaobjectDefinitions" in query:
+            return {"metaobjectDefinitions": {"nodes": [{"type": t} for t in self.types]}}
+        if "metaobjectByHandle" in query:
+            return {"metaobjectByHandle": None}
+        self.writes.append(variables)
+        return {"metaobjectUpsert": {"metaobject": {"id": "gid://wanted/1", "handle": "current",
+                                                    "fields": variables["metaobject"]["fields"]}, "userErrors": []}}
+
+
+def test_store_list_is_written_once_quiet_until_the_type_exists_and_never_raises():
+    rows = [_row("a", 1300, handle="card-a")]
+    shop = StoreShop()
+    assert asyncio.run(cd.write_store_list(shop, rows, now=NOW)) == "WRITTEN"
+    assert shop.writes[0]["handle"] == {"type": "wanted_list", "handle": "current"}
+    keys = {f["key"] for f in shop.writes[0]["metaobject"]["fields"]}
+    assert keys == {"cards", "updated_on", "data_digest"}
+    missing = StoreShop(types=("card",))
+    assert asyncio.run(cd.write_store_list(missing, rows, now=NOW)) == "TYPE_MISSING" and missing.writes == []
+    assert asyncio.run(cd.write_store_list(StoreShop(fail=True), rows, now=NOW)) == "FAILED"
+
+
+def test_public_page_says_add_then_sell_from_the_collection():
+    html = cd.wanted_page_html({})
+    assert "then choose it in your collection and press Sell" in html
+    assert "Scan it in the Drop Rate app and press Sell" not in html
