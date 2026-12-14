@@ -65,7 +65,7 @@ const samples=[
    if(viewport.width<=760)assert.equal(await rows.locator('td').evaluateAll(cells=>cells.every(cell=>getComputedStyle(cell).borderBottomWidth==='0px')),true,'Mobile rows must have one row divider, not individual cell borders');
    assert.equal(await page.locator('#owner-inventory-table-wrap').evaluate(node=>node.scrollWidth<=node.clientWidth+1),true,'List requires horizontal scrolling');
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,'Collection overflows viewport');
-   assert.match(await rows.nth(0).innerText(),/Deadpool \/ Batman #1[\s\S]*English · Mint[\s\S]*Listing review/);
+   assert.match(await rows.nth(0).innerText(),/Deadpool \/ Batman #1[\s\S]*English · Mint[\s\S]*Not on sale yet: Drop Rate is checking it/i);
    // Pricing rule 4: last-known amount tagged "Historical value", then the selling price.
    assert.match(await rows.nth(2).innerText(),/£825\.00[\s\S]*Historical value[\s\S]*£850\.00/);
    assert.equal(await page.getByRole('button',{name:'List view',exact:true}).getAttribute('aria-pressed'),'true');
