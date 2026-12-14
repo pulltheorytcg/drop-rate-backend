@@ -563,7 +563,7 @@ async def test_missing_stock_picture_is_the_reason_given_not_a_photo_request(har
     result = await _sell(SELLER)
     assert result["state"] == "QUEUED"
     # 14 Dec 2026, "Sell when ready": one plain reason, never a request for photos, never "cannot be listed".
-    assert result["reasons"] == ["No shop picture for this version yet. It is listed as soon as Drop Rate adds the picture."]
+    assert result["reasons"] == ["Waiting for a shop picture. It lists by itself when the picture is ready."]
     assert harness["update"]["status"] == "APPROVED"
 
 
@@ -668,6 +668,41 @@ async def test_card_with_no_shop_picture_is_put_on_sale_and_waits_for_the_pictur
     assert auto["update"]["status"] == "APPROVED" and auto["update"]["confirm"] is True
     assert auto["item"]["sale_intent"] == "FOR_SALE" and auto["item"]["status"] != "INSPECTION"
     assert auto["published"] == [], "nothing is listed without a stock picture; the scan photo is never used"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detail,expected", [
+    ({"message": "not eligible", "missing": ["canonical front image", "registered storage location"]},
+     ["The shop could not list it yet. Still needed: registered storage location.", qs.ALSO_NO_PICTURE]),
+    ({"message": "launch incomplete", "blockers": ["exact storefront-allowed canonical front image",
+                                                    "active shipping profile"]},
+     ["Drop Rate needs to finish the shipping setup for this kind of card.", qs.ALSO_NO_PICTURE]),
+    ({"message": "not eligible", "missing": ["Near Mint condition"], "blockers": ["canonical front image"]},
+     ["Drop Rate needs to confirm the card's condition.", qs.ALSO_NO_PICTURE]),
+])
+async def test_another_blocker_beside_the_picture_is_said_and_never_called_sell_when_ready(auto, detail, expected):
+    # Lead review: the seller is never told it lists by itself while something else also stops it.
+    auto["picture"] = dict(NO_PICTURE)
+    auto["publish_error"] = HTTPException(422, detail)
+    result = await _sell(SELLER)
+    assert result["state"] == "QUEUED" and "waiting_for" not in result and result["retrying"] is False
+    assert result["reasons"] == expected
+    assert all("lists by itself" not in reason for reason in result["reasons"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detail", ["Shopify refused", {"message": "not eligible"}, {"message": "x", "missing": []}])
+async def test_a_refusal_with_no_list_of_reasons_is_not_called_sell_when_ready(auto, detail):
+    auto["picture"] = dict(NO_PICTURE)
+    auto["publish_error"] = HTTPException(422, detail)
+    result = await _sell(SELLER)
+    assert "waiting_for" not in result and qs.NO_PICTURE_REASON not in result["reasons"]
+
+
+def test_the_waiting_reason_reads_on_its_own_and_after_not_on_sale_yet():
+    # The scan tile prints the reason alone; the sheet puts "Not on sale yet:" in front.
+    assert qs.NO_PICTURE_REASON == "Waiting for a shop picture. It lists by itself when the picture is ready."
+    assert "goes on sale now" not in qs.NO_PICTURE_REASON and "cannot be listed" not in qs.NO_PICTURE_REASON
 
 
 @pytest.mark.asyncio

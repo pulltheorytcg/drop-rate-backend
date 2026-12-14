@@ -11,7 +11,7 @@
     // (3 Dec 2026 video review: cards shown as ready that never went live).
     // 14 Dec 2026, "Sell when ready": no shop picture for this printing yet. The card is on sale in Drop Rate
     // and the shop listing is made by itself once the picture exists (the server says waiting_for "PICTURE").
-    WAITING_PICTURE: {title: "Not on sale yet: no shop picture yet", tone: "info", body: "Nothing to do."},
+    WAITING_PICTURE: {title: "Not on sale yet: waiting for a shop picture", tone: "info", body: "It lists by itself when the picture is ready."},
     NOT_LISTED: {title: "Not on sale yet: the shop could not list it", tone: "warning", body: "What went wrong:"},
     CHECKING: {title: "Not on sale yet: Drop Rate is checking it", tone: "warning", body: "Drop Rate confirms the exact version, then it goes on sale."},
     SEND_TO_DROP_RATE: {title: "Not on sale yet: send it to Drop Rate", tone: "info", body: "It goes on sale when it arrives."},
@@ -77,8 +77,9 @@
     return answer?.state === "QUEUED" && answer?.retrying === false ? "NOT_LISTED" : answer?.state;
   }
 
-  // The scan tile's own sentence (scan-sell.js NO_PICTURE), word for word: one behaviour, said one way.
-  const NO_PICTURE = "No shop picture for this version yet. It goes on sale now and is listed as soon as Drop Rate adds the picture.";
+  // The same sentence as the scan tile (scan-sell.js NO_PICTURE), word for word: one behaviour, said one way.
+  // It never claims the card is on sale already: until it is in the shop its status is "Not on sale yet".
+  const NO_PICTURE = "No shop picture for this version yet. Sell it now and it lists by itself when the picture is ready.";
 
   function priceLine(answer) {
     const minor = answer?.item?.store_price_minor;
@@ -185,7 +186,7 @@
     switch (stateKey(answer)) {
       case "LIVE": return {tone: "success", text: `On sale${at}.`};
       case "QUEUED": return {tone: "info", text: `Not on sale yet: Shopify is listing it now${at}. Nothing to do; check back in a few minutes.`};
-      case "WAITING_PICTURE": return {tone: "info", text: `Not on sale yet: ${why || "No shop picture for this version yet. It is listed as soon as Drop Rate adds the picture."} Nothing to do.`};
+      case "WAITING_PICTURE": return {tone: "info", text: "Not on sale yet: waiting for a shop picture. It lists by itself when the picture is ready."};
       case "NOT_LISTED": return {tone: "warning", text: `Not on sale yet: ${why || "Shopify could not list it."} Try List it again in a few minutes; if it keeps happening, tell Drop Rate.`};
       case "CHECKING": return {tone: "warning", text: `Not on sale yet: Drop Rate checks this card first${why ? ` (${why.replace(/\.$/, "")})` : ""}. Nothing to do; it goes on sale${at} after the check.`};
       case "SEND_TO_DROP_RATE": return {tone: "info", text: "Not on sale yet: send the card to Drop Rate. It goes on sale when it arrives."};
@@ -399,7 +400,7 @@
       const today = todaysValue(current);
       // A card asked to sell that is not in the shop yet is "Not on sale yet", as on the collection tile.
       const waiting = selling && ["WAITING_PICTURE", "QUEUED", "NOT_LISTED", "CHECKING", "SEND_TO_DROP_RATE"].includes(lastKey);
-      status.textContent = waiting ? "Not on sale yet." : selling
+      status.textContent = waiting ? `${STATE_TEXT[lastKey].title}.` : selling
         ? (Number.isSafeInteger(current.store_price_minor) ? `On sale at ${pounds(current.store_price_minor)}.` : "On sale.")
         : "In collection.";
       pictureNote.hidden = selling || !noPicture;
@@ -412,7 +413,7 @@
       condition.textContent = `Condition: ${conditionText(current)}`;
       actions.replaceChildren(...(selling
         ? [action("Change price", changePrice, "is-primary"), action("Stop selling", stopSelling, "is-stop")]
-        : [action(noPicture ? "Sell when ready" : "List it", listIt, "is-primary")]));
+        : [action(noPicture ? "Sell when ready" : "List it", () => listIt(), "is-primary")]));
     }
 
     price.addEventListener("input", () => { confirm.hidden = true; confirmPrice = null; });

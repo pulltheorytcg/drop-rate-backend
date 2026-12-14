@@ -296,9 +296,46 @@ PICTURE_STILL_COMING = {"PREPARING", "FAILED"}
 # background Shopify pass (catalogue_maintenance.shopify_pass) looks at it again every six hours and lists it once
 # a picture exists. The collection Sell used to answer "…so it cannot be listed. Try List it again", which sent
 # the seller back to a button that could not help. One answer for both doors: ``waiting_for: "PICTURE"`` and this
-# reason. No flag: nothing about what is listed, or when, changes.
+# reason (the scan tile prints it as it is; the sheet puts "Not on sale yet:" in front). Only when the picture is
+# the one thing missing. No flag: nothing about what is listed, or when, changes.
 WAITING_FOR_PICTURE = "PICTURE"
-NO_PICTURE_REASON = "No shop picture for this version yet. It is listed as soon as Drop Rate adds the picture."
+NO_PICTURE_REASON = "Waiting for a shop picture. It lists by itself when the picture is ready."
+# The publisher's own words for the missing stock picture (media_resolver, shopify_completeness).
+PICTURE_BLOCKER = "canonical front image"
+ALSO_NO_PICTURE = "There is also no shop picture for this version yet."
+
+
+def picture_is_the_only_blocker(detail: Any) -> bool:
+    """True only when every reason the publisher gave is the missing stock picture.
+
+    Lead review, 14 Dec 2026: "it lists by itself when the picture is ready" must never be said while
+    something else also stops the listing. No list of reasons, or any other reason in it, is not "only".
+    """
+    if not isinstance(detail, dict):
+        return False
+    raw = [str(entry) for entry in list(detail.get("missing") or []) + list(detail.get("blockers") or [])]
+    return bool(raw) and all(PICTURE_BLOCKER in entry.casefold() for entry in raw)
+
+
+def other_blocker_reasons(detail: Any) -> list[str]:
+    """The publisher's reasons other than the missing picture, in plain words, then the picture fact."""
+    if not isinstance(detail, dict):
+        return _publication_reasons(detail)
+    others = [str(entry) for entry in list(detail.get("missing") or []) + list(detail.get("blockers") or [])
+              if PICTURE_BLOCKER not in str(entry).casefold()]
+    if not others:
+        return _publication_reasons(detail)
+    text = " ".join(others).casefold()
+    reasons: list[str] = []
+    if "photo" in text or "media" in text:
+        reasons.append("Needs its own front and back photos (graded cards, or cards that are not Near Mint).")
+    if "shipping" in text:
+        reasons.append("Drop Rate needs to finish the shipping setup for this kind of card.")
+    if "condition" in text and "photo" not in text:
+        reasons.append("Drop Rate needs to confirm the card's condition.")
+    if not reasons:
+        reasons.append("The shop could not list it yet. Still needed: " + ", ".join(others[:5]) + ".")
+    return [*reasons, ALSO_NO_PICTURE]
 
 
 def _detail_text(detail: Any) -> str:
@@ -606,10 +643,14 @@ async def sell(
             log.warning("QUICK_SELL_NOT_LISTED inventory_id=%s status=%s reason=%s picture=%s",
                         inventory_id, exc.status_code, _detail_text(exc.detail)[:160], picture.get("state"))
             if picture.get("state") == "NONE" and not _graded(item):
-                # Sell when ready: on sale in Drop Rate, listed by the background pass once a picture exists.
-                # A slab also needs its own photos, so it keeps the publisher's reason below.
+                if picture_is_the_only_blocker(exc.detail):
+                    # Sell when ready: on sale in Drop Rate, listed by the background pass once a picture exists.
+                    return jsonable_encoder({"state": "QUEUED", "item": updated, "retrying": False,
+                                             "waiting_for": WAITING_FOR_PICTURE, "reasons": [NO_PICTURE_REASON]})
+                # Something else also stops it: say that, never "it lists by itself".
+                # (A slab also needs its own photos, so it keeps the publisher's reason below.)
                 return jsonable_encoder({"state": "QUEUED", "item": updated, "retrying": False,
-                                         "waiting_for": WAITING_FOR_PICTURE, "reasons": [NO_PICTURE_REASON]})
+                                         "reasons": other_blocker_reasons(exc.detail)})
             return jsonable_encoder({"state": "QUEUED", "item": updated,
                                      "retrying": picture.get("state") in PICTURE_STILL_COMING,
                                      "reasons": _publication_reasons(exc.detail, picture)})

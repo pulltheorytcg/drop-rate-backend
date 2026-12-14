@@ -355,10 +355,10 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
 
   // 14 Dec 2026, "Sell when ready": a card whose printing has no shop picture yet. The collection sheet says
   // and does what the scan tile does: the card goes on sale in Drop Rate and is listed once the picture exists.
-  const SCAN_NO_PICTURE = 'No shop picture for this version yet. It goes on sale now and is listed as soon as Drop Rate adds the picture.';
-  const WAITING_LINE = 'Not on sale yet: No shop picture for this version yet. It is listed as soon as Drop Rate adds the picture. Nothing to do.';
+  const SCAN_NO_PICTURE = 'No shop picture for this version yet. Sell it now and it lists by itself when the picture is ready.';
+  const WAITING_LINE = 'Not on sale yet: waiting for a shop picture. It lists by itself when the picture is ready.';
   const waitingAnswer = () => ({data: {state: 'QUEUED', retrying: false, waiting_for: 'PICTURE',
-    reasons: ['No shop picture for this version yet. It is listed as soon as Drop Rate adds the picture.'],
+    reasons: ['Waiting for a shop picture. It lists by itself when the picture is ready.'],
     item: {store_price_minor: 120, version: 4, status: 'APPROVED', sale_intent: 'FOR_SALE'}}});
   const plain = {id: 'p', name: 'Zoro', version: 3, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION',
     market_value_minor: 120, condition: 'Near Mint', language: 'English', grouped_quantity: 1};
@@ -373,6 +373,7 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     assert.ok(scan.includes(`const NO_PICTURE = "${SCAN_NO_PICTURE}";`), 'scan tile sentence unchanged');
     assert.ok(sheetSource.includes(`const NO_PICTURE = "${SCAN_NO_PICTURE}";`), 'the sheet says the same sentence');
     assert.ok(scan.includes('"Sell when ready"') && sheetSource.includes('"Sell when ready"'));
+    for (const source of [scan, sheetSource]) assert.doesNotMatch(source, /goes on sale now/, 'never said while the status is Not on sale yet');
     checks++;
   }
 
@@ -398,7 +399,7 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
       body: {version: 3, store_price_minor: 120, condition: 'Near Mint', who_posts: 'SELF'}}], 'the ordinary sale, nothing extra');
     assert.equal(line(f).textContent, WAITING_LINE);
     assert.doesNotMatch(line(f).textContent, /cannot be listed|Try List it again|tell Drop Rate|photo/i);
-    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, 'Not on sale yet.');
+    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, 'Not on sale yet: waiting for a shop picture.');
     assert.equal(wrap.querySelector('.owner-quick-sell-result').textContent, WAITING_LINE);
     assert.equal(note(f).hidden, true);
     assert.deepEqual(sheetButtons(f), ['Change price', 'Stop selling'], 'the seller can still stop it');
@@ -432,7 +433,7 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     f.responses.push(waitingAnswer());
     await press(f, 'List it');
     assert.equal(line(f).textContent, WAITING_LINE);
-    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, 'Not on sale yet.');
+    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, 'Not on sale yet: waiting for a shop picture.');
     // A refusal that is not about the picture keeps its own words.
     const g = fixture('CONSIGNOR');
     g.quick.openSheet(plain); await tick();
@@ -486,7 +487,7 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     assert.equal(f.quick.oneLine({state: 'QUEUED', waiting_for: 'PICTURE'}).tone, 'info');
     const host = f.w.document.getElementById('host');
     f.quick.render(host, waitingAnswer().data);
-    assert.equal(host.querySelector('strong').textContent, 'Not on sale yet: no shop picture yet');
+    assert.equal(host.querySelector('strong').textContent, 'Not on sale yet: waiting for a shop picture');
     const css = fs.readFileSync(path.join(base, 'owner-quick-sell.css'), 'utf8');
     assert.match(css, /\.owner-sell-sheet-note\[hidden\]\{display:none\}/);
     f.dom.window.close(); checks++;
