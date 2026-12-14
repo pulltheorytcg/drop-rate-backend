@@ -258,3 +258,117 @@ async def test_refresh_handles_outage_without_erasing_existing_quotes(monkeypatc
     monkeypatch.setattr(db,'download',failure)
     assert (await db.refresh_dragon_ball_prices(object(),uuid4(),Rates()))['provider_failures']==1
     assert not writes
+
+
+# --- Promotion checklists: unique identity on every side only (14 Dec) ---
+
+def masters_promo():
+    ref = dict(REF, provider_id='428901:P-123.png', set_id='428901', card_number='P-123',
+               name='Vegeta, the Majestic Ruler', rarity='Promo', set_name='Promotion Cards')
+    product = dict(PRODUCT, idProduct=316001, name='Vegeta, the Majestic Ruler', idExpansion=2081)
+    return ref, {'p': product}
+
+
+def fusion_promo():
+    ref = dict(REF, system_code=db.FUSION, provider_id='583901:FP-095', set_id='583901',
+               card_number='FP-095', name='Shallot', rarity='PR', set_name='Promotion Card')
+    product = dict(PRODUCT, idProduct=870095, name='Shallot (FP-095) [Fusion World]', idExpansion=2104)
+    return ref, {'p': product}
+
+
+def test_masters_promo_name_unique_in_promo_checklist_and_expansion_matches():
+    ref, singles = masters_promo()
+    assert db.masters_promo_matches([ref], singles) == {(db.MASTERS, ref['provider_id']): singles['p']}
+    # HTML entity on the Cardmarket side is compared as visible text.
+    singles['p']['name'] = 'Vegeta, the Majestic Ruler&#39;'
+    ref['name'] = "Vegeta, the Majestic Ruler'"
+    assert db.masters_promo_matches([ref], singles)
+    before = deepcopy((ref, singles))
+    assert db.masters_promo_matches([ref], singles) == db.masters_promo_matches([ref], singles)
+    assert (ref, singles) == before
+
+
+@pytest.mark.parametrize('change', ['reprint shares name', 'name in booster checklist', 'two products',
+                                    'other expansion', 'fusion product', 'other name', 'japanese ref',
+                                    'empty name', 'wrong category'])
+def test_masters_promo_ambiguous_or_bad_data_stays_unpriced(change):
+    ref, singles = masters_promo()
+    refs = [ref]
+    if change == 'reprint shares name': refs.append(dict(ref, provider_id='428901:P-123_PR.png', card_number='P-123_PR'))
+    if change == 'name in booster checklist': refs.append(dict(REF, name=ref['name']))
+    if change == 'two products': singles['q'] = dict(singles['p'], idProduct=316002)
+    if change == 'other expansion': singles['p']['idExpansion'] = 2082
+    if change == 'fusion product': singles['p']['name'] += ' [Fusion World]'
+    if change == 'other name': singles['p']['name'] = 'Vegeta, the Majestic Ruler (Alt)'
+    if change == 'japanese ref': ref['language'] = 'Japanese'
+    if change == 'empty name': ref['name'] = singles['p']['name'] = '!!'
+    if change == 'wrong category': singles['p']['idCategory'] = 1050
+    assert not db.masters_promo_matches(refs, singles), change
+
+
+def test_fusion_promo_number_unique_in_whole_file_matches():
+    ref, singles = fusion_promo()
+    assert db.fusion_promo_matches([ref], singles) == {(db.FUSION, ref['provider_id']): singles['p']}
+
+
+@pytest.mark.parametrize('change', ['second product anywhere', 'unhyphenated duplicate', 'parallel ref',
+                                    'same number in booster checklist', 'name differs', 'not base id',
+                                    'not promo set', 'japanese only', 'malformed number'])
+def test_fusion_promo_ambiguous_or_bad_data_stays_unpriced(change):
+    ref, singles = fusion_promo()
+    refs = [ref]
+    if change == 'second product anywhere': singles['q'] = dict(singles['p'], idProduct=1, idExpansion=5633)
+    if change == 'unhyphenated duplicate': singles['q'] = dict(singles['p'], idProduct=1, name='Shallot (FP095) [Fusion World]')
+    if change == 'parallel ref': refs.append(dict(ref, provider_id='583901:FP-095_p1'))
+    if change == 'same number in booster checklist': refs.append(dict(ref, set_id='583007', provider_id='583007:FP-095'))
+    if change == 'name differs': singles['p']['name'] = 'Shallot : Awakened (FP-095) [Fusion World]'
+    if change == 'not base id': ref['provider_id'] = '583901:FP-095_p1'
+    if change == 'not promo set': ref['set_id'] = '583001'
+    if change == 'japanese only': ref['language'] = 'Japanese'
+    if change == 'malformed number': ref['card_number'] = 'FP-95'
+    assert not db.fusion_promo_matches(refs, singles), change
+
+
+@pytest.mark.asyncio
+async def test_refresh_prices_promos_with_their_own_basis_and_never_shares_a_product(monkeypatch):
+    masters_ref, masters_singles = masters_promo()
+    fusion_ref, fusion_singles = fusion_promo()
+    singles = {'m': masters_singles['p'], 'f': fusion_singles['p'], 'base': PRODUCT}
+    prices = {'316001': dict(PRICE, idProduct=316001), '870095': dict(PRICE, idProduct=870095),
+              '549841': PRICE}
+    writes = []
+
+    class Connection:
+        async def fetch(self, sql): return [deepcopy(REF), deepcopy(masters_ref), deepcopy(fusion_ref)]
+        async def executemany(self, sql, values): writes.extend(values)
+
+    @asynccontextmanager
+    async def connection(*args): yield Connection()
+
+    async def download(client, path, **kwargs):
+        if 'nonsingles' in path: return {'set': PACK}, NOW
+        if 'singles' in path: return singles, NOW
+        return prices, NOW
+
+    class Rates:
+        async def quote(self, **kwargs): return FX
+
+    monkeypatch.setattr(db, 'user_connection', connection)
+    monkeypatch.setattr(db, 'download', download)
+    for _ in range(2):  # idempotent re-run
+        writes.clear()
+        report = await db.refresh_dragon_ball_prices(object(), uuid4(), Rates())
+        rows = {w[3]: w for w in writes}
+        assert report['provider_failures'] == 0 and report['promo_matched'] == report['promo_priced'] == 2
+        assert rows[masters_ref['provider_id']][4][0]['match_basis'] == db.MASTERS_PROMO_BASIS
+        assert rows[fusion_ref['provider_id']][4][0]['match_basis'] == db.FUSION_PROMO_BASIS
+        assert all(q['physical_valuation_eligible'] is False
+                   for key in (masters_ref['provider_id'], fusion_ref['provider_id']) for q in rows[key][4])
+        assert rows[REF['provider_id']][4][0]['match_basis'] == 'UNIQUE_RELEASE_AND_PRINTING_IN_BOTH_CHECKLISTS'
+    # A promo whose product is already claimed by another printing stays unpriced.
+    singles['m'] = dict(PRODUCT, name=masters_ref['name'], idExpansion=2081)
+    writes.clear()
+    report = await db.refresh_dragon_ball_prices(object(), uuid4(), Rates())
+    rows = {w[3]: w for w in writes}
+    assert rows[masters_ref['provider_id']][5] is None
+    assert rows[REF['provider_id']][5] is not None
