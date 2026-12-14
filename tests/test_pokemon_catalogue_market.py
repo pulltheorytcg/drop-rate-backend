@@ -138,3 +138,49 @@ async def test_export_outage_preserves_existing_cache(monkeypatch):
     monkeypatch.setattr(market,'user_connection',no_database)
     result=await market.refresh_pokemon_catalogue_prices(object(),uuid4(),object())
     assert result['provider_failures']==1 and result['priced']==0
+
+
+# --- Printed gold-star / Delta Rainbow names Cardmarket spells out (14 Dec) ---
+
+EX_REF = {**REF, 'set_id': 'ex10', 'set_name': 'Unseen Forces', 'provider_id': 'ex10-113', 'name': 'Entei ☆'}
+EX_BOX = {**BOX, 'name': 'Unseen Forces Booster', 'idExpansion': 1548}
+GOLD = {**PRODUCT, 'idExpansion': 1548, 'name': 'Entei Gold Star [Burning Turn | Detonation]'}
+
+
+@pytest.mark.parametrize('ref_name, product_name', [
+    ('Entei ☆', 'Entei Gold Star [Burning Turn | Detonation]'),
+    ('Espeon ★', 'Espeon Gold Star [Psychic Rush]'),
+    ('Groudon Star', 'Groudon Gold Star [Earth Crush]'),
+    ('Charizard ☆ δ', 'Charizard Gold Star δ Delta Species [Rotating Claws | Dark Swirl]'),
+    ('δ Rainbow Energy', 'Rainbow Energy Delta'),
+])
+def test_printed_symbol_names_match_cardmarket_spelling(ref_name, product_name):
+    ref = {**EX_REF, 'name': ref_name}
+    product = {**GOLD, 'name': product_name}
+    assert market.matched_products([ref], {'1': product}, {'b': EX_BOX}) == {'ex10-113': product}
+    quote = market.quotes_for(ref, product, {**PRICE, 'idProduct': product['idProduct']}, NOW, FX)[0]
+    assert quote['match_basis'] == market.SYMBOL_ALIAS_BASIS
+    assert quote['reference_identity']['name'] == ref_name  # printed identity kept
+    # Repeatable and pure.
+    assert market.matched_products([ref], {'1': product}, {'b': EX_BOX}) == {'ex10-113': product}
+    assert product['name'] == product_name and ref['name'] == ref_name
+
+
+@pytest.mark.parametrize('change', ['plain card in checklist too', 'two gold star products', 'plain ref',
+                                    'plain product only', 'star word outside ex era', 'star inside a name',
+                                    'other energy', 'gold star of other card'])
+def test_printed_symbol_alias_stays_unpriced_when_ambiguous_or_different(change):
+    ref = deepcopy(EX_REF); refs = [ref]; products = {'1': deepcopy(GOLD)}
+    if change == 'plain card in checklist too':
+        refs.append({**ref, 'provider_id': 'ex10-10', 'name': 'Entei'})
+    if change == 'two gold star products': products['2'] = {**GOLD, 'idProduct': 124}
+    if change == 'plain ref': ref['name'] = 'Entei'
+    if change == 'plain product only': products['1']['name'] = 'Entei [Burning Turn]'
+    if change == 'star word outside ex era':
+        ref.update(name='Entei Star', set_id='pop5', set_name='Unseen Forces')
+    if change == 'star inside a name': ref['name'] = 'Star Entei'
+    if change == 'other energy':
+        ref['name'] = 'δ Rainbow Energy'; products['1']['name'] = 'Rainbow Energy'
+    if change == 'gold star of other card': products['1']['name'] = 'Raikou Gold Star [Lightning Turn]'
+    assert 'ex10-113' not in market.matched_products(refs, products, {'b': EX_BOX}), change
+    assert 'ex10-10' not in market.matched_products(refs, products, {'b': EX_BOX}), change

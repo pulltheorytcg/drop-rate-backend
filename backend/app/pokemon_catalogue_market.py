@@ -85,6 +85,26 @@ def product_card_name(product):
     return re.sub(r' Lv\.[1-9]\d{0,2}$', '', name)
 
 
+# Printed symbols the checklist keeps but Cardmarket spells out (verified on
+# the 14 Dec 2026 export): the gold-star "☆"/"★" (EX-era checklists also
+# write it as a trailing " Star") is "Gold Star" on Cardmarket, and Delta
+# Rainbow Energy is "Rainbow Energy Delta". The rewrite is used only to LOOK UP
+# the product; uniqueness inside the checklist still uses the printed name, so
+# a plain card and its gold-star card in one release stay unpriced together.
+SYMBOL_ALIAS_BASIS = 'UNIQUE_PRINTED_SYMBOL_NAME_IN_COMPLETE_RELEASE_CHECKLISTS'
+EXACT_NAME_ALIASES = {'δ Rainbow Energy': 'Rainbow Energy Delta'}
+
+
+def reference_lookup_name(ref):
+    name = str(ref.get('name') or '')
+    if name in EXACT_NAME_ALIASES:
+        return EXACT_NAME_ALIASES[name]
+    symbol = re.sub(r' [☆★](?= δ$|$)', ' Gold Star', name)
+    if symbol == name and ref.get('set_id') in EX_RELEASE_TITLES:
+        symbol = re.sub(r'(?<=\S)(?<!Gold) Star(?= δ$|$)', ' Gold Star', name)
+    return symbol
+
+
 def matched_products(references, singles, packaging):
     expansions = defaultdict(set)
     for product in packaging.values():
@@ -123,7 +143,7 @@ def matched_products(references, singles, packaging):
                                       for title in release_titles(ref)))
         if len(expansion_ids) != 1:
             continue
-        candidates = products.get((next(iter(expansion_ids)), name), [])
+        candidates = products.get((next(iter(expansion_ids)), normalized(reference_lookup_name(ref))), [])
         if len(candidates) == 1:
             result[ref['provider_id']] = candidates[0]
     return result
@@ -153,7 +173,8 @@ def quotes_for(ref, product, price, observed, conversion):
             'observed_at':observed.isoformat(),'finish':label,
             'valuation_role':'MIXED_LANGUAGE_REFERENCE','physical_language_confirmed':False,
             'condition_specific':False,'physical_valuation_eligible':False,
-            'match_basis':'UNIQUE_NAME_IN_COMPLETE_RELEASE_CHECKLISTS',
+            'match_basis':(SYMBOL_ALIAS_BASIS if reference_lookup_name(ref) != ref['name']
+                           else 'UNIQUE_NAME_IN_COMPLETE_RELEASE_CHECKLISTS'),
             'collector_number_supplied_by_marketplace':False,
             'reference_identity':{key:ref[key] for key in ('name','set_id','card_number','set_name')},
             'fx_rate_to_gbp':str(conversion.rate),'fx_source':conversion.source,
