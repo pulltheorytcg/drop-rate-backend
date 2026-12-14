@@ -27,7 +27,7 @@ const item = (id, extra = {}) => ({id, inventory_code: `INV-${id}`, name: `Card 
 function newDevice() { return {databases: new Map(), storage: {}, caches: new Set(), workers: new Set(), log: []}; }
 function newServer() {
   return {
-    versions: {}, down: false, refuse: null, consentStatus: 201, consents: [], hold: null, held: [],
+    versions: {}, down: false, refuse: null, consentStatus: 201, consents: [], consentBy: [], account: null, readStatus: null, hold: null, held: [],
     feed: {cursor: 'cursor-1', reset: false, changed: [], removed: []},
     answers: {
       '/api/v1/access/me': {access: {access_role: 'OWNER', portal: 'OWNER_PORTAL', display_name: 'Test seller'}},
@@ -119,10 +119,19 @@ function page(device, server, {file = 'owner.html', url = 'https://example.test/
     const json = (status, body, etag = null) => ({ok: status >= 200 && status < 300, status,
       headers: {get: name => (name === 'ETag' ? etag : null)}, json: async () => clone(body)});
     if (server.refuse?.[pathOnly]) return json(server.refuse[pathOnly], {detail: 'Owner profile unavailable'});
+    if (pathOnly === '/api/v1/owner/device-storage-consent' && method === 'GET') {
+      // The account's latest recorded answer, from any device (server.account), for the hub's "ask or not".
+      if (server.readStatus) return json(server.readStatus, {detail: 'unavailable'});
+      const who = String(call.headers.Authorization || call.headers.authorization || '');
+      const own = server.consents.filter((_, index) => server.consentBy[index] === who);
+      const latest = own.length ? own[own.length - 1] : (server.account?.[who.replace('Bearer access-', '')] || null);
+      return json(200, {notice_version: 1, consent: clone(latest)});
+    }
     if (pathOnly === '/api/v1/owner/device-storage-consent') {
       if (server.consentStatus !== 201) return json(server.consentStatus, {detail: 'unavailable'});
       const payload = JSON.parse(call.body);
       server.consents.push(payload);
+      server.consentBy.push(String(call.headers.Authorization || call.headers.authorization || ''));
       return json(201, {recorded: true, replayed: false, consent: payload});
     }
     if (pathOnly === '/api/v1/owner/inventory/changes') return json(200, server.feed);
@@ -515,5 +524,75 @@ const stored = (device, user, store) => [...(device.databases.get(`drop-rate-dev
     f.leave(); groups++;
   }
 
+  // Cut list 14 Dec 2026, item 4: the hub question is only for an account that has never answered.
+  {
+    // Answered at sign-up on another device: this device does not ask; nothing is kept; Settings still works.
+    const CONSENT = '/api/v1/owner/device-storage-consent';
+    const device = newDevice(), server = newServer();
+    server.account = {a: {choice: 'REFUSED', source: 'SIGN_UP', notice_version: 1, device_class: 'PHONE'}};
+    const f = await hubFor(device, server, 'a');
+    assert.equal(f.hidden('owner-device-storage-prompt'), true, 'an account that answered at sign-up is not asked in the hub');
+    assert.equal(f.calls.filter(call => call.path === CONSENT && call.method === 'GET').length, 1);
+    assert.equal(server.consents.length, 0, 'not asking records nothing');
+    f.leave();
+    const second = await hubFor(device, server, 'a');
+    assert.equal(second.calls.filter(call => call.path === CONSENT).length, 0, 'the server is asked once, not on every visit');
+    assert.equal(second.hidden('owner-device-storage-prompt'), true);
+    second.leave();
+    const f2 = await hubFor(device, server, 'a');
+    await f2.view('inventory'); await f2.view('profile');
+    assert.equal(device.databases.size, 0); assert.equal(device.workers.size, 0);
+    assert.equal(f2.store().allowed('a'), false, 'a yes on another device is not a yes for this one');
+    const box = f2.w.document.getElementById('owner-device-storage-switch');
+    assert.equal(box.checked, false); assert.equal(box.disabled, false, 'the setting stays in Settings');
+    await f2.toggle('owner-device-storage-switch', true);
+    assert.deepEqual(server.consents.map(c => [c.choice, c.source]), [['GRANTED', 'PROFILE']]);
+    assert.equal(f2.store().allowed('a'), true);
+    f2.leave();
+    const next = await hubFor(device, server, 'a');
+    assert.equal(next.calls.filter(call => call.path === CONSENT).length, 0, 'a device with its own answer does not ask the server');
+    assert.equal(next.hidden('owner-device-storage-prompt'), true);
+    next.leave(); groups++;
+  }
+  {
+    // Said yes at sign-up elsewhere: still no question here, and still nothing kept here without its own yes.
+    const device = newDevice(), server = newServer();
+    server.account = {a: {choice: 'GRANTED', source: 'SIGN_UP', notice_version: 1, device_class: 'PHONE'}};
+    const f = await hubFor(device, server, 'a');
+    assert.equal(f.hidden('owner-device-storage-prompt'), true);
+    await f.view('inventory');
+    assert.equal(device.databases.size, 0); assert.deepEqual(f.puts(), []); assert.equal(device.workers.size, 0);
+    f.leave(); groups++;
+  }
+  {
+    // An answer given under an older notice is not an answer to this one: asked, as before.
+    const device = newDevice(), server = newServer();
+    server.account = {a: {choice: 'GRANTED', source: 'SIGN_UP', notice_version: 0, device_class: 'PHONE'}};
+    const f = await hubFor(device, server, 'a');
+    assert.equal(f.hidden('owner-device-storage-prompt'), false);
+    f.leave(); groups++;
+  }
+  {
+    // The check fails: no question, nothing kept, the hub still opens.
+    const device = newDevice(), server = newServer();
+    server.readStatus = 503;
+    const f = await hubFor(device, server, 'a');
+    assert.equal(f.hidden('owner-device-storage-prompt'), true);
+    assert.equal(f.text('owner-total-inventory'), '2');
+    assert.equal(device.databases.size, 0); assert.equal(server.consents.length, 0);
+    assert.equal(f.w.document.getElementById('owner-device-storage-switch').disabled, false);
+    f.leave(); groups++;
+  }
+  {
+    // Another user signs in on the same device while the first user's check is still out: its answer is dropped.
+    const device = newDevice(), server = newServer();
+    server.hold = call => call.path === '/api/v1/owner/device-storage-consent' && call.method === 'GET' && server.held.length === 0;
+    const f = await hubFor(device, server, 'a');
+    assert.equal(server.held.length, 1);
+    f.run("saveSession({access_token:'access-b',refresh_token:'refresh-b',user:{id:'b',email:'b@example.test'}});");
+    server.held.shift()(); await settle();
+    assert.equal(f.hidden('owner-device-storage-prompt'), true, "user a's answer never opens the question for user b");
+    f.leave(); groups++;
+  }
   console.log(`Device storage: ${groups} consent, return-visit, clearing, never-stored and failure groups passed.`);
 })().catch(error => { console.error(error); process.exit(1); });
