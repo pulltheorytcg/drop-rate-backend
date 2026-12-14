@@ -26,6 +26,7 @@
 .owner-portal-page .owner-dispatch-meta{font-size:.66rem;color:#667b93;overflow-wrap:anywhere}
 .owner-portal-page .owner-dispatch-blockers{padding-left:17px;margin:11px 0 0;color:#5b6f85;font-size:.66rem;line-height:1.55}
 .owner-portal-page .owner-dispatch-blockers li+li{margin-top:2px}
+.owner-portal-page .owner-dispatch-problem{margin:11px 0 0;font-size:.85rem;font-weight:700;line-height:1.45;color:#a3330b}
 .owner-portal-page #owner-dispatch-refresh{
   background:#fff;border:1px solid #d7e1ee;border-radius:9px;padding:7px 12px;
   color:#25456f;font-size:.7rem;font-weight:800

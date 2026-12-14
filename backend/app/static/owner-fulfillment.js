@@ -2,7 +2,11 @@
 
 /* Seller Hub Sales → To ship. Every row is a physical owner allocation, not
    the entire Shopify order. Never fetch buyer addresses or imply that a
-   carrier label or tracking has been created. */
+   carrier label or tracking has been created.
+
+   Wording (cut list 14 Dec 2026, item 2): a seller sees one plain sentence per
+   order saying what happened and what to do, and never an internal code. The
+   technical reasons and the Shopify checks are shown to founders only. */
 (() => {
   const ids = {
     panel: "owner-dispatch-review",
@@ -16,6 +20,7 @@
     verifyShopify: "owner-dispatch-shopify-check",
     shopifyStatus: "owner-dispatch-shopify-status",
   };
+  // Founders only: one technical line per reason code.
   const reasonLabels = {
     ORDER_REFUND_REVIEW_REQUIRED: "Refund review needed",
     PHYSICAL_INVENTORY_STATE_MISMATCH: "Physical inventory requires review",
@@ -40,6 +45,52 @@
     SHOPIFY_LABEL_QUOTE_AND_PURCHASE_JOURNAL_PENDING: "Carrier cost approval and duplicate-purchase protection pending",
     LOCAL_PARTIAL_REFUND_REVIEW_REQUIRED: "Refund requires manual review",
   };
+  /* Reasons that are true of every order while Drop Rate arranges the postage
+     label itself. They ask nothing of the seller, so the seller is not told. */
+  const standingReasons = new Set([
+    "PHYSICAL_SHIPPER_UNVERIFIED",
+    "CARRIER_AND_SHOPIFY_FULFILMENT_NOT_CONNECTED",
+    "SHOPIFY_LABEL_QUOTE_AND_PURCHASE_JOURNAL_PENDING",
+  ]);
+  // Sellers: the first group that matches gives the one sentence shown.
+  const sellerSentences = [
+    [["ORDER_REFUND_REVIEW_REQUIRED", "SHOPIFY_ORDER_CANCELLED", "LOCAL_PARTIAL_REFUND_REVIEW_REQUIRED"],
+      "This order has been cancelled or refunded. Do not post the card. If you have already posted it, contact Drop Rate."],
+    [["SHOPIFY_ORDER_ALREADY_FULFILLED", "FULFILMENT_ORDER_NOT_OPEN", "FULFILMENT_ALREADY_DISPATCHED_OR_RESERVED"],
+      "This order is already marked as sent. If you have not posted the card, contact Drop Rate."],
+    [["SHOPIFY_ORDER_PAYMENT_NOT_VERIFIED"],
+      "The buyer's payment has not gone through yet. Do not post the card until this message has gone."],
+    [["INTERNATIONAL_CUSTOMS_AND_INSURANCE_REVIEW"],
+      "This order is going abroad and Drop Rate has to check customs first. Do not post the card until Drop Rate sends you the label."],
+    [["SHOPIFY_CHECK_UNAVAILABLE"],
+      "We could not check this order just now. Close this and try again in a few minutes."],
+  ];
+  const sellerHold = "Drop Rate needs to check this order first. Do not post the card yet. If this message is still here tomorrow, contact Drop Rate.";
+
+  /* `state` is the owner portal's shared top-level object (owner-portal.js).
+     The same founder test the server uses (access_control.is_founder ->
+     business_allowed from /api/v1/access/me), as in owner-quick-sell.js. */
+  const isFounder = () => typeof state !== "undefined" && state?.access?.business_allowed === true;
+
+  // One plain sentence for a seller, or "" when nothing is wrong with the order.
+  function sellerSentence(codes) {
+    const real = (Array.isArray(codes) ? codes : []).filter((code) => !standingReasons.has(code));
+    if (!real.length) return "";
+    for (const [group, sentence] of sellerSentences) {
+      if (real.some((code) => group.includes(code))) return sentence;
+    }
+    return sellerHold;
+  }
+  const founderLabels = (codes) => (Array.isArray(codes) ? codes : [])
+    .map((code) => reasonLabels[code] || `Dispatch verification required (${code})`);
+  window.DropRateOrderProblems = {sellerSentence, isFounder};
+
+  function showFounderTools() {
+    const founder = isFounder();
+    element(ids.verifyShopify)?.classList.toggle("hidden", !founder);
+    element(ids.shopifyStatus)?.classList.toggle("hidden", !founder);
+    return founder;
+  }
   const page = {offset: 0, limit: 25, total: 0};
   let authenticated = false;
   let generation = 0;
@@ -221,52 +272,56 @@
       result.capabilities?.dispatch_confirmation,
       result.capabilities?.shopify_tracking_sync,
     ].some((enabled) => enabled !== false);
+    const founder = showFounderTools();
     // Never display a fake operational control if the backend contract changed.
     if (unavailable) {
-      itemText(element(ids.status), "Shipping capability changed. Contact Drop Rate before dispatch.");
+      itemText(element(ids.status), "Posting has changed. Contact Drop Rate before you post anything.");
       renderPagination();
       return;
     }
     itemText(element(ids.total), String(page.total));
     if (!rows.length) {
-      list.append(tag("p", "owner-dispatch-empty",
-        "No paid Shopify order items currently require dispatch review."));
-      itemText(element(ids.status),
-        "When a Shopify purchase is recorded against your physical stock, it will appear here. Carrier labels are not yet connected.");
+      list.append(tag("p", "owner-dispatch-empty", "No orders to post right now."));
+      itemText(element(ids.status), "When one of your cards sells, it appears here.");
       renderPagination();
       return;
     }
-    itemText(element(ids.status),
-      "These are your allocated items only. Shipment labels, buyer addresses and Shopify dispatch confirmation are not yet enabled.");
+    itemText(element(ids.status), "Each sold card below says what to do next.");
     for (const entry of rows) {
       const card = document.createElement("article");
       card.className = "owner-dispatch-item";
       const head = document.createElement("div");
       head.className = "owner-dispatch-item-head";
       const ebay = entry.channel === "EBAY";
+      // The Shopify set-up reasons and checks below do not apply to eBay sales.
+      const reasons = !ebay && Array.isArray(entry.blockers) ? entry.blockers : [];
+      const problem = sellerSentence(reasons);
       head.append(
-        tag("strong", "", ebay ? `eBay order ${entry.order_number || ""}`.trim() : (entry.order_number || "Shopify order")),
-        tag("span", "owner-dispatch-pill", ebay ? "Sold on eBay" : "Requires review")
+        tag("strong", "", ebay ? `eBay order ${entry.order_number || ""}`.trim() : (entry.order_number || "Order")),
+        tag("span", "owner-dispatch-pill", ebay ? "Sold on eBay"
+          : problem ? "On hold"
+            : entry.posting?.posted_at ? "Posted"
+              : entry.who_posts === "DROP_RATE" ? "Drop Rate posts" : "To post")
       );
       card.append(head);
       card.append(tag("div", "owner-dispatch-product", heading(entry)));
       card.append(tag("div", "owner-dispatch-meta",
         [entry.inventory_code, entry.set_name, currency(entry.net_sale_minor)]
           .filter(Boolean).join(" · ")));
-      // The Shopify set-up reasons and checks below do not apply to eBay sales.
-      const reasons = !ebay && Array.isArray(entry.blockers) ? entry.blockers : [];
-      const detail = document.createElement("ul");
-      detail.className = "owner-dispatch-blockers";
-      for (const reason of reasons) {
-        detail.append(tag("li", "", reasonLabels[reason] || "Dispatch verification required"));
+      if (problem) card.append(tag("p", "owner-dispatch-problem", problem));
+      if (founder && reasons.length) {
+        const detail = document.createElement("ul");
+        detail.className = "owner-dispatch-blockers";
+        for (const label of founderLabels(reasons)) detail.append(tag("li", "", label));
+        card.append(detail);
       }
-      if (!ebay) card.append(detail);
       renderPosting(entry, card);
 
       // This is a real Shopify read-only check. No "Buy" or "Dispatch"
       // affordance may be shown before a separately approved cost-backed
       // purchase journal and physical-custody verification exist.
       if (!ebay && /^[0-9a-f-]{36}$/i.test(String(entry.order_item_id || ""))) {
+        // Founders only: the live Shopify check answers in technical reasons.
         const button = tag("button", "owner-dispatch-remote-check", "Check Shopify");
         button.type = "button";
         const remote = tag("p", "owner-dispatch-remote-status", "");
@@ -281,9 +336,7 @@
             );
             if (sequence !== generation || !visible() || !card.isConnected) return;
             const detailReasons = Array.isArray(data.blockers) ? data.blockers : [];
-            const summaries = detailReasons.map((reason) =>
-              reasonLabels[reason] || "Dispatch verification required"
-            );
+            const summaries = founderLabels(detailReasons);
             itemText(remote,
               data.shopify_connected === true
                 ? `Shopify checked · ${summaries.join(" · ") || "Review required"} · No label purchased`
@@ -306,8 +359,12 @@
         });
         const actionRow = document.createElement("div");
         actionRow.className = "owner-dispatch-action-row";
-        actionRow.append(fulfillButton, button);
-        card.append(actionRow, remote);
+        actionRow.append(fulfillButton);
+        card.append(actionRow);
+        if (founder) {
+          actionRow.append(button);
+          card.append(remote);
+        }
       }
       list.append(card);
       // In-app Shopify labels (owner-labels.js) add their own box, only when
@@ -325,7 +382,8 @@
   async function refresh() {
     if (!visible()) return;
     const sequence = ++generation;
-    itemText(element(ids.status), "Checking your allocated Shopify orders…");
+    showFounderTools();
+    itemText(element(ids.status), "Checking your orders…");
     try {
       if (typeof apiRequest !== "function") throw new Error("Sign in before loading dispatch");
       const params = new URLSearchParams({
@@ -339,13 +397,14 @@
       clear(element(ids.list));
       page.total = 0;
       itemText(element(ids.total), "—");
-      itemText(element(ids.status), "Unable to verify dispatch. Refresh or try signing in again.");
+      itemText(element(ids.status), "Could not load your orders. Press Refresh, or sign in again.");
       renderPagination();
     }
   }
 
+  // Founders only (the button is hidden for sellers): Drop Rate's Shopify connection.
   element(ids.verifyShopify)?.addEventListener("click", async () => {
-    if (!visible()) return;
+    if (!visible() || !isFounder()) return;
     const sequence = generation;
     const button = element(ids.verifyShopify);
     button.disabled = true;
@@ -383,6 +442,8 @@
     clear(element(ids.list));
     itemText(element(ids.status), "");
     itemText(element(ids.shopifyStatus), "Shopify verification available after sign-in.");
+    element(ids.verifyShopify)?.classList.add("hidden");
+    element(ids.shopifyStatus)?.classList.add("hidden");
   }, {capture: true});
   document.addEventListener("hub-ready", () => {
     authenticated = true;
