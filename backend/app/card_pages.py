@@ -808,6 +808,12 @@ async def price_printings(connection: Any, cards: list[Mapping[str, Any]], *, no
         cardmarket = market_price.cardmarket_quote(quoted, finish=finish, language=card["language"],
                                                    checked=checked, now=now) if finish else None
         decision = market_price.decide(asking=asking, cardmarket_minor=cardmarket)
+        if (decision["source"] == market_price.CARDMARKET
+                and not market_price.cardmarket_verified(quoted, card["provider_id"])):
+            # Lead decision 14 Dec 2026: an unverified parallel price is not shown as a fact anywhere
+            # on the store (card page, top cards, totals, averages, index). Stored prices unchanged.
+            decision = {"market_value_minor": None, "source": None, "label": "No verified UK price",
+                        "seller_count": None, "checked_at": None}
         if decision["source"] == market_price.CARDMARKET:
             decision["checked_at"] = checked
         out[card["key"]] = decision
