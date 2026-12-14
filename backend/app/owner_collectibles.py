@@ -50,6 +50,9 @@ class CollectibleIntakeRequest(ManualInventoryCreate):
     # Listing price belongs to the later sale flow, not collection admission.
     store_price_minor: None = None
     copy_serial_number: str | None = Field(default=None, max_length=80)
+    # Football checklist reference the seller picked (football_checklist_api.after_seller_add).
+    # Not part of the edition identity; only links it and copies that one card's picture.
+    reference_key: str | None = Field(default=None, pattern=r"^x:[a-f0-9]{64}$")
 
     @model_validator(mode="after")
     def validate_category(self):
@@ -92,6 +95,8 @@ class CollectibleIntakeRequest(ManualInventoryCreate):
                 raise ValueError("The copy and reference must use the same language")
         if self.category == "FIGURES" and (self.grading_company or self.grade or self.certificate_number):
             raise ValueError("Figures do not use card or comic grading fields")
+        if self.reference_key and (self.category != "SPORTS" or product is None or product.sports_card is None):
+            raise ValueError("A checklist reference can only be linked to a new sports card")
         if self.category == "SPORTS" and self.grading_company and not self.certificate_number:
             raise ValueError("Enter the graded sports card's certificate number")
         self.copy_serial_number = self.copy_serial_number.strip() if self.copy_serial_number else None
@@ -128,7 +133,7 @@ async def _add_collectible(payload, request, user, access, idempotency_key):
         if system == "SPORTS_CARDS" and not sport_allowed(sports.get("sport")):
             raise HTTPException(422, SPORT_NOT_ALLOWED)
 
-    values = payload.model_dump(exclude={"category", "copy_serial_number"})
+    values = payload.model_dump(exclude={"category", "copy_serial_number", "reference_key"})
     if payload.category in {"GRADED_CARD", "SEALED"}:
         marker = LABEL_NOTE if payload.category == "GRADED_CARD" else SEALED_NOTE
         values["notes"] = "\n".join(filter(None, (marker, payload.notes)))[:2000]
@@ -137,9 +142,16 @@ async def _add_collectible(payload, request, user, access, idempotency_key):
         values["notes"] = "\n".join(filter(None, (f"Serial number: {payload.copy_serial_number}", payload.notes)))
     intake = ManualInventoryCreate.model_validate(values)
     try:
-        return await create_inventory_intake(intake, request, user, idempotency_key)
+        result = await create_inventory_intake(intake, request, user, idempotency_key)
     except asyncpg.UniqueViolationError as exc:
         raise HTTPException(409, "This certificate is already recorded. Check your collection or contact Drop Rate.") from exc
+    catalogue_id = (result.get("catalogue") or {}).get("id") if isinstance(result, dict) else None
+    if payload.reference_key and catalogue_id and payload.new_catalogue is not None:
+        from .football_checklist_api import after_seller_add
+        await after_seller_add(request.app.state.db_pool, user.user_id, request.state.request_id,
+                               catalogue_id=catalogue_id, reference_key=payload.reference_key,
+                               sports_card=payload.new_catalogue.sports_card.model_dump())
+    return result
 
 
 @router.post("/api/v1/owner/collectibles/intake", status_code=201)

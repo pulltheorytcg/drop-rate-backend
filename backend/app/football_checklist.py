@@ -10,14 +10,20 @@ How it works
    (``/set-<id>/<slug>``), which lists every card of that subset or parallel. Each subset page
    is parsed in full and checked against the card count the page itself declares; anything that
    does not add up fails closed and that set is not stored.
-2. **Stage** (``PgStageStore``): one row per subset page in ``tcg_private.football_checklist_sets``
-   (migration 20261215100000), written only through SECURITY DEFINER functions. A set already
-   staged with the same parser revision is skipped on the next run (resumable); re-staging the
-   same content is a no-op (idempotent). Every run leaves a receipt in ``tcg.reference_sync_runs``.
-3. **Publish** (``publish_staged``): the staged rows become one R2-first catalogue partition
-   (provider ``sportscardchecklist``, ``SPORTS_CARDS``, English), uploaded and read back through
-   the same codec and compare-and-swap pointer as every other R2-first source. That partition is
-   what catalogue search/browse, add-by-reference and the scanner's reference lookup read today.
+2. **Classify** (``classify_line``): within one product line, a subset page that repeats an
+   own subset's numbers and players under a colour/finish name (or with every card serial
+   numbered) is a *parallel* of it. Parallels are kept as a short list on their parent subset
+   (name, print run, source page, which numbers), never as card rows; anything ambiguous stays
+   its own subset with no parallel link.
+3. **Stage** (``PgStageStore``): one row per product line in ``tcg_private.football_checklist_lines``
+   plus one row per season in ``tcg_private.football_checklist_seasons`` (migration
+   20261215100000), written only through SECURITY DEFINER functions. Staged lines are skipped on
+   the next run (resumable); re-staging the same content is a no-op (idempotent). Every run leaves
+   a receipt in ``tcg.reference_sync_runs``.
+4. **Publish** (``publish_staged``): complete seasons, newest first, become one R2-first catalogue
+   partition (provider ``sportscardchecklist``) of base and insert cards only, inside the row and
+   shared index-byte limits. That partition is what catalogue search/browse, add-a-card and the
+   scanner's reference lookup read. ``run_loop`` (started in main.py) does all of this daily.
 
 Politeness and safety: a plain, named user agent (no browser disguise, no personal details);
 robots.txt is fetched and obeyed on every run; at most one request per 2.5 seconds; bounded
@@ -498,27 +504,163 @@ def parse_set_page(text: str, url: str) -> SetPage:
                    league=league_for(product_line), source_url=url, declared_count=declared, cards=cards)
 
 
+# --------------------------------------------------------------------------- base / insert / parallel
+
+# A parallel's own name (what follows its parent subset's name) must say a colour or finish,
+# or every card on it must carry a serial number. Otherwise it stays its own subset.
+_FINISH = re.compile(
+    r"\b(?:red|blue|green|gold|golden|orange|black|white|purple|pink|aqua|yellow|silver|bronze|teal|"
+    r"sky|ruby|emerald|sapphire|platinum|rose|magenta|lime|neon|copper|camo|refractors?|prizms?|"
+    r"sparkle|rainbow|foil\w*|\w*fractors?|mini-diamond|diamond|wave|shimmer|mojo|speckle|ice|holo|"
+    r"lava|atomic|pulsar|mosaic|scope|snakeskin|velocity|disco|laser|lazer|blackout|plates?|tie-dye|"
+    r"zebra|tiger|parallels?)\b", re.I)
+
+
+def _name_key(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
+def _card_keys(page: SetPage) -> set[tuple[str, str]]:
+    return {(card.card_number.casefold(), _name_key(card.athlete)) for card in page.cards}
+
+
+def _uniform_serial(page: SetPage) -> int | None:
+    serials = {card.print_run for card in page.cards}
+    return serials.pop() if len(serials) == 1 else None
+
+
+def classify_line(pages: list[SetPage]) -> tuple[list[SetPage], list[dict]]:
+    """Split one line's subset pages into own subsets (base and inserts) and parallels.
+
+    A page is a parallel of subset Q when Q's name is a word prefix of its name (the base set
+    counts as an empty prefix), every (number, player) on it also appears on Q, Q is itself
+    an own subset, and the extra name says a colour/finish or every card is serial numbered.
+    If two parents qualify equally, or nothing qualifies, the page stays its own subset with
+    no parallel link (fail safe: never attach a card to the wrong parallel list).
+    """
+    own: dict[int, SetPage] = {}
+    parallels: list[dict] = []
+    base = [p for p in pages if p.parallel == "Base"]
+    rest = sorted((p for p in pages if p.parallel != "Base"),
+                  key=lambda p: (len(p.subset.split()), len(p.subset), p.set_id))
+    for page in base:
+        own[page.set_id] = page
+    for page in rest:
+        words = page.subset.split()
+        keys = _card_keys(page)
+        candidates = []
+        for parent in own.values():
+            if parent.parallel == "Base":
+                depth, remainder = 0, page.subset
+            else:
+                parent_words = parent.subset.split()
+                if (len(parent_words) >= len(words)
+                        or [w.casefold() for w in words[:len(parent_words)]] != [w.casefold() for w in parent_words]):
+                    continue
+                depth, remainder = len(parent_words), " ".join(words[len(parent_words):])
+            if not remainder or not keys or not keys <= _card_keys(parent):
+                continue
+            if not (_FINISH.search(remainder) or all(card.print_run for card in page.cards)):
+                continue
+            candidates.append((depth, parent, remainder))
+        candidates.sort(key=lambda item: -item[0])
+        if not candidates or (len(candidates) > 1 and candidates[0][0] == candidates[1][0]):
+            own[page.set_id] = page
+            continue
+        _, parent, remainder = candidates[0]
+        parent_numbers = {card.card_number for card in parent.cards}
+        numbers = sorted({card.card_number for card in page.cards})
+        parallels.append({"set_id": page.set_id, "parent_set_id": parent.set_id, "name": remainder[:100],
+                          "print_run": _uniform_serial(page), "source_url": page.source_url,
+                          "card_count": len(page.cards),
+                          "numbers": None if set(numbers) == parent_numbers else numbers})
+    return sorted(own.values(), key=lambda p: p.set_id), sorted(parallels, key=lambda p: p["set_id"])
+
+
+@dataclass
+class LineStage:
+    season: str
+    raw_season: str
+    line_slug: str
+    line_name: str
+    manufacturer: str
+    source_url: str
+    set_ids: list[int]
+    failed_sets: list[int]
+    subsets: list[dict]
+    parallels: list[dict]
+
+    def to_json(self) -> dict:
+        return asdict(self)
+
+    def content_sha256(self) -> str:
+        return hashlib.sha256(json.dumps(self.to_json(), sort_keys=True, ensure_ascii=False,
+                                         separators=(",", ":")).encode()).hexdigest()
+
+    @property
+    def row_count(self) -> int:
+        return sum(len(subset["cards"]) for subset in self.subsets)
+
+
+def build_line(line: LineRef, raw_season: str, line_name: str, set_ids: list[int],
+               pages: list[SetPage], failed: list[int]) -> LineStage:
+    own, parallels = classify_line(pages)
+    # A parallel whose parent page failed cannot be linked; a failed page is retried next run.
+    subsets = [{**page.to_json(), "kind": "BASE" if page.parallel == "Base" else "INSERT"} for page in own]
+    return LineStage(line.season, raw_season, line.slug, line_name, line.manufacturer, line.url,
+                     sorted(set_ids), sorted(failed), subsets, parallels)
+
+
 # --------------------------------------------------------------------------- staging stores
+
+SEASON_STATUSES = ("STAGING", "COMPLETE", "PUBLISHED", "OVER_BUDGET")
+
 
 class MemoryStageStore:
     """Dry runs and tests: same interface as the database store, kept in memory."""
 
-    def __init__(self, done: Iterable[int] = ()):
-        self.sets: dict[int, dict] = {}
-        self.done = set(done)
+    def __init__(self):
+        self.lines: dict[tuple[str, str], dict] = {}
+        self.seasons: dict[str, dict] = {}
         self.runs: list[dict] = []
 
-    async def finished_set_ids(self, parser_revision: str) -> set[int]:
-        return set(self.done) | {k for k, v in self.sets.items() if v["parser_revision"] == parser_revision}
+    async def finished_lines(self, parser_revision: str) -> dict[tuple[str, str], dict]:
+        return {key: {"set_ids": v["line"]["set_ids"], "failed_sets": v["line"]["failed_sets"],
+                      "attempts": v["attempts"]}
+                for key, v in self.lines.items() if v["parser_revision"] == parser_revision}
 
-    async def put_set(self, page: SetPage, *, parser_revision: str, fetched_at: datetime) -> str:
-        digest = page.content_sha256()
-        old = self.sets.get(page.set_id)
+    async def put_line(self, line: LineStage, *, parser_revision: str, fetched_at: datetime) -> str:
+        key, digest = (line.season, line.line_slug), line.content_sha256()
+        old = self.lines.get(key)
+        attempts = (old["attempts"] + 1) if old and line.failed_sets else (1 if line.failed_sets else 0)
         if old and old["content_sha256"] == digest and old["parser_revision"] == parser_revision:
+            old["attempts"] = attempts
             return "UNCHANGED"
-        self.sets[page.set_id] = {"page": page.to_json(), "content_sha256": digest,
-                                  "parser_revision": parser_revision, "fetched_at": fetched_at}
+        self.lines[key] = {"line": line.to_json(), "content_sha256": digest, "attempts": attempts,
+                           "parser_revision": parser_revision, "fetched_at": fetched_at}
         return "UPDATED" if old else "INSERTED"
+
+    async def seasons_state(self) -> dict[str, dict]:
+        return {k: dict(v) for k, v in self.seasons.items()}
+
+    async def put_season(self, season: str, raw_season: str, line_slugs: list[str]) -> None:
+        old = self.seasons.get(season)
+        slugs = sorted(set(line_slugs))
+        if old and old["line_slugs"] == slugs:
+            return
+        self.seasons[season] = {"season": season, "raw_season": raw_season, "line_slugs": slugs,
+                                "status": "STAGING", "checked_at": None, "published_revision": None,
+                                "note": None}
+
+    async def mark_season(self, season: str, status: str, *, note: str | None = None,
+                          revision: str | None = None) -> None:
+        state = self.seasons[season]
+        state["status"] = status
+        state["note"] = note
+        if status in {"COMPLETE", "PUBLISHED", "OVER_BUDGET"}:
+            state["checked_at"] = datetime.now(timezone.utc)
+        if revision:
+            state["published_revision"] = revision
 
     async def start_run(self) -> str:
         self.runs.append({"status": "RUNNING"})
@@ -527,9 +669,9 @@ class MemoryStageStore:
     async def finish_run(self, run_id: str, status: str, report: dict) -> None:
         self.runs[int(run_id) - 1] = {"status": status, "report": report}
 
-    async def staged_pages(self, seasons: frozenset[str] | None = None) -> list[dict]:
-        return [v["page"] for _, v in sorted(self.sets.items())
-                if seasons is None or v["page"]["season"] in seasons]
+    async def staged_lines(self, seasons: Iterable[str]) -> list[dict]:
+        wanted = set(seasons)
+        return [v["line"] for k, v in sorted(self.lines.items()) if k[0] in wanted]
 
 
 class PgStageStore:
@@ -544,18 +686,42 @@ class PgStageStore:
         from .db import user_connection
         return user_connection(self.pool, self.actor, "football-checklist-" + label)
 
-    async def finished_set_ids(self, parser_revision: str) -> set[int]:
-        async with self._connection("done") as connection:
-            rows = await connection.fetchval(
-                "select tcg_private.football_checklist_finished_sets($1)", parser_revision)
-        return {int(value) for value in (rows or [])}
+    @staticmethod
+    def _json(value):
+        return json.loads(value) if isinstance(value, str) else value
 
-    async def put_set(self, page: SetPage, *, parser_revision: str, fetched_at: datetime) -> str:
+    async def finished_lines(self, parser_revision: str) -> dict[tuple[str, str], dict]:
+        async with self._connection("done") as connection:
+            value = self._json(await connection.fetchval(
+                "select tcg_private.football_checklist_finished_lines($1)", parser_revision)) or []
+        return {(item["season"], item["line_slug"]): item for item in value}
+
+    async def put_line(self, line: LineStage, *, parser_revision: str, fetched_at: datetime) -> str:
         async with self._connection("put") as connection:
             return await connection.fetchval(
-                "select tcg_private.football_checklist_put_set($1,$2::jsonb,$3,$4,$5)",
-                page.set_id, json.dumps(page.to_json(), ensure_ascii=False),
-                page.content_sha256(), parser_revision, fetched_at)
+                "select tcg_private.football_checklist_put_line($1::jsonb,$2,$3,$4)",
+                json.dumps(line.to_json(), ensure_ascii=False), line.content_sha256(),
+                parser_revision, fetched_at)
+
+    async def seasons_state(self) -> dict[str, dict]:
+        async with self._connection("seasons") as connection:
+            value = self._json(await connection.fetchval(
+                "select tcg_private.football_checklist_seasons_get()")) or []
+        for item in value:
+            if item.get("checked_at"):
+                item["checked_at"] = datetime.fromisoformat(item["checked_at"])
+        return {item["season"]: item for item in value}
+
+    async def put_season(self, season: str, raw_season: str, line_slugs: list[str]) -> None:
+        async with self._connection("season") as connection:
+            await connection.execute("select tcg_private.football_checklist_season_put($1,$2,$3::text[])",
+                                     season, raw_season, sorted(set(line_slugs)))
+
+    async def mark_season(self, season: str, status: str, *, note: str | None = None,
+                          revision: str | None = None) -> None:
+        async with self._connection("season") as connection:
+            await connection.execute("select tcg_private.football_checklist_season_mark($1,$2,$3,$4)",
+                                     season, status, note, revision)
 
     async def start_run(self) -> str:
         async with self._connection("run") as connection:
@@ -571,40 +737,49 @@ class PgStageStore:
                 update tcg.reference_sync_runs set status=$2, finished_at=now(),
                   sets_loaded=$3, cards_loaded=$4, report=$5::jsonb
                 where id=$1 and source=$6
-                """, UUID(run_id), status, int(report.get("sets_staged", 0)),
-                int(report.get("cards_staged", 0)), json.dumps(report, sort_keys=True), PROVIDER)
+                """, UUID(run_id), status, int(report.get("sets_fetched", 0)),
+                int(report.get("rows_staged", 0)), json.dumps(report, sort_keys=True, default=str), PROVIDER)
 
-    async def staged_pages(self, seasons: frozenset[str] | None = None) -> list[dict]:
-        pages, after = [], 0
-        while True:
-            async with self._connection("read") as connection:
-                rows = await connection.fetch(
-                    "select set_id, page from tcg_private.football_checklist_staged_page($1, 200)", after)
-            if not rows:
-                return pages
-            for row in rows:
-                page = json.loads(row["page"]) if isinstance(row["page"], str) else dict(row["page"])
-                if seasons is None or page.get("season") in seasons:
-                    pages.append(page)
-            after = int(rows[-1]["set_id"])
+    async def staged_lines(self, seasons: Iterable[str]) -> list[dict]:
+        lines = []
+        for season in seasons:
+            after = ""
+            while True:
+                async with self._connection("read") as connection:
+                    rows = await connection.fetch(
+                        "select line_slug, line from tcg_private.football_checklist_staged_lines($1,$2,50)",
+                        season, after)
+                if not rows:
+                    break
+                lines.extend(self._json(row["line"]) for row in rows)
+                after = rows[-1]["line_slug"]
+        return lines
 
 
 # --------------------------------------------------------------------------- crawl
+
+RECHECK_SECONDS = 7 * 86400
+MAX_LINE_ATTEMPTS = 3
+MAX_FAILED_SET_SHARE = 0.02
+
 
 @dataclass
 class CrawlReport:
     status: str = "RUNNING"
     dry_run: bool = True
     requests: int = 0
+    request_budget: int | None = None
     seasons: int = 0
-    lines: int = 0
-    sets_seen: int = 0
-    sets_skipped_finished: int = 0
-    sets_staged: int = 0
-    sets_unchanged: int = 0
+    lines_staged: int = 0
+    lines_unchanged: int = 0
+    lines_skipped: int = 0
+    sets_fetched: int = 0
     sets_failed: int = 0
-    cards_staged: int = 0
-    cards_with_picture: int = 0
+    parallels_linked: int = 0
+    rows_staged: int = 0
+    rows_with_picture: int = 0
+    seasons_completed: list[str] = field(default_factory=list)
+    blocked: bool = False
     stop_reason: str | None = None
     failures: list[dict] = field(default_factory=list)
 
@@ -615,82 +790,132 @@ class CrawlReport:
         return result
 
 
-async def stage_set(fetcher: PoliteFetcher, store, ref_url: str, report: CrawlReport) -> SetPage | None:
-    """Fetch, parse and stage one subset page. Block pages propagate; parse errors are recorded."""
-    try:
-        text = await fetcher.page(ref_url, MAX_SET_PAGE_BYTES)
-        page = parse_set_page(text, ref_url)
-    except (ParseError, PageUnavailable) as exc:
-        report.sets_failed += 1
-        report.failures.append({"url": ref_url, "error": type(exc).__name__, "detail": str(exc)[:160]})
-        return None
-    outcome = await store.put_set(page, parser_revision=PARSER_REVISION, fetched_at=datetime.now(timezone.utc))
+class _Stop(Exception):
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _budget_left(fetcher: PoliteFetcher) -> int | None:
+    return None if fetcher.max_requests is None else fetcher.max_requests - fetcher.requests
+
+
+def validate_season(lines: list[dict], expected_slugs: list[str]) -> str | None:
+    """None when a staged season is safe to publish, else the reason it is not."""
+    if not expected_slugs:
+        return "no Topps or Panini lines listed"
+    staged = {line["line_slug"] for line in lines}
+    missing = set(expected_slugs) - staged
+    if missing:
+        return f"{len(missing)} lines not staged"
+    total = sum(len(line["set_ids"]) for line in lines)
+    failed = sum(len(line["failed_sets"]) for line in lines)
+    if any(not line["subsets"] for line in lines):
+        return "a line has no base or insert subset"
+    if total and failed / total > MAX_FAILED_SET_SHARE:
+        return f"{failed} of {total} subset pages failed"
+    return None
+
+
+async def _crawl_line(fetcher, store, line: LineRef, raw_season: str, refs: list[SetRef],
+                      report: CrawlReport) -> None:
+    pages, failed = [], []
+    for ref in refs:
+        try:
+            pages.append(parse_set_page(await fetcher.page(ref.url, MAX_SET_PAGE_BYTES), ref.url))
+            report.sets_fetched += 1
+        except (ParseError, PageUnavailable) as exc:
+            report.sets_failed += 1
+            failed.append(ref.set_id)
+            report.failures.append({"url": ref.url, "error": type(exc).__name__, "detail": str(exc)[:160]})
+    line_name = next((f"{p.season} {p.product_line}" for p in pages), line.slug)
+    stage = build_line(line, raw_season, line_name, [ref.set_id for ref in refs], pages, failed)
+    outcome = await store.put_line(stage, parser_revision=PARSER_REVISION, fetched_at=datetime.now(timezone.utc))
     if outcome == "UNCHANGED":
-        report.sets_unchanged += 1
+        report.lines_unchanged += 1
     else:
-        report.sets_staged += 1
-        report.cards_staged += len(page.cards)
-        report.cards_with_picture += sum(1 for card in page.cards if card.image_url)
-    return page
+        report.lines_staged += 1
+        report.rows_staged += stage.row_count
+        report.parallels_linked += len(stage.parallels)
+        report.rows_with_picture += sum(1 for s in stage.subsets for c in s["cards"] if c.get("image_url"))
 
 
 async def crawl(fetcher: PoliteFetcher, store, *, dry_run: bool = True,
-                seasons: frozenset[str] | None = None, max_sets: int | None = None,
-                set_urls: Iterable[str] = ()) -> CrawlReport:
-    """Walk soccer -> seasons -> Topps/Panini lines -> subsets, staging each subset page.
+                seasons: frozenset[str] | None = None, now: datetime | None = None) -> CrawlReport:
+    """Newest season first: list its Topps/Panini lines, stage each whole line, mark seasons.
 
-    ``set_urls`` restricts the run to named subset pages (sample runs). Writing needs both
-    ``dry_run=False`` and the environment flag; a dry run uses whatever store it is given
-    (the script gives it an in-memory store).
+    A line is fetched only when it can be finished within the request budget (its index page
+    names how many subset pages it has), so stopping for the day never leaves half a line.
+    Staged lines are skipped; a published season is re-checked for new sets at most weekly.
     """
     if not dry_run and not load_enabled():
         raise PermissionError(LOAD_FLAG + " is not enabled; nothing written")
-    report = CrawlReport(dry_run=dry_run)
+    now = now or datetime.now(timezone.utc)
+    report = CrawlReport(dry_run=dry_run, request_budget=fetcher.max_requests)
     run_id = await store.start_run()
     try:
         await fetcher.load_robots()
-        finished = await store.finished_set_ids(PARSER_REVISION)
-        visited: set[int] = set()
-        targets = list(set_urls)
-        if targets:
-            for url in targets:
-                report.sets_seen += 1
-                await stage_set(fetcher, store, url, report)
-        else:
-            index = await fetcher.page(SOCCER_INDEX_URL, MAX_INDEX_BYTES)
-            for raw_season in parse_soccer_index(index):
-                season, _ = normalise_season(raw_season)
-                if seasons is not None and season not in seasons:
-                    continue
-                report.seasons += 1
+        finished = await store.finished_lines(PARSER_REVISION)
+        state = await store.seasons_state()
+        index = await fetcher.page(SOCCER_INDEX_URL, MAX_INDEX_BYTES)
+        by_season: dict[str, list[str]] = {}
+        for raw_season in parse_soccer_index(index):
+            by_season.setdefault(normalise_season(raw_season)[0], []).append(raw_season)
+        for season in sorted(by_season, key=normalise_season, reverse=True):
+            if seasons is not None and season not in seasons:
+                continue
+            known = state.get(season)
+            recheck = bool(known and known["status"] != "STAGING")
+            if (recheck and known.get("checked_at")
+                    and (now - known["checked_at"]).total_seconds() < RECHECK_SECONDS):
+                continue
+            report.seasons += 1
+            lines: dict[str, tuple[LineRef, str]] = {}
+            for raw_season in by_season[season]:  # the site lists 2022-23 twice ("2022--23")
+                if _budget_left(fetcher) is not None and _budget_left(fetcher) < 1:
+                    raise _Stop("DAILY_REQUEST_CEILING")
                 year = await fetcher.page(f"{BASE}/sport-soccer/year-{raw_season}/"
                                           "trading-card-checklists-and-product-information", MAX_INDEX_BYTES)
                 for line in parse_year_page(year, raw_season):
-                    report.lines += 1
-                    try:
-                        refs = parse_line_index(await fetcher.page(line.url, MAX_INDEX_BYTES))
-                    except (ParseError, PageUnavailable) as exc:
-                        report.failures.append({"url": line.url, "error": type(exc).__name__})
-                        continue
-                    for ref in refs:
-                        if ref.set_id in visited:  # the site lists 2022-23 twice ("2022--23")
-                            continue
-                        visited.add(ref.set_id)
-                        report.sets_seen += 1
-                        if ref.set_id in finished:
-                            report.sets_skipped_finished += 1
-                            continue
-                        if max_sets is not None and report.sets_staged + report.sets_unchanged + report.sets_failed >= max_sets:
-                            report.stop_reason = "MAX_SETS_REACHED"
-                            raise _Done()
-                        await stage_set(fetcher, store, ref.url, report)
+                    lines.setdefault(line.slug, (line, raw_season))
+            await store.put_season(season, by_season[season][0], list(lines))
+            changed_before = report.lines_staged
+            for line, raw_season in lines.values():
+                done = finished.get((season, line.slug))
+                if done and (not done["failed_sets"] or done["attempts"] >= MAX_LINE_ATTEMPTS) and not recheck:
+                    report.lines_skipped += 1
+                    continue
+                if _budget_left(fetcher) is not None and _budget_left(fetcher) < 1:
+                    raise _Stop("DAILY_REQUEST_CEILING")
+                try:
+                    refs = parse_line_index(await fetcher.page(line.url, MAX_INDEX_BYTES))
+                except (ParseError, PageUnavailable) as exc:
+                    report.failures.append({"url": line.url, "error": type(exc).__name__})
+                    continue
+                if (done and recheck and not done["failed_sets"]
+                        and sorted(ref.set_id for ref in refs) == sorted(done["set_ids"])):
+                    report.lines_skipped += 1
+                    continue
+                if _budget_left(fetcher) is not None and _budget_left(fetcher) < len(refs):
+                    raise _Stop("DAILY_REQUEST_CEILING")
+                await _crawl_line(fetcher, store, line, raw_season, refs, report)
+            problem = validate_season(await store.staged_lines([season]), list(lines))
+            if problem is not None:
+                await store.mark_season(season, "STAGING", note=problem[:200])
+            elif recheck and report.lines_staged == changed_before and known["status"] in {"PUBLISHED", "OVER_BUDGET"}:
+                await store.mark_season(season, known["status"])  # nothing new: refresh the check time
+            else:
+                await store.mark_season(season, "COMPLETE")
+                report.seasons_completed.append(season)
         report.status = "COMPLETE" if not report.sets_failed else "INCOMPLETE"
-    except _Done:
-        report.status = "INCOMPLETE"
+    except _Stop as stop:
+        report.status, report.stop_reason = "INCOMPLETE", stop.reason
     except (CrawlBlocked, RobotsDisallowed) as exc:
-        report.status = "FAILED"
+        report.status, report.blocked = "FAILED", True
         report.stop_reason = type(exc).__name__ + ": " + str(exc)[:200]
         log.warning("FOOTBALL_CHECKLIST_STOPPED %s", report.stop_reason)
+    except ParseError as exc:
+        report.status, report.stop_reason = "FAILED", "ParseError: " + str(exc)[:200]
     finally:
         report.requests = fetcher.requests
         await store.finish_run(run_id, report.status if report.status != "RUNNING" else "FAILED",
@@ -698,72 +923,107 @@ async def crawl(fetcher: PoliteFetcher, store, *, dry_run: bool = True,
     return report
 
 
-class _Done(Exception):
-    pass
+async def sample_sets(fetcher: PoliteFetcher, urls: Iterable[str]) -> list[SetPage]:
+    """Dry-run helper: robots.txt, then each named subset page parsed (nothing staged)."""
+    await fetcher.load_robots()
+    return [parse_set_page(await fetcher.page(url, MAX_SET_PAGE_BYTES), url) for url in urls]
 
 
 # --------------------------------------------------------------------------- R2-first records + publish
 
-def _set_key(page: dict) -> str:
-    return f"scc-{page['set_id']}"
+ROW_TARGET = 200_000  # well under the codec's 250,000-row bound
 
 
-def records_from_pages(pages: Iterable[dict]) -> list[dict]:
-    """R2-first catalogue rows: one per card per subset (a parallel is its own printing)."""
+def records_from_lines(lines: Iterable[dict]) -> list[dict]:
+    """R2-first catalogue rows: one per base or insert card. Parallels are not rows."""
     from . import r2_first_sources as sources
     records = []
-    for page in pages:
-        set_name = f"{page['season']} {page['product_line']} · {page['subset']}"
-        for card in page["cards"]:
-            parallel = page["parallel"] + (f" ({card['variation']})" if card.get("variation") else "")
-            details = {
-                "player": card["athlete"], "team": card.get("team"), "sport": SPORT,
-                "brand": page["manufacturer"], "manufacturer": page["manufacturer"],
-                "product_line": page["product_line"], "season": page["season"],
-                "league": page.get("league"), "subset": page["subset"], "parallel": parallel[:256],
-                "variant": parallel[:256],
-                "print_run": str(card["print_run"]) if card.get("print_run") else None,
-                "is_autograph": "true" if card.get("is_autograph") else None,
-                "is_memorabilia": "true" if card.get("is_memorabilia") else None,
-                "is_rookie": "true" if card.get("is_rookie") else None,
-                "image_source_url": card.get("image_url"),
-                "source_record_id": str(card["checklist_id"]),
-                "source_evidence_url": page["source_url"],
-                "source_credit": PROVIDER_NAME, "source_year": str(page["release_year"]),
-                "source_note": f"Variation: {card['variation']}" if card.get("variation") else None,
-                "reference_scope": REFERENCE_SCOPE,
-            }
-            record = sources._record(PROVIDER, SYSTEM_CODE, LANGUAGE, f"{PROVIDER}:{card['checklist_id']}",
-                                     name=card["athlete"], set_id=_set_key(page), set_name=set_name[:500],
-                                     card_number=card["card_number"], source_url=page["source_url"])
-            record["details"] = {key: value for key, value in details.items() if value}
-            records.append(record)
+    for line in lines:
+        for subset in line["subsets"]:
+            set_name = f"{subset['season']} {subset['product_line']}" + (
+                "" if subset["parallel"] == "Base" else f" · {subset['subset']}")
+            for card in subset["cards"]:
+                details = {
+                    "player": card["athlete"], "team": card.get("team"), "sport": SPORT,
+                    "manufacturer": subset["manufacturer"], "product_line": subset["product_line"],
+                    "season": subset["season"], "league": subset.get("league"),
+                    "subset": None if subset["parallel"] == "Base" else subset["subset"],
+                    "variation": card.get("variation"),
+                    "print_run": str(card["print_run"]) if card.get("print_run") else None,
+                    "is_autograph": "true" if card.get("is_autograph") else None,
+                    "is_memorabilia": "true" if card.get("is_memorabilia") else None,
+                    "is_rookie": "true" if card.get("is_rookie") else None,
+                    "image_source_url": card.get("image_url"),
+                    "source_record_id": str(card["checklist_id"]),
+                    "source_year": str(subset["release_year"]),
+                }
+                record = sources._record(PROVIDER, SYSTEM_CODE, LANGUAGE, f"{PROVIDER}:{card['checklist_id']}",
+                                         name=card["athlete"], set_id=f"scc-{subset['set_id']}",
+                                         set_name=set_name[:500], card_number=card["card_number"],
+                                         source_url=subset["source_url"])
+                record["details"] = {key: value[:256] for key, value in details.items() if value}
+                records.append(record)
     return records
 
 
-async def publish_staged(pool, actor, *, seasons: frozenset[str] | None = None, object_store=None,
-                         store=None) -> dict:
-    """Publish the staged checklist as the football R2-first partition (platform admin only).
+def _approx_bytes(records: list[dict]) -> int:
+    return sum(len(json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()) + 160
+               for record in records)
 
-    Fails closed above the codec's row bound rather than silently publishing a partial
-    catalogue: pass ``seasons`` to publish a chosen part.
+
+def plan_publication(lines_by_season: dict[str, list[dict]], *, row_limit: int,
+                     byte_limit: int) -> tuple[list[str], list[str], list[dict]]:
+    """Newest season first; add older seasons while rows and bytes stay inside the limits."""
+    included, held, records = [], [], []
+    for season in sorted(lines_by_season, key=normalise_season, reverse=True):
+        candidate = records_from_lines(lines_by_season[season])
+        if (not held and len(records) + len(candidate) <= row_limit
+                and _approx_bytes(records) + _approx_bytes(candidate) <= byte_limit):
+            included.append(season)
+            records.extend(candidate)
+        else:
+            held.append(season)
+    return included, held, records
+
+
+async def publish_staged(pool, actor, *, store=None, object_store=None) -> dict:
+    """Publish every COMPLETE/PUBLISHED season as the football partition, newest first.
+
+    Seasons that do not fit the row target or the remaining shared index budget are marked
+    OVER_BUDGET (never a silent partial season). Platform admin only, flag required.
     """
     if not load_enabled():
         raise PermissionError(LOAD_FLAG + " is not enabled; nothing published")
     from . import r2_first_catalogue as codec, r2_first_import, r2_first_service as service
     from .r2_first_sources import source_descriptor
     store = store or PgStageStore(pool, actor)
-    pages = await store.staged_pages(seasons)
-    records = records_from_pages(pages)
+    state = await store.seasons_state()
+    ready = [s for s, v in state.items() if v["status"] in {"COMPLETE", "PUBLISHED", "OVER_BUDGET"}]
+    if not ready:
+        return {"status": "NOTHING_READY"}
+    lines = await store.staged_lines(ready)
+    by_season: dict[str, list[dict]] = {}
+    for line in lines:
+        by_season.setdefault(line["season"], []).append(line)
+    other_bytes = 0
+    if pool is not None:
+        async with _admin_connection(pool, actor) as connection:
+            other_bytes = int(await connection.fetchval("""
+                select coalesce(sum(raw_bytes),0) from tcg_private.r2_first_catalogue_publications
+                where active and (provider,system_code,language)<>($1,$2,$3)
+                """, PROVIDER, SYSTEM_CODE, LANGUAGE))
+    byte_limit = min(codec.MAX_RAW_BYTES, service.MAX_ACTIVE_RAW_BYTES - other_bytes)
+    included, held, records = plan_publication(by_season, row_limit=min(ROW_TARGET, codec.MAX_ROWS),
+                                               byte_limit=byte_limit)
+    for season in held:
+        await store.mark_season(season, "OVER_BUDGET", note="does not fit the catalogue limits")
     if not records:
-        return {"status": "NOTHING_STAGED"}
-    if len(records) > codec.MAX_ROWS:
-        raise ValueError(f"{len(records)} staged cards exceed the catalogue bound of {codec.MAX_ROWS}; "
-                         "publish fewer seasons")
+        return {"status": "NOTHING_FITS", "held": held}
     descriptor = source_descriptor(PROVIDER)
     digest = hashlib.sha256("\n".join(sorted(
-        json.dumps(page, sort_keys=True, ensure_ascii=False) for page in pages)).encode()).hexdigest()
-    revision = f"{PARSER_REVISION};sets={len(pages)};sha256:{digest}"
+        json.dumps(line, sort_keys=True, ensure_ascii=False) for line in lines
+        if line["season"] in included)).encode()).hexdigest()
+    revision = f"{PARSER_REVISION};seasons={','.join(included)};sha256:{digest}"
     bundle = await asyncio.to_thread(codec.prepare_catalogue, records, provider=PROVIDER,
                                      system_code=SYSTEM_CODE, language=LANGUAGE,
                                      source_url=descriptor.source_url, source_revision=revision,
@@ -782,10 +1042,103 @@ async def publish_staged(pool, actor, *, seasons: frozenset[str] | None = None, 
                 """, PROVIDER, SYSTEM_CODE, LANGUAGE)
         result = await r2_first_import.publish_verified(pool, actor, snapshot,
                                                         expected_generation=int(old or 0))
-        return {**result, "source": PROVIDER, "sets": len(pages), "searchable_records": smoke["total"]}
     finally:
         snapshot.close()
+    for season in included:
+        await store.mark_season(season, "PUBLISHED", revision=revision[:200])
+    return {**result, "source": PROVIDER, "seasons": included, "held": held,
+            "rows": len(records), "searchable_records": smoke["total"]}
 
+
+# --------------------------------------------------------------------------- background job
+
+JOB_LOCK = 847220131
+DAILY_REQUESTS_ENV = "TCG_FOOTBALL_CHECKLIST_DAILY_REQUESTS"
+DEFAULT_DAILY_REQUESTS = 6000
+LOOP_FIRST_DELAY_SECONDS = 600
+LOOP_SECONDS = 3600
+
+
+def daily_request_ceiling() -> int:
+    raw = os.getenv(DAILY_REQUESTS_ENV, "").strip()
+    try:
+        value = int(raw) if raw else DEFAULT_DAILY_REQUESTS
+    except ValueError:
+        value = DEFAULT_DAILY_REQUESTS
+    return max(0, min(value, 30000))
+
+
+TODAY_SQL = """
+select coalesce(sum(coalesce((report->>'requests')::integer,0)),0)::integer as used,
+       coalesce(bool_or(coalesce((report->>'blocked')::boolean,false)),false) as blocked
+from tcg.reference_sync_runs
+where source=$1 and started_at >= date_trunc('day', now())
+"""
+
+
+async def _migration_ready(connection) -> bool:
+    return bool(await connection.fetchval(
+        "select to_regprocedure('tcg_private.football_checklist_put_line(jsonb,text,text,timestamp with time zone)') is not null"))
+
+
+async def run_job_once(pool, actor, *, client: httpx.AsyncClient | None = None, store=None,
+                       sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+                       publish=publish_staged) -> dict:
+    """One pass: crawl within today's remaining requests, then publish newly complete seasons."""
+    from .database_capacity import operator_bulk_hold_requested
+    from .job_database import lock_session
+    if not load_enabled():
+        return {"status": "DISABLED"}
+    if operator_bulk_hold_requested():
+        return {"status": "BULK_HOLD"}
+    async with _admin_connection(pool, actor) as connection:
+        if not await _migration_ready(connection):
+            return {"status": "MIGRATION_MISSING"}
+        today = await connection.fetchrow(TODAY_SQL, PROVIDER)
+    if today["blocked"]:
+        return {"status": "STOPPED_FOR_TODAY", "reason": "blocked earlier today"}
+    remaining = daily_request_ceiling() - int(today["used"])
+    async with lock_session(pool) as lock:
+        if not await lock.fetchval("select pg_try_advisory_lock($1)", JOB_LOCK):
+            return {"status": "ALREADY_RUNNING"}
+        try:
+            store = store or PgStageStore(pool, actor)
+            report = None
+            if remaining > 0:
+                own_client = client is None
+                http = client or httpx.AsyncClient()
+                try:
+                    fetcher = PoliteFetcher(http, max_requests=remaining, sleep=sleep)
+                    report = await crawl(fetcher, store, dry_run=False)
+                finally:
+                    if own_client:
+                        await http.aclose()
+            state = await store.seasons_state()
+            published = None
+            if any(v["status"] == "COMPLETE" for v in state.values()):
+                published = await publish(pool, actor, store=store)
+            return {"status": "RAN", "crawl": report.as_dict() if report else {"status": "DAILY_REQUEST_CEILING"},
+                    "published": published}
+        finally:
+            await lock.execute("select pg_advisory_unlock($1)", JOB_LOCK)
+
+
+async def run_loop(pool, actor) -> None:
+    """Started from main.py. Hourly; does nothing while the flag is off or the migration is missing."""
+    await asyncio.sleep(LOOP_FIRST_DELAY_SECONDS)
+    while True:
+        try:
+            result = await run_job_once(pool, actor)
+            if result.get("status") == "RAN":
+                log.warning("FOOTBALL_CHECKLIST_JOB %s", json.dumps(result, sort_keys=True, default=str)[:2000])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - background loop must keep running
+            log.error("FOOTBALL_CHECKLIST_JOB_FAILED type=%s detail=%s", type(exc).__name__, str(exc)[:300])
+        await asyncio.sleep(LOOP_SECONDS)
+
+
+# --------------------------------------------------------------------------- pictures
 
 _PICTURE_PATH = re.compile(r"/Soccer/[0-9]{4}(?:-[0-9]{2})?/([1-9][0-9]{0,9})/front_([1-9][0-9]{0,11})\.jpg")
 
@@ -793,11 +1146,9 @@ _PICTURE_PATH = re.compile(r"/Soccer/[0-9]{4}(?:-[0-9]{2})?/([1-9][0-9]{0,9})/fr
 def picture_source_for(record: dict) -> str | None:
     """The provider picture address of exactly this card, or None.
 
-    For the on-demand copy only: a caller that is about to show this reference (opened in the
-    app) or that holds it in a seller's stock passes the URL to the reference-image mirror,
-    which copies that one picture into our storage. The address must pass the allowed-host gate
-    (catalogue_browser.provider_reference_artwork_url) and name this record's own subset and
-    checklist id, so a base-card picture can never be attached to a parallel.
+    Must pass the allowed-host gate (catalogue_browser.provider_reference_artwork_url) and name
+    this record's own subset and checklist id, so a base-card picture can never be attached to
+    a parallel or another card.
     """
     if record.get("provider") != PROVIDER or record.get("system_code") != SYSTEM_CODE:
         return None
@@ -818,4 +1169,4 @@ def picture_source_for(record: dict) -> str | None:
 def _admin_connection(pool, actor):
     from uuid import UUID
     from .db import user_connection
-    return user_connection(pool, UUID(str(actor)), "football-checklist-publish")
+    return user_connection(pool, UUID(str(actor)), "football-checklist-job")

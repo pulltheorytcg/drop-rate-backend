@@ -66,6 +66,7 @@ from .book_recognition import router as book_recognition_router
 from .catalogue_browser import router as catalogue_browser_router
 from .catalogue_saved import router as catalogue_saved_router
 from .owner_collectibles import router as owner_collectibles_router
+from .football_checklist_api import router as football_checklist_router
 from .book_ebay_context import router as book_ebay_context_router
 from .inventory_intelligence import router as inventory_intelligence_router
 from .inventory_market_values import router as inventory_market_values_router
@@ -419,6 +420,12 @@ def create_app() -> FastAPI:
             from . import store_blog
             maintenance_tasks.append(asyncio.create_task(store_blog.run_loop(
                 job_db, settings, settings.catalogue_maintenance_actor_user_id)))
+            # Football card library (football_checklist.py): daily polite crawl + season publish.
+            # Quiet unless TCG_FOOTBALL_CHECKLIST_LOAD_ENABLED=true and its migration is applied;
+            # each pass also honours CATALOGUE_OPERATOR_BULK_HOLD.
+            from . import football_checklist
+            maintenance_tasks.append(asyncio.create_task(football_checklist.run_loop(
+                job_db, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
         for enabled,shopify in ((settings.catalogue_daily_refresh_enabled,False),(settings.shopify_auto_sync_enabled,True)):
@@ -806,6 +813,7 @@ def create_app() -> FastAPI:
     app.include_router(catalogue_browser_router)
     app.include_router(catalogue_saved_router)
     app.include_router(owner_collectibles_router)
+    app.include_router(football_checklist_router)
     app.include_router(book_ebay_context_router)
     app.include_router(condition_review_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(competitive_intelligence_router, dependencies=[Depends(require_platform_admin_request)])

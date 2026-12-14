@@ -63,7 +63,7 @@ DETAIL_FIELDS = frozenset({
     # Football checklist facts (football_checklist.py). image_source_url is the provider's picture
     # address for that exact card, kept as a source reference only (never shown or hotlinked).
     "season", "league", "subset", "parallel", "print_run", "is_autograph", "is_memorabilia",
-    "is_rookie", "image_source_url",
+    "is_rookie", "image_source_url", "variation",
 })
 MANIFEST_FIELDS = frozenset({
     "schema", "provider", "system_code", "language", "source_url",

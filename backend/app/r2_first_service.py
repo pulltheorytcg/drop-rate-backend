@@ -306,16 +306,23 @@ def _view(record, digest):
             "subject_name": details.get("player") or record["name"],
             "team": details.get("team"), "card_number": record["card_number"], "parallel": None}
         if record["provider"] == "sportscardchecklist":
-            # The provider's picture address is a source reference for the on-demand copy
-            # (football_checklist.picture_source_for), never sent to the app or hotlinked.
+            # Base and insert cards only (football_checklist.py); the line's parallels are offered
+            # separately by football_checklist_api. The provider's picture address is a source
+            # reference for the one-card on-demand copy, never sent to the app or hotlinked.
+            from .football_checklist_api import picture_path
+            path = picture_path({**record, "key": record.get("key")})
+            if path:
+                result["reference_image_path"] = path
             result["details"] = {k: v for k, v in details.items() if k != "image_source_url"}
-            # One checklist page per subset/parallel, so the parallel is that page's own name.
-            # The seller still sees and can correct every field before adding the card.
             print_run = details.get("print_run", "")
+            subset = details.get("subset")
             result["sports_card"].update({
-                "set_name": details.get("product_line") or set_name, "season": details.get("season"),
-                "league": details.get("league"), "parallel": details.get("parallel"),
+                "set_name": " ".join(filter(None, (details.get("product_line") or set_name, subset))),
+                "season": details.get("season"), "league": details.get("league"),
+                "parallel": details.get("variation") or "Base",
                 "print_run": int(print_run) if re.fullmatch(r"[1-9][0-9]{0,6}", print_run) else None})
+            result["football_parallels_path"] = ("/api/v1/catalogue-browser/football-parallels?key="
+                                                 + record["key"]) if record.get("key") else None
         result["reference_scope"] = "PARTIAL_CHECKLIST_REFERENCE"
     if record["system_code"] == "FIGURES":
         result["language"] = None
