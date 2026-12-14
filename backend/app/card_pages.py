@@ -207,7 +207,9 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
         str(checked)[:10] if checked else now.date().isoformat())
     stock = list(card.get("stock") or [])
     has_value = bool(minor)
-    lines = [f"{card['name_en']} {card['number']} is a {rarity + ' ' if rarity else ''}card from "
+    kind = f"{rarity} card" if rarity else "card"
+    article = "an" if kind[:1].casefold() in "aeiou" else "a"
+    lines = [f"{card['name_en']} {card['number']} is {article} {kind} from "
              f"{set_name} in the {GAME_NAMES.get(card['system_code'], card['system_code'])}, "
              f"{card['language']} printing{', ' + printing_label(card['provider_id']).lower() if printing_label(card['provider_id']) else ''}."]
     pokemon = card["system_code"] == POKEMON
@@ -967,6 +969,27 @@ async def link_products(client: Any, links: Mapping[str, str], counts: dict[str,
             await sleep(WRITE_PAUSE_SECONDS)
 
 
+_REPRINT_RE = re.compile(r"_r\d+$")
+
+
+def handle_owners(cards: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """{page address: the one printing that owns it}.
+
+    One Piece reprints ("OP03-003_r1" in a starter deck) have the original's name, number and
+    language, so the same address. The original printing always owns it, whatever the set order
+    (14 Dec 2026: 47 shared addresses; before, whichever was written last won the page).
+    """
+    owners: dict[str, tuple] = {}
+    for card in cards:
+        if not card.get("named", True):
+            continue
+        rank = (bool(_REPRINT_RE.search(str(card["provider_id"]))), str(card["provider_id"]), card["key"])
+        handle = card_handle(card)
+        if handle not in owners or rank < owners[handle]:
+            owners[handle] = rank
+    return {handle: rank[2] for handle, rank in owners.items()}
+
+
 def _group(card: Mapping[str, Any]) -> str:
     return f"{card['system_code']}/{card['language']}"
 
@@ -1034,9 +1057,9 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
     deferred: set[str] = set()
     # Existing card page ids first, so related cards point at real pages and every card is
     # written at most once per night (a new card's neighbours fill in the night after).
+    owners = handle_owners(cards)
     card_gids = {card["key"]: known_cards[card_handle(card)][0] for card in cards
-                 if card_handle(card) in known_cards}
-    seen_handles: set[str] = set()
+                 if card_handle(card) in known_cards and owners.get(card_handle(card)) == card["key"]}
     for entry in sets:  # sets in priority order; a new set page is made just before its own cards
         if entry["handle"] not in set_gids:
             if fresh <= 0 or budget <= 0:  # tonight's new pages are used up: this set starts another night
@@ -1061,10 +1084,9 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
             if not card.get("named", True):  # no English name: no page (it stays in the set's list)
                 continue
             handle = card_handle(card)
-            if handle in seen_handles:  # two printings may never share one page
+            if owners.get(handle) != card["key"]:  # two printings may never share one page
                 counts["duplicate_handles"] += 1
                 continue
-            seen_handles.add(handle)
             neighbours = [card_gids[c["key"]] for c in related_cards(ordered, index) if c["key"] in card_gids]
             twin = card_gids.get(card.get("twin") or "")
             related = ([twin] if twin else []) + [gid for gid in neighbours if gid != twin]
