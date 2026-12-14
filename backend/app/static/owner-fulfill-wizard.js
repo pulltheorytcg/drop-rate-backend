@@ -91,6 +91,7 @@
             : "This historical order needs the previous finance rules reviewed."
     );
   }
+  // Founders only. A seller sees one plain sentence (owner-fulfillment.js).
   const blockerCopy = {
     SHOPIFY_ORDER_CANCELLED: "Shopify cancelled this order.",
     SHOPIFY_ORDER_PAYMENT_NOT_VERIFIED: "Shopify payment is not verified.",
@@ -131,6 +132,12 @@
 
   function markBlockers(codes) {
     blockers.replaceChildren();
+    const problems = window.DropRateOrderProblems;
+    if (problems && !problems.isFounder()) {
+      const sentence = problems.sellerSentence(codes || []);
+      if (sentence) blockers.append(node("li", sentence));
+      return;
+    }
     for (const code of codes || []) {
       blockers.append(node("li", blockerCopy[code] || "Shopify verification requires review."));
     }
@@ -146,14 +153,14 @@
     printLabel.disabled = true;
     confirm.disabled = true;
     text("owner-fulfill-title", "Prepare " + (item.order_number || "Shopify order"));
-    text("owner-fulfill-caption", "Verify your own stock and prepare printable documents.");
+    text("owner-fulfill-caption", "Check this order and print its packing slip.");
     summary.replaceChildren(
       node("strong", [item.card_name, item.card_number ? "#" + item.card_number : ""].filter(Boolean).join(" ")),
       node("span", item.inventory_code || "Unique physical item"),
     );
     blockers.replaceChildren();
     clearShippingPreview("Checking your net shipping charge…");
-    text("owner-fulfill-status", "Checking the latest payment and fulfilment state directly with Shopify…");
+    text("owner-fulfill-status", "Checking this order…");
     if (!dialog.open) dialog.showModal();
     try {
       const checked = await apiRequest(
@@ -169,13 +176,11 @@
       printPacking.disabled = !eligible;
       text("owner-fulfill-status",
         eligible
-          ? (item.shopify_label
-            ? "Order verified. Your packing slip is ready to print."
-            : "Order verified. Your packing slip is ready to print. Shipping labels and dispatch confirmation are not available here yet.")
-          : "This order needs verification before anything can be printed or dispatched."
+          ? "Order checked. Your packing slip is ready to print."
+          : "This order is on hold. Nothing can be printed or posted yet."
       );
       if (!eligible) {
-        clearShippingPreview("Payment or fulfilment needs review. No postage charge calculated.");
+        clearShippingPreview("This order is on hold, so no postage charge has been worked out.");
         return;
       }
       try {
@@ -191,8 +196,8 @@
     } catch (_error) {
       if (revision !== state.revision || !dialog.open) return;
       markBlockers(["SHOPIFY_CHECK_UNAVAILABLE"]);
-      clearShippingPreview("Shopify verification unavailable. No new seller debit has been posted.");
-      text("owner-fulfill-status", "Shopify could not verify this order. Nothing has been purchased or fulfilled.");
+      clearShippingPreview("We could not check this order. Nothing has been charged to you.");
+      text("owner-fulfill-status", "We could not check this order just now. Nothing has been bought or sent.");
     }
   }
 
