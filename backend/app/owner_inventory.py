@@ -507,6 +507,7 @@ async def save_selling_price(inventory_id, payload, request, user, access, *, ap
 SHOP_PRICE_MESSAGES = {
     "UPDATED": "Price saved. The shop shows the new price now.",
     "PENDING": "Price saved. The shop will show it within a few minutes.",
+    # Only a card on a listing shared with other copies: one copy's price is never written to it.
     "NOT_UPDATED": "Price saved. The shop still shows the old price.",
 }
 
@@ -540,22 +541,7 @@ async def _send_saved_price_to_shop(request, user, access, inventory_id, before,
     outcome = await push_listing_price_now(
         pool, inventory_id=inventory_id, inventory_version=saved["version"],
         price_minor=price, request_id=request.state.request_id)
-    if outcome not in ("UPDATED", "PENDING"):
-        # Nothing was sent (the listing is not live yet, is shared with other
-        # copies, or is held for a buyer). Read what the shop was last given.
-        outcome = None
-        try:
-            async with user_connection(pool, user.user_id, request.state.request_id) as connection:
-                link = await connection.fetchrow(
-                    """select l.sync_state,l.synced_price_minor from tcg.shopify_inventory_links l
-                       where l.inventory_id=$1 and l.owner_id=$2 and not l.test_mode
-                       order by l.linked_at desc,l.id desc limit 1""",
-                    inventory_id, access["owner_id"])
-        except Exception:
-            link = None
-        if link is not None and link["sync_state"] == "PUBLISHED":
-            outcome = "UPDATED" if link["synced_price_minor"] == price else "NOT_UPDATED"
-    if outcome:
+    if outcome in SHOP_PRICE_MESSAGES:
         result["shop_price"] = outcome
         result["message"] = SHOP_PRICE_MESSAGES[outcome]
 

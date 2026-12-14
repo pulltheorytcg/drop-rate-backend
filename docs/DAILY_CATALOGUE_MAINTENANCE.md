@@ -78,7 +78,7 @@ market-value refresh cannot change the seller's asking price. Existing Store
 Price changes reconcile through the established non-test, non-pooled, unreserved
 price-sync service. Since 14 Dec 2026 a seller's own price change on a live listing
 is also sent through that same service in the request that saves it
-(`push_listing_price_now`); the pass remains the retry. Orders continue through existing signed Shopify webhooks.
+(`push_listing_price_now`, migration `20261214160000_shopify_price_single_listing.sql`); the pass remains the retry. Every price write re-reads the listing immediately before writing. Orders continue through existing signed Shopify webhooks.
 
 Failed publication receipts contain IDs, versions and safe status codes. The same
 blocked version waits six hours; unfinished/failed runs wait fifteen minutes;

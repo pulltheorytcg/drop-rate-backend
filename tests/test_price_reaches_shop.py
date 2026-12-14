@@ -12,6 +12,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+import asyncpg
 import pytest
 from fastapi import HTTPException
 
@@ -26,47 +27,74 @@ VARIANT = "gid://shopify/ProductVariant/20"
 
 
 class ShopDatabase:
-    """One listing as the two SQL functions see it.
+    """One listing as the price-sync SQL functions see it.
 
-    ``tcg.shopify_price_sync_candidates`` lists the link only while it is
-    published, single-copy and its recorded price differs from the saved one;
-    ``tcg.finalize_shopify_price_sync`` records the price only for the exact
-    versions it was given.
+    ``tcg.shopify_price_sync_candidates`` (the pass's batch) and
+    ``tcg.shopify_price_sync_candidate`` (one listing) share one eligibility
+    rule; ``tcg.finalize_shopify_price_sync`` records a price only for the
+    exact versions it was given; ``tcg.record_shopify_price_written`` records
+    what Shopify was really given when that is no longer the saved price.
     """
 
-    def __init__(self, inventory_id, *, store=1500, synced=1000, version=4, eligible=True):
+    def __init__(self, inventory_id, *, store=1500, synced=1000, version=4, eligible=True,
+                 sync_state="PUBLISHED", pooled=False, reserved=False):
         self.inventory_id = inventory_id
         self.store, self.synced, self.version = store, synced, version
         self.link_version = 7
-        self.eligible = eligible
-        self.finalized = []
-        self.fail_candidates = False
+        self.sync_state, self.pooled, self.reserved = sync_state, pooled, reserved
+        if not eligible:
+            self.sync_state = "DRAFT"
+        self.finalized, self.recorded = [], []
+        self.fail_reads = False
+        self.function_missing = False
+        self.batch_reads = 0
 
-    def candidates(self):
-        if not self.eligible or self.store == self.synced:
-            return []
-        return [{
+    @property
+    def eligible(self):
+        return (self.sync_state == "PUBLISHED" and not self.pooled and not self.reserved
+                and self.store != self.synced)
+
+    def row(self):
+        return {
             "link_id": str(LINK_ID), "link_version": self.link_version, "owner_id": str(SHOP_OWNER),
             "shopify_product_gid": PRODUCT, "shopify_variant_gid": VARIANT,
             "synced_price_minor": self.synced, "inventory_id": str(self.inventory_id),
             "inventory_version": self.version, "inventory_code": "INV-ONE",
-            "store_price_minor": self.store,
-        }]
+            "store_price_minor": self.store, "sync_state": self.sync_state,
+            "pooled": self.pooled, "reserved": self.reserved, "eligible": self.eligible,
+        }
 
     async def fetchval(self, sql, *args):
         if "shopify_price_sync_candidates" in sql:
-            if self.fail_candidates:
+            self.batch_reads += 1
+            return [self.row()] if self.eligible else []
+        if "shopify_price_sync_candidate(" in sql:
+            if self.fail_reads:
                 raise ConnectionError("database unavailable")
-            return self.candidates()
+            if self.function_missing:
+                raise asyncpg.UndefinedFunctionError("function does not exist")
+            return self.row() if args == (self.inventory_id,) else None
         if "finalize_shopify_price_sync" in sql:
             link_id, owner_id, link_version, inventory_id, inventory_version, target, _request = args
             if (link_id, owner_id, inventory_id) != (LINK_ID, SHOP_OWNER, self.inventory_id) \
                     or link_version != self.link_version or inventory_version != self.version \
-                    or target != self.store:
+                    or target != self.store or not self.eligible:
                 return {"status": "RETRY_REQUIRED", "reason": "STATE_CHANGED"}
             self.finalized.append(target)
             self.synced, self.link_version = target, self.link_version + 1
             return {"status": "SYNCED", "synced_price_minor": target, "link_version": self.link_version}
+        if "record_shopify_price_written" in sql:
+            link_id, owner_id, inventory_id, variant, written, _request = args
+            assert (link_id, owner_id, inventory_id, variant) == (LINK_ID, SHOP_OWNER, self.inventory_id, VARIANT)
+            if self.function_missing:
+                raise asyncpg.UndefinedFunctionError("function does not exist")
+            if self.sync_state != "PUBLISHED" or self.pooled:
+                return {"status": "IGNORED"}
+            if written in (self.store, self.synced):
+                return {"status": "CURRENT"}
+            self.recorded.append(written)
+            self.synced, self.link_version = written, self.link_version + 1
+            return {"status": "RECORDED"}
         raise AssertionError(sql)
 
     def acquire(self):
@@ -82,17 +110,29 @@ class ShopDatabase:
         return Acquire()
 
 
+class Shopify:
+    """The price the shop really shows, shared by every writer."""
+
+    def __init__(self, price="10.00"):
+        self.price = price
+
+
 class Shop:
-    def __init__(self, *, error=None, delay=0.0, echo=None):
+    def __init__(self, *, error=None, delay=0.0, echo=None, shopify=None, before_write=None):
         self.error, self.delay, self.echo = error, delay, echo
+        self.shopify = shopify or Shopify()
+        self.before_write = before_write
         self.writes = []
 
     async def update_variant_price(self, *, product_id, variant_id, price):
+        if self.before_write:
+            await self.before_write()
         self.writes.append((product_id, variant_id, price))
         if self.delay:
             await asyncio.sleep(self.delay)
         if self.error:
             raise self.error
+        self.shopify.price = price
         return {"id": variant_id, "price": self.echo or price}
 
 
@@ -124,8 +164,16 @@ async def test_background_pass_afterwards_writes_nothing():
     assert await push(database, shop) == "UPDATED"
     later = await pipeline.reconcile_shopify_product_prices(database, client=shop, request_id="pass")
     assert later["candidate_count"] == 0 and len(shop.writes) == 1
-    # A retry of the same push (double tap, client retry) is also a no-op.
-    assert await push(database, shop) == "NOT_CANDIDATE" and len(shop.writes) == 1
+    # A retry of the same push (double tap, client retry) writes nothing and is still true.
+    assert await push(database, shop) == "UPDATED" and len(shop.writes) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_long_queue_does_not_hide_the_listing():
+    # Lead review: the batch function returns the 100 oldest; the push must not depend on it.
+    database, shop = ShopDatabase(uuid4()), Shop()
+    assert await push(database, shop) == "UPDATED"
+    assert database.batch_reads == 0 and len(shop.writes) == 1
 
 
 @pytest.mark.asyncio
@@ -158,16 +206,22 @@ async def test_wrong_price_read_back_is_not_recorded():
 
 
 @pytest.mark.asyncio
-async def test_listing_the_pass_may_not_price_is_never_written():
-    # Not published yet, shared with other copies, held for a buyer, or a test link.
-    database, shop = ShopDatabase(uuid4(), eligible=False), Shop()
-    assert await push(database, shop) == "NOT_CANDIDATE" and shop.writes == []
+@pytest.mark.parametrize("state,expected", [
+    ({"sync_state": "DRAFT"}, "NOT_LISTED"),        # not live yet: publication carries the price
+    ({"sync_state": "ARCHIVED"}, "NOT_LISTED"),
+    ({"pooled": True}, "NOT_UPDATED"),              # shared listing: one copy never changes its price
+    ({"reserved": True}, "PENDING"),                # held for a buyer: sent when released
+])
+async def test_listing_the_pass_may_not_price_is_never_written(state, expected):
+    database, shop = ShopDatabase(uuid4(), **state), Shop()
+    assert await push(database, shop) == expected and shop.writes == []
+    assert database.finalized == [] and database.recorded == []
 
 
 @pytest.mark.asyncio
 async def test_another_sellers_listing_is_never_written():
     database, shop = ShopDatabase(uuid4()), Shop()
-    assert await push(database, shop, inventory_id=uuid4()) == "NOT_CANDIDATE"
+    assert await push(database, shop, inventory_id=uuid4()) == "NOT_LISTED"
     assert shop.writes == [] and database.finalized == []
 
 
@@ -179,16 +233,71 @@ async def test_a_price_changed_again_is_left_to_the_later_change(stale):
 
 
 @pytest.mark.asyncio
-async def test_state_changed_while_shopify_was_updating_is_pending():
+async def test_stop_selling_while_shopify_was_updating_is_pending():
     database = ShopDatabase(uuid4())
 
-    class ChangingShop(Shop):
-        async def update_variant_price(self, **arguments):
-            database.version += 1       # e.g. Stop selling landed meanwhile
-            return await super().update_variant_price(**arguments)
+    async def stop_selling():
+        database.version += 1
 
-    assert await push(database, ChangingShop(), inventory_version=4) == "PENDING"
+    assert await push(database, Shop(before_write=stop_selling), inventory_version=4) == "PENDING"
     assert database.finalized == []
+
+
+@pytest.mark.asyncio
+async def test_pass_holding_an_older_price_does_not_overwrite_a_newer_one():
+    """Lead review: the pass picked up P1; the seller saved P2 and it was sent; the pass must not write P1."""
+
+    database, shopify = ShopDatabase(uuid4(), store=1200, synced=1000, version=3), Shopify()
+    picked_up = database.row()                       # the pass's snapshot: P1 = 12.00
+    database.store, database.version = 1500, 4       # the seller saves P2 = 15.00
+    assert await push(database, Shop(shopify=shopify)) == "UPDATED" and shopify.price == "15.00"
+    pass_shop = Shop(shopify=shopify)
+    outcome = await pipeline._push_candidate_price(database, pass_shop, picked_up, "pass")
+    assert outcome["status"] == "SUPERSEDED" and pass_shop.writes == []
+    assert shopify.price == "15.00" and database.synced == 1500
+
+
+@pytest.mark.asyncio
+async def test_older_price_landing_after_the_newer_one_is_sent_again():
+    """The same race with the worst timing, as two processes would have it.
+
+    The pass looked again (still P1), the seller saved P2 and the push wrote
+    and recorded P2, and only then did the pass's P1 reach Shopify. The link
+    said "P2 is in the shop" while the shop showed P1; it must now say P1 so
+    the next pass sends P2.
+    """
+
+    database, shopify = ShopDatabase(uuid4(), store=1200, synced=1000, version=3), Shopify()
+    push_shop = Shop(shopify=shopify)
+
+    async def seller_saves_and_pushes():
+        pass_shop.before_write = None                # once
+        held = set(pipeline._PRICE_PUSH_IN_FLIGHT)
+        pipeline._PRICE_PUSH_IN_FLIGHT.clear()       # the push runs in another process
+        database.store, database.version = 1500, 4
+        assert await push(database, push_shop) == "UPDATED"
+        pipeline._PRICE_PUSH_IN_FLIGHT.update(held)
+        assert shopify.price == "15.00" and database.synced == 1500
+
+    pass_shop = Shop(shopify=shopify, before_write=seller_saves_and_pushes)
+    first = await pipeline.reconcile_shopify_product_prices(database, client=pass_shop, request_id="pass-1")
+    assert first["retry_required_count"] == 1
+    assert shopify.price == "12.00"                  # the older price landed last
+    assert database.recorded == [1200] and database.synced == 1200 and database.store == 1500
+
+    second = await pipeline.reconcile_shopify_product_prices(database, client=pass_shop, request_id="pass-2")
+    assert second["synced_count"] == 1 and shopify.price == "15.00" and database.synced == 1500
+    third = await pipeline.reconcile_shopify_product_prices(database, client=pass_shop, request_id="pass-3")
+    assert third["candidate_count"] == 0 and len(pass_shop.writes) == 2
+
+
+@pytest.mark.asyncio
+async def test_before_the_migration_the_pass_works_as_it_did_and_the_push_changes_nothing():
+    database, shop = ShopDatabase(uuid4()), Shop()
+    database.function_missing = True
+    assert await push(database, shop) == "UNKNOWN" and shop.writes == []
+    result = await pipeline.reconcile_shopify_product_prices(database, client=shop, request_id="pass")
+    assert result["synced_count"] == 1 and database.synced == 1500
 
 
 @pytest.mark.asyncio
@@ -207,9 +316,9 @@ async def test_pass_and_push_never_write_one_listing_together():
 @pytest.mark.asyncio
 async def test_database_or_configuration_failure_never_raises(monkeypatch):
     database = ShopDatabase(uuid4())
-    database.fail_candidates = True
-    assert await push(database, Shop()) == "NOT_CANDIDATE"
-    database.fail_candidates = False
+    database.fail_reads = True
+    assert await push(database, Shop()) == "UNKNOWN"
+    database.fail_reads = False
 
     def unconfigured():
         raise HTTPException(409, "Shopify is not configured")
@@ -231,7 +340,7 @@ def seller(monkeypatch):
     state = {"item": {"id": item_id, "owner_id": owner, "catalogue_id": uuid4(), "version": 3,
                       "inventory_code": "INV-ONE", "status": "APPROVED", "sale_intent": "FOR_SALE",
                       "store_price_minor": 1000, "source_record": {}},
-             "link": None, "events": [], "pushes": [], "outcome": "UPDATED"}
+             "events": [], "pushes": [], "outcome": "UPDATED"}
 
     class Connection:
         async def fetchrow(self, sql, *args):
@@ -245,10 +354,6 @@ def seller(monkeypatch):
                 state["events"].append("saved")
                 return {key: state["item"][key] for key in
                         ("id", "inventory_code", "status", "sale_intent", "version", "store_price_minor")}
-            if "from tcg.shopify_inventory_links" in sql:
-                assert "order_items" not in sql and "for update" not in sql
-                assert args == (item_id, owner)
-                return state["link"]
             raise AssertionError(sql)
 
     @asynccontextmanager
@@ -370,26 +475,34 @@ async def test_a_card_that_is_not_on_sale_is_only_saved(seller, before):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("link,shop_price,message", [
-    (None, None, OLD_MESSAGE),                                              # not listed yet
-    ({"sync_state": "DRAFT", "synced_price_minor": 1000}, None, OLD_MESSAGE),
-    ({"sync_state": "PUBLISHED", "synced_price_minor": 1500}, "UPDATED",    # the pass got there first
-     "Price saved. The shop shows the new price now."),
-    ({"sync_state": "PUBLISHED", "synced_price_minor": 1000}, "NOT_UPDATED",  # shared listing, or held for a buyer
-     "Price saved. The shop still shows the old price."),
+@pytest.mark.parametrize("outcome,shop_price,message", [
+    ("NOT_LISTED", None, OLD_MESSAGE),          # not live yet
+    ("UNKNOWN", None, OLD_MESSAGE),             # could not be read: claim nothing new
+    ("NOT_UPDATED", "NOT_UPDATED", "Price saved. The shop still shows the old price."),
 ])
-async def test_nothing_sent_reports_what_the_shop_was_last_given(seller, link, shop_price, message):
-    seller.state["outcome"] = "NOT_CANDIDATE"
-    seller.state["link"] = link
+async def test_nothing_sent_never_claims_the_shop_changed(seller, outcome, shop_price, message):
+    seller.state["outcome"] = outcome
     result = await seller.change(1500)
     assert result.get("shop_price") == shop_price and result["message"] == message
     assert seller.state["item"]["store_price_minor"] == 1500
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state,shop_price", [({"reserved": True}, "PENDING"), ({"pooled": True}, "NOT_UPDATED")])
+async def test_published_listing_that_cannot_be_written_now_through_the_route(seller, monkeypatch, state, shop_price):
+    database = ShopDatabase(seller.id, store=1500, synced=1000, version=4, **state)
+    seller.request.app.state.db_pool = database
+    monkeypatch.setattr(api, "push_listing_price_now", pipeline.push_listing_price_now)
+    monkeypatch.setattr(pipeline, "_client", lambda: Shop())
+    result = await seller.change(1500)
+    assert result["shop_price"] == shop_price and result["message"] == api.SHOP_PRICE_MESSAGES[shop_price]
+
+
 def test_no_new_sql_touches_order_items_and_no_second_shopify_client():
     import inspect
 
-    source = inspect.getsource(api._send_saved_price_to_shop) + inspect.getsource(pipeline.push_listing_price_now)
+    source = (inspect.getsource(api._send_saved_price_to_shop) + inspect.getsource(pipeline.push_listing_price_now)
+              + inspect.getsource(pipeline._listing_price_state) + inspect.getsource(pipeline._record_price_written))
     assert "order_items" not in source and "for update" not in source.lower()
     assert "httpx" not in source and "graphql" not in source.lower()
     # One write path: the pass and the push both go through the same step.

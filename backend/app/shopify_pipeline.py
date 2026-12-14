@@ -2251,6 +2251,29 @@ async def _push_candidate_price(
     """
 
     target_price = int(candidate["store_price_minor"])
+    # The candidate may have been read a while ago (the pass works through a
+    # batch). Look again immediately before writing: if the price, either
+    # version or the listing's eligibility changed, a newer price is already
+    # on its way (or there) and this older one must not overwrite it.
+    try:
+        current = await _listing_price_state(pool, candidate["inventory_id"])
+    except asyncpg.UndefinedFunctionError:
+        current = candidate  # migration 20261214160000 not applied yet: as before it
+    else:
+        if (
+            current is None
+            or not current.get("eligible")
+            or str(current["link_id"]) != str(candidate["link_id"])
+            or int(current["link_version"]) != int(candidate["link_version"])
+            or int(current["inventory_version"]) != int(candidate["inventory_version"])
+            or int(current["store_price_minor"]) != target_price
+        ):
+            return {
+                "inventory_id": candidate["inventory_id"],
+                "inventory_code": candidate["inventory_code"],
+                "status": "SUPERSEDED",
+                "retryable": False,
+            }
     try:
         remote = await shopify.update_variant_price(
             product_id=str(candidate["shopify_product_gid"]),
@@ -2310,6 +2333,12 @@ async def _push_candidate_price(
             request_id,
         )
 
+    if not isinstance(finalized, dict) or finalized.get("status") != "SYNCED":
+        # Shopify now holds target_price but the link could not record it
+        # (something changed during the call). If that price is no longer the
+        # saved one, the link must say what Shopify really holds, or a newer
+        # price already recorded as sent would never be sent again.
+        await _record_price_written(pool, candidate, target_price, request_id)
     if not isinstance(finalized, dict):
         return {
             "inventory_id": candidate["inventory_id"],
@@ -2319,6 +2348,40 @@ async def _push_candidate_price(
             "retryable": True,
         }
     return finalized
+
+
+async def _listing_price_state(pool: Any, inventory_id: Any) -> dict[str, Any] | None:
+    """One listing as the price sync sees it now (tcg.shopify_price_sync_candidate)."""
+
+    async with pool.acquire() as connection:
+        value = await connection.fetchval(
+            "select tcg.shopify_price_sync_candidate($1)", UUID(str(inventory_id))
+        )
+    return dict(value) if isinstance(value, dict) else None
+
+
+async def _record_price_written(
+    pool: Any, candidate: dict[str, Any], written_price: int, request_id: str
+) -> None:
+    try:
+        async with pool.acquire() as connection:
+            await connection.fetchval(
+                "select tcg.record_shopify_price_written($1,$2,$3,$4,$5,$6)",
+                UUID(str(candidate["link_id"])),
+                UUID(str(candidate["owner_id"])),
+                UUID(str(candidate["inventory_id"])),
+                str(candidate["shopify_variant_gid"]),
+                written_price,
+                request_id,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.error(
+            "SHOPIFY_PRICE_WRITE_NOT_RECORDED inventory_id=%s reason=%s",
+            candidate["inventory_id"],
+            type(exc).__name__,
+        )
 
 
 async def push_listing_price_now(
@@ -2333,51 +2396,60 @@ async def push_listing_price_now(
 ) -> str:
     """Send one listing's just-saved price to Shopify without waiting for the pass.
 
-    Uses the background pass's own candidate gate
-    (tcg.shopify_price_sync_candidates: published, single-copy, not held for
-    a buyer, not a test) and its own write/read-back/finalize step, so the two
-    can never disagree about what may be written.
+    Reads this one listing with the price sync's own conditions
+    (tcg.shopify_price_sync_candidate: published, single-copy, not held for a
+    buyer, not a test) and writes through the background pass's own
+    write/read-back/record step, so the two cannot disagree about what may be
+    written.
 
-    Returns ``UPDATED`` (Shopify read back the new price and the link records
-    it), ``PENDING`` (the listing is eligible but Shopify was slow, throttled
-    or failed, or the pass is writing it now; the pass retries) or
-    ``NOT_CANDIDATE`` (nothing was sent). Never raises: the saved price is
-    already committed and must stand whatever Shopify does.
+    Returns:
+
+    * ``UPDATED``: Shopify read back the new price and the link records it.
+    * ``PENDING``: the listing is live but the price is not there yet
+      (Shopify slow, throttled or failed; the pass is writing it; it is held
+      for a buyer). The background pass sends it.
+    * ``NOT_UPDATED``: the listing is shared with other copies; a single
+      copy's price is never written to it.
+    * ``NOT_LISTED``: there is no live listing.
+    * ``UNKNOWN``: the listing could not be read.
+
+    Never raises: the saved price is already committed and must stand
+    whatever Shopify does.
     """
 
-    found = False
+    known: str | None = None
 
     async def push() -> str:
-        nonlocal found
-        async with pool.acquire() as connection:
-            value = await connection.fetchval(
-                "select tcg.shopify_price_sync_candidates($1)", 100
-            )
-        candidate = next(
-            (
-                dict(row)
-                for row in (value if isinstance(value, list) else [])
-                if str(row.get("inventory_id")) == str(inventory_id)
-            ),
-            None,
-        )
-        if candidate is None:
-            return "NOT_CANDIDATE"
-        found = True
+        nonlocal known
+        state = await _listing_price_state(pool, inventory_id)
+        if state is None or state.get("sync_state") != "PUBLISHED":
+            return "NOT_LISTED"
+        if state.get("pooled"):
+            return "NOT_UPDATED"
+        known = "PENDING"
         if (
-            int(candidate["inventory_version"]) != int(inventory_version)
-            or int(candidate["store_price_minor"]) != int(price_minor)
+            int(state["inventory_version"]) != int(inventory_version)
+            or state.get("store_price_minor") is None
+            or int(state["store_price_minor"]) != int(price_minor)
         ):
             # Changed again since this request saved it; the later change
             # (or the pass) sends the current price.
             return "PENDING"
-        key = str(candidate["link_id"])
+        if not state.get("eligible"):
+            # Already the recorded shop price, or held for a buyer right now.
+            return (
+                "UPDATED"
+                if state.get("synced_price_minor") == int(price_minor)
+                and not state.get("reserved")
+                else "PENDING"
+            )
+        key = str(state["link_id"])
         if key in _PRICE_PUSH_IN_FLIGHT:
             return "PENDING"
         _PRICE_PUSH_IN_FLIGHT.add(key)
         try:
             outcome = await _push_candidate_price(
-                pool, client or _client(), candidate, request_id
+                pool, client or _client(), state, request_id
             )
         finally:
             _PRICE_PUSH_IN_FLIGHT.discard(key)
@@ -2393,7 +2465,7 @@ async def push_listing_price_now(
             inventory_id,
             type(exc).__name__,
         )
-        return "PENDING" if found else "NOT_CANDIDATE"
+        return known or "UNKNOWN"
 
 
 @router.post("/price-sync")
