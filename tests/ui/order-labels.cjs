@@ -188,10 +188,10 @@ const blobResponse=(w)=>({ok:true,status:200,blob:async()=>new w.Blob(["%PDF-1.7
     assert.equal(cards.length,2);
     assert.equal(cards[0].querySelectorAll(".order-label-print-button").length,0);
     assert.equal(cards[1].querySelectorAll(".order-label-panel").length,0);
-    assert.match(cards[1].textContent,/Requires review/);
-    assert.match(cards[1].textContent,/Sender \/ custody not verified/);
+    assert.doesNotMatch(cards[1].textContent,/Requires review|custody not verified/);
     assert.match(cards[1].textContent,/Drop Rate emails you the postage label/);
-    assert.equal(cards[1].querySelectorAll(".owner-dispatch-remote-check").length,1);
+    assert.equal(cards[1].querySelectorAll(".owner-dispatch-fulfill").length,1);
+    assert.equal(cards[1].querySelectorAll(".owner-dispatch-remote-check").length,0,"Check Shopify is for founders");
     assert.equal(cards[1].querySelector(".owner-dispatch-posting-form input").hidden,false);
     f.finish();checks++;
   }

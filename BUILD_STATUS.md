@@ -5,6 +5,13 @@
 - **Kept:** the page's look; the App Store and Google Play "coming soon" badges (the phone apps are not released); the launch-news form, lower on the page and introduced by the phone apps. Its route (`POST /api/v1/public/seller-hub/waitlist`), fields, consent sentence and storage are unchanged.
 - **Left for the owner to decide:** the six feature cards still carry "In development" / "Planned" labels and "working towards" wording. They are product claims, so they were not rewritten here.
 - **Tests:** `tests/ui/seller-hub-launch.cjs`, `tests/test_seller_hub_launch.py`.
+## 14 December 2026 — Seller app cut list, item 2: orders page in plain words; Shopify checks for founders only (branch `cut/2-orders-text`; no migration)
+
+- **Why:** the orders panel told sellers "Shipping-label purchase and dispatch confirmation are not available in the app yet", showed a "Verify Shopify" button, and listed up to 22 technical reasons per order. Two of those reasons are set on every order (`owner_fulfillment.evaluate_dispatch_review`), so every order read "Requires review".
+- **Sellers now see:** one plain sentence per order, only when something is wrong, saying what happened and what to do (6 sentences replace the 22 lines; the most serious reason wins; reasons true of every order are not shown). The order tag reads To post / Posted / Drop Rate posts / On hold. Page, list and order-dialog wording rewritten (`owner.html`, `owner-fulfillment.js`, `owner-fulfill-wizard.js`).
+- **Founders keep** (same test as the server: `business_allowed` from `/api/v1/access/me`): "Verify Shopify", the per-order "Check Shopify", and the technical reason lines, in the list and in the order dialog.
+- **Not changed:** no route removed (`/api/v1/fulfilment/shopify-status` and `/to-ship/{id}/shopify` are still used by the founder buttons and the order dialog), no reason code or API value, no posting rule. Left for a later pass: steps 3 and 4 of the order dialog ("Royal Mail shipping label", "Confirm dispatched") still describe label printing that is switched off.
+- **Tests:** `tests/ui/owner-fulfillment.cjs` (22 scenarios, 4 new: seller view, every reason code gives one plain sentence, refunded order as seller and founder, order dialog), `order-labels.cjs`, `owner-labels.cjs`, `tests/test_owner_fulfillment_ui.py`.
 ## 14 December 2026 — Seller app cut list, item 1: no "Withdraw" button beside automatic payouts (branch `cut/1-withdraw-button`; no migration)
 
 - **Why:** sellers are paid automatically after delivery (`auto_payouts.py`, unchanged). The Payouts page still showed "Withdraw £X" with "Tap again to confirm", a second way to do the same job.
