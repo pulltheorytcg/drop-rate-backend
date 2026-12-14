@@ -434,9 +434,14 @@ select rc.provider, rc.system_code, rc.language, rc.provider_id, rc.set_id, rc.n
            and en.language = 'English' and en.provider_id = rc.provider_id limit 1) as name_en,
        -- 14 Dec: the same printing id's English name from the other library (e.g. Bandai Official
        -- for a Punk Records Japanese-only card), only when that library gives exactly one name.
-       (select case when count(distinct en.name) = 1 then min(en.name) end from tcg.reference_cards en
-         where en.provider <> rc.provider and en.system_code = rc.system_code
-           and en.language = 'English' and en.provider_id = rc.provider_id) as name_en_other
+       -- Providers are listed first so the lookup uses the primary key (provider leads it): without
+       -- that it scanned the key per card, about 39 s for One Piece Japanese, over the 15 s limit.
+       (select case when count(distinct en.name) = 1 then min(en.name) end
+          from (select distinct provider from tcg.reference_sets
+                 where system_code = rc.system_code and language = 'English') p
+          join tcg.reference_cards en on en.provider = p.provider and en.system_code = rc.system_code
+           and en.language = 'English' and en.provider_id = rc.provider_id
+         where en.provider <> rc.provider) as name_en_other
 from tcg.reference_cards rc
 join tcg.reference_sets rs using (provider, system_code, language, set_id)
 where (rc.provider, rc.system_code, rc.language, rc.set_id) in (

@@ -57,7 +57,22 @@ async def verify_collection_selling(db,pool,request,user,access,foreign):
         try:await qs.sell(raw,qs.SellRequest(version=2,store_price_minor=1000,condition='Near Mint'),request,user,access);raise AssertionError('Stale update accepted')
         except HTTPException as e:assert e.status_code==409
         assert await db.fetchrow('select * from tcg.inventory_items where id=$1',raw)==row
-        # A graded slab at 60 pounds is approved on the seller's word and says so.
+        # 14 Dec 2026 (Sell on a grouped row): several copies of one card are each sold as their own unit, with
+        # their own version. Sending a copy's sale again with the version it had changes nothing (no second
+        # sale, no other copy touched); another owner's copy of the same card is not found.
+        twin_a,twin_b,twin_c,twin_x=uuid4(),uuid4(),uuid4(),uuid4()
+        await db.executemany("insert into tcg.inventory_items(id,owner_id,catalogue_id,inventory_code,status,sale_intent,language) values($1,$2,$3,$4,'DRAFT','PERSONAL_COLLECTION','Japanese')",[(twin_a,access['owner_id'],card,'INV-TWIN-A'),(twin_b,access['owner_id'],card,'INV-TWIN-B'),(twin_c,access['owner_id'],card,'INV-TWIN-C'),(twin_x,foreign,card,'INV-TWIN-X')])
+        for twin in (twin_a,twin_b):
+            result=await qs.sell(twin,qs.SellRequest(version=1,store_price_minor=1300,condition='Near Mint'),request,user,access)
+            assert result['state']=='QUEUED' and str(result['item']['id'])==str(twin)
+        sold=await db.fetch('select * from tcg.inventory_items where id=any($1::uuid[]) order by id',[twin_a,twin_b,twin_c,twin_x])
+        assert {r['id']:(r['status'],r['sale_intent'],r['store_price_minor'],r['version']) for r in sold}=={
+            twin_a:('APPROVED','FOR_SALE',1300,2),twin_b:('APPROVED','FOR_SALE',1300,2),
+            twin_c:('DRAFT','PERSONAL_COLLECTION',None,1),twin_x:('DRAFT','PERSONAL_COLLECTION',None,1)}
+        for identifier,status in ((twin_a,409),(twin_b,409),(twin_x,404)):
+            try:await qs.sell(identifier,qs.SellRequest(version=1,store_price_minor=1300,condition='Near Mint'),request,user,access);raise AssertionError('Second press or foreign copy accepted')
+            except HTTPException as e:assert e.status_code==status
+        assert await db.fetch('select * from tcg.inventory_items where id=any($1::uuid[]) order by id',[twin_a,twin_b,twin_c,twin_x])==sold
         result=await qs.sell(slab,qs.SellRequest(version=1,store_price_minor=6000),request,user,access)
         row=await db.fetchrow('select * from tcg.inventory_items where id=$1',slab)
         assert row['status']=='APPROVED' and row['sale_intent']=='FOR_SALE' and row['identity_confirmed'] and row['condition'] is None

@@ -9,8 +9,11 @@ Cardmarket by more than double and more than GBP 3) and bridged quotes left out:
    disagreeing with Cardmarket. Label "eBay asking · N sellers".
 2. Otherwise Cardmarket, in GBP: the card's current Cardmarket catalogue snapshot if it has one,
    else its exact printing's own Cardmarket quote in the same language and finish. A quote the
-   source marks physical_valuation_eligible=false (the CardTrader bridge, starter aliases) never
-   counts. Label "Cardmarket" (or "Cardmarket · eBay asking held: it disagrees").
+   source marks physical_valuation_eligible=false (starter aliases, premium releases, 30-day
+   fallbacks, parallels) never counts. Exception (owner via lead, 14 Dec 2026): an English base
+   printing matched to its exact Cardmarket product through CardTrader's Cardmarket ID, on the
+   current trend, counts (TCG_EXACT_ID_CARDMARKET_QUOTES, default on). Label "Cardmarket" (or
+   "Cardmarket · eBay asking held: it disagrees").
 3. Otherwise no value ("No value yet").
 
 Only through the card's VERIFIED printing link (provider_variant_key ''), never another
@@ -30,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -91,6 +95,35 @@ def raw_card(item: dict) -> bool:
             and _text(item.get("condition")) in RAW_CONDITIONS)
 
 
+EXACT_ID_SETTING = "TCG_EXACT_ID_CARDMARKET_QUOTES"
+# Matches that name one exact Cardmarket product (not a release-name alias).
+EXACT_PRODUCT_BASES = frozenset({"CARDTRADER_ONE_PIECE_BLUEPRINT_ENGLISH_CARDMARKET_ID"})
+_PARALLEL_ID = re.compile(r"_p\d+$")
+
+
+def exact_id_quotes_enabled() -> bool:
+    return os.getenv(EXACT_ID_SETTING, "true").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def quote_usable(quote: dict) -> bool:
+    """A quote may value a physical card: not marked otherwise, or an exact-product base match.
+
+    14 Dec 2026 (owner via lead): English One Piece bases linked to their exact Cardmarket product
+    through CardTrader's ID were skipped, leaving every Leader/Super Rare/Secret Rare of sets like
+    OP-01 unpriced. They count now; parallels stay reference-only (owner, 30 Nov), as do release
+    aliases (starter/premium), whose name match does not prove one exact printing, and the 30-day
+    average fallback.
+    """
+    if quote.get("physical_valuation_eligible") is not False:
+        return True
+    return (exact_id_quotes_enabled()
+            and quote.get("match_basis") in EXACT_PRODUCT_BASES
+            and quote.get("source_field") == "trend"
+            and not quote.get("guide_window_days")
+            and bool(quote.get("reference_printing_id"))
+            and not _PARALLEL_ID.search(str(quote.get("reference_printing_id"))))
+
+
 def cardmarket_quote(quotes: Any, *, finish: str, language: str, checked: Any, now: datetime) -> int | None:
     """The printing's own Cardmarket quote in this finish and language, in GBP minor units, or None."""
     accepted = QUOTE_FINISHES.get(finish)
@@ -100,7 +133,7 @@ def cardmarket_quote(quotes: Any, *, finish: str, language: str, checked: Any, n
     values = set()
     for quote in quotes:
         if (not isinstance(quote, dict) or quote.get("source") not in CARDMARKET_QUOTE_SOURCES
-                or quote.get("physical_valuation_eligible") is False
+                or not quote_usable(quote)
                 or quote.get("finish") not in accepted):
             continue
         quoted_language = quote.get("reference_language")

@@ -172,6 +172,39 @@
     return item?.sale_intent === "FOR_SALE" && ["APPROVED", "INSPECTION"].includes(item?.status);
   }
 
+  // 14 Dec 2026: Sell on a row that groups several copies of one card. Every copy is still its own listing
+  // (its own Inventory ID, version and sale); the sheet only asks how many and sends them one at a time,
+  // oldest-added first. A copy can go on sale when a single card in its state could.
+  const copyFree = copy => SELLABLE.includes(copy?.status) && !onSale(copy);
+  const oldestFirst = copies => [...copies].sort((a, b) =>
+    String(a.created_at || "").localeCompare(String(b.created_at || "")) || String(a.id).localeCompare(String(b.id)));
+  const copyWord = number => number === 1 ? "copy" : "copies";
+
+  // One copy of a group. A copy that changed since it was read is read again: if it is already on sale
+  // (another press, another tab, or an answer that never arrived) it is not sold a second time.
+  async function sellCopy(copy, choices) {
+    const path = `/api/v1/owner/inventory/${encodeURIComponent(copy.id)}/sell`;
+    const body = {version: copy.version, store_price_minor: choices.store_price_minor,
+      condition: choices.condition ?? null, who_posts: "SELF"};
+    if (choices.storage_location_id) body.storage_location_id = choices.storage_location_id;
+    // The language tapped on the sheet, for copies with none recorded; the server uses it only then.
+    if (choices.language) body.language = choices.language;
+    try {
+      return await apiRequest(path, {method: "POST", body: JSON.stringify(body)});
+    } catch (error) {
+      if (error?.status !== 409) return errorAnswer(error);
+      let fresh = null;
+      try { fresh = (await apiRequest(`/api/v1/owner/inventory/${encodeURIComponent(copy.id)}`))?.item || null; } catch (_) { fresh = null; }
+      if (!fresh?.version || fresh.version === body.version) return errorAnswer(error);
+      if (onSale(fresh)) return {state: "ALREADY_ON_SALE", item: fresh};
+      try {
+        return await apiRequest(path, {method: "POST", body: JSON.stringify({...body, version: fresh.version})});
+      } catch (again) {
+        return errorAnswer(again);
+      }
+    }
+  }
+
   function reasonText(answer) {
     // Reasons are full sentences; drop a leading "Not on sale yet:" so the
     // one line does not say it twice.
@@ -187,6 +220,7 @@
     const why = reasonText(answer);
     switch (stateKey(answer)) {
       case "LIVE": return {tone: "success", text: `On sale${at}.`};
+      case "ALREADY_ON_SALE": return {tone: "success", text: `On sale${at}. It was already on sale, so nothing was changed.`};
       case "QUEUED": return {tone: "info", text: `Not on sale yet: Shopify is listing it now${at}. Nothing to do; check back in a few minutes.`};
       case "WAITING_PICTURE": return {tone: "info", text: "Not on sale yet: waiting for a shop picture. It lists by itself when the picture is ready."};
       case "NOT_LISTED": return {tone: "warning", text: `Not on sale yet: ${why || "Shopify could not list it."} Try List it again in a few minutes; if it keeps happening, tell Drop Rate.`};
@@ -250,6 +284,11 @@
     let noPicture = false;
     // The last answer on this sheet, so its top line says the same as the answer below it.
     let lastKey = null;
+    // A grouped row: the copies of this card, oldest-added first (the server's own order once it answers).
+    const group = (item.grouped_quantity || 1) > 1;
+    let copies = group ? oldestFirst(item.group_members || []) : [];
+    let count = 1;
+    let working = false;
     const sheet = document.createElement("dialog");
     sheet.className = "owner-sell-sheet";
     sheet.setAttribute("aria-labelledby", "owner-sell-sheet-title");
@@ -269,7 +308,7 @@
     status.className = "owner-sell-sheet-status";
     const priceLabel = document.createElement("label");
     priceLabel.className = "owner-sell-sheet-price";
-    priceLabel.textContent = "Price (£)";
+    priceLabel.textContent = group ? "Price each (£)" : "Price (£)";
     const price = document.createElement("input");
     price.type = "text";
     price.inputMode = "decimal";
@@ -301,6 +340,15 @@
       loadLocations(location);
       sheet._locationWrap = wrap;
     }
+    const countRow = document.createElement("div");
+    countRow.className = "owner-sell-sheet-count";
+    countRow.setAttribute("role", "group");
+    countRow.setAttribute("aria-label", "How many?");
+    countRow.hidden = true;
+    const copyLines = document.createElement("ul");
+    copyLines.className = "owner-sell-sheet-copies";
+    copyLines.setAttribute("aria-label", "Each copy");
+    copyLines.hidden = true;
     // 14 Dec 2026: a card with no language recorded was refused with nowhere to add it. The server now asks
     // (needs "language" with the choices) and the sheet shows them as chips, as the scan tile does; one tap
     // sends the same sale again with the language. Korean is offered so that it can be answered plainly.
@@ -347,20 +395,143 @@
     }
 
     async function busy(work) {
-      // One request at a time: a second press while the first is being answered does nothing.
-      const controls = () => [...actions.querySelectorAll("button"), ...languageRow.querySelectorAll("button")];
+      // One job at a time: a second press while the first is being answered does nothing.
+      if (working) return undefined;
+      working = true;
+      const controls = () => [...actions.querySelectorAll("button"), ...countRow.querySelectorAll("button"),
+        ...languageRow.querySelectorAll("button")];
       controls().forEach(control => { control.disabled = true; });
       try { return await work(); } finally {
+        working = false;
         controls().forEach(control => { control.disabled = false; });
+        if (group) drawCount();
       }
     }
+
+    const freeCopies = () => copies.filter(copyFree);
+
+    function drawCount() {
+      const free = freeCopies().length;
+      count = Math.max(1, Math.min(count, free || 1));
+      countRow.hidden = !free;
+      if (!free) { countRow.replaceChildren(); return; }
+      const label = document.createElement("span");
+      label.className = "owner-sell-sheet-count-label";
+      label.textContent = "How many?";
+      const step = (text, name, by) => {
+        const control = action(text, () => { count += by; drawCount(); }, "is-stop owner-sell-sheet-step");
+        control.setAttribute("aria-label", name);
+        control.disabled = working || count + by < 1 || count + by > free;
+        return control;
+      };
+      const number = document.createElement("strong");
+      number.setAttribute("data-sell-count", "");
+      number.setAttribute("aria-live", "polite");
+      number.textContent = String(count);
+      const of = document.createElement("span");
+      of.className = "owner-sell-sheet-count-of";
+      of.textContent = `of ${free} not on sale`;
+      countRow.replaceChildren(label, step("−", "One fewer", -1), number, step("+", "One more", 1), of);
+    }
+
+    // Put the chosen number of copies on sale at the shown price, oldest-added first, one request per copy.
+    // A copy that is refused is reported on its own line; the copies before and after it are not affected.
+    // Copies with no language recorded (item 1's question): the server asks on the first copy, the sheet shows
+    // the same chips, and the tapped language is sent with that copy and every copy after it on this sheet.
+    let copiesLanguage = null;
+    const markLanguage = language => {
+      for (const chip of languageRow.querySelectorAll("[data-language]")) {
+        const chosen = chip.dataset.language === language;
+        chip.setAttribute("aria-pressed", String(chosen));
+        chip.classList.toggle("is-stop", !chosen);
+      }
+    };
+    const listCopies = language => busy(async () => {
+      if (typeof language === "string" && language) { copiesLanguage = language; markLanguage(language); }
+      const minor = chosenPrice();
+      if (!minor || needsConfirm(minor)) return;
+      const chosen = freeCopies().slice(0, count);
+      if (!chosen.length) return;
+      const choices = {store_price_minor: minor, condition: current.condition || null};
+      if (location?.value) choices.storage_location_id = location.value;
+      if (copiesLanguage) choices.language = copiesLanguage;
+      let question = null;
+      copyLines.hidden = true;
+      copyLines.replaceChildren();
+      const done = [];
+      for (const [index, copy] of chosen.entries()) {
+        renderLine(result, {tone: "info", text: chosen.length === 1 ? "Putting it on sale…"
+          : `Putting copy ${index + 1} of ${chosen.length} on sale…`});
+        const answer = await sellCopy(copy, choices);
+        if (answer?.needs === "language" && Array.isArray(answer.languages) && answer.languages.length) {
+          // A question, not a refusal: nothing was saved for this copy and no later copy is sent until it
+          // is answered. One tap on a chip carries on with the copies still not on sale.
+          copiesLanguage = null;
+          askLanguage(answer.languages);
+          question = {tone: "info", text: `Which language are these cards? Tap one and ${chosen.length === 1 ? "it goes" : "they go"} on sale at ${pounds(minor)}${chosen.length === 1 ? "" : " each"}.`};
+          break;
+        }
+        if (choices.language && /^korean$/i.test(choices.language) && !["LIVE", "QUEUED", "CHECKING", "ALREADY_ON_SALE"].includes(answer?.state)) {
+          // Owner rule, 7 Dec 2026 (the server refuses; nothing was saved): kept, never sold. No other copy is sent.
+          copiesLanguage = null;
+          markLanguage(choices.language);
+          question = {tone: "info", text: "In collection. Korean cards can be kept but not sold."};
+          break;
+        }
+        done.push({copy, answer});
+        const accepted = ["LIVE", "QUEUED", "CHECKING", "ALREADY_ON_SALE"].includes(answer?.state);
+        const next = answer?.item || {};
+        copies = copies.map(row => row.id !== copy.id ? row : {...row,
+          version: next.version || row.version,
+          sale_intent: accepted ? "FOR_SALE" : (next.sale_intent || row.sale_intent),
+          status: next.status || (accepted ? "APPROVED" : row.status)});
+      }
+      if (question && !done.length) {
+        renderLine(result, question);
+        return;
+      }
+      if (!question) {
+        languageRow.hidden = true;
+        languageRow.replaceChildren();
+      }
+      const onSaleNow = done.filter(({answer}) => ["LIVE", "ALREADY_ON_SALE"].includes(answer?.state)).length;
+      const waiting = done.filter(({answer}) => ["QUEUED", "CHECKING"].includes(answer?.state)).length;
+      let line;
+      if (done.length === 1) {
+        line = oneLine(done[0].answer, minor);
+      } else {
+        const forPicture = done.filter(({answer}) => stateKey(answer) === "WAITING_PICTURE").length;
+        line = onSaleNow === done.length
+          ? {tone: "success", text: `${done.length} copies on sale at ${pounds(minor)} each.`}
+          : forPicture === done.length
+          // Sell when ready, for every copy sent: one plain line, then each copy on its own line.
+          ? {tone: "info", text: `Not on sale yet: waiting for a shop picture. The ${done.length} copies list by themselves when the picture is ready.`}
+          : {tone: onSaleNow || waiting ? "warning" : "error",
+            text: `${onSaleNow} of ${done.length} ${copyWord(done.length)} on sale at ${pounds(minor)} each. Each copy is listed below.`};
+        copyLines.replaceChildren(...done.map(({copy, answer}, index) => {
+          const row = document.createElement("li");
+          row.dataset.copy = copy.id;
+          row.textContent = `${copy.inventory_code || `Copy ${index + 1}`}: ${oneLine(answer, minor).text}`;
+          return row;
+        }));
+        copyLines.hidden = false;
+      }
+      renderLine(result, line);
+      lastAnswers.set(current.id, {answer: done.at(-1).answer, line, at: Date.now()});
+      confirmPrice = null;
+      confirm.hidden = true;
+      count = 1;
+      draw();
+      document.dispatchEvent(new CustomEvent("owner-inventory-changed"));
+      onChange?.(current, done.at(-1).answer, line);
+    });
 
     function askLanguage(languages, chosen = null) {
       const label = document.createElement("span");
       label.className = "owner-sell-sheet-chips-label";
       label.textContent = "Which language?";
       languageRow.replaceChildren(label, ...languages.map(name => {
-        const chip = action(name, () => listIt(name), name === chosen ? "owner-sell-sheet-chip" : "owner-sell-sheet-chip is-stop");
+        const chip = action(name, () => (group ? listCopies(name) : listIt(name)), name === chosen ? "owner-sell-sheet-chip" : "owner-sell-sheet-chip is-stop");
         chip.setAttribute("data-language", name);
         chip.setAttribute("aria-pressed", String(name === chosen));
         return chip;
@@ -455,7 +626,26 @@
       settle(answer, null);
     });
 
+    function drawGroup() {
+      const today = todaysValue(current);
+      const selling = copies.filter(onSale).length, free = freeCopies().length;
+      status.textContent = `You have ${copies.length} copies. On sale: ${selling}. In collection: ${copies.length - selling}.`;
+      if (document.activeElement !== price && !price.value) {
+        const start = priceFromValues(current);
+        price.value = Number.isSafeInteger(start) ? (start / 100).toFixed(2) : "";
+      }
+      value.textContent = today ? `Today's value: about ${pounds(today)} each.`
+        : "There is no guide value for this card yet. Enter your price.";
+      condition.textContent = `Condition: ${conditionText(current)}`;
+      // No shop picture for this printing yet (every copy of a group is the same printing): "Sell when ready".
+      pictureNote.hidden = !noPicture || !free;
+      actions.replaceChildren(free ? action(noPicture ? "Sell when ready" : "List it", () => listCopies(), "is-primary")
+        : action("Done", closeSheet, "is-stop"));
+      drawCount();
+    }
+
     function draw() {
+      if (group) return drawGroup();
       const selling = onSale(current);
       const today = todaysValue(current);
       // A card asked to sell that is not in the shop yet is "Not on sale yet", as on the collection tile.
@@ -479,7 +669,16 @@
     price.addEventListener("input", () => { confirm.hidden = true; confirmPrice = null; });
     draw();
     sheet.append(head, status, priceLabel, value, confirm, condition, pictureNote,
-      ...(sheet._locationWrap ? [sheet._locationWrap] : []), where, languageRow, actions, result);
+      ...(sheet._locationWrap ? [sheet._locationWrap] : []), where, languageRow, countRow, actions, result, copyLines);
+    if (group) {
+      // The server's list of this card's copies: all of them (the page may hold only some), oldest first,
+      // with each one's current version. Read only; the group shown is used until it answers.
+      apiRequest(`/api/v1/owner/inventory/${encodeURIComponent(item.id)}`).then(data => {
+        if (openSheetNode !== sheet || working || !Array.isArray(data?.copies) || !data.copies.length) return;
+        copies = data.copies;
+        draw();
+      }).catch(() => {});
+    }
     const written = [["Shopify", "Lists now"], ["eBay", "Not available yet"]];
     const fill = rows => where.replaceChildren(...rows.map(([name, note]) => {
       const row = document.createElement("li");
@@ -493,10 +692,12 @@
     }));
     fill(written);
     channelRows().then(rows => { if (openSheetNode === sheet) fill(whereLines(rows)); });
-    if (!onSale(item) && item.id) {
+    // For a grouped row the question is asked about a copy that is not on sale (all copies are one printing).
+    const pictureOf = group ? freeCopies()[0]?.id : (!onSale(item) && item.id);
+    if (pictureOf) {
       // Read only. No answer, or anything but NONE, leaves the ordinary "List it".
-      apiRequest(`/api/v1/owner/inventory/${encodeURIComponent(item.id)}/sell-picture`).then(data => {
-        if (openSheetNode !== sheet || data?.picture !== "NONE" || onSale(current)) return;
+      apiRequest(`/api/v1/owner/inventory/${encodeURIComponent(pictureOf)}/sell-picture`).then(data => {
+        if (openSheetNode !== sheet || data?.picture !== "NONE" || (!group && onSale(current))) return;
         noPicture = true;
         const primary = actions.querySelector("button.is-primary");
         // Do not swap the button under a press that is already being answered.
@@ -519,11 +720,13 @@
   // Collection tiles: one button. "Sell" when the card is not on sale, "On sale"
   // when it is; both open the same sheet.
   function rowButton(item) {
-    // Grouped rows stand for several physical copies; one button would act on
-    // only one of them, so grouped rows keep using the item details instead.
-    if ((item.grouped_quantity || 1) !== 1) return null;
-    const forSale = onSale(item);
-    if (!SELLABLE.includes(item.status) && !forSale) return null;
+    // A grouped row stands for several physical copies. It gets Sell while at least one copy is not on
+    // sale: the sheet asks how many. Changing a price or stopping is per copy, from the item details.
+    const grouped = (item.grouped_quantity || 1) !== 1;
+    if (grouped && ((item.product_type && item.product_type !== "CARD")
+      || !(item.group_members || []).some(copyFree))) return null;
+    const forSale = !grouped && onSale(item);
+    if (!grouped && !SELLABLE.includes(item.status) && !forSale) return null;
     const button = document.createElement("button");
     button.type = "button";
     button.className = forSale ? "owner-quick-sell-button is-stop" : "owner-quick-sell-button";
@@ -538,7 +741,7 @@
     if (kept && Date.now() - kept.at < ANSWER_SHOWN_MS) renderLine(result, kept.line || oneLine(kept.answer));
     button.addEventListener("click", event => {
       event.stopPropagation();
-      openSheet(item, {onChange: (_, answer) => renderLine(result, oneLine(answer))});
+      openSheet(item, {onChange: (_, answer, line) => renderLine(result, line || oneLine(answer))});
     });
     const wrap = document.createElement("div");
     wrap.className = "owner-quick-sell-row";
