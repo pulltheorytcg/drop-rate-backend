@@ -24,7 +24,7 @@ async def verify_collection_selling(db,pool,request,user,access,foreign):
     # This suite's hand-built schema has no owner-scoped storage locations or
     # shipping-profile writes; those are covered by the quick-sell suites.
     place=uuid4();await db.execute('insert into tcg.storage_locations(id,active) values($1,true)',place)
-    await db.execute('grant update(storage_location_id,source_record) on tcg.inventory_items to tcg_api')
+    await db.execute('grant update(storage_location_id,source_record,language) on tcg.inventory_items to tcg_api')
     off=SimpleNamespace(shopify_seller_sync_enabled=False,shopify_publish_enabled=False)
     def source(row):
         value=row['source_record'];return json.loads(value) if isinstance(value,str) else (value or {})
@@ -63,5 +63,34 @@ async def verify_collection_selling(db,pool,request,user,access,foreign):
         assert row['status']=='APPROVED' and row['sale_intent']=='FOR_SALE' and row['identity_confirmed'] and row['condition'] is None
         assert source(row)['quick_sell']['identity_basis']=='SELLER_CONFIRMED_AUTO_APPROVED' and result['state']=='QUEUED'
         assert await db.fetchval("select count(*) from tcg.inventory_items where status='INSPECTION' and id=any($1::uuid[])",[raw,slab,approved])==0
+        # 14 Dec 2026: a card with no language is asked for it (the game's languages, Korean last), not refused.
+        # Korean is answered plainly and writes nothing; a tapped language is saved with the sale; another
+        # owner's card is not found; a second press with the old version changes nothing.
+        blank,nolang,theirs=uuid4(),uuid4(),uuid4()
+        await db.execute("insert into tcg.catalogue_products(id,identity_key,product_type,game,name,set_name,card_number,variant,rarity,language) values($1,'listing-fixture-no-language','CARD','One Piece','No language card','Fixture set','OP99-002','','C',null)",blank)
+        await db.execute("insert into tcg.catalogue_product_profiles(catalogue_id,system_code,identity_status) values($1,'ONE_PIECE_CARD_GAME','VERIFIED')",blank)
+        await db.executemany("insert into tcg.inventory_items(id,owner_id,catalogue_id,inventory_code,status,sale_intent,language) values($1,$2,$3,$4,'DRAFT','PERSONAL_COLLECTION',null)",[(nolang,access['owner_id'],blank,'INV-LIST-NOLANG'),(theirs,foreign,blank,'INV-LIST-NOLANG-OTHER')])
+        untouched=await db.fetch('select * from tcg.inventory_items where id=any($1::uuid[]) order by id',[nolang,theirs])
+        try:await qs.sell(nolang,qs.SellRequest(version=1,store_price_minor=1500),request,user,access);raise AssertionError('Sold with no language')
+        except HTTPException as e:assert e.status_code==422 and e.detail=={'state':'BLOCKED','reasons':['Which language?'],'needs':'language','languages':['Japanese','Korean']},e.detail
+        try:await qs.sell(nolang,qs.SellRequest(version=1,store_price_minor=1500,language='Korean'),request,user,access);raise AssertionError('Korean card sold')
+        except HTTPException as e:assert e.status_code==409 and e.detail==qs.KOREAN_KEEP_NOT_SELL
+        try:await qs.sell(theirs,qs.SellRequest(version=1,store_price_minor=1500,language='Japanese'),request,user,access);raise AssertionError('Foreign card sold')
+        except HTTPException as e:assert e.status_code==404
+        assert await db.fetch('select * from tcg.inventory_items where id=any($1::uuid[]) order by id',[nolang,theirs])==untouched
+        result=await qs.sell(nolang,qs.SellRequest(version=1,store_price_minor=1500,language='Japanese'),request,user,access)
+        row=await db.fetchrow('select * from tcg.inventory_items where id=$1',nolang)
+        assert result['state']=='QUEUED' and row['language']=='Japanese' and row['status']=='APPROVED' and row['sale_intent']=='FOR_SALE' and row['version']==2 and row['store_price_minor']==1500
+        try:await qs.sell(nolang,qs.SellRequest(version=1,store_price_minor=1500,language='Japanese'),request,user,access);raise AssertionError('Second press accepted')
+        except HTTPException as e:assert e.status_code==409
+        assert await db.fetchrow('select * from tcg.inventory_items where id=$1',nolang)==row
+        assert (await db.fetchrow('select * from tcg.inventory_items where id=$1',raw))['language']=='Japanese','a recorded language is untouched'
+        # Review fix: a copy marked "Unknown" on a printing whose language is known is not asked and cannot be
+        # sold in another language: the printing's language (Japanese here) is used and written to the copy.
+        marked=uuid4()
+        await db.execute("insert into tcg.inventory_items(id,owner_id,catalogue_id,inventory_code,status,sale_intent,language) values($1,$2,$3,'INV-LIST-UNKNOWN','DRAFT','PERSONAL_COLLECTION','Unknown')",marked,access['owner_id'],card)
+        result=await qs.sell(marked,qs.SellRequest(version=1,store_price_minor=1500,language='English'),request,user,access)
+        row=await db.fetchrow('select * from tcg.inventory_items where id=$1',marked)
+        assert result['state']=='QUEUED' and row['language']=='Japanese' and row['sale_intent']=='FOR_SALE'
     assert await db.fetchrow('select * from tcg.inventory_items where id=$1',other)==next(r for r in before if r['id']==other)
     print('PASS: restricted-role seller listing is approved by the one-tap rules with condition/price/intent written atomically; nothing waits in INSPECTION; foreign/invalid/stale requests are refused; price-only save stays personal. No real publication.')

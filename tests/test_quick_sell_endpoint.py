@@ -68,7 +68,9 @@ def harness(monkeypatch):
             if sql.lstrip().startswith("update tcg.inventory_items"):
                 assert "owner_id=$2 and version=$3" in sql and args[1] == OWNER
                 state["update"] = {"price": args[3], "condition": args[4], "location": args[5],
-                                   "status": args[6], "confirm": args[7], "quick_sell": json.loads(args[8])}
+                                   "status": args[6], "confirm": args[7], "quick_sell": json.loads(args[8]),
+                                   "language": args[10]}
+                state["updates"] = state.get("updates", 0) + 1
                 state["item"].update(version=args[2] + 1, status=args[6], sale_intent="FOR_SALE")
                 return {"id": ITEM, "inventory_code": "INV-1", "status": args[6], "sale_intent": "FOR_SALE",
                         "version": args[2] + 1, "store_price_minor": args[3]}
@@ -98,6 +100,9 @@ def harness(monkeypatch):
             raise AssertionError(sql)
 
         async def fetch(self, sql, *args):
+            if sql == qs.GAME_LANGUAGES_SQL:
+                state.setdefault("language_lookups", []).append(args)
+                return [{"language": language} for language in state.get("game_languages", ["Japanese", "EN", "Korean"])]
             if "from tcg.storage_locations where owner_id=$1 and active" in sql:
                 return [{"id": loc} for loc in state["locations"][:2]]
             raise AssertionError(sql)
@@ -372,7 +377,7 @@ async def test_screen_value_under_50_goes_live_and_is_never_written_to_the_card(
     result = await _sell(SELLER, price=4_900)
     assert result["state"] == "LIVE"
     # The sale's UPDATE carries price/condition/location/status only: no value is persisted.
-    assert set(harness["update"]) == {"price", "condition", "location", "status", "confirm", "quick_sell"}
+    assert set(harness["update"]) == {"price", "condition", "location", "status", "confirm", "quick_sell", "language"}
     assert harness["detail"]["market_value_minor"] is None
 
 
@@ -652,3 +657,157 @@ async def test_busy_or_slow_publication_is_retried(harness):
     harness["publish_error"] = HTTPException(503, {"message": "Shopify publication is already in progress"})
     result = await _sell(SELLER)
     assert result["state"] == "QUEUED" and result["retrying"] is True
+
+
+# 14 Dec 2026: a card with no language recorded is asked for it on the Sell sheet, not refused.
+def _no_language(harness, value=None):
+    # Neither the copy nor its catalogue card has a language.
+    harness["detail"].update(language=value, catalogue_language=None, game="One Piece")
+    return harness
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded", ["Unknown", "unknown", "", "  "])
+@pytest.mark.parametrize("tapped", [None, "Japanese", "Klingon"])
+async def test_catalogue_language_wins_no_question_and_the_tap_cannot_override_it(auto, recorded, tapped):
+    # Lead review, 14 Dec: coalesce(i.language, p.language) keeps '' and 'Unknown' from the copy, so a copy marked
+    # "Unknown" on an English printing was asked and could be sold as Japanese. The printing's language is used.
+    auto["detail"].update(language=recorded, catalogue_language="English", game="One Piece")
+    result = await _sell(SELLER, **({"language": tapped} if tapped else {}))
+    assert result["state"] == "LIVE"
+    assert auto["update"]["language"] == "English", "the catalogue language is written to the copy"
+    assert "language_lookups" not in auto, "no chips are worked out: nothing is asked"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tapped", [None, "English"])
+async def test_unknown_copy_of_a_korean_printing_is_refused_whatever_is_tapped(auto, tapped):
+    auto["detail"].update(language="Unknown", catalogue_language="Korean", game="Pokemon")
+    with pytest.raises(HTTPException) as refused:
+        await _sell(SELLER, **({"language": tapped} if tapped else {}))
+    assert refused.value.status_code == 409
+    assert refused.value.detail == "Korean cards can be kept in your collection but not sold on Drop Rate yet"
+    assert auto["update"] is None and auto["published"] == []
+
+
+@pytest.mark.asyncio
+async def test_catalogue_language_alias_is_written_in_its_clean_form(auto):
+    auto["detail"].update(language=None, catalogue_language="jp", game="One Piece")
+    assert (await _sell(SELLER))["state"] == "LIVE"
+    assert auto["update"]["language"] == "Japanese"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded", [None, "", "  ", "Unknown"])
+async def test_card_with_no_language_is_asked_which_one_and_nothing_is_saved(auto, recorded):
+    _no_language(auto, recorded)
+    with pytest.raises(HTTPException) as refused:
+        await _sell(SELLER)
+    assert refused.value.status_code == 422
+    assert refused.value.detail == {"state": "BLOCKED", "reasons": ["Which language?"], "needs": "language",
+                                    "languages": ["English", "Japanese", "Korean"]}
+    assert auto["language_lookups"] == [("One Piece",)]
+    assert auto["update"] is None and auto["published"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tapped", ["English", "english", "EN"])
+async def test_tapped_language_is_saved_with_the_sale_and_the_card_goes_live(auto, tapped):
+    _no_language(auto)
+    result = await _sell(SELLER, language=tapped)
+    assert result["state"] == "LIVE"
+    assert auto["update"]["language"] == "English" and auto["update"]["status"] == "APPROVED"
+    assert auto["updates"] == 1 and len(auto["published"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tapped", ["Korean", "korean", "KR", " ko "])
+async def test_korean_is_answered_plainly_and_never_listed_or_saved(auto, tapped):
+    _no_language(auto)
+    with pytest.raises(HTTPException) as refused:
+        await _sell(SELLER, language=tapped)
+    assert refused.value.status_code == 409
+    assert refused.value.detail == "Korean cards can be kept in your collection but not sold on Drop Rate yet"
+    assert auto["update"] is None and auto["published"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_language_that_is_not_one_of_the_choices_is_asked_again(auto):
+    _no_language(auto)
+    with pytest.raises(HTTPException) as refused:
+        await _sell(SELLER, language="Klingon")
+    assert refused.value.status_code == 422 and refused.value.detail["needs"] == "language"
+    assert auto["update"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_language_is_never_overwritten_from_the_sheet(auto):
+    result = await _sell(SELLER, language="Japanese")       # the card is recorded as English
+    assert result["state"] == "LIVE"
+    assert auto["update"]["language"] is None, "coalesce($11, language) keeps the recorded one"
+    assert "language_lookups" not in auto
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_korean_card_is_refused_whatever_language_is_sent(auto):
+    auto["item"]["language"] = "Korean"
+    with pytest.raises(HTTPException) as refused:
+        await _sell(SELLER, language="English")
+    assert refused.value.status_code == 409 and "Korean" in refused.value.detail
+    assert auto["update"] is None
+
+
+@pytest.mark.asyncio
+async def test_game_with_no_languages_held_offers_english_japanese_and_korean(auto):
+    _no_language(auto)
+    auto["game_languages"] = ["Unknown", "Elvish"]
+    with pytest.raises(HTTPException) as refused:
+        await _sell(SELLER)
+    assert refused.value.detail["languages"] == ["English", "Japanese", "Korean"]
+
+
+@pytest.mark.asyncio
+async def test_language_tap_on_someone_elses_card_is_not_found(auto):
+    _no_language(auto)
+    payload = qs.SellRequest(version=3, store_price_minor=150, language="English")
+    with pytest.raises(HTTPException) as refused:
+        await qs.sell(uuid4(), payload, REQUEST, USER_OBJ, SELLER)
+    assert refused.value.status_code == 404 and auto["update"] is None
+    assert "language_lookups" not in auto, "nothing about the card is read for another owner"
+
+
+@pytest.mark.asyncio
+async def test_language_tap_with_a_stale_version_is_refused_before_anything_is_saved(auto):
+    _no_language(auto)
+    auto["item"]["version"] = 4
+    with pytest.raises(HTTPException) as refused:
+        await _sell(SELLER, language="English")
+    assert refused.value.status_code == 409 and auto["update"] is None
+
+
+@pytest.mark.asyncio
+async def test_pressing_the_language_twice_saves_and_lists_once(auto):
+    _no_language(auto)
+    assert (await _sell(SELLER, language="English"))["state"] == "LIVE"
+    auto["detail"]["language"] = "English"                  # what the first press saved
+    with pytest.raises(HTTPException) as refused:           # the second press carries the old version
+        await _sell(SELLER, language="English")
+    assert refused.value.status_code == 409 and refused.value.detail == "This card changed. Refresh and try again."
+    assert auto["updates"] == 1 and len(auto["published"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_language_question_comes_before_other_refusals_are_listed_and_keeps_them(auto):
+    # A played card with no language: the language is asked first; once given, the condition refusal still stands.
+    _no_language(auto)
+    with pytest.raises(HTTPException) as refused:
+        await _sell(SELLER, language="Japanese", condition="Lightly Played")
+    assert refused.value.detail == {"state": "BLOCKED", "reasons": ["Only Near Mint raw cards can be listed right now."]}
+    assert auto["update"] is None
+
+
+def test_the_update_writes_the_language_only_through_coalesce():
+    import inspect
+    source = inspect.getsource(qs.sell)
+    assert "language=coalesce($11,language)" in source
+    assert "where id=$1 and owner_id=$2 and version=$3" in source
