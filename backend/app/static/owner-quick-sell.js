@@ -9,6 +9,9 @@
     QUEUED: {title: "Not on sale yet: it is being listed", tone: "info", body: "Nothing to do. It goes on sale in the next few minutes."},
     // The server says retrying: false when nothing will list it by itself
     // (3 Dec 2026 video review: cards shown as ready that never went live).
+    // 14 Dec 2026, "Sell when ready": no shop picture for this printing yet. The card is on sale in Drop Rate
+    // and the shop listing is made by itself once the picture exists (the server says waiting_for "PICTURE").
+    WAITING_PICTURE: {title: "Not on sale yet: no shop picture yet", tone: "info", body: "Nothing to do."},
     NOT_LISTED: {title: "Not on sale yet: the shop could not list it", tone: "warning", body: "What went wrong:"},
     CHECKING: {title: "Not on sale yet: Drop Rate is checking it", tone: "warning", body: "Drop Rate confirms the exact version, then it goes on sale."},
     SEND_TO_DROP_RATE: {title: "Not on sale yet: send it to Drop Rate", tone: "info", body: "It goes on sale when it arrives."},
@@ -70,8 +73,12 @@
   }
 
   function stateKey(answer) {
+    if (answer?.state === "QUEUED" && answer?.waiting_for === "PICTURE") return "WAITING_PICTURE";
     return answer?.state === "QUEUED" && answer?.retrying === false ? "NOT_LISTED" : answer?.state;
   }
+
+  // The scan tile's own sentence (scan-sell.js NO_PICTURE), word for word: one behaviour, said one way.
+  const NO_PICTURE = "No shop picture for this version yet. It goes on sale now and is listed as soon as Drop Rate adds the picture.";
 
   function priceLine(answer) {
     const minor = answer?.item?.store_price_minor;
@@ -178,6 +185,7 @@
     switch (stateKey(answer)) {
       case "LIVE": return {tone: "success", text: `On sale${at}.`};
       case "QUEUED": return {tone: "info", text: `Not on sale yet: Shopify is listing it now${at}. Nothing to do; check back in a few minutes.`};
+      case "WAITING_PICTURE": return {tone: "info", text: `Not on sale yet: ${why || "No shop picture for this version yet. It is listed as soon as Drop Rate adds the picture."} Nothing to do.`};
       case "NOT_LISTED": return {tone: "warning", text: `Not on sale yet: ${why || "Shopify could not list it."} Try List it again in a few minutes; if it keeps happening, tell Drop Rate.`};
       case "CHECKING": return {tone: "warning", text: `Not on sale yet: Drop Rate checks this card first${why ? ` (${why.replace(/\.$/, "")})` : ""}. Nothing to do; it goes on sale${at} after the check.`};
       case "SEND_TO_DROP_RATE": return {tone: "info", text: "Not on sale yet: send the card to Drop Rate. It goes on sale when it arrives."};
@@ -235,6 +243,10 @@
     closeSheet();
     let current = {...item};
     let confirmPrice = null;
+    // True once the server says this card has no shop picture yet: the button then reads "Sell when ready".
+    let noPicture = false;
+    // The last answer on this sheet, so its top line says the same as the answer below it.
+    let lastKey = null;
     const sheet = document.createElement("dialog");
     sheet.className = "owner-sell-sheet";
     sheet.setAttribute("aria-labelledby", "owner-sell-sheet-title");
@@ -268,6 +280,11 @@
     confirm.hidden = true;
     const condition = document.createElement("p");
     condition.className = "owner-sell-sheet-condition";
+    const pictureNote = document.createElement("p");
+    pictureNote.className = "owner-sell-sheet-note";
+    pictureNote.setAttribute("data-sell-no-picture", "");
+    pictureNote.textContent = NO_PICTURE;
+    pictureNote.hidden = true;
     const where = document.createElement("ul");
     where.className = "owner-sell-sheet-where";
     where.setAttribute("aria-label", "Where it will list");
@@ -326,6 +343,7 @@
 
     function settle(answer, minor) {
       const line = oneLine(answer, minor);
+      lastKey = stateKey(answer);
       renderLine(result, line);
       lastAnswers.set(current.id, {answer, line, at: Date.now()});
       const next = answer?.item || {};
@@ -379,9 +397,12 @@
     function draw() {
       const selling = onSale(current);
       const today = todaysValue(current);
-      status.textContent = selling
+      // A card asked to sell that is not in the shop yet is "Not on sale yet", as on the collection tile.
+      const waiting = selling && ["WAITING_PICTURE", "QUEUED", "NOT_LISTED", "CHECKING", "SEND_TO_DROP_RATE"].includes(lastKey);
+      status.textContent = waiting ? "Not on sale yet." : selling
         ? (Number.isSafeInteger(current.store_price_minor) ? `On sale at ${pounds(current.store_price_minor)}.` : "On sale.")
         : "In collection.";
+      pictureNote.hidden = selling || !noPicture;
       if (document.activeElement !== price) {
         const start = selling ? current.store_price_minor : priceFromValues(current);
         price.value = Number.isSafeInteger(start) ? (start / 100).toFixed(2) : "";
@@ -391,12 +412,12 @@
       condition.textContent = `Condition: ${conditionText(current)}`;
       actions.replaceChildren(...(selling
         ? [action("Change price", changePrice, "is-primary"), action("Stop selling", stopSelling, "is-stop")]
-        : [action("List it", listIt, "is-primary")]));
+        : [action(noPicture ? "Sell when ready" : "List it", listIt, "is-primary")]));
     }
 
     price.addEventListener("input", () => { confirm.hidden = true; confirmPrice = null; });
     draw();
-    sheet.append(head, status, priceLabel, value, confirm, condition,
+    sheet.append(head, status, priceLabel, value, confirm, condition, pictureNote,
       ...(sheet._locationWrap ? [sheet._locationWrap] : []), where, actions, result);
     const written = [["Shopify", "Lists now"], ["eBay", "Not available yet"]];
     const fill = rows => where.replaceChildren(...rows.map(([name, note]) => {
@@ -411,6 +432,17 @@
     }));
     fill(written);
     channelRows().then(rows => { if (openSheetNode === sheet) fill(whereLines(rows)); });
+    if (!onSale(item) && item.id) {
+      // Read only. No answer, or anything but NONE, leaves the ordinary "List it".
+      apiRequest(`/api/v1/owner/inventory/${encodeURIComponent(item.id)}/sell-picture`).then(data => {
+        if (openSheetNode !== sheet || data?.picture !== "NONE" || onSale(current)) return;
+        noPicture = true;
+        const primary = actions.querySelector("button.is-primary");
+        // Do not swap the button under a press that is already being answered.
+        if (primary && !primary.disabled) draw();
+        else pictureNote.hidden = false;
+      }).catch(() => {});
+    }
     sheet.addEventListener("cancel", event => { event.preventDefault(); closeSheet(); });
     sheet.addEventListener("click", event => { if (event.target === sheet) closeSheet(); });
     document.body.append(sheet);

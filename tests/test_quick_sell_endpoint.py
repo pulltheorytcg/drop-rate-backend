@@ -562,7 +562,8 @@ async def test_missing_stock_picture_is_the_reason_given_not_a_photo_request(har
     harness["publish_error"] = HTTPException(422, {"message": "not eligible", "missing": ["canonical front image"]})
     result = await _sell(SELLER)
     assert result["state"] == "QUEUED"
-    assert result["reasons"] == ["There is no stock picture for this exact printing yet."]
+    # 14 Dec 2026, "Sell when ready": one plain reason, never a request for photos, never "cannot be listed".
+    assert result["reasons"] == ["No shop picture for this version yet. It is listed as soon as Drop Rate adds the picture."]
     assert harness["update"]["status"] == "APPROVED"
 
 
@@ -645,6 +646,128 @@ async def test_no_stock_picture_is_not_retried_forever(harness):
     harness["publish_error"] = HTTPException(422, {"message": "not eligible", "missing": ["canonical front image"]})
     result = await _sell(SELLER)
     assert result["retrying"] is False
+
+
+# --- 14 Dec 2026: "Sell when ready" from the collection, the same answer the scan tile's sale gets -------------
+
+NO_PICTURE = {"state": "NONE", "reason": "There is no stock picture for this exact printing yet, so it cannot be listed."}
+NOT_ELIGIBLE = {"message": "Inventory is not eligible for Shopify publication", "missing": ["canonical front image"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", [None, "SCAN_SELL"])
+async def test_card_with_no_shop_picture_is_put_on_sale_and_waits_for_the_picture(auto, origin):
+    auto["picture"] = dict(NO_PICTURE)
+    auto["publish_error"] = HTTPException(422, dict(NOT_ELIGIBLE))
+    result = await _sell(SELLER, **({"origin": origin} if origin else {}))
+    # One behaviour for the collection sheet and the scan tile: the same route, the same answer.
+    assert result["state"] == "QUEUED" and result["waiting_for"] == "PICTURE" and result["retrying"] is False
+    assert result["reasons"] == [qs.NO_PICTURE_REASON]
+    assert "cannot be listed" not in result["reasons"][0] and "photo" not in result["reasons"][0]
+    # On sale in Drop Rate: approved and for sale, so the background pass lists it. No founder step.
+    assert auto["update"]["status"] == "APPROVED" and auto["update"]["confirm"] is True
+    assert auto["item"]["sale_intent"] == "FOR_SALE" and auto["item"]["status"] != "INSPECTION"
+    assert auto["published"] == [], "nothing is listed without a stock picture; the scan photo is never used"
+
+
+@pytest.mark.asyncio
+async def test_sell_when_ready_pressed_twice_changes_nothing_the_second_time(auto):
+    auto["picture"] = dict(NO_PICTURE)
+    auto["publish_error"] = HTTPException(422, dict(NOT_ELIGIBLE))
+    assert (await _sell(SELLER))["waiting_for"] == "PICTURE"
+    first = dict(auto["update"])
+    with pytest.raises(HTTPException) as refused:           # the second press carries the old version
+        await _sell(SELLER)
+    assert refused.value.status_code == 409 and auto["update"] == first and auto["item"]["version"] == 4
+
+
+@pytest.mark.asyncio
+async def test_sell_when_ready_on_someone_elses_card_is_not_found(auto):
+    auto["picture"] = dict(NO_PICTURE)
+    with pytest.raises(HTTPException) as refused:
+        await qs.sell(uuid4(), qs.SellRequest(version=3, store_price_minor=150), REQUEST, USER_OBJ, SELLER)
+    assert refused.value.status_code == 404 and auto["update"] is None and auto["picture_calls"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_slab_with_no_stock_picture_keeps_the_publishers_reason(auto):
+    # A slab also needs its own photos: it is never told the picture alone will list it.
+    auto["detail"].update(grading_company="PSA", grade="10")
+    auto["picture"] = dict(NO_PICTURE)
+    auto["publish_error"] = HTTPException(422, dict(NOT_ELIGIBLE))
+    result = await _sell(SELLER)
+    assert result["state"] == "QUEUED" and "waiting_for" not in result
+    assert result["reasons"] == [NO_PICTURE["reason"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["PREPARING", "FAILED", "REJECTED"])
+async def test_other_picture_states_are_not_called_sell_when_ready(auto, state):
+    auto["picture"] = {"state": state, "reason": "The stock picture reason."}
+    auto["publish_error"] = HTTPException(422, dict(NOT_ELIGIBLE))
+    result = await _sell(SELLER)
+    assert "waiting_for" not in result and result["reasons"] == ["The stock picture reason."]
+    assert result["retrying"] is (state in {"PREPARING", "FAILED"})
+
+
+@pytest.mark.asyncio
+async def test_a_card_with_a_picture_is_listed_as_before(auto):
+    result = await _sell(SELLER)
+    assert result["state"] == "LIVE" and "waiting_for" not in result
+
+
+@pytest.fixture
+def picture_route(monkeypatch):
+    state = {"row": {"grading_company": None, "grade": None}, "outlook": "NONE", "outlook_calls": [], "opened": []}
+
+    class Connection:
+        async def fetchrow(self, sql, *args):
+            assert sql.startswith("select grading_company,grade from tcg.inventory_items where id=$1 and owner_id=$2")
+            return state["row"] if args == (ITEM, OWNER) else None
+
+    @asynccontextmanager
+    async def connection(*args, **kwargs):
+        state["opened"].append(kwargs)
+        yield Connection()
+
+    async def outlook(connection, **kwargs):
+        state["outlook_calls"].append(kwargs)
+        return state["outlook"]
+
+    monkeypatch.setattr(qs, "user_connection", connection)
+    monkeypatch.setattr(qs, "stock_picture_outlook", outlook)
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outlook,answer", [("NONE", "NONE"), ("READY", "READY"), ("REJECTED", "UNKNOWN"),
+                                            ("SKIPPED", "UNKNOWN")])
+async def test_sell_picture_route_answers_read_only_for_the_owners_card(picture_route, outlook, answer):
+    picture_route["outlook"] = outlook
+    assert await qs.sell_picture(ITEM, REQUEST, USER_OBJ, SELLER) == {"picture": answer}
+    assert picture_route["opened"] == [{"readonly_snapshot": True}]
+    assert picture_route["outlook_calls"] == [{"inventory_id": ITEM, "owner_id": OWNER}]
+
+
+@pytest.mark.asyncio
+async def test_sell_picture_route_does_not_offer_sell_when_ready_for_a_slab(picture_route):
+    picture_route["row"] = {"grading_company": "PSA", "grade": "10"}
+    assert await qs.sell_picture(ITEM, REQUEST, USER_OBJ, SELLER) == {"picture": "UNKNOWN"}
+    assert picture_route["outlook_calls"] == []
+
+
+@pytest.mark.asyncio
+async def test_sell_picture_route_is_not_found_for_another_owners_card(picture_route):
+    with pytest.raises(HTTPException) as refused:
+        await qs.sell_picture(uuid4(), REQUEST, USER_OBJ, SELLER)
+    assert refused.value.status_code == 404 and picture_route["outlook_calls"] == []
+
+
+def test_sell_when_ready_needs_no_flag_and_does_not_read_the_scan_tiles_flag():
+    import inspect
+    source = inspect.getsource(qs)
+    assert "TCG_SCAN_SELL_PICTURE_AS_AT_SELL" not in source and "picture_as_at_sell_enabled" not in source
+    assert "os.getenv" not in inspect.getsource(qs.sell_picture)
 
 
 @pytest.mark.asyncio

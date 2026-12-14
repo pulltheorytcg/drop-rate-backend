@@ -58,7 +58,7 @@ from .schemas import InventorySaleIntentChange
 from .seller_inventory_policy import ebay_listing_scope_blocker
 from .settings import get_settings
 from .shopify_pipeline import publish_inventory_to_shopify
-from .stock_listing_image import ensure_stock_image
+from .stock_listing_image import ensure_stock_image, stock_picture_outlook
 from .unlinked_items import CHECK_REASON as UNLINKED_CHECK_REASON, is_unlinked
 
 log = logging.getLogger(__name__)
@@ -289,6 +289,16 @@ def _error_location(exc: BaseException) -> str:
 # seller-facing reason (``detail.seller_reason``), shown as it is.
 # Stock-picture states that the background Shopify pass can still resolve.
 PICTURE_STILL_COMING = {"PREPARING", "FAILED"}
+
+
+# 14 Dec 2026, "Sell when ready": a raw card whose exact printing has no stock picture yet is still put on
+# sale here (approved, FOR_SALE), exactly as the scan tile's "Sell when ready" does through this same route. The
+# background Shopify pass (catalogue_maintenance.shopify_pass) looks at it again every six hours and lists it once
+# a picture exists. The collection Sell used to answer "…so it cannot be listed. Try List it again", which sent
+# the seller back to a button that could not help. One answer for both doors: ``waiting_for: "PICTURE"`` and this
+# reason. No flag: nothing about what is listed, or when, changes.
+WAITING_FOR_PICTURE = "PICTURE"
+NO_PICTURE_REASON = "No shop picture for this version yet. It is listed as soon as Drop Rate adds the picture."
 
 
 def _detail_text(detail: Any) -> str:
@@ -595,6 +605,11 @@ async def sell(
             # "Ready to sell" could not be traced. Log our own short reason.
             log.warning("QUICK_SELL_NOT_LISTED inventory_id=%s status=%s reason=%s picture=%s",
                         inventory_id, exc.status_code, _detail_text(exc.detail)[:160], picture.get("state"))
+            if picture.get("state") == "NONE" and not _graded(item):
+                # Sell when ready: on sale in Drop Rate, listed by the background pass once a picture exists.
+                # A slab also needs its own photos, so it keeps the publisher's reason below.
+                return jsonable_encoder({"state": "QUEUED", "item": updated, "retrying": False,
+                                         "waiting_for": WAITING_FOR_PICTURE, "reasons": [NO_PICTURE_REASON]})
             return jsonable_encoder({"state": "QUEUED", "item": updated,
                                      "retrying": picture.get("state") in PICTURE_STILL_COMING,
                                      "reasons": _publication_reasons(exc.detail, picture)})
@@ -622,6 +637,35 @@ async def sell(
         "shopify_status": result.get("status"),
         "ebay_status": ebay,
     })
+
+
+@router.get("/{inventory_id}/sell-picture")
+async def sell_picture(
+    inventory_id: UUID,
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+    access: Annotated[dict, Depends(require_owner_portal_request)],
+) -> dict[str, Any]:
+    """Read only: will this card have a shop picture if it is sold now?
+
+    ``READY``: yes (it exists, or Sell makes it). ``NONE``: not yet, so the Sell sheet offers "Sell when
+    ready". ``UNKNOWN``: anything else (a slab, not a card, a rejected picture, a failed check): the sheet
+    then shows the ordinary Sell. The same question Sell itself asks (``ensure_stock_image``), answered for
+    every seller with no flag; the scan tile's own check and its flag are not touched.
+    """
+
+    owner_id = access["owner_id"]
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
+                               readonly_snapshot=True) as connection:
+        row = await connection.fetchrow(
+            "select grading_company,grade from tcg.inventory_items where id=$1 and owner_id=$2",
+            inventory_id, owner_id)
+        if row is None:
+            raise HTTPException(404, "Inventory item not found")
+        if _graded(dict(row)):
+            return {"picture": "UNKNOWN"}
+        outlook = await stock_picture_outlook(connection, inventory_id=inventory_id, owner_id=owner_id)
+    return {"picture": outlook if outlook in {"READY", "NONE"} else "UNKNOWN"}
 
 
 async def _list_on_ebay(

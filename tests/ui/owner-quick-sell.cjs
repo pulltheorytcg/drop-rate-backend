@@ -14,10 +14,15 @@ function fixture(ownerType) {
   const run = code => vm.runInContext(code, dom.getInternalVMContext());
   const calls = [];
   const responses = [];
+  const fixed = {};
   w.__record = (pathName, options) => {
     calls.push({path: pathName, method: options?.method || 'GET', body: options?.body ? JSON.parse(options.body) : null});
+    // A fixed answer for one path (never taken from the queue), e.g. the read-only picture check.
+    const fixedAnswer = fixed[pathName];
+    if (fixedAnswer) return fixedAnswer.error ? Promise.reject(fixedAnswer.error) : Promise.resolve(fixedAnswer.data);
     const next = responses.shift();
     if (!next) return Promise.resolve({});
+    if (next.wait) return next.wait;
     return next.error ? Promise.reject(next.error) : Promise.resolve(next.data);
   };
   // Plan 16 account fixes: founder controls follow the server's founder test
@@ -27,7 +32,7 @@ function fixture(ownerType) {
        async function apiRequest(path, options) { return window.__record(path, options); }`);
   run(fs.readFileSync(path.join(base, 'owner-quick-sell.js'), 'utf8'));
   w.prompt = () => null;
-  return {dom, w, run, calls, responses, quick: w.DropRateQuickSell};
+  return {dom, w, run, calls, responses, fixed, quick: w.DropRateQuickSell};
 }
 
 function httpError(status, detail, message = 'error') {
@@ -345,6 +350,145 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     assert.equal(f.w.document.querySelectorAll('.owner-sell-sheet').length, 1);
     f.quick.closeSheet();
     assert.equal(f.w.document.querySelectorAll('.owner-sell-sheet').length, 0);
+    f.dom.window.close(); checks++;
+  }
+
+  // 14 Dec 2026, "Sell when ready": a card whose printing has no shop picture yet. The collection sheet says
+  // and does what the scan tile does: the card goes on sale in Drop Rate and is listed once the picture exists.
+  const SCAN_NO_PICTURE = 'No shop picture for this version yet. It goes on sale now and is listed as soon as Drop Rate adds the picture.';
+  const WAITING_LINE = 'Not on sale yet: No shop picture for this version yet. It is listed as soon as Drop Rate adds the picture. Nothing to do.';
+  const waitingAnswer = () => ({data: {state: 'QUEUED', retrying: false, waiting_for: 'PICTURE',
+    reasons: ['No shop picture for this version yet. It is listed as soon as Drop Rate adds the picture.'],
+    item: {store_price_minor: 120, version: 4, status: 'APPROVED', sale_intent: 'FOR_SALE'}}});
+  const plain = {id: 'p', name: 'Zoro', version: 3, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION',
+    market_value_minor: 120, condition: 'Near Mint', language: 'English', grouped_quantity: 1};
+  const sheetButtons = f => [...sheetOf(f).querySelectorAll('.owner-sell-sheet-actions button')].map(b => b.textContent);
+  const note = f => sheetOf(f).querySelector('[data-sell-no-picture]');
+  const sells = f => f.calls.filter(call => call.method === 'POST');
+
+  {
+    // The sentence is the scan tile's own, word for word.
+    const scan = fs.readFileSync(path.join(base, 'scan-sell.js'), 'utf8');
+    const sheetSource = fs.readFileSync(path.join(base, 'owner-quick-sell.js'), 'utf8');
+    assert.ok(scan.includes(`const NO_PICTURE = "${SCAN_NO_PICTURE}";`), 'scan tile sentence unchanged');
+    assert.ok(sheetSource.includes(`const NO_PICTURE = "${SCAN_NO_PICTURE}";`), 'the sheet says the same sentence');
+    assert.ok(scan.includes('"Sell when ready"') && sheetSource.includes('"Sell when ready"'));
+    checks++;
+  }
+
+  {
+    // Happy path: the sheet learns there is no picture, offers "Sell when ready", and one tap puts the card on sale.
+    const f = fixture('CONSIGNOR');
+    let changed = 0;
+    f.w.document.addEventListener('owner-inventory-changed', () => changed++);
+    f.fixed['/api/v1/owner/inventory/p/sell-picture'] = {data: {picture: 'NONE'}};
+    const wrap = f.quick.rowButton(plain);
+    f.w.document.getElementById('host').append(wrap);
+    wrap.querySelector('button').click();
+    await tick();
+    assert.ok(f.calls.some(call => call.method === 'GET' && call.path === '/api/v1/owner/inventory/p/sell-picture'));
+    assert.equal(sells(f).length, 0, 'opening the sheet saves nothing');
+    assert.deepEqual(sheetButtons(f), ['Sell when ready']);
+    assert.equal(note(f).hidden, false);
+    assert.equal(note(f).textContent, SCAN_NO_PICTURE);
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, /^In collection\.$/);
+    f.responses.push(waitingAnswer());
+    await press(f, 'Sell when ready');
+    assert.deepEqual(sells(f), [{path: '/api/v1/owner/inventory/p/sell', method: 'POST',
+      body: {version: 3, store_price_minor: 120, condition: 'Near Mint', who_posts: 'SELF'}}], 'the ordinary sale, nothing extra');
+    assert.equal(line(f).textContent, WAITING_LINE);
+    assert.doesNotMatch(line(f).textContent, /cannot be listed|Try List it again|tell Drop Rate|photo/i);
+    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, 'Not on sale yet.');
+    assert.equal(wrap.querySelector('.owner-quick-sell-result').textContent, WAITING_LINE);
+    assert.equal(note(f).hidden, true);
+    assert.deepEqual(sheetButtons(f), ['Change price', 'Stop selling'], 'the seller can still stop it');
+    assert.equal(changed, 1);
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // A picture exists, the check has no answer, the check fails, or it is another owner's card: the ordinary List it.
+    for (const answer of [{data: {picture: 'READY'}}, {data: {picture: 'UNKNOWN'}}, {data: {}},
+      {error: httpError(500, 'x')}, {error: httpError(404, 'Inventory item not found', 'Inventory item not found')}]) {
+      const f = fixture('CONSIGNOR');
+      f.fixed['/api/v1/owner/inventory/p/sell-picture'] = answer;
+      f.quick.openSheet(plain); await tick();
+      assert.deepEqual(sheetButtons(f), ['List it']);
+      assert.equal(note(f).hidden, true);
+      f.dom.window.close();
+    }
+    // A card already on sale is not asked about.
+    const f = fixture('CONSIGNOR');
+    f.quick.openSheet({...plain, status: 'APPROVED', sale_intent: 'FOR_SALE', store_price_minor: 120}); await tick();
+    assert.ok(!f.calls.some(call => call.path.endsWith('/sell-picture')));
+    assert.deepEqual(sheetButtons(f), ['Change price', 'Stop selling']);
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // The picture went missing between the check and the press (or the check never answered): same answer, same words.
+    const f = fixture('CONSIGNOR');
+    f.quick.openSheet(plain); await tick();
+    f.responses.push(waitingAnswer());
+    await press(f, 'List it');
+    assert.equal(line(f).textContent, WAITING_LINE);
+    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, 'Not on sale yet.');
+    // A refusal that is not about the picture keeps its own words.
+    const g = fixture('CONSIGNOR');
+    g.quick.openSheet(plain); await tick();
+    g.responses.push({data: {state: 'QUEUED', retrying: false, reasons: ['Needs its own front and back photos (graded cards, or cards that are not Near Mint).'],
+      item: {store_price_minor: 120, version: 4}}});
+    await press(g, 'List it');
+    assert.match(line(g).textContent, /^Not on sale yet: Needs its own front and back photos .* Try List it again in a few minutes/);
+    f.dom.window.close(); g.dom.window.close(); checks++;
+  }
+
+  {
+    // Pressed twice: one sale. Wrong owner at the press: the plain refusal, still in the collection.
+    const f = fixture('CONSIGNOR');
+    f.fixed['/api/v1/owner/inventory/p/sell-picture'] = {data: {picture: 'NONE'}};
+    f.quick.openSheet(plain); await tick();
+    let release;
+    f.responses.push({wait: new Promise(resolve => { release = resolve; })});
+    const button = [...sheetOf(f).querySelectorAll('.owner-sell-sheet-actions button')][0];
+    button.click(); await tick(2);
+    assert.equal(button.disabled, true);
+    button.click(); button.click(); await tick(2);
+    assert.equal(sells(f).length, 1);
+    release(waitingAnswer().data); await tick(6);
+    assert.equal(line(f).textContent, WAITING_LINE);
+    assert.equal(sells(f).length, 1);
+    const g = fixture('CONSIGNOR');
+    g.fixed['/api/v1/owner/inventory/p/sell-picture'] = {data: {picture: 'NONE'}};
+    g.quick.openSheet(plain); await tick();
+    g.responses.push({error: httpError(404, 'Inventory item not found', 'Inventory item not found')});
+    await press(g, 'Sell when ready');
+    assert.equal(line(g).textContent, 'Not on sale yet: Inventory item not found');
+    assert.match(sheetOf(g).querySelector('.owner-sell-sheet-status').textContent, /^In collection\.$/);
+    assert.deepEqual(sheetButtons(g), ['Sell when ready']);
+    f.dom.window.close(); g.dom.window.close(); checks++;
+  }
+
+  {
+    // The 25% price check stays in front of "Sell when ready".
+    const f = fixture('CONSIGNOR');
+    f.fixed['/api/v1/owner/inventory/p/sell-picture'] = {data: {picture: 'NONE'}};
+    f.quick.openSheet(plain); await tick();
+    sheetOf(f).querySelector('[data-sell-price]').value = '6.00';
+    await press(f, 'Sell when ready');
+    assert.equal(sells(f).length, 0);
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-confirm').textContent, /£6\.00 is far from today's value of about £1\.20/);
+    f.responses.push(waitingAnswer());
+    await press(f, 'Sell when ready');
+    assert.equal(sells(f)[0].body.store_price_minor, 600);
+    // The answer as one line, and in the older boxed form the founder queue uses.
+    assert.equal(f.quick.oneLine(waitingAnswer().data).text, WAITING_LINE);
+    assert.equal(f.quick.oneLine({state: 'QUEUED', waiting_for: 'PICTURE'}).tone, 'info');
+    const host = f.w.document.getElementById('host');
+    f.quick.render(host, waitingAnswer().data);
+    assert.equal(host.querySelector('strong').textContent, 'Not on sale yet: no shop picture yet');
+    const css = fs.readFileSync(path.join(base, 'owner-quick-sell.css'), 'utf8');
+    assert.match(css, /\.owner-sell-sheet-note\[hidden\]\{display:none\}/);
     f.dom.window.close(); checks++;
   }
 

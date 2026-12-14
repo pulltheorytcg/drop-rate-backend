@@ -28,6 +28,8 @@
 .owner-sell-sheet label{display:flex;flex-direction:column;gap:4px;margin-top:8px;font-weight:600}
 .owner-sell-sheet input,.owner-sell-sheet select{min-height:44px;padding:0 12px;border:1px solid #c9d4df;border-radius:8px;font:inherit;font-size:1.1rem}
 .owner-sell-sheet-value,.owner-sell-sheet-condition{color:#4a5b6c;font-size:.9rem}
+.owner-sell-sheet-note{padding:8px 10px;border-radius:8px;background:#eef4fb;color:#10233a;font-size:.9rem;line-height:1.4}
+.owner-sell-sheet-note[hidden]{display:none}
 .owner-sell-sheet-confirm{padding:8px 10px;border-radius:8px;background:#fff7e6;color:#7a4b05;font-size:.9rem}
 .owner-sell-sheet-where{list-style:none;margin:8px 0;padding:0;display:grid;gap:4px;font-size:.9rem}
 .owner-sell-sheet-where span{color:#4a5b6c}

@@ -328,6 +328,50 @@ async def _create_file(asset: dict, client) -> tuple[dict, sizing.Picture | None
     return await client.create_file_from_url(source_url=url, alt_text=alt), None, reason
 
 
+async def stock_picture_outlook(connection, *, inventory_id: UUID, owner_id: UUID) -> str:
+    """Read only: what ``ensure_stock_image`` would find for this card if it were sold now.
+
+    READY     a stock picture exists, or Sell can make it from the one trusted catalogue picture
+    NONE      there is no trusted picture for this exact printing and language yet
+    REJECTED  a person rejected the picture for this printing
+    SKIPPED   not a card, not this owner's, or unknown
+
+    It follows the same steps as ``ensure_stock_image`` up to the first write, creates nothing, approves
+    nothing and never calls Shopify. For the Sell sheet's "Sell when ready" (14 Dec 2026). Never raises.
+    """
+    try:
+        row = await connection.fetchrow(ITEM_SQL, inventory_id, owner_id)
+        if row is None:
+            return SKIPPED
+        item = dict(row)
+        if item["product_type"] != "CARD":
+            return SKIPPED
+        language = clean_language(item.get("language")) or clean_language(item.get("catalogue_language"))
+        catalogue_language = clean_language(item.get("catalogue_language"))
+        if not language or (catalogue_language and catalogue_language != language):
+            return NONE
+        existing = [dict(r) for r in await connection.fetch(EXISTING_SQL, item["catalogue_id"], language,
+                                                            _text(item.get("variant")), owner_id)]
+        if any(a["approval_status"] == "APPROVED" and a["rights_status"] == "VERIFIED"
+               and a["shopify_file_status"] == "READY" and _text(a.get("shopify_file_gid")) for a in existing):
+            return READY
+        mine = next((a for a in existing if a["owner_id"] == owner_id), None)
+        if mine is None:
+            if any(a["approval_status"] == "REJECTED" for a in existing):
+                return REJECTED
+            return READY if await _reference_url(connection, item) else NONE
+        if mine["approval_status"] == "REJECTED":
+            return REJECTED
+        if mine["approval_status"] == "PENDING" and mine["rights_status"] != "VERIFIED":
+            return NONE
+        return READY
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the sheet then offers the ordinary Sell
+        log.warning("STOCK_IMAGE_OUTLOOK_FAILED inventory_id=%s type=%s", inventory_id, type(exc).__name__)
+        return SKIPPED
+
+
 async def ensure_stock_image(connection, *, inventory_id: UUID, owner_id: UUID, user_id: UUID,
                              client=None) -> dict[str, Any]:
     """Make the stock picture for this card ready for its listing. Never raises."""
