@@ -746,3 +746,60 @@ def test_every_pokewallet_entry_point_checks_the_master_switch():
         assert 'if not settings.pokewallet_enabled:' in (root/'backend/scripts'/name).read_text(encoding='utf-8')
     assert 'POKEWALLET_DISABLED' in (root/'backend/scripts/pokewallet_jp_source_probe.py').read_text(encoding='utf-8')
     assert '_boolean("TCG_POKEWALLET_ENABLED", False)' in (root/'backend/app/settings.py').read_text(encoding='utf-8')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ok", "raises"])
+async def test_tcgcsv_picture_fill_never_stops_the_daily_pass(monkeypatch, outcome):
+    now=datetime.now(timezone.utc);events=[]
+    class DailyConnection(Connection):
+        async def fetch(self,sql,*args):
+            if 'reference_sync_runs' in sql:
+                return [dict(source=s,status='COMPLETE',started_at=now,report={'importer_revision':jobs.SOURCE_REVISIONS.get(s,1)}) for s in jobs.SOURCES]
+            revisions={'REFERENCE_PRICES':jobs.REFERENCE_JOB_REVISION,'SEALED_REFERENCE_PRICES':jobs.SEALED_MARKET_REVISION-1,
+                       'CATALOGUE_VALUES':jobs.CATALOGUE_VALUE_REVISION,'CARDMARKET_VALUES':jobs.CARDMARKET_VALUE_REVISION,
+                       'CATALOGUE_COVERAGE':1}
+            return [dict(job=j,status='COMPLETE',
+                         started_at=(jobs.weekly_price_slot(now)-timedelta(seconds=1)
+                                     if j=='SEALED_REFERENCE_PRICES' else now),
+                         report={'importer_revision':r}) for j,r in revisions.items()]
+    conn=DailyConnection()
+    @asynccontextmanager
+    async def user_connection(*args):yield conn
+    async def authorized(*args):pass
+    async def fill(pool,actor):
+        events.append('pictures')
+        if outcome=='raises':raise RuntimeError('picture fill broke')
+    async def sealed(*args):events.append('sealed')
+    async def coverage(*args):events.append('coverage')
+    monkeypatch.setattr(jobs,'user_connection',user_connection)
+    monkeypatch.setattr(jobs,'require_platform_admin',authorized)
+    monkeypatch.setattr(jobs,'tcgcsv_pokemon_daily_fill',fill)
+    monkeypatch.setattr(jobs,'refresh_sealed_prices',sealed)
+    monkeypatch.setattr(jobs,'record_coverage',coverage)
+    async def safe_capacity(_):
+        from app.database_capacity import assess_capacity
+        return assess_capacity(321_334_419, 'off')
+    monkeypatch.setattr(jobs,'check_database_capacity',safe_capacity)
+    await jobs.daily_pass(Pool(conn),SimpleNamespace(catalogue_maintenance_actor_user_id=str(uuid4())))
+    assert events==['pictures','sealed','coverage']
+
+
+@pytest.mark.asyncio
+async def test_operator_bulk_hold_stops_the_daily_pass_before_the_picture_fill(monkeypatch):
+    called=[]
+    conn=Connection()
+    @asynccontextmanager
+    async def user_connection(*args):yield conn
+    async def authorized(*args):pass
+    async def fill(*args):called.append('pictures')
+    monkeypatch.setattr(jobs,'user_connection',user_connection)
+    monkeypatch.setattr(jobs,'require_platform_admin',authorized)
+    monkeypatch.setattr(jobs,'tcgcsv_pokemon_daily_fill',fill)
+    monkeypatch.setenv('DROP_RATE_CATALOGUE_BULK_HOLD','true')
+    async def held_capacity(_):
+        from app.database_capacity import assess_capacity
+        return assess_capacity(321_334_419, 'off')
+    monkeypatch.setattr(jobs,'check_database_capacity',held_capacity)
+    await jobs.daily_pass(Pool(conn),SimpleNamespace(catalogue_maintenance_actor_user_id=str(uuid4())))
+    assert called==[]
