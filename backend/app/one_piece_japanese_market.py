@@ -36,11 +36,21 @@ BANDAI_EN_JP_RELEASES = {
     "BOOSTER PACK -ADVENTURE ON KAMI’S ISLAND- [OP15-EB04]":
         ("OP15", "ブースターパック 神の島の冒険【OP-15】"),
 }
+# Punk Records' Japanese checklists stop at OP-15; later Japanese boosters come
+# from Bandai's own Japanese card list (one_piece_japanese_official). Its rarity
+# labels are the same abbreviations as Bandai's English list. A Bandai Japanese
+# base is priced only when the printed number appears exactly once in its
+# Japanese booster checklist, once as a base in an English booster checklist
+# of the same release code, and once among ALL singles in the one
+# Asia-region Cardmarket expansion for that English title.
+BANDAI_JP_PROVIDER = "Bandai Official"
+BANDAI_JP_MATCH_BASIS = "OFFICIAL_BANDAI_JP_EN_BASE_AND_UNIQUE_NUMBER_IN_NONENGLISH_EXPANSION"
+BANDAI_COMPARABLE_RARITIES = frozenset(OFFICIAL_EN_RARITIES)
 
 
-def japanese_release_code(ref: dict) -> str | None:
+def japanese_release_code(ref: dict, *, provider: str = JP_PROVIDER) -> str | None:
     if (
-        ref.get("provider") != JP_PROVIDER
+        ref.get("provider") != provider
         or ref.get("system_code") != SYSTEM
         or ref.get("language") != "Japanese"
     ):
@@ -171,7 +181,76 @@ def matched_japanese_products(references: list[dict], singles: dict, packaging: 
             "english_checklist_provider": en["provider"],
             "region_marker": region_marker,
         })
+    for key, match in _bandai_japanese_candidates(references, singles, releases):
+        candidates[key].append(match)
     return {key: rows[0] for key, rows in candidates.items() if len(rows) == 1}
+
+
+def _bandai_japanese_candidates(references, singles, releases):
+    """Bandai Japanese booster bases (OP-16 on) by a number unique on every side."""
+    import html
+
+    english = defaultdict(list)
+    for ref in references:
+        number = str(ref.get("card_number") or "")
+        if (
+            ref.get("provider") not in {JP_PROVIDER, BANDAI_JP_PROVIDER}
+            or ref.get("system_code") != SYSTEM
+            or ref.get("language") != "English"
+            or ref.get("provider_id") != number
+            or not re.fullmatch(r"(?:OP|EB)\d{2}-\d{3}", number)
+        ):
+            continue
+        release = release_identity(str(ref.get("set_name") or ""), include_starters=False)
+        if release and number.split("-", 1)[0] == release[1]:
+            english[(release[1], number)].append((ref, release[0]))
+    printings = defaultdict(int)
+    for ref in references:
+        if (ref.get("provider"), ref.get("system_code"), ref.get("language")) == (
+                BANDAI_JP_PROVIDER, SYSTEM, "Japanese"):
+            printings[(ref.get("set_id"), ref.get("card_number"))] += 1
+    by_number = defaultdict(list)
+    for product in singles.values():
+        if product.get("idCategory") != 1621 or product.get("categoryName") != "One Piece Single":
+            continue
+        marker = re.fullmatch(r"(.+) \(((?:[A-Z]+\d{2}|P)-\d{3})\)", str(product.get("name") or ""))
+        if marker:
+            by_number[(product.get("idExpansion"), marker[2])].append((normalized(marker[1]), product))
+    for jp in references:
+        code = japanese_release_code(jp, provider=BANDAI_JP_PROVIDER)
+        if not code or printings[(jp.get("set_id"), jp["card_number"])] != 1:
+            continue
+        counterparts = english.get((code, jp["card_number"]), [])
+        if len(counterparts) != 1:
+            continue
+        en, title = counterparts[0]
+        rarity = str(en.get("rarity") or "")
+        if (
+            rarity not in BANDAI_COMPARABLE_RARITIES
+            or str(jp.get("rarity") or "") != rarity
+            or not normalized(html.unescape(en.get("name") or ""))
+            or en.get("set_id") == jp.get("set_id")
+        ):
+            continue
+        region = releases.get(title)
+        if not region:
+            continue
+        expansion, region_marker = region
+        products = by_number.get((expansion, jp["card_number"]), [])
+        # Unique by number among every single in the expansion: a base and
+        # its parallel share name and number there, so two products = no price.
+        if len(products) != 1 or products[0][0] != normalized(html.unescape(en["name"])):
+            continue
+        yield jp["provider_id"], {
+            "product": products[0][1],
+            "english_provider_id": en["provider_id"],
+            "english_set_id": en["set_id"],
+            "english_checklist_provider": en["provider"],
+            "region_marker": region_marker,
+            "match_basis": BANDAI_JP_MATCH_BASIS,
+            "japanese_provider": BANDAI_JP_PROVIDER,
+            "japanese_set_id": jp.get("set_id"),
+        }
 
 
 def japanese_nonenglish_quote(

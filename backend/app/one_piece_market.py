@@ -214,7 +214,7 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False,
             references = [dict(row) for row in await connection.fetch('''select r.*,s.name as set_name
               from tcg.reference_cards r join tcg.reference_sets s using(provider,system_code,language,set_id)
               where r.provider in ('Bandai Official','Punk Records') and r.system_code='ONE_PIECE_CARD_GAME'
-                and (r.language='English' or (r.language='Japanese' and r.provider='Punk Records'))
+                and (r.language='English' or r.language='Japanese')
                 and (s.release_date is null or s.release_date<=current_date)''')]
         from .one_piece_japanese_market import matched_japanese_products, japanese_nonenglish_quote
         matches = matched_products(references,singles,packaging)
@@ -268,6 +268,11 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False,
             # product just because the Japanese base/region match is missing.
             if ref['language']=='Japanese':
                 jp_match = jp_matches.get(ref['provider_id'])
+                # Bandai's Japanese list (OP-16 on) reuses Punk Records'
+                # printing ids: a match belongs only to its own checklist row.
+                if jp_match and (jp_match.get('japanese_provider', 'Punk Records') != ref['provider']
+                                 or jp_match.get('japanese_set_id', ref['set_id']) != ref['set_id']):
+                    jp_match = None
                 product = jp_match['product'] if jp_match else None
             elif ref['language']=='English':
                 jp_match = None
