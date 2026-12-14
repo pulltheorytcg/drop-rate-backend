@@ -1,3 +1,10 @@
+## 14 December 2026 — Seller app cut list, item 1: no "Withdraw" button beside automatic payouts (branch `cut/1-withdraw-button`; no migration)
+
+- **Why:** sellers are paid automatically after delivery (`auto_payouts.py`, unchanged). The Payouts page still showed "Withdraw £X" with "Tap again to confirm", a second way to do the same job.
+- **Removed:** the button, its confirm step and its message (`owner.html`, `owner-portal.js`: `renderWithdrawButton`, `withdrawAvailable`), and the seller route `POST /api/v1/owner/finance/payouts`, which only that button called. The seller finance surface is read-only again.
+- **Kept:** `GET /api/v1/owner/finance/payouts` (history), the founder routes `POST /api/v1/finance/payouts` and `/cancel`, and the Stripe approval routes.
+- **Now:** the available-money card says when it is paid: automatically 7 days after the buyer receives each card, the date of a scheduled payout, or that no date is set.
+- **Tests:** `tests/ui/owner-payout-when.cjs` (replaces `owner-withdraw.cjs`); `tests/test_owner_portal_finance.py` (no seller write route; founder routes still there).
 ## 14 December 2026 — Payouts above the limit are automatic; founders get a notice, not a task (no migration)
 
 - **Owner decision 14 Dec:** no founder check on payouts. Before, an automatic payout above `TCG_AUTO_PAYOUT_MAX_MINOR` (default £250) was created and then waited for a founder to approve it (`PAYOUT_WAITING_APPROVAL`).
