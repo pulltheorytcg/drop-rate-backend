@@ -972,7 +972,7 @@
 
 /* Seller scan + recognition workspace */
 
-.owner-portal-page .owner-scan-hero p.owner-scan-privacy,.owner-portal-page .dr-mobile-scan-entry p.owner-scan-privacy{margin-top:6px;font-size:.72rem}
+.owner-portal-page .dr-mobile-scan-entry p.owner-scan-privacy{margin-top:6px;font-size:.72rem}
 
 @media(max-width:900px){
   .owner-portal-page .owner-nav{grid-template-columns:repeat(7,1fr)}

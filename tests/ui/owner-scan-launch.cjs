@@ -127,5 +127,33 @@ const failing=name=>async()=>{const error=new Error(name);error.name=name;throw 
   assert.deepEqual(fine.w.__requests,['/api/v1/recognition/status'],'entering Scan asks one question');
   fine.finish();checks++;
  }
+ {
+  // Removing the old panel's styles must not take shared dark-theme rules with it (review of this change found
+  // six shared premium-hub rules deleted because each also listed a scan-only class). Each still-used selector
+  // below must sit in a premium-hub rule that sets the named property.
+  const theme=fs.readFileSync(path.join(root,'premium-hub.css'),'utf8').replace(/\/\*[\s\S]*?\*\//g,'');
+  const rules=[...theme.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match=>({selector:match[1].replace(/\s+/g,' '),body:match[2]}));
+  const styled=(selector,property)=>rules.some(rule=>new RegExp('(^|[\\s,(>])'+selector.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?![\\w-])').test(rule.selector)
+    &&rule.selector.includes('premium-hub')&&rule.body.includes(property));
+  for(const [selector,property] of [
+    ['.owner-primary-action','--hub-action'],['.owner-header-action.primary','--hub-action'],['.collector-primary','--hub-action'],
+    ['.owner-import-primary','--hub-action'],['.owner-item-dialog button.primary','--hub-action'],['.modal .primary-button','--hub-action'],
+    ['.founder-workspace .primary-button','--hub-action'],['.business-button:not(.secondary)','--hub-action'],
+    ['.owner-panel','--hub-panel'],['.inventory-panel','--hub-panel'],['.owner-channel-card','--hub-panel'],['.owner-payout-tracker','--hub-panel'],
+    ['.owner-book-scanner','--hub-panel'],['.intake-methods article','--hub-panel'],
+    ['.owner-panel-heading p','--hub-muted'],['.owner-section-header p','--hub-muted'],
+    ['.owner-book-actions','background'],['.owner-channel-metrics > div','background'],
+    ['.owner-item-art','--hub-art'],['.owner-book-cover','--hub-art'],['.owner-book-cover span','--hub-art-ink'],
+    ['.owner-global-message.error','#ffb5b5'],['.business-message.is-error','#ffb5b5'],['.owner-import-message.is-success','#a1e8c3'],
+  ])assert.ok(styled(selector,property),'premium-hub.css no longer styles '+selector+' ('+property+')');
+  // And no rule in the three trimmed files was left with an empty list or a name from the removed panel.
+  for(const name of ['premium-hub.css','owner-portal.css','owner-quick-sell.css']){
+   const css=fs.readFileSync(path.join(root,name),'utf8');
+   assert.doesNotMatch(css,/:is\(\s*\)|,\s*\{|\{\s*\}|,\s*,/,name+' has an empty selector or rule');
+   assert.doesNotMatch(css.replace(/owner-scan-(privacy|no-camera|message)/g,''),/owner-scan-|owner-batch-|owner-slab-/,name+' still styles the removed panel');
+   assert.equal((css.match(/\{/g)||[]).length,(css.match(/\}/g)||[]).length,name+' braces balance');
+  }
+  checks++;
+ }
  console.log('Seller scan launcher: '+checks+' removal, no-camera photo, phone and unavailable scenarios passed.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

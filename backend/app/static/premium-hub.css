@@ -300,6 +300,18 @@ body.premium-hub .collector-hello { font-size: 13px; color: var(--hub-muted); fo
 body.premium-hub.collector-workspace .collector-hero .collector-intro { color: var(--hub-muted) !important; font-size: 14px !important; line-height: 1.7 !important; max-width: 560px !important; }
 body.premium-hub .collector-hero-actions { margin-top: 24px; gap: 10px; }
 body.premium-hub .collector-button { min-height: 46px; padding: 12px 18px; font-size: 13px; font-weight: 550; border-radius: 8px; transform: none; }
+body.premium-hub :is(.collector-primary, .owner-hero-primary, .owner-header-action.primary, .owner-primary-action, .owner-import-primary, .owner-item-dialog button.primary,
+  .founder-workspace .primary-button, .modal .primary-button, .business-button:not(.secondary)) {
+  background: var(--hub-action) !important;
+  color: var(--hub-action-ink) !important;
+  filter: none !important;
+  border: 1px solid var(--hub-action) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+  min-height: 44px;
+  font-weight: 550;
+  text-shadow: none;
+}
 body.premium-hub :is(.collector-secondary, .owner-hero-secondary, .owner-secondary-action, .owner-header-action,
   .owner-refresh-button, .owner-import-trigger, .owner-card-actions .owner-market-refresh, .owner-item-channel-action,
   .owner-item-dialog button:not(.primary):not(.danger), .ghost-button, .workspace-shortcut, .owner-import-resolver button) {
@@ -359,11 +371,22 @@ body.premium-hub .owner-kpi-grid { gap: 16px; margin-bottom: 28px; }
 body.premium-hub #owner-view-overview { gap: 24px; }
 body.premium-hub.collector-workspace #owner-view-overview .collector-hero { margin-bottom: 0 !important; }
 body.premium-hub #owner-view-overview :is(.collector-stats-heading, .owner-kpi-grid, .owner-latest-panel) { margin: 0; }
+body.premium-hub :is(.owner-panel, .inventory-panel, .founder-workspace .dashboard-action-panel,
+  .collector-appearance, .app-more-link, .owner-channel-card, .owner-payout-tracker,
+  .business-intro, .business-tools, .business-seller-card, .business-table-wrap, .business-entry,
+  .owner-book-scanner, .owner-book-market, .intake-methods article) {
+  border: 1px solid var(--hub-line) !important;
+  border-radius: var(--hub-radius) !important;
+  background: var(--hub-panel) !important;
+  color: var(--hub-text) !important;
+  box-shadow: none !important;
+}
 body.premium-hub .owner-panel { padding: 24px !important; }
 body.premium-hub .owner-panel-heading h3 { font-size: 20px !important; font-weight: 600 !important; }
 body.premium-hub :is(.owner-panel-heading, .owner-section-header, .owner-card-prices) { border-color: var(--hub-line) !important; }
 body.premium-hub .owner-panel > .owner-panel-heading { padding: 0 0 18px; }
 body.premium-hub .owner-latest-grid { padding: 0; }
+body.premium-hub :is(.owner-panel-heading p, .owner-section-header p, .collector-appearance p) { color: var(--hub-muted) !important; font-size: 13px; line-height: 1.65; }
 body.premium-hub .owner-latest-card { border: 1px solid var(--hub-line) !important; background: var(--hub-input) !important; border-radius: 9px !important; box-shadow: none !important; }
 body.premium-hub :is(.owner-latest-image, .owner-card-image-wrap, .owner-table-mini-image, .owner-insight-thumb) { background: var(--hub-art) !important; color: var(--hub-art-ink); border-color: var(--hub-line) !important; }
 body.premium-hub :is(.owner-image-placeholder, .owner-card-image-placeholder, .owner-artwork-reference-placeholder) { color: var(--hub-art-ink) !important; }
@@ -555,6 +578,16 @@ body.premium-hub .modal > .modal-card { width: 100%; max-width: 100%; min-width:
 body.premium-hub :is(.owner-item-dialog > header, .owner-import-dialog-header, .owner-fulfill-header, .modal-heading) { background: var(--hub-panel); color: var(--hub-text); border-color: var(--hub-line); }
 body.premium-hub :is(.form-grid label, .bulk-controls label) { color: var(--hub-muted) !important; }
 body.premium-hub .modal .icon-button { background: var(--hub-panel-2) !important; color: var(--hub-text) !important; border: 1px solid var(--hub-control-line); min-width: 44px; min-height: 44px; }
+body.premium-hub :is(.owner-item-facts, .owner-item-values, .owner-item-channel, .owner-item-confirmation,
+  .owner-comic-preparation, .owner-ebay-preparation, .owner-comic-photo-row, .owner-import-summary > div,
+  .owner-book-actions, .owner-book-candidate, .owner-channel-metrics > div) {
+  background: var(--hub-input) !important;
+  color: var(--hub-text) !important;
+  border-color: var(--hub-line) !important;
+  box-shadow: none !important;
+}
+body.premium-hub :is(.owner-item-art, .owner-book-cover) { background: var(--hub-art) !important; color: var(--hub-art-ink); }
+body.premium-hub :is(.owner-book-cover span) { color: var(--hub-art-ink) !important; }
 body.premium-hub .owner-item-fact dd { color: var(--hub-text); font-weight: 550; }
 body.premium-hub .owner-item-fact dt { color: var(--hub-muted); font-size: 12px; }
 body.premium-hub .owner-item-values strong { color: var(--hub-text); font-weight: 550; }
@@ -572,6 +605,9 @@ body.premium-hub .owner-item-channel-shopify .owner-item-channel-availability { 
 body.premium-hub .owner-item-dialog button.danger { color: #ffb9b5; background: #3b252b; border-color: #70424a; }
 body.premium-hub :is(.owner-item-quantity-value.unsaved, .owner-comic-retake-reason) { background: #382e1d; color: var(--hub-warning); border-color: #5d4a2d; }
 body.premium-hub :is(.owner-item-message, .owner-import-message, .owner-global-message:not(:empty)) { background: var(--hub-input) !important; color: var(--hub-link) !important; border-color: var(--hub-line) !important; }
+body.premium-hub :is(.owner-item-message.error, .owner-import-message.is-error, .owner-global-message.error,
+  .business-message.is-error) { background: #39232a !important; color: #ffb5b5 !important; border-color: #70434a !important; }
+body.premium-hub :is(.owner-import-message.is-success) { background: #15382e !important; color: #a1e8c3 !important; }
 body.premium-hub .owner-import-close { background: var(--hub-panel-2); color: var(--hub-text); border-color: var(--hub-control-line); min-width: 44px; min-height: 44px; }
 body.premium-hub :is(.owner-import-summary strong, .owner-import-row strong, .owner-import-history-row strong) { color: var(--hub-text); }
 body.premium-hub :is(.owner-import-dialog-header p, .owner-import-fields label, .owner-import-fields label small,
