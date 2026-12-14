@@ -1637,5 +1637,4 @@
 /* Status words (In collection · On sale · Sold; "Not on sale yet: reason"): in the list the reason may need
    a second line. A collection tile shows the short word on one line, as before. */
 .owner-portal-page :not(.owner-card-title-row)>.owner-status-pill{max-width:100%;width:auto;white-space:normal;overflow-wrap:break-word;text-align:left;line-height:1.25;padding-block:3px}
-.owner-portal-page .owner-status-rest{white-space:pre-wrap}
 @media(max-width:760px){.owner-portal-page .owner-collection-status-cell .owner-status-rest{display:none}}

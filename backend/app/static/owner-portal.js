@@ -468,10 +468,12 @@ function renderInventoryRows(items) {
     // shows the word alone (CSS), like a tile; the full line stays the label.
     const statusLine = collectionStatus(item), statusWord = collectionStatusShort(item);
     if (statusLine.startsWith(statusWord) && statusLine !== statusWord) {
-      const rest = document.createElement("span");
+      // One inner span, so the pill (a flex box) lays the line out as one piece of text.
+      const line = document.createElement("span"), rest = document.createElement("span");
       rest.className = "owner-status-rest";
       rest.textContent = statusLine.slice(statusWord.length);
-      status.append(statusWord, rest);
+      line.append(statusWord, rest);
+      status.append(line);
     } else {
       status.textContent = statusLine;
     }
