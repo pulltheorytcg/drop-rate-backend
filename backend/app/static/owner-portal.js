@@ -103,6 +103,16 @@ function collectionStatus(item) {
   const key = cardStatusKey(item);
   return key === "waiting" ? cardWaitingLine(item) : CARD_STATUS[key];
 }
+/* A collection tile is narrow: it shows the word alone ("Not on sale yet"), and
+   for copies in different states the first word and how many copies differ
+   ("On sale +2"). The full line is its tooltip and spoken label, and is shown
+   in the list, on the card's own screen and on the sell sheet. */
+function collectionStatusShort(item) {
+  const keys = cardStatusKeys(item);
+  if (keys.length < 2) return CARD_STATUS[keys[0]];
+  const others = item.group_members.filter(copy => cardStatusKey(copy) !== keys[0]).length;
+  return `${CARD_STATUS[keys[0]]} +${others}`;
+}
 window.DropRateCardStatus = {words: CARD_STATUS, key: cardStatusKey, line: collectionStatus, waitingLine: cardWaitingLine};
 
 function sellingCopies(item) {
@@ -550,8 +560,9 @@ function renderInventoryCards(items) {
     title.append(name, subtitle);
     const status = document.createElement("span");
     status.className = `owner-status-pill ${statusClass(collectionStatusMixed(item) ? "mixed" : item.status)}`;
-    status.textContent = collectionStatus(item);
-    status.title = availabilityDescription(item);
+    status.textContent = collectionStatusShort(item);
+    status.title = `${collectionStatus(item)} (${availabilityDescription(item)})`;
+    status.setAttribute("aria-label", collectionStatus(item));
     heading.append(title, status);
 
     const prices = document.createElement("div");
