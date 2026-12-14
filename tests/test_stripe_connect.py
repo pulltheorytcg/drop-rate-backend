@@ -168,6 +168,10 @@ def test_founder_hq_surfaces_connect_readiness_and_approval_queue() -> None:
     assert "Stripe Connect" in source
     assert "Payout account" in source
     assert "Approval queue" in source
+    # Payouts above the limit are automatic (14 Dec 2026); only seller-requested ones are approved here.
+    assert "wait here for you" not in source
+    assert "A payout above the limit is paid automatically too, and a notice appears on Action Required" in source
+    assert "Only a payout a seller asked for needs the Approve button here." in source
     assert "/api/v1/stripe/connect/status" in source
     assert "/api/v1/stripe/payouts/queue" in source
     assert "Founder approval and Stripe readiness are required" in source
