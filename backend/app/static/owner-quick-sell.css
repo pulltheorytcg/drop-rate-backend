@@ -32,6 +32,14 @@
 .owner-sell-sheet-where{list-style:none;margin:8px 0;padding:0;display:grid;gap:4px;font-size:.9rem}
 .owner-sell-sheet-where span{color:#4a5b6c}
 .owner-sell-sheet-actions{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.owner-sell-sheet-count{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}
+.owner-sell-sheet-count[hidden],.owner-sell-sheet-copies[hidden]{display:none}
+.owner-sell-sheet-count-label{flex-basis:100%;font-weight:600}
+.owner-sell-sheet-count .owner-sell-sheet-step{min-width:48px;min-height:48px;font-size:1.3rem;line-height:1}
+.owner-sell-sheet-count .owner-sell-sheet-step:disabled{opacity:.45;cursor:default}
+.owner-sell-sheet-count [data-sell-count]{min-width:2ch;text-align:center;font-size:1.2rem}
+.owner-sell-sheet-count-of{color:#4a5b6c;font-size:.9rem}
+.owner-sell-sheet-copies{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:4px;font-size:.9rem;line-height:1.4}
 .owner-sell-sheet-chips{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}
 .owner-sell-sheet-chips[hidden]{display:none}
 .owner-sell-sheet-chips-label{flex-basis:100%;font-weight:600}

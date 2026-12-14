@@ -57,8 +57,16 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     assert.equal(f.quick.rowButton({...base, status: 'APPROVED', sale_intent: 'FOR_SALE'}).querySelector('button').textContent, 'On sale');
     assert.equal(f.quick.rowButton({...base, status: 'INSPECTION', sale_intent: 'FOR_SALE'}).querySelector('button').textContent, 'On sale');
     assert.equal(f.quick.rowButton({...base, status: 'SOLD', sale_intent: 'FOR_SALE'}), null);
-    assert.equal(f.quick.rowButton({...base, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION', grouped_quantity: 2}), null);
-    assert.equal(f.quick.rowButton({...base, status: 'APPROVED', sale_intent: 'FOR_SALE', grouped_quantity: 3}), null, 'no button on grouped copies');
+    // 14 Dec 2026: a grouped row gets Sell while at least one of its copies is not on sale.
+    const free = {id: 'm1', status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION', version: 1};
+    const live = {id: 'm2', status: 'APPROVED', sale_intent: 'FOR_SALE', version: 1};
+    const groupOf = (...members) => ({...base, ...members[0], product_type: 'CARD', grouped_quantity: members.length, group_members: members});
+    assert.equal(f.quick.rowButton(groupOf(free, {...free, id: 'm3'})).querySelector('button').textContent, 'Sell');
+    assert.equal(f.quick.rowButton(groupOf(live, free)).querySelector('button').textContent, 'Sell', 'some copies on sale, one not');
+    assert.equal(f.quick.rowButton(groupOf(live, {...live, id: 'm4'})), null, 'every copy already on sale: nothing to sell');
+    assert.equal(f.quick.rowButton(groupOf({...free, status: 'SOLD'}, {...free, id: 'm5', status: 'RESERVED'})), null);
+    assert.equal(f.quick.rowButton({...groupOf(free, {...free, id: 'm6'}), product_type: 'SEALED'}), null, 'single cards only');
+    assert.equal(f.quick.rowButton({...base, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION', grouped_quantity: 2}), null, 'no copies known: no button');
     f.dom.window.close(); checks++;
   }
 
@@ -495,6 +503,243 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     f.quick.closeSheet();
     assert.equal(f.w.document.querySelectorAll('.owner-sell-sheet').length, 0);
     f.dom.window.close(); checks++;
+  }
+
+  // 14 Dec 2026: Sell on a row that groups several copies of one card.
+  const copyRow = (id, code, created, extra = {}) => ({id, inventory_code: code, version: 2, status: 'DRAFT',
+    sale_intent: 'PERSONAL_COLLECTION', created_at: created, name: 'Uta', product_type: 'CARD', condition: 'Near Mint',
+    market_value_minor: 120, ...extra});
+  const groupItem = (...members) => ({...members[0], grouped_quantity: members.length, group_members: members});
+  const liveAnswer = (version = 3) => ({data: {state: 'LIVE', reasons: [], item: {store_price_minor: 120, version, status: 'APPROVED', sale_intent: 'FOR_SALE'}}});
+  const count = f => sheetOf(f).querySelector('[data-sell-count]').textContent;
+  const step = (f, name) => sheetOf(f).querySelector(`.owner-sell-sheet-count button[aria-label="${name}"]`);
+  const copyLines = f => [...sheetOf(f).querySelectorAll('.owner-sell-sheet-copies li')].map(li => li.textContent);
+
+  {
+    // Happy path. The page holds two copies; the server knows four (one already on sale), oldest first.
+    const f = fixture('CONSIGNOR');
+    let changed = 0;
+    f.w.document.addEventListener('owner-inventory-changed', () => changed++);
+    const newer = copyRow('c3', 'INV-3', '2026-12-03T10:00:00Z'), older = copyRow('c2', 'INV-2', '2026-12-02T10:00:00Z');
+    const wrap = f.quick.rowButton(groupItem(newer, older));
+    f.w.document.getElementById('host').append(wrap);
+    f.responses.push({data: {item: {version: 2}, copies: [
+      {id: 'c1', inventory_code: 'INV-1', status: 'APPROVED', sale_intent: 'FOR_SALE', version: 5},
+      {id: 'c2', inventory_code: 'INV-2', status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION', version: 2},
+      {id: 'c3', inventory_code: 'INV-3', status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION', version: 2},
+      {id: 'c4', inventory_code: 'INV-4', status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION', version: 7}]}});
+    wrap.querySelector('button').click();
+    await tick();
+    assert.deepEqual(f.calls.map(call => [call.method, call.path]), [['GET', '/api/v1/owner/inventory/c3'],
+      ['GET', '/api/v1/owner/channels?limit=1&offset=0']], 'opening reads the copies and saves nothing');
+    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, 'You have 4 copies. On sale: 1. In collection: 3.');
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-price').textContent, /^Price each/);
+    assert.equal(sheetOf(f).querySelector('[data-sell-price]').value, '1.20');
+    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-count').getAttribute('aria-label'), 'How many?');
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-count').textContent, /How many\?.*of 3 not on sale/);
+    assert.equal(count(f), '1', 'default is one copy');
+    assert.equal(step(f, 'One fewer').disabled, true);
+    step(f, 'One more').click(); step(f, 'One more').click();
+    assert.equal(count(f), '3');
+    assert.equal(step(f, 'One more').disabled, true, 'never more than the copies not on sale');
+    step(f, 'One fewer').click();
+    assert.equal(count(f), '2');
+    f.responses.push(liveAnswer(3), liveAnswer(3));
+    await press(f, 'List it');
+    assert.deepEqual(posts(f).map(call => [call.path, call.body]), [
+      ['/api/v1/owner/inventory/c2/sell', {version: 2, store_price_minor: 120, condition: 'Near Mint', who_posts: 'SELF'}],
+      ['/api/v1/owner/inventory/c3/sell', {version: 2, store_price_minor: 120, condition: 'Near Mint', who_posts: 'SELF'}],
+    ], 'oldest-added first, each copy its own sale with its own version');
+    assert.equal(line(f).textContent, '2 copies on sale at £1.20 each.');
+    assert.deepEqual(copyLines(f), ['INV-2: On sale at £1.20.', 'INV-3: On sale at £1.20.']);
+    assert.equal(wrap.querySelector('.owner-quick-sell-result').textContent, '2 copies on sale at £1.20 each.');
+    assert.equal(changed, 1, 'the collection is told once');
+    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, 'You have 4 copies. On sale: 3. In collection: 1.');
+    assert.equal(count(f), '1');
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-count').textContent, /of 1 not on sale/);
+    // The last copy, then nothing left to sell.
+    f.responses.push(liveAnswer(8));
+    await press(f, 'List it');
+    assert.deepEqual([posts(f).length, posts(f)[2].path, posts(f)[2].body.version], [3, '/api/v1/owner/inventory/c4/sell', 7]);
+    assert.equal(line(f).textContent, 'On sale at £1.20.');
+    assert.deepEqual([...sheetOf(f).querySelectorAll('.owner-sell-sheet-actions button')].map(b => b.textContent), ['Done']);
+    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-count').hidden, true);
+    await press(f, 'Done');
+    assert.equal(f.w.document.querySelectorAll('.owner-sell-sheet').length, 0);
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // No answer from the copies read: the copies on the page are used, oldest-added first; default one copy.
+    const f = fixture('CONSIGNOR');
+    f.responses.push({error: httpError(500, 'x')});
+    f.quick.openSheet(groupItem(copyRow('c9', 'INV-9', '2026-12-09T10:00:00Z'), copyRow('c7', 'INV-7', '2026-12-07T10:00:00Z'),
+      copyRow('c8', 'INV-8', '2026-12-08T10:00:00Z')));
+    await tick();
+    f.responses.push(liveAnswer());
+    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, 'You have 3 copies. On sale: 0. In collection: 3.');
+    await press(f, 'List it');
+    assert.deepEqual(posts(f).map(call => call.path), ['/api/v1/owner/inventory/c7/sell'], 'one copy, the oldest');
+    assert.equal(line(f).textContent, 'On sale at £1.20.');
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // A refusal on one copy is reported for that copy; the others still go on sale. Another owner's copy: not found.
+    const f = fixture('CONSIGNOR');
+    f.responses.push({data: {}});
+    f.quick.openSheet(groupItem(copyRow('c1', 'INV-1', '2026-12-01T10:00:00Z'), copyRow('c2', 'INV-2', '2026-12-02T10:00:00Z'),
+      copyRow('c3', 'INV-3', '2026-12-03T10:00:00Z'), copyRow('c4', '', '2026-12-04T10:00:00Z')));
+    await tick();
+    for (let i = 0; i < 3; i++) step(f, 'One more').click();
+    f.responses.push(liveAnswer(),
+      {error: httpError(422, {state: 'BLOCKED', reasons: ['Only Near Mint raw cards can be listed right now.']})},
+      {data: {state: 'QUEUED', retrying: true, reasons: [], item: {store_price_minor: 120, version: 3, status: 'APPROVED', sale_intent: 'FOR_SALE'}}},
+      {error: httpError(404, 'Inventory item not found', 'Inventory item not found')});
+    await press(f, 'List it');
+    assert.equal(posts(f).length, 4, 'a refused copy does not stop the ones after it');
+    assert.equal(line(f).textContent, '1 of 4 copies on sale at £1.20 each. Each copy is listed below.');
+    assert.deepEqual(copyLines(f), [
+      'INV-1: On sale at £1.20.',
+      'INV-2: Not on sale yet: Only Near Mint raw cards can be listed right now.',
+      'INV-3: Not on sale yet: Shopify is listing it now at £1.20. Nothing to do; check back in a few minutes.',
+      'Copy 4: Not on sale yet: Inventory item not found',
+    ]);
+    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, 'You have 4 copies. On sale: 2. In collection: 2.');
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-count').textContent, /of 2 not on sale/, 'the refused copies can be tried again');
+    for (const text of [line(f).textContent, ...copyLines(f)]) assert.doesNotMatch(text, /Listing review|Approved|Not listed|Preparing/);
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // Pressing twice: while the copies are going on sale every control is off, so nothing is sent twice.
+    const f = fixture('CONSIGNOR');
+    f.responses.push({data: {}});
+    f.quick.openSheet(groupItem(copyRow('c1', 'INV-1', '2026-12-01T10:00:00Z'), copyRow('c2', 'INV-2', '2026-12-02T10:00:00Z'),
+      copyRow('c3', 'INV-3', '2026-12-03T10:00:00Z')));
+    await tick();
+    step(f, 'One more').click();
+    let release;
+    f.responses.push({wait: new Promise(resolve => { release = resolve; })}, liveAnswer());
+    const listIt = [...sheetOf(f).querySelectorAll('.owner-sell-sheet-actions button')].find(b => b.textContent === 'List it');
+    listIt.click(); await tick(2);
+    assert.equal(line(f).textContent, 'Putting copy 1 of 2 on sale…');
+    assert.ok([listIt, step(f, 'One more'), step(f, 'One fewer')].every(control => control.disabled));
+    listIt.click(); step(f, 'One more').click(); listIt.click();
+    await tick(4);
+    assert.equal(posts(f).length, 1, 'only the first copy has been sent');
+    release(liveAnswer().data); await tick(8);
+    assert.deepEqual(posts(f).map(call => call.path), ['/api/v1/owner/inventory/c1/sell', '/api/v1/owner/inventory/c2/sell']);
+    assert.equal(line(f).textContent, '2 copies on sale at £1.20 each.');
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // The answer never arrived and the seller presses again: the copy is read, found on sale, and not sold a
+    // second time; no other copy is put on sale in its place.
+    const f = fixture('CONSIGNOR');
+    f.responses.push({data: {}});
+    f.quick.openSheet(groupItem(copyRow('c1', 'INV-1', '2026-12-01T10:00:00Z'), copyRow('c2', 'INV-2', '2026-12-02T10:00:00Z')));
+    await tick();
+    f.responses.push({error: httpError(409, 'This card changed. Refresh and try again.')},
+      {data: {item: {version: 3, status: 'APPROVED', sale_intent: 'FOR_SALE', store_price_minor: 120}}});
+    await press(f, 'List it');
+    assert.deepEqual(f.calls.slice(2).map(call => [call.method, call.path]), [
+      ['POST', '/api/v1/owner/inventory/c1/sell'], ['GET', '/api/v1/owner/inventory/c1']]);
+    assert.equal(line(f).textContent, 'On sale at £1.20. It was already on sale, so nothing was changed.');
+    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, 'You have 2 copies. On sale: 1. In collection: 1.');
+    // A copy that only changed (not on sale) is sent once more with its new version.
+    f.responses.push({error: httpError(409, 'This card changed. Refresh and try again.')},
+      {data: {item: {version: 6, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION'}}}, liveAnswer(7));
+    await press(f, 'List it');
+    assert.deepEqual(posts(f).slice(1).map(call => [call.path, call.body.version]),
+      [['/api/v1/owner/inventory/c2/sell', 2], ['/api/v1/owner/inventory/c2/sell', 6]]);
+    assert.equal(line(f).textContent, 'On sale at £1.20.');
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // The 25% price check is asked once, before any copy is sent. Sellers send no storage location.
+    const f = fixture('CONSIGNOR');
+    f.responses.push({data: {}});
+    f.quick.openSheet(groupItem(copyRow('c1', 'INV-1', '2026-12-01T10:00:00Z'), copyRow('c2', 'INV-2', '2026-12-02T10:00:00Z')));
+    await tick();
+    step(f, 'One more').click();
+    sheetOf(f).querySelector('[data-sell-price]').value = '5.00';
+    await press(f, 'List it');
+    assert.equal(posts(f).length, 0);
+    assert.match(sheetOf(f).querySelector('.owner-sell-sheet-confirm').textContent, /£5\.00 is far from today's value of about £1\.20/);
+    assert.equal(count(f), '2', 'the number chosen is kept');
+    f.responses.push(liveAnswer(), liveAnswer());
+    await press(f, 'List it');
+    assert.deepEqual(posts(f).map(call => call.body.store_price_minor), [500, 500]);
+    assert.ok(posts(f).every(call => !('storage_location_id' in call.body)));
+    f.dom.window.close(); checks++;
+  }
+
+  {
+    // Lead review: copies with no language recorded. The server asks on the first copy; the sheet shows the same
+    // chips as for a single card, sends nothing more until one is tapped, then sends the language with every copy.
+    const f = fixture('CONSIGNOR');
+    const ask = () => ({error: httpError(422, {state: 'BLOCKED', reasons: ['Which language?'], needs: 'language',
+      languages: ['English', 'Japanese', 'Korean']})});
+    const langChips = () => [...sheetOf(f).querySelectorAll('[data-sell-languages] button')];
+    f.responses.push({data: {}});
+    f.quick.openSheet(groupItem(copyRow('c1', 'INV-1', '2026-12-01T10:00:00Z', {language: null}),
+      copyRow('c2', 'INV-2', '2026-12-02T10:00:00Z', {language: null}), copyRow('c3', 'INV-3', '2026-12-03T10:00:00Z', {language: null})));
+    await tick();
+    step(f, 'One more').click();
+    f.responses.push(ask());
+    await press(f, 'List it');
+    assert.equal(posts(f).length, 1, 'the second copy is not sent while the question is open');
+    assert.deepEqual(langChips().map(chip => chip.textContent), ['English', 'Japanese', 'Korean']);
+    assert.equal(line(f).textContent, 'Which language are these cards? Tap one and they go on sale at £1.20 each.');
+    assert.doesNotMatch(line(f).textContent, /Not on sale yet/);
+    assert.deepEqual(copyLines(f), [], 'no copy is reported as refused');
+    assert.equal(count(f), '2', 'the number chosen is kept');
+    assert.equal(sheetOf(f).querySelector('.owner-sell-sheet-status').textContent, 'You have 3 copies. On sale: 0. In collection: 3.');
+    // Korean: said plainly, no copy listed, no further copy sent.
+    f.responses.push({error: httpError(409, 'Korean cards can be kept in your collection but not sold on Drop Rate yet')}, {data: {item: {version: 2}}});
+    langChips().find(chip => chip.textContent === 'Korean').click(); await tick(8);
+    assert.deepEqual(posts(f).slice(1).map(call => [call.path, call.body.language]), [['/api/v1/owner/inventory/c1/sell', 'Korean']]);
+    assert.equal(line(f).textContent, 'In collection. Korean cards can be kept but not sold.');
+    assert.equal(langChips().find(chip => chip.textContent === 'Korean').getAttribute('aria-pressed'), 'true');
+    // One tap on a language: both chosen copies go on sale with it, oldest first.
+    f.responses.push(liveAnswer(), liveAnswer());
+    langChips().find(chip => chip.textContent === 'Japanese').click(); await tick(8);
+    assert.deepEqual(posts(f).slice(2).map(call => [call.path, call.body.language, call.body.version]),
+      [['/api/v1/owner/inventory/c1/sell', 'Japanese', 2], ['/api/v1/owner/inventory/c2/sell', 'Japanese', 2]]);
+    assert.equal(line(f).textContent, '2 copies on sale at £1.20 each.');
+    assert.equal(sheetOf(f).querySelector('[data-sell-languages]').hidden, true);
+    // The last copy on the same sheet is not asked again.
+    f.responses.push(liveAnswer());
+    await press(f, 'List it');
+    assert.deepEqual([posts(f).at(-1).path, posts(f).at(-1).body.language], ['/api/v1/owner/inventory/c3/sell', 'Japanese']);
+    // While copies are being sent, the chips are off too (the merged busy covers both rows).
+    const g = fixture('CONSIGNOR');
+    g.responses.push({data: {}});
+    g.quick.openSheet(groupItem(copyRow('c1', 'INV-1', '2026-12-01T10:00:00Z'), copyRow('c2', 'INV-2', '2026-12-02T10:00:00Z')));
+    await tick();
+    g.responses.push(ask());
+    await press(g, 'List it');
+    let release;
+    g.responses.push({wait: new Promise(resolve => { release = resolve; })});
+    const chipsG = () => [...sheetOf(g).querySelectorAll('[data-sell-languages] button')];
+    chipsG()[0].click(); await tick(2);
+    assert.ok(chipsG().every(chip => chip.disabled) && step(g, 'One more').disabled);
+    chipsG()[1].click(); chipsG()[0].click(); await tick(2);
+    assert.equal(posts(g).length, 2, 'one question, one sale');
+    release(liveAnswer().data); await tick(6);
+    assert.equal(line(g).textContent, 'On sale at £1.20.');
+    f.dom.window.close(); g.dom.window.close(); checks++;
+  }
+
+  {
+    // Phone first: the stepper buttons are 48 px and the row wraps.
+    const css = fs.readFileSync(path.join(base, 'owner-quick-sell.css'), 'utf8');
+    assert.match(css, /\.owner-sell-sheet-count\{[^}]*flex-wrap:wrap/);
+    assert.match(css, /\.owner-sell-sheet-step\{min-width:48px;min-height:48px/);
+    checks++;
   }
 
   // Every answer is one plain line.
