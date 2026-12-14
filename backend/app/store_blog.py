@@ -198,7 +198,7 @@ def new_set_article(entry: Mapping[str, Any], *, handles: Mapping[str, str], pro
             for c in cheap) + "</ul>")
     parts.append(stock_section(stock, products, f"{name} cards in stock at Drop Rate"))
     parts.append(paragraph(RULE + " Prices change every night; each card page shows today's price."))
-    parts.append(f"<p>See every card and price in the {set_link(entry['handle'], name + ' set guide')}.</p>")
+    parts.append(f"<p>Every card and price from the set: {set_link(entry['handle'], name + ' set guide')}.</p>")
     title = f"{name}: what's in the set and UK card prices"
     summary = (f"{name} ({language}, released {day_text(entry['release_date'])}): {len(priced)} cards priced in pounds, "
                f"the top cards and what we have in stock.")
