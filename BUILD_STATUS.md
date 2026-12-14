@@ -1,3 +1,10 @@
+## 14 December 2026 — Blog "most wanted": real demand only, no counts in public (lead decision; no migration)
+
+- **Which cards qualify:** at least two kinds of signal (want, search, sell-out, page view, plus a 10%+ price rise counted only beside real demand), or repeated demand (2+ wants, page views or sell-outs). A single page view never qualifies and is never written as demand.
+- **When the post publishes:** only with 8 or more qualifying cards; otherwise the week is skipped.
+- **Reasons:** written from the counts in fixed count-free words.
+- **Sell line:** matches /wanted.
+- **Tests:** `tests/test_plan31_store_blog.py`.
 ## 14 December 2026 — Blog price guard: only firm prices are named (lead decision; no migration)
 
 - **Why:** the first OP-17 post headlined Luffy EB04-061 (Parallel 2) at £3,515.39: one Cardmarket trend value matched by name and number only, about 150 times its sibling printing.
