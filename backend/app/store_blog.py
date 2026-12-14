@@ -64,7 +64,8 @@ MOVE_MIN_PCT = 5.0
 MOVE_MIN_MINOR = 25
 MOVE_MIN_PRICE_MINOR = 100          # a card under £1 at both ends is not news
 WANTED_MIN_CARDS = 8
-WANTED_MIN_REASONS = 2
+WANTED_REPEATED = 2      # a want, page view or sell-out seen this many times is repeated demand
+WANTED_PRICE_RISE_PCT = 10
 WANTED_SHOWN = 20
 RULE = ("Our UK price is the middle of current UK eBay asking prices when three or more sellers list the "
         "card; otherwise it is the Cardmarket guide converted to pounds.")
@@ -340,14 +341,48 @@ def movers_article(system_code: str, cards: list[Mapping[str, Any]], before: Map
 
 # --- Most wanted this week ---------------------------------------------------------------
 
-def public_reason(reason: Any) -> str:
-    """A wanted-list reason without counts (the list never shows counts or scores in public)."""
-    import re
-    text = str(reason or "").strip()
-    if re.search(r"visit", text, re.I):
-        return "Looked at while out of stock"
-    text = re.sub(r"\s*\([^)]*\d[^)]*\)", "", text)  # "(1 sold)"
-    return text if not re.search(r"\b\d+\b(?!%)", text) else ""
+def _number(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def wanted_signals(card: Mapping[str, Any]) -> dict[str, float]:
+    """The kinds of demand behind a wanted card, from the wanted list's own counts (never shown)."""
+    found = {"wants": _number(card.get("wants")), "views": _number(card.get("views")),
+             "searches": _number(card.get("searches")), "sold_out": _number(card.get("sold_out")),
+             "rise": 1.0 if _number(card.get("price_change_pct")) >= WANTED_PRICE_RISE_PCT else 0.0}
+    return {kind: amount for kind, amount in found.items() if amount > 0}
+
+
+def wanted_qualifies(card: Mapping[str, Any]) -> bool:
+    """Lead decision 14 Dec: listed only with two kinds of signal or repeated demand, never on a single
+    page view. A price rise counts as a kind only beside real demand (a want, view, search or sell-out)."""
+    signals = wanted_signals(card)
+    demand = {k for k in signals if k != "rise"}
+    if not demand:
+        return False
+    if len(signals) >= 2:
+        return True
+    return any(signals.get(kind, 0) >= WANTED_REPEATED for kind in ("wants", "views", "sold_out"))
+
+
+def public_reasons(card: Mapping[str, Any]) -> str:
+    """Why the card is listed, in words without counts; a single page view is never called demand."""
+    signals = wanted_signals(card)
+    words = []
+    if signals.get("wants"):
+        words.append("Buyers asked for it")
+    if signals.get("sold_out"):
+        words.append("Sold out in our store")
+    if signals.get("searches"):
+        words.append("Searched for in our store")
+    if signals.get("views", 0) >= WANTED_REPEATED:
+        words.append("Looked at repeatedly while out of stock")
+    if signals.get("rise"):
+        words.append(f"UK price up {WANTED_PRICE_RISE_PCT}% or more")
+    return "; ".join(words)
 
 
 def wanted_price_firm(card: Mapping[str, Any]) -> bool:
@@ -358,9 +393,8 @@ def wanted_price_firm(card: Mapping[str, Any]) -> bool:
 
 def wanted_article(data: Mapping[str, Any], *, pages: set[str], today: date) -> dict[str, Any] | None:
     cards = [c for c in (data.get("cards") or []) if c.get("handle") and c["handle"] in pages
-             and isinstance(c.get("price_minor"), int) and c["price_minor"] >= 100]
-    reasons = {r for c in cards for r in (c.get("reasons") or [])}
-    if len(cards) < WANTED_MIN_CARDS or len(reasons) < WANTED_MIN_REASONS:
+             and isinstance(c.get("price_minor"), int) and c["price_minor"] >= 100 and wanted_qualifies(c)]
+    if len(cards) < WANTED_MIN_CARDS:  # too little real demand this week: no post
         return None
     cards = cards[:WANTED_SHOWN]
     year, week = week_key(today)
@@ -368,10 +402,11 @@ def wanted_article(data: Mapping[str, Any], *, pages: set[str], today: date) -> 
     # any other price stays on the card page (lead decision 14 Dec).
     rows = [(card_link(c["handle"], c.get("name") or ""), esc(c.get("number")), esc(c.get("set_name")),
              esc(c.get("language")), esc(cp.money(c["price_minor"]) if wanted_price_firm(c) else "on the card page"),
-             esc("; ".join(r for r in (public_reason(x) for x in c.get("reasons") or []) if r)))
+             esc(public_reasons(c)))
             for c in cards]
-    parts = [paragraph(f"These are the cards buyers looked for in our store this week that we don't have in "
-                       f"stock, ranked by how often they were wanted, searched for or viewed and by their UK price."),
+    parts = [paragraph(f"These are cards with real demand in our store this week that we don't have in stock: "
+                       f"each was asked for, searched for, sold out or looked at repeatedly, and is ranked by that "
+                       f"demand and its UK price."),
              table(("Card", "Number", "Set", "Language", "UK price", "Why it's here"), rows),
              f"<p>Have one to sell? Scan it into your Drop Rate collection, then choose it there and press Sell. The full list "
              f"updates every night at <a href=\"{WANTED_PAGE}\">app.droprate.co.uk/wanted</a>.</p>",
