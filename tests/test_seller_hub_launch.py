@@ -66,7 +66,7 @@ async def test_public_root_is_waitlist_but_old_railway_dashboard_is_preserved(la
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://app.droprate.co.uk") as client:
         response = await client.get("/")
         assert response.status_code == 200
-        assert "Sell With Drop Rate | Seller Hub Coming Soon" in response.text
+        assert "<title>Sell With Drop Rate | Seller Hub</title>" in response.text
         assert "registration" in response.text.lower()
         assert "/owner/join" in response.text
         assert "seller-hub-launch.css" in response.text
@@ -84,7 +84,7 @@ async def test_public_root_is_waitlist_but_old_railway_dashboard_is_preserved(la
         assert dashboard.status_code == 200
         assert "seller-hub-launch.css" not in dashboard.text
         explicit = await client.get("/seller-hub")
-        assert "Seller Hub Coming Soon" in explicit.text
+        assert "<title>Sell With Drop Rate | Seller Hub</title>" in explicit.text
 
 
 @pytest.mark.asyncio
@@ -209,7 +209,18 @@ def test_frontend_uses_local_assets_and_explicit_prelaunch_disclosures():
     assert 'No live prices shown' in html
     assert 'id="waitlist-consent"' in html and 'type="checkbox" required' in html
     assert 'method="post" action="/api/v1/public/seller-hub/waitlist"' in html
-    assert "full Seller Hub is still in development" in html
+    # Cut list 14 Dec 2026, item 5: the hub is open, so the two main actions are
+    # Sign in and Create account; the launch list is no longer the main action.
+    assert "Registration is open and the Seller Hub is live" in html
+    hero = html.split('<div class="hero-actions">', 1)[1].split("</div>", 1)[0]
+    assert hero.count("<a ") == 2
+    assert 'class="button button-primary" href="/app">Sign in' in hero
+    assert 'class="button button-outline" href="/owner/join">Create account' in hero
+    for stale in ("Seller Hub Coming Soon", "Seller Hub is coming", "Join the launch list",
+                  "Get early access", "still in development", "aren't ready yet",
+                  "when Drop Rate Seller Hub opens", "Notify me at launch"):
+        assert stale not in html, stale
+    assert html.count("COMING SOON ON") == 2  # the App Store and Google Play badges only
     assert "doesn't create a seller account" in html
     assert '/assets/brand-assets/storefront-logo-458.webp' in html
     assert 'fetch(\'/api/v1/public/seller-hub/waitlist\'' in js

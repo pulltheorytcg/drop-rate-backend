@@ -2,9 +2,15 @@
 
 Private FastAPI backend and founder dashboard for Drop Rate's inventory system.
 
-## Seller Hub prelaunch registrations
+## Seller Hub front page and launch-news registrations
 
-The upcoming seller experience has a branded public landing page at
+Since 14 December 2026 the front page's two main actions are **Sign in**
+(`/app`) and **Create account** (`/owner/join`): registration is open and the
+Seller Hub is live. The launch-news form below is kept lower on the page for
+the phone apps, which are not released. The paragraphs that follow describe
+that form and its consent record, which are unchanged.
+
+The seller experience has a branded public landing page at
 `https://app.droprate.co.uk` (or `/seller-hub` on the existing Railway origin).
 `POST /api/v1/public/seller-hub/waitlist` stores explicit launch-notification
 opt-ins in a separate private Supabase/PostgreSQL table. The existing
