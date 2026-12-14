@@ -16,8 +16,10 @@ real prices to be useful. Weekly posts are keyed by ISO week, so each appears on
 most; a new set is posted once. A cap per night stops bursts. Article structured data comes
 from the theme (``{{ article | structured_data }}`` in ``main-blog-post``).
 
-Off switch: ``TCG_STORE_BLOG_ENABLED`` (default off). Runs at the end of the nightly card-pages
-pass; never stops it. Writes only new articles and one blog metafield; never deletes.
+Off switch: ``TCG_STORE_BLOG_ENABLED`` (default off). Runs in its own loop, 5 minutes after each
+start and then daily: it only reads the card batch and the pages that exist (a minute or two), so
+frequent deploys cannot keep it from finishing the way they cut short the hour-long card-pages pass.
+Writes only new articles and one blog metafield; never deletes.
 """
 from __future__ import annotations
 
@@ -604,3 +606,29 @@ async def founder_run(payload: BlogRun, request: Request,
 @founder_router.get("/status")
 async def founder_status() -> dict[str, Any]:
     return {"enabled": enabled(), "running": state["running"], "last": state["last"]}
+
+
+LOOP_FIRST_DELAY_SECONDS = 5 * 60
+LOOP_SECONDS = 24 * 60 * 60
+
+
+async def run_loop(pool: Any, settings: Any, actor_user_id: str) -> None:
+    """Daily, 5 minutes after each start. Every post is keyed, so a rerun never repeats one."""
+    await asyncio.sleep(LOOP_FIRST_DELAY_SECONDS)
+    while True:
+        if enabled() and not state["running"]:  # never two passes at once (one would duplicate a post)
+            state["running"] = True
+            try:
+                from .shopify_one_off_jobs import shopify_client_for
+                client = shopify_client_for(settings)
+                async with client.session():
+                    result = await run_from_shopify(pool, client, UUID(str(actor_user_id)), apply=True)
+                state["last"] = result
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - background loop must keep running
+                state["last"] = {"error": type(exc).__name__, "detail": str(exc)[:300]}
+                log.error("STORE_BLOG_LOOP_FAILED type=%s", type(exc).__name__)
+            finally:
+                state["running"] = False
+        await asyncio.sleep(LOOP_SECONDS)
