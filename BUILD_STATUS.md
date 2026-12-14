@@ -8,6 +8,12 @@
 - **Unchanged:** the 25% price check (asked once, before any copy is sent), every listing check, stock pictures, wrong-owner and stale-version answers, the single-card sheet. Changing a price or stopping a sale stays per copy, from the item details. A group whose copies are all on sale has no button, as before.
 - **Taps for 3 copies:** before: 12 or more (open details, choose the copy, Sell, List it, for each). After: Sell, +, +, List it (4).
 - **Tests:** `tests/ui/owner-quick-sell.cjs` (25 groups, 7 new: happy path with order and versions, default one, refusal per copy and wrong owner, pressed twice, lost answer, price check, 48 px), `tests/collection_selling_postgres.py` (real PostgreSQL: two of three copies sold as separate units, a repeat with the old version changes nothing, another owner's copy is not found).
+## 14 December 2026 — Two leftover payout wordings (branch `claude/payout-wordings`; display text only, no migration)
+
+- **Founder finance, Approval queue (`founder-finance.js`):** it still said larger payouts "wait here for you". Since payouts above the limit became automatic it now says: seller payouts are sent automatically 7 days after delivery; a payout above the limit is paid automatically too and a notice appears on Action Required; only a payout a seller asked for needs the Approve button; a payout that could not be sent stays listed.
+- **Seller hub (`owner.html`):** the money card on Home and on Payouts said "Available to withdraw" although there is no Withdraw button. Both now say **"Ready to be paid"**.
+- **Not changed:** no number, route, field name (`available_to_withdraw_minor`) or rule. The founders' own balance tile in `founder-finance.js` and the unreleased phone prototype (`mobile/prototype-routes`) still say "Available to withdraw".
+- **Tests:** `tests/test_owner_finance_dashboard.py`, `tests/test_stripe_connect.py`.
 ## 14 December 2026 — Seller app cut list, item 6: the old desktop scan panel is removed; one scanner everywhere (branch `cut/6-desktop-scan`; no migration)
 
 - **Why:** on screens wider than 900 px the Scan screen still carried an older scanner beside the real one: photo upload with "Recognise card", a results panel, a batch sheet and review with "Sell all", a slab certificate tool, and a form with its own required Condition list, typed Language box, Price box, "Who posts it? Drop Rate" (which sent cards to an INSPECTION queue nobody watches), "Add and sell", and a note that cards of £50 or more are checked by Drop Rate (no longer true).
