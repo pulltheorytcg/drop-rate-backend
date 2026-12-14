@@ -14,13 +14,18 @@ NOW = datetime(2026, 12, 21, 3, 0, tzinfo=timezone.utc)   # a Monday
 TODAY = NOW.date()
 
 
+EXACT = "CARDTRADER_ONE_PIECE_BLUEPRINT_ENGLISH_CARDMARKET_ID"
+NAME_ONLY = "UNIQUE_RELEASE_NAME_NUMBER_IN_BOTH_CHECKLISTS"
+
+
 def _card(number, price, *, system="ONE_PIECE_CARD_GAME", rarity="Common", stock=(), source="CARDMARKET",
-          set_name="BOOSTER PACK -TEST SET- [OP-99]", name=None):
+          set_name="BOOSTER PACK -TEST SET- [OP-99]", name=None, basis=EXACT, sellers=None):
     card = {"provider": "P", "system_code": system, "language": "English", "provider_id": number,
             "name_en": name or f"Card {number}", "number": number, "rarity": rarity, "set_name_en": set_name,
             "stock": list(stock)}
     card["key"] = f"P|{system}|English|{number}"
-    card["price"] = {"market_value_minor": price, "source": source} if price else None
+    card["price"] = ({"market_value_minor": price, "source": source, "match_basis": basis,
+                      "seller_count": sellers} if price else None)
     return card
 
 
@@ -57,7 +62,7 @@ def test_new_set_post_has_real_figures_links_and_stock():
     assert "Hero &lt;b&gt;" in body and "Hero <b>" not in body     # names escaped
     assert "display:none" not in body and "hidden" not in body     # nothing hidden
     assert len(post["seo_title"]) <= 70
-    assert "1 of 1" in body and "31 priced cards" in body          # averages say how many cards they rest on
+    assert "1 of 1" in body and "31 of the 31" in body              # averages and counts say what they rest on
 
 
 @pytest.mark.parametrize("change", ["thin", "old", "no_page", "future"])
@@ -320,3 +325,58 @@ def test_post_carries_the_top_cards_picture_only_when_allowed():
     top["image_url"] = "https://en.onepiece-cardgame.com/images/cardlist/card/OP99-100.png"
     post = sb.new_set_article(entry, **args)
     assert post["picture"] is None and "image" not in sb.article_input("gid://shopify/Blog/1", post, now=NOW)
+
+
+def test_a_name_and_number_parallel_is_never_named_with_its_price():
+    entry = _rich_set()
+    entry["cards"].append(_card("EB04-061", 351539, rarity="SecretRare", name="Monkey.D.Luffy (Parallel 2)",
+                                basis=NAME_ONLY))
+    post = sb.new_set_article(entry, handles=_handles(entry["cards"]), products={}, set_pages={entry["handle"]},
+                              today=TODAY)
+    assert "3,515.39" not in post["body"] and "Monkey.D.Luffy" not in post["body"]
+    assert post["body"].index("Hero &lt;b&gt;") < post["body"].index("Average UK price")  # the firm top card leads
+    assert "32 have a UK price" in post["body"] and "31 of the 32" in post["body"]
+
+
+@pytest.mark.parametrize("price,ok", [
+    ({"market_value_minor": 500, "source": "EBAY_ASKING", "seller_count": 3}, True),
+    ({"market_value_minor": 500, "source": "EBAY_ASKING", "seller_count": 2}, False),
+    ({"market_value_minor": 500, "source": "CARDMARKET", "match_basis": EXACT}, True),
+    ({"market_value_minor": 500, "source": "CARDMARKET", "match_basis": "TCGDEX_CARD_CARDMARKET_ID"}, True),
+    ({"market_value_minor": 500, "source": "CARDMARKET", "match_basis": NAME_ONLY}, False),
+    ({"market_value_minor": 500, "source": "CARDMARKET", "match_basis": EXACT + "," + NAME_ONLY}, False),
+    ({"market_value_minor": 500, "source": "CARDMARKET", "match_basis": "EXACT_PREMIUM_RELEASE_UNIQUE_PRINTING"}, False),
+    ({"market_value_minor": 500, "source": "CARDMARKET"}, False),
+    ({"market_value_minor": None, "source": "EBAY_ASKING", "seller_count": 9}, False), (None, False)])
+def test_which_prices_may_be_quoted(price, ok):
+    from app import card_pages as cp
+    assert cp.price_quotable(price) is ok
+
+
+def test_match_basis_marks_tcgdex_quotes_as_the_cards_own_product():
+    from app import card_pages as cp
+    assert cp.match_basis({"source": "TCGDEX_CARDMARKET"}) == "TCGDEX_CARD_CARDMARKET_ID"
+    assert cp.match_basis({"source": "CARDMARKET_BULK_SINGLES", "match_basis": NAME_ONLY}) == NAME_ONLY
+    assert cp.match_basis({"source": "CARDMARKET_BULK_SINGLES"}) == "UNKNOWN"
+
+
+def test_no_headline_for_an_unconfirmed_outlier():
+    big = _card("X-1", 351539, basis=NAME_ONLY)
+    next_one = _card("X-2", 3616)
+    assert sb.outlier(big, [big, next_one]) and not sb.headline_allowed(big, [big, next_one])
+    assert sb.headline_allowed(next_one, [big, next_one])
+
+
+def test_movers_skip_cards_without_a_firm_price():
+    loose = _card("A", 900, basis=NAME_ONLY)
+    firm = _card("B", 900)
+    moves = sb.movers([loose, firm], {loose["key"]: 300, firm["key"]: 300}, {loose["key"]: "a", firm["key"]: "b"})
+    assert [m["card"]["number"] for m in moves] == ["B"]
+
+
+def test_wanted_names_only_ebay_prices_from_three_sellers():
+    data = _wanted()
+    for i, card in enumerate(data["cards"]):
+        card["price_label"] = "eBay asking · 4 sellers" if i == 0 else "Cardmarket"
+    post = sb.wanted_article(data, pages={f"c{i}" for i in range(10)}, today=TODAY)
+    assert post["body"].count("£2.50") == 1 and "on the card page" in post["body"]
