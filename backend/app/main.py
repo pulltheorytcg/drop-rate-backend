@@ -414,6 +414,10 @@ def create_app() -> FastAPI:
             from . import card_demand
             maintenance_tasks.append(asyncio.create_task(card_demand.run_loop(
                 job_db, settings, settings.catalogue_maintenance_actor_user_id)))
+            # Plan 31: the store blog, its own short daily loop (TCG_STORE_BLOG_ENABLED, default off).
+            from . import store_blog
+            maintenance_tasks.append(asyncio.create_task(store_blog.run_loop(
+                job_db, settings, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
         for enabled,shopify in ((settings.catalogue_daily_refresh_enabled,False),(settings.shopify_auto_sync_enabled,True)):

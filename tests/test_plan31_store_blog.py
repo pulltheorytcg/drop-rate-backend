@@ -249,3 +249,34 @@ def test_founder_routes_are_registered():
     assert paths == {"/api/v1/founder/blog/run", "/api/v1/founder/blog/status"}
     main = (Path(__file__).parents[1] / "backend" / "app" / "main.py").read_text(encoding="utf-8")
     assert "app.include_router(blog_founder_router)" in main
+
+
+def test_blog_has_its_own_loop_not_the_card_pages_pass():
+    from pathlib import Path
+    root = Path(__file__).parents[1] / "backend" / "app"
+    assert "store_blog.run_loop(" in (root / "main.py").read_text(encoding="utf-8")
+    assert "store_blog" not in (root / "card_pages.py").read_text(encoding="utf-8")
+
+
+def test_loop_skips_while_a_founder_pass_runs(monkeypatch):
+    calls = []
+
+    async def fake_run(*_a, **_k):
+        calls.append(1)
+        return {}
+
+    async def stop_after_first(_seconds):
+        if stop_after_first.n:
+            raise asyncio.CancelledError
+        stop_after_first.n += 1
+    stop_after_first.n = 0
+    monkeypatch.setenv(sb.SETTING, "true")
+    monkeypatch.setattr(sb, "run_from_shopify", fake_run)
+    monkeypatch.setattr(sb.asyncio, "sleep", stop_after_first)
+    sb.state["running"] = True
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(sb.run_loop(None, None, str(uuid4())))
+    finally:
+        sb.state["running"] = False
+    assert calls == []
