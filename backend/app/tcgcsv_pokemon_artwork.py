@@ -21,9 +21,15 @@ picture, and only when the match is exact:
   REFERENCE_ONLY_NOT_APPROVED_MEDIA) and a ``tcg.reference_sync_runs``
   receipt. Images are reference art only: never approved store/listing media.
 
-Rights: docs/FREE_CATALOGUE_AUTOMATION.md records an unresolved TCGplayer
-downstream-rights hold for TCGCSV data. ``TCG_TCGCSV_POKEMON_ARTWORK_ENABLED``
-defaults to false and gates every write; the dry run writes nothing.
+Rights: owner decision 14 Dec 2026: TCGCSV picture fill approved for Pokémon
+reference pictures; flag stays the off switch. (Pictures only: the TCGCSV
+Dragon Ball price adapter stays held, see docs/FREE_CATALOGUE_AUTOMATION.md.)
+``TCG_TCGCSV_POKEMON_ARTWORK_ENABLED`` defaults to false and gates every
+write; the dry run writes nothing. With the flag on, the daily catalogue pass
+calls ``daily_fill`` (apply mode, one pass per 24 hours, at most
+``MAX_VERIFICATIONS`` pictures), which skips under the operator bulk hold and
+until the R2 mirror policy migration is applied, so pictures are never
+hotlinked.
 TCGCSV rules: custom User-Agent, at most one pass per day, far below 10,000
 requests (this pass needs about 100).
 """
@@ -34,6 +40,7 @@ import hashlib
 import json
 import os
 import re
+import logging
 import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass
@@ -44,6 +51,7 @@ from uuid import uuid4
 import httpx
 
 from .access_control import require_platform_admin
+from .database_capacity import operator_bulk_hold_requested
 from .db import user_connection
 from .pokemon_japanese_names import english_pokemon_name
 from .recognition_images import reference_image_bytes
@@ -254,6 +262,20 @@ returning r.provider_id
 
 PREVIOUS_SQL = """select status,started_at,report from tcg.reference_sync_runs
  where source=$1 order by started_at desc limit 1"""
+
+# Migration 20261214220000_r2_tcgplayer_reference_images.sql adds the TCGplayer
+# picture path to both mirror policies. Without it the R2 worker cannot record
+# our copy and the app would relay TCGplayer on every view, so apply waits.
+MIRROR_POLICY_SQL = """select count(*) from pg_policies
+ where schemaname='tcg' and tablename='reference_image_mirrors'
+ and policyname in ('reference_image_mirrors_insert','reference_image_mirrors_update')
+ and with_check like '%tcgplayer-cdn%'"""
+
+SKIP_RECEIPT_SQL = """insert into tcg.reference_sync_runs(source,status,finished_at,report)
+ values($1,$2,now(),$3::jsonb) returning id"""
+
+DAILY_TIMEOUT_SECONDS = 1800
+log = logging.getLogger(__name__)
 
 
 def tcgplayer_image_url(value, product_id=None) -> bool:
@@ -587,6 +609,11 @@ async def run(pool, actor, *, apply=False, http_client=None, limit=MAX_VERIFICAT
             if apply:
                 report["reason"] = "DAILY_LIMIT"
                 return report
+        if apply and await connection.fetchval(MIRROR_POLICY_SQL) != 2:
+            report.update(reason="MIRROR_POLICY_MIGRATION_MISSING", status="INCOMPLETE")
+            # A receipt, so the 24-hour guard spaces out the retries.
+            await connection.fetchval(SKIP_RECEIPT_SQL, JOB, "INCOMPLETE", json.dumps(report))
+            return report
         mapped = [e for e in entries if e.group_id]
         refs = [dict(r) for r in await connection.fetch(
             READ_SQL, [e.language for e in entries], [e.set_id for e in entries])]
@@ -649,3 +676,36 @@ async def run(pool, actor, *, apply=False, http_client=None, limit=MAX_VERIFICAT
                     report["written"], json.dumps(report, ensure_ascii=False))
     report["status"] = status
     return report
+
+
+async def daily_fill(pool, actor):
+    """Daily catalogue-pass hook. Does nothing with the flag off; never raises
+    (except cancellation), so the rest of the daily pass always carries on."""
+    if not enabled():
+        return None
+    try:
+        if operator_bulk_hold_requested():
+            log.warning("TCGCSV_POKEMON_ARTWORK_SKIPPED reason=OPERATOR_BULK_HOLD")
+            return {"reason": "OPERATOR_BULK_HOLD", "written": 0}
+        report = await asyncio.wait_for(run(pool, actor, apply=True, limit=MAX_VERIFICATIONS),
+                                        timeout=DAILY_TIMEOUT_SECONDS)
+        log.warning("TCGCSV_POKEMON_ARTWORK %s", json.dumps(
+            {k: report.get(k) for k in ("status", "reason", "matched", "verified", "written", "requests")},
+            sort_keys=True))
+        return report
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        reason = "TIMEOUT" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__
+        log.error("TCGCSV_POKEMON_ARTWORK_FAILED reason=%s", reason)
+        try:
+            # run() closes its own receipt once started; this records a
+            # failure that happened before it could (or a timeout).
+            async with user_connection(pool, actor, str(uuid4())) as connection:
+                await connection.fetchval(SKIP_RECEIPT_SQL, JOB, "FAILED",
+                                          json.dumps({"reason": reason, "source": SOURCE}))
+        except asyncio.CancelledError:
+            raise
+        except Exception as receipt_exc:
+            log.error("TCGCSV_POKEMON_ARTWORK_RECEIPT_FAILED %s", type(receipt_exc).__name__)
+        return {"reason": reason, "written": 0}

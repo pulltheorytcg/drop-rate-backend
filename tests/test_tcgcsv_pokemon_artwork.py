@@ -240,6 +240,7 @@ class FakeDb:
     def __init__(self, refs, previous=None):
         self.refs = {r["provider_id"]: dict(r) for r in refs}
         self.previous, self.receipts, self.writes = previous, [], []
+        self.policies = 2  # migration 20261214220000 applied
 
     @asynccontextmanager
     async def connection(self, *_args, **_kw):
@@ -247,6 +248,8 @@ class FakeDb:
 
     async def fetchrow(self, sql, *args):
         assert sql == art.PREVIOUS_SQL and args == (art.JOB,)
+        if self.previous is None and self.receipts:
+            return {"status": self.receipts[-1]["status"], "started_at": self.receipts[-1]["started_at"]}
         return self.previous
 
     async def fetch(self, sql, languages, sets):
@@ -255,8 +258,15 @@ class FakeDb:
         return [dict(r) for r in self.refs.values() if (r["language"], r["set_id"]) in wanted]
 
     async def fetchval(self, sql, *args):
+        if sql == art.MIRROR_POLICY_SQL:
+            return self.policies
+        if sql == art.SKIP_RECEIPT_SQL:
+            self.receipts.append({"source": args[0], "status": args[1], "report": json.loads(args[2]),
+                                  "started_at": datetime.now(timezone.utc)})
+            return uuid4()
         if "insert into tcg.reference_sync_runs" in sql:
-            self.receipts.append({"source": args[0], "status": "RUNNING"})
+            self.receipts.append({"source": args[0], "status": "RUNNING",
+                                  "started_at": datetime.now(timezone.utc)})
             return uuid4()
         assert sql == art.WRITE_SQL
         language, provider_id, set_id, name, number, source_url, url, evidence = args
@@ -351,6 +361,7 @@ async def test_apply_writes_verified_blanks_with_provenance_and_rerun_is_idempot
     assert harness.db.refs["SM6-003"]["image_url"].startswith("https://assets.tcgdex.net/")
     receipt = harness.db.receipts[-1]
     assert receipt["source"] == art.JOB and receipt["status"] == "COMPLETE" and receipt["cards"] == 5
+    harness.db.receipts[:] = [receipt]
     # Daily limit: a second apply within 24 hours does nothing.
     harness.db.previous = {"status": "COMPLETE", "started_at": NOW, "report": "{}"}
     again = await art.run(None, uuid4(), apply=True, entries=ENTRIES)
@@ -414,7 +425,7 @@ async def test_pokemon_client_only_reads_reviewed_endpoints():
 
 def test_mirror_policy_migration_adds_only_the_picture_path():
     sql = (Path(__file__).resolve().parents[1] / "database/migrations/"
-           "20261214200000_r2_tcgplayer_reference_images.sql").read_text(encoding="utf-8")
+           "20261214220000_r2_tcgplayer_reference_images.sql").read_text(encoding="utf-8")
     guard = ("reference_image_mirrors.source_url ~ '^https://tcgplayer-cdn[.]tcgplayer[.]com/product/"
              "[1-9][0-9]{0,9}_(200w|400w|in_1000x1000)[.]jpg$'")
     assert sql.count(guard) == 2 and sql.count("alter policy reference_image_mirrors_") == 2
@@ -425,3 +436,68 @@ def test_mirror_policy_migration_adds_only_the_picture_path():
     lowered = sql.lower()
     assert "grant" not in lowered and "revoke" not in lowered and "disable row level security" not in lowered
     assert "tcgplayer-cdn.tcgplayer.com" in r2_reference_images.PENDING_REFERENCE_IMAGES_SQL
+
+
+# ------------------------------------------------------ daily catalogue pass
+
+@pytest.fixture
+def daily(harness, monkeypatch):
+    real = httpx.AsyncClient
+    monkeypatch.setattr(art.httpx, "AsyncClient",
+                        lambda **kw: real(transport=transport(harness.groups, harness.products), **kw))
+    monkeypatch.setenv(art.ENABLED_FLAG, "true")
+    monkeypatch.delenv("DROP_RATE_CATALOGUE_BULK_HOLD", raising=False)
+    return harness
+
+
+@pytest.mark.asyncio
+async def test_daily_fill_does_nothing_with_the_flag_off(daily, monkeypatch):
+    monkeypatch.delenv(art.ENABLED_FLAG)
+    monkeypatch.setattr(art, "run", AsyncMock(side_effect=AssertionError("must not run")))
+    assert await art.daily_fill(None, uuid4()) is None
+    assert daily.db.receipts == [] and daily.db.writes == []
+
+
+@pytest.mark.asyncio
+async def test_daily_fill_runs_once_then_waits_24_hours(daily, monkeypatch):
+    calls = []
+    original = art.run
+
+    async def counted(*args, **kw):
+        calls.append(kw)
+        return await original(*args, entries=ENTRIES, **kw)
+    monkeypatch.setattr(art, "run", counted)
+    first = await art.daily_fill(None, uuid4())
+    assert first["status"] == "COMPLETE" and first["written"] == 5
+    assert calls[0]["apply"] is True and calls[0]["limit"] == art.MAX_VERIFICATIONS == 1500
+    second = await art.daily_fill(None, uuid4())
+    assert second["reason"] == "DAILY_LIMIT" and len(daily.db.receipts) == 1
+    assert len(daily.db.writes) == 5
+
+
+@pytest.mark.asyncio
+async def test_daily_fill_skips_without_the_mirror_policy_migration(daily):
+    daily.db.policies = 0
+    report = await art.daily_fill(None, uuid4())
+    assert report["reason"] == "MIRROR_POLICY_MIGRATION_MISSING"
+    assert daily.db.writes == [] and daily.downloads == []
+    assert [(r["status"], r["report"]["reason"]) for r in daily.db.receipts] == [
+        ("INCOMPLETE", "MIRROR_POLICY_MIGRATION_MISSING")]
+    # Its receipt spaces out the retries like any other pass.
+    assert (await art.daily_fill(None, uuid4()))["reason"] == "DAILY_LIMIT"
+
+
+@pytest.mark.asyncio
+async def test_daily_fill_respects_the_operator_bulk_hold(daily, monkeypatch):
+    monkeypatch.setenv("DROP_RATE_CATALOGUE_BULK_HOLD", "true")
+    monkeypatch.setattr(art, "run", AsyncMock(side_effect=AssertionError("must not run")))
+    assert (await art.daily_fill(None, uuid4()))["reason"] == "OPERATOR_BULK_HOLD"
+    assert daily.db.receipts == []
+
+
+@pytest.mark.asyncio
+async def test_daily_fill_failure_is_recorded_and_never_raises(daily, monkeypatch):
+    monkeypatch.setattr(art, "run", AsyncMock(side_effect=RuntimeError("boom")))
+    report = await art.daily_fill(None, uuid4())
+    assert report == {"reason": "RuntimeError", "written": 0}
+    assert [(r["status"], r["report"]["reason"]) for r in daily.db.receipts] == [("FAILED", "RuntimeError")]

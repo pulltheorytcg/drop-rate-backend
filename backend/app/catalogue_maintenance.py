@@ -58,6 +58,7 @@ from .pokewallet_one_piece_market import refresh_pokewallet_one_piece
 from .pokewallet_dragon_ball_market import refresh_pokewallet_dragon_ball
 from .pokewallet_pokemon_market import refresh_pokewallet_pokemon
 from .tcgcsv_market import refresh_exports, JOB as TCGCSV_JOB
+from .tcgcsv_pokemon_artwork import daily_fill as tcgcsv_pokemon_daily_fill
 from .dragon_ball_market import refresh_dragon_ball_prices
 from .pokemon_catalogue_market import refresh_pokemon_catalogue_prices
 from .reference_sealed import save_sealed_set, sealed_feed
@@ -894,6 +895,13 @@ async def daily_pass(pool,settings):
                         coverage_recorded=True
                 except asyncio.TimeoutError:
                     log.error('TCGCSV_DAILY_IMPORT_TIMEOUT')
+            # Blank Pokémon reference pictures from TCGCSV (owner decision
+            # 14 Dec 2026). Off unless TCG_TCGCSV_POKEMON_ARTWORK_ENABLED; once
+            # a day by its own receipt; never stops the rest of this pass.
+            try:
+                await tcgcsv_pokemon_daily_fill(pool,actor)
+            except Exception as exc:
+                log.error('TCGCSV_POKEMON_ARTWORK_FAILED %s',type(exc).__name__)
             if weekly_price_due(latest.get('CATALOGUE_VALUES'),now,revision=CATALOGUE_VALUE_REVISION):
                 await refresh_catalogue_values(pool,actor)
             guide_values_applied=False

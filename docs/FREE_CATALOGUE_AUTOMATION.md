@@ -40,7 +40,12 @@ under "Use" and "Restricted Activities", restrict obtaining its API data from
 third parties, combining pricing sources and commercial/competitive reuse
 without written permission. No permission covering this use has been verified.
 Keep `TCG_TCGCSV_FREE_ENABLED=false`. Passing technical checks, free access and
-successful R2 readback do not clear this hold. Existing approved-source jobs
+successful R2 readback do not clear this hold.
+
+**Owner decision 14 Dec 2026: TCGCSV picture fill approved for Pokémon
+reference pictures; flag stays the off switch.** This covers only
+`TCG_TCGCSV_POKEMON_ARTWORK_ENABLED` (reference pictures, never store or
+listing media). The TCGCSV Dragon Ball price adapter above stays held. Existing approved-source jobs
 and the independent scheduling/receipt fixes can continue separately.
 
 The free backend export refreshes daily. Read `last-updated.txt`, skip an
@@ -81,9 +86,15 @@ then verify committed counts independently from attempted writes.
 `backend/app/tcgcsv_pokemon_artwork.py` fills blank TCGdex Pokémon pictures
 from TCGCSV categories 3 (English) and 85 (Japan): products only, no prices,
 one pass per 24 hours (~100 requests), same User-Agent and limits as above.
-It is reference art only, never store or listing media, and stays behind
-`TCG_TCGCSV_POKEMON_ARTWORK_ENABLED=false` while the rights hold above is open.
-Dry run: `python backend/scripts/tcgcsv_pokemon_artwork.py --from-settings`.
+It is reference art only, never store or listing media. Approved by the owner
+on 14 Dec 2026 (see above); `TCG_TCGCSV_POKEMON_ARTWORK_ENABLED` (default
+false) is the off switch. With it on, the daily catalogue pass runs it in
+apply mode once per 24 hours (at most 1,500 pictures), skips under
+`DROP_RATE_CATALOGUE_BULK_HOLD`, and skips with reason
+`MIRROR_POLICY_MIGRATION_MISSING` until migration
+`20261214220000_r2_tcgplayer_reference_images.sql` is applied. A failure is
+recorded in its receipt and never stops the rest of the pass.
+Manual dry run: `python backend/scripts/tcgcsv_pokemon_artwork.py --from-settings`.
 
 ## Other free sources and limits
 
