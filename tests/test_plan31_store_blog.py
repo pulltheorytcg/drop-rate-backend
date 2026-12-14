@@ -280,3 +280,16 @@ def test_loop_skips_while_a_founder_pass_runs(monkeypatch):
     finally:
         sb.state["running"] = False
     assert calls == []
+
+
+@pytest.mark.parametrize("granted,ok", [({"write_content"}, True), ({"write_online_store_pages"}, True),
+                                        ({"read_products", "write_metaobjects"}, False)])
+def test_scope_check_names_the_missing_permission(granted, ok):
+    class Client:
+        async def access_scopes(self):
+            return granted
+    if ok:
+        asyncio.run(sb.check_scopes(Client()))
+    else:
+        with pytest.raises(sb.BlogScopeMissing, match="write_content"):
+            asyncio.run(sb.check_scopes(Client()))

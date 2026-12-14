@@ -543,11 +543,27 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, sets: list[Ma
     return result
 
 
+# Blog posts need one of these on the backend app (Shopify accepts either for blogs and articles).
+WRITE_SCOPES = ("write_content", "write_online_store_pages")
+
+
+class BlogScopeMissing(RuntimeError):
+    pass
+
+
+async def check_scopes(client: Any) -> None:
+    granted = await client.access_scopes()
+    if not any(scope in granted for scope in WRITE_SCOPES):
+        raise BlogScopeMissing(f"The backend app needs Shopify permission {WRITE_SCOPES[0]} "
+                               f"(or {WRITE_SCOPES[1]}) to write blog posts")
+
+
 async def run_from_shopify(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool,
                            now: datetime | None = None) -> dict[str, Any]:
-    """A pass outside the nightly job (founder route): load the batch and the pages that exist."""
+    """Load the batch and the pages that exist, then decide (and with ``apply`` publish) posts."""
     from .db import user_connection
     now = now or datetime.now(timezone.utc)
+    await check_scopes(client)
     async with user_connection(pool, actor_user_id, f"blog:{uuid4()}", readonly_snapshot=True) as connection:
         batch = await cp.load_batch(connection, now=now)
     sets, cards = batch["sets"], batch["cards"]
@@ -595,7 +611,7 @@ async def founder_run(payload: BlogRun, request: Request,
                 state["last"] = await run_from_shopify(pool, client, actor, apply=payload.apply)
         except Exception as exc:  # noqa: BLE001 - reported through the status route
             state["last"] = {"error": type(exc).__name__, "detail": str(exc)[:300]}
-            log.error("STORE_BLOG_RUN_FAILED type=%s", type(exc).__name__)
+            log.error("STORE_BLOG_RUN_FAILED type=%s detail=%s", type(exc).__name__, str(exc)[:300])
         finally:
             state["running"] = False
 
@@ -628,7 +644,7 @@ async def run_loop(pool: Any, settings: Any, actor_user_id: str) -> None:
                 raise
             except Exception as exc:  # noqa: BLE001 - background loop must keep running
                 state["last"] = {"error": type(exc).__name__, "detail": str(exc)[:300]}
-                log.error("STORE_BLOG_LOOP_FAILED type=%s", type(exc).__name__)
+                log.error("STORE_BLOG_LOOP_FAILED type=%s detail=%s", type(exc).__name__, str(exc)[:300])
             finally:
                 state["running"] = False
         await asyncio.sleep(LOOP_SECONDS)
