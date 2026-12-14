@@ -28,6 +28,7 @@ from .store_own_stock import router as store_own_stock_router
 from .price_badge import router as price_badge_router
 from .search_console import router as search_console_router
 from .card_demand import router as wanted_router, founder_router as wanted_founder_router
+from .store_blog import founder_router as blog_founder_router
 from .stream_probe import router as stream_probe_router
 from .seller_hub_shopify_sync import run_shopify_waitlist_sync
 from .device_storage import router as device_storage_router
@@ -714,6 +715,7 @@ def create_app() -> FastAPI:
     app.include_router(search_console_router)
     app.include_router(wanted_router)
     app.include_router(wanted_founder_router)
+    app.include_router(blog_founder_router)
     app.include_router(stream_probe_router)
     app.include_router(access_control_router)
     app.include_router(founder_accounts_router)

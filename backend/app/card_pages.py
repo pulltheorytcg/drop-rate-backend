@@ -1133,6 +1133,15 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
     except Exception as exc:  # noqa: BLE001 - the index never stops the card pages
         counts["index_error"] = type(exc).__name__
         log.warning("PRICE_INDEX_PASS_FAILED type=%s", type(exc).__name__)
+    from . import store_blog  # Plan 31: blog posts from tonight's data (TCG_STORE_BLOG_ENABLED)
+    if store_blog.enabled():
+        try:
+            counts["blog"] = await store_blog.run_pass(
+                pool, client, actor_user_id, sets=[e for e in sets if e["handle"] not in deferred], cards=cards,
+                handles=handles, set_pages=set(set_gids), now=now)
+        except Exception as exc:  # noqa: BLE001 - the blog never stops the card pages
+            counts["blog_error"] = type(exc).__name__
+            log.warning("STORE_BLOG_PASS_FAILED type=%s", type(exc).__name__)
     log.info("CARD_PAGES_PASS sets=%s cards=%s written=%s created=%s unchanged=%s errors=%s deferred_sets=%s",
              counts["sets"], counts["cards"], counts["written"], counts["created"], counts["unchanged"],
              counts["errors"], counts["sets_deferred"])
