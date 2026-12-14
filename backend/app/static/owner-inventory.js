@@ -577,7 +577,7 @@ window.DropRateInventory = (() => {
   function comicReviewStatus(item, onPrepare) {
     const section = el("section", "owner-comic-review-status");
     const prep = item.comic_listing_preparation || {}, draft = comicDraftFor(item);
-    section.append(el("h4", "", item.status === "INSPECTION" ? "Listing review in progress" : "Before this comic can go live"),
+    section.append(el("h4", "", item.status === "INSPECTION" ? "Not on sale yet: Drop Rate is checking it" : "Before this comic can go on sale"),
       el("p", "", item.status === "INSPECTION"
         ? "Your listing request is saved. Your remaining steps and Drop Rate's checks are shown below."
         : "Submit the details and photos of this physical copy. Drop Rate then checks them before Shopify publication."));
@@ -984,8 +984,8 @@ window.DropRateInventory = (() => {
       {
         code:"SHOPIFY",label:"Shopify",state:publishedOnShopify?"Published":
           !item.shopify_sync_enabled?"Unavailable":
-          !approvedForSale?(item.seller_approval_available?"Not listed — use List on Shopify":
-            item.status === "INSPECTION" ? "Awaiting Drop Rate review — not live yet" : "Submit for Drop Rate review above"):"Awaiting channel checks",
+          !approvedForSale?(item.seller_approval_available?"Not on sale yet: use List on Shopify":
+            item.status === "INSPECTION" ? "Not on sale yet: Drop Rate is checking it" : "Not on sale yet: send it for checking above"):"Not on sale yet: it is being listed",
         action:!publishedOnShopify && item.shopify_sync_enabled && approvedForSale?"Check & sync to Shopify":null,
         click:()=>run(async()=>{
           const result=await apiRequest(`/api/v1/owner/inventory/${item.id}/channels/shopify/sync`,
@@ -1026,7 +1026,7 @@ window.DropRateInventory = (() => {
         block.append(action);
       }else{
         const availability=el("span","owner-item-channel-availability",channel.code==="SHOPIFY"
-          ? publishedOnShopify ? "Already live" : !item.shopify_sync_enabled ? "Publishing paused" : item.product_type === "CARD" ? "Not on sale yet" : item.status === "INSPECTION" ? "In review" : "Preparation needed"
+          ? publishedOnShopify ? "Already live" : !item.shopify_sync_enabled ? "Publishing paused" : item.status === "INSPECTION" ? "Not on sale yet: Drop Rate is checking it" : item.status === "APPROVED" ? "Not on sale yet: it is being listed" : "Not on sale yet: the listing is not finished"
           : "Not available yet");
         availability.setAttribute("aria-label",channel.code==="SHOPIFY" && publishedOnShopify
           ?"Already published on Shopify":"No publishing action available for "+channel.label);
@@ -1071,9 +1071,8 @@ window.DropRateInventory = (() => {
     const savedQuantity = copies.length;
     stock.append(el("p", "", `${savedQuantity} ${savedQuantity === 1 ? "copy" : "copies"} in your collection`));
     const awaitingApproval = copies.filter(copy => ["DRAFT", "INSPECTION"].includes(copy.status)).length;
-    const approvedPhysicalCopies = copies.filter(copy => copy.status === "APPROVED" && copy.sale_intent === "FOR_SALE").length;
     if (awaitingApproval) sale.append(el("p", "owner-item-quantity-breakdown",
-      `${approvedPhysicalCopies} approved for sale · ${awaitingApproval} awaiting approval. Pending copies are not live on Shopify.`));
+      `${awaitingApproval} of ${copies.length} ${copies.length === 1 ? "copy" : "copies"} not on sale yet: the listing is not finished or Drop Rate is checking it.`));
     if (copies.length > 1) {
       const label = el("label", "", "Choose the copy to manage"), select = el("select");
       select.setAttribute("aria-label", "Choose inventory copy");
@@ -1155,9 +1154,13 @@ window.DropRateInventory = (() => {
   function cardSellSection(item, sale) {
     const forSale = item.sale_intent === "FOR_SALE" && ["APPROVED", "INSPECTION"].includes(item.status);
     const section = el("section", "owner-item-section owner-item-selling owner-item-sell-card");
-    section.append(el("h3", "", "Selling"), el("p", "owner-item-note owner-item-sell-status", forSale
-      ? (item.store_price_minor == null ? "On sale." : `On sale at £${(item.store_price_minor / 100).toFixed(2)}.`)
-      : "In your collection, not on sale."));
+    // The same words as the collection tile (owner-portal.js: In collection · On sale · Sold).
+    const words = window.DropRateCardStatus, word = words?.key(item);
+    const price = item.store_price_minor == null ? "" : ` at £${(item.store_price_minor / 100).toFixed(2)}`;
+    section.append(el("h3", "", "Selling"), el("p", "owner-item-note owner-item-sell-status",
+      word === "waiting" ? `${words.waitingLine(item)}.`
+        : word === "sold" || word === "removed" ? `${words.words[word]}.`
+          : (word ? word === "onSale" : forSale) ? `On sale${price}.` : "In collection."));
     if ((forSale || active(item)) && window.DropRateQuickSell?.openSheet) {
       section.append(button(forSale ? "Change price or stop selling" : "Sell", () => window.DropRateQuickSell.openSheet(item, {
         onChange: () => { if (selected?.id === item.id && dialog?.open) open(selected); },

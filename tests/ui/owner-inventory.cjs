@@ -152,7 +152,9 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   const cards=[...f.w.document.querySelectorAll('.owner-inventory-card')];
   assert.equal(cards.length,2);assert.match(cards[0].textContent,/Near Mint/);assert.match(cards[1].textContent,/Lightly Played/);
   assert.equal(cards[0].querySelector('.owner-card-quantity').textContent,'×2');
-  assert.equal(cards[0].querySelector('.owner-status-pill').textContent,'Mixed availability');
+  assert.equal(cards[0].querySelector('.owner-status-pill').textContent,'Not on sale yet +1','a narrow tile shows the first word and how many copies differ');
+  assert.equal(cards[0].querySelector('.owner-status-pill').getAttribute('aria-label'),'Not on sale yet · In collection');
+  assert.equal(f.w.document.querySelector('#owner-inventory-body .owner-status-pill').textContent,'Not on sale yet · In collection','the list has room for the full words');
   assert.match(cards[0].querySelector('.owner-status-pill').title,/1 in collection.*1 not on sale yet/);
   assert.match(cards[0].textContent,/£10.00/);assert.doesNotMatch(cards[0].textContent,/£99.00/);
   assert.equal(f.w.document.querySelector('#owner-inventory-body tr td:last-child').textContent,'£10.00');
@@ -196,8 +198,8 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   const f=fixture();f.run(`renderOwnerChannelSummary({channels:[{code:'SHOPIFY',states:[{state:'PUBLISHED',count:1},{state:'REVIEW_REQUIRED',count:1}]},{code:'EBAY',states:[{state:'ERROR',count:2},{state:'REVIEW_REQUIRED',count:1}]}]});
     renderOwnerChannelsRows(${JSON.stringify([personal,{...personal,id:'test',shopify_test_mode:true},{...personal,id:'sale',sale_intent:'FOR_SALE'}])},[]);`);
   const rows=f.w.document.querySelectorAll('#owner-channels-body tr');
-  assert.equal(rows[0].querySelector('td:nth-child(2) .owner-status-pill').textContent,'Listing needs review');
-  assert.equal(rows[0].querySelector('td:nth-child(3) .owner-status-pill').textContent,'Listing needs review');
+  assert.equal(rows[0].querySelector('td:nth-child(2) .owner-status-pill').textContent,'On sale');
+  assert.equal(rows[0].querySelector('td:nth-child(3) .owner-status-pill').textContent,'On sale');
   assert.equal(rows[1].querySelector('td:nth-child(2) .owner-status-pill').textContent,'Test listing');
   assert.equal(rows[2].querySelector('td:nth-child(2) .owner-status-pill').textContent,'PUBLISHED');
   assert.equal(f.w.document.querySelector('#owner-channel-shopify-live').textContent,'1');
@@ -363,7 +365,10 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   const tile=f.w.document.querySelector('.owner-inventory-card');
   assert.equal(tile.querySelector('.owner-card-meta'),null,'Quick inventory tiles must not expose detailed metadata');
   assert.equal(tile.querySelector('.owner-card-title strong').textContent,item.name);
-  assert.match(tile.querySelector('.owner-status-pill').textContent,/Not listed/);
+  assert.equal(tile.querySelector('.owner-status-pill').textContent,'Not on sale yet');
+  assert.equal(tile.querySelector('.owner-status-pill').getAttribute('aria-label'),'Not on sale yet: the listing is not finished');
+  assert.match(tile.querySelector('.owner-status-pill').title,/^Not on sale yet: the listing is not finished/);
+  assert.equal(f.w.document.querySelector('#owner-inventory-body .owner-status-pill').textContent,'Not on sale yet: the listing is not finished');
   assert.match(tile.querySelector('.owner-card-prices').textContent,/£8.66/);
   assert.match(tile.querySelector('.owner-card-prices').textContent,/Selling price/);
   assert.match(tile.querySelector('.owner-card-prices').textContent,/Not set/);
@@ -533,7 +538,7 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   assert.equal(f.w.document.querySelectorAll('#owner-inventory-body tr').length,10);
   const tile=f.w.document.querySelector('.owner-inventory-card');
   assert.equal(tile.querySelector('.owner-card-quantity').textContent,'×2');
-  assert.match(tile.textContent,/Mixed availability/);assert.doesNotMatch(tile.textContent,/£1.32/);
+  assert.match(tile.textContent,/Not on sale yet \+1/);assert.doesNotMatch(tile.textContent,/£1.32/);
   assert.match(tile.textContent,/Market value · each/);assert.match(tile.textContent,/Selling priceNot set/);
   assert.doesNotMatch(tile.textContent,/Condition not specified/);
   assert.equal(raw.market_value_minor,null,'Grouping never writes a value into the physical copy');
@@ -652,7 +657,7 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   assert.equal(posted,1,'Exactly one extra physical record should be requested');
   assert.equal(counter().textContent,'3','Successful save must reflect server re-read, not optimistic state');
   assert.equal(counter().getAttribute('aria-label'),'Saved quantity 3');
-  assert.match(f.w.document.querySelector('.owner-item-quantity-breakdown').textContent,/2 approved for sale · 1 awaiting approval/);
+  assert.match(f.w.document.querySelector('.owner-item-quantity-breakdown').textContent,/^1 of 3 copies not on sale yet: /);
   assert.match(f.w.document.querySelector('.owner-item-message').textContent,/One copy added to your collection/);
   assert.equal(f.w.document.querySelector('.owner-item-confirmation').textContent,'');
   f.finish();checks++;
@@ -951,7 +956,7 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   assert.equal(doc.querySelector('.owner-listing-flow'),null,'no listing steps for a card');
   assert.equal(Boolean(btn(f.w,'Sell this card')),false);assert.equal(Boolean(btn(f.w,'Request listing review')),false);
   assert.equal(doc.querySelector('[aria-label="Condition when selling"]'),null);
-  assert.match(doc.querySelector('.owner-item-sell-status').textContent,/In your collection, not on sale/);
+  assert.equal(doc.querySelector('.owner-item-sell-status').textContent,'Not on sale yet: the listing is not finished.','the detail screen says what the tile says');
   await click(f.w,'Sell');
   assert.deepEqual(opened,[[id,'function']]);
   assert.equal(f.calls.filter(c=>c.method).length,0,'opening the sheet saves nothing');
@@ -997,8 +1002,33 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   assert.equal(say({product_type:'CARD',status:'DRAFT',sale_intent:'PERSONAL_COLLECTION'}),'In collection');
   assert.equal(say({product_type:'CARD',status:'APPROVED',sale_intent:'FOR_SALE',shopify_state:'PUBLISHED'}),'On sale');
   assert.equal(say({product_type:'CARD',status:'SOLD',sale_intent:'FOR_SALE'}),'Sold');
-  for(const status of ['DRAFT','INSPECTION','APPROVED'])assert.equal(say({product_type:'CARD',status,sale_intent:'FOR_SALE'}),'Not on sale yet');
-  assert.equal(say({product_type:'COMIC',status:'INSPECTION',sale_intent:'FOR_SALE'}),'Listing review');
+  // Cut list 14 Dec 2026, item 3: three words everywhere, and a waiting card says why.
+  const reasons={DRAFT:'the listing is not finished',INSPECTION:'Drop Rate is checking it',APPROVED:'it is being listed'};
+  for(const type of ['CARD','COMIC','SEALED','FIGURE'])for(const status of ['DRAFT','INSPECTION','APPROVED'])
+    assert.equal(say({product_type:type,status,sale_intent:'FOR_SALE'}),'Not on sale yet: '+reasons[status]);
+  assert.equal(say({product_type:'CARD',status:'RESERVED',sale_intent:'FOR_SALE'}),'On sale');
+  assert.equal(say({product_type:'CARD',status:'APPROVED',sale_intent:'PERSONAL_COLLECTION',shopify_state:'PUBLISHED'}),'On sale','still in the shop is still on sale');
+  const spoken=new Set();
+  for(const product_type of ['CARD','COMIC','SEALED'])for(const status of ['DRAFT','INSPECTION','APPROVED','RESERVED','SOLD'])
+    for(const sale_intent of ['FOR_SALE','PERSONAL_COLLECTION'])for(const shopify_state of [null,'PUBLISHED','DRAFT'])
+      spoken.add(say({product_type,status,sale_intent,shopify_state}).split(':')[0]);
+  assert.deepEqual([...spoken].sort(),['In collection','Not on sale yet','On sale','Sold']);
+  const copy=(status,sale_intent,shopify_state)=>({product_type:'CARD',status,sale_intent,shopify_state});
+  assert.equal(say({group_members:[copy('APPROVED','FOR_SALE','PUBLISHED'),copy('DRAFT','PERSONAL_COLLECTION'),copy('SOLD','FOR_SALE')]}),'On sale · In collection · Sold');
+  assert.equal(say({group_members:[copy('INSPECTION','FOR_SALE'),copy('INSPECTION','FOR_SALE')]}),'Not on sale yet: Drop Rate is checking it');
+  assert.equal(say({group_members:[copy('INSPECTION','FOR_SALE'),copy('DRAFT','FOR_SALE')]}),'Not on sale yet');
+  // The page's own wording uses the same set: Home's progress rows, both filters, and nothing older.
+  const html=fs.readFileSync(path.join(base,'owner.html'),'utf8'),portal=fs.readFileSync(path.join(base,'owner-portal.js'),'utf8'),
+    quick=fs.readFileSync(path.join(base,'owner-quick-sell.js'),'utf8'),detail=fs.readFileSync(path.join(base,'owner-inventory.js'),'utf8');
+  assert.deepEqual([...html.matchAll(/owner-pipeline-row"><div><span[^>]*><\/span><strong>([^<]+)</g)].map(m=>m[1]),
+    ['Not on sale yet: the listing is not finished','Not on sale yet: Drop Rate is checking it','Not on sale yet: it is being listed','On sale','On sale: held for a buyer']);
+  const statusOptions=html.slice(html.indexOf('id="owner-inventory-status"'));
+  assert.deepEqual([...statusOptions.slice(0,statusOptions.indexOf('</select>')).matchAll(/<option value="([^"]*)">([^<]+)</g)].map(m=>m[1]+'='+m[2]),
+    ['=Active collection','RESERVED=On sale: held for a buyer','SOLD=Sold']);
+  for(const old of ['Not listed','Listing review','Listing needs review','Preparing to sell','Ready to sell','Listed on Drop Rate','Ready to publish','Live on Drop Rate','Under review',
+      'Mixed availability','listing shortly','Checking version','Awaiting approval','awaiting approval','In your collection, not on sale','Preparation needed','"In review"',"Can't sell yet"])
+    for(const [name,text] of [['owner.html',html],['owner-portal.js',portal],['owner-quick-sell.js',quick],['owner-inventory.js',detail]])
+      assert.ok(!text.includes(old),name+' still says "'+old+'"');
   f.finish();checks++;
  }
  console.log(`Seller inventory: ${checks} detail, image, approval, sync, copy, guided selling, filter and isolation scenarios passed.`);

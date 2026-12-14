@@ -379,8 +379,7 @@ def main():
                 review_status = page.locator(".owner-comic-review-status").inner_text()
                 assert "Your required preparation details and photos are saved for review." in review_status
                 assert "Drop Rate checks" in review_status
-                assert "Awaiting Drop Rate review — not live yet" in page.locator(".owner-item-channel-shopify").inner_text()
-                assert "In review" in page.locator(".owner-item-channel-shopify").inner_text()
+                assert "not on sale yet: drop rate is checking it" in page.locator(".owner-item-channel-shopify").inner_text().lower()
                 assert not page.evaluate("calls.some(c=>c.url.endsWith('/approval-request'))")
                 page.get_by_role("button", name="Update listing request", exact=True).click()
                 page.wait_for_function("currentItem.version===6")
