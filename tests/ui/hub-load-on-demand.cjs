@@ -37,6 +37,8 @@ function hub({etags = true} = {}) {
   const w = dom.window, ctx = dom.getInternalVMContext();
   const run = code => vm.runInContext(code, ctx);
   w.scrollTo = () => {};
+  // A device that already knows this account answered the storage question (the one-off check is in device-storage.cjs).
+  w.localStorage.setItem('drop_rate_device_storage_account_answered', JSON.stringify({user: 'a', notice_version: 1}));
   const f = {w, run, calls: [], versions: {}, close: () => w.close()};
   f.paths = () => f.calls.map(call => call.path);
   f.reset = () => { f.calls.length = 0; };

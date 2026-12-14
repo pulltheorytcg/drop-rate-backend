@@ -389,3 +389,27 @@ def test_content_security_policy_is_unchanged_and_there_is_no_analytics(client):
     tracker = re.compile(r"gtag|google-analytics|googletagmanager|segment\.|mixpanel|plausible|posthog|hotjar|sentry|amplitude|fbq\(|clarity", re.I)
     for path in list(STATIC.glob("*.js")) + list(STATIC.glob("*.html")):
         assert not tracker.search(path.read_text(encoding="utf-8")), path.name
+
+
+def test_hub_asks_only_an_account_that_has_never_answered() -> None:
+    """Cut list 14 Dec 2026, item 4: sign-up asks with a tick box, so the hub's
+    first-visit question is only for an account with no recorded answer. The
+    setting stays in Settings and the read route the hub uses stays owner-guarded."""
+    from pathlib import Path
+
+    from app import device_storage
+
+    static = Path(__file__).resolve().parents[1] / "backend" / "app" / "static"
+    hub = (static / "owner-portal.js").read_text()
+    page = (static / "owner.html").read_text()
+    join = (static / "owner-join.html").read_text()
+
+    assert 'apiRequest("/api/v1/owner/device-storage-consent")' in hub
+    assert "deviceStorageAskUser !== user" in hub
+    assert 'id="owner-device-storage-switch"' in page
+    assert join.count("data-device-storage-choice") == 3
+
+    read = next(route for route in device_storage.router.routes
+                if route.path == "/api/v1/owner/device-storage-consent" and route.methods == {"GET"})
+    assert any(dependency.call is device_storage.require_owner_portal_request
+               for dependency in read.dependant.dependencies)
