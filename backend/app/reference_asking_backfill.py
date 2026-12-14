@@ -34,7 +34,7 @@ from .reference_asking_estimator import (
     _GRADE_RE, _MULTI_RE, _aspects, _names_in_title, _number_matches, _text, english_twin, graded_trigger,
     _LANGUAGES, _SET_CODES, _SPECIAL_MARKERS, _condition_matches,
     _explicitly_denies, _listing_finish, _matches, _phrase, _reference_spec,
-    _variant_markers,
+    _variant_markers, _UNKNOWN_LANGUAGE_ACCEPTS, NARUTO_SYSTEMS, UNKNOWN_LANGUAGE,
     estimate_reference_asking_price, reference_asking_eligibility,
 )
 
@@ -60,6 +60,9 @@ GAMES = {"POKEMON_TCG": "Pokemon", "ONE_PIECE_CARD_GAME": "One Piece",
          "DRAGON_BALL_SUPER_FUSION_WORLD": "Fusion World",
          "DRAGON_BALL_SUPER_MASTERS": "Dragon Ball Super",
          "NARUTO_BANDAI_LEGACY": "Naruto Bandai", "NARUTO_KAYOU": "Naruto Kayou"}
+# What UK sellers type for the game, where it differs from GAMES: the Bandai game is titled
+# "Naruto CCG" or just "Naruto", rarely "Naruto Bandai", and eBay needs every query word.
+SEARCH_GAME_WORDS = {"NARUTO_BANDAI_LEGACY": "Naruto"}
 
 # These p/b joins preserve the current catalogue coverage identity guards. A
 # stale row's existence is not evidence, and an available guide must not be
@@ -122,8 +125,18 @@ ENGLISH_TWINS = """(case when r.language='Japanese'
  from tcg.reference_cards e join tcg.reference_sets es using(provider,system_code,language,set_id)
  where e.system_code=r.system_code and e.language='English'
   and e.number_key=r.number_key and e.card_number=r.card_number) end) as english_twins"""
-SELECT_COLUMNS = f"select r.*,s.name as set_name,{GROUP_COUNT},{ENGLISH_TWINS},({NEEDS_PRICE}) as needs_price, (a.provider_id is not null) as has_current_asking\n"
-CANDIDATES_SQL = SELECT_COLUMNS + from_sql(CANDIDATE_ASKING_SETS_SQL) + f"""where not ({DIGITAL_REFERENCE_SQL}) and r.language<>'Unknown'
+# Naruto only (14 Dec 2026): how many cards of the whole line print this number. One means the
+# number alone names the release (estimator._line_unique_number). Null for every other game.
+NARUTO_SQL_LIST = ",".join(f"'{code}'" for code in sorted(NARUTO_SYSTEMS))
+LINE_NUMBER_COUNT = f"""(case when r.system_code in ({NARUTO_SQL_LIST}) then (
+ select count(*)::integer from tcg.reference_cards line
+ where line.system_code=r.system_code and line.language=r.language and line.number_key=r.number_key
+  and upper(line.card_number)=upper(r.card_number)) end) as line_number_count"""
+SELECT_COLUMNS = f"select r.*,s.name as set_name,{GROUP_COUNT},{ENGLISH_TWINS},{LINE_NUMBER_COUNT},({NEEDS_PRICE}) as needs_price, (a.provider_id is not null) as has_current_asking\n"
+# "Unknown" language is asked about only for the two Naruto lines, and only when a run names its
+# exact cards ($9): a broad run over the catalogue is unchanged.
+CANDIDATES_SQL = SELECT_COLUMNS + from_sql(CANDIDATE_ASKING_SETS_SQL) + f"""where not ({DIGITAL_REFERENCE_SQL})
+ and (r.language<>'Unknown' or ($9::jsonb is not null and r.system_code in ({NARUTO_SQL_LIST})))
  and (({NEEDS_PRICE}) or ($8::boolean and a.provider_id is null))
  and (r.provider,r.system_code,r.language,r.provider_id)>($1,$2,$3,$4)
  and ($6::text is null or r.system_code=$6) and ($7::text is null or r.language=$7)
@@ -232,8 +245,15 @@ def search_query(reference):
     # A Japanese One Piece/Fusion World card is searched by its English name:
     # UK sellers title it in English, and Japanese must still be stated.
     english_name, _ = english_twin(reference)
-    value = " ".join(str(v).strip() for v in (GAMES.get(reference["system_code"], ""),
-        english_name or reference["name"], reference["card_number"]) if v)
+    game = SEARCH_GAME_WORDS.get(reference["system_code"]) or GAMES.get(reference["system_code"], "")
+    parts = [game, english_name or reference["name"], reference["card_number"]]
+    # A Bandai Naruto number reprinted in another set needs its set to be the one card.
+    # Left out if it would pass eBay's 100-character limit; the matcher still requires the set.
+    if (reference["system_code"] in NARUTO_SYSTEMS and reference.get("line_number_count") != 1
+            and isinstance(reference.get("set_name"), str)
+            and len(" ".join(" ".join(str(v) for v in (*parts, reference["set_name"]) if v).split())) <= 100):
+        parts.append(reference["set_name"])
+    value = " ".join(str(v).strip() for v in parts if v)
     value = " ".join(value.split())
     if not value or len(value) > 100:
         raise BackfillStop("QUERY_EXCEEDS_BROWSE_LIMIT")
@@ -258,7 +278,10 @@ def _summary_rank(row, reference, spec):
     language_text = " ".join((title, aspects.get("language", "")))
     languages = {language for language, aliases in _LANGUAGES.items()
                  if any(_phrase(language_text, alias) for alias in aliases)}
-    if ((languages and languages != {spec["language"]})
+    if spec["language"] == UNKNOWN_LANGUAGE:
+        if languages - _UNKNOWN_LANGUAGE_ACCEPTS.get(spec["game"], frozenset()):
+            return None
+    elif ((languages and languages != {spec["language"]})
             or _explicitly_denies(language_text, _LANGUAGES[spec["language"]])):
         return None
     set_text = " ".join((title, aspects.get("set", "")))
