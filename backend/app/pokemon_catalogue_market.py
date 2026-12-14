@@ -23,6 +23,11 @@ from .market_guide_fields import choose_bulk_price_field
 from .sealed_market import download
 
 SOURCE = 'CARDMARKET_CATALOGUE'
+# sealed_market.download refuses a file older than its max_age (3 days by
+# default, which Pokemon keeps) with exactly this message.
+STALE_FILE_ERROR = 'Bulk guide is not current'
+STALE_FILE_REASON = 'CARDMARKET_FILE_OLDER_THAN_LIMIT'
+STALE_FILE_DAYS = 3
 # Provider-published EX-era titles. Scope aliases to both ID and exact title;
 # do not strip arbitrary prefixes from modern/promotional/regional releases.
 EX_RELEASE_TITLES = {
@@ -377,6 +382,15 @@ async def refresh_pokemon_catalogue_prices(pool, actor, fx, *, cardtrader_client
                 row[5] is not None and row[3] in bridged for row in values)
     except (httpx.HTTPError,ValueError,KeyError,TypeError,RuntimeError) as exc:
         report.update(provider_failures=1,reason=type(exc).__name__)
+        if isinstance(exc, ValueError) and str(exc) == STALE_FILE_ERROR:
+            # Cardmarket sometimes stops regenerating its public price files
+            # (the 12 Dec file was still served on 14 Dec; it passes the limit
+            # on 15 Dec 01:44 UTC). Pokemon keeps the 3-day limit
+            # (owner decision, 4 Dec): nothing is written, so earlier rows keep
+            # their own dates and lapse on their own expiry; a stale guide is
+            # never stamped as today's.
+            report.update(reason=STALE_FILE_REASON, max_file_age_days=STALE_FILE_DAYS,
+                          existing_prices_untouched=True)
     return report
 
 

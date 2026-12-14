@@ -184,3 +184,53 @@ def test_printed_symbol_alias_stays_unpriced_when_ambiguous_or_different(change)
     if change == 'gold star of other card': products['1']['name'] = 'Raikou Gold Star [Lightning Turn]'
     assert 'ex10-113' not in market.matched_products(refs, products, {'b': EX_BOX}), change
     assert 'ex10-10' not in market.matched_products(refs, products, {'b': EX_BOX}), change
+
+
+# --- A Cardmarket file older than the 3-day limit (the 12 Dec file, if still served on 16 Dec) ---
+
+def stale_client():
+    import json as _json
+    body = _json.dumps({'version': 1, 'createdAt': '2026-12-12T02:41:04+0100',
+                        'products': [{'idProduct': 1}]}).encode()
+    class Client:
+        @asynccontextmanager
+        async def stream(self, method, url):
+            class Response:
+                def raise_for_status(self): return None
+                async def aiter_bytes(self): yield body
+            yield Response()
+    return Client()
+
+
+@pytest.mark.asyncio
+async def test_stale_file_is_refused_with_a_clear_reason_and_no_database_access(monkeypatch):
+    from app import sealed_market
+    now = datetime(2026, 12, 16, 9, tzinfo=timezone.utc)
+    # The real download raises the message the pass recognises.
+    with pytest.raises(ValueError) as caught:
+        await sealed_market.download(stale_client(), 'productList/products_singles_6.json',
+                                     rows_key='products', now=now)
+    assert str(caught.value) == market.STALE_FILE_ERROR
+    async def stale(*args, **kwargs): raise ValueError(market.STALE_FILE_ERROR)
+    def no_database(*args): raise AssertionError('no read or write when the file is stale')
+    monkeypatch.setattr(market, 'download', stale)
+    monkeypatch.setattr(market, 'user_connection', no_database)
+    for _ in range(2):  # repeated runs behave the same
+        result = await market.refresh_pokemon_catalogue_prices(object(), uuid4(), object())
+        assert result['provider_failures'] == 1 and result['priced'] == 0
+        assert result['reason'] == market.STALE_FILE_REASON
+        assert result['max_file_age_days'] == 3 and result['existing_prices_untouched'] is True
+
+
+@pytest.mark.asyncio
+async def test_other_bad_data_keeps_its_generic_reason(monkeypatch):
+    async def broken(*args, **kwargs): raise ValueError('Invalid bulk guide')
+    monkeypatch.setattr(market, 'download', broken)
+    result = await market.refresh_pokemon_catalogue_prices(object(), uuid4(), object())
+    assert result['reason'] == 'ValueError' and 'existing_prices_untouched' not in result
+
+
+def test_pokemon_keeps_the_three_day_file_limit():
+    import inspect
+    source = inspect.getsource(market.refresh_pokemon_catalogue_prices)
+    assert 'max_age' not in source and 'GUIDE_FILE_MAX_AGE' not in source
