@@ -22,6 +22,7 @@ the store (``GET /api/v1/public/store/wanted``). No seller step depends on it: t
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -303,9 +304,52 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool,
         async with user_connection(pool, actor_user_id, f"wanted-list-write:{uuid4()}") as connection:
             result["written"] = await connection.fetchval(
                 "select tcg_private.store_card_demand($1::jsonb, $2)", json.dumps(rows, default=str), now)
+        result["store_list"] = await write_store_list(client, rows, now=now)
     log.info("WANTED_LIST_PASS mode=%s cards=%s wanted=%s analytics=%s", result["mode"], result["cards"],
              result["wanted"], result["shopify_analytics"])
     return result
+
+
+# --- The store's "Cards we want" section ------------------------------------------------
+# The theme renders the list server-side (owner limit, 13 Dec: links and prices are never injected by script)
+# from one metaobject entry, type wanted_list, handle "current", written after each nightly pass.
+
+WANTED_TYPE = "wanted_list"
+WANTED_HANDLE = "current"
+STORE_LIST_SIZE = 24
+
+
+def store_list(rows: list[Mapping[str, Any]], *, now: datetime) -> dict[str, str]:
+    """The fields of the store's list: names, numbers, sets, languages, UK prices and card-page links only."""
+    wanted = [r for r in rows if not r["in_stock"] and r["demand_score"] > 0 and (r["price_minor"] or 0) >= MIN_PRICE_MINOR]
+    wanted.sort(key=lambda r: (-r["rank_score"], r["card_key"]))
+    cards = [{"name": r["name"], "number": r.get("card_number") or "", "set": r.get("set_name") or "",
+              "language": r["language"], "price": f"£{int(r['price_minor']) / 100:,.2f}",
+              "url": f"/pages/card/{r['card_handle']}" if r.get("card_handle") else ""}
+             for r in wanted[:STORE_LIST_SIZE]]
+    body = json.dumps(cards, ensure_ascii=False, sort_keys=True)
+    day = now.astimezone(timezone.utc)
+    updated = f"{day.day} {day:%B %Y}"
+    digest = hashlib.sha256(f"{updated}|{body}".encode("utf-8")).hexdigest()[:32]
+    return {"cards": body, "updated_on": updated, "data_digest": digest}
+
+
+async def write_store_list(client: Any, rows: list[Mapping[str, Any]], *, now: datetime) -> str:
+    """Write the store's list; quiet until the wanted_list type exists. Never raises."""
+    if client is None:
+        return "NO_SHOPIFY"
+    try:
+        async with client.session():
+            data = await client.graphql(query=card_pages.DEFINITIONS_QUERY)
+            types = {n.get("type") for n in ((data.get("metaobjectDefinitions") or {}).get("nodes") or [])
+                     if isinstance(n, dict)}
+            if WANTED_TYPE not in types:
+                return "TYPE_MISSING"
+            _, wrote = await card_pages.upsert(client, WANTED_TYPE, WANTED_HANDLE, store_list(rows, now=now))
+    except Exception as exc:  # noqa: BLE001 - the app's list is already written; the store's waits a night
+        log.warning("WANTED_STORE_LIST_FAILED type=%s", type(exc).__name__)
+        return "FAILED"
+    return "WRITTEN" if wrote else "UNCHANGED"
 
 
 def _shopify_client(settings: Any) -> Any:
@@ -472,7 +516,7 @@ def wanted_page_html(data: Mapping[str, Any]) -> str:
 <p class="wanted-kicker"><a href="https://droprate.co.uk/">Drop Rate</a></p>
 <h1>Cards we want</h1>
 <p>Buyers are looking for these cards and we don't have them in stock. The price shown is the card's current UK price.</p>
-<p>Got one? Scan it in the Drop Rate app and press Sell. It goes on sale in our shop, and you keep track of it in the app.</p>
+<p>Got one? Scan it into your collection in the Drop Rate app, then choose it in your collection and press Sell. It goes on sale in our shop, and you keep track of it in the app.</p>
 {body}
 <p class="wanted-updated">{"Updated " + _esc(when) + ". " if when else ""}Updated every night from what shoppers ask for, search for and buy in our shop, and from UK price movement.</p>
 </main>
