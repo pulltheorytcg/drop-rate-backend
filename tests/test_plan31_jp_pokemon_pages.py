@@ -327,3 +327,12 @@ def test_the_original_printing_owns_a_shared_address_whatever_the_set_order(monk
     assert page["price_gbp"] == "42.50"  # the original's price, not the reprint's
     assert page["set"] == shop.pages[("card_set", "pillars-of-strength-op-03-english")]["id"]
     assert report["counts"]["duplicate_handles"] == 1
+
+
+@pytest.mark.parametrize(("rarity", "phrase"), [("Uncommon", "is an Uncommon card"), ("Ultra rare", "is an Ultra rare card"),
+                                                ("Double rare", "is a Double rare card"), (None, "is a card")])
+def test_the_intro_reads_naturally(rarity, phrase) -> None:
+    db_card = {"provider": TCGDEX, "system_code": "POKEMON_TCG", "language": "Japanese", "provider_id": "SV3-020",
+               "name": "コオリッポex", "name_en": "Eiscue ex", "number": "020/108", "code": "SV3", "rarity": rarity,
+               "set_name_en": "Ruler of the Black Flame (SV3)", "price": None, "stock": []}
+    assert phrase in cp.card_fields(db_card, set_gid=None, related=[], now=NOW)["intro"]

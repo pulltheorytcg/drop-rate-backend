@@ -207,7 +207,9 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
         str(checked)[:10] if checked else now.date().isoformat())
     stock = list(card.get("stock") or [])
     has_value = bool(minor)
-    lines = [f"{card['name_en']} {card['number']} is a {rarity + ' ' if rarity else ''}card from "
+    kind = f"{rarity} card" if rarity else "card"
+    article = "an" if kind[:1].casefold() in "aeiou" else "a"
+    lines = [f"{card['name_en']} {card['number']} is {article} {kind} from "
              f"{set_name} in the {GAME_NAMES.get(card['system_code'], card['system_code'])}, "
              f"{card['language']} printing{', ' + printing_label(card['provider_id']).lower() if printing_label(card['provider_id']) else ''}."]
     pokemon = card["system_code"] == POKEMON
