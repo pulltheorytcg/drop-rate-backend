@@ -1,5 +1,11 @@
 # Seller Hub launch registration — deployment and privacy boundary
 
+> **Update, 14 December 2026.** Registration is open and the Seller Hub is live. The page's two main
+> actions are now **Sign in** (`/app`) and **Create account** (`/owner/join`), and it no longer says the
+> Seller Hub is "coming soon". The launch-news form, its route, its consent sentence and its storage are
+> unchanged; the form sits lower on the page and is introduced by the phone apps, which are not released.
+> Where the text below calls the page a "prelaunch landing page", read it with this note.
+
 ## Purpose
 
 The public `app.droprate.co.uk` root is a branded **prelaunch landing page**, not

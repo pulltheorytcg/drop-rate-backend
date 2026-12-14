@@ -44,7 +44,7 @@ async function settle(predicate) {
   assert.equal(layout.querySelectorAll('.mobile-swipe-hint').length, 2, 'collection and feature rows have visible swipe directions on phones');
   assert.equal(layout.querySelector('.collection-grid').getAttribute('tabindex'), '0', 'collecting carousel supports keyboard scrolling');
   assert.equal(layout.querySelector('.feature-card-list').getAttribute('tabindex'), '0', 'feature carousel supports keyboard scrolling');
-  assert.ok(layout.querySelector('.hero-lede-mobile').textContent.includes('Easier selling is on the way'));
+  assert.ok(layout.querySelector('.hero-lede-mobile').textContent.includes('Sell when you choose'));
   const tickerGroups = Array.from(layout.querySelectorAll('.ticker-track .ticker-group'));
   assert.equal(tickerGroups.length, 2, 'continuous ticker repeats one identical group for a seamless loop');
   assert.equal(tickerGroups[0].textContent, tickerGroups[1].textContent, 'both marquee halves are identical');
@@ -61,7 +61,25 @@ async function settle(predicate) {
   assert.ok(layout.querySelector('img[src="/assets/brand-assets/storefront-logo-458.webp"]'));
   const badges = Array.from(layout.querySelectorAll('.topbar .store-badge'));
   assert.equal(badges.length, 2, 'both mobile platform badges appear only in the Seller Hub header');
-  assert.ok(badges.every(badge => badge.getAttribute('href') === '#early-access'), 'unreleased apps must direct visitors to the launch list');
+  assert.ok(badges.every(badge => badge.getAttribute('href') === '#early-access'), 'unreleased apps must direct visitors to the launch-news form');
+  // Cut list 14 Dec 2026, item 5: the hub is open. The two main actions are Sign in and Create account.
+  const heroActions = Array.from(layout.querySelectorAll('.hero-actions a'));
+  assert.deepEqual(heroActions.map(link => [link.textContent.replace(/[→\s]+$/, ''), link.getAttribute('href')]),
+    [['Sign in', '/app'], ['Create account', '/owner/join']]);
+  assert.ok(heroActions[0].classList.contains('button-primary'));
+  const navSignIn = layout.querySelector('.topnav .nav-register');
+  assert.equal(navSignIn.getAttribute('href'), '/app');
+  assert.match(navSignIn.textContent, /^Sign in/);
+  assert.equal(layout.querySelector('.launch-pill').textContent.replace(/\s+/g, ' ').trim(), 'SELLER HUB / OPEN NOW');
+  assert.doesNotMatch(layout.title, /coming soon/i);
+  for (const meta of layout.querySelectorAll('meta[content]')) assert.doesNotMatch(meta.getAttribute('content'), /coming soon|is coming|launch list/i);
+  const comingSoon = Array.from(layout.querySelectorAll('body *')).filter(node => !node.children.length && /coming soon/i.test(node.textContent));
+  assert.ok(comingSoon.length >= 2 && comingSoon.every(node => node.closest('.store-badge, #early-access')),
+    '"coming soon" is said only of the phone apps');
+  assert.doesNotMatch(layout.body.textContent, /Join the launch list|Get early access|still in development|aren't ready yet|when Drop Rate Seller Hub opens/);
+  assert.ok(layout.querySelector('#early-access').compareDocumentPosition(layout.querySelector('.hero-actions')) & 2,
+    'the launch-news form comes after the main actions, not instead of them');
+  assert.match(layout.querySelector('.signup-intro').textContent, /iPhone and Android apps are not out yet/);
   assert.ok(badges.every(badge => badge.getAttribute('aria-label').includes('coming soon')), 'download buttons must not promise an available app');
   assert.deepEqual(badges.map(badge => badge.querySelector('strong').textContent), ['App Store', 'Google Play']);
   assert.equal(layout.querySelectorAll('.grail-showcase .grail-card img').length, 3, 'three photographed and verifiable graded cards replace the large hero logo');

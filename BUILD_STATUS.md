@@ -7,6 +7,13 @@
 - **No server route removed:** every route the old panel called is also called by `scanner-flow.js`, the founder scanner or the phone app, except `GET /api/v1/grading-certificates/status`, which is a founder-guarded status route with its own tests.
 - **Proof nothing depends on it:** none of the 90 removed ids, the removed classes or the removed functions appears in any remaining script or page (checked by script; `tests/ui/owner-scan-launch.cjs` keeps checking). `catalogue-browser-entry.js` called `ownerScanStopCamera()` for sellers; that call is removed with the camera it stopped.
 - **Tests:** new `tests/ui/owner-scan-launch.cjs`; `owner-scan-instant.cjs` and five other UI tests re-pointed; `tests/ui/scan-early-e2e.py` (the two cases for the old doors replaced by one for the single door); Python source tests of the old panel removed or re-pointed.
+## 14 December 2026 — Seller app cut list, item 5: front page says Sign in and Create account, not "Coming soon" (branch `cut/5-front-page`; no migration)
+
+- **Why:** `https://app.droprate.co.uk/` (`seller-hub-launch.html`) said "Seller Hub / Coming soon", its main buttons were "Join the launch list" and "Explore the features", and it had no sign-in link in the header. Registration is open and the hub is live.
+- **Now:** the two hero buttons are **Sign in** (`/app`) and **Create account** (`/owner/join`); the header button is Sign in; the tag reads "Seller Hub / Open now"; the title and share text no longer say "Coming soon"; the three "how it works" steps are create an account, add your collection, sell when you choose.
+- **Kept:** the page's look; the App Store and Google Play "coming soon" badges (the phone apps are not released); the launch-news form, lower on the page and introduced by the phone apps. Its route (`POST /api/v1/public/seller-hub/waitlist`), fields, consent sentence and storage are unchanged.
+- **Left for the owner to decide:** the six feature cards still carry "In development" / "Planned" labels and "working towards" wording. They are product claims, so they were not rewritten here.
+- **Tests:** `tests/ui/seller-hub-launch.cjs`, `tests/test_seller_hub_launch.py`.
 ## 14 December 2026 — Seller app cut list, item 4: the hub no longer repeats the sign-up question "Open faster on this device?" (branch `cut/4-first-visit`; no migration)
 
 - **Why:** sign-up (`owner-join.html`) asks with a tick box whether to keep the collection on the device. The hub asked the same thing again on the first visit from any device that had no answer of its own.
