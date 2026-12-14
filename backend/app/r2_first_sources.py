@@ -156,6 +156,15 @@ def source_descriptor(source: str, language: str = "English") -> SourceDescripto
         return SourceDescriptor(source, "SPORTS_CARDS", url,
             "topps-heritage-short-prints-2026-09-30-metadata-v1",
             "https://cardcollectorcapital.com/data", "METADATA_ACCESS_DOCUMENTED", url, 65_536)
+    if source == "sportscardchecklist":
+        # Owner decision 14 Dec 2026. Crawled politely (robots.txt obeyed) and staged by
+        # football_checklist.py; published from the staging table, never downloaded here.
+        if code != "en":
+            raise SourceError("Football checklist catalogue-language scope is English-only")
+        return SourceDescriptor(source, "SPORTS_CARDS",
+            "https://www.sportscardchecklist.com/sport-soccer/vintage-and-new-release-trading-card-checklists",
+            "scc-soccer-staged", "https://www.sportscardchecklist.com/robots.txt",
+            "METADATA_ACCESS_DOCUMENTED", None)
     if source == "lorcanajson":
         if code not in _LORCANA_LANGUAGES:
             raise SourceError("Unsupported LorcanaJSON language")

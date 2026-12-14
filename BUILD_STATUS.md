@@ -1,3 +1,9 @@
+## 15 December 2026 — Football card library from Sports Card Checklist (migration `20261215100000_football_checklist_staging.sql`, not applied; switch `TCG_FOOTBALL_CHECKLIST_LOAD_ENABLED`, default off)
+
+- **What:** `football_checklist.py` politely crawls Soccer checklists (2018 on, Topps and Panini lines, newest season first). It keeps robots.txt, waits 2.5 s per request and stops for the day on any block. Base and insert cards become the R2-first partition `sportscardchecklist`, which search, browse, add and scan lookup read. Parallels are kept as a list per subset, not as rows.
+- **Job:** started from `main.py`; runs hourly with a daily request ceiling (`TCG_FOOTBALL_CHECKLIST_DAILY_REQUESTS`, default 6000). Publishes a season when it is complete and valid, re-checks finished seasons weekly, honours the bulk hold, uses one advisory lock and writes receipts to `reference_sync_runs`.
+- **Seller:** the add form offers the card's parallels (fills Parallel and Number produced). Adding or opening a card copies that one card's front picture into our storage (`reference-image?reference_kind=r2`). Grid tiles never fetch.
+- **Tests:** `tests/test_football_checklist.py`.
 ## 14 December 2026 — Blank Pokémon pictures: TCGCSV fill + Japanese CardTrader path (branch `feat/pokemon-picture-fill`; migration `20261214220000_r2_tcgplayer_reference_images.sql`, not applied; flag off)
 
 - **Why:** 2,947 Japanese and 582 English TCGdex Pokémon printings have no `image_url`.

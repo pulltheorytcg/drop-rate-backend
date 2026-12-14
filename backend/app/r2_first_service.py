@@ -44,6 +44,9 @@ SOURCE_ATTRIBUTION = {
     "cardcollectorcapital_heritage": {"label": "Card Collector Capital · CC BY 4.0",
         "url": "https://cardcollectorcapital.com/data",
         "coverage": "100 selected 2026 Topps Heritage short-print checklist references only. Not a complete Topps or sports catalogue; physical variant and language need confirmation."},
+    "sportscardchecklist": {"label": "Sports Card Checklist",
+        "url": "https://www.sportscardchecklist.com/sport-soccer/vintage-and-new-release-trading-card-checklists",
+        "coverage": "Football (soccer) checklists from 2018: Topps and Panini lines, one entry per subset or parallel. Check the parallel and serial number on your card."},
     "reviewed_figures": {"label": "Drop Rate · reviewed official product facts",
         "url": "https://github.com/pulltheorytcg/drop-rate-backend/blob/main/docs/R2_CATALOGUE_EXPANSION_20261104.md",
         "coverage": "Four individually reviewed Funko product references only. Not a complete Funko catalogue or an automated Funko feed. Confirm the exact edition on your item."},
@@ -302,6 +305,24 @@ def _view(record, digest):
             "manufacturer": details.get("manufacturer"), "set_name": set_name,
             "subject_name": details.get("player") or record["name"],
             "team": details.get("team"), "card_number": record["card_number"], "parallel": None}
+        if record["provider"] == "sportscardchecklist":
+            # Base and insert cards only (football_checklist.py); the line's parallels are offered
+            # separately by football_checklist_api. The provider's picture address is a source
+            # reference for the one-card on-demand copy, never sent to the app or hotlinked.
+            from .football_checklist_api import picture_path
+            path = picture_path({**record, "key": record.get("key")})
+            if path:
+                result["reference_image_path"] = path
+            result["details"] = {k: v for k, v in details.items() if k != "image_source_url"}
+            print_run = details.get("print_run", "")
+            subset = details.get("subset")
+            result["sports_card"].update({
+                "set_name": " ".join(filter(None, (details.get("product_line") or set_name, subset))),
+                "season": details.get("season"), "league": details.get("league"),
+                "parallel": details.get("variation") or "Base",
+                "print_run": int(print_run) if re.fullmatch(r"[1-9][0-9]{0,6}", print_run) else None})
+            result["football_parallels_path"] = ("/api/v1/catalogue-browser/football-parallels?key="
+                                                 + record["key"]) if record.get("key") else None
         result["reference_scope"] = "PARTIAL_CHECKLIST_REFERENCE"
     if record["system_code"] == "FIGURES":
         result["language"] = None

@@ -92,6 +92,33 @@
     }
   }
 
+  // Football checklist (football_checklist_api.py): offer the chosen card's parallels from its
+  // line; picking one fills Parallel and Number produced. The seller can still type another.
+  async function offerParallels(row) {
+    node("sports-parallel-choice-label")?.remove();
+    const path=row?.football_parallels_path, revision=generation;
+    if(category!=="sports"||typeof path!=="string"||!/^\/api\/v1\/catalogue-browser\/football-parallels\?key=x:[a-f0-9]{64}$/.test(path))return;
+    let items=[];
+    try{items=(await apiRequest(path))?.items;}catch(_){return;}
+    const input=node("sports-parallel");
+    if(revision!==generation||!input||!Array.isArray(items)||!items.length)return;
+    const select=document.createElement("select");select.id="owner-collectible-sports-parallel-choice";
+    select.append(new Option("Base card (or type another parallel below)",""));
+    for(const item of items.slice(0,200)){
+      if(typeof item?.name!=="string"||!item.name.trim()||item.name.length>100||/[\u0000-\u001f\u007f]/.test(item.name))continue;
+      const run=Number.isSafeInteger(item.print_run)&&item.print_run>0&&item.print_run<=1000000?item.print_run:null;
+      select.append(new Option(run?`${item.name.trim()} · /${run}`:item.name.trim(),JSON.stringify({name:item.name.trim(),print_run:run})));
+    }
+    select.addEventListener("change",()=>{
+      let choice=null;try{choice=select.value?JSON.parse(select.value):null;}catch(_){choice=null;}
+      input.value=choice?choice.name:"Base";
+      node("sports-print_run").value=choice&&choice.print_run?String(choice.print_run):"";
+    });
+    const label=document.createElement("label");label.id="owner-collectible-sports-parallel-choice-label";
+    label.append(document.createTextNode("Parallel from the checklist"),select);
+    input.closest("label")?.before(label);
+  }
+
   function fields(kind, definitions) {
     return definitions.map(([key, label, max, required, placeholder, type = "text"]) => {
       const range = type === "number" ? ` min="${key === "print_run" ? 1 : 1800}" max="${key === "print_run" ? 1000000 : 2200}" step="1" inputmode="numeric"` : ` maxlength="${max}"`;
@@ -214,6 +241,8 @@
       delete identity.language;
       result.new_catalogue = {product_type: "CARD", game: "Sports Cards", name: identity.subject_name,
         set_name: identity.set_name, language, sports_card: {system_code: "SPORTS_CARDS", ...identity}};
+      if (reference && reference.provider === "sportscardchecklist" && typeof reference.key === "string" &&
+        /^x:[a-f0-9]{64}$/.test(reference.key)) result.reference_key = reference.key;
     } else {
       const identity = readIdentity("figures", [...figureFields, ...figureOptional]);
       result.new_catalogue = {product_type: "FIGURE", game: "Figures", name: identity.character,
@@ -290,7 +319,7 @@
         category==="sports"&&!reference.metadata_only?reference.language:null].filter(Boolean).join(" · ");
       node("reference-review").textContent=catalogue?"Check the edition against your item before adding it."
         : "Metadata reference only. Confirm the exact parallel or edition and language where applicable. Artwork, condition and market value are not verified.";
-      if(!catalogue)prefillReference(reference);
+      if(!catalogue){prefillReference(reference);offerParallels(reference);}
     } else if (typeof next.query === "string") node(category === "sports" ? "sports-subject_name" : "figures-character").value = next.query.slice(0, 140);
     node("form").querySelectorAll("details").forEach(detail => { detail.open = false; });
     node("actions").hidden = false; node("success").hidden = true; node("message").textContent = "";
@@ -306,7 +335,7 @@
     generation++; actor = null; options = {}; receipt = catalogue = reference = null;
     submittedBody = requestKey = null; saving = pending = saved = false;
     if (dialog) {
-      node("form").reset(); node("reference-name").textContent = "";
+      node("form").reset(); node("reference-name").textContent = ""; node("sports-parallel-choice-label")?.remove();
       node("reference-details").textContent = "";node("reference-provenance").replaceChildren(); node("message").textContent = "";
       if (dialog.open) dialog.close();
     }

@@ -82,6 +82,8 @@ REFERENCE_IMAGE_PROVIDER_HOSTS = {
     ('Bandai Official', 'DRAGON_BALL_SUPER_FUSION_WORLD'): frozenset({'www.dbs-cardgame.com'}),
     ('Naruto Card Game Archive', 'NARUTO_BANDAI_LEGACY'): frozenset({'narutocardgame.gg'}),
     ('Naruto Card Game Archive', 'NARUTO_KAYOU'): frozenset({'narutocardgame.gg'}),
+    # Football checklist front pictures (football_checklist.py), copied on demand only.
+    ('sportscardchecklist', 'SPORTS_CARDS'): frozenset({'stock-photos.gletech.com'}),
 }
 
 
@@ -103,6 +105,9 @@ def provider_reference_artwork_url(value, provider: str, system_code: str) -> bo
         parsed = urlsplit(value)
         if parsed.hostname == 'cardtrader.com' and not re.fullmatch(
                 r'/uploads/blueprints/image/[0-9]+/[A-Za-z0-9_.()-]+\.(?:png|webp|jpg|jpeg)', parsed.path, flags=re.I):
+            return False
+        if parsed.hostname == 'stock-photos.gletech.com' and not re.fullmatch(
+                r'/Soccer/[0-9]{4}(?:-[0-9]{2})?/[1-9][0-9]{0,9}/front_[1-9][0-9]{0,11}\.jpg', parsed.path):
             return False
         if parsed.hostname == 'narutocardgame.gg':
             directory = 'classic' if system_code == 'NARUTO_BANDAI_LEGACY' else 'kayou'
@@ -1284,11 +1289,15 @@ async def reference_image(request: Request, user: Annotated[AuthenticatedUser, D
                           access: Annotated[dict, Depends(browser_access)],
                           provider: str = Query(max_length=80), system_code: str = Query(max_length=80),
                           language: str = Query(max_length=80), provider_id: str = Query(max_length=200),
-                          reference_kind: Literal['card','sealed','book'] = 'card',
+                          reference_kind: Literal['card','sealed','book','r2'] = 'card',
                           size: Literal['grid','detail'] = 'detail',
                           v: Annotated[str, Query(pattern=r'^(?:[a-f0-9]{12})?$')] = ''):
     # Resolve the existing exact reference on the server. Never accept a URL
     # from the client or turn reference artwork into approved inventory media.
+    if reference_kind == 'r2':  # football checklist: one card's picture, copied on open only
+        from .football_checklist_api import reference_picture_response
+        return await reference_picture_response(request, user, provider=provider, system_code=system_code,
+                                                language=language, key=provider_id, size=size)
     if reference_kind == 'book':
         try:
             catalogue_id = UUID(provider_id)
