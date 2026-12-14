@@ -382,3 +382,21 @@ def test_wanted_names_only_ebay_prices_from_three_sellers():
         card["price_label"] = "eBay asking · 4 sellers" if i == 0 else "Cardmarket"
     post = sb.wanted_article(data, pages={f"c{i}" for i in range(10)}, today=TODAY)
     assert post["body"].count("£2.50") == 1 and "on the card page" in post["body"]
+
+
+@pytest.mark.parametrize("reason,shown", [
+    ("Sold out in our store (1 sold)", "Sold out in our store"),
+    ("1 visit to its page with none in stock", "Looked at while out of stock"),
+    ("3 visits to its page with none in stock", "Looked at while out of stock"),
+    ("Searched for in our store", "Searched for in our store"),
+    ("UK price up 10%", "UK price up 10%"),
+    ("Wanted by 4 buyers", "")])
+def test_wanted_reasons_never_show_counts(reason, shown):
+    assert sb.public_reason(reason) == shown
+
+
+def test_wanted_post_has_no_counts():
+    data = _wanted(reasons=("Sold out in our store (2 sold)", "5 visits to its page with none in stock"))
+    post = sb.wanted_article(data, pages={f"c{i}" for i in range(10)}, today=TODAY)
+    assert "(2 sold)" not in post["body"] and "5 visits" not in post["body"]
+    assert "Looked at while out of stock" in post["body"]

@@ -340,6 +340,16 @@ def movers_article(system_code: str, cards: list[Mapping[str, Any]], before: Map
 
 # --- Most wanted this week ---------------------------------------------------------------
 
+def public_reason(reason: Any) -> str:
+    """A wanted-list reason without counts (the list never shows counts or scores in public)."""
+    import re
+    text = str(reason or "").strip()
+    if re.search(r"visit", text, re.I):
+        return "Looked at while out of stock"
+    text = re.sub(r"\s*\([^)]*\d[^)]*\)", "", text)  # "(1 sold)"
+    return text if not re.search(r"\b\d+\b(?!%)", text) else ""
+
+
 def wanted_price_firm(card: Mapping[str, Any]) -> bool:
     import re
     found = re.match(r"eBay asking · (\d+) sellers", str(card.get("price_label") or ""))
@@ -358,12 +368,12 @@ def wanted_article(data: Mapping[str, Any], *, pages: set[str], today: date) -> 
     # any other price stays on the card page (lead decision 14 Dec).
     rows = [(card_link(c["handle"], c.get("name") or ""), esc(c.get("number")), esc(c.get("set_name")),
              esc(c.get("language")), esc(cp.money(c["price_minor"]) if wanted_price_firm(c) else "on the card page"),
-             esc("; ".join(c.get("reasons") or [])))
+             esc("; ".join(r for r in (public_reason(x) for x in c.get("reasons") or []) if r)))
             for c in cards]
     parts = [paragraph(f"These are the cards buyers looked for in our store this week that we don't have in "
                        f"stock, ranked by how often they were wanted, searched for or viewed and by their UK price."),
              table(("Card", "Number", "Set", "Language", "UK price", "Why it's here"), rows),
-             f"<p>Have one to sell? Drop Rate sellers scan a card in the app and press Sell. The full list "
+             f"<p>Have one to sell? Scan it into your Drop Rate collection, then choose it there and press Sell. The full list "
              f"updates every night at <a href=\"{WANTED_PAGE}\">app.droprate.co.uk/wanted</a>.</p>",
              paragraph(RULE)]
     title = f"Most wanted cards this week: week of {day_text(week_start(today))}"
