@@ -152,7 +152,10 @@ def parallels_for_card(parallels: list[dict], card_number: str) -> list[dict]:
 
 @router.get("/api/v1/catalogue-browser/football-parallels")
 async def football_parallels(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
-                             key: Annotated[str, Query(pattern=r"^x:[a-f0-9]{64}$")]):
+                             key: Annotated[str, Query(max_length=80)]):
+    # Checked here, not in the Query pattern: a malformed key is "not found", never a 422.
+    if not re.fullmatch(r"x:[a-f0-9]{64}", key):
+        raise HTTPException(404, "Football checklist reference not found")
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         item = await _resolve(connection, key)
         ids = _ids(item) if item else None
