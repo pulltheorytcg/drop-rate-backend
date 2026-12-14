@@ -37,9 +37,10 @@ from uuid import uuid4
 from .access_control import require_platform_admin
 from .db import user_connection
 from .ebay_budget import (
-    ASKED_FOR, ASKED_FOR_HOLD_BACK, CLAIMS, DEFAULT_CALLS_PER_SLOT, SLOTS_PER_RUN, STOCK, claim_of, held_back,
-    runs_until_release, slots_for_run,
+    ASKED_FOR, ASKED_FOR_HOLD_BACK, CLAIMS, DEFAULT_CALLS_PER_SLOT, NO_CARDMARKET, SLOTS_PER_RUN, STOCK, claim_of,
+    held_back, runs_until_release, slots_for_run,
 )
+from . import no_cardmarket_asking
 from .ebay_official_client import EbayOfficialClient
 from .reference_applicability import DIGITAL_REFERENCE_SQL
 from .reference_asking_backfill import (
@@ -209,7 +210,8 @@ select r.provider,r.system_code,r.language,r.provider_id,
  join tcg.reference_sets s using(provider,system_code,language,set_id)
  left join tcg.reference_market_prices m using(provider,system_code,language,provider_id)
  left join tcg.reference_catalogue_prices b using(provider,system_code,language,provider_id)
- where r.language=any($2::text[]) and (s.release_date is null or s.release_date<=current_date)
+ where (r.language=any($2::text[]) or (r.language='Unknown' and r.system_code=any($3::text[])))
+  and (s.release_date is null or s.release_date<=current_date)
   and not ({DIGITAL_REFERENCE_SQL})"""
 
 
@@ -338,13 +340,17 @@ def cheap_stock(guide_rows, *, floor=MIN_GUIDE_MINOR):
 
 
 def candidate_keys(stock_rows, guide_rows, busy_rows, *, asked_rows=(), limit=VALIDATE_LIMIT,
-                   dead_end_rows=()):
+                   dead_end_rows=(), no_cardmarket_stock=(), no_cardmarket_rows=()):
     """Stock first, asked-for next, then each claim's highest guide values.
 
     Returns ``(keys, held)``: an ordered, de-duplicated list and the set of
     keys that are stock. Busy cards are left out. A stock card is never
     crowded out, and every rotation claim brings its own candidates, so one
     line's high values cannot push another line out before validation.
+
+    The NO_CARDMARKET claim (lines with no guide) takes its held stock first,
+    never rested, then its rotation rows in the order given. Its stock is not
+    in ``held``: it spends the claim's share, never the stock claim's calls.
     """
     busy = {_key(row) for row in busy_rows}
     # Dead ends rest only in the rotation claims: stock and asked-for are never held back.
@@ -365,16 +371,26 @@ def candidate_keys(stock_rows, guide_rows, busy_rows, *, asked_rows=(), limit=VA
             continue
         seen.add(key)
         taken[claim].append(key)
+    for rows, rest in ((no_cardmarket_stock, False), (no_cardmarket_rows, True)):
+        for row in rows:
+            key = _key(row)
+            if (key in busy or (rest and key in resting) or key in seen
+                    or claim_of(key[1]) != NO_CARDMARKET or len(taken[NO_CARDMARKET]) >= per_claim):
+                continue
+            seen.add(key)
+            taken[NO_CARDMARKET].append(key)
     for claim in CLAIMS:
         ordered.extend(taken[claim.name])
     return ordered, held
 
 
-def claim_queues(valid_rows, held, asked=()):
+def claim_queues(valid_rows, held, asked=(), no_cardmarket_order=()):
     """Validated cards waiting in each claim: ``{claim name: [key, ...]}``.
 
     Stock and the rotation claims are ordered by guide value, highest first;
-    asked-for keeps the order its list gave. A card is in one queue only.
+    asked-for keeps the order its list gave, and so does the NO_CARDMARKET
+    claim when ``no_cardmarket_order`` is given (its held stock first). A card
+    is in one queue only.
     """
     asked_order = {tuple(key): position for position, key in enumerate(asked)}
     queues = {claim.name: [] for claim in CLAIMS}
@@ -384,6 +400,9 @@ def claim_queues(valid_rows, held, asked=()):
         if claim is not None:
             queues[claim].append(list(key))
     queues[ASKED_FOR].sort(key=lambda key: asked_order[tuple(key)])
+    if no_cardmarket_order:
+        order = {tuple(key): position for position, key in enumerate(no_cardmarket_order)}
+        queues[NO_CARDMARKET].sort(key=lambda key: (order.get(tuple(key), len(order)), key))
     return queues
 
 
@@ -487,12 +506,16 @@ def dead_end_backoff(settings) -> bool:
     return bool(getattr(settings, "asking_dead_end_backoff_enabled", False))
 
 
+def no_cardmarket_feed(settings) -> bool:
+    return no_cardmarket_asking.feed_enabled(settings)
+
+
 def batch_details(settings) -> bool:
     return bool(getattr(settings, "asking_batch_details_enabled", False))
 
 
 async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALLS_PER_SLOT,
-                         asked_for=no_asked_for, wide=False, backoff=False, cap=None):
+                         asked_for=no_asked_for, wide=False, backoff=False, cap=None, no_cardmarket=False):
     """This run's cards: ``(targets, stock target count, plan)``.
 
     ``plan`` holds the slots each claim was given and the run's call limit.
@@ -522,18 +545,36 @@ async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALL
     resting = (await connection.fetch(DEAD_END_SQL, now - DEAD_END_LOOKBACK, now - DEAD_END_AFTER_TWO,
                                       now - DEAD_END_AFTER_THREE, timeout=SELECTION_TIMEOUT_SECONDS)
                if backoff else [])
-    candidates, held = candidate_keys(stock, guide, busy, asked_rows=asked_rows, dead_end_rows=resting)
+    nocm_stock, nocm_pool, nocm_catalogue = [], [], None
+    if no_cardmarket:
+        nocm_stock = await no_cardmarket_asking.naruto_stock(connection, timeout=SELECTION_TIMEOUT_SECONDS)
+        nocm_pool = await no_cardmarket_asking.naruto_pool(connection, now, timeout=SELECTION_TIMEOUT_SECONDS)
+        nocm_catalogue = await no_cardmarket_asking.catalogue_stock(connection, timeout=SELECTION_TIMEOUT_SECONDS)
+    candidates, held = candidate_keys(stock, guide, busy, asked_rows=asked_rows, dead_end_rows=resting,
+                                      no_cardmarket_stock=nocm_stock, no_cardmarket_rows=nocm_pool)
     if not candidates:
         return [], 0, {"skip": "NO_CANDIDATES", "reserve": reserve}
     wanted = [dict(zip(KEYS, key)) for key in candidates]
-    valid = await connection.fetch(VALID_SQL, json.dumps(wanted), LANGUAGES, timeout=SELECTION_TIMEOUT_SECONDS)
-    queues = claim_queues(valid, held, [_key(row) for row in asked_rows])
+    unknown_ok = no_cardmarket_asking.UNKNOWN_LANGUAGE_SYSTEMS if no_cardmarket else []
+    valid = await connection.fetch(VALID_SQL, json.dumps(wanted), LANGUAGES, unknown_ok,
+                                   timeout=SELECTION_TIMEOUT_SECONDS)
+    queues = claim_queues(valid, held, [_key(row) for row in asked_rows],
+                          [key for key in candidates if claim_of(key[1]) == NO_CARDMARKET] if no_cardmarket else ())
     slots = slots_for_run({name: len(queue) for name, queue in queues.items()}, used_today, now, budget,
                           asked_used_today=asked_used, calls_per_slot=per_slot, reserve=reserve)
     targets = target_keys(queues, slots)
     plan = {"slots": slots, "max_queries": run_call_limit(slots, used_today, now, asked_used, cap=cap)}
     if backoff:
         plan["dead_ends_resting"] = len(resting)
+    if no_cardmarket:
+        stock_keys = {_key(row) for row in nocm_stock}
+        plan["no_cardmarket"] = {
+            "stock_held": len(stock_keys), "pool": len(nocm_pool),
+            "queued": len(queues[NO_CARDMARKET]),
+            "stock_targets": sum(1 for key in targets if tuple(key) in stock_keys),
+            "targets": sum(1 for key in targets if claim_of(key[1]) == NO_CARDMARKET)}
+        plan["no_cardmarket_catalogue"] = {"held_ready": len(nocm_catalogue["ready"]),
+                                           "refused": nocm_catalogue["refused"]}
     return targets, sum(1 for key in targets if tuple(key) in held), plan
 
 
@@ -568,7 +609,7 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
         targets, held, plan = await choose_targets(
             connection, now, used_today=used_today, asked_for=asked_for, wide=wide_stock(settings), cap=cap,
             per_slot=calls_per_slot(state.get("paced_requests"), state.get("paced_targets")),
-            backoff=dead_end_backoff(settings))
+            backoff=dead_end_backoff(settings), no_cardmarket=no_cardmarket_feed(settings))
     if not targets:
         log_skip(now, (plan or {}).get("skip") or "NO_TARGETS", used_today=used_today, cap=cap,
                  reserve=(plan or {}).get("reserve"), wide=wide_stock(settings))
@@ -592,6 +633,9 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
     summary = run_summary(report, len(targets), held, plan["slots"])
     if "dead_ends_resting" in plan:
         summary["dead_ends_resting"] = plan["dead_ends_resting"]
+    for name in ("no_cardmarket", "no_cardmarket_catalogue"):
+        if name in plan:
+            summary[name] = plan[name]
     if report.get("detail_strategy"):
         summary["detail_strategy"] = report["detail_strategy"]
     log.warning("EBAY_ASKING_SCHEDULE %s", json.dumps(summary, sort_keys=True, default=str))
