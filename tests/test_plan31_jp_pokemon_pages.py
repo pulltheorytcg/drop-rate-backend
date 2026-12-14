@@ -336,3 +336,38 @@ def test_the_intro_reads_naturally(rarity, phrase) -> None:
                "name": "コオリッポex", "name_en": "Eiscue ex", "number": "020/108", "code": "SV3", "rarity": rarity,
                "set_name_en": "Ruler of the Black Flame (SV3)", "price": None, "stock": []}
     assert phrase in cp.card_fields(db_card, set_gid=None, related=[], now=NOW)["intro"]
+
+
+def test_a_japanese_only_one_piece_card_takes_the_other_librarys_english_name_and_keeps_its_address(monkeypatch) -> None:
+    from test_plan30_card_pages import Db as OpDb
+    row = {"provider": "Punk Records", "system_code": "ONE_PIECE_CARD_GAME", "language": "Japanese",
+           "provider_id": "EB04-009", "set_id": "569401", "name": "ナミ", "card_number": "EB04-009", "rarity": "Rare",
+           "set_name": "エクストラブースター EGGHEAD CRISIS【EB-04】", "release_date": None,
+           "name_en": None, "name_en_other": "Nami"}
+    db = OpDb([row])
+
+    async def stocked(sql, *args):
+        if sql == cp.STOCKED_SETS_SQL:
+            return [{"provider": "Punk Records", "system_code": "ONE_PIECE_CARD_GAME", "language": "Japanese",
+                     "set_id": "569401"}]
+        return await OpDb.fetch(db, sql, *args)
+
+    db.fetch = stocked
+    _world(monkeypatch, db, {"EB04-009": EBAY})
+    card = asyncio.run(cp.load_batch(db, now=NOW))["cards"][0]
+    assert card["name_en"] == "Nami" and cp.card_title(card) == "Nami EB04-009 Japanese"
+    fields = cp.card_fields(card, set_gid=None, related=[], now=NOW)
+    assert "its Japanese name is ナミ" in fields["intro"] and fields["language"] == "Japanese"
+    # A page that already exists under the old address keeps it; a new one gets the English address.
+    shop = Shopify()
+    shop.pages[("card", "eb04-009-japanese")] = {"id": "gid://shopify/Metaobject/500", "digest": "old"}
+    asyncio.run(cp.run_pass(object(), shop, uuid4(), apply=True, now=NOW, sleep=_no_sleep))
+    assert ("card", "nami-eb04-009-japanese") not in shop.pages
+    assert shop.pages[("card", "eb04-009-japanese")]["fields"]["display_title"] == "Nami EB04-009 Japanese"
+    fresh = Shopify()
+    asyncio.run(cp.run_pass(object(), fresh, uuid4(), apply=True, now=NOW, sleep=_no_sleep))
+    assert ("card", "nami-eb04-009-japanese") in fresh.pages
+
+
+def test_two_different_english_names_in_the_other_library_lend_none() -> None:
+    assert "case when count(distinct en.name) = 1" in cp.CARDS_SQL
