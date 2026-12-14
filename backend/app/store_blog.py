@@ -165,33 +165,60 @@ def new_set_candidate(entry: Mapping[str, Any], today: date) -> bool:
     return isinstance(release, date) and timedelta(0) <= today - release <= timedelta(days=NEW_SET_DAYS)
 
 
+def quotable(card: Mapping[str, Any]) -> bool:
+    """A card may be named with its price (lead decision 14 Dec): eBay asking 3+ sellers or an exact
+    Cardmarket product match; see ``card_pages.price_quotable``."""
+    return bool(minor_of(card)) and cp.price_quotable(card.get("price"))
+
+
+HEADLINE_RATIO = 20
+
+
+def headline_allowed(card: Mapping[str, Any], others: list[Mapping[str, Any]]) -> bool:
+    """The lead's second lock: never headline a card priced more than 20x the next-highest card in its
+    set unless its price is quotable. Posts go further and name only quotable prices at all, so an
+    unquotable card is never headlined, whatever the ratio; ``outlier`` reports the ratio for the record."""
+    return quotable(card)
+
+
+def outlier(card: Mapping[str, Any], others: list[Mapping[str, Any]]) -> bool:
+    """Priced more than 20x the next-highest priced card in the set."""
+    rest = sorted((minor_of(c) for c in others if c is not card and minor_of(c)), reverse=True)
+    return bool(minor_of(card)) and bool(rest) and minor_of(card) > HEADLINE_RATIO * rest[0]
+
+
 def new_set_article(entry: Mapping[str, Any], *, handles: Mapping[str, str], products: Mapping[str, Mapping],
                     set_pages: set[str], today: date) -> dict[str, Any] | None:
-    """The post for one new set, or None when the data is too thin to be useful."""
+    """The post for one new set, or None when the data is too thin to be useful.
+
+    Only quotable prices are named or averaged (lead decision 14 Dec 2026); the set's price counts and
+    middle price use every priced card, since no single card is named by them.
+    """
     if entry["handle"] not in set_pages or not new_set_candidate(entry, today):
         return None
     cards = entry["cards"]
     priced = [c for c in cards if minor_of(c)]
-    over_pound = [c for c in priced if minor_of(c) >= 100]
-    if len(priced) < NEW_SET_MIN_PRICED or len(over_pound) < NEW_SET_MIN_OVER_POUND:
+    sure = [c for c in priced if quotable(c)]
+    sure_over_pound = [c for c in sure if minor_of(c) >= 100]
+    if len(priced) < NEW_SET_MIN_PRICED or len(sure_over_pound) < NEW_SET_MIN_OVER_POUND:
         return None
     name = cp.set_title(entry["name_en"])
     game = cp.GAME_NAMES.get(entry["system_code"], entry["system_code"])
     language = entry["language"]
     values = sorted(minor_of(c) for c in priced)
-    ebay = sum(1 for c in priced if (c.get("price") or {}).get("source") == "EBAY_ASKING")
-    over_ten = sum(1 for v in values if v >= 1000)
+    ebay = sum(1 for c in sure if (c.get("price") or {}).get("source") == "EBAY_ASKING")
     stock = [g for c in cards for g in (c.get("stock") or [])]
+    top = [c for c in sorted(sure, key=lambda c: (-minor_of(c), c["number"])) if headline_allowed(c, priced)][:TOP_CARDS]
     article_word = "an" if language[:1].upper() in "AEIOU" else "a"
     intro = (f"{name} is {article_word} {language} {game} set, released {day_text(entry['release_date'])}. "
              f"Our card list holds {len(cards)} printings from it, and {len(priced)} have a UK price today.")
     parts = [paragraph(intro),
              paragraph(f"The middle price is {cp.money(int(statistics.median(values)))}. "
-                       f"{over_ten} {'card is' if over_ten == 1 else 'cards are'} worth £10 or more, and one copy "
-                       f"of each of the {len(priced)} priced cards comes to about {cp.money(sum(values))}. "
-                       f"{ebay} of the prices come from UK eBay sellers and {len(priced) - ebay} from Cardmarket."),
+                       f"Below we name only cards whose price is firm: {len(sure)} of the {len(priced)}, "
+                       f"{ebay} from three or more UK eBay sellers and {len(sure) - ebay} from Cardmarket for that "
+                       f"exact product. Other prices, mostly reprinted parallels matched by name and number only, "
+                       f"are shown on each card page but not quoted here."),
              "<h2>Top cards by UK price</h2>"]
-    top = sorted(priced, key=lambda c: (-minor_of(c), c["number"]))[:TOP_CARDS]
     parts.append(table(("Card", "Number", "Rarity", "UK price"),
                        [(card_link(handles.get(c["key"]), c["name_en"]), esc(c["number"]),
                          esc(cp.rarity_words(c.get("rarity")) or "–"), esc(cp.money(minor_of(c)))) for c in top]))
@@ -200,15 +227,15 @@ def new_set_article(entry: Mapping[str, Any], *, handles: Mapping[str, str], pro
     for card in cards:
         word = cp.rarity_words(card.get("rarity")) or "Other"
         totals[word] = totals.get(word, 0) + 1
-        if minor_of(card):
+        if quotable(card):
             rarities.setdefault(word, []).append(minor_of(card))
     rows = sorted(((word, len(v), int(sum(v) / len(v))) for word, v in rarities.items()), key=lambda r: -r[2])
     parts.append("<h2>Average UK price by rarity</h2>")
-    parts.append(paragraph("Averages cover only the cards with a UK price; where few cards of a rarity are "
-                           "priced, the average rests on those few."))
-    parts.append(table(("Rarity", "Cards priced", "Average of those"),
+    parts.append(paragraph("Averages cover only the cards with a firm UK price; where few cards of a rarity "
+                           "have one, the average rests on those few."))
+    parts.append(table(("Rarity", "Firm prices", "Average of those"),
                        [(esc(w), esc(f"{n} of {totals[w]}"), esc(cp.money(avg))) for w, n, avg in rows]))
-    cheap = sorted((c for c in over_pound), key=lambda c: (minor_of(c), c["number"]))[:5]
+    cheap = sorted(sure_over_pound, key=lambda c: (minor_of(c), c["number"]))[:5]
     if cheap:
         parts.append("<h2>Good-value cards from £1</h2><ul>" + "".join(
             f"<li>{card_link(handles.get(c['key']), c['name_en'])} ({esc(c['number'])}): {esc(cp.money(minor_of(c)))}</li>"
@@ -221,7 +248,7 @@ def new_set_article(entry: Mapping[str, Any], *, handles: Mapping[str, str], pro
                f"the top cards and what we have in stock.")
     return _article(handle=cp.slug(f"{name} {language} uk card prices"), title=title, body="".join(p for p in parts if p),
                     summary=summary, tags=[game_short(entry["system_code"]), "New set", "UK prices"], kind="new_set",
-                    seo_description=summary, picture=picture(top[0]))
+                    seo_description=summary, picture=picture(top[0]) if top else None)
 
 
 def plan_new_sets(sets: list[Mapping[str, Any]], known: list[str] | None, today: date) -> tuple[list, list[str]]:
@@ -254,8 +281,8 @@ def movers(cards: Iterable[Mapping[str, Any]], before: Mapping[str, int], handle
     out = []
     for card in cards:
         now_minor, then_minor = minor_of(card), before.get(card["key"])
-        if not now_minor or not then_minor or card["key"] not in handles:
-            continue
+        if not now_minor or not then_minor or card["key"] not in handles or not quotable(card):
+            continue  # only firm prices are named (lead decision 14 Dec)
         if max(now_minor, then_minor) < MOVE_MIN_PRICE_MINOR:
             continue
         change = now_minor - then_minor
@@ -313,6 +340,12 @@ def movers_article(system_code: str, cards: list[Mapping[str, Any]], before: Map
 
 # --- Most wanted this week ---------------------------------------------------------------
 
+def wanted_price_firm(card: Mapping[str, Any]) -> bool:
+    import re
+    found = re.match(r"eBay asking · (\d+) sellers", str(card.get("price_label") or ""))
+    return bool(found) and int(found.group(1)) >= 3
+
+
 def wanted_article(data: Mapping[str, Any], *, pages: set[str], today: date) -> dict[str, Any] | None:
     cards = [c for c in (data.get("cards") or []) if c.get("handle") and c["handle"] in pages
              and isinstance(c.get("price_minor"), int) and c["price_minor"] >= 100]
@@ -321,8 +354,11 @@ def wanted_article(data: Mapping[str, Any], *, pages: set[str], today: date) -> 
         return None
     cards = cards[:WANTED_SHOWN]
     year, week = week_key(today)
+    # The wanted list carries no match basis, so only an eBay price from 3+ sellers is named here;
+    # any other price stays on the card page (lead decision 14 Dec).
     rows = [(card_link(c["handle"], c.get("name") or ""), esc(c.get("number")), esc(c.get("set_name")),
-             esc(c.get("language")), esc(cp.money(c["price_minor"])), esc("; ".join(c.get("reasons") or [])))
+             esc(c.get("language")), esc(cp.money(c["price_minor"]) if wanted_price_firm(c) else "on the card page"),
+             esc("; ".join(c.get("reasons") or [])))
             for c in cards]
     parts = [paragraph(f"These are the cards buyers looked for in our store this week that we don't have in "
                        f"stock, ranked by how often they were wanted, searched for or viewed and by their UK price."),

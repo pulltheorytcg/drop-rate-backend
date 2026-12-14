@@ -816,8 +816,45 @@ async def price_printings(connection: Any, cards: list[Mapping[str, Any]], *, no
                         "seller_count": None, "checked_at": None}
         if decision["source"] == market_price.CARDMARKET:
             decision["checked_at"] = checked
+            # How the Cardmarket product was matched to this printing (lead decision 14 Dec: only an
+            # exact product match may be quoted by name in public writing; see price_quotable).
+            decision["match_basis"] = ",".join(sorted({
+                match_basis(q) for q in (quoted or []) if isinstance(q, dict)
+                and q.get("source") in market_price.CARDMARKET_QUOTE_SOURCES}))
         out[card["key"]] = decision
     return out
+
+
+TCGDEX_EXACT = "TCGDEX_CARD_CARDMARKET_ID"
+# Match bases that tie a guide to its exact Cardmarket product: the parallel guard's list (#1650) plus
+# TCGdex's own per-card Cardmarket product.
+EXACT_BASES = market_price.VERIFIED_PARALLEL_BASES | {TCGDEX_EXACT}
+
+
+def match_basis(quote: Mapping[str, Any]) -> str:
+    """How a Cardmarket quote was tied to this printing. TCGdex quotes come from the card's own
+    Cardmarket product (TCGdex holds the id), so they count as exact; bulk-feed quotes carry their own."""
+    if quote.get("source") == "TCGDEX_CARDMARKET":
+        return TCGDEX_EXACT
+    return str(quote.get("match_basis") or "UNKNOWN")
+
+
+def price_quotable(price: Mapping[str, Any] | None) -> bool:
+    """Whether a card's price may be named with the card in public writing (lead decision 14 Dec 2026).
+
+    Only eBay UK asking from three or more sellers, or a Cardmarket price matched to the exact
+    Cardmarket product. A name-and-number-only match (common for parallels and alternate arts) is
+    never quoted: on 14 Dec it put a single EUR 4,210 trend value on OP-17's Luffy EB04-061 Parallel 2.
+    """
+    price = price or {}
+    if not price.get("market_value_minor"):
+        return False
+    if price.get("source") == market_price.EBAY_ASKING:
+        return isinstance(price.get("seller_count"), int) and price["seller_count"] >= market_price.MIN_SELLERS
+    if price.get("source") == market_price.CARDMARKET:
+        bases = [b for b in str(price.get("match_basis") or "").split(",") if b]
+        return bool(bases) and all(b in EXACT_BASES for b in bases)
+    return False
 
 
 def single_finish(quotes: Any) -> str | None:
