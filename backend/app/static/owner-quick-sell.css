@@ -34,6 +34,10 @@
 .owner-sell-sheet-where{list-style:none;margin:8px 0;padding:0;display:grid;gap:4px;font-size:.9rem}
 .owner-sell-sheet-where span{color:#4a5b6c}
 .owner-sell-sheet-actions{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.owner-sell-sheet-chips{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}
+.owner-sell-sheet-chips[hidden]{display:none}
+.owner-sell-sheet-chips-label{flex-basis:100%;font-weight:600}
+.owner-sell-sheet-chips .owner-sell-sheet-chip{min-height:44px;min-width:44px;border-radius:22px}
 .owner-sell-sheet-actions .owner-quick-sell-button{min-height:48px;width:100%;font-size:1rem}
 .owner-portal-page .owner-quick-sell-result.is-info,.owner-sell-sheet .owner-quick-sell-result.is-info{background:#eef4fb;border-color:#cfe0f3;color:#10233a}
 .owner-sell-sheet .owner-quick-sell-button{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid #10233a;background:#10233a;color:#fff;font:inherit;font-weight:600;cursor:pointer}
