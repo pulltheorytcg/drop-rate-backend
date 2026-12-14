@@ -4,6 +4,7 @@ from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
+import asyncio
 import logging
 from typing import Annotated, Any, Mapping
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -2198,80 +2199,19 @@ async def reconcile_shopify_product_prices(
 
     results: list[dict[str, Any]] = []
     for candidate in candidates:
-        target_price = int(candidate["store_price_minor"])
+        key = str(candidate["link_id"])
+        if key in _PRICE_PUSH_IN_FLIGHT:
+            # A seller's price change is writing this listing right now
+            # (push_listing_price_now). Leave it; if that write fails the
+            # listing is still a candidate on the next pass.
+            continue
+        _PRICE_PUSH_IN_FLIGHT.add(key)
         try:
-            remote = await shopify.update_variant_price(
-                product_id=str(candidate["shopify_product_gid"]),
-                variant_id=str(candidate["shopify_variant_gid"]),
-                price=_money(target_price),
+            results.append(
+                await _push_candidate_price(pool, shopify, candidate, request_id)
             )
-        except ShopifyApiError as exc:
-            results.append({
-                "inventory_id": candidate["inventory_id"],
-                "inventory_code": candidate["inventory_code"],
-                "status": "SHOPIFY_ERROR",
-                "retryable": bool(exc.retryable),
-            })
-            continue
-
-        if str(remote.get("id") or "") != str(candidate["shopify_variant_gid"]):
-            results.append({
-                "inventory_id": candidate["inventory_id"],
-                "inventory_code": candidate["inventory_code"],
-                "status": "SHOPIFY_MISMATCH",
-                "detail": "Shopify returned a different variant",
-                "retryable": False,
-            })
-            continue
-
-        try:
-            remote_price_minor = _minor(remote.get("price"), field="variant price")
-        except ShopifyProcessingError:
-            results.append({
-                "inventory_id": candidate["inventory_id"],
-                "inventory_code": candidate["inventory_code"],
-                "status": "SHOPIFY_MISMATCH",
-                "detail": "Shopify returned an invalid variant price",
-                "retryable": False,
-            })
-            continue
-
-        if remote_price_minor != target_price:
-            results.append({
-                "inventory_id": candidate["inventory_id"],
-                "inventory_code": candidate["inventory_code"],
-                "status": "SHOPIFY_MISMATCH",
-                "detail": "Shopify price readback does not match Drop Rate",
-                "retryable": False,
-            })
-            continue
-
-        async with pool.acquire() as connection:
-            finalized = await connection.fetchval(
-                """
-                select tcg.finalize_shopify_price_sync(
-                  $1,$2,$3,$4,$5,$6,$7
-                )
-                """,
-                UUID(str(candidate["link_id"])),
-                UUID(str(candidate["owner_id"])),
-                int(candidate["link_version"]),
-                UUID(str(candidate["inventory_id"])),
-                int(candidate["inventory_version"]),
-                target_price,
-                request_id,
-            )
-
-        if not isinstance(finalized, dict):
-            results.append({
-                "inventory_id": candidate["inventory_id"],
-                "inventory_code": candidate["inventory_code"],
-                "status": "RETRY_REQUIRED",
-                "detail": "Price sync finalization returned no durable result",
-                "retryable": True,
-            })
-            continue
-        results.append(finalized)
+        finally:
+            _PRICE_PUSH_IN_FLIGHT.discard(key)
 
     return jsonable_encoder({
         "candidate_count": len(candidates),
@@ -2286,6 +2226,246 @@ async def reconcile_shopify_product_prices(
         ),
         "results": results,
     })
+
+
+# Listings whose price is being written to Shopify by this process right now.
+# The background pass and a seller's own price change share it, so one listing
+# is never written by both at once. With more than one API process the second
+# write would carry the same price and tcg.finalize_shopify_price_sync records
+# only one of them (the link version has moved on).
+_PRICE_PUSH_IN_FLIGHT: set[str] = set()
+PRICE_PUSH_TIMEOUT_SECONDS = 4.0
+
+
+async def _push_candidate_price(
+    pool: Any,
+    shopify: ShopifyAdminClient,
+    candidate: dict[str, Any],
+    request_id: str,
+) -> dict[str, Any]:
+    """Write one candidate's Store Price to its Shopify variant and record it.
+
+    Shared by the background pass and push_listing_price_now. Shopify is read
+    back before PostgreSQL re-checks the exact link and inventory versions; no
+    database transaction is held across Shopify I/O.
+    """
+
+    target_price = int(candidate["store_price_minor"])
+    # The candidate may have been read a while ago (the pass works through a
+    # batch). Look again immediately before writing: if the price, either
+    # version or the listing's eligibility changed, a newer price is already
+    # on its way (or there) and this older one must not overwrite it.
+    try:
+        current = await _listing_price_state(pool, candidate["inventory_id"])
+    except asyncpg.UndefinedFunctionError:
+        current = candidate  # migration 20261214160000 not applied yet: as before it
+    else:
+        if (
+            current is None
+            or not current.get("eligible")
+            or str(current["link_id"]) != str(candidate["link_id"])
+            or int(current["link_version"]) != int(candidate["link_version"])
+            or int(current["inventory_version"]) != int(candidate["inventory_version"])
+            or int(current["store_price_minor"]) != target_price
+        ):
+            return {
+                "inventory_id": candidate["inventory_id"],
+                "inventory_code": candidate["inventory_code"],
+                "status": "SUPERSEDED",
+                "retryable": False,
+            }
+    try:
+        remote = await shopify.update_variant_price(
+            product_id=str(candidate["shopify_product_gid"]),
+            variant_id=str(candidate["shopify_variant_gid"]),
+            price=_money(target_price),
+        )
+    except ShopifyApiError as exc:
+        return {
+            "inventory_id": candidate["inventory_id"],
+            "inventory_code": candidate["inventory_code"],
+            "status": "SHOPIFY_ERROR",
+            "retryable": bool(exc.retryable),
+        }
+
+    if str(remote.get("id") or "") != str(candidate["shopify_variant_gid"]):
+        return {
+            "inventory_id": candidate["inventory_id"],
+            "inventory_code": candidate["inventory_code"],
+            "status": "SHOPIFY_MISMATCH",
+            "detail": "Shopify returned a different variant",
+            "retryable": False,
+        }
+
+    try:
+        remote_price_minor = _minor(remote.get("price"), field="variant price")
+    except ShopifyProcessingError:
+        return {
+            "inventory_id": candidate["inventory_id"],
+            "inventory_code": candidate["inventory_code"],
+            "status": "SHOPIFY_MISMATCH",
+            "detail": "Shopify returned an invalid variant price",
+            "retryable": False,
+        }
+
+    if remote_price_minor != target_price:
+        return {
+            "inventory_id": candidate["inventory_id"],
+            "inventory_code": candidate["inventory_code"],
+            "status": "SHOPIFY_MISMATCH",
+            "detail": "Shopify price readback does not match Drop Rate",
+            "retryable": False,
+        }
+
+    async with pool.acquire() as connection:
+        finalized = await connection.fetchval(
+            """
+            select tcg.finalize_shopify_price_sync(
+              $1,$2,$3,$4,$5,$6,$7
+            )
+            """,
+            UUID(str(candidate["link_id"])),
+            UUID(str(candidate["owner_id"])),
+            int(candidate["link_version"]),
+            UUID(str(candidate["inventory_id"])),
+            int(candidate["inventory_version"]),
+            target_price,
+            request_id,
+        )
+
+    if not isinstance(finalized, dict) or finalized.get("status") != "SYNCED":
+        # Shopify now holds target_price but the link could not record it
+        # (something changed during the call). If that price is no longer the
+        # saved one, the link must say what Shopify really holds, or a newer
+        # price already recorded as sent would never be sent again.
+        await _record_price_written(pool, candidate, target_price, request_id)
+    if not isinstance(finalized, dict):
+        return {
+            "inventory_id": candidate["inventory_id"],
+            "inventory_code": candidate["inventory_code"],
+            "status": "RETRY_REQUIRED",
+            "detail": "Price sync finalization returned no durable result",
+            "retryable": True,
+        }
+    return finalized
+
+
+async def _listing_price_state(pool: Any, inventory_id: Any) -> dict[str, Any] | None:
+    """One listing as the price sync sees it now (tcg.shopify_price_sync_candidate)."""
+
+    async with pool.acquire() as connection:
+        value = await connection.fetchval(
+            "select tcg.shopify_price_sync_candidate($1)", UUID(str(inventory_id))
+        )
+    return dict(value) if isinstance(value, dict) else None
+
+
+async def _record_price_written(
+    pool: Any, candidate: dict[str, Any], written_price: int, request_id: str
+) -> None:
+    try:
+        async with pool.acquire() as connection:
+            await connection.fetchval(
+                "select tcg.record_shopify_price_written($1,$2,$3,$4,$5,$6)",
+                UUID(str(candidate["link_id"])),
+                UUID(str(candidate["owner_id"])),
+                UUID(str(candidate["inventory_id"])),
+                str(candidate["shopify_variant_gid"]),
+                written_price,
+                request_id,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.error(
+            "SHOPIFY_PRICE_WRITE_NOT_RECORDED inventory_id=%s reason=%s",
+            candidate["inventory_id"],
+            type(exc).__name__,
+        )
+
+
+async def push_listing_price_now(
+    pool: Any,
+    *,
+    inventory_id: UUID,
+    inventory_version: int,
+    price_minor: int,
+    request_id: str = "",
+    client: ShopifyAdminClient | None = None,
+    timeout_seconds: float = PRICE_PUSH_TIMEOUT_SECONDS,
+) -> str:
+    """Send one listing's just-saved price to Shopify without waiting for the pass.
+
+    Reads this one listing with the price sync's own conditions
+    (tcg.shopify_price_sync_candidate: published, single-copy, not held for a
+    buyer, not a test) and writes through the background pass's own
+    write/read-back/record step, so the two cannot disagree about what may be
+    written.
+
+    Returns:
+
+    * ``UPDATED``: Shopify read back the new price and the link records it.
+    * ``PENDING``: the listing is live but the price is not there yet
+      (Shopify slow, throttled or failed; the pass is writing it; it is held
+      for a buyer). The background pass sends it.
+    * ``NOT_UPDATED``: the listing is shared with other copies; a single
+      copy's price is never written to it.
+    * ``NOT_LISTED``: there is no live listing.
+    * ``UNKNOWN``: the listing could not be read.
+
+    Never raises: the saved price is already committed and must stand
+    whatever Shopify does.
+    """
+
+    known: str | None = None
+
+    async def push() -> str:
+        nonlocal known
+        state = await _listing_price_state(pool, inventory_id)
+        if state is None or state.get("sync_state") != "PUBLISHED":
+            return "NOT_LISTED"
+        if state.get("pooled"):
+            return "NOT_UPDATED"
+        known = "PENDING"
+        if (
+            int(state["inventory_version"]) != int(inventory_version)
+            or state.get("store_price_minor") is None
+            or int(state["store_price_minor"]) != int(price_minor)
+        ):
+            # Changed again since this request saved it; the later change
+            # (or the pass) sends the current price.
+            return "PENDING"
+        if not state.get("eligible"):
+            # Already the recorded shop price, or held for a buyer right now.
+            return (
+                "UPDATED"
+                if state.get("synced_price_minor") == int(price_minor)
+                and not state.get("reserved")
+                else "PENDING"
+            )
+        key = str(state["link_id"])
+        if key in _PRICE_PUSH_IN_FLIGHT:
+            return "PENDING"
+        _PRICE_PUSH_IN_FLIGHT.add(key)
+        try:
+            outcome = await _push_candidate_price(
+                pool, client or _client(), state, request_id
+            )
+        finally:
+            _PRICE_PUSH_IN_FLIGHT.discard(key)
+        return "UPDATED" if outcome.get("status") == "SYNCED" else "PENDING"
+
+    try:
+        return await asyncio.wait_for(push(), timeout=timeout_seconds)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # timeout, Shopify, database: the save stands
+        logger.warning(
+            "SHOPIFY_PRICE_PUSH_DEFERRED inventory_id=%s reason=%s",
+            inventory_id,
+            type(exc).__name__,
+        )
+        return known or "UNKNOWN"
 
 
 @router.post("/price-sync")

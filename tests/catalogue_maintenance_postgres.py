@@ -465,6 +465,49 @@ async def main():
         assert not await db.fetchval('select tcg.shopify_price_sync_candidates(25)')
         assert await db.fetchval("select count(*) from tcg.audit_events where action='SHOPIFY_PRICE_SYNCED'")==1
         assert await db.fetchval('select store_price_minor from tcg.inventory_items where id=$1',ids[4])==1500
+        # 14 Dec 2026: one listing at a time (a seller's price change is sent in the request that saves it).
+        await db.execute('reset role')
+        single=(Path(__file__).parents[1]/'database/migrations/20261214160000_shopify_price_single_listing.sql').read_text()
+        await db.execute(single);await db.execute(single)
+        for function in ('tcg.shopify_price_sync_candidate(uuid)','tcg.record_shopify_price_written(uuid,uuid,uuid,text,bigint,text)'):
+            assert await db.fetchval("select has_function_privilege('tcg_api',$1,'execute')",function)
+            for role in ('anon','authenticated','service_role','tcg_auditor'):
+                assert not await db.fetchval("select has_function_privilege($1,$2,'execute')",role,function)
+        await db.execute("set role tcg_api")
+        one=await db.fetchval('select tcg.shopify_price_sync_candidate($1)',ids[4])
+        assert one['link_id']==str(link) and one['sync_state']=='PUBLISHED' and not one['pooled'] and not one['reserved']
+        assert one['store_price_minor']==1500==one['synced_price_minor'] and not one['eligible']
+        assert await db.fetchval('select tcg.shopify_price_sync_candidate($1)',uuid4()) is None
+        await db.execute("update tcg.inventory_items set store_price_minor=1700,version=version+1 where id=$1",ids[4])
+        one=await db.fetchval('select tcg.shopify_price_sync_candidate($1)',ids[4])
+        batch=await db.fetchval('select tcg.shopify_price_sync_candidates(25)')
+        assert one['eligible'] and len(batch)==1
+        assert all(one[key]==batch[0][key] for key in batch[0]),'One-listing read disagrees with the batch'
+        variant=await db.fetchval('select shopify_variant_gid from tcg.shopify_inventory_links where id=$1',link)
+        written='select tcg.record_shopify_price_written($1,$2,$3,$4,$5,$6)'
+        # Shopify was given the saved price, or what the link already records: nothing to mark.
+        assert (await db.fetchval(written,link,owner,ids[4],variant,1700,'fixture'))['status']=='CURRENT'
+        assert (await db.fetchval(written,link,owner,ids[4],variant,1500,'fixture'))['status']=='CURRENT'
+        assert (await db.fetchval(written,link,owner,ids[4],'gid://shopify/ProductVariant/other',1200,'fixture'))['status']=='IGNORED'
+        assert (await db.fetchval(written,link,uuid4(),ids[4],variant,1200,'fixture'))['status']=='IGNORED'
+        assert await db.fetchval('select synced_price_minor from tcg.shopify_inventory_links where id=$1',link)==1500
+        # An older price reached Shopify after a newer one was recorded: the link says what Shopify holds.
+        await db.execute("update tcg.shopify_inventory_links set synced_price_minor=1700 where id=$1",link)
+        assert not await db.fetchval('select tcg.shopify_price_sync_candidates(25)')
+        before=await db.fetchval('select version from tcg.shopify_inventory_links where id=$1',link)
+        assert (await db.fetchval(written,link,owner,ids[4],variant,1200,'fixture'))['status']=='RECORDED'
+        assert await db.fetchrow('select synced_price_minor,version from tcg.shopify_inventory_links where id=$1',link)==(1200,before+1)
+        assert await db.fetchval("select count(*) from tcg.audit_events where action='SHOPIFY_PRICE_WRITE_RECORDED'")==1
+        again=await db.fetchval('select tcg.shopify_price_sync_candidates(25)')
+        assert len(again)==1 and again[0]['store_price_minor']==1700,'The current price is not sent again'
+        assert await db.fetchval('select store_price_minor from tcg.inventory_items where id=$1',ids[4])==1700
+        await db.execute("update tcg.shopify_inventory_links set listing_key='shopify-pool:fixture' where id=$1",link)
+        one=await db.fetchval('select tcg.shopify_price_sync_candidate($1)',ids[4])
+        assert one['pooled'] and not one['eligible']
+        assert (await db.fetchval(written,link,owner,ids[4],variant,1300,'fixture'))['status']=='IGNORED'
+        await db.execute("update tcg.shopify_inventory_links set listing_key='single:fixture',synced_price_minor=1700 where id=$1",link)
+        await db.execute("update tcg.inventory_items set store_price_minor=1500,version=version-1 where id=$1",ids[4])
+        await db.execute("update tcg.shopify_inventory_links set synced_price_minor=1500 where id=$1",link)
         await db.execute("select set_config('tcg.user_id',$1,false)",str(owner))
         assert await db.fetchval('select count(*) from tcg.reference_sealed_products')==1
         assert await db.fetchval('select count(*) from tcg.reference_market_history')==3
