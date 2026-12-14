@@ -254,6 +254,44 @@ async def test_automatic_sync_prepares_the_stock_picture_for_every_candidate(mon
 
 
 @pytest.mark.asyncio
+async def test_card_sold_with_no_shop_picture_is_listed_by_a_later_pass_once_the_picture_exists(monkeypatch):
+    # 14 Dec 2026, "Sell when ready": the card is approved and for sale with no stock picture. Each pass asks for
+    # the picture again; while there is none the publisher refuses and the card is a recorded skip, and the pass
+    # after the picture exists lists it. Nobody presses anything.
+    actor,seller=uuid4(),uuid4()
+    card=dict(id=uuid4(),owner_id=uuid4(),version=4,sell_actor=str(seller))
+    conn=Connection([card]);pool=Pool(conn);receipts=[];has_picture=[False];asked=[]
+    @asynccontextmanager
+    async def user_connection(*args):yield conn
+    async def authorized(connection):return {}
+    async def picture(connection,**kwargs):
+        asked.append(kwargs);return {'state':'READY' if has_picture[0] else 'NONE'}
+    async def publish(connection,**kwargs):
+        if not has_picture[0]:
+            raise HTTPException(422,{'message':'Inventory is not eligible for Shopify publication',
+                                     'missing':['exact storefront-allowed canonical front image']})
+        return {'status':'PUBLISHED'}
+    async def prices(*args,**kwargs):return dict(candidate_count=0,synced_count=0,failed_count=0)
+    async def audit(*args,**kwargs):return {}
+    async def receipt(*args):receipts.append(args);return uuid4()
+    monkeypatch.setattr(jobs,'user_connection',user_connection);monkeypatch.setattr(jobs,'require_platform_admin',authorized)
+    monkeypatch.setattr(jobs,'ensure_stock_image',picture);monkeypatch.setattr(jobs,'publish_inventory_to_shopify',publish)
+    monkeypatch.setattr(jobs,'reconcile_shopify_product_prices',prices);monkeypatch.setattr(jobs,'receipt',receipt)
+    monkeypatch.setattr(jobs,'audit_published_graded_media',audit)
+    settings=SimpleNamespace(shopify_publish_enabled=True,shopify_seller_sync_enabled=True,catalogue_maintenance_actor_user_id=str(actor))
+    done=lambda:[r for r in receipts if r[4].get('inventory_id')==str(card['id']) and r[3]!='RUNNING']
+    await jobs.shopify_pass(pool,settings)
+    assert done()[-1][3]=='COMPLETE' and done()[-1][4]['result']=='NEEDS_REVIEW'
+    has_picture[0]=True
+    await jobs.shopify_pass(pool,settings)
+    assert done()[-1][3]=='COMPLETE' and done()[-1][4]['result']=='PUBLISHED'
+    assert asked==[{'inventory_id':card['id'],'owner_id':card['owner_id'],'user_id':seller}]*2
+    # Looked at again within hours, not minutes, and never dropped: the candidate query's own rule.
+    assert "i.status='APPROVED' and i.sale_intent='FOR_SALE'" in jobs.SHOPIFY_CANDIDATES
+    assert "else interval '6 hours' end" in jobs.SHOPIFY_CANDIDATES
+
+
+@pytest.mark.asyncio
 async def test_daily_price_warm_stops_on_provider_failure_and_reuses_fx(monkeypatch):
     conn=Connection([{'key':'r:'+str(i).zfill(32)} for i in range(201)]);pool=Pool(conn)
     @asynccontextmanager

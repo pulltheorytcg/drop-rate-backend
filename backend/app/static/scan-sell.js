@@ -18,7 +18,7 @@
 "use strict";
 (function () {
   const CONDITIONS = ["Near Mint", "Lightly Played", "Moderately Played", "Heavily Played", "Damaged"];
-  const NO_PICTURE = "No shop picture for this version yet. It goes on sale now and is listed as soon as Drop Rate adds the picture.";
+  const NO_PICTURE = "No shop picture for this version yet. Sell it now and it lists by itself when the picture is ready.";
   const pounds = minor => "£" + (minor / 100).toFixed(2);
   // A guide price under the £1 selling minimum is shown, never pre-filled (11 Dec 2026).
   const underGuide = minor => Number.isInteger(minor) && minor > 0 && minor < 100;

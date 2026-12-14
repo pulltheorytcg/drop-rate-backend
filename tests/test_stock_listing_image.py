@@ -699,3 +699,61 @@ def test_migration_functions_are_narrow():
     assert "'en.onepiece-cardgame.com'" in body and "assets.tcgdex.net" not in body
     assert "from tcg.reference_cards r where r.image_url = p_url" in body
     assert body.count("insert into tcg.audit_events") == 2
+
+
+# --- 14 Dec 2026: the Sell sheet's "Sell when ready" asks, read only, what Sell would find -------------------
+
+async def _outlook(db):
+    return await stock.stock_picture_outlook(db["connection"], inventory_id=ITEM, owner_id=OWNER)
+
+
+def _nothing_written(db):
+    return not (db["inserts"] or db["approvals"] or db["files"] or db["fn_creates"] or db["fn_records"]
+                or db["enlarged"] or db["pending"] or db["fetches"] or db["probes"])
+
+
+OUTLOOK_CASES = {
+    "new card with a catalogue picture": (lambda db: None, "READY"),
+    "no trusted catalogue picture": (lambda db: db.update(url=None), "NONE"),
+    "copy in another language than its catalogue card": (lambda db: db["item"].update(language="Japanese"), "NONE"),
+    "no language at all": (lambda db: db["item"].update(language=None, catalogue_language=None), "NONE"),
+    "ready picture from another owner": (lambda db: db.update(assets=[_asset(owner_id=OTHER_OWNER)]), "READY"),
+    "own picture waiting for approval": (
+        lambda db: db.update(assets=[_asset(approval_status="PENDING", shopify_file_status="NOT_UPLOADED",
+                                            shopify_file_gid=None)]), "READY"),
+    "own picture with unverified rights": (
+        lambda db: db.update(assets=[_asset(approval_status="PENDING", rights_status="PENDING")]), "NONE"),
+    "own picture rejected": (lambda db: db.update(assets=[_asset(approval_status="REJECTED")]), "REJECTED"),
+    "another owner's picture rejected": (
+        lambda db: db.update(assets=[_asset(owner_id=OTHER_OWNER, approval_status="REJECTED")]), "REJECTED"),
+    "comic": (lambda db: db["item"].update(product_type="COMIC"), "SKIPPED"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", sorted(OUTLOOK_CASES))
+async def test_outlook_says_what_sell_would_find_and_writes_nothing(db, case):
+    arrange, expected = OUTLOOK_CASES[case]
+    arrange(db)
+    assert await _outlook(db) == expected
+    assert _nothing_written(db), "the outlook never creates, approves or uploads anything"
+    # The same card, sold: Sell reports no picture exactly when the outlook said so, and rejected likewise.
+    sold = (await _ensure(db))["state"]
+    assert (sold == "NONE") == (expected == "NONE"), (case, sold)
+    assert (sold == "REJECTED") == (expected == "REJECTED"), (case, sold)
+    assert (sold == "SKIPPED") == (expected == "SKIPPED"), (case, sold)
+
+
+@pytest.mark.asyncio
+async def test_outlook_for_an_unknown_item_or_another_owner_is_skipped(db):
+    assert await stock.stock_picture_outlook(db["connection"], inventory_id=ITEM, owner_id=OWNER) == "READY"
+    db["item"] = None
+    assert await _outlook(db) == "SKIPPED"
+
+
+@pytest.mark.asyncio
+async def test_outlook_never_raises(db, monkeypatch):
+    async def broken(connection, item):
+        raise RuntimeError("database went away")
+    monkeypatch.setattr(stock, "_reference_url", broken)
+    assert await _outlook(db) == "SKIPPED"
