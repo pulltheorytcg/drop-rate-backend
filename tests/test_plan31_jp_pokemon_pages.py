@@ -64,6 +64,8 @@ def _world(monkeypatch, db, prices):
 
     monkeypatch.setattr(cp, "user_connection", fake_user_connection)
     monkeypatch.setattr(cp, "price_printings", fake_prices)
+    from test_plan30_card_pages import fake_progress
+    fake_progress(monkeypatch)
 
 
 ROWS = [

@@ -294,3 +294,29 @@ def test_scope_check_names_the_missing_permission(granted, ok):
     else:
         with pytest.raises(sb.BlogScopeMissing, match="write_content"):
             asyncio.run(sb.check_scopes(Client()))
+
+
+@pytest.mark.parametrize("url,ok", [
+    ("https://assets.tcgdex.net/ja/SV/SV3/020/high.webp", True),
+    ("https://en.onepiece-cardgame.com/images/cardlist/card/OP17-001.png", False),   # SAMPLE mark
+    ("https://www.pokemon-card.com/assets/images/card_images/large/SV3/044.jpg", False),  # personal use only
+    ("http://assets.tcgdex.net/ja/x/high.webp", False), ("", False), (None, False)])
+def test_picture_only_from_unmarked_official_sources(url, ok):
+    pic = sb.picture({"image_url": url, "name_en": "Charizard ex", "number": "201/165"})
+    assert (pic is not None) == ok
+    if ok:
+        assert pic["url"] == url and "official card picture" in pic["altText"]   # the stored URL, unaltered
+
+
+def test_post_carries_the_top_cards_picture_only_when_allowed():
+    entry = _rich_set()
+    top = max(entry["cards"], key=sb.minor_of)
+    args = dict(handles=_handles(entry["cards"]), products={}, set_pages={entry["handle"]}, today=TODAY)
+    assert sb.new_set_article(entry, **args)["picture"] is None
+    top["image_url"] = "https://assets.tcgdex.net/ja/SV/SV3/020/high.webp"
+    post = sb.new_set_article(entry, **args)
+    assert post["picture"]["url"] == top["image_url"]
+    assert sb.article_input("gid://shopify/Blog/1", post, now=NOW)["image"]["url"] == top["image_url"]
+    top["image_url"] = "https://en.onepiece-cardgame.com/images/cardlist/card/OP99-100.png"
+    post = sb.new_set_article(entry, **args)
+    assert post["picture"] is None and "image" not in sb.article_input("gid://shopify/Blog/1", post, now=NOW)
