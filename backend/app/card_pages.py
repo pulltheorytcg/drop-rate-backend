@@ -825,14 +825,17 @@ async def price_printings(connection: Any, cards: list[Mapping[str, Any]], *, no
     return out
 
 
-EXACT_MATCH_MARK = "CARDMARKET_ID"  # match bases that name the exact Cardmarket product (e.g. via CardTrader)
+TCGDEX_EXACT = "TCGDEX_CARD_CARDMARKET_ID"
+# Match bases that tie a guide to its exact Cardmarket product: the parallel guard's list (#1650) plus
+# TCGdex's own per-card Cardmarket product.
+EXACT_BASES = market_price.VERIFIED_PARALLEL_BASES | {TCGDEX_EXACT}
 
 
 def match_basis(quote: Mapping[str, Any]) -> str:
     """How a Cardmarket quote was tied to this printing. TCGdex quotes come from the card's own
     Cardmarket product (TCGdex holds the id), so they count as exact; bulk-feed quotes carry their own."""
     if quote.get("source") == "TCGDEX_CARDMARKET":
-        return "TCGDEX_CARD_CARDMARKET_ID"
+        return TCGDEX_EXACT
     return str(quote.get("match_basis") or "UNKNOWN")
 
 
@@ -850,7 +853,7 @@ def price_quotable(price: Mapping[str, Any] | None) -> bool:
         return isinstance(price.get("seller_count"), int) and price["seller_count"] >= market_price.MIN_SELLERS
     if price.get("source") == market_price.CARDMARKET:
         bases = [b for b in str(price.get("match_basis") or "").split(",") if b]
-        return bool(bases) and all(EXACT_MATCH_MARK in b for b in bases)
+        return bool(bases) and all(b in EXACT_BASES for b in bases)
     return False
 
 

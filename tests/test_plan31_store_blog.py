@@ -343,6 +343,8 @@ def test_a_name_and_number_parallel_is_never_named_with_its_price():
     ({"market_value_minor": 500, "source": "EBAY_ASKING", "seller_count": 2}, False),
     ({"market_value_minor": 500, "source": "CARDMARKET", "match_basis": EXACT}, True),
     ({"market_value_minor": 500, "source": "CARDMARKET", "match_basis": "TCGDEX_CARD_CARDMARKET_ID"}, True),
+    ({"market_value_minor": 500, "source": "CARDMARKET",
+      "match_basis": "OFFICIAL_JP_EN_BASE_ID_AND_UNIQUE_NONENGLISH_MARKET_PRODUCT"}, True),
     ({"market_value_minor": 500, "source": "CARDMARKET", "match_basis": NAME_ONLY}, False),
     ({"market_value_minor": 500, "source": "CARDMARKET", "match_basis": EXACT + "," + NAME_ONLY}, False),
     ({"market_value_minor": 500, "source": "CARDMARKET", "match_basis": "EXACT_PREMIUM_RELEASE_UNIQUE_PRINTING"}, False),

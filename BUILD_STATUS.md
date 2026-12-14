@@ -3,7 +3,7 @@
 - **Why:** the first OP-17 post headlined Luffy EB04-061 (Parallel 2) at £3,515.39: one Cardmarket trend value matched by name and number only, about 150 times its sibling printing.
 - **Change:**
   - `card_pages.price_printings` adds `match_basis` to Cardmarket decisions (TCGdex quotes count as the card's own product).
-  - `card_pages.price_quotable(price)` is True only for eBay UK asking from 3+ sellers, or a Cardmarket price whose every match basis names the exact Cardmarket product (`*CARDMARKET_ID`).
+  - `card_pages.price_quotable(price)` is True only for eBay UK asking from 3+ sellers, or a Cardmarket price whose every match basis is an exact-product basis (`market_price.VERIFIED_PARALLEL_BASES` or TCGdex).
   - `store_blog` names, ranks, averages and pictures only quotable prices. New-set posts need 5+ quotable cards at £1+. Movers skip unquotable cards. The wanted post names a price only for eBay from 3+ sellers. An unquotable card is never headlined (`outlier()` reports the 20× ratio).
   - Stored prices are unchanged; page digests are unaffected.
 - **Tests:** `tests/test_plan31_store_blog.py` (+6 groups).
