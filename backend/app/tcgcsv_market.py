@@ -209,14 +209,26 @@ def guide_quote(ref, product, prices, observed, conversion):
 
 
 class FreeExportClient:
-    def __init__(self, http):
+    """Paced, size-capped reader for reviewed TCGCSV endpoints only.
+
+    ``categories`` and ``max_requests`` default to the Dragon Ball adapter;
+    other adapters pass their own reviewed categories and request budget.
+    """
+
+    def __init__(self, http, *, categories=tuple(CATEGORIES), max_requests=MAX_REQUESTS,
+                 resources=("products", "prices")):
         self.http, self.requests, self.bytes = http, 0, 0
         self.digests = {}
+        if not categories or any(type(c) is not int or c <= 0 for c in categories):
+            raise ValueError("invalid TCGCSV categories")
+        self.path_pattern = (r"tcgplayer/(?:" + "|".join(str(c) for c in sorted(set(categories)))
+                             + r")/(?:groups|[1-9][0-9]*/(?:" + "|".join(resources) + r"))")
+        self.max_requests = max_requests
 
     async def get(self, path, *, timestamp=False):
-        if (path != "last-updated.txt" and not re.fullmatch(r"tcgplayer/(?:27|80)/(?:groups|[1-9][0-9]*/(?:products|prices))", path)):
+        if (path != "last-updated.txt" and not re.fullmatch(self.path_pattern, path)):
             raise SourceError("UNREVIEWED_ENDPOINT")
-        if self.requests >= MAX_REQUESTS:
+        if self.requests >= self.max_requests:
             raise SourceError("REQUEST_BUDGET_EXHAUSTED")
         await asyncio.sleep(.25)
         self.requests += 1

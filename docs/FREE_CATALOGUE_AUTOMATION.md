@@ -76,6 +76,15 @@ No schema migration or extra Railway service is needed. If permission is later
 established, use the existing R2 configuration and maintenance administrator,
 then verify committed counts independently from attempted writes.
 
+## TCGCSV Pokémon reference pictures (prepared, flag off)
+
+`backend/app/tcgcsv_pokemon_artwork.py` fills blank TCGdex Pokémon pictures
+from TCGCSV categories 3 (English) and 85 (Japan): products only, no prices,
+one pass per 24 hours (~100 requests), same User-Agent and limits as above.
+It is reference art only, never store or listing media, and stays behind
+`TCG_TCGCSV_POKEMON_ARTWORK_ENABLED=false` while the rights hold above is open.
+Dry run: `python backend/scripts/tcgcsv_pokemon_artwork.py --from-settings`.
+
 ## Other free sources and limits
 
 | Source | Useful data | Current boundary |
