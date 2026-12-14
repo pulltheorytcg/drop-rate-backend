@@ -126,8 +126,10 @@ def build_month(system_code: str, first: date, rows: list[Mapping[str, Any]], *,
         label = name
         if cover and not cover.get("covered"):
             # Lead decision 14 Dec: say what the average covers when the rarer cards have no price.
-            label = (f"{name} · average of the {len(members)} cards with a price "
-                     f"(of {cover['cards']}; most rarer cards unpriced)")
+            missing = cover.get("rare", 0) - cover.get("rare_priced", 0)
+            label = (f"{name} · average of the {len(members)} cards with a price (of {cover['cards']}; "
+                     + (f"{missing} of {cover['rare']} rarer cards unpriced)" if cover.get("rare")
+                        else "some rarer cards unpriced)"))
         set_rows.append({"s": label, "n": len(members), "from": _p(s // len(members)), "to": _p(e // len(members)),
                          "pct": round((e - s) / s * 100, 1), "covered": bool(not cover or cover.get("covered"))})
     set_rows.sort(key=lambda r: (-r["to"], r["s"]))

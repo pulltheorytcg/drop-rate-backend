@@ -101,6 +101,25 @@ EXACT_PRODUCT_BASES = frozenset({"CARDTRADER_ONE_PIECE_BLUEPRINT_ENGLISH_CARDMAR
 _PARALLEL_ID = re.compile(r"_p\d+$")
 
 
+# Lead decision 14 Dec 2026 (display only): a parallel or alternate art is quoted with a Cardmarket price
+# only when the guide is tied to its exact Cardmarket product. A name-and-number match on a parallel
+# showed Luffy EB04-061 Parallel 2 at GBP 3,515 (one trend value, ~150x Parallel 1). Bases are unaffected.
+VERIFIED_PARALLEL_BASES = frozenset({
+    "CARDTRADER_ONE_PIECE_BLUEPRINT_ENGLISH_CARDMARKET_ID",
+    "CARDTRADER_ONE_PIECE_BASE_BLUEPRINT_NONENGLISH_CARDMARKET_ID",
+    "OFFICIAL_JP_EN_BASE_ID_AND_UNIQUE_NONENGLISH_MARKET_PRODUCT",
+})
+
+
+def cardmarket_verified(quotes: Any, provider_id: Any) -> bool:
+    """False for a parallel whose usable Cardmarket quote is not an exact-product match."""
+    if not _PARALLEL_ID.search(str(provider_id or "")):
+        return True
+    return any(isinstance(q, dict) and q.get("source") in CARDMARKET_QUOTE_SOURCES
+               and q.get("match_basis") in VERIFIED_PARALLEL_BASES and quote_usable(q)
+               for q in (quotes if isinstance(quotes, list) else []))
+
+
 def exact_id_quotes_enabled() -> bool:
     return os.getenv(EXACT_ID_SETTING, "true").strip().lower() not in {"0", "false", "no", "off"}
 
