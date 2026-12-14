@@ -25,6 +25,7 @@ from .seller_hub_launch import router as seller_hub_launch_router
 from .store_boost import router as store_boost_router
 from .growth_report import router as growth_report_router
 from .store_own_stock import router as store_own_stock_router
+from .shopify_pool_prices import router as shopify_pool_prices_router
 from .price_badge import router as price_badge_router
 from .search_console import router as search_console_router
 from .card_demand import router as wanted_router, founder_router as wanted_founder_router
@@ -715,6 +716,7 @@ def create_app() -> FastAPI:
     app.include_router(store_boost_router)
     app.include_router(growth_report_router)
     app.include_router(store_own_stock_router)
+    app.include_router(shopify_pool_prices_router)
     app.include_router(price_badge_router)
     app.include_router(search_console_router)
     app.include_router(wanted_router)
