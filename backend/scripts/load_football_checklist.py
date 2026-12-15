@@ -72,7 +72,10 @@ async def main(argv=None) -> int:
             actor = args.actor_user_id or UUID(settings.catalogue_maintenance_actor_user_id or "")
             pool = await create_pool(settings, min_size=1, max_size=2, application_name="football-checklist")
         if args.publish:
-            print(json.dumps(await fc.publish_staged(pool, actor), default=str))
+            store = fc.PgStageStore(pool, actor)
+            rechecked = await fc.recheck_staging_seasons(store)
+            result = await fc.publish_staged(pool, actor, store=store)
+            print(json.dumps({**result, "seasons_rechecked": rechecked}, default=str))
             return 0
         async with httpx.AsyncClient() as client:
             fetcher = fc.PoliteFetcher(client, max_requests=args.max_requests)
