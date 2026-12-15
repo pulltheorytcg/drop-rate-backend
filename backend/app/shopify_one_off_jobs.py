@@ -374,8 +374,12 @@ class SmallImagesApply(BaseModel):
 
 def _image_audit(user: AuthenticatedUser):
     async def audit(connection: Any, outcome: Mapping[str, Any], members: list[dict]) -> None:
-        action = ("SHOPIFY_LISTING_IMAGE_ENLARGED" if outcome["status"] == "FIXED"
-                  else "SHOPIFY_LISTING_IMAGE_ENLARGE_FAILED")
+        if outcome.get("added"):    # a product that had no picture got its stock picture (15 Dec 2026)
+            action = ("SHOPIFY_LISTING_IMAGE_ADDED" if outcome["status"] == "FIXED"
+                      else "SHOPIFY_LISTING_IMAGE_ADD_FAILED")
+        else:
+            action = ("SHOPIFY_LISTING_IMAGE_ENLARGED" if outcome["status"] == "FIXED"
+                      else "SHOPIFY_LISTING_IMAGE_ENLARGE_FAILED")
         for member in members:
             await _insert_audit(
                 connection, owner_id=member["owner_id"], actor=user.user_id, action=action,

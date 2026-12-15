@@ -47,7 +47,10 @@ GAME_CASE = "case r.system_code " + " ".join(
 # A source must identify the exact printing, not merely share a card number or
 # set. These images are private collection references, never publication media.
 REFERENCE_ART_SQL = f"""
-select p.id,p.language as catalogue_language,array_agg(distinct art.url) filter(where nullif(btrim(art.url),'') is not null) as urls
+select p.id,p.language as catalogue_language,array_agg(distinct art.url) filter(where nullif(btrim(art.url),'') is not null) as urls,
+ (select pr.attributes->>'reference_key' from tcg.catalogue_product_profiles pr
+   where pr.catalogue_id=p.id and pr.system_code='SPORTS_CARDS'
+     and pr.attributes->>'reference_provider'='sportscardchecklist') as football_reference_key
 from tcg.catalogue_products p
 left join lateral (
  select r.image_url as url from tcg.reference_cards r
@@ -125,7 +128,32 @@ async def japanese_stand_in_url(connection, catalogue_id) -> str | None:
     return url if url and _trusted_reference_url(url) else None
 
 
-async def add_reference_artwork(connection, items):
+def _football_language(item) -> bool:
+    """The checklist is English; a copy recorded in another language never shows its picture."""
+    return clean_language(item.get("language")) in (None, "English")
+
+
+async def add_football_artwork(connection, raw_items, linked_ids=None) -> None:
+    """A football card added from the checklist shows our copy of exactly that card's picture.
+
+    Only the path is set (never ``reference_image_url``, which listing pictures read: they take
+    the football picture through stock_listing_image, from our stored copy). In a list the path
+    is offered only once our copy exists; a single item (the item screen) may copy it on demand.
+    """
+    wanted = [item for item in raw_items if item.get("catalogue_id") and item.get("id")
+              and (linked_ids is None or item["catalogue_id"] in linked_ids)
+              and not item.get("reference_image_path") and _football_language(item)]
+    if not wanted:
+        return
+    from .football_checklist_api import linked_pictures
+    pictures = await linked_pictures(connection, [item["catalogue_id"] for item in wanted])
+    for item in wanted:
+        picture = pictures.get(item["catalogue_id"])
+        if picture and (picture["copied"] or len(raw_items) == 1):
+            item["reference_image_path"] = f"/api/v1/owner/inventory/{item['id']}/reference-image"
+
+
+async def add_reference_artwork(connection, items, *, football: bool = True):
     for item in items:
         item.pop('reference_image_url', None)
         item.pop('reference_image_path', None)
@@ -149,6 +177,9 @@ async def add_reference_artwork(connection, items):
         if len(urls) == 1 and _trusted_reference_url(urls[0]):
             item["reference_image_url"] = urls[0]
             item["reference_image_path"] = f"/api/v1/owner/inventory/{item['id']}/reference-image"
+    linked = {cid for cid, row in by_id.items() if row.get("football_reference_key")}
+    if football and linked:   # only football cards linked to the checklist (football_checklist_api)
+        await add_football_artwork(connection, raw_items, linked)
     await add_japanese_stand_in(connection, raw_items)
     await add_saved_book_artwork(connection, raw_items)
     return items
@@ -189,7 +220,11 @@ select i.id,i.inventory_code,i.catalogue_id,i.version,i.status,i.sale_intent,
  (select l.sync_state from tcg.shopify_inventory_links l
    where l.inventory_id=i.id and l.owner_id=i.owner_id and not l.test_mode
    order by l.last_synced_at desc limit 1) as shopify_state,
- (select coalesce(nullif(m.shopify_cdn_url,''),m.public_source_url) from tcg.media_assets m
+ -- TCGplayer / football checklist stock pictures are shown only from Shopify's copy (made from our
+ -- stored copy), never by their source address (stock_listing_image.COPY_SOURCES).
+ (select coalesce(nullif(m.shopify_cdn_url,''),case when m.public_source_url ~
+     '^https://(tcgplayer-cdn[.]tcgplayer[.]com|stock-photos[.]gletech[.]com)/' then null
+     else m.public_source_url end) from tcg.media_assets m
    where ((m.scope='INVENTORY_ITEM' and m.inventory_id=i.id and m.owner_id=i.owner_id
            and m.rights_tier='FIRST_PARTY_CAPTURE')
        or (m.scope in ('CANONICAL_CARD','CANONICAL_PRODUCT') and m.inventory_id is null
@@ -394,10 +429,25 @@ async def reference_image(inventory_id: UUID, request: Request,
         if row is None:
             raise HTTPException(404, "Inventory item not found")
         item = dict(row)
-        await add_reference_artwork(connection, [item])
-        stand_in_url = None
+        await add_reference_artwork(connection, [item], football=False)
+        stand_in_url = football = None
         if not item.get("reference_image_url") and stand_in == "japanese" and not is_graded_item(item):
             stand_in_url = await japanese_stand_in_url(connection, item.get("catalogue_id"))
+        if (not item.get("reference_image_url") and not stand_in_url and not is_graded_item(item)
+                and _football_language(item)):
+            from .football_checklist_api import exact_linked_picture
+            football = await exact_linked_picture(connection, item.get("catalogue_id"))
+    if football:
+        # Our stored copy of exactly this card's checklist picture (copied now if this is the
+        # first look); never the provider's address.
+        from .football_checklist_api import copy_picture
+        data = await copy_picture(request.app.state.db_pool, user.user_id, request.state.request_id,
+                                  football["key"])
+        if data is None:
+            raise HTTPException(404, "No exact reference image is available")
+        return Response(data, media_type="image/webp", headers={
+            "Cache-Control": "private, max-age=300", "Vary": "Authorization",
+            "X-Drop-Rate-Image": "REFERENCE_ONLY", "X-Content-Type-Options": "nosniff"})
     if not item.get("reference_image_url") and not stand_in_url:
         raise HTTPException(404, "No exact reference image is available")
     payload = await reference_thumbnail(item.get("reference_image_url") or stand_in_url)
