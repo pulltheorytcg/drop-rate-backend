@@ -148,7 +148,7 @@ def test_an_empty_language_is_inferred_only_when_the_set_exists_in_one_language(
 
 def test_an_empty_language_is_not_inferred_when_the_set_exists_in_two_languages():
     [entry] = run([product(language=None)], OP07_119)
-    assert entry["status"] == "NOT_LINKED" and entry["reason"] == "LANGUAGE_UNKNOWN_SET_IN_SEVERAL_LANGUAGES"
+    assert entry["status"] == "NOT_LINKED" and entry["reason"] == "LANGUAGE_UNKNOWN_NO_HELD_COPIES"
     assert entry["matches_by_language"] == {"English": 1, "Japanese": 1}
     assert entry["target"] is None
 
@@ -243,6 +243,8 @@ class FakeDb:
                     if p["id"] in set(args[0])]
         if sql == u.REFERENCES_SQL:
             return self.refs
+        if sql == u.HELD_SQL:
+            return [dict(h, catalogue_id=p["id"]) for p in self.products for h in p.get("held", [])]
         if sql == u.SETS_SQL:
             return sets_of(self.refs)
         if sql == u.LINKED_SQL:
@@ -338,3 +340,59 @@ def test_the_daily_catalogue_pass_calls_the_hook():
     from pathlib import Path
     source = (Path(u.__file__).parent / "catalogue_maintenance.py").read_text(encoding="utf-8")
     assert "await unlinked_stock_daily_pass(pool,actor)" in source
+
+
+# --- second pass: language from held copies, MC, keyed pictures ------------------------------------
+
+def scan(language):
+    return {"language": language, "imported": False, "source": "OWNER_SCAN", "seller_confirmed": True}
+
+
+def imported(language):
+    return {"language": language, "imported": True, "source": None, "seller_confirmed": False}
+
+
+def test_a_seller_confirmed_scan_language_links_when_every_copy_agrees():
+    row = dict(product(language=None), held=[scan("English"), imported("English")])
+    [entry] = run([row], OP07_119)
+    assert entry["status"] == "WOULD_LINK" and entry["target"]["language"] == "English"
+    assert entry["language_basis"] == "SELLER_CONFIRMED_SCAN_ALL_COPIES_AGREE" and entry["confidence"] == 0.95
+
+
+def test_an_import_default_language_alone_never_decides():
+    row = dict(product(language=None), held=[imported("English"), imported("English")])
+    [entry] = run([row], OP07_119)
+    assert entry["status"] == "NOT_LINKED" and entry["reason"] == "LANGUAGE_UNKNOWN_ONLY_AN_IMPORT_DEFAULT"
+
+
+def test_copies_that_disagree_or_an_unknown_scan_never_decide():
+    for held in ([scan("English"), imported("Japanese")], [scan("Unknown"), imported("English")]):
+        [entry] = run([dict(product(language=None), held=held)], OP07_119)
+        assert entry["status"] == "NOT_LINKED" and entry["reason"] == "LANGUAGE_UNKNOWN_HELD_COPIES_DISAGREE"
+
+
+def test_held_copies_veto_a_set_inferred_language_and_korean_copies_are_never_priced():
+    base = dict(product("Mega Charizard X ex", language=None, game="Pokemon", set_name="MEGA Dream ex",
+                        number="223/193", variant="Holofoil", profile="POKEMON_TCG"))
+    [entry] = run([dict(base, held=[imported("English")])], pokemon_refs())
+    assert entry["status"] == "NOT_LINKED" and entry["reason"] == "HELD_COPIES_CONTRADICT_THE_SET_LANGUAGE"
+    [entry] = run([dict(base, held=[scan("Korean")])], pokemon_refs())
+    assert entry["status"] == "NO_REFERENCE" and entry["reason"] == "KOREAN_COLLECTION_ONLY_NEVER_PRICED"
+    [entry] = run([dict(base, held=[imported("Japanese")])], pokemon_refs())
+    assert entry["status"] == "WOULD_LINK" and entry["language_basis"] == "SET_EXISTS_IN_ONE_LANGUAGE"
+
+
+def test_start_deck_100_battle_collection_resolves_only_here_not_on_card_pages():
+    from app.card_pages import JP_POKEMON_SET_NAMES
+    assert "MC" not in JP_POKEMON_SET_NAMES and u.JP_SET_NAMES["MC"] == "Start Deck 100 Battle Collection"
+    refs = [ref("MC-630", "Japanese", system="POKEMON_TCG", provider="TCGdex", number="630/742", set_id="MC",
+                set_name="スタートデッキ100 バトルコレクション")]
+    [entry] = run([product("Terapagos ex", language=None, game="Pokemon", number="630/742", variant="Normal",
+                           set_name="Start Deck 100 Battle Collection", profile="POKEMON_TCG")], refs)
+    assert entry["status"] == "WOULD_LINK" and entry["target"]["provider_id"] == "MC-630"
+
+
+def test_owner_inventory_shows_the_picture_of_a_finish_keyed_link_too():
+    from pathlib import Path
+    source = (Path(u.__file__).parent / "owner_inventory.py").read_text(encoding="utf-8")
+    assert "m.provider_variant_key in ('',p.variant) and m.match_status='VERIFIED'" in source

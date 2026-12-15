@@ -213,6 +213,11 @@ def title_index(sets: Iterable[Mapping[str, Any]]) -> dict[str, set[str]]:
     return index
 
 
+# Reviewed Japanese set names used only for linking here. card_pages.JP_POKEMON_SET_NAMES drives the public
+# card pages and stays equal to tcg_series; MC is added only here so no new pages are published.
+JP_SET_NAMES = {**JP_POKEMON_SET_NAMES, "MC": "Start Deck 100 Battle Collection"}
+
+
 def pokemon_set_ids(set_name: object, sets: Iterable[Mapping[str, Any]]) -> dict[str, set[str]]:
     """language -> TCGdex set ids that a Pokemon catalogue set name names (English title, or the
     reviewed English name of a Japanese set in card_pages.JP_POKEMON_SET_NAMES)."""
@@ -224,10 +229,49 @@ def pokemon_set_ids(set_name: object, sets: Iterable[Mapping[str, Any]]) -> dict
         if row.get("system_code") != "POKEMON_TCG" or row.get("provider") != "TCGdex":
             continue
         language, set_id = str(row.get("language")), str(row.get("set_id"))
-        title = row.get("name") if language == "English" else JP_POKEMON_SET_NAMES.get(set_id)
+        title = row.get("name") if language == "English" else JP_SET_NAMES.get(set_id)
         if title and normalized(title) == wanted:
             found[language].add(set_id)
     return found
+
+
+# --- Language evidence from the held copies (second pass, 15 Dec 2026) ----------------------------
+#
+# Where inventory_items.language comes from, per creation path:
+#  * Collectr import (imports.py:247-253): the export has no Language column, so every row takes the
+#    batch default_language: a DEFAULT, not a statement about the card. Several Japanese Pokemon
+#    copies were later corrected English -> Japanese by hand (audit_events), which confirms that.
+#  * September Shopify setup: the language came from our own records; the shop titles were written
+#    from the same records (catalogue_library_links.resolvability), so they corroborate nothing.
+#  * Owner scan / graded-certificate scan (owner_portal_api, source OWNER_SCAN /
+#    OWNER_GRADED_CERTIFICATE_SCAN, seller_confirmed): the seller confirms the printing and its
+#    language on the scan; an unreadable language is stored as 'Unknown', never defaulted.
+# So a language is taken from held copies only when at least one seller-confirmed scan states it and
+# every active copy (imported ones included) records the same language. Imported defaults alone never
+# decide; One Piece set titles do not either (Collectr files Japanese cards under English titles).
+
+SCAN_SOURCES = frozenset({"OWNER_SCAN", "OWNER_GRADED_CERTIFICATE_SCAN"})
+
+
+def held_language_evidence(held: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """{languages: every language the active copies record, stated: the one language seller-confirmed
+    scans state when every copy agrees (else None), why_not: the reason when there is none}."""
+    held = list(held)
+    languages = sorted({str(clean_language(h.get("language")) or "") for h in held} - {""})
+    stated = {str(clean_language(h.get("language")) or "") for h in held
+              if not h.get("imported") and h.get("source") in SCAN_SOURCES and h.get("seller_confirmed")}
+    stated -= {"", "Unknown"}
+    if len(stated) == 1 and languages == sorted(stated):
+        return {"languages": languages, "stated": next(iter(stated)), "why_not": None}
+    if not held:
+        why = "LANGUAGE_UNKNOWN_NO_HELD_COPIES"
+    elif len(languages) > 1:
+        why = "LANGUAGE_UNKNOWN_HELD_COPIES_DISAGREE"
+    elif not stated:
+        why = "LANGUAGE_UNKNOWN_ONLY_AN_IMPORT_DEFAULT"
+    else:
+        why = "LANGUAGE_UNKNOWN_HELD_COPIES_DISAGREE"
+    return {"languages": languages, "stated": None, "why_not": why}
 
 
 # --- The plan ------------------------------------------------------------------------------------
@@ -292,7 +336,7 @@ def plan_row(product: Mapping[str, Any], refs: list[Mapping[str, Any]],
         "set_name": product.get("set_name"), "card_number": product.get("card_number"),
         "variant": product.get("variant"), "language": product.get("language"),
         "product_type": product.get("product_type"), "target": None, "candidates": [],
-        "inferred_language": None, "rule": None, "confidence": None}
+        "inferred_language": None, "language_basis": None, "rule": None, "confidence": None}
 
     def verdict(status: str, reason: str, **extra: Any) -> dict[str, Any]:
         entry.update(status=status, reason=reason, **extra)
@@ -344,14 +388,26 @@ def plan_row(product: Mapping[str, Any], refs: list[Mapping[str, Any]],
         entry["candidates"] = [_candidate(r) for r in at_number if language in (None, str(r["language"]))]
         return verdict("NO_REFERENCE", "SET_NOT_IN_LIBRARY")
     if language is None:
-        if len(set_languages) != 1:
+        held = held_language_evidence(product.get("held") or [])
+        entry["held_languages"] = held["languages"]
+        if "Korean" in held["languages"]:
+            return verdict("NO_REFERENCE", "KOREAN_COLLECTION_ONLY_NEVER_PRICED")
+        if len(set_languages) == 1:
+            language = next(iter(set_languages))
+            # The set says the language; held copies that record another one veto it.
+            if held["languages"] and set(held["languages"]) != {language}:
+                return verdict("NOT_LINKED", "HELD_COPIES_CONTRADICT_THE_SET_LANGUAGE")
+            entry["language_basis"] = "SET_EXISTS_IN_ONE_LANGUAGE"
+        elif held["stated"] and held["stated"] in set_languages:
+            language = held["stated"]
+            entry["language_basis"] = "SELLER_CONFIRMED_SCAN_ALL_COPIES_AGREE"
+        else:
             per_language = {lang: [_candidate(r) for r in candidates_in(
                 product, refs, lang, system=system, code=code, pokemon_ids=pokemon_ids,
                 bare_name=bare_name, treatment=treatment)[0]] for lang in sorted(set_languages)}
             entry["candidates"] = [c for rows in per_language.values() for c in rows]
-            return verdict("NOT_LINKED", "LANGUAGE_UNKNOWN_SET_IN_SEVERAL_LANGUAGES",
+            return verdict("NOT_LINKED", held["why_not"] or "LANGUAGE_UNKNOWN_SET_IN_SEVERAL_LANGUAGES",
                            matches_by_language={k: len(v) for k, v in per_language.items()})
-        language = next(iter(set_languages))
         entry["inferred_language"] = language
     elif language not in set_languages:
         return verdict("NO_REFERENCE", "SET_NOT_IN_LIBRARY_IN_THIS_LANGUAGE")
@@ -369,7 +425,7 @@ def plan_row(product: Mapping[str, Any], refs: list[Mapping[str, Any]],
     full = rule != "ONLY_PRINTING_IN_SET" and entry["inferred_language"] is None
     entry.update(target={**_candidate(row), "system_code": row["system_code"], "source_url": row.get("source_url"),
                          "variant_key": ""},
-                 rule=rule if entry["inferred_language"] is None else rule + "+LANGUAGE_FROM_SET",
+                 rule=rule if entry["inferred_language"] is None else f'{rule}+{entry["language_basis"]}',
                  confidence=1 if full else 0.95)
     profile = product.get("profile_system_code")
     if not profile:
@@ -441,6 +497,9 @@ REFERENCES_SQL = """select r.provider,r.system_code,r.language,r.provider_id,r.s
 from tcg.reference_cards r join tcg.reference_sets s using(provider,system_code,language,set_id)
 where r.system_code=any($1::text[]) and r.number_key=any($2::text[]) and r.language=any($3::text[])
   and (s.release_date is null or s.release_date<=current_date)"""
+HELD_SQL = """select catalogue_id,language,import_batch_id is not null as imported,source_record->>'source' as source,
+       coalesce((source_record->>'seller_confirmed')::boolean,false) as seller_confirmed
+from tcg.inventory_items where catalogue_id=any($1::uuid[]) and status=any($2::text[])"""
 SETS_SQL = """select provider,system_code,language,set_id,name from tcg.reference_sets
 where system_code=any($1::text[]) and language=any($2::text[])"""
 LINKED_SQL = """select source_provider,provider_id,provider_language,provider_variant_key,catalogue_id
@@ -462,6 +521,11 @@ async def load_plan(connection: Any) -> list[dict[str, Any]]:
     if not ids:
         return []
     products = [dict(r) for r in await connection.fetch(PRODUCTS_SQL, ids)]
+    held: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in await connection.fetch(HELD_SQL, ids, list(HELD_STATUSES)):
+        held[str(row["catalogue_id"])].append(dict(row))
+    for product in products:
+        product["held"] = held.get(str(product["id"]), [])
     keys = sorted({collector_key(p.get("card_number")) for p in products if p.get("card_number")} - {""})
     refs = [dict(r) for r in await connection.fetch(REFERENCES_SQL, list(SYSTEMS), keys, list(LANGUAGES))] if keys else []
     sets = [dict(r) for r in await connection.fetch(SETS_SQL, list(SYSTEMS), list(LANGUAGES))]
@@ -490,6 +554,7 @@ async def apply_plan(connection: Any, *, limit: int = MAX_PER_PASS) -> dict[str,
         target, cid = entry["target"], UUID(entry["catalogue_id"])
         evidence = {"rule": RULE, "match_rule": entry["rule"], "verified_by": "SYSTEM_UNIQUE_MATCH",
                     "treatment": entry.get("treatment"), "inferred_language": entry["inferred_language"],
+                    "language_basis": entry["language_basis"], "held_languages": entry.get("held_languages"),
                     "printing": f'{target["provider"]}:{target["language"]}:{target["provider_id"]}'}
         source = target.get("source_url") if str(target.get("source_url") or "").startswith("https://") else None
         try:
