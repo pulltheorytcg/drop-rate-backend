@@ -40,7 +40,7 @@ from .ebay_budget import (
     ASKED_FOR, ASKED_FOR_HOLD_BACK, CLAIMS, DEFAULT_CALLS_PER_SLOT, NO_CARDMARKET, SLOTS_PER_RUN, STOCK, claim_of,
     held_back, runs_until_release, slots_for_run,
 )
-from . import no_cardmarket_asking
+from . import catalogue_asking, no_cardmarket_asking
 from .ebay_official_client import EbayOfficialClient
 from .reference_applicability import DIGITAL_REFERENCE_SQL
 from .reference_asking_backfill import (
@@ -515,10 +515,13 @@ def batch_details(settings) -> bool:
 
 
 async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALLS_PER_SLOT,
-                         asked_for=no_asked_for, wide=False, backoff=False, cap=None, no_cardmarket=False):
+                         asked_for=no_asked_for, wide=False, backoff=False, cap=None, no_cardmarket=False,
+                         sports=False):
     """This run's cards: ``(targets, stock target count, plan)``.
 
-    ``plan`` holds the slots each claim was given and the run's call limit.
+    ``plan`` holds the slots each claim was given and the run's call limit. With ``sports`` (and
+    ``no_cardmarket``) held football cards take the NO_CARDMARKET claim's first slots, ahead of the
+    Naruto rotation; they are returned in ``plan["catalogue_targets"]`` for catalogue_asking.
     """
     if cap is None:
         cap = min(MAX_DAILY, WIDE_DAILY_CAP) if wide else MAX_DAILY
@@ -550,20 +553,34 @@ async def choose_targets(connection, now, *, used_today=0, per_slot=DEFAULT_CALL
         nocm_stock = await no_cardmarket_asking.naruto_stock(connection, timeout=SELECTION_TIMEOUT_SECONDS)
         nocm_pool = await no_cardmarket_asking.naruto_pool(connection, now, timeout=SELECTION_TIMEOUT_SECONDS)
         nocm_catalogue = await no_cardmarket_asking.catalogue_stock(connection, timeout=SELECTION_TIMEOUT_SECONDS)
+    sports_ready, sports_refused = [], {}
+    if no_cardmarket and sports:
+        sports_ready, sports_refused = await catalogue_asking.held_targets(
+            connection, now, timeout=SELECTION_TIMEOUT_SECONDS)
     candidates, held = candidate_keys(stock, guide, busy, asked_rows=asked_rows, dead_end_rows=resting,
                                       no_cardmarket_stock=nocm_stock, no_cardmarket_rows=nocm_pool)
-    if not candidates:
+    if not candidates and not sports_ready:
         return [], 0, {"skip": "NO_CANDIDATES", "reserve": reserve}
     wanted = [dict(zip(KEYS, key)) for key in candidates]
     unknown_ok = no_cardmarket_asking.UNKNOWN_LANGUAGE_SYSTEMS if no_cardmarket else []
-    valid = await connection.fetch(VALID_SQL, json.dumps(wanted), LANGUAGES, unknown_ok,
-                                   timeout=SELECTION_TIMEOUT_SECONDS)
+    valid = (await connection.fetch(VALID_SQL, json.dumps(wanted), LANGUAGES, unknown_ok,
+                                    timeout=SELECTION_TIMEOUT_SECONDS) if candidates else [])
     queues = claim_queues(valid, held, [_key(row) for row in asked_rows],
                           [key for key in candidates if claim_of(key[1]) == NO_CARDMARKET] if no_cardmarket else ())
-    slots = slots_for_run({name: len(queue) for name, queue in queues.items()}, used_today, now, budget,
+    due = {name: len(queue) for name, queue in queues.items()}
+    # Held football cards wait at the front of the NO_CARDMARKET claim: the claim's share is the
+    # same, they only come before the Naruto rotation inside it.
+    due[NO_CARDMARKET] += len(sports_ready)
+    slots = slots_for_run(due, used_today, now, budget,
                           asked_used_today=asked_used, calls_per_slot=per_slot, reserve=reserve)
-    targets = target_keys(queues, slots)
+    sports_slots = min(len(sports_ready), slots.get(NO_CARDMARKET, 0), catalogue_asking.MAX_TARGETS)
+    targets = target_keys(queues, {**slots, NO_CARDMARKET: slots.get(NO_CARDMARKET, 0) - sports_slots})
+    if not targets and not sports_slots:
+        return [], 0, {"skip": "NO_CANDIDATES", "reserve": reserve}
     plan = {"slots": slots, "max_queries": run_call_limit(slots, used_today, now, asked_used, cap=cap)}
+    if sports:
+        plan["catalogue_targets"] = sports_ready[:sports_slots]
+        plan["sports_cards"] = {"held_ready": len(sports_ready), "asking": sports_slots, "refused": sports_refused}
     if backoff:
         plan["dead_ends_resting"] = len(resting)
     if no_cardmarket:
@@ -609,34 +626,52 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
         targets, held, plan = await choose_targets(
             connection, now, used_today=used_today, asked_for=asked_for, wide=wide_stock(settings), cap=cap,
             per_slot=calls_per_slot(state.get("paced_requests"), state.get("paced_targets")),
-            backoff=dead_end_backoff(settings), no_cardmarket=no_cardmarket_feed(settings))
-    if not targets:
+            backoff=dead_end_backoff(settings), no_cardmarket=no_cardmarket_feed(settings),
+            sports=catalogue_asking.enabled(settings))
+    sports_targets = (plan or {}).get("catalogue_targets") or []
+    if not targets and not sports_targets:
         log_skip(now, (plan or {}).get("skip") or "NO_TARGETS", used_today=used_today, cap=cap,
                  reserve=(plan or {}).get("reserve"), wide=wide_stock(settings))
         return None
     if client is None:
         client = browse_client(settings)
-    try:
-        report = await asyncio.wait_for(collect(
-            pool, actor, client, run=True, apply=True, max_queries=plan["max_queries"],
-            include_priced=True, reference_keys=targets,
-            postcode=settings.ebay_origin_postcode, observe=log_listing_outcomes,
-            **({"batch_details": True} if batch_details(settings) else {})),
-            timeout=RUN_TIMEOUT_SECONDS)
-    except asyncio.TimeoutError:
-        log.error("EBAY_ASKING_SCHEDULE_TIMEOUT targets=%s", len(targets))
-        return {"status": "TIMEOUT", "targets": len(targets), "stock_targets": held}
-    except (BackfillStop, ValueError) as exc:
-        log.error("EBAY_ASKING_SCHEDULE_STOPPED %s", getattr(exc, "code", type(exc).__name__))
-        return {"status": "STOPPED", "stop_reason": getattr(exc, "code", type(exc).__name__),
-                "targets": len(targets), "stock_targets": held}
+    report = {"status": "COMPLETE", "session_requests": 0, "stats": {}}
+    if targets:
+        try:
+            report = await asyncio.wait_for(collect(
+                pool, actor, client, run=True, apply=True, max_queries=plan["max_queries"],
+                include_priced=True, reference_keys=targets,
+                postcode=settings.ebay_origin_postcode, observe=log_listing_outcomes,
+                **({"batch_details": True} if batch_details(settings) else {})),
+                timeout=RUN_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            log.error("EBAY_ASKING_SCHEDULE_TIMEOUT targets=%s", len(targets))
+            return {"status": "TIMEOUT", "targets": len(targets), "stock_targets": held}
+        except (BackfillStop, ValueError) as exc:
+            log.error("EBAY_ASKING_SCHEDULE_STOPPED %s", getattr(exc, "code", type(exc).__name__))
+            return {"status": "STOPPED", "stop_reason": getattr(exc, "code", type(exc).__name__),
+                    "targets": len(targets), "stock_targets": held}
     summary = run_summary(report, len(targets), held, plan["slots"])
     if "dead_ends_resting" in plan:
         summary["dead_ends_resting"] = plan["dead_ends_resting"]
-    for name in ("no_cardmarket", "no_cardmarket_catalogue"):
+    for name in ("no_cardmarket", "no_cardmarket_catalogue", "sports_cards"):
         if name in plan:
             summary[name] = plan[name]
     if report.get("detail_strategy"):
         summary["detail_strategy"] = report["detail_strategy"]
+    if sports_targets and report.get("status") in ("COMPLETE", "INCOMPLETE"):
+        # Inside this run's own call limit: what the reference cards left, at most a card's worth each.
+        left = plan["max_queries"] - int(report.get("session_requests") or 0)
+        calls = min(left, len(sports_targets) * catalogue_asking.CALLS_PER_CARD)
+        if calls >= 1:
+            try:
+                sports_report = await asyncio.wait_for(catalogue_asking.catalogue_asking_pass(
+                    pool, actor, client, sports_targets, max_calls=calls,
+                    postcode=settings.ebay_origin_postcode), timeout=RUN_TIMEOUT_SECONDS)
+            except asyncio.TimeoutError:
+                sports_report = {"status": "TIMEOUT"}
+            summary["sports_cards_run"] = {key: sports_report.get(key) for key in
+                                           ("status", "stop_reason", "cards", "requests", "priced", "outcomes",
+                                            "run_id")}
     log.warning("EBAY_ASKING_SCHEDULE %s", json.dumps(summary, sort_keys=True, default=str))
     return summary

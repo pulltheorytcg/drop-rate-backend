@@ -683,6 +683,8 @@ def priced_or_not(monkeypatch, priced_ids):
 
 
 def test_receipt_counts_each_line_and_every_charged_call(monkeypatch):
+    # Call accounting with every detail read; the three-seller stop is tested on its own.
+    monkeypatch.setattr(worker, "three_sellers_reachable", lambda *args, **kwargs: True)
     refs = [line_reference("ONE_PIECE_CARD_GAME", "00101"), line_reference("ONE_PIECE_CARD_GAME", "00102"),
             line_reference("POKEMON_TCG", "00201"), line_reference("POKEMON_TCG", "00202"),
             line_reference("POKEMON_TCG", "00203")]

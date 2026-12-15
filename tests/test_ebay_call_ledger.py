@@ -353,6 +353,7 @@ CALL = re.compile(r"\.(?:search_items|get_item|get_items)\(")
 RESERVES = {
     "backend/app/reference_asking_backfill.py": "await store.reserve(updated, reference)",
     "backend/app/graded_asking_schedule.py": "await store.reserve(run_id)",
+    "backend/app/catalogue_asking.py": "await store.reserve(run_id)",
     "backend/app/book_ebay_context.py": "await self.ledger()",
     "backend/app/ebay_official_adapter.py": None,  # its client is built in market_adapter_config
     "backend/app/market_adapter_config.py": "before_browse_request=ledger_hook(",

@@ -31,7 +31,8 @@ from .reference_asking_display import (
     ASKING_SETS_SQL, asking_cache_join, matching_reference_evidence, reference_number_alias as _number_alias,
 )
 from .reference_asking_estimator import (
-    _GRADE_RE, _MULTI_RE, _aspects, _names_in_title, _number_matches, _text, english_twin, graded_trigger,
+    _GRADE_RE, _MULTI_RE, _aspects, _kayou_number_aspect, _names_in_title, _number_matches, _text, english_twin,
+    graded_trigger,
     _LANGUAGES, _SET_CODES, _SPECIAL_MARKERS, _condition_matches,
     _explicitly_denies, _listing_finish, _matches, _phrase, _reference_spec,
     _variant_markers, _UNKNOWN_LANGUAGE_ACCEPTS, NARUTO_SYSTEMS, UNKNOWN_LANGUAGE,
@@ -273,7 +274,10 @@ def _summary_rank(row, reference, spec):
            for key in ("professional grader", "grade", "certification number", "graded")):
         return None
     if (not _names_in_title(title, spec.get("names") or (reference["name"],))
-            or not _number_matches(str(row.get("title", "")), aspects.get("card number", ""), reference["card_number"])):
+            or not _number_matches(str(row.get("title", "")),
+                                   _kayou_number_aspect(aspects.get("card number", ""), reference["card_number"],
+                                                        spec["game"]),
+                                   reference["card_number"])):
         return None
     language_text = " ".join((title, aspects.get("language", "")))
     languages = {language for language, aliases in _LANGUAGES.items()
@@ -353,6 +357,41 @@ def item_detail_candidates(reference, summaries, *, limit=MAX_ITEM_DETAILS_PER_C
             seen_sellers.add(seller)
             distinct.append(item_id)
     return (distinct + repeated)[:limit]
+
+
+def summary_seller_keys(summaries):
+    """``{item_id: seller key}`` as item_detail_candidates counts sellers (the item id when unnamed)."""
+    keys = {}
+    for row in summaries:
+        if not isinstance(row, dict) or not isinstance(row.get("itemId"), str):
+            continue
+        seller = row.get("seller")
+        username = seller.get("username") if isinstance(seller, dict) else None
+        keys.setdefault(row["itemId"], username.strip().casefold()
+                        if isinstance(username, str) and username.strip() else row["itemId"])
+    return keys
+
+
+def three_sellers_reachable(reference, details, remaining_ids, seller_keys, *, observed, now):
+    """Could the details still fetched for this card reach the three-seller rule? (15 Dec 2026)
+
+    A price needs three distinct sellers in one finish after outliers. ``details`` already read
+    count with every accepted (seller, finish) row before outliers (an outlier may come back once
+    more listings move the median), and each remaining listing as one more seller unless the search
+    named the same seller twice. When even that upper bound is under three, no further getItem call
+    can change the outcome, so none is made. Over the last 7 days 72% of detail calls went to cards
+    that ended without a price.
+    """
+    if details:
+        interim = estimate_reference_asking_price(reference, details, observed_at=observed, now=now)
+        counts = interim.get("finish_bucket_counts") or {}
+        accepted = sum(counts.values()) + interim.get("rejection_counts", {}).get("PRICE_OUTLIER", 0)
+        if interim.get("status") == "READY" or any(count >= 3 for count in counts.values()):
+            return True
+    else:
+        accepted = 0
+    remaining = {seller_keys.get(item_id, item_id) for item_id in remaining_ids}
+    return accepted + len(remaining) >= 3
 
 
 def bounded_item_detail(payload, item_id):
@@ -1106,6 +1145,14 @@ async def execute_backfill(store, client, report, *, quota_reader=read_browse_qu
                 details = []
                 selected_ids = item_detail_candidates(reference, summaries, limit=detail_limit)
                 report["funnel"]["selected_detail_candidates"] += len(selected_ids)
+                seller_keys = summary_seller_keys(summaries)
+                if selected_ids and not three_sellers_reachable(reference, [], selected_ids, seller_keys,
+                                                                observed=observed, now=observed):
+                    # Fewer than three sellers' listings survive the summary check: no detail
+                    # read can make a price, so none is paid for. The card ends as before.
+                    report["stats"]["detail_calls_avoided_unreachable"] = (
+                        report["stats"].get("detail_calls_avoided_unreachable", 0) + len(selected_ids))
+                    selected_ids = []
                 uncached = [item_id for item_id in selected_ids if item_id not in detail_cache]
                 # Each charged call saves a copy of the report, so a quota read is told apart
                 # by its own markers, not by object identity.
@@ -1139,11 +1186,18 @@ async def execute_backfill(store, client, report, *, quota_reader=read_browse_qu
                             report["funnel"]["full_details_retrieved"] += int(detail is not None)
                     # Out of calls or time: the loop below finds no cached detail, asks once,
                     # is refused by the same limit, and the card is recorded as before.
-                for item_id in selected_ids:
+                for position, item_id in enumerate(selected_ids):
                     if item_id in detail_cache:
                         detail, acquired = detail_cache[item_id]
                         report["stats"]["detail_cache_hits"] += 1
                     else:
+                        if details and not three_sellers_reachable(
+                                reference, details, selected_ids[position:], seller_keys,
+                                observed=observed, now=clock()):
+                            report["stats"]["detail_calls_avoided_unreachable"] = (
+                                report["stats"].get("detail_calls_avoided_unreachable", 0)
+                                + sum(1 for later in selected_ids[position:] if later not in detail_cache))
+                            break
                         performed, payload = await request(reference, lambda: client.get_item(item_id), "detail_requests")
                         if not performed:
                             break
