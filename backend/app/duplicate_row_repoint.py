@@ -107,9 +107,11 @@ from tcg.listing_inventory_members m where m.inventory_id=any($1::uuid[])"""
 MAPPINGS_SQL = """select m.catalogue_id,m.source_provider,m.provider_id,m.provider_language,m.provider_variant_key,
   m.provider_entity_type,m.match_status,m.id
 from tcg.provider_catalogue_mappings m where m.catalogue_id=any($1::uuid[])"""
-DONE_SQL = """select a.entity_id,a.old_values->>'catalogue_id' as from_id,a.new_values->>'catalogue_id' as to_id
-from tcg.audit_events a where a.action='INVENTORY_REPOINTED_TO_LINKED_ROW' and a.entity_type='inventory_items'
-  and a.entity_id=any($1::uuid[])"""
+# tcg_api may not read tcg.audit_events (production grants): moves already made are read through the
+# founder-only SECURITY DEFINER function of migration 20261215160000 (15 Dec 2026, live 42501).
+DONE_SQL = """select inventory_id as entity_id, from_catalogue_id::text as from_id, to_catalogue_id::text as to_id
+from tcg.repointed_copies($1::uuid[])"""
+DONE_FUNCTION_SQL = "select to_regprocedure('tcg.repointed_copies(uuid[])') is not null"
 APPLY_SQL = "select tcg.repoint_copy_to_linked_row($1,$2,$3,$4,$5::jsonb,$6::jsonb)"
 
 
@@ -308,7 +310,11 @@ async def load_assessments(connection: Any, inventory_codes: list[str] | None = 
     if not items:
         return out
     item_ids = [i["id"] for i in items]
-    done = {str(r["entity_id"]): dict(r) for r in await connection.fetch(DONE_SQL, item_ids)}
+    done: dict[str, dict[str, Any]] = {}
+    if await connection.fetchval(DONE_FUNCTION_SQL):
+        done = {str(r["entity_id"]): dict(r) for r in await connection.fetch(DONE_SQL, item_ids)}
+    # Before that migration is applied no move is reported as done; a copy already moved is then on its
+    # linked row, which is no duplicate, so it is refused (NOT_VERDICT...) and nothing is written.
     targets: dict[str, str | None] = {}
     for item in items:
         record = done.get(item["id"])
