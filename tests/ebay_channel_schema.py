@@ -64,6 +64,17 @@ create table tcg.media_assets(
   id uuid primary key default gen_random_uuid(), owner_id uuid not null, inventory_id uuid, scope text,
   media_kind text, side text, rights_status text, approval_status text, source_status text,
   revoked_at timestamptz, shopify_file_status text, shopify_cdn_url text);
+-- Slim copies of the library tables listing_names.LIBRARY_SQL reads for the English listing names
+-- (15 Dec 2026); production has the full tables. Empty here: listing text is the catalogue row's.
+create table tcg.provider_catalogue_mappings(
+  id uuid primary key default gen_random_uuid(), catalogue_id uuid not null, system_code text not null,
+  source_provider text not null, provider_entity_type text not null, provider_id text not null,
+  provider_variant_key text not null default '', provider_language text not null default '',
+  match_status text not null);
+create table tcg.reference_sets(provider text, system_code text, language text, set_id text, name text,
+  primary key(provider,system_code,language,set_id));
+create table tcg.reference_cards(provider text, system_code text, language text, provider_id text, set_id text,
+  name text, card_number text, number_key text, primary key(provider,system_code,language,provider_id));
 """
 SHOP = "fqu56y-hm.myshopify.com"
 LOCATION = "gid://shopify/Location/40"

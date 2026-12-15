@@ -590,7 +590,15 @@ async def test_small_copy_only_picture_is_enlarged_from_our_copy_not_downloaded(
 def test_migration_is_numbered_last_and_keeps_the_guards():
     folder = ROOT / "database/migrations"
     name = "20261215120000_mirrored_stock_pictures.sql"
-    assert max(p.name for p in folder.glob("*.sql")) == name
+    names = sorted(p.name for p in folder.glob("*.sql"))
+    assert name in names
+    # It must run after what it calls: tcg.create_stock_picture / tcg.stock_picture_rows
+    # (20261205100000) and tcg_private.football_checklist_link_reference (20261215100000). Later
+    # migrations (15 Dec: duplicate-row repoint, English listing names) touch none of these.
+    assert name > "20261215100000_football_checklist_staging.sql" > "20261205100000_stock_picture_functions.sql"
+    for later in names[names.index(name) + 1:]:
+        text = (folder / later).read_text(encoding="utf-8")
+        assert "create_mirrored_stock_picture" not in text and "stock_picture_rows" not in text, later
     body = (folder / name).read_text(encoding="utf-8")
     assert "tcg.is_platform_admin()" in body and "v_item.sale_intent <> 'FOR_SALE'" in body
     assert "m.status = 'VERIFIED'" in body and "r.image_url = p_url" in body
