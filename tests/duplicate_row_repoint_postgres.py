@@ -321,7 +321,10 @@ async def main():
         # history comes from the founder-only function, never from the audit table itself.
         await db.execute("set role tcg_api")
         try:
-            as_app = {r["inventory_code"]: r for r in await d.load_assessments(db)}
+            # The whole report (only INV-JP2 is still on a duplicate row) and the moved copy by name.
+            whole = {r["inventory_code"]: r for r in await d.load_assessments(db)}
+            assert set(whole) == {"INV-JP2"} and whole["INV-JP2"]["verdict"] == "REFUSED", whole
+            as_app = {r["inventory_code"]: r for r in await d.load_assessments(db, ["INV-PY"])}
             assert as_app["INV-PY"]["verdict"] == "ALREADY_REPOINTED", as_app["INV-PY"]
             async with db.transaction():
                 again = await d.apply_codes(db, ["INV-PY"])
