@@ -63,7 +63,7 @@ left join lateral (
  join tcg.reference_cards r on m.source_provider=r.provider and m.system_code=r.system_code
    and m.provider_language=r.language and m.provider_id=r.provider_id
  where m.catalogue_id=p.id and p.product_type='CARD' and p.game=({GAME_CASE}) and r.language=p.language
-   and m.provider_entity_type='CARD_PRINTING' and m.provider_variant_key='' and m.match_status='VERIFIED'
+   and m.provider_entity_type='CARD_PRINTING' and m.provider_variant_key in ('',p.variant) and m.match_status='VERIFIED'
  union
  select r.image_url from tcg.reference_sealed_products r
  join tcg.reference_sets s using(provider,system_code,language,set_id)
