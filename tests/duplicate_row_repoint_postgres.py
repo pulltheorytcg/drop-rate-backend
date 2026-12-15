@@ -27,6 +27,7 @@ from migration_statements import apply_like_the_gate  # noqa: E402
 from app import duplicate_row_repoint as d  # noqa: E402
 
 MIGRATION = ROOT / "database/migrations/20261215140000_repoint_duplicate_row_stock.sql"
+HISTORY = ROOT / "database/migrations/20261215160000_repointed_copies_history.sql"
 ADMIN = "00000000-0000-0000-0000-0000000000a1"
 SELLER = "00000000-0000-0000-0000-0000000000b2"
 OWNER = "10000000-0000-0000-0000-000000000001"
@@ -175,6 +176,9 @@ async def main():
         assert not await db.fetchval("select exists(select 1 from pg_namespace where nspname='tcg')")
         await db.execute(SCHEMA)
         await apply_like_the_gate(db, MIGRATION.read_text(encoding="utf-8"))
+        await apply_like_the_gate(db, HISTORY.read_text(encoding="utf-8"))
+        # Production: tcg_api has no SELECT on tcg.audit_events (live 42501, 15 Dec 2026).
+        await db.execute("revoke select on tcg.audit_events from tcg_api")
         fn = "tcg.repoint_copy_to_linked_row(uuid,integer,uuid,uuid,jsonb,jsonb)"
         assert await db.fetchval("select has_function_privilege('tcg_api',$1,'EXECUTE')", fn)
         for role in ("anon", "authenticated", "service_role"):
@@ -312,6 +316,30 @@ async def main():
         async with db.transaction():
             replay = await d.apply_codes(db, ["INV-PY"])
         assert replay["results"][0]["verdict"] == "ALREADY_REPOINTED", replay
+
+        # The report and apply as the app's own role, with production's grants: no 42501, and the
+        # history comes from the founder-only function, never from the audit table itself.
+        await db.execute("set role tcg_api")
+        try:
+            as_app = {r["inventory_code"]: r for r in await d.load_assessments(db)}
+            assert as_app["INV-PY"]["verdict"] == "ALREADY_REPOINTED", as_app["INV-PY"]
+            async with db.transaction():
+                again = await d.apply_codes(db, ["INV-PY"])
+            assert again["results"][0]["verdict"] == "ALREADY_REPOINTED", again
+            try:
+                await db.fetch("select * from tcg.audit_events limit 1")
+                raise AssertionError("tcg_api must not read the audit table")
+            except asyncpg.InsufficientPrivilegeError:
+                pass
+            await as_user(db, SELLER)
+            try:
+                await db.fetch("select * from tcg.repointed_copies($1::uuid[])", [py_copy])
+                raise AssertionError("a seller must not read the move history")
+            except asyncpg.InsufficientPrivilegeError:
+                pass
+            await as_user(db, ADMIN)
+        finally:
+            await db.execute("reset role")
         print("duplicate row repoint postgres: ok")
     finally:
         await db.close()
