@@ -106,6 +106,8 @@ def plain_name(job: str) -> str:
         "REFERENCE_PRICES": "Reference prices",
         "CARDMARKET_VALUES": "Cardmarket values for held cards",
         "CARDTRADER_EXPANSION_GUIDES": "CardTrader price guides",
+        "LIBRARY_COVERAGE": "Catalogue coverage table (founders)",
+        "PSA_CACHE_PURGE": "PSA look-up cache clean-up",
     }
     if job in known:
         return known[job]
