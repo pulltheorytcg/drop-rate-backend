@@ -10,6 +10,8 @@
   "tcg.card_gameplay_identities": "s i u ucol",
   "tcg.card_printings": "s i u ucol",
   "tcg.cardmarket_product_blocks": "s i",
+  "tcg.catalogue_asking_history": "s i",
+  "tcg.catalogue_asking_prices": "s i u ucol",
   "tcg.catalogue_job_runs": "s i u ucol",
   "tcg.catalogue_market_snapshots": "s i",
   "tcg.catalogue_product_profiles": "s i u ucol",
