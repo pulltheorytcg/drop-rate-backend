@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
+from .listing_names import LIBRARY_COLUMN, listing_view
 from .access_control import require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
 from .channel_alerts import (
@@ -455,6 +456,7 @@ def _inventory_payload(
     image_urls: list[str],
 ) -> dict[str, Any]:
     condition, descriptors = _condition_payload(item)
+    item = dict(listing_view(item))  # English card and set names (15 Dec 2026)
     return {
         "availability": {"shipToLocationAvailability": {"quantity": 1}},
         "condition": condition,
@@ -563,7 +565,7 @@ async def _load_listing_plan(
                    i.version,
                    i.condition_review_status,
                    p.product_type, p.game, p.name, p.set_name, p.card_number,
-                   p.variant, p.rarity
+                   p.variant, p.rarity, """ + LIBRARY_COLUMN + """
             from tcg.inventory_items i
             join tcg.catalogue_products p on p.id = i.catalogue_id
             where i.id = $1 and i.owner_id = $2

@@ -9,6 +9,7 @@ from typing import Any, Mapping
 from .brands import brand_for_game
 from .postage_profiles import is_standard_funko_pop
 from .language import clean_language, parse_title_language
+from .listing_names import listing_view
 from .tcg_series import (
     card_series,
     game_full_name,
@@ -100,6 +101,17 @@ def _trim(value: str, limit: int) -> str:
     return shortened + "…"
 
 
+def _listing_text(builder):
+    """Listing text reads the card through listing_names.listing_view (English names, 15 Dec 2026)."""
+    import functools
+
+    @functools.wraps(builder)
+    def wrapped(item, *args, **kwargs):
+        return builder(listing_view(item), *args, **kwargs)
+    return wrapped
+
+
+
 def _language(item: Mapping[str, Any]) -> str:
     return _known(clean_language(item.get("language") or item.get("catalogue_language")))
 
@@ -155,6 +167,7 @@ def _title_finish(item: Mapping[str, Any]) -> str:
     return "" if finish.casefold() == "normal" else finish
 
 
+@_listing_text
 def product_title(item: Mapping[str, Any]) -> str:
     """The page heading and the product name Google reads.
 
@@ -228,6 +241,7 @@ def handle_short_id(inventory_code: object) -> str:
     return code[:HANDLE_SHORT_ID_LENGTH]
 
 
+@_listing_text
 def product_handle(item: Mapping[str, Any]) -> str:
     """Readable Shopify address: ``name-number-set-language[-grade]-shortid``.
 
@@ -293,6 +307,7 @@ SINGLE_COPY_NOTE = "You are buying one physical card: this exact copy, posted fr
 SEALED_NOTE = "You are buying one factory-sealed product: this exact item, posted from the UK."
 
 
+@_listing_text
 def product_description_html(item: Mapping[str, Any]) -> str:
     """Buyer-facing description. Plan 30: facts in plain words, no internal text.
 
@@ -393,6 +408,7 @@ def google_condition(item: Mapping[str, Any]) -> str:
     return "used"
 
 
+@_listing_text
 def google_metafields(item: Mapping[str, Any]) -> list[dict[str, str]]:
     """Product metafields Shopify's Google & YouTube channel reads."""
 
@@ -493,6 +509,7 @@ def _words(*values: str) -> str:
 SEP = " | "
 
 
+@_listing_text
 def seo_title(item: Mapping[str, Any]) -> str:
     """Page title and (if the Google channel uses it) Google Shopping title.
 
@@ -564,6 +581,7 @@ def _fit_description(sentences: list[str], trailer: str) -> str:
     return _trim(body, SEO_DESCRIPTION_MAX)
 
 
+@_listing_text
 def seo_description_lead(item: Mapping[str, Any]) -> str:
     """The first sentence of the SEO description: what the item is and where it is from."""
 
@@ -584,6 +602,7 @@ def seo_description_lead(item: Mapping[str, Any]) -> str:
     return f"{_words(lead, card, _origin_phrase(facts))}."
 
 
+@_listing_text
 def seo_description(item: Mapping[str, Any]) -> str:
     """Google Shopping / meta description in plain sentences.
 
@@ -635,6 +654,7 @@ def seo_description(item: Mapping[str, Any]) -> str:
     ], "Individually tracked single card from Drop Rate.")
 
 
+@_listing_text
 def product_tags(item: Mapping[str, Any]) -> list[str]:
     brand = brand_for_game(_text(item.get("game")))
     language = _language(item)
@@ -698,6 +718,7 @@ def product_tags(item: Mapping[str, Any]) -> list[str]:
     return result
 
 
+@_listing_text
 def product_metafields(item: Mapping[str, Any]) -> list[dict[str, str]]:
     sealed = _is_sealed_product(item)
     if _is_comic(item):
@@ -1066,6 +1087,7 @@ def verify_remote_product(
     return {"complete": not unique, "blockers": unique}
 
 
+@_listing_text
 def build_shopify_product_plan(
     item: Mapping[str, Any],
     *,

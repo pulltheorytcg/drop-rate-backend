@@ -121,7 +121,10 @@ def fixture_tables() -> set[str]:
 
 def test_stand_in_tables_are_named_and_small():
     tables = stand_in_tables()
-    assert set(tables) == {"shopify_shipping_profiles", "media_assets"}
+    # The three library tables (15 Dec 2026) are what listing_names.LIBRARY_SQL reads on the eBay and
+    # Whatnot listing paths; empty in the fixture, columns checked against production below.
+    assert set(tables) == {"shopify_shipping_profiles", "media_assets", "provider_catalogue_mappings",
+                           "reference_sets", "reference_cards"}
     assert not set(tables) & fixture_tables()
 
 
@@ -150,6 +153,8 @@ READ_ONLY_READERS = {
     "20261207090000_library_variant_backfill.sql",
     # The Korean Ninja Spinner correction refuses while any copy has a live eBay link (11 Dec 2026).
     "20261209190000_ninja_spinner_korean.sql",
+    # tcg.repoint_copy_to_linked_row refuses a copy with an eBay or Whatnot link (15 Dec 2026).
+    "20261215140000_repoint_duplicate_row_stock.sql",
 }
 
 

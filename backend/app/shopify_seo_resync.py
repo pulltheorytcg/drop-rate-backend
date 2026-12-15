@@ -50,6 +50,7 @@ import math
 import time
 from typing import Any, Awaitable, Callable, Collection, Iterable, Mapping
 
+from .listing_names import LIBRARY_SQL as LIBRARY_COLUMN
 from .shopify_client import ShopifyApiError
 from .shopify_completeness import (
     _description_tokens,
@@ -81,7 +82,8 @@ select
         'card_number', p.card_number,
         'variant', p.variant,
         'rarity', p.rarity,
-        'catalogue_language', p.language
+        'catalogue_language', p.language,
+        'library', """ + LIBRARY_COLUMN + """
     ) as item
 from tcg.shopify_inventory_links sil
 join tcg.inventory_items i on i.id = sil.inventory_id
