@@ -59,6 +59,7 @@ from .pokewallet_dragon_ball_market import refresh_pokewallet_dragon_ball
 from .pokewallet_pokemon_market import refresh_pokewallet_pokemon
 from .tcgcsv_market import refresh_exports, JOB as TCGCSV_JOB
 from .tcgcsv_pokemon_artwork import daily_fill as tcgcsv_pokemon_daily_fill
+from .unlinked_stock_links import daily_pass as unlinked_stock_daily_pass
 from .dragon_ball_market import refresh_dragon_ball_prices
 from .pokemon_catalogue_market import refresh_pokemon_catalogue_prices
 from .reference_sealed import save_sealed_set, sealed_feed
@@ -902,6 +903,13 @@ async def daily_pass(pool,settings):
                 await tcgcsv_pokemon_daily_fill(pool,actor)
             except Exception as exc:
                 log.error('TCGCSV_POKEMON_ARTWORK_FAILED %s',type(exc).__name__)
+            # Held stock with no library link at all: link the rows that match exactly one
+            # printing (15 Dec 2026). Off unless TCG_UNLINKED_STOCK_LINKS_ENABLED; once a UTC
+            # day; never raises into this pass.
+            try:
+                await unlinked_stock_daily_pass(pool,actor)
+            except Exception as exc:
+                log.error('UNLINKED_STOCK_LINKS_FAILED %s',type(exc).__name__)
             if weekly_price_due(latest.get('CATALOGUE_VALUES'),now,revision=CATALOGUE_VALUE_REVISION):
                 await refresh_catalogue_values(pool,actor)
             guide_values_applied=False

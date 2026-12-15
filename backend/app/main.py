@@ -167,6 +167,7 @@ from .whatnot_synced_buy_it_now import router as whatnot_synced_buy_it_now_route
 from .book_asking import router as book_asking_router
 from .recognition_free_path_benchmark import router as recognition_free_path_benchmark_router
 from .catalogue_library_links import router as catalogue_library_links_router
+from .unlinked_stock_links import router as unlinked_stock_links_router
 from .scanner_events import router as scanner_events_router
 
 
@@ -833,6 +834,7 @@ def create_app() -> FastAPI:
     app.include_router(stripe_connect_router)
     app.include_router(tcggraph_media_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(catalogue_library_links_router)
+    app.include_router(unlinked_stock_links_router)
     app.include_router(scanner_events_router)
     app.include_router(recognition_cardsight_coverage_router)
     app.include_router(recognition_free_path_benchmark_router)
