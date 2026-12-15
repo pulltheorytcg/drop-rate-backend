@@ -245,6 +245,7 @@ async def add_shared_reference_values(connection, items: list[dict], *, now: dat
                     reason='Shared near-mint reference. Record this copy’s condition before valuing it.')
     await add_asking_values(connection, items, by_catalogue, now=now)
     await apply_one_market_price(connection, items, now=now)
+    await add_catalogue_asking_values(connection, items, now=now)
     from .inventory_catalogue_reference import add_catalogue_references
     await add_catalogue_references(connection, items, now=now)
     return items
@@ -391,6 +392,62 @@ async def apply_one_market_price(connection, items, *, now):
         item["recommended_retail_minor"] = None
         item["pricing_updated_at"] = value["checked_at"]
         item["pricing_method"] = value["method"]
+        item["pricing_limitation"] = value["reason"]
+        item.pop("catalogue_reference", None)
+    return items
+
+
+SPORTS_GAMES = frozenset({"Sports Cards"})
+
+
+def _sports_card(item) -> bool:
+    return item.get("game") in SPORTS_GAMES or item.get("system_code") == "SPORTS_CARDS"
+
+
+async def add_catalogue_asking_values(connection, items, *, now):
+    """Held football cards (15 Dec 2026): their current UK eBay asking average, read only.
+
+    Sports cards have no reference card, so their asking price lives in
+    tcg.catalogue_asking_prices (catalogue_asking.py). A raw copy (Near Mint or unrecorded
+    condition, no grade, not sealed) shows it with the same "asking, not sold" label and wording as
+    a trading card's asking value, only when 3 or more distinct sellers stand behind it and it is
+    current. Graded copies never take it. Response fields only; nothing is written.
+    """
+    from . import market_price
+    from .catalogue_asking import DISPLAY_SQL
+    wanted = {index: item for index, item in enumerate(items)
+              if item.get("catalogue_id") and _sports_card(item) and market_price.raw_card(item)}
+    if not wanted:
+        return items
+    ids = list(dict.fromkeys(str(item["catalogue_id"]) for item in wanted.values()))
+    prices = {}
+    for start in range(0, len(ids), 100):
+        for row in await connection.fetch(DISPLAY_SQL, [UUID(value) for value in ids[start:start + 100]], now):
+            prices[str(row["catalogue_id"])] = dict(row)
+    for item in wanted.values():
+        row = prices.get(str(item["catalogue_id"]))
+        amount, sellers = (row or {}).get("estimate_minor"), (row or {}).get("seller_count")
+        expires = _time((row or {}).get("expires_at"))
+        if (type(amount) is not int or amount <= 0 or type(sellers) is not int or sellers < market_price.MIN_SELLERS
+                or expires is None or expires <= now):
+            continue
+        label = (market_price.decide(asking={"seller_count": sellers, "estimate_minor": amount,
+                                             "observed_at": row.get("observed_at")},
+                                     cardmarket_minor=None)["label"]
+                 if market_price.enabled() else ASKING_LABEL)
+        checked = row.get("observed_at")
+        value = {"version": "SHARED_CATALOGUE_V1", "status": "REFERENCE_ESTIMATE", "currency": "GBP",
+                 "market_value_minor": amount, "recommended_retail_minor": None, "last_known_minor": None,
+                 "snapshot_id": None, "checked_at": checked, "method": ASKING,
+                 "basis": f"Near Mint · {row.get('finish') or 'Normal'}", "label": label, "source_label": label,
+                 "seller_count": sellers, "expires_at": row.get("expires_at"),
+                 "reason": (f"Middle of current UK eBay asking prices from {sellers} independent sellers, "
+                            "delivered. Not a sale price or a valuation of this copy's condition.")}
+        item["reference_value"] = value
+        item["market_value_minor"] = amount
+        item["recommended_retail_minor"] = None
+        item["pricing_updated_at"] = checked
+        item["pricing_method"] = ASKING
         item["pricing_limitation"] = value["reason"]
         item.pop("catalogue_reference", None)
     return items

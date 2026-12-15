@@ -297,6 +297,10 @@ class Settings:
     # 14 Dec 2026, default off: feed the NO_CARDMARKET claim (Naruto held stock first, then a slow
     # rotation through the Naruto reference cards) inside the same daily cap (no_cardmarket_asking.py).
     asking_no_cardmarket_feed_enabled: bool = False
+    # 15 Dec 2026, default off, and only with the feed above on: held football cards take the first
+    # NO_CARDMARKET slots and are priced from UK eBay asks into tcg.catalogue_asking_prices
+    # (catalogue_asking.py).
+    asking_sports_cards_enabled: bool = False
     # Plan 28 stage 0 (11 Dec 2026): a daily whole-catalogue coverage receipt for the founders
     # page (library_coverage.py). Read-only queries; off until the lead switches it on.
     library_coverage_enabled: bool = False
@@ -644,6 +648,7 @@ class Settings:
             asking_batch_details_enabled=_failsafe_boolean("TCG_ASKING_BATCH_DETAILS_ENABLED", False),
             asking_dead_end_backoff_enabled=_failsafe_boolean("TCG_ASKING_DEAD_END_BACKOFF_ENABLED", False),
             asking_no_cardmarket_feed_enabled=_failsafe_boolean("TCG_ASKING_NO_CARDMARKET_FEED_ENABLED", False),
+            asking_sports_cards_enabled=_failsafe_boolean("TCG_ASKING_SPORTS_CARDS_ENABLED", False),
             library_coverage_enabled=_failsafe_boolean("TCG_LIBRARY_COVERAGE_ENABLED", False),
             grading_check_enabled=_boolean("TCG_GRADING_CHECK_ENABLED", False),
             grading_cost_minor=_bounded_int("TCG_GRADING_COST_MINOR", 3800, minimum=0, maximum=100000),

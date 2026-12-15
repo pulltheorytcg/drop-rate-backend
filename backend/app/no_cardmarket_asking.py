@@ -21,8 +21,9 @@ Sports cards and figures have no reference card (their identity is the catalogue
 ``reference_asking_prices`` is keyed by reference card, so they cannot be priced through the
 collector yet. This module builds their exact eBay query from the profile and refuses one whose
 identity is too thin to name one card; held items are counted in the run plan
-(``no_cardmarket_catalogue``) so the gap is visible. Storing their prices needs the migration
-``20261214230000_catalogue_asking_prices.sql`` (not applied) and a collector pass for it.
+(``no_cardmarket_catalogue``) so the gap is visible. Held football cards are collected and stored
+by ``catalogue_asking`` (15 Dec 2026, behind TCG_ASKING_SPORTS_CARDS_ENABLED as well) into the
+tables of migration ``20261214230000_catalogue_asking_prices.sql`` (applied 14 Dec).
 Only allowed sports (allowed_sports, TCG_ALLOWED_SPORTS; football by default) are ever queued.
 """
 from __future__ import annotations
@@ -66,13 +67,27 @@ NARUTO_STOCK_SQL = """select distinct m.source_provider as provider, m.system_co
 
 # Every released Naruto reference card, in rotation order. A few thousand index rows; read at most
 # once an hour and kept in memory like the guide pool.
+#
+# Within each line the cards UK sellers actually list come first (15 Dec 2026). Ordered by provider
+# id alone, the first 13 hours (116 Kayou cards, 116 calls) went on the badge, EX, figure and "Heaven
+# Earth" specials ("kayou-badge:", "kayou-figure:", "kayou-heaven-earth:" sort first) and priced
+# none; the UK listings those searches did return were main-box Tier/Wave cards (MR, UR, SP, OR).
+# Kayou: main boxes (sets "Kayou T<n> ...") at rarities above SR first, then other releases at those
+# rarities, then the common R/SR/NR rarities and badges. Bandai: Super Rare, Rare, then the rest.
+# The order only decides which card is asked about next; every listing is still matched exactly.
+KAYOU_COMMON_RARITIES = ("R", "SR", "NR", "CC-R", "CC-SR", "BR")
+_COMMON_SQL = ",".join(f"'{rarity}'" for rarity in KAYOU_COMMON_RARITIES)
 NARUTO_POOL_SQL = f"""select r.provider,r.system_code,r.language,r.provider_id
  from tcg.reference_cards r
  join tcg.reference_sets s using(provider,system_code,language,set_id)
  where r.system_code=any($1::text[])
   and (s.release_date is null or s.release_date<=current_date)
   and not ({DIGITAL_REFERENCE_SQL})
- order by array_position($1::text[],r.system_code),r.provider,r.language,r.provider_id
+ order by array_position($1::text[],r.system_code),
+  case when r.system_code='NARUTO_KAYOU' then
+    case when coalesce(r.rarity,'') in ({_COMMON_SQL}) then 2 when s.name ~ '^Kayou T[0-9]' then 0 else 1 end
+   else case r.rarity when 'Super Rare' then 0 when 'Rare' then 1 else 2 end end,
+  r.provider,r.language,r.provider_id
  limit $2"""
 
 # Held sports cards and figures: the catalogue profile is their identity.

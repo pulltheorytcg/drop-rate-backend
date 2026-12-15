@@ -123,7 +123,9 @@ def test_unstated_language_is_accepted_for_english_and_a_conflict_is_still_count
     assert value['funnel']['identity_and_condition_accepted'] == 1
 
 
-def test_controlled_exact_reference_worker_funnel_preserves_no_write_mode():
+def test_controlled_exact_reference_worker_funnel_preserves_no_write_mode(monkeypatch):
+    # Call accounting with every detail read; the three-seller stop is tested on its own.
+    monkeypatch.setattr(worker, "three_sellers_reachable", lambda *args, **kwargs: True)
     refs = [reference(provider_id=f'fixture-{i}') for i in range(3)]
     store = MemoryStore(refs)
     class Client:

@@ -194,6 +194,25 @@ _NARUTO_BANDAI_CCG = "naruto ccg"
 _KAYOU_TIER_WAVE = re.compile(r"^T(\d{1,2})$|^W(\d{1,2})$", re.I)
 
 
+# Kayou prints its line prefix "NR-" in front of the number ("NR-UR-020", "NR-XP-A004"); the
+# community checklist leaves it off for most releases ("UR-020", "XP-A004"). Live 14-15 Dec 2026:
+# the UK listing "Kayou Naruto - Might Guy - NR-UR-020" (Card Number "NR-UR-020") was refused as
+# CARD_NUMBER_MISMATCH for the checklist's UR-020 Might Guy. No Kayou checklist number equals "NR-"
+# plus another checklist number (checked 15 Dec), so the prefix names no other card. Only the plain
+# "NR" group is tolerated: release prefixes such as NRB08-, NRZ07- or NRCC- are other releases.
+_KAYOU_LINE_PREFIX = "nr"
+
+
+def _kayou_number_aspect(aspect: str, expected: str, game: object) -> str:
+    """A Kayou number specific with the printed "NR-" line prefix removed, when that is the only difference."""
+    if game != "NARUTO_KAYOU" or not aspect:
+        return aspect
+    parts, wanted = _number_parts(aspect), _number_parts(expected)
+    if wanted and wanted[0] != _KAYOU_LINE_PREFIX and parts == (_KAYOU_LINE_PREFIX, *wanted):
+        return " ".join(wanted)
+    return aspect
+
+
 def unknown_language_allowed(system_code: object) -> bool:
     """Only the two Naruto lines may be priced with an "Unknown" reference language."""
     return system_code in NARUTO_SYSTEMS
@@ -324,12 +343,20 @@ def _other_game_named(text: str, game: str) -> bool:
     """Another game's words are in the listing text.
 
     A Kayou listing that also says "CCG" ("Naruto Kayou CCG") names Kayou, not the Bandai game.
+    A listing that names Kayou is not the Bandai game either when it adds "Bandai" as a search
+    word: live 14-15 Dec 2026, UK Kayou XP listings read "... Naruto Shippuden Kayou XP Card Bandai
+    Mythos CCG TCG". The card is still bound by its own Kayou number (rarity code and digits, a
+    format the Bandai game never printed) and its name.
     """
+    words = text.split()
     for other, aliases in _GAMES.items():
         if other == game:
             continue
-        if game == "NARUTO_KAYOU" and other == "NARUTO_BANDAI_LEGACY" and "bandai" not in text.split():
-            aliases = tuple(alias for alias in aliases if alias != _NARUTO_BANDAI_CCG)
+        if game == "NARUTO_KAYOU" and other == "NARUTO_BANDAI_LEGACY":
+            if "kayou" in words:
+                continue
+            if "bandai" not in words:
+                aliases = tuple(alias for alias in aliases if alias != _NARUTO_BANDAI_CCG)
         if any(_game_words(text, alias) for alias in aliases):
             return True
     return False
@@ -808,7 +835,8 @@ def _matches(row: Mapping[str, Any], reference: Mapping[str, Any], spec: Mapping
             return reason
     if not _names_in_title(title, spec.get("names") or (reference["name"],)):
         return "NAME_MISMATCH"
-    if not _number_matches(str(raw_title), aspects.get("card number", ""), reference["card_number"]):
+    number_aspect = _kayou_number_aspect(aspects.get("card number", ""), reference["card_number"], spec["game"])
+    if not _number_matches(str(raw_title), number_aspect, reference["card_number"]):
         return "CARD_NUMBER_MISMATCH"
     set_text = " ".join((title, aspects.get("set", "")))
     set_options = spec["set_alternatives"]
@@ -883,6 +911,24 @@ def _comparable(row: Mapping[str, Any], reference: Mapping[str, Any], spec: Mapp
         return None, reason
     if funnel is not None:
         funnel["identity_and_condition_accepted"] += 1
+    listing, reason = listing_terms(row, observed_at)
+    if listing is None:
+        return None, reason
+    return {**listing,
+            "finish": _FINISH_LABEL[_listing_finish(row, spec)], "condition": "Near Mint",
+            "match_proof": {"game": spec["game"], "language": spec["language"],
+                            "card_number": reference["card_number"], "set_terms": list(spec["set_terms"]),
+                            "set_alternatives": [list(option) for option in spec["set_alternatives"]],
+                            "set_alias_source": spec["set_alias_source"],
+                            "variant_terms": list(spec["variant_terms"])}}, None
+
+
+def listing_terms(row: Mapping[str, Any], observed_at: datetime) -> tuple[dict[str, Any] | None, str | None]:
+    """A live, fixed-price UK listing's delivered GBP price, item and hashed seller, or a reason.
+
+    The commercial half of a comparable (identity is matched separately): shared by the
+    reference-card and catalogue (sports card) matchers.
+    """
     options = row.get("buyingOptions")
     if not isinstance(options, list) or "FIXED_PRICE" not in options or any(option not in ("FIXED_PRICE", "BEST_OFFER") for option in options) or row.get("currentBidPrice") is not None or row.get("bidCount") not in (None, 0, "0"):
         return None, "NOT_FIXED_PRICE"
@@ -940,13 +986,7 @@ def _comparable(row: Mapping[str, Any], reference: Mapping[str, Any], spec: Mapp
     return {"item_id": item_id, "seller_hash": seller_hash, "title": row["title"],
             "price_gbp_minor": price, "shipping_gbp_minor": shipping,
             "delivered_gbp_minor": price + shipping,
-            "finish": _FINISH_LABEL[_listing_finish(row, spec)], "condition": "Near Mint",
-            "listing_evidence": listing_evidence,
-            "match_proof": {"game": spec["game"], "language": spec["language"],
-                            "card_number": reference["card_number"], "set_terms": list(spec["set_terms"]),
-                            "set_alternatives": [list(option) for option in spec["set_alternatives"]],
-                            "set_alias_source": spec["set_alias_source"],
-                            "variant_terms": list(spec["variant_terms"])}}, None
+            "listing_evidence": listing_evidence}, None
 
 
 def _round(value: Decimal) -> int:
@@ -1020,6 +1060,17 @@ def estimate_reference_asking_price(
         else:
             result["funnel"]["comparable_rows_accepted"] += 1
             by_id[comparable["item_id"]].append(comparable)
+    return aggregate_comparables(result, by_id, rejected, observed_at)
+
+
+def aggregate_comparables(result: dict[str, Any], by_id: Mapping[str, list[dict[str, Any]]],
+                          rejected: Counter[str], observed_at: datetime) -> dict[str, Any]:
+    """The outlier-proof asking estimate from accepted comparables, grouped by eBay item id.
+
+    One row per item and one (lowest delivered) row per seller and finish; a MAD/20% outlier cut
+    per finish; the finish with most sellers; three sellers or no price; a spread check. Shared by
+    the reference-card estimator and the catalogue (sports card) estimator so both use one rule.
+    """
     by_seller: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for rows in by_id.values():
         signatures = {(r["seller_hash"], r["price_gbp_minor"], r["shipping_gbp_minor"], r["finish"], _text(r["title"])) for r in rows}

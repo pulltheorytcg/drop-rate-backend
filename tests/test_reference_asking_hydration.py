@@ -272,7 +272,10 @@ def test_retrieval_naming_another_language_keeps_the_language_requirement():
     client = DetailClient(store, details=details)
     state, _ = execute(store, client)
     assert state["stats"]["matched"] == 0
-    assert store.estimates[0]["rejection_counts"]["LANGUAGE_MISMATCH_OR_UNKNOWN"] == 3
+    # 15 Dec 2026: once the first detail is refused, two listings left cannot make three sellers,
+    # so their detail calls are not paid for. The language rule still refused what was read.
+    assert store.estimates[0]["rejection_counts"]["LANGUAGE_MISMATCH_OR_UNKNOWN"] == 1
+    assert state["stats"]["detail_calls_avoided_unreachable"] == 2
 
 
 def test_sold_out_item_detail_is_preserved_for_final_rejection():
