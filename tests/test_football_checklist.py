@@ -193,6 +193,40 @@ def test_insert_parallel_links_to_the_insert_not_the_base():
     assert by_id[4]["parent_set_id"] == 1 and by_id[4]["numbers"] is None and by_id[4]["print_run"] is None
 
 
+def test_do_not_use_entries_never_stop_a_parallel_matching():
+    # Real 15 Dec data: 2026 Panini FIFA Prizm World Cup parallel pages list
+    # "Saeid Ezatolahi (do not use)" and "Amir Murillo (do not use)", so 27 500-card parallels
+    # (13,273 rows) were stored as inserts.
+    base = page(1, "Base", [("245", "Saeid Ezatolahi"), ("343", "Michael Murillo"), ("1", "Julian Alvarez")])
+    teal = page(2, "Prizms Teal Flash", [("245", "Saeid Ezatolahi (do not use)"),
+                                         ("343", "Amir Murillo (do not use)"), ("1", "Julian Alvarez")], serial=255)
+    own, parallels = fc.classify_line([base, teal])
+    assert [p.set_id for p in own] == [1]
+    assert parallels[0]["parent_set_id"] == 1 and parallels[0]["name"] == "Prizms Teal Flash"
+    assert parallels[0]["print_run"] == 255
+
+
+def test_staged_lines_are_reclassified_without_recrawl():
+    base = page(1, "Base", [("245", "Saeid Ezatolahi"), ("1", "Julian Alvarez")])
+    teal = page(2, "Prizms Teal Flash", [("245", "Saeid Ezatolahi (do not use)"), ("1", "Julian Alvarez")], serial=255)
+    autos = page(3, "Autographs", [("A-1", "Julian Alvarez")])
+    old = {"season": "2026", "raw_season": "2026", "line_slug": "panini-x", "line_name": "2026 X",
+           "manufacturer": "Panini", "source_url": B + "/x", "set_ids": [1, 2, 3, 4], "failed_sets": [],
+           "subsets": [{**p.to_json(), "kind": "BASE" if p.set_id == 1 else "INSERT"} for p in (base, teal, autos)],
+           "parallels": [{"set_id": 4, "parent_set_id": 3, "name": "Gold", "print_run": 10,
+                          "source_url": B + "/set-4/x", "card_count": 1, "numbers": None}]}
+    new = fc.reclassify_staged_line(old)
+    assert [s["set_id"] for s in new["subsets"]] == [1, 3]
+    assert [(p["set_id"], p["parent_set_id"]) for p in new["parallels"]] == [(2, 1), (4, 3)]
+    assert fc.reclassify_staged_line(new) is new  # stable: nothing more to change
+    store = fc.MemoryStageStore()
+    changed = asyncio.run(fc.restage_reclassified(store, [old, new]))
+    assert list(changed) == [("2026", "panini-x")]
+    assert store.lines[("2026", "panini-x")]["line"]["parallels"] == new["parallels"]
+    records = fc.records_from_lines([new])
+    assert len(records) == 3  # 2 base + 1 autograph; the Teal Flash parallel is a list entry
+
+
 def test_ambiguous_or_unproven_pages_stay_their_own_subset():
     base = page(1, "Base", [("1", "A"), ("2", "B")])
     # Same players and numbers, but no colour/finish name and no serials: not proven a parallel.
@@ -253,11 +287,128 @@ def test_challenge_page_stops_the_run():
     assert PARALLEL_URL not in seen and store.lines == {}
 
 
-def test_malformed_base_page_keeps_the_season_unpublishable():
+def test_malformed_base_page_leaves_its_line_out_not_the_season():
+    # Without its base page a parallel could pass for an insert, so that line is left out;
+    # the season's other lines still publish (15 Dec: one bad line held whole seasons back).
     report, store, _, _ = run_crawl(default_pages(**{BASE_URL: (200, fixture("set_short.html"))}))
     assert report.status == "INCOMPLETE" and report.sets_failed == 1
     line = store.lines[("2025-26", "topps-premier-league")]["line"]
     assert line["failed_sets"] == [389815] and line["parallels"] == []
+    assert fc.line_skip_reason(line).startswith("base page not read")
+    assert store.seasons["2025-26"]["status"] == "COMPLETE"
+    assert "topps-premier-league" in store.seasons["2025-26"]["note"]
+    assert [i["line_slug"] for i in report.lines_left_out] == ["topps-premier-league"]
+    staged = [v["line"] for v in store.lines.values()]
+    assert [l["line_slug"] for l in fc.publishable_lines(staged)] == ["donruss-road-to-world-cup"]
+    assert store.runs[-1]["report"]["lines_left_out"][0]["season"] == "2025-26"
+
+
+def test_one_bad_insert_page_is_listed_and_the_rest_publishes():
+    # Real 15 Dec failures: "Card count out of range", "Card without a player or subject".
+    report, store, _, _ = run_crawl(default_pages(**{PARALLEL_URL: (200, fixture("set_short.html"))}))
+    line = store.lines[("2025-26", "topps-premier-league")]["line"]
+    assert line["failed_sets"] == [389816] and fc.line_skip_reason(line) is None
+    assert store.seasons["2025-26"]["status"] == "COMPLETE" and store.seasons["2025-26"]["note"] is None
+    assert report.failures[0]["url"] == PARALLEL_URL and report.failures[0]["error"] == "ParseError"
+
+
+def test_unreadable_line_index_is_skipped_not_blocking():
+    # Real 15 Dec failure: 2023 topps-major-league-soccer index raised ParseError and kept 2023
+    # in STAGING ("1 lines not staged").
+    report, store, _, _ = run_crawl(default_pages(**{LINE_URL: (200, "<html>no subsets</html>")}))
+    assert store.seasons["2025-26"]["status"] == "COMPLETE"
+    assert report.lines_left_out == [{"season": "2025-26", "line_slug": "topps-premier-league",
+                                      "reason": "line index unreadable: ParseError: Line index lists no subsets"}]
+    assert report.failures[0]["detail"] == "Line index lists no subsets"
+
+
+def test_site_error_on_a_line_index_keeps_the_season_staging():
+    # A 500 is the site having trouble, not a broken line: never publish without that line.
+    report, store, _, _ = run_crawl(default_pages(**{LINE_URL: (500, "oops")}))
+    assert store.seasons["2025-26"]["status"] == "STAGING"
+    assert store.seasons["2025-26"]["note"] == "1 lines not staged"
+    assert report.status == "INCOMPLETE" and not report.blocked
+
+
+def test_soccer_index_http_500_is_recorded_not_raised():
+    # Real 15 Dec 06:37-09:37: PageUnavailable HTTP 500 escaped; receipts said RUNNING.
+    report, store, seen, _ = run_crawl(default_pages(**{fc.SOCCER_INDEX_URL: (500, "error")}))
+    assert report.status == "INCOMPLETE" and not report.blocked
+    assert report.stop_reason == "SITE_UNAVAILABLE: SiteUnavailable: HTTP 500"
+    receipt = store.runs[-1]
+    assert receipt["status"] == "INCOMPLETE" and receipt["report"]["status"] == "INCOMPLETE"
+    assert receipt["report"]["stop_reason"] == report.stop_reason and len(seen) == 2
+
+
+def test_robots_server_error_stops_the_run_without_a_day_long_block():
+    report, store, seen, _ = run_crawl(default_pages(**{fc.ROBOTS_URL: (502, "bad gateway")}))
+    assert report.status == "INCOMPLETE" and not report.blocked and seen == [fc.ROBOTS_URL]
+    assert report.stop_reason == "SITE_UNAVAILABLE: SiteUnavailable: HTTP 502"
+
+
+def test_year_page_error_skips_only_that_season():
+    report, store, seen, _ = run_crawl(default_pages(**{YEAR_URL: (500, "error")}))
+    assert "2025-26" not in store.seasons and YEAR_2223_URL in seen
+    assert report.failures[0]["url"] == YEAR_URL and report.status == "INCOMPLETE"
+
+
+def test_connection_failure_is_recorded_and_never_stages_half_a_line(monkeypatch):
+    # Real 15 Dec 05:37: httpx ConnectError ("All connection attempts failed") escaped crawl().
+    monkeypatch.setattr(fc, "MAX_CONSECUTIVE_SITE_ERRORS", 2)
+    pages = default_pages()
+    seen: list[str] = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        if "/set-" in str(request.url):
+            raise httpx.ConnectError("All connection attempts failed", request=request)
+        status, body = pages.get(str(request.url), (404, ""))
+        return httpx.Response(status, text=body)
+    store = fc.MemoryStageStore()
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            clock = FakeClock()
+            return await fc.crawl(fc.PoliteFetcher(client, clock=clock, sleep=clock.sleep), store)
+    report = asyncio.run(go())
+    assert report.status == "INCOMPLETE"
+    assert report.stop_reason == "SITE_UNAVAILABLE: SiteUnavailable: ConnectError: All connection attempts failed"
+    assert ("2025-26", "topps-premier-league") not in store.lines
+    assert store.runs[-1]["status"] == "INCOMPLETE"
+
+
+def test_unexpected_error_is_recorded_with_its_reason():
+    class Broken(fc.MemoryStageStore):
+        async def put_line(self, *args, **kwargs):
+            raise RuntimeError("database went away")
+    report, store, _, _ = run_crawl(default_pages(), store=Broken())
+    assert report.status == "FAILED" and report.stop_reason == "RuntimeError: database went away"
+    assert store.runs[-1] == {"status": "FAILED", "report": report.as_dict()}
+    assert store.runs[-1]["report"]["status"] == "FAILED"
+
+
+def test_year_page_listing_nothing_does_not_wipe_a_known_season():
+    _, store, _, _ = run_crawl(default_pages())
+    store.seasons["2025-26"].update(status="PUBLISHED", checked_at=datetime.now(timezone.utc) - timedelta(days=8))
+    report, store, _, _ = run_crawl(default_pages(**{YEAR_URL: (200, "<html></html>")}), store)
+    assert store.seasons["2025-26"]["status"] == "PUBLISHED" and store.seasons["2025-26"]["line_slugs"]
+    assert report.status == "INCOMPLETE"
+
+
+def test_staging_season_rechecked_without_requests(monkeypatch):
+    # Real 15 Dec: 2023-24 held in STAGING by panini-obsidian (all 19 pages "Card count out of
+    # range"); every other line was staged. It must become COMPLETE with no new crawl.
+    monkeypatch.setenv(fc.LOAD_FLAG, "true")
+    _, store, _, _ = run_crawl(default_pages())
+    line = store.lines[("2025-26", "topps-premier-league")]
+    line["line"] = {**line["line"], "subsets": [], "parallels": [], "failed_sets": [389815, 389816]}
+    store.seasons["2025-26"].update(status="STAGING", note="a line has no base or insert subset")
+    assert asyncio.run(fc.recheck_staging_seasons(store)) == ["2025-26"]
+    assert store.seasons["2025-26"]["status"] == "COMPLETE"
+    assert store.seasons["2025-26"]["note"].startswith("skipped topps-premier-league: no base or insert subset")
+    # A season whose lines are not all staged yet is never completed by the recheck.
+    store.seasons["2025-26"].update(status="STAGING", line_slugs=[*store.seasons["2025-26"]["line_slugs"], "panini-new"])
+    assert asyncio.run(fc.recheck_staging_seasons(store)) == []
     assert store.seasons["2025-26"]["status"] == "STAGING"
 
 
@@ -338,6 +489,53 @@ def test_records_are_base_and_insert_only_and_view_prefills_identity():
     assert view["football_parallels_path"] == "/api/v1/catalogue-browser/football-parallels?key=" + key
     maradona = next(r for r in records if r["provider_id"] == "sportscardchecklist:17436125")
     assert r2_first_service._view({**maradona, "key": "x:" + "1" * 64}, "0" * 64)["sports_card"]["parallel"] == "Player Variation"
+
+
+def _prepare(records):
+    return codec.prepare_catalogue(records, provider=fc.PROVIDER, system_code=fc.SYSTEM_CODE,
+                                   language=fc.LANGUAGE, source_url=fc.SOCCER_INDEX_URL,
+                                   source_revision="test", permission_ref=fc.PERMISSION_REF)
+
+
+def test_source_urls_with_hash_or_question_mark_publish():
+    # Real 15 Dec 01:43 publish failure: R2FirstCatalogueError "Source URL must be public HTTPS
+    # without credentials, query or fragment" from set-420418 ("that-#ucl-feeling") and
+    # set-366366 ("femen?-power").
+    lines, _ = _staged_lines()
+    hashed = B + "/set-389815/2025-26-topps-stadium-club-chrome-uefa-champions-league-that-#ucl-feeling-soccer"
+    queried = B + "/set-391000/2024-25-topps-fc-barcelona-125-years-anniversary-femen?-power-autograph"
+    for line in lines:
+        for subset in line["subsets"]:
+            subset["source_url"] = hashed if subset["set_id"] == 389815 else queried
+    with pytest.raises(codec.R2FirstCatalogueError, match="query or fragment"):
+        codec._source_url(hashed)
+    records = fc.records_from_lines(lines)
+    assert len(records) == 4
+    urls = {r["source_url"] for r in records}
+    assert B + "/set-389815/2025-26-topps-stadium-club-chrome-uefa-champions-league-that-%23ucl-feeling-soccer" in urls
+    assert B + "/set-391000/2024-25-topps-fc-barcelona-125-years-anniversary-femen%3F-power-autograph" in urls
+    _prepare(records)
+    # The crawler fetches the same encoded address (no fragment dropped, no query invented).
+    index = ('<a href="' + hashed + '" rel="bookmark" title="x">That #UCL Feeling (3 Cards)</a>'
+             '<a href="' + B + '/set-381668/2024-topps-chrome-cristiano-ronaldo-–-era" rel="bookmark" '
+             'title="x">Era (2 Cards)</a>')
+    refs = fc.parse_line_index(index)
+    assert refs[1].url.endswith("that-%23ucl-feeling-soccer")
+    assert refs[0].url.endswith("ronaldo-%E2%80%93-era")
+    assert fc.canonical_page_url(refs[1].url) == refs[1].url  # already canonical: unchanged
+
+
+def test_one_bad_card_is_left_out_not_the_publication():
+    lines, _ = _staged_lines()
+    cards = lines[0]["subsets"][0]["cards"]
+    cards[0]["athlete"] = "Bad\x07Name"
+    cards[1]["athlete"] = "Someone (do not use)"
+    rejected: list[dict] = []
+    records = fc.records_from_lines(lines, rejected=rejected)
+    assert len(records) == 2 and len(rejected) == 2
+    assert rejected[1]["reason"] == "marked (do not use) by the site"
+    assert "R2FirstCatalogueError" in rejected[0]["reason"] or "SourceError" in rejected[0]["reason"]
+    _prepare(records)
 
 
 def test_parallels_offered_only_where_they_exist_for_the_card():
@@ -486,11 +684,64 @@ def test_job_never_runs_twice_at_once(job):
 
 def test_job_publishes_only_complete_seasons(job):
     conn, run, published, _ = job
-    result, store, _ = run(default_pages(**{BASE_URL: (200, fixture("set_short.html"))}))
+    result, store, _ = run(default_pages(**{LINE_URL: (500, "site trouble")}))
     assert published == [] and store.seasons["2025-26"]["status"] == "STAGING"
-    assert conn.unlocked
+    assert conn.unlocked and result["published"] is None
     result, store, _ = run()
     assert published == [["2025-26"]] and result["published"] == {"status": "PUBLISHED"}
+    assert store.runs[-1]["report"]["publish"] == {"status": "PUBLISHED"}
+
+
+def test_job_publishes_complete_seasons_even_when_the_crawl_fails(job):
+    # Real 15 Dec: six seasons COMPLETE since 00:00-03:42 but every run since 05:37 died in the
+    # crawl, so publishing was never reached.
+    conn, run, published, _ = job
+    _, store, _ = run()
+    published.clear()
+    store.seasons["2025-26"].update(status="COMPLETE", checked_at=datetime.now(timezone.utc))
+    result, store, seen = run(default_pages(**{fc.SOCCER_INDEX_URL: (500, "error")}), store)
+    assert result["crawl"]["stop_reason"] == "SITE_UNAVAILABLE: SiteUnavailable: HTTP 500"
+    assert published == [["2025-26"]] and len(seen) == 2
+    assert store.runs[-1]["status"] == "INCOMPLETE"
+    assert store.runs[-1]["report"]["publish"] == {"status": "PUBLISHED"}
+
+
+def test_job_records_a_publish_failure_in_the_receipt(job):
+    # Real 15 Dec 01:43: the publish error only reached the log line, never the receipt.
+    conn, run, _, monkeypatch = job
+
+    async def failing(pool, actor, *, store):
+        raise codec.R2FirstCatalogueError("Source URL must be public HTTPS without credentials, query or fragment")
+    handler, _ = site(default_pages())
+    store = fc.MemoryStageStore()
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            clock = FakeClock()
+            return await fc.run_job_once(object(), ACTOR, client=client, store=store,
+                                         sleep=clock.sleep, publish=failing)
+    result = asyncio.run(go())
+    reason = "R2FirstCatalogueError: Source URL must be public HTTPS without credentials, query or fragment"
+    assert result["published"] == {"status": "FAILED", "reason": reason}
+    receipt = store.runs[-1]
+    assert receipt["status"] == "FAILED" and receipt["report"]["publish"]["reason"] == reason
+    assert receipt["report"]["stop_reason"] == "publish " + reason
+    assert store.seasons["2025-26"]["status"] == "COMPLETE"  # retried next hour
+    assert conn.unlocked
+
+
+def test_job_publishes_with_no_requests_left_and_leaves_a_receipt(job, monkeypatch):
+    conn, run, published, _ = job
+    _, store, _ = run()
+    published.clear()
+    store.seasons["2025-26"]["status"] = "COMPLETE"
+    monkeypatch.setenv(fc.DAILY_REQUESTS_ENV, "10")
+    conn.used = 10
+    runs_before = len(store.runs)
+    result, store, seen = run(store=store)
+    assert seen == [] and published == [["2025-26"]]
+    assert len(store.runs) == runs_before + 1 and store.runs[-1]["report"]["requests"] == 0
+    assert store.runs[-1]["report"]["publish"] == {"status": "PUBLISHED"}
 
 
 # --------------------------------------------------------------------------- on-demand pictures

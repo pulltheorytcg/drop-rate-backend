@@ -48,7 +48,7 @@ import os
 import re
 import time
 from typing import Awaitable, Callable, Iterable
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -114,6 +114,31 @@ class ParseError(CrawlError):
 
 class PageUnavailable(CrawlError):
     """A non-blocking error (for example 404). That page is skipped, not marked finished."""
+
+
+class SiteUnavailable(PageUnavailable):
+    """The site itself is having trouble (HTTP 5xx other than 503, or no connection).
+
+    Not a block: nothing is retried around it in this run, and the next hourly run tries again.
+    An index or year page failing this way stops the run (or skips its season) without marking
+    anything finished; a run of them on subset pages stops the run before half a line is staged.
+    """
+
+
+MAX_CONSECUTIVE_SITE_ERRORS = 3
+DO_NOT_USE = re.compile(r"\(\s*do\s+not\s+use\s*\)", re.I)
+
+
+def is_do_not_use(card: dict | "ChecklistCard") -> bool:
+    """The site marks withdrawn/erroneous checklist entries '(do not use)'. They are not cards."""
+    athlete = card.get("athlete") if isinstance(card, dict) else card.athlete
+    return bool(DO_NOT_USE.search(athlete or ""))
+
+
+def _reason(exc: BaseException) -> str:
+    """Exception type and a short message for receipts (no request headers, no secrets)."""
+    detail = " ".join(str(exc).split())[:200]
+    return type(exc).__name__ + (": " + detail if detail else "")
 
 
 # --------------------------------------------------------------------------- robots.txt
@@ -213,22 +238,27 @@ class PoliteFetcher:
         await self._wait_turn()
         self.requests += 1
         headers = {"User-Agent": USER_AGENT, "Accept": "text/html,text/plain"}
-        async with self.client.stream("GET", url, headers=headers, follow_redirects=False,
-                                      timeout=REQUEST_TIMEOUT) as response:
-            if response.status_code in _BLOCK_STATUSES:
-                raise CrawlBlocked(f"HTTP {response.status_code} from {HOST}; run stopped")
-            if 300 <= response.status_code < 400:
-                raise PageUnavailable(f"Redirect ({response.status_code}) not followed")
-            if response.status_code != 200:
-                raise PageUnavailable(f"HTTP {response.status_code}")
-            declared = response.headers.get("content-length")
-            if declared and declared.isdigit() and int(declared) > max_bytes:
-                raise PageUnavailable("Response larger than its bound")
-            body = bytearray()
-            async for chunk in response.aiter_bytes():
-                body.extend(chunk)
-                if len(body) > max_bytes:
+        try:
+            async with self.client.stream("GET", url, headers=headers, follow_redirects=False,
+                                          timeout=REQUEST_TIMEOUT) as response:
+                if response.status_code in _BLOCK_STATUSES:
+                    raise CrawlBlocked(f"HTTP {response.status_code} from {HOST}; run stopped")
+                if 300 <= response.status_code < 400:
+                    raise PageUnavailable(f"Redirect ({response.status_code}) not followed")
+                if response.status_code >= 500:
+                    raise SiteUnavailable(f"HTTP {response.status_code}")
+                if response.status_code != 200:
+                    raise PageUnavailable(f"HTTP {response.status_code}")
+                declared = response.headers.get("content-length")
+                if declared and declared.isdigit() and int(declared) > max_bytes:
                     raise PageUnavailable("Response larger than its bound")
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > max_bytes:
+                        raise PageUnavailable("Response larger than its bound")
+        except httpx.TransportError as exc:  # no connection, timeout, broken response
+            raise SiteUnavailable(_reason(exc)) from exc
         text = body.decode("utf-8", errors="replace")
         if _looks_like_challenge(text):
             raise CrawlBlocked("Challenge or block page received; run stopped")
@@ -238,6 +268,8 @@ class PoliteFetcher:
         """Re-read robots.txt (every run). A missing or unreadable file stops the run."""
         try:
             text = await self._get(ROBOTS_URL, MAX_ROBOTS_BYTES)
+        except SiteUnavailable:
+            raise  # the site is down: the run stops (not a block) and the next hour tries again
         except PageUnavailable as exc:
             raise CrawlBlocked("robots.txt could not be read; run stopped") from exc
         self.robots = RobotsRules.parse(text)
@@ -375,12 +407,22 @@ _SET_LINK = re.compile(r'<a href="(https://www\.sportscardchecklist\.com/set-(\d
 _DECLARED = re.compile(r"\((\d+) Cards?\)\s*$")
 
 
+def canonical_page_url(url: str) -> str:
+    """The site's slugs can contain '#', '?', spaces or non-ASCII text (for example
+    'that-#ucl-feeling', 'femen?-power'). Percent-encode the path so the address names the
+    same page, is fetched as written (no fragment dropped, no query invented) and passes the
+    catalogue's public-HTTPS source URL check. Scheme and host are kept as they are."""
+    parts = urlsplit(url)
+    path = url[len(f"{parts.scheme}://{parts.netloc}"):] if parts.netloc else url
+    return f"{parts.scheme}://{parts.netloc}" + quote(path, safe="/-._~!$&'()*+,;=:@%")
+
+
 def parse_line_index(text: str) -> list[SetRef]:
     refs: dict[int, SetRef] = {}
     for url, set_id, label in _SET_LINK.findall(text):
         label = _clean(label)
         declared = _DECLARED.search(label)
-        refs.setdefault(int(set_id), SetRef(int(set_id), html.unescape(url), label,
+        refs.setdefault(int(set_id), SetRef(int(set_id), canonical_page_url(html.unescape(url)), label,
                                             int(declared.group(1)) if declared else None))
     if not refs:
         raise ParseError("Line index lists no subsets")
@@ -521,15 +563,18 @@ def _name_key(value: str) -> str:
 
 
 def _card_keys(page: SetPage) -> set[tuple[str, str]]:
-    return {(card.card_number.casefold(), _name_key(card.athlete)) for card in page.cards}
+    # Entries the site marks "(do not use)" are withdrawn listings, not cards: they must not
+    # stop a parallel page (which often still carries them) from matching its parent.
+    return {(card.card_number.casefold(), _name_key(card.athlete)) for card in page.cards
+            if not is_do_not_use(card)}
 
 
 def _uniform_serial(page: SetPage) -> int | None:
-    serials = {card.print_run for card in page.cards}
+    serials = {card.print_run for card in page.cards if not is_do_not_use(card)}
     return serials.pop() if len(serials) == 1 else None
 
 
-def classify_line(pages: list[SetPage]) -> tuple[list[SetPage], list[dict]]:
+def classify_line(pages: list[SetPage], *, keep_own: Iterable[int] = ()) -> tuple[list[SetPage], list[dict]]:
     """Split one line's subset pages into own subsets (base and inserts) and parallels.
 
     A page is a parallel of subset Q when Q's name is a word prefix of its name (the base set
@@ -540,8 +585,9 @@ def classify_line(pages: list[SetPage]) -> tuple[list[SetPage], list[dict]]:
     """
     own: dict[int, SetPage] = {}
     parallels: list[dict] = []
-    base = [p for p in pages if p.parallel == "Base"]
-    rest = sorted((p for p in pages if p.parallel != "Base"),
+    fixed = set(keep_own)
+    base = [p for p in pages if p.parallel == "Base" or p.set_id in fixed]
+    rest = sorted((p for p in pages if p.parallel != "Base" and p.set_id not in fixed),
                   key=lambda p: (len(p.subset.split()), len(p.subset), p.set_id))
     for page in base:
         own[page.set_id] = page
@@ -560,7 +606,8 @@ def classify_line(pages: list[SetPage]) -> tuple[list[SetPage], list[dict]]:
                 depth, remainder = len(parent_words), " ".join(words[len(parent_words):])
             if not remainder or not keys or not keys <= _card_keys(parent):
                 continue
-            if not (_FINISH.search(remainder) or all(card.print_run for card in page.cards)):
+            if not (_FINISH.search(remainder)
+                    or all(card.print_run for card in page.cards if not is_do_not_use(card))):
                 continue
             candidates.append((depth, parent, remainder))
         candidates.sort(key=lambda item: -item[0])
@@ -609,6 +656,40 @@ def build_line(line: LineRef, raw_season: str, line_name: str, set_ids: list[int
     subsets = [{**page.to_json(), "kind": "BASE" if page.parallel == "Base" else "INSERT"} for page in own]
     return LineStage(line.season, raw_season, line.slug, line_name, line.manufacturer, line.url,
                      sorted(set_ids), sorted(failed), subsets, parallels)
+
+
+_PAGE_FIELDS = frozenset(SetPage.__dataclass_fields__)
+
+
+def _page_from_json(subset: dict) -> SetPage:
+    values = {key: subset[key] for key in _PAGE_FIELDS if key != "cards"}
+    return SetPage(**values, cards=[ChecklistCard(**card) for card in subset["cards"]])
+
+
+def reclassify_staged_line(line: dict) -> dict:
+    """Apply the current parallel rules to a line staged by an earlier run, without re-crawling.
+
+    Lines staged on 15 Dec kept some parallels as their own subsets because the site lists
+    withdrawn "(do not use)" entries on the parallel pages (2026 Panini FIFA Prizm World Cup:
+    27 parallels of the 500-card base). Subsets that already have parallels stay own subsets, so
+    no existing parallel link changes parent. Returns the same dict when nothing changes.
+    """
+    if not line.get("subsets"):
+        return line
+    has_children = {int(p["parent_set_id"]) for p in line.get("parallels") or []}
+    pages = [_page_from_json(subset) for subset in line["subsets"]]
+    own, new_parallels = classify_line(pages, keep_own=has_children)
+    if not new_parallels:
+        return line
+    kinds = {subset["set_id"]: subset.get("kind") for subset in line["subsets"]}
+    subsets = [{**page.to_json(), "kind": kinds.get(page.set_id) or
+                ("BASE" if page.parallel == "Base" else "INSERT")} for page in own]
+    parallels = sorted([*line.get("parallels", []), *new_parallels], key=lambda p: p["set_id"])
+    return {**line, "subsets": subsets, "parallels": parallels}
+
+
+def line_stage_from_json(line: dict) -> LineStage:
+    return LineStage(**{key: line[key] for key in LineStage.__dataclass_fields__})
 
 
 # --------------------------------------------------------------------------- staging stores
@@ -760,7 +841,6 @@ class PgStageStore:
 
 RECHECK_SECONDS = 7 * 86400
 MAX_LINE_ATTEMPTS = 3
-MAX_FAILED_SET_SHARE = 0.02
 
 
 @dataclass
@@ -779,13 +859,17 @@ class CrawlReport:
     rows_staged: int = 0
     rows_with_picture: int = 0
     seasons_completed: list[str] = field(default_factory=list)
+    lines_left_out: list[dict] = field(default_factory=list)
     blocked: bool = False
     stop_reason: str | None = None
     failures: list[dict] = field(default_factory=list)
+    run_id: str | None = None
+    publish: dict | None = None
 
     def as_dict(self) -> dict:
         result = asdict(self)
         result["failures"] = result["failures"][:50]
+        result["lines_left_out"] = result["lines_left_out"][:100]
         result["parser_revision"] = PARSER_REVISION
         return result
 
@@ -800,31 +884,81 @@ def _budget_left(fetcher: PoliteFetcher) -> int | None:
     return None if fetcher.max_requests is None else fetcher.max_requests - fetcher.requests
 
 
-def validate_season(lines: list[dict], expected_slugs: list[str]) -> str | None:
-    """None when a staged season is safe to publish, else the reason it is not."""
-    if not expected_slugs:
-        return "no Topps or Panini lines listed"
-    staged = {line["line_slug"] for line in lines}
-    missing = set(expected_slugs) - staged
-    if missing:
-        return f"{len(missing)} lines not staged"
-    total = sum(len(line["set_ids"]) for line in lines)
-    failed = sum(len(line["failed_sets"]) for line in lines)
-    if any(not line["subsets"] for line in lines):
-        return "a line has no base or insert subset"
-    if total and failed / total > MAX_FAILED_SET_SHARE:
-        return f"{failed} of {total} subset pages failed"
+def line_skip_reason(line: dict) -> str | None:
+    """Why one staged line must be left out of publishing (its season still publishes), or None.
+
+    A line is left out when none of its subset pages could be read, or when some pages failed
+    and no base page was read: then a parallel of the missing base could be mistaken for an
+    insert. Otherwise the failed pages alone are left out (each is listed in the receipt) and
+    retried on the weekly re-check.
+    """
+    total, failed = len(line.get("set_ids") or []), len(line.get("failed_sets") or [])
+    if not line.get("subsets"):
+        return f"no base or insert subset could be read ({failed} of {total} pages failed)"
+    if failed and not any(subset.get("parallel") == "Base" for subset in line["subsets"]):
+        return f"base page not read ({failed} of {total} pages failed)"
     return None
+
+
+def publishable_lines(lines: Iterable[dict]) -> list[dict]:
+    return [line for line in lines if line_skip_reason(line) is None]
+
+
+def validate_season(lines: list[dict], expected_slugs: list[str], *,
+                    unreadable: dict[str, str] | None = None) -> tuple[str | None, list[dict]]:
+    """(None, skipped lines) when a staged season can be published, else (reason, skipped).
+
+    One bad line or page never blocks the rest of its season: lines whose own index page could
+    not be parsed in this run (``unreadable``) and lines that fail ``line_skip_reason`` are
+    listed and left out. A line that simply has not been crawled yet still blocks the season,
+    so a half-crawled season is never published.
+    """
+    unreadable = unreadable or {}
+    if not expected_slugs:
+        return "no Topps or Panini lines listed", []
+    by_slug = {line["line_slug"]: line for line in lines}
+    skipped, missing = [], 0
+    for slug in sorted(set(expected_slugs)):
+        line = by_slug.get(slug)
+        if line is None:
+            if slug in unreadable:
+                skipped.append({"line_slug": slug, "reason": unreadable[slug][:160]})
+            else:
+                missing += 1
+            continue
+        reason = line_skip_reason(line)
+        if reason:
+            skipped.append({"line_slug": slug, "reason": reason})
+    if missing:
+        return f"{missing} lines not staged", skipped
+    if len(skipped) >= len(set(expected_slugs)):
+        return "no line of this season could be read", skipped
+    return None, skipped
+
+
+def _season_note(skipped: list[dict]) -> str | None:
+    if not skipped:
+        return None
+    return ("skipped " + "; ".join(f"{item['line_slug']}: {item['reason']}" for item in skipped))[:200]
 
 
 async def _crawl_line(fetcher, store, line: LineRef, raw_season: str, refs: list[SetRef],
                       report: CrawlReport) -> None:
     pages, failed = [], []
+    site_errors = 0
     for ref in refs:
         try:
             pages.append(parse_set_page(await fetcher.page(ref.url, MAX_SET_PAGE_BYTES), ref.url))
             report.sets_fetched += 1
+            site_errors = 0
         except (ParseError, PageUnavailable) as exc:
+            if isinstance(exc, SiteUnavailable):
+                site_errors += 1
+                if site_errors >= MAX_CONSECUTIVE_SITE_ERRORS:
+                    # The site is down, not this page: stop before staging half a line.
+                    raise _Stop("SITE_UNAVAILABLE: " + _reason(exc)) from exc
+            else:
+                site_errors = 0
             report.sets_failed += 1
             failed.append(ref.set_id)
             report.failures.append({"url": ref.url, "error": type(exc).__name__, "detail": str(exc)[:160]})
@@ -871,15 +1005,33 @@ async def crawl(fetcher: PoliteFetcher, store, *, dry_run: bool = True,
                 continue
             report.seasons += 1
             lines: dict[str, tuple[LineRef, str]] = {}
+            year_failed = False
             for raw_season in by_season[season]:  # the site lists 2022-23 twice ("2022--23")
                 if _budget_left(fetcher) is not None and _budget_left(fetcher) < 1:
                     raise _Stop("DAILY_REQUEST_CEILING")
-                year = await fetcher.page(f"{BASE}/sport-soccer/year-{raw_season}/"
-                                          "trading-card-checklists-and-product-information", MAX_INDEX_BYTES)
+                year_url = (f"{BASE}/sport-soccer/year-{raw_season}/"
+                            "trading-card-checklists-and-product-information")
+                try:
+                    year = await fetcher.page(year_url, MAX_INDEX_BYTES)
+                except (ParseError, PageUnavailable) as exc:
+                    # One unreadable year page skips that season only; nothing is changed for it.
+                    report.failures.append({"url": year_url, "error": type(exc).__name__,
+                                            "detail": str(exc)[:160]})
+                    year_failed = True
+                    break
                 for line in parse_year_page(year, raw_season):
                     lines.setdefault(line.slug, (line, raw_season))
+            if year_failed:
+                continue
+            if not lines and known and known.get("line_slugs"):
+                # A year page that suddenly lists nothing must not wipe a known season's line list
+                # (that would send a published season back to STAGING and drop it from search).
+                report.failures.append({"url": season, "error": "ParseError",
+                                        "detail": "year page lists no Topps or Panini lines; season left as it was"})
+                continue
             await store.put_season(season, by_season[season][0], list(lines))
             changed_before = report.lines_staged
+            unreadable: dict[str, str] = {}
             for line, raw_season in lines.values():
                 done = finished.get((season, line.slug))
                 if done and (not done["failed_sets"] or done["attempts"] >= MAX_LINE_ATTEMPTS) and not recheck:
@@ -890,7 +1042,12 @@ async def crawl(fetcher: PoliteFetcher, store, *, dry_run: bool = True,
                 try:
                     refs = parse_line_index(await fetcher.page(line.url, MAX_INDEX_BYTES))
                 except (ParseError, PageUnavailable) as exc:
-                    report.failures.append({"url": line.url, "error": type(exc).__name__})
+                    report.failures.append({"url": line.url, "error": type(exc).__name__,
+                                            "detail": str(exc)[:160]})
+                    if not isinstance(exc, SiteUnavailable):
+                        # The line's own index is broken (not the site being down): leave the
+                        # line out and let the rest of its season publish.
+                        unreadable[line.slug] = "line index unreadable: " + _reason(exc)
                     continue
                 if (done and recheck and not done["failed_sets"]
                         and sorted(ref.set_id for ref in refs) == sorted(done["set_ids"])):
@@ -899,27 +1056,42 @@ async def crawl(fetcher: PoliteFetcher, store, *, dry_run: bool = True,
                 if _budget_left(fetcher) is not None and _budget_left(fetcher) < len(refs):
                     raise _Stop("DAILY_REQUEST_CEILING")
                 await _crawl_line(fetcher, store, line, raw_season, refs, report)
-            problem = validate_season(await store.staged_lines([season]), list(lines))
+            problem, left_out = validate_season(await store.staged_lines([season]), list(lines),
+                                                unreadable=unreadable)
+            report.lines_left_out.extend({"season": season, **item} for item in left_out)
             if problem is not None:
                 await store.mark_season(season, "STAGING", note=problem[:200])
             elif recheck and report.lines_staged == changed_before and known["status"] in {"PUBLISHED", "OVER_BUDGET"}:
-                await store.mark_season(season, known["status"])  # nothing new: refresh the check time
+                await store.mark_season(season, known["status"], note=known.get("note"))  # nothing new: refresh the check time
             else:
-                await store.mark_season(season, "COMPLETE")
+                await store.mark_season(season, "COMPLETE", note=_season_note(left_out))
                 report.seasons_completed.append(season)
-        report.status = "COMPLETE" if not report.sets_failed else "INCOMPLETE"
+        report.status = "COMPLETE" if not report.sets_failed and not report.failures else "INCOMPLETE"
     except _Stop as stop:
         report.status, report.stop_reason = "INCOMPLETE", stop.reason
     except (CrawlBlocked, RobotsDisallowed) as exc:
         report.status, report.blocked = "FAILED", True
-        report.stop_reason = type(exc).__name__ + ": " + str(exc)[:200]
+        report.stop_reason = _reason(exc)
         log.warning("FOOTBALL_CHECKLIST_STOPPED %s", report.stop_reason)
-    except ParseError as exc:
-        report.status, report.stop_reason = "FAILED", "ParseError: " + str(exc)[:200]
+    except SiteUnavailable as exc:
+        # The soccer index itself could not be read: the site is down. Not a block; next hour retries.
+        report.status, report.stop_reason = "INCOMPLETE", "SITE_UNAVAILABLE: " + _reason(exc)
+        log.warning("FOOTBALL_CHECKLIST_STOPPED %s", report.stop_reason)
+    except (ParseError, PageUnavailable) as exc:
+        report.status, report.stop_reason = "FAILED", _reason(exc)
+        log.warning("FOOTBALL_CHECKLIST_STOPPED %s", report.stop_reason)
+    except Exception as exc:  # noqa: BLE001 - every failure must leave its reason in the receipt
+        report.status, report.stop_reason = "FAILED", _reason(exc)
+        log.error("FOOTBALL_CHECKLIST_CRAWL_FAILED %s", report.stop_reason)
     finally:
         report.requests = fetcher.requests
-        await store.finish_run(run_id, report.status if report.status != "RUNNING" else "FAILED",
-                               report.as_dict())
+        if report.status == "RUNNING":  # only a cancellation gets here
+            report.status, report.stop_reason = "FAILED", report.stop_reason or "CANCELLED"
+        report.run_id = run_id
+        try:
+            await store.finish_run(run_id, report.status, report.as_dict())
+        except Exception as exc:  # noqa: BLE001 - do not hide the crawl's own outcome
+            log.error("FOOTBALL_CHECKLIST_RECEIPT_FAILED %s", _reason(exc))
     return report
 
 
@@ -934,15 +1106,27 @@ async def sample_sets(fetcher: PoliteFetcher, urls: Iterable[str]) -> list[SetPa
 ROW_TARGET = 200_000  # well under the codec's 250,000-row bound
 
 
-def records_from_lines(lines: Iterable[dict]) -> list[dict]:
-    """R2-first catalogue rows: one per base or insert card. Parallels are not rows."""
-    from . import r2_first_sources as sources
-    records = []
+def records_from_lines(lines: Iterable[dict], *, rejected: list[dict] | None = None) -> list[dict]:
+    """R2-first catalogue rows: one per base or insert card. Parallels are not rows.
+
+    Each row is checked with the catalogue's own row rules here, so one bad card is left out
+    (and listed in ``rejected``) instead of failing the whole publication. Entries the site
+    marks "(do not use)" are not cards and are left out.
+    """
+    from . import r2_first_catalogue as codec, r2_first_sources as sources
+    scope = (PROVIDER, SYSTEM_CODE, LANGUAGE)
+    rejected = rejected if rejected is not None else []
+    records, seen = [], set()
     for line in lines:
         for subset in line["subsets"]:
             set_name = f"{subset['season']} {subset['product_line']}" + (
                 "" if subset["parallel"] == "Base" else f" · {subset['subset']}")
+            source_url = canonical_page_url(subset["source_url"])
             for card in subset["cards"]:
+                if is_do_not_use(card):
+                    rejected.append({"checklist_id": card["checklist_id"], "set_id": subset["set_id"],
+                                     "reason": "marked (do not use) by the site"})
+                    continue
                 details = {
                     "player": card["athlete"], "team": card.get("team"), "sport": SPORT,
                     "manufacturer": subset["manufacturer"], "product_line": subset["product_line"],
@@ -957,11 +1141,24 @@ def records_from_lines(lines: Iterable[dict]) -> list[dict]:
                     "source_record_id": str(card["checklist_id"]),
                     "source_year": str(subset["release_year"]),
                 }
-                record = sources._record(PROVIDER, SYSTEM_CODE, LANGUAGE, f"{PROVIDER}:{card['checklist_id']}",
-                                         name=card["athlete"], set_id=f"scc-{subset['set_id']}",
-                                         set_name=set_name[:500], card_number=card["card_number"],
-                                         source_url=subset["source_url"])
-                record["details"] = {key: value[:256] for key, value in details.items() if value}
+                provider_id = f"{PROVIDER}:{card['checklist_id']}"
+                try:
+                    record = sources._record(PROVIDER, SYSTEM_CODE, LANGUAGE, provider_id,
+                                             name=card["athlete"].strip()[:512].strip(),
+                                             set_id=f"scc-{subset['set_id']}",
+                                             set_name=set_name[:500].strip(),
+                                             card_number=card["card_number"].strip(),
+                                             source_url=source_url)
+                    record["details"] = {key: str(value)[:256].strip() for key, value in details.items()
+                                         if value and str(value)[:256].strip()}
+                    codec._row(record, scope)  # the same check prepare_catalogue applies
+                    if provider_id in seen:
+                        raise codec.R2FirstCatalogueError("Duplicate exact catalogue identity")
+                except Exception as exc:  # noqa: BLE001 - one bad card never fails the season
+                    rejected.append({"checklist_id": card.get("checklist_id"), "set_id": subset["set_id"],
+                                     "reason": _reason(exc)[:120]})
+                    continue
+                seen.add(provider_id)
                 records.append(record)
     return records
 
@@ -971,19 +1168,71 @@ def _approx_bytes(records: list[dict]) -> int:
                for record in records)
 
 
-def plan_publication(lines_by_season: dict[str, list[dict]], *, row_limit: int,
-                     byte_limit: int) -> tuple[list[str], list[str], list[dict]]:
-    """Newest season first; add older seasons while rows and bytes stay inside the limits."""
-    included, held, records = [], [], []
+def plan_publication(lines_by_season: dict[str, list[dict]], *, row_limit: int, byte_limit: int,
+                     rejected: list[dict] | None = None) -> tuple[list[str], list[str], list[dict]]:
+    """Newest season first; add older seasons while rows and bytes stay inside the limits.
+
+    The row limit is the 200k target (under the codec's 250k bound); the byte limit is the
+    smaller of the codec's per-partition bound and what the shared index budget has left.
+    A season either fits whole or is held (OVER_BUDGET); once one is held, older ones are too.
+    """
+    included, held, records, used_bytes, over = [], [], [], 0, False
     for season in sorted(lines_by_season, key=normalise_season, reverse=True):
-        candidate = records_from_lines(lines_by_season[season])
-        if (not held and len(records) + len(candidate) <= row_limit
-                and _approx_bytes(records) + _approx_bytes(candidate) <= byte_limit):
+        season_rejected: list[dict] = []
+        candidate = records_from_lines(lines_by_season[season], rejected=season_rejected)
+        size = _approx_bytes(candidate)
+        if not candidate:
+            held.append(season)  # nothing publishable; does not hold back older seasons
+            continue
+        if (not over and len(records) + len(candidate) <= row_limit
+                and used_bytes + size <= byte_limit):
             included.append(season)
             records.extend(candidate)
+            used_bytes += size
+            if rejected is not None:
+                rejected.extend({"season": season, **item} for item in season_rejected)
         else:
+            over = True
             held.append(season)
     return included, held, records
+
+
+async def restage_reclassified(store, lines: list[dict]) -> dict[tuple[str, str], dict]:
+    """Re-apply the parallel rules to staged lines and store the lines that change (no crawl).
+
+    The staged line is what the parallels list and picture look-ups read, so it is updated too,
+    not only the published rows.
+    """
+    changed = {}
+    for line in lines:
+        new = reclassify_staged_line(line)
+        if new is line:
+            continue
+        await store.put_line(line_stage_from_json(new), parser_revision=PARSER_REVISION,
+                             fetched_at=datetime.now(timezone.utc))
+        changed[(line["season"], line["line_slug"])] = new
+    return changed
+
+
+async def recheck_staging_seasons(store) -> list[str]:
+    """Mark STAGING seasons COMPLETE when every listed line is staged and the season now passes
+    ``validate_season`` (for example 2023-24, held only by one unreadable line). No requests."""
+    if not load_enabled():
+        raise PermissionError(LOAD_FLAG + " is not enabled; nothing changed")
+    state = await store.seasons_state()
+    finished = await store.finished_lines(PARSER_REVISION)
+    completed = []
+    for season, known in state.items():
+        slugs = list(known.get("line_slugs") or [])
+        if known.get("status") != "STAGING" or not slugs:
+            continue
+        if any((season, slug) not in finished for slug in slugs):
+            continue  # still being crawled: never publish half a season
+        problem, left_out = validate_season(await store.staged_lines([season]), slugs)
+        if problem is None:
+            await store.mark_season(season, "COMPLETE", note=_season_note(left_out))
+            completed.append(season)
+    return completed
 
 
 async def publish_staged(pool, actor, *, store=None, object_store=None) -> dict:
@@ -1001,7 +1250,12 @@ async def publish_staged(pool, actor, *, store=None, object_store=None) -> dict:
     ready = [s for s, v in state.items() if v["status"] in {"COMPLETE", "PUBLISHED", "OVER_BUDGET"}]
     if not ready:
         return {"status": "NOTHING_READY"}
-    lines = await store.staged_lines(ready)
+    staged = await store.staged_lines(ready)
+    restaged = await restage_reclassified(store, staged)
+    staged = [restaged.get((line["season"], line["line_slug"]), line) for line in staged]
+    lines = publishable_lines(staged)
+    left_out = [{"season": line["season"], "line_slug": line["line_slug"], "reason": line_skip_reason(line)}
+                for line in staged if line_skip_reason(line)]
     by_season: dict[str, list[dict]] = {}
     for line in lines:
         by_season.setdefault(line["season"], []).append(line)
@@ -1013,12 +1267,14 @@ async def publish_staged(pool, actor, *, store=None, object_store=None) -> dict:
                 where active and (provider,system_code,language)<>($1,$2,$3)
                 """, PROVIDER, SYSTEM_CODE, LANGUAGE))
     byte_limit = min(codec.MAX_RAW_BYTES, service.MAX_ACTIVE_RAW_BYTES - other_bytes)
+    rejected: list[dict] = []
     included, held, records = plan_publication(by_season, row_limit=min(ROW_TARGET, codec.MAX_ROWS),
-                                               byte_limit=byte_limit)
+                                               byte_limit=byte_limit, rejected=rejected)
     for season in held:
         await store.mark_season(season, "OVER_BUDGET", note="does not fit the catalogue limits")
     if not records:
-        return {"status": "NOTHING_FITS", "held": held}
+        return {"status": "NOTHING_FITS", "held": held, "lines_left_out": left_out[:100],
+                "cards_left_out": len(rejected)}
     descriptor = source_descriptor(PROVIDER)
     digest = hashlib.sha256("\n".join(sorted(
         json.dumps(line, sort_keys=True, ensure_ascii=False) for line in lines
@@ -1044,10 +1300,17 @@ async def publish_staged(pool, actor, *, store=None, object_store=None) -> dict:
                                                         expected_generation=int(old or 0))
     finally:
         snapshot.close()
+    notes = {}
+    for item in left_out:
+        notes.setdefault(item["season"], []).append(item)
     for season in included:
-        await store.mark_season(season, "PUBLISHED", revision=revision[:200])
+        await store.mark_season(season, "PUBLISHED", revision=revision[:200],
+                                note=_season_note(notes.get(season, [])))
     return {**result, "source": PROVIDER, "seasons": included, "held": held,
-            "rows": len(records), "searchable_records": smoke["total"]}
+            "rows": len(records), "searchable_records": smoke["total"],
+            "lines_restaged": sorted(f"{s}/{slug}" for s, slug in restaged),
+            "lines_left_out": left_out[:100], "cards_left_out": len(rejected),
+            "cards_left_out_sample": rejected[:20]}
 
 
 # --------------------------------------------------------------------------- background job
@@ -1109,18 +1372,48 @@ async def run_job_once(pool, actor, *, client: httpx.AsyncClient | None = None, 
                 http = client or httpx.AsyncClient()
                 try:
                     fetcher = PoliteFetcher(http, max_requests=remaining, sleep=sleep)
+                    # crawl() records every failure in its own receipt and does not raise.
                     report = await crawl(fetcher, store, dry_run=False)
                 finally:
                     if own_client:
                         await http.aclose()
-            state = await store.seasons_state()
-            published = None
-            if any(v["status"] == "COMPLETE" for v in state.values()):
-                published = await publish(pool, actor, store=store)
+            # Publishing never depends on the crawl succeeding: seasons already COMPLETE (or
+            # STAGING seasons that now pass the line-skipping rules) publish even when the site
+            # is down. A publish failure is written into the same receipt with its reason.
+            published, run_id = None, report.run_id if report else None
+            try:
+                rechecked = await recheck_staging_seasons(store)
+                state = await store.seasons_state()
+                if any(v["status"] == "COMPLETE" for v in state.values()):
+                    published = await publish(pool, actor, store=store)
+                    if rechecked:
+                        published = {**published, "seasons_rechecked": rechecked}
+            except Exception as exc:  # noqa: BLE001 - recorded below, retried next hour
+                published = {"status": "FAILED", "reason": _reason(exc)}
+                log.error("FOOTBALL_CHECKLIST_PUBLISH_FAILED %s", published["reason"])
+            if published is not None:
+                await _record_publish(store, report, run_id, published)
             return {"status": "RAN", "crawl": report.as_dict() if report else {"status": "DAILY_REQUEST_CEILING"},
                     "published": published}
         finally:
             await lock.execute("select pg_advisory_unlock($1)", JOB_LOCK)
+
+
+async def _record_publish(store, report: CrawlReport | None, run_id: str | None, published: dict) -> None:
+    """Add the publish outcome to this run's receipt (or a publish-only receipt when no crawl ran)."""
+    try:
+        if report is None or run_id is None:
+            report = CrawlReport(dry_run=False, status="COMPLETE", stop_reason="DAILY_REQUEST_CEILING")
+            run_id = await store.start_run()
+        report.publish = json.loads(json.dumps(published, default=str))
+        status = report.status
+        if published.get("status") == "FAILED":
+            status = "FAILED"
+            report.stop_reason = (report.stop_reason + "; " if report.stop_reason else "") + \
+                "publish " + str(published.get("reason"))[:200]
+        await store.finish_run(run_id, status, report.as_dict())
+    except Exception as exc:  # noqa: BLE001 - the log line still carries the outcome
+        log.error("FOOTBALL_CHECKLIST_RECEIPT_FAILED %s", _reason(exc))
 
 
 async def run_loop(pool, actor) -> None:
