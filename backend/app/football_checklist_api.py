@@ -131,6 +131,95 @@ async def copy_picture(pool, user_id, request_id: str, key: str, *, fetch: bool 
     return content
 
 
+def is_picture_address(url: object) -> bool:
+    """A checklist front-picture address on the one allowed host and path (no record needed)."""
+    from urllib.parse import urlsplit
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    if (parts.scheme != "https" or parts.hostname != fc.PICTURE_HOST or parts.netloc != fc.PICTURE_HOST
+            or parts.query or parts.fragment or not fc._PICTURE_PATH.fullmatch(parts.path or "")):  # noqa: SLF001
+        return False
+    from .catalogue_browser import provider_reference_artwork_url
+    return provider_reference_artwork_url(url, fc.PROVIDER, fc.SYSTEM_CODE)
+
+
+def _plain(value: object) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def _run(value: object) -> int | None:
+    try:
+        number = int(str(value).strip()) if value not in (None, "") else None
+    except ValueError:
+        return -1
+    return number if number and number > 0 else None
+
+
+def exact_card(seller: object, reference: object) -> bool:
+    """The seller's card is exactly the checklist card: same player, number, parallel and print run.
+
+    The checklist pictures base and insert cards only; a parallel picked from the
+    list (or typed) differs here, so it never shows the base card's picture.
+    """
+    if not isinstance(seller, dict) or not isinstance(reference, dict):
+        return False
+    for field in ("subject_name", "card_number", "parallel"):
+        if not _plain(seller.get(field)) or _plain(seller.get(field)) != _plain(reference.get(field)):
+            return False
+    return _run(seller.get("print_run")) == _run(reference.get("print_run"))
+
+
+LINKED_SQL = """select pr.catalogue_id,pr.attributes->>'reference_key' as reference_key,
+ pr.attributes->'sports_card' as sports_card
+ from tcg.catalogue_product_profiles pr join tcg.catalogue_products p on p.id=pr.catalogue_id
+ where pr.catalogue_id=any($1::uuid[]) and pr.system_code='SPORTS_CARDS' and p.product_type='CARD'
+   and pr.attributes->>'reference_provider'='sportscardchecklist'
+   and pr.attributes->>'reference_key' ~ '^x:[a-f0-9]{64}$'"""
+
+
+async def linked_pictures(connection, catalogue_ids) -> dict:
+    """{catalogue_id: picture} for football cards linked to exactly their checklist card.
+
+    picture = {"key", "set_id", "checklist_id", "source_url", "copied"}; ``copied`` says our
+    VERIFIED copy of exactly that address exists. Read only; never fetches a picture. A card
+    whose link cannot be checked now (catalogue snapshot cold, ...) is simply left out.
+    """
+    ids = [cid for cid in dict.fromkeys(catalogue_ids or []) if cid]
+    if not ids:
+        return {}
+    found = {}
+    for row in await connection.fetch(LINKED_SQL, ids):
+        try:
+            sports = row["sports_card"]
+            sports = json.loads(sports) if isinstance(sports, str) else sports
+            item = await _resolve(connection, row["reference_key"])
+            ids_pair = _ids(item) if item else None
+            if ids_pair is None or not exact_card(sports, item.get("sports_card")):
+                continue
+            url = await _picture_source(connection, *ids_pair)
+            if url is None or not is_picture_address(url):
+                continue
+            mirror = await connection.fetchval("select tcg_private.football_checklist_picture_get($1)", ids_pair[1])
+            mirror = json.loads(mirror) if isinstance(mirror, str) else (mirror or {})
+            found[row["catalogue_id"]] = {
+                "key": row["reference_key"], "set_id": ids_pair[0], "checklist_id": ids_pair[1],
+                "source_url": url,
+                "copied": mirror.get("status") == "VERIFIED" and mirror.get("source_url") == url}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - no picture this time, never a failed screen or sale
+            log.warning("FOOTBALL_LINKED_PICTURE_UNAVAILABLE type=%s", type(exc).__name__)
+    return found
+
+
+async def exact_linked_picture(connection, catalogue_id) -> dict | None:
+    return (await linked_pictures(connection, [catalogue_id])).get(catalogue_id)
+
+
 async def reference_picture_response(request: Request, user: AuthenticatedUser, *, provider: str,
                                      system_code: str, language: str, key: str, size: str) -> Response:
     if (provider, system_code, language) != (fc.PROVIDER, fc.SYSTEM_CODE, fc.LANGUAGE):

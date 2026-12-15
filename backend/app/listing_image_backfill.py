@@ -4,6 +4,13 @@ Owner decision, 2 Dec 2026: fix every small stock picture (25 live Dragon Ball
 Super listings at the time: BT13 251x350, BT18 313x437, BT20/23/24 ~470x656 and
 six pre-release cards at 260x364). Google enforces the minimum from 31 Jan 2027.
 
+15 Dec 2026: a live raw-card product with NO picture whose card now has a stock
+picture (e.g. a TCGplayer Pokemon picture or a football checklist picture,
+both used only from our stored copy) is reported WOULD_ADD; apply makes the
+stock picture (``stock_listing_image.ensure_stock_image``), attaches it as the
+main picture and checks it by read-back. Pictures from our stored copy are
+always uploaded as bytes, never by the source address.
+
 Dry run first. For each live Shopify product the dry run reads (never writes)
 the product's media and the card's stock picture, and reports what it would do.
 ``apply`` then, per exact printing:
@@ -60,6 +67,7 @@ from uuid import UUID
 
 from . import listing_image_size as sizing
 from .language import clean_language
+from . import stock_listing_image as stock
 from .stock_listing_image import EXISTING_SQL, POLL_ATTEMPTS, POLL_SECONDS
 
 log = logging.getLogger(__name__)
@@ -162,6 +170,52 @@ async def _file_size(shopify, file_id: str) -> tuple[str, tuple[int, int] | None
     return state, ((width, height) if known else None)
 
 
+def _ready_gid(asset: dict | None) -> str | None:
+    if (asset and asset.get("approval_status") == "APPROVED" and asset.get("rights_status") == "VERIFIED"
+            and asset.get("shopify_file_status") == "READY" and _text(asset.get("shopify_file_gid"))):
+        return _text(asset["shopify_file_gid"])
+    return None
+
+
+async def _plan_add(connection, product_id: str, members: list[dict]) -> dict[str, Any]:
+    """A live raw-card product with no picture at all, whose card now has a stock picture.
+
+    15 Dec 2026: cards listed before their exact-printing picture existed (e.g. the TCGplayer
+    Pokemon pictures and football checklist pictures, used from our stored copy only). WOULD_ADD
+    when the stock picture is READY, or when Sell would make it now (``stock_picture_outlook``);
+    apply then makes it through ``ensure_stock_image`` and attaches it. Reads only here.
+    """
+    member = members[0]
+    label = " · ".join(_text(member.get(k)) for k in ("name", "card_number", "set_name") if member.get(k))
+    common = {"card": label, "old_media_id": None, "ebay": await _ebay_status(connection, members)}
+    asset = await _stock_picture(connection, member)
+    gid = _ready_gid(asset)
+    if gid:
+        return _outcome(product_id, "WOULD_ADD", "The product has no picture; its stock picture is ready.",
+                        asset_id=str(asset["id"]), new_media_id=gid, **common)
+    if asset is None and await stock.stock_picture_outlook(
+            connection, inventory_id=member["inventory_id"], owner_id=member["owner_id"]) == stock.READY:
+        return _outcome(product_id, "WOULD_ADD", "The product has no picture; its stock picture can be made now.",
+                        make_picture=True, **common)
+    return _outcome(product_id, "SKIPPED_NO_PICTURE", "The product has no picture.")
+
+
+async def _add_picture(connect, shopify, outcome: dict, members: list[dict], user_id: UUID) -> tuple[int, int]:
+    """Make (if needed) and attach the stock picture to a product that had none; checked by read-back."""
+    new_id = outcome.get("new_media_id")
+    member = members[0]
+    if not new_id:
+        async with connect() as connection:
+            answer = await stock.ensure_stock_image(connection, inventory_id=member["inventory_id"],
+                                                    owner_id=member["owner_id"], user_id=user_id, client=shopify)
+            asset = await _stock_picture(connection, member)
+        new_id = _ready_gid(asset)
+        if answer.get("state") != stock.READY or not new_id:
+            raise ValueError(f"Stock picture not ready ({answer.get('state')}): {answer.get('reason') or ''}")
+        outcome.update(asset_id=str(asset["id"]), new_media_id=new_id)
+    return await _swap_product(shopify, outcome["product_id"], None, new_id, require_big=False)
+
+
 async def plan_product(connection, shopify, product_id: str, members: list[dict], *,
                        include_held: bool = False, fetch=None) -> dict[str, Any]:
     """What would happen to one product. Reads only; never writes anywhere."""
@@ -175,7 +229,7 @@ async def plan_product(connection, shopify, product_id: str, members: list[dict]
     member = members[0]
     media = await shopify.product_media_images(product_id)
     if not media:
-        return _outcome(product_id, "SKIPPED_NO_PICTURE", "The product has no picture.")
+        return await _plan_add(connection, product_id, members)
     main = media[0]
     if sizing.big_enough(main["width"], main["height"]):
         return _outcome(product_id, "ALREADY_OK", "Main picture is already 500px or more.",
@@ -207,13 +261,25 @@ async def plan_product(connection, shopify, product_id: str, members: list[dict]
         if state == "READY" and size and sizing.big_enough(*size):
             return _outcome(product_id, "WOULD_SWAP", "A 500px+ picture for this printing already exists.",
                             new_size=list(size), new_media_id=gid, **common)
-    data = await fetch(asset["public_source_url"])
-    if not data:
-        return _outcome(product_id, "SOURCE_UNAVAILABLE",
-                        "The stock picture's source could not be downloaded just now.", **common)
-    plan = sizing.plan_listing_picture(data)
-    if isinstance(plan, sizing.Refusal):
-        return _outcome(product_id, plan.code, plan.reason, **common)
+    if stock.copy_kind(asset["public_source_url"]):
+        # TCGplayer / football checklist pictures: only from our stored copy, never downloaded.
+        try:
+            plan, small = stock.listing_picture_from_copy(await stock.our_copy(
+                connection, asset["public_source_url"], timeout_seconds=sizing.SOURCE_SECONDS))
+        except stock.OurCopyUnavailable as exc:
+            return _outcome(product_id, "SOURCE_UNAVAILABLE", f"Our stored copy is not available ({exc}).",
+                            **common)
+        if plan is None or small:
+            code = small or "UNREADABLE"
+            return _outcome(product_id, code, "Our stored copy cannot be brought to 500px.", **common)
+    else:
+        data = await fetch(asset["public_source_url"])
+        if not data:
+            return _outcome(product_id, "SOURCE_UNAVAILABLE",
+                            "The stock picture's source could not be downloaded just now.", **common)
+        plan = sizing.plan_listing_picture(data)
+        if isinstance(plan, sizing.Refusal):
+            return _outcome(product_id, plan.code, plan.reason, **common)
     return _outcome(product_id, "WOULD_FIX", "Same picture, enlarged." if plan.enlarged else
                     "Same picture at its full source size.",
                     source_size=[plan.source_width, plan.source_height], new_size=[plan.width, plan.height],
@@ -236,7 +302,8 @@ async def _wait_ready(shopify, row: dict) -> tuple[str, tuple[int, int] | None]:
 async def _new_picture(connect, shopify, asset: dict, plan: sizing.Picture, user_id: UUID) -> dict:
     """Upload the prepared picture, check it, then swap the stock-picture rows atomically."""
     alt = _text(asset.get("alt_text")) or "Card front"
-    if plan.enlarged:
+    if plan.enlarged or stock.copy_kind(asset["public_source_url"]):
+        # A picture made from our stored copy is always uploaded as bytes, never by source address.
         row = await sizing.upload_picture(shopify, plan, filename=alt, alt_text=alt)
     else:
         row = await shopify.create_file_from_url(source_url=asset["public_source_url"], alt_text=alt)
@@ -261,16 +328,18 @@ async def _new_picture(connect, shopify, asset: dict, plan: sizing.Picture, user
     return dict(new)
 
 
-async def _swap_product(shopify, product_id: str, old_id: str, new_id: str) -> tuple[int, int]:
+async def _swap_product(shopify, product_id: str, old_id: str | None, new_id: str, *,
+                        require_big: bool = True) -> tuple[int, int]:
+    """Make ``new_id`` the main picture; ``old_id`` None adds it to a product that had none."""
     await shopify.attach_file_to_product(file_id=new_id, product_id=product_id)
     await shopify.move_product_media_first(product_id=product_id, media_id=new_id)
-    if old_id != new_id:
+    if old_id is not None and old_id != new_id:
         await shopify.detach_file_from_product(file_id=old_id, product_id=product_id)
     for attempt in range(POLL_ATTEMPTS * 3 + 1):
         media = await shopify.product_media_images(product_id)
         ids = [m["id"] for m in media]
-        if (ids and ids[0] == new_id and (old_id == new_id or old_id not in ids)
-                and sizing.big_enough(media[0]["width"], media[0]["height"])):
+        if (ids and ids[0] == new_id and (old_id is None or old_id == new_id or old_id not in ids)
+                and (not require_big or sizing.big_enough(media[0]["width"], media[0]["height"]))):
             return media[0]["width"], media[0]["height"]
         if attempt < POLL_ATTEMPTS * 3:
             await asyncio.sleep(POLL_SECONDS)
@@ -362,6 +431,21 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
             outcomes.append(_outcome(product_id, "FAILED", f"Could not check this product ({type(exc).__name__})."))
 
     if apply:
+        for outcome in [o for o in outcomes if o["status"] == "WOULD_ADD"]:
+            if out_of_time():
+                outcome.update(status="NOT_REACHED", reason=TIME_BUDGET)
+                continue
+            outcome["applied"] = True
+            members = products[outcome["product_id"]]
+            try:
+                size = await _add_picture(connect, shopify, outcome, members, user_id)
+                google = await google_sync(shopify, settings=settings, product_id=outcome["product_id"])
+                outcome.update(status="FIXED", added=True, new_size=list(size), google_channel=google.get("status"),
+                               reason="Stock picture added to a listing that had none, and checked.")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("LISTING_IMAGE_ADD_FAILED product=%s type=%s", outcome["product_id"], type(exc).__name__)
+                outcome.update(status="FAILED", added=True, reason=f"Picture not added: {exc}"[:300])
+            await _audit(connect, audit, outcome, members)
         by_asset: dict[str, list[dict]] = defaultdict(list)
         for outcome in outcomes:
             if outcome["status"] in {"WOULD_FIX", "WOULD_SWAP"}:
@@ -421,11 +505,12 @@ async def run_backfill(connect, shopify, *, settings, user_id: UUID | None = Non
             # Pass as ``after`` to carry on; None once every live product has been looked at.
             "next_after": next_after, "resume_after": next_after, "more_products": bool(not_checked) or more,
             "time_budget_reached": bool(not_checked) or any(o.get("reason") == TIME_BUDGET for o in outcomes),
-            "product_ids_to_fix": [o["product_id"] for o in outcomes if o["status"] in {"WOULD_FIX", "WOULD_SWAP"}],
+            "product_ids_to_fix": [o["product_id"] for o in outcomes
+                                   if o["status"] in {"WOULD_FIX", "WOULD_SWAP", "WOULD_ADD"}],
             "product_ids_held": [o["product_id"] for o in outcomes if o["status"] == "HELD_FOR_CHECK"],
             "counts": dict(sorted(counts.items())), "sample": interesting[:SAMPLE_LIMIT],
             "ebay_listings_probably_showing_old_picture": ebay,
             "results": outcomes if product_ids is not None else None,
             "needs_attention": [o for o in outcomes if o["status"] not in
-                                {"ALREADY_OK", "WOULD_FIX", "WOULD_SWAP", "FIXED", "SKIPPED_GRADED",
+                                {"ALREADY_OK", "WOULD_FIX", "WOULD_SWAP", "WOULD_ADD", "FIXED", "SKIPPED_GRADED",
                                  "SKIPPED_NO_PICTURE", "SKIPPED_NOT_A_CARD"}]}
