@@ -29,7 +29,16 @@ screen let anyone fix that. This module makes the picture ready at Sell time:
 * the Sell request holds a database connection while this runs, so a picture
   already known to be 500px+ is never downloaded and the whole enlargement
   attempt has a tight time budget (``SELL_BUDGET_SECONDS``);
-* provenance is recorded truthfully on the row.
+* provenance is recorded truthfully on the row;
+* two sources are used only from Drop Rate's own stored copy, never by
+  address (owner confirmed both on 14 Dec 2026): TCGplayer product pictures
+  that the TCGCSV pass filled into TCGdex Pokemon references
+  (``tcgcsv_pokemon_artwork.tcgplayer_image_url``, the exact path only), and the
+  one football checklist picture of exactly the linked card
+  (``football_checklist_api.exact_linked_picture``). Their Shopify file is made
+  from the bytes of our VERIFIED copy in ``tcg.reference_image_mirrors``
+  (staged upload); until that copy exists the card waits (PREPARING) and the
+  source is never handed to Shopify (``COPY_ONLY``).
 
 It never raises: a listing that cannot get a picture stays approved and
 queued, with a plain reason.
@@ -37,6 +46,8 @@ queued, with a plain reason.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import io
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -83,7 +94,7 @@ SELL_TRANSFER_SECONDS = 4.0
 SELL_BUDGET_SECONDS = 6.0
 
 ITEM_SQL = """select i.id,i.catalogue_id,i.language,i.grading_company,i.grade,
- p.product_type,p.name,p.set_name,p.card_number,p.variant,p.language as catalogue_language
+ p.product_type,p.game,p.name,p.set_name,p.card_number,p.variant,p.language as catalogue_language
  from tcg.inventory_items i join tcg.catalogue_products p on p.id=i.catalogue_id
  where i.id=$1 and i.owner_id=$2"""
 
@@ -142,6 +153,112 @@ CREATE_FN_SQL = "select tcg.create_stock_picture($1,$2,$3,$4,$5,$6)"
 RECORD_FN_SQL = "select tcg.record_stock_picture_file($1,$2,$3,$4,$5,$6,$7,$8)"
 SYNC_MARK = "created by the listing sync"
 
+# Sources used only from our own stored copy (owner, 14 Dec 2026). The sync's
+# function checks the same: exact path, exact library row, VERIFIED copy
+# (migration 20261215120000_mirrored_stock_pictures.sql).
+TCGPLAYER, FOOTBALL = "TCGPLAYER", "FOOTBALL"
+COPY_SOURCES = {
+    TCGPLAYER: ("TCGplayer product picture (TCGCSV catalogue), Drop Rate stored copy",
+                "TCGplayer product picture filled from the TCGCSV catalogue export"),
+    FOOTBALL: ("Sports Card Checklist front picture, Drop Rate stored copy",
+               "Sports Card Checklist front picture of exactly this card"),
+}
+CREATE_COPY_FN_SQL = "select tcg.create_mirrored_stock_picture($1,$2,$3,$4,$5,$6)"
+COPY_MARKER = "OUR_COPY_V1"
+# Our VERIFIED copy of exactly this source address. Pokemon copies belong to a
+# TCGdex library row with that picture; football copies to one checklist card.
+COPY_SQL = """select m.provider,m.system_code,m.language,m.provider_id,m.object_key,m.content_sha256,m.size_bytes
+ from tcg.reference_image_mirrors m
+ where m.source_url=$1 and m.status='VERIFIED' and m.object_key is not null
+   and m.content_sha256 is not null and m.size_bytes>0
+   and ((m.provider,m.system_code)=('TCGdex','POKEMON_TCG') and exists(select 1 from tcg.reference_cards r
+          where (r.provider,r.system_code,r.language,r.provider_id)=(m.provider,m.system_code,m.language,m.provider_id)
+            and r.image_url=m.source_url)
+     or (m.provider,m.system_code,m.language)=('sportscardchecklist','SPORTS_CARDS','English'))
+ order by m.verified_at desc nulls last limit 1"""
+
+
+class OurCopyUnavailable(RuntimeError):
+    """A copy-only source has no readable stored copy: never fall back to its address."""
+
+
+def copy_kind(url: object) -> str | None:
+    """TCGPLAYER / FOOTBALL when this picture may only be used from our stored copy."""
+    from .tcgcsv_pokemon_artwork import tcgplayer_image_url
+    if tcgplayer_image_url(url):
+        return TCGPLAYER
+    from .football_checklist_api import is_picture_address
+    return FOOTBALL if is_picture_address(url) else None
+
+
+async def _copy_row(connection, url: str) -> dict | None:
+    row = await connection.fetchrow(COPY_SQL, url)
+    row = dict(row) if row else None
+    if row and copy_kind(url) == FOOTBALL and row["provider"] != "sportscardchecklist":
+        return None
+    if row and copy_kind(url) == TCGPLAYER and row["provider"] != "TCGdex":
+        return None
+    return row
+
+
+async def our_copy(connection, url: str, *, timeout_seconds: float = SELL_SOURCE_SECONDS) -> bytes:
+    """The bytes of our VERIFIED stored copy of this source picture (checked byte for byte)."""
+    from .object_storage import configured_object_storage
+    row = await _copy_row(connection, url)
+    if row is None:
+        raise OurCopyUnavailable("NO_VERIFIED_COPY")
+    store = configured_object_storage()
+    if store is None:
+        raise OurCopyUnavailable("STORAGE_NOT_CONFIGURED")
+    try:
+        async with asyncio.timeout(timeout_seconds):
+            return await asyncio.to_thread(store.read_verified_media, row["object_key"],
+                                           expected_sha256=row["content_sha256"],
+                                           expected_size=int(row["size_bytes"]))
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - reported as unavailable, never replaced by the source
+        raise OurCopyUnavailable(f"COPY_UNREADABLE_{type(exc).__name__}") from exc
+
+
+def listing_picture_from_copy(data: bytes) -> tuple[sizing.Picture | None, str | None]:
+    """(listing picture, reason it stays small) from our stored copy (a WebP).
+
+    The copy is re-encoded once (JPEG, or PNG with transparency) because Shopify
+    file names and Google expect those; then the ordinary 500px rule applies:
+    enlarged up to 2x, or kept at its own size with TOO_SMALL_TO_ENLARGE (the
+    #1162 rule keeps such a product off Google, as for any small picture).
+    """
+    image = sizing._open(data)  # noqa: SLF001 - same bounded decoder as the listing pictures
+    if image is None:
+        return None, "UNREADABLE"
+    has_alpha = image.mode in {"RGBA", "LA"} or (image.mode == "P" and "transparency" in image.info)
+    out = io.BytesIO()
+    if has_alpha:
+        image.convert("RGBA").save(out, format="PNG", optimize=True)
+        mime = "image/png"
+    else:
+        image.convert("RGB").save(out, format="JPEG", quality=92, optimize=True)
+        mime = "image/jpeg"
+    converted = out.getvalue()
+    plan = sizing.plan_listing_picture(converted)
+    if isinstance(plan, sizing.Refusal):
+        if plan.code != "TOO_SMALL_TO_ENLARGE":
+            return None, plan.code
+        width, height = image.width, image.height
+        return sizing.Picture(converted, mime, width, height, width, height,
+                              hashlib.sha256(converted).hexdigest()), plan.code
+    return plan, None
+
+
+def copy_note(picture: sizing.Picture, source_sha256: str | None = None) -> str:
+    """Provenance for a listing picture made from our copy (kept under 500 characters)."""
+    origin = f" (stored copy sha256 {source_sha256[:16]})" if source_sha256 else ""
+    size = (sizing.provenance_note(picture) if picture.enlarged else
+            f"Stock picture {picture.width}x{picture.height}, re-encoded as {picture.mime_type} without other change.")
+    return (f"{COPY_MARKER}: made from Drop Rate's stored copy of the source picture{origin}; the source "
+            f"address is never given to Shopify. " + size)[:480]
+
 
 def _text(value: object) -> str:
     return " ".join(str(value or "").strip().split())
@@ -182,9 +299,24 @@ async def _reference_url(connection, item: dict) -> str | None:
 
     probe = {"id": item["id"], "catalogue_id": item["catalogue_id"], "language": item.get("language"),
              "grading_company": None, "grade": None, "product_type": "CARD"}
-    await add_reference_artwork(connection, [probe])
+    await add_reference_artwork(connection, [probe], football=False)
     url = probe.get("reference_image_url")
     return url if isinstance(url, str) and url.startswith("https://") else None
+
+
+async def _football_url(connection, item: dict) -> str | None:
+    """The football checklist picture of exactly this card (never a parallel's base card), or None."""
+    if item.get("game") != "Sports Cards":
+        return None
+    from .football_checklist_api import exact_linked_picture
+    picture = await exact_linked_picture(connection, item["catalogue_id"])
+    return picture["source_url"] if picture else None
+
+
+async def _stock_source(connection, item: dict) -> tuple[str | None, str | None]:
+    """(picture address, copy kind) for this card; the catalogue reference first, then football."""
+    url = await _reference_url(connection, item) or await _football_url(connection, item)
+    return url, (copy_kind(url) if url else None)
 
 
 async def _record(connection, asset: dict, *, delegated: bool, state: str | None = None,
@@ -204,18 +336,33 @@ async def _record(connection, asset: dict, *, delegated: bool, state: str | None
 
 
 async def _stage(connection, asset: dict, client, *, delegated: bool = False) -> dict:
-    """Put the picture into Shopify Files and wait briefly for it to be ready."""
+    """Put the picture into Shopify Files and wait briefly for it to be ready.
+
+    A copy-only source (``copy_kind``) is uploaded from the bytes of our stored
+    copy; its address is never given to Shopify, not even as a fallback.
+    """
     status, file_id = asset.get("shopify_file_status"), _text(asset.get("shopify_file_gid"))
     if status == "READY" and file_id:
         return asset
     if status == "FAILED" and not _failed_retry_due(asset):
         return asset
+    kind = copy_kind(asset.get("public_source_url"))
     enlarged, pending, was_enlarged = None, None, sizing.NOTE_MARKER in _text(asset.get("source_status_note"))
+    copy_sha = None
+
+    async def create():
+        nonlocal copy_sha
+        if kind is None:
+            return await _create_file(asset, client)
+        copy = await our_copy(connection, asset["public_source_url"])
+        copy_sha = hashlib.sha256(copy).hexdigest()
+        return await _create_file_from_copy(asset, client, copy)
+
     if status in {"NOT_UPLOADED", "FAILED"} or not file_id:
         if status == "FAILED":
             log.warning("STOCK_IMAGE_FAILED_FILE_RETRY asset_id=%s file=%s error=%s", asset.get("id"), file_id,
                         _one_line(asset.get("shopify_error")))
-        row, enlarged, pending = await _create_file(asset, client)
+        row, enlarged, pending = await create()
     else:
         try:
             row = await client.get_file(file_id)
@@ -225,9 +372,9 @@ async def _stage(connection, asset: dict, client, *, delegated: bool = False) ->
             # same approved source instead of asking about a missing file forever.
             log.warning("STOCK_IMAGE_FILE_MISSING asset_id=%s file=%s status=%s; creating it again",
                         asset.get("id"), file_id, status)
-            row, enlarged, pending = await _create_file(asset, client)
+            row, enlarged, pending = await create()
     row, file_id, state = await _poll(client, row)
-    if state == "FAILED" and (enlarged is not None or was_enlarged):
+    if state == "FAILED" and kind is None and (enlarged is not None or was_enlarged):
         # Shopify could not process the enlarged copy: list the original instead,
         # exactly as before this change, rather than leave the listing without one.
         log.warning("STOCK_IMAGE_ENLARGED_FILE_FAILED asset_id=%s", asset.get("id"))
@@ -244,15 +391,37 @@ async def _stage(connection, asset: dict, client, *, delegated: bool = False) ->
     updated = await _record(connection, asset, delegated=delegated, state=state, file_id=file_id,
                             cdn=cdn, error=error)
     if enlarged is not None and updated is not None:
+        note = copy_note(enlarged, copy_sha) if kind else sizing.provenance_note(enlarged)
         updated = await _record(connection, updated, delegated=delegated, state=state, file_id=file_id,
-                                sha256=enlarged.sha256, note=sizing.provenance_note(enlarged),
-                                sql="enlarged") or updated
+                                sha256=enlarged.sha256, note=note, sql="enlarged") or updated
     if pending and updated is not None:
-        note = (f"{sizing.PENDING_MARKER}: {pending}; listed with the original picture as published by its "
-                f"source. Run the small-picture backfill to enlarge it.")
+        if kind:
+            note = (f"{sizing.PENDING_MARKER}: {pending}; listed from our stored copy at its own size "
+                    f"(it would need more than {sizing.MAX_ENLARGE:g}x to reach {sizing.MIN_PX}px).")
+        else:
+            note = (f"{sizing.PENDING_MARKER}: {pending}; listed with the original picture as published by its "
+                    f"source. Run the small-picture backfill to enlarge it.")
         updated = await _record(connection, updated, delegated=delegated, state=state, file_id=file_id,
-                                clear_sha256=was_enlarged, note=note, sql="pending") or updated
+                                clear_sha256=was_enlarged and not kind, note=note, sql="pending") or updated
     return dict(updated) if updated else {**asset, "shopify_file_status": state, "shopify_file_gid": file_id}
+
+
+async def _create_file_from_copy(asset: dict, client, copy: bytes) -> tuple[dict, sizing.Picture, str | None]:
+    """Shopify file made from our stored copy (staged upload), reusing one an earlier attempt made.
+
+    Returns (Shopify file row, the uploaded picture, reason it stays small or None).
+    Any failure raises: there is no fallback to the source address.
+    """
+    picture, reason = listing_picture_from_copy(copy)
+    if picture is None:
+        raise OurCopyUnavailable(f"COPY_{reason}")
+    alt = _text(asset.get("alt_text"))
+    name = sizing.upload_filename(picture, alt or "card")
+    reused = await sizing.find_uploaded(client, picture, name)
+    if reused is not None:
+        return reused, picture, reason
+    resource_url = await sizing.stage_picture(client, picture, name, transfer_seconds=SELL_TRANSFER_SECONDS)
+    return await client.create_file_from_url(source_url=resource_url, alt_text=alt), picture, reason
 
 
 async def _poll(client, row: dict) -> tuple[dict, str, str]:
@@ -359,7 +528,11 @@ async def stock_picture_outlook(connection, *, inventory_id: UUID, owner_id: UUI
         if mine is None:
             if any(a["approval_status"] == "REJECTED" for a in existing):
                 return REJECTED
-            return READY if await _reference_url(connection, item) else NONE
+            url, kind = await _stock_source(connection, item)
+            if not url:
+                return NONE
+            # A copy-only source is ready once our stored copy exists (never the source address).
+            return READY if kind is None or await _copy_row(connection, url) else NONE
         if mine["approval_status"] == "REJECTED":
             return REJECTED
         if mine["approval_status"] == "PENDING" and mine["rights_status"] != "VERIFIED":
@@ -402,13 +575,28 @@ async def ensure_stock_image(connection, *, inventory_id: UUID, owner_id: UUID, 
             return _answer(REJECTED)
 
         if mine is None:
-            url = await _reference_url(connection, item)
+            url, kind = await _stock_source(connection, item)
             if not url:
                 return _answer(NONE)
+            if kind is not None and await _copy_row(connection, url) is None:
+                # Copy-only source (TCGplayer / football checklist): wait for our stored
+                # copy (reference mirror worker / the seller opening the card); never hotlink.
+                log.warning("STOCK_IMAGE_WAITING_FOR_OUR_COPY inventory_id=%s source=%s", inventory_id, kind)
+                return _answer(PREPARING)
             host = (urlsplit(url).hostname or "").lower()
             alt = " · ".join(part for part in (_text(item.get("name")), _text(item.get("set_name")),
                                               _text(item.get("card_number")), language) if part)[:500]
-            if delegated:
+            if delegated and kind is not None:
+                # The sync's narrow function for copy-only sources: it re-checks the exact
+                # path, the library row / football link and our VERIFIED copy.
+                created = await connection.fetchval(CREATE_COPY_FN_SQL, inventory_id, owner_id, url, language,
+                                                    variant, alt)
+                rows = await connection.fetch(EXISTING_SQL, item["catalogue_id"], language, variant, owner_id)
+                mine = next((dict(r) for r in rows if (created and r["id"] == created)
+                             or (not created and r["owner_id"] == owner_id)), None)
+                if mine is None:
+                    return _answer(PREPARING)
+            elif delegated:
                 if host not in OFFICIAL_HOSTS:
                     # Only official publisher pictures may be created on a seller's
                     # behalf; others are made when the seller lists it themselves.
@@ -421,7 +609,15 @@ async def ensure_stock_image(connection, *, inventory_id: UUID, owner_id: UUID, 
                              or (not created and r["owner_id"] == owner_id)), None)
                 if mine is None:
                     return _answer(PREPARING)
-        if mine is None:  # a seller's own request (delegated requests returned or found theirs above)
+        if mine is None and kind is not None:  # a seller's own request, copy-only source
+            provider, described = COPY_SOURCES[kind]
+            inserted = await connection.fetchrow(
+                INSERT_SQL, owner_id, item["catalogue_id"], "LICENSED_PROVIDER", provider[:200],
+                f"catalogue:{item['catalogue_id']}", f"{described} for {alt}"[:500], url, LEGAL_BASIS_URL,
+                language, variant, RIGHTS_BASIS, user_id, alt or "Card front",
+                (f"{described} ({host}); listed only from Drop Rate's stored copy, never by its address; "
+                 f"approved automatically at Sell (owner rule 29 Nov 2026; source confirmed 14 Dec 2026)")[:1000])
+        elif mine is None:  # a seller's own request (delegated requests returned or found theirs above)
             inserted = await connection.fetchrow(
                 INSERT_SQL, owner_id, item["catalogue_id"],
                 "OFFICIAL_PROVIDER" if host in OFFICIAL_HOSTS else "LICENSED_PROVIDER",
@@ -429,6 +625,7 @@ async def ensure_stock_image(connection, *, inventory_id: UUID, owner_id: UUID, 
                 f"Catalogue reference picture for {alt}"[:500], url, LEGAL_BASIS_URL, language, variant,
                 RIGHTS_BASIS, user_id, alt or "Card front",
                 f"Catalogue reference picture from {host}; approved automatically at Sell (owner rule 29 Nov 2026)"[:1000])
+        if mine is None:
             if inserted is None:  # another request created it first
                 again = [dict(r) for r in await connection.fetch(EXISTING_SQL, item["catalogue_id"], language, variant, owner_id)]
                 mine = next((a for a in again if a["owner_id"] == owner_id), None)
@@ -454,7 +651,11 @@ async def ensure_stock_image(connection, *, inventory_id: UUID, owner_id: UUID, 
         if client is None:
             from .shopify_pipeline import _client
             client = _client()
-        staged = await _stage(connection, mine, client, delegated=delegated)
+        try:
+            staged = await _stage(connection, mine, client, delegated=delegated)
+        except OurCopyUnavailable as exc:
+            log.warning("STOCK_IMAGE_WAITING_FOR_OUR_COPY inventory_id=%s reason=%s", inventory_id, exc)
+            return _answer(PREPARING)
         if staged.get("shopify_file_status") == "READY":
             return _answer(READY)
         return _answer(FAILED if staged.get("shopify_file_status") == "FAILED" else PREPARING)
