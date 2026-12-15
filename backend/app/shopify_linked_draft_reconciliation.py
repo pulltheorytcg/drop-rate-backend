@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import asyncpg
 
+from .listing_names import LIBRARY_COLUMN
 from .db import user_connection
 from .import_enrichment import _confirm_identity, _unmarked_import_identity_evidence
 from .identity_review import import_exact_evidence
@@ -191,6 +192,7 @@ async def _load_item(
             i.*,
             p.product_type,p.game,p.name,p.set_name,p.card_number,p.variant,
             p.rarity,p.language as catalogue_language,
+            {LIBRARY_COLUMN},
             sl.id as registered_location_id,
             sl.active as registered_location_active,
             sil.id as link_id,

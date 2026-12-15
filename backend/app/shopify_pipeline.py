@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
+from .listing_names import LIBRARY_COLUMN, legacy as legacy_listing_names
 from .action_required import upsert_action_required
 from .funds_release import release_keys
 from .auth import AuthenticatedUser, require_user
@@ -274,7 +275,7 @@ async def _discard_one_orphan_draft(
             """
             select i.inventory_code, i.language, i.condition, i.grading_company, i.grade,
                    i.seal_status, p.product_type, p.game, p.name, p.set_name, p.card_number,
-                   p.variant, p.language as catalogue_language
+                   p.variant, p.language as catalogue_language, """ + LIBRARY_COLUMN + """
             from tcg.inventory_items i
             left join tcg.catalogue_products p on p.id=i.catalogue_id
             where i.id=$1 and i.owner_id=$2
@@ -288,7 +289,7 @@ async def _discard_one_orphan_draft(
         return None  # unknown item, or Drop Rate already tracks its Shopify product
     # A draft made since Plan 30 carries the readable address; older ones the code address.
     remote, handle = None, _handle(str(inventory_code))
-    for candidate in dict.fromkeys((product_handle(dict(row)), handle)):
+    for candidate in dict.fromkeys((product_handle(dict(row)), product_handle(legacy_listing_names(dict(row))), handle)):
         remote = await client.find_product_by_handle(candidate)
         if remote is not None:
             handle = candidate
@@ -565,7 +566,9 @@ async def find_remote_listing(
     """
 
     handle = product_handle(item)
-    for candidate in dict.fromkeys((handle, _handle(str(item["inventory_code"])))):
+    # 15 Dec 2026: a product made before the English-name rule carries the address the old rule built.
+    old_rule = product_handle(legacy_listing_names(item))
+    for candidate in dict.fromkeys((handle, old_rule, _handle(str(item["inventory_code"])))):
         remote = await shopify.find_product_by_handle(candidate)
         if remote is not None:
             return remote, handle
@@ -1961,6 +1964,7 @@ async def shopify_product_preview(
             select
                 i.*, p.product_type, p.game, p.name, p.set_name, p.card_number,
                 p.variant, p.rarity, p.language as catalogue_language,
+                """ + LIBRARY_COLUMN + """,
                 sl.id as registered_location_id,
                 sl.active as registered_location_active
             from tcg.inventory_items i
@@ -2055,6 +2059,7 @@ async def test_sync_status(
                 i.condition, i.condition_review_status, i.seal_status, i.grading_company, i.grade,
                 p.product_type, p.game, p.name, p.set_name, p.card_number,
                 p.variant, p.rarity, p.language as catalogue_language,
+                """ + LIBRARY_COLUMN + """,
                 sl.id as registered_location_id,
                 sl.active as registered_location_active
             from tcg.inventory_items i

@@ -123,19 +123,50 @@ def test_a_known_finish_never_moves_onto_an_unknown_or_other_finish():
     assert not d.same_finish("Unknown", "Unknown") and not d.same_finish("Holofoil", "")
 
 
-def test_a_japanese_name_or_another_set_title_on_the_target_is_refused_and_shown():
+def test_a_japanese_name_without_an_exact_english_one_is_refused_and_shown():
     entry = run(target=row(LINKED, name="モンキー・D・ルフィ"))
     assert entry["verdict"] == "REFUSED" and "LISTING_WOULD_CHANGE_ON_A_LATER_SHOPIFY_REBUILD" in entry["refusals"]
     fields = {c["field"] for c in entry["listing_changes"]}
     assert {"title", "handle", "seo"} <= fields
-    assert "モンキー" in entry["listing_title_after_move"]
+    assert "モンキー" in entry["listing_title_after_move"] and entry["wording_only"] is False
+
+
+def test_an_official_set_title_reads_as_the_live_set_name():
     entry = run(target=row(LINKED, set_name="BOOSTER PACK -ROYAL BLOOD- [OP-10]"))
-    assert "title" in {c["field"] for c in entry["listing_changes"]}
+    assert entry["verdict"] == "WOULD_REPOINT" and entry["listing_changes"] == []
+
+
+def test_wording_only_differences_move_and_are_listed():
+    entry = run(source=row(DUP, name="Monkey.D.Luffy (111) (Parallel)", rarity="R"),
+                target=row(LINKED, name="Monkey.D.Luffy (Parallel)"))
+    assert entry["verdict"] == "WOULD_REPOINT", entry["refusals"]
+    assert entry["wording_only"] and entry["picture_same"]
+    title = next(c for c in entry["listing_changes"] if c["field"] == "title")
+    assert "(111)" in title["now"] and "(111)" not in title["after_move"]
+
+
+def test_a_japanese_target_with_an_exact_english_name_moves():
+    library = {"provider": "TCGdex", "system_code": "POKEMON_TCG", "language": "Japanese", "provider_id": "SV5a-078",
+               "name": "イーブイ", "card_number": "078/66", "set_id": "SV5a", "set_name": "クリムゾンヘイズ"}
+    source = row(DUP, game="Pokemon", name="Eevee", set_name="Crimson Haze", card_number="078/066",
+                 variant="Holofoil", rarity="Art Rare", language="Japanese")
+    target = row(LINKED, game="Pokemon", name="イーブイ", set_name="クリムゾンヘイズ", card_number="078/66",
+                 variant="Holofoil", rarity="Unknown", language="Japanese", library=library)
+    printing = {**PRINTING, "source_provider": "TCGdex", "provider_id": "SV5a-078", "provider_language": "Japanese"}
+    entry = run(item(language="Japanese"), source=source, target=target, target_mappings=[printing], media=[])
+    assert entry["verdict"] == "WOULD_REPOINT", (entry["refusals"], entry["listing_changes"])
+    assert entry["listing_title_after_move"] == "Eevee 078/066 Holofoil – Crimson Haze – Japanese – Near Mint"
+    assert entry["fills_target_rarity"] == "Art Rare" and entry["listing_changes"] == []
+
+
+def test_a_lost_rarity_or_other_card_is_not_wording():
+    entry = run(source=row(DUP, rarity="Super Rare"), target=row(LINKED, rarity="Common"))
+    assert entry["wording_only"] is False and entry["verdict"] == "REFUSED"
 
 
 def test_a_lost_or_different_picture_is_refused():
     lost = run(media=[picture(DUP, "gid://shopify/MediaImage/1")])
-    assert "picture" in {c["field"] for c in lost["listing_changes"]}
+    assert "picture" in {c["field"] for c in lost["listing_changes"]} and lost["verdict"] == "REFUSED"
     other = run(media=[picture(DUP, "gid://1"), picture(LINKED, "gid://2")])
     assert "picture" in {c["field"] for c in other["listing_changes"]}
 
@@ -318,7 +349,10 @@ def test_the_migration_is_founder_only_audited_and_keeps_history():
     assert "INVENTORY_REPOINTED_TO_LINKED_ROW" in sql
     lowered = sql.lower()
     assert "delete from" not in lowered and "drop table" not in lowered and "truncate" not in lowered
-    assert "update tcg.shopify_inventory_links" not in lowered and "update tcg.catalogue_products" not in lowered
+    assert "update tcg.shopify_inventory_links" not in lowered
+    # The one catalogue write: the linked row's blank/'Unknown' rarity from the duplicate row.
+    assert lowered.count("update tcg.catalogue_products") == 1
+    assert "update tcg.catalogue_products set rarity=v_rarity where id=p_to" in lowered
     assert "store_price_minor" not in lowered.split("create or replace function")[1].split("update tcg.inventory_items")[1]
 
 

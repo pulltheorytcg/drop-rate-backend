@@ -37,6 +37,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
+from .listing_names import LIBRARY_COLUMN, listing_view
 from .access_control import require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
 from .channel_alerts import (
@@ -220,6 +221,7 @@ def _product_payload(item: dict[str, Any], *, image_urls: list[str], settings: A
     """CreateProductRequest / UpdateProductRequest body.
     https://developers.whatnot.com/api-reference/tag/products/post/products
     """
+    item = dict(listing_view(item))  # English card and set names (15 Dec 2026)
 
     return {
         "title": _title(item),
@@ -257,7 +259,8 @@ async def _plan(pool: Any, user_id: UUID, request_id: str, inventory_id: UUID, e
             select i.id, i.inventory_code, i.owner_id, i.catalogue_id, i.condition, i.grading_company, i.grade,
                    i.language, i.store_price_minor, i.identity_confirmed, i.status, i.sale_intent, i.version,
                    i.storage_location_id, i.condition_review_status,
-                   p.product_type, p.game, p.name, p.set_name, p.card_number, p.variant, p.rarity
+                   p.product_type, p.game, p.name, p.set_name, p.card_number, p.variant, p.rarity,
+                   """ + LIBRARY_COLUMN + """
             from tcg.inventory_items i
             join tcg.catalogue_products p on p.id = i.catalogue_id
             where i.id = $1 and i.owner_id = $2

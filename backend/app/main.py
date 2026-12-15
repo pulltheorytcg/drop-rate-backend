@@ -169,6 +169,7 @@ from .recognition_free_path_benchmark import router as recognition_free_path_ben
 from .catalogue_library_links import router as catalogue_library_links_router
 from .unlinked_stock_links import router as unlinked_stock_links_router
 from .duplicate_row_repoint import router as duplicate_row_repoint_router
+from .listing_names_report import router as listing_names_report_router
 from .scanner_events import router as scanner_events_router
 
 
@@ -837,6 +838,7 @@ def create_app() -> FastAPI:
     app.include_router(catalogue_library_links_router)
     app.include_router(unlinked_stock_links_router)
     app.include_router(duplicate_row_repoint_router)
+    app.include_router(listing_names_report_router)
     app.include_router(scanner_events_router)
     app.include_router(recognition_cardsight_coverage_router)
     app.include_router(recognition_free_path_benchmark_router)

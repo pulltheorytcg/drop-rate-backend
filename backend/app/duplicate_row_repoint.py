@@ -23,11 +23,16 @@ What a move must not change, and how each is held:
   which a move leaves alone. But a relist after archiving, the founder listing / SEO re-sync
   (shopify_seo_resync, scope "listing" or "seo") and the small-picture tool rebuild the title, handle,
   description, tags, SEO text and picture from the catalogue row the copy is on
-  (tcg.shopify_publication_context: name, set_name, variant, rarity straight from catalogue_products;
-  no builder prefers an English library name). So a copy is moved only when every one of those
-  builders gives the same answer on both rows; any difference (a Japanese name, an 'Unknown' finish, a
-  different set title, a lost picture) is reported and the copy is refused. Nothing is frozen and no
-  catalogue row is edited.
+  (tcg.shopify_publication_context). Since 15 Dec those builders read the card through
+  listing_names.listing_view (owner decision "Yes, English titles"). The listing as it is now (today's
+  builders on the duplicate row) is compared with the listing the English-name rule builds on the
+  linked row. A copy moves when they are equal, or when every difference is only the owner-approved
+  English name / set wording: the same bare card name, printing treatment, set, number, finish,
+  rarity, language and grade once wording is normalised, and the same picture. Every difference is
+  listed (old -> new); anything else (an 'Unknown' finish, a lost or other picture, a lost rarity)
+  refuses the copy. The only catalogue write is filling the linked row's rarity when it is blank or
+  'Unknown' and the duplicate row states one (a printing's rarity is the printing's, so it is the same
+  card); it is audited in the same transaction.
 
 Left as they are, by design: pricing_snapshots are immutable history; the copy's latest snapshot keeps
 pointing at the snapshot made on the duplicate row (owner_inventory.pricing_method then shows no method
@@ -55,8 +60,12 @@ from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .media_resolver import DEFAULT_PHYSICAL_PHOTO_THRESHOLD_MINOR, resolve_media
 from .settings import get_settings
+from .listing_names import LIBRARY_COLUMN, legacy, listing_view
+from .one_piece_market import normalized
+from .recognition_games import collector_key
 from .shopify_completeness import build_shopify_product_plan, product_handle
-from .unlinked_stock_links import load_plan
+from .tcg_series import rarity_long_name
+from .unlinked_stock_links import load_plan, read_name
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +88,7 @@ left join tcg.storage_locations sl on sl.id=i.storage_location_id
 where i.inventory_code=any($1::text[])"""
 HELD_ON_SQL = """select i.inventory_code from tcg.inventory_items i
 where i.catalogue_id=any($1::uuid[]) and i.status=any($2::text[]) order by i.catalogue_id,i.inventory_code"""
-ROWS_SQL = "select p.* from tcg.catalogue_products p where p.id=any($1::uuid[])"
+ROWS_SQL = "select p.*," + LIBRARY_COLUMN + " from tcg.catalogue_products p where p.id=any($1::uuid[])"
 # Same eligibility as tcg.shopify_publication_context's media_assets.
 MEDIA_SQL = """select ma.* from tcg.media_assets ma
 where ma.approval_status='APPROVED' and ma.rights_status='VERIFIED' and ma.shopify_file_status='READY'
@@ -131,7 +140,33 @@ def as_listed(item: Mapping[str, Any], row: Mapping[str, Any]) -> dict[str, Any]
     return {**dict(item), "catalogue_id": str(row["id"]), "product_type": row.get("product_type"),
             "game": row.get("game"), "name": row.get("name"), "set_name": row.get("set_name"),
             "card_number": row.get("card_number"), "variant": row.get("variant"), "rarity": row.get("rarity"),
-            "catalogue_language": row.get("language")}
+            "catalogue_language": row.get("language"), "library": row.get("library")}
+
+
+UNKNOWN_RARITY = {"", "unknown"}
+
+
+def filled_rarity(source: Mapping[str, Any], target: Mapping[str, Any]) -> str | None:
+    """The duplicate row's rarity when the linked row has none ('Unknown' or blank), else None."""
+    if _finish(target.get("rarity")) in UNKNOWN_RARITY and _finish(source.get("rarity")) not in UNKNOWN_RARITY:
+        return _text(source.get("rarity"))
+    return None
+
+
+def _rarity_key(game: object, rarity: object) -> str:
+    text = _text(rarity)
+    long = rarity_long_name(game, text) if text else ""
+    return normalized(long.split(" (")[0] if long else text)
+
+
+def wording_key(item: Mapping[str, Any]) -> tuple:
+    """What a listing says once name and set wording is normalised (owner-approved differences)."""
+    view = listing_view(item)
+    bare, treatment, _ = read_name(view.get("name"), view.get("card_number"))
+    return (normalized(bare), treatment, normalized(view.get("set_name")), collector_key(view.get("card_number")),
+            _finish(view.get("variant")).replace("holofoil", "foil"), _rarity_key(view.get("game"), view.get("rarity")),
+            _text(view.get("language")), _text(view.get("condition")), _text(view.get("grading_company")),
+            _text(view.get("grade")))
 
 
 def _media_for(item: Mapping[str, Any], row_id: str, media: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
@@ -220,14 +255,19 @@ def assess(item: Mapping[str, Any], *, source: Mapping[str, Any] | None, target:
             refusals.append("LANGUAGE_DIFFERS")
         if not same_finish(source.get("variant"), target.get("variant")):
             refusals.append("FINISH_DIFFERS")
-        before = listing_from(as_listed(item, source), _media_for(item, str(source["id"]), media),
-                              threshold_minor=threshold_minor)
-        after = listing_from(as_listed(item, target), _media_for(item, str(target["id"]), media),
-                             threshold_minor=threshold_minor)
+        rarity = filled_rarity(source, target)
+        moved = {**dict(target), "rarity": rarity} if rarity else target
+        entry["fills_target_rarity"] = rarity
+        live = legacy(as_listed(item, source))  # the listing as today's builders made it
+        rebuilt = as_listed(item, moved)          # what the English-name rule builds after the move
+        before = listing_from(live, _media_for(item, str(source["id"]), media), threshold_minor=threshold_minor)
+        after = listing_from(rebuilt, _media_for(item, str(target["id"]), media), threshold_minor=threshold_minor)
         entry["listing_changes"] = listing_changes(before, after)
         entry["listing_title_now"] = before["title"]
         entry["listing_title_after_move"] = after["title"]
-        if entry["listing_changes"]:
+        entry["picture_same"] = before["picture"] == after["picture"]
+        entry["wording_only"] = wording_key(live) == wording_key(rebuilt)
+        if entry["listing_changes"] and not (entry["picture_same"] and entry["wording_only"]):
             refusals.append("LISTING_WOULD_CHANGE_ON_A_LATER_SHOPIFY_REBUILD")
     entry["refusals"] = list(dict.fromkeys(refusals))
     entry["verdict"] = "WOULD_REPOINT" if not entry["refusals"] else "REFUSED"

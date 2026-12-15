@@ -49,6 +49,10 @@ create table tcg.provider_catalogue_mappings(id uuid primary key default gen_ran
   system_code text not null, source_provider text not null, provider_entity_type text not null, provider_id text not null,
   provider_variant_key text not null default '', provider_language text not null default '', match_status text not null,
   unique(source_provider,provider_entity_type,provider_id,provider_variant_key,provider_language));
+create table tcg.reference_sets(provider text, system_code text, language text, set_id text, name text,
+  primary key(provider,system_code,language,set_id));
+create table tcg.reference_cards(provider text, system_code text, language text, provider_id text, set_id text,
+  name text, card_number text, number_key text, primary key(provider,system_code,language,provider_id));
 create table tcg.pricing_snapshots(id uuid primary key, inventory_id uuid, catalogue_id uuid);
 create table tcg.inventory_items(id uuid primary key, inventory_code text unique, owner_id uuid, catalogue_id uuid,
   status text, sale_intent text, identity_confirmed boolean default false, version int default 1,
@@ -111,16 +115,17 @@ async def row(db, cid):
     return dict(await db.fetchrow(f"select id,{FIELDS} from tcg.catalogue_products where id=$1", cid))
 
 
-async def make_row(db, name, set_name, variant, *, rarity="Rare", language="English", link=None):
+async def make_row(db, name, set_name, variant, *, rarity="Rare", language="English", link=None,
+                   game="One Piece", number="OP10-111", system="ONE_PIECE_CARD_GAME", provider="Punk Records"):
     cid = await db.fetchval(
         "insert into tcg.catalogue_products(identity_key,product_type,game,name,set_name,card_number,variant,rarity,language)"
-        " values($1,'CARD','One Piece',$2,$3,'OP10-111',$4,$5,$6) returning id",
-        str(uuid4()), name, set_name, variant, rarity, language)
+        " values($1,'CARD',$7,$2,$3,$8,$4,$5,$6) returning id",
+        str(uuid4()), name, set_name, variant, rarity, language, game, number)
     if link:
         await db.execute("insert into tcg.provider_catalogue_mappings(catalogue_id,system_code,source_provider,"
                          "provider_entity_type,provider_id,provider_language,match_status)"
-                         " values($1,'ONE_PIECE_CARD_GAME','Punk Records','CARD_PRINTING',$2,$3,'VERIFIED')",
-                         cid, link, language)
+                         " values($1,$4,$5,'CARD_PRINTING',$2,$3,'VERIFIED')",
+                         cid, link, language, system, provider)
     return cid
 
 
@@ -256,31 +261,54 @@ async def main():
             await refused(db, await args_for(db, iid, dup, linked), "23514", text)
             assert await snapshot(db, iid) == state, text
 
-        # The Python report/apply on this schema: identical rows move, a Japanese-named target is refused
-        # before the function is called, and the fingerprint the function checks matches Python's.
-        jp_dup = await make_row(db, "Eevee", "Crimson Haze", "Holofoil", language="Japanese")
-        jp_linked = await make_row(db, "イーブイ", "クリムゾンヘイズ", "Holofoil", language="Japanese", link="SV5a-078")
+        # The Python report/apply on this schema (LIBRARY_SQL included): identical rows move; a Japanese
+        # target whose library printing gives the English name, set and printed number moves (owner
+        # decision 15 Dec: English titles) and takes the duplicate row's rarity for its 'Unknown' one;
+        # a Japanese target without that exact English name is refused before the function is called.
+        await db.execute("insert into tcg.reference_sets values('TCGdex','POKEMON_TCG','Japanese','SV5a','クリムゾンヘイズ')")
+        await db.execute("insert into tcg.reference_cards values('TCGdex','POKEMON_TCG','Japanese','SV5a-078','SV5a',"
+                         "'イーブイ','078/66','078/66')")
+        pokemon = {"game": "Pokemon", "system": "POKEMON_TCG", "provider": "TCGdex", "language": "Japanese"}
+        jp_dup = await make_row(db, "Eevee", "Crimson Haze", "Holofoil", rarity="Art Rare", number="078/066",
+                                **{k: v for k, v in pokemon.items() if k in ("game", "language")})
+        jp_linked = await make_row(db, "イーブイ", "クリムゾンヘイズ", "Holofoil", rarity="Unknown", number="078/66",
+                                   link="SV5a-078", **pokemon)
         jp_copy = await make_copy(db, "INV-JP", jp_dup)
-        await db.execute("update tcg.inventory_items set language='Japanese' where id=$1", jp_copy)
+        no_twin_dup = await make_row(db, "Eevee", "Crimson Haze", "Holofoil", number="078/066",
+                                     **{k: v for k, v in pokemon.items() if k in ("game", "language")})
+        no_twin = await make_row(db, "イーブイ", "クリムゾンヘイズ", "Holofoil", number="078/66", link="SV5a-999",
+                                 **pokemon)
+        jp_refused = await make_copy(db, "INV-JP2", no_twin_dup)
+        await db.execute("update tcg.inventory_items set language='Japanese' where id=any($1::uuid[])",
+                         [jp_copy, jp_refused])
         py_dup = await make_row(db, "Monkey.D.Luffy", "Royal Blood", "Foil")
         py_copy = await make_copy(db, "INV-PY", py_dup)
 
         async def fake_plan(_connection):
             return [{"catalogue_id": str(py_dup), "reason": d.VERDICT, "linked_rows": [str(linked)]},
-                    {"catalogue_id": str(jp_dup), "reason": d.VERDICT, "linked_rows": [str(jp_linked)]}]
+                    {"catalogue_id": str(jp_dup), "reason": d.VERDICT, "linked_rows": [str(jp_linked)]},
+                    {"catalogue_id": str(no_twin_dup), "reason": d.VERDICT, "linked_rows": [str(no_twin)]}]
 
         d.load_plan = fake_plan
         report = {r["inventory_code"]: r for r in await d.load_assessments(db)}
         assert report["INV-PY"]["verdict"] == "WOULD_REPOINT", report["INV-PY"]
-        assert "LISTING_WOULD_CHANGE_ON_A_LATER_SHOPIFY_REBUILD" in report["INV-JP"]["refusals"]
-        jp_before = await snapshot(db, jp_copy)
+        assert report["INV-JP"]["verdict"] == "WOULD_REPOINT", report["INV-JP"]
+        assert report["INV-JP"]["listing_title_after_move"] == "Eevee 078/066 Holofoil – Crimson Haze – Japanese – Near Mint"
+        assert report["INV-JP"]["fills_target_rarity"] == "Art Rare"
+        assert "LISTING_WOULD_CHANGE_ON_A_LATER_SHOPIFY_REBUILD" in report["INV-JP2"]["refusals"]
+        refused_before = await snapshot(db, jp_refused)
         async with db.transaction():
-            result = await d.apply_codes(db, ["INV-PY", "INV-JP", "INV-NOPE"])
+            result = await d.apply_codes(db, ["INV-PY", "INV-JP", "INV-JP2", "INV-NOPE"])
         verdicts = {r["inventory_code"]: r["verdict"] for r in result["results"]}
-        assert verdicts == {"INV-PY": "REPOINTED", "INV-JP": "REFUSED", "INV-NOPE": "REFUSED"}, verdicts
+        assert verdicts == {"INV-PY": "REPOINTED", "INV-JP": "REPOINTED", "INV-JP2": "REFUSED",
+                            "INV-NOPE": "REFUSED"}, verdicts
         assert result["shopify_called"] is False
         assert (await snapshot(db, py_copy))["identity_confirmed"] is True
-        assert await snapshot(db, jp_copy) == jp_before
+        assert (await snapshot(db, jp_copy))["identity_confirmed"] is True
+        assert (await row(db, jp_linked))["rarity"] == "Art Rare"
+        assert json.loads(await db.fetchval("select new_values from tcg.audit_events where entity_id=$1",
+                                            jp_copy))["filled_rarity"] == "Art Rare"
+        assert await snapshot(db, jp_refused) == refused_before
         async with db.transaction():
             replay = await d.apply_codes(db, ["INV-PY"])
         assert replay["results"][0]["verdict"] == "ALREADY_REPOINTED", replay

@@ -688,7 +688,10 @@ def test_code_that_runs_for_every_channel_never_needs_the_new_tables():
                "ebay_sales.py",      # the Shopify take-down's WHATNOT branch, reached only from whatnot_sales
                # Founders' read-only "Needs a printing pick" list names where a card is listed (7 Dec 2026),
                # an existence read of tcg.whatnot_inventory_links, applied in production since 4 Dec.
-               "printing_pick.py"}
+               "printing_pick.py",
+               # Founder duplicate-row repoint (15 Dec 2026): refuses a copy with a Whatnot link, an
+               # existence read of tcg.whatnot_inventory_links (applied in production since 4 Dec).
+               "duplicate_row_repoint.py"}
     users = {path.name for path in APP.glob("*.py")
              if re.search(r"tcg\.(whatnot_|record_whatnot|shopify_stock_after_whatnot)", path.read_text(encoding="utf-8"))}
     assert users <= allowed, users - allowed

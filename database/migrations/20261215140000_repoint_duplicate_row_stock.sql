@@ -25,6 +25,9 @@
 -- identity event is written with method SAME_PRINTING_REPOINT (actor = the founder who ran it; the
 -- evidence is the library link, never a claim that a person looked at the card again); an
 -- audit_events row INVENTORY_REPOINTED_TO_LINKED_ROW records from, to, printing and evidence.
+-- When the linked row's rarity is blank or 'Unknown' and the duplicate row states one, the linked
+-- row takes it (a printing's rarity belongs to the printing; audited by catalogue_audit and in the
+-- audit row). Nothing else on either catalogue row changes.
 -- Price, owner, cost, location, Shopify link, pricing snapshots and pictures are not touched.
 -- Replaying a done move returns ALREADY_REPOINTED. Nothing is deleted.
 
@@ -71,6 +74,7 @@ declare
     v_from_variant text;
     v_to_variant text;
     v_printing text;
+    v_rarity text;
 begin
     if v_user is null or coalesce(tcg.current_access_role(),'') <> 'PLATFORM_ADMIN' then
         raise exception 'Founder access required' using errcode='42501';
@@ -184,6 +188,11 @@ begin
     end if;
 
     v_printing := v_map.provider || ':' || v_map.language || ':' || v_map.provider_id;
+    if lower(btrim(coalesce(v_to.rarity,''))) in ('','unknown')
+       and lower(btrim(coalesce(v_from.rarity,''))) not in ('','unknown') then
+        v_rarity := btrim(v_from.rarity);
+        update tcg.catalogue_products set rarity=v_rarity where id=p_to;
+    end if;
     update tcg.inventory_items set catalogue_id=p_to, version=version+1, updated_at=now()
      where id=v_item.id
      returning version into v_version;
@@ -215,10 +224,11 @@ begin
                                'version', v_item.version, 'catalogue', v_now->'from'),
             jsonb_build_object('catalogue_id', p_to, 'identity_confirmed', v_item.identity_confirmed,
                                'version', v_version, 'catalogue', v_now->'to', 'printing', v_printing,
-                               'mapping_id', v_map.id, 'evidence', coalesce(p_evidence,'{}'::jsonb)));
+                               'mapping_id', v_map.id, 'filled_rarity', v_rarity,
+                               'evidence', coalesce(p_evidence,'{}'::jsonb)));
     return jsonb_build_object('status','REPOINTED','inventory_id',v_item.id,'from_catalogue_id',p_from,
         'catalogue_id',p_to,'identity_confirmed',v_item.identity_confirmed,'version',v_version,
-        'printing',v_printing);
+        'printing',v_printing,'filled_rarity',v_rarity);
 end
 $repoint$;
 

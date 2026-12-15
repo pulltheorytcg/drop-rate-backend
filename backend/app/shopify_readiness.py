@@ -5,6 +5,7 @@ from typing import Annotated, Any, Mapping
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 
+from .listing_names import LIBRARY_COLUMN
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .media_resolver import (
@@ -176,6 +177,7 @@ async def shopify_local_readiness(
                 i.grading_company,i.grade,i.condition_review_status,
                 p.product_type,p.game,p.name,p.set_name,p.card_number,p.variant,
                 p.rarity,p.language as catalogue_language,
+                """ + LIBRARY_COLUMN + """,
                 sl.id as registered_location_id,
                 sl.active as registered_location_active
             from tcg.inventory_items i
@@ -203,6 +205,7 @@ async def shopify_local_readiness(
                 i.grading_company,i.grade,i.condition_review_status,
                 p.product_type,p.game,p.name,p.set_name,p.card_number,p.variant,
                 p.rarity,p.language as catalogue_language,
+                """ + LIBRARY_COLUMN + """,
                 sl.id as registered_location_id,
                 sl.active as registered_location_active
             from tcg.inventory_items i
