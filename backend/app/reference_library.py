@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.encoders import jsonable_encoder
 import asyncpg
 
+from . import english_display
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .recognition_games import SYSTEM_BY_GAME, SOURCE_COVERAGE, collector_key, set_number_prefix
@@ -270,6 +271,7 @@ async def library_sets(request:Request,user:Annotated[AuthenticatedUser,Depends(
                 _r2_fallback(exc)
         if rows is None:
             rows=await connection.fetch(SETS_SQL,system_code,search,limit+1,offset)
+        rows=[*await english_display.overlay_sets(connection,[dict(r) for r in rows[:limit]]),*rows[limit:]]
     return jsonable_encoder({"items":[dict(r) for r in rows[:limit]],"has_more":len(rows)>limit,"offset":offset})
 
 
@@ -286,5 +288,6 @@ async def library_cards(request:Request,user:Annotated[AuthenticatedUser,Depends
            and ($5='' or provider=$5) and ($6='' or language=$6)
           order by name,provider,language,provider_id limit $7 offset $8
         """,system_code,set_id,search,number_key(search),provider,language,limit+1,offset)
+        rows=[*await english_display.overlay(connection,[dict(r) for r in rows[:limit]]),*rows[limit:]]
     return jsonable_encoder({"items":[dict(r) for r in rows[:limit]],"has_more":len(rows)>limit,"offset":offset,
         "verification":"Provider reference records; not verified physical printing identities."})

@@ -19,6 +19,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from . import english_display
 from .access_control import current_access_context, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
@@ -719,6 +720,7 @@ async def sets(request: Request, user: Annotated[AuthenticatedUser, Depends(requ
         query, params = sets_query(owner_id=access["owner_id"], system_code=system_code,
             language=language, q=q, limit=limit, offset=offset, browse_group=browse_group)
         rows = await catalogue_r2_live.fetch(connection, query, params, live)
+        rows = [*await english_display.overlay_sets(connection, rows[:limit], field="set_name"), *rows[limit:]]
     return jsonable_encoder({"items": [set_metadata_only(row) for row in rows[:limit]], "has_more": len(rows) > limit,
                              "offset": offset, "total_count": rows[0]["total_count"] if rows else 0,
                              "coverage": "MASTER_SET_CATALOGUE"})
@@ -1222,6 +1224,10 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
         # A bounded read of already ingested direct public Cardmarket context.
         # No UK sale/physical Market Value, shared cache or value-sort mutation.
         rows = await attach_persisted_cardmarket_prices(connection, [dict(row) for row in rows])
+        # English words for Japanese printings (19 Dec 2026; english_display.py). Display text only,
+        # off unless TCG_ENGLISH_DISPLAY_ENABLED; a slab-label search keeps matching the stored text.
+        if not (slab_number or slab_name or slab_set):
+            rows = await english_display.overlay(connection, rows)
         if mixed_reference_keys:
             merged = _sort_explicit_reference_rows([*rows, *r2_key_page["items"]], sort=sort, q=q)
             merged_total = len(merged)

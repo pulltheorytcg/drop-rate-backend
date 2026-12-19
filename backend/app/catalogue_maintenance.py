@@ -62,6 +62,7 @@ from .pokewallet_pokemon_market import refresh_pokewallet_pokemon
 from .tcgcsv_market import refresh_exports, JOB as TCGCSV_JOB
 from .tcgcsv_pokemon_artwork import daily_fill as tcgcsv_pokemon_daily_fill
 from .book_asking import auto_pass as book_asking_auto_pass
+from .english_display import daily_fill as english_display_daily_fill
 from .unlinked_stock_links import daily_pass as unlinked_stock_daily_pass
 from .dragon_ball_market import refresh_dragon_ball_prices
 from .pokemon_catalogue_market import refresh_pokemon_catalogue_prices
@@ -948,6 +949,12 @@ async def daily_pass(pool,settings):
                 await cardtrader_pokemon_daily_fill(pool,actor,settings)
             except Exception as exc:
                 log.error('CARDTRADER_POKEMON_PICTURES_FAILED %s',type(exc).__name__)
+            # English display text for Japanese printings (owner decision 19 Dec 2026). Off unless
+            # TCG_ENGLISH_DISPLAY_FILL_ENABLED; once a day by its receipt; never raises into this pass.
+            try:
+                await english_display_daily_fill(pool,actor)
+            except Exception as exc:
+                log.error('ENGLISH_DISPLAY_FAILED %s',type(exc).__name__)
             # Held stock with no library link at all: link the rows that match exactly one
             # printing (15 Dec 2026). Off unless TCG_UNLINKED_STOCK_LINKS_ENABLED; once a UTC
             # day; never raises into this pass.
