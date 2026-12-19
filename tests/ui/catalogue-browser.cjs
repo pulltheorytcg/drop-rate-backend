@@ -4,7 +4,7 @@ const path=require('node:path');
 const assert=require('node:assert/strict');
 const source=fs.readFileSync(path.join(__dirname,'../../backend/app/static/catalogue-browser.js'),'utf8');
 const ownerShell=fs.readFileSync(path.join(__dirname,'../../backend/app/static/owner.html'),'utf8');
-assert.ok(ownerShell.includes('/assets/catalogue-browser.js?v=line-picture-label-20261207'), 'Seller Hub must load the current asking-first catalogue script');
+assert.ok(ownerShell.includes('/assets/catalogue-browser.js?v=drop-rate-figure-20261219'), 'Seller Hub must load the current asking-first catalogue script');
 assert.ok(ownerShell.includes('/assets/catalogue-browser.css?v=groups-20261104'), 'Seller Hub must load the current grouped discovery styles');
 assert.ok(ownerShell.includes('/assets/owner-collectibles.js?v=metadata-20261104'), 'Seller Hub must load editable metadata-reference intake');
 const titleArt=fs.readFileSync(path.join(__dirname,'../../backend/app/static/catalogue-title-art.js'),'utf8');
@@ -85,8 +85,34 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   const f=fixture(async()=>({items:[row],has_more:false}));await f.browser.open();f.browser.pickGame(games[0]);await tick();
   assert.equal(f.browser.find('[data-price-key]').textContent,'Value unavailable');
   f.browser.openProduct(row);assert.doesNotMatch(f.browser.sheet.textContent,/Market value: £0.03/);
-  assert.match(f.browser.sheet.textContent,/provisional estimate or active listing/);
+  assert.doesNotMatch(f.browser.sheet.textContent,/provisional estimate or active listing/);
+  assert.match(f.browser.sheet.textContent,/No value is available for this exact product yet/);
   assert.doesNotMatch(f.browser.sheet.textContent,/undefined:|Cardmarket #/);f.finish();
+ }
+ // Owner decision 19 Dec 2026: a card with no value shows its Drop Rate figure as a plain price,
+ // on the tile and in the details sheet; an observed value always wins; a bad payload shows nothing.
+ {
+  const figure={is_estimate:true,price_kind:'DROP_RATE_ESTIMATE',use:'DISPLAY_ONLY_NOT_A_MARKET_PRICE',currency:'GBP',
+   label:'Drop Rate estimate · from cards of the same set and rarity',estimate_minor:42,low_minor:30,high_minor:55,
+   method:'COHORT_MEDIAN',evidence_class:'SET_RARITY_PEERS',confidence:'MEDIUM',sample_size:6,computed_at:new Date().toISOString()};
+  const cases=[
+   [{...card,source_kind:'REFERENCE',key:'r:'+'a'.repeat(32),drop_rate_estimate:figure},'£0.42'],
+   [{...card,source_kind:'REFERENCE',key:'r:'+'b'.repeat(32),market_value_minor:2499,market_value_source:'CARDMARKET_BULK_SINGLES_ACCEPTED',drop_rate_estimate:figure},'£24.99'],
+   [{...card,source_kind:'REFERENCE',key:'r:'+'c'.repeat(32),drop_rate_estimate:{...figure,use:'MARKET_VALUE'}},'Value unavailable'],
+   [{...card,source_kind:'REFERENCE',key:'r:'+'d'.repeat(32),drop_rate_estimate:{...figure,estimate_minor:5000,high_minor:6000}},'Value unavailable'],
+   [{...card,source_kind:'REFERENCE',key:'r:'+'e'.repeat(32)},'Value unavailable'],
+  ];
+  for(const [row,expected] of cases){
+   const f=fixture(async()=>({items:[row],has_more:false}));await f.browser.open();f.browser.pickGame(games[0]);await tick();
+   const tile=f.browser.find('[data-price-key]').textContent;
+   assert.equal(tile,expected,row.key);
+   f.browser.openProduct(row);
+   const sheet=f.browser.sheet.textContent;
+   assert.match(sheet,new RegExp(expected.replace(/[.£]/g,m=>'\\'+m)),row.key);
+   assert.doesNotMatch(tile+' '+sheet,/[Ee]stimate|Drop Rate (?:price|estimate)|Cardmarket|~|confidence/,row.key);
+   if(expected==='£0.42')assert.doesNotMatch(sheet,/No value is available for this exact product yet/);
+   f.finish();checks++;
+  }
  }
  // Owner rule (28 Nov 2026): the backend's checked UK asking average is the
  // first value and is labelled as an asking average, never "Market value".
@@ -96,7 +122,8 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
    shared_price:{status:'AVAILABLE',market_value_minor:900,method:'CATALOGUE_EBAY_V4'}};
   const f=fixture(async()=>({items:[row],has_more:false}));
   await f.browser.open();f.browser.pickGame(games[0]);await tick();
-  assert.equal(f.browser.find('[data-price-key]').textContent,'UK asking average: £13.60 · 5 sellers · checked against Cardmarket');
+  // Owner decision 19 Dec 2026: the figure only.
+  assert.equal(f.browser.find('[data-price-key]').textContent,'£13.60');
   assert.doesNotMatch(f.browser.find('[data-price-key]').textContent,/Market value/);
   f.finish();checks++;
  }
@@ -110,14 +137,14 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
  }
  // Pricing rule 2 (27 Nov 2026): with no UK sold value, a current UK asking
  // median is the browse value — labelled, never stored as Market Value.
- const askingText=/^UK asking median: £12\.34–£14\.00 · 3 sellers · /;
+ const askingText=/^£12\.34–£14\.00 · \d\d\/\d\d\/\d{4}$/;
  {
   const row={...card,asking_price_estimate:askingFixture()},f=fixture(async()=>({items:[row],has_more:false}));
   await f.browser.open();f.browser.pickGame(games[0]);await tick();
   assert.match(f.browser.find('[data-price-key]').textContent,askingText);
   f.browser.openProduct(row);
   assert.match(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,askingText);
-  assert.match(f.browser.sheet.textContent,/provisional estimate or active listing/);
+  assert.doesNotMatch(f.browser.sheet.querySelector('.dr-browse-price-details').textContent,/Cardmarket|eBay|Estimate|estimate|TCGplayer|PokéWallet|asking|guide|UK sold/);
   assert.doesNotMatch(f.browser.sheet.textContent,/Market value: £12\.34/);
   assert.equal(row.market_value_minor,null);
   f.finish();checks++;
@@ -154,10 +181,10 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   }
   // Without UK asks, the Cardmarket guide is the labelled estimate.
   f.browser.openProduct({...card,market_value_minor:900,market_value_source:'CARDMARKET_BULK_SINGLES'});
-  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'Estimate: £9.00 · Cardmarket EU guide, all languages');
-  // With its date, so a late Cardmarket file shows as such (owner decision A1).
+  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'£9.00');
+  // With its date, as before; never the source (owner decision 19 Dec 2026).
   f.browser.openProduct({...card,market_value_minor:900,market_value_source:'CARDMARKET_BULK_SINGLES',pricing_updated_at:'2026-12-02T01:41:11Z'});
-  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'Estimate: £9.00 · Cardmarket EU guide, all languages · 02/12/2026');
+  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'£9.00 · 02/12/2026');
   const history={status:'STALE',market_value_minor:null,last_known_minor:800,checked_at:'2026-01-01T00:00:00Z'};
   const row={...card,shared_price:history,asking_price_estimate:estimate};
   f.browser.openProduct(row);
@@ -176,7 +203,7 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
    return {items:[row],has_more:false};
   });
   await f.browser.open();f.browser.pickGame(games[0]);await tick();f.browser.openProduct(row);
-  const label=outcome==='stored-current-price'?/^Market value: £9\.00$/:askingText;
+  const label=outcome==='stored-current-price'?/^£9\.00$/:askingText;
   assert.match(f.browser.find('[data-price-key]').textContent,label);
   assert.match(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,label);
   assert.equal(row.asking_price_estimate,estimate);
@@ -225,9 +252,9 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
     market_quotes:[],basis_condition:'Raw · Cardmarket Non-English regional guide'};
   f.browser.openProduct(row);
   assert.doesNotMatch(f.browser.sheet.textContent,/Market value: £4.25/);
-  assert.match(f.browser.sheet.textContent,/Cardmarket Non-English regional guide via PokéWallet/);
-  assert.match(f.browser.sheet.textContent,/Japanese language.*not verified/);
-  assert.doesNotMatch(f.browser.sheet.textContent,/Cardmarket reference via TCGdex/);
+  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'£4.25');
+  assert.doesNotMatch(f.browser.sheet.querySelector('.dr-browse-price-details').textContent,/Cardmarket|eBay|Estimate|estimate|TCGplayer|PokéWallet|asking|guide|UK sold/);
+  assert.doesNotMatch(f.browser.sheet.textContent,/Cardmarket|PokéWallet/);
   f.finish();checks++;
  }
  // Mobile sort is visible before opening the overflow menu and is an actual
@@ -297,9 +324,9 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   else {f.browser.filters.system_code=card.system_code;f.browser.set={set_id:'OP11',provider:'Punk Records',system_code:card.system_code};}
   await f.browser.load();
   // Pricing rule 2: a UK sold near-mint reference is the first browse value.
-  assert.equal(f.browser.find('[data-price-key]').textContent,'Market value (UK sold, near mint): £1.32');
+  assert.equal(f.browser.find('[data-price-key]').textContent,'£1.32');
   f.browser.openProduct(ref);
-  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'Market value (UK sold, near mint): £1.32');
+  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'£1.32');
   assert.equal(f.calls.filter(c=>c.url.endsWith('/market-values')).length,0,'Shared price is in the first response, no second fetch');
   assert.equal(ref.catalogue_id,null,'Displaying a value must not create an intake mapping');
   f.finish();checks++;
@@ -336,7 +363,7 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   grid.querySelector('img').dispatchEvent(new f.w.Event('error'));
   assert.equal(grid.querySelector('img').src,row.image_url,'A missing thumbnail must retain the exact original fallback');
   f.browser.openProduct({...row,market_value_source:'CARDMARKET_BULK_SINGLES',market_value_minor:1234});
-  assert.doesNotMatch(f.browser.sheet.textContent,/Market value: £12.34/);assert.match(f.browser.sheet.textContent,/combines languages and conditions/);
+  assert.doesNotMatch(f.browser.sheet.textContent,/Market value: £12.34/);assert.doesNotMatch(f.browser.sheet.textContent,/Cardmarket|eBay|combines languages and conditions/);
   f.finish();checks++;
  }
  // Pokémon/Dragon Ball load from the provider first; when cross-site loading
@@ -361,12 +388,13 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
  {
   const f=fixture();
   f.browser.openProduct({...card,market_value_source:'TCGDEX_TCGPLAYER',market_quotes:[{source:'TCGDEX_TCGPLAYER',finish:'Normal',original_minor:42}]});
-  assert.match(f.browser.sheet.textContent,/TCGplayer US context · \$0.42/);
+  assert.match(f.browser.sheet.textContent,/Normal: US context · \$0.42/);assert.doesNotMatch(f.browser.sheet.textContent,/TCGplayer/);
   assert.match(f.browser.sheet.textContent,/Value unavailable/);
   assert.doesNotMatch(f.browser.sheet.textContent,/£0.42/);
   f.browser.openProduct({...card,key:'s:guide',product_type:'SEALED',market_value_source:'CARDMARKET_BULK',market_value_minor:8000,market_quotes:[]});
   assert.doesNotMatch(f.browser.sheet.textContent,/Market value: £80.00/);
-  assert.match(f.browser.sheet.textContent,/spans languages and conditions/);
+  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'£80.00');
+  assert.doesNotMatch(f.browser.sheet.textContent,/Cardmarket|spans languages and conditions/);
   f.finish();checks++;
  }
  {
@@ -471,8 +499,8 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   img.dispatchEvent(new f.w.Event('error'));assert.equal(picture.querySelector('img'),null);
   assert.match(picture.textContent,/Image unavailable/);
   assert.equal(f.browser.productImage({...card,image_url:'//untrusted.example/card.png'}).querySelector('img'),null);
-  f.browser.openProduct(card);assert.match(f.browser.sheet.textContent,/No verified market value/);
-  f.browser.openProduct({...card,key:'c:priced',market_value_minor:1250});assert.match(f.browser.sheet.textContent,/£12.50/);assert.doesNotMatch(f.browser.sheet.textContent,/No verified market value/);
+  f.browser.openProduct(card);assert.match(f.browser.sheet.textContent,/No value is available for this exact product yet/);
+  f.browser.openProduct({...card,key:'c:priced',market_value_minor:1250});assert.match(f.browser.sheet.textContent,/£12.50/);assert.doesNotMatch(f.browser.sheet.textContent,/No value is available/);
   f.finish();checks++;
  }
 
@@ -726,7 +754,8 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
     basis_condition:'Cardmarket guide · mixed languages and conditions',pricing_updated_at:'2026-10-09T10:00:00Z'};
   const f=fixture(async()=>({items:[estimate]}));f.browser.games=games;f.browser.filters.q='card';await f.browser.open();
   assert.doesNotMatch(f.browser.find('.dr-browse-content').textContent,/Market value: £1.70/);
-  f.browser.openProduct(estimate);assert.match(f.browser.sheet.textContent,/not a condition-adjusted UK sold value/);
+  f.browser.openProduct(estimate);assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'£1.70');
+  assert.doesNotMatch(f.browser.sheet.textContent,/Cardmarket|eBay|not a condition-adjusted|No value is available/);
   assert.equal(f.calls.filter(c=>c.url.includes('/market-values')).length,0);
   f.finish();checks++;
  }
@@ -738,8 +767,8 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   assert.doesNotMatch(f.browser.sheet.textContent,/Market value: £12.00/);
   assert.match(f.browser.sheet.textContent,/Card referenceTCGdex · base1-4/);
   assert.match(f.browser.sheet.textContent,/Set reference: base1 · English/);
-  assert.match(f.browser.sheet.textContent,/Holofoil · unlimited: £12.00 · Cardmarket #273699/);
-  if(kind==='CARDMARKET_CATALOGUE')assert.match(f.browser.sheet.textContent,/not an exact physical-copy valuation/);
+  assert.match(f.browser.sheet.textContent,/Holofoil · unlimited: £12.00 · 10\/10\/2026/);
+  assert.doesNotMatch(f.browser.sheet.textContent,/Cardmarket|#273699|not an exact physical-copy valuation/);
   assert.equal(row.owned_quantity,0);f.finish();checks++;
  }
  // Set artwork is logo-first, equally structured and never a card or pack preview.
@@ -949,13 +978,75 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   const row={...card, key:"r:"+"a".repeat(32),provider:"TCGdex",system_code:"POKEMON_TCG",source_kind:"REFERENCE",regional_context_permission:true};
   f.browser.openProduct(row); await tick();
   assert.match(f.browser.sheet.textContent,/£0.17/);
-  assert.match(f.browser.sheet.textContent,/TCGplayer US/);
+  assert.doesNotMatch(f.browser.sheet.textContent,/TCGplayer/);
   assert.match(f.browser.sheet.textContent,/Regional context/);
   const count=f.calls.length;
   f.browser.openProduct({...row,regional_quotes:[],market_value_source:"STORED_SNAPSHOT",market_value_minor:99});
   assert.match(f.browser.sheet.textContent,/£0.99/);
   assert.equal(count,f.calls.length);
   f.finish();checks++;
+ }
+ // Owner decision 19 Dec 2026 (docs/PRICING_RULES.md): for every product type and every
+ // price source, the tile and the detail sheet show the figure only (with its date where
+ // one was shown before). No source, no brand label, no "Estimate", no note about either.
+ {
+  const SOURCE=/Cardmarket|eBay|TCGplayer|CardTrader|PokéWallet|TCGCSV|TCGdex|EU guide|all languages|UK sold|UK asking|[Ee]stimate|price guide|sellers|Drop Rate (price|pricing|estimate)|#273699/;
+  const FIGURE=/^£\d+\.\d\d(–£\d+\.\d\d)?( · \d\d\/\d\d\/\d{4})?$/;
+  const now=new Date().toISOString();
+  const quote=source=>({source,variant_label:'Holofoil',finish:'Holofoil',product_id:'273699',price_gbp_minor:900,observed_at:'2026-12-01T00:00:00Z',
+   offer_floor_context:{source_field:'low',quote_type:'LOWEST_ACTIVE_ASKING',physical_valuation_eligible:false,price_gbp_minor:700,observed_at:now}});
+  const guide=(source,extra={})=>({market_value_minor:900,market_value_source:source,pricing_updated_at:'2026-12-02T01:41:11Z',
+   basis_condition:'Raw · Cardmarket EU guide, all languages',market_quotes:[quote(source)],...extra});
+  const cases=[
+   ...['CARDMARKET_GUIDE_V1','CARDMARKET_BULK_SINGLES','CARDMARKET_CATALOGUE','CARDMARKET_ESTIMATE','POKEWALLET_POKEMON_CARDMARKET_CATALOGUE',
+       'TCGDEX_CARDMARKET','TCGDEX_CARDMARKET_VARIANT'].map(source=>['card · '+source,guide(source)]),
+   ['card · guide range',guide('CARDMARKET_CATALOGUE',{market_value_high_minor:1200})],
+   ['card · asking average',{market_value_minor:1360,market_value_source:'DROP_RATE_UK_ASKING_MARKET_V1',
+     market_value_evidence:{independent_seller_count:5,cardmarket_check:{status:'AGREES'}}}],
+   ['card · asking median',{asking_price_estimate:askingFixture()}],
+   ['card · sold',{shared_price:{status:'AVAILABLE',method:'CATALOGUE_EBAY_V4',market_value_minor:900,label:'eBay UK sold',
+     basis:'English · Near Mint',reason:'Five exact eBay UK sold prices.',checked_at:'2026-12-01T00:00:00Z'},basis_condition:'Near Mint · eBay UK sold'}],
+   ['card · near-mint reference',{shared_price:{status:'CONDITION_REFERENCE',market_value_minor:900,label:'Near-mint reference',
+     reason:'eBay UK sold evidence',checked_at:'2026-12-01T00:00:00Z'}}],
+   ['card · shared guide',{shared_price:{status:'REFERENCE_ESTIMATE',method:'CATALOGUE_CARDMARKET_V1',market_value_minor:900,
+     label:'Estimate · Cardmarket EU guide',reason:'Cardmarket EU guide converted to GBP',checked_at:'2026-12-01T00:00:00Z'}}],
+   ['card · shared asking average',{shared_price:{status:'REFERENCE_ESTIMATE',method:'UK_ASKING_AVERAGE_V1',market_value_minor:900,seller_count:6,
+     label:'eBay asking · 6 sellers',reason:'Middle of current UK eBay asking prices',checked_at:'2026-12-01T00:00:00Z'}}],
+   ['Magic (file-stored)',guide('CARDMARKET_BULK_SINGLES',{system_code:'MAGIC_THE_GATHERING',game:'Magic: The Gathering',metadata_only:true})],
+   ['Yu-Gi-Oh! (file-stored)',guide('CARDMARKET_BULK_SINGLES',{system_code:'YUGIOH',game:'Yu-Gi-Oh!',metadata_only:true})],
+   ['Lorcana (file-stored)',guide('CARDMARKET_BULK_SINGLES',{system_code:'LORCANA',game:'Disney Lorcana',metadata_only:true})],
+   ['sports card',guide('CARDMARKET_BULK_SINGLES',{system_code:'SPORTS_CARDS',game:'Sports Cards'})],
+   ['sealed',guide('CARDMARKET_BULK',{product_type:'SEALED',key:'s:sealed-1'})],
+   ['figure',guide('CARDMARKET_BULK',{product_type:'FIGURE',system_code:'FIGURES',game:'Figures',language:null})],
+  ];
+  for(const [name,patch] of cases){
+   const row={...card,...patch},f=fixture(async()=>({items:[row],has_more:false}));
+   await f.browser.open();f.browser.pickGame(games[0]);await tick();
+   const tile=f.browser.find('[data-price-key]');
+   assert.ok(tile,name+' has a tile');assert.match(tile.textContent,FIGURE,name+' tile');
+   f.browser.openProduct(row);
+   const value=f.browser.sheet.querySelector('.dr-browse-detail-value');
+   assert.ok(value,name+' has a value line');assert.match(value.textContent,FIGURE,name+' detail value');
+   const about=f.browser.sheet.querySelector('.dr-browse-price-details');
+   assert.doesNotMatch(value.textContent+' '+(about?about.textContent:''),SOURCE,name+' names a source or calls it an estimate');
+   assert.doesNotMatch(f.browser.sheet.textContent.replace(/Card reference\S*/,''),/Cardmarket|eBay|TCGplayer|EU guide|UK sold|Estimate/,name+' sheet');
+   f.finish();
+  }
+  // Comics and manga: the sold reference and the asking reference are both the figure only.
+  for(const [name,shared,sourceCode] of [
+   ['book sold',{status:'CONDITION_REFERENCE',label:'Book sold reference',market_value_minor:2300,basis:'Near Mint',reason:'eBay UK sold',checked_at:'2026-12-01T00:00:00Z'},'SHARED_BOOK_SOLD'],
+   ['book asking',{status:'ASKING_REFERENCE',label:'Asking, not sold',basis:'Asking',market_value_minor:2300,
+     reason:'Middle of up to three current eBay UK listings for this exact ISBN; not a sold price.',checked_at:'2026-12-01T00:00:00Z'},'SHARED_BOOK_ASKING']]){
+   const row={...card,product_type:'COMIC',system_code:'MANGA',game:'Manga',market_value_minor:2300,market_value_source:sourceCode,
+    basis_condition:shared.basis,shared_price:shared},f=fixture(async()=>({items:[row],has_more:false}));
+   await f.browser.open();f.browser.pickGame(games[0]);await tick();
+   const tile=f.browser.find('[data-price-key]');assert.ok(tile,name+' has a tile');assert.equal(tile.textContent,'£23.00',name+' tile');
+   f.browser.openProduct(row);
+   assert.match(f.browser.sheet.textContent,/£23\.00/,name);
+   assert.doesNotMatch(f.browser.sheet.textContent,/Cardmarket|eBay|UK sold|sold reference|asking|Estimate/,name+' sheet');
+   f.finish();
+  }
+  checks++;
  }
  console.log('Catalogue browser: '+checks+' search, navigation, filter, ownership, session and retry scenarios passed.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

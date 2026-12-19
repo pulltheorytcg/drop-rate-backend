@@ -12,6 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from . import english_display
 from .slab_certificate_alerts import check_cross_account_certificate
 from .slab_official_photo import prepare_listing_photos, save_official_slab_photo
 from .access_control import require_owner_portal_request
@@ -44,6 +45,7 @@ from . import slab_cert_verify
 from .seller_inventory_policy import ebay_listing_scope_blocker
 from .owner_inventory import add_reference_artwork
 from .inventory_reference_values import add_shared_reference_values, reference_totals, recommended_totals, shared_owner_portfolio
+from .drop_rate_estimate_display import add_to_inventory_items
 from .inventory_market_movers import shared_weekly_movers
 from .inventory_reference_media import add_shared_inventory_media
 from .inventory_photo_readiness import photo_action_queue
@@ -495,7 +497,7 @@ async def owner_channels(
                 or p.name ilike ${idx}
                 or p.set_name ilike ${idx}
                 or coalesce(p.card_number,'') ilike ${idx}
-                or p.game ilike ${idx}
+                or p.game ilike ${idx}/*english*/
             )"""
         )
     if selected_channel == "SHOPIFY":
@@ -510,6 +512,11 @@ async def owner_channels(
         user.user_id,
         request.state.request_id,
     ) as connection:
+        # English names find Japanese cards too (19 Dec 2026; english_display, switch off by default).
+        english_ids = (await english_display.catalogue_search_ids(connection, query))[0] if query else []
+        if english_ids:
+            params.append(english_ids)
+        where = where.replace("/*english*/", f" or p.id=any(${len(params)}::uuid[])" if english_ids else "")
         shopify_counts = await connection.fetch(
             """
             with latest as (
@@ -743,6 +750,10 @@ async def owner_catalogue_search(
         user.user_id,
         request.state.request_id,
     ) as connection:
+        # English names find Japanese cards too (19 Dec 2026; english_display, switch off by default).
+        english_ids, english_exact = await english_display.catalogue_search_ids(connection, query)
+        english_reference = (" or " + english_display.reference_match_sql("c", "'%'||$1||'%'")
+                             if include_reference and await english_display.tables_ready(connection) else "")
         rows = await connection.fetch(
             """
             select
@@ -789,12 +800,13 @@ async def owner_catalogue_search(
                 or p.set_name ilike '%'||$1||'%'
                 or upper(regexp_replace(coalesce(p.card_number,''),'[^A-Za-z0-9]','','g'))
                    = $2
+                or p.id = any($4::uuid[])
               )
             order by
               case
                 when $2 <> '' and upper(regexp_replace(coalesce(p.card_number,''),'[^A-Za-z0-9]','','g'))=$2 then 0
                 when lower(coalesce(p.card_number,''))=lower($1) then 1
-                when lower(coalesce(p.name,''))=lower($1) then 2
+                when lower(coalesce(p.name,''))=lower($1) or p.id = any($5::uuid[]) then 2
                 when p.card_number ilike $1||'%' then 3
                 else 4
               end,
@@ -804,6 +816,8 @@ async def owner_catalogue_search(
             query,
             normalised,
             limit,
+            english_ids,
+            english_exact,
         )
         canonical_items = [
             {**dict(row), "source_kind": "CATALOGUE", "requires_materialization": False}
@@ -850,7 +864,7 @@ async def owner_catalogue_search(
                         c.system_code=$3
                         and (
                           c.card_number ilike '%'||$1||'%'
-                          or c.name ilike '%'||$1||'%'
+                          or c.name ilike '%'||$1||'%'/*english*/
                         )
                       )
                     limit $5
@@ -915,7 +929,7 @@ async def owner_catalogue_search(
                   case
                     when $2<>'' and c.number_key=$2 then 0
                     when lower(coalesce(c.card_number,''))=lower($1) then 1
-                    when lower(coalesce(c.name,''))=lower($1) then 2
+                    when lower(coalesce(c.name,''))=lower($1)/*english_exact*/ then 2
                     when c.card_number ilike $1||'%' then 3
                     else 4
                   end,
@@ -923,7 +937,8 @@ async def owner_catalogue_search(
                   case when c.language=$4 then 0 when c.language='Unknown' then 1 else 2 end,
                   c.provider,c.system_code,c.language,c.provider_id
                 limit $5
-                """,
+                """.replace("/*english*/", english_reference).replace(
+                    "/*english_exact*/", english_reference and " or " + english_display.reference_match_sql("c", "$1")),
                 query,
                 reference_number_key,
                 str(run["system_code"] or ""),
@@ -998,6 +1013,9 @@ async def owner_catalogue_search(
                     if len(items) >= limit:
                         break
 
+        # English words for Japanese cards in the scanner and search results (19 Dec 2026; switch off).
+        items = [*await english_display.overlay(connection, items[:limit], catalogue_field="id"), *items[limit:]]
+
     return jsonable_encoder({"items": items[:limit], "query": query})
 
 
@@ -1056,7 +1074,7 @@ async def owner_inventory(
                 or p.name ilike ${idx}
                 or p.set_name ilike ${idx}
                 or coalesce(p.card_number,'') ilike ${idx}
-                or p.game ilike ${idx}
+                or p.game ilike ${idx}/*english*/
             )"""
         )
 
@@ -1083,6 +1101,11 @@ async def owner_inventory(
         request.state.request_id,
         readonly_snapshot=sort in {"value_desc", "value_asc"},
     ) as connection:
+        # English names find Japanese cards in the collection too (19 Dec 2026; switch off by default).
+        english_ids = (await english_display.catalogue_search_ids(connection, search_value))[0] if search_value else []
+        if english_ids:
+            params.append(english_ids)
+        where = where.replace("/*english*/", f" or p.id=any(${len(params)}::uuid[])" if english_ids else "")
         copy_total = None
         facets = await collection_facets(connection, owner_id) if include_facets else None
         value_page = None
@@ -1224,6 +1247,9 @@ async def owner_inventory(
             value_page.apply(items)
         else:
             await add_shared_reference_values(connection, items)
+        # Display only: a Drop Rate estimate where the row's reference value shows nothing
+        # (TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED). Never in totals, valuation or sell prefill.
+        await add_to_inventory_items(connection, items)
         # "Worth grading" marker for raw cards: a small summary per row; the
         # item page carries the full evidence. Read-only, off unless enabled.
         await add_grading_checks(connection, items, getattr(request.app.state, "settings", None))
@@ -1232,6 +1258,8 @@ async def owner_inventory(
                 item["grading_check"] = grading_summary(item["grading_check"])
         await add_reference_artwork(connection, items)
         await add_shared_inventory_media(connection, items)
+        # English words for Japanese cards (19 Dec 2026; english_display.py): display text only.
+        items = await english_display.overlay(connection, items)
 
         # Preserve the selected group order after fetching all exact copies.
         # Otherwise a name-sorted page would be silently reordered by updates.

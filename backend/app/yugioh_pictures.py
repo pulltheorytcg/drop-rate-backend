@@ -17,6 +17,16 @@ of ``backend/scripts/copy_yugioh_pictures.py`` (4 Dec 2026):
 * The catalogue shows each copied picture from the same progress record
   (partial is fine): a short-lived signed link, never the YGOPRODeck URL.
 
+* Automatic mode (``TCG_YUGIOH_PICTURES_AUTO_ENABLED``, default off). Without
+  it the copy runs only when a founder starts it, a stopped run stays stopped,
+  and a card released after the copy finished never gets a picture. With it
+  the same five-minute worker starts the first run, retries a stopped or
+  interrupted run after an hour, and looks again a week after a finished run
+  for cards not yet copied (new releases and earlier failures). Every run
+  still asks only for pictures we do not hold: each is downloaded once. A run
+  stopped by the storage ceiling is never restarted automatically, and the
+  operator bulk hold pauses automatic starts.
+
 Catalogue display only: never listing photos, Shopify images or proof of a
 seller's copy. Nothing is deleted.
 """
@@ -59,6 +69,9 @@ PRINTINGS = "yugioh-picture-printings"
 LEASE = timedelta(minutes=3)
 USER_AGENT = "DropRateCatalogue/1.0 (one-off reference picture copy)"
 DISPLAY_REFRESH_SECONDS = 300
+AUTO_FLAG = "TCG_YUGIOH_PICTURES_AUTO_ENABLED"
+AUTO_RETRY = timedelta(hours=1)     # after a stopped or interrupted run
+AUTO_RECHECK = timedelta(days=7)    # after a finished run: new releases, earlier failures
 
 _task: asyncio.Task | None = None
 _instance = str(uuid4())
@@ -66,6 +79,11 @@ _instance = str(uuid4())
 
 class CopyStopped(RuntimeError):
     pass
+
+
+def auto_enabled() -> bool:
+    import os
+    return os.getenv(AUTO_FLAG, "false").strip().lower() in {"1", "true", "yes"}
 
 
 def pictures_from_cardinfo(payload) -> dict[str, str]:
@@ -282,8 +300,36 @@ def _start(storage) -> None:
     _task = asyncio.create_task(run())
 
 
+def _since(state: dict, key: str, now: datetime) -> timedelta | None:
+    try:
+        return now - datetime.fromisoformat(state.get(key) or "")
+    except (TypeError, ValueError):
+        return None
+
+
+def auto_start_reason(state: dict, now: datetime) -> str | None:
+    """Why automatic mode would start a run now, or None. Pure; reads the progress record only."""
+    status = state.get("status")
+    if status == "NEVER_RUN":
+        return "FIRST_RUN"
+    if status == "COMPLETE":
+        # No finish time on the record (an older run): look again now.
+        waited = _since(state, "finished_at", now)
+        return "WEEKLY_RECHECK" if waited is None or waited >= AUTO_RECHECK else None
+    if status == "STOPPED":
+        if state.get("stopped") == "SIZE_GUARD":
+            return None   # the storage ceiling is a person's decision
+        waited = _since(state, "saved_at", now)
+        return "RETRY_AFTER_STOP" if waited is None or waited >= AUTO_RETRY else None
+    return None
+
+
 async def resume_if_due() -> bool:
-    """Called by the five-minute catalogue worker: restart an unfinished run after a restart."""
+    """Called by the five-minute catalogue worker.
+
+    Always: restart an unfinished run after a restart. In automatic mode also
+    start the first run, retry a stopped run and re-check a finished one.
+    """
     if _task is not None and not _task.done():
         return False
     from .object_storage import configured_object_storage
@@ -291,17 +337,71 @@ async def resume_if_due() -> bool:
     if storage is None:
         return False
     state = await read_state(storage)
-    if state.get("status") not in ("RUNNING", "INTERRUPTED") or _lease_held_elsewhere(
-            state, datetime.now(timezone.utc)):
+    now = datetime.now(timezone.utc)
+    if _lease_held_elsewhere(state, now):
         return False
-    log.warning("YUGIOH_PICTURE_COPY_RESUMED copied=%s", len(state["copied"]))
+    if state.get("status") in ("RUNNING", "INTERRUPTED"):
+        if state.get("status") == "INTERRUPTED" and state.get("started_by") == "AUTO":
+            # An automatic run that keeps failing waits an hour between tries.
+            waited = _since(state, "saved_at", now)
+            if waited is not None and waited < AUTO_RETRY:
+                return False
+        log.warning("YUGIOH_PICTURE_COPY_RESUMED copied=%s", len(state["copied"]))
+        _start(storage)
+        return True
+    if not auto_enabled():
+        return False
+    reason = auto_start_reason(state, now)
+    if reason is None:
+        return False
+    from .database_capacity import operator_bulk_hold_requested
+    if operator_bulk_hold_requested():
+        return False
+    # Claimed in storage before the task starts, as the founder route does,
+    # so a second instance sees the lease.
+    state.update(status="RUNNING", instance=_instance, stopped=None, started_by="AUTO",
+                 auto_reason=reason)
+    await save_state(storage, state)
+    log.warning("YUGIOH_PICTURE_COPY_AUTO_STARTED reason=%s copied=%s", reason, len(state["copied"]))
     _start(storage)
     return True
 
 
 # ------------------------------------------------------------------ display
 
-_display = {"loaded_at": None, "keys": {}}
+_display = {"loaded_at": None, "keys": {}, "read_ok": False}
+
+
+async def _display_keys(storage) -> dict:
+    """{catalogue provider_id: storage key} of the pictures we hold, re-read every five minutes."""
+    loaded = _display["loaded_at"]
+    if loaded is None or time.monotonic() - loaded > DISPLAY_REFRESH_SECONDS:
+        _display["loaded_at"] = time.monotonic()
+        try:
+            raw_printings = await asyncio.to_thread(storage.read_job_state, PRINTINGS)
+            raw_state = await asyncio.to_thread(storage.read_job_state, STATE)
+            printings = json.loads(raw_printings) if raw_printings else {}
+            copied = (json.loads(raw_state) or {}).get("copied", {}) if raw_state else {}
+            _display["keys"] = {provider_id: copied[card_id]["key"]
+                                for provider_id, card_id in printings.items() if card_id in copied}
+            _display["read_ok"] = True
+        except Exception as exc:  # pictures are optional; the page still loads
+            _display["read_ok"] = False
+            log.warning("YUGIOH_PICTURES_DISPLAY_UNAVAILABLE %s", type(exc).__name__)
+    return _display["keys"]
+
+
+async def pictured_printings() -> frozenset | None:
+    """Catalogue provider_ids the catalogue view shows a picture for, or None if unknown.
+
+    The same record ``attach_pictures`` shows from; for the coverage receipt.
+    """
+    from .object_storage import configured_object_storage
+    storage = configured_object_storage()
+    if storage is None:
+        return None
+    keys = await _display_keys(storage)
+    return frozenset(keys) if _display.get("read_ok") else None
 
 
 async def attach_pictures(items) -> None:
@@ -314,27 +414,21 @@ async def attach_pictures(items) -> None:
     storage = configured_object_storage()
     if storage is None:
         return
-    loaded = _display["loaded_at"]
-    if loaded is None or time.monotonic() - loaded > DISPLAY_REFRESH_SECONDS:
-        _display["loaded_at"] = time.monotonic()
-        try:
-            raw_printings = await asyncio.to_thread(storage.read_job_state, PRINTINGS)
-            raw_state = await asyncio.to_thread(storage.read_job_state, STATE)
-            printings = json.loads(raw_printings) if raw_printings else {}
-            copied = (json.loads(raw_state) or {}).get("copied", {}) if raw_state else {}
-            _display["keys"] = {provider_id: copied[card_id]["key"]
-                                for provider_id, card_id in printings.items() if card_id in copied}
-        except Exception as exc:  # pictures are optional; the page still loads
-            log.warning("YUGIOH_PICTURES_DISPLAY_UNAVAILABLE %s", type(exc).__name__)
-    for row in rows:
-        key = _display["keys"].get(row.get("provider_id"))
-        if not key:
-            continue
-        try:
-            row["r2_image_url"] = await asyncio.to_thread(storage.signed_media_url, key)
+    keys = await _display_keys(storage)
+
+    def sign_page():
+        # One thread hop for the whole page (19 Dec 2026), not one per card. Signing is local arithmetic.
+        for row in rows:
+            key = keys.get(row.get("provider_id"))
+            if not key:
+                continue
+            try:
+                url = storage.signed_media_url(key)
+            except Exception:
+                continue
+            row["r2_image_url"] = url
             row["image_source"] = "YGOPRODECK_COPY"
-        except Exception:
-            continue
+    await asyncio.to_thread(sign_page)
 
 
 # ------------------------------------------------------------------- routes
@@ -363,7 +457,10 @@ def _summary(state: dict) -> dict:
             "failed": len(state.get("failed", {})), "last_error": state.get("last_error"),
             "stopped": state.get("stopped"), "started_at": state.get("started_at"),
             "saved_at": state.get("saved_at"), "finished_at": state.get("finished_at"),
-            "running_here": bool(_task is not None and not _task.done())}
+            "running_here": bool(_task is not None and not _task.done()),
+            "started_by": state.get("started_by"), "automatic": auto_enabled(),
+            "automatic_would_start": (auto_start_reason(state, datetime.now(timezone.utc))
+                                      if auto_enabled() else None)}
 
 
 @router.post("/copy")
@@ -394,7 +491,7 @@ async def copy(payload: CopyRequest, request: Request,
         raise HTTPException(409, "The copy is already running on another instance")
     if state.get("status") == "COMPLETE":
         return {"mode": "APPLY", "started": False, **_summary(state)}
-    state.update(status="RUNNING", instance=_instance, stopped=None)
+    state.update(status="RUNNING", instance=_instance, stopped=None, started_by="FOUNDER")
     await save_state(storage, state)
     _start(storage)
     return {"mode": "APPLY", "started": True, **_summary(state)}

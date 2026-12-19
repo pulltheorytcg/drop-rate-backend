@@ -74,9 +74,16 @@ def test_the_new_constraint_keeps_every_earlier_name():
     earlier = (MIGRATIONS / "20261114100000_cardtrader_source_preflight_job.sql").read_text(encoding="utf-8")
     before = set(re.findall(r"'([A-Z0-9_]+)'", earlier[earlier.index("add constraint"):]))
     after = constraint_names()
-    assert before <= after and after - before == {"LIBRARY_COVERAGE", "PSA_CACHE_PURGE"}
-    sql = (MIGRATIONS / "20261215170000_catalogue_job_run_names.sql").read_text(encoding="utf-8").lower()
-    assert sql.index("begin;") < sql.index("drop constraint") < sql.index("add constraint") < sql.index("commit;")
+    # Later migrations may only add names (19 Dec 2026: PRICE_HISTORY_BACKFILL).
+    assert before <= after and after - before == {"LIBRARY_COVERAGE", "PSA_CACHE_PURGE", "PRICE_HISTORY_BACKFILL"}
+    for name in ("20261215170000_catalogue_job_run_names.sql", "20261219210000_price_history_points.sql"):
+        sql = (MIGRATIONS / name).read_text(encoding="utf-8").lower()
+        assert sql.index("\nbegin;") < sql.index("drop constraint") < sql.index("add constraint") < sql.rindex("commit;")
+
+
+def test_the_price_history_job_name_is_found_and_accepted():
+    assert written_names().get("PRICE_HISTORY_BACKFILL") == "price_history_reader.py"
+    assert "PRICE_HISTORY_BACKFILL" in constraint_names()
 
 
 def test_the_job_watch_names_the_two_jobs():

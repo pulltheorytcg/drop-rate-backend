@@ -7,18 +7,22 @@ window.DropRateCatalogue = (() => {
   const ukEuEstimate = row => window.DropRateReferenceValue?.ukEuEstimate(row.uk_eu_market_estimate) || null;
   // Owner pricing rules (28 Nov 2026), docs/PRICING_RULES.md — browse value order:
   //   1. UK asking average (3+ sellers), unless it disagrees with Cardmarket
-  //   2. Cardmarket EU (7-day sales context, else guide) as a labelled estimate
+  //   2. Cardmarket EU (7-day sales context, else guide)
   //   3. UK sold evidence  4. unavailable.
   // Internal models and US prices never supply a value.
+  // Owner decision 19 Dec 2026: the screen shows the figure only (and its date
+  // where one was shown before). Nothing here may say where a price came from
+  // or call it an estimate; the source stays in the API fields read below.
+  // A basis line from the API is shown without the part that names a source.
+  const SOURCE_WORDS = /cardmarket|ebay|tcgplayer|cardtrader|tcgcsv|tcgdex|pok[eé]wallet|guide|sold|asking|estimate/i;
+  const plainBasis = text => String(text || "").split(" · ").map(part => part.trim())
+    .filter(part => part && !SOURCE_WORDS.test(part)).join(" · ");
   const askingAverage = row => {
     // The backend has already validated the evidence and made the Cardmarket
     // comparison; a held (disagreeing) average never arrives as the value.
     if (row.market_value_source !== "DROP_RATE_UK_ASKING_MARKET_V1" || row.product_type !== "CARD" ||
         !Number.isSafeInteger(row.market_value_minor) || row.market_value_minor <= 0) return null;
-    const evidence = row.market_value_evidence || {}, sellers = evidence.independent_seller_count;
-    return "UK asking average: " + money(row.market_value_minor) +
-      (Number.isSafeInteger(sellers) && sellers >= 3 ? " · " + sellers + " sellers" : "") +
-      (evidence.cardmarket_check?.status === "AGREES" ? " · checked against Cardmarket" : "");
+    return money(row.market_value_minor);
   };
   const EU_GUIDE_SOURCES = ["CARDMARKET_GUIDE_V1","CARDMARKET_BULK_SINGLES","CARDMARKET_BULK",
     "CARDMARKET_CATALOGUE","CARDMARKET_ESTIMATE","POKEWALLET_POKEMON_CARDMARKET_CATALOGUE",
@@ -28,10 +32,9 @@ window.DropRateCatalogue = (() => {
     if (shared && ["AVAILABLE","CONDITION_REFERENCE"].includes(shared.status) && !ref?.isEuGuide(shared)
         && !["DROP_RATE_COMPUTED_MARKET_V1","DROP_RATE_UK_EU_MARKET_V1"].includes(shared.method)
         && Number.isSafeInteger(shared.market_value_minor) && shared.market_value_minor > 0)
-      return {amount: shared.market_value_minor,
-        label: shared.status === "CONDITION_REFERENCE" ? "Market value (UK sold, near mint): " : "Market value: "};
+      return {amount: shared.market_value_minor};
     if (!unsupportedMarketSource(row) && Number.isSafeInteger(row.market_value_minor) && row.market_value_minor > 0)
-      return {amount: row.market_value_minor, label: "Market value: "};
+      return {amount: row.market_value_minor};
     return null;
   };
   const euGuide = row => {
@@ -40,14 +43,11 @@ window.DropRateCatalogue = (() => {
       return ref.estimateText(shared, money);
     if (EU_GUIDE_SOURCES.includes(row.market_value_source) && Number.isSafeInteger(row.market_value_minor) && row.market_value_minor > 0) {
       const high = row.market_value_high_minor;
-      // Owner decision A1: the R2-first daily guide (Magic, Yu-Gi-Oh!, Lorcana)
-      // combines every language, so it says so and gives its date.
-      const allLanguages = row.market_value_source === "CARDMARKET_BULK_SINGLES";
-      const dated = allLanguages && Number.isFinite(Date.parse(row.pricing_updated_at))
+      // The R2-first daily guide (Magic, Yu-Gi-Oh!, Lorcana) keeps the date it showed before.
+      const dated = row.market_value_source === "CARDMARKET_BULK_SINGLES" && Number.isFinite(Date.parse(row.pricing_updated_at))
         ? " · " + new Date(row.pricing_updated_at).toLocaleDateString("en-GB") : "";
-      return "Estimate: " + money(row.market_value_minor) +
-        (Number.isSafeInteger(high) && high > row.market_value_minor ? "–" + money(high) : "") +
-        " · Cardmarket EU guide" + (allLanguages ? ", all languages" : "") + dated;
+      return money(row.market_value_minor) +
+        (Number.isSafeInteger(high) && high > row.market_value_minor ? "–" + money(high) : "") + dated;
     }
     return null;
   };
@@ -97,7 +97,6 @@ window.DropRateCatalogue = (() => {
     });
   };
   const regionalLabel = q => (q.variant_label || q.finish) + " · " +
-    (q.regional_sale.region === "EU" ? "Cardmarket EU" : "TCGplayer US") + " · " +
     new Date(q.observed_at).toLocaleDateString("en-GB");
   const marketPrice = row => {
     // First: the UK asking average, already checked against Cardmarket.
@@ -105,32 +104,38 @@ window.DropRateCatalogue = (() => {
     if (average) return average;
     // 1. UK sold evidence.
     const sold = ukSold(row);
-    if (sold) return sold.label + money(sold.amount);
+    if (sold) return money(sold.amount);
     // 2. UK asking median from three or more independent sellers.
     const asking = askingEstimate(row);
-    if (asking) return "UK asking median: " + money(asking.estimate_minor) +
+    if (asking) return money(asking.estimate_minor) +
       (asking.estimate_high_minor > asking.estimate_minor ? "–" + money(asking.estimate_high_minor) : "") +
-      " · " + asking.seller_count + " sellers · " + new Date(asking.observed_at).toLocaleDateString("en-GB");
+      " · " + new Date(asking.observed_at).toLocaleDateString("en-GB");
     // 3. Cardmarket EU: 7-day sales context, otherwise the labelled guide.
     const sales = regionalSales(row);
     const approvedBulk = sales.filter(q => q.source === "CARDMARKET_PUBLIC_BULK");
     const selectedSales = approvedBulk.length ? approvedBulk : sales;
-    const contextLabel = approvedBulk.length ? "Estimate (Cardmarket EU 7-day sales average): " : "Regional context: ";
+    // Sales context that is not the approved daily file stays marked as context, as before:
+    // it can be a US figure, which is never shown as the UK value (rule 3).
+    const contextLabel = approvedBulk.length ? "" : "Regional context: ";
     if (selectedSales.length === 1) return contextLabel+money(selectedSales[0].regional_sale.price_gbp_minor)+" · "+regionalLabel(selectedSales[0]);
     if (selectedSales.length) {
       const amounts=selectedSales.map(quote=>quote.regional_sale.price_gbp_minor);
       const low=Math.min(...amounts), high=Math.max(...amounts);
-      return contextLabel+money(low)+(low===high?"":"–"+money(high))+" · by finish; EU aggregate";
+      return contextLabel+money(low)+(low===high?"":"–"+money(high));
     }
     const guide = euGuide(row);
     if (guide) return guide;
     // 4. Nothing current: a dated last-known amount, else unavailable.
     if (row.shared_price && !["DROP_RATE_COMPUTED_MARKET_V1","DROP_RATE_UK_EU_MARKET_V1"].includes(row.shared_price.method))
-      return window.DropRateReferenceValue.text({reference_value:row.shared_price}, money).replace(/^Value:/, "Market value:");
+      return window.DropRateReferenceValue.text({reference_value:row.shared_price}, money);
     if(unsupportedMarketSource(row))return "Value unavailable";
+    // 5. Owner decision 19 Dec 2026: a card with no value shows its Drop Rate figure as a plain
+    // price. Display only: it never sorts, totals or prefills anything (docs/PRICING_RULES.md).
+    const figure = row.market_value_minor==null && row.product_type!=="COMIC" ? window.DropRateReferenceValue?.dropRateFigure(row) : null;
+    if(figure)return money(figure.estimate_minor);
     return row.market_value_minor==null
       ? (row.product_type==="COMIC"?"Value pending":row.market_refresh_failed?"Value temporarily unavailable":row.market_refresh_needed?"Value pending":"Value unavailable")
-      : "Market value: "+money(row.market_value_minor);
+      : money(row.market_value_minor);
   };
   // A dated last-known amount is shown only when no current value is (rule 4).
   const hasCurrentValue = row =>
@@ -219,7 +224,7 @@ window.DropRateCatalogue = (() => {
       this.resume=null;this.productsReturn=null;
       this.categoryId=Object.hasOwn(categories,categoryId)?categoryId:"TCG";
       const category=categories[this.categoryId];
-      this.filters = {q:"",system_code:category.system||"",language:"",product_type:category.type||"",browse_group:"",owned:"all",sort:"newest",watch:false};
+      this.filters = {q:"",system_code:category.system||"",language:"",product_type:category.type||"",browse_group:"",owned:"all",sort:"",watch:false};
       this.set = null; this.page = "products"; this.setQuery = ""; this.rows = []; this.offset = 0;this.browseAll=false;
     }
     find(selector) { return this.dialog.querySelector(selector); }
@@ -440,7 +445,7 @@ window.DropRateCatalogue = (() => {
       this.find('.dr-browse-toolbar').hidden=sets||unavailable;
       const refineCount=Number(Boolean(this.categoryId==="TCG"&&this.filters.system_code||this.categoryId==="COMICS"&&this.filters.system_code!=="COMICS"&&!this.filters.browse_group))+Number(Boolean(this.filters.browse_group))+Number(Boolean(this.filters.language))+Number(Boolean(this.set))+Number(this.filters.owned!=="all");
       this.find('[data-action="filters-visible"]').textContent="Filter & sort"+(refineCount?" · "+refineCount:"");
-      this.find('[data-action="filters-visible"]').setAttribute("aria-label","Filter and sort, current order "+(sorts[this.filters.sort]||sorts.newest));
+      this.find('[data-action="filters-visible"]').setAttribute("aria-label","Filter and sort, current order "+(sorts[this.filters.sort||this.appliedSort]||sorts.newest));
       this.dialog.querySelectorAll('[data-type]').forEach(control=>control.setAttribute('aria-pressed',String(control.dataset.type===this.filters.product_type)));
       this.find(".dr-browse-context strong").textContent=this.filters.watch?category.label+" · Saved references":this.filters.owned==="owned"?"Items in your collection":this.filters.owned==="not_owned"?"Items not in your collection":this.game()?.game||category.label;
       this.find('[data-action="sets"]').hidden=!this.filters.system_code||["SPORTS","FIGURES"].includes(this.categoryId);
@@ -512,6 +517,9 @@ window.DropRateCatalogue = (() => {
         const unchanged=renderedCache && JSON.stringify(this.rows)===JSON.stringify(data.items||[]);
         if(!unchanged)this.rows=more?this.rows.concat(data.items||[]):data.items||[];
         this.hasMore=Boolean(data.has_more);this.offset=nextOffset;
+        // The order the server applied when none was chosen (highest value first when switched on).
+        if(this.page==="products"&&sorts[data.sort]&&this.appliedSort!==data.sort){this.appliedSort=data.sort;
+          this.find('[data-action="filters-visible"]')?.setAttribute("aria-label","Filter and sort, current order "+sorts[this.filters.sort||data.sort]);}
         if(!unchanged)this.renderRows(more?nextOffset:0);
         status.textContent=this.rows.length?"":(data.search_hint||"No matches. Try another search or clear the filters.");
         if(this.page==="products"&&!this.rows.length&&this.isBookFamily()
@@ -596,47 +604,20 @@ window.DropRateCatalogue = (() => {
         content.append(node("small","dr-browse-historical-label",Number.isNaN(checked.getTime())?"Historical value":"Historical value · Last known "+checked.toLocaleDateString("en-GB")));
       }
       const evidence=node("details","dr-browse-extra dr-browse-price-details");evidence.append(node("summary","","About this value"));content.append(evidence);
-      // Internal/asking estimates remain auditable, not monetary market values.
-      if(row.asking_price_estimate || row.uk_eu_market_estimate ||
-         unsupportedMarketSource(row))
-        evidence.append(node("p","dr-browse-reference-note",
-          "A provisional estimate or active listing was observed but is not an independently verified market value."));
-      if(row.shared_price)evidence.append(node("p","dr-browse-reference-note",window.DropRateReferenceValue.description({reference_value:row.shared_price})));
-      if((row.market_value_minor==null || unsupportedMarketSource(row)) && !row.shared_price?.last_known_minor)evidence.append(node("p","dr-browse-reference-note","No verified market value is available for this exact product yet. This does not mean the card is worth £0."));
-      if(row.basis_condition && !unsupportedMarketSource(row))evidence.append(node("small","","Price basis: "+row.basis_condition+" · "+(row.pricing_updated_at?new Date(row.pricing_updated_at).toLocaleDateString("en-GB"):"stored snapshot")));
+      // Owner decision 19 Dec 2026: no note here says where a value came from or
+      // that it is an estimate. The date, the copy basis and each finish's figure stay.
+      const checkedNote=row.shared_price?window.DropRateReferenceValue.description({reference_value:row.shared_price}):"";
+      if(checkedNote)evidence.append(node("p","dr-browse-reference-note",checkedNote));
+      if(!/\d/.test(marketPrice(row)))evidence.append(node("p","dr-browse-reference-note","No value is available for this exact product yet. This does not mean the card is worth £0."));
+      const basis=unsupportedMarketSource(row)?"":plainBasis(row.basis_condition);
+      if(basis)evidence.append(node("small","","Price basis: "+basis+" · "+(row.pricing_updated_at?new Date(row.pricing_updated_at).toLocaleDateString("en-GB"):"stored snapshot")));
       for(const quote of row.market_quotes||[]){
         if(["DROP_RATE_COMPUTED_MARKET_V1","CARDTRADER_EXPANSION_ASKING",
             "TCGCSV_TCGPLAYER_CATALOGUE"].includes(quote.source))continue;
-        const label=quote.source==="TCGDEX_TCGPLAYER"?"TCGplayer US context · "+new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(quote.original_minor/100):money(quote.price_gbp_minor);
-        const computed=quote.source==="DROP_RATE_COMPUTED_MARKET_V1";
-        const source=computed?"Drop Rate":quote.source==="CARDTRADER_EXPANSION_ASKING"?"CardTrader":quote.source==="TCGDEX_TCGPLAYER"||quote.market==="TCGPLAYER"?"TCGplayer":"Cardmarket";
-        const productId=quote.product_id||quote.source_product_id;
-        const quoteEvidence=[productId?source+" #"+productId:"",quote.observed_at?new Date(quote.observed_at).toLocaleDateString("en-GB"):""].filter(Boolean).join(" · ");
-        evidence.append(node("p","dr-browse-reference-note",(quote.variant_label||quote.finish||(computed?"Drop Rate estimate":source+" guide"))+": "+label+(quoteEvidence?" · "+quoteEvidence:"")));
-        // Sealed Cardmarket low is one active asking offer, not a retail RRP,
-        // independently sold price, condition-filtered quote or our Market Value.
-        const floor=quote.source==="CARDMARKET_BULK" ? quote.offer_floor_context : null;
-        const age=floor ? Date.now()-Date.parse(floor.observed_at) : NaN;
-        if(floor?.source_field==="low" && floor.quote_type==="LOWEST_ACTIVE_ASKING" &&
-           floor.physical_valuation_eligible===false && Number.isSafeInteger(floor.price_gbp_minor) &&
-           floor.price_gbp_minor>0 && Number.isFinite(age) && age>=0 && age<=3*86400000){
-          evidence.append(node("p","dr-browse-reference-note",
-            "Lowest Cardmarket asking price: "+money(floor.price_gbp_minor)+
-            " · EU offer floor, across unspecified languages and conditions · "+
-            new Date(floor.observed_at).toLocaleDateString("en-GB")+
-            " · not retail RRP or a confirmed sale"));
-        }
+        const label=quote.source==="TCGDEX_TCGPLAYER"?"US context · "+new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(quote.original_minor/100):money(quote.price_gbp_minor);
+        const quoteDate=quote.observed_at?new Date(quote.observed_at).toLocaleDateString("en-GB"):"";
+        evidence.append(node("p","dr-browse-reference-note",(plainBasis(quote.variant_label||quote.finish)||"Price")+": "+label+(quoteDate?" · "+quoteDate:"")));
       }
-      if(["TCGDEX_CARDMARKET","TCGDEX_CARDMARKET_VARIANT"].includes(row.market_value_source)){
-        evidence.append(node("p","dr-browse-reference-note","Cardmarket reference via TCGdex, converted from EUR. This is separate from your collection’s eBay UK sold-market valuation."));
-      }
-      if(row.market_value_source==="POKEWALLET_POKEMON_CARDMARKET_CATALOGUE")evidence.append(node("p","dr-browse-reference-note","Cardmarket Non-English regional guide via PokéWallet, converted from EUR. Japanese language and your copy’s condition are not verified by this guide; it is not an exact UK sold valuation."));
-      if(row.market_value_source==="TCGCSV_TCGPLAYER_CATALOGUE")evidence.append(node("p","dr-browse-reference-note","TCGplayer US marketplace guide via TCGCSV, converted from USD. Matched to the exact release, card number and unique source product. This is not a UK sold price or a valuation of your copy’s condition."));
-      if(row.market_value_source==="CARDMARKET_CATALOGUE")evidence.append(node("p","dr-browse-reference-note","Cardmarket catalogue guide, converted from EUR. Matched by a unique card name in both complete release checklists. The guide spans languages, conditions and foil treatments; it is not an exact physical-copy valuation."));
-      if((row.market_quotes||[]).some(q=>q.source==="TCGDEX_TCGPLAYER"))evidence.append(node("p","dr-browse-reference-note","TCGplayer is supporting US market context. Its dollar price is not used as a UK sold-market valuation."));
-      if(row.market_value_source==="CARDMARKET_BULK")evidence.append(node("p","dr-browse-reference-note","Cardmarket daily packaging guide, converted from EUR. This aggregate spans languages and conditions; confirm your exact package before valuing a physical item."));
-      if(row.market_value_source==="CARDMARKET_BULK_SINGLES")evidence.append(node("p","dr-browse-reference-note","Cardmarket EU guide, all languages: the daily guide for this printing’s release, converted from EUR. It combines languages and conditions, so use it as an estimate; it is separate from a condition-adjusted eBay UK sold value."));
-      if(row.market_value_source==="CARDMARKET_ESTIMATE")evidence.append(node("p","dr-browse-reference-note","Cardmarket estimate for this printing and finish, converted from EUR. The guide combines languages and conditions; it is not a condition-adjusted UK sold value. Fresh exact eBay UK evidence takes priority."));
     }
     renderGames() {
       const content=this.find(".dr-browse-content"),grid=node("div","dr-browse-game-grid");
@@ -916,7 +897,7 @@ window.DropRateCatalogue = (() => {
       const select=(label,key,choices)=>{
         const wrap=node("label","",label),control=node("select");control.setAttribute("aria-label",label);control.dataset.filter=key;
         choices.forEach(([value,text])=>{const option=node("option","",text);option.value=value;control.append(option);});
-        control.value=draft[key];control.addEventListener("change",()=>{draft[key]=control.value;});wrap.append(control);fields.append(wrap);return control;
+        control.value=draft[key]||(key==="sort"?this.appliedSort||"newest":"");control.addEventListener("change",()=>{draft[key]=control.value;});wrap.append(control);fields.append(wrap);return control;
       };
       if(this.categoryId==="TCG")select("Game","system_code",[["","All trading card games"],...this.games.filter(game=>tcgSystems.has(game.system_code)).map(game=>[game.system_code,game.game])]);
       else if(browseGroups[this.categoryId])select(browseGroups[this.categoryId].label,"browse_group",browseGroups[this.categoryId].choices);
@@ -935,7 +916,7 @@ window.DropRateCatalogue = (() => {
       },"dr-browse-primary"));this.sheet.append(footer);
     }
     openSort() { this.openSheet("Sort");const list=node("div","dr-browse-sort-list");
-      for(const [value,label] of Object.entries(sorts)){const choice=button(label+(this.filters.sort===value?" ✓":""),()=>{this.filters.sort=value;this.closeSheet();this.load();});choice.setAttribute("aria-pressed",String(this.filters.sort===value));list.append(choice);}this.sheet.append(list); }
+      for(const [value,label] of Object.entries(sorts)){const choice=button(label+((this.filters.sort||this.appliedSort||"newest")===value?" ✓":""),()=>{this.filters.sort=value;this.closeSheet();this.load();});choice.setAttribute("aria-pressed",String((this.filters.sort||this.appliedSort||"newest")===value));list.append(choice);}this.sheet.append(list); }
     renderSavedNote() {
       const note=this.find(".dr-browse-saved-note");note.replaceChildren();note.hidden=!this.filters.watch;
       if(note.hidden)return;
@@ -1094,7 +1075,7 @@ window.DropRateCatalogue = (() => {
           ? row.book_market_status === "PRINTING_REVIEW_REQUIRED"
             ? "Market value pending: the printing and cover need confirmation before matching sold prices."
             : "Market value pending: at least five matching recent sales are needed for this printing."
-          : money(row.market_value_minor) + " · " + row.basis_condition + " · UK sold reference"));
+          : [money(row.market_value_minor), plainBasis(row.basis_condition)].filter(Boolean).join(" · ")));
         content.append(node("p","dr-browse-reference-note","Check the cover and edition. Condition can wait until you’re ready to sell."));
         const sourceCredit=this.sourceAttribution(row);if(sourceCredit)content.append(sourceCredit);
         if(row.book_details?.barcode_gtin)content.append(node("p","dr-browse-reference-note","ISBN / barcode: "+row.book_details.barcode_gtin));
@@ -1123,7 +1104,7 @@ window.DropRateCatalogue = (() => {
         const community=window.DropRateBookArtwork?.reference(row,true);
         if(community){const note=window.DropRateBookArtwork.credit(community,"dr-browse-reference-note");content.append(note);artwork.addEventListener("listing-photo-change",event=>{note.hidden=event.detail;});}
         if(row.book_sold_search_url?.startsWith("https://www.ebay.co.uk/sch/i.html?")){
-          const sold=node("a","dr-browse-publisher-source","Compare sold listings on eBay UK ↗");
+          const sold=node("a","dr-browse-publisher-source","Compare sold listings ↗");
           sold.href=row.book_sold_search_url;sold.target="_blank";sold.rel="noopener noreferrer";content.append(sold);
         }
         const buttonRow=node("footer");

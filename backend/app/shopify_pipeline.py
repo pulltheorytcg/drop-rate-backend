@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
+from . import english_display
 from .listing_names import LIBRARY_COLUMN, legacy as legacy_listing_names
 from .action_required import upsert_action_required
 from .funds_release import release_keys
@@ -1976,6 +1977,8 @@ async def shopify_product_preview(
         )
         if item is None:
             raise HTTPException(status_code=404, detail="Inventory item not found")
+        # English display words for a Japanese printing's listing text (19 Dec 2026; switch off).
+        item = (await english_display.attach_listing_text(connection, [dict(item)]))[0]
         media_rows = await connection.fetch(
             """
             select *
@@ -2744,7 +2747,8 @@ async def publish_inventory_to_shopify(
         if not isinstance(context, dict) or not isinstance(context.get("item"), dict):
             raise HTTPException(status_code=404, detail="Inventory item not found")
 
-        item = context["item"]
+        # English display words for a Japanese printing's listing text (19 Dec 2026; switch off).
+        item = (await english_display.attach_listing_text(connection, [context["item"]]))[0]
         existing = context.get("existing_link")
         if existing is not None and not isinstance(existing, dict):
             raise HTTPException(

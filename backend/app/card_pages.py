@@ -38,6 +38,7 @@ from typing import Any, Iterable, Mapping
 from uuid import UUID, uuid4
 
 from . import market_price
+from .drop_rate_estimate_display import add_to_page_cards, page_amount
 from .db import user_connection
 
 log = logging.getLogger(__name__)
@@ -202,7 +203,8 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
     title = card_title(card)
     set_name = set_title(card["set_name_en"])
     rarity = rarity_words(card.get("rarity"))
-    basis = price.get("label") or ""
+    # Owner decision 19 Dec 2026: a public card page shows the price and its date, never where the
+    # price came from. The source stays in the price decision (label, source, match_basis) and the audit.
     checked = price.get("checked_at")
     checked_date = checked.date().isoformat() if isinstance(checked, datetime) else (
         str(checked)[:10] if checked else now.date().isoformat())
@@ -217,8 +219,16 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
     if card["language"] == "Japanese" and _JAPANESE_RUN.search(_text(card.get("name"))) \
             and _text(card.get("name")) != card["name_en"]:
         lines.append(f"This is the Japanese-language card; its Japanese name is {_text(card['name'])}.")
-    if has_value:
-        lines.append(f"UK price: {money(minor)} ({basis}, checked {checked_date}).")
+    # 19 Dec 2026: a card with no price may show its Drop Rate estimate as a plain figure, only with
+    # TCG_DROP_RATE_ESTIMATES_PUBLIC_PAGES_ENABLED on, in the page text and the set's card list.
+    # The structured price fields (price_gbp, price_checked), search visibility (noindex) and the SEO
+    # title still follow the observed price only.
+    shown_minor = minor if has_value else page_amount(card)
+    if not has_value and shown_minor:
+        estimate = card.get("drop_rate_estimate") or {}
+        checked_date = str(estimate.get("computed_at") or now.date().isoformat())[:10]
+    if shown_minor:
+        lines.append(f"UK price: {money(shown_minor)} (checked {checked_date}).")
     elif pokemon:
         lines.append("No current UK price for this card.")
     else:
@@ -236,8 +246,8 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
         "printing": printing_label(card["provider_id"]),
         "set": set_gid or "",
         "price_gbp": f"{minor / 100:.2f}" if has_value else "",
-        "price_basis": basis if has_value else "",
-        "price_sellers": str(price["seller_count"]) if has_value and price.get("seller_count") else "",
+        "price_basis": "",
+        "price_sellers": "",
         "price_checked": checked_date if has_value else "",
         "in_stock": json.dumps(stock) if stock else "",
         "related": json.dumps(related) if related else "",
@@ -257,7 +267,7 @@ def card_table(cards: list[Mapping[str, Any]], card_handles: Mapping[str, str]) 
     ordered = sorted(cards, key=lambda c: (_number_value(c["number"]), c["provider_id"]))
     rows = []
     for card in ordered:
-        minor = (card.get("price") or {}).get("market_value_minor")
+        minor = (card.get("price") or {}).get("market_value_minor") or page_amount(card)
         rows.append({"t": card["name_en"] + (f" ({printing_label(card['provider_id'])})"
                                              if printing_label(card["provider_id"]) else ""),
                      "n": card["number"], "r": rarity_words(card.get("rarity")),
@@ -1138,8 +1148,11 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
         async with user_connection(pool, actor_user_id, f"card-pages-prices:{uuid4()}",
                                    readonly_snapshot=True) as connection:
             prices = await price_printings(connection, group_cards, now=now)
-        for card in group_cards:
-            card["price"] = prices.get(card["key"])
+            for card in group_cards:
+                card["price"] = prices.get(card["key"])
+            # A separate field, off unless TCG_DROP_RATE_ESTIMATES_PUBLIC_PAGES_ENABLED: price marks,
+            # counts, top cards, guides and the price index keep reading card["price"] only.
+            await add_to_page_cards(connection, group_cards, now=now)
         guide_marks = await set_guides.prepare(pool, actor_user_id, group_cards, now=now, counts=counts)
         finished: list[str] = []
         for entry in group:

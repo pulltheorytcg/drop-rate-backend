@@ -301,6 +301,7 @@ def guide_quotes(ref, product, price, observed, conversion):
 
 
 async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None):
+    from . import exact_printing_guides as exact
     report = {'checked':0,'matched':0,'priced':0,'provider_failures':0}
     now = datetime.now(timezone.utc)
     try:
@@ -310,6 +311,8 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
                 download(client,'productList/products_nonsingles_13.json',rows_key='products',now=now,max_age=GUIDE_FILE_MAX_AGE),
                 download(client,'priceGuide/price_guide_13.json',rows_key='priceGuides',now=now,max_age=GUIDE_FILE_MAX_AGE))
         async with user_connection(pool,actor,str(uuid4())) as connection:
+            # With exact printing links on, every Japanese Fusion World set is read, not only
+            # FB01-FB11 (the replace below edits fixed query text; no input reaches it).
             references = [dict(r) for r in await connection.fetch('''select r.*,s.name as set_name,
                 p.quotes->0->>'match_basis' as existing_match_basis
               from tcg.reference_cards r join tcg.reference_sets s using(provider,system_code,language,set_id)
@@ -319,7 +322,9 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
                      (r.language='Japanese' and r.system_code='DRAGON_BALL_SUPER_FUSION_WORLD'
                       and r.set_id between '584001' and '584011'))
                 and r.system_code in ('DRAGON_BALL_SUPER_MASTERS','DRAGON_BALL_SUPER_FUSION_WORLD')
-                and (s.release_date is null or s.release_date<=current_date)''')]
+                and (s.release_date is null or s.release_date<=current_date)'''.replace(
+                    " and r.set_id between '584001' and '584011'", '' if exact.enabled() else
+                    " and r.set_id between '584001' and '584011'"))]
         from .dragon_ball_japanese_fb01_market import (
             matched_japanese_fb01, japanese_fb01_quote,
         )
@@ -424,6 +429,13 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
             report['provider_failures'] += bridge_report['provider_failures']
         jp_matches = matched_japanese_fb01(references,singles,packaging)
         multi_matches = match_regional_boosters(references,singles,packaging)
+        # Exact printing links through CardTrader's Cardmarket IDs (Fusion World parallels,
+        # starter decks, Japanese printings). Off, or CardTrader unavailable: {} and no change.
+        exact_links, exact_report = await exact.links_for(
+            FUSION, references, singles, packaging, client=cardtrader_client)
+        exact_outcomes = {}
+        if exact_report.get('status') != 'DISABLED':
+            report['exact_printings'] = exact_report
         jp_references = [ref for ref in references if ref['language']=='Japanese']
         jp_fb01_refs = [ref for ref in jp_references if ref['set_id']=='584001']
         jp_multiset_refs = [ref for ref in jp_references if ref['set_id']!='584001']
@@ -450,7 +462,7 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
                           japanese_multiset_matched=len(multi_matches),
                           japanese_multiset_by_release=regional_coverage_report(
                               jp_multiset_refs,multi_matches,prices))
-        if references and not matches and not jp_matches and not multi_matches:
+        if references and not matches and not jp_matches and not multi_matches and not exact_links:
             raise ValueError('No unambiguous Cardmarket Dragon Ball release matches')
         conversion = await fx.quote(base_currency='EUR',quote_currency='GBP',at=observed)
         values = []
@@ -496,6 +508,20 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
                 if bridge:
                     for quote in quotes:
                         quote.update(bridge['proof'])
+            exact_link = exact_links.get((ref['provider'],ref['language'],ref['provider_id']))
+            if exact_link is not None and ref['system_code'] == FUSION:
+                # Same product as the older match: kept and marked exact. Another product:
+                # no price. No older match: this printing's own product, current trend only.
+                quotes, outcome = exact.reconcile(
+                    ref, quotes, exact_link,
+                    prices.get(str(exact_link['product']['idProduct'])), observed, conversion)
+                exact_outcomes[outcome] = exact_outcomes.get(outcome, 0) + 1
+                if outcome == 'disagree':
+                    # Clear it: two sources name different products for this printing.
+                    values.append((ref['provider'],ref['system_code'],ref['language'],ref['provider_id'],[],
+                        None,None,None,now,now+timedelta(days=1),
+                        ref['name'],ref['set_id'],ref['card_number'],ref['set_name']))
+                    continue
             if (not quotes and ref['set_id'] in failed_bridge_sets and
                     ref.get('existing_match_basis') == BRIDGE_BASIS):
                 # Provider failure is not negative evidence. Preserve the
@@ -510,10 +536,14 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
                 min(amounts) if amounts else None,max(amounts) if amounts else None,observed if quotes else None,
                 now,guide_expiry(observed,now) if quotes else now+timedelta(days=1),
                 ref['name'],ref['set_id'],ref['card_number'],ref['set_name']))
+        if exact_links:
+            exact_outcomes['withheld_shared_product'] = exact.withhold_shared(values, now)
         for start in range(0,len(values),100):
             async with user_connection(pool,actor,str(uuid4())) as connection:
                 await connection.executemany(WRITE_SQL,values[start:start+100])
         report['priced'] = sum(v[5] is not None for v in values)
+        if exact_outcomes:
+            report['exact_printings']['outcomes'] = dict(sorted(exact_outcomes.items()))
         if 'cardtrader_masters_bridge' in report:
             report['cardtrader_masters_bridge']['priced'] = sum(
                 v[5] is not None and (v[1], v[3]) in bridged for v in values)

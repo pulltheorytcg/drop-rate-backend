@@ -13,7 +13,14 @@ Cardmarket by more than double and more than GBP 3) and bridged quotes left out:
    fallbacks, parallels) never counts. Exception (owner via lead, 14 Dec 2026): an English base
    printing matched to its exact Cardmarket product through CardTrader's Cardmarket ID, on the
    current trend, counts (TCG_EXACT_ID_CARDMARKET_QUOTES, default on). Label "Cardmarket" (or
-   "Cardmarket · eBay asking held: it disagrees").
+   "Cardmarket · eBay asking held: it disagrees"). Second exception (owner, 19 Dec 2026: "90% of
+   pricing on everything"; TCG_EXACT_PRINTING_PRICE_ENABLED, default off): a One Piece or Fusion
+   World printing, parallel or Japanese included, tied to its own exact Cardmarket product in its
+   own language through CardTrader's Cardmarket ID (exact_printing_guides.py), on the current
+   trend, counts.
+   Built 19 Dec 2026, both default OFF: the same
+   exception for English Dragon Ball Super Masters (TCG_EXACT_ID_QUOTES_MASTERS) and for
+   English Pokemon printings TCGdex does not price (TCG_EXACT_ID_QUOTES_POKEMON).
 3. Otherwise no value ("No value yet").
 
 Only through the card's VERIFIED printing link (provider_variant_key ''), never another
@@ -111,17 +118,152 @@ VERIFIED_PARALLEL_BASES = frozenset({
 })
 
 
+# Owner, 19 Dec 2026 ("90% of pricing on everything"). A quote tied to the printing's own exact
+# Cardmarket product in its own language (exact_printing_guides.py) counts as its Cardmarket price,
+# for parallels and Japanese printings too. Default off.
+EXACT_PRINTING_SETTING = "TCG_EXACT_PRINTING_PRICE_ENABLED"
+EXACT_PRINTING_BASIS = "CARDTRADER_EXACT_PRINTING_CARDMARKET_ID"
+EXACT_PRINTING_FIELDS = frozenset({"trend", "trend-foil"})
+
+
+def exact_printing_enabled() -> bool:
+    return os.getenv(EXACT_PRINTING_SETTING, "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def exact_printing_quote(quote: dict) -> bool:
+    """True for a current-trend quote proven to be this printing's own Cardmarket product."""
+    return (exact_printing_enabled()
+            and quote.get("exact_printing_basis") == EXACT_PRINTING_BASIS
+            and quote.get("source_field") in EXACT_PRINTING_FIELDS
+            and not quote.get("guide_window_days")
+            and bool(quote.get("reference_printing_id")))
+
+
 def cardmarket_verified(quotes: Any, provider_id: Any) -> bool:
     """False for a parallel whose usable Cardmarket quote is not an exact-product match."""
     if not _PARALLEL_ID.search(str(provider_id or "")):
         return True
     return any(isinstance(q, dict) and q.get("source") in CARDMARKET_QUOTE_SOURCES
-               and q.get("match_basis") in VERIFIED_PARALLEL_BASES and quote_usable(q)
+               and (q.get("match_basis") in VERIFIED_PARALLEL_BASES or exact_printing_quote(q))
+               and quote_usable(q)
                for q in (quotes if isinstance(quotes, list) else []))
 
 
 def exact_id_quotes_enabled() -> bool:
     return os.getenv(EXACT_ID_SETTING, "true").strip().lower() not in {"0", "false", "no", "off"}
+
+
+# 19 Dec 2026 (coverage work; both default OFF until the owner decides, as on 14 Dec for One Piece).
+#
+# Dragon Ball Super Masters, English: a printing tied to its Cardmarket product by CardTrader's
+# explicit number + rarity + single Cardmarket ID (masters_cardtrader_market) is written
+# physical_valuation_eligible=false, while a name-only match in both checklists is accepted.
+# Measured live: 761 printings (678 products; the pairs are the two faces of one Leader).
+MASTERS_EXACT_SETTING = "TCG_EXACT_ID_QUOTES_MASTERS"
+MASTERS_EXACT_BASIS = "CARDTRADER_MASTERS_NUMBER_RARITY_SINGLETON_CARDMARKET_ID"
+MASTERS_EXACT_FIELDS = frozenset({"trend", "trend-foil"})
+# Pokemon, English: TCGdex returns no Cardmarket ID for about 9,800 printings (whole sets:
+# Sun & Moon, XY, Sword & Shield base, e-Card, Neo...). pokemon_catalogue_market already holds
+# the Cardmarket guide of 7,411 of them, tied by CardTrader's explicit collector number and
+# single Cardmarket ID, in tcg.reference_catalogue_prices (display only). Where TCGdex and
+# CardTrader both name a product they agree on 10,740 of 10,797 printings (99.5%).
+POKEMON_EXACT_SETTING = "TCG_EXACT_ID_QUOTES_POKEMON"
+POKEMON_EXACT_BASIS = "CARDTRADER_EXPLICIT_NUMBER_AND_SINGLETON_CARDMARKET_ID"
+POKEMON_GUIDE_SOURCE = "CARDMARKET_CATALOGUE"
+POKEMON_GUIDE_SQL = """select b.provider, b.system_code, b.language, b.provider_id, b.quotes, b.pricing_updated_at
+  from tcg.reference_catalogue_prices b
+  join tcg.reference_cards r using (provider, system_code, language, provider_id)
+  join tcg.reference_sets s using (provider, system_code, language, set_id)
+ where b.provider = 'TCGdex' and b.system_code = 'POKEMON_TCG' and b.language = 'English'
+   and b.expires_at > $2
+   and b.quotes->0->'reference_identity' = jsonb_build_object(
+         'name', r.name, 'set_id', r.set_id, 'card_number', r.card_number, 'set_name', s.name)
+   and (b.provider, b.system_code, b.language, b.provider_id) in (
+       select x->>'provider', x->>'system_code', x->>'language', x->>'provider_id'
+         from jsonb_array_elements($1::jsonb) x)"""
+
+
+# Pokemon, Japanese (19 Dec 2026, default OFF): pokemon_japanese_exact.py ties a Japanese printing
+# to its own Cardmarket product (set code = one Japanese CardTrader expansion, one number with the
+# same printed total on both sides, one Cardmarket ID in a Japanese Cardmarket expansion). The
+# same switch stores those guides and lets this rule and the coverage receipt count them.
+POKEMON_JP_EXACT_SETTING = "TCG_EXACT_ID_QUOTES_POKEMON_JP"
+POKEMON_JP_EXACT_BASIS = "CARDTRADER_JAPANESE_NUMBER_TOTAL_SINGLETON_CARDMARKET_ID"
+POKEMON_JP_GUIDE_SQL = POKEMON_GUIDE_SQL.replace(
+    "b.language = 'English'", "b.language = 'Japanese'").replace(
+    "and b.expires_at > $2",
+    "and b.expires_at > $2 and b.quotes->0->>'match_basis' = '" + POKEMON_JP_EXACT_BASIS + "'")
+
+
+def _on(name: str) -> bool:
+    return os.getenv(name, "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def pokemon_jp_exact_enabled() -> bool:
+    return _on(POKEMON_JP_EXACT_SETTING)
+
+
+def masters_exact_enabled() -> bool:
+    return _on(MASTERS_EXACT_SETTING)
+
+
+def pokemon_exact_enabled() -> bool:
+    return _on(POKEMON_EXACT_SETTING)
+
+
+def _positive(value: Any) -> int | None:
+    return value if type(value) is int and value > 0 else None
+
+
+def pokemon_exact_guide(guide: Any, *, finish: str, checked: Any, now: datetime,
+                        tcgdex_quotes: Any = None, basis: str = POKEMON_EXACT_BASIS) -> int | None:
+    """An English Pokemon printing's Cardmarket trend through CardTrader's exact ID, or None.
+
+    Fail closed on anything unclear. The guide must be this printing's own stored catalogue
+    guide (the caller's query checks its identity and expiry), under 7 days old, every quote on
+    the exact-ID basis and naming ONE Cardmarket product, with exactly one positive `trend`.
+    Cardmarket's `trend` is the product's standard (non-reverse) version and `trend-holo` its
+    other foil, so:
+      * a Normal row takes `trend` (when a card exists in Normal, Normal is the standard one);
+      * a Holofoil row takes `trend` only when the product carries no `trend-holo` figure at
+        all, i.e. Cardmarket prices one version of it (a card sold in both Normal and Holofoil
+        keeps the Holofoil under `trend-holo`, which cannot be told from a reverse here);
+      * a Reverse Holofoil row is never priced this way.
+    If TCGdex names a Cardmarket product for the printing and it is a different one, the two
+    sources disagree and the printing is not priced. ``basis``: the English exact basis, or
+    POKEMON_JP_EXACT_BASIS for a Japanese printing (its quotes must say Japanese).
+    """
+    if basis not in {POKEMON_EXACT_BASIS, POKEMON_JP_EXACT_BASIS}:
+        return None
+    language = "Japanese" if basis == POKEMON_JP_EXACT_BASIS else None
+    when = _time(checked)
+    if (finish not in {"Normal", "Holofoil"} or when is None or not now - QUOTE_MAX_AGE <= when <= now
+            or not isinstance(guide, list) or not guide or len(guide) > 4):
+        return None
+    products, trend, other_foil = set(), [], 0
+    for quote in guide:
+        if (not isinstance(quote, dict) or quote.get("source") != POKEMON_GUIDE_SOURCE
+                or quote.get("match_basis") != basis or quote.get("guide_window_days")
+                or quote.get("reference_language") != language
+                or not str(quote.get("product_id") or "").isdigit()):
+            return None
+        products.add(str(quote["product_id"]))
+        if quote.get("source_field") == "trend" and quote.get("finish") == "Printing guide":
+            trend.append(_positive(quote.get("price_gbp_minor")))
+        elif quote.get("source_field") == "trend-holo":
+            other_foil += 1
+        else:
+            return None
+    if len(products) != 1 or len(trend) != 1 or trend[0] is None:
+        return None
+    if finish == "Holofoil" and other_foil:
+        return None
+    named = {str(q.get("product_id")) for q in (tcgdex_quotes if isinstance(tcgdex_quotes, list) else [])
+             if isinstance(q, dict) and q.get("source") in {"TCGDEX_CARDMARKET", "TCGDEX_CARDMARKET_VARIANT"}
+             and q.get("product_id")}
+    if named and not products <= named:
+        return None
+    return trend[0]
 
 
 def quote_usable(quote: dict) -> bool:
@@ -134,6 +276,16 @@ def quote_usable(quote: dict) -> bool:
     average fallback.
     """
     if quote.get("physical_valuation_eligible") is not False:
+        return True
+    if exact_printing_quote(quote):
+        return True
+    if (masters_exact_enabled() and quote.get("match_basis") == MASTERS_EXACT_BASIS
+            and quote.get("source") == "CARDMARKET_BULK_SINGLES"
+            and quote.get("source_field") in MASTERS_EXACT_FIELDS
+            and not quote.get("guide_window_days")
+            and bool(quote.get("reference_printing_id"))
+            and str(quote.get("product_id") or "").isdigit()
+            and not _PARALLEL_ID.search(str(quote.get("reference_printing_id")))):
         return True
     return (exact_id_quotes_enabled()
             and quote.get("match_basis") in EXACT_PRODUCT_BASES
@@ -231,10 +383,22 @@ async def market_prices(connection, cards: list[dict], *, now: datetime | None =
         key = "r:" + hashlib.md5("\x1f".join(identity).encode()).hexdigest()
         printing["key"] = key
         keys[key] = dict(zip(("key", "provider", "system_code", "language", "provider_id"), (key, *identity)))
-    views, quotes = {}, {}
+    views, quotes, guides = {}, {}, {}
     key_list = list(keys.values())
+    guide_queries = [(sql, language) for sql, language, on in (
+        (POKEMON_GUIDE_SQL, "English", pokemon_exact_enabled()),
+        (POKEMON_JP_GUIDE_SQL, "Japanese", pokemon_jp_exact_enabled())) if on]
     for start in range(0, len(key_list), 100):
         chunk = json.dumps(key_list[start:start + 100])
+        for sql, guide_language in guide_queries:
+            if not any(k["system_code"] == "POKEMON_TCG" and k["language"] == guide_language
+                       for k in key_list[start:start + 100]):
+                continue
+            for record in await connection.fetch(sql, chunk, now):
+                identity = (record["provider"], record["system_code"], record["language"], record["provider_id"])
+                guide = record["quotes"]
+                guides[identity] = (json.loads(guide) if isinstance(guide, str) else guide,
+                                    record["pricing_updated_at"])
         for record in await connection.fetch(ASKING_DISPLAY_SQL, chunk, now):
             view = asking_estimate_view(dict(record), now=now)
             if view:
@@ -255,5 +419,10 @@ async def market_prices(connection, cards: list[dict], *, now: datetime | None =
         quoted, checked = quotes.get(identity, (None, None))
         cardmarket_minor = (snapshot if type(snapshot) is int and snapshot > 0 else
                             cardmarket_quote(quoted, finish=card["variant"], language=language, checked=checked, now=now))
+        if cardmarket_minor is None and identity in guides:
+            guide, guide_checked = guides[identity]
+            cardmarket_minor = pokemon_exact_guide(
+                guide, finish=card["variant"], checked=guide_checked, now=now, tcgdex_quotes=quoted,
+                basis=POKEMON_JP_EXACT_BASIS if identity[2] == "Japanese" else POKEMON_EXACT_BASIS)
         out[i] = decide(asking=view, cardmarket_minor=cardmarket_minor)
     return out

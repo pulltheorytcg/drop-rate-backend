@@ -1063,6 +1063,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 8 Dec 2026 (Plan 25 D2): the scan bench: methods scored on tier-A truth, card and printing level.
         import scan_bench  # noqa: PLC0415 - same folder
         report = asyncio.run(scan_bench.run())
+    elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "TRAINED_STRIP_READER":
+        # 7 Dec 2026: read-only replay of the trained number reader against RapidOCR on real photos.
+        import trained_strip_replay  # noqa: PLC0415 - same folder
+        report = asyncio.run(trained_strip_replay.run())
     elif os.environ.get("TCG_BENCHMARK_MODE", "").strip().upper() == "RECALL_REPLAY":
         # 6 Dec 2026: read-only recall replay of the free reader on every scan with an answer (Plan 25, step 0).
         import recall_replay  # noqa: PLC0415 - same folder

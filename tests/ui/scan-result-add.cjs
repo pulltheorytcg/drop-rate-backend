@@ -55,7 +55,7 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
     assert.equal(f.scanner.details.querySelector('#dr-scan-details-title').textContent, 'Is this your card?');
     assert.equal(f.scanner.details.querySelector('.dr-scan-result-name').textContent, 'Card 1');
     assert.equal(f.scanner.details.querySelector('.dr-scan-result-identity').textContent, 'Royal Blood · No. OP10-041 · Standard art');
-    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£15.01 · Cardmarket price guide · 3 Dec 2026');
+    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£15.01 · 3 Dec 2026');
     const add = f.scanner.details.querySelector('[data-details-save]');
     assert.equal(add.textContent, 'Add to collection'); assert.equal(add.disabled, false);
     assert.ok(add.classList.contains('dr-scan-primary'), 'Add is the primary button');
@@ -87,6 +87,35 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
     assert.equal(f.scanner.details.querySelector('[data-details-save]').disabled, false);
     f.finish(); checks++;
   }
+  // Owner decision 19 Dec 2026: no value but a Drop Rate estimate: the bare figure and its date,
+  // never "estimate"; it is not counted as a value (scan totals and the Sell prefill read valueOf).
+  {
+    const figure = {is_estimate: true, price_kind: 'DROP_RATE_ESTIMATE', use: 'DISPLAY_ONLY_NOT_A_MARKET_PRICE', currency: 'GBP',
+      label: 'Drop Rate estimate · from cards of the same set and rarity', estimate_minor: 42, low_minor: 30, high_minor: 55,
+      method: 'COHORT_MEDIAN', evidence_class: 'SET_RARITY_PEERS', confidence: 'MEDIUM', sample_size: 6,
+      computed_at: '2026-12-18T07:00:00Z'};
+    const f = fixture(async () => scan([card(1, {market_value_minor: null, market_value_source: null, pricing_updated_at: null,
+      value_note: 'No price yet for this exact printing. A different printing or language is never used instead.',
+      drop_rate_estimate: figure})]));
+    await f.scanner.recognise('data:image/jpeg;base64,AA==');
+    f.scanner.openDetails(f.scanner.items[0]);
+    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£0.42 · 18 Dec 2026');
+    assert.doesNotMatch(text(f), /[Ee]stimate|Drop Rate (?:price|estimate)|No value yet|No price yet|confidence/);
+    assert.equal(f.scanner.details.querySelector('[data-details-save]').disabled, false);
+    f.finish(); checks++;
+    // An observed value always wins; a payload that is not display-only shows nothing.
+    const g = fixture(async () => scan([card(1, {drop_rate_estimate: figure})]));
+    await g.scanner.recognise('data:image/jpeg;base64,AA==');
+    g.scanner.openDetails(g.scanner.items[0]);
+    assert.equal(g.scanner.details.querySelector('.dr-scan-result-value').textContent, '£15.01 · 3 Dec 2026');
+    g.finish(); checks++;
+    const h = fixture(async () => scan([card(1, {market_value_minor: null, market_value_source: null, pricing_updated_at: null,
+      drop_rate_estimate: {...figure, use: 'MARKET_VALUE'}})]));
+    await h.scanner.recognise('data:image/jpeg;base64,AA==');
+    h.scanner.openDetails(h.scanner.items[0]);
+    assert.equal(h.scanner.details.querySelector('.dr-scan-result-value').textContent, 'No value yet for this exact card');
+    h.finish(); checks++;
+  }
   // Owner test 4 Dec: every scan needed review, so the tile said only "Check
   // match". A suggestion still to be checked shows its value on the tile and
   // in the result, all-language Cardmarket guides labelled as such (A1).
@@ -98,10 +127,10 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
     const item = f.scanner.items[0];
     assert.equal(item.status, 'unresolved'); assert.equal(item.selected, null);
     f.scanner.render();
-    assert.match(f.scanner.dialog.querySelector('.dr-scan-tile').textContent, /Value: £0\.35 · Check match/);
+    assert.match(f.scanner.dialog.querySelector('.dr-scan-tile').textContent, /OP10-041£0\.35 · Check match/);
     assert.match(f.scanner.dialog.querySelector('.dr-scan-total').textContent, /^(?!.*£0\.35)/, 'not totalled until chosen');
     f.scanner.openDetails(item);
-    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£0.35 · Cardmarket guide, all languages · 2 Dec 2026');
+    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£0.35 · 2 Dec 2026');
     f.finish(); checks++;
   }
   // Video review 4 Dec: a suggestion whose name differs from the name read on the
@@ -134,7 +163,7 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
   }
   // No value: the server's plain reason for this suggestion, said once.
   {
-    const note = 'No current price: the last Cardmarket guide for this printing is from 29 Oct 2026, more than 7 days ago.';
+    const note = 'No current price: the last price for this printing is from 29 Oct 2026, more than 7 days ago.';
     const f = fixture(async () => scan([card(1, {market_value_minor: null, market_value_source: null, pricing_updated_at: null,
       value_note: note})], {decision: 'NEEDS_REVIEW'}));
     await f.scanner.recognise('data:image/jpeg;base64,AA==');

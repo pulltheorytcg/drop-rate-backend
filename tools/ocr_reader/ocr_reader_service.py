@@ -17,6 +17,8 @@ Routes:
     POST /v1/features/index, GET /v1/features/index, POST /v1/features/nearest
                          9 Dec 2026, read-only: a photo's nearest library pictures over one game's whole gallery
                          (nearest.py), in its own lane, refused at once while any live read runs (key needed)
+    POST /v1/features/indexes  12 Dec 2026: several games at once, queued; "persist" keeps each game's list so the
+                         reader rebuilds it on start (nearest.py)
 
 Load (phone test 7 Dec 2026): with one CPU, several scans in flight and the pre-read frames, every
 read queued past the API's time limit. Reads now run in lanes with a fixed number of slots each
@@ -68,6 +70,22 @@ from fastapi import FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+
+
+def _sibling(name: str):
+    """A module from this folder, whether this file runs as a script, a package module or a test's spec load."""
+    import importlib.util  # noqa: PLC0415
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+trained_strip = _sibling("trained_strip")   # 19 Dec 2026: the trained number reader (off unless configured)
+
 log = logging.getLogger("ocr_reader")
 
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -94,7 +112,10 @@ LOWER_UPSCALE = _lower_upscale()
 # can be accepted when two variants agree: as is, contrast-equalised, glare-reduced, and larger.
 STRIP_VARIANTS = ("strip_eq", "strip_deglare", "strip_big")
 STRIP_BIG_UPSCALE = 4.0
-CUT_NAMES = ("strip", "name", "photo", "lower", *STRIP_VARIANTS)
+# 12 Dec 2026 (R7c live part 3): "card" is the whole card as the guide frames it (card_box at the cut's fill), read
+# with the larger detector: the bench's whole-card read (scan_bench whole_reader on guide_card), used by the R7c shadow.
+CUT_NAMES = ("strip", "name", "photo", "lower", "card", *STRIP_VARIANTS)
+TRAINED_CUTS = ("strip", "lower", "card", *STRIP_VARIANTS)   # cuts the trained number reader may read again
 MAX_CUTS = 8
 _engine: Any = None
 # 8 Dec 2026: a name-band cut may ask for a larger text detector (NAME_BAND_REPLAY); one engine per size,
@@ -145,6 +166,9 @@ LANES = {
     # 9 Dec 2026: nearest pictures over a game's gallery (bench first stage): one slot, its own lane, never a scan
     # slot; besides, a call is refused at once while any live lane below has a read running (live_busy).
     "nearest": (1, 0.2),
+    # 12 Dec 2026 (R7c live part 3): the silent R7c shadow's read, after a scan's answer was sent. Never a live lane;
+    # refused at once while any live read runs (as the nearest lane), so it never delays a scan's start.
+    "shadow": (1, 0.2),
 }
 LIVE_LANES = ("scan", "pre_read", "pick", "late")
 # Threads one read may use: the CPUs shared by the scan slots (pre-read and pick reads are small).
@@ -235,6 +259,8 @@ def cut(image, name: str, fill: float, band_shares: tuple[float, float] | None =
     if name == "photo":
         return image
     left, top, card_w, card_h = card_box(image.size, fill)
+    if name == "card":
+        return image.crop((round(left), round(top), round(left + card_w), round(top + card_h)))
     low, high = {"strip": STRIP, "lower": LOWER_BAND}.get(name, STRIP if name in STRIP_VARIANTS else NAME_BAND)
     if name == "name" and band_shares is not None:
         low, high = band_shares
@@ -273,11 +299,18 @@ def deglared(image):
 
 def read_image_scored(image, det: int | None = None) -> tuple[list[str], list[float], float]:
     """Text lines, the engine's confidence for each line (0-1), and milliseconds for one image."""
+    lines, scores, ms, _raw = read_image_raw(image, det)
+    return lines, scores, ms
+
+
+def read_image_raw(image, det: int | None = None) -> tuple[list[str], list[float], float, tuple[Any, Any]]:
+    """As read_image_scored, plus (the RGB array, RapidOCR's raw result with each line's box) for a second reader."""
     reader = engine_for(det)
     if reader is None:
         raise RuntimeError("OCR_ENGINE_UNAVAILABLE")
     began = time.perf_counter()
-    result, _ = reader(np.asarray(image.convert("RGB")))
+    rgb = np.asarray(image.convert("RGB"))
+    result, _ = reader(rgb)
     lines = [str(line[1]) for line in (result or [])]
     scores = []
     for line in result or []:
@@ -285,7 +318,7 @@ def read_image_scored(image, det: int | None = None) -> tuple[list[str], list[fl
             scores.append(round(float(line[2]), 3))
         except (IndexError, TypeError, ValueError):
             scores.append(0.0)
-    return lines, scores, round((time.perf_counter() - began) * 1000, 1)
+    return lines, scores, round((time.perf_counter() - began) * 1000, 1), (rgb, result)
 
 
 def cpu_facts() -> dict[str, Any]:
@@ -393,8 +426,11 @@ def parse_extras(raw: Any) -> list[dict[str, Any]]:
     cuts = raw if isinstance(raw, list) and raw else [{}]
     out = []
     for item in cuts[:MAX_CUTS]:
-        band, det = item.get("band"), item.get("det")
-        if (band is not None and item.get("name") != "name") or (det is not None and item.get("name") not in ("name", "photo")):
+        band, det, trained = item.get("band"), item.get("det"), item.get("trained", False)
+        # 19 Dec 2026: "trained": true asks for the trained number reader's lines too (trained_strip.py), number cuts only.
+        if not isinstance(trained, bool) or (trained and item.get("name") not in TRAINED_CUTS):
+            raise ValueError("BAD_CUT")
+        if (band is not None and item.get("name") != "name") or (det is not None and item.get("name") not in ("name", "photo", "card")):
             raise ValueError("BAD_CUT")
         if band is not None:
             if not isinstance(band, list) or len(band) != 2:
@@ -407,7 +443,7 @@ def parse_extras(raw: Any) -> list[dict[str, Any]]:
             if isinstance(det, bool) or int(det) not in DET_SIDES:
                 raise ValueError("BAD_CUT")
             det = int(det)
-        out.append({"band": band, "det": det})
+        out.append({"band": band, "det": det, **({"trained": True} if trained else {})})
     return out
 
 
@@ -454,7 +490,10 @@ def handle_read(body: dict, given_key: str | None, expected_key: str | None) -> 
     try:
         for (name, fill), extra in zip(cuts, extras):
             band = cut(image, name, fill, extra["band"])
-            lines, scores, ms = read_image_scored(band, extra["det"])
+            if extra.get("trained"):
+                lines, scores, ms, (rgb, raw) = read_image_raw(band, extra["det"])
+            else:      # unchanged path when the trained reader is not asked for
+                lines, scores, ms = read_image_scored(band, extra["det"])
             # 6 Dec 2026: "scores" is added beside "lines" (same order); older callers ignore it.
             # "px": the band's size in the photo before enlarging (recall step 3: strip height per scan).
             scale = (STRIP_BIG_UPSCALE if name == "strip_big" else LOWER_UPSCALE if name == "lower"
@@ -462,6 +501,16 @@ def handle_read(body: dict, given_key: str | None, expected_key: str | None) -> 
             reads[read_key(name, fill, extra["band"], extra["det"])] = {
                 "lines": lines, "scores": scores, "ms": ms,
                 "px": [round(band.width / scale), round(band.height / scale)]}
+            if extra.get("trained"):
+                # 19 Dec 2026: the trained reader's lines for the SAME detected boxes; stock lines are unchanged.
+                trained_began = time.perf_counter()
+                trained_lines, trained_error = trained_strip.lines_for(rgb, raw)
+                entry = reads[read_key(name, fill, extra["band"], extra["det"])]
+                if trained_lines is None:
+                    entry["trained_error"] = trained_error
+                else:
+                    entry["trained_lines"] = trained_lines
+                    entry["trained_ms"] = round((time.perf_counter() - trained_began) * 1000, 1)
     except RuntimeError as exc:
         return 503, {"error": str(exc)}
     return 200, {"reads": reads, "ms": round((time.perf_counter() - began) * 1000, 1),
@@ -514,13 +563,32 @@ def handle_nearest(body: dict, given_key: str | None, expected_key: str | None, 
         if picture_pick.embedder() is None:
             return 503, {"error": "PICTURE_MODEL_UNAVAILABLE"}
         embed_fn = picture_pick.embed
+    names = body.get("indexes")
+    sims_for = body.get("sims_for")
+    if names is not None and (not isinstance(names, list) or not 0 < len(names) <= 8
+                              or not all(isinstance(n, str) for n in names)):
+        return 400, {"error": "BAD_INDEXES"}
+    if sims_for is not None and (not isinstance(sims_for, list) or len(sims_for) > SIMS_MAX
+                                 or not all(isinstance(u, str) for u in sims_for)):
+        return 400, {"error": "BAD_SIMS_FOR"}
     left, top, card_w, card_h = card_box(image.size, fill)
     card = image.crop((round(left), round(top), round(left + card_w), round(top + card_h)))
     began = time.perf_counter()
     vector = embed_fn(card)
     embed_ms = round((time.perf_counter() - began) * 1000, 1)
+    extra = {"sims": galleries.sims(vector, sims_for)} if sims_for is not None else {}
+    if names is not None:
+        # 12 Dec 2026 (R7c live part 3): one embedding, several games' indexes (the shadow's game vote).
+        by_index = {}
+        for name in dict.fromkeys(names):
+            one_status, one = galleries.nearest(name, vector, k)
+            by_index[name] = {"status": one_status, **one}
+        return 200, {"by_index": by_index, "embed_ms": embed_ms, **extra}
     status, payload = galleries.nearest(str(body.get("index") or ""), vector, k)
-    return status, {**payload, "embed_ms": embed_ms}
+    return status, {**payload, "embed_ms": embed_ms, **extra}
+
+
+SIMS_MAX = 400          # the R7c shadow's text and union candidates (at most 80 union rows, 3 numbers, 60 names)
 
 
 def live_busy(lanes) -> bool:
@@ -530,7 +598,7 @@ def live_busy(lanes) -> bool:
 
 def lane_of(body: Any) -> str:
     lane = body.get("lane") if isinstance(body, dict) else None
-    return lane if lane in ("scan", "pre_read", "late") else "scan"
+    return lane if lane in ("scan", "pre_read", "late", "shadow") else "scan"
 
 
 class Lanes:
@@ -616,6 +684,8 @@ def build_app():
     @api.on_event("startup")
     async def _load() -> None:
         engine()
+        trained_strip.load()     # 19 Dec 2026: only when OCR_TRAINED_STRIP_MODEL and _SHA256 are set; never fails start
+        restore_saved_indexes()
 
     @api.exception_handler(RequestValidationError)
     async def _rejected(_request, exc: RequestValidationError):
@@ -628,8 +698,11 @@ def build_app():
     async def health():
         # 200 whenever the engine is loaded, whatever the key; the key state is in the body.
         loaded = engine() is not None
-        return JSONResponse({"ok": loaded, "key_configured": key_usable(os.environ.get("OCR_READER_SECRET")),
-                             "deployment": os.environ.get("RAILWAY_DEPLOYMENT_ID")},
+        body = {"ok": loaded, "key_configured": key_usable(os.environ.get("OCR_READER_SECRET")),
+                "deployment": os.environ.get("RAILWAY_DEPLOYMENT_ID")}
+        if os.environ.get("OCR_TRAINED_STRIP_MODEL", "").strip():
+            body["trained_strip"] = trained_strip.status()   # 19 Dec 2026: only when configured; no data, no path
+        return JSONResponse(body,
                             status_code=200 if loaded else 503)
 
     @api.post("/v1/timing")
@@ -669,6 +742,8 @@ def build_app():
             return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        if lane_of(body) == "shadow" and live_busy(lanes):
+            return JSONResponse({"error": "BUSY_LIVE", "lane": "shadow"}, status_code=503)
         status, payload = await lanes.run(lane_of(body), handle_read, body, x_ocr_reader_key,
                                           os.environ.get("OCR_READER_SECRET"), gone=request.is_disconnected)
         return JSONResponse(payload, status_code=status)
@@ -733,8 +808,26 @@ def build_app():
             cache = feature_cache.store()
             if cache is None:
                 return None
-            galleries["value"] = nearest.Galleries(nearest.store_loader(cache), busy=lambda: live_busy(lanes))
+            galleries["value"] = nearest.Galleries(nearest.store_loader(cache), busy=lambda: live_busy(lanes),
+                                                   save_dir=nearest.saved_dir())
         return galleries["value"]
+
+    def restore_saved_indexes() -> None:
+        """12 Dec 2026 (R7c live, part 1): the games a caller asked to keep are rebuilt after a restart, in the
+        background, pausing while live reads run. Nothing saved (the default): nothing happens. Never raises."""
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            store = gallery_store()
+            if store is None:
+                return
+            status, payload = store.restore()
+            if payload.get("queued") or payload.get("error"):
+                log.warning("NEAREST_INDEXES_RESTORE status=%s queued=%s error=%s", status,
+                            ",".join(payload.get("queued") or []) or "-", payload.get("error") or "-")
+        except Exception as exc:  # noqa: BLE001 - reads never depend on the indexes
+            log.warning("NEAREST_INDEXES_RESTORE_FAILED type=%s", type(exc).__name__)
+
+    api.state.restore_saved_indexes = restore_saved_indexes
 
     @api.post("/v1/features/index")
     async def features_index(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
@@ -754,6 +847,27 @@ def build_app():
         if store is None:
             return JSONResponse({"error": "FEATURE_CACHE_OFF"}, status_code=409)
         status, payload = store.start(str(body.get("name") or ""), urls)
+        return JSONResponse(payload, status_code=status)
+
+    @api.post("/v1/features/indexes")
+    async def features_indexes(request: Request, x_ocr_reader_key: str | None = Header(default=None)):
+        """Several games' indexes, built one after another in the background (12 Dec 2026, R7c live part 1).
+        "persist": true keeps each game's picture list so the reader rebuilds it after a restart."""
+        if not key_ok(x_ocr_reader_key, os.environ.get("OCR_READER_SECRET")):
+            return JSONResponse({"error": "UNAUTHORISED"}, status_code=401)
+        try:
+            body = json.loads(await request.body() or b"{}")
+        except ValueError:
+            return JSONResponse({"error": "BAD_REQUEST"}, status_code=400)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import nearest  # noqa: PLC0415
+        items = nearest.valid_batch(body)
+        if items is None:
+            return JSONResponse({"error": "BAD_INDEXES"}, status_code=400)
+        store = gallery_store()
+        if store is None:
+            return JSONResponse({"error": "FEATURE_CACHE_OFF"}, status_code=409)
+        status, payload = store.start_many(items, persist=bool(body.get("persist")))
         return JSONResponse(payload, status_code=status)
 
     @api.get("/v1/features/index")

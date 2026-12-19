@@ -37,7 +37,7 @@ SOURCE_ATTRIBUTION = {
     "lorcast": {"label": "Lorcast", "url": "https://lorcast.com/docs/api",
         "coverage": "English printing metadata and card pictures from Lorcast (lorcast.com); physical foil finish is not established."},
     "mtgjson": {"label": "MTGJSON · MIT", "url": "https://mtgjson.com/license/",
-        "coverage": "English paper printing and finish references. Card images from Scryfall (scryfall.com); prices from Cardmarket where linked exactly."},
+        "coverage": "English paper printing and finish references. Card images from Scryfall (scryfall.com)."},
     "cardcollectorcapital": {"label": "Card Collector Capital · CC BY 4.0",
         "url": "https://cardcollectorcapital.com/data",
         "coverage": "Selected Bowman checklists only, reviewed 27 October 2026. Not all sports cards; physical parallel and language need confirmation."},
@@ -47,6 +47,9 @@ SOURCE_ATTRIBUTION = {
     "sportscardchecklist": {"label": "Sports Card Checklist",
         "url": "https://www.sportscardchecklist.com/sport-soccer/vintage-and-new-release-trading-card-checklists",
         "coverage": "Football (soccer) checklists from 2018: Topps and Panini lines, one entry per subset or parallel. Check the parallel and serial number on your card."},
+    "ebay_observed_figures": {"label": "Drop Rate · UK market listings",
+        "url": "https://github.com/pulltheorytcg/drop-rate-backend/blob/main/docs/FIGURE_MARKET_20261219.md",
+        "coverage": "Funko Pop! figures that three or more UK sellers list with the same box number, variant and exclusive sticker. Not a complete Funko catalogue. Check the box number, stickers and variant on your item."},
     "reviewed_figures": {"label": "Drop Rate · reviewed official product facts",
         "url": "https://github.com/pulltheorytcg/drop-rate-backend/blob/main/docs/R2_CATALOGUE_EXPANSION_20261104.md",
         "coverage": "Four individually reviewed Funko product references only. Not a complete Funko catalogue or an automated Funko feed. Confirm the exact edition on your item."},
@@ -208,19 +211,52 @@ async def read(connection, *, system_code="", language="", provider=None, system
     return [_cached(row) for row in publications]
 
 
+_prewarm = {"started": None, "done": False}
+READY_WAIT_LIMIT_S = 100  # Railway's health check gives a new deployment 120 seconds
+
+
+def ready_wait_seconds() -> int:
+    """TCG_READY_WAITS_FOR_CATALOGUE_SECONDS (default 0 = off): how long readiness may wait for the indexes."""
+    try:
+        return max(0, min(int(os.getenv("TCG_READY_WAITS_FOR_CATALOGUE_SECONDS", "0")), READY_WAIT_LIMIT_S))
+    except ValueError:
+        return 0
+
+
+def warm_pending() -> bool:
+    """True while the start-up load is still running and the readiness wait has not run out.
+
+    /health/ready answers "not ready" while this is true, so a new deployment takes traffic only once
+    the file catalogues answer, and the old one keeps serving until then. It fails open: a load that
+    never started, has finished (even with failures) or has outlasted the wait never holds readiness.
+    """
+    wait, started = ready_wait_seconds(), _prewarm["started"]
+    return bool(wait and started is not None and not _prewarm["done"] and time.monotonic() - started < wait)
+
+
 async def prewarm(pool, actor):
-    async with user_connection(pool, actor, "r2-first-prewarm", readonly_snapshot=True) as connection:
-        await require_platform_admin(connection)
-        publications = await sources(connection)
-    # Network calls begin after the SQL transaction has closed.
-    active_digests = {row['manifest_sha256'] for row in publications}
-    for digest, snapshot in list(_cache.items()):
-        if digest not in active_digests:
-            _cache.pop(digest)
-            _retire(snapshot)
-    for row in publications:
-        if row["manifest_sha256"] not in _cache:
-            await _load(row)
+    _prewarm.update(started=time.monotonic(), done=False)
+    loaded = total = 0
+    try:
+        async with user_connection(pool, actor, "r2-first-prewarm", readonly_snapshot=True) as connection:
+            await require_platform_admin(connection)
+            publications = await sources(connection)
+        # Network calls begin after the SQL transaction has closed.
+        total = len(publications)
+        active_digests = {row['manifest_sha256'] for row in publications}
+        for digest, snapshot in list(_cache.items()):
+            if digest not in active_digests:
+                _cache.pop(digest)
+                _retire(snapshot)
+        for row in publications:
+            if row["manifest_sha256"] not in _cache:
+                await _load(row)
+        loaded = sum(1 for row in publications if row["manifest_sha256"] in _cache)
+    finally:
+        _prewarm["done"] = True
+        # The cold window after every deploy, measured: until this line, file-catalogue pages answer 503.
+        log.warning("R2_FIRST_PREWARM_DONE seconds=%.1f partitions=%s loaded=%s",
+                    time.monotonic() - _prewarm["started"], total, loaded)
 
 
 async def close():
@@ -268,6 +304,19 @@ def lorcast_image(record):
     if not match:
         return None
     return f"https://cards.lorcast.io/card/digital/normal/{match.group(1)}.avif"
+
+
+def picture_rule(system_code, provider):
+    """(feed, stored JSON path, test) for a catalogue whose pictures are links built
+    from a stored ID, or None. The same rules as scryfall_image / lorcast_image,
+    for counting without building each record."""
+    if (system_code, provider) == ("MAGIC_THE_GATHERING", "mtgjson"):
+        return "SCRYFALL", "$.details.scryfall_id", lambda value: bool(
+            isinstance(value, str) and _SCRYFALL_ID.fullmatch(value))
+    if (system_code, provider) == ("DISNEY_LORCANA", "lorcast"):
+        return "LORCAST", "$.provider_id", lambda value: bool(
+            isinstance(value, str) and _LORCAST_ID.fullmatch(value))
+    return None
 
 
 def _view(record, digest):
@@ -591,6 +640,15 @@ def _merge_page(snapshots, *, q, set_id, product_type, keys, exclude_keys, sort,
                    exclude_keys=exclude_keys, sort=sort, limit=100)
     if browse_group:
         options["browse_group"] = browse_group
+    if len(snapshots) == 1 and limit <= 100 and codec.sort_indexes_enabled():
+        # One source needs no merge: read the asked page straight from its index. The loop
+        # below walks every earlier page first (offset 10,000 = 100 index reads), and gives
+        # the same rows in the same order (SQL order = _HeapRow order for one source).
+        page = snapshots[0].search(**{**options, "limit": limit}, offset=offset)
+        return {"items": [_view(row, snapshots[0].manifest_digest) for row in page["items"]],
+                "total_count": page["total"], "offset": offset,
+                "has_more": offset+limit < page["total"], "metadata_only": True,
+                "price_sort_available": False}
     for index, snapshot in enumerate(snapshots):
         page = snapshot.search(**options, offset=0)
         pages.append(page["items"])
@@ -644,10 +702,17 @@ async def browse(connection, *, owner_id, q="", system_code="", language="", cat
             else:
                 excluded = sorted(owner_keys)
         try:
-            page = await asyncio.to_thread(_merge_page, snapshots, q=q, set_id=set_id,
-                product_type=product_type, keys=selected_keys, exclude_keys=excluded,
-                sort="name" if sort.startswith("value_") else sort, limit=limit, offset=offset,
-                **({"browse_group": browse_group} if browse_group else {}))
+            from . import r2_first_value_sort
+            if sort.startswith("value_") and r2_first_value_sort.enabled():
+                # Ordered by the guide each row shows; unpriced rows follow in name order.
+                page = await r2_first_value_sort.browse_page(connection, snapshots, q=q, set_id=set_id,
+                    product_type=product_type, keys=selected_keys, exclude_keys=excluded,
+                    browse_group=browse_group, descending=sort == "value_desc", limit=limit, offset=offset)
+            else:
+                page = await asyncio.to_thread(_merge_page, snapshots, q=q, set_id=set_id,
+                    product_type=product_type, keys=selected_keys, exclude_keys=excluded,
+                    sort="name" if sort.startswith("value_") else sort, limit=limit, offset=offset,
+                    **({"browse_group": browse_group} if browse_group else {}))
         except codec.R2FirstCatalogueError as exc:
             raise HTTPException(503, "Catalogue index is temporarily unavailable") from exc
         links = await _page_links(connection, owner_id, [row["key"] for row in page["items"]])
@@ -662,6 +727,9 @@ async def browse(connection, *, owner_id, q="", system_code="", language="", cat
         # Catalogue display only: exact Cardmarket daily guide where linked.
         from .r2_first_cardmarket import attach_guides
         await attach_guides(connection, page["items"])
+        # Funko Pop! rows read from UK eBay listings: their own asking price (switch, default off).
+        from .figure_market import attach_prices
+        await attach_prices(connection, page["items"])
         # Yu-Gi-Oh! pictures copied into our storage (YGOPRODeck forbids linking).
         from .yugioh_pictures import attach_pictures
         await attach_pictures(page["items"])

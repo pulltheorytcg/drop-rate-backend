@@ -301,9 +301,24 @@ class Settings:
     # NO_CARDMARKET slots and are priced from UK eBay asks into tcg.catalogue_asking_prices
     # (catalogue_asking.py).
     asking_sports_cards_enabled: bool = False
+    # 19 Dec 2026, all default off (figure_market.py). figure_market_enabled (with the feed above on):
+    # sweep UK eBay for Funko Pop! listings, admit exact variants 3 sellers agree on, store asking
+    # observations and prices. figure_market_display_enabled: publish the admitted products as a
+    # catalogue partition and show their asking price. figure_market_pictures_enabled: also show
+    # one priced eBay listing's picture, linked to that listing.
+    figure_market_enabled: bool = False
+    figure_market_display_enabled: bool = False
+    figure_market_pictures_enabled: bool = False
+    # 19 Dec 2026, default off: collect UK eBay football card listings a product line at a time
+    # (200 a call) into tcg.football_listing_observations for the own-price model
+    # (football_listing_sweep.py). Shares the asking ledger and its daily ceiling.
+    football_listing_sweep_enabled: bool = False
+    football_listing_sweep_daily_calls: int = 300
     # Plan 28 stage 0 (11 Dec 2026): a daily whole-catalogue coverage receipt for the founders
     # page (library_coverage.py). Read-only queries; off until the lead switches it on.
     library_coverage_enabled: bool = False
+    # 19 Dec 2026: sealed Cardmarket guides daily instead of weekly (their written expiry is short).
+    sealed_prices_daily_enabled: bool = False
     # "Worth grading" marker for raw stock (owner decision 29 Nov 2026).
     # Built on UK eBay ASKING prices for graded copies; off until the owner
     # approves the migration and the switch. Money amounts are pence, rates
@@ -427,6 +442,15 @@ class Settings:
     free_reader_name_band_mode: str = "band"
     # 8 Dec 2026 (Fable, R6): the paid-answer check, silent, in the free reader's shadow (paid_check_shadow.py). Off.
     paid_check_shadow_enabled: bool = False
+    # 12 Dec 2026 (R7c live, part 3): the free scanner's own recipe R7c, run silently after a founder or test scan's
+    # answer is sent, kept as provider_evidence.r7c_shadow (r7c_shadow.py). Off by default: off, nothing runs.
+    r7c_shadow_enabled: bool = False
+    # 12 Dec 2026 (R7c live, part 1): the founder route that asks the reader to build and keep one nearest-picture
+    # index per game (reader_indexes.py). Off by default: off, nothing is sent and the reader keeps no list.
+    r7c_reader_indexes_enabled: bool = False
+    # 19 Dec 2026: the trained number reader as an EXTRA read inside the R7c shadow (r7c_shadow.py; the reader loads
+    # it only with OCR_TRAINED_STRIP_MODEL/_SHA256). Off by default: off, the shadow is exactly R7c v2.
+    r7c_trained_strip_enabled: bool = False
     # 8 Dec 2026 (route_health.py): founder alert when a route fails on >20% of >=20 calls in 15 min. On by default.
     route_error_watch_enabled: bool = True
     # 11 Dec 2026 (job_health.py): founder alert when a scheduled job has failed 2 days running. On by default.
@@ -652,7 +676,14 @@ class Settings:
             asking_dead_end_backoff_enabled=_failsafe_boolean("TCG_ASKING_DEAD_END_BACKOFF_ENABLED", False),
             asking_no_cardmarket_feed_enabled=_failsafe_boolean("TCG_ASKING_NO_CARDMARKET_FEED_ENABLED", False),
             asking_sports_cards_enabled=_failsafe_boolean("TCG_ASKING_SPORTS_CARDS_ENABLED", False),
+            figure_market_enabled=_failsafe_boolean("TCG_FIGURE_MARKET_ENABLED", False),
+            figure_market_display_enabled=_failsafe_boolean("TCG_FIGURE_MARKET_DISPLAY_ENABLED", False),
+            figure_market_pictures_enabled=_failsafe_boolean("TCG_FIGURE_MARKET_PICTURES_ENABLED", False),
+            football_listing_sweep_enabled=_failsafe_boolean("TCG_FOOTBALL_LISTING_SWEEP_ENABLED", False),
+            football_listing_sweep_daily_calls=_bounded_int(
+                "TCG_FOOTBALL_LISTING_SWEEP_DAILY_CALLS", 300, minimum=0, maximum=1500),
             library_coverage_enabled=_failsafe_boolean("TCG_LIBRARY_COVERAGE_ENABLED", False),
+            sealed_prices_daily_enabled=_failsafe_boolean("TCG_SEALED_PRICES_DAILY_ENABLED", False),
             grading_check_enabled=_boolean("TCG_GRADING_CHECK_ENABLED", False),
             grading_cost_minor=_bounded_int("TCG_GRADING_COST_MINOR", 3800, minimum=0, maximum=100000),
             grading_selling_fee_bps=_bounded_int("TCG_GRADING_SELLING_FEE_BPS", 1300, minimum=0, maximum=5000),
@@ -867,6 +898,9 @@ class Settings:
             free_reader_name_band_det=_failsafe_choice("TCG_FREE_READER_NAME_BAND_DET", "960", {"960", "2000"}),
             free_reader_name_band_mode=_failsafe_choice("TCG_FREE_READER_NAME_BAND_MODE", "band", {"band", "whole"}),
             paid_check_shadow_enabled=_failsafe_boolean("TCG_PAID_CHECK_SHADOW_ENABLED", False),
+            r7c_shadow_enabled=_failsafe_boolean("TCG_R7C_SHADOW", False),
+            r7c_reader_indexes_enabled=_failsafe_boolean("TCG_R7C_READER_INDEXES", False),
+            r7c_trained_strip_enabled=_failsafe_boolean("TCG_R7C_TRAINED_STRIP", False),
             route_error_watch_enabled=_failsafe_boolean("TCG_ROUTE_ERROR_WATCH_ENABLED", True),
             job_failure_watch_enabled=_failsafe_boolean("TCG_JOB_FAILURE_WATCH_ENABLED", True),
             free_first_early_sheet_enabled=_failsafe_boolean("TCG_FREE_FIRST_EARLY_SHEET", False),

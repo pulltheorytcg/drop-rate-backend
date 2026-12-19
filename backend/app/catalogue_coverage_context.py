@@ -6,6 +6,7 @@ Only public aggregate fields leave this module; private manifest keys do not.
 """
 import asyncio
 import logging
+import os
 from datetime import datetime, timezone
 
 from .database_capacity import check_database_capacity
@@ -22,6 +23,98 @@ GUIDE_COUNTS_SQL = """select system_code,source_manifest_sha256,count(*)::int as
  from tcg.r2_first_cardmarket_guides
  where expires_at>now() and observed_at>now()-interval '7 days'
  group by system_code,source_manifest_sha256"""
+
+
+PICTURES_FLAG = "TCG_CATALOGUE_PICTURE_COVERAGE_ENABLED"
+# Link-built picture counts never change for one catalogue file: counted once per file.
+_link_counts: dict[str, int] = {}
+MAX_LINK_COUNTS = 16
+
+
+def pictures_enabled() -> bool:
+    return os.getenv(PICTURES_FLAG, "false").strip().lower() in {"1", "true", "yes"}
+
+
+def picture_coverage(publications, counts):
+    """Released printings the catalogue view shows a picture for, per storage-file source.
+
+    ``counts`` maps a manifest to the measured count; a missing or None entry is
+    "not measured", never zero. An additive block: no earlier block changes.
+    """
+    lines = []
+    for publication in publications:
+        if not publication.get('active', False):
+            continue
+        system, provider = publication['system_code'], publication['provider']
+        released = publication.get('released_record_count', publication['record_count'])
+        rule = r2_first_service.picture_rule(system, provider)
+        feed, basis = ((rule[0], 'LINK_BUILT_FROM_STORED_ID') if rule else
+                       ('YGOPRODECK_COPY', 'COPY_HELD_IN_OUR_STORAGE')
+                       if (system, provider) == ('YUGIOH', 'ygoprodeck') else
+                       ('ON_DEMAND_COPY', 'ONE_CARD_COPIED_WHEN_OPENED')
+                       if provider == 'sportscardchecklist' else ('NONE', None))
+        line = {'provider': provider, 'system_code': system, 'language': publication['language'],
+                'picture_feed': feed, 'basis': basis, 'released': released,
+                'with_picture': None, 'without_picture': None, 'status': 'NOT_MEASURED', 'reason': None}
+        found = (counts or {}).get(publication.get('manifest_sha256'))
+        if feed == 'NONE':
+            line.update(with_picture=0, without_picture=released, status='NO_PICTURE_SOURCE')
+        elif feed == 'ON_DEMAND_COPY':
+            line['reason'] = 'ON_DEMAND_COPIES_NOT_COUNTED'
+        elif isinstance(found, str):
+            line['reason'] = found
+        elif found is None:
+            line['reason'] = 'CATALOGUE_FILE_NOT_IN_MEMORY'
+        else:
+            if type(found) is not int or found < 0:
+                raise ValueError('Invalid picture count')
+            # A card released after the publication was counted never exceeds the released total.
+            found = min(found, released)
+            line.update(with_picture=found, without_picture=released - found, status='MEASURED')
+        lines.append(line)
+    return sorted(lines, key=lambda row: (row['system_code'], row['provider'], row['language']))
+
+
+async def _picture_counts(publications):
+    """{manifest: count, or a reason it could not be counted}.
+
+    Read only from a catalogue file already in memory; never loads one. A
+    failure on one source leaves that source unmeasured and the others intact.
+    """
+    counts = {}
+    for publication in publications:
+        digest = publication.get('manifest_sha256')
+        system, provider = publication['system_code'], publication['provider']
+        rule = r2_first_service.picture_rule(system, provider)
+        copied = (system, provider) == ('YUGIOH', 'ygoprodeck')
+        snapshot = r2_first_service._cache.get(digest)
+        if not (rule or copied) or snapshot is None:
+            continue
+        try:
+            if rule and digest in _link_counts:
+                counts[digest] = _link_counts[digest]
+                continue
+            if copied:
+                from .yugioh_pictures import pictured_printings
+                held = await pictured_printings()
+                if held is None:
+                    counts[digest] = 'COPY_RECORD_UNAVAILABLE'
+                    continue
+                path, accept = '$.provider_id', held.__contains__
+            else:
+                _, path, accept = rule
+            # Leased so a catalogue reload cannot close it during the count.
+            with r2_first_service._borrow([snapshot]):
+                counts[digest] = await asyncio.to_thread(snapshot.count_released, path, accept)
+            if rule:
+                while len(_link_counts) >= MAX_LINK_COUNTS:
+                    _link_counts.pop(next(iter(_link_counts)))
+                _link_counts[digest] = counts[digest]
+        except Exception as exc:  # the picture count is optional; the receipt is not
+            log.warning('CATALOGUE_COVERAGE_PICTURE_COUNT_UNAVAILABLE system=%s type=%s',
+                        system, type(exc).__name__)
+            counts[digest] = 'COUNT_FAILED'
+    return counts
 
 
 def _measured(publication, released, guides, unpriced_finishes):
@@ -161,10 +254,18 @@ async def read_catalogue_context(connection, rows):
     except Exception as exc:  # the split is optional; the receipt is not
         log.warning('CATALOGUE_COVERAGE_FINISH_SPLIT_UNAVAILABLE type=%s', type(exc).__name__)
         finishes = {}
+    catalogue = catalogue_context(rows, publications, r2_enabled=r2_first_service.enabled(),
+                                  guides=guides, unpriced_finishes=finishes)
+    if pictures_enabled() and r2_first_service.enabled():
+        # Additive: picture coverage of the storage-file catalogues (19 Dec 2026).
+        try:
+            catalogue['storage_file_pictures'] = picture_coverage(
+                publications, await _picture_counts(publications))
+        except Exception as exc:
+            log.warning('CATALOGUE_COVERAGE_PICTURES_UNAVAILABLE type=%s', type(exc).__name__)
     return {
         'observed_at': datetime.now(timezone.utc).isoformat(),
-        'catalogue': catalogue_context(rows, publications, r2_enabled=r2_first_service.enabled(),
-                                       guides=guides, unpriced_finishes=finishes),
+        'catalogue': catalogue,
         'automatic_price_refresh': {
             'status': 'CAPACITY_PERMITS_REFRESH' if capacity.refresh_allowed else 'PAUSED',
             **capacity.report(),

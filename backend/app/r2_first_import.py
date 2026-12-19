@@ -27,7 +27,9 @@ APPROVED_METADATA_SOURCES = frozenset({"ygoprodeck", "lorcast", "mtgjson", "card
                                       "cardcollectorcapital_heritage", "reviewed_figures",
                                       # Published by football_checklist.publish_staged only; it has no
                                       # download, so listing it in TCG_R2_FIRST_IMPORT_SOURCES does nothing.
-                                      "sportscardchecklist"})
+                                      "sportscardchecklist",
+                                      # Published by figure_market.publish_products only (no download).
+                                      "ebay_observed_figures"})
 REFRESH_SECONDS = 172800  # Provider bulk cache is two days. No per-scan requests.
 LOCK_RETRY_SECONDS = 30  # Database-only contention polling across rolling deploys.
 SOURCE_REFRESH_SECONDS = {"lorcast": 86400, "mtgjson": 86400, "cardcollectorcapital": 604800,

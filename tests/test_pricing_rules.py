@@ -43,11 +43,15 @@ def test_rule2_browse_order_is_sold_then_uk_asks_then_eu_guide():
     body = js[start:js.index("const historicalPrice", start)]
     order = [body.index(marker) for marker in ("ukSold(row)", "askingEstimate(row)", "regionalSales(row)", "euGuide(row)")]
     assert order == sorted(order)
-    assert '"UK asking median: "' in body and "Cardmarket EU guide" in js
+    # Owner decision 19 Dec 2026: the order is unchanged; the screen shows the figure only.
+    assert '"UK asking' not in body and 'Cardmarket EU guide"' not in js and '"Estimate' not in js
 
 
 def test_rule1_display_gate_labels_eu_guides_and_hides_models():
     js = (ROOT / "static" / "reference-value-display.js").read_text(encoding="utf-8")
     assert '"CATALOGUE_CARDMARKET_V1", "CARDMARKET_CATALOGUE_GUIDE"' in js
-    assert '"Estimate: " + range + " · Cardmarket EU guide"' in js
+    # Owner decision 19 Dec 2026: collectors and sellers see the figure only; founders keep the source.
+    assert 'Cardmarket EU guide"' not in js and '"Estimate' not in js
+    founder = (ROOT / "static" / "reference-value-source.js").read_text(encoding="utf-8")
+    assert '"Estimate: " + range + " · Cardmarket EU guide"' in founder
     assert "DROP_RATE_COMPUTED_MARKET_V1" in js  # still in the never-money set

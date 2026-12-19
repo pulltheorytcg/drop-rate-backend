@@ -34,7 +34,7 @@ def scheduler(*, allowed=True, recent=False, bulk_error=False, sources=(), hourl
     path = Path(__file__).parents[1] / 'backend/app/catalogue_maintenance.py'
     source = ast.parse(path.read_text(encoding='utf-8'))
     functions = {'daily_pass', 'daily_slot', 'hourly_slot', 'weekly_price_slot',
-                 'weekly_price_due', 'due', 'coverage_lags_pricing', 'unapplied_trial_cursor',
+                 'weekly_price_due', 'sealed_prices_due', 'due', 'coverage_lags_pricing', 'unapplied_trial_cursor',
                  'guide_values_lag_prices', 'record_coverage_safely'}
     constants = {'POKEWALLET_JOB_REVISION', 'POKEWALLET_DBS_JOB_REVISION',
                  'POKEWALLET_POKEMON_JOB_REVISION', 'ONE_PIECE_HOURLY_REQUEST_BUDGET',

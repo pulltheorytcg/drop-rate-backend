@@ -151,6 +151,8 @@ from .don_cards_cardtrader import router as don_cards_cardtrader_router
 from .one_piece_japanese_official import router as one_piece_japanese_official_router
 from .one_piece_english_promos import router as one_piece_english_promos_router
 from .free_reader_health import router as free_reader_health_router
+from .reader_indexes import router as reader_indexes_router
+from .r7c_health import router as r7c_health_router
 from .inventory_finish import router as inventory_finish_router
 from .picture_feature_build import router as picture_feature_build_router
 from .founder_exports import router as founder_exports_router
@@ -165,6 +167,7 @@ from .free_reader_speed_check import router as free_reader_speed_check_router
 from . import route_health
 from .whatnot_synced_buy_it_now import router as whatnot_synced_buy_it_now_router
 from .book_asking import router as book_asking_router
+from .book_coverage import router as book_coverage_router
 from .recognition_free_path_benchmark import router as recognition_free_path_benchmark_router
 from .catalogue_library_links import router as catalogue_library_links_router
 from .unlinked_stock_links import router as unlinked_stock_links_router
@@ -200,7 +203,7 @@ def _dashboard_html() -> str:
         '<script src="/assets/scanner-instant.js?v=1" defer></script>',
         '<script src="/assets/slab-barcode-fallback.js?v=1" defer></script>',
         '<template id="dr-slab-barcode-reader"><script src="/assets/vendor/zxing-library-0.23.0.min.js"></script></template>',
-        '<script src="/assets/scanner-flow.js?v=scan-speed-20261202" defer></script>',
+        '<script src="/assets/scanner-flow.js?v=drop-rate-figure-20261219" defer></script>',
         '<script src="/assets/recognition-scanner.js?v=scan-speed-20261202" defer></script>',
         '<script src="/assets/reference-library.js?v=2" defer></script>',
         '<script src="/assets/shopify-settings.js?v=comic-photo-20261101" defer></script>',
@@ -209,12 +212,13 @@ def _dashboard_html() -> str:
         '<script src="/assets/pricing-health-widget.js?v=monitor-20261112" defer></script>',
         '<script src="/assets/ebay-research-panel.js?v=review-only-20261112" defer></script>',
         '<script src="/assets/market-mapping-workbench.js" defer></script>',
-        '<script src="/assets/reference-value-display.js?v=asking-average-20261128" defer></script>',
+        '<script src="/assets/reference-value-display.js?v=drop-rate-figure-20261219" defer></script>',
+        '<script src="/assets/reference-value-source.js?v=drop-rate-figure-20261219" defer></script>',
         '<script src="/assets/market-value-column.js?v=grouped-reference-v5" defer></script>',
         '<script src="/assets/founder-workspace.js" defer></script>',
         '<script src="/assets/founder-accounts.js?v=unified-founders-20261104" defer></script>',
         '<script src="/assets/catalogue-title-art.js?v=3" defer></script>',
-        '<script src="/assets/catalogue-browser.js?v=line-picture-label-20261207" defer></script>',
+        '<script src="/assets/catalogue-browser.js?v=drop-rate-figure-20261219" defer></script>',
         '<script src="/assets/catalogue-browser-entry.js?v=ux-20261103" defer></script>',
         '<script src="/assets/workspace-shell.js?v=ux-20261103" defer></script>',
         '<script src="/assets/collector-worlds.js?v=premium-navy-20261103" defer></script>',
@@ -429,6 +433,11 @@ def create_app() -> FastAPI:
             from . import football_checklist
             maintenance_tasks.append(asyncio.create_task(football_checklist.run_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
+            # Football listings for the own-price model (football_listing_sweep.py). Quiet unless
+            # TCG_FOOTBALL_LISTING_SWEEP_ENABLED=true and its migration is applied.
+            from . import football_listing_sweep
+            maintenance_tasks.append(asyncio.create_task(football_listing_sweep.run_loop(
+                job_db, settings, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
         for enabled,shopify in ((settings.catalogue_daily_refresh_enabled,False),(settings.shopify_auto_sync_enabled,True)):
@@ -717,6 +726,11 @@ def create_app() -> FastAPI:
                 raise RuntimeError("Unexpected readiness response")
         except Exception:
             return JSONResponse(status_code=503, content={"status": "not_ready", "database": "unavailable"})
+        # 19 Dec 2026: optionally hold a new deployment back until the file catalogues answer
+        # (TCG_READY_WAITS_FOR_CATALOGUE_SECONDS, default 0 = off; fails open after the wait).
+        from . import r2_first_service
+        if r2_first_service.warm_pending():
+            return JSONResponse(status_code=503, content={"status": "not_ready", "catalogue": "warming"})
         return {"status": "ready", "database": "connected"}
 
     register_static_types()  # /assets types never depend on the host's MIME database
@@ -850,6 +864,8 @@ def create_app() -> FastAPI:
     app.include_router(one_piece_japanese_official_router)
     app.include_router(one_piece_english_promos_router)
     app.include_router(free_reader_health_router)
+    app.include_router(reader_indexes_router)
+    app.include_router(r7c_health_router)
     app.include_router(inventory_finish_router)
     app.include_router(picture_feature_build_router)
     app.include_router(founder_exports_router)
@@ -888,4 +904,6 @@ def create_app() -> FastAPI:
     app.include_router(language_check_router)
     app.include_router(whatnot_synced_buy_it_now_router)
     app.include_router(book_asking_router)
+    # 19 Dec 2026: what a comic or manga row really shows (cover and price), read only.
+    app.include_router(book_coverage_router)
     return app

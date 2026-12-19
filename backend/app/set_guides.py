@@ -100,7 +100,6 @@ def build_guide(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], *,
     paragraphs = [f"{title} is {article} {language} {game} set{released}. Our card list holds "
                   f"{len(cards)} {'printing' if len(cards) == 1 else 'printings'} from it, "
                   f"{len(priced)} with a current UK price."]
-    ebay = sum(1 for c in priced if (c.get("price") or {}).get("source") == "EBAY_ASKING")
     if values:
         median = int(statistics.median(values))
         over_ten = sum(1 for v in values if v >= 1000)
@@ -120,17 +119,8 @@ def build_guide(card_set: Mapping[str, Any], cards: list[Mapping[str, Any]], *,
                 f"{'has' if missing == 1 else 'have'} no UK price yet, so these figures "
                 f"understate the set.")
         top = max(priced, key=_minor)
-        if ebay == 0:
-            basis = (f"All {len(priced)} prices are the Cardmarket guide in pounds; no card has three or more "
-                     f"UK eBay sellers yet.") if len(priced) > 1 else "The price is the Cardmarket guide in pounds."
-        elif ebay == len(priced):
-            basis = (f"All {len(priced)} prices are the middle of UK eBay asking prices from three or more sellers."
-                     if len(priced) > 1 else "The price is the middle of UK eBay asking prices from three or more sellers.")
-        else:
-            cm = len(priced) - ebay
-            basis = (f"{ebay} of the prices {'is' if ebay == 1 else 'are'} the middle of UK eBay asking prices "
-                     f"from three or more sellers; {cm} {'is' if cm == 1 else 'are'} the Cardmarket guide in pounds.")
-        paragraphs.append(f"The most valuable card is {top['name_en']} {top['number']} at {cp.money(_minor(top))}. {basis}")
+        # Owner decision 19 Dec 2026: no sentence says where the prices come from.
+        paragraphs.append(f"The most valuable card is {top['name_en']} {top['number']} at {cp.money(_minor(top))}.")
     else:
         paragraphs.append("We don't have enough UK price evidence for any card in this set yet.")
     paragraphs.append(f"We have {len(stock)} {'card' if len(stock) == 1 else 'cards'} from this set in stock."

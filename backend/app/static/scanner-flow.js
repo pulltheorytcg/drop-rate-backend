@@ -468,12 +468,19 @@ window.DropRateScanner = (() => {
   /* Video review 4 Dec: a wrong card's price was shown with confidence (Black
      Maria £0.08 for a DON!! card). Until the seller confirms, a suggestion whose
      name is not the name read from the card shows no price. */
+  /* Owner decision 19 Dec 2026: a raw card with no value shows its Drop Rate figure as a plain
+     price. Display only: valueOf (scan totals, the Sell prefill) never includes it. */
+  const figureOf = item => {
+    const candidate = selected(item);
+    if (!candidate || koreanOnly(item) || graded(item) || book(item) || valueOf(item) != null || candidate.shared_price) return null;
+    return window.DropRateReferenceValue?.dropRateFigure(candidate) || null;
+  };
   const nameKey = value => String(value || "").normalize("NFKC").toLowerCase().replace(/[^0-9a-z぀-ヿ㐀-鿿]/g, "");
   const priceWithheld = item => {
     const candidate = selected(item);
     if (!candidate || ["matched", "added"].includes(item.status) || item.pick?.state === "saved" || graded(item) || book(item)) return false;
     // Only a price that would be shown is held back; a plain "no value" reason still shows.
-    if (valueOf(item) == null && !candidate.shared_price) return false;
+    if (valueOf(item) == null && !candidate.shared_price && !figureOf(item)) return false;
     const observed = item.run?.ai_observation || {};
     const read = [observed.name_guess, observed.name_english_guess].map(nameKey).filter(key => key.length >= 2);
     const shown = nameKey(snapshot(candidate).name);
@@ -483,7 +490,7 @@ window.DropRateScanner = (() => {
   const priceText = item => koreanOnly(item) ? KOREAN_NO_PRICE : priceWithheld(item) ? WITHHELD_PRICE
     : !graded(item) && selected(item)?.shared_price && window.DropRateReferenceValue
     ? window.DropRateReferenceValue.text({reference_value: selected(item).shared_price}, money)
-    : valueOf(item) == null ? "Value unavailable" : "Value: " + money(valueOf(item));
+    : valueOf(item) == null ? (figureOf(item) ? money(figureOf(item).estimate_minor) : "Value unavailable") : money(valueOf(item));
   const usableRun = item => item.run?.id && ["EXACT_CANDIDATE", "NEEDS_REVIEW", "NO_MATCH"].includes(item.run.decision || item.run.status);
   /* Package 24-G: the scan result answers one question, "Is this your
      card?", in plain words: no internal ids, scan modes or provider names. */
@@ -491,23 +498,13 @@ window.DropRateScanner = (() => {
   // Overnight 6-7 Dec, step 7: a Korean card with nothing to suggest is named, never "couldn't recognise".
   const KOREAN_NO_SUGGESTION = "Korean cards are not sold on Drop Rate yet.";
   const KOREAN_SEARCH_TO_KEEP = "Search for this card to keep it in your collection as Korean. Korean cards can't be sold on Drop Rate yet.";
-  // Where a value comes from, in words a seller knows; never a feed code.
-  const valueSourceWords = code => {
-    const value = String(code || "").toUpperCase();
-    if (!value) return "";
-    if (value.includes("EBAY") || value.includes("ASKING")) return "UK eBay asking prices";
-    // Owner decision A1 (1 Dec): the all-language Cardmarket guides show,
-    // labelled as such, as an estimate. TCGdex guides are printing-language.
-    if (value.includes("TCGDEX")) return "Cardmarket price guide";
-    if (value.includes("CARDMARKET")) return "Cardmarket guide, all languages";
-    return "price guide";
-  };
   const shortDate = when => {
     const time = when ? new Date(when) : null;
     return time && !Number.isNaN(time.getTime())
       ? time.toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"}) : "";
   };
-  // "£4.20 · Cardmarket price guide · 3 Dec 2026", or the plain reason there is none.
+  // Owner decision 19 Dec 2026: the figure and its date only, never where it came
+  // from ("£4.20 · 3 Dec 2026"), or the plain reason there is none.
   const valueLine = item => {
     if (koreanOnly(item)) return KOREAN_NO_PRICE;           // never another language's price
     if (priceWithheld(item)) return WITHHELD_PRICE;
@@ -515,12 +512,12 @@ window.DropRateScanner = (() => {
       const shown = priceText(item), checked = shortDate(selected(item).shared_price.checked_at);
       return shown !== "Value unavailable" && checked ? shown + " · " + checked : shown;
     }
-    const amount = valueOf(item);
+    const amount = valueOf(item), figure = figureOf(item);
+    if (amount == null && figure) return [money(figure.estimate_minor), shortDate(figure.computed_at)].filter(Boolean).join(" · ");
     if (amount == null) return graded(item) ? "No value yet for this grade"
       : selected(item)?.value_note || "No value yet for this exact card";
     const picked = selected(item) || {};
-    return [money(amount), graded(item) ? "" : valueSourceWords(picked.market_value_source),
-      graded(item) ? "" : shortDate(picked.pricing_updated_at)].filter(Boolean).join(" · ");
+    return [money(amount), graded(item) ? "" : shortDate(picked.pricing_updated_at)].filter(Boolean).join(" · ");
   };
   // Owner test 4 Dec: a suggestion still to be checked shows its value too
   // ("£0.35 · Check match"); it is not counted in any total until chosen.
@@ -4817,8 +4814,8 @@ window.DropRateScanner = (() => {
       content.append(info);
       // Video review 4 Dec: an estimate was shown above and "no value" below it (Kyros, Basil Hawkins,
       // Rebecca, Uta, Kaio-Ken). The note is only for a card with no value shown at all, in the same words.
-      const estimateShown = !isGraded && edit.selected?.shared_price && window.DropRateReferenceValue
-        && priceText(candidateItem) !== "Value unavailable";
+      const estimateShown = (!isGraded && edit.selected?.shared_price && window.DropRateReferenceValue
+        && priceText(candidateItem) !== "Value unavailable") || Boolean(figureOf(candidateItem));
       if (marketValue == null && !estimateShown && !priceWithheld(candidateItem)
           && (isGraded || (edit.selected && !edit.selected.value_note))) content.append(node("p", "dr-scan-review-note", isGraded
         ? "There is no value for this grade yet. You can still add the slab."

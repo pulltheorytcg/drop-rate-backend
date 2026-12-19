@@ -180,4 +180,14 @@ async def run_watch_loop(pool: Any, actor: UUID) -> None:
                         len(result.get("alerting", [])), len(result.get("opened", [])), len(result.get("resolved", [])))
         except Exception as exc:  # noqa: BLE001
             log.error("SCHEDULED_JOB_WATCH_FAILED type=%s", type(exc).__name__)
+        # 19 Dec 2026: jobs that stopped running at all (job_silence.py, TCG_JOB_SILENCE_WATCH_ENABLED, default off).
+        try:
+            from . import job_silence  # noqa: PLC0415
+            if job_silence.enabled():
+                quiet = await job_silence.watch_once(pool, actor)
+                log.warning("SILENT_JOB_WATCH alerting=%s opened=%s resolved=%s skipped=%s",
+                            len(quiet.get("alerting", [])), len(quiet.get("opened", [])),
+                            len(quiet.get("resolved", [])), quiet.get("skipped"))
+        except Exception as exc:  # noqa: BLE001
+            log.error("SILENT_JOB_WATCH_FAILED type=%s", type(exc).__name__)
         await asyncio.sleep(WATCH_EVERY_S)

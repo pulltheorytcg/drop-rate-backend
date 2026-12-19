@@ -380,6 +380,14 @@ async def refresh_pokemon_catalogue_prices(pool, actor, fx, *, cardtrader_client
         if 'cardtrader_bridge' in report:
             report['cardtrader_bridge']['priced'] = sum(
                 row[5] is not None and row[3] in bridged for row in values)
+        if not scoped and cardtrader_client is not None:
+            # Japanese printings by exact CardTrader/Cardmarket ID (TCG_EXACT_ID_QUOTES_POKEMON_JP,
+            # default off: then no call, no write). Never raises; English results are already stored.
+            from . import pokemon_japanese_exact
+            if pokemon_japanese_exact.enabled():
+                report['japanese_exact'] = await pokemon_japanese_exact.refresh(
+                    pool, actor, cardtrader_client, singles=singles, packaging=packaging, prices=prices,
+                    observed=observed, conversion=conversion, dry_run=dry_run)
     except (httpx.HTTPError,ValueError,KeyError,TypeError,RuntimeError) as exc:
         report.update(provider_failures=1,reason=type(exc).__name__)
         if isinstance(exc, ValueError) and str(exc) == STALE_FILE_ERROR:

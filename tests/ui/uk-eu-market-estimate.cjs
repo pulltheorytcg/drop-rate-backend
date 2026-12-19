@@ -29,7 +29,7 @@ for(const type of ['CARD','SEALED','COMIC','FIGURE']){
  if(type==='COMIC')assert.match(f.browser.sheet.textContent,/Market value pending/);
  else {
   assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'Value unavailable');
-  assert.match(f.browser.sheet.textContent,/provisional estimate or active listing/);
+  assert.doesNotMatch(f.browser.sheet.textContent,/provisional estimate|active listing|eBay|Cardmarket/);
  }
  assert.doesNotMatch(f.browser.sheet.textContent,/£12\.34|£11\.00|£14\.00/);
  assert.equal(JSON.stringify(row),original);
@@ -46,9 +46,9 @@ for(const stronger of [{market_value_minor:900,market_value_source:'CARDMARKET_B
  // reference) first; a Cardmarket EU guide is a labelled estimate; an
  // unlabelled catalogue guide (no Cardmarket method) and the internal UK/EU
  // model never supply an amount.
- const expected=stronger.shared_price?.status==='AVAILABLE'?'Market value: £9.00'
-  :stronger.shared_price?.status==='CONDITION_REFERENCE'?'Market value (UK sold, near mint): £9.00'
-  :stronger.market_value_source==='CARDMARKET_BULK_SINGLES'?'Estimate: £9.00 · Cardmarket EU guide, all languages':'Value unavailable';
+ const expected=stronger.shared_price?.status==='AVAILABLE'?'£9.00'
+  :stronger.shared_price?.status==='CONDITION_REFERENCE'?'£9.00'
+  :stronger.market_value_source==='CARDMARKET_BULK_SINGLES'?'£9.00':'Value unavailable';
  assert.equal(f.browser.find('[data-price-key]').textContent,expected);
  assert.equal(f.browser.find('[data-uk-eu-estimate-key]'),null);
  f.browser.openProduct(row);
@@ -80,7 +80,7 @@ for(const patch of [{method:'unknown'},{currency:'USD'},{shipping_basis:'UNKNOWN
  assert.equal(ref.marketMinor({market_value_minor:900,catalogue_reference:{...model,expires_at:'2000-01-01T00:00:00Z'}}),null);
  for(const status of ['AVAILABLE','REFERENCE_ESTIMATE','CONDITION_REFERENCE']){
   const stronger={...item,reference_value:{status,market_value_minor:900,recommended_retail_minor:1000}};
-  assert.equal(ref.text(stronger,money),status==='AVAILABLE'?'Value: £9.00':'Value unavailable');
+  assert.equal(ref.text(stronger,money),status==='AVAILABLE'?'£9.00':'Value unavailable');
   assert.equal(ref.label(stronger),'Market value');
   assert.equal(ref.marketMinor(stronger),status==='AVAILABLE'?900:null);
  }

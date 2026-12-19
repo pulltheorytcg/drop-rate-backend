@@ -42,6 +42,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .access_control import require_platform_admin, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
+from . import market_price
 from .db import user_connection
 
 log = logging.getLogger(__name__)
@@ -76,7 +77,12 @@ with r as (
 ), m as (
   select provider, system_code, language, provider_id, pricing_updated_at,
          exists (select 1 from jsonb_array_elements(quotes) q
-                 where coalesce(q->>'physical_valuation_eligible', 'true') <> 'false'
+                 where (coalesce(q->>'physical_valuation_eligible', 'true') <> 'false'
+                        -- $2: the exact-printing basis the price rule accepts (market_price.py,
+                        -- TCG_EXACT_PRINTING_PRICE_ENABLED), or '' while that switch is off.
+                        or ($2 <> '' and q->>'exact_printing_basis' = $2
+                            and q->>'source_field' in ('trend', 'trend-foil')
+                            and q->>'guide_window_days' is null))
                    and coalesce((q->>'price_gbp_minor')::int, 0) > 0) as eligible
   from tcg.reference_market_prices
   where system_code = $1 and market_value_minor is not null
@@ -105,6 +111,77 @@ left join e using (provider, system_code, language, provider_id)
 group by 1
 order by 1
 """
+
+# 19 Dec 2026. Printings the exact-ID switches of market_price.py add to the Cardmarket
+# count ($1 line, $2 TCG_EXACT_ID_QUOTES_MASTERS, $3 TCG_EXACT_ID_QUOTES_POKEMON for English,
+# $4 TCG_EXACT_ID_QUOTES_POKEMON_JP for Japanese, its own basis and Japanese quotes), split by the
+# column they are counted in above. Run only while a switch is on; the same tests as
+# market_price.quote_usable (Masters) and market_price.pokemon_exact_guide (Pokemon, a Normal
+# row), so the receipt moves when, and only when, the price rule does.
+EXACT_ID_SQL = """
+with r as (
+  select c.provider, c.system_code, c.language, c.provider_id, c.name, c.set_id, c.card_number, s.name as set_name
+  from tcg.reference_cards c join tcg.reference_sets s using (provider, system_code, language, set_id)
+  where c.system_code = $1
+    and (c.language = 'English' or ($4::boolean and $1 = 'POKEMON_TCG' and c.language = 'Japanese'))
+), m as (
+  select provider, system_code, language, provider_id, quotes,
+         (market_value_minor is not null and pricing_updated_at > now() - interval '7 days') as fresh,
+         exists (select 1 from jsonb_array_elements(quotes) q
+                 where coalesce(q->>'physical_valuation_eligible', 'true') <> 'false'
+                   and coalesce((q->>'price_gbp_minor')::int, 0) > 0) as eligible
+  from tcg.reference_market_prices where system_code = $1
+), e as (
+  select distinct provider, system_code, language, provider_id
+  from tcg.reference_asking_prices
+  where system_code = $1 and currency = 'GBP' and seller_count >= 3 and listing_count >= 3
+    and expires_at > now() and observed_at > now() - interval '3 days'
+), x as (
+  select r.language, coalesce(m.fresh, false) as fresh,
+    ($2::boolean and $1 = 'DRAGON_BALL_SUPER_MASTERS' and coalesce(m.fresh, false) and exists (
+       select 1 from jsonb_array_elements(m.quotes) q
+       where q->>'match_basis' = 'CARDTRADER_MASTERS_NUMBER_RARITY_SINGLETON_CARDMARKET_ID'
+         and q->>'source' = 'CARDMARKET_BULK_SINGLES' and q->>'source_field' in ('trend', 'trend-foil')
+         and not (q ? 'guide_window_days') and (q->>'product_id') ~ '^[0-9]+$'
+         and q->>'reference_printing_id' is not null and q->>'reference_printing_id' !~ '_p[0-9]+$'
+         and jsonb_typeof(q->'price_gbp_minor') = 'number' and (q->>'price_gbp_minor')::numeric > 0)) as masters,
+    (case r.language when 'English' then $3::boolean when 'Japanese' then $4::boolean else false end
+     and $1 = 'POKEMON_TCG' and r.provider = 'TCGdex' and b.quotes is not null
+     and b.expires_at > now() and b.pricing_updated_at > now() - interval '7 days' and b.pricing_updated_at <= now()
+     and b.quotes->0->'reference_identity' = jsonb_build_object(
+           'name', r.name, 'set_id', r.set_id, 'card_number', r.card_number, 'set_name', r.set_name)
+     and jsonb_array_length(b.quotes) between 1 and 4
+     and not exists (select 1 from jsonb_array_elements(b.quotes) q
+           where q->>'source' is distinct from 'CARDMARKET_CATALOGUE'
+              or q->>'match_basis' is distinct from (case r.language when 'Japanese'
+                   then 'CARDTRADER_JAPANESE_NUMBER_TOTAL_SINGLETON_CARDMARKET_ID'
+                   else 'CARDTRADER_EXPLICIT_NUMBER_AND_SINGLETON_CARDMARKET_ID' end)
+              or q->>'reference_language' is distinct from (case r.language when 'Japanese' then 'Japanese' end)
+              or q ? 'guide_window_days' or coalesce(q->>'product_id', '') !~ '^[0-9]+$'
+              or not coalesce((q->>'source_field' = 'trend' and q->>'finish' = 'Printing guide')
+                              or q->>'source_field' = 'trend-holo', false))
+     and (select count(distinct q->>'product_id') from jsonb_array_elements(b.quotes) q) = 1
+     and (select count(*) from jsonb_array_elements(b.quotes) q where q->>'source_field' = 'trend') = 1
+     and (select count(*) from jsonb_array_elements(b.quotes) q where q->>'source_field' = 'trend'
+            and jsonb_typeof(q->'price_gbp_minor') = 'number' and (q->>'price_gbp_minor')::numeric > 0) = 1
+     and not (exists (select 1 from jsonb_array_elements(coalesce(m.quotes, '[]'::jsonb)) t
+                      where t->>'source' in ('TCGDEX_CARDMARKET', 'TCGDEX_CARDMARKET_VARIANT')
+                        and t->>'product_id' is not null)
+              and not exists (select 1 from jsonb_array_elements(coalesce(m.quotes, '[]'::jsonb)) t
+                      where t->>'source' in ('TCGDEX_CARDMARKET', 'TCGDEX_CARDMARKET_VARIANT')
+                        and t->>'product_id' = b.quotes->0->>'product_id'))) as pokemon
+  from r
+  left join m using (provider, system_code, language, provider_id)
+  left join e using (provider, system_code, language, provider_id)
+  left join tcg.reference_catalogue_prices b using (provider, system_code, language, provider_id)
+  where e.provider_id is null and not (coalesce(m.fresh, false) and coalesce(m.eligible, false))
+)
+select language,
+       (count(*) filter (where (masters or pokemon) and fresh))::int as from_guide_not_accepted,
+       (count(*) filter (where (masters or pokemon) and not fresh))::int as from_no_price
+from x group by 1
+"""
+EXACT_ID_LINES = {"DRAGON_BALL_SUPER_MASTERS", "POKEMON_TCG"}
 
 SEALED_SQL = """
 select s.system_code, coalesce(nullif(btrim(s.language), ''), 'Unknown') as language,
@@ -174,6 +251,21 @@ def card_row(system_code: str, record) -> dict[str, Any]:
     return row
 
 
+def apply_exact_id(row: dict[str, Any], added) -> dict[str, Any]:
+    """Move the exact-ID printings into the Cardmarket count; never below zero, never invented."""
+    if not added:
+        return row
+    moved = 0
+    for source, column in (("from_guide_not_accepted", "guide_not_accepted"), ("from_no_price", "no_price")):
+        count = added[source]
+        count = min(count, int(row.get(column) or 0)) if type(count) is int and count > 0 else 0
+        row[column] = int(row.get(column) or 0) - count
+        moved += count
+    row["cardmarket"] = int(row.get("cardmarket") or 0) + moved
+    row["cardmarket_exact_id"] = moved
+    return row
+
+
 def totals(cards: list[dict[str, Any]]) -> dict[str, int]:
     keys = ("printings", "with_picture", "ebay_3_sellers", "cardmarket", "guide_not_accepted", "no_price")
     return {key: sum(int(row.get(key) or 0) for row in cards) for key in keys}
@@ -181,9 +273,20 @@ def totals(cards: list[dict[str, Any]]) -> dict[str, int]:
 
 async def measure(connection) -> dict[str, Any]:
     """Read only: every count above. One short SELECT per card line."""
+    from . import market_price
+    masters_on, pokemon_on = market_price.masters_exact_enabled(), market_price.pokemon_exact_enabled()
+    pokemon_jp_on = market_price.pokemon_jp_exact_enabled()
     cards: list[dict[str, Any]] = []
     for system in [r["system_code"] for r in await connection.fetch(LIBRARY_SYSTEMS_SQL)]:
-        cards.extend(card_row(system, r) for r in await connection.fetch(CARDS_SQL, system))
+        rows = [card_row(system, r) for r in await connection.fetch(
+            CARDS_SQL, system,
+            market_price.EXACT_PRINTING_BASIS if market_price.exact_printing_enabled() else "")]
+        if system in EXACT_ID_LINES and (masters_on or pokemon_on or pokemon_jp_on):
+            added = {r["language"]: r for r in await connection.fetch(
+                EXACT_ID_SQL, system, masters_on, pokemon_on, pokemon_jp_on)}
+            for row in rows:
+                apply_exact_id(row, added.get(row["language"]))
+        cards.extend(rows)
     guides = [dict(_row(r), kind="GUIDE_ONLY", **LINE_ABILITIES.get(
         r["system_code"], {"searchable": False, "scannable": False, "sellable": False}))
         for r in await connection.fetch(GUIDES_SQL)]
@@ -195,7 +298,11 @@ async def measure(connection) -> dict[str, Any]:
                       "cardmarket": "a quote the price rule accepts for stock, under 7 days old, no eBay price",
                       "guide_not_accepted": "a Cardmarket guide under 7 days old that the price rule does not "
                                             "accept for stock (mixed or non-English reference, bridged)",
-                      "level": "library printings; a held card also needs a VERIFIED link and a known finish"}}
+                      "level": "library printings; a held card also needs a VERIFIED link and a known finish",
+                      "exact_id": {"masters": masters_on, "pokemon": pokemon_on, "pokemon_japanese": pokemon_jp_on,
+                                   "meaning": "cardmarket_exact_id: printings counted under cardmarket only "
+                                              "because an exact-ID switch is on (Pokemon: a Normal row; a "
+                                              "Holofoil row only when Cardmarket prices one version)"}}}
 
 
 async def record(pool, actor: UUID, *, now: datetime | None = None) -> dict[str, Any]:

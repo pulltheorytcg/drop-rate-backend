@@ -30,6 +30,9 @@ from .drop_rate_daily_model import (
 )
 from .db import user_connection
 from .library_coverage import scheduled_pass as library_coverage_pass
+from .cardmarket_guide_archive import scheduled_pass as cardmarket_guide_archive_pass
+from .drop_rate_estimates import scheduled_pass as drop_rate_estimates_pass
+from .price_history_reader import scheduled_pass as price_history_pass
 from .job_database import lock_session
 from .fx import EcbHistoricalFxProvider
 from .database_capacity import check_database_capacity
@@ -59,6 +62,8 @@ from .pokewallet_dragon_ball_market import refresh_pokewallet_dragon_ball
 from .pokewallet_pokemon_market import refresh_pokewallet_pokemon
 from .tcgcsv_market import refresh_exports, JOB as TCGCSV_JOB
 from .tcgcsv_pokemon_artwork import daily_fill as tcgcsv_pokemon_daily_fill
+from .book_asking import auto_pass as book_asking_auto_pass
+from .english_display import daily_fill as english_display_daily_fill
 from .unlinked_stock_links import daily_pass as unlinked_stock_daily_pass
 from .dragon_ball_market import refresh_dragon_ball_prices
 from .pokemon_catalogue_market import refresh_pokemon_catalogue_prices
@@ -212,6 +217,21 @@ def weekly_price_due(run,now,*,revision=None):
     if run['status']=='COMPLETE':
         return run['started_at']<weekly_price_slot(now)
     return due(run,now,revision=revision)
+
+
+def sealed_prices_due(run,now,*,daily=False):
+    """When the sealed Cardmarket guides are downloaded again.
+
+    Weekly (Monday 03:00 UK) unless TCG_SEALED_PRICES_DAILY_ENABLED. Measured 19 Dec 2026:
+    the weekly run of 14 Dec wrote 2,806 guides that expired on 15 Dec, and every screen
+    reads a sealed guide only while it is unexpired, so no sealed product showed a price
+    for six days of each week. Single cards had the same fault until 28 Nov (#1130).
+    Daily: once per 03:00 UK slot, the same clock as the single-card guides; an
+    incomplete or failed run keeps the existing one-hour backoff.
+    """
+    if not daily:
+        return weekly_price_due(run,now,revision=SEALED_MARKET_REVISION)
+    return due(run,now,revision=SEALED_MARKET_REVISION)
 
 
 def one_piece_recovery_due(run, now):
@@ -648,6 +668,23 @@ async def daily_pass(pool,settings):
                 await library_coverage_pass(pool,actor,settings,now=now)
             except Exception as exc:
                 log.error('LIBRARY_COVERAGE_PASS_FAILED %s',type(exc).__name__)
+            # 19 Dec 2026: keep each day's Cardmarket price guide in private storage
+            # (TCG_CARDMARKET_GUIDE_ARCHIVE_ENABLED) and recompute the Drop Rate estimates
+            # (TCG_DROP_RATE_ESTIMATES_ENABLED). Both default off; neither raises into this pass.
+            try:
+                await cardmarket_guide_archive_pass(now=now)
+            except Exception as exc:
+                log.error('CARDMARKET_GUIDE_ARCHIVE_PASS_FAILED %s',type(exc).__name__)
+            try:
+                await drop_rate_estimates_pass(pool,actor,now=now)
+            except Exception as exc:
+                log.error('DROP_RATE_ESTIMATES_PASS_FAILED %s',type(exc).__name__)
+            # 19 Dec 2026: read our archived price history back into daily points
+            # (TCG_PRICE_HISTORY_READER_ENABLED, default off). Bounded; never raises into this pass.
+            try:
+                await price_history_pass(pool,actor,now=now)
+            except Exception as exc:
+                log.error('PRICE_HISTORY_BACKFILL_PASS_FAILED %s',type(exc).__name__)
             latest={r['job']:r for r in jobs}
             latest[TCGCSV_JOB]=last.get(TCGCSV_JOB)
             sealed_refreshed=False
@@ -903,6 +940,28 @@ async def daily_pass(pool,settings):
                 await tcgcsv_pokemon_daily_fill(pool,actor)
             except Exception as exc:
                 log.error('TCGCSV_POKEMON_ARTWORK_FAILED %s',type(exc).__name__)
+            # eBay UK asking prices for exact comic and manga editions (19 Dec 2026): the founder
+            # look-up, run by itself. Off unless TCG_BOOK_ASKING_AUTO_ENABLED; bounded per pass
+            # and by the shared 500-call day; never raises into this pass.
+            try:
+                await book_asking_auto_pass(pool,settings,actor)
+            except Exception as exc:
+                log.error('BOOK_ASKING_AUTO_FAILED %s',type(exc).__name__)
+            # Blank Pokémon pictures TCGCSV cannot match, from reviewed CardTrader
+            # expansions (19 Dec 2026): same number, name and language only. Off
+            # unless TCG_CARDTRADER_POKEMON_PICTURES_ENABLED; once a day by its own
+            # receipt; never stops the rest of this pass.
+            try:
+                from .cardtrader_pokemon_pictures import daily_fill as cardtrader_pokemon_daily_fill
+                await cardtrader_pokemon_daily_fill(pool,actor,settings)
+            except Exception as exc:
+                log.error('CARDTRADER_POKEMON_PICTURES_FAILED %s',type(exc).__name__)
+            # English display text for Japanese printings (owner decision 19 Dec 2026). Off unless
+            # TCG_ENGLISH_DISPLAY_FILL_ENABLED; once a day by its receipt; never raises into this pass.
+            try:
+                await english_display_daily_fill(pool,actor)
+            except Exception as exc:
+                log.error('ENGLISH_DISPLAY_FAILED %s',type(exc).__name__)
             # Held stock with no library link at all: link the rows that match exactly one
             # printing (15 Dec 2026). Off unless TCG_UNLINKED_STOCK_LINKS_ENABLED; once a UTC
             # day; never raises into this pass.
@@ -943,8 +1002,11 @@ async def daily_pass(pool,settings):
                                 fingerprints.get('stopped'))
             except Exception as exc:
                 log.error('REFERENCE_FINGERPRINT_DAILY_FAILED %s',type(exc).__name__)
-            if weekly_price_due(latest.get('SEALED_REFERENCE_PRICES'),now,revision=SEALED_MARKET_REVISION):
-                await refresh_sealed_prices(pool,actor)
+            sealed_daily=bool(getattr(settings,'sealed_prices_daily_enabled',False))
+            if sealed_prices_due(latest.get('SEALED_REFERENCE_PRICES'),now,daily=sealed_daily):
+                # Off: the call is exactly as before.
+                await (refresh_sealed_prices(pool,actor,daily=True) if sealed_daily
+                       else refresh_sealed_prices(pool,actor))
                 sealed_refreshed=True
             # Owner decision (28 Nov 2026): Cardmarket is downloaded daily, at
             # 03:00 UK time. The guides it writes expire after one day, so a
@@ -976,6 +1038,14 @@ async def daily_pass(pool,settings):
                 # Retry only the cheap, read-only coverage receipt when the
                 # source refresh succeeded but the final summary timed out.
                 await record_coverage_safely(pool,actor)
+            # 19 Dec 2026: the figure each library browse row shows, stored for "highest value
+            # first" (catalogue_shown_prices.py), after the day's price jobs. Off unless
+            # TCG_SQL_VALUE_SORT_ENABLED; every 12 hours by its receipt; never raises into this pass.
+            try:
+                from .catalogue_shown_prices import sweep_pass as catalogue_shown_prices_pass
+                await catalogue_shown_prices_pass(pool,actor)  # its own clock: this runs after long jobs
+            except Exception as exc:
+                log.error('CATALOGUE_SHOWN_PRICES_PASS_FAILED %s',type(exc).__name__)
         finally:await lock.execute('select pg_advisory_unlock($1)',847220092)
 
 

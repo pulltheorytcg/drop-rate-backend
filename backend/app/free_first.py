@@ -239,6 +239,10 @@ async def early_card(connection: Any, record: Mapping[str, Any]) -> dict[str, An
                                                                  or name_key(r.get("name")) in mine)]
     printings.sort(key=lambda r: (str(r.get("language") or ""), str(r.get("set_id") or ""), str(r.get("provider_id") or "")))
     printings = await _tiles(connection, printings[:EARLY_MAX_PRINTINGS])
+    # English words for Japanese printings on the tiles (19 Dec 2026; switch off by default). The
+    # name matching above read the stored text.
+    from . import english_display  # noqa: PLC0415
+    printings = await english_display.overlay(connection, printings)
     return {"card": {"number": number, "name": name, "language": pick.get("language")},
             "printings": [{k: r.get(k) for k in ("provider", "provider_id", "set_id", "set_name", "rarity", "language",
                                                  "image_url", "reference_image_path", "printing_label")}
@@ -315,7 +319,9 @@ async def all_versions(connection: Any, number: str) -> list[dict[str, Any]]:
                     "language": r["language"], "provider_id": r["provider_id"], "name": r["name"],
                     "card_number": r["card_number"], "set_name": r.get("set_name"), "rarity": r["rarity"],
                     "image_url": r["image_url"], "reference_image_path": picture_of(r), "printing_label": label_of(r)})
-    return out
+    # English words for Japanese printings (19 Dec 2026; english_display, switch off by default).
+    from . import english_display  # noqa: PLC0415
+    return await english_display.overlay(connection, out)
 
 
 async def _tiles(connection: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

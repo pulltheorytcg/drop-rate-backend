@@ -421,7 +421,7 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   assert.equal(tile.querySelector('.owner-inventory-details'),null);
   tile.querySelector('.owner-card-open-overlay').click();await tick();
   assert.match(f.w.document.querySelector('.owner-item-dialog .owner-item-values').textContent,/Last known £8\.66 · 08\/10\/2026/);
-  assert.match(f.w.document.querySelector('.owner-market-source').textContent,/No current value: evidence has expired/);
+  assert.match(f.w.document.querySelector('.owner-market-source').textContent,/^About this valueNo current value · Checked 08\/10\/2026$/);
   f.finish();checks++;
  }
  // A stale near-mint comparison for an unfinished copy keeps its history badge.

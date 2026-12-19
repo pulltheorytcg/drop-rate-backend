@@ -2,6 +2,30 @@
 
 These are owner decisions. They are the single reference for which price appears where. Code that shows or totals a price must follow this document.
 
+## Owner decision of 19 Dec 2026: show the figure only, never the source
+
+The owner's words: "I just want the pricing on there. I don't need my users to know that I'm getting the prices from Cardmarket... Nobody needs to know that we're sourcing these prices from Cardmarket or eBay." Asked what a price should look like: "if a card's worth 24.99, it should only say 24.99. It shouldn't say Cardmarket EU guide. It shouldn't say eBay or anything like that." And on scope: "It should be for every product that's on the database, that's on the system."
+
+This replaces every earlier wording rule that named a source on a collector or seller screen: "UK asking average: £X · N sellers · checked against Cardmarket" (28 Nov), "Estimate · Cardmarket EU guide" (rule 1 of 27 Nov), the "all languages" label (decision A1 of 1 Dec) and "of which estimates £X". Which price is chosen, and in what order, is unchanged; only the words shown change.
+
+It applies to every product: all card games (the SQL card library and the file-stored catalogues: Magic, Yu-Gi-Oh!, Lorcana), sealed products, graded cards, sports cards, comics and manga, figures and Funko. And to every screen a collector or seller sees: catalogue browse and card details, the scan result, collection, inventory, seller home, quick sell, books, the worth-grading panel, the wanted list, and the public card pages, set guides, price index and store posts.
+
+- **A price is the figure only**, for example "£24.99", or a range "£9.00–£12.00" where a range was shown before. No source, no "Drop Rate" brand label, no "Estimate" word, and no note saying that it is an estimate or where it came from.
+- **The date stays where it was shown before** ("£9.00 · 02/12/2026").
+- **No price is still said plainly**: "Value unavailable", "Value pending", "No value yet for this exact card", and "Last known £X · date" for an expired value (rule 4).
+- **Context that is not the value keeps a plain word saying so, with no source**: "Regional context:" for US and other regional sales (a US figure is never shown as the UK value, rule 3), "Asking price" for the comic and manga listing range (not a value until the "not yet" row below is live), and "asking, not sold" on the worth-grading panel.
+- **eBay as a place to sell is untouched**: listing to eBay, eBay orders, fees and labels still say eBay.
+
+What does not change:
+
+- **The source stays recorded.** API fields (`market_value_source`, `method`, `status`, `label`, `reason`, `basis_condition`, `price_label`, `raw_value_source`, `guide_estimate_count`), database rows, logs, receipts and audit records keep the source and the estimate/observed distinction exactly as before. The screens stop printing them; a basis text from the API is shown without its source part.
+- **Founder and admin screens name the source** as before: the founder dashboard, the founder inventory value column and accounts panel (through `backend/app/static/reference-value-source.js`), pricing health, coverage, the market mapping workbench and price accuracy reports.
+- **Credits for other people's data and pictures stay**: the licence texts and picture credits in `backend/app/static/catalogue-source-notices.txt` (its sentences about where prices come from were removed), the "Metadata source" line on file-stored catalogue cards, the Scryfall picture credit, and the link and "listing photo" credit on a third party's listing shown beside a comic.
+
+Enforced by `tests/test_price_source_not_shown.py` (the collector and seller files and the public page texts carry no price-source wording) and `tests/ui/price-source-not-shown.cjs` (the rendered screens, per product type).
+
+Further down this document, "labelled", "Label:" and "shown labelled" describe the labels before 19 Dec 2026; read them as the internal classification, not as text on a collector or seller screen.
+
 ## Owner decision of 28 Nov 2026: asking average and Cardmarket first
 
 The owner's words: "we have the eBay browse API set up, we need to have the average price of advertised cards, we then compare with cardmarket too, pricing should be logical too, so if 9 sellers are selling a card at £40 but one person is selling for £200 that shouldn't change the average price we sell at which would be £40 too". Asked which evidence comes first: "Average asking + cardmarket first". It applies to every category: cards, comics and manga.
@@ -62,7 +86,20 @@ The first available value is shown:
 3. Cardmarket EU: the 7-day sales context, or otherwise the guide, labelled as an estimate.
 4. Unavailable.
 
-The internal Drop Rate model never supplies a displayed value.
+The internal Drop Rate model never supplies a Market Value. Owner decision of 19 Dec 2026 (below): where a card has no Market Value, the app shows its Drop Rate estimate as a plain figure.
+
+## Owner decisions of 19 Dec 2026: Drop Rate estimates, and exact-product parallels
+
+**1. A Drop Rate estimate is shown where a card has no Market Value.** The estimate engine (`backend/app/drop_rate_estimates.py`, `docs/DROP_RATE_ESTIMATE_ENGINE_V1_20261219.md`) never supplies a Market Value. Where a card has no Market Value, collectors and sellers see its Drop Rate estimate as a plain figure, for example "£0.42", exactly like any other price: no word "Estimate", no source, no brand label, no tilde; the date only where that screen already shows a date for prices. Rules:
+
+- Only under £50, only from the methods in the engine document (the card's own Cardmarket evidence that the one-price rule does not accept, or the set-and-rarity median under £1), only while the estimate is current (two-day expiry), never for graded, sealed or other products.
+- An observed price always wins: a row with any Market Value, a current guide, or a dated last-known value never shows the estimate.
+- Never written to an observed-price table; never counted in collection or portfolio totals, stock Market Value or coverage percentages; never prefills a sell, quick-sell or listing price; never feeds a Store Price, a Shopify, eBay or Whatnot listing, a settlement or a payout; never a peer for another estimate. Value sort order is unchanged by this decision.
+- The difference between observed and estimated stays in the API payload (a separate `drop_rate_estimate` object with `is_estimate: true` and `use: DISPLAY_ONLY_NOT_A_MARKET_PRICE`), the database (`tcg.drop_rate_price_estimates`) and founder/admin screens, which label it "Drop Rate estimate" with its method and confidence (`backend/app/static/reference-value-source.js`).
+- Where it is shown (`backend/app/drop_rate_estimate_display.py`): catalogue browse and card details, the scan result, the collection and inventory rows' value text. Public card pages and set card lists only with their own switch (below), and there only in the page text and card list: the page's structured price, search visibility and SEO title still follow the observed price.
+- Switches, all default off: `TCG_DROP_RATE_ESTIMATES_ENABLED` (computes daily), `TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED` (shows it in the app; off, every response is as before), `TCG_DROP_RATE_ESTIMATES_PUBLIC_PAGES_ENABLED` (also on the public card pages; needs the display switch too).
+
+**2. A One Piece or Fusion World parallel tied to its own exact Cardmarket product shows that product's price** (`TCG_EXACT_PRINTING_PRICE_ENABLED`, `backend/app/exact_printing_guides.py`, `docs/EXACT_PRINTING_GUIDES.md`). This replaces the 30 Nov 2026 "parallels and alternate arts stay reference only" display decision for those exact links only: a parallel, alternate art or Japanese printing tied through CardTrader's Cardmarket ID to its own Cardmarket product in its own language, on the current trend. Every other parallel stays as the 30 Nov decision says; a base printing's price is still never given to its parallel.
 
 ## Pooled listings: one shared price (14 Dec 2026)
 
@@ -112,7 +149,7 @@ A marker on raw cards, not a price. It never changes Market Value, Store Price, 
 - **Backend resolver:** `backend/app/inventory_reference_values.py` (`resolve_reference_value`, `reference_totals`).
 - **Browse aliases:** `backend/app/catalogue_display_prices.py` (`shared_prices`) and `backend/app/inventory_catalogue_reference.py` (`catalogue_guide`, method `CARDMARKET_CATALOGUE_GUIDE`).
 - **Asking display:** `backend/app/reference_asking_display.py` (`add_asking_estimates`).
-- **Front-end gate:** `backend/app/static/reference-value-display.js`.
+- **Front-end gate:** `backend/app/static/reference-value-display.js` (figure only); `reference-value-source.js` (founder screens, source named).
 - **Browse order:** `backend/app/static/catalogue-browser.js` (`marketPrice`).
 - **US exclusion:** `backend/app/drop_rate_daily_model.py` (`_peer`).
 - **Stale clearing:** `backend/app/live_market_refresh.py`.
