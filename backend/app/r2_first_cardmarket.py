@@ -14,7 +14,11 @@ Two link rules, both fail closed:
   least ``MIN_ANCHORS`` card names are unique on both sides and agree, and no
   other expansion competes. A card is then linked only when its name is unique
   in both the set and the expansion. Rarity variants, enchanted and alternate
-  printings share a name and are therefore never linked.
+  printings share a name and are therefore never linked by this rule.
+- Lorcana and Yu-Gi-Oh!, behind TCG_R2_CARDTRADER_LINKS_ENABLED (19 Dec 2026):
+  ``r2_first_cardtrader_links`` adds the printings CardTrader's export ties to
+  one Cardmarket product by number, name and rarity. Where the two rules name
+  different products, the card is not priced.
 
 Catalogue display only: never physical Market Value, Store Price, Shopify,
 portfolio totals or settlements.
@@ -224,33 +228,51 @@ def guide_quote(product_id, field, guide, fx, observed):
             "physical_valuation_eligible": False}
 
 
-def guide_rows(system_code, manifest_digest, links, basis, guides, fx, observed):
+def guide_rows(system_code, manifest_digest, links, basis, guides, fx, observed, *, bases=None):
+    """``bases``: {reference_key: match basis} for links found by another rule than ``basis``."""
     output = []
     for key, (product_id, field) in links.items():
         quote = guide_quote(product_id, field, guides.get(str(product_id)), fx, observed)
+        if not quote and field == "trend" and key in (bases or {}):
+            # A printing that exists only in foil (Lorcana enchanted, epic, promos) has no
+            # non-foil figure. It is the same exact product; the quote says "Foil".
+            quote = guide_quote(product_id, "trend-foil", guides.get(str(product_id)), fx, observed)
         if quote:
             output.append({"reference_key": key, "system_code": system_code,
                            "source_manifest_sha256": manifest_digest, "cardmarket_product_id": product_id,
-                           "match_basis": basis, "market_value_minor": quote["price_gbp_minor"],
+                           "match_basis": (bases or {}).get(key, basis),
+                           "market_value_minor": quote["price_gbp_minor"],
                            "quotes": [quote], "observed_at": observed.isoformat(),
                            "expires_at": (observed + GUIDE_TTL).isoformat()})
     return output
 
 
-def _link(system_code, snapshot, products):
+def _link(system_code, snapshot, products, blueprints=None):
+    """(links, basis, report, bases). ``blueprints``: reduced CardTrader printings, or None."""
     if system_code == "MAGIC_THE_GATHERING":
         # 150k printings: stream, never hold every row in memory.
-        return mtg_links(snapshot.iter_rows(), products), "MTGJSON_MCM_ID", {"sets_linked": None}
+        return mtg_links(snapshot.iter_rows(), products), "MTGJSON_MCM_ID", {"sets_linked": None}, {}
     rows = list(snapshot.iter_rows())
     links, mapping = unique_name_links(rows, products)
-    return links, "UNIQUE_NAME_IN_ANCHORED_EXPANSION", {
-        "sets_linked": len(mapping), "sets_total": len({row["set_id"] for row in rows})}
+    report = {"sets_linked": len(mapping), "sets_total": len({row["set_id"] for row in rows})}
+    bases = {}
+    if blueprints:
+        # Exact printing links through CardTrader's Cardmarket IDs (number, name, rarity).
+        from . import r2_first_cardtrader_links as exact
+        by_name = len(links)
+        exact_links, exact_report = exact.cardtrader_links(system_code, rows, blueprints, products)
+        links, bases, conflicts = exact.merge(links, exact_links)
+        report["cardtrader"] = {**exact_report, "linked_by_name_only_before": by_name,
+                                "linked_after": len(links), "rules_disagree": conflicts}
+    return links, "UNIQUE_NAME_IN_ANCHORED_EXPANSION", report, bases
 
 
-async def refresh_r2_first_guides(pool, actor, fx, *, snapshots=None, http_client=None, now=None):
+async def refresh_r2_first_guides(pool, actor, fx, *, snapshots=None, http_client=None, now=None,
+                                  cardtrader_blueprints=None):
     """Download, link and store guides for every active R2-first card game."""
     from uuid import uuid4
 
+    from . import r2_first_cardtrader_links as exact
     from . import r2_first_service
     from .access_control import require_platform_admin
     from .db import user_connection
@@ -288,10 +310,32 @@ async def refresh_r2_first_guides(pool, actor, fx, *, snapshots=None, http_clien
                 rate = await fx.quote(base_currency="EUR", quote_currency="GBP", at=observed)
                 # CPU-bound linking runs off the event loop; the snapshot is
                 # leased so a catalogue reload cannot close it mid-run.
+                blueprints = None
+                if cardtrader_blueprints is not None:
+                    # Tests and replays pass the printings in; never a network call.
+                    blueprints = cardtrader_blueprints.get(system_code)
+                elif system_code in exact.GAMES and exact.enabled():
+                    # Any failure here leaves the name-only links exactly as before.
+                    try:
+                        async with user_connection(pool, actor, "r2-first-cardmarket-" + str(uuid4()),
+                                                   readonly_snapshot=True) as connection:
+                            accepted = await connection.fetchval(exact.BASIS_ACCEPTED_SQL)
+                        if not accepted:
+                            # The table would refuse the new basis and the game's whole write.
+                            entry["cardtrader_source"] = "MIGRATION_MISSING"
+                        else:
+                            storage, cardtrader = exact.configured()
+                            blueprints, source = await exact.blueprints_for(
+                                system_code, storage=storage, client=cardtrader, now=now)
+                            entry["cardtrader_source"] = source
+                    except Exception as exc:
+                        entry["cardtrader_source"] = "FAILED_" + type(exc).__name__
                 with r2_first_service._borrow([snapshot]):
-                    links, basis, sets = await asyncio.to_thread(_link, system_code, snapshot, products)
+                    links, basis, sets, bases = await asyncio.to_thread(
+                        _link, system_code, snapshot, products, blueprints)
                 entry.update(sets)
-                written = guide_rows(system_code, snapshot.manifest_digest, links, basis, guides, rate, observed)
+                written = guide_rows(system_code, snapshot.manifest_digest, links, basis, guides, rate, observed,
+                                     bases=bases)
                 async with user_connection(pool, actor, "r2-first-cardmarket-" + str(uuid4())) as connection:
                     await require_platform_admin(connection)
                     started = await connection.fetchval("select clock_timestamp()")
