@@ -709,6 +709,42 @@ class S3ObjectStorage:
             raise ObjectStorageError("Job state exceeds 8 MB")
         return data
 
+    def _price_archive_key(self, source: str, game_id: int, day: str) -> str:
+        if (source != "cardmarket-price-guide" or type(game_id) is not int or not 1 <= game_id <= 999
+                or not isinstance(day, str) or not re.fullmatch(r"20\d\d-[01]\d-[0-3]\d", day)):
+            raise ObjectStorageError("Invalid price archive name")
+        return f"{self.config.prefix}/price-archive/{source}/{game_id}/{day}.json.gz"
+
+    def price_archive_exists(self, source: str, game_id: int, day: str) -> bool:
+        """Whether that day's file of that game is already kept. Private; never signed."""
+        try:
+            self.client.head_object(Bucket=self.config.bucket, Key=self._price_archive_key(source, game_id, day))
+        except Exception as exc:
+            error = getattr(exc, "response", {})
+            code = error.get("Error", {}).get("Code") if isinstance(error, dict) else None
+            if str(code) in {"NoSuchKey", "404", "NotFound"}:
+                return False
+            raise ObjectStorageError("Unable to establish price archive object state") from exc
+        return True
+
+    def put_price_archive(self, source: str, game_id: int, day: str, payload: bytes) -> dict[str, str | int | bool]:
+        """Keep one day's price file of one game, once. A day already kept is never overwritten.
+
+        Fixed names chosen in code only (source, Cardmarket game number, the file's own date).
+        The stored bytes are read back and compared before this returns.
+        """
+        if not isinstance(payload, bytes) or not 0 < len(payload) <= 32_000_000:
+            raise ObjectStorageError("Price archive must be nonempty and at most 32 MB")
+        key = self._price_archive_key(source, game_id, day)
+        if self.price_archive_exists(source, game_id, day):
+            return {"key": key, "written": False}
+        digest = hashlib.sha256(payload).hexdigest()
+        self.client.put_object(Bucket=self.config.bucket, Key=key, Body=io.BytesIO(payload),
+                               ContentType="application/gzip", CacheControl="no-store",
+                               Metadata={"sha256": digest})
+        self._verify_remote_file(key, digest, len(payload))
+        return {"key": key, "written": True, "size_bytes": len(payload), "sha256": digest}
+
     def signed_media_url(self, key: str, *, expires_seconds: int = 3600) -> str:
         """Temporary GET for one content-addressed media object, never a bucket.
 

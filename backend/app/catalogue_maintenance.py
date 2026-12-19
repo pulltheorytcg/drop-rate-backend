@@ -30,6 +30,8 @@ from .drop_rate_daily_model import (
 )
 from .db import user_connection
 from .library_coverage import scheduled_pass as library_coverage_pass
+from .cardmarket_guide_archive import scheduled_pass as cardmarket_guide_archive_pass
+from .drop_rate_estimates import scheduled_pass as drop_rate_estimates_pass
 from .job_database import lock_session
 from .fx import EcbHistoricalFxProvider
 from .database_capacity import check_database_capacity
@@ -649,6 +651,17 @@ async def daily_pass(pool,settings):
                 await library_coverage_pass(pool,actor,settings,now=now)
             except Exception as exc:
                 log.error('LIBRARY_COVERAGE_PASS_FAILED %s',type(exc).__name__)
+            # 19 Dec 2026: keep each day's Cardmarket price guide in private storage
+            # (TCG_CARDMARKET_GUIDE_ARCHIVE_ENABLED) and recompute the Drop Rate estimates
+            # (TCG_DROP_RATE_ESTIMATES_ENABLED). Both default off; neither raises into this pass.
+            try:
+                await cardmarket_guide_archive_pass(now=now)
+            except Exception as exc:
+                log.error('CARDMARKET_GUIDE_ARCHIVE_PASS_FAILED %s',type(exc).__name__)
+            try:
+                await drop_rate_estimates_pass(pool,actor,now=now)
+            except Exception as exc:
+                log.error('DROP_RATE_ESTIMATES_PASS_FAILED %s',type(exc).__name__)
             latest={r['job']:r for r in jobs}
             latest[TCGCSV_JOB]=last.get(TCGCSV_JOB)
             sealed_refreshed=False
