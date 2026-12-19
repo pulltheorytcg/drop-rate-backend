@@ -156,7 +156,7 @@ const line = f => sheetOf(f).querySelector('.owner-quick-sell-result');
     const wrap = f.quick.rowButton({id: 'c', version: 1, status: 'DRAFT', sale_intent: 'PERSONAL_COLLECTION', grouped_quantity: 1});
     wrap.querySelector('button').click();
     await tick();
-    assert.match(sheetOf(f).textContent, /no guide value for this card yet\. Enter your price/);
+    assert.match(sheetOf(f).textContent, /There is no value for this card yet\. Enter your price/);
     await press(f, 'List it');
     assert.equal(f.calls.filter(call => call.method === 'POST').length, 0);
     assert.equal(line(f).textContent, 'Not on sale yet: enter a price of at least £1.');

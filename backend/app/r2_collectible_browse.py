@@ -86,8 +86,15 @@ async def browse_collectibles(connection, *, owner_id, q="", system_code="", lan
     if offset > MAX_MERGED_ROWS:
         raise HTTPException(422, "Choose a set or narrow the collectible search")
     reference_rows = []
+    # A value order is applied once, to the merged rows below (priced first,
+    # unpriced after in name order), so each backend is read in name order.
+    requested_sort, sort = sort, "name" if sort.startswith("value_") else sort
     slab_search = bool(slab_number or slab_name or slab_set)
-    if owned != "owned" and paged_enabled():
+    # The paged path has no value order. A whole-line list with no set and no search text is
+    # too large to merge and sort in one request (it timed out, 15-18 Dec), so there a value
+    # order is served paged in name order; a set or a search is merged and value-ordered below.
+    whole_line = not set_id and not (q or "").strip() and not slab_search
+    if owned != "owned" and paged_enabled() and (requested_sort == sort or whole_line):
         query, params = browser.product_query(owner_id=owner_id, q=q, system_code=system_code,
             language=language, category=expected_category, set_id=set_id, provider=provider,
             product_type=product_type, owned=owned, sort=sort, limit=MAX_MERGED_ROWS, offset=0,
@@ -123,7 +130,7 @@ async def browse_collectibles(connection, *, owner_id, q="", system_code="", lan
     canonical = [dict(row) for row in await catalogue_r2_live.fetch(connection, query, params, None)]
     if len(canonical) + len(reference_rows) > MAX_MERGED_ROWS:
         raise HTTPException(422, "Choose a set or narrow the collectible search")
-    merged = browser._sort_explicit_reference_rows([*canonical, *reference_rows], sort=sort, q=q)
+    merged = browser._sort_explicit_reference_rows([*canonical, *reference_rows], sort=requested_sort, q=q)
     page = merged[offset:offset + limit]
     # Only enrich the visible canonical page. The legacy enrichment intentionally
     # removes unchecked embedded details, so don't feed the R2 partial forms to it.

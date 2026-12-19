@@ -55,7 +55,7 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
     assert.equal(f.scanner.details.querySelector('#dr-scan-details-title').textContent, 'Is this your card?');
     assert.equal(f.scanner.details.querySelector('.dr-scan-result-name').textContent, 'Card 1');
     assert.equal(f.scanner.details.querySelector('.dr-scan-result-identity').textContent, 'Royal Blood · No. OP10-041 · Standard art');
-    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£15.01 · Cardmarket price guide · 3 Dec 2026');
+    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£15.01 · 3 Dec 2026');
     const add = f.scanner.details.querySelector('[data-details-save]');
     assert.equal(add.textContent, 'Add to collection'); assert.equal(add.disabled, false);
     assert.ok(add.classList.contains('dr-scan-primary'), 'Add is the primary button');
@@ -98,10 +98,10 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
     const item = f.scanner.items[0];
     assert.equal(item.status, 'unresolved'); assert.equal(item.selected, null);
     f.scanner.render();
-    assert.match(f.scanner.dialog.querySelector('.dr-scan-tile').textContent, /Value: £0\.35 · Check match/);
+    assert.match(f.scanner.dialog.querySelector('.dr-scan-tile').textContent, /OP10-041£0\.35 · Check match/);
     assert.match(f.scanner.dialog.querySelector('.dr-scan-total').textContent, /^(?!.*£0\.35)/, 'not totalled until chosen');
     f.scanner.openDetails(item);
-    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£0.35 · Cardmarket guide, all languages · 2 Dec 2026');
+    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£0.35 · 2 Dec 2026');
     f.finish(); checks++;
   }
   // Video review 4 Dec: a suggestion whose name differs from the name read on the
@@ -134,7 +134,7 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
   }
   // No value: the server's plain reason for this suggestion, said once.
   {
-    const note = 'No current price: the last Cardmarket guide for this printing is from 29 Oct 2026, more than 7 days ago.';
+    const note = 'No current price: the last price for this printing is from 29 Oct 2026, more than 7 days ago.';
     const f = fixture(async () => scan([card(1, {market_value_minor: null, market_value_source: null, pricing_updated_at: null,
       value_note: note})], {decision: 'NEEDS_REVIEW'}));
     await f.scanner.recognise('data:image/jpeg;base64,AA==');

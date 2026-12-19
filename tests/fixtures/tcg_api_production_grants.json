@@ -1,5 +1,5 @@
 {
-  "_comment": "Production privileges of role tcg_api on tcg and tcg_private tables, read 2 Dec 2026 with has_table_privilege; ucol = UPDATE granted on at least one column. s=select i=insert u=update(table) d=delete. icol = INSERT granted on some columns only (no table INSERT), read the same day with has_column_privilege. Refresh: run the query in tests/test_app_writes_match_grants.py against production as a read-only user and replace this file. tcg.recognition_scan_photos added from migration 20261202233000 (s i) before it is applied; confirm with the refresh query after applying. tcg.whatnot_inventory_links (s i u ucol), tcg.whatnot_order_item_links (s i) and tcg.whatnot_webhook_events (s i u ucol) added from migration 20261204120000_whatnot_channel_v1.sql before it is applied (tests/test_whatnot_channel.py keeps these three entries equal to that migration's grants); confirm with the refresh query after applying. tcg.device_storage_consents added from migration 20261204100000 (s i) before it is applied; confirm with the refresh query after applying. tcg.recognition_test_set_runs added from migration 20261204130000 (s i) before it is applied; confirm the same way. tcg.cardmarket_product_blocks added from migration 20261204150000 (s i) before it is applied (tests/test_cardmarket_product_sharing.py keeps it equal to that migration); confirm the same way. tcg.sales_channel_identifiers added from migration 20261204170000 (s i) before it is applied (tests/test_whatnot_shopify_channel.py keeps it equal to that migration); confirm the same way. tcg.scanner_client_events added from migration 20261204230000 (s i) before it is applied; confirm with the refresh query after applying. tcg.book_asking_prices added from migration 20261206120000_book_asking_prices.sql (s i u) before it is applied; confirm with the refresh query after applying. tcg.scan_sell_events added from migration 20261209130000 (s i) before it is applied; confirm with the refresh query after applying.",
+  "_comment": "Production privileges of role tcg_api on tcg and tcg_private tables, read 2 Dec 2026 with has_table_privilege; ucol = UPDATE granted on at least one column. s=select i=insert u=update(table) d=delete. icol = INSERT granted on some columns only (no table INSERT), read the same day with has_column_privilege. Refresh: run the query in tests/test_app_writes_match_grants.py against production as a read-only user and replace this file. tcg.recognition_scan_photos added from migration 20261202233000 (s i) before it is applied; confirm with the refresh query after applying. tcg.whatnot_inventory_links (s i u ucol), tcg.whatnot_order_item_links (s i) and tcg.whatnot_webhook_events (s i u ucol) added from migration 20261204120000_whatnot_channel_v1.sql before it is applied (tests/test_whatnot_channel.py keeps these three entries equal to that migration's grants); confirm with the refresh query after applying. tcg.device_storage_consents added from migration 20261204100000 (s i) before it is applied; confirm with the refresh query after applying. tcg.recognition_test_set_runs added from migration 20261204130000 (s i) before it is applied; confirm the same way. tcg.cardmarket_product_blocks added from migration 20261204150000 (s i) before it is applied (tests/test_cardmarket_product_sharing.py keeps it equal to that migration); confirm the same way. tcg.sales_channel_identifiers added from migration 20261204170000 (s i) before it is applied (tests/test_whatnot_shopify_channel.py keeps it equal to that migration); confirm the same way. tcg.scanner_client_events added from migration 20261204230000 (s i) before it is applied; confirm with the refresh query after applying. tcg.book_asking_prices added from migration 20261206120000_book_asking_prices.sql (s i u) before it is applied; confirm with the refresh query after applying. tcg.scan_sell_events added from migration 20261209130000 (s i) before it is applied; confirm with the refresh query after applying. tcg.reference_display_text and tcg.reference_set_display_text added from migration 20261219190000_reference_english_display.sql (s i u ucol each) before it is applied; confirm with the refresh query after applying. tcg.drop_rate_estimate_runs (s i) and tcg.drop_rate_price_estimates (s i u d ucol) added from migration 20261219150000_drop_rate_price_estimates.sql, and tcg.figure_market_products (s i u ucol), tcg.figure_market_observations (s i), tcg.figure_market_price_history (s i) and tcg.figure_market_prices (s i u ucol) from migration 20261219130000_figure_market.sql, before they are applied; confirm with the refresh query after applying.",
   "tcg.action_required_items": "s i u ucol",
   "tcg.audit_events": "",
   "tcg.automation_component_heartbeats": "",
@@ -93,6 +93,7 @@
   "tcg.reference_asking_runs": "s i u ucol",
   "tcg.reference_card_product_details": "s i u ucol",
   "tcg.reference_cards": "s i u ucol",
+  "tcg.reference_display_text": "s i u ucol",
   "tcg.reference_catalogue_prices": "s i u ucol",
   "tcg.reference_figure_market_observations": "s i",
   "tcg.reference_figure_market_values": "s i u ucol",
@@ -108,6 +109,7 @@
   "tcg.reference_sealed_market_prices": "s i u ucol",
   "tcg.reference_sealed_products": "s i u ucol",
   "tcg.reference_sets": "s i u ucol",
+  "tcg.reference_set_display_text": "s i u ucol",
   "tcg.reference_sync_runs": "s i u ucol",
   "tcg.refund_events": "s i",
   "tcg.request_receipts": "s i",
@@ -142,5 +144,11 @@
   "tcg_private.r2_first_catalogue_events": "s i",
   "tcg_private.r2_first_catalogue_links": "s i",
   "tcg_private.r2_first_catalogue_publications": "s i u ucol",
-  "tcg_private.reference_figures_r2_publication": "s ucol"
+  "tcg_private.reference_figures_r2_publication": "s ucol",
+  "tcg.drop_rate_estimate_runs": "s i",
+  "tcg.drop_rate_price_estimates": "s i u d ucol",
+  "tcg.figure_market_products": "s i u ucol",
+  "tcg.figure_market_observations": "s i",
+  "tcg.figure_market_price_history": "s i",
+  "tcg.figure_market_prices": "s i u ucol"
 }

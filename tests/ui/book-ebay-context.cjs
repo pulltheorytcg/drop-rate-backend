@@ -89,7 +89,7 @@ function fixture(handler=async row=>response(row),rows=[structuredClone(book)]) 
   observer.show(cards[0]);await tick();
   const card=cards[0],img=card.querySelector('.dr-browse-product-image img');
   assert.equal(img.src,cover.image_url);img.dispatchEvent(new f.w.Event('load'));
-  assert.match(card.textContent,/eBay asking prices.*£6\.50–£10\.99/s);
+  assert.match(card.textContent,/Asking prices.*£6\.50–£10\.99/s);
   assert.match(card.textContent,/Very Good \/ Brand new.*postage/s);
   assert.match(card.querySelector('[data-price-key]').textContent,/Value pending/);
   assert.equal(f.rows[0].market_value_minor,null);
@@ -128,9 +128,9 @@ function fixture(handler=async row=>response(row),rows=[structuredClone(book)]) 
   const row={...structuredClone(book),market_value_minor:2300,basis_condition:'Near Mint'},f=fixture(async()=>empty(row,status),[row]);
   await f.browser.open();await tick();const {observer,cards}=f.visible();observer.show(cards[0]);await tick();
   assert.equal(f.calls.filter(call=>call.url.includes('/listing-context')).length,0,'A priced grid row does not spend a provider request');
-  f.browser.openProduct(row);await tick();assert.match(f.browser.sheet.textContent,/£23\.00.*UK sold reference/);
+  f.browser.openProduct(row);await tick();assert.match(f.browser.sheet.textContent,/£23\.00 · Near Mint(?!.*UK sold reference)/s);
   if(status==='DISABLED')assert.equal(f.browser.sheet.querySelector('.book-ebay-context').hidden,true);
-  else assert.match(f.browser.sheet.textContent,/No matching eBay asking prices available/);
+  else assert.match(f.browser.sheet.textContent,/No matching asking prices available/);
   assert.equal(row.market_value_minor,2300);
   assert.equal(f.browser.sheet.querySelector('.book-ebay-range'),null);f.finish();checks++;
  }

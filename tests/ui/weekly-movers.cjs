@@ -121,7 +121,9 @@ const row = (extra = {}) => ({
       assert.match(text, /No change in comparable values/);
       assert.match(text, /only items with matching history/);
       assert.match(text, /5 of 12 copies/);
-      assert.match(text, kind === "owner" ? /1 comparison is estimated from Cardmarket data/ : /1 comparison uses a guide estimate/);
+      // Owner decision 19 Dec 2026: the seller screen names no price source; the founder screen still does.
+      if (kind === "owner") assert.doesNotMatch(text, /Cardmarket|eBay|estimate/i);
+      else assert.match(text, /1 comparison uses a guide estimate/);
       assert.match(text, /27 Oct 2026 to 3 Nov 2026/);
       assert.equal(fixture.rows().length, 0);
       checks++;
@@ -138,13 +140,15 @@ const row = (extra = {}) => ({
       const rows = fixture.rows();
       assert.equal(rows.length, 2, "Grouped copies must not be duplicated in the browser");
       assert.match(text, /Changes are shown only for comparable items in your collection/);
-      assert.match(rows[0].textContent, kind === "owner" ? /Market value change · Cardmarket/ : /Guide estimate change · Cardmarket/);
+      if (kind === "owner") { assert.match(rows[0].textContent, /Market value change/); assert.doesNotMatch(rows[0].textContent, /Cardmarket|eBay|estimate/i); }
+      else assert.match(rows[0].textContent, /Guide estimate change · Cardmarket/);
       assert.match(rows[0].textContent, /27 Oct 2026 → 3 Nov 2026 · 7\.25 days/);
       assert.match(rows[0].textContent, /25%/);
       assert.match(rows[0].textContent, /\+£2\.50 per copy/);
       assert.match(rows[0].textContent, kind === "owner" ? /Qty 3/ : /3 copies/);
       assert.doesNotMatch(rows[0].textContent, /75%|£7\.50/);
-      assert.match(rows[1].textContent, /Market value change · eBay sold evidence/);
+      if (kind === "owner") { assert.match(rows[1].textContent, /Market value change/); assert.doesNotMatch(rows[1].textContent, /eBay|sold evidence/); }
+      else assert.match(rows[1].textContent, /Market value change · eBay sold evidence/);
       assert.match(rows[1].textContent, /PSA 10/);
       assert.match(rows[1].textContent, /-£5\.00 per copy/);
       assert.doesNotMatch(text, /CATALOGUE_|LIVE_EBAY|SHARED_CATALOGUE/);
@@ -181,7 +185,7 @@ const row = (extra = {}) => ({
       })]);
       assert.match(text, /Change unavailable/);
       assert.match(text, /Amount unavailable/);
-      assert.match(text, /Source unavailable/);
+      if (kind === "owner") assert.doesNotMatch(text, /Source unavailable/); else assert.match(text, /Source unavailable/);
       assert.match(text, /Evidence dates unavailable/);
       assert.doesNotMatch(fixture.rows()[0].textContent, /£0|0%|NaN|Invalid Date/);
       checks++;

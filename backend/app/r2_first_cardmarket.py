@@ -98,10 +98,13 @@ PRUNE_SQL = """delete from tcg.r2_first_cardmarket_guides
 # Magic rows in one statement exceeded the statement limit on 28 Nov 2026.
 BATCH = 500
 
+# When a stored guide may be shown. The value order (r2_first_value_sort) ranks
+# by this same rule, so a row is ordered as priced exactly when it shows a price.
+SHOWN_GUIDE_RULE = "expires_at>now() and observed_at>now()-interval '7 days'"
 READ_SQL = """select reference_key,system_code,source_manifest_sha256,cardmarket_product_id,match_basis,
  market_value_minor,quotes,observed_at,expires_at
  from tcg.r2_first_cardmarket_guides
- where reference_key=any($1::text[]) and expires_at>now() and observed_at>now()-interval '7 days'"""
+ where reference_key=any($1::text[]) and """ + SHOWN_GUIDE_RULE
 
 
 def normalized(value) -> str:
@@ -335,7 +338,7 @@ async def refresh_r2_first_guides(pool, actor, fx, *, snapshots=None, http_clien
                         async with user_connection(pool, actor, "r2-first-cardmarket-" + str(uuid4()),
                                                    readonly_snapshot=True) as connection:
                             accepted = await connection.fetchval(exact.BASIS_ACCEPTED_SQL)
-                            # Without migration 20261219130000 the table would refuse the
+                            # Without migration 20261219160000 the table would refuse the
                             # shared-print basis: that rule stays off, the others run.
                             shared_prints = bool(accepted and exact.shared_prints_enabled()
                                                  and await connection.fetchval(exact.SHARED_BASIS_ACCEPTED_SQL))

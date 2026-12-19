@@ -41,7 +41,8 @@ LABELS = {
     "PRINTING_UNSUPPORTED": "Check the printing",
     "RAW_VALUE_UNKNOWN": "Raw value unknown",
 }
-BASIS_LABEL = "UK eBay asking prices for graded copies, not sold prices"
+# Owner decision 19 Dec 2026: shown to sellers, so it does not name the source (BASIS keeps the code).
+BASIS_LABEL = "UK asking prices for graded copies, not sold prices"
 POSITIVE = ("WORTH_GRADING", "ONLY_IF_FLAWLESS")
 SYSTEMS = {"Pokemon": "POKEMON_TCG", "One Piece": "ONE_PIECE_CARD_GAME",
            "Dragon Ball Super": "DRAGON_BALL_SUPER_MASTERS",
@@ -156,7 +157,7 @@ def grading_check(item: Mapping[str, Any], check: Mapping[str, Any] | None, poli
         "grades": [], "psa10_gain_minor": None, "psa9_gain_minor": None, "confidence": "NONE",
         "thin": False, "checked_at": None, "stale": False, "last_band": None, "check_printing": None,
         "auto_action": "NONE",
-        "reason": "eBay has not been asked about graded copies of this card yet.",
+        "reason": "Graded copies of this card have not been checked yet.",
     }
     if check is None:
         return result
@@ -166,7 +167,7 @@ def grading_check(item: Mapping[str, Any], check: Mapping[str, Any] | None, poli
     result["checked_at"] = checked
     if check.get("status") != "CHECKED":
         result.update(band="PRINTING_UNSUPPORTED", label=LABELS["PRINTING_UNSUPPORTED"],
-                      reason="This card's exact printing could not be matched safely to eBay listings, "
+                      reason="This card's exact printing could not be matched safely to listings, "
                              "so no graded price is shown.")
         return result
     grades = check.get("grades")
@@ -195,7 +196,7 @@ def grading_check(item: Mapping[str, Any], check: Mapping[str, Any] | None, poli
     floor = policy["min_profit_minor"]
     if ten["asking_minor"] is None:
         band = "NO_GRADED_LISTINGS"
-        reason = "No UK eBay listing for a PSA 10 of this exact printing was found."
+        reason = "No UK listing for a PSA 10 of this exact printing was found."
     elif ten["net_minor"] < floor:
         # Even a free raw card would not clear the minimum, so the raw value is not needed.
         band = "NOT_WORTH_IT"

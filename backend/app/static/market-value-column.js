@@ -39,8 +39,8 @@
       cell.dataset.inventoryId = item.id;
       // The authorized inventory response already contains the shared price.
       // Render it synchronously; another request used to replace it with a dash.
-      cell.textContent = window.DropRateReferenceValue.text(item, formatGBP);
-      cell.title = window.DropRateReferenceValue.description(item);
+      cell.textContent = window.DropRateReferenceSource.text(item, formatGBP);
+      cell.title = window.DropRateReferenceSource.description(item);
     });
   }
 

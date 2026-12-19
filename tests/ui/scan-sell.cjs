@@ -355,9 +355,9 @@ const SELL = {offer: 'SELL', reasons: ['SINGLE_PRINTING'], missing: [], price_mi
     assert.equal(box.querySelector('[data-scan-sell="versions"]').textContent, 'Sell · choose version');
     box.querySelector('[data-scan-sell="versions"]').click();
     const prices = [...box.querySelectorAll('.dr-scan-sell-version-price')].map(p => p.textContent);
-    assert.deepEqual(prices, ['Guide £0.13 (under £1)', 'No price yet']);
+    assert.deepEqual(prices, ['£0.13 (under £1)', 'No price yet']);
     box.querySelector('[data-scan-sell-version="cat-1"]').click(); await tick();
-    assert.match(box.textContent, /Guide £0\.13 \(under £1 minimum\): set your price\./);
+    assert.match(box.textContent, /£0\.13 \(under £1 minimum\): set your price\./);
     assert.equal(box.querySelector('.dr-scan-sell-price input').value, '', 'never pre-filled');
     assert.equal(box.querySelector('[data-scan-sell="true"]').disabled, true);
   }

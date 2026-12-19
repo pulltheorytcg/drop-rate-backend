@@ -19,6 +19,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from . import english_display
 from .access_control import current_access_context, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
@@ -47,7 +48,7 @@ from .book_catalogue import with_book_details
 from .catalogue_collectibles import with_collectible_details
 from .catalogue_browse_groups import group_predicate, validate_browse_group
 from .r2_media import with_signed_mirror
-from . import catalogue_r2_live, r2_first_service
+from . import browse_order, catalogue_r2_live, r2_first_service
 from .catalogue_r2_cache import (
     delivery_enabled, price_joins_with_snapshot, read_reference_snapshot, reference_scope,
     source_cte_with_snapshot,
@@ -719,6 +720,7 @@ async def sets(request: Request, user: Annotated[AuthenticatedUser, Depends(requ
         query, params = sets_query(owner_id=access["owner_id"], system_code=system_code,
             language=language, q=q, limit=limit, offset=offset, browse_group=browse_group)
         rows = await catalogue_r2_live.fetch(connection, query, params, live)
+        rows = [*await english_display.overlay_sets(connection, rows[:limit], field="set_name"), *rows[limit:]]
     return jsonable_encoder({"items": [set_metadata_only(row) for row in rows[:limit]], "has_more": len(rows) > limit,
                              "offset": offset, "total_count": rows[0]["total_count"] if rows else 0,
                              "coverage": "MASTER_SET_CATALOGUE"})
@@ -1087,7 +1089,7 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
                    set_id: str = Query(default="", max_length=200), provider: str | None = Query(default=None, max_length=80),
                    product_type: Literal["", "CARD", "SEALED", "COMIC", "FIGURE"] = "", owned: Literal["all", "owned", "not_owned"] = "all",
                    category: Literal["", "TCG", "SPORTS", "COMICS", "MANGA", "FIGURES"] = "",
-                   sort: Literal["name", "name_desc", "newest", "oldest", "number", "value_desc", "value_asc"] = "newest",
+                   sort: Literal["", "name", "name_desc", "newest", "oldest", "number", "value_desc", "value_asc"] = "",
                    keys: str | None = Query(default=None, max_length=7000),
                    slab_number: str = Query(default="", max_length=80),
                    slab_name: str = Query(default="", max_length=160),
@@ -1095,6 +1097,9 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
                    limit: int = Query(default=40, ge=1, le=80), offset: int = Query(default=0, ge=0, le=100000),
                    browse_group: Annotated[str, Query(max_length=32)] = ""):
     t_begin = time.perf_counter()
+    # No order chosen: browse_order decides (highest value first when switched on).
+    order_options = dict(q=q, suggestions=bool(slab_number or slab_name or slab_set))
+    requested_sort, sort = sort, browse_order.default_sort(sort, **order_options)
     try:
         browse_group = validate_browse_group(browse_group, category=category, system_code=system_code)
     except ValueError as exc:
@@ -1123,16 +1128,18 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
         publications = await _r2_first_publications(connection)
         r2_keys = [key for key in key_list or [] if key.startswith("x:")] if publications else []
         mixed_reference_keys = bool(r2_keys) and len(r2_keys) < len(key_list)
+        if r2_keys or (key_list is None and _r2_first_system(publications, system_code)):
+            sort = browse_order.default_sort(requested_sort, file_stored=True, **order_options)
         if (system_code in {"SPORTS_CARDS", "FIGURES"} and key_list is None
                 and _r2_first_system(publications, system_code)):
             # Partial new checklists must not replace the existing verified
             # canonical sports/figure records or hide a seller's own items.
             from .r2_collectible_browse import browse_collectibles
-            return jsonable_encoder(await browse_collectibles(connection,
+            return jsonable_encoder({**await browse_collectibles(connection,
                 owner_id=access["owner_id"], q=q, system_code=system_code,
                 language=language, category=category, set_id=set_id, provider=provider,
                 product_type=product_type, owned=owned, sort=sort, limit=limit, offset=offset,
-                slab_number=slab_number, slab_name=slab_name, slab_set=slab_set, **group_options))
+                slab_number=slab_number, slab_name=slab_name, slab_set=slab_set, **group_options), "sort": sort})
         if (r2_keys or (key_list is None and _r2_first_system(publications, system_code))) and not mixed_reference_keys:
             # This service merges provider snapshots, applies exact ownership
             # overlays and filters/sorts before pagination. Do not pass these
@@ -1146,7 +1153,7 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
             if slab_search:
                 selected_rows = [row for row in selected_rows if slab_candidate_supported(
                     row, card_name=slab_name, card_number=slab_number, set_name=slab_set)]
-            return jsonable_encoder({**page, "items": selected_rows,
+            return jsonable_encoder({**page, "items": selected_rows, "sort": sort,
                 "catalogue_scope": "R2_FIRST_SYSTEM" if system_code else "R2_FIRST_KEYS", "metadata_only": True,
                 "slab_review_required": slab_search,
                 "slab_search_bounded": slab_search and bool(page.get("has_more"))})
@@ -1222,6 +1229,10 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
         # A bounded read of already ingested direct public Cardmarket context.
         # No UK sale/physical Market Value, shared cache or value-sort mutation.
         rows = await attach_persisted_cardmarket_prices(connection, [dict(row) for row in rows])
+        # English words for Japanese printings (19 Dec 2026; english_display.py). Display text only,
+        # off unless TCG_ENGLISH_DISPLAY_ENABLED; a slab-label search keeps matching the stored text.
+        if not (slab_number or slab_name or slab_set):
+            rows = await english_display.overlay(connection, rows)
         if mixed_reference_keys:
             merged = _sort_explicit_reference_rows([*rows, *r2_key_page["items"]], sort=sort, q=q)
             merged_total = len(merged)
@@ -1236,7 +1247,7 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
         selected_rows = [row for row in selected_rows if slab_candidate_supported(
             row, card_name=slab_name, card_number=slab_number, set_name=slab_set)]
     result = jsonable_encoder({"items": [with_artwork_path(with_signed_mirror(row)) for row in selected_rows],
-        "has_more": len(rows) > limit, "offset": offset,
+        "has_more": len(rows) > limit, "offset": offset, "sort": sort,
         "slab_review_required": slab_search,
         "slab_search_bounded": slab_search and len(rows) > limit})
     if mixed_reference_keys:

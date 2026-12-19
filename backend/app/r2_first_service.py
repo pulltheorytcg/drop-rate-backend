@@ -37,7 +37,7 @@ SOURCE_ATTRIBUTION = {
     "lorcast": {"label": "Lorcast", "url": "https://lorcast.com/docs/api",
         "coverage": "English printing metadata and card pictures from Lorcast (lorcast.com); physical foil finish is not established."},
     "mtgjson": {"label": "MTGJSON · MIT", "url": "https://mtgjson.com/license/",
-        "coverage": "English paper printing and finish references. Card images from Scryfall (scryfall.com); prices from Cardmarket where linked exactly."},
+        "coverage": "English paper printing and finish references. Card images from Scryfall (scryfall.com)."},
     "cardcollectorcapital": {"label": "Card Collector Capital · CC BY 4.0",
         "url": "https://cardcollectorcapital.com/data",
         "coverage": "Selected Bowman checklists only, reviewed 27 October 2026. Not all sports cards; physical parallel and language need confirmation."},
@@ -47,9 +47,9 @@ SOURCE_ATTRIBUTION = {
     "sportscardchecklist": {"label": "Sports Card Checklist",
         "url": "https://www.sportscardchecklist.com/sport-soccer/vintage-and-new-release-trading-card-checklists",
         "coverage": "Football (soccer) checklists from 2018: Topps and Panini lines, one entry per subset or parallel. Check the parallel and serial number on your card."},
-    "ebay_observed_figures": {"label": "Drop Rate · read from UK eBay listings",
-        "url": "https://www.ebay.co.uk/b/Funko-Pop-Vinyl/bn_7024741468",
-        "coverage": "Funko Pop! figures that three or more UK eBay sellers list with the same box number, variant and exclusive sticker. Not a complete Funko catalogue. Check the box number, stickers and variant on your item."},
+    "ebay_observed_figures": {"label": "Drop Rate · UK market listings",
+        "url": "https://github.com/pulltheorytcg/drop-rate-backend/blob/main/docs/FIGURE_MARKET_20261219.md",
+        "coverage": "Funko Pop! figures that three or more UK sellers list with the same box number, variant and exclusive sticker. Not a complete Funko catalogue. Check the box number, stickers and variant on your item."},
     "reviewed_figures": {"label": "Drop Rate · reviewed official product facts",
         "url": "https://github.com/pulltheorytcg/drop-rate-backend/blob/main/docs/R2_CATALOGUE_EXPANSION_20261104.md",
         "coverage": "Four individually reviewed Funko product references only. Not a complete Funko catalogue or an automated Funko feed. Confirm the exact edition on your item."},
@@ -702,10 +702,17 @@ async def browse(connection, *, owner_id, q="", system_code="", language="", cat
             else:
                 excluded = sorted(owner_keys)
         try:
-            page = await asyncio.to_thread(_merge_page, snapshots, q=q, set_id=set_id,
-                product_type=product_type, keys=selected_keys, exclude_keys=excluded,
-                sort="name" if sort.startswith("value_") else sort, limit=limit, offset=offset,
-                **({"browse_group": browse_group} if browse_group else {}))
+            from . import r2_first_value_sort
+            if sort.startswith("value_") and r2_first_value_sort.enabled():
+                # Ordered by the guide each row shows; unpriced rows follow in name order.
+                page = await r2_first_value_sort.browse_page(connection, snapshots, q=q, set_id=set_id,
+                    product_type=product_type, keys=selected_keys, exclude_keys=excluded,
+                    browse_group=browse_group, descending=sort == "value_desc", limit=limit, offset=offset)
+            else:
+                page = await asyncio.to_thread(_merge_page, snapshots, q=q, set_id=set_id,
+                    product_type=product_type, keys=selected_keys, exclude_keys=excluded,
+                    sort="name" if sort.startswith("value_") else sort, limit=limit, offset=offset,
+                    **({"browse_group": browse_group} if browse_group else {}))
         except codec.R2FirstCatalogueError as exc:
             raise HTTPException(503, "Catalogue index is temporarily unavailable") from exc
         links = await _page_links(connection, owner_id, [row["key"] for row in page["items"]])
