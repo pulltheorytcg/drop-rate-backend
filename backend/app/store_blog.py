@@ -67,8 +67,8 @@ WANTED_MIN_CARDS = 8
 WANTED_REPEATED = 2      # a want, page view or sell-out seen this many times is repeated demand
 WANTED_PRICE_RISE_PCT = 10
 WANTED_SHOWN = 20
-RULE = ("Our UK price is the middle of current UK eBay asking prices when three or more sellers list the "
-        "card; otherwise it is the Cardmarket guide converted to pounds.")
+# Owner decision 19 Dec 2026: public posts do not say where a price comes from.
+RULE = "Prices are the UK prices shown on our card pages."
 GAME_SHORT = {"ONE_PIECE_CARD_GAME": "One Piece", "POKEMON_TCG": "Pokémon"}
 
 
@@ -207,7 +207,6 @@ def new_set_article(entry: Mapping[str, Any], *, handles: Mapping[str, str], pro
     game = cp.GAME_NAMES.get(entry["system_code"], entry["system_code"])
     language = entry["language"]
     values = sorted(minor_of(c) for c in priced)
-    ebay = sum(1 for c in sure if (c.get("price") or {}).get("source") == "EBAY_ASKING")
     stock = [g for c in cards for g in (c.get("stock") or [])]
     top = [c for c in sorted(sure, key=lambda c: (-minor_of(c), c["number"])) if headline_allowed(c, priced)][:TOP_CARDS]
     article_word = "an" if language[:1].upper() in "AEIOU" else "a"
@@ -215,9 +214,8 @@ def new_set_article(entry: Mapping[str, Any], *, handles: Mapping[str, str], pro
              f"Our card list holds {len(cards)} printings from it, and {len(priced)} have a UK price today.")
     parts = [paragraph(intro),
              paragraph(f"The middle price is {cp.money(int(statistics.median(values)))}. "
-                       f"Below we name only cards whose price is firm: {len(sure)} of the {len(priced)}, "
-                       f"{ebay} from three or more UK eBay sellers and {len(sure) - ebay} from Cardmarket for that "
-                       f"exact product. Other prices, mostly reprinted parallels matched by name and number only, "
+                       f"Below we name only cards whose price is firm: {len(sure)} of the {len(priced)}. "
+                       f"Other prices, mostly reprinted parallels matched by name and number only, "
                        f"are shown on each card page but not quoted here."),
              "<h2>Top cards by UK price</h2>"]
     parts.append(table(("Card", "Number", "Rarity", "UK price"),

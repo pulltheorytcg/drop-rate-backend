@@ -50,7 +50,7 @@ def test_guide_is_plain_facts_from_our_data() -> None:
     assert "The middle price is £3.00" in text  # 80, 120, 300, 1200, 2500
     assert "about £42.00" in text and "2 cards are worth £10 or more" in text
     assert "Card OP99-003 OP99-003 at £25.00" in text
-    assert "1 of the prices is the middle of UK eBay asking prices" in text and "4 are the Cardmarket guide" in text
+    assert "eBay" not in text and "Cardmarket" not in text  # owner decision 19 Dec 2026: no price source
     assert "We have 1 card from this set in stock." in text
     assert [row["n"] for row in guide["cheapest"]] == ["OP99-002", "OP99-001", "OP99-005", "OP99-006", "OP99-003"]
     assert guide["cheapest"][0]["p"] == 0.8 and guide["cheapest"][0]["h"] == "card-op99-002-op99-002-english"
@@ -216,10 +216,10 @@ def test_first_day_says_records_start_instead_of_unchanged() -> None:
 def test_price_basis_sentence_reads_naturally() -> None:
     cm = [_card("OP99-001", 120), _card("OP99-002", 80)]
     text = " ".join(sg.build_guide(_set(cm), cm, handles={}, now=NOW)["paragraphs"])
-    assert "All 2 prices are the Cardmarket guide in pounds; no card has three or more UK eBay sellers yet." in text
+    assert "The most valuable card is" in text and "eBay" not in text and "Cardmarket" not in text
     eb = [_card("OP99-001", 120, source="EBAY_ASKING", sellers=3), _card("OP99-002", 80, source="EBAY_ASKING", sellers=4)]
     text = " ".join(sg.build_guide(_set(eb), eb, handles={}, now=NOW)["paragraphs"])
-    assert "All 2 prices are the middle of UK eBay asking prices" in text and "0 of" not in text
+    assert "eBay" not in text and "asking" not in text and "0 of" not in text
 
 
 def test_guide_labels_figures_when_rarer_cards_have_no_price() -> None:
@@ -256,4 +256,4 @@ def test_counts_agree_with_their_verbs() -> None:
     assert "1 of the set's 3 rarer cards has no UK price yet" in text
     mixed = [_card("OP99-001", 100, source="EBAY_ASKING", sellers=3), _card("OP99-002", 80)]
     text = " ".join(sg.build_guide(_set(mixed), mixed, handles={}, now=NOW)["paragraphs"])
-    assert "1 of the prices is the middle of UK eBay asking prices from three or more sellers; 1 is the Cardmarket" in text
+    assert "eBay" not in text and "Cardmarket" not in text

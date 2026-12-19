@@ -198,16 +198,18 @@ async def read_book_prices(connection, rows=None, *, now):
             if value['status']=='AVAILABLE':
                 choices.append((row.get('basis_condition')=='Near Mint',value['checked_at'],value))
         if not choices:
-            # No sold reference: an exact-ISBN eBay UK asking price, labelled as asking (6 Dec 2026).
+            # No sold reference: an exact-ISBN asking price (6 Dec 2026). The words sent to the screens
+            # name no marketplace or country (owner decision 19 Dec 2026; also true for any later route):
+            # which marketplace it came from stays in the stored asking row and market_value_source.
             ask=asking.get(str(product['catalogue_id']))
             if ask:
                 key='c:'+str(product['catalogue_id'])
                 checked=ask['checked_at'].isoformat() if hasattr(ask['checked_at'],'isoformat') else ask['checked_at']
-                value={'status':'ASKING_REFERENCE','label':'eBay asking, not sold','basis':'eBay UK asking',
+                value={'status':'ASKING_REFERENCE','label':'Asking, not sold','basis':'Asking',
                        'market_value_minor':ask['asking_median_minor'],'checked_at':checked,
                        'listing_count':ask['item_count'],'physical_valuation_eligible':False,
                        'recommended_retail_minor':None,
-                       'reason':'Middle of up to three current eBay UK listings for this exact ISBN; not a sold price.'}
+                       'reason':'Middle of up to three current listings for this exact ISBN; not a sold price.'}
                 result[key]=dict(key=key,market_value_minor=ask['asking_median_minor'],
                     market_value_high_minor=ask['asking_high_minor'],pricing_updated_at=checked,
                     basis_condition=None,market_value_source='SHARED_BOOK_ASKING',shared_price=value)

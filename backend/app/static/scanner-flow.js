@@ -483,7 +483,7 @@ window.DropRateScanner = (() => {
   const priceText = item => koreanOnly(item) ? KOREAN_NO_PRICE : priceWithheld(item) ? WITHHELD_PRICE
     : !graded(item) && selected(item)?.shared_price && window.DropRateReferenceValue
     ? window.DropRateReferenceValue.text({reference_value: selected(item).shared_price}, money)
-    : valueOf(item) == null ? "Value unavailable" : "Value: " + money(valueOf(item));
+    : valueOf(item) == null ? "Value unavailable" : money(valueOf(item));
   const usableRun = item => item.run?.id && ["EXACT_CANDIDATE", "NEEDS_REVIEW", "NO_MATCH"].includes(item.run.decision || item.run.status);
   /* Package 24-G: the scan result answers one question, "Is this your
      card?", in plain words: no internal ids, scan modes or provider names. */
@@ -491,23 +491,13 @@ window.DropRateScanner = (() => {
   // Overnight 6-7 Dec, step 7: a Korean card with nothing to suggest is named, never "couldn't recognise".
   const KOREAN_NO_SUGGESTION = "Korean cards are not sold on Drop Rate yet.";
   const KOREAN_SEARCH_TO_KEEP = "Search for this card to keep it in your collection as Korean. Korean cards can't be sold on Drop Rate yet.";
-  // Where a value comes from, in words a seller knows; never a feed code.
-  const valueSourceWords = code => {
-    const value = String(code || "").toUpperCase();
-    if (!value) return "";
-    if (value.includes("EBAY") || value.includes("ASKING")) return "UK eBay asking prices";
-    // Owner decision A1 (1 Dec): the all-language Cardmarket guides show,
-    // labelled as such, as an estimate. TCGdex guides are printing-language.
-    if (value.includes("TCGDEX")) return "Cardmarket price guide";
-    if (value.includes("CARDMARKET")) return "Cardmarket guide, all languages";
-    return "price guide";
-  };
   const shortDate = when => {
     const time = when ? new Date(when) : null;
     return time && !Number.isNaN(time.getTime())
       ? time.toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"}) : "";
   };
-  // "£4.20 · Cardmarket price guide · 3 Dec 2026", or the plain reason there is none.
+  // Owner decision 19 Dec 2026: the figure and its date only, never where it came
+  // from ("£4.20 · 3 Dec 2026"), or the plain reason there is none.
   const valueLine = item => {
     if (koreanOnly(item)) return KOREAN_NO_PRICE;           // never another language's price
     if (priceWithheld(item)) return WITHHELD_PRICE;
@@ -519,8 +509,7 @@ window.DropRateScanner = (() => {
     if (amount == null) return graded(item) ? "No value yet for this grade"
       : selected(item)?.value_note || "No value yet for this exact card";
     const picked = selected(item) || {};
-    return [money(amount), graded(item) ? "" : valueSourceWords(picked.market_value_source),
-      graded(item) ? "" : shortDate(picked.pricing_updated_at)].filter(Boolean).join(" · ");
+    return [money(amount), graded(item) ? "" : shortDate(picked.pricing_updated_at)].filter(Boolean).join(" · ");
   };
   // Owner test 4 Dec: a suggestion still to be checked shows its value too
   // ("£0.35 · Check match"); it is not counted in any total until chosen.

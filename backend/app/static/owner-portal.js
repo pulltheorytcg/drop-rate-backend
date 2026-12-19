@@ -282,7 +282,7 @@ function updateCollectionControls() {
     const sort = document.createElement("select"); sort.id = "owner-collection-sort"; sort.setAttribute("aria-label","Sort collection");
     for (const [value,label] of [["updated","Recently updated"],["newest","Recently added"],["oldest","Oldest added"],["name","Name A–Z"],["name_desc","Name Z–A"],["value_desc","Displayed value: high to low"],["value_asc","Displayed value: low to high"]]) { const option = document.createElement("option"); option.value=value;option.textContent=label;sort.append(option); }
     sort.addEventListener("change", () => window.DropRateCollection.setFilters({sort:sort.value}));sortLabel.append(sort);order.append(sortLabel);
-    const valueNote=document.createElement("p");valueNote.id="owner-collection-value-sort-note";valueNote.className="owner-item-note";valueNote.textContent="Uses the displayed value, including labelled guides and historical values. Items without a value appear last.";order.append(valueNote);
+    const valueNote=document.createElement("p");valueNote.id="owner-collection-value-sort-note";valueNote.className="owner-item-note";valueNote.textContent="Uses the displayed value, including historical values. Items without a value appear last.";order.append(valueNote);
     const items=section("Items"),fields=document.createElement("div");fields.className="owner-collection-filter-fields";items.append(fields);
     for (const [key,label] of [["category","Category"],["game","Game / series"],["language","Language"],["grading","Physical format"],["format","Card or sealed"]]) {
       const field = document.createElement("label"); field.textContent = label;
@@ -484,7 +484,7 @@ function renderInventoryRows(items) {
     const marketCell = document.createElement("td");marketCell.className="owner-collection-market-cell";
     marketCell.dataset.label=(window.DropRateReferenceValue?.label(item)||"Market value")+((item.grouped_quantity||1)>1?" · each":"");
     const valueText=item.reference_value ? window.DropRateReferenceValue.compactText(item, formatMoney) : item.market_value_minor == null
-      ? "Value unavailable" : "Value: " + formatMoney(item.market_value_minor);
+      ? "Value unavailable" : formatMoney(item.market_value_minor);
     const value=document.createElement("strong");value.textContent=valueText.replace(/^Value:\s*/,"");
     value.className=/^Value:\s*£/.test(valueText)?"owner-list-value":"owner-list-value is-unavailable";marketCell.append(value);
     // Keep source age discoverable without putting a long timestamp in a
@@ -583,7 +583,7 @@ function renderInventoryCards(items) {
     const storeText = sellingPriceText(item);
     const storeLabel = "Selling price";
     for (const [labelText, valueText] of [
-      ["Market value", item.reference_value ? window.DropRateReferenceValue.compactText(item, formatMoney) : item.market_value_minor == null ? "Value pending" : "Value: " + formatMoney(item.market_value_minor)],
+      ["Market value", item.reference_value ? window.DropRateReferenceValue.compactText(item, formatMoney) : item.market_value_minor == null ? "Value pending" : formatMoney(item.market_value_minor)],
       [storeLabel, storeText],
     ]) {
       if (labelText === storeLabel && !sellingCopies(item).length) continue;
@@ -811,8 +811,8 @@ function ownerWeeklyContext(summary, hasRows) {
   if (owned > 0 && compared !== null) {
     lines.push(`Comparable weekly history covers ${compared} of ${owned} ${owned === 1 ? "copy" : "copies"}.`);
   }
-  const guides = count("guide_comparison_count"), stale = count("stale_item_count"), details = count("needs_details_item_count");
-  if (guides > 0) lines.push(`${guides} ${guides === 1 ? "comparison is estimated from Cardmarket data" : "comparisons are estimated from Cardmarket data"}.`);
+  // Owner decision 19 Dec 2026: no line says where a value came from (guide_comparison_count stays in the API).
+  const stale = count("stale_item_count"), details = count("needs_details_item_count");
   if (stale > 0) lines.push(`${stale} ${stale === 1 ? "copy has" : "copies have"} stale evidence.`);
   if (details > 0) lines.push(`Details need confirming for ${details} ${details === 1 ? "copy" : "copies"}.`);
   if (!hasRows && summary?.history_ready) {
@@ -881,11 +881,10 @@ function renderOwnerInsightList(containerId, items, mover = false, summary = nul
     copy.append(name, meta, sub);
 
     if (mover) {
-      const source = {CATALOGUE_CARDMARKET_V1: "Cardmarket", CATALOGUE_EBAY_V4: "eBay sold evidence"}[item.method] || "Source unavailable";
       const label = "Market value change";
       const basis = document.createElement("small");
       basis.className = "owner-mover-context";
-      basis.textContent = `${label} · ${source}`;
+      basis.textContent = label;
       const dates = document.createElement("small");
       dates.className = "owner-mover-context";
       const first = ownerMoverDate(item.baseline_at), last = ownerMoverDate(item.current_at);
@@ -1121,7 +1120,7 @@ function renderOwnerChannelsRows(items, channels = []) {
 
     const marketCell = document.createElement("td");
     marketCell.textContent =
-      item.reference_value ? window.DropRateReferenceValue.text(item, formatMoney) : item.market_value_minor == null ? "Value pending" : formatMoney(item.market_value_minor)+(item.pricing_method==="CARDMARKET_GUIDE_V1"?" · Cardmarket estimate":"");
+      item.reference_value ? window.DropRateReferenceValue.text(item, formatMoney) : item.market_value_minor == null ? "Value pending" : formatMoney(item.market_value_minor);
 
     const storeCell = document.createElement("td");
     storeCell.textContent =
@@ -1229,15 +1228,13 @@ async function loadOwnerOverview() {
   byId("owner-market-value").textContent = marketUnavailable
     ? "Unavailable" : formatMoney(summary.active_market_value_minor);
   byId("owner-market-value").classList.toggle("owner-value-unavailable", marketUnavailable);
-  const estimates = Number(summary.guide_estimate_count || 0);
-  const estimateNote = estimates
-    ? ` · of which estimates ${formatMoney(summary.guide_estimate_value_minor || 0)} (${estimates} Cardmarket EU guide)`
-    : "";
+  // Owner decision 19 Dec 2026: the total is not split into "estimates" on this screen and no
+  // source is named; guide_estimate_count and guide_estimate_value_minor stay in the API.
   byId("owner-market-value-note").textContent = activeCount === 0
-    ? "Add stock to see sourced market valuations"
+    ? "Add stock to see market values"
     : (marketIncomplete
       ? `${valued} of ${activeCount} valued · ${unvalued} awaiting eligible prices`
-      : `${valued} of ${activeCount} valued from current evidence`) + estimateNote;
+      : `${valued} of ${activeCount} valued`);
   // Owner decision (30 Nov 2026): out-of-date values never count in the
   // total; their last known amounts are shown on their own line instead.
   const staleNode = byId("owner-market-value-out-of-date");

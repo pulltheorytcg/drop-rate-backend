@@ -2,7 +2,8 @@
  *
  * Display only. The band, the numbers and the wording all come from the
  * backend (grading_worth.py); nothing here decides whether a card is worth
- * grading. Graded figures are UK eBay ASKING prices and are labelled so.
+ * grading. Graded figures are UK ASKING prices and are labelled as asking, not
+ * sold. Owner decision 19 Dec 2026: the screen does not name where they come from.
  */
 (function () {
   "use strict";
@@ -33,7 +34,7 @@
     if (check.thin) notes.push("thin evidence");
     if (check.check_printing) notes.push("check the printing");
     if (notes.length) pill.textContent += " · " + notes.join(" · ");
-    pill.title = (check.reason || "") + " Based on " + (check.basis_label || "eBay asking prices") + ".";
+    pill.title = (check.reason || "") + " Based on " + (check.basis_label || "asking prices") + ".";
     pill.dataset.band = check.band;
     return pill;
   }
@@ -83,7 +84,7 @@
       });
       section.append(table);
       const listings = el("details", "owner-grading-listings");
-      listings.append(el("summary", "", "eBay listings used"));
+      listings.append(el("summary", "", "Listings used"));
       priced.forEach((grade) => {
         const group = el("div");
         group.append(el("strong", "", grade.key));
@@ -108,8 +109,8 @@
     const a = check.assumptions || {};
     const basis = [];
     if (check.raw_value_minor != null) {
-      basis.push("Raw value " + pounds(check.raw_value_minor, formatMoney)
-        + (check.raw_value_source ? " (" + check.raw_value_source + ")" : ""));
+      // Owner decision 19 Dec 2026: the figure only; raw_value_source stays in the API.
+      basis.push("Raw value " + pounds(check.raw_value_minor, formatMoney));
     }
     if (typeof a.grading_cost_minor === "number") {
       basis.push("grading " + pounds(a.grading_cost_minor, formatMoney), "selling fees " + percent(a.selling_fee_bps),
@@ -117,7 +118,7 @@
         "minimum profit " + pounds(a.min_profit_minor, formatMoney));
     }
     section.append(el("p", "owner-grading-basis",
-      "Based on " + (check.basis_label || "eBay asking prices") + ". " + basis.join(" · ") + "."));
+      "Based on " + (check.basis_label || "asking prices") + ". " + basis.join(" · ") + "."));
     if (check.checked_at) {
       const checked = new Date(check.checked_at);
       if (!Number.isNaN(checked.getTime())) {

@@ -2,6 +2,9 @@
 
 // Active listings are edition-level shopping context. They never set a market
 // value, physical-copy identity, condition, inventory total or approved image.
+// Owner decision 19 Dec 2026: the price wording does not name where the asking
+// prices come from. The listing links and the listing-photo credit stay: they
+// credit a third party's listing and picture, not a price.
 window.DropRateBookEbay = (() => {
   const element = (tag, cls = "", text = "") => { const node = document.createElement(tag); node.className = cls; node.textContent = text; return node; };
   const money = value => new Intl.NumberFormat("en-GB", {style:"currency", currency:"GBP"}).format(value / 100);
@@ -93,8 +96,8 @@ window.DropRateBookEbay = (() => {
     target.hidden = checked?.status === "DISABLED";
     if (target.hidden) return;
     if (checked?.status !== "AVAILABLE") {
-      target.append(element("p", "book-ebay-empty", loading ? "Checking eBay asking prices…" : expired ? "eBay asking prices have expired."
-        : detail ? "No matching eBay asking prices available right now." : "eBay asking prices unavailable"));
+      target.append(element("p", "book-ebay-empty", loading ? "Checking asking prices…" : expired ? "Asking prices have expired."
+        : detail ? "No matching asking prices available right now." : "Asking prices unavailable"));
       if (expired && refresh) {
         const retry = element("button", "book-ebay-refresh", "Refresh asking prices");
         retry.type = "button";
@@ -103,7 +106,7 @@ window.DropRateBookEbay = (() => {
       }
       return;
     }
-    target.append(element(detail ? "h4" : "strong", "book-ebay-heading", checked.item_count === 1 ? "eBay asking price" : "eBay asking prices"));
+    target.append(element(detail ? "h4" : "strong", "book-ebay-heading", checked.item_count === 1 ? "Asking price" : "Asking prices"));
     target.append(element("span", "book-ebay-range", money(checked.asking_low_minor)
       + (checked.asking_high_minor === checked.asking_low_minor ? "" : "–" + money(checked.asking_high_minor))));
     if (detail) {

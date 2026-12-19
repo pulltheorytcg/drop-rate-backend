@@ -34,7 +34,7 @@ def main():
        window.apiRequest=async(path,options={})=>{calls.push({path,method:options.method||'GET'});return path.includes('market-values')?{items:[item]}:{item,copies:[item]}};
        window.renderInventory=data=>{document.getElementById('inventory-body').innerHTML='<tr><td>Exact card</td><td data-label="Store price">Not selling</td></tr>';};
      }''',item)
-     for name in ('reference-value-display.js','owner-inventory.js','market-value-column.js'):page.add_script_tag(content=(ROOT/'backend/app/static'/name).read_text())
+     for name in ('reference-value-display.js','reference-value-source.js','owner-inventory.js','market-value-column.js'):page.add_script_tag(content=(ROOT/'backend/app/static'/name).read_text())
      page.evaluate('renderInventory({items:[item]})');page.wait_for_function("document.querySelector('[data-market-value-cell]')?.textContent!=='—'")
      assert page.evaluate('calls.length')==0,'Inventory prices must render from the initial payload without another request'
      founder=page.locator('[data-market-value-cell]').inner_text().strip()
