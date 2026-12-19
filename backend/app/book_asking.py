@@ -24,6 +24,28 @@ one price found on 6 Dec lapsed after its week and no book showed a price. ``aut
 look-up from the catalogue maintenance pass: the same queue (stock first), the same checks, the same
 table, the same shared 500-call day. Off unless TCG_BOOK_ASKING_AUTO_ENABLED is true. It adds no new
 source, rule or figure; an edition with no exact listing stays without a price.
+
+eBay US step (owner decision 19 Dec 2026: "if that's the only place that we can get pricing, that's
+just what the market is... we can build that route for comics and manga"). Most visible books are US
+editions that few UK sellers list. Where the UK look-up found no exact listing, the same exact-ISBN
+look-up, with every one of the same edition checks, is made on eBay US (items located in the US,
+priced in USD). Off unless TCG_BOOK_ASKING_US_ENABLED is true, and it needs migration
+20261219180000_book_asking_us_market.sql; without it the step reports MIGRATION_MISSING and asks
+nothing. Choices, and why:
+
+* UK first, always. A UK price is never replaced by a US one (the save refuses to).
+* Three listings from three different sellers (US_MIN_SELLERS), where the UK look-up keeps one.
+  A UK listing is the buyer's own market; a US figure is converted and shown bare, so it follows
+  the card rule (asking prices need three sellers) and its middle is a real middle, not one seller.
+* Item price only, no postage. The UK figure is the item price alone, and US-to-UK postage is not
+  what a UK collector pays a UK seller; adding it would swamp an ordinary volume's price.
+* USD to GBP at the ECB reference rate (fx.EcbHistoricalFxProvider, as the Cardmarket guides use).
+  No rate, a rate older than seven days or an implausible one: no price is saved (fail closed).
+* The row keeps marketplace, source currency, the USD middle and the rate used.
+* Single issues have no ISBN and never enter this route.
+
+Founder only, to measure the US hit rate on real books once deployed:
+    POST /api/v1/founder/book-asking/us-run    {"confirm": "RUN_BOOK_ASKING_US", "limit": 1..50}
 """
 from __future__ import annotations
 
@@ -32,6 +54,7 @@ import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from statistics import median
 from typing import Annotated, Any, Literal
 from uuid import uuid4
@@ -47,6 +70,7 @@ from .db import user_connection
 from .ebay_call_ledger import (BOOK_ASKING_JOB, NEW_LINE_DAILY_CAP, NEW_LINE_JOBS, NEW_LINES_USED_TODAY_SQL,
                                ledger_hook)
 from .ebay_official_client import EbayOfficialClient
+from .fx import ECB_SOURCE, EcbHistoricalFxProvider
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +89,24 @@ AUTO_TIMEOUT_SECONDS = 300   # and gives the rest of the pass its turn after fiv
 # Editions whose look-up ended in nothing that can be saved (for example BUSY) are left until the
 # next UTC day in this process, so one stubborn edition cannot use the day's calls by itself.
 _auto_unconcluded: dict[str, Any] = {}
+_us_unconcluded: dict[str, Any] = {}
+
+US_FLAG = "TCG_BOOK_ASKING_US_ENABLED"
+US_CONFIRMATION = "RUN_BOOK_ASKING_US"
+US_MIN_SELLERS = 3           # exact listings from different sellers before a US figure is kept
+FX_MAX_AGE_DAYS = 7
+# USD to GBP has stayed between 0.47 and 0.93 since 1985; outside this band the rate is not believed.
+FX_RATE_BAND = (Decimal("0.3"), Decimal("1.5"))
+US_READY_SQL = """select exists(select 1 from information_schema.columns where table_schema='tcg'
+  and table_name='book_asking_prices' and column_name='marketplace')"""
+# Editions the UK look-up has just found nothing for, and the US look-up has not yet been asked about.
+US_QUEUE_SQL = """select catalogue_id from tcg.book_asking_prices
+ where status='NO_EXACT_LISTINGS' and marketplace='EBAY_GB' and expires_at>$1 order by checked_at,catalogue_id"""
+# Only ever replaces the UK "nothing found" row it came from: a UK price is never overwritten.
+SAVE_US_SQL = """update tcg.book_asking_prices set status=$3,item_count=$4,asking_low_minor=$5,
+  asking_median_minor=$6,asking_high_minor=$7,listings=$8::jsonb,checked_at=$9,expires_at=$10,
+  marketplace='EBAY_US',source_currency='USD',source_median_minor=$11,fx=$12::jsonb
+ where catalogue_id=$1 and isbn=$2 and status='NO_EXACT_LISTINGS' and marketplace='EBAY_GB'"""
 
 EDITIONS_SQL = """select b.*,p.product_type,p.language,p.identity_key,
     pr.identity_status as profile_status,pr.release_date as profile_release_date,
@@ -87,6 +129,17 @@ on conflict (catalogue_id) do update set isbn=excluded.isbn,status=excluded.stat
   item_count=excluded.item_count,asking_low_minor=excluded.asking_low_minor,
   asking_median_minor=excluded.asking_median_minor,asking_high_minor=excluded.asking_high_minor,
   listings=excluded.listings,checked_at=excluded.checked_at,expires_at=excluded.expires_at"""
+
+
+# Once the US columns exist, a fresh UK result also clears what an earlier US result left on the row,
+# so a row never reads as a US figure with a UK price (or the other way round).
+SAVE_UK_OVER_US_SQL = SAVE_SQL + """,
+  marketplace='EBAY_GB',source_currency='GBP',source_median_minor=null,fx=null"""
+
+
+async def save_uk(connection: Any, row: tuple) -> None:
+    ready = await connection.fetchval(US_READY_SQL)
+    await connection.execute(SAVE_UK_OVER_US_SQL if ready else SAVE_SQL, *row)
 
 
 def plan(rows: list[dict[str, Any]], *, now: datetime) -> dict[str, Any]:
@@ -161,13 +214,16 @@ class RunRequest(BaseModel):
     limit: int = Field(default=10, ge=1, le=MAX_RUN)
 
 
-def _service(settings: Any, actor: str, pool: Any) -> BookListingContextService:
+def _service(settings: Any, actor: str, pool: Any, *, us: bool = False) -> BookListingContextService:
+    """The UK look-up, or (us=True) the same look-up on eBay US: US items, USD prices, one listing a
+    seller. Both charge the same shared ledger job, so the 500-call day covers the two together."""
+    market = {"currency": "USD", "country": "US", "distinct_sellers": True} if us else {}
     service = BookListingContextService(None, daily_call_limit=NEW_LINE_DAILY_CAP,
-                                        ledger=ledger_hook(BOOK_ASKING_JOB, actor, pool=pool))
+                                        ledger=ledger_hook(BOOK_ASKING_JOB, actor, pool=pool), **market)
     if settings.ebay_client_id and settings.ebay_client_secret and settings.ebay_marketplace_id == "EBAY_GB":
         service.client = EbayOfficialClient(client_id=settings.ebay_client_id,
-            client_secret=settings.ebay_client_secret, marketplace_id="EBAY_GB", timeout_seconds=8,
-            before_browse_request=service.reserve_call)
+            client_secret=settings.ebay_client_secret, marketplace_id="EBAY_US" if us else "EBAY_GB",
+            timeout_seconds=8, before_browse_request=service.reserve_call)
     return service
 
 
@@ -199,7 +255,7 @@ async def book_asking_run(payload: RunRequest, request: Request,
         request_id = getattr(request.state, "request_id", None) or f"book-asking-run:{uuid4()}"
         async with user_connection(request.app.state.db_pool, user.user_id, request_id) as connection:
             await require_platform_admin(connection)
-            await connection.execute(SAVE_SQL, *row)
+            await save_uk(connection, row)
         results.append({"catalogue_id": target.catalogue_id, "title": target.title, "volume": target.volume,
                         "status": row[2], "asking_median_minor": row[5], "listings": row[3]})
     log.info("BOOK_ASKING_RUN saved=%s stopped=%s actor=%s", len(results), stopped, user.user_id)
@@ -211,6 +267,140 @@ async def book_asking_run(payload: RunRequest, request: Request,
 
 def auto_enabled() -> bool:
     return os.getenv(AUTO_FLAG, "false").strip().lower() in {"1", "true", "yes"}
+
+
+def us_enabled() -> bool:
+    return os.getenv(US_FLAG, "false").strip().lower() in {"1", "true", "yes"}
+
+
+async def usd_rate(provider: Any, *, now: datetime) -> dict[str, Any] | None:
+    """Today's USD to GBP reference rate with its provenance, or None when it cannot be trusted."""
+    try:
+        quote = await provider.quote(base_currency="USD", quote_currency="GBP", at=now)
+        rate = Decimal(str(quote.rate))
+        if (quote.base_currency != "USD" or quote.quote_currency != "GBP" or quote.source != ECB_SOURCE
+                or not rate.is_finite() or not FX_RATE_BAND[0] < rate < FX_RATE_BAND[1]
+                or quote.effective_at.utcoffset() is None or quote.effective_at > now
+                or now - quote.effective_at > timedelta(days=FX_MAX_AGE_DAYS)):
+            return None
+        return {"rate": rate, "source": quote.source, "effective_at": quote.effective_at.isoformat(),
+                "retrieved_at": quote.retrieved_at.isoformat()}
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.error("BOOK_ASKING_FX_FAILED type=%s", type(exc).__name__)
+        return None
+
+
+def us_stored(result: dict[str, Any], target: Any, fx: dict[str, Any], *, now: datetime) -> tuple | None:
+    """The row to save for one US look-up, or None when nothing can be concluded.
+
+    A price needs US_MIN_SELLERS exact listings from different sellers, each priced in whole USD cents.
+    Fewer is saved as "nothing found" (now for both markets), never as a thinner price.
+    """
+    if result.get("currency") != "USD":
+        return None
+    nothing = (target.catalogue_id, target.isbn, "NO_EXACT_LISTINGS", 0, None, None, None, "[]", now,
+               now + timedelta(days=NOT_FOUND_DAYS), None, None)
+    if result.get("status") == "UNAVAILABLE" and result.get("reason") == "NO_EXACT_ACTIVE_LISTINGS":
+        return nothing
+    if result.get("status") != "AVAILABLE" or not isinstance(result.get("items"), list):
+        return None
+    items, sellers = [], set()
+    for item in result["items"]:
+        cents, seller = item.get("price_minor"), item.get("seller_ref")
+        if isinstance(cents, bool) or not isinstance(cents, int) or cents <= 0 or not seller or seller in sellers:
+            return None       # the look-up promises a positive price and a new seller for every item
+        sellers.add(seller)
+        items.append((cents, item))
+    if len(items) < US_MIN_SELLERS:
+        return nothing
+    def gbp(cents: int) -> int:
+        return int((Decimal(cents) * fx["rate"]).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    converted = sorted(gbp(cents) for cents, _ in items)
+    if converted[0] <= 0:
+        return None
+    listings = [{"price_minor": gbp(cents), "source_price_minor": cents, "source_currency": "USD",
+                 "url": item.get("url"), "title": str(item.get("title") or "")[:200]} for cents, item in items][:10]
+    proof = {"rate": str(fx["rate"]), "source": fx["source"], "effective_at": fx["effective_at"],
+             "retrieved_at": fx["retrieved_at"], "base": "USD", "quote": "GBP", "figure": "ITEM_PRICE_ONLY"}
+    return (target.catalogue_id, target.isbn, "AVAILABLE", len(converted), converted[0], int(median(converted)),
+            converted[-1], json.dumps(listings), now, now + timedelta(days=FOUND_DAYS),
+            int(median(cents for cents, _ in items)), json.dumps(proof))
+
+
+async def us_step(pool: Any, settings: Any, actor: Any, *, limit: int, clock: Any, service: Any = None,
+                  fx_provider: Any = None) -> dict[str, Any]:
+    """eBay US for editions whose UK look-up found nothing. Saves each result; stops as the UK pass does.
+
+    Only editions that pass the look-up's own readiness rule today are asked about, so a book hidden
+    as out of scope, a changed edition or a book with no ISBN is never queried.
+    """
+    report = {"market": "EBAY_US", "due": 0, "looked_up": 0, "found": 0, "not_found": 0, "not_saved": 0,
+              "stopped": None, "min_sellers": US_MIN_SELLERS}
+    async with user_connection(pool, actor, f"book-asking-us:{uuid4()}", readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        if not await connection.fetchval(US_READY_SQL):
+            return {**report, "reason": "MIGRATION_MISSING"}
+        waiting = [str(r["catalogue_id"]) for r in await connection.fetch(US_QUEUE_SQL, clock())]
+        rows = [dict(r) for r in await connection.fetch(EDITIONS_SQL)]
+        used = int(await connection.fetchval(NEW_LINES_USED_TODAY_SQL, sorted(NEW_LINE_JOBS)))
+    targets = {}
+    for row in rows:
+        target = edition_target(row)
+        if target is not None:
+            targets[target.catalogue_id] = target
+    today = clock().date()
+    queue = [targets[c] for c in waiting if c in targets and _us_unconcluded.get(c) != today]
+    report["due"] = len(queue)
+    if not queue or limit < 1:
+        return {**report, "reason": "NOTHING_DUE"}
+    if used >= NEW_LINE_DAILY_CAP:
+        return {**report, "reason": "DAILY_CALL_LIMIT"}
+    fx = await usd_rate(fx_provider or EcbHistoricalFxProvider(), now=clock())
+    if fx is None:
+        return {**report, "reason": "FX_RATE_UNAVAILABLE"}
+    report["fx_rate"] = str(fx["rate"])
+    service = service or _service(settings, str(actor), pool, us=True)
+    for target in queue[:limit]:
+        result = await service.get(target)
+        row = us_stored(result, target, fx, now=clock())
+        if row is None:
+            reason = result.get("reason") or "NOT_CONCLUDED"
+            if reason in STOP_REASONS:
+                report["stopped"] = reason
+                break
+            _us_unconcluded[target.catalogue_id] = today
+            report["not_saved"] += 1
+            continue
+        async with user_connection(pool, actor, f"book-asking-us:{uuid4()}") as connection:
+            await require_platform_admin(connection)
+            await connection.execute(SAVE_US_SQL, *row)
+        report["looked_up"] += 1
+        report["found" if row[2] == "AVAILABLE" else "not_found"] += 1
+    return report
+
+
+class UsRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: Literal["RUN_BOOK_ASKING_US"]
+    limit: int = Field(default=30, ge=1, le=MAX_RUN)
+
+
+@router.post("/us-run")
+async def book_asking_us_run(payload: UsRunRequest, request: Request,
+                             user: Annotated[AuthenticatedUser, Depends(require_user)]) -> dict:
+    """Look up the next editions the UK found nothing for on eBay US, save each result, and say how many
+    were found: the way to measure the US hit rate. Needs the switch and the migration."""
+    if not us_enabled():
+        raise HTTPException(409, f"The eBay US step is switched off ({US_FLAG}).")
+    settings = request.app.state.settings
+    if not (settings.ebay_client_id and settings.ebay_client_secret and settings.ebay_marketplace_id == "EBAY_GB"):
+        raise HTTPException(503, "eBay is not configured on the server.")
+    report = await us_step(request.app.state.db_pool, settings, user.user_id, limit=payload.limit,
+                           clock=lambda: datetime.now(timezone.utc))
+    log.info("BOOK_ASKING_US_RUN %s actor=%s", json.dumps(report, sort_keys=True), user.user_id)
+    return {"mode": "APPLIED", **report}
 
 
 async def _auto(pool: Any, settings: Any, actor: Any, service: Any, clock: Any) -> dict:
@@ -247,30 +437,50 @@ async def _auto(pool: Any, settings: Any, actor: Any, service: Any, clock: Any) 
             continue
         async with user_connection(pool, actor, f"book-asking-auto:{uuid4()}") as connection:
             await require_platform_admin(connection)
-            await connection.execute(SAVE_SQL, *row)
+            await save_uk(connection, row)
         report["looked_up"] += 1
         report["found" if row[2] == "AVAILABLE" else "not_found"] += 1
     return report
 
 
-async def auto_pass(pool: Any, settings: Any, actor: Any, *, service: Any = None, clock: Any = None) -> dict | None:
-    """Catalogue-pass hook. Does nothing with the switch off; never raises (except cancellation).
+async def _both(pool: Any, settings: Any, actor: Any, service: Any, us_service: Any, fx_provider: Any,
+                clock: Any) -> dict:
+    """UK first (when its switch is on), then eBay US for what the UK left empty (when its switch is on).
+    The two share one per-pass edition bound; a stop in the UK part (day's calls, provider) skips the US."""
+    report = await _auto(pool, settings, actor, service, clock) if auto_enabled() else {"looked_up": 0, "stopped": None}
+    if us_enabled() and not report.get("stopped") and report.get("reason") != "DAILY_CALL_LIMIT":
+        left = AUTO_MAX_EDITIONS - int(report.get("looked_up") or 0) - int(report.get("not_saved") or 0)
+        try:
+            report["us"] = await us_step(pool, settings, actor, limit=left, clock=clock, service=us_service,
+                                         fx_provider=fx_provider)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # What the UK part saved stays reported; the US part is retried by the next pass.
+            log.error("BOOK_ASKING_US_FAILED type=%s", type(exc).__name__)
+            report["us"] = {"market": "EBAY_US", "reason": type(exc).__name__, "looked_up": 0}
+    return report
+
+
+async def auto_pass(pool: Any, settings: Any, actor: Any, *, service: Any = None, us_service: Any = None,
+                    fx_provider: Any = None, clock: Any = None) -> dict | None:
+    """Catalogue-pass hook. Does nothing with both switches off; never raises (except cancellation).
 
     Every result already saved stays saved when a later edition fails, times out or the day's calls
     run out; the next pass carries on from the same queue, because a saved row is no longer due.
     """
-    if not auto_enabled():
+    if not (auto_enabled() or us_enabled()):
         return None
     clock = clock or (lambda: datetime.now(timezone.utc))
     try:
         if operator_bulk_hold_requested():
             report = {"reason": "OPERATOR_BULK_HOLD", "looked_up": 0}
-        elif service is None and not (getattr(settings, "ebay_client_id", None)
-                                      and getattr(settings, "ebay_client_secret", None)
-                                      and getattr(settings, "ebay_marketplace_id", None) == "EBAY_GB"):
+        elif service is None and us_service is None and not (
+                getattr(settings, "ebay_client_id", None) and getattr(settings, "ebay_client_secret", None)
+                and getattr(settings, "ebay_marketplace_id", None) == "EBAY_GB"):
             report = {"reason": "CREDENTIALS_REQUIRED", "looked_up": 0}
         else:
-            report = await asyncio.wait_for(_auto(pool, settings, actor, service, clock),
+            report = await asyncio.wait_for(_both(pool, settings, actor, service, us_service, fx_provider, clock),
                                             timeout=AUTO_TIMEOUT_SECONDS)
         log.warning("BOOK_ASKING_AUTO %s", json.dumps(report, sort_keys=True))
         return report

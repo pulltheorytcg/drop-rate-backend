@@ -1,7 +1,7 @@
 # Comics and manga: what the app shows, and the automatic asking-price pass (19 Dec 2026)
 
 Owner goal: pictures and prices on 90% of everything. This note covers the 1,591 comic and manga
-rows in `tcg.catalogue_products`. No migration. Two switches, both off by default.
+rows in `tcg.catalogue_products`. Three switches, all off by default; one migration (US step only).
 
 ## Measured live on 19 Dec (read only)
 
@@ -76,6 +76,44 @@ Where hidden books can still appear:
   `CATALOGUE_COVERAGE` receipt's `canonical_products` is a plain row count and still includes them.
 - No hidden book is held by a seller and none has media (checked live 19 Dec).
 
+## eBay US step (owner decision 19 Dec; `TCG_BOOK_ASKING_US_ENABLED`, default off; migration `20261219180000_book_asking_us_market.sql`, not applied)
+
+Owner: "if that's the only place that we can get pricing, that's just what the market is... we can
+build that route for comics and manga."
+
+- **Order:** eBay UK by exact ISBN first, as before. Only an edition whose UK look-up found no exact
+  listing is then looked up on eBay US (marketplace `EBAY_US`, items located in the US, priced in
+  USD) by the same ISBN with every one of the same edition checks (ISBN on the listing, volume,
+  binding, language, year, no lots, no signed or graded copies). A UK price is never replaced by a
+  US one; a later UK price clears the US origin.
+- **Three listings from three different sellers** before a US figure is kept (the UK keeps one).
+  A converted foreign figure shown bare follows the card rule for asking prices, and its middle is
+  then a real middle. Fewer is saved as "nothing found" for both markets and tried again in 14 days.
+- **Item price only, no postage.** The UK figure is already the item price alone, and US-to-UK
+  postage is not what a UK collector pays a UK seller.
+- **Conversion:** ECB reference rate (`fx.EcbHistoricalFxProvider`, as the Cardmarket guides use),
+  one fetch a pass. No rate, a rate older than 7 days or outside 0.3-1.5: no US call, no price.
+- **Kept on the row:** `marketplace`, `source_currency`, `source_median_minor` (USD), `fx` (rate,
+  source, dates), and each listing's USD price. `asking_*` stay GBP.
+- **Budget and stops:** the same ledger job and 500-call day as the UK look-up, the same stop
+  reasons, the same 60-edition / five-minute pass. Hidden books, changed editions and books with
+  no ISBN are never asked about.
+- **Release order:** code may deploy first. Switch on before the migration: the step reports
+  `MIGRATION_MISSING` and asks nothing.
+- **Hit rate: not measured.** `api.ebay.com` cannot be reached from the build container. To measure
+  on 30 books once deployed, migrated and switched on, a founder sends
+  `POST /api/v1/founder/book-asking/us-run` with `{"confirm": "RUN_BOOK_ASKING_US", "limit": 30}`.
+  The answer gives `looked_up`, `found`, `not_found`; found / looked_up is the US hit rate. It asks
+  only about editions the UK has already found nothing for (9 today; run the UK look-up first:
+  `POST /api/v1/founder/book-asking/run` `{"confirm": "RUN_BOOK_ASKING", "limit": 50}`).
+- **Display wording:** `catalogue_display_prices.read_book_prices` still describes every book asking
+  figure as "eBay UK asking" in its `basis` and `reason`. That is untrue for a US row; those fields
+  must be made market-neutral (the source-wording removal covers them) before the switch goes on.
+- **Single issues** (12 visible, including all 4 stocked rows) have no ISBN and stay out. They would
+  need the 17-digit issue barcode on the row (it names issue, cover and printing) and listings that
+  carry it, or a variant-aware issue source; title matching cannot tell covers and printings apart.
+- **Tests:** `tests/test_book_asking_us.py` (20).
+
 ## Not built: needs a decision
 
 - **PriceCharting** has comic and manga guides. Its terms forbid sharing price data through apps
@@ -83,7 +121,6 @@ Where hidden books can still appear:
   guides also mix printings (see `BOOK_ARTWORK_AND_PRICE_STATUS_20261017.md`).
 - **Publisher list price** (shown as "list price", not market value) would cover in-print volumes
   but needs a source: Penguin Random House's API (key and terms) or a paid ISBN service.
-- **eBay.com (US) asking prices** for these mostly US editions: the owner's rule is eBay UK.
 - **Publisher covers by ISBN** where Open Library has none (VIZ and Penguin Random House serve a
   cover at an ISBN address): the reuse right is unreviewed (`reuse_rights_status: PENDING_REVIEW`).
 

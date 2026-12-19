@@ -12,6 +12,7 @@ import json
 import re
 import time
 from collections import OrderedDict
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -319,8 +320,14 @@ def _mask_isbn(text: str, isbn: str) -> str:
     return text
 
 
+# The market one look-up reads: (price currency, item country). eBay UK unless a service built for
+# another market (book_asking's eBay US step, 19 Dec 2026) sets it for the length of its own look-up.
+# A listing priced in any other currency, or located anywhere else, is rejected exactly as before.
+_MARKET: ContextVar[tuple[str, str]] = ContextVar("book_listing_market", default=("GBP", "GB"))
+
+
 def _money(value: object, *, allow_zero: bool = False) -> int | None:
-    if not isinstance(value, dict) or value.get("currency") != "GBP" or isinstance(value.get("value"), bool):
+    if not isinstance(value, dict) or value.get("currency") != _MARKET.get()[0] or isinstance(value.get("value"), bool):
         return None
     try:
         amount = Decimal(str(value.get("value")))
@@ -516,8 +523,8 @@ def _assess_listing(detail: dict, target: BookEdition, *, checked_at: datetime, 
     if (not isinstance(buying, list) or len(buying) > 10 or not all(isinstance(v, str) for v in buying)
             or "FIXED_PRICE" not in buying or "AUCTION" in buying):
         return reject("FIXED_PRICE_REQUIRED")
-    if _object(detail.get("itemLocation")).get("country") != "GB":
-        return reject("UK_LISTING_REQUIRED")
+    if _object(detail.get("itemLocation")).get("country") != _MARKET.get()[1]:
+        return reject("UK_LISTING_REQUIRED" if _MARKET.get()[1] == "GB" else "MARKET_LISTING_REQUIRED")
     end = None
     if "itemEndDate" in detail:
         end = _date(detail["itemEndDate"])
@@ -528,7 +535,7 @@ def _assess_listing(detail: dict, target: BookEdition, *, checked_at: datetime, 
         return reject(availability_reason)
     price = _money(detail.get("price"))
     if price is None:
-        return reject("INVALID_GBP_PRICE")
+        return reject("INVALID_GBP_PRICE" if _MARKET.get()[0] == "GBP" else "INVALID_MARKET_PRICE")
     url = _listing_url(detail.get("itemWebUrl"), expected_item_id)
     if url is None:
         return reject("INVALID_ITEM_URL")
@@ -680,8 +687,12 @@ class BookListingContextService:
 
     def __init__(self, client: EbayOfficialClient | None, *, daily_call_limit: int = 500,
                  cache_size: int = 256, max_concurrent: int = 2, max_inflight: int = 32,
-                 monotonic=time.monotonic, utcnow=None, ledger=None):
+                 monotonic=time.monotonic, utcnow=None, ledger=None,
+                 currency: str = "GBP", country: str = "GB", distinct_sellers: bool = False):
         self.client = client
+        # The one market this service reads. With distinct_sellers each accepted listing must come
+        # from a seller not already counted, and a listing with no readable seller is not counted.
+        self.currency, self.country, self.distinct_sellers = currency, country, distinct_sellers
         # Reserves one call on the shared daily eBay ledger; without it no
         # Browse request is made (``reserve_call`` refuses).
         self.ledger = ledger
@@ -785,6 +796,8 @@ class BookListingContextService:
         item, reason = _assess_listing(detail, target, checked_at=self.utcnow(), expected_item_id=item_id)
         candidate = _diagnostic(detail, item_id, reason)
         diagnostic["candidates"].append(candidate)
+        if item and self.distinct_sellers:
+            item["seller_ref"] = _seller_ref(detail)
         if item or reason != "ISBN_MISSING_OR_CONFLICT":
             return item
         # A conflicting identifier never gets another chance through COMPACT.
@@ -815,6 +828,8 @@ class BookListingContextService:
         candidate["reason"] = reason
         if item:
             candidate["identity_evidence"] = "COMPACT_GTIN_SAME_REVISION"
+            if self.distinct_sellers:
+                item["seller_ref"] = _seller_ref(detail)
         return item
 
     async def _run(self, target: BookEdition, *, pinned_item_id: str | None = None) -> dict:
@@ -824,6 +839,8 @@ class BookListingContextService:
                       "compact_count": 0, "search_summaries": [], "candidates": [], "lookup_limit_reached": False}
         budget = _LookupBudget(MAX_LOOKUP_CALLS if pinned_item_id is None else 2)
         acquired = False
+        result["currency"] = self.currency
+        market = _MARKET.set((self.currency, self.country))
         try:
             if self.client is None:
                 result["status"], result["reason"] = "DISABLED", "CREDENTIALS_REQUIRED"
@@ -841,7 +858,7 @@ class BookListingContextService:
                     if pinned_item_id is None:
                         budget.take()
                         payload = await self.client.search_items(query=_isbn_query(target.isbn), limit=MAX_SUMMARIES,
-                            item_location_country="GB", fixed_price_only=True)
+                            item_location_country=self.country, fixed_price_only=True)
                         diagnostic["search_count"] = 1
                         diagnostic["search_mode"] = "ISBN_KEYWORD_OR"
                         rows = payload.get("itemSummaries", [])
@@ -853,6 +870,7 @@ class BookListingContextService:
                         candidates = [pinned_item_id]
                         diagnostic["candidate_count"] = 1
                     items = []
+                    sellers = set()
 
                     async def read_all(item_ids):
                         for item_id in item_ids:
@@ -860,6 +878,11 @@ class BookListingContextService:
                                 diagnostic["lookup_limit_reached"] = True
                                 break
                             item = await self._read_candidate(target, item_id, diagnostic, budget)
+                            if item and self.distinct_sellers:
+                                seller = item.get("seller_ref")
+                                if not seller or seller in sellers:
+                                    continue
+                                sellers.add(seller)
                             if item:
                                 items.append(item)
                                 if len(items) == MAX_ITEMS:
@@ -873,7 +896,7 @@ class BookListingContextService:
                     if pinned_item_id is None and not items and budget.remaining > 0:
                         budget.take()
                         payload = await self.client.search_items(gtin=target.isbn, limit=MAX_SUMMARIES,
-                            item_location_country="GB", fixed_price_only=True)
+                            item_location_country=self.country, fixed_price_only=True)
                         diagnostic["search_count"] = 2
                         diagnostic["search_mode"] = "ISBN_KEYWORD_OR_THEN_GTIN"
                         rows = payload.get("itemSummaries", [])
@@ -907,6 +930,7 @@ class BookListingContextService:
             # Never expose a provider body, token, URL or arbitrary exception.
             result["reason"] = "PROVIDER_UNAVAILABLE"
         finally:
+            _MARKET.reset(market)
             if acquired:
                 self.semaphore.release()
             diagnostic["lookup_call_limit"] = budget.limit
@@ -921,6 +945,14 @@ class BookListingContextService:
                     while len(self.cache) > self.cache_size:
                         self.cache.popitem(last=False)
         return result
+
+
+def _seller_ref(detail: dict) -> str | None:
+    """A one-way mark for "the same seller"; the seller's name is never kept or returned."""
+    name = _object(_object(detail).get("seller")).get("username")
+    if not isinstance(name, str) or not name.strip() or len(name) > 200:
+        return None
+    return hashlib.sha256(name.strip().lower().encode("utf-8")).hexdigest()[:16]
 
 
 def _diagnostic(detail: dict, item_id: str, reason: str) -> dict:
