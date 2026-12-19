@@ -2,10 +2,11 @@
 <!--
   Drop Rate live overlay (OBS Browser Source, 1080 x 1920, transparent).
   Layout, top to bottom:
-    0    - 860   face cam (see-through: put the face camera behind it, full width)
-    860  - 1010  brand bar: logo + "On the block" card name
-    1010 - 1070  scrolling website banner
-    1070 - 1920  display / card cam (see-through: put the display camera behind it)
+    0    - 640   face cam, top third (see-through: put the face camera behind it, full width)
+    640  - 804   brand bar: logo in the centre, LIVE badge left, "On the block" right
+    804  - 866   scrolling website banner
+    886  - 982   card-name plate (put an OBS Text source on it)
+    866  - 1920  display / card cam (see-through: put the display camera behind it)
   Options (add to the end of the file path in OBS):
     ?guides=1          show roughly where Whatnot's own buttons and chat sit (for lining up only)
     ?tag=GRADED        change the small label above the card name
@@ -29,13 +30,13 @@
   @keyframes turn{to{--a:360deg}}
 
   /* Seam glow between face cam and the bar, same chasing colours */
-  .seam{position:absolute;left:0;right:0;top:852px;height:10px;
+  .seam{position:absolute;left:0;right:0;top:632px;height:10px;
     background:linear-gradient(90deg,var(--cyan),var(--gold),var(--orange),var(--red),var(--blue),var(--cyan));
     background-size:200% 100%;animation:slide 4s linear infinite;box-shadow:0 0 24px rgba(34,223,242,.7)}
   @keyframes slide{to{background-position:200% 0}}
 
   /* LIVE badge, bottom right of the face cam */
-  .live{position:absolute;right:36px;top:770px;background:var(--red);color:#fff;
+  .live{position:absolute;left:44px;top:694px;z-index:3;background:var(--red);color:#fff;
     font:400 40px/1 var(--display);letter-spacing:.1em;padding:12px 24px 9px;border-radius:999px;
     border:4px solid var(--navy);display:flex;align-items:center;gap:12px;
     animation:pulse 1.6s ease-in-out infinite}
@@ -45,7 +46,7 @@
     60%{box-shadow:0 0 0 18px rgba(239,74,53,0),0 6px 18px rgba(0,0,0,.45)}}
 
   /* Brand bar between the two cameras: colours drift slowly */
-  .bar{position:absolute;left:0;right:0;top:862px;height:148px;overflow:hidden;
+  .bar{position:absolute;left:0;right:0;top:642px;height:162px;overflow:hidden;
     background:linear-gradient(110deg,var(--navy),#0d3a7a,var(--navy-2),#3a1a5c,var(--navy),#0d3a7a);
     background-size:300% 100%;animation:drift 12s ease-in-out infinite alternate}
   @keyframes drift{to{background-position:100% 0}}
@@ -55,7 +56,7 @@
   @keyframes sheen{from{background-position:150% 0}to{background-position:-150% 0}}
 
   /* Logo sits on the bar and breaks out of it, up into the face cam */
-  .logo,.logo-shine{position:absolute;left:18px;top:772px;width:350px;z-index:3;animation:bob 5s ease-in-out infinite}
+  .logo,.logo-shine{position:absolute;left:360px;top:556px;width:360px;z-index:3;animation:bob 5s ease-in-out infinite}
   .logo{filter:drop-shadow(0 8px 18px rgba(0,0,0,.6)) drop-shadow(0 0 14px rgba(34,223,242,.5))}
   @keyframes bob{50%{transform:translateY(-7px) rotate(-1.5deg)}}
   .logo-shine{aspect-ratio:742/506;z-index:4;pointer-events:none;
@@ -65,19 +66,23 @@
     transform:translateX(-120%);animation:sweep 5s ease-in-out infinite}
   @keyframes sweep{0%,55%{transform:translateX(-120%)}100%{transform:translateX(120%)}}
 
-  /* "On the block": put an OBS Text source here for the card name (x 400, y 932) */
-  .block{position:absolute;left:384px;right:30px;top:884px;height:106px;padding-left:18px;z-index:2}
-  .block::before{content:"";position:absolute;left:0;top:0;bottom:0;width:6px;border-radius:3px;
-    background:linear-gradient(var(--gold),var(--orange),var(--cyan),var(--gold));background-size:100% 300%;
-    animation:slidev 3s linear infinite}
-  @keyframes slidev{to{background-position:0 300%}}
-  .block .tag{display:inline-block;color:var(--navy);
+  /* "On the block" tag, right wing of the bar */
+  .tag{position:absolute;right:44px;top:697px;z-index:3;color:var(--navy);
     background:linear-gradient(90deg,var(--gold),#fff3b8,var(--gold));background-size:200% 100%;
-    animation:slide 3s linear infinite;
-    font:400 30px/1 var(--display);letter-spacing:.12em;padding:7px 14px 4px;border-radius:8px}
+    animation:slide 3s linear infinite;border:4px solid var(--navy);
+    font:400 36px/1 var(--display);letter-spacing:.1em;padding:12px 20px 8px;border-radius:12px}
+
+  /* Card-name plate under the banner: put an OBS Text source on it (centred, y 900) */
+  .plate{position:absolute;left:140px;right:140px;top:886px;height:96px;border-radius:18px;z-index:2;
+    background:rgba(7,27,63,.82);box-shadow:0 8px 22px rgba(0,0,0,.45)}
+  .plate::before{content:"";position:absolute;inset:-4px;border-radius:22px;padding:4px;
+    background:linear-gradient(90deg,var(--gold),var(--orange),var(--cyan),var(--gold));background-size:300% 100%;
+    animation:slide 4s linear infinite;
+    -webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);
+    mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
 
   /* Scrolling website banner, colours cycle */
-  .ticker{position:absolute;left:0;right:0;top:1010px;height:62px;overflow:hidden;
+  .ticker{position:absolute;left:0;right:0;top:804px;height:62px;overflow:hidden;
     background:linear-gradient(90deg,var(--orange),var(--red),#c2187a,var(--blue),var(--orange));
     background-size:400% 100%;animation:slide 14s linear infinite;
     border-top:3px solid var(--navy);border-bottom:5px solid var(--navy)}
@@ -93,8 +98,8 @@
   /* Viewfinder corners around the card cam, colour cycling */
   .corner{position:absolute;width:96px;height:96px;border:0 solid var(--gold);animation:hue 6s linear infinite}
   @keyframes hue{0%,100%{border-color:var(--gold)}33%{border-color:var(--cyan)}66%{border-color:var(--orange)}}
-  .tl{left:36px;top:1104px;border-top-width:8px;border-left-width:8px;border-top-left-radius:20px}
-  .tr{right:36px;top:1104px;border-top-width:8px;border-right-width:8px;border-top-right-radius:20px}
+  .tl{left:36px;top:896px;border-top-width:8px;border-left-width:8px;border-top-left-radius:20px}
+  .tr{right:36px;top:896px;border-top-width:8px;border-right-width:8px;border-top-right-radius:20px}
   .bl{left:36px;bottom:36px;border-bottom-width:8px;border-left-width:8px;border-bottom-left-radius:20px}
   .br{right:36px;bottom:36px;border-bottom-width:8px;border-right-width:8px;border-bottom-right-radius:20px}
 
@@ -112,15 +117,17 @@
 </head>
 <body>
   <div class="frame"></div>
-  <span class="live"><i></i>LIVE</span>
-
+  
   <div class="bar"></div>
   <div class="seam"></div>
+  <span class="live"><i></i>LIVE</span>
   <img class="logo" src="assets/logo.png" alt="Drop Rate">
   <div class="logo-shine"></div>
-  <div class="block"><span class="tag" id="tag">ON THE BLOCK</span></div>
+  <span class="tag" id="tag">ON THE BLOCK</span>
 
   <div class="ticker"><div class="run"><span>SHOP 24/7 AT <span class="url">DROPRATE.CO.UK</span></span><b>★</b><span>GRADED SLABS &amp; RAW HITS</span><b>★</b><span>EVERY CARD SHOWN FRONT &amp; BACK</span><b>★</b><span>SHOP 24/7 AT <span class="url">DROPRATE.CO.UK</span></span><b>★</b><span>GRADED SLABS &amp; RAW HITS</span><b>★</b><span>EVERY CARD SHOWN FRONT &amp; BACK</span><b>★</b></div></div>
+
+  <div class="plate"></div>
 
   <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
 
@@ -138,8 +145,8 @@
   for (let i = 0; i < 14; i++) {
     const s = document.createElement('i');
     s.className = 'spark';
-    s.style.left = (380 + Math.random() * 660) + 'px';
-    s.style.top = (900 + Math.random() * 90) + 'px';
+    s.style.left = (Math.random() < .5 ? 30 + Math.random() * 270 : 780 + Math.random() * 270) + 'px';
+    s.style.top = (680 + Math.random() * 90) + 'px';
     s.style.background = colours[i % colours.length];
     s.style.animationDelay = (Math.random() * 4) + 's';
     s.style.animationDuration = (3 + Math.random() * 2) + 's';

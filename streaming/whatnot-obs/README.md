@@ -8,7 +8,7 @@ Nothing here touches the Drop Rate backend, database or Shopify.
 
 | File | What it is |
 |---|---|
-| `live-overlay.html` | Main overlay: face cam across the top half, brand bar with the logo and "On the block" card name, scrolling website banner, card cam below; colour-chasing border and animated throughout. `?guides=1` shows roughly where Whatnot's own buttons and chat sit. |
+| `live-overlay.html` | Main overlay: face cam in the top third, brand bar with the logo centred (LIVE left, "On the block" right), scrolling website banner, card-name plate, card cam in the bottom two thirds; colour-chasing border and animated throughout. `?guides=1` shows roughly where Whatnot's own buttons and chat sit. |
 | `alert.html` | Pop-up that plays once: `?type=hit`, `slab`, `sold`, `follow`. |
 | `screen.html` | Full-screen cards: `?mode=starting&mins=5`, `?mode=brb`, `?mode=ending`. |
 | `brand.css` | Drop Rate colours (same as the app) and the display font. |
