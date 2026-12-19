@@ -371,7 +371,7 @@ def test_the_founder_measuring_run_is_confirmed_bounded_and_founder_only():
 
 
 def test_the_migration_keeps_the_origin_and_adds_no_rows():
-    sql = (ROOT / "database/migrations/20261219180000_book_asking_us_market.sql").read_text(encoding="utf-8")
+    sql = (ROOT / "database/migrations/20261219170000_book_asking_us_market.sql").read_text(encoding="utf-8")
     body = "\n".join(line for line in sql.splitlines() if not line.startswith("--"))
     assert body.strip().startswith("begin;") and body.strip().endswith("commit;")
     for rule in ("marketplace in ('EBAY_GB', 'EBAY_US')", "item_count >= 3", "fx ? 'rate'",

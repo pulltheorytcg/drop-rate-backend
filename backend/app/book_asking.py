@@ -30,7 +30,7 @@ just what the market is... we can build that route for comics and manga"). Most 
 editions that few UK sellers list. Where the UK look-up found no exact listing, the same exact-ISBN
 look-up, with every one of the same edition checks, is made on eBay US (items located in the US,
 priced in USD). Off unless TCG_BOOK_ASKING_US_ENABLED is true, and it needs migration
-20261219180000_book_asking_us_market.sql; without it the step reports MIGRATION_MISSING and asks
+20261219170000_book_asking_us_market.sql; without it the step reports MIGRATION_MISSING and asks
 nothing. Choices, and why:
 
 * UK first, always. A UK price is never replaced by a US one (the save refuses to).

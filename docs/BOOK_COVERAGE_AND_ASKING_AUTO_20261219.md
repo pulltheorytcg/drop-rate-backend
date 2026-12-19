@@ -76,7 +76,7 @@ Where hidden books can still appear:
   `CATALOGUE_COVERAGE` receipt's `canonical_products` is a plain row count and still includes them.
 - No hidden book is held by a seller and none has media (checked live 19 Dec).
 
-## eBay US step (owner decision 19 Dec; `TCG_BOOK_ASKING_US_ENABLED`, default off; migration `20261219180000_book_asking_us_market.sql`, not applied)
+## eBay US step (owner decision 19 Dec; `TCG_BOOK_ASKING_US_ENABLED`, default off; migration `20261219170000_book_asking_us_market.sql`, not applied)
 
 Owner: "if that's the only place that we can get pricing, that's just what the market is... we can
 build that route for comics and manga."
