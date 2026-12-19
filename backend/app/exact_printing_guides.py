@@ -511,8 +511,11 @@ def _decode(raw, now):
     return {"expansions": state["expansions"], "blueprints": state["blueprints"]}, fetched
 
 
-async def printings_for(system_code, *, storage, client, now=None, sleep=asyncio.sleep):
-    """(stored or fresh CardTrader printings or None, status). Stored copy first; weekly refresh."""
+async def printings_for(system_code, *, storage, client, now=None, sleep=asyncio.sleep, fetch=None):
+    """(stored or fresh CardTrader printings or None, status). Stored copy first; weekly refresh.
+
+    ``fetch``: another reader with fetch_printings' signature (pokemon_japanese_exact uses it,
+    with its own state name ``system_code``)."""
     now = now or datetime.now(timezone.utc)
     name = _state_name(system_code)
     stored, fetched = None, None
@@ -525,7 +528,7 @@ async def printings_for(system_code, *, storage, client, now=None, sleep=asyncio
         return stored, "STORED"
     if client is not None:
         try:
-            fresh = await fetch_printings(client, system_code, sleep=sleep)
+            fresh = await (fetch or fetch_printings)(client, system_code, sleep=sleep)
         except Exception as exc:
             log.error("EXACT_PRINTINGS_FETCH_FAILED %s %s", system_code, type(exc).__name__)
         else:

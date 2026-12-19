@@ -183,8 +183,24 @@ POKEMON_GUIDE_SQL = """select b.provider, b.system_code, b.language, b.provider_
          from jsonb_array_elements($1::jsonb) x)"""
 
 
+# Pokemon, Japanese (19 Dec 2026, default OFF): pokemon_japanese_exact.py ties a Japanese printing
+# to its own Cardmarket product (set code = one Japanese CardTrader expansion, one number with the
+# same printed total on both sides, one Cardmarket ID in a Japanese Cardmarket expansion). The
+# same switch stores those guides and lets this rule and the coverage receipt count them.
+POKEMON_JP_EXACT_SETTING = "TCG_EXACT_ID_QUOTES_POKEMON_JP"
+POKEMON_JP_EXACT_BASIS = "CARDTRADER_JAPANESE_NUMBER_TOTAL_SINGLETON_CARDMARKET_ID"
+POKEMON_JP_GUIDE_SQL = POKEMON_GUIDE_SQL.replace(
+    "b.language = 'English'", "b.language = 'Japanese'").replace(
+    "and b.expires_at > $2",
+    "and b.expires_at > $2 and b.quotes->0->>'match_basis' = '" + POKEMON_JP_EXACT_BASIS + "'")
+
+
 def _on(name: str) -> bool:
     return os.getenv(name, "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def pokemon_jp_exact_enabled() -> bool:
+    return _on(POKEMON_JP_EXACT_SETTING)
 
 
 def masters_exact_enabled() -> bool:
@@ -200,7 +216,7 @@ def _positive(value: Any) -> int | None:
 
 
 def pokemon_exact_guide(guide: Any, *, finish: str, checked: Any, now: datetime,
-                        tcgdex_quotes: Any = None) -> int | None:
+                        tcgdex_quotes: Any = None, basis: str = POKEMON_EXACT_BASIS) -> int | None:
     """An English Pokemon printing's Cardmarket trend through CardTrader's exact ID, or None.
 
     Fail closed on anything unclear. The guide must be this printing's own stored catalogue
@@ -214,8 +230,12 @@ def pokemon_exact_guide(guide: Any, *, finish: str, checked: Any, now: datetime,
         keeps the Holofoil under `trend-holo`, which cannot be told from a reverse here);
       * a Reverse Holofoil row is never priced this way.
     If TCGdex names a Cardmarket product for the printing and it is a different one, the two
-    sources disagree and the printing is not priced.
+    sources disagree and the printing is not priced. ``basis``: the English exact basis, or
+    POKEMON_JP_EXACT_BASIS for a Japanese printing (its quotes must say Japanese).
     """
+    if basis not in {POKEMON_EXACT_BASIS, POKEMON_JP_EXACT_BASIS}:
+        return None
+    language = "Japanese" if basis == POKEMON_JP_EXACT_BASIS else None
     when = _time(checked)
     if (finish not in {"Normal", "Holofoil"} or when is None or not now - QUOTE_MAX_AGE <= when <= now
             or not isinstance(guide, list) or not guide or len(guide) > 4):
@@ -223,7 +243,8 @@ def pokemon_exact_guide(guide: Any, *, finish: str, checked: Any, now: datetime,
     products, trend, other_foil = set(), [], 0
     for quote in guide:
         if (not isinstance(quote, dict) or quote.get("source") != POKEMON_GUIDE_SOURCE
-                or quote.get("match_basis") != POKEMON_EXACT_BASIS or quote.get("guide_window_days")
+                or quote.get("match_basis") != basis or quote.get("guide_window_days")
+                or quote.get("reference_language") != language
                 or not str(quote.get("product_id") or "").isdigit()):
             return None
         products.add(str(quote["product_id"]))
@@ -364,12 +385,16 @@ async def market_prices(connection, cards: list[dict], *, now: datetime | None =
         keys[key] = dict(zip(("key", "provider", "system_code", "language", "provider_id"), (key, *identity)))
     views, quotes, guides = {}, {}, {}
     key_list = list(keys.values())
-    pokemon_exact = pokemon_exact_enabled()
+    guide_queries = [(sql, language) for sql, language, on in (
+        (POKEMON_GUIDE_SQL, "English", pokemon_exact_enabled()),
+        (POKEMON_JP_GUIDE_SQL, "Japanese", pokemon_jp_exact_enabled())) if on]
     for start in range(0, len(key_list), 100):
         chunk = json.dumps(key_list[start:start + 100])
-        if pokemon_exact and any(k["system_code"] == "POKEMON_TCG" and k["language"] == "English"
-                                 for k in key_list[start:start + 100]):
-            for record in await connection.fetch(POKEMON_GUIDE_SQL, chunk, now):
+        for sql, guide_language in guide_queries:
+            if not any(k["system_code"] == "POKEMON_TCG" and k["language"] == guide_language
+                       for k in key_list[start:start + 100]):
+                continue
+            for record in await connection.fetch(sql, chunk, now):
                 identity = (record["provider"], record["system_code"], record["language"], record["provider_id"])
                 guide = record["quotes"]
                 guides[identity] = (json.loads(guide) if isinstance(guide, str) else guide,
@@ -396,7 +421,8 @@ async def market_prices(connection, cards: list[dict], *, now: datetime | None =
                             cardmarket_quote(quoted, finish=card["variant"], language=language, checked=checked, now=now))
         if cardmarket_minor is None and identity in guides:
             guide, guide_checked = guides[identity]
-            cardmarket_minor = pokemon_exact_guide(guide, finish=card["variant"], checked=guide_checked,
-                                                   now=now, tcgdex_quotes=quoted)
+            cardmarket_minor = pokemon_exact_guide(
+                guide, finish=card["variant"], checked=guide_checked, now=now, tcgdex_quotes=quoted,
+                basis=POKEMON_JP_EXACT_BASIS if identity[2] == "Japanese" else POKEMON_EXACT_BASIS)
         out[i] = decide(asking=view, cardmarket_minor=cardmarket_minor)
     return out

@@ -240,7 +240,7 @@ def test_exact_id_switch_on_moves_printings_into_cardmarket_for_its_lines_only(m
     connection = ExactConnection()
     report = run(lc.measure(connection))
     asked = [args for sql, args in connection.calls if sql is lc.EXACT_ID_SQL]
-    assert asked == [("POKEMON_TCG", False, True), ("DRAGON_BALL_SUPER_MASTERS", False, True)]
+    assert asked == [("POKEMON_TCG", False, True, False), ("DRAGON_BALL_SUPER_MASTERS", False, True, False)]
     row = english(report, "POKEMON_TCG")
     assert (row["cardmarket"], row["guide_not_accepted"], row["no_price"], row["cardmarket_exact_id"]) == (84, 5, 10, 34)
     assert row["printings"] == 100 and row["ebay_3_sellers"] + row["cardmarket"] + row["guide_not_accepted"] + row["no_price"] == 100
