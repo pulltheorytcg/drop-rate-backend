@@ -32,6 +32,7 @@ from .db import user_connection
 from .library_coverage import scheduled_pass as library_coverage_pass
 from .cardmarket_guide_archive import scheduled_pass as cardmarket_guide_archive_pass
 from .drop_rate_estimates import scheduled_pass as drop_rate_estimates_pass
+from .price_history_reader import scheduled_pass as price_history_pass
 from .job_database import lock_session
 from .fx import EcbHistoricalFxProvider
 from .database_capacity import check_database_capacity
@@ -677,6 +678,12 @@ async def daily_pass(pool,settings):
                 await drop_rate_estimates_pass(pool,actor,now=now)
             except Exception as exc:
                 log.error('DROP_RATE_ESTIMATES_PASS_FAILED %s',type(exc).__name__)
+            # 19 Dec 2026: read our archived price history back into daily points
+            # (TCG_PRICE_HISTORY_READER_ENABLED, default off). Bounded; never raises into this pass.
+            try:
+                await price_history_pass(pool,actor,now=now)
+            except Exception as exc:
+                log.error('PRICE_HISTORY_BACKFILL_PASS_FAILED %s',type(exc).__name__)
             latest={r['job']:r for r in jobs}
             latest[TCGCSV_JOB]=last.get(TCGCSV_JOB)
             sealed_refreshed=False

@@ -55,6 +55,9 @@ log = logging.getLogger(__name__)
 MODEL_VERSION = "drop-rate-estimate-v1"
 COMPUTE_SETTING = "TCG_DROP_RATE_ESTIMATES_ENABLED"
 DISPLAY_SETTING = "TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED"
+# 19 Dec 2026: stale own evidence follows its group's measured movement (price_history_reader.py).
+TREND_SETTING = "TCG_DROP_RATE_ESTIMATES_TREND_ENABLED"
+TREND_MIN_RATIO, TREND_MAX_RATIO = 0.5, 2.0   # a group moving more than this is not trusted
 
 OBSERVED_MAX_AGE = timedelta(days=7)      # Tier A Cardmarket window (market_price.QUOTE_MAX_AGE)
 EVIDENCE_MAX_AGE = timedelta(days=30)     # older own evidence is not used at all
@@ -153,6 +156,10 @@ def display_enabled() -> bool:
     return os.getenv(DISPLAY_SETTING, "false").strip().lower() in _ON
 
 
+def trend_enabled() -> bool:
+    return os.getenv(TREND_SETTING, "false").strip().lower() in _ON
+
+
 def _amount(value: Any) -> int | None:
     """A positive whole number of pence, or None. Booleans, floats and text are not amounts."""
     return value if type(value) is int and 0 < value < 1_000_000_000 else None
@@ -230,8 +237,40 @@ def _identity(row: dict) -> dict:
     return {key: row[key] for key in ("provider", "system_code", "language", "provider_id")}
 
 
-def estimate(row: dict, stats: dict | None, now: datetime) -> tuple[dict | None, str]:
-    """(estimate, reason) for one printing with no observed price. Blank unless a rule allows it."""
+def apply_trend(made: dict, move: dict | None) -> tuple[dict | None, str | None]:
+    """A STALE_OBSERVED estimate moved by its group's measured movement over the same days.
+
+    The value becomes source value x group ratio; the band keeps the unadjusted band and is widened
+    to cover the adjusted value (never narrowed). Every cap still applies: at GBP 50 or more it is
+    blank. No movement, or a movement outside 0.5x to 2x: the estimate is left as it was.
+    """
+    if move is None:
+        return made, None
+    ratio = move.get("ratio")
+    if not isinstance(ratio, (int, float)) or not TREND_MIN_RATIO <= ratio <= TREND_MAX_RATIO:
+        return dict(made, inputs=dict(made["inputs"], trend={"used": False, "reason": "RATIO_OUT_OF_RANGE",
+                                                              "ratio": ratio, "sample": move.get("sample")})), None
+    source = made["estimate_minor"]
+    adjusted = max(1, int(round(source * ratio)))
+    if adjusted >= HIGH_VALUE_BLANK_MINOR:
+        return None, "HIGH_VALUE_LEFT_BLANK"
+    _, factor, cheap_confidence, dear_confidence = GUIDE_CLASSES[made["evidence_class"]]
+    factor = max(factor, 1.5)
+    return dict(made, estimate_minor=adjusted,
+                low_minor=max(1, min(made["low_minor"], int(adjusted / factor))),
+                high_minor=max(made["high_minor"], adjusted, int(round(adjusted * factor))),
+                confidence=cheap_confidence if adjusted < LOW_CONFIDENCE_CAP_MINOR else dear_confidence,
+                inputs=dict(made["inputs"], trend={"used": True, "ratio": ratio, "sample": move.get("sample"),
+                                                   "from": move.get("start"), "to": move.get("end"),
+                                                   "unadjusted_minor": source})), None
+
+
+def estimate(row: dict, stats: dict | None, now: datetime, trend=None) -> tuple[dict | None, str]:
+    """(estimate, reason) for one printing with no observed price. Blank unless a rule allows it.
+
+    ``trend``, when given (trend switch on), is called as ``trend(row, start_day, end_day)`` and
+    returns the group's movement or None; only STALE_OBSERVED estimates use it.
+    """
     guide = own_guide(row, now)
     if guide:
         kind, amount, at = guide
@@ -246,6 +285,17 @@ def estimate(row: dict, stats: dict | None, now: datetime) -> tuple[dict | None,
                 return None, "GUIDE_DISAGREES_WITH_PEERS"
         if now - at > OBSERVED_MAX_AGE:
             factor = max(factor, 1.5)
+        if trend is not None and kind == "STALE_OBSERVED":
+            made = dict(_identity(row), estimate_minor=amount, low_minor=max(1, int(amount / factor)),
+                        high_minor=max(amount, int(round(amount * factor))), method=OWN_GUIDE,
+                        evidence_class=kind, confidence=cheap_confidence if amount < LOW_CONFIDENCE_CAP_MINOR
+                        else dear_confidence, sample_size=1, evidence_at=at.isoformat(),
+                        inputs={"source": row.get("m_source"), "match_basis": None,
+                                "valuation_role": row.get("m_role"), "source_value_minor": amount,
+                                "age_days": (now - at).days,
+                                "peer_median_minor": round(stats["median"]) if stats else None})
+            made, blank = apply_trend(made, trend(row, at.date(), now.date()))
+            return (made, kind) if made else (None, blank)
         return dict(_identity(row), estimate_minor=amount, low_minor=max(1, int(amount / factor)),
                     high_minor=max(amount, int(round(amount * factor))), method=OWN_GUIDE,
                     evidence_class=kind,
@@ -281,8 +331,8 @@ def _valid(row: Any) -> bool:
             for k in ("provider", "system_code", "language", "provider_id")))
 
 
-def estimate_line(rows: Iterable[dict], *, now: datetime) -> dict:
-    """Every estimate for one line. Pure: same rows and clock, same result."""
+def estimate_line(rows: Iterable[dict], *, now: datetime, trend=None) -> dict:
+    """Every estimate for one line. Pure: same rows and clock (and trend), same result."""
     rows = [row for row in rows if _valid(row)]
     peers: dict[tuple, list[tuple[int, datetime]]] = defaultdict(list)
     for row in rows:
@@ -304,13 +354,58 @@ def estimate_line(rows: Iterable[dict], *, now: datetime) -> dict:
         if observed(row, now):
             reasons["OBSERVED"] += 1
             continue
-        made, reason = estimate(row, stats.get(cohort_key(row)), now)
+        made, reason = (estimate(row, stats.get(cohort_key(row)), now) if trend is None
+                        else estimate(row, stats.get(cohort_key(row)), now, trend))
         reasons[reason] += 1
         if made:
             estimates.append(made)
     return {"printings": len(seen), "observed": reasons["OBSERVED"], "estimated": len(estimates),
             "blank": len(seen) - reasons["OBSERVED"] - len(estimates),
             "reasons": dict(sorted(reasons.items())), "estimates": estimates}
+
+
+def line_trend(rows: Iterable[dict], series: dict):
+    """The ``trend`` callable for one line: a printing's set-and-rarity group (``cohort_key``) and
+    its measured movement, from the line's ``REFERENCE_MARKET_VALUE`` series, leaving the printing
+    itself out. Pure."""
+    from .price_history_reader import library_key, movement
+    groups: dict[tuple, dict] = defaultdict(dict)
+    for row in rows:
+        if not _valid(row):
+            continue
+        key = cohort_key(row)
+        item = library_key("CARD", row["provider"], row["language"], row["provider_id"])
+        if key and item and item in series:
+            groups[key][item] = series[item]
+
+    def trend(row, start, end):
+        key = cohort_key(row)
+        if key is None:
+            return None
+        return movement(groups.get(key, {}), start, end,
+                        exclude=library_key("CARD", row["provider"], row["language"], row["provider_id"]))
+    return trend
+
+
+async def _load_trend(pool, actor: UUID, system: str, rows: list, now: datetime, run_id):
+    """The line's trend, or (None, reason). A missing table or a failed read never fails the line."""
+    from .access_control import require_platform_admin
+    from .db import user_connection
+    from .price_history_reader import TABLES_SQL, TREND_TOLERANCE_DAYS, load_line_series
+    try:
+        async with user_connection(pool, actor, f"drop-rate-estimates-trend:{run_id}:{system}",
+                                   readonly_snapshot=True) as connection:
+            await require_platform_admin(connection)
+            if not await connection.fetchval(TABLES_SQL):
+                return None, "PRICE_HISTORY_MIGRATION_MISSING"
+            since = (now - EVIDENCE_MAX_AGE - timedelta(days=TREND_TOLERANCE_DAYS)).date()
+            series = await load_line_series(connection, system, since)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.error("DROP_RATE_ESTIMATES_TREND_FAILED system=%s type=%s", system, type(exc).__name__)
+        return None, type(exc).__name__
+    return line_trend(rows, series), None
 
 
 def _band(minor: float) -> str:
@@ -400,7 +495,13 @@ async def recompute(pool, actor: UUID, *, now: datetime | None = None, apply: bo
                                        readonly_snapshot=True) as connection:
                 await require_platform_admin(connection)
                 rows = [dict(r) for r in await connection.fetch(EVIDENCE_SQL, system)]
-            result = estimate_line(rows, now=now)
+            if trend_enabled():
+                trend, unavailable = await _load_trend(pool, actor, system, rows, now, run_id)
+                result = estimate_line(rows, now=now, trend=trend)
+                result["trend"] = {"unavailable": unavailable, "adjusted": sum(
+                    1 for e in result["estimates"] if (e["inputs"].get("trend") or {}).get("used"))}
+            else:
+                result = estimate_line(rows, now=now)
             estimates = result.pop("estimates")
             result["backtest"] = backtest_line(rows, now=now)
             result["by_method"] = dict(Counter(e["evidence_class"] for e in estimates))
