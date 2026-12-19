@@ -12,6 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from . import english_display
 from .slab_certificate_alerts import check_cross_account_certificate
 from .slab_official_photo import prepare_listing_photos, save_official_slab_photo
 from .access_control import require_owner_portal_request
@@ -1232,6 +1233,8 @@ async def owner_inventory(
                 item["grading_check"] = grading_summary(item["grading_check"])
         await add_reference_artwork(connection, items)
         await add_shared_inventory_media(connection, items)
+        # English words for Japanese cards (19 Dec 2026; english_display.py): display text only.
+        items = await english_display.overlay(connection, items)
 
         # Preserve the selected group order after fetching all exact copies.
         # Otherwise a name-sorted page would be silently reordered by updates.
