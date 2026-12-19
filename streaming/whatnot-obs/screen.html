@@ -19,7 +19,7 @@
       radial-gradient(800px 700px at 10% 92%,rgba(255,138,43,.30),transparent 60%),
       linear-gradient(170deg,var(--navy-2),var(--navy) 60%);
     display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
-  .rays{position:absolute;inset:-400px;opacity:.10;
+  .rays{position:absolute;inset:-400px;opacity:.05;
     background:repeating-conic-gradient(from 0deg at 50% 50%,var(--cyan) 0 6deg,transparent 6deg 18deg);
     animation:spin 90s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
@@ -34,9 +34,11 @@
     box-shadow:0 0 50px rgba(34,223,242,.35)}
   .line{margin-top:46px;font:800 40px/1.35 var(--body);color:var(--cream);max-width:900px}
   .line b{color:var(--cyan)}
-  .ribbon{position:absolute;left:0;right:0;bottom:0;height:70px;
-    background:linear-gradient(90deg,var(--orange),var(--red));display:flex;align-items:center;justify-content:center;
-    font:400 38px/1 var(--display);letter-spacing:.12em;color:#fff;white-space:nowrap}
+  .ribbon{position:absolute;left:0;right:0;bottom:0;height:84px;
+    background:linear-gradient(180deg,#0c2a5c,var(--navy));border-top:2px solid var(--gold);
+    display:flex;align-items:center;justify-content:center;gap:0;
+    font:700 28px/1 var(--body);letter-spacing:.1em;color:var(--cream);text-transform:uppercase;white-space:nowrap}
+  .ribbon em{font-style:normal;color:var(--gold)}
   .ribbon b{color:var(--gold);margin:0 22px}
   .hidden{display:none}
   @property --a{syntax:"<angle>";inherits:false;initial-value:0deg}
@@ -45,10 +47,6 @@
     -webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);
     mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);animation:turn 6s linear infinite}
   @keyframes turn{to{--a:360deg}}
-  body{background-size:100% 100%;animation:shift 10s ease-in-out infinite alternate}
-  @keyframes shift{to{filter:hue-rotate(-25deg) saturate(1.15)}}
-  .ribbon{background:linear-gradient(90deg,var(--orange),var(--red),#c2187a,var(--blue),var(--orange)) 0 0/400% 100%!important;
-    animation:slide 14s linear infinite}
   @keyframes slide{to{background-position:400% 0}}
 </style>
 </head>
@@ -61,7 +59,7 @@
     <div class="count hidden" id="count">05:00</div>
     <p class="line" id="line"></p>
   </div>
-  <div class="ribbon">DROP RATE <b>★</b> SHOP 24/7 AT DROPRATE.CO.UK <b>★</b> TCG</div>
+  <div class="ribbon"><em>droprate.co.uk</em><b>★</b>Drop Rate app<b>★</b><em class="h">@droprate</em></div>
 <script>
   const q = new URLSearchParams(location.search);
   const mode = q.get('mode') || 'starting';
@@ -73,6 +71,7 @@
   document.getElementById('h').innerHTML = copy.h;
   document.getElementById('line').innerHTML = q.get('line') ? q.get('line').replace(/[<>&]/g,'') : copy.line;
 
+  if (q.get('handle')) document.querySelector('.ribbon .h').textContent = '@' + q.get('handle').replace(/[^A-Za-z0-9_.]/g,'');
   if (mode === 'starting') {
     const el = document.getElementById('count');
     el.classList.remove('hidden');

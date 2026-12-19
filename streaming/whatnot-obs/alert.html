@@ -1,74 +1,107 @@
 <!DOCTYPE html>
 <!--
-  Drop Rate pop-up alert (OBS Browser Source, 1080 x 1920, transparent).
-  Plays once each time the source is shown. Pick the alert with ?type=
-    hit     BIG HIT!
-    slab    GRADED GRAIL
-    sold    SOLD!
-    follow  FOLLOW FOR THE NEXT DROP
-  Optional: &text=Your%20words  replaces the sub-line.
+  Drop Rate pop-up (OBS Browser Source, 1080 x 1920, transparent). Plays once each time it is shown.
+  Pick the pop-up with ?type=
+    hit      BIG HIT            (a big pull)
+    grail    GRAIL PULLED       (a top card)
+    winner   WINNER             (someone won something big; add &who=username)
+    sold     SOLD
+    follow   FOLLOW US          (social plug)
+  Optional: &who=username   &card=Card%20name   &line=Your%20words
 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Drop Rate alert</title>
+<title>Drop Rate pop-up</title>
 <link rel="stylesheet" href="brand.css">
 <style>
   body{background:transparent}
-  .stage{position:absolute;left:0;right:0;top:110px;height:620px;transform:scale(.8);display:grid;place-items:center}
-  .burst{position:absolute;width:900px;height:900px;border-radius:50%;
-    background:repeating-conic-gradient(from 0deg,rgba(255,200,61,.85) 0 8deg,transparent 8deg 20deg);
-    -webkit-mask:radial-gradient(circle,#000 30%,transparent 68%);mask:radial-gradient(circle,#000 30%,transparent 68%);
-    animation:burst 3.6s ease-out forwards}
-  @keyframes burst{0%{transform:scale(.2) rotate(0);opacity:0}12%{opacity:1}80%{opacity:.9}100%{transform:scale(1.15) rotate(40deg);opacity:0}}
-  .card{position:relative;width:860px;padding:44px 40px 40px;text-align:center;
-    background:linear-gradient(160deg,var(--navy-2),var(--navy));border:8px solid var(--gold);border-radius:40px;
-    box-shadow:0 0 0 8px var(--navy),0 0 80px rgba(255,200,61,.6),0 30px 60px rgba(0,0,0,.6);
-    animation:pop 3.6s cubic-bezier(.2,1.6,.4,1) forwards}
-  @keyframes pop{0%{transform:scale(.3) rotate(-8deg);opacity:0}10%{transform:scale(1.06) rotate(2deg);opacity:1}
-    16%{transform:scale(1) rotate(0)}84%{transform:scale(1);opacity:1}100%{transform:scale(.7) translateY(80px);opacity:0}}
-  .emblem{position:absolute;left:50%;top:-110px;width:190px;height:190px;transform:translateX(-50%);
-    border-radius:50%;background:var(--navy);border:8px solid var(--gold);display:grid;place-items:center;
-    box-shadow:0 0 0 6px var(--navy),0 0 40px rgba(34,223,242,.6)}
-  .emblem svg{width:130px;height:130px;animation:spin 3.6s ease-out}
-  @keyframes spin{from{transform:rotate(-180deg) scale(.4)}to{transform:rotate(0) scale(1)}}
-  h1{margin-top:62px;font:400 170px/.9 var(--display);color:var(--gold);letter-spacing:.01em;
-    -webkit-text-stroke:7px var(--navy);paint-order:stroke fill;text-shadow:0 9px 0 var(--orange),0 16px 0 var(--navy)}
-  p{margin-top:28px;font:400 44px/1.1 var(--display);letter-spacing:.12em;color:var(--cyan);text-transform:uppercase}
-  .spark{position:absolute;width:26px;height:26px;background:var(--cyan);
-    clip-path:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%);
-    animation:spark 1.6s ease-out infinite}
-  @keyframes spark{0%{transform:scale(0)}40%{transform:scale(1.4)}100%{transform:scale(0)}}
+  :root{--t:5.2s}
+
+  /* Sits in the face-cam third, clear of Whatnot's name bar and the phone side-cut */
+  .stage{position:absolute;left:110px;right:110px;top:250px;height:360px;display:grid;place-items:center}
+
+  .panel{position:relative;width:100%;padding:40px 44px 36px 190px;border-radius:26px;overflow:hidden;
+    background:linear-gradient(135deg,rgba(11,40,86,.96),rgba(7,27,63,.97));
+    box-shadow:0 24px 60px rgba(0,0,0,.55);
+    animation:panel var(--t) cubic-bezier(.2,.9,.2,1) forwards}
+  @keyframes panel{0%{clip-path:inset(0 100% 0 0 round 26px)}
+    12%{clip-path:inset(0 0 0 0 round 26px)}88%{clip-path:inset(0 0 0 0 round 26px)}
+    100%{clip-path:inset(0 0 0 100% round 26px)}}
+
+  /* Thin gold border */
+  .panel::before{content:"";position:absolute;inset:0;border-radius:26px;padding:3px;
+    background:conic-gradient(from 200deg,var(--gold),#fff1b8,var(--gold),var(--orange),var(--gold));
+    -webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);
+    mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+  /* One light sweep as it lands */
+  .panel::after{content:"";position:absolute;inset:0;
+    background:linear-gradient(105deg,transparent 40%,rgba(255,255,255,.22) 50%,transparent 60%);
+    transform:translateX(-100%);animation:sweep 1.6s .7s ease-out forwards}
+  @keyframes sweep{to{transform:translateX(100%)}}
+
+  /* Compass emblem, from the logo */
+  .emblem{position:absolute;left:34px;top:50%;width:128px;height:128px;margin-top:-64px;border-radius:50%;
+    background:radial-gradient(circle,#123a73,var(--navy) 70%);box-shadow:0 0 0 3px var(--gold),0 0 30px rgba(255,200,61,.45)}
+  .emblem .ring{position:absolute;inset:8px;border-radius:50%;border:2px dashed rgba(255,200,61,.6);animation:turn 9s linear infinite}
+  .emblem svg{position:absolute;inset:14px;animation:spinIn 1.2s .25s cubic-bezier(.2,1.4,.3,1) both}
+  @keyframes turn{to{transform:rotate(360deg)}}
+  @keyframes spinIn{from{transform:rotate(-270deg) scale(0);opacity:0}to{transform:rotate(0) scale(1);opacity:1}}
+
+  .kicker{font:700 24px/1 var(--body);letter-spacing:.42em;color:var(--cyan);text-transform:uppercase;
+    opacity:0;animation:up .6s .45s ease-out forwards}
+  h1{margin-top:12px;font:400 104px/.92 var(--display);letter-spacing:.02em;text-transform:uppercase;
+    background:linear-gradient(180deg,#fff6cf 0%,var(--gold) 45%,#e89a1c 100%);-webkit-background-clip:text;background-clip:text;color:transparent;
+    filter:drop-shadow(0 4px 0 rgba(0,0,0,.35));opacity:0;animation:up .6s .55s ease-out forwards}
+  .rule{height:2px;margin:16px 0 14px;width:0;background:linear-gradient(90deg,var(--gold),transparent);animation:rule .8s .8s ease-out forwards}
+  @keyframes rule{to{width:100%}}
+  .line{font:600 32px/1.25 var(--body);color:var(--cream);opacity:0;animation:up .6s .9s ease-out forwards}
+  .line b{color:var(--gold);font-weight:800}
+  @keyframes up{from{transform:translateY(14px);opacity:0}to{transform:none;opacity:1}}
+
+  /* Gold motes drifting up behind the text */
+  .mote{position:absolute;width:6px;height:6px;border-radius:50%;background:var(--gold);opacity:0;
+    box-shadow:0 0 10px var(--gold);animation:mote 3s ease-out infinite}
+  @keyframes mote{0%{transform:translateY(0);opacity:0}20%{opacity:.9}100%{transform:translateY(-140px);opacity:0}}
 </style>
 </head>
 <body>
   <div class="stage">
-    <div class="burst"></div>
-    <div class="card">
-      <div class="emblem">
-        <!-- compass star, as in the Drop Rate logo -->
-        <svg viewBox="0 0 100 100"><polygon fill="#ffc83d" stroke="#071b3f" stroke-width="3"
-          points="50,2 59,41 98,50 59,59 50,98 41,59 2,50 41,41"/>
-          <polygon fill="#22dff2" stroke="#071b3f" stroke-width="2" points="50,22 55,45 78,50 55,55 50,78 45,55 22,50 45,45"/></svg>
+    <div class="panel" id="panel">
+      <div class="emblem"><span class="ring"></span>
+        <svg viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 58,42 100,50 58,58 50,100 42,58 0,50 42,42"/>
+          <polygon fill="#22dff2" points="50,24 54,46 76,50 54,54 50,76 46,54 24,50 46,46"/>
+          <circle cx="50" cy="50" r="5" fill="#071b3f"/></svg>
       </div>
+      <div class="kicker" id="k"></div>
       <h1 id="h"></h1>
-      <p id="p"></p>
-      <i class="spark" style="left:40px;top:60px"></i>
-      <i class="spark" style="right:50px;top:110px;animation-delay:.4s;background:var(--gold)"></i>
-      <i class="spark" style="left:90px;bottom:40px;animation-delay:.8s;background:var(--gold)"></i>
-      <i class="spark" style="right:110px;bottom:30px;animation-delay:1.1s"></i>
+      <div class="rule"></div>
+      <div class="line" id="l"></div>
     </div>
   </div>
 <script>
   const q = new URLSearchParams(location.search);
-  const c = {
-    hit:{h:'BIG HIT!', p:'Pulled live on Drop Rate'},
-    slab:{h:'GRAIL!', p:'Graded slab on the block'},
-    sold:{h:'SOLD!', p:'Congrats, it\u2019s yours'},
-    follow:{h:'FOLLOW', p:'Don\u2019t miss the next drop'},
-  }[q.get('type') || 'hit'] || {h:'DROP RATE', p:''};
-  document.getElementById('h').textContent = c.h;
-  document.getElementById('p').textContent = q.get('text') || c.p;
+  const clean = v => (v || '').replace(/[<>&"]/g, '').slice(0, 60);
+  const who = clean(q.get('who')), card = clean(q.get('card'));
+  const types = {
+    hit:    {k:'Live on Drop Rate', h:'Big hit', l: card ? `<b>${card}</b>` : 'Pulled live, right here.'},
+    grail:  {k:'Drop Rate', h:'Grail pulled', l: card ? `<b>${card}</b>` : 'One for the collection.'},
+    winner: {k:'Congratulations', h:'Winner', l: who ? `<b>@${who}</b>${card ? ' takes ' + card : ''}` : 'Packed and posted with care.'},
+    sold:   {k:'Drop Rate', h:'Sold', l: who ? `To <b>@${who}</b>` : 'Next card coming up.'},
+    follow: {k:'Never miss a drop', h:'Follow us', l:'<b>droprate.co.uk</b> &nbsp;·&nbsp; Drop Rate app'},
+  };
+  const t = types[q.get('type')] || types.hit;
+  document.getElementById('k').textContent = t.k;
+  document.getElementById('h').textContent = t.h;
+  if (q.get('line')) document.getElementById('l').textContent = clean(q.get('line'));
+  else document.getElementById('l').innerHTML = t.l;
+  const p = document.getElementById('panel');
+  for (let i = 0; i < 10; i++) {
+    const m = document.createElement('i'); m.className = 'mote';
+    m.style.left = (200 + Math.random() * 620) + 'px'; m.style.bottom = (Math.random() * 60) + 'px';
+    m.style.animationDelay = (0.6 + Math.random() * 2.5) + 's';
+    p.appendChild(m);
+  }
 </script>
 </body>
 </html>
