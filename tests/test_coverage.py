@@ -43,3 +43,7 @@ def test_summarise_splits_held_from_catalogue_only():
     assert cv.summarise(rows) == {
         "held": {"total": 15, "no_picture": 1, "no_price": 6, "neither": 1},
         "catalogue_only": {"total": 780, "no_picture": 780, "no_price": 779, "neither": 779}}
+
+
+def test_books_hidden_as_out_of_scope_are_not_counted_as_a_gap():
+    assert "where pr.identity_status is distinct from 'HIDDEN_OUT_OF_SCOPE'" in cv.COVERAGE_SQL

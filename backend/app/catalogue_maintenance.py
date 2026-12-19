@@ -59,6 +59,7 @@ from .pokewallet_dragon_ball_market import refresh_pokewallet_dragon_ball
 from .pokewallet_pokemon_market import refresh_pokewallet_pokemon
 from .tcgcsv_market import refresh_exports, JOB as TCGCSV_JOB
 from .tcgcsv_pokemon_artwork import daily_fill as tcgcsv_pokemon_daily_fill
+from .book_asking import auto_pass as book_asking_auto_pass
 from .unlinked_stock_links import daily_pass as unlinked_stock_daily_pass
 from .dragon_ball_market import refresh_dragon_ball_prices
 from .pokemon_catalogue_market import refresh_pokemon_catalogue_prices
@@ -903,6 +904,13 @@ async def daily_pass(pool,settings):
                 await tcgcsv_pokemon_daily_fill(pool,actor)
             except Exception as exc:
                 log.error('TCGCSV_POKEMON_ARTWORK_FAILED %s',type(exc).__name__)
+            # eBay UK asking prices for exact comic and manga editions (19 Dec 2026): the founder
+            # look-up, run by itself. Off unless TCG_BOOK_ASKING_AUTO_ENABLED; bounded per pass
+            # and by the shared 500-call day; never raises into this pass.
+            try:
+                await book_asking_auto_pass(pool,settings,actor)
+            except Exception as exc:
+                log.error('BOOK_ASKING_AUTO_FAILED %s',type(exc).__name__)
             # Held stock with no library link at all: link the rows that match exactly one
             # printing (15 Dec 2026). Off unless TCG_UNLINKED_STOCK_LINKS_ENABLED; once a UTC
             # day; never raises into this pass.

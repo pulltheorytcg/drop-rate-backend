@@ -165,6 +165,7 @@ from .free_reader_speed_check import router as free_reader_speed_check_router
 from . import route_health
 from .whatnot_synced_buy_it_now import router as whatnot_synced_buy_it_now_router
 from .book_asking import router as book_asking_router
+from .book_coverage import router as book_coverage_router
 from .recognition_free_path_benchmark import router as recognition_free_path_benchmark_router
 from .catalogue_library_links import router as catalogue_library_links_router
 from .unlinked_stock_links import router as unlinked_stock_links_router
@@ -888,4 +889,6 @@ def create_app() -> FastAPI:
     app.include_router(language_check_router)
     app.include_router(whatnot_synced_buy_it_now_router)
     app.include_router(book_asking_router)
+    # 19 Dec 2026: what a comic or manga row really shows (cover and price), read only.
+    app.include_router(book_coverage_router)
     return app

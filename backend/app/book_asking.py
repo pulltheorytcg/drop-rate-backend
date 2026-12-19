@@ -18,11 +18,19 @@ Founder only:
                                                are due, calls left today. Changes nothing.
     POST /api/v1/founder/book-asking/run       {"confirm": "RUN_BOOK_ASKING", "limit": 1..50}: looks
                                                up the next due editions and saves each result.
+
+Automatic pass (19 Dec 2026): until now a price was only looked up when a founder pressed run, so the
+one price found on 6 Dec lapsed after its week and no book showed a price. ``auto_pass`` does the same
+look-up from the catalogue maintenance pass: the same queue (stock first), the same checks, the same
+table, the same shared 500-call day. Off unless TCG_BOOK_ASKING_AUTO_ENABLED is true. It adds no new
+source, rule or figure; an edition with no exact listing stays without a price.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Annotated, Any, Literal
@@ -34,6 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .access_control import require_platform_admin, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
 from .book_ebay_context import BookListingContextService, edition_target
+from .database_capacity import operator_bulk_hold_requested
 from .db import user_connection
 from .ebay_call_ledger import (BOOK_ASKING_JOB, NEW_LINE_DAILY_CAP, NEW_LINE_JOBS, NEW_LINES_USED_TODAY_SQL,
                                ledger_hook)
@@ -49,6 +58,13 @@ NOT_FOUND_DAYS = 14     # an edition with no exact listing is tried again after 
 CALLS_PER_EDITION = 7
 STOP_REASONS = {"DAILY_CALL_LIMIT", "CALL_LEDGER_REQUIRED", "CALL_LEDGER_UNAVAILABLE", "PROVIDER_ACCESS_REQUIRED",
                 "PROVIDER_RATE_LIMIT", "PROVIDER_UNAVAILABLE", "CREDENTIALS_REQUIRED"}
+
+AUTO_FLAG = "TCG_BOOK_ASKING_AUTO_ENABLED"
+AUTO_MAX_EDITIONS = 60       # one maintenance pass looks up at most this many editions
+AUTO_TIMEOUT_SECONDS = 300   # and gives the rest of the pass its turn after five minutes
+# Editions whose look-up ended in nothing that can be saved (for example BUSY) are left until the
+# next UTC day in this process, so one stubborn edition cannot use the day's calls by itself.
+_auto_unconcluded: dict[str, Any] = {}
 
 EDITIONS_SQL = """select b.*,p.product_type,p.language,p.identity_key,
     pr.identity_status as profile_status,pr.release_date as profile_release_date,
@@ -191,3 +207,76 @@ async def book_asking_run(payload: RunRequest, request: Request,
     return {"mode": "APPLIED", "saved": sum(1 for r in results if r["status"] != "NOT_SAVED"),
             "found": sum(1 for r in results if r["status"] == "AVAILABLE"), "stopped": stopped,
             "results": results, "calls_used_today": used_after, "daily_cap": NEW_LINE_DAILY_CAP}
+
+
+def auto_enabled() -> bool:
+    return os.getenv(AUTO_FLAG, "false").strip().lower() in {"1", "true", "yes"}
+
+
+async def _auto(pool: Any, settings: Any, actor: Any, service: Any, clock: Any) -> dict:
+    async def read() -> tuple[list[dict[str, Any]], int]:
+        async with user_connection(pool, actor, f"book-asking-auto:{uuid4()}", readonly_snapshot=True) as connection:
+            await require_platform_admin(connection)
+            return ([dict(r) for r in await connection.fetch(EDITIONS_SQL)],
+                    int(await connection.fetchval(NEW_LINES_USED_TODAY_SQL, sorted(NEW_LINE_JOBS))))
+
+    rows, used = await read()
+    today = clock().date()
+    for key in [k for k, day in _auto_unconcluded.items() if day != today]:
+        del _auto_unconcluded[key]
+    planned = plan(rows, now=clock())
+    queue = [e for e in planned["queue"] if e["target"].catalogue_id not in _auto_unconcluded]
+    report = {"editions": planned["editions"], "due": len(queue), "looked_up": 0, "found": 0, "not_found": 0,
+              "not_saved": 0, "stopped": None, "calls_used_today": used, "daily_cap": NEW_LINE_DAILY_CAP}
+    if not queue:
+        return {**report, "reason": "NOTHING_DUE"}
+    if used >= NEW_LINE_DAILY_CAP:
+        return {**report, "reason": "DAILY_CALL_LIMIT"}
+    service = service or _service(settings, str(actor), pool)
+    for edition in queue[:AUTO_MAX_EDITIONS]:
+        target = edition["target"]
+        result = await service.get(target)
+        row = stored(result, target, now=clock())
+        if row is None:
+            reason = result.get("reason") or "NOT_CONCLUDED"
+            if reason in STOP_REASONS:
+                report["stopped"] = reason
+                break
+            _auto_unconcluded[target.catalogue_id] = today
+            report["not_saved"] += 1
+            continue
+        async with user_connection(pool, actor, f"book-asking-auto:{uuid4()}") as connection:
+            await require_platform_admin(connection)
+            await connection.execute(SAVE_SQL, *row)
+        report["looked_up"] += 1
+        report["found" if row[2] == "AVAILABLE" else "not_found"] += 1
+    return report
+
+
+async def auto_pass(pool: Any, settings: Any, actor: Any, *, service: Any = None, clock: Any = None) -> dict | None:
+    """Catalogue-pass hook. Does nothing with the switch off; never raises (except cancellation).
+
+    Every result already saved stays saved when a later edition fails, times out or the day's calls
+    run out; the next pass carries on from the same queue, because a saved row is no longer due.
+    """
+    if not auto_enabled():
+        return None
+    clock = clock or (lambda: datetime.now(timezone.utc))
+    try:
+        if operator_bulk_hold_requested():
+            report = {"reason": "OPERATOR_BULK_HOLD", "looked_up": 0}
+        elif service is None and not (getattr(settings, "ebay_client_id", None)
+                                      and getattr(settings, "ebay_client_secret", None)
+                                      and getattr(settings, "ebay_marketplace_id", None) == "EBAY_GB"):
+            report = {"reason": "CREDENTIALS_REQUIRED", "looked_up": 0}
+        else:
+            report = await asyncio.wait_for(_auto(pool, settings, actor, service, clock),
+                                            timeout=AUTO_TIMEOUT_SECONDS)
+        log.warning("BOOK_ASKING_AUTO %s", json.dumps(report, sort_keys=True))
+        return report
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        reason = "TIMEOUT" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__
+        log.error("BOOK_ASKING_AUTO_FAILED reason=%s", reason)
+        return {"reason": reason, "looked_up": 0}
