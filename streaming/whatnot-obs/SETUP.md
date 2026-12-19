@@ -36,7 +36,7 @@ You'll build five **scenes**. A scene is one screen layout you can switch to wit
    - **Mac:** double-click **DropRate-Stream.zip** in Downloads, then drag the `DropRate-Stream` folder into **Documents**.
 
    Don't move or rename it afterwards, because OBS will look for the files there.
-2. Install the font, then close OBS and open it again:
+2. Install the font (only needed if you add your own OBS text), then close OBS and open it again:
    - **Windows:** in `DropRate-Stream\assets`, right-click **Bangers-Regular.ttf** → **Install**.
    - **Mac:** in `DropRate-Stream/assets`, double-click **Bangers-Regular.ttf** → **Install Font**.
 3. **Get each file's address.** You'll need these later. Open `live-overlay.html` in **Google Chrome** (drag the file onto a Chrome window) and copy what's in the address bar. It looks like:
@@ -70,9 +70,9 @@ In the **Scenes** box (bottom left), click **+** and name it `Live`. Then add th
 1. **+ → Video Capture Device**, name it `Card cam`, and pick the card camera from the **Device** list. (On some Mac versions of OBS this is called **macOS Camera** or **Camera**.)
    - **Windows:** if the picture is dark or soft, scroll down in the same window, set **Resolution/FPS Type** to **Custom**, and choose **1920x1080**.
 2. Right-click it, then **Transform → Edit Transform**, and set:
-   - Position: **0** and **682**
+   - Position: **0** and **562**
    - Bounding Box Type: **Scale to outer bounds**
-   - Bounding Box Size: **1080** and **1238**
+   - Bounding Box Size: **1080** and **1358**
    - Tick **Crop to Bounding Box**
 
 ### b) Face cam
@@ -101,14 +101,7 @@ Remove it for a general stream.
 **Your social handles:** Instagram, TikTok and YouTube are already set to **@droprateTCG**. To change one, add `ig=`, `tt=` or `yt=` to the end of the URL, for example `?yt=newname`.
 Use `?` before the first option and `&` between the rest, for example `live-overlay.html?stream=onepiece&ig=yourname`.
 
-### d) Card name (optional)
-1. **+ → Text**, and name it `Card name`. Type the card's name.
-   - **Windows** (the source is called **Text (GDI+)**): set Font to **Bangers**, size **52**, colour white, and **Alignment: Center**. Tick **Use Custom Text Extents** and set width **720**, height **80**. Then in **Edit Transform** set Position **130** and **704**. The name centres itself on the plate.
-   - **Mac** (the source is called **Text (FreeType 2)**): set Font to **Bangers**, size **52**, white, then drag it into the middle of the dark plate just under the banner.
-
-Change the text for each card: double-click it and type. If you'd rather not, Whatnot already shows the item name at the bottom of the screen. To hide the plate, add `&plate=0` to the overlay URL.
-
-### e) Pop-ups
+### d) Pop-ups
 For each pop-up you want:
 1. **+ → Browser**, and name it after the pop-up (for example `Pop: Big hit`).
 2. Untick "Local file". In URL, paste the `alert.html` address, then add the type, for example `.../alert.html?type=hit`.
@@ -144,8 +137,6 @@ For streams where you don't want to be on camera. Switch between this and **Live
 3. **Overlay:** **+ → Browser**, name it `Drop Rate overlay (no face cam)`, untick Local file, and paste the `live-overlay.html` address with `?layout=noface` on the end. Width **1080**, Height **1920**. You can add the same extras as before, for example `?layout=noface&stream=onepiece&ig=yourname`.
 4. **Pop-ups:** in **Live**, select all the pop-ups (hold Ctrl on Windows or Cmd on Mac and click each one), right-click → **Copy**, then in this scene right-click → **Paste (Reference)**. Your hotkeys work in both scenes.
 
-The card-name plate is left out of this layout, because the card fills the screen and Whatnot shows the item name at the bottom.
-
 ## 5. The other three scenes
 
 For each one, make a new scene and add **one Browser source**: untick Local file, set Width 1080 and Height 1920, and tick **Refresh browser when scene becomes active**.
@@ -174,7 +165,7 @@ Whatnot's guide: https://help.whatnot.com/hc/en-us/articles/5497980244749
 ## 8. Test before your first real show
 
 1. Add `&guides=1` to the overlay URL. This shows pink boxes where Whatnot's own buttons and chat will cover the screen.
-2. Hold a card up to the card cam and frame it so the card sits **just under the name plate, in the middle**. That's the clearest spot.
+2. Hold a card up to the card cam and frame it so the card sits **just under the scrolling banner, in the middle**. That's the clearest spot, above Whatnot's chat.
 3. Remove `&guides=1` again.
 4. Press **Start Recording** in OBS, talk for a minute, show a card, play a pop-up, then stop. Watch the recording to check sound, framing and sharpness.
 

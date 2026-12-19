@@ -3,17 +3,16 @@
   Drop Rate live overlay (OBS Browser Source, 1080 x 1920, transparent).
   Layout, top to bottom:
     0    - 428   face cam (see-through: put the face camera behind it, full width)
-    428  - 620   brand bar: logo in the centre, LIVE badge left, "On the block" right
-    620  - 682   scrolling plug banner
-    696  - 776   card-name plate (put an OBS Text source on it)
-    682  - 1920  display / card cam (see-through: put the display camera behind it)
+    428  - 508   slim brand bar: logo in the centre, "On the block" / stream label left, LIVE right
+    508  - 562   scrolling plug banner
+    562  - 1920  display / card cam (see-through: put the display camera behind it).
+                 Clearest spot for the card: 562 to 960, above Whatnot's chat.
   Options (add to the end of the file path in OBS):
     ?guides=1          show roughly where Whatnot's own buttons and chat sit (for lining up only)
     ?tag=GRADED        change the small label above the card name
     ?site=example.com  change the website shown in the scrolling banner
     ?ig=  ?tt=  ?yt=   Instagram, TikTok and YouTube handles (without the @). Instagram, TikTok and YouTube default to droprateTCG.
     ?stream=pokemon  or  ?stream=onepiece   show "Pokémon Stream" / "One Piece Stream" in the bar
-    ?plate=0           hide the card-name plate (if you don't want to type card names)
     ?layout=noface     no face cam: card cam fills the screen, Drop Rate bar sits at the top
     ?char=assets/characters/name.png   a mascot that pops up beside the logo now and then
 -->
@@ -41,9 +40,9 @@
     background-size:200% 100%;animation:slide 4s linear infinite;box-shadow:0 0 24px rgba(34,223,242,.7)}
   @keyframes slide{to{background-position:200% 0}}
 
-  /* LIVE badge, bottom right of the face cam */
-  .live{position:absolute;left:118px;top:494px;z-index:3;background:var(--red);color:#fff;
-    font:400 40px/1 var(--display);letter-spacing:.1em;padding:12px 24px 9px;border-radius:999px;
+  /* LIVE badge, right side of the bar (the left side can be covered by Whatnot's "Make a purchase" bubble) */
+  .live{position:absolute;right:118px;top:440px;z-index:3;background:var(--red);color:#fff;
+    font:400 32px/1 var(--display);letter-spacing:.1em;padding:10px 20px 7px;border-radius:999px;
     border:4px solid var(--navy);display:flex;align-items:center;gap:12px;
     animation:pulse 1.6s ease-in-out infinite}
   .live i{width:16px;height:16px;border-radius:50%;background:#fff;animation:blink 1.6s infinite}
@@ -52,7 +51,7 @@
     60%{box-shadow:0 0 0 18px rgba(239,74,53,0),0 6px 18px rgba(0,0,0,.45)}}
 
   /* Brand bar between the two cameras: colours drift slowly */
-  .bar{position:absolute;left:0;right:0;top:428px;height:192px;overflow:hidden;
+  .bar{position:absolute;left:0;right:0;top:428px;height:80px;overflow:hidden;
     background:linear-gradient(110deg,var(--navy),var(--navy-2),var(--navy),var(--navy-2),var(--navy),var(--navy-2));
     background-size:300% 100%;animation:drift 12s ease-in-out infinite alternate}
   @keyframes drift{to{background-position:100% 0}}
@@ -61,8 +60,14 @@
     background-size:300% 100%;animation:sheen 5s linear infinite}
   @keyframes sheen{from{background-position:150% 0}to{background-position:-150% 0}}
 
+  /* Navy badge behind the logo; the banner scrolls behind it */
+  .badge{position:absolute;left:416px;width:248px;top:424px;height:142px;z-index:2;
+    background:linear-gradient(180deg,var(--navy-2),var(--navy));border:2px solid var(--gold);border-top:0;
+    border-radius:0 0 28px 28px;box-shadow:0 10px 22px rgba(0,0,0,.45)}
+  body.noface .badge{top:226px;height:142px}
+
   /* Logo sits on the bar and breaks out of it, up into the face cam */
-  .logo{position:absolute;left:375px;top:398px;width:330px;z-index:3;animation:bob 5s ease-in-out infinite}
+  .logo{position:absolute;left:432px;top:400px;width:216px;z-index:3;animation:bob 5s ease-in-out infinite}
   .logo{filter:drop-shadow(0 8px 18px rgba(0,0,0,.6)) drop-shadow(0 0 14px rgba(34,223,242,.5))}
   @keyframes bob{50%{transform:translateY(-7px) rotate(-1.5deg)}}
   /* Gentle glow pulse on the logo (works when OBS opens the file from your folder) */
@@ -71,43 +76,34 @@
     50%{filter:drop-shadow(0 8px 18px rgba(0,0,0,.6)) drop-shadow(0 0 26px rgba(255,200,61,.75)) brightness(1.12)}}
 
   /* "On the block" tag, right wing of the bar */
-  .tag{position:absolute;right:118px;top:497px;z-index:3;color:var(--navy);
+  .tag{position:absolute;left:118px;top:443px;z-index:3;color:var(--navy);
     background:linear-gradient(90deg,var(--gold),#fff3b8,var(--gold));background-size:200% 100%;
     animation:slide 3s linear infinite;border:4px solid var(--navy);
-    font:400 32px/1 var(--display);letter-spacing:.08em;padding:12px 16px 8px;border-radius:12px}
+    font:400 26px/1 var(--display);letter-spacing:.08em;padding:10px 14px 6px;border-radius:10px}
 
-  .tag.stack{top:482px;text-align:center;padding:10px 18px 8px}
-  .tag small{display:block;margin-top:4px;font:800 18px/1 var(--body);letter-spacing:.38em;text-transform:uppercase}
-
-  /* Card-name plate under the banner: put an OBS Text source on it (x 130 to 850, y 704) */
-  .plate{position:absolute;left:130px;right:230px;top:696px;height:80px;border-radius:18px;z-index:2;
-    background:var(--navy);opacity:.92;box-shadow:0 8px 22px rgba(0,0,0,.45)}
-  .plate::before{content:"";position:absolute;inset:-4px;border-radius:22px;padding:4px;
-    background:linear-gradient(90deg,var(--gold),var(--orange),var(--cyan),var(--gold));background-size:300% 100%;
-    animation:slide 4s linear infinite;
-    -webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);
-    mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+  .tag.stack{top:434px;text-align:center;padding:7px 14px 5px}
+  .tag small{display:block;margin-top:3px;font:800 14px/1 var(--body);letter-spacing:.38em;text-transform:uppercase}
 
   /* Scrolling plug banner: website, app, socials. Navy and gold, with a slow light sweep */
-  .ticker{position:absolute;left:0;right:0;top:620px;height:62px;overflow:hidden;
+  .ticker{position:absolute;left:0;right:0;top:508px;height:54px;overflow:hidden;
     background:linear-gradient(180deg,var(--navy-2),var(--navy));
     border-top:2px solid var(--gold);border-bottom:2px solid var(--gold)}
   .ticker::after{content:"";position:absolute;inset:0;pointer-events:none;
     background:linear-gradient(105deg,transparent 42%,rgba(255,200,61,.22) 50%,transparent 58%);
     background-size:300% 100%;animation:sheen 6s linear infinite}
   .ticker .run{position:absolute;top:0;left:0;height:100%;display:flex;align-items:center;white-space:nowrap;
-    font:700 30px/1 var(--body);letter-spacing:.08em;color:var(--cream);text-transform:uppercase;
+    font:700 26px/1 var(--body);letter-spacing:.08em;color:var(--cream);text-transform:uppercase;
     animation:run 40s linear infinite}
   .ticker .item{display:flex;align-items:center;gap:12px;padding:0 30px}
   .ticker .item em{font-style:normal;color:var(--gold)}
   .ticker .item svg,.ticker .star{color:var(--gold)}
-  .ticker .item svg{width:34px;height:34px;flex:none}
+  .ticker .item svg{width:28px;height:28px;flex:none}
   .ticker .star{width:22px;height:22px;flex:none;animation:spin 6s linear infinite}
   @keyframes run{to{transform:translateX(-50%)}}
   @keyframes spin{to{transform:rotate(360deg)}}
 
   /* Mascot slot: slides up from behind the bar on the right, waves, drops back down */
-  .char{position:absolute;right:150px;top:236px;height:240px;z-index:2;display:none;
+  .char{position:absolute;right:150px;top:188px;height:240px;z-index:2;display:none;
     filter:drop-shadow(0 8px 16px rgba(0,0,0,.5));transform:translateY(240px);animation:peek 40s ease-in-out infinite}
   .char.on{display:block}
   @keyframes peek{0%,80%{transform:translateY(240px)}84%,96%{transform:translateY(0)}88%{transform:translateY(0) rotate(-4deg)}92%{transform:translateY(0) rotate(4deg)}100%{transform:translateY(240px)}}
@@ -120,13 +116,13 @@
 
   /* ---- No face cam: card cam fills the whole screen, bar sits just under Whatnot's name strip ---- */
   body.noface .seam{top:222px}
-  body.noface .bar{top:230px;height:150px}
-  body.noface .logo{left:390px;top:178px;width:300px}
-  body.noface .live{left:auto;right:118px;top:280px}
-  body.noface .tag{right:auto;left:118px;top:282px}
-  body.noface .tag.stack{top:268px}
-  body.noface .ticker{top:380px}
-  body.noface .plate,body.noface .char{display:none}
+  body.noface .bar{top:230px;height:80px}
+  body.noface .logo{left:432px;top:202px;width:216px}
+  body.noface .live{left:auto;right:118px;top:242px}
+  body.noface .tag{right:auto;left:118px;top:245px}
+  body.noface .tag.stack{top:236px}
+  body.noface .ticker{top:310px}
+  body.noface .char{display:none}
 
   /* Lining-up guides (approximate: check against a real test stream) */
   .guide{position:absolute;display:none;background:rgba(255,0,80,.30);z-index:9;
@@ -140,12 +136,12 @@
   <div class="bar"></div>
   <div class="seam"></div>
   <span class="live"><i></i>LIVE</span>
+  <div class="badge"></div>
   <img class="logo" src="assets/logo.png" alt="Drop Rate">
   <span class="tag" id="tag">ON THE BLOCK</span>
 
   <div class="ticker"><div class="run"><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>Shop 24/7 <em class="url">droprate.co.uk</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="3"/><circle cx="12" cy="18" r="1" fill="currentColor"/></svg>Get the <em>Drop Rate app</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><em class="h-ig">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M14 3h3c.3 2 1.6 3.4 4 3.6v3.1c-1.6 0-3-.5-4-1.2V15a6 6 0 1 1-6-6v3.2a2.8 2.8 0 1 0 3 2.8z"/></svg><em class="h-tt">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="4" fill="currentColor"/><polygon points="10,9 16,12 10,15" fill="var(--navy)"/></svg><em class="h-yt">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><span class="theme-line"></span>, every card shown <em>front &amp; back</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>Shop 24/7 <em class="url">droprate.co.uk</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="3"/><circle cx="12" cy="18" r="1" fill="currentColor"/></svg>Get the <em>Drop Rate app</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><em class="h-ig">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M14 3h3c.3 2 1.6 3.4 4 3.6v3.1c-1.6 0-3-.5-4-1.2V15a6 6 0 1 1-6-6v3.2a2.8 2.8 0 1 0 3 2.8z"/></svg><em class="h-tt">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="4" fill="currentColor"/><polygon points="10,9 16,12 10,15" fill="var(--navy)"/></svg><em class="h-yt">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><span class="theme-line"></span>, every card shown <em>front &amp; back</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg></div></div>
 
-  <div class="plate" id="plate"></div>
   <img class="char" id="char" alt="">
 
   
@@ -184,7 +180,6 @@
     const sm = document.createElement('small'); sm.textContent = 'Stream'; tag.appendChild(sm);
   }
   document.querySelectorAll('.theme-line').forEach(e => e.textContent = DR_THEME.line);
-  if (q.get('plate') === '0') document.getElementById('plate').style.display = 'none';
   // mascot: peeks in beside the logo every 40 seconds
   const ch = document.getElementById('char');
   if (q.get('char')) { ch.src = q.get('char').replace(/[^A-Za-z0-9_./-]/g, ''); ch.classList.add('on'); }
@@ -194,7 +189,7 @@
     const s = document.createElement('i');
     s.className = 'spark';
     s.style.left = (Math.random() < .5 ? 30 + Math.random() * 270 : 780 + Math.random() * 270) + 'px';
-    s.style.top = ((noface ? 268 : 480) + Math.random() * 90) + 'px';
+    s.style.top = ((noface ? 236 : 432) + Math.random() * 90) + 'px';
     s.style.background = colours[i % colours.length];
     s.style.animationDelay = (Math.random() * 4) + 's';
     s.style.animationDuration = (3 + Math.random() * 2) + 's';
