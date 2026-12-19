@@ -184,6 +184,89 @@ Terms relied on: Cardmarket's public download statement of 15 July 2025
 (https://insight.cardmarket.com/en/Articles/scryfall-x-cardmarket), as recorded in
 `docs/CARDMARKET_PUBLIC_BULK_READONLY_AUDIT_20261114.md`.
 
+## Earlier attempts, and what v1 does with each
+
+This is the fifth attempt at "our own pricing" (history: four earlier ones, none catalogue-wide).
+
+| Earlier piece | v1 |
+|---|---|
+| `pricing_engine.py` v4 (Sept; held stock, built for eBay sold prices; 4 Nov replay on 1,083 sales: within 10% of the real sale 24% of the time; sold feed gone since 1 Nov) | **Left alone.** Not reused: it needs sold prices we no longer receive and it values stock, which v1 must never do. Its retirement stays a separate job. |
+| `drop_rate_daily_model.py` (29 Oct, PRs #797/#798; commons and uncommons) | **Replaced in purpose, not touched in code.** v1's COHORT_MEDIAN is the same idea (same-set, same-rarity peers, 5+ peers, spread guard) with three differences: backtested, stored outside the observed-price tables, and never fed its own output. The old job should be switched off or re-homed once v1 is on (decision 4). |
+| `uk_eu_market_estimate.py` (4 Nov, PR #912; blend of asking and Cardmarket) | **Left alone, not reused.** v1 never blends sources; the backtest shows asks at 1.4x to 31x Cardmarket. |
+| 12 Nov autonomy plan (only the health dashboard built) | **Left alone.** Its later steps need a sold-price source. v1 needs none, which is also why it stops at cheap cards. |
+| `market_price.py`, `library_coverage.py` | **Reused as the definition of Tier A**: v1 estimates only where they show nothing. |
+| `price_accuracy.py`, `pricing_accuracy.py` | Not reused; v1 scores itself daily in its receipt. One report for both is a follow-up. |
+
+"Do not build a second, competing pricing engine" (4 and 12 Nov): v1 does not compete with the
+one-price rule. It never produces a value where that rule has one, and it never writes to the
+fields that rule reads.
+
+### How v1 avoids the PR #918 problem
+
+On 5 Nov, 280 model values were showing as Market Value, because the model wrote into
+`reference_catalogue_prices` and every reader of that table treated them as prices. v1 cannot
+repeat that:
+
+1. **Separate storage.** Estimates exist only in `tcg.drop_rate_price_estimates`. No existing
+   query reads that table. The module's only writes are to it and to its receipts table (a test
+   reads the source and fails on any other table).
+2. **Separate field.** The API adds `drop_rate_estimate` (an object with `is_estimate: true`). It
+   is added only when `market_value_minor` is empty, and `market_value_minor`,
+   `market_value_source` and the sort order are never changed (tested).
+3. **Not an input to anything.** Inventory values, collection totals, sell and listing prefill,
+   store prices, Shopify, settlements, payouts and the coverage percentage read other tables and
+   are untouched. Estimates are not counted as priced by `LIBRARY_COVERAGE` or `CATALOGUE_COVERAGE`.
+4. **Not self-feeding.** Peers are accepted Cardmarket prices only; an estimate is never a peer.
+5. **Database checks.** Under GBP 50, known method and class, low ≤ estimate ≤ high, two-day expiry.
+6. **Two switches.** Computing does not show anything. Display is its own switch, default off.
+
+### Is the 1.26 million-row archive usable now?
+
+Not today, and not from here. The 240 files are in private storage that this work session cannot
+read, and the application has code to write and verify them (`object_storage.download_verified_file`
+is used only for the restore check) but nothing that reads them back for analysis. So today's
+backtest and the stale-evidence rule use only what is in the database: 7 days of price marks and
+5 dates of regional history. The archive is the right source for trend and decay: 55 days
+(26 Oct to 19 Dec) of each library printing's quotes. Needed: a read-only job, run in production,
+that downloads each file, checks its recorded hash and reduces it to (printing, date, price).
+That is the first item under "Next".
+
+### Proposed wording for `docs/PRICING_RULES.md` (for the lead to put to the owner; not edited here)
+
+Current line: "The internal Drop Rate model never supplies a displayed value."
+
+Proposed replacement, only if the owner approves showing estimates:
+
+> The internal Drop Rate model never supplies a Market Value. Where a card has no Market Value, the
+> catalogue may show a **Drop Rate estimate** instead: under £50 only, from the methods in
+> `docs/DROP_RATE_ESTIMATE_ENGINE_V1_20261219.md`. A Drop Rate estimate is never
+> counted in totals or coverage, never prefills a sell or listing price, and never feeds a Store
+> Price, stock value, settlement or payout. Switch: `TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED` (off
+> by default).
+
+Until that is approved the display switch stays off. Note the owner's separate request of 19 Dec
+that prices show as a bare amount with no source wording: an estimate shown as a bare amount is
+indistinguishable from a Market Value on screen. If both are wanted, the minimum honest marking
+(for example "~£0.04" or "est.") is an owner decision.
+
+### Where v1 is and is not trustworthy, by price band
+
+| Estimate | Method | Within ±20% | Within ±50% | Shown? |
+|---|---|---|---|---|
+| under £1 | exact-ID guide | 90% | 97% | yes |
+| under £1 | set-and-rarity median, tight peers | 38-63% (pennies: 98-100% within 50p) | 86-95% | yes |
+| under £1 | set-and-rarity median, looser peers | 32-42% (95-99% within 50p) | 74-79% | yes, LOW |
+| £1-£10 | exact-ID guide | 87% | 92% | yes |
+| £1-£10 | name-matched guide | 81% | 92% | yes, LOW |
+| £1-£10 | language-pooled guide | not testable | not testable | yes, LOW (decision 1) |
+| £1-£10 | set-and-rarity median | 13-36% | 34-66% | **no** |
+| £10-£50 | exact-ID guide | 75% | 81% | yes, LOW |
+| £10-£50 | anything else | 8-33% | 22-57% | **no** |
+| £50+ | anything | 83% / 87% at best (n=184) | | **no, always blank** |
+
+In one line: trustworthy to the penny-or-two for bulk cards, good for English Pokémon up to £10,
+usable with caution to £50, and deliberately silent above that.
+
 ## Switches, migration, release order
 
 * `TCG_DROP_RATE_ESTIMATES_ENABLED` (off): daily recompute after 05:00 UTC, from the catalogue pass.
