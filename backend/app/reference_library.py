@@ -275,19 +275,26 @@ async def library_sets(request:Request,user:Annotated[AuthenticatedUser,Depends(
     return jsonable_encoder({"items":[dict(r) for r in rows[:limit]],"has_more":len(rows)>limit,"offset":offset})
 
 
+LIBRARY_CARDS_SQL="""
+          select provider,system_code,language,provider_id,set_id,name,card_number,finish,rarity,source_url,refreshed_at
+          from tcg.reference_cards c where system_code=$1 and ($2='' or set_id=$2)
+           and ($3='' or name ilike '%' || $3 || '%' or number_key=$4/*english*/)
+           and ($5='' or provider=$5) and ($6='' or language=$6)
+          order by name,provider,language,provider_id limit $7 offset $8
+        """
+
+
 @router.get("/cards")
 async def library_cards(request:Request,user:Annotated[AuthenticatedUser,Depends(require_user)],
     system_code:str=Query(max_length=80),set_id:str=Query(default="",max_length=200),
     search:str=Query(default="",max_length=160),provider:str=Query(default="",max_length=80),
     language:str=Query(default="",max_length=40),limit:int=Query(default=50,ge=1,le=100),offset:int=Query(default=0,ge=0)):
     async with user_connection(request.app.state.db_pool,user.user_id,request.state.request_id) as connection:
-        rows=await connection.fetch("""
-          select provider,system_code,language,provider_id,set_id,name,card_number,finish,rarity,source_url,refreshed_at
-          from tcg.reference_cards where system_code=$1 and ($2='' or set_id=$2)
-           and ($3='' or name ilike '%' || $3 || '%' or number_key=$4)
-           and ($5='' or provider=$5) and ($6='' or language=$6)
-          order by name,provider,language,provider_id limit $7 offset $8
-        """,system_code,set_id,search,number_key(search),provider,language,limit+1,offset)
+        # English names find Japanese printings too (19 Dec 2026; english_display, switch off by default).
+        english=(" or "+english_display.reference_match_sql("c","'%' || $3 || '%'")
+                 if search and await english_display.tables_ready(connection) else "")
+        rows=await connection.fetch(LIBRARY_CARDS_SQL.replace("/*english*/",english),
+            system_code,set_id,search,number_key(search),provider,language,limit+1,offset)
         rows=[*await english_display.overlay(connection,[dict(r) for r in rows[:limit]]),*rows[limit:]]
     return jsonable_encoder({"items":[dict(r) for r in rows[:limit]],"has_more":len(rows)>limit,"offset":offset,
         "verification":"Provider reference records; not verified physical printing identities."})

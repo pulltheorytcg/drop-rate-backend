@@ -86,7 +86,20 @@ The first available value is shown:
 3. Cardmarket EU: the 7-day sales context, or otherwise the guide, labelled as an estimate.
 4. Unavailable.
 
-The internal Drop Rate model never supplies a displayed value.
+The internal Drop Rate model never supplies a Market Value. Owner decision of 19 Dec 2026 (below): where a card has no Market Value, the app shows its Drop Rate estimate as a plain figure.
+
+## Owner decisions of 19 Dec 2026: Drop Rate estimates, and exact-product parallels
+
+**1. A Drop Rate estimate is shown where a card has no Market Value.** The estimate engine (`backend/app/drop_rate_estimates.py`, `docs/DROP_RATE_ESTIMATE_ENGINE_V1_20261219.md`) never supplies a Market Value. Where a card has no Market Value, collectors and sellers see its Drop Rate estimate as a plain figure, for example "£0.42", exactly like any other price: no word "Estimate", no source, no brand label, no tilde; the date only where that screen already shows a date for prices. Rules:
+
+- Only under £50, only from the methods in the engine document (the card's own Cardmarket evidence that the one-price rule does not accept, or the set-and-rarity median under £1), only while the estimate is current (two-day expiry), never for graded, sealed or other products.
+- An observed price always wins: a row with any Market Value, a current guide, or a dated last-known value never shows the estimate.
+- Never written to an observed-price table; never counted in collection or portfolio totals, stock Market Value or coverage percentages; never prefills a sell, quick-sell or listing price; never feeds a Store Price, a Shopify, eBay or Whatnot listing, a settlement or a payout; never a peer for another estimate. Value sort order is unchanged by this decision.
+- The difference between observed and estimated stays in the API payload (a separate `drop_rate_estimate` object with `is_estimate: true` and `use: DISPLAY_ONLY_NOT_A_MARKET_PRICE`), the database (`tcg.drop_rate_price_estimates`) and founder/admin screens, which label it "Drop Rate estimate" with its method and confidence (`backend/app/static/reference-value-source.js`).
+- Where it is shown (`backend/app/drop_rate_estimate_display.py`): catalogue browse and card details, the scan result, the collection and inventory rows' value text. Public card pages and set card lists only with their own switch (below), and there only in the page text and card list: the page's structured price, search visibility and SEO title still follow the observed price.
+- Switches, all default off: `TCG_DROP_RATE_ESTIMATES_ENABLED` (computes daily), `TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED` (shows it in the app; off, every response is as before), `TCG_DROP_RATE_ESTIMATES_PUBLIC_PAGES_ENABLED` (also on the public card pages; needs the display switch too).
+
+**2. A One Piece or Fusion World parallel tied to its own exact Cardmarket product shows that product's price** (`TCG_EXACT_PRINTING_PRICE_ENABLED`, `backend/app/exact_printing_guides.py`, `docs/EXACT_PRINTING_GUIDES.md`). This replaces the 30 Nov 2026 "parallels and alternate arts stay reference only" display decision for those exact links only: a parallel, alternate art or Japanese printing tied through CardTrader's Cardmarket ID to its own Cardmarket product in its own language, on the current trend. Every other parallel stays as the 30 Nov decision says; a base printing's price is still never given to its parallel.
 
 ## Pooled listings: one shared price (14 Dec 2026)
 

@@ -18,7 +18,13 @@ Where each English name comes from, in order, exact identity only (never a trans
    * Japanese Pokémon: card_pages.japanese_pokemon_name (PokeAPI species table and the official
      trainer-owner names); the set from card_pages.JP_POKEMON_SET_NAMES (TCGdex set id); the number
      in its printed form (card_pages.printed_number: "078/066", not the library's "078/66");
-3. otherwise the stored text is kept and ``listing_names`` says so (basis ``KEPT_NO_EXACT_ENGLISH``).
+3. the English display text stored for that library printing (english_display, 19 Dec 2026; attached
+   as ``library["display"]`` by english_display.attach_listing_text when TCG_ENGLISH_DISPLAY_ENABLED
+   is on): exact sources first there too, then the reviewed translation table (the owner approved
+   translation on 19 Dec: "That should be 100%"). A display row only counts while it was read from the
+   library's current text, and a bare set-and-number label (``UNIDENTIFIED_SET_AND_NUMBER``) never
+   becomes a listing title (basis ``ENGLISH_DISPLAY_TEXT``);
+4. otherwise the stored text is kept and ``listing_names`` says so (basis ``KEPT_NO_EXACT_ENGLISH``).
 
 Set wording: an official shouted Bandai title ("BOOSTER PACK -WISH FOR SHENRON- [FB07]") reads as its
 title in words ("Wish for Shenron"), by card_pages.set_title (the card pages' rule) without the code
@@ -139,6 +145,18 @@ def printing_marker(provider_id: object, name: object, card_number: object) -> s
     return "(Reprint)"
 
 
+def _display(library: Mapping[str, Any], field: str, source: str, current: str) -> str | None:
+    """The attached English display word for ``field`` while it was read from the library's current text."""
+    display = library.get("display")
+    if not isinstance(display, Mapping):
+        return None
+    value = _text(display.get(field))
+    if (not value or not is_english_text(value) or display.get(source) != library.get(current)
+            or (field == "name_en" and display.get("name_basis") == "UNIDENTIFIED_SET_AND_NUMBER")):
+        return None
+    return value
+
+
 def english_names(item: Mapping[str, Any]) -> dict[str, Any]:
     """{name, set_name, card_number, name_basis, set_basis, number_basis} for listing text. Pure."""
     from .card_pages import JP_POKEMON_SET_NAMES, english_set_name, japanese_pokemon_name, printed_number
@@ -167,6 +185,8 @@ def english_names(item: Mapping[str, Any]) -> dict[str, Any]:
                 basis = "LIBRARY_ENGLISH_TWIN_BY_NUMBER"
         if english and is_english_text(english):
             out.update(name=_text(english), name_basis=basis)
+        elif exact and _display(library, "name_en", "source_name", "name"):
+            out.update(name=_display(library, "name_en", "source_name", "name"), name_basis="ENGLISH_DISPLAY_TEXT")
         else:
             out["name_basis"] = "KEPT_NO_EXACT_ENGLISH"
     if library is not None and is_english_text(out["name"]):
@@ -189,6 +209,9 @@ def english_names(item: Mapping[str, Any]) -> dict[str, Any]:
                     english_set, basis = words, "BANDAI_JAPANESE_PRODUCT_WORDS"
         if english_set and is_english_text(english_set):
             out.update(set_name=english_set, set_basis=basis)
+        elif exact and _display(library, "set_name_en", "set_source_name", "set_name"):
+            out.update(set_name=_display(library, "set_name_en", "set_source_name", "set_name"),
+                       set_basis="ENGLISH_DISPLAY_TEXT")
         else:
             out["set_basis"] = "KEPT_NO_EXACT_ENGLISH"
     elif set_name:

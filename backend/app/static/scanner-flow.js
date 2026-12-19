@@ -468,12 +468,19 @@ window.DropRateScanner = (() => {
   /* Video review 4 Dec: a wrong card's price was shown with confidence (Black
      Maria £0.08 for a DON!! card). Until the seller confirms, a suggestion whose
      name is not the name read from the card shows no price. */
+  /* Owner decision 19 Dec 2026: a raw card with no value shows its Drop Rate figure as a plain
+     price. Display only: valueOf (scan totals, the Sell prefill) never includes it. */
+  const figureOf = item => {
+    const candidate = selected(item);
+    if (!candidate || koreanOnly(item) || graded(item) || book(item) || valueOf(item) != null || candidate.shared_price) return null;
+    return window.DropRateReferenceValue?.dropRateFigure(candidate) || null;
+  };
   const nameKey = value => String(value || "").normalize("NFKC").toLowerCase().replace(/[^0-9a-z぀-ヿ㐀-鿿]/g, "");
   const priceWithheld = item => {
     const candidate = selected(item);
     if (!candidate || ["matched", "added"].includes(item.status) || item.pick?.state === "saved" || graded(item) || book(item)) return false;
     // Only a price that would be shown is held back; a plain "no value" reason still shows.
-    if (valueOf(item) == null && !candidate.shared_price) return false;
+    if (valueOf(item) == null && !candidate.shared_price && !figureOf(item)) return false;
     const observed = item.run?.ai_observation || {};
     const read = [observed.name_guess, observed.name_english_guess].map(nameKey).filter(key => key.length >= 2);
     const shown = nameKey(snapshot(candidate).name);
@@ -483,7 +490,7 @@ window.DropRateScanner = (() => {
   const priceText = item => koreanOnly(item) ? KOREAN_NO_PRICE : priceWithheld(item) ? WITHHELD_PRICE
     : !graded(item) && selected(item)?.shared_price && window.DropRateReferenceValue
     ? window.DropRateReferenceValue.text({reference_value: selected(item).shared_price}, money)
-    : valueOf(item) == null ? "Value unavailable" : money(valueOf(item));
+    : valueOf(item) == null ? (figureOf(item) ? money(figureOf(item).estimate_minor) : "Value unavailable") : money(valueOf(item));
   const usableRun = item => item.run?.id && ["EXACT_CANDIDATE", "NEEDS_REVIEW", "NO_MATCH"].includes(item.run.decision || item.run.status);
   /* Package 24-G: the scan result answers one question, "Is this your
      card?", in plain words: no internal ids, scan modes or provider names. */
@@ -505,7 +512,8 @@ window.DropRateScanner = (() => {
       const shown = priceText(item), checked = shortDate(selected(item).shared_price.checked_at);
       return shown !== "Value unavailable" && checked ? shown + " · " + checked : shown;
     }
-    const amount = valueOf(item);
+    const amount = valueOf(item), figure = figureOf(item);
+    if (amount == null && figure) return [money(figure.estimate_minor), shortDate(figure.computed_at)].filter(Boolean).join(" · ");
     if (amount == null) return graded(item) ? "No value yet for this grade"
       : selected(item)?.value_note || "No value yet for this exact card";
     const picked = selected(item) || {};
@@ -4806,8 +4814,8 @@ window.DropRateScanner = (() => {
       content.append(info);
       // Video review 4 Dec: an estimate was shown above and "no value" below it (Kyros, Basil Hawkins,
       // Rebecca, Uta, Kaio-Ken). The note is only for a card with no value shown at all, in the same words.
-      const estimateShown = !isGraded && edit.selected?.shared_price && window.DropRateReferenceValue
-        && priceText(candidateItem) !== "Value unavailable";
+      const estimateShown = (!isGraded && edit.selected?.shared_price && window.DropRateReferenceValue
+        && priceText(candidateItem) !== "Value unavailable") || Boolean(figureOf(candidateItem));
       if (marketValue == null && !estimateShown && !priceWithheld(candidateItem)
           && (isGraded || (edit.selected && !edit.selected.value_note))) content.append(node("p", "dr-scan-review-note", isGraded
         ? "There is no value for this grade yet. You can still add the slab."

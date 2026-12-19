@@ -77,6 +77,7 @@ from .recognition_speed import (
 from . import recognition_quick_index as quick_index
 from .r2_media import with_signed_mirror
 from .catalogue_display_prices import read_shared_prices
+from .drop_rate_estimate_display import add_to_scan_candidates
 from .recognition_learning import (
     attach_learning_visual_evidence,
     discover_learning_candidate_hints,
@@ -121,6 +122,7 @@ from .recognition_scan_photos import schedule_keep as schedule_scan_photo_keep
 from .recognition_capture_quality import CaptureQuality, schedule_record as schedule_capture_quality
 from .free_number_reader import schedule_shadow as schedule_free_reader_shadow
 from . import free_first
+from . import english_display
 from .cardsight import CardSightConfig
 from .recognition_cardsight import (
     SUGGESTIONS as CARDSIGHT_SUGGESTIONS,
@@ -675,6 +677,9 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
     )
     candidates = await _add_shared_candidate_prices(connection, candidates)
     candidates = await _apply_one_market_price(connection, candidates)
+    # A Drop Rate estimate beside a suggestion with no price (TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED,
+    # default off). A separate field: the value fields, totals and auto-accept never read it.
+    candidates = await add_to_scan_candidates(connection, candidates)
     feedback = await connection.fetch(
         """
         select
@@ -707,6 +712,9 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
     # Owner test 4 Dec, part C: strict auto-accept, OFF unless switched on.
     result["auto_accept"] = await auto_accept_decision(
         connection, run=run, candidates=payload_candidates, assist=result.get("assist_suggestion"))
+    # Scanner result tiles show English words for Japanese printings (19 Dec 2026; switch off by
+    # default). Applied last: every decision above read the stored text.
+    result["candidates"] = await english_display.overlay_snapshots(connection, payload_candidates)
     return result
 
 
@@ -1888,6 +1896,9 @@ async def _resolve(payload: RecognitionRequest, request: Request, user: Authenti
     schedule_capture_quality(background_tasks, request, user, kept, payload.capture_quality)
     # Plan 25 stage 0: the free reader's shadow read, after the answer is sent (off by default).
     schedule_free_reader_shadow(background_tasks, request, user, kept)
+    # 12 Dec 2026 (R7c live part 3): the free scanner's own recipe, silent, after the free reader's shadow (off).
+    from .r7c_shadow import schedule as schedule_r7c_shadow  # noqa: PLC0415
+    schedule_r7c_shadow(background_tasks, request, user, kept)
     return result
 
 

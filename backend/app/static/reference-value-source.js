@@ -4,6 +4,21 @@
 // Collector and seller screens use reference-value-display.js, which shows the
 // figure only (owner decision, 19 Dec 2026; docs/PRICING_RULES.md).
 window.DropRateReferenceSource = Object.freeze({
+  // Our own modelled figure (owner decisions, 19 Dec 2026): collectors see it as a plain price;
+  // founders see that it is a Drop Rate estimate, how it was made and how sure it is.
+  methodWords: Object.freeze({COHORT_MEDIAN: "set and rarity median", OWN_GUIDE: "own Cardmarket evidence"}),
+  dropRateText(figure, money) {
+    const range = figure.high_minor > figure.low_minor ? " (" + money(figure.low_minor) + "–" + money(figure.high_minor) + ")" : "";
+    return "Drop Rate estimate: " + money(figure.estimate_minor) + range + " · "
+      + (this.methodWords[figure.method] || figure.method) + " · " + String(figure.confidence || "").toLowerCase() + " confidence";
+  },
+  dropRateDescription(figure) {
+    const time = new Date(figure.computed_at);
+    return [figure.label, "method " + figure.method + (figure.evidence_class ? " / " + figure.evidence_class : ""),
+      "confidence " + figure.confidence, Number.isSafeInteger(figure.sample_size) ? "sample " + figure.sample_size : null,
+      Number.isNaN(time.getTime()) ? null : "computed " + time.toLocaleDateString("en-GB"),
+      "not counted in totals, never a sell or listing price"].filter(Boolean).join(" · ");
+  },
   estimateText(ref, money) {
     const display = window.DropRateReferenceValue;
     if (display.isAskingAverage(ref)) {
@@ -18,6 +33,8 @@ window.DropRateReferenceSource = Object.freeze({
     const display = window.DropRateReferenceValue, ref = display.displayReference(item), amount = ref.market_value_minor;
     if (ref.status === "AVAILABLE" && Number.isSafeInteger(amount) && amount > 0) return "Value: " + money(amount);
     if (display.isEuGuide(ref) && Number.isSafeInteger(amount) && amount > 0) return this.estimateText(ref, money);
+    const figure = display.dropRateShown(item);
+    if (figure) return this.dropRateText(figure, money);
     return display.text(item, money);
   },
   description(item) {
@@ -32,6 +49,8 @@ window.DropRateReferenceSource = Object.freeze({
       ].filter(Boolean).join(" · ");
     if (ref.status === "STALE" && Number.isSafeInteger(ref.last_known_minor))
       return [ref.label, ref.basis, "No current value: evidence has expired", checked].filter(Boolean).join(" · ");
+    const figure = display.dropRateShown(item);
+    if (figure) return this.dropRateDescription(figure);
     if (ref.status !== "AVAILABLE") return "";
     if (display.ukEuEstimate(ref)) return [ref.reason || "Provisional estimate from eBay UK asking prices and Cardmarket guides.",
       "Item price only; postage excluded", "Evidence checked " + new Date(ref.observed_at).toLocaleDateString("en-GB")].join(" · ");

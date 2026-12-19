@@ -8,7 +8,10 @@
 * the lookups return the English words for a library printing, for a catalogue card through its one
   verified link (none through two links), and for a set; a search on the Japanese text still finds
   the printing; two Japanese printings of one card stay two rows with their own pictures;
-* a database check refuses Japanese script in an English field.
+* a database check refuses Japanese script in an English field;
+* English-name search (migration 20261219233000): the English name finds both Japanese printings of
+  a card, the Japanese text still finds them, a catalogue card with two links is never matched, a
+  stale display row (library text changed) matches nothing, and the trigram index exists.
 """
 import asyncio
 import os
@@ -25,6 +28,7 @@ from migration_statements import apply_like_the_gate  # noqa: E402
 from app import english_display as ed  # noqa: E402
 
 MIGRATION = ROOT / "database/migrations/20261219190000_reference_english_display.sql"
+SEARCH_MIGRATION = ROOT / "database/migrations/20261219233000_reference_display_text_search.sql"
 ADMIN = "00000000-0000-0000-0000-0000000000a1"
 SELLER = "00000000-0000-0000-0000-0000000000b2"
 OP, PKM = "ONE_PIECE_CARD_GAME", "POKEMON_TCG"
@@ -38,7 +42,7 @@ create function tcg.current_user_id() returns uuid language sql stable
 create function tcg.is_platform_admin() returns boolean language sql stable
   as $$select tcg.current_user_id()='{ADMIN}'::uuid$$;
 create table tcg.reference_sets(provider text, system_code text, language text, set_id text, name text not null,
-  primary key(provider,system_code,language,set_id));
+  release_date date, primary key(provider,system_code,language,set_id));
 create table tcg.reference_cards(provider text, system_code text, language text, provider_id text, set_id text,
   name text not null, card_number text, number_key text, rarity text, image_url text, evidence jsonb default '{{}}',
   primary key(provider,system_code,language,provider_id));
@@ -87,6 +91,9 @@ async def main():
         before = await db.fetch("select * from tcg.reference_cards order by provider_id,language")
         await apply_like_the_gate(db, MIGRATION.read_text(encoding="utf-8"))
         await apply_like_the_gate(db, MIGRATION.read_text(encoding="utf-8"))  # safe to apply twice
+        for _ in range(2):
+            await apply_like_the_gate(db, SEARCH_MIGRATION.read_text(encoding="utf-8"))
+        assert await db.fetchval("select to_regclass('tcg.reference_display_text_name_en_trgm') is not null")
 
         await as_user(db, ADMIN)
         assert await db.fetchval(ed.TABLES_SQL)
@@ -108,7 +115,9 @@ async def main():
         assert await write() == (0, 0)                      # duplicate / retry: nothing rewritten
         stored = {row["provider_id"]: dict(row) for row in await db.fetch(ed.STORED_SQL)}
         assert stored["OP01-001"]["name_en"] == "Roronoa Zoro" and stored["OP01-001_p1"]["name_en"] == "Roronoa Zoro"
-        assert stored["OP01-121"]["name_en"] is None and stored["OP01-121"]["rarity_en"] == "SP Card"
+        # No exact source and no reviewed row: the last fallback, set name + number, marked as such.
+        assert stored["OP01-121"]["name_en"] == "Romance Dawn [OP-01] OP01-121" and stored["OP01-121"]["rarity_en"] == "SP Card"
+        assert stored["OP01-121"]["name_basis"] == "UNIDENTIFIED_SET_AND_NUMBER"
         assert stored["SV9-001"]["name_en"] == "Caterpie"
         stored_sets = {row["set_id"]: row["name_en"] for row in await db.fetch(ed.STORED_SETS_SQL)}
         assert stored_sets == {"550101": "Romance Dawn [OP-01]", "SV9": "Battle Partners"}
@@ -139,7 +148,8 @@ async def main():
         assert (out["name"], out["set_name"], out["original_name"]) == ("Roronoa Zoro", "Romance Dawn [OP-01]", "ロロノア・ゾロ")
         assert out["image_url"] == "https://img/jp/OP01-001_p1.png" and out["language"] == "Japanese"
         no_name = ed.shown({**item, "provider_id": "OP01-121", "name": "限定ヤマト", "rarity": "SPカード"}, found["OP01-121"])
-        assert no_name["name"] == "限定ヤマト" and no_name["rarity"] == "SP Card"   # no English name: original kept
+        assert no_name["name"] == "Romance Dawn [OP-01] OP01-121" and no_name["original_name"] == "限定ヤマト"
+        assert no_name["rarity"] == "SP Card"
 
         linked = {row["catalogue_id"]: dict(row) for row in await db.fetch(
             ed.CATALOGUE_LOOKUP_SQL, ["c0000000-0000-0000-0000-000000000001", "c0000000-0000-0000-0000-000000000002"])}
@@ -151,6 +161,38 @@ async def main():
         # Japanese text is still what the library is searched by.
         hits = await db.fetch("select provider_id from tcg.reference_cards where name ilike '%ゾロ%' and language='Japanese' order by 1")
         assert [row["provider_id"] for row in hits] == ["OP01-001", "OP01-001_p1"]
+
+        # English-name search finds both Japanese printings (two keys, never merged).
+        def key(*parts):
+            import hashlib
+            return "r:" + hashlib.md5(chr(31).join(parts).encode()).hexdigest()
+        zoro = await db.fetch(ed.SEARCH_KEYS_SQL, ["zoro"], ["%zoro%"], "zoro", 50)
+        assert sorted(row["key"] for row in zoro) == sorted([key("Punk Records", OP, "Japanese", "OP01-001"),
+                                                             key("Punk Records", OP, "Japanese", "OP01-001_p1")])
+        assert not any(row["exact"] for row in zoro)
+        exact = await db.fetch(ed.SEARCH_KEYS_SQL, ["Roronoa", "Zoro"], ["%Roronoa%", "%Zoro%"], "Roronoa Zoro", 50)
+        assert len(exact) == 2 and all(row["exact"] for row in exact)
+        # every term must hold: an English name plus the English set name works, a wrong set does not
+        assert len(await db.fetch(ed.SEARCH_KEYS_SQL, ["zoro", "romance"], ["%zoro%", "%romance%"], "zoro romance", 50)) == 2
+        assert await db.fetch(ed.SEARCH_KEYS_SQL, ["zoro", "battle"], ["%zoro%", "%battle%"], "zoro battle", 50) == []
+        assert await db.fetch(ed.SEARCH_KEYS_SQL, ["%"], ["%\\%%"], "%", 50) == []      # a literal %, not a wildcard
+        caterpie = await db.fetch(ed.SEARCH_KEYS_SQL, ["Caterpie"], ["%Caterpie%"], "caterpie", 50)
+        assert [row["key"] for row in caterpie] == [key("TCGdex", PKM, "Japanese", "SV9-001")]
+        ids = await db.fetch(ed.CATALOGUE_SEARCH_SQL, ["zoro"], ["%zoro%"], "zoro", 50)
+        assert [str(row["catalogue_id"]) for row in ids] == ["c0000000-0000-0000-0000-000000000001"]  # two links: never
+        library = await db.fetch("select c.provider_id from tcg.reference_cards c where c.language='Japanese' and ("
+                                 "c.name ilike '%'||$1||'%' or " + ed.reference_match_sql("c", "'%'||$1||'%'")
+                                 + ") order by 1", "zoro")
+        assert [row["provider_id"] for row in library] == ["OP01-001", "OP01-001_p1"]
+        # A display row read from other text (library text changed since) matches nothing.
+        await db.execute("reset role")
+        await db.execute("update tcg.reference_cards set name='キャタピー改' where provider_id='SV9-001'")
+        await as_user(db, SELLER)
+        assert await db.fetch(ed.SEARCH_KEYS_SQL, ["Caterpie"], ["%Caterpie%"], "caterpie", 50) == []
+        assert await db.fetch("select 1 from tcg.reference_cards c where " + ed.reference_match_sql("c", "'%Caterpie%'")) == []
+        await db.execute("reset role")
+        await db.execute("update tcg.reference_cards set name='キャタピー' where provider_id='SV9-001'")
+        await as_user(db, SELLER)
 
         for statement in (
             "insert into tcg.reference_display_text values('Punk Records','" + OP + "','Japanese','OP01-121','X','B','限定ヤマト',null,'B',null,'R')",

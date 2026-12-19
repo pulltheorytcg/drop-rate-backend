@@ -758,6 +758,9 @@ async def free_read(pool: Any, user_id: Any, request_id: str, data: bytes, setti
                   ms_reader_wait=texts.get("ms_reader_wait"), ms_reader_work=texts.get("ms_reader_work"))
     if record.get("would_accept"):
         record["accepted_by"] = "NAME"
+    # 12 Dec 2026 (R7c live part 3): the whole read, in memory only, for the R7c shadow (the stored record keeps 120
+    # characters); run_shadow drops it before anything is written.
+    record["_texts"] = {"strip": strip_text, "name": name_text}
     # 8 Dec 2026: the late name read runs on the live read only (founder and listed test accounts, beside the
     # paid reader, cancelled when the paid answer is shown); the shadow's own read for other accounts skips it.
     if late_name_read:
@@ -785,6 +788,7 @@ async def run_shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any,
             raise _RecordedFailure()
         record = dict(record) if record is not None else await free_read(pool, user_id, request_id, data, settings,
                                                                          late_name_read=False)
+        record.pop("_texts", None)                 # the whole read is never stored (R7c shadow, memory only)
         async with user_connection(pool, user_id, request_id) as connection:
             observation = await connection.fetchval(RUN_SQL, run_id, owner_id)
             observation = json.loads(observation) if isinstance(observation, str) else (observation or {})

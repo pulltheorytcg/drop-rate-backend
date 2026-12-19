@@ -47,6 +47,20 @@ Set name
 
 Rarity: a fixed table of official terms (``RARITY_WORDS``).
 
+Fallback tiers (owner decision 19 Dec 2026: "About 99% ... will show English names. That should be
+100%. That's just a translation job"). Used only when every exact source above has failed, and an
+exact source always replaces them when one appears. Each is recorded with its own basis, so a shown
+name can always be told apart from an exact one:
+5. ``REVIEWED_TRANSLATION``: the reviewed table ``backend/data/english_display_translations.json``
+   (printing id, original text, English text, how it was derived, reviewed date). A row applies only
+   while the library still holds that original text. Also used for the ten vintage Pokémon sets whose
+   stored names are partly machine translations at the provider, and for a reviewed CardTrader
+   expansion's name when that expansion's cross-check could not run this pass;
+6. ``LIBRARY_SAME_JAPANESE_NAME``: the one English name that exact sources gave every other printing of
+   the same game carrying the very same Japanese text (a reprint read in another set);
+7. ``UNIDENTIFIED_SET_AND_NUMBER``: the English set name and the printed number ("Expansion Pack 027/102"),
+   so no Japanese text is ever shown; counted in the receipt as unidentified.
+
 Sources and terms relied on: our own library (TCGdex, Bandai Official, Punk Records records already
 held); PokeAPI species names (BSD-3-Clause, ``backend/data/POKEAPI_LICENSE.md``); CardTrader API
 product export, names only (https://static.cardtrader.com/en/pages/terms-of-service; the API may be
@@ -68,6 +82,8 @@ import re
 import time
 import unicodedata
 from collections import Counter, defaultdict
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Iterable, Mapping
 from uuid import uuid4
 
@@ -90,6 +106,12 @@ GATE_MIN_NUMBER_SHARE = 0.90   # ... this share of our numbers present at CardTr
 GATE_MAX_DISAGREE_SHARE = 0.02  # ... and at most this share of the compared names disagreeing.
 
 log = logging.getLogger(__name__)
+
+TRANSLATIONS_PATH = Path(__file__).resolve().parents[1] / "data" / "english_display_translations.json"
+REVIEWED = "REVIEWED_TRANSLATION"
+SAME_JAPANESE_NAME = "LIBRARY_SAME_JAPANESE_NAME"
+UNIDENTIFIED = "UNIDENTIFIED_SET_AND_NUMBER"
+FALLBACK_BASES = frozenset({REVIEWED, SAME_JAPANESE_NAME, UNIDENTIFIED})
 
 _NATIVE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uff66-\uff9f]")
 _LATIN = re.compile(r"[A-Za-z]")
@@ -257,6 +279,50 @@ def _card_key(card: Mapping[str, Any]) -> tuple[str, str, str, str]:
 
 def _set_key(row: Mapping[str, Any]) -> tuple[str, str, str, str]:
     return (str(row["provider"]), str(row["system_code"]), str(row["language"]), str(row["set_id"]))
+
+
+# --- reviewed translation table -------------------------------------------------------------------
+
+def load_translations(path: Path | None = None) -> dict[str, dict]:
+    """{"cards": {card key: row}, "sets": {set key: row}} from the reviewed table.
+
+    Every row must carry the original text and a clean English text; a malformed file is refused as
+    a whole (ValueError), never half-used.
+    """
+    payload = json.loads((path or TRANSLATIONS_PATH).read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or payload.get("rule") != REVIEWED or not payload.get("reviewed"):
+        raise ValueError("translation table header is invalid")
+    out: dict[str, dict] = {"cards": {}, "sets": {}}
+    for kind, id_field in (("cards", "provider_id"), ("sets", "set_id")):
+        rows = payload.get(kind)
+        if not isinstance(rows, list):
+            raise ValueError(f"translation table {kind} is not a list")
+        for row in rows:
+            if not isinstance(row, dict) or not all(isinstance(row.get(f), str) and row.get(f) for f in (
+                    "provider", "system_code", "language", id_field, "original", "english", "derivation")):
+                raise ValueError(f"translation table {kind} row is incomplete")
+            if row["language"] == "English" or not english_text(row["english"]) or _text(row["english"]) != row["english"]:
+                raise ValueError(f"translation table {kind} row is not clean English: {row[id_field]}")
+            key = (row["provider"], row["system_code"], row["language"], row[id_field])
+            if key in out[kind]:
+                raise ValueError(f"translation table {kind} row is duplicated: {row[id_field]}")
+            out[kind][key] = row
+    return out
+
+
+@lru_cache(maxsize=1)
+def reviewed_translations() -> dict[str, dict]:
+    """The reviewed table, or an empty one when it is missing or invalid (logged; nothing guessed)."""
+    try:
+        return load_translations()
+    except (OSError, ValueError) as exc:
+        log.error("ENGLISH_DISPLAY_TRANSLATIONS_UNUSABLE %s", exc)
+        return {"cards": {}, "sets": {}}
+
+
+def _reviewed(table: Mapping[tuple, Mapping[str, Any]], key: tuple, stored: object) -> str | None:
+    row = table.get(key)
+    return row["english"] if row and row["original"] == str(stored or "") else None
 
 
 # --- rarity ----------------------------------------------------------------------------------------
@@ -512,13 +578,17 @@ def pokemon_set_name(set_id: str, name: object, expansion_ok: bool) -> tuple[str
 
 def build_plan(cards: Iterable[Mapping[str, Any]], sets: Iterable[Mapping[str, Any]],
                english_cards: Iterable[Mapping[str, Any]], english_sets: Iterable[Mapping[str, Any]],
-               published: Mapping[str, Any] | None = None) -> dict[str, Any]:
+               published: Mapping[str, Any] | None = None, *, translations: Mapping[str, Mapping] | None = None,
+               fallback: bool = True) -> dict[str, Any]:
     """Every non-English library printing and set -> its English display text, or why it has none.
 
     ``published``: {set_id: reduce_blueprints() result} for the Pokémon expansions that were read.
-    Returns {"cards": [...], "sets": [...], "report": {...}}; nothing is read or written here.
+    ``translations``: the reviewed table (default: ``reviewed_translations()``). ``fallback=False``
+    plans the exact tiers alone. Returns {"cards": [...], "sets": [...], "report": {...}}; nothing is
+    read or written here.
     """
     published = published or {}
+    translations = reviewed_translations() if translations is None else translations
     cards = [dict(card) for card in cards if str(card.get("language")) != "English"]
     sets = [dict(row) for row in sets if str(row.get("language")) != "English"]
     same_id, twins = bandai_indexes(english_cards)
@@ -546,7 +616,70 @@ def build_plan(cards: Iterable[Mapping[str, Any]], sets: Iterable[Mapping[str, A
             else:
                 names[_card_key(card)] = (None, "NO_EXACT_ENGLISH")
 
-    card_rows, counts = [], defaultdict(Counter)
+    counts: dict[str, Counter] = defaultdict(Counter)
+    # Set names first: the last card fallback names a card by its set.
+    set_rows, set_label = [], {}
+    for row in sets:
+        system, set_id = str(row["system_code"]), str(row["set_id"])
+        if not native_script(row.get("name")):
+            name, basis = None, "ALREADY_ENGLISH"
+        elif system == POKEMON and row["language"] == "Japanese":
+            name, basis = pokemon_set_name(set_id, row.get("name"), expansions.get(set_id, {}).get("status") == "USED")
+        elif system in BANDAI_TWIN_SYSTEMS and row["language"] == "Japanese":
+            name, basis = bandai_set_name(row.get("name"), english_set_names.get(system, ()))
+        else:
+            name, basis = None, "NO_EXACT_ENGLISH"
+        if fallback and name is None and basis != "ALREADY_ENGLISH" and row["language"] == "Japanese":
+            name = _reviewed(translations["sets"], _set_key(row), row.get("name"))
+            if not name and system == POKEMON and row["language"] == "Japanese" and set_id in POKEMON_EXPANSIONS:
+                # The reviewed expansion name stands even when this pass could not cross-check its cards.
+                name = expansion_display_name(POKEMON_EXPANSIONS[set_id][1]) or None
+            basis = REVIEWED if name else basis
+        line = f'{system}/{row["language"]}'
+        members = len(by_set.get((row["provider"], system, row["language"], set_id), ()))
+        counts[line]["sets"] += 1
+        counts[line][f"set:{basis}"] += 1
+        counts[line]["set_name_native_before_cards"] += members if native_script(row.get("name")) else 0
+        counts[line]["set_name_english_after_cards"] += members if name or basis == "ALREADY_ENGLISH" else 0
+        set_label[_set_key(row)] = name or (_text(row.get("name")) if basis == "ALREADY_ENGLISH" else None)
+        set_rows.append({"provider": row["provider"], "system_code": system, "language": row["language"],
+                         "set_id": set_id, "name_en": name, "name_basis": basis,
+                         "source_name": str(row.get("name") or "")})
+
+    exact_basis: dict[tuple, str] = {}
+    unidentified: list[str] = []
+    if fallback:
+        # The one English name exact sources gave the same Japanese text elsewhere in the same game.
+        same_text: dict[tuple[str, str], Counter] = defaultdict(Counter)
+        for card in cards:
+            name, basis = names[_card_key(card)]
+            if name and basis not in FALLBACK_BASES:
+                same_text[(str(card["system_code"]), unicodedata.normalize("NFKC", _text(card.get("name"))))][name] += 1
+        for card in cards:
+            key = _card_key(card)
+            name, basis = names[key]
+            if name or card["language"] != "Japanese":
+                continue
+            reviewed = _reviewed(translations["cards"], key, card.get("name"))
+            if reviewed:
+                names[key], exact_basis[key] = (reviewed, REVIEWED), basis
+                continue
+            if basis == "ALREADY_ENGLISH":
+                continue
+            same = _one_name(same_text.get((str(card["system_code"]),
+                                            unicodedata.normalize("NFKC", _text(card.get("name"))))))
+            if same:
+                names[key], exact_basis[key] = (same, SAME_JAPANESE_NAME), basis
+                continue
+            label = set_label.get((card["provider"], card["system_code"], card["language"], str(card["set_id"]))) \
+                or str(card["set_id"])
+            number = unicodedata.normalize("NFKC", _text(card.get("card_number") or card.get("local_id")))
+            text = _text(f"{label} {'' if native_script(number) else number}")
+            if english_text(text):
+                names[key], exact_basis[key] = (text, UNIDENTIFIED), basis
+                unidentified.append(key[3])
+
+    card_rows = []
     for card in cards:
         key = _card_key(card)
         name, basis = names[key]
@@ -559,34 +692,18 @@ def build_plan(cards: Iterable[Mapping[str, Any]], sets: Iterable[Mapping[str, A
         counts[line][f"name:{basis}"] += 1
         if rarity_basis != "ALREADY_ENGLISH":
             counts[line][f"rarity:{rarity_basis}"] += 1
-        card_rows.append({"provider": key[0], "system_code": key[1], "language": key[2], "provider_id": key[3],
-                          "name_en": name, "name_basis": basis, "source_name": str(card.get("name") or ""),
-                          "rarity_en": rarity, "rarity_basis": rarity_basis,
-                          "source_rarity": None if card.get("rarity") is None else str(card.get("rarity"))})
-
-    set_rows = []
-    for row in sets:
-        system, set_id = str(row["system_code"]), str(row["set_id"])
-        if not native_script(row.get("name")):
-            name, basis = None, "ALREADY_ENGLISH"
-        elif system == POKEMON and row["language"] == "Japanese":
-            name, basis = pokemon_set_name(set_id, row.get("name"), expansions.get(set_id, {}).get("status") == "USED")
-        elif system in BANDAI_TWIN_SYSTEMS and row["language"] == "Japanese":
-            name, basis = bandai_set_name(row.get("name"), english_set_names.get(system, ()))
-        else:
-            name, basis = None, "NO_EXACT_ENGLISH"
-        line = f'{system}/{row["language"]}'
-        members = len(by_set.get((row["provider"], system, row["language"], set_id), ()))
-        counts[line]["sets"] += 1
-        counts[line][f"set:{basis}"] += 1
-        counts[line]["set_name_native_before_cards"] += members if native_script(row.get("name")) else 0
-        counts[line]["set_name_english_after_cards"] += members if name or basis == "ALREADY_ENGLISH" else 0
-        set_rows.append({"provider": row["provider"], "system_code": system, "language": row["language"],
-                         "set_id": set_id, "name_en": name, "name_basis": basis,
-                         "source_name": str(row.get("name") or "")})
+        row = {"provider": key[0], "system_code": key[1], "language": key[2], "provider_id": key[3],
+               "name_en": name, "name_basis": basis, "source_name": str(card.get("name") or ""),
+               "rarity_en": rarity, "rarity_basis": rarity_basis,
+               "source_rarity": None if card.get("rarity") is None else str(card.get("rarity"))}
+        if key in exact_basis:
+            # Why no exact source named it; a source that was not read never loses a stored exact name.
+            row["exact_basis"] = exact_basis[key]
+        card_rows.append(row)
     return {"cards": card_rows, "sets": set_rows,
             "report": {"rule": RULE, "by_line": {line: dict(sorted(values.items())) for line, values in sorted(counts.items())},
-                       "expansions": expansions}}
+                       "expansions": expansions, "unidentified": sorted(unidentified)[:200],
+                       "unidentified_count": len(unidentified)}}
 
 
 # --- reading the sources ---------------------------------------------------------------------------
@@ -662,8 +779,9 @@ def sets_to_read(cards: Iterable[Mapping[str, Any]], stored: Mapping[tuple, Mapp
         row = stored.get(_card_key(card))
         resolved = row.get("resolved_at") if row else None
         age = now - resolved.timestamp() if hasattr(resolved, "timestamp") else None
+        # A fallback name is never "fresh": the exact source is asked again until it answers.
         fresh = row is not None and row.get("source_name") == card.get("name") and age is not None \
-            and age < REFRESH_AFTER_DAYS * 86400
+            and age < REFRESH_AFTER_DAYS * 86400 and row.get("name_basis") not in FALLBACK_BASES
         need[card["set_id"]] += 0 if fresh else 1
     return [set_id for set_id, count in sorted(need.items(), key=lambda item: (-item[1], item[0])) if count][:limit]
 
@@ -707,6 +825,10 @@ def changes(plan: Mapping[str, Any], stored_cards: Mapping[tuple, Mapping[str, A
     for row in plan["cards"]:
         if row["name_basis"] == "SOURCE_NOT_READ":
             continue
+        stored = stored_cards.get(_card_key(row))
+        if row.get("exact_basis") == "SOURCE_NOT_READ" and stored and stored.get("name_en") \
+                and stored.get("name_basis") not in FALLBACK_BASES and stored.get("source_name") == row["source_name"]:
+            continue  # an exact name stored earlier outranks a fallback made while its source was down
         if row["name_basis"] == "ALREADY_ENGLISH" and not row["rarity_en"] and _card_key(row) not in stored_cards:
             continue
         cards.append(row)
@@ -805,7 +927,7 @@ async def daily_fill(pool: Any, actor: Any, *, client: Any = None) -> dict[str, 
 
 LOOKUP_SQL = """
 select k.provider,k.system_code,k.language,k.provider_id,r.name as stored_name,r.rarity as stored_rarity,
-       s.name as stored_set_name,d.name_en,d.source_name,d.rarity_en,d.source_rarity,
+       s.name as stored_set_name,d.name_en,d.source_name,d.rarity_en,d.source_rarity,d.name_basis,
        sd.name_en as set_name_en,sd.source_name as set_source_name
 from unnest($1::text[],$2::text[],$3::text[],$4::text[]) as k(provider,system_code,language,provider_id)
 join tcg.reference_cards r
@@ -892,9 +1014,10 @@ def _reference_key(item: Mapping[str, Any]) -> tuple[str, str, str, str] | None:
     return values  # type: ignore[return-value]
 
 
-async def overlay(connection: Any, items: Iterable[Any]) -> list[Any]:
+async def overlay(connection: Any, items: Iterable[Any], *, catalogue_field: str = "catalogue_id") -> list[Any]:
     """Library printings and catalogue cards as the screens show them. Switch off, tables missing,
-    read failed or nothing stored: the very same items come back."""
+    read failed or nothing stored: the very same items come back. ``catalogue_field`` names the
+    catalogue id on rows that call it something else (``id`` on search results)."""
     items = list(items)
     if not display_enabled() or not items:
         return items
@@ -905,7 +1028,7 @@ async def overlay(connection: Any, items: Iterable[Any]) -> list[Any]:
     # A row that names its library printing reads by that printing; only a plain catalogue row
     # (collection, seller portal) reads through its one verified link.
     reference = {key for key in (_reference_key(row) for row in wanted) if key}
-    catalogue = {str(row["catalogue_id"]) for row in wanted if row.get("catalogue_id") and not _reference_key(row)}
+    catalogue = {str(row[catalogue_field]) for row in wanted if row.get(catalogue_field) and not _reference_key(row)}
     by_reference: dict[tuple, Mapping[str, Any]] = {}
     by_catalogue: dict[str, Mapping[str, Any]] = {}
     if reference:
@@ -922,7 +1045,7 @@ async def overlay(connection: Any, items: Iterable[Any]) -> list[Any]:
     out = []
     for item, row in zip(items, rows):
         key = _reference_key(row)
-        found = by_reference.get(key) if key else by_catalogue.get(str(row.get("catalogue_id") or ""))
+        found = by_reference.get(key) if key else by_catalogue.get(str(row.get(catalogue_field) or ""))
         out.append(shown(row, found) if found else item)
     return out
 
@@ -949,4 +1072,212 @@ async def overlay_sets(connection: Any, items: Iterable[Any], *, field: str = "n
             out.append({**row, field: hit["name_en"], f"original_{field}": row[field], "display_text_rule": RULE})
         else:
             out.append(item)
+    return out
+
+
+# --- finding it by its English words ----------------------------------------------------------------
+# Owner decision 19 Dec 2026: "typing an English name like Charizard won't find the Japanese card yet.
+# We need to make sure that we're able to find it. It should still come up." The stored Japanese text
+# stays searchable exactly as before; these only ADD the printings whose stored English display name
+# matches. Switch off, tables missing or a failed read: nothing is added, every search is as before.
+
+def _like_escape(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+# Catalogue browser: one entry key per Japanese library printing whose English words hold every
+# term (the same all-terms test the browser applies to the stored text), at least one of them in
+# the English name itself (the indexed part). Keys are built exactly as SOURCE_CTE builds them.
+SEARCH_KEYS_SQL = """
+select 'r:'||md5(concat_ws(chr(31),r.provider,r.system_code,r.language,r.provider_id)) as key,
+       lower(d.name_en)=lower($3) as exact
+from tcg.reference_display_text d
+join tcg.reference_cards r
+  on (r.provider,r.system_code,r.language,r.provider_id)=(d.provider,d.system_code,d.language,d.provider_id)
+ and r.name=d.source_name
+join tcg.reference_sets s on (s.provider,s.system_code,s.language,s.set_id)=(r.provider,r.system_code,r.language,r.set_id)
+left join tcg.reference_set_display_text sd
+  on (sd.provider,sd.system_code,sd.language,sd.set_id)=(s.provider,s.system_code,s.language,s.set_id) and sd.source_name=s.name
+where d.name_en is not null and d.name_en ilike any($2::text[])
+  and (s.release_date is null or s.release_date<=current_date)
+  and not exists(select 1 from unnest($1::text[]) t(term) where strpos(lower(concat_ws(' ',d.name_en,
+        coalesce(sd.name_en,s.name),r.card_number,r.provider_id,r.language,coalesce(d.rarity_en,r.rarity))),lower(t.term))=0)
+order by 2 desc,1
+limit $4"""
+SEARCH_KEYS_LIMIT = 2000
+
+
+async def search_keys(connection: Any, q: str) -> tuple[list[str], list[str]]:
+    """(entry keys, keys whose English name equals the whole query) for a catalogue text search.
+    Empty lists when the switch is off, the query is blank, or the tables are missing/unreadable."""
+    words = [word for word in str(q or "").split() if word]
+    if not display_enabled() or not words:
+        return [], []
+    patterns = [f"%{_like_escape(word)}%" for word in words]
+    rows = await _read(connection, SEARCH_KEYS_SQL, words, patterns, " ".join(words), SEARCH_KEYS_LIMIT)
+    if not rows:
+        return [], []
+    return [row["key"] for row in rows], [row["key"] for row in rows if row["exact"]]
+
+
+def search_ready() -> bool:
+    """English-name search may run (switch on and the tables were not found missing recently)."""
+    return display_enabled() and time.monotonic() >= _missing_until
+
+
+async def tables_ready(connection: Any) -> bool:
+    """Switch on and both side tables exist. A missing table is remembered for a few minutes."""
+    global _missing_until
+    if not search_ready():
+        return False
+    found = await _read(connection, "select (" + TABLES_SQL + ") as ready")
+    if not found or not found[0]["ready"]:
+        _missing_until = time.monotonic() + MISSING_RECHECK_SECONDS
+        return False
+    return True
+
+
+def reference_match_sql(alias: str, pattern: str) -> str:
+    """A library printing ``alias`` whose English display name contains ``pattern`` (a bound
+    ``'%'||$n||'%'`` style expression), only while the stored text is still what it was read from."""
+    return (f"(({alias}.provider,{alias}.system_code,{alias}.language,{alias}.provider_id,{alias}.name) in ("
+            f"select d.provider,d.system_code,d.language,d.provider_id,d.source_name "
+            f"from tcg.reference_display_text d where d.name_en ilike {pattern}))")
+
+
+def catalogue_match_sql(catalogue_id: str, pattern: str) -> str:
+    """A catalogue card read through its verified library printing whose English name contains ``pattern``."""
+    return (f"({catalogue_id} in (select m.catalogue_id from tcg.provider_catalogue_mappings m "
+            f"join tcg.reference_cards r on (r.provider,r.system_code,r.language,r.provider_id)"
+            f"=(m.source_provider,m.system_code,m.provider_language,m.provider_id) "
+            f"join tcg.reference_display_text d on (d.provider,d.system_code,d.language,d.provider_id)"
+            f"=(r.provider,r.system_code,r.language,r.provider_id) and d.source_name=r.name "
+            f"where m.provider_entity_type='CARD_PRINTING' and m.match_status='VERIFIED' "
+            f"and m.provider_variant_key='' and d.name_en ilike {pattern}))")
+
+
+# Catalogue cards (collection, scanner manual search, mobile search) read through their one verified
+# library printing, as CATALOGUE_LOOKUP_SQL shows them: every term in its English words, one in the
+# English name itself.
+CATALOGUE_SEARCH_SQL = """
+select m.catalogue_id, bool_or(lower(d.name_en)=lower($3)) as exact
+from tcg.reference_display_text d
+join tcg.reference_cards r
+  on (r.provider,r.system_code,r.language,r.provider_id)=(d.provider,d.system_code,d.language,d.provider_id)
+ and r.name=d.source_name
+join tcg.reference_sets s on (s.provider,s.system_code,s.language,s.set_id)=(r.provider,r.system_code,r.language,r.set_id)
+left join tcg.reference_set_display_text sd
+  on (sd.provider,sd.system_code,sd.language,sd.set_id)=(s.provider,s.system_code,s.language,s.set_id) and sd.source_name=s.name
+join tcg.provider_catalogue_mappings m
+  on (m.source_provider,m.system_code,m.provider_language,m.provider_id)=(r.provider,r.system_code,r.language,r.provider_id)
+ and m.provider_entity_type='CARD_PRINTING' and m.match_status='VERIFIED' and m.provider_variant_key=''
+where d.name_en is not null and d.name_en ilike any($2::text[])
+  and not exists(select 1 from unnest($1::text[]) t(term) where strpos(lower(concat_ws(' ',d.name_en,
+        coalesce(sd.name_en,s.name),r.card_number,r.language,coalesce(d.rarity_en,r.rarity))),lower(t.term))=0)
+  and (select count(*) from tcg.provider_catalogue_mappings m2 where m2.catalogue_id=m.catalogue_id
+        and m2.provider_entity_type='CARD_PRINTING' and m2.match_status='VERIFIED' and m2.provider_variant_key='')=1
+group by m.catalogue_id
+order by 2 desc,1
+limit $4"""
+
+
+async def catalogue_search_ids(connection: Any, q: str) -> tuple[list[Any], list[Any]]:
+    """(catalogue ids, ids whose English name equals the query) for a catalogue card search; empty
+    when the switch is off, the query is blank, or the tables are missing/unreadable."""
+    words = [word for word in str(q or "").split() if word]
+    if not display_enabled() or not words:
+        return [], []
+    patterns = [f"%{_like_escape(word)}%" for word in words]
+    rows = await _read(connection, CATALOGUE_SEARCH_SQL, words, patterns, " ".join(words), SEARCH_KEYS_LIMIT)
+    if not rows:
+        return [], []
+    return [row["catalogue_id"] for row in rows], [row["catalogue_id"] for row in rows if row["exact"]]
+
+
+async def overlay_snapshots(connection: Any, candidates: Iterable[Any], *, field: str = "candidate_snapshot") -> list[Any]:
+    """Scanner result tiles: each candidate's displayed card (``candidate_snapshot``) in English.
+
+    The candidate's own identity (provider printing or catalogue id) decides which English words
+    apply; only the snapshot's name, set name and rarity can change, with ``original_*`` kept. The
+    stored recognition evidence is never rewritten: this is the answer sent to the screen.
+    """
+    candidates = list(candidates)
+    if not display_enabled() or not candidates:
+        return candidates
+    probes = []
+    for candidate in candidates:
+        row = dict(candidate)
+        snapshot = row.get(field)
+        if isinstance(snapshot, str):
+            try:
+                snapshot = json.loads(snapshot)
+            except ValueError:
+                snapshot = None
+        if not isinstance(snapshot, Mapping):
+            probes.append(None)
+            continue
+        language = row.get("provider_language") or snapshot.get("language")
+        probes.append({"name": snapshot.get("name"), "set_name": snapshot.get("set_name"), "rarity": snapshot.get("rarity"),
+                       "provider": row.get("provider"), "system_code": row.get("system_code"), "language": language,
+                       "provider_id": row.get("provider_id"), "catalogue_id": row.get("catalogue_id"),
+                       "_snapshot": dict(snapshot)})
+    wanted = [probe for probe in probes if probe is not None]
+    if not wanted:
+        return candidates
+    shown_rows = await overlay(connection, wanted)
+    by_probe = {id(probe): out for probe, out in zip(wanted, shown_rows)}
+    result = []
+    for candidate, probe in zip(candidates, probes):
+        out = by_probe.get(id(probe)) if probe is not None else None
+        if out is None or "display_text_rule" not in out:
+            result.append(candidate)
+            continue
+        snapshot = dict(probe["_snapshot"])
+        for key in ("name", "set_name", "rarity"):
+            if f"original_{key}" in out:
+                snapshot[key], snapshot[f"original_{key}"] = out[key], out[f"original_{key}"]
+        snapshot["display_text_rule"] = RULE
+        result.append({**dict(candidate), field: snapshot})
+    return result
+
+
+# --- listing text ----------------------------------------------------------------------------------
+# Shopify, eBay and Whatnot listing text reads a card through listing_names.listing_view, which reads
+# the row's one verified library printing (``library``). This adds that printing's stored English
+# display words beside it (``library["display"]``) so listing_names can use them where its own exact
+# rules find no English name. Only text for future publishes changes; nothing is published here.
+
+async def attach_listing_text(connection: Any, items: Iterable[Any]) -> list[Any]:
+    """Items with ``library["display"]`` where an English display row exists. Switch off, tables
+    missing, read failed or nothing stored: the very same items come back."""
+    from .listing_names import _library
+
+    items = list(items)
+    if not display_enabled() or not items:
+        return items
+    keys, libraries = set(), []
+    for item in items:
+        library = _library(item) if isinstance(item, Mapping) else None
+        key = _reference_key(library or {})
+        if key and (native_script(library.get("name")) or native_script(library.get("set_name"))):
+            keys.add(key)
+            libraries.append((library, key))
+        else:
+            libraries.append((None, None))
+    if not keys:
+        return items
+    ordered = sorted(keys)
+    found = await _read(connection, LOOKUP_SQL, *[[key[i] for key in ordered] for i in range(4)])
+    if not found:
+        return items
+    by_key = {(r["provider"], r["system_code"], r["language"], r["provider_id"]): dict(r) for r in found}
+    out = []
+    for item, (library, key) in zip(items, libraries):
+        row = by_key.get(key) if key else None
+        if row is None:
+            out.append(item)
+            continue
+        display = {"name_en": row.get("name_en"), "name_basis": row.get("name_basis"), "source_name": row.get("source_name"),
+                   "set_name_en": row.get("set_name_en"), "set_source_name": row.get("set_source_name"), "rule": RULE}
+        out.append({**dict(item), "library": {**library, "display": display}})
     return out

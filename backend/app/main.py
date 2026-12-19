@@ -151,6 +151,8 @@ from .don_cards_cardtrader import router as don_cards_cardtrader_router
 from .one_piece_japanese_official import router as one_piece_japanese_official_router
 from .one_piece_english_promos import router as one_piece_english_promos_router
 from .free_reader_health import router as free_reader_health_router
+from .reader_indexes import router as reader_indexes_router
+from .r7c_health import router as r7c_health_router
 from .inventory_finish import router as inventory_finish_router
 from .picture_feature_build import router as picture_feature_build_router
 from .founder_exports import router as founder_exports_router
@@ -201,7 +203,7 @@ def _dashboard_html() -> str:
         '<script src="/assets/scanner-instant.js?v=1" defer></script>',
         '<script src="/assets/slab-barcode-fallback.js?v=1" defer></script>',
         '<template id="dr-slab-barcode-reader"><script src="/assets/vendor/zxing-library-0.23.0.min.js"></script></template>',
-        '<script src="/assets/scanner-flow.js?v=scan-speed-20261202" defer></script>',
+        '<script src="/assets/scanner-flow.js?v=drop-rate-figure-20261219" defer></script>',
         '<script src="/assets/recognition-scanner.js?v=scan-speed-20261202" defer></script>',
         '<script src="/assets/reference-library.js?v=2" defer></script>',
         '<script src="/assets/shopify-settings.js?v=comic-photo-20261101" defer></script>',
@@ -210,13 +212,13 @@ def _dashboard_html() -> str:
         '<script src="/assets/pricing-health-widget.js?v=monitor-20261112" defer></script>',
         '<script src="/assets/ebay-research-panel.js?v=review-only-20261112" defer></script>',
         '<script src="/assets/market-mapping-workbench.js" defer></script>',
-        '<script src="/assets/reference-value-display.js?v=asking-average-20261128" defer></script>',
-        '<script src="/assets/reference-value-source.js?v=1" defer></script>',
+        '<script src="/assets/reference-value-display.js?v=drop-rate-figure-20261219" defer></script>',
+        '<script src="/assets/reference-value-source.js?v=drop-rate-figure-20261219" defer></script>',
         '<script src="/assets/market-value-column.js?v=grouped-reference-v5" defer></script>',
         '<script src="/assets/founder-workspace.js" defer></script>',
         '<script src="/assets/founder-accounts.js?v=unified-founders-20261104" defer></script>',
         '<script src="/assets/catalogue-title-art.js?v=3" defer></script>',
-        '<script src="/assets/catalogue-browser.js?v=figure-only-value-order-20261219" defer></script>',
+        '<script src="/assets/catalogue-browser.js?v=drop-rate-figure-20261219" defer></script>',
         '<script src="/assets/catalogue-browser-entry.js?v=ux-20261103" defer></script>',
         '<script src="/assets/workspace-shell.js?v=ux-20261103" defer></script>',
         '<script src="/assets/collector-worlds.js?v=premium-navy-20261103" defer></script>',
@@ -862,6 +864,8 @@ def create_app() -> FastAPI:
     app.include_router(one_piece_japanese_official_router)
     app.include_router(one_piece_english_promos_router)
     app.include_router(free_reader_health_router)
+    app.include_router(reader_indexes_router)
+    app.include_router(r7c_health_router)
     app.include_router(inventory_finish_router)
     app.include_router(picture_feature_build_router)
     app.include_router(founder_exports_router)

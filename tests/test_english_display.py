@@ -80,12 +80,12 @@ def test_fusion_world_takes_the_english_twin_by_number_when_every_record_agrees(
 def test_english_printings_that_disagree_name_nothing():
     cards = [jp(FW, "584001:FB01-002", "ベジータ", "FB01-002")]
     english = [en(FW, "a", "Vegeta", "FB01-002"), en(FW, "b", "Vegeta : SS", "FB01-002")]
-    row = by_id(ed.build_plan(cards, [], english, []))["584001:FB01-002"]
+    row = by_id(ed.build_plan(cards, [], english, [], fallback=False))["584001:FB01-002"]
     assert (row["name_en"], row["name_basis"]) == (None, "ENGLISH_PRINTINGS_DISAGREE")
 
 
 def test_english_printing_absent_keeps_the_original():
-    row = by_id(ed.build_plan([jp(OP, "P-999", "限定ルフィ", "P-999")], [], [], []))["P-999"]
+    row = by_id(ed.build_plan([jp(OP, "P-999", "限定ルフィ", "P-999")], [], [], [], fallback=False))["P-999"]
     assert (row["name_en"], row["name_basis"]) == (None, "ENGLISH_PRINTING_ABSENT")
     item = {"provider": "Punk Records", "system_code": OP, "language": "Japanese", "provider_id": "P-999",
             "name": "限定ルフィ", "set_name": "プロモ"}
@@ -105,7 +105,7 @@ def test_two_japanese_printings_of_one_card_stay_two_rows():
 def test_pokemon_species_energy_and_names_already_latin():
     cards = [jp(PKM, "x-1", "リザードンex", "001/10", "X1"), jp(PKM, "x-2", "基本炎エネルギー", "002/10", "X1"),
              jp(PKM, "x-3", "Poliwrath", "003/10", "X1"), jp(PKM, "x-4", "博士の研究", "004/10", "X1")]
-    rows = by_id(ed.build_plan(cards, [], [], []))
+    rows = by_id(ed.build_plan(cards, [], [], [], fallback=False))
     assert (rows["x-1"]["name_en"], rows["x-1"]["name_basis"]) == ("Charizard ex", "POKEMON_SPECIES_TABLE")
     assert (rows["x-2"]["name_en"], rows["x-2"]["name_basis"]) == ("Basic Fire Energy", "POKEMON_ENERGY_TABLE")
     assert (rows["x-3"]["name_en"], rows["x-3"]["name_basis"]) == (None, "ALREADY_ENGLISH")
@@ -115,7 +115,7 @@ def test_pokemon_species_energy_and_names_already_latin():
 
 def test_pokemon_trainer_names_come_from_the_reviewed_japanese_expansion_by_exact_number():
     plan = ed.build_plan(SV9, [jset(PKM, "SV9", "バトルパートナーズ")], [], [],
-                         {"SV9": ed.reduce_blueprints(SV9_EXPORT)})
+                         {"SV9": ed.reduce_blueprints(SV9_EXPORT)}, fallback=False)
     rows = by_id(plan)
     assert rows["SV9-094"]["name_en"] == rows["SV9-121"]["name_en"] == "Iris's Fighting Spirit"
     assert rows["SV9-094"]["name_basis"] == "CARDTRADER_JAPANESE_EXPANSION_NUMBER"
@@ -140,7 +140,7 @@ def test_one_english_name_for_two_different_japanese_names_names_neither():
     cards = SV9[:6] + [jp(PKM, "SV9-045", "フェアリーチャーム超", "045/100", "SV9"),
                        jp(PKM, "SV9-046", "フェアリーチャーム闘", "046/100", "SV9")]
     export = SV9_EXPORT[:6] + [blueprint("045", "Fairy Charm"), blueprint("046", "Fairy Charm")]
-    rows = by_id(ed.build_plan(cards, [], [], [], {"SV9": ed.reduce_blueprints(export)}))
+    rows = by_id(ed.build_plan(cards, [], [], [], {"SV9": ed.reduce_blueprints(export)}, fallback=False))
     assert rows["SV9-045"]["name_en"] is None and rows["SV9-046"]["name_en"] is None
     assert rows["SV9-045"]["name_basis"] == "PUBLISHED_NAME_NOT_DISTINCT"
 
@@ -150,7 +150,8 @@ def test_one_english_name_for_two_different_japanese_names_names_neither():
 def test_an_expansion_whose_numbers_do_not_line_up_with_ours_is_not_used():
     shifted = [blueprint(f"{int(b['fixed_properties']['collector_number'] or 0) + 1:03d}", b["name"])
                for b in SV9_EXPORT if b["category_id"] == 73]
-    plan = ed.build_plan(SV9, [jset(PKM, "SV9", "バトルパートナーズ")], [], [], {"SV9": ed.reduce_blueprints(shifted)})
+    plan = ed.build_plan(SV9, [jset(PKM, "SV9", "バトルパートナーズ")], [], [], {"SV9": ed.reduce_blueprints(shifted)},
+                         fallback=False)
     rows = by_id(plan)
     assert plan["report"]["expansions"]["SV9"]["status"] == "REJECTED_CROSS_CHECK"
     assert rows["SV9-094"]["name_en"] is None            # trainers keep their Japanese text
@@ -160,7 +161,8 @@ def test_an_expansion_whose_numbers_do_not_line_up_with_ours_is_not_used():
 def test_an_expansion_that_lists_english_copies_is_not_a_japanese_expansion():
     export = [blueprint(b["fixed_properties"]["collector_number"], b["name"], languages=("en", "jp"))
               for b in SV9_EXPORT if b["category_id"] == 73]
-    plan = ed.build_plan(SV9, [jset(PKM, "SV8x", "未知のセット")], [], [], {"SV9": ed.reduce_blueprints(export)})
+    plan = ed.build_plan(SV9, [jset(PKM, "SV8x", "未知のセット")], [], [], {"SV9": ed.reduce_blueprints(export)},
+                         fallback=False)
     assert plan["report"]["expansions"]["SV9"]["status"] == "REJECTED_ENGLISH_LANGUAGE_LISTED"
     assert by_id(plan)["SV9-094"]["name_en"] is None
     assert plan["sets"][0]["name_en"] is None and plan["sets"][0]["name_basis"] == "NO_EXACT_ENGLISH"
@@ -227,12 +229,13 @@ def test_provider_failure_and_partial_failure_keep_what_can_be_read():
 
 def test_a_set_that_could_not_be_read_leaves_stored_names_alone():
     plan = ed.build_plan(SV9, [], [], [], {})
-    stored = {("TCGdex", PKM, "Japanese", "SV9-094"): {"name_en": "Iris's Fighting Spirit"}}
+    stored = {("TCGdex", PKM, "Japanese", "SV9-094"): {"name_en": "Iris's Fighting Spirit", "source_name": "アイリスの闘志",
+                                                       "name_basis": "CARDTRADER_JAPANESE_EXPANSION_NUMBER"}}
     cards, _ = ed.changes(plan, stored, {})
     written = {row["provider_id"] for row in cards}
     assert "SV9-094" not in written and "SV9-001" in written
     # a definite "no exact English name" is recorded, so the set is not asked for again every day
-    plan = ed.build_plan(SV9, [], [], [], {"SV9": ed.reduce_blueprints(SV9_EXPORT)})
+    plan = ed.build_plan(SV9, [], [], [], {"SV9": ed.reduce_blueprints(SV9_EXPORT)}, fallback=False)
     cards, _ = ed.changes(plan, {}, {})
     assert {row["provider_id"]: row["name_basis"] for row in cards}["SV9-100"] == "PUBLISHED_NAME_NOT_DISTINCT"
     assert not ed.changes(ed.build_plan([jp(PKM, "x-3", "Poliwrath", "003/10", "X1")], [], [], []), {}, {})[0]
@@ -445,7 +448,10 @@ def test_the_job_plans_without_writing_then_writes_with_a_receipt(monkeypatch):
     client = Client({3988: SV9_EXPORT})
     report = asyncio.run(ed.run(object(), "actor", apply=False, client=client, sleep=no_sleep))
     assert report["status"] == "PLANNED" and state["writes"] == [] and state["receipts"] == []
-    assert report["by_line"][f"{PKM}/Japanese"]["name_english_after"] == 9          # 11 cards, 2 held back
+    line = report["by_line"][f"{PKM}/Japanese"]
+    assert line["name_english_after"] == 11                                         # 11 cards: every one in English
+    assert line["name:UNIDENTIFIED_SET_AND_NUMBER"] == 2                             # the 2 held back, labelled by set + number
+    assert report["unidentified"] == ["SV9-100", "SV9-132"]
     assert report["by_line"][f"{OP}/Japanese"]["name:LIBRARY_SAME_PRINTING_ID"] == 1
     report = asyncio.run(ed.run(object(), "actor", apply=True, client=client, sleep=no_sleep))
     assert report["status"] == "COMPLETE" and report["written"] == 12 and report["sets_written"] == 2
@@ -459,8 +465,12 @@ def test_the_job_with_the_provider_down_still_fills_our_own_names_and_says_incom
     state = job(monkeypatch, reads=READS)
     report = asyncio.run(ed.run(object(), "actor", apply=True, client=Client({}, fail_list=True), sleep=no_sleep))
     assert report["status"] == "INCOMPLETE" and report["provider_failures"] == {"SV9": "EXPANSION_LIST_FAILED:RuntimeError"}
-    written = set(state["writes"][0][1][3])
-    assert "SV9-001" in written and "OP01-001" in written and "SV9-094" not in written
+    params = state["writes"][0][1]
+    basis = dict(zip(params[3], params[5]))
+    assert basis["SV9-001"] == "POKEMON_SPECIES_TABLE" and basis["OP01-001"] == "LIBRARY_SAME_PRINTING_ID"
+    # the trainer the provider would name gets a fallback for now, marked as one, never as exact
+    assert basis["SV9-094"] == "UNIDENTIFIED_SET_AND_NUMBER"
+    assert dict(zip(params[3], params[4]))["SV9-094"] == "Battle Partners 094/100"
 
 
 def test_the_job_does_nothing_before_the_migration(monkeypatch):

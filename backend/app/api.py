@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
 
+from . import english_display
 from .access_control import require_platform_admin_request
 from .ownership import current_owner as _owner
 from .auth import AuthenticatedUser, require_user
@@ -24,6 +25,7 @@ from .physical_state import validate_physical_state
 from .comic_identity import BOOK_CONDITIONS
 from .manual_collectible_identity import FIGURE_CONDITIONS
 from .inventory_reference_values import add_shared_reference_values
+from .drop_rate_estimate_display import add_to_inventory_items
 from .inventory_reference_media import add_shared_inventory_media, shared_media_assets, is_graded_item
 from .r2_media import inventory_media_mirrors, verified_mirror_bytes
 from .schemas import (
@@ -429,6 +431,12 @@ async def list_inventory(
         if search_value:
             params.append(f"%{search_value}%")
             index = len(params)
+            # English names find Japanese cards too (19 Dec 2026; english_display, switch off by default).
+            english = ""
+            english_ids = (await english_display.catalogue_search_ids(connection, search_value))[0]
+            if english_ids:
+                params.append(english_ids)
+                english = f" or p.id = any(${len(params)}::uuid[])"
             filters.append(
                 f"""(
                     i.inventory_code ilike ${index}
@@ -436,7 +444,7 @@ async def list_inventory(
                     or p.set_name ilike ${index}
                     or coalesce(p.card_number, '') ilike ${index}
                     or p.game ilike ${index}
-                    or coalesce(i.location, '') ilike ${index}
+                    or coalesce(i.location, '') ilike ${index}{english}
                 )"""
             )
         if status_filter:
@@ -553,6 +561,10 @@ async def list_inventory(
         await add_reference_artwork(connection, items)
         await add_shared_inventory_media(connection, items)
         await add_shared_reference_values(connection, items)
+        # Founder inventory: a Drop Rate estimate beside an empty value, labelled on that screen.
+        await add_to_inventory_items(connection, items)
+        # English words for Japanese cards (19 Dec 2026; english_display, switch off by default).
+        items = await english_display.overlay(connection, items)
         return jsonable_encoder(
             {"owner": dict(owner), "total": total, "limit": limit,
              "offset": offset, "items": items, "grouped": group_copies,

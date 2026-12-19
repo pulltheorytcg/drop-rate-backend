@@ -222,3 +222,21 @@ def test_pricing_rules_record_the_decision() -> None:
     assert "## Owner decision of 19 Dec 2026: show the figure only, never the source" in rules
     assert rules.index("19 Dec 2026: show the figure only") < rules.index("## Owner decision of 28 Nov 2026")
     assert "The source stays recorded." in rules and "Founder and admin screens name the source" in rules
+
+
+def test_drop_rate_estimate_is_a_bare_figure_for_collectors_and_labelled_for_founders() -> None:
+    # Owner decisions of 19 Dec 2026: collectors and sellers see "£0.42"; the payload, the database and
+    # founder screens keep that it is a Drop Rate estimate, its method and its confidence.
+    from app import drop_rate_estimates as dre
+    display = (STATIC / "reference-value-display.js").read_text(encoding="utf-8")
+    assert "if (figure) return money(figure.estimate_minor);" in display
+    assert "marketMinor(item)" in display and "drop_rate_estimate" not in display[display.index("marketMinor(item)"):
+                                                                               display.index("compactText(item, money)")]
+    founder = (STATIC / "reference-value-source.js").read_text(encoding="utf-8")
+    assert '"Drop Rate estimate: "' in founder and '" confidence"' in founder and "figure.label" in founder
+    for name in ("catalogue-browser.js", "scanner-flow.js"):
+        assert "money(figure.estimate_minor)" in (STATIC / name).read_text(encoding="utf-8"), name
+    assert all(label.startswith("Drop Rate estimate") for label in dre.LABELS.values())
+    shown = dre.payload({"estimate_minor": 42, "low_minor": 30, "high_minor": 55, "method": "COHORT_MEDIAN",
+                         "evidence_class": "SET_RARITY_PEERS", "confidence": "MEDIUM"})
+    assert shown["is_estimate"] is True and shown["use"] == "DISPLAY_ONLY_NOT_A_MARKET_PRICE"

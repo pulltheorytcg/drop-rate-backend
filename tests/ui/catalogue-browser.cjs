@@ -4,7 +4,7 @@ const path=require('node:path');
 const assert=require('node:assert/strict');
 const source=fs.readFileSync(path.join(__dirname,'../../backend/app/static/catalogue-browser.js'),'utf8');
 const ownerShell=fs.readFileSync(path.join(__dirname,'../../backend/app/static/owner.html'),'utf8');
-assert.ok(ownerShell.includes('/assets/catalogue-browser.js?v=figure-only-value-order-20261219'), 'Seller Hub must load the current asking-first catalogue script');
+assert.ok(ownerShell.includes('/assets/catalogue-browser.js?v=drop-rate-figure-20261219'), 'Seller Hub must load the current asking-first catalogue script');
 assert.ok(ownerShell.includes('/assets/catalogue-browser.css?v=groups-20261104'), 'Seller Hub must load the current grouped discovery styles');
 assert.ok(ownerShell.includes('/assets/owner-collectibles.js?v=metadata-20261104'), 'Seller Hub must load editable metadata-reference intake');
 const titleArt=fs.readFileSync(path.join(__dirname,'../../backend/app/static/catalogue-title-art.js'),'utf8');
@@ -88,6 +88,31 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   assert.doesNotMatch(f.browser.sheet.textContent,/provisional estimate or active listing/);
   assert.match(f.browser.sheet.textContent,/No value is available for this exact product yet/);
   assert.doesNotMatch(f.browser.sheet.textContent,/undefined:|Cardmarket #/);f.finish();
+ }
+ // Owner decision 19 Dec 2026: a card with no value shows its Drop Rate figure as a plain price,
+ // on the tile and in the details sheet; an observed value always wins; a bad payload shows nothing.
+ {
+  const figure={is_estimate:true,price_kind:'DROP_RATE_ESTIMATE',use:'DISPLAY_ONLY_NOT_A_MARKET_PRICE',currency:'GBP',
+   label:'Drop Rate estimate · from cards of the same set and rarity',estimate_minor:42,low_minor:30,high_minor:55,
+   method:'COHORT_MEDIAN',evidence_class:'SET_RARITY_PEERS',confidence:'MEDIUM',sample_size:6,computed_at:new Date().toISOString()};
+  const cases=[
+   [{...card,source_kind:'REFERENCE',key:'r:'+'a'.repeat(32),drop_rate_estimate:figure},'£0.42'],
+   [{...card,source_kind:'REFERENCE',key:'r:'+'b'.repeat(32),market_value_minor:2499,market_value_source:'CARDMARKET_BULK_SINGLES_ACCEPTED',drop_rate_estimate:figure},'£24.99'],
+   [{...card,source_kind:'REFERENCE',key:'r:'+'c'.repeat(32),drop_rate_estimate:{...figure,use:'MARKET_VALUE'}},'Value unavailable'],
+   [{...card,source_kind:'REFERENCE',key:'r:'+'d'.repeat(32),drop_rate_estimate:{...figure,estimate_minor:5000,high_minor:6000}},'Value unavailable'],
+   [{...card,source_kind:'REFERENCE',key:'r:'+'e'.repeat(32)},'Value unavailable'],
+  ];
+  for(const [row,expected] of cases){
+   const f=fixture(async()=>({items:[row],has_more:false}));await f.browser.open();f.browser.pickGame(games[0]);await tick();
+   const tile=f.browser.find('[data-price-key]').textContent;
+   assert.equal(tile,expected,row.key);
+   f.browser.openProduct(row);
+   const sheet=f.browser.sheet.textContent;
+   assert.match(sheet,new RegExp(expected.replace(/[.£]/g,m=>'\\'+m)),row.key);
+   assert.doesNotMatch(tile+' '+sheet,/[Ee]stimate|Drop Rate (?:price|estimate)|Cardmarket|~|confidence/,row.key);
+   if(expected==='£0.42')assert.doesNotMatch(sheet,/No value is available for this exact product yet/);
+   f.finish();checks++;
+  }
  }
  // Owner rule (28 Nov 2026): the backend's checked UK asking average is the
  // first value and is labelled as an asking average, never "Market value".
