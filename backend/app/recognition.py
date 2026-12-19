@@ -362,13 +362,11 @@ def _value_note(candidate: dict[str, Any]) -> str | None:
         return None
     stale = candidate.get("last_price_at")
     if isinstance(stale, datetime):
-        return ("No current price: the last Cardmarket guide for this printing is from "
+        return ("No current price: the last price for this printing is from "
                 f"{stale.day} {stale:%b %Y}, more than 7 days ago.")
     old_catalogue_price = candidate.get("last_catalogue_price_at")
     if isinstance(old_catalogue_price, datetime):
-        source = ("eBay sold price" if candidate.get("last_catalogue_price_method") == "CATALOGUE_EBAY_V4"
-                  else "Cardmarket guide")
-        return (f"No current price: the last {source} for this printing is from "
+        return ("No current price: the last price for this printing is from "
                 f"{old_catalogue_price.day} {old_catalogue_price:%b %Y}, more than 7 days ago.")
     if candidate.get("source_kind") == "PROVIDER" and not candidate.get("reference_selection"):
         return ("No price yet: this card is from our card library and is not linked to a "

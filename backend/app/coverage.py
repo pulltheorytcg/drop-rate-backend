@@ -11,7 +11,8 @@ the held rows first so the gaps sellers feel come first.
   eligible Cardmarket quote under 7 days old on a VERIFIED link in the same language.
 
 These are catalogue-level measures, not the per-collection values a seller sees. Comic and manga
-covers from the book-cover path are not counted, so their picture gap reads high.
+covers from the book-cover path are not counted, so their picture gap reads high; the book report
+(GET /api/v1/founder/book-coverage/report) counts them. Books hidden as out of scope are left out.
 
 Founder only: GET /api/v1/founder/library/coverage
 """
@@ -57,6 +58,8 @@ with c as (
                        and (q->>'price_gbp_minor')::int > 0)) as price
   from tcg.catalogue_products p
   left join tcg.catalogue_product_profiles pr on pr.catalogue_id = p.id
+  -- Books hidden as out of scope (4 Dec 2026) are not shown to anyone, so they are not a gap.
+  where pr.identity_status is distinct from 'HIDDEN_OUT_OF_SCOPE'
 )
 select line, language, held, count(*)::int as total,
        (count(*) filter (where not picture))::int as no_picture,

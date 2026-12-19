@@ -40,7 +40,7 @@ from .ebay_budget import (
     ASKED_FOR, ASKED_FOR_HOLD_BACK, CLAIMS, DEFAULT_CALLS_PER_SLOT, NO_CARDMARKET, SLOTS_PER_RUN, STOCK, claim_of,
     held_back, runs_until_release, slots_for_run,
 )
-from . import catalogue_asking, no_cardmarket_asking
+from . import catalogue_asking, figure_market, no_cardmarket_asking
 from .ebay_official_client import EbayOfficialClient
 from .reference_applicability import DIGITAL_REFERENCE_SQL
 from .reference_asking_backfill import (
@@ -673,5 +673,24 @@ async def scheduled_asking_pass(pool, actor, settings, *, now=None, client=None,
             summary["sports_cards_run"] = {key: sports_report.get(key) for key in
                                            ("status", "stop_reason", "cards", "requests", "priced", "outcomes",
                                             "run_id")}
+    if figure_market.enabled(settings) and report.get("status") in ("COMPLETE", "INCOMPLETE"):
+        # Funko Pop! sweep (19 Dec 2026, default off): only calls this run's own limit has left after
+        # the cards above, at most figure_market.MAX_CALLS_PER_RUN, each reserved on the same ledger.
+        left = (plan["max_queries"] - int(report.get("session_requests") or 0)
+                - int((summary.get("sports_cards_run") or {}).get("requests") or 0))
+        if left >= 1:
+            try:
+                figure_report = await asyncio.wait_for(figure_market.figure_market_pass(
+                    pool, actor, client, max_calls=left, postcode=settings.ebay_origin_postcode),
+                    timeout=RUN_TIMEOUT_SECONDS)
+            except asyncio.TimeoutError:
+                figure_report = {"status": "TIMEOUT"}
+            except Exception as exc:  # the card run above is already done; never lose its summary
+                figure_report = {"status": "FAILED", "error_class": type(exc).__name__}
+        else:
+            figure_report = {"status": "SKIPPED", "stop_reason": "NO_CALLS_LEFT_IN_RUN"}
+        summary["figure_market_run"] = {key: figure_report.get(key) for key in
+                                        ("status", "stop_reason", "box_numbers", "requests", "admitted",
+                                         "priced", "observations", "run_id", "error_class")}
     log.warning("EBAY_ASKING_SCHEDULE %s", json.dumps(summary, sort_keys=True, default=str))
     return summary

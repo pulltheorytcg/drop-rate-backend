@@ -121,11 +121,22 @@ async def quote_for(reference, products, prices, observed, fx, *, game_name):
             'fx_effective_at':conversion.effective_at.isoformat(),'fx_retrieved_at':conversion.retrieved_at.isoformat()}
 
 
-async def refresh_sealed_prices(pool, actor):
+# How long a written guide is shown. Weekly schedule (the default): one day, as before.
+# Daily schedule (TCG_SEALED_PRICES_DAILY_ENABLED): two days, so a run that starts later
+# than the day before, or one failed run, does not blank every sealed price; the file
+# itself is still refused when older than three days, and every screen also drops a
+# guide whose file date is over seven days old.
+WEEKLY_GUIDE_LIFE = timedelta(days=1)
+DAILY_GUIDE_LIFE = timedelta(days=2)
+
+
+async def refresh_sealed_prices(pool, actor, *, daily=False):
     from .catalogue_maintenance import receipt
     now=datetime.now(timezone.utc)
     run_id=await receipt(pool,actor,'SEALED_REFERENCE_PRICES','RUNNING',{})
     report={'checked':0,'priced':0,'unmatched':0,'provider_failures':0,'sources':{},'importer_revision':REVISION}
+    guide_life=DAILY_GUIDE_LIFE if daily else WEEKLY_GUIDE_LIFE
+    report['schedule']='DAILY' if daily else 'WEEKLY'
     status='INCOMPLETE'
     fx=EcbHistoricalFxProvider(timeout_seconds=10)
     try:
@@ -172,7 +183,7 @@ async def refresh_sealed_prices(pool, actor):
                         history.append((key,identity_sha,quote_sha,quote_json))
                         value=quote['price_gbp_minor']
                         values.append((reference['provider'],system,reference['language'],reference['provider_id'],
-                            [quote],value,value,observed,now,now+timedelta(days=1)))
+                            [quote],value,value,observed,now,now+guide_life))
                     # Preserve old quotes and dates for unmatched references,
                     # and put append-only provenance beside every new result.
                     for offset in range(0,len(values),100):

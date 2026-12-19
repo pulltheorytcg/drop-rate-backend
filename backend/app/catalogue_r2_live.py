@@ -581,7 +581,38 @@ async def fetch(connection, query, params, snapshot, *, shared_keys=(), bounded=
             if isinstance(exc,(asyncpg.InterfaceError,asyncpg.PostgresConnectionError,TimeoutError,OSError)):
                 raise
             log.warning('CATALOGUE_R2_LIVE_QUERY_FALLBACK type=%s',type(exc).__name__)
-    return await connection.fetch(query,*params)
+    return await fetch_current(connection,query,params)
+
+
+def live_plan_guard_enabled():
+    """TCG_CATALOGUE_LIVE_PLAN_GUARD_ENABLED (default off)."""
+    return os.getenv('TCG_CATALOGUE_LIVE_PLAN_GUARD_ENABLED','false').lower() in ('true','1')
+
+
+async def fetch_current(connection, query, params):
+    """A whole-catalogue page or directory read from current SQL, with hash joins when guarded.
+
+    Measured on production, 19 Dec 2026 (read only): the games directory took 6.2 s because
+    PostgreSQL joined the 380 verified links to the 72,000 reference cards with a nested loop
+    (2.9 million rows compared) and a merge join on the game alone (6.1 million). With the three
+    settings fetch_snapshot already uses, the same statement took 0.8 s and returned the same
+    rows (equal checksum). Settings cannot change a result, only the plan.
+
+    Never applied to a search bounded inside the reference CTE (a collector number or a name):
+    those are index lookups, already fast, and hash joins would scan every card. The settings
+    are local to this statement's savepoint and restored either way, as in fetch_snapshot.
+    """
+    from .catalogue_browser import REFERENCE_VALUES_CTE
+    if (not live_plan_guard_enabled() or REFERENCE_VALUES_CTE in query
+            or COLLECTOR_NUMBER_FILTER in query or TEXT_REFERENCE_FILTER in query):
+        return await connection.fetch(query,*params)
+    async with connection.transaction():
+        previous=await connection.fetchrow("select current_setting('enable_nestloop') as nestloop,current_setting('enable_mergejoin') as mergejoin,current_setting('jit') as jit")
+        await connection.execute('set local enable_nestloop=off; set local enable_mergejoin=off; set local jit=off')
+        rows=await connection.fetch(query,*params)
+        await connection.execute("select set_config('enable_nestloop',$1,true),set_config('enable_mergejoin',$2,true),set_config('jit',$3,true)",
+                                 previous['nestloop'],previous['mergejoin'],previous['jit'])
+        return rows
 
 
 # catalogue_browser.product_query adds this to the reference CTE for a complete

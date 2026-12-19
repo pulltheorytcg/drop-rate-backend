@@ -143,3 +143,18 @@ def test_pokemon_30th_set_titles_match_postgresql_case_order():
     page=nav.sets(systems=["POKEMON_TCG"],limit=10)
     assert [r["set_id"] for r in page]==["30th","M6a","MF"]
     assert all(r["checklist_status"]=="UNAVAILABLE" for r in page)
+
+
+def test_korean_scan_twin_is_not_counted_like_source_cte():
+    """GAMES_SQL and SETS_SQL read SOURCE_CTE, which drops Korean catalogue rows (7 Dec 2026)."""
+    data=fixture()
+    data["catalogue_products"].append(dict(id="korean-uuid",product_type="CARD",game="One Piece",
+        name="Krieg",set_name="OP15 Set",card_number="OP15-001",variant="OP15-001",rarity="C",
+        language="Korean"))
+    data["catalogue_product_profiles"].append(dict(catalogue_id="korean-uuid",
+        system_code="ONE_PIECE_CARD_GAME",collectible_type="CARD",set_code="",release_date=None))
+    before=build_navigation(fixture(),today=date(2026,10,30))
+    after=build_navigation(data,today=date(2026,10,30))
+    assert after.games()==before.games()
+    assert len(after.set_templates)==len(before.set_templates)
+    assert "Korean" not in after.games()[0]["languages"]

@@ -39,8 +39,8 @@ MOVE_MIN_MINOR = 25
 MIN_CARDS_FOR_SEARCH = 20
 MIN_DAYS_FOR_SEARCH = 7
 MIN_SET_CARDS = 3
-RULE = ("Prices are the middle of current UK eBay asking prices from three or more sellers, "
-        "otherwise the Cardmarket guide in pounds, as shown on our card pages.")
+# Owner decision 19 Dec 2026: public pages do not say where a price comes from.
+RULE = "Prices are the ones shown on our card pages."
 
 
 def game_name(system_code: str) -> str:

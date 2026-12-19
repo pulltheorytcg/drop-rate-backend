@@ -313,7 +313,11 @@ async def test_row_cap_and_time_budget_bound_a_run(wire):
 
 
 @pytest.mark.asyncio
-async def test_import_hook_takes_one_small_batch_of_the_newest_sets_and_never_raises(wire):
+async def test_import_hook_takes_one_small_batch_of_the_newest_sets_and_never_raises(wire, monkeypatch):
+    # The hook builds its own pacer; the real 0.25 s gap between 100 downloads made
+    # this one test take 25 s of the 300 s Railway allows the whole suite.
+    real_pacer = idx.HostPacer
+    monkeypatch.setattr(idx, "HostPacer", lambda **kwargs: real_pacer(gap=0, **kwargs))
     old = [card("ONE_PIECE_CARD_GAME", "English", f"OP01-{i:03d}", f"https://en.onepiece-cardgame.com/images/OP01-{i:03d}.png",
                 provider="Punk", set_id="OP01", set_name="Romance Dawn", release="2022-12-02") for i in range(150)]
     new = [card("ONE_PIECE_CARD_GAME", "English", f"OP13-{i:03d}", f"https://en.onepiece-cardgame.com/images/OP13-{i:03d}.png",

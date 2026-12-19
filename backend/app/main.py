@@ -165,6 +165,7 @@ from .free_reader_speed_check import router as free_reader_speed_check_router
 from . import route_health
 from .whatnot_synced_buy_it_now import router as whatnot_synced_buy_it_now_router
 from .book_asking import router as book_asking_router
+from .book_coverage import router as book_coverage_router
 from .recognition_free_path_benchmark import router as recognition_free_path_benchmark_router
 from .catalogue_library_links import router as catalogue_library_links_router
 from .unlinked_stock_links import router as unlinked_stock_links_router
@@ -210,11 +211,12 @@ def _dashboard_html() -> str:
         '<script src="/assets/ebay-research-panel.js?v=review-only-20261112" defer></script>',
         '<script src="/assets/market-mapping-workbench.js" defer></script>',
         '<script src="/assets/reference-value-display.js?v=asking-average-20261128" defer></script>',
+        '<script src="/assets/reference-value-source.js?v=1" defer></script>',
         '<script src="/assets/market-value-column.js?v=grouped-reference-v5" defer></script>',
         '<script src="/assets/founder-workspace.js" defer></script>',
         '<script src="/assets/founder-accounts.js?v=unified-founders-20261104" defer></script>',
         '<script src="/assets/catalogue-title-art.js?v=3" defer></script>',
-        '<script src="/assets/catalogue-browser.js?v=line-picture-label-20261207" defer></script>',
+        '<script src="/assets/catalogue-browser.js?v=figure-only-value-order-20261219" defer></script>',
         '<script src="/assets/catalogue-browser-entry.js?v=ux-20261103" defer></script>',
         '<script src="/assets/workspace-shell.js?v=ux-20261103" defer></script>',
         '<script src="/assets/collector-worlds.js?v=premium-navy-20261103" defer></script>',
@@ -429,6 +431,11 @@ def create_app() -> FastAPI:
             from . import football_checklist
             maintenance_tasks.append(asyncio.create_task(football_checklist.run_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
+            # Football listings for the own-price model (football_listing_sweep.py). Quiet unless
+            # TCG_FOOTBALL_LISTING_SWEEP_ENABLED=true and its migration is applied.
+            from . import football_listing_sweep
+            maintenance_tasks.append(asyncio.create_task(football_listing_sweep.run_loop(
+                job_db, settings, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
         for enabled,shopify in ((settings.catalogue_daily_refresh_enabled,False),(settings.shopify_auto_sync_enabled,True)):
@@ -717,6 +724,11 @@ def create_app() -> FastAPI:
                 raise RuntimeError("Unexpected readiness response")
         except Exception:
             return JSONResponse(status_code=503, content={"status": "not_ready", "database": "unavailable"})
+        # 19 Dec 2026: optionally hold a new deployment back until the file catalogues answer
+        # (TCG_READY_WAITS_FOR_CATALOGUE_SECONDS, default 0 = off; fails open after the wait).
+        from . import r2_first_service
+        if r2_first_service.warm_pending():
+            return JSONResponse(status_code=503, content={"status": "not_ready", "catalogue": "warming"})
         return {"status": "ready", "database": "connected"}
 
     register_static_types()  # /assets types never depend on the host's MIME database
@@ -888,4 +900,6 @@ def create_app() -> FastAPI:
     app.include_router(language_check_router)
     app.include_router(whatnot_synced_buy_it_now_router)
     app.include_router(book_asking_router)
+    # 19 Dec 2026: what a comic or manga row really shows (cover and price), read only.
+    app.include_router(book_coverage_router)
     return app

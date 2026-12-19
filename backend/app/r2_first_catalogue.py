@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 import hashlib
 import ipaddress
+import os
 import json
 from pathlib import Path
 import re
@@ -462,6 +463,25 @@ def _query_keys(value, label):
     return sorted(set(value))
 
 
+# The "newest"/"oldest" orders as indexes, so a first page is read in order instead of sorting the
+# whole partition (150,000 rows) on every request. Built only when the switch is on.
+DATE_SORT_INDEXES = (
+    "create index records_newest on records((release_date is null), release_date desc, name_sort, key)",
+    "create index records_oldest on records((release_date is null), release_date, name_sort, key)",
+    "create index records_type_newest on records(product_type, (release_date is null), release_date desc,"
+    " name_sort, key)",
+    "create index records_type_oldest on records(product_type, (release_date is null), release_date,"
+    " name_sort, key)",
+    "create index records_number_name on records(number_sort, name_sort, key)",
+    "create index records_set_list on records(set_name, set_id, release_date, browse_group)",
+)
+
+
+def sort_indexes_enabled() -> bool:
+    """TCG_R2_FIRST_SORT_INDEXES_ENABLED (default off): build DATE_SORT_INDEXES with each index."""
+    return os.getenv("TCG_R2_FIRST_SORT_INDEXES_ENABLED", "false").lower() in {"true", "1"}
+
+
 class Snapshot:
     """One verified partition with a disposable SQLite index and no SQL fallback."""
 
@@ -518,7 +538,7 @@ class Snapshot:
                 "create index records_set on records(set_id, name_sort, key)",
                 "create index records_type on records(product_type, name_sort, key)",
                 "create index records_group on records(browse_group, set_id, name_sort, key)",
-            ):
+            ) + (DATE_SORT_INDEXES if sort_indexes_enabled() else ()):
                 self._connection.execute(statement)
             # Trigram FTS accelerates 3+ character substring searches. Builds
             # without FTS5 still use the bounded on-disk index, never SQL/R2 IO
@@ -539,9 +559,9 @@ class Snapshot:
     def _available(self, *, ready=True):
         _require(not self._closed and (self._ready or not ready), "Catalogue snapshot is unavailable")
 
-    def search(self, q="", set_id="", sort="name", limit=40, offset=0, *,
-               include_upcoming=False, today=None, keys=None, exclude_keys=None,
-               product_type="", browse_group="") -> dict:
+    def _where(self, *, q="", set_id="", include_upcoming=False, today=None, keys=None,
+               exclude_keys=None, product_type="", browse_group="", among=None):
+        """The one filter every listing and every value-ordered page shares."""
         _text(q, "search query", 200, empty=True)
         _text(set_id, "set ID", 256, empty=True)
         _require(type(include_upcoming) is bool, "Invalid upcoming flag")
@@ -553,14 +573,7 @@ class Snapshot:
             raise R2FirstCatalogueError("Unsupported catalogue browse group") from exc
         keys = _query_keys(keys, "included catalogue keys")
         exclude_keys = _query_keys(exclude_keys, "excluded catalogue keys")
-        _require(type(limit) is int and 1 <= limit <= MAX_RESULT_ROWS
-                 and type(offset) is int and 0 <= offset <= MAX_ROWS, "Invalid catalogue pagination")
-        orders = {"name": "r.name_sort asc, r.key asc",
-                  "name_desc": "r.name_sort desc, r.key asc",
-                  "number": "r.number_sort asc, r.name_sort asc, r.key asc",
-                  "newest": "r.release_date is null, r.release_date desc, r.name_sort asc, r.key asc",
-                  "oldest": "r.release_date is null, r.release_date asc, r.name_sort asc, r.key asc"}
-        _require(type(sort) is str and sort in orders, "Unsupported catalogue sort")
+        among = _query_keys(among, "candidate catalogue keys")
         conditions, params = [], []
         if not include_upcoming:
             conditions.append("(r.release_date is null or r.release_date <= ?)")
@@ -579,6 +592,9 @@ class Snapshot:
             # written into catalogue files or the disposable source index.
             conditions.append("r.key in (select value from json_each(?))")
             params.append(_json(keys).decode("utf-8"))
+        if among is not None:
+            conditions.append("r.key in (select value from json_each(?))")
+            params.append(_json(among).decode("utf-8"))
         if exclude_keys:
             conditions.append("r.key not in (select value from json_each(?))")
             params.append(_json(exclude_keys).decode("utf-8"))
@@ -589,7 +605,22 @@ class Snapshot:
             if self._fts and len(folded) >= 3:
                 conditions.append("r.rowid in (select rowid from record_search where record_search match ?)")
                 params.append('"' + folded.replace('"', '""') + '"')
-        where = " where " + " and ".join(conditions) if conditions else ""
+        return (" where " + " and ".join(conditions) if conditions else ""), params
+
+    def search(self, q="", set_id="", sort="name", limit=40, offset=0, *,
+               include_upcoming=False, today=None, keys=None, exclude_keys=None,
+               product_type="", browse_group="") -> dict:
+        where, params = self._where(q=q, set_id=set_id, include_upcoming=include_upcoming, today=today,
+                                    keys=keys, exclude_keys=exclude_keys, product_type=product_type,
+                                    browse_group=browse_group)
+        _require(type(limit) is int and 1 <= limit <= MAX_RESULT_ROWS
+                 and type(offset) is int and 0 <= offset <= MAX_ROWS, "Invalid catalogue pagination")
+        orders = {"name": "r.name_sort asc, r.key asc",
+                  "name_desc": "r.name_sort desc, r.key asc",
+                  "number": "r.number_sort asc, r.name_sort asc, r.key asc",
+                  "newest": "r.release_date is null, r.release_date desc, r.name_sort asc, r.key asc",
+                  "oldest": "r.release_date is null, r.release_date asc, r.name_sort asc, r.key asc"}
+        _require(type(sort) is str and sort in orders, "Unsupported catalogue sort")
         with self._lock:
             self._available()
             total = self._connection.execute("select count(*) from records r" + where, params).fetchone()[0]
@@ -598,6 +629,38 @@ class Snapshot:
                                              [*params, limit, offset]).fetchall()
         return {"items": [_decode(row[0].encode("utf-8")) for row in found],
                 "total": total, "limit": limit, "offset": offset}
+
+    def match_count(self, **filters) -> int:
+        """How many records a listing with these filters holds (no rows read)."""
+        where, params = self._where(**filters)
+        with self._lock:
+            self._available()
+            return self._connection.execute("select count(*) from records r" + where, params).fetchone()[0]
+
+    def match_keys(self, *, limit=MAX_OWNED_KEYS, **filters) -> list[tuple[str, str]]:
+        """(name_sort, key) of every match in name order: keys only, bounded.
+
+        For value ordering: the caller ranks these exact keys by their stored
+        guide in one SQL read. More than ``limit`` matches is refused, never cut.
+        """
+        _require(type(limit) is int and 1 <= limit <= MAX_OWNED_KEYS, "Invalid key bound")
+        where, params = self._where(**filters)
+        with self._lock:
+            self._available()
+            found = self._connection.execute("select r.name_sort, r.key from records r" + where
+                                             + " order by r.name_sort asc, r.key asc limit ?",
+                                             [*params, limit + 1]).fetchall()
+        _require(len(found) <= limit, "Too many matches for a keyed value order")
+        return [(row[0], row[1]) for row in found]
+
+    def matching(self, among, **filters) -> set[str]:
+        """Which of these candidate keys the same listing filters keep."""
+        if not among:
+            return set()
+        where, params = self._where(among=among, **filters)
+        with self._lock:
+            self._available()
+            return {row[0] for row in self._connection.execute("select r.key from records r" + where, params)}
 
     def lookup(self, *, numbers=(), set_id="", name="", limit=MAX_LOOKUP_ROWS, today=None) -> list[dict]:
         """Exact printed identifiers only, for a scan: never a search.
@@ -671,6 +734,26 @@ class Snapshot:
             key = str(finish).casefold()
             counts[key] = counts.get(key, 0) + count
         return counts
+
+    def count_released(self, path, accept, *, today=None, batch=20000) -> int:
+        """Released records whose stored value at ``path`` passes ``accept``. Read-only.
+
+        ``path`` is one of two fixed JSON paths, never input. Read in bounded
+        batches so a search on this catalogue never waits for the whole count.
+        """
+        _require(path in ("$.provider_id", "$.details.scryfall_id"), "Invalid count path")
+        day, last, total = _today(today), 0, 0
+        while True:
+            with self._lock:
+                self._available()
+                found = self._connection.execute(
+                    "select rowid, json_extract(payload, ?) from records where rowid > ? "
+                    "and (release_date is null or release_date <= ?) order by rowid limit ?",
+                    (path, last, day, batch)).fetchall()
+            if not found:
+                return total
+            last = found[-1][0]
+            total += sum(1 for _, value in found if accept(value))
 
     def iter_rows(self, *, batch=5000):
         """Every record in index order, in bounded batches (read-only)."""

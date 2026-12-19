@@ -8,12 +8,62 @@ need a separately reviewed cursor merge, not an increased unchecked limit.
 """
 from __future__ import annotations
 
+import os
+
 from fastapi import HTTPException
 
 from . import catalogue_r2_live, r2_first_service
 
 MAX_MERGED_ROWS = 5_000
 SYSTEM_CATEGORIES = {"SPORTS_CARDS": "SPORTS", "FIGURES": "FIGURES"}
+# The seller's verified records shown ahead of a large checklist. More than this many and the
+# paged path is not used (the request keeps today's answer).
+MAX_PAGED_CANONICAL_ROWS = 500
+
+
+def paged_enabled() -> bool:
+    """TCG_COLLECTIBLE_PAGED_BROWSE_ENABLED (default off).
+
+    The football checklist (130,378 cards, loaded 15 Dec 2026) is far past the 5,000-row merge.
+    Every Sports page without a set asked the file index for 5,001 rows, ran past the 12-second
+    request limit (504 on all 5 attempts, 15 to 18 Dec) and would have answered "Choose a set"
+    anyway. With the switch on, a checklist too large to merge is read one page at a time.
+    """
+    return os.getenv("TCG_COLLECTIBLE_PAGED_BROWSE_ENABLED", "false").lower() in {"true", "1"}
+
+
+async def _paged(connection, browser, canonical, *, reference_options, sort, q, limit, offset,
+                 slab_search, slab):
+    """One page of [verified canonical records, then the checklist in its own index order].
+
+    Returns None when the checklist is small enough for the exact merge, or the canonical side
+    is too large to place first: the caller then runs the unchanged merge. Nothing is dropped
+    or repeated across pages: position n is canonical[n] below len(canonical), else checklist
+    row n - len(canonical). Exactly one indexed page is read; never 5,001 rows.
+    """
+    from .catalogue_collectibles import with_collectible_details
+    if len(canonical) > MAX_PAGED_CANONICAL_ROWS:
+        return None
+    ordered = browser._sort_explicit_reference_rows(canonical, sort=sort, q=q)
+    head = ordered[offset:offset + limit]
+    wanted = limit - len(head)
+    references = await r2_first_service.browse(connection, **reference_options,
+        limit=max(wanted, 1), offset=max(offset - len(ordered), 0))
+    total = references.get("total_count")
+    if type(total) is not int or total + len(ordered) <= MAX_MERGED_ROWS:
+        return None
+    reference_rows = references["items"][:wanted]
+    enriched = {row["key"]: row for row in await with_collectible_details(connection, head)}
+    output = [enriched.get(row["key"], row) for row in head] + reference_rows
+    merged_total = len(ordered) + total
+    if slab_search:
+        output = [row for row in output if browser.slab_candidate_supported(row, **slab)]
+    return {"items": [browser.with_artwork_path(browser.with_signed_mirror(row)) for row in output],
+        "has_more": offset + limit < merged_total, "total_count": merged_total, "offset": offset,
+        "catalogue_scope": "R2_REFERENCE_PLUS_CANONICAL", "includes_r2_metadata": bool(reference_rows),
+        "coverage": "PARTIAL_REFERENCE_CATALOGUE", "ordering": "CANONICAL_FIRST_THEN_REFERENCE",
+        "slab_review_required": slab_search,
+        "slab_search_bounded": slab_search and offset + limit < merged_total}
 
 
 async def browse_collectibles(connection, *, owner_id, q="", system_code="", language="",
@@ -36,6 +86,28 @@ async def browse_collectibles(connection, *, owner_id, q="", system_code="", lan
     if offset > MAX_MERGED_ROWS:
         raise HTTPException(422, "Choose a set or narrow the collectible search")
     reference_rows = []
+    # A value order is applied once, to the merged rows below (priced first,
+    # unpriced after in name order), so each backend is read in name order.
+    requested_sort, sort = sort, "name" if sort.startswith("value_") else sort
+    slab_search = bool(slab_number or slab_name or slab_set)
+    # The paged path has no value order. A whole-line list with no set and no search text is
+    # too large to merge and sort in one request (it timed out, 15-18 Dec), so there a value
+    # order is served paged in name order; a set or a search is merged and value-ordered below.
+    whole_line = not set_id and not (q or "").strip() and not slab_search
+    if owned != "owned" and paged_enabled() and (requested_sort == sort or whole_line):
+        query, params = browser.product_query(owner_id=owner_id, q=q, system_code=system_code,
+            language=language, category=expected_category, set_id=set_id, provider=provider,
+            product_type=product_type, owned=owned, sort=sort, limit=MAX_MERGED_ROWS, offset=0,
+            **group_options)
+        canonical = [dict(row) for row in await catalogue_r2_live.fetch(connection, query, params, None)]
+        page = await _paged(connection, browser, canonical, reference_options=dict(
+                owner_id=owner_id, q=q, system_code=system_code, language=language,
+                category=expected_category, set_id=set_id, provider=provider,
+                product_type=product_type, owned=owned, sort=sort, **group_options),
+            sort=sort, q=q, limit=limit, offset=offset, slab_search=slab_search,
+            slab=dict(card_name=slab_name, card_number=slab_number, set_name=slab_set))
+        if page is not None:
+            return page
     if owned != "owned":
         references = await r2_first_service.browse(connection, owner_id=owner_id,
             q=q, system_code=system_code, language=language, category=expected_category,
@@ -58,14 +130,13 @@ async def browse_collectibles(connection, *, owner_id, q="", system_code="", lan
     canonical = [dict(row) for row in await catalogue_r2_live.fetch(connection, query, params, None)]
     if len(canonical) + len(reference_rows) > MAX_MERGED_ROWS:
         raise HTTPException(422, "Choose a set or narrow the collectible search")
-    merged = browser._sort_explicit_reference_rows([*canonical, *reference_rows], sort=sort, q=q)
+    merged = browser._sort_explicit_reference_rows([*canonical, *reference_rows], sort=requested_sort, q=q)
     page = merged[offset:offset + limit]
     # Only enrich the visible canonical page. The legacy enrichment intentionally
     # removes unchecked embedded details, so don't feed the R2 partial forms to it.
     canonical_page = [row for row in page if not row["key"].startswith("x:")]
     enriched = {row["key"]: row for row in await with_collectible_details(connection, canonical_page)}
     output = [enriched.get(row["key"], row) for row in page]
-    slab_search = bool(slab_number or slab_name or slab_set)
     if slab_search:
         output = [row for row in output if browser.slab_candidate_supported(
             row, card_name=slab_name, card_number=slab_number, set_name=slab_set)]
