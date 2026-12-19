@@ -702,10 +702,17 @@ async def browse(connection, *, owner_id, q="", system_code="", language="", cat
             else:
                 excluded = sorted(owner_keys)
         try:
-            page = await asyncio.to_thread(_merge_page, snapshots, q=q, set_id=set_id,
-                product_type=product_type, keys=selected_keys, exclude_keys=excluded,
-                sort="name" if sort.startswith("value_") else sort, limit=limit, offset=offset,
-                **({"browse_group": browse_group} if browse_group else {}))
+            from . import r2_first_value_sort
+            if sort.startswith("value_") and r2_first_value_sort.enabled():
+                # Ordered by the guide each row shows; unpriced rows follow in name order.
+                page = await r2_first_value_sort.browse_page(connection, snapshots, q=q, set_id=set_id,
+                    product_type=product_type, keys=selected_keys, exclude_keys=excluded,
+                    browse_group=browse_group, descending=sort == "value_desc", limit=limit, offset=offset)
+            else:
+                page = await asyncio.to_thread(_merge_page, snapshots, q=q, set_id=set_id,
+                    product_type=product_type, keys=selected_keys, exclude_keys=excluded,
+                    sort="name" if sort.startswith("value_") else sort, limit=limit, offset=offset,
+                    **({"browse_group": browse_group} if browse_group else {}))
         except codec.R2FirstCatalogueError as exc:
             raise HTTPException(503, "Catalogue index is temporarily unavailable") from exc
         links = await _page_links(connection, owner_id, [row["key"] for row in page["items"]])

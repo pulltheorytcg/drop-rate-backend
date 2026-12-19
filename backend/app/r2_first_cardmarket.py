@@ -98,10 +98,13 @@ PRUNE_SQL = """delete from tcg.r2_first_cardmarket_guides
 # Magic rows in one statement exceeded the statement limit on 28 Nov 2026.
 BATCH = 500
 
+# When a stored guide may be shown. The value order (r2_first_value_sort) ranks
+# by this same rule, so a row is ordered as priced exactly when it shows a price.
+SHOWN_GUIDE_RULE = "expires_at>now() and observed_at>now()-interval '7 days'"
 READ_SQL = """select reference_key,system_code,source_manifest_sha256,cardmarket_product_id,match_basis,
  market_value_minor,quotes,observed_at,expires_at
  from tcg.r2_first_cardmarket_guides
- where reference_key=any($1::text[]) and expires_at>now() and observed_at>now()-interval '7 days'"""
+ where reference_key=any($1::text[]) and """ + SHOWN_GUIDE_RULE
 
 
 def normalized(value) -> str:
