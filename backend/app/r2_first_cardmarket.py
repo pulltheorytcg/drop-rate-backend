@@ -19,6 +19,11 @@ Two link rules, both fail closed:
   ``r2_first_cardtrader_links`` adds the printings CardTrader's export ties to
   one Cardmarket product by number, name and rarity. Where the two rules name
   different products, the card is not priced.
+- Yu-Gi-Oh!, behind two further switches (19 Dec 2026, see that module):
+  TCG_R2_CARDTRADER_EDITION_LINKS_ENABLED reads the set code's edition and region, so a set
+  with a same-code reprint is tied without the reprint and the original ever sharing a price;
+  TCG_R2_CARDTRADER_SHARED_PRINT_LINKS_ENABLED lets the English and Portuguese print of one
+  card show the one Cardmarket product that covers both, under its own basis.
 
 Catalogue display only: never physical Market Value, Store Price, Shopify,
 portfolio totals or settlements.
@@ -230,6 +235,7 @@ def guide_quote(product_id, field, guide, fx, observed):
 
 def guide_rows(system_code, manifest_digest, links, basis, guides, fx, observed, *, bases=None):
     """``bases``: {reference_key: match basis} for links found by another rule than ``basis``."""
+    from .r2_first_cardtrader_links import SHARED_BASIS
     output = []
     for key, (product_id, field) in links.items():
         quote = guide_quote(product_id, field, guides.get(str(product_id)), fx, observed)
@@ -237,6 +243,9 @@ def guide_rows(system_code, manifest_digest, links, basis, guides, fx, observed,
             # A printing that exists only in foil (Lorcana enchanted, epic, promos) has no
             # non-foil figure. It is the same exact product; the quote says "Foil".
             quote = guide_quote(product_id, "trend-foil", guides.get(str(product_id)), fx, observed)
+        if quote and (bases or {}).get(key) == SHARED_BASIS:
+            # One Cardmarket product for this card's regional prints; the figure is the product's.
+            quote["print_scope"] = "ALL_REGIONAL_PRINTS"
         if quote:
             output.append({"reference_key": key, "system_code": system_code,
                            "source_manifest_sha256": manifest_digest, "cardmarket_product_id": product_id,
@@ -247,8 +256,11 @@ def guide_rows(system_code, manifest_digest, links, basis, guides, fx, observed,
     return output
 
 
-def _link(system_code, snapshot, products, blueprints=None):
-    """(links, basis, report, bases). ``blueprints``: reduced CardTrader printings, or None."""
+def _link(system_code, snapshot, products, blueprints=None, shared_prints=False):
+    """(links, basis, report, bases). ``blueprints``: reduced CardTrader printings, or None.
+
+    ``shared_prints``: the table accepts the shared-print basis and its switch is on.
+    """
     if system_code == "MAGIC_THE_GATHERING":
         # 150k printings: stream, never hold every row in memory.
         return mtg_links(snapshot.iter_rows(), products), "MTGJSON_MCM_ID", {"sets_linked": None}, {}
@@ -260,8 +272,10 @@ def _link(system_code, snapshot, products, blueprints=None):
         # Exact printing links through CardTrader's Cardmarket IDs (number, name, rarity).
         from . import r2_first_cardtrader_links as exact
         by_name = len(links)
-        exact_links, exact_report = exact.cardtrader_links(system_code, rows, blueprints, products)
-        links, bases, conflicts = exact.merge(links, exact_links)
+        exact_links, exact_report, shared = exact.linked(
+            system_code, rows, blueprints, products, editions=exact.editions_enabled(),
+            shared_prints=shared_prints)
+        links, bases, conflicts = exact.merge(links, exact_links, shared)
         report["cardtrader"] = {**exact_report, "linked_by_name_only_before": by_name,
                                 "linked_after": len(links), "rules_disagree": conflicts}
     return links, "UNIQUE_NAME_IN_ANCHORED_EXPANSION", report, bases
@@ -310,16 +324,21 @@ async def refresh_r2_first_guides(pool, actor, fx, *, snapshots=None, http_clien
                 rate = await fx.quote(base_currency="EUR", quote_currency="GBP", at=observed)
                 # CPU-bound linking runs off the event loop; the snapshot is
                 # leased so a catalogue reload cannot close it mid-run.
-                blueprints = None
+                blueprints, shared_prints = None, False
                 if cardtrader_blueprints is not None:
                     # Tests and replays pass the printings in; never a network call.
                     blueprints = cardtrader_blueprints.get(system_code)
+                    shared_prints = exact.shared_prints_enabled()
                 elif system_code in exact.GAMES and exact.enabled():
                     # Any failure here leaves the name-only links exactly as before.
                     try:
                         async with user_connection(pool, actor, "r2-first-cardmarket-" + str(uuid4()),
                                                    readonly_snapshot=True) as connection:
                             accepted = await connection.fetchval(exact.BASIS_ACCEPTED_SQL)
+                            # Without migration 20261219130000 the table would refuse the
+                            # shared-print basis: that rule stays off, the others run.
+                            shared_prints = bool(accepted and exact.shared_prints_enabled()
+                                                 and await connection.fetchval(exact.SHARED_BASIS_ACCEPTED_SQL))
                         if not accepted:
                             # The table would refuse the new basis and the game's whole write.
                             entry["cardtrader_source"] = "MIGRATION_MISSING"
@@ -332,7 +351,7 @@ async def refresh_r2_first_guides(pool, actor, fx, *, snapshots=None, http_clien
                         entry["cardtrader_source"] = "FAILED_" + type(exc).__name__
                 with r2_first_service._borrow([snapshot]):
                     links, basis, sets, bases = await asyncio.to_thread(
-                        _link, system_code, snapshot, products, blueprints)
+                        _link, system_code, snapshot, products, blueprints, shared_prints)
                 entry.update(sets)
                 written = guide_rows(system_code, snapshot.manifest_digest, links, basis, guides, rate, observed,
                                      bases=bases)
@@ -470,6 +489,8 @@ async def attach_guides(connection, items):
                     market_value_source=SOURCE, pricing_updated_at=guide["observed_at"],
                     basis_condition="Raw · Cardmarket EU guide, all languages", market_quotes=quotes,
                     cardmarket_match_basis=guide["match_basis"])
+        if guide["match_basis"] == "CARDTRADER_CARDMARKET_ID_SHARED_PRINTS":
+            item["basis_condition"] = "Raw · Cardmarket EU guide, all languages and regional prints"
     return items
 
 
