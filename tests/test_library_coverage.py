@@ -38,7 +38,7 @@ class FakeConnection:
         if sql is lc.LIBRARY_SYSTEMS_SQL:
             return [{"system_code": "ONE_PIECE_CARD_GAME"}, {"system_code": "NARUTO_KAYOU"}]
         if sql is lc.CARDS_SQL:
-            if args == ("ONE_PIECE_CARD_GAME",):
+            if args[0] == "ONE_PIECE_CARD_GAME":
                 return [{"language": "English", "printings": 10, "with_picture": 10, "ebay_3_sellers": 1,
                          "cardmarket": 6, "guide_not_accepted": 1, "no_price": 2,
                          "cardmarket_median_age_hours": 19.5, "ebay_newest_at": NOW},

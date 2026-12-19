@@ -13,7 +13,11 @@ Cardmarket by more than double and more than GBP 3) and bridged quotes left out:
    fallbacks, parallels) never counts. Exception (owner via lead, 14 Dec 2026): an English base
    printing matched to its exact Cardmarket product through CardTrader's Cardmarket ID, on the
    current trend, counts (TCG_EXACT_ID_CARDMARKET_QUOTES, default on). Label "Cardmarket" (or
-   "Cardmarket · eBay asking held: it disagrees").
+   "Cardmarket · eBay asking held: it disagrees"). Second exception (owner, 19 Dec 2026: "90% of
+   pricing on everything"; TCG_EXACT_PRINTING_PRICE_ENABLED, default off): a One Piece or Fusion
+   World printing, parallel or Japanese included, tied to its own exact Cardmarket product in its
+   own language through CardTrader's Cardmarket ID (exact_printing_guides.py), on the current
+   trend, counts.
 3. Otherwise no value ("No value yet").
 
 Only through the card's VERIFIED printing link (provider_variant_key ''), never another
@@ -111,12 +115,34 @@ VERIFIED_PARALLEL_BASES = frozenset({
 })
 
 
+# Owner, 19 Dec 2026 ("90% of pricing on everything"). A quote tied to the printing's own exact
+# Cardmarket product in its own language (exact_printing_guides.py) counts as its Cardmarket price,
+# for parallels and Japanese printings too. Default off.
+EXACT_PRINTING_SETTING = "TCG_EXACT_PRINTING_PRICE_ENABLED"
+EXACT_PRINTING_BASIS = "CARDTRADER_EXACT_PRINTING_CARDMARKET_ID"
+EXACT_PRINTING_FIELDS = frozenset({"trend", "trend-foil"})
+
+
+def exact_printing_enabled() -> bool:
+    return os.getenv(EXACT_PRINTING_SETTING, "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def exact_printing_quote(quote: dict) -> bool:
+    """True for a current-trend quote proven to be this printing's own Cardmarket product."""
+    return (exact_printing_enabled()
+            and quote.get("exact_printing_basis") == EXACT_PRINTING_BASIS
+            and quote.get("source_field") in EXACT_PRINTING_FIELDS
+            and not quote.get("guide_window_days")
+            and bool(quote.get("reference_printing_id")))
+
+
 def cardmarket_verified(quotes: Any, provider_id: Any) -> bool:
     """False for a parallel whose usable Cardmarket quote is not an exact-product match."""
     if not _PARALLEL_ID.search(str(provider_id or "")):
         return True
     return any(isinstance(q, dict) and q.get("source") in CARDMARKET_QUOTE_SOURCES
-               and q.get("match_basis") in VERIFIED_PARALLEL_BASES and quote_usable(q)
+               and (q.get("match_basis") in VERIFIED_PARALLEL_BASES or exact_printing_quote(q))
+               and quote_usable(q)
                for q in (quotes if isinstance(quotes, list) else []))
 
 
@@ -134,6 +160,8 @@ def quote_usable(quote: dict) -> bool:
     average fallback.
     """
     if quote.get("physical_valuation_eligible") is not False:
+        return True
+    if exact_printing_quote(quote):
         return True
     return (exact_id_quotes_enabled()
             and quote.get("match_basis") in EXACT_PRODUCT_BASES

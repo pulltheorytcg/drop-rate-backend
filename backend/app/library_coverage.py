@@ -42,6 +42,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .access_control import require_platform_admin, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
+from . import market_price
 from .db import user_connection
 
 log = logging.getLogger(__name__)
@@ -76,7 +77,12 @@ with r as (
 ), m as (
   select provider, system_code, language, provider_id, pricing_updated_at,
          exists (select 1 from jsonb_array_elements(quotes) q
-                 where coalesce(q->>'physical_valuation_eligible', 'true') <> 'false'
+                 where (coalesce(q->>'physical_valuation_eligible', 'true') <> 'false'
+                        -- $2: the exact-printing basis the price rule accepts (market_price.py,
+                        -- TCG_EXACT_PRINTING_PRICE_ENABLED), or '' while that switch is off.
+                        or ($2 <> '' and q->>'exact_printing_basis' = $2
+                            and q->>'source_field' in ('trend', 'trend-foil')
+                            and q->>'guide_window_days' is null))
                    and coalesce((q->>'price_gbp_minor')::int, 0) > 0) as eligible
   from tcg.reference_market_prices
   where system_code = $1 and market_value_minor is not null
@@ -183,7 +189,9 @@ async def measure(connection) -> dict[str, Any]:
     """Read only: every count above. One short SELECT per card line."""
     cards: list[dict[str, Any]] = []
     for system in [r["system_code"] for r in await connection.fetch(LIBRARY_SYSTEMS_SQL)]:
-        cards.extend(card_row(system, r) for r in await connection.fetch(CARDS_SQL, system))
+        cards.extend(card_row(system, r) for r in await connection.fetch(
+            CARDS_SQL, system,
+            market_price.EXACT_PRINTING_BASIS if market_price.exact_printing_enabled() else ""))
     guides = [dict(_row(r), kind="GUIDE_ONLY", **LINE_ABILITIES.get(
         r["system_code"], {"searchable": False, "scannable": False, "sellable": False}))
         for r in await connection.fetch(GUIDES_SQL)]
