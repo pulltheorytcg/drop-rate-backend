@@ -348,6 +348,12 @@ async def check(db):
         (n%50)::text,'card-'||n,'Common','English' from generate_series(1,2000) n;
       insert into tcg.catalogue_product_profiles(catalogue_id,system_code,collectible_type)
       select md5(n::text)::uuid,'POKEMON_TCG','CARD' from generate_series(1,2000) n;
+      -- A Korean twin made from a scan (korean_collection.py). SOURCE_CTE never offers it, so the
+      -- published list must skip it too: one such row failed every publication, 6 to 19 Dec 2026.
+      insert into tcg.catalogue_products(id,product_type,game,name,set_name,card_number,variant,rarity,language)
+      values(md5('korean-twin')::uuid,'CARD','Pokemon','Card 1','Set 1','1','card-1','Common','Korean');
+      insert into tcg.catalogue_product_profiles(catalogue_id,system_code,collectible_type)
+      values(md5('korean-twin')::uuid,'POKEMON_TCG','CARD');
       insert into tcg.reference_market_prices(provider,system_code,language,provider_id,
         market_value_minor,market_value_high_minor,pricing_updated_at,quotes)
       select 'Scale','POKEMON_TCG','English','card-'||n,n,n,now(),

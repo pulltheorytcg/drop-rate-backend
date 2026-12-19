@@ -717,6 +717,11 @@ def create_app() -> FastAPI:
                 raise RuntimeError("Unexpected readiness response")
         except Exception:
             return JSONResponse(status_code=503, content={"status": "not_ready", "database": "unavailable"})
+        # 19 Dec 2026: optionally hold a new deployment back until the file catalogues answer
+        # (TCG_READY_WAITS_FOR_CATALOGUE_SECONDS, default 0 = off; fails open after the wait).
+        from . import r2_first_service
+        if r2_first_service.warm_pending():
+            return JSONResponse(status_code=503, content={"status": "not_ready", "catalogue": "warming"})
         return {"status": "ready", "database": "connected"}
 
     register_static_types()  # /assets types never depend on the host's MIME database
