@@ -1,6 +1,6 @@
 # Drop Rate live-stream overlays (draft design)
 
-Status: **design approved by the owner (19 December 2026).** Setup steps are in [SETUP.md](SETUP.md).
+Status: **final design approved by the owner (19 December 2026).** Setup steps are in [SETUP.md](SETUP.md). A copy of the download, guide and previews is in the owner's Google Drive folder "Drop Rate Stream Setup".
 
 Branded overlays for Drop Rate live selling on Whatnot (and later TikTok Live and eBay Live). They are
 plain HTML pages sized for a vertical 1080 x 1920 picture, which OBS shows as Browser Sources.
