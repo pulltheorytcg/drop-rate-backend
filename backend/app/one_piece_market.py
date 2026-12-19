@@ -267,6 +267,15 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False,
                 cardtrader_client, references, singles, packaging, jp_matches)
             jp_matches = {**jp_matches, **{k: v for k, v in jp_bridged.items() if k not in jp_matches}}
             report['cardtrader_japanese_bridge'] = {**jp_report, 'added': len(jp_bridged)}
+        # Exact printing links through CardTrader's Cardmarket IDs (parallels, starter decks,
+        # newest sets, Japanese printings). Off, or CardTrader unavailable: {} and nothing changes.
+        exact_links, exact_outcomes = {}, {}
+        if not official_base_only:
+            from . import exact_printing_guides as exact
+            exact_links, exact_report = await exact.links_for(
+                'ONE_PIECE_CARD_GAME', references, singles, packaging, client=cardtrader_client)
+            if exact_report.get('status') != 'DISABLED':
+                report['exact_printings'] = exact_report
         jp_references = [ref for ref in references if ref['language']=='Japanese']
         report.update(checked=len(references),matched=len(matches)+len(jp_matches))
         starter_refs = [r for r in references if r['language']=='English' and
@@ -277,7 +286,7 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False,
         # Keep the previous lightweight receipt shape for English-only fixture tests.
         if jp_references:
             report.update(japanese_checked=len(jp_references),japanese_matched=len(jp_matches))
-        if references and not matches and not jp_matches:
+        if references and not matches and not jp_matches and not exact_links:
             raise ValueError('No unambiguous Cardmarket release matches')
         conversion = await fx.quote(base_currency='EUR',quote_currency='GBP',at=observed)
         values = []
@@ -342,10 +351,21 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False,
             if quote and ref['language']=='English' and ref['provider_id'] in bridged:
                 from .one_piece_cardtrader_market import MATCH_BASIS as BRIDGE_BASIS
                 quote.update(match_basis=BRIDGE_BASIS, physical_valuation_eligible=False)
+            exact_link = exact_links.get((ref['provider'],ref['language'],ref['provider_id']))
+            if exact_link is not None:
+                # Same product as the older match: kept and marked exact. Another product:
+                # no price. No older match: this printing's own product, current trend only.
+                merged, outcome = exact.reconcile(
+                    ref, [quote] if quote else [], exact_link,
+                    prices.get(str(exact_link['product']['idProduct'])), observed, conversion)
+                quote = merged[0] if merged else None
+                exact_outcomes[outcome] = exact_outcomes.get(outcome, 0) + 1
             value = quote['price_gbp_minor'] if quote else None
             values.append((ref['provider'],ref['system_code'],ref['language'],ref['provider_id'],
                 [quote] if quote else [],value,value,observed if quote else None,now,guide_expiry(observed,now) if quote else now+timedelta(days=1),
                 ref['name'],ref['set_id'],ref['card_number'],ref['set_name']))
+        if exact_links:
+            exact_outcomes['withheld_shared_product'] = exact.withhold_shared(values, now)
         if official_base_only:
             # A one-time recovery must never clear or reprice unrelated
             # references. Persist only positively quoted, publisher-confirmed
@@ -357,6 +377,8 @@ async def refresh_one_piece_prices(pool, actor, fx, *, official_base_only=False,
             async with user_connection(pool,actor,str(uuid4())) as connection:
                 await connection.executemany(WRITE_SQL,values[start:start+100])
         report['priced'] = sum(row[5] is not None for row in values)
+        if exact_outcomes:
+            report['exact_printings']['outcomes'] = dict(sorted(exact_outcomes.items()))
         if official_base_groups:
             report['official_base_groups_matched'] = sum(
                 any(r['set_id']==set_id and r['card_number']==number
