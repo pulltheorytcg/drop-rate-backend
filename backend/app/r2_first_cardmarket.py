@@ -335,7 +335,7 @@ async def refresh_r2_first_guides(pool, actor, fx, *, snapshots=None, http_clien
                         async with user_connection(pool, actor, "r2-first-cardmarket-" + str(uuid4()),
                                                    readonly_snapshot=True) as connection:
                             accepted = await connection.fetchval(exact.BASIS_ACCEPTED_SQL)
-                            # Without migration 20261219130000 the table would refuse the
+                            # Without migration 20261219160000 the table would refuse the
                             # shared-print basis: that rule stays off, the others run.
                             shared_prints = bool(accepted and exact.shared_prints_enabled()
                                                  and await connection.fetchval(exact.SHARED_BASIS_ACCEPTED_SQL))

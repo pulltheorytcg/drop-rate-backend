@@ -751,7 +751,7 @@ def test_the_page_label_names_the_shared_prints(monkeypatch):
 
 
 def test_second_migration_adds_one_value_and_touches_nothing_else():
-    sql = (ROOT / "database/migrations/20261219130000_r2_guides_shared_prints_basis.sql").read_text()
+    sql = (ROOT / "database/migrations/20261219160000_r2_guides_shared_prints_basis.sql").read_text()
     body = "\n".join(line for line in sql.splitlines() if not line.strip().startswith("--")).lower()
     assert ("'mtgjson_mcm_id', 'unique_name_in_anchored_expansion', 'cardtrader_cardmarket_id',\n"
             "                         'cardtrader_cardmarket_id_shared_prints'") in body

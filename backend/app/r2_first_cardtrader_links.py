@@ -44,7 +44,7 @@ to one number. Two further switches, both default off, each adding to the rule a
   its "Common").
 
 ``TCG_R2_CARDTRADER_SHARED_PRINT_LINKS_ENABLED`` (needs the edition switch and migration
-20261219130000) is a separate decision: Cardmarket keeps ONE product for the North American
+20261219160000) is a separate decision: Cardmarket keeps ONE product for the North American
 ("LOB-001"), European ("LOB-E001"), later English ("LON-EN001") and Portuguese ("OP16-PT001")
 prints of one card in one release. With the switch on, each of those printings shows that
 product's guide under its own basis ``CARDTRADER_CARDMARKET_ID_SHARED_PRINTS`` and the quote
@@ -83,7 +83,7 @@ BASIS_ACCEPTED_SQL = """select coalesce(bool_or(pg_get_constraintdef(oid) like '
   and conname = 'r2_first_cardmarket_guides_match_basis_check'"""
 
 
-# Migration 20261219130000 adds SHARED_BASIS. Read before using the shared-print rule.
+# Migration 20261219160000 adds SHARED_BASIS. Read before using the shared-print rule.
 SHARED_BASIS_ACCEPTED_SQL = BASIS_ACCEPTED_SQL.replace("%CARDTRADER_CARDMARKET_ID%",
                                                        "%CARDTRADER_CARDMARKET_ID_SHARED_PRINTS%")
 # Region letters of a Yu-Gi-Oh! set code that one Cardmarket product may cover together.
