@@ -745,6 +745,81 @@ class S3ObjectStorage:
         self._verify_remote_file(key, digest, len(payload))
         return {"key": key, "written": True, "size_bytes": len(payload), "sha256": digest}
 
+    # --- Read back for price history (19 Dec 2026, price_history_reader.py). Read only. ---------
+
+    def reference_history_object_size(self, key: str, expected_sha256: str) -> int:
+        """Stored length of one content-addressed reference-history object (head only).
+
+        Only ``<prefix>/reference-history/<sha256>.(ndjson.gz|manifest.json|json)`` keys are
+        accepted. The length is a hint for ``download_verified_file``; the bytes are still checked
+        against the SHA-256 recorded in the database receipt, so a wrong length simply fails.
+        """
+        pattern = (re.escape(f"{self.config.prefix}/reference-history/") + re.escape(str(expected_sha256))
+                   + r"\.(?:ndjson\.gz|manifest\.json|json)")
+        if (not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256)
+                or not isinstance(key, str) or not re.fullmatch(pattern, key)):
+            raise ObjectStorageError("Invalid private archive object identity")
+        head = self.client.head_object(Bucket=self.config.bucket, Key=key)
+        size = head.get("ContentLength") if isinstance(head, dict) else None
+        if type(size) is not int or not 0 < size <= 130_000_000:
+            raise ObjectStorageError("Invalid bounded archive size")
+        return size
+
+    def list_price_archive_days(self, source: str, game_id: int, *, limit: int = 4000) -> list[str]:
+        """The days kept for one game (``YYYY-MM-DD``), oldest first. Other names are ignored."""
+        prefix = self._price_archive_key(source, game_id, "2000-01-01").rsplit("/", 1)[0] + "/"
+        days: list[str] = []
+        token = None
+        while True:
+            arguments = {"Bucket": self.config.bucket, "Prefix": prefix, "MaxKeys": 1000}
+            if token:
+                arguments["ContinuationToken"] = token
+            response = self.client.list_objects_v2(**arguments)
+            for item in response.get("Contents") or []:
+                match = re.fullmatch(re.escape(prefix) + r"(20\d\d-[01]\d-[0-3]\d)\.json\.gz", str(item.get("Key")))
+                if match:
+                    days.append(match.group(1))
+            if len(days) > limit:
+                raise ObjectStorageError("Too many price archive files to list")
+            token = response.get("NextContinuationToken") if response.get("IsTruncated") else None
+            if not token:
+                return sorted(set(days))
+
+    def download_price_archive(self, source: str, game_id: int, day: str, target: Path,
+                               *, max_bytes: int = 32_000_000) -> dict[str, str | int]:
+        """Download one kept day to a new local file, checked against the SHA-256 recorded at upload.
+
+        ``put_price_archive`` stores the payload's SHA-256 as object metadata. A file without that
+        record, or whose bytes differ from it, or longer than ``max_bytes``, is refused.
+        """
+        key = self._price_archive_key(source, game_id, day)
+        if target.exists() or target.is_symlink():
+            raise ObjectStorageError("Archive download destination must be new")
+        head = self.client.head_object(Bucket=self.config.bucket, Key=key)
+        metadata = (head.get("Metadata") or {}) if isinstance(head, dict) else {}
+        expected = metadata.get("sha256")
+        size = head.get("ContentLength") if isinstance(head, dict) else None
+        if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise ObjectStorageError("Price archive has no recorded SHA-256")
+        if type(size) is not int or not 0 < size <= max_bytes:
+            raise ObjectStorageError("Price archive size is missing or over the limit")
+        digest, length = hashlib.sha256(), 0
+        response = self.client.get_object(Bucket=self.config.bucket, Key=key)
+        body = response["Body"]
+        try:
+            with target.open("xb") as output:
+                for block in iter(lambda: body.read(1024 * 1024), b""):
+                    length += len(block)
+                    if length > size:
+                        raise ObjectStorageError("Price archive length differs")
+                    digest.update(block)
+                    output.write(block)
+        finally:
+            body.close()
+        if length != size or digest.hexdigest() != expected:
+            raise ObjectStorageError("Price archive failed SHA-256 verification")
+        return {"key": key, "sha256": expected, "size_bytes": size}
+
     def signed_media_url(self, key: str, *, expires_seconds: int = 3600) -> str:
         """Temporary GET for one content-addressed media object, never a bucket.
 
