@@ -14,6 +14,7 @@
     ?ig=  ?tt=  ?yt=   your Instagram, TikTok and YouTube handles (without the @)
     ?stream=pokemon  or  ?stream=onepiece   show "Pokémon Stream" / "One Piece Stream" in the bar
     ?plate=0           hide the card-name plate (if you don't want to type card names)
+    ?layout=noface     no face cam: card cam fills the screen, Drop Rate bar sits at the top
     ?char=assets/characters/name.png   a mascot that pops up beside the logo now and then
 -->
 <html lang="en">
@@ -117,6 +118,16 @@
     animation:float 4s ease-in infinite;opacity:0}
   @keyframes float{0%{transform:translateY(0) scale(.3);opacity:0}20%{opacity:1}100%{transform:translateY(-120px) scale(1.2) rotate(90deg);opacity:0}}
 
+  /* ---- No face cam: card cam fills the whole screen, bar sits just under Whatnot's name strip ---- */
+  body.noface .seam{top:222px}
+  body.noface .bar{top:230px;height:150px}
+  body.noface .logo{left:390px;top:178px;width:300px}
+  body.noface .live{left:auto;right:118px;top:280px}
+  body.noface .tag{right:auto;left:118px;top:282px}
+  body.noface .tag.stack{top:268px}
+  body.noface .ticker{top:380px}
+  body.noface .plate,body.noface .char{display:none}
+
   /* Lining-up guides (approximate: check against a real test stream) */
   .guide{position:absolute;display:none;background:rgba(255,0,80,.30);z-index:9;
     border:3px dashed #ff2d6f;color:#fff;font:700 26px/1.2 var(--body);padding:12px}
@@ -151,6 +162,8 @@
 <script>
   const q = new URLSearchParams(location.search);
   if (q.get('guides') === '1') document.body.classList.add('guides');
+  const noface = q.get('layout') === 'noface';
+  if (noface) document.body.classList.add('noface');
   if (q.get('site')) document.querySelectorAll('.url').forEach(e => e.textContent = q.get('site'));
   // social handles: ?ig=name&tt=name&yt=name (without @)
   for (const k of ['ig','tt','yt']) if (q.get(k)) document.querySelectorAll('.h-'+k).forEach(e => e.textContent = '@' + q.get(k).replace(/[^A-Za-z0-9_.]/g,''));
@@ -172,7 +185,7 @@
     const s = document.createElement('i');
     s.className = 'spark';
     s.style.left = (Math.random() < .5 ? 30 + Math.random() * 270 : 780 + Math.random() * 270) + 'px';
-    s.style.top = (680 + Math.random() * 90) + 'px';
+    s.style.top = ((noface ? 268 : 680) + Math.random() * 90) + 'px';
     s.style.background = colours[i % colours.length];
     s.style.animationDelay = (Math.random() * 4) + 's';
     s.style.animationDuration = (3 + Math.random() * 2) + 's';

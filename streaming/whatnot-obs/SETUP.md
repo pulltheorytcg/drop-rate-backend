@@ -2,11 +2,14 @@
 
 Follow these steps once, in order. It takes about 45 minutes the first time. After that, going live takes about 2 minutes (step 9).
 
-You'll build four **scenes**. A scene is one screen layout you can switch to with one click:
+This works on **Windows** and on a **Mac**. Where a step is different, you'll see a **Windows:** line and a **Mac:** line. Using both laptops? See step 10.
+
+You'll build five **scenes**. A scene is one screen layout you can switch to with one click:
 
 | Scene | What viewers see |
 |---|---|
 | **Live** | Face cam on top, Drop Rate bar and banner, card cam below |
+| **Live (no face cam)** | Card cam fills the screen, Drop Rate bar and banner at the top |
 | **Starting soon** | Logo and countdown |
 | **Be right back** | Logo, "Be right back" |
 | **Thanks for watching** | Logo, "Thanks for watching" |
@@ -18,7 +21,9 @@ You'll build four **scenes**. A scene is one screen layout you can switch to wit
 - **Face cam:** your laptop's webcam is fine to start with. A USB 1080p webcam on top of the screen looks better.
 - **Card cam:** a second camera pointing at the spot where you show cards, either on the stand or in your hands. You can use:
   - a USB webcam on a small arm or tripod, or
-  - your phone, using the **Camo** app (iPhone or Android) or **Continuity Camera** (iPhone with a Mac).
+  - your phone as a camera:
+    - **Windows:** the **Camo** app (iPhone or Android), or **DroidCam** (Android). Install the app on the phone and the matching program on the laptop.
+    - **Mac:** **Continuity Camera** (built in, iPhone and Mac signed in to the same Apple account), or **Camo**.
 
   Tip: if the camera can be turned on its side (portrait), do that. It fills the card area better.
 - **Light:** one soft light in front of you and one over the card area. For slabs, angle the light so it doesn't glare off the plastic.
@@ -26,8 +31,14 @@ You'll build four **scenes**. A scene is one screen layout you can switch to wit
 
 ## 2. Put the files on your laptop
 
-1. Unzip **DropRate-Stream.zip** into your **Documents** folder. You'll get a folder called `DropRate-Stream`. Don't move or rename it afterwards, because OBS will look for the files there.
-2. Install the font: open `DropRate-Stream/assets/Bangers-Regular.ttf` and click **Install** (Windows) or **Install Font** (Mac). Then close OBS and open it again.
+1. Put the `DropRate-Stream` folder in your **Documents** folder:
+   - **Windows:** right-click **DropRate-Stream.zip** → **Extract All…** → **Browse** → choose **Documents** → **Extract**.
+   - **Mac:** double-click **DropRate-Stream.zip** in Downloads, then drag the `DropRate-Stream` folder into **Documents**.
+
+   Don't move or rename it afterwards, because OBS will look for the files there.
+2. Install the font, then close OBS and open it again:
+   - **Windows:** in `DropRate-Stream\assets`, right-click **Bangers-Regular.ttf** → **Install**.
+   - **Mac:** in `DropRate-Stream/assets`, double-click **Bangers-Regular.ttf** → **Install Font**.
 3. **Get each file's address.** You'll need these later. Open `live-overlay.html` in **Google Chrome** (drag the file onto a Chrome window) and copy what's in the address bar. It looks like:
    - Windows: `file:///C:/Users/YOURNAME/Documents/DropRate-Stream/live-overlay.html`
    - Mac: `file:///Users/YOURNAME/Documents/DropRate-Stream/live-overlay.html`
@@ -43,14 +54,21 @@ You'll build four **scenes**. A scene is one screen layout you can switch to wit
 
 Click **Apply**. The preview turns tall and thin, like a phone.
 
-On a Mac, the first time you add a camera, allow OBS to use the camera and microphone in **System Settings → Privacy & Security**.
+Then **Settings → Output**, and set **Video Encoder** to your laptop's built-in hardware encoder. This keeps the laptop cool and the stream smooth:
+- **Windows:** pick **NVIDIA NVENC H.264** if you see it. Otherwise pick **QuickSync H.264** (Intel) or **AMD HW H.264**. Use **x264** only if there's nothing else.
+- **Mac:** pick **Apple VT H264 Hardware Encoder**.
+
+Before adding cameras:
+- **Windows:** close Zoom, Teams, the Camera app and anything else that might be using a camera. On Windows, only one program can use a camera at a time.
+- **Mac:** the first time you add a camera, macOS asks whether OBS can use the camera and microphone. Click **Allow**. If you missed it, turn it on in **System Settings → Privacy & Security → Camera** (and **Microphone**), then reopen OBS.
 
 ## 4. The Live scene
 
 In the **Scenes** box (bottom left), click **+** and name it `Live`. Then add the sources below in this order, using **+** in the **Sources** box. The last one you add sits on top.
 
 ### a) Card cam
-1. **+ → Video Capture Device** (Mac: **Video Capture Device / Camera**), name it `Card cam`, and pick the card camera.
+1. **+ → Video Capture Device**, name it `Card cam`, and pick the card camera from the **Device** list. (On some Mac versions of OBS this is called **macOS Camera** or **Camera**.)
+   - **Windows:** if the picture is dark or soft, scroll down in the same window, set **Resolution/FPS Type** to **Custom**, and choose **1920x1080**.
 2. Right-click it, then **Transform → Edit Transform**, and set:
    - Position: **0** and **866**
    - Bounding Box Type: **Scale to outer bounds**
@@ -85,9 +103,9 @@ Remove it for a general stream.
 Use `?` before the first option and `&` between the rest, for example `live-overlay.html?stream=onepiece&ig=yourname`.
 
 ### d) Card name (optional)
-1. **+ → Text** (Windows: Text (GDI+); Mac: Text (FreeType 2)), and name it `Card name`.
-2. Font: **Bangers**, size about **52**, white. Type the card's name.
-3. Drag it onto the dark plate just under the banner.
+1. **+ → Text**, and name it `Card name`. Type the card's name.
+   - **Windows** (the source is called **Text (GDI+)**): set Font to **Bangers**, size **52**, colour white, and **Alignment: Center**. Tick **Use Custom Text Extents** and set width **720**, height **80**. Then in **Edit Transform** set Position **130** and **888**. The name centres itself on the plate.
+   - **Mac** (the source is called **Text (FreeType 2)**): set Font to **Bangers**, size **52**, white, then drag it into the middle of the dark plate just under the banner.
 
 Change the text for each card: double-click it and type. If you'd rather not, Whatnot already shows the item name at the bottom of the screen. To hide the plate, add `&plate=0` to the overlay URL.
 
@@ -108,7 +126,26 @@ For each pop-up you want:
 
 For a One Piece or Pokémon stream, add `&stream=onepiece` or `&stream=pokemon` too.
 
-**Hotkeys:** go to **Settings → Hotkeys**, find each pop-up, and set **Show** to one key (for example F1 for Big hit) and **Hide** to another (for example Shift+F1). Each pop-up plays for about 5 seconds, then disappears by itself. Press Hide afterwards so it's ready to play again next time.
+**Hotkeys:** go to **Settings → Hotkeys**, find each pop-up, and set **Show** to one key and **Hide** to another:
+- **Windows:** for example **F1** to show Big hit and **Shift+F1** to hide it.
+- **Mac:** the F-keys often control brightness and volume, so use number keys with a modifier instead, for example **Ctrl+1** to show and **Ctrl+Shift+1** to hide. Hotkeys only work while OBS is allowed to watch the keyboard: **System Settings → Privacy & Security → Input Monitoring → OBS** on. Each pop-up plays for about 5 seconds, then disappears by itself. Press Hide afterwards so it's ready to play again next time.
+
+## 4b. The Live (no face cam) scene
+
+For streams where you don't want to be on camera. Switch between this and **Live** at any time with one click.
+
+1. Make a new scene called `Live (no face cam)`.
+2. **Card cam:** in the **Live** scene, right-click `Card cam` → **Copy**. Then in the new scene, right-click the Sources box → **Paste (Reference)**. In **Edit Transform** for this scene, set:
+   - Position: **0** and **0**
+   - Bounding Box Type: **Scale to outer bounds**
+   - Bounding Box Size: **1080** and **1920**
+   - Tick **Crop to Bounding Box**
+
+   A normal widescreen camera gets zoomed in a lot to fill a tall screen. If you use this layout often, turn the card camera on its side (portrait) and it fills the screen much better.
+3. **Overlay:** **+ → Browser**, name it `Drop Rate overlay (no face cam)`, untick Local file, and paste the `live-overlay.html` address with `?layout=noface` on the end. Width **1080**, Height **1920**. You can add the same extras as before, for example `?layout=noface&stream=onepiece&ig=yourname`.
+4. **Pop-ups:** in **Live**, select all the pop-ups (hold Ctrl on Windows or Cmd on Mac and click each one), right-click → **Copy**, then in this scene right-click → **Paste (Reference)**. Your hotkeys work in both scenes.
+
+The card-name plate is left out of this layout, because the card fills the screen and Whatnot shows the item name at the bottom.
 
 ## 5. The other three scenes
 
@@ -148,9 +185,20 @@ Whatnot's guide: https://help.whatnot.com/hc/en-us/articles/5497980244749
 2. Paste the new Whatnot stream key (**Settings → Stream**).
 3. If it's a One Piece or Pokémon night, set `?stream=` on the overlay.
 4. Click **Start Streaming**, then start the show in Whatnot.
-5. When the countdown ends, switch to **Live**.
+5. When the countdown ends, switch to **Live** (or **Live (no face cam)**).
 6. When you're done, switch to **Thanks for watching** for 30 seconds, then click **Stop Streaming**.
 
 ## Only one auction at a time
 
 If you stream to TikTok or eBay at the same time later on, only run auctions on one platform. The same card must never be on sale in two places at once.
+
+## 10. Using both laptops (Windows and Mac)
+
+Set each laptop up once with this guide. Or copy the setup across:
+1. On the finished laptop, use **Scene Collection → Export** and **Profile → Export**, and save both to a USB stick or cloud drive.
+2. On the other laptop, put the `DropRate-Stream` folder in Documents and install the font (step 2).
+3. Use **Profile → Import** and **Scene Collection → Import**, then select the imported ones from those menus.
+4. Fix two things, because they're different on each computer:
+   - **File addresses:** open each Browser source's **Properties** and change the start of the URL to this laptop's address (step 2.3). For example, `file:///C:/Users/NAME/Documents/...` on Windows becomes `file:///Users/NAME/Documents/...` on a Mac. Keep everything after the file name, such as `?type=hit`.
+   - **Cameras:** open `Face cam` and `Card cam` and pick this laptop's cameras again.
+5. Check **Settings → Output → Video Encoder** (step 3), because the encoders are different on each computer.
