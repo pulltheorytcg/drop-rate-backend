@@ -304,6 +304,8 @@ class Settings:
     # Plan 28 stage 0 (11 Dec 2026): a daily whole-catalogue coverage receipt for the founders
     # page (library_coverage.py). Read-only queries; off until the lead switches it on.
     library_coverage_enabled: bool = False
+    # 19 Dec 2026: sealed Cardmarket guides daily instead of weekly (their written expiry is short).
+    sealed_prices_daily_enabled: bool = False
     # "Worth grading" marker for raw stock (owner decision 29 Nov 2026).
     # Built on UK eBay ASKING prices for graded copies; off until the owner
     # approves the migration and the switch. Money amounts are pence, rates
@@ -650,6 +652,7 @@ class Settings:
             asking_no_cardmarket_feed_enabled=_failsafe_boolean("TCG_ASKING_NO_CARDMARKET_FEED_ENABLED", False),
             asking_sports_cards_enabled=_failsafe_boolean("TCG_ASKING_SPORTS_CARDS_ENABLED", False),
             library_coverage_enabled=_failsafe_boolean("TCG_LIBRARY_COVERAGE_ENABLED", False),
+            sealed_prices_daily_enabled=_failsafe_boolean("TCG_SEALED_PRICES_DAILY_ENABLED", False),
             grading_check_enabled=_boolean("TCG_GRADING_CHECK_ENABLED", False),
             grading_cost_minor=_bounded_int("TCG_GRADING_COST_MINOR", 3800, minimum=0, maximum=100000),
             grading_selling_fee_bps=_bounded_int("TCG_GRADING_SELLING_FEE_BPS", 1300, minimum=0, maximum=5000),

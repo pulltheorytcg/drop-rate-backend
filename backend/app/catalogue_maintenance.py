@@ -214,6 +214,21 @@ def weekly_price_due(run,now,*,revision=None):
     return due(run,now,revision=revision)
 
 
+def sealed_prices_due(run,now,*,daily=False):
+    """When the sealed Cardmarket guides are downloaded again.
+
+    Weekly (Monday 03:00 UK) unless TCG_SEALED_PRICES_DAILY_ENABLED. Measured 19 Dec 2026:
+    the weekly run of 14 Dec wrote 2,806 guides that expired on 15 Dec, and every screen
+    reads a sealed guide only while it is unexpired, so no sealed product showed a price
+    for six days of each week. Single cards had the same fault until 28 Nov (#1130).
+    Daily: once per 03:00 UK slot, the same clock as the single-card guides; an
+    incomplete or failed run keeps the existing one-hour backoff.
+    """
+    if not daily:
+        return weekly_price_due(run,now,revision=SEALED_MARKET_REVISION)
+    return due(run,now,revision=SEALED_MARKET_REVISION)
+
+
 def one_piece_recovery_due(run, now):
     """An explicitly enabled, idempotent one-time recovery, not a new daily feed."""
     if run is None:
@@ -943,8 +958,11 @@ async def daily_pass(pool,settings):
                                 fingerprints.get('stopped'))
             except Exception as exc:
                 log.error('REFERENCE_FINGERPRINT_DAILY_FAILED %s',type(exc).__name__)
-            if weekly_price_due(latest.get('SEALED_REFERENCE_PRICES'),now,revision=SEALED_MARKET_REVISION):
-                await refresh_sealed_prices(pool,actor)
+            sealed_daily=bool(getattr(settings,'sealed_prices_daily_enabled',False))
+            if sealed_prices_due(latest.get('SEALED_REFERENCE_PRICES'),now,daily=sealed_daily):
+                # Off: the call is exactly as before.
+                await (refresh_sealed_prices(pool,actor,daily=True) if sealed_daily
+                       else refresh_sealed_prices(pool,actor))
                 sealed_refreshed=True
             # Owner decision (28 Nov 2026): Cardmarket is downloaded daily, at
             # 03:00 UK time. The guides it writes expire after one day, so a
