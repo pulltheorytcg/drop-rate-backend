@@ -70,9 +70,9 @@ In the **Scenes** box (bottom left), click **+** and name it `Live`. Then add th
 1. **+ → Video Capture Device**, name it `Card cam`, and pick the card camera from the **Device** list. (On some Mac versions of OBS this is called **macOS Camera** or **Camera**.)
    - **Windows:** if the picture is dark or soft, scroll down in the same window, set **Resolution/FPS Type** to **Custom**, and choose **1920x1080**.
 2. Right-click it, then **Transform → Edit Transform**, and set:
-   - Position: **0** and **866**
+   - Position: **0** and **682**
    - Bounding Box Type: **Scale to outer bounds**
-   - Bounding Box Size: **1080** and **1054**
+   - Bounding Box Size: **1080** and **1238**
    - Tick **Crop to Bounding Box**
 
 ### b) Face cam
@@ -80,10 +80,10 @@ In the **Scenes** box (bottom left), click **+** and name it `Live`. Then add th
 2. In **Edit Transform**, set:
    - Position: **0** and **0**
    - Bounding Box Type: **Scale to outer bounds**
-   - Bounding Box Size: **1080** and **642**
+   - Bounding Box Size: **1080** and **428**
    - Tick **Crop to Bounding Box**
 
-Whatnot puts your name across the very top of the screen, so sit with your face in the middle or lower part of the face cam.
+The face cam is a short strip, and Whatnot puts your name across the top of it. Frame the camera so your face sits in the **lower half** of the strip. Check this with `&guides=1` in step 8.
 
 ### c) Drop Rate overlay
 1. **+ → Browser**, and name it `Drop Rate overlay`.
@@ -103,7 +103,7 @@ Use `?` before the first option and `&` between the rest, for example `live-over
 
 ### d) Card name (optional)
 1. **+ → Text**, and name it `Card name`. Type the card's name.
-   - **Windows** (the source is called **Text (GDI+)**): set Font to **Bangers**, size **52**, colour white, and **Alignment: Center**. Tick **Use Custom Text Extents** and set width **720**, height **80**. Then in **Edit Transform** set Position **130** and **888**. The name centres itself on the plate.
+   - **Windows** (the source is called **Text (GDI+)**): set Font to **Bangers**, size **52**, colour white, and **Alignment: Center**. Tick **Use Custom Text Extents** and set width **720**, height **80**. Then in **Edit Transform** set Position **130** and **704**. The name centres itself on the plate.
    - **Mac** (the source is called **Text (FreeType 2)**): set Font to **Bangers**, size **52**, white, then drag it into the middle of the dark plate just under the banner.
 
 Change the text for each card: double-click it and type. If you'd rather not, Whatnot already shows the item name at the bottom of the screen. To hide the plate, add `&plate=0` to the overlay URL.

@@ -2,11 +2,11 @@
 <!--
   Drop Rate live overlay (OBS Browser Source, 1080 x 1920, transparent).
   Layout, top to bottom:
-    0    - 640   face cam, top third (see-through: put the face camera behind it, full width)
-    640  - 804   brand bar: logo in the centre, LIVE badge left, "On the block" right
-    804  - 866   scrolling website banner
-    886  - 982   card-name plate (put an OBS Text source on it)
-    866  - 1920  display / card cam (see-through: put the display camera behind it)
+    0    - 428   face cam (see-through: put the face camera behind it, full width)
+    428  - 620   brand bar: logo in the centre, LIVE badge left, "On the block" right
+    620  - 682   scrolling plug banner
+    696  - 776   card-name plate (put an OBS Text source on it)
+    682  - 1920  display / card cam (see-through: put the display camera behind it)
   Options (add to the end of the file path in OBS):
     ?guides=1          show roughly where Whatnot's own buttons and chat sit (for lining up only)
     ?tag=GRADED        change the small label above the card name
@@ -36,13 +36,13 @@
   @keyframes turn{to{--a:360deg}}
 
   /* Seam glow between face cam and the bar, same chasing colours */
-  .seam{position:absolute;left:0;right:0;top:632px;height:10px;
+  .seam{position:absolute;left:0;right:0;top:418px;height:10px;
     background:linear-gradient(90deg,var(--cyan),var(--gold),var(--orange),var(--red),var(--blue),var(--cyan));
     background-size:200% 100%;animation:slide 4s linear infinite;box-shadow:0 0 24px rgba(34,223,242,.7)}
   @keyframes slide{to{background-position:200% 0}}
 
   /* LIVE badge, bottom right of the face cam */
-  .live{position:absolute;left:118px;top:694px;z-index:3;background:var(--red);color:#fff;
+  .live{position:absolute;left:118px;top:494px;z-index:3;background:var(--red);color:#fff;
     font:400 40px/1 var(--display);letter-spacing:.1em;padding:12px 24px 9px;border-radius:999px;
     border:4px solid var(--navy);display:flex;align-items:center;gap:12px;
     animation:pulse 1.6s ease-in-out infinite}
@@ -52,7 +52,7 @@
     60%{box-shadow:0 0 0 18px rgba(239,74,53,0),0 6px 18px rgba(0,0,0,.45)}}
 
   /* Brand bar between the two cameras: colours drift slowly */
-  .bar{position:absolute;left:0;right:0;top:642px;height:162px;overflow:hidden;
+  .bar{position:absolute;left:0;right:0;top:428px;height:192px;overflow:hidden;
     background:linear-gradient(110deg,var(--navy),var(--navy-2),var(--navy),var(--navy-2),var(--navy),var(--navy-2));
     background-size:300% 100%;animation:drift 12s ease-in-out infinite alternate}
   @keyframes drift{to{background-position:100% 0}}
@@ -62,7 +62,7 @@
   @keyframes sheen{from{background-position:150% 0}to{background-position:-150% 0}}
 
   /* Logo sits on the bar and breaks out of it, up into the face cam */
-  .logo{position:absolute;left:340px;top:532px;width:400px;z-index:3;animation:bob 5s ease-in-out infinite}
+  .logo{position:absolute;left:375px;top:398px;width:330px;z-index:3;animation:bob 5s ease-in-out infinite}
   .logo{filter:drop-shadow(0 8px 18px rgba(0,0,0,.6)) drop-shadow(0 0 14px rgba(34,223,242,.5))}
   @keyframes bob{50%{transform:translateY(-7px) rotate(-1.5deg)}}
   /* Gentle glow pulse on the logo (works when OBS opens the file from your folder) */
@@ -71,16 +71,16 @@
     50%{filter:drop-shadow(0 8px 18px rgba(0,0,0,.6)) drop-shadow(0 0 26px rgba(255,200,61,.75)) brightness(1.12)}}
 
   /* "On the block" tag, right wing of the bar */
-  .tag{position:absolute;right:118px;top:697px;z-index:3;color:var(--navy);
+  .tag{position:absolute;right:118px;top:497px;z-index:3;color:var(--navy);
     background:linear-gradient(90deg,var(--gold),#fff3b8,var(--gold));background-size:200% 100%;
     animation:slide 3s linear infinite;border:4px solid var(--navy);
     font:400 32px/1 var(--display);letter-spacing:.08em;padding:12px 16px 8px;border-radius:12px}
 
-  .tag.stack{top:680px;text-align:center;padding:10px 18px 8px}
+  .tag.stack{top:482px;text-align:center;padding:10px 18px 8px}
   .tag small{display:block;margin-top:4px;font:800 18px/1 var(--body);letter-spacing:.38em;text-transform:uppercase}
 
-  /* Card-name plate under the banner: put an OBS Text source on it (x 130 to 850, y 900) */
-  .plate{position:absolute;left:130px;right:230px;top:880px;height:80px;border-radius:18px;z-index:2;
+  /* Card-name plate under the banner: put an OBS Text source on it (x 130 to 850, y 704) */
+  .plate{position:absolute;left:130px;right:230px;top:696px;height:80px;border-radius:18px;z-index:2;
     background:var(--navy);opacity:.92;box-shadow:0 8px 22px rgba(0,0,0,.45)}
   .plate::before{content:"";position:absolute;inset:-4px;border-radius:22px;padding:4px;
     background:linear-gradient(90deg,var(--gold),var(--orange),var(--cyan),var(--gold));background-size:300% 100%;
@@ -89,7 +89,7 @@
     mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
 
   /* Scrolling plug banner: website, app, socials. Navy and gold, with a slow light sweep */
-  .ticker{position:absolute;left:0;right:0;top:804px;height:62px;overflow:hidden;
+  .ticker{position:absolute;left:0;right:0;top:620px;height:62px;overflow:hidden;
     background:linear-gradient(180deg,var(--navy-2),var(--navy));
     border-top:2px solid var(--gold);border-bottom:2px solid var(--gold)}
   .ticker::after{content:"";position:absolute;inset:0;pointer-events:none;
@@ -107,7 +107,7 @@
   @keyframes spin{to{transform:rotate(360deg)}}
 
   /* Mascot slot: slides up from behind the bar on the right, waves, drops back down */
-  .char{position:absolute;right:150px;top:420px;height:240px;z-index:2;display:none;
+  .char{position:absolute;right:150px;top:236px;height:240px;z-index:2;display:none;
     filter:drop-shadow(0 8px 16px rgba(0,0,0,.5));transform:translateY(240px);animation:peek 40s ease-in-out infinite}
   .char.on{display:block}
   @keyframes peek{0%,80%{transform:translateY(240px)}84%,96%{transform:translateY(0)}88%{transform:translateY(0) rotate(-4deg)}92%{transform:translateY(0) rotate(4deg)}100%{transform:translateY(240px)}}
@@ -194,7 +194,7 @@
     const s = document.createElement('i');
     s.className = 'spark';
     s.style.left = (Math.random() < .5 ? 30 + Math.random() * 270 : 780 + Math.random() * 270) + 'px';
-    s.style.top = ((noface ? 268 : 680) + Math.random() * 90) + 'px';
+    s.style.top = ((noface ? 268 : 480) + Math.random() * 90) + 'px';
     s.style.background = colours[i % colours.length];
     s.style.animationDelay = (Math.random() * 4) + 's';
     s.style.animationDuration = (3 + Math.random() * 2) + 's';
