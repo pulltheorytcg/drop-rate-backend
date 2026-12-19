@@ -903,6 +903,15 @@ async def daily_pass(pool,settings):
                 await tcgcsv_pokemon_daily_fill(pool,actor)
             except Exception as exc:
                 log.error('TCGCSV_POKEMON_ARTWORK_FAILED %s',type(exc).__name__)
+            # Blank Pokémon pictures TCGCSV cannot match, from reviewed CardTrader
+            # expansions (19 Dec 2026): same number, name and language only. Off
+            # unless TCG_CARDTRADER_POKEMON_PICTURES_ENABLED; once a day by its own
+            # receipt; never stops the rest of this pass.
+            try:
+                from .cardtrader_pokemon_pictures import daily_fill as cardtrader_pokemon_daily_fill
+                await cardtrader_pokemon_daily_fill(pool,actor,settings)
+            except Exception as exc:
+                log.error('CARDTRADER_POKEMON_PICTURES_FAILED %s',type(exc).__name__)
             # Held stock with no library link at all: link the rows that match exactly one
             # printing (15 Dec 2026). Off unless TCG_UNLINKED_STOCK_LINKS_ENABLED; once a UTC
             # day; never raises into this pass.
