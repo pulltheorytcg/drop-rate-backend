@@ -31,7 +31,7 @@ import drop_rate_estimates_golden_rows as golden
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 12, 19, 9, 0, tzinfo=timezone.utc)
 ACTOR = uuid4()
-MIGRATION = (ROOT / "database/migrations/20261219190000_price_history_points.sql").read_text()
+MIGRATION = (ROOT / "database/migrations/20261219210000_price_history_points.sql").read_text()
 
 
 def run(coro):

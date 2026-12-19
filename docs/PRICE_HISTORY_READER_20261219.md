@@ -32,7 +32,7 @@ has no trend input. Stale evidence only gets a wider band.
   One point per series per UTC day: the day's latest observation.
 * `object_storage.py` — read-only helpers: `reference_history_object_size`,
   `list_price_archive_days`, `download_price_archive` (checks the recorded SHA-256).
-* Migration `20261219190000_price_history_points.sql` (NOT applied): `tcg.price_history_series`,
+* Migration `20261219210000_price_history_points.sql` (NOT applied): `tcg.price_history_series`,
   `tcg.price_history_points` (PK `series_id, day`), `tcg.price_history_files`; forced RLS, no DELETE
   grant; private function `tcg_private.reference_history_r2_archive_files()` (tcg_api cannot read
   the receipts table); job name `PRICE_HISTORY_BACKFILL` added to `catalogue_job_runs_job_check`.
@@ -69,7 +69,7 @@ written with the writers' own functions (`export_snapshot`, `put_verified_file`,
 ## First backfill (founder / production)
 
 1. Merge and deploy (nothing changes: switches off).
-2. Apply `20261219190000_price_history_points.sql`.
+2. Apply `20261219210000_price_history_points.sql`.
 3. Set `TCG_PRICE_HISTORY_READER_ENABLED=true` (leave `TCG_PRICE_HISTORY_GUIDE_GAMES` empty).
 4. After the next catalogue pass: `select status, report from tcg.catalogue_job_runs where
    job='PRICE_HISTORY_BACKFILL' order by started_at desc limit 5;` — expect `files_read` 8 a pass,

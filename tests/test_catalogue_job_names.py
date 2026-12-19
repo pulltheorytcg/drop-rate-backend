@@ -76,7 +76,7 @@ def test_the_new_constraint_keeps_every_earlier_name():
     after = constraint_names()
     # Later migrations may only add names (19 Dec 2026: PRICE_HISTORY_BACKFILL).
     assert before <= after and after - before == {"LIBRARY_COVERAGE", "PSA_CACHE_PURGE", "PRICE_HISTORY_BACKFILL"}
-    for name in ("20261215170000_catalogue_job_run_names.sql", "20261219190000_price_history_points.sql"):
+    for name in ("20261215170000_catalogue_job_run_names.sql", "20261219210000_price_history_points.sql"):
         sql = (MIGRATIONS / name).read_text(encoding="utf-8").lower()
         assert sql.index("\nbegin;") < sql.index("drop constraint") < sql.index("add constraint") < sql.rindex("commit;")
 
