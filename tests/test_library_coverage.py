@@ -190,3 +190,93 @@ def test_measure_now_refused_while_off():
 def test_daily_pass_calls_the_coverage_pass():
     source = (ROOT / "backend/app/catalogue_maintenance.py").read_text(encoding="utf-8")
     assert "await library_coverage_pass(pool,actor,settings,now=now)" in source
+
+
+# --- 19 Dec 2026: the exact-ID switches of market_price.py move the same printings here ----------
+
+class ExactConnection:
+    def __init__(self, added=None, fail=False):
+        self.added, self.fail, self.calls = added, fail, []
+
+    async def fetch(self, sql, *args):
+        self.calls.append((sql, args))
+        if sql is lc.LIBRARY_SYSTEMS_SQL:
+            return [{"system_code": "POKEMON_TCG"}, {"system_code": "DRAGON_BALL_SUPER_MASTERS"},
+                    {"system_code": "NARUTO_KAYOU"}]
+        if sql is lc.CARDS_SQL:
+            rows = [{"language": "English", "printings": 100, "with_picture": 100, "ebay_3_sellers": 1,
+                     "cardmarket": 50, "guide_not_accepted": 9, "no_price": 40,
+                     "cardmarket_median_age_hours": 19.5, "ebay_newest_at": None}]
+            if args == ("POKEMON_TCG",):
+                rows.append(dict(rows[0], language="Japanese"))
+            return rows
+        if sql is lc.EXACT_ID_SQL:
+            if self.fail:
+                raise RuntimeError("statement timeout")
+            return self.added if self.added is not None else [
+                {"language": "English", "from_guide_not_accepted": 4, "from_no_price": 30}]
+        return []
+
+
+def english(report, line):
+    return next(r for r in report["cards"] if r["line"] == line and r["language"] == "English")
+
+
+def test_exact_id_switches_off_no_extra_query_and_unchanged_counts(monkeypatch):
+    monkeypatch.delenv("TCG_EXACT_ID_QUOTES_MASTERS", raising=False)
+    monkeypatch.delenv("TCG_EXACT_ID_QUOTES_POKEMON", raising=False)
+    connection = ExactConnection()
+    report = run(lc.measure(connection))
+    assert all(sql is not lc.EXACT_ID_SQL for sql, _ in connection.calls)
+    row = english(report, "POKEMON_TCG")
+    assert (row["cardmarket"], row["guide_not_accepted"], row["no_price"]) == (50, 9, 40)
+    assert "cardmarket_exact_id" not in row
+    assert report["rules"]["exact_id"]["masters"] is False and report["rules"]["exact_id"]["pokemon"] is False
+
+
+def test_exact_id_switch_on_moves_printings_into_cardmarket_for_its_lines_only(monkeypatch):
+    monkeypatch.setenv("TCG_EXACT_ID_QUOTES_POKEMON", "true")
+    monkeypatch.delenv("TCG_EXACT_ID_QUOTES_MASTERS", raising=False)
+    connection = ExactConnection()
+    report = run(lc.measure(connection))
+    asked = [args for sql, args in connection.calls if sql is lc.EXACT_ID_SQL]
+    assert asked == [("POKEMON_TCG", False, True), ("DRAGON_BALL_SUPER_MASTERS", False, True)]
+    row = english(report, "POKEMON_TCG")
+    assert (row["cardmarket"], row["guide_not_accepted"], row["no_price"], row["cardmarket_exact_id"]) == (84, 5, 10, 34)
+    assert row["printings"] == 100 and row["ebay_3_sellers"] + row["cardmarket"] + row["guide_not_accepted"] + row["no_price"] == 100
+    japanese = next(r for r in report["cards"] if r["language"] == "Japanese")
+    assert (japanese["cardmarket"], japanese["no_price"]) == (50, 40) and "cardmarket_exact_id" not in japanese
+    kayou = next(r for r in report["cards"] if r["line"] == "NARUTO_KAYOU")
+    assert kayou["cardmarket"] == 50
+    assert report["card_totals"]["cardmarket"] == 50 * 4 + 34 * 2
+
+
+@pytest.mark.parametrize("added", [
+    [{"language": "English", "from_guide_not_accepted": 999, "from_no_price": 999}],     # more than exist
+    [{"language": "English", "from_guide_not_accepted": -3, "from_no_price": None}],     # invalid
+    [{"language": "English", "from_guide_not_accepted": "4", "from_no_price": True}],
+    [],
+])
+def test_exact_id_counts_are_capped_and_invalid_counts_ignored(monkeypatch, added):
+    monkeypatch.setenv("TCG_EXACT_ID_QUOTES_MASTERS", "true")
+    report = run(lc.measure(ExactConnection(added=added)))
+    row = english(report, "DRAGON_BALL_SUPER_MASTERS")
+    assert row["guide_not_accepted"] >= 0 and row["no_price"] >= 0
+    assert row["ebay_3_sellers"] + row["cardmarket"] + row["guide_not_accepted"] + row["no_price"] == 100
+    if added and added[0]["from_guide_not_accepted"] == 999:
+        assert (row["cardmarket"], row["cardmarket_exact_id"]) == (99, 49)
+    else:
+        assert row["cardmarket"] == 50
+
+
+def test_exact_id_query_failure_fails_the_measurement_not_the_counts(monkeypatch):
+    monkeypatch.setenv("TCG_EXACT_ID_QUOTES_POKEMON", "true")
+    with pytest.raises(RuntimeError):
+        run(lc.measure(ExactConnection(fail=True)))
+
+
+def test_exact_id_sql_is_one_read_only_statement():
+    sql = " ".join(lc.EXACT_ID_SQL.split()).lower()
+    assert sql.startswith("with") and ";" not in sql
+    assert not any(word in sql for word in ("insert", "update ", "delete", "for update"))
+    assert "c.language = 'english'" in sql and "b.expires_at > now()" in sql
