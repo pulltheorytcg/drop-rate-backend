@@ -48,7 +48,7 @@ from .book_catalogue import with_book_details
 from .catalogue_collectibles import with_collectible_details
 from .catalogue_browse_groups import group_predicate, validate_browse_group
 from .r2_media import with_signed_mirror
-from . import browse_order, catalogue_r2_live, r2_first_service
+from . import browse_order, catalogue_r2_live, catalogue_shown_prices, r2_first_service
 from .catalogue_r2_cache import (
     delivery_enabled, price_joins_with_snapshot, read_reference_snapshot, reference_scope,
     source_cte_with_snapshot,
@@ -799,7 +799,8 @@ def search_hint(q: str) -> str | None:
 def product_query(*, owner_id, q="", system_code="", language="", set_id="", provider=None, category="",
                   product_type="", owned="all", sort="newest", keys=None, limit=40, offset=0,
                   shared_prices=None, reference_snapshot=None, browse_group="",
-                  bound_reference_text=False):
+                  bound_reference_text=False, page_identities=None, english_keys=None,
+                  english_exact_keys=None):
     """Build the catalogue page query.
 
     ``bound_reference_text`` (plan 17 WP-A) also applies a name search to the
@@ -807,6 +808,15 @@ def product_query(*, owner_id, q="", system_code="", language="", set_id="", pro
     query text is unchanged because the R2 indexed browse recognises it by
     shape; ``products`` passes the bounded form as the live-SQL fallback so a
     name search never ships or joins the whole 70k-card catalogue.
+
+    ``page_identities`` (catalogue_shown_prices.py) bounds the reference cards to one
+    already-chosen page: a list of ``{provider, system_code, language, provider_id}``. The
+    caller includes every printing that can link to a catalogue card on the page, so each row's
+    links and catalogue card are exactly those of the unbounded query.
+
+    ``english_keys`` / ``english_exact_keys`` (english_display.search_keys, 19 Dec 2026): Japanese
+    printings whose English display name matches a text search, added to it (and ranked as an exact
+    name). Empty or None leaves the query text exactly as before.
     """
     browse_group = validate_browse_group(browse_group, category=category, system_code=system_code)
     params = [owner_id]
@@ -900,7 +910,13 @@ def product_query(*, owner_id, q="", system_code="", language="", set_id="", pro
                 f"strpos({searchable},lower(({terms}::text[])[{index}]))>0"
                 for index in range(1, len(words)+1)
             ) + ")"
-            where.append(f"({number_match} or {text_match})")
+            english_match = english_reference = ""
+            if english_keys:
+                english_param = bind(list(english_keys))
+                english_match = f" or e.key=any({english_param}::text[])"
+                english_reference = (" or 'r:'||md5(concat_ws(chr(31),r.provider,r.system_code,r.language,"
+                                     f"r.provider_id))=any({english_param}::text[])")
+            where.append(f"({number_match} or {text_match}{english_match})")
             if bound_reference_text:
                 # Plan 17 WP-A: apply the same all-terms test to the reference
                 # cards *before* they are joined to links and prices, so a name
@@ -914,10 +930,15 @@ def product_query(*, owner_id, q="", system_code="", language="", set_id="", pro
                 reference_number_filter = REFERENCE_TEXT_FILTER + numbered + "(" + " and ".join(
                     f"strpos({reference_searchable},lower(({terms}::text[])[{index}]))>0"
                     for index in range(1, len(words)+1)
-                ) + "))"
+                ) + ")" + english_reference + ")"
         if sort in ("newest", "oldest", "name", "name_desc", "number"):
             exact_query = bind(q.strip().lower())
-            order = f"case when {number_match} then 0 when lower(e.name)={exact_query} then 1 else 2 end," + order
+            exact_english = (f" when e.key=any({bind(list(english_exact_keys))}::text[]) then 1"
+                             if english_exact_keys and not generic_number and not collector_query else "")
+            order = (f"case when {number_match} then 0 when lower(e.name)={exact_query} then 1{exact_english} else 2 end,"
+                     + order)
+    if page_identities is not None:
+        reference_number_filter = page_identity_filter(page_identities, bind)
     clause = " and ".join(where) or "true"
     source_cte, shared_join = SOURCE_CTE, ''
     if reference_snapshot is not None:
@@ -996,6 +1017,24 @@ def product_query(*, owner_id, q="", system_code="", language="", set_id="", pro
           order by page.ordinal
         """
     return query, params
+
+
+# Marks a page whose reference cards are bounded to its chosen rows (catalogue_shown_prices.py).
+PAGE_IDENTITY_FILTER = " and (/*bounded-page*/ "
+
+
+def page_identity_filter(printings, bind) -> str:
+    """Bound the reference cards to the given printings, through the primary key.
+
+    Each column's list goes to the key index; the exact identity is then checked, so no other
+    printing that happens to share the four lists' values is read.
+    """
+    columns = ("provider", "system_code", "language", "provider_id")
+    printings = [{column: str(printing[column]) for column in columns} for printing in printings]
+    lists = [f"r.{column}=any({bind(sorted({p[column] for p in printings}))}::text[])" for column in columns]
+    exact = bind(sorted(chr(31).join(p[column] for column in columns) for p in printings))
+    return (PAGE_IDENTITY_FILTER + " and ".join(lists)
+            + f" and concat_ws(chr(31),r.provider,r.system_code,r.language,r.provider_id)=any({exact}::text[]))")
 
 
 # Marks a name search whose reference cards are bounded inside the CTE. Like a
@@ -1079,6 +1118,31 @@ def _sort_explicit_reference_rows(rows, *, sort: str, q: str = "") -> list[dict]
 
         ordered.sort(key=relevance)
     return ordered
+
+
+async def decorate_rows(connection, rows, *, shared_in_sql=False, page_limit=None):
+    """Everything that chooses the figure a browse row shows, after its SQL row is read.
+
+    The product page and the shown-price fill (catalogue_shown_prices.py) both call this, so
+    the stored value-order figure is chosen by the same code as the figure on the screen.
+    """
+    if not shared_in_sql:
+        missing = [dict(row) for row in rows[:page_limit] if row.get('market_value_minor') is None]
+        shared = await read_shared_prices(connection, missing)
+        rows = [with_shared_price(row, shared) for row in rows]
+    rows = await add_reference_history(connection, rows)
+    # Current asks are a separate labelled display tier. Keep legacy value
+    # fields and their sort semantics unchanged, including physical values.
+    rows = await add_asking_estimates(connection, rows)
+    rows = await add_uk_eu_estimates(connection, rows)
+    # Our own modelled estimate, as a separate labelled field on rows with no value
+    # (TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED, default off). Value fields are untouched.
+    rows = await add_drop_rate_estimates(connection, rows)
+    rows = await with_book_details(connection, rows)
+    rows = await with_collectible_details(connection, rows)
+    # A bounded read of already ingested direct public Cardmarket context.
+    # No UK sale/physical Market Value, shared cache or value-sort mutation.
+    return await attach_persisted_cardmarket_prices(connection, [dict(row) for row in rows])
 
 
 @router.get("/products")
@@ -1168,6 +1232,15 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
         sql_keys = [key for key in key_list if not key.startswith("x:")] if mixed_reference_keys else key_list
         sql_limit, sql_offset = (100, 0) if mixed_reference_keys else (limit, offset)
         sql_sort = "name" if mixed_reference_keys and sort in ("value_desc", "value_asc") else sort
+        # Value order from the stored shown figure (TCG_SQL_VALUE_SORT_ENABLED, default off; None:
+        # the previous value order). Its rows are then read and decorated as a name page's are.
+        shown_page = await catalogue_shown_prices.page(connection, owner_id=access["owner_id"],
+            system_code=system_code, language=language, set_id=set_id, provider=provider, category=category,
+            product_type=product_type, descending=sort == "value_desc", limit=limit, offset=offset,
+        ) if catalogue_shown_prices.applies(sort=sql_sort, q=q, keys=key_list, owned=owned, browse_group=browse_group,
+                                            category=category, system_code=system_code, product_type=product_type) else None
+        if shown_page is not None:
+            sql_sort = "name"
         # Value sorts include alias prices before pagination. Other searches
         # resolve only the missing values on their bounded visible page.
         shared = await read_shared_prices(connection, system_code=system_code, product_type=product_type, language=language) if sql_sort in ('value_desc', 'value_asc') and product_type != 'SEALED' else {}
@@ -1175,15 +1248,22 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
         # A trading-card game page keeps the last published shared list while a
         # republish is pending (bounded, and only when all of this owner's
         # stock is in it). Prices, ownership and media below stay live SQL.
-        live = None if browse_group else await catalogue_r2_live.read(
+        live = None if browse_group or shown_page is not None else await catalogue_r2_live.read(
             connection, last_published_owner=catalogue_r2_live.last_published_scope(
                 access["owner_id"], browse_systems(system_code) if system_code else [],
                 category=category, keys=key_list))
-        snapshot = await read_reference_snapshot(connection, cache_scope) if cache_scope is not None and live is None else None
+        snapshot = (await read_reference_snapshot(connection, cache_scope)
+                    if cache_scope is not None and live is None and shown_page is None else None)
         t_index = time.perf_counter()
         query_options = dict(owner_id=access["owner_id"], q=q, system_code=system_code, language=language, category=category,
             set_id=set_id, provider=provider, product_type=product_type, owned=owned, sort=sql_sort, keys=sql_keys,
             limit=sql_limit, offset=sql_offset, shared_prices=shared, **group_options)
+        # English names find Japanese printings too (19 Dec 2026; off unless TCG_ENGLISH_DISPLAY_ENABLED).
+        # Only added when something matched, so every other search keeps its exact query text.
+        if q.strip() and not (slab_number or slab_name or slab_set):
+            english_keys, english_exact = await english_display.search_keys(connection, q)
+            if english_keys:
+                query_options.update(english_keys=english_keys, english_exact_keys=english_exact)
         if snapshot is not None:
             try:
                 async with connection.transaction():
@@ -1194,7 +1274,9 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
                 # ordinary live query usable within this same authorized snapshot.
                 logger.warning('CATALOGUE_R2_QUERY_FALLBACK type=%s', type(exc).__name__)
                 snapshot = None
-        if snapshot is None:
+        if shown_page is not None:
+            rows = shown_page[0]
+        elif snapshot is None:
             query, params = product_query(**query_options)
             # An explicit nonempty provider excludes every canonical fallback
             # entry, so narrowing reference inputs cannot resurrect a duplicate.
@@ -1212,23 +1294,8 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
                                                  shared_keys=tuple(shared) if sql_sort in ('value_desc', 'value_asc') else (),
                                                  bounded=bounded, **live_scope)
         t_sql = time.perf_counter()
-        if sql_sort not in ('value_desc', 'value_asc'):
-            missing = [dict(row) for row in rows[:sql_limit] if row.get('market_value_minor') is None]
-            shared = await read_shared_prices(connection, missing)
-            rows = [with_shared_price(row, shared) for row in rows]
-        rows = await add_reference_history(connection, rows)
-        # Current asks are a separate labelled display tier. Keep legacy value
-        # fields and their sort semantics unchanged, including physical values.
-        rows = await add_asking_estimates(connection, rows)
-        rows = await add_uk_eu_estimates(connection, rows)
-        # Our own modelled estimate, as a separate labelled field on rows with no value
-        # (TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED, default off). Value fields are untouched.
-        rows = await add_drop_rate_estimates(connection, rows)
-        rows = await with_book_details(connection, rows)
-        rows = await with_collectible_details(connection, rows)
-        # A bounded read of already ingested direct public Cardmarket context.
-        # No UK sale/physical Market Value, shared cache or value-sort mutation.
-        rows = await attach_persisted_cardmarket_prices(connection, [dict(row) for row in rows])
+        rows = await decorate_rows(connection, rows, shared_in_sql=sql_sort in ('value_desc', 'value_asc'),
+                                   page_limit=sql_limit)
         # English words for Japanese printings (19 Dec 2026; english_display.py). Display text only,
         # off unless TCG_ENGLISH_DISPLAY_ENABLED; a slab-label search keeps matching the stored text.
         if not (slab_number or slab_name or slab_set):
@@ -1243,6 +1310,8 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
     # A translated/abbreviated label with no verified alias remains unresolved.
     slab_search = bool(slab_number or slab_name or slab_set)
     selected_rows = attach_cached_regional_prices([dict(row) for row in rows[:limit]])
+    if shown_page is not None:
+        catalogue_shown_prices.note_drift(shown_page[1], selected_rows)
     if slab_search:
         selected_rows = [row for row in selected_rows if slab_candidate_supported(
             row, card_name=slab_name, card_number=slab_number, set_name=slab_set)]

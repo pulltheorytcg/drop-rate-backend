@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'database/migrations/*reference_english_display*.sql'
+      - 'database/migrations/*reference_display_text_search*.sql'
       - 'backend/app/english_display.py'
       - 'backend/app/card_pages.py'
       - 'backend/app/pokemon_japanese_names.py'
@@ -11,6 +12,7 @@ on:
   push:
     paths:
       - 'database/migrations/*reference_english_display*.sql'
+      - 'database/migrations/*reference_display_text_search*.sql'
       - 'backend/app/english_display.py'
       - 'backend/app/card_pages.py'
       - 'backend/app/pokemon_japanese_names.py'
@@ -39,7 +41,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install --requirement requirements.txt pytest
-      - run: PYTHONPATH=backend python -m pytest -q tests/test_english_display.py
+      - run: PYTHONPATH=backend python -m pytest -q tests/test_english_display.py tests/test_english_display_complete.py tests/test_english_display_search.py
       - run: PYTHONPATH=backend python tests/english_display_postgres.py
         env:
           ENGLISH_DISPLAY_TEST_DSN: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/english_display_test

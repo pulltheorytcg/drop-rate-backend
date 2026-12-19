@@ -56,6 +56,53 @@ let checks = 0;
 }
 
 {
+  // Owner decisions 19 Dec 2026: a Drop Rate estimate is shown to collectors and sellers as the bare
+  // figure where nothing else is shown; founders see it labelled with method and confidence. It is
+  // never a total or a sell/listing prefill (marketMinor, recommendedMinor).
+  const context = {window: {}};
+  vm.runInNewContext(read("reference-value-display.js"), context);
+  vm.runInNewContext(read("reference-value-source.js"), context);
+  const shown = context.window.DropRateReferenceValue, founder = context.window.DropRateReferenceSource;
+  const when = "2026-12-18T07:00:00Z", date = new Date(when).toLocaleDateString("en-GB");
+  const figure = {is_estimate: true, price_kind: "DROP_RATE_ESTIMATE", use: "DISPLAY_ONLY_NOT_A_MARKET_PRICE",
+    currency: "GBP", label: "Drop Rate estimate · from cards of the same set and rarity", estimate_minor: 42,
+    low_minor: 30, high_minor: 55, method: "COHORT_MEDIAN", evidence_class: "SET_RARITY_PEERS", confidence: "MEDIUM",
+    sample_size: 6, computed_at: when, model_version: "drop-rate-estimate-v1"};
+  const cases = [
+    ["estimate only", {drop_rate_estimate: figure}, "£0.42"],
+    ["no value + estimate", {reference_value: {status: "UNAVAILABLE", market_value_minor: null}, drop_rate_estimate: figure}, "£0.42"],
+    ["observed wins", {reference_value: {status: "AVAILABLE", method: "CATALOGUE_EBAY_V4", market_value_minor: 2499, checked_at: when}, drop_rate_estimate: figure}, "£24.99"],
+    ["guide wins", {reference_value: {status: "REFERENCE_ESTIMATE", method: "CATALOGUE_CARDMARKET_V1", market_value_minor: 2499, checked_at: when}, drop_rate_estimate: figure}, "£24.99"],
+    ["last known wins", {reference_value: {status: "STALE", market_value_minor: null, last_known_minor: 300, checked_at: when}, drop_rate_estimate: figure}, "Last known £3.00 · " + date],
+    ["details first", {reference_value: {status: "NEEDS_DETAILS", market_value_minor: null}, drop_rate_estimate: figure}, "Confirm details for value"],
+    ["neither", {reference_value: {status: "UNAVAILABLE", market_value_minor: null}}, "Value unavailable"],
+    ["not display-only", {drop_rate_estimate: {...figure, use: "MARKET_VALUE"}}, "Value unavailable"],
+    ["not flagged", {drop_rate_estimate: {...figure, is_estimate: false}}, "Value unavailable"],
+    ["fifty pounds", {drop_rate_estimate: {...figure, estimate_minor: 5000, high_minor: 6000}}, "Value unavailable"],
+    ["text amount", {drop_rate_estimate: {...figure, estimate_minor: "42"}}, "Value unavailable"],
+  ];
+  for (const [name, fields, expected] of cases) {
+    const item = {product_type: "CARD", ...fields}, original = JSON.stringify(item);
+    const text = shown.text(item, money), about = shown.description(item), compact = shown.compactText(item, money);
+    assert.equal(text, expected, name);
+    assert.doesNotMatch(text + " " + about + " " + compact + " " + shown.label(item), SOURCE, name);
+    if (expected === "£0.42") {
+      assert.equal(compact, "£0.42", name);
+      assert.equal(about, "Checked " + date, name);
+      assert.match(founder.text(item, money), /^Drop Rate estimate: £0\.42 \(£0\.30–£0\.55\) · set and rarity median · medium confidence$/, name);
+      assert.match(founder.description(item), /^Drop Rate estimate · from cards of the same set and rarity · method COHORT_MEDIAN/, name);
+      assert.match(founder.description(item), /not counted in totals, never a sell or listing price/, name);
+    } else {
+      assert.doesNotMatch(founder.text(item, money) + " " + founder.description(item), /Drop Rate estimate/, name);
+    }
+    assert.equal(shown.marketMinor(item), expected === "£24.99" ? 2499 : null, name + ": never a total");
+    assert.equal(shown.recommendedMinor(item), null, name + ": never a prefill");
+    assert.equal(JSON.stringify(item), original, name + ": the payload keeps the estimate apart");
+    checks++;
+  }
+}
+
+{
   // Worth-grading panel (graded asking prices): no source named, the figure for the raw value.
   const dom = new JSDOM("", {runScripts: "outside-only", url: "https://example.test"});
   dom.window.eval(read("grading-marker.js"));

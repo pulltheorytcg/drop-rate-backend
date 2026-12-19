@@ -1038,6 +1038,14 @@ async def daily_pass(pool,settings):
                 # Retry only the cheap, read-only coverage receipt when the
                 # source refresh succeeded but the final summary timed out.
                 await record_coverage_safely(pool,actor)
+            # 19 Dec 2026: the figure each library browse row shows, stored for "highest value
+            # first" (catalogue_shown_prices.py), after the day's price jobs. Off unless
+            # TCG_SQL_VALUE_SORT_ENABLED; every 12 hours by its receipt; never raises into this pass.
+            try:
+                from .catalogue_shown_prices import sweep_pass as catalogue_shown_prices_pass
+                await catalogue_shown_prices_pass(pool,actor)  # its own clock: this runs after long jobs
+            except Exception as exc:
+                log.error('CATALOGUE_SHOWN_PRICES_PASS_FAILED %s',type(exc).__name__)
         finally:await lock.execute('select pg_advisory_unlock($1)',847220092)
 
 

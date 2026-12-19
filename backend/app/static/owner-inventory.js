@@ -808,7 +808,7 @@ window.DropRateInventory = (() => {
     }
 
     const values = el("section", "owner-item-values");
-    const displayedValue = (item.reference_value || item.catalogue_reference) ? window.DropRateReferenceValue.text(item, formatMoney)
+    const displayedValue = (item.reference_value || item.catalogue_reference || item.drop_rate_estimate) ? window.DropRateReferenceValue.text(item, formatMoney)
       : item.market_value_minor == null ? "Value unavailable" : price(item.market_value_minor);
     values.append(el("div", "", window.DropRateReferenceValue?.label(item) || "Market value"),
       el("strong", "", displayedValue.replace(/^(?:Value|Drop Rate UK\/EU estimate):\s*/, "")));

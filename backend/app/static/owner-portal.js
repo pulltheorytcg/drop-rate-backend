@@ -483,7 +483,7 @@ function renderInventoryRows(items) {
 
     const marketCell = document.createElement("td");marketCell.className="owner-collection-market-cell";
     marketCell.dataset.label=(window.DropRateReferenceValue?.label(item)||"Market value")+((item.grouped_quantity||1)>1?" · each":"");
-    const valueText=item.reference_value ? window.DropRateReferenceValue.compactText(item, formatMoney) : item.market_value_minor == null
+    const valueText=(item.reference_value || item.drop_rate_estimate) ? window.DropRateReferenceValue.compactText(item, formatMoney) : item.market_value_minor == null
       ? "Value unavailable" : formatMoney(item.market_value_minor);
     const value=document.createElement("strong");value.textContent=valueText.replace(/^Value:\s*/,"");
     value.className=/^Value:\s*£/.test(valueText)?"owner-list-value":"owner-list-value is-unavailable";marketCell.append(value);
@@ -583,7 +583,7 @@ function renderInventoryCards(items) {
     const storeText = sellingPriceText(item);
     const storeLabel = "Selling price";
     for (const [labelText, valueText] of [
-      ["Market value", item.reference_value ? window.DropRateReferenceValue.compactText(item, formatMoney) : item.market_value_minor == null ? "Value pending" : formatMoney(item.market_value_minor)],
+      ["Market value", (item.reference_value || item.drop_rate_estimate) ? window.DropRateReferenceValue.compactText(item, formatMoney) : item.market_value_minor == null ? "Value pending" : formatMoney(item.market_value_minor)],
       [storeLabel, storeText],
     ]) {
       if (labelText === storeLabel && !sellingCopies(item).length) continue;
@@ -1120,7 +1120,7 @@ function renderOwnerChannelsRows(items, channels = []) {
 
     const marketCell = document.createElement("td");
     marketCell.textContent =
-      item.reference_value ? window.DropRateReferenceValue.text(item, formatMoney) : item.market_value_minor == null ? "Value pending" : formatMoney(item.market_value_minor);
+      (item.reference_value || item.drop_rate_estimate) ? window.DropRateReferenceValue.text(item, formatMoney) : item.market_value_minor == null ? "Value pending" : formatMoney(item.market_value_minor);
 
     const storeCell = document.createElement("td");
     storeCell.textContent =

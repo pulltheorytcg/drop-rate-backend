@@ -274,6 +274,9 @@ async def search_catalogue(
     ) as connection:
         await _owner(connection)
         terms = _catalogue_search_terms(query)
+        # English names find Japanese cards too (19 Dec 2026; english_display, switch off by default).
+        from . import english_display
+        english_ids, english_exact = await english_display.catalogue_search_ids(connection, query)
         rows = await connection.fetch(
             """
             select
@@ -286,7 +289,7 @@ async def search_catalogue(
                       and cp.identity_status='NEEDS_REVIEW'
                       and cp.attributes->>'identity_source'='SELLER_ENTERED')
                 or exists(select 1 from tcg.inventory_items own where own.catalogue_id=p.id)
-            ) and not exists (
+            ) and (p.id = any($5::uuid[]) or not exists (
                 select 1
                 from unnest($1::text[]) as search(term)
                 where not (
@@ -298,13 +301,13 @@ async def search_catalogue(
                     or strpos(lower(coalesce(p.rarity, '')), lower(search.term)) > 0
                     or strpos(lower(coalesce(p.language, '')), lower(search.term)) > 0
                 )
-            )
+            ))
             order by
                 case
                     when lower(coalesce(p.card_number, '')) = any($2::text[]) then 0
                     else 1
                 end,
-                case when lower(p.name) = lower($3) then 0 else 1 end,
+                case when lower(p.name) = lower($3) or p.id = any($6::uuid[]) then 0 else 1 end,
                 p.name, p.set_name, p.card_number nulls last, p.variant
             limit $4
             """,
@@ -312,7 +315,10 @@ async def search_catalogue(
             [term.casefold() for term in terms],
             query,
             limit,
+            english_ids,
+            english_exact,
         )
+        rows = await english_display.overlay(connection, [dict(row) for row in rows], catalogue_field="id")
         return jsonable_encoder({"items": [dict(row) for row in rows]})
 
 

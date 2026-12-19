@@ -129,6 +129,10 @@ window.DropRateCatalogue = (() => {
     if (row.shared_price && !["DROP_RATE_COMPUTED_MARKET_V1","DROP_RATE_UK_EU_MARKET_V1"].includes(row.shared_price.method))
       return window.DropRateReferenceValue.text({reference_value:row.shared_price}, money);
     if(unsupportedMarketSource(row))return "Value unavailable";
+    // 5. Owner decision 19 Dec 2026: a card with no value shows its Drop Rate figure as a plain
+    // price. Display only: it never sorts, totals or prefills anything (docs/PRICING_RULES.md).
+    const figure = row.market_value_minor==null && row.product_type!=="COMIC" ? window.DropRateReferenceValue?.dropRateFigure(row) : null;
+    if(figure)return money(figure.estimate_minor);
     return row.market_value_minor==null
       ? (row.product_type==="COMIC"?"Value pending":row.market_refresh_failed?"Value temporarily unavailable":row.market_refresh_needed?"Value pending":"Value unavailable")
       : money(row.market_value_minor);

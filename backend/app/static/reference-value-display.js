@@ -28,6 +28,28 @@ window.DropRateReferenceValue = Object.freeze({
     return Number.isFinite(observed) && Number.isFinite(expires) && observed <= now && observed >= now - maxAge
       && expires > now && expires <= observed + maxAge ? ref : null;
   },
+  // Owner decisions, 19 Dec 2026 (docs/PRICING_RULES.md): where a card has no value, the
+  // drop_rate_estimate object the API sends beside it is shown as a plain figure, exactly like any
+  // other price. It is never a total, a Market Value or a sell or listing price: marketMinor and
+  // recommendedMinor never read it. Founder screens label it (reference-value-source.js).
+  dropRateFigure(source) {
+    const figure = source?.drop_rate_estimate;
+    if (!figure || figure.is_estimate !== true || figure.price_kind !== "DROP_RATE_ESTIMATE"
+      || figure.use !== "DISPLAY_ONLY_NOT_A_MARKET_PRICE" || figure.currency !== "GBP") return null;
+    const amount = figure.estimate_minor;
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount >= 5000
+      || !Number.isSafeInteger(figure.low_minor) || figure.low_minor > amount
+      || !Number.isSafeInteger(figure.high_minor) || figure.high_minor < amount) return null;
+    return figure;
+  },
+  // The figure an item shows when its own value shows nothing at all ("Value unavailable").
+  dropRateShown(item) {
+    const ref = this.displayReference(item), amount = ref.market_value_minor;
+    if (ref.status === "AVAILABLE" && Number.isSafeInteger(amount) && amount > 0) return null;
+    if (this.isEuGuide(ref) && Number.isSafeInteger(amount) && amount > 0) return null;
+    if (["NEEDS_DETAILS", "STALE"].includes(ref.status)) return null;
+    return this.dropRateFigure(item);
+  },
   isEuGuide(source) {
     return Boolean(source) && ["REFERENCE_ESTIMATE", "CATALOGUE_GUIDE"].includes(source.status)
       && this.euGuideMethods.includes(source.method);
@@ -72,6 +94,8 @@ window.DropRateReferenceValue = Object.freeze({
     if (this.isEuGuide(ref) && Number.isSafeInteger(amount) && amount > 0) return this.estimateText(ref, money);
     if (ref.status === "NEEDS_DETAILS") return "Confirm details for value";
     if (ref.status === "STALE") return this.lastKnownText(ref, money) || "Stale evidence — value unavailable";
+    const figure = this.dropRateShown(item);
+    if (figure) return money(figure.estimate_minor);
     return "Value unavailable";
   },
   isHistorical(item) {
@@ -115,6 +139,8 @@ window.DropRateReferenceValue = Object.freeze({
     const time = ref.checked_at ? new Date(ref.checked_at) : null;
     const checked = time && !Number.isNaN(time.getTime()) ? "Checked " + time.toLocaleDateString("en-GB") : null;
     if (this.isEuGuide(ref) && Number.isSafeInteger(ref.market_value_minor)) return checked || "";
+    const figure = this.dropRateShown(item), figureTime = figure ? new Date(figure.computed_at) : null;
+    if (figure) return figureTime && !Number.isNaN(figureTime.getTime()) ? "Checked " + figureTime.toLocaleDateString("en-GB") : "";
     if (ref.status === "STALE" && Number.isSafeInteger(ref.last_known_minor))
       return ["No current value", checked].filter(Boolean).join(" · ");
     if (ref.status !== "AVAILABLE") return "";

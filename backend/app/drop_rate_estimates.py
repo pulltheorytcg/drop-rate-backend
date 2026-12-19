@@ -36,7 +36,8 @@ returned as ``drop_rate_estimate`` (``is_estimate: true``) beside an empty obser
 never read by store prices, listings, settlements or payouts.
 
 Switches (both default off): ``TCG_DROP_RATE_ESTIMATES_ENABLED`` computes daily;
-``TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED`` adds the field to catalogue browse rows.
+``TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED`` adds the field to catalogue browse rows (here) and to
+the scan result, collection and inventory rows (``drop_rate_estimate_display.py``).
 """
 from __future__ import annotations
 

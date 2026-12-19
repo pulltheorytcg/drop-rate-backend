@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import asyncpg
 
+from . import english_display
 from .listing_names import LIBRARY_COLUMN
 from .db import user_connection
 from .import_enrichment import _confirm_identity, _unmarked_import_identity_evidence
@@ -185,7 +186,7 @@ async def _load_item(
     for_update: bool,
 ):
     lock = " for update of i,sil" if for_update else ""
-    return await connection.fetchrow(
+    row = await connection.fetchrow(
         f"""
         select
             i.id as inventory_id,
@@ -234,6 +235,10 @@ async def _load_item(
         inventory_id,
         shop_domain,
     )
+    if row is None:
+        return None
+    # English display words for a Japanese printing's listing text (19 Dec 2026; switch off).
+    return (await english_display.attach_listing_text(connection, [dict(row)]))[0]
 
 
 async def _prepare_core(

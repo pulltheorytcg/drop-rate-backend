@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
+from . import english_display
 from .listing_names import LIBRARY_COLUMN, listing_view
 from .access_control import require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
@@ -576,7 +577,8 @@ async def _load_listing_plan(
         )
         if item is None:
             raise HTTPException(status_code=404, detail="Inventory item not found")
-        row = dict(item)
+        # English display words for a Japanese printing's listing text (19 Dec 2026; switch off).
+        row = dict((await english_display.attach_listing_text(connection, [dict(item)]))[0])
         if row["version"] != expected_version:
             raise HTTPException(status_code=409, detail="Inventory changed; refresh and try again")
         blockers: list[str] = []
