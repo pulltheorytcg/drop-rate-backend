@@ -4,7 +4,7 @@ const path=require('node:path');
 const assert=require('node:assert/strict');
 const source=fs.readFileSync(path.join(__dirname,'../../backend/app/static/catalogue-browser.js'),'utf8');
 const ownerShell=fs.readFileSync(path.join(__dirname,'../../backend/app/static/owner.html'),'utf8');
-assert.ok(ownerShell.includes('/assets/catalogue-browser.js?v=drop-rate-figure-20261219'), 'Seller Hub must load the current asking-first catalogue script');
+assert.ok(ownerShell.includes('/assets/catalogue-browser.js?v=price-no-date-20261219'), 'Seller Hub must load the current asking-first catalogue script');
 assert.ok(ownerShell.includes('/assets/catalogue-browser.css?v=groups-20261104'), 'Seller Hub must load the current grouped discovery styles');
 assert.ok(ownerShell.includes('/assets/owner-collectibles.js?v=metadata-20261104'), 'Seller Hub must load editable metadata-reference intake');
 const titleArt=fs.readFileSync(path.join(__dirname,'../../backend/app/static/catalogue-title-art.js'),'utf8');
@@ -137,7 +137,8 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
  }
  // Pricing rule 2 (27 Nov 2026): with no UK sold value, a current UK asking
  // median is the browse value — labelled, never stored as Market Value.
- const askingText=/^£12\.34–£14\.00 · \d\d\/\d\d\/\d{4}$/;
+ // Owner decision 19 Dec 2026: the figure only, no date beside it.
+ const askingText=/^£12\.34–£14\.00$/;
  {
   const row={...card,asking_price_estimate:askingFixture()},f=fixture(async()=>({items:[row],has_more:false}));
   await f.browser.open();f.browser.pickGame(games[0]);await tick();
@@ -182,9 +183,10 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   // Without UK asks, the Cardmarket guide is the labelled estimate.
   f.browser.openProduct({...card,market_value_minor:900,market_value_source:'CARDMARKET_BULK_SINGLES'});
   assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'£9.00');
-  // With its date, as before; never the source (owner decision 19 Dec 2026).
+  // Owner decisions 19 Dec 2026: never the source, and no date beside the price either.
   f.browser.openProduct({...card,market_value_minor:900,market_value_source:'CARDMARKET_BULK_SINGLES',pricing_updated_at:'2026-12-02T01:41:11Z'});
-  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'£9.00 · 02/12/2026');
+  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'£9.00');
+  assert.doesNotMatch(f.browser.sheet.textContent,/02\/12\/2026/);
   const history={status:'STALE',market_value_minor:null,last_known_minor:800,checked_at:'2026-01-01T00:00:00Z'};
   const row={...card,shared_price:history,asking_price_estimate:estimate};
   f.browser.openProduct(row);
@@ -458,9 +460,11 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   assert.equal(f.calls.filter(c=>c.url.endsWith('/market-values')).length,0);
   assert.equal(ref.market_value_minor,null);
   assert.equal(ref.shared_price,history);
-  // Pricing rule 4: only a dated "Last known" amount, never a current value.
-  assert.match(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,/^Last known £8\.00 · /);
-  assert.match(f.browser.find('[data-price-key]').textContent,/^Last known £8\.00 · /);
+  // Pricing rule 4: never a current value. Owner decision 19 Dec 2026: the bare figure with its
+  // "Historical value" tag, no "Last known" and no date.
+  assert.equal(f.browser.sheet.querySelector('.dr-browse-detail-value').textContent,'£8.00');
+  assert.equal(f.browser.find('[data-price-key]').textContent,'£8.00');
+  assert.equal(f.browser.sheet.querySelector('.dr-browse-historical-label').textContent,'Historical value');
   assert.doesNotMatch(f.browser.find('[data-price-key]').textContent,/Market value|Estimate/);
   assert.match(f.browser.sheet.querySelector('.dr-browse-historical-label').textContent,/Historical value/);
   f.finish();checks++;
@@ -767,7 +771,8 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   assert.doesNotMatch(f.browser.sheet.textContent,/Market value: £12.00/);
   assert.match(f.browser.sheet.textContent,/Card referenceTCGdex · base1-4/);
   assert.match(f.browser.sheet.textContent,/Set reference: base1 · English/);
-  assert.match(f.browser.sheet.textContent,/Holofoil · unlimited: £12.00 · 10\/10\/2026/);
+  assert.match(f.browser.sheet.textContent,/Holofoil · unlimited: £12\.00(?! ·)/);
+  assert.doesNotMatch(f.browser.sheet.textContent,/10\/10\/2026/,'no date beside a price (owner decision 19 Dec 2026)');
   assert.doesNotMatch(f.browser.sheet.textContent,/Cardmarket|#273699|not an exact physical-copy valuation/);
   assert.equal(row.owned_quantity,0);f.finish();checks++;
  }
@@ -987,11 +992,12 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
   f.finish();checks++;
  }
  // Owner decision 19 Dec 2026 (docs/PRICING_RULES.md): for every product type and every
- // price source, the tile and the detail sheet show the figure only (with its date where
- // one was shown before). No source, no brand label, no "Estimate", no note about either.
+ // price source, the tile and the detail sheet show the figure only. No source, no brand label,
+ // no "Estimate", no note about either, and (later the same day) no date beside a price.
  {
   const SOURCE=/Cardmarket|eBay|TCGplayer|CardTrader|PokéWallet|TCGCSV|TCGdex|EU guide|all languages|UK sold|UK asking|[Ee]stimate|price guide|sellers|Drop Rate (price|pricing|estimate)|#273699/;
-  const FIGURE=/^£\d+\.\d\d(–£\d+\.\d\d)?( · \d\d\/\d\d\/\d{4})?$/;
+  const FIGURE=/^£\d+\.\d\d(–£\d+\.\d\d)?$/;
+  const DATED=/\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d\d-\d\d|\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b|\b(?:[Cc]hecked|[Uu]pdated|as of|Last known|ago|stored snapshot)\b/;
   const now=new Date().toISOString();
   const quote=source=>({source,variant_label:'Holofoil',finish:'Holofoil',product_id:'273699',price_gbp_minor:900,observed_at:'2026-12-01T00:00:00Z',
    offer_floor_context:{source_field:'low',quote_type:'LOWEST_ACTIVE_ASKING',physical_valuation_eligible:false,price_gbp_minor:700,observed_at:now}});
@@ -1029,6 +1035,7 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
    assert.ok(value,name+' has a value line');assert.match(value.textContent,FIGURE,name+' detail value');
    const about=f.browser.sheet.querySelector('.dr-browse-price-details');
    assert.doesNotMatch(value.textContent+' '+(about?about.textContent:''),SOURCE,name+' names a source or calls it an estimate');
+   assert.doesNotMatch(tile.textContent+' '+value.textContent+' '+(about?about.textContent:''),DATED,name+' shows a date beside a price');
    assert.doesNotMatch(f.browser.sheet.textContent.replace(/Card reference\S*/,''),/Cardmarket|eBay|TCGplayer|EU guide|UK sold|Estimate/,name+' sheet');
    f.finish();
   }
@@ -1044,6 +1051,7 @@ function fixture(handler=async()=>({items:[card],has_more:false}),owner='account
    f.browser.openProduct(row);
    assert.match(f.browser.sheet.textContent,/£23\.00/,name);
    assert.doesNotMatch(f.browser.sheet.textContent,/Cardmarket|eBay|UK sold|sold reference|asking|Estimate/,name+' sheet');
+   assert.doesNotMatch(f.browser.sheet.textContent,DATED,name+' date');
    f.finish();
   }
   checks++;

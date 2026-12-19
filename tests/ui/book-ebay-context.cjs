@@ -192,7 +192,7 @@ function fixture(handler=async row=>response(row),rows=[structuredClone(book)]) 
   f.finish();checks++;
  }
  for(const html of ['owner.html','index.html']){
-  const content=source(html);assert.ok(content.includes('/assets/book-ebay-context.css?v=1'));assert.ok(content.includes('/assets/book-ebay-context.js?v=1'));
+  const content=source(html);assert.ok(content.includes('/assets/book-ebay-context.css?v=1'));assert.ok(content.includes('/assets/book-ebay-context.js?v=price-no-date-20261219'));
   assert.ok(content.indexOf('/assets/book-ebay-context.js')<content.indexOf(html==='owner.html'?'/assets/owner-inventory.js':'/assets/app.js'));
  }
  console.log(`book eBay context: ${checks} behavioral groups passed`);
