@@ -222,3 +222,13 @@ Where applicable:
 Stop, inspect, and ask rather than guessing.
 
 Production correctness is more important than speed.
+
+## 17. Models: who leads and who executes (owner rule, 19 December 2026)
+
+This is a standing rule for every session on this project, set by the owner to protect the weekly usage allowance.
+
+- The lead session runs on Fable 5.2. It plans in detail, reviews, merges and reports.
+- Every sub-agent, sub-chat, spawned task and child session runs on Opus 5.5. No exceptions.
+- When launching a sub-agent, set its model to Opus explicitly. Do not rely on the default, which follows the lead.
+- A task started from a suggested-task card opens on the app's default model. Say so when suggesting one, and confirm the new session is on Opus 5.5 before it does any work.
+- Before reporting that agents are running, confirm which model each is on.
