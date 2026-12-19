@@ -69,3 +69,41 @@ one (about 6,900 printings, no disagreement).
   a picture comparison.
 - Promotion, event-pack and limited-product sets: the set name carries no release code.
 - Japanese Fusion World after FB05: Cardmarket lists no Japanese singles.
+
+## Japanese Pokémon (`pokemon_japanese_exact.py`, switch `TCG_EXACT_ID_QUOTES_POKEMON_JP`, default off)
+
+The same idea for Japanese Pokémon printings. One switch stores the guides (from the existing
+`refresh_pokemon_catalogue_prices` pass, when CardTrader is configured) and lets the one market
+price (`market_price.pokemon_exact_guide`, same finish rule as English) and the coverage receipt
+(`library_coverage.EXACT_ID_SQL`, `$4`) count them. Off: no call, no write, no count.
+
+A printing is linked only when: its TCGdex set code is the code of exactly one CardTrader
+Pokémon expansion (game 5) whose singles state no print language but Japanese; our id is
+`<set>-<number>` and our card number "<number>/<printed total>"; one printing of that number on
+each side, same printed total (a mirror or other parallel of the number makes two, so neither
+links); one Cardmarket ID; that product is a Pokémon single in today's Cardmarket file, its name
+equals CardTrader's, and its expansion is one Cardmarket marks Japanese (every sealed product
+says "JP"/"Japanese") with no product stored for an English printing; no other printing holds
+the product; TCGdex, where it names a product for the printing, names the same one. Guides go to
+`tcg.reference_catalogue_prices` (`CARDMARKET_CATALOGUE`, basis
+`CARDTRADER_JAPANESE_NUMBER_TOTAL_SINGLETON_CARDMARKET_ID`, `reference_language` Japanese,
+`physical_valuation_eligible=false`), replacing only a lapsed or empty row or one of its own.
+
+TCGdex is not used as evidence of an expansion's language: on 19 Dec 2026 TCGdex named Simplified
+Chinese products (Cardmarket expansion 6603, "30th Celebration Simplified Chinese") for all 173
+priced Japanese 30th Celebration (M6a) printings; CardTrader names the Japanese expansion 6602.
+
+### Replay, 19 Dec 2026 (live library rows, CardTrader exports, Cardmarket files; nothing written)
+
+Japanese Pokémon: 13,361 printings, 9,821 priced (73.5%). Linked 453: Black Bolt (SV11B) 174,
+White Flare (SV11W) 174, Forbidden Light (SM6) 105 (all 105 equal TCGdex's product, already
+priced). New prices: up to 348 printings, 73.5% to about 76.1%.
+
+Not linked (count): set_not_tied 3,211; cardmarket_expansion_not_japanese 9,057 (Cardmarket marks
+only 5 Pokémon expansions JP); no_cardtrader_printing 282; blueprint_not_japanese 80;
+printed_total_differs 80; printing_id_not_understood 24; cardmarket_name_differs 9;
+cardmarket_ids_not_one 3; several_cardtrader_printings 1; tcgdex_names_another_product 161 (M6a).
+
+Owner decision open: accepting "CardTrader states Japanese only and no English printing holds a
+product of the expansion" as language evidence would add 398 more (Mega Brave 85, Inferno X 113,
+Nihil Zero 114, SVK 44, SVLN 21, SVLS 20, WCS23 1), none held by another printing.

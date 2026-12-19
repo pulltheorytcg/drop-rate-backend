@@ -112,8 +112,9 @@ group by 1
 order by 1
 """
 
-# 19 Dec 2026. Printings the two exact-ID switches of market_price.py add to the Cardmarket
-# count ($1 line, $2 TCG_EXACT_ID_QUOTES_MASTERS, $3 TCG_EXACT_ID_QUOTES_POKEMON), split by the
+# 19 Dec 2026. Printings the exact-ID switches of market_price.py add to the Cardmarket
+# count ($1 line, $2 TCG_EXACT_ID_QUOTES_MASTERS, $3 TCG_EXACT_ID_QUOTES_POKEMON for English,
+# $4 TCG_EXACT_ID_QUOTES_POKEMON_JP for Japanese, its own basis and Japanese quotes), split by the
 # column they are counted in above. Run only while a switch is on; the same tests as
 # market_price.quote_usable (Masters) and market_price.pokemon_exact_guide (Pokemon, a Normal
 # row), so the receipt moves when, and only when, the price rule does.
@@ -121,7 +122,8 @@ EXACT_ID_SQL = """
 with r as (
   select c.provider, c.system_code, c.language, c.provider_id, c.name, c.set_id, c.card_number, s.name as set_name
   from tcg.reference_cards c join tcg.reference_sets s using (provider, system_code, language, set_id)
-  where c.system_code = $1 and c.language = 'English'
+  where c.system_code = $1
+    and (c.language = 'English' or ($4::boolean and $1 = 'POKEMON_TCG' and c.language = 'Japanese'))
 ), m as (
   select provider, system_code, language, provider_id, quotes,
          (market_value_minor is not null and pricing_updated_at > now() - interval '7 days') as fresh,
@@ -143,14 +145,18 @@ with r as (
          and not (q ? 'guide_window_days') and (q->>'product_id') ~ '^[0-9]+$'
          and q->>'reference_printing_id' is not null and q->>'reference_printing_id' !~ '_p[0-9]+$'
          and jsonb_typeof(q->'price_gbp_minor') = 'number' and (q->>'price_gbp_minor')::numeric > 0)) as masters,
-    ($3::boolean and $1 = 'POKEMON_TCG' and r.provider = 'TCGdex' and b.quotes is not null
+    (case r.language when 'English' then $3::boolean when 'Japanese' then $4::boolean else false end
+     and $1 = 'POKEMON_TCG' and r.provider = 'TCGdex' and b.quotes is not null
      and b.expires_at > now() and b.pricing_updated_at > now() - interval '7 days' and b.pricing_updated_at <= now()
      and b.quotes->0->'reference_identity' = jsonb_build_object(
            'name', r.name, 'set_id', r.set_id, 'card_number', r.card_number, 'set_name', r.set_name)
      and jsonb_array_length(b.quotes) between 1 and 4
      and not exists (select 1 from jsonb_array_elements(b.quotes) q
            where q->>'source' is distinct from 'CARDMARKET_CATALOGUE'
-              or q->>'match_basis' is distinct from 'CARDTRADER_EXPLICIT_NUMBER_AND_SINGLETON_CARDMARKET_ID'
+              or q->>'match_basis' is distinct from (case r.language when 'Japanese'
+                   then 'CARDTRADER_JAPANESE_NUMBER_TOTAL_SINGLETON_CARDMARKET_ID'
+                   else 'CARDTRADER_EXPLICIT_NUMBER_AND_SINGLETON_CARDMARKET_ID' end)
+              or q->>'reference_language' is distinct from (case r.language when 'Japanese' then 'Japanese' end)
               or q ? 'guide_window_days' or coalesce(q->>'product_id', '') !~ '^[0-9]+$'
               or not coalesce((q->>'source_field' = 'trend' and q->>'finish' = 'Printing guide')
                               or q->>'source_field' = 'trend-holo', false))
@@ -269,13 +275,15 @@ async def measure(connection) -> dict[str, Any]:
     """Read only: every count above. One short SELECT per card line."""
     from . import market_price
     masters_on, pokemon_on = market_price.masters_exact_enabled(), market_price.pokemon_exact_enabled()
+    pokemon_jp_on = market_price.pokemon_jp_exact_enabled()
     cards: list[dict[str, Any]] = []
     for system in [r["system_code"] for r in await connection.fetch(LIBRARY_SYSTEMS_SQL)]:
         rows = [card_row(system, r) for r in await connection.fetch(
             CARDS_SQL, system,
             market_price.EXACT_PRINTING_BASIS if market_price.exact_printing_enabled() else "")]
-        if system in EXACT_ID_LINES and (masters_on or pokemon_on):
-            added = {r["language"]: r for r in await connection.fetch(EXACT_ID_SQL, system, masters_on, pokemon_on)}
+        if system in EXACT_ID_LINES and (masters_on or pokemon_on or pokemon_jp_on):
+            added = {r["language"]: r for r in await connection.fetch(
+                EXACT_ID_SQL, system, masters_on, pokemon_on, pokemon_jp_on)}
             for row in rows:
                 apply_exact_id(row, added.get(row["language"]))
         cards.extend(rows)
@@ -291,7 +299,7 @@ async def measure(connection) -> dict[str, Any]:
                       "guide_not_accepted": "a Cardmarket guide under 7 days old that the price rule does not "
                                             "accept for stock (mixed or non-English reference, bridged)",
                       "level": "library printings; a held card also needs a VERIFIED link and a known finish",
-                      "exact_id": {"masters": masters_on, "pokemon": pokemon_on,
+                      "exact_id": {"masters": masters_on, "pokemon": pokemon_on, "pokemon_japanese": pokemon_jp_on,
                                    "meaning": "cardmarket_exact_id: printings counted under cardmarket only "
                                               "because an exact-ID switch is on (Pokemon: a Normal row; a "
                                               "Holofoil row only when Cardmarket prices one version)"}}}
