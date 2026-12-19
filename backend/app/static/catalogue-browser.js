@@ -219,7 +219,7 @@ window.DropRateCatalogue = (() => {
       this.resume=null;this.productsReturn=null;
       this.categoryId=Object.hasOwn(categories,categoryId)?categoryId:"TCG";
       const category=categories[this.categoryId];
-      this.filters = {q:"",system_code:category.system||"",language:"",product_type:category.type||"",browse_group:"",owned:"all",sort:"newest",watch:false};
+      this.filters = {q:"",system_code:category.system||"",language:"",product_type:category.type||"",browse_group:"",owned:"all",sort:"",watch:false};
       this.set = null; this.page = "products"; this.setQuery = ""; this.rows = []; this.offset = 0;this.browseAll=false;
     }
     find(selector) { return this.dialog.querySelector(selector); }
@@ -440,7 +440,7 @@ window.DropRateCatalogue = (() => {
       this.find('.dr-browse-toolbar').hidden=sets||unavailable;
       const refineCount=Number(Boolean(this.categoryId==="TCG"&&this.filters.system_code||this.categoryId==="COMICS"&&this.filters.system_code!=="COMICS"&&!this.filters.browse_group))+Number(Boolean(this.filters.browse_group))+Number(Boolean(this.filters.language))+Number(Boolean(this.set))+Number(this.filters.owned!=="all");
       this.find('[data-action="filters-visible"]').textContent="Filter & sort"+(refineCount?" · "+refineCount:"");
-      this.find('[data-action="filters-visible"]').setAttribute("aria-label","Filter and sort, current order "+(sorts[this.filters.sort]||sorts.newest));
+      this.find('[data-action="filters-visible"]').setAttribute("aria-label","Filter and sort, current order "+(sorts[this.filters.sort||this.appliedSort]||sorts.newest));
       this.dialog.querySelectorAll('[data-type]').forEach(control=>control.setAttribute('aria-pressed',String(control.dataset.type===this.filters.product_type)));
       this.find(".dr-browse-context strong").textContent=this.filters.watch?category.label+" · Saved references":this.filters.owned==="owned"?"Items in your collection":this.filters.owned==="not_owned"?"Items not in your collection":this.game()?.game||category.label;
       this.find('[data-action="sets"]').hidden=!this.filters.system_code||["SPORTS","FIGURES"].includes(this.categoryId);
@@ -512,6 +512,9 @@ window.DropRateCatalogue = (() => {
         const unchanged=renderedCache && JSON.stringify(this.rows)===JSON.stringify(data.items||[]);
         if(!unchanged)this.rows=more?this.rows.concat(data.items||[]):data.items||[];
         this.hasMore=Boolean(data.has_more);this.offset=nextOffset;
+        // The order the server applied when none was chosen (highest value first when switched on).
+        if(this.page==="products"&&sorts[data.sort]&&this.appliedSort!==data.sort){this.appliedSort=data.sort;
+          this.find('[data-action="filters-visible"]')?.setAttribute("aria-label","Filter and sort, current order "+sorts[this.filters.sort||data.sort]);}
         if(!unchanged)this.renderRows(more?nextOffset:0);
         status.textContent=this.rows.length?"":(data.search_hint||"No matches. Try another search or clear the filters.");
         if(this.page==="products"&&!this.rows.length&&this.isBookFamily()
@@ -916,7 +919,7 @@ window.DropRateCatalogue = (() => {
       const select=(label,key,choices)=>{
         const wrap=node("label","",label),control=node("select");control.setAttribute("aria-label",label);control.dataset.filter=key;
         choices.forEach(([value,text])=>{const option=node("option","",text);option.value=value;control.append(option);});
-        control.value=draft[key];control.addEventListener("change",()=>{draft[key]=control.value;});wrap.append(control);fields.append(wrap);return control;
+        control.value=draft[key]||(key==="sort"?this.appliedSort||"newest":"");control.addEventListener("change",()=>{draft[key]=control.value;});wrap.append(control);fields.append(wrap);return control;
       };
       if(this.categoryId==="TCG")select("Game","system_code",[["","All trading card games"],...this.games.filter(game=>tcgSystems.has(game.system_code)).map(game=>[game.system_code,game.game])]);
       else if(browseGroups[this.categoryId])select(browseGroups[this.categoryId].label,"browse_group",browseGroups[this.categoryId].choices);
@@ -935,7 +938,7 @@ window.DropRateCatalogue = (() => {
       },"dr-browse-primary"));this.sheet.append(footer);
     }
     openSort() { this.openSheet("Sort");const list=node("div","dr-browse-sort-list");
-      for(const [value,label] of Object.entries(sorts)){const choice=button(label+(this.filters.sort===value?" ✓":""),()=>{this.filters.sort=value;this.closeSheet();this.load();});choice.setAttribute("aria-pressed",String(this.filters.sort===value));list.append(choice);}this.sheet.append(list); }
+      for(const [value,label] of Object.entries(sorts)){const choice=button(label+((this.filters.sort||this.appliedSort||"newest")===value?" ✓":""),()=>{this.filters.sort=value;this.closeSheet();this.load();});choice.setAttribute("aria-pressed",String((this.filters.sort||this.appliedSort||"newest")===value));list.append(choice);}this.sheet.append(list); }
     renderSavedNote() {
       const note=this.find(".dr-browse-saved-note");note.replaceChildren();note.hidden=!this.filters.watch;
       if(note.hidden)return;

@@ -36,6 +36,9 @@ async def browse_collectibles(connection, *, owner_id, q="", system_code="", lan
     if offset > MAX_MERGED_ROWS:
         raise HTTPException(422, "Choose a set or narrow the collectible search")
     reference_rows = []
+    # A value order is applied once, to the merged rows below (priced first,
+    # unpriced after in name order), so each backend is read in name order.
+    requested_sort, sort = sort, "name" if sort.startswith("value_") else sort
     if owned != "owned":
         references = await r2_first_service.browse(connection, owner_id=owner_id,
             q=q, system_code=system_code, language=language, category=expected_category,
@@ -58,7 +61,7 @@ async def browse_collectibles(connection, *, owner_id, q="", system_code="", lan
     canonical = [dict(row) for row in await catalogue_r2_live.fetch(connection, query, params, None)]
     if len(canonical) + len(reference_rows) > MAX_MERGED_ROWS:
         raise HTTPException(422, "Choose a set or narrow the collectible search")
-    merged = browser._sort_explicit_reference_rows([*canonical, *reference_rows], sort=sort, q=q)
+    merged = browser._sort_explicit_reference_rows([*canonical, *reference_rows], sort=requested_sort, q=q)
     page = merged[offset:offset + limit]
     # Only enrich the visible canonical page. The legacy enrichment intentionally
     # removes unchecked embedded details, so don't feed the R2 partial forms to it.
