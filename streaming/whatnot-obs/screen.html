@@ -39,9 +39,10 @@
   .ribbon{position:absolute;left:0;right:0;bottom:0;height:84px;
     background:linear-gradient(180deg,var(--navy-2),var(--navy));border-top:2px solid var(--gold);
     display:flex;align-items:center;justify-content:center;gap:0;
-    font:700 28px/1 var(--body);letter-spacing:.1em;color:var(--cream);text-transform:uppercase;white-space:nowrap}
+    font:700 24px/1 var(--body);letter-spacing:.06em;color:var(--cream);text-transform:uppercase;white-space:nowrap}
+  .ribbon svg{width:26px;height:26px;margin-right:8px;color:var(--gold)}
   .ribbon em{font-style:normal;color:var(--gold)}
-  .ribbon b{color:var(--gold);margin:0 22px}
+  .ribbon b{color:var(--gold);margin:0 16px}
   .hidden{display:none}
   .kicker{margin-top:34px;font:700 34px/1 var(--body);letter-spacing:.32em;color:var(--cyan);text-transform:uppercase}
   .kicker:empty{display:none}
@@ -65,7 +66,7 @@
     <div class="count hidden" id="count">05:00</div>
     <p class="line" id="line"></p>
   </div>
-  <div class="ribbon"><em>droprate.co.uk</em><b>★</b>Drop Rate app<b>★</b><em class="h">@droprate</em></div>
+  <div class="ribbon"><em>droprate.co.uk</em><b>★</b>Drop Rate app<b>★</b><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><em class="h">@droprateTCG</em></div>
 <script>
   const q = new URLSearchParams(location.search);
   const mode = q.get('mode') || 'starting';

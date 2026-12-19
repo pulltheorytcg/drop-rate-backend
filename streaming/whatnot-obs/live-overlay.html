@@ -11,7 +11,7 @@
     ?guides=1          show roughly where Whatnot's own buttons and chat sit (for lining up only)
     ?tag=GRADED        change the small label above the card name
     ?site=example.com  change the website shown in the scrolling banner
-    ?ig=  ?tt=  ?yt=   your Instagram, TikTok and YouTube handles (without the @)
+    ?ig=  ?tt=  ?yt=   Instagram, TikTok and YouTube handles (without the @). Instagram, TikTok and YouTube default to droprateTCG.
     ?stream=pokemon  or  ?stream=onepiece   show "Pokémon Stream" / "One Piece Stream" in the bar
     ?plate=0           hide the card-name plate (if you don't want to type card names)
     ?layout=noface     no face cam: card cam fills the screen, Drop Rate bar sits at the top
@@ -166,7 +166,16 @@
   if (noface) document.body.classList.add('noface');
   if (q.get('site')) document.querySelectorAll('.url').forEach(e => e.textContent = q.get('site'));
   // social handles: ?ig=name&tt=name&yt=name (without @)
-  for (const k of ['ig','tt','yt']) if (q.get(k)) document.querySelectorAll('.h-'+k).forEach(e => e.textContent = '@' + q.get(k).replace(/[^A-Za-z0-9_.]/g,''));
+  // Defaults confirmed by the owner: Instagram, TikTok and YouTube are all droprateTCG.
+  const HANDLES = { ig: 'droprateTCG', tt: 'droprateTCG', yt: 'droprateTCG' };
+  for (const k of ['ig','tt','yt']) {
+    const v = (q.get(k) ?? HANDLES[k]).replace(/[^A-Za-z0-9_.]/g,'');
+    document.querySelectorAll('.h-'+k).forEach(e => {
+      if (v) { e.textContent = '@' + v; return; }
+      const item = e.closest('.item'); const star = item.nextElementSibling;
+      item.remove(); if (star && star.classList.contains('star')) star.remove();
+    });
+  }
   const tag = document.getElementById('tag');
   if (q.get('tag')) tag.textContent = q.get('tag');
   else if (DR_THEME.label) {

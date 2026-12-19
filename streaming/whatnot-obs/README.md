@@ -14,6 +14,7 @@ Nothing here touches the Drop Rate backend, database or Shopify.
 | `theme.js` | `?stream=pokemon` or `?stream=onepiece` shows "Pokémon Stream" / "One Piece Stream". Colours stay Drop Rate. |
 | `SETUP.md` | Step-by-step OBS setup and go-live checklist. |
 | `brand.css` | Drop Rate colours (same as the app) and the display font. |
+| `previews/` | Every screen as a phone shows it on Whatnot (camera pictures are stand-ins). |
 | `design-board.png`, `preview-phone.png`, `preview-phone-onepiece.png`, `preview-phone-noface.png`, `preview-live.mp4` | Preview of every screen, the main view as a phone shows it (Whatnot cuts about 98px off each side), and a short video of the animation. The camera pictures are stand-ins. |
 | `assets/` | Drop Rate logo and icon (copied from `backend/app/static/brand-assets/`), Bangers font as `.woff2` for the pages and `.ttf` to install for OBS text (SIL Open Font License, see `assets/OFL-Bangers.txt`). |
 

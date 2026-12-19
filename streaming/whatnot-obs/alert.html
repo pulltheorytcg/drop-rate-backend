@@ -19,7 +19,7 @@
   :root{--t:5.2s}
 
   /* Sits in the face-cam third, clear of Whatnot's name bar and the phone side-cut */
-  .stage{position:absolute;left:110px;right:110px;top:250px;height:360px;display:grid;place-items:center}
+  .stage{position:absolute;left:130px;right:130px;top:250px;height:360px;display:grid;place-items:center}
 
   .panel{position:relative;width:100%;padding:40px 44px 36px 190px;border-radius:26px;overflow:hidden;
     background:linear-gradient(135deg,var(--navy-2),var(--navy));
@@ -88,7 +88,7 @@
     grail:  {k:'Drop Rate', h:'Grail pulled', l: card ? `<b>${card}</b>` : 'One for the collection.'},
     winner: {k:'Congratulations', h:'Winner', l: who ? `<b>@${who}</b>${card ? ' takes ' + card : ''}` : 'Packed and posted with care.'},
     sold:   {k:'Drop Rate', h:'Sold', l: who ? `To <b>@${who}</b>` : 'Next card coming up.'},
-    follow: {k:'Never miss a drop', h:'Follow us', l:'<b>droprate.co.uk</b> &nbsp;·&nbsp; Drop Rate app'},
+    follow: {k:'Never miss a drop', h:'Follow us', l:'<b>@droprateTCG</b> &nbsp;·&nbsp; droprate.co.uk'},
   };
   const t = types[q.get('type')] || types.hit;
   document.getElementById('k').textContent = t.k;

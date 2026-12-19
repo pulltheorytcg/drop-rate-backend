@@ -98,8 +98,7 @@ The bar, logo, LIVE badge and scrolling banner now sit over your cameras.
 
 Remove it for a general stream.
 
-**Your social handles:** add them to the end of the URL as well, for example
-`?ig=yourname&tt=yourname&yt=yourname`
+**Your social handles:** Instagram, TikTok and YouTube are already set to **@droprateTCG**. To change one, add `ig=`, `tt=` or `yt=` to the end of the URL, for example `?yt=newname`.
 Use `?` before the first option and `&` between the rest, for example `live-overlay.html?stream=onepiece&ig=yourname`.
 
 ### d) Card name (optional)
@@ -157,7 +156,7 @@ For each one, make a new scene and add **one Browser source**: untick Local file
 | Be right back | `screen.html?mode=brb` |
 | Thanks for watching | `screen.html?mode=ending` |
 
-You can add `&stream=onepiece` or `&stream=pokemon` here too. Use `&handle=yourname` for your social handle along the bottom.
+You can add `&stream=onepiece` or `&stream=pokemon` here too. The bottom ribbon shows @droprateTCG. To change it, add `&handle=yourname`.
 
 ## 6. Sound
 
