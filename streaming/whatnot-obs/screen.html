@@ -50,8 +50,7 @@
   @property --a{syntax:"<angle>";inherits:false;initial-value:0deg}
   .frame{position:absolute;inset:0;padding:14px;z-index:2;pointer-events:none;
     background:conic-gradient(from var(--a),var(--cyan),var(--blue),var(--gold),var(--orange),var(--red),var(--gold),var(--cyan));
-    -webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);
-    mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);animation:turn 6s linear infinite}
+    -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;animation:turn 6s linear infinite}
   @keyframes turn{to{--a:360deg}}
   @keyframes slide{to{background-position:400% 0}}
 </style>

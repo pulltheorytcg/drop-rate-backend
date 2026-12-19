@@ -70,9 +70,9 @@ In the **Scenes** box (bottom left), click **+** and name it `Live`. Then add th
 1. **+ → Video Capture Device**, name it `Card cam`, and pick the card camera from the **Device** list. (On some Mac versions of OBS this is called **macOS Camera** or **Camera**.)
    - **Windows:** if the picture is dark or soft, scroll down in the same window, set **Resolution/FPS Type** to **Custom**, and choose **1920x1080**.
 2. Right-click it, then **Transform → Edit Transform**, and set:
-   - Position: **0** and **562**
+   - Position: **0** and **682**
    - Bounding Box Type: **Scale to outer bounds**
-   - Bounding Box Size: **1080** and **1358**
+   - Bounding Box Size: **1080** and **1238**
    - Tick **Crop to Bounding Box**
 
 ### b) Face cam
