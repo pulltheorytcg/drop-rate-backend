@@ -118,7 +118,8 @@ window.DropRateBookEbay = (() => {
         entry.append(element("span", "book-ebay-item-price", money(item.price_minor) + " · " + postage),
           element("small", "", item.condition + " · " + item.binding)); list.append(entry);
       }
-      target.append(list, element("small", "book-ebay-checked", "Checked " + new Date(checked.checked_at).toLocaleString("en-GB", {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"})));
+      // Owner decision 19 Dec 2026: no date beside a price; checked_at stays in the payload.
+      target.append(list);
     } else {
       target.append(element("small", "book-ebay-note", [...new Set(checked.items.map(item => item.condition))].join(" / ") + " · plus postage where applicable"));
       const sources = element("span", "book-ebay-sources");

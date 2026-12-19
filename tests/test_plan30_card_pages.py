@@ -70,10 +70,12 @@ def test_priced_card_shows_price_with_its_evidence_and_is_searchable() -> None:
     fields = cp.card_fields(_card(price=EBAY, stock=["gid://shopify/Product/1"]), set_gid="gid://shopify/Metaobject/9",
                             related=["gid://shopify/Metaobject/2"], now=NOW)
     assert fields["price_gbp"] == "42.50"
-    # Owner decision 19 Dec 2026: the public page carries the price and its date, never the source.
+    # Owner decisions 19 Dec 2026: the page text carries the price only, never the source or a date;
+    # the structured price_checked field keeps the date.
     assert fields["price_basis"] == "" and fields["price_sellers"] == ""
     assert "eBay" not in json.dumps(fields) and "Cardmarket" not in json.dumps(fields)
-    assert "UK price: £42.50 (checked 2026-12-12)." in fields["intro"] or "UK price: £42.50 (checked 2026-12-12)." in json.dumps(fields, ensure_ascii=False)
+    assert "UK price: £42.50." in fields["intro"]
+    assert "checked" not in fields["intro"] and "2026-12-12" not in fields["intro"]
     assert fields["price_checked"] == "2026-12-12"
     assert fields["noindex"] == "false"
     assert json.loads(fields["in_stock"]) == ["gid://shopify/Product/1"]

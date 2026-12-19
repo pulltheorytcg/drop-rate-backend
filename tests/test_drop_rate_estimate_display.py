@@ -320,7 +320,8 @@ def test_public_card_page_with_its_switch_shows_the_plain_figure_and_keeps_searc
                                                           "OP99-001"))]), [card], now=NOW))
     fields = cp.card_fields(card, set_gid=None, related=[], now=NOW)
     text = " | ".join(str(v) for v in fields.values())
-    assert "UK price: £0.42 (checked 2026-12-19)." in fields["intro"]
+    assert "UK price: £0.42." in fields["intro"]  # owner decision 19 Dec 2026: no date beside a price
+    assert "checked" not in fields["intro"] and "2026-12-19" not in fields["intro"]
     assert not re.search(r"estimate|Drop Rate (?:price|estimate)|Cardmarket|eBay|~", text, flags=re.I)
     # Structured price, search visibility and title still follow the observed price only.
     assert fields["price_gbp"] == "" and fields["price_checked"] == "" and fields["noindex"] == "true"

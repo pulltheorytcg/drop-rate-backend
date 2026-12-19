@@ -47,7 +47,7 @@ const buttons = f => [...f.scanner.details.querySelectorAll('button')];
 const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label);
 
 (async () => {
-  // One question: the card, plain identity, value with source and date, Add and Not this card.
+  // One question: the card, plain identity, the value as a bare figure (owner decisions 19 Dec 2026), Add and Not this card.
   {
     const f = fixture(async () => scan([card(1), card(2), card(3), card(4), card(5)]));
     await f.scanner.recognise('data:image/jpeg;base64,AA==');
@@ -55,7 +55,7 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
     assert.equal(f.scanner.details.querySelector('#dr-scan-details-title').textContent, 'Is this your card?');
     assert.equal(f.scanner.details.querySelector('.dr-scan-result-name').textContent, 'Card 1');
     assert.equal(f.scanner.details.querySelector('.dr-scan-result-identity').textContent, 'Royal Blood · No. OP10-041 · Standard art');
-    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£15.01 · 3 Dec 2026');
+    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£15.01');
     const add = f.scanner.details.querySelector('[data-details-save]');
     assert.equal(add.textContent, 'Add to collection'); assert.equal(add.disabled, false);
     assert.ok(add.classList.contains('dr-scan-primary'), 'Add is the primary button');
@@ -87,7 +87,7 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
     assert.equal(f.scanner.details.querySelector('[data-details-save]').disabled, false);
     f.finish(); checks++;
   }
-  // Owner decision 19 Dec 2026: no value but a Drop Rate estimate: the bare figure and its date,
+  // Owner decision 19 Dec 2026: no value but a Drop Rate estimate: the bare figure, no date,
   // never "estimate"; it is not counted as a value (scan totals and the Sell prefill read valueOf).
   {
     const figure = {is_estimate: true, price_kind: 'DROP_RATE_ESTIMATE', use: 'DISPLAY_ONLY_NOT_A_MARKET_PRICE', currency: 'GBP',
@@ -99,7 +99,7 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
       drop_rate_estimate: figure})]));
     await f.scanner.recognise('data:image/jpeg;base64,AA==');
     f.scanner.openDetails(f.scanner.items[0]);
-    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£0.42 · 18 Dec 2026');
+    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£0.42');
     assert.doesNotMatch(text(f), /[Ee]stimate|Drop Rate (?:price|estimate)|No value yet|No price yet|confidence/);
     assert.equal(f.scanner.details.querySelector('[data-details-save]').disabled, false);
     f.finish(); checks++;
@@ -107,7 +107,7 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
     const g = fixture(async () => scan([card(1, {drop_rate_estimate: figure})]));
     await g.scanner.recognise('data:image/jpeg;base64,AA==');
     g.scanner.openDetails(g.scanner.items[0]);
-    assert.equal(g.scanner.details.querySelector('.dr-scan-result-value').textContent, '£15.01 · 3 Dec 2026');
+    assert.equal(g.scanner.details.querySelector('.dr-scan-result-value').textContent, '£15.01');
     g.finish(); checks++;
     const h = fixture(async () => scan([card(1, {market_value_minor: null, market_value_source: null, pricing_updated_at: null,
       drop_rate_estimate: {...figure, use: 'MARKET_VALUE'}})]));
@@ -130,7 +130,7 @@ const byText = (f, label) => buttons(f).find(b => b.textContent.trim() === label
     assert.match(f.scanner.dialog.querySelector('.dr-scan-tile').textContent, /OP10-041£0\.35 · Check match/);
     assert.match(f.scanner.dialog.querySelector('.dr-scan-total').textContent, /^(?!.*£0\.35)/, 'not totalled until chosen');
     f.scanner.openDetails(item);
-    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£0.35 · 2 Dec 2026');
+    assert.equal(f.scanner.details.querySelector('.dr-scan-result-value').textContent, '£0.35');
     f.finish(); checks++;
   }
   // Video review 4 Dec: a suggestion whose name differs from the name read on the

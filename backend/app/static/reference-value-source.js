@@ -35,6 +35,13 @@ window.DropRateReferenceSource = Object.freeze({
     if (display.isEuGuide(ref) && Number.isSafeInteger(amount) && amount > 0) return this.estimateText(ref, money);
     const figure = display.dropRateShown(item);
     if (figure) return this.dropRateText(figure, money);
+    // Collectors see an expired value as the bare figure (owner decision, 19 Dec 2026); founders
+    // keep that it is the last known amount and its date, so they can audit it.
+    if (ref.status === "STALE" && Number.isSafeInteger(ref.last_known_minor) && ref.last_known_minor > 0) {
+      const time = ref.checked_at ? new Date(ref.checked_at) : null;
+      const date = time && !Number.isNaN(time.getTime()) ? " · " + time.toLocaleDateString("en-GB") : "";
+      return "Last known " + money(ref.last_known_minor) + date;
+    }
     return display.text(item, money);
   },
   description(item) {

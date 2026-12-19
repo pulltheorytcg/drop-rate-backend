@@ -119,12 +119,10 @@
     }
     section.append(el("p", "owner-grading-basis",
       "Based on " + (check.basis_label || "asking prices") + ". " + basis.join(" · ") + "."));
-    if (check.checked_at) {
-      const checked = new Date(check.checked_at);
-      if (!Number.isNaN(checked.getTime())) {
-        section.append(el("small", "owner-grading-checked", "Checked " + checked.toLocaleDateString("en-GB")
-          + (check.stale ? " · out of date" : "") + " · Nothing is taken off sale automatically."));
-      }
+    // Owner decision 19 Dec 2026: no date beside a price. The check date stays in the payload.
+    if (check.checked_at && !Number.isNaN(new Date(check.checked_at).getTime())) {
+      section.append(el("small", "owner-grading-checked",
+        (check.stale ? "Out of date · " : "") + "Nothing is taken off sale automatically."));
     }
     return section;
   }

@@ -498,26 +498,17 @@ window.DropRateScanner = (() => {
   // Overnight 6-7 Dec, step 7: a Korean card with nothing to suggest is named, never "couldn't recognise".
   const KOREAN_NO_SUGGESTION = "Korean cards are not sold on Drop Rate yet.";
   const KOREAN_SEARCH_TO_KEEP = "Search for this card to keep it in your collection as Korean. Korean cards can't be sold on Drop Rate yet.";
-  const shortDate = when => {
-    const time = when ? new Date(when) : null;
-    return time && !Number.isNaN(time.getTime())
-      ? time.toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"}) : "";
-  };
-  // Owner decision 19 Dec 2026: the figure and its date only, never where it came
-  // from ("£4.20 · 3 Dec 2026"), or the plain reason there is none.
+  // Owner decisions 19 Dec 2026: the figure only ("£4.20"), never where it came from and never
+  // a date beside it, or the plain reason there is none. Dates stay in the payload.
   const valueLine = item => {
     if (koreanOnly(item)) return KOREAN_NO_PRICE;           // never another language's price
     if (priceWithheld(item)) return WITHHELD_PRICE;
-    if (!graded(item) && selected(item)?.shared_price && window.DropRateReferenceValue) {
-      const shown = priceText(item), checked = shortDate(selected(item).shared_price.checked_at);
-      return shown !== "Value unavailable" && checked ? shown + " · " + checked : shown;
-    }
+    if (!graded(item) && selected(item)?.shared_price && window.DropRateReferenceValue) return priceText(item);
     const amount = valueOf(item), figure = figureOf(item);
-    if (amount == null && figure) return [money(figure.estimate_minor), shortDate(figure.computed_at)].filter(Boolean).join(" · ");
+    if (amount == null && figure) return money(figure.estimate_minor);
     if (amount == null) return graded(item) ? "No value yet for this grade"
       : selected(item)?.value_note || "No value yet for this exact card";
-    const picked = selected(item) || {};
-    return [money(amount), graded(item) ? "" : shortDate(picked.pricing_updated_at)].filter(Boolean).join(" · ");
+    return money(amount);
   };
   // Owner test 4 Dec: a suggestion still to be checked shows its value too
   // ("£0.35 · Check match"); it is not counted in any total until chosen.
@@ -4820,8 +4811,6 @@ window.DropRateScanner = (() => {
           && (isGraded || (edit.selected && !edit.selected.value_note))) content.append(node("p", "dr-scan-review-note", isGraded
         ? "There is no value for this grade yet. You can still add the slab."
         : "No value yet for this exact card. You can still add it; a different printing, language or grade is never used instead."));
-      if (!isGraded && edit.selected?.shared_price && window.DropRateReferenceValue) content.append(node("p", "dr-scan-review-note",
-        window.DropRateReferenceValue.description({reference_value: edit.selected.shared_price})));
       if (snapshot(edit.selected).image_source === "SCRYFALL") content.append(node("p", "dr-scan-review-note",
         "Card image: Scryfall (scryfall.com). Reference picture only, not a photo of your card."));
       if (item.storageNotice) content.append(node("p", "dr-scan-review-note dr-scan-storage-notice", item.storageNotice));

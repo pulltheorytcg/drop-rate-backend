@@ -41,7 +41,7 @@ for (const status of ["AVAILABLE", "REFERENCE_ESTIMATE", "CONDITION_REFERENCE", 
     market_value_minor: 160, seller_count: 6, label: "UK asking average", basis: "English · Near Mint · Foil",
     reason: "Middle of current UK eBay asking prices", checked_at: "2026-11-28T11:00:00Z"}};
   assert.equal(values.text(item, money), "GBP 1.60");
-  assert.equal(values.description(item), "Checked " + new Date("2026-11-28T11:00:00Z").toLocaleDateString("en-GB"));
+  assert.equal(values.description(item), "", "no date beside a price (owner decision 19 Dec 2026)");
   assert.equal(founder.text(item, money), "UK asking average: GBP 1.60 · 6 sellers");
   assert.equal(values.marketMinor(item), 160);
   assert.match(founder.description(item), /^UK asking average · English · Near Mint · Foil · Middle of current UK eBay asking prices · Listings checked/);
@@ -94,10 +94,12 @@ assert.equal(values.text({catalogue_reference: range}, money), "GBP 5.00–GBP 9
 assert.equal(founder.text({catalogue_reference: range}, money), "Estimate: GBP 5.00–GBP 9.00 · Cardmarket EU guide");
 assert.equal(values.marketMinor({catalogue_reference: range}), null, "Catalogue-wide ranges are display-only");
 checks++;
-// Owner rule 4: expired values show a dated last-known amount, never a current one.
+// Owner rule 4: expired values are never current and never totalled. Owner decision 19 Dec 2026:
+// collectors see the bare figure (with a "Historical value" tag); founders keep "Last known · date".
 const stale = {status:"STALE", market_value_minor:null, last_known_minor:1500, checked_at:"2026-11-01T10:00:00Z"};
 assert.equal(values.marketMinor({reference_value: stale}), null);
-assert.match(values.text({reference_value: stale}, money), /^Last known GBP 15\.00 · /);
+assert.equal(values.text({reference_value: stale}, money), "GBP 15.00");
+assert.match(founder.text({reference_value: stale}, money), /^Last known GBP 15\.00 · \d{2}\/\d{2}\/2026$/);
 assert.equal(values.isHistorical({reference_value: stale}), true);
 checks++;
 console.log(checks + " market-value source selection checks passed");
