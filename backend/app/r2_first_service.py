@@ -211,19 +211,52 @@ async def read(connection, *, system_code="", language="", provider=None, system
     return [_cached(row) for row in publications]
 
 
+_prewarm = {"started": None, "done": False}
+READY_WAIT_LIMIT_S = 100  # Railway's health check gives a new deployment 120 seconds
+
+
+def ready_wait_seconds() -> int:
+    """TCG_READY_WAITS_FOR_CATALOGUE_SECONDS (default 0 = off): how long readiness may wait for the indexes."""
+    try:
+        return max(0, min(int(os.getenv("TCG_READY_WAITS_FOR_CATALOGUE_SECONDS", "0")), READY_WAIT_LIMIT_S))
+    except ValueError:
+        return 0
+
+
+def warm_pending() -> bool:
+    """True while the start-up load is still running and the readiness wait has not run out.
+
+    /health/ready answers "not ready" while this is true, so a new deployment takes traffic only once
+    the file catalogues answer, and the old one keeps serving until then. It fails open: a load that
+    never started, has finished (even with failures) or has outlasted the wait never holds readiness.
+    """
+    wait, started = ready_wait_seconds(), _prewarm["started"]
+    return bool(wait and started is not None and not _prewarm["done"] and time.monotonic() - started < wait)
+
+
 async def prewarm(pool, actor):
-    async with user_connection(pool, actor, "r2-first-prewarm", readonly_snapshot=True) as connection:
-        await require_platform_admin(connection)
-        publications = await sources(connection)
-    # Network calls begin after the SQL transaction has closed.
-    active_digests = {row['manifest_sha256'] for row in publications}
-    for digest, snapshot in list(_cache.items()):
-        if digest not in active_digests:
-            _cache.pop(digest)
-            _retire(snapshot)
-    for row in publications:
-        if row["manifest_sha256"] not in _cache:
-            await _load(row)
+    _prewarm.update(started=time.monotonic(), done=False)
+    loaded = total = 0
+    try:
+        async with user_connection(pool, actor, "r2-first-prewarm", readonly_snapshot=True) as connection:
+            await require_platform_admin(connection)
+            publications = await sources(connection)
+        # Network calls begin after the SQL transaction has closed.
+        total = len(publications)
+        active_digests = {row['manifest_sha256'] for row in publications}
+        for digest, snapshot in list(_cache.items()):
+            if digest not in active_digests:
+                _cache.pop(digest)
+                _retire(snapshot)
+        for row in publications:
+            if row["manifest_sha256"] not in _cache:
+                await _load(row)
+        loaded = sum(1 for row in publications if row["manifest_sha256"] in _cache)
+    finally:
+        _prewarm["done"] = True
+        # The cold window after every deploy, measured: until this line, file-catalogue pages answer 503.
+        log.warning("R2_FIRST_PREWARM_DONE seconds=%.1f partitions=%s loaded=%s",
+                    time.monotonic() - _prewarm["started"], total, loaded)
 
 
 async def close():
@@ -607,6 +640,15 @@ def _merge_page(snapshots, *, q, set_id, product_type, keys, exclude_keys, sort,
                    exclude_keys=exclude_keys, sort=sort, limit=100)
     if browse_group:
         options["browse_group"] = browse_group
+    if len(snapshots) == 1 and limit <= 100 and codec.sort_indexes_enabled():
+        # One source needs no merge: read the asked page straight from its index. The loop
+        # below walks every earlier page first (offset 10,000 = 100 index reads), and gives
+        # the same rows in the same order (SQL order = _HeapRow order for one source).
+        page = snapshots[0].search(**{**options, "limit": limit}, offset=offset)
+        return {"items": [_view(row, snapshots[0].manifest_digest) for row in page["items"]],
+                "total_count": page["total"], "offset": offset,
+                "has_more": offset+limit < page["total"], "metadata_only": True,
+                "price_sort_available": False}
     for index, snapshot in enumerate(snapshots):
         page = snapshot.search(**options, offset=0)
         pages.append(page["items"])

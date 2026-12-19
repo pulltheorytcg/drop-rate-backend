@@ -239,6 +239,11 @@ def build_navigation(
             continue
         if pr and pr.get("identity_status") == "HIDDEN_OUT_OF_SCOPE":
             continue
+        # SOURCE_CTE: coalesce(p.language,'') <> 'Korean' (7 Dec 2026). Without this line the
+        # published list held five more rows than SQL, every publication failed its identity
+        # check, and browse pages ran as slow live SQL from 6 to 19 Dec 2026.
+        if (p.get("language") or "") == "Korean":
+            continue
         if not (p["product_type"] in ("CARD","SEALED","FIGURE")
                 or (p["product_type"]=="COLLECTION" and kind=="SEALED")
                 or (p["product_type"]=="COMIC" and kind=="COMIC"

@@ -415,15 +415,20 @@ async def attach_pictures(items) -> None:
     if storage is None:
         return
     keys = await _display_keys(storage)
-    for row in rows:
-        key = keys.get(row.get("provider_id"))
-        if not key:
-            continue
-        try:
-            row["r2_image_url"] = await asyncio.to_thread(storage.signed_media_url, key)
+
+    def sign_page():
+        # One thread hop for the whole page (19 Dec 2026), not one per card. Signing is local arithmetic.
+        for row in rows:
+            key = keys.get(row.get("provider_id"))
+            if not key:
+                continue
+            try:
+                url = storage.signed_media_url(key)
+            except Exception:
+                continue
+            row["r2_image_url"] = url
             row["image_source"] = "YGOPRODECK_COPY"
-        except Exception:
-            continue
+    await asyncio.to_thread(sign_page)
 
 
 # ------------------------------------------------------------------- routes

@@ -349,3 +349,22 @@ def test_literal_shortlist_rejects_a_changed_complete_where_contract():
     changed=query.replace(')>0)) order by', ')>0)) or true order by',1)
     assert changed!=query
     with pytest.raises(ValueError):indexed_catalogue_query(changed,params,idx)
+
+
+def test_korean_scan_twin_is_never_listed_like_source_cte():
+    """SOURCE_CTE drops Korean catalogue rows (7 Dec 2026); the published list must agree exactly."""
+    data=fixture()
+    twin="10000000-0000-0000-0000-00000000000a"
+    data["catalogue_products"].append(dict(id=twin,product_type="CARD",game="One Piece",name="Krieg",
+        set_name="OP15",card_number="OP15-001",variant="OP15-001",rarity="C",language="Korean"))
+    data["catalogue_product_profiles"].append(dict(catalogue_id=twin,collectible_type="CARD",
+        system_code="ONE_PIECE_CARD_GAME",set_code="",release_date=None))
+    before=build_browse_index(fixture(),today=date(2026,10,30))
+    after=build_browse_index(data,today=date(2026,10,30))
+    assert [e["key"] for e in after.entries]==[e["key"] for e in before.entries]
+    assert all(e["language"]!="Korean" and e["key"]!="c:"+twin for e in after.entries)
+    # The English row is untouched: still linked to its one reference printing.
+    assert [e["catalogue_id"] for e in after.entries]==[e["catalogue_id"] for e in before.entries]
+    # A row with no language is not Korean and stays, exactly as coalesce(p.language,'') <> 'Korean'.
+    data["catalogue_products"][-1]["language"]=None
+    assert "c:"+twin in {e["key"] for e in build_browse_index(data,today=date(2026,10,30)).entries}

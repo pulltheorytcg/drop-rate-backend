@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 import hashlib
 import ipaddress
+import os
 import json
 from pathlib import Path
 import re
@@ -462,6 +463,25 @@ def _query_keys(value, label):
     return sorted(set(value))
 
 
+# The "newest"/"oldest" orders as indexes, so a first page is read in order instead of sorting the
+# whole partition (150,000 rows) on every request. Built only when the switch is on.
+DATE_SORT_INDEXES = (
+    "create index records_newest on records((release_date is null), release_date desc, name_sort, key)",
+    "create index records_oldest on records((release_date is null), release_date, name_sort, key)",
+    "create index records_type_newest on records(product_type, (release_date is null), release_date desc,"
+    " name_sort, key)",
+    "create index records_type_oldest on records(product_type, (release_date is null), release_date,"
+    " name_sort, key)",
+    "create index records_number_name on records(number_sort, name_sort, key)",
+    "create index records_set_list on records(set_name, set_id, release_date, browse_group)",
+)
+
+
+def sort_indexes_enabled() -> bool:
+    """TCG_R2_FIRST_SORT_INDEXES_ENABLED (default off): build DATE_SORT_INDEXES with each index."""
+    return os.getenv("TCG_R2_FIRST_SORT_INDEXES_ENABLED", "false").lower() in {"true", "1"}
+
+
 class Snapshot:
     """One verified partition with a disposable SQLite index and no SQL fallback."""
 
@@ -518,7 +538,7 @@ class Snapshot:
                 "create index records_set on records(set_id, name_sort, key)",
                 "create index records_type on records(product_type, name_sort, key)",
                 "create index records_group on records(browse_group, set_id, name_sort, key)",
-            ):
+            ) + (DATE_SORT_INDEXES if sort_indexes_enabled() else ()):
                 self._connection.execute(statement)
             # Trigram FTS accelerates 3+ character substring searches. Builds
             # without FTS5 still use the bounded on-disk index, never SQL/R2 IO
