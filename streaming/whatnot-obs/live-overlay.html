@@ -36,7 +36,7 @@
   @keyframes slide{to{background-position:200% 0}}
 
   /* LIVE badge, bottom right of the face cam */
-  .live{position:absolute;left:44px;top:694px;z-index:3;background:var(--red);color:#fff;
+  .live{position:absolute;left:118px;top:694px;z-index:3;background:var(--red);color:#fff;
     font:400 40px/1 var(--display);letter-spacing:.1em;padding:12px 24px 9px;border-radius:999px;
     border:4px solid var(--navy);display:flex;align-items:center;gap:12px;
     animation:pulse 1.6s ease-in-out infinite}
@@ -56,7 +56,7 @@
   @keyframes sheen{from{background-position:150% 0}to{background-position:-150% 0}}
 
   /* Logo sits on the bar and breaks out of it, up into the face cam */
-  .logo,.logo-shine{position:absolute;left:360px;top:556px;width:360px;z-index:3;animation:bob 5s ease-in-out infinite}
+  .logo,.logo-shine{position:absolute;left:340px;top:532px;width:400px;z-index:3;animation:bob 5s ease-in-out infinite}
   .logo{filter:drop-shadow(0 8px 18px rgba(0,0,0,.6)) drop-shadow(0 0 14px rgba(34,223,242,.5))}
   @keyframes bob{50%{transform:translateY(-7px) rotate(-1.5deg)}}
   .logo-shine{aspect-ratio:742/506;z-index:4;pointer-events:none;
@@ -67,13 +67,13 @@
   @keyframes sweep{0%,55%{transform:translateX(-120%)}100%{transform:translateX(120%)}}
 
   /* "On the block" tag, right wing of the bar */
-  .tag{position:absolute;right:44px;top:697px;z-index:3;color:var(--navy);
+  .tag{position:absolute;right:118px;top:697px;z-index:3;color:var(--navy);
     background:linear-gradient(90deg,var(--gold),#fff3b8,var(--gold));background-size:200% 100%;
     animation:slide 3s linear infinite;border:4px solid var(--navy);
-    font:400 36px/1 var(--display);letter-spacing:.1em;padding:12px 20px 8px;border-radius:12px}
+    font:400 32px/1 var(--display);letter-spacing:.08em;padding:12px 16px 8px;border-radius:12px}
 
-  /* Card-name plate under the banner: put an OBS Text source on it (centred, y 900) */
-  .plate{position:absolute;left:140px;right:140px;top:886px;height:96px;border-radius:18px;z-index:2;
+  /* Card-name plate under the banner: put an OBS Text source on it (x 130 to 850, y 900) */
+  .plate{position:absolute;left:130px;right:230px;top:880px;height:80px;border-radius:18px;z-index:2;
     background:rgba(7,27,63,.82);box-shadow:0 8px 22px rgba(0,0,0,.45)}
   .plate::before{content:"";position:absolute;inset:-4px;border-radius:22px;padding:4px;
     background:linear-gradient(90deg,var(--gold),var(--orange),var(--cyan),var(--gold));background-size:300% 100%;
@@ -95,14 +95,6 @@
   @keyframes run{to{transform:translateX(-50%)}}
   @keyframes spin{to{transform:rotate(360deg)}}
 
-  /* Viewfinder corners around the card cam, colour cycling */
-  .corner{position:absolute;width:96px;height:96px;border:0 solid var(--gold);animation:hue 6s linear infinite}
-  @keyframes hue{0%,100%{border-color:var(--gold)}33%{border-color:var(--cyan)}66%{border-color:var(--orange)}}
-  .tl{left:36px;top:896px;border-top-width:8px;border-left-width:8px;border-top-left-radius:20px}
-  .tr{right:36px;top:896px;border-top-width:8px;border-right-width:8px;border-top-right-radius:20px}
-  .bl{left:36px;bottom:36px;border-bottom-width:8px;border-left-width:8px;border-bottom-left-radius:20px}
-  .br{right:36px;bottom:36px;border-bottom-width:8px;border-right-width:8px;border-bottom-right-radius:20px}
-
   /* Sparkles that drift up along the bar */
   .spark{position:absolute;width:22px;height:22px;z-index:5;
     clip-path:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%);
@@ -110,8 +102,8 @@
   @keyframes float{0%{transform:translateY(0) scale(.3);opacity:0}20%{opacity:1}100%{transform:translateY(-120px) scale(1.2) rotate(90deg);opacity:0}}
 
   /* Lining-up guides (approximate: check against a real test stream) */
-  .guide{position:absolute;display:none;background:rgba(255,0,80,.28);z-index:9;
-    border:3px dashed #ff2d6f;color:#fff;font:700 28px/1.2 var(--body);padding:16px}
+  .guide{position:absolute;display:none;background:rgba(255,0,80,.30);z-index:9;
+    border:3px dashed #ff2d6f;color:#fff;font:700 26px/1.2 var(--body);padding:12px}
   body.guides .guide{display:block}
 </style>
 </head>
@@ -129,11 +121,16 @@
 
   <div class="plate"></div>
 
-  <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
-
-  <div class="guide" style="left:0;right:0;top:0;height:190px">Whatnot: your name, viewers, close button</div>
-  <div class="guide" style="right:0;top:820px;width:150px;height:560px">Whatnot side buttons</div>
-  <div class="guide" style="left:0;right:0;bottom:0;height:540px">Whatnot: chat, current item, bid button</div>
+  
+  <!-- Measured from Whatnot phone screenshots, December 2026. On tall phones Whatnot fills the height
+       and cuts about 98px off each side, so nothing important goes in those strips. -->
+  <div class="guide" style="left:0;top:0;bottom:0;width:98px">cut off</div>
+  <div class="guide" style="right:0;top:0;bottom:0;width:98px">cut off</div>
+  <div class="guide" style="left:98px;right:98px;top:0;height:230px">Whatnot: your name, rank, viewers</div>
+  <div class="guide" style="left:131px;top:341px;width:231px;height:129px">"Make a purchase"</div>
+  <div class="guide" style="left:866px;top:778px;width:116px;height:720px">side buttons</div>
+  <div class="guide" style="left:127px;top:960px;width:690px;height:432px">chat</div>
+  <div class="guide" style="left:98px;right:98px;top:1402px;bottom:0">current item, timer, bid button</div>
 
 <script>
   const q = new URLSearchParams(location.search);
