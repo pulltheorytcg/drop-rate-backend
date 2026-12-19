@@ -278,6 +278,46 @@ def coverage_by_line(by_game, at_100, catalogue=None):
     return lines
 
 
+def pictures_by_line(by_game, artwork, catalogue=None):
+    """Pictures per product line and language. Additive scoreboard beside ``by_line``.
+
+    SQL lines count physical printings with a picture address (digital-only
+    printings are outside the line); storage-file lines come from the catalogue
+    context (switch TCG_CATALOGUE_PICTURE_COVERAGE_ENABLED). Not measured is
+    None, never zero.
+    """
+    lines = []
+    for (kind, system, language), stats in sorted(by_game.items()):
+        stored = stats["total"] - stats["status_counts"].get("NOT_APPLICABLE_DIGITAL", 0)
+        if kind != "CARD" or stored <= 0:
+            continue
+        found = artwork.get((system, language))
+        lines.append({"system_code": system, "language": language, "source": "REFERENCE_CARDS",
+                      "status": "NOT_MEASURED" if found is None else "MEASURED", "released": stored,
+                      "with_picture": found, "without_picture": None if found is None else stored - found,
+                      "percent": None if found is None else round(100 * found / stored, 1)})
+    stored_lines = {}
+    for source in catalogue["storage_file_pictures"]:
+        line = stored_lines.setdefault((source["system_code"], source["language"]), {
+            "system_code": source["system_code"], "language": source["language"],
+            "source": "STORAGE_FILE", "status": "MEASURED", "released": 0,
+            "with_picture": 0, "without_picture": 0, "percent": None, "reasons": []})
+        line["released"] += source["released"]
+        if source["with_picture"] is None:
+            line["status"] = "NOT_MEASURED"
+            line["with_picture"] = line["without_picture"] = None
+        elif line["with_picture"] is not None:
+            line["with_picture"] += source["with_picture"]
+            line["without_picture"] += source["without_picture"]
+        if source.get("reason"):
+            line["reasons"].append(source["reason"])
+    for _, line in sorted(stored_lines.items()):
+        if line["with_picture"] is not None and line["released"]:
+            line["percent"] = round(100 * line["with_picture"] / line["released"], 1)
+        lines.append(line)
+    return lines
+
+
 def coverage_summary(rows, catalogue=None):
     """Global, owner-independent evidence coverage and actionable missing reasons.
 
@@ -294,6 +334,7 @@ def coverage_summary(rows, catalogue=None):
     asking_backed_cards = 0
     asking_by_game = {}
     at_100 = {}
+    artwork = {}
     for row in rows:
         kind = row["kind"]
         if kind not in groups:
@@ -317,6 +358,14 @@ def coverage_summary(rows, catalogue=None):
                 raise ValueError("Invalid one-pound coverage count")
             at_100[cohort] = (None if value is None or at_100.get(cohort, 0) is None
                               else at_100.get(cohort, 0) + value)
+        if kind == "CARD" and status != "NOT_APPLICABLE_DIGITAL":
+            # Pictures of physical printings; rows read before this count existed stay "not measured".
+            cohort = (row["system_code"], row["language"])
+            value = row.get("artwork_urls")
+            if type(value) is not int or not 0 <= value <= count:
+                value = None   # an odd count is "not measured" here; the context rejects it
+            artwork[cohort] = (None if value is None or artwork.get(cohort, 0) is None
+                               else artwork.get(cohort, 0) + value)
         asking_count = int(row.get("asking_estimates", 0))
         if asking_count < 0 or asking_count > count:
             raise ValueError("Invalid asking-estimate coverage count")
@@ -386,7 +435,12 @@ def coverage_summary(rows, catalogue=None):
         })
     asking_total = sum(asking_by_game.values())
     combined_covered = physical_priced + asking_total
+    # Additive, and only when the catalogue context measured storage-file pictures
+    # (switch TCG_CATALOGUE_PICTURE_COVERAGE_ENABLED): earlier blocks never change.
+    pictures = ({"pictures_by_line": pictures_by_line(by_game, artwork, catalogue)}
+                if catalogue and "storage_file_pictures" in catalogue else {})
     return {
+        **pictures,
         "by_kind": groups,
         # Preserve all-reference totals for comparison with earlier receipts.
         # Digital records are explicitly NOT counted as newly priced cards.

@@ -672,6 +672,26 @@ class Snapshot:
             counts[key] = counts.get(key, 0) + count
         return counts
 
+    def count_released(self, path, accept, *, today=None, batch=20000) -> int:
+        """Released records whose stored value at ``path`` passes ``accept``. Read-only.
+
+        ``path`` is one of two fixed JSON paths, never input. Read in bounded
+        batches so a search on this catalogue never waits for the whole count.
+        """
+        _require(path in ("$.provider_id", "$.details.scryfall_id"), "Invalid count path")
+        day, last, total = _today(today), 0, 0
+        while True:
+            with self._lock:
+                self._available()
+                found = self._connection.execute(
+                    "select rowid, json_extract(payload, ?) from records where rowid > ? "
+                    "and (release_date is null or release_date <= ?) order by rowid limit ?",
+                    (path, last, day, batch)).fetchall()
+            if not found:
+                return total
+            last = found[-1][0]
+            total += sum(1 for _, value in found if accept(value))
+
     def iter_rows(self, *, batch=5000):
         """Every record in index order, in bounded batches (read-only)."""
         last = 0
