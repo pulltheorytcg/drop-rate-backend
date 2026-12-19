@@ -8,11 +8,11 @@ Nothing here touches the Drop Rate backend, database or Shopify.
 
 | File | What it is |
 |---|---|
-| `live-overlay.html` | Main overlay on top of both cameras: logo, face-cam window, "On the block" strip, scrolling website banner, animated frame. `?guides=1` shows roughly where Whatnot's own buttons and chat sit. |
+| `live-overlay.html` | Main overlay: face cam across the top half, brand bar with the logo and "On the block" card name, scrolling website banner, card cam below; colour-chasing border and animated throughout. `?guides=1` shows roughly where Whatnot's own buttons and chat sit. |
 | `alert.html` | Pop-up that plays once: `?type=hit`, `slab`, `sold`, `follow`. |
 | `screen.html` | Full-screen cards: `?mode=starting&mins=5`, `?mode=brb`, `?mode=ending`. |
 | `brand.css` | Drop Rate colours (same as the app) and the display font. |
-| `design-board.png` | Preview of every screen for review. The camera pictures in it are stand-ins. |
+| `design-board.png`, `preview-live.mp4` | Preview of every screen, and a short video of the animation. The camera pictures are stand-ins. |
 | `assets/` | Drop Rate logo and icon (copied from `backend/app/static/brand-assets/`), Bangers font (SIL Open Font License, see `assets/OFL-Bangers.txt`). |
 
 To look at one in a browser, open the file directly (for example `screen.html?mode=starting`).

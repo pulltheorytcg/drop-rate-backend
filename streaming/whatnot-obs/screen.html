@@ -39,10 +39,22 @@
     font:400 38px/1 var(--display);letter-spacing:.12em;color:#fff;white-space:nowrap}
   .ribbon b{color:var(--gold);margin:0 22px}
   .hidden{display:none}
+  @property --a{syntax:"<angle>";inherits:false;initial-value:0deg}
+  .frame{position:absolute;inset:0;padding:14px;z-index:2;pointer-events:none;
+    background:conic-gradient(from var(--a),var(--cyan),var(--blue),var(--gold),var(--orange),var(--red),var(--gold),var(--cyan));
+    -webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);
+    mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);animation:turn 6s linear infinite}
+  @keyframes turn{to{--a:360deg}}
+  body{background-size:100% 100%;animation:shift 10s ease-in-out infinite alternate}
+  @keyframes shift{to{filter:hue-rotate(-25deg) saturate(1.15)}}
+  .ribbon{background:linear-gradient(90deg,var(--orange),var(--red),#c2187a,var(--blue),var(--orange)) 0 0/400% 100%!important;
+    animation:slide 14s linear infinite}
+  @keyframes slide{to{background-position:400% 0}}
 </style>
 </head>
 <body>
   <div class="rays"></div>
+  <div class="frame"></div>
   <div class="wrap">
     <img class="logo" src="assets/logo.png" alt="Drop Rate">
     <h1 id="h"></h1>
