@@ -14,8 +14,8 @@ Three switches, all default off:
 
 The sweep, one box number at a time, oldest-swept first:
 
-1. one Browse search "Funko Pop <number>" (UK, fixed price, up to 200 listings), reserved on the
-   shared daily ledger tcg.reference_asking_runs BEFORE it is made;
+1. one Browse search ``figure_identity.search_query`` ("Funko Pop #<number>"; UK, fixed price, up to 200
+   listings), reserved on the shared daily ledger tcg.reference_asking_runs BEFORE it is made;
 2. every listing is read by ``figure_identity.listing_facts``; lots, other product lines, signed,
    loose and damaged-box items and unclear listings are refused;
 3. a variant nobody has admitted yet, offered by 3 or more sellers, costs up to 3 item-detail
@@ -78,6 +78,18 @@ SWEEP_EVERY = timedelta(days=3)
 MAX_CALLS_PER_RUN = 8
 MAX_NUMBERS_PER_RUN = 8
 TITLE_LIMIT = 120
+# Reader v2 (19 Dec 2026). The first real run (three runs before this time) stored 81 observations under
+# box numbers read from counts, sizes, ages and film titles. They stay as append-only history, but
+# nothing recorded before this instant may count towards admission, a price or a shown price: products
+# admitted before it are not read, prices observed before it are not shown, and an observation or
+# estimate timed before it is refused. The observations table has no reader-version column, so the
+# cut-off is a time; ``READER_VERSION`` is written on every run receipt from now on.
+READER_CUTOFF = datetime(2026, 12, 19, 20, 30, tzinfo=timezone.utc)
+
+
+def after_cutoff(value) -> bool:
+    """An aware time at or after the reader v2 cut-off; anything else (naive, missing, earlier) is not."""
+    return isinstance(value, datetime) and value.tzinfo is not None and value >= READER_CUTOFF
 
 
 def enabled(settings) -> bool:
@@ -147,7 +159,7 @@ def observe(row, wanted_number: str, now: datetime) -> tuple[dict | None, str | 
     if reason:
         return None, reason
     return {**facts, **terms, "is_new": identity.new_in_box(row), "image_url": image_url(row.get("image")),
-            "row": row}, None
+            "observed_at": now, "row": row}, None
 
 
 # --- admission ---------------------------------------------------------------------------------------
@@ -164,7 +176,8 @@ def _compatible_names(left: str, right: str) -> bool:
 def admit(observations) -> tuple[list[dict], dict]:
     """``(products, held)`` from item-detail observations.
 
-    Only observations whose own item specifics state a character and a franchise count. They are
+    Only observations recorded after ``READER_CUTOFF`` whose own item specifics state a character and
+    a franchise, and whose title names that character, count. They are
     grouped by box number, variant marks and exclusive sticker; inside a group, sellers who name
     the same character and franchise form one candidate. A candidate becomes a product with 3
     distinct sellers. Two candidates of one group whose franchises agree but whose characters do
@@ -173,11 +186,19 @@ def admit(observations) -> tuple[list[dict], dict]:
     held: Counter[str] = Counter()
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for observation in observations:
+        if not after_cutoff(observation.get("observed_at")):
+            held["BEFORE_READER_CUTOFF"] += 1
+            continue
         if not observation.get("character") or not observation.get("franchise"):
             held["NO_CHARACTER_OR_FRANCHISE_SPECIFIC"] += 1
             continue
         if not identity.name_words(observation["character"]) or not identity.name_words(observation["franchise"]):
             held["NO_CHARACTER_OR_FRANCHISE_SPECIFIC"] += 1
+            continue
+        if not identity.name_words(observation["character"]) & set(_text(observation.get("title")).split()):
+            # The seller's own title must name the character their item specific states (reader v2):
+            # a copied or stale specific on another figure's listing never counts towards agreement.
+            held["CHARACTER_SPECIFIC_NOT_IN_TITLE"] += 1
             continue
         facets = identity.effective_facets(observation["facets"], observation["character"])
         groups[(observation["box_number"], tuple(sorted(facets)), observation["exclusive"])].append(observation)
@@ -266,6 +287,9 @@ def estimate_figure_asking(product: Mapping[str, Any], rows, *, observed_at: dat
         "product_id": product["product_id"]}
     if (not isinstance(observed_at, datetime) or observed_at.tzinfo is None or current.tzinfo is None
             or observed_at > current):
+        return result
+    if not after_cutoff(observed_at):
+        result["status"] = "BEFORE_READER_CUTOFF"
         return result
     result.update(observed_at=observed_at.isoformat(), expires_at=(observed_at + TTL).isoformat())
     if current >= observed_at + TTL:
@@ -366,6 +390,7 @@ SWEPT_SQL = """select jsonb_array_elements_text(report->'box_numbers') as box_nu
 PRODUCTS_SQL = """select product_id,manufacturer,product_line,box_number,franchise,character,facets,exclusive,
  variant_label,name,gtin,gtin_shared,epid,seller_count,status
  from tcg.figure_market_products where status='ADMITTED' and ($1::text[] is null or box_number=any($1::text[]))
+  and admitted_at>=$2
  order by product_id"""
 PRODUCT_SQL = """insert into tcg.figure_market_products(product_id,manufacturer,product_line,box_number,
  franchise,character,facets,exclusive,variant_label,name,gtin,gtin_shared,epid,seller_count,status,
@@ -440,7 +465,8 @@ class Store:
 
     async def products(self, numbers):
         async with self.transaction():
-            rows = await self.connection.fetch(PRODUCTS_SQL, list(numbers) if numbers is not None else None)
+            rows = await self.connection.fetch(PRODUCTS_SQL, list(numbers) if numbers is not None else None,
+                                               READER_CUTOFF)
         return [_row_product(row) for row in rows]
 
     async def open_run(self, run_id, report):
@@ -536,6 +562,8 @@ async def sweep_number(store, client, run_id, number, budget, *, clock, details_
             report["rejections"][reason] = report["rejections"].get(reason, 0) + 1
         else:
             observations.append(observation)
+    report.setdefault("by_number", {})[number] = {"listings": len(summaries), "kept": len(observations),
+                                                  "rejected": len(summaries) - len(observations)}
     products = await store.products([number])
     known = {product["product_id"] for product in products}
     detailed = []
@@ -593,6 +621,8 @@ async def figure_market_pass(pool, actor, client, *, max_calls, postcode, apply=
     """
     from .reference_asking_backfill import LOCK_NAME, benchmark_digest
     report = {"version": 1, "job": JOB, "status": "RUNNING", "apply": bool(apply), "box_numbers": [],
+              "reader_version": identity.READER_VERSION, "query_template": identity.SEARCH_QUERY_TEMPLATE,
+              "by_number": {},
               "requests": 0, "listings": 0, "observations": 0, "admitted": 0, "priced": 0, "outcomes": {},
               "rejections": {}, "held": {}}
     if type(max_calls) is not int or max_calls < 1:
@@ -659,7 +689,7 @@ async def figure_market_pass(pool, actor, client, *, max_calls, postcode, apply=
 DISPLAY_SQL = """select product_id, estimate_minor, estimate_high_minor, seller_count, observed_at, expires_at,
  evidence->'picture' as picture
  from tcg.figure_market_prices
- where product_id=any($1::text[]) and expires_at>$2 and seller_count>=3"""
+ where product_id=any($1::text[]) and expires_at>$2 and seller_count>=3 and observed_at>=$3"""
 ASKING_BASIS = "New in box · UK eBay asking prices, 3 or more sellers, delivered. Not a sale price."
 _table_ready = False
 
@@ -682,9 +712,11 @@ async def attach_prices(connection, items, settings=None, *, now=None):
         if not _table_ready:
             return items
     now = now or _now()
-    for row in await connection.fetch(DISPLAY_SQL, sorted(wanted), now):
+    for row in await connection.fetch(DISPLAY_SQL, sorted(wanted), now, READER_CUTOFF):
         item = wanted.get(row["product_id"])
         amount, sellers = row["estimate_minor"], row["seller_count"]
+        if not after_cutoff(row["observed_at"]):
+            continue
         if item is None or type(amount) is not int or amount <= 0 or type(sellers) is not int or sellers < MIN_SELLERS:
             continue
         item.update(market_value_minor=amount, market_value_high_minor=row["estimate_high_minor"],

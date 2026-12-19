@@ -19,8 +19,9 @@ from app.ebay_official_client import EbayApiError
 from app.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
-NOW = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)  # after the reader v2 cut-off
 ACTOR = uuid4()
+Q1963, Q1964, Q1965 = (identity.search_query(n) for n in ("1963", "1964", "1965"))
 
 
 def run(coroutine):
@@ -120,13 +121,16 @@ def test_the_box_number_must_be_the_one_looked_for():
     row = listing("1", "s", COMMON)
     assert identity.listing_facts(row, wanted_number="1963")[1] is None
     assert identity.listing_facts(row, wanted_number="963")[1] == "BOX_NUMBER_MISMATCH"
-    # A bare number counts only when it is the single candidate; a year-like one never does.
-    assert identity.listing_facts(listing("1", "s", "Funko Pop Pikachu 553"), wanted_number="553")[1] is None
+    # Reader v2: a bare number is never a box number, whatever else the title says.
+    assert identity.listing_facts(listing("1", "s", "Funko Pop Pikachu 553"), wanted_number="553")[1] == "BOX_NUMBER_MISMATCH"
     assert identity.listing_facts(listing("1", "s", "Funko Pop Marvel 80 Years Wolverine 547"),
                                   wanted_number="547")[1] == "BOX_NUMBER_MISMATCH"
     assert identity.listing_facts(listing("1", "s", "Funko Pop Naruto 1963"),
                                   wanted_number="1963")[1] == "BOX_NUMBER_MISMATCH"
-    assert identity.listing_facts(listing("1", "s", "Funko Pop Pikachu 10 inch 353"), wanted_number="353")[1] is None
+    assert identity.listing_facts(listing("1", "s", "Funko Pop Pikachu 10 inch #353"), wanted_number="353")[1] is None
+    # The item specific alone is enough evidence; it must agree with a title marker when both exist.
+    assert identity.listing_facts(listing("1", "s", "Funko Pop Pikachu", aspects={"Item Number": "553"}),
+                                  wanted_number="553")[1] is None
     assert identity.listing_facts(listing("1", "s", COMMON, aspects={"Item Number": "1964"}),
                                   wanted_number="1963")[1] == "BOX_NUMBER_CONFLICT"
 
@@ -447,7 +451,7 @@ def sweep(state, client, **kwargs):
 
 def test_a_first_sweep_admits_both_variants_and_prices_each_from_its_own_listings():
     summaries, details = market_1963()
-    state, client = world(), FakeEbay({"Funko Pop 1963": summaries}, details=details)
+    state, client = world(), FakeEbay({Q1963: summaries}, details=details)
     report = sweep(state, client)
     assert report["status"] == "COMPLETE" and report["requests"] == 7 and report["box_numbers"] == ["1963"]
     assert report["admitted"] == 2 and report["priced"] == 2 and report["observations"] == 6
@@ -463,7 +467,7 @@ def test_a_first_sweep_admits_both_variants_and_prices_each_from_its_own_listing
 
 def test_a_repeat_sweep_admits_nothing_new_and_spends_one_call():
     summaries, details = market_1963()
-    state, client = world(), FakeEbay({"Funko Pop 1963": summaries}, details=details)
+    state, client = world(), FakeEbay({Q1963: summaries}, details=details)
     sweep(state, client)
     before = dict(state["products"])
     again = sweep(state, client)
@@ -473,7 +477,7 @@ def test_a_repeat_sweep_admits_nothing_new_and_spends_one_call():
 
 def test_a_variant_waits_when_the_run_has_too_few_calls_left():
     summaries, details = market_1963()
-    state, client = world(), FakeEbay({"Funko Pop 1963": summaries}, details=details)
+    state, client = world(), FakeEbay({Q1963: summaries}, details=details)
     report = sweep(state, client, max_calls=5)
     assert report["requests"] == 4 and report["admitted"] == 1 and report["variants_waiting_for_calls"] == 1
     assert len(state["products"]) == 1 and len(state["prices"]) == 1
@@ -483,7 +487,7 @@ def test_a_variant_waits_when_the_run_has_too_few_calls_left():
 
 def test_a_dry_run_makes_the_calls_and_stores_nothing():
     summaries, details = market_1963()
-    state, client = world(), FakeEbay({"Funko Pop 1963": summaries}, details=details)
+    state, client = world(), FakeEbay({Q1963: summaries}, details=details)
     report = sweep(state, client, apply=False)
     assert report["apply"] is False and report["admitted"] == 2 and report["priced"] == 2
     assert state["products"] == {} and state["prices"] == {} and state["observations"] == []
@@ -492,7 +496,7 @@ def test_a_dry_run_makes_the_calls_and_stores_nothing():
 def test_invalid_search_data_stops_the_pass_and_stores_nothing():
     for payload in ({"itemSummaries": "oops"}, None, {"itemSummaries": [{}] * 201}):
         state = world()
-        report = sweep(state, FakeEbay({"Funko Pop 1963": payload}))
+        report = sweep(state, FakeEbay({Q1963: payload}))
         assert report["status"] == "STOPPED" and report["stop_reason"] == "INVALID_BROWSE_SUMMARIES"
         assert state["products"] == {} and state["prices"] == {} and state["observations"] == []
 
@@ -501,7 +505,7 @@ def test_an_item_detail_for_another_item_is_not_used():
     summaries, details = market_1963()
     wrong = {item_id: {**row, "itemId": "v1|999|0"} for item_id, row in details.items()}
     state = world()
-    report = sweep(state, FakeEbay({"Funko Pop 1963": summaries}, details=wrong))
+    report = sweep(state, FakeEbay({Q1963: summaries}, details=wrong))
     assert report["status"] == "COMPLETE" and report["admitted"] == 0 and report["priced"] == 0
     assert report["rejections"]["INVALID_DETAIL"] == 6 and state["products"] == {}
 
@@ -509,18 +513,18 @@ def test_an_item_detail_for_another_item_is_not_used():
 def test_an_ebay_failure_keeps_earlier_numbers_and_stores_nothing_for_the_failing_one():
     summaries, details = market_1963()
     state = world()
-    client = FakeEbay({"Funko Pop 1963": summaries}, details=details, fail_on="Funko Pop 1964")
+    client = FakeEbay({Q1963: summaries}, details=details, fail_on=Q1964)
     report = sweep(state, client, numbers=["1963", "1964", "1965"], max_calls=8)
     assert report["status"] == "STOPPED" and report["stop_reason"] == "EBAY_PROVIDER_ERROR"
     assert report["provider_status"] == 503 and report["box_numbers"] == ["1963"]
-    assert len(state["products"]) == 2 and client.search_calls == ["Funko Pop 1963", "Funko Pop 1964"]
+    assert len(state["products"]) == 2 and client.search_calls == [Q1963, Q1964]
     assert next(iter(state["runs"].values()))["status"] == "STOPPED"
 
 
 def test_a_failed_database_write_is_recorded_and_leaves_nothing_half_stored():
     summaries, details = market_1963()
     state = world(save_fails=True)
-    report = sweep(state, FakeEbay({"Funko Pop 1963": summaries}, details=details))
+    report = sweep(state, FakeEbay({Q1963: summaries}, details=details))
     assert report["status"] == "FAILED" and report["stop_reason"] == "FIGURE_MARKET_FAILED"
     assert state["products"] == {} and state["prices"] == {} and report["box_numbers"] == []
 
@@ -531,7 +535,7 @@ def test_no_call_is_made_when_the_ledger_refuses_the_migration_is_missing_or_ano
                                   (world(ready=False), "SKIPPED", "MIGRATION_MISSING"),
                                   (world(locked=True), "SKIPPED", "ASKING_COLLECTOR_RUNNING"),
                                   (world(capacity_stop="DATABASE_FULL"), "STOPPED", "DATABASE_FULL")):
-        client = FakeEbay({"Funko Pop 1963": summaries}, details=details)
+        client = FakeEbay({Q1963: summaries}, details=details)
         report = sweep(state, client)
         assert (report["status"], report["stop_reason"]) == (status, reason)
         assert client.search_calls == [] and client.detail_calls == [] and state["products"] == {}
@@ -541,7 +545,7 @@ def test_no_call_is_made_when_the_ledger_refuses_the_migration_is_missing_or_ano
 def test_the_ledger_running_out_mid_number_stores_nothing_for_it():
     summaries, details = market_1963()
     state = world(ledger_left=3)
-    report = sweep(state, FakeEbay({"Funko Pop 1963": summaries}, details=details))
+    report = sweep(state, FakeEbay({Q1963: summaries}, details=details))
     assert report["status"] == "STOPPED" and report["stop_reason"] == "LEDGER_RESERVATION_REFUSED"
     assert state["products"] == {} and state["prices"] == {}
 
@@ -580,10 +584,10 @@ class PriceConnection:
     async def fetchval(self, sql, *args):
         return self.ready
 
-    async def fetch(self, sql, ids, now):
+    async def fetch(self, sql, ids, now, cutoff):
         self.reads += 1
         return [row for row in self.rows if row["product_id"] in ids and row["expires_at"] > now
-                and row["seller_count"] >= 3]
+                and row["seller_count"] >= 3 and row["observed_at"] >= cutoff]
 
 
 def price_row(product_id, amount=1600, sellers=3, expires=NOW + timedelta(days=2), item="123456789012"):
