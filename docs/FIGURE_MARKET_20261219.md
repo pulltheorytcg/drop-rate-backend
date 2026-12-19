@@ -35,7 +35,8 @@ items are refused.
 
 ## How the list and prices are built (`figure_market.py`)
 
-1. One search per box number ("Funko Pop 1963", UK, fixed price, up to 200 listings).
+1. One search per box number (`figure_identity.SEARCH_QUERY_TEMPLATE`, now "Funko Pop #1963"; UK, fixed
+   price, up to 200 listings).
 2. A variant nobody has admitted, offered by 3+ sellers, costs 3 item-detail calls. It is
    **admitted** only when 3 different sellers' item specifics agree on character and franchise.
    Contradicting sellers hold it. A barcode is recorded when 2+ sellers state the same one; a
@@ -84,3 +85,41 @@ before the migration: the pass reports `MIGRATION_MISSING` and makes no call.
 - Nendoroid, scale figures and other makers: no rule. They need their own identity (maker product
   number / JAN barcode) before the same sweep can serve them.
 - Search returns at most 200 listings per box number; a very busy number is read only in part.
+
+## First real run, 19 Dec
+
+**What was read.** Three sweep runs on real UK eBay data (box numbers 1-9): 1,800 listings, 81 kept as
+observations in `tcg.figure_market_observations` (all from search summaries, all with no product),
+0 products admitted, 0 prices. The three-seller gate held: nothing wrong was admitted or shown.
+
+**What went wrong.** The box number reader took any number in a title as the box number when no "#"
+was present. Of the 81 kept titles, 60 were stored under a number that is not a box number: figure
+counts ("Bubdle (8 Pops)", "Complete 7 Figures", "5 FIGS"), sizes ("9 cm", "Jumbo 10in" stored under
+the "3+" age mark), age ratings ("3+"), film and series titles ("Child's Play 2", "Fantastic 4",
+"Kaiju No. 8"), edition sizes ("LE 5,000") and another product line ("5 Star"). The search itself
+("Funko Pop 7") returned mostly such noise: 746 BOX_NUMBER_MISMATCH and 572 OTHER_PRODUCT_FORMAT of
+1,800, on the 8 calls each run gets.
+
+**What changed (reader v2, `figure_identity.READER_VERSION = FUNKO_POP_READER_V2`).**
+- A box number is read only from strong evidence: the Box/Item/Pop Number item specific, or a title
+  marker: "#7", "Pop No. 7" / "Pop Number 7" (tied to Pop), zero-padded "POP 07", or the number right
+  after a recognised Pop! line ("Pop! Heroes 07", "Pop! Animation 2250:"; a year there is a film title).
+  A bare number is never read. Title and item specific disagreeing: held under both numbers.
+- Figure counts (N Pops/figs/figures/pieces/boxes, complete N, set number, figures of N, bundle,
+  mixed) are multi-figure listings and refused. Five Star / 5 Star, Movie Posters and Pop! Tees join
+  the other-format list. "Black & White" and "Super Size" now read as variant marks.
+- Admission additionally needs each seller's title to name the character their item specific
+  states. Character, franchise, box number, marks and sticker must all agree (as before).
+- Search: "Funko Pop #<n>", one constant.
+- Cut-off `figure_market.READER_CUTOFF = 2026-12-19T20:30:00Z`. The 81 first-pass rows stay as
+  history (no reader-version column exists, so no migration): nothing observed or admitted before the
+  cut-off counts towards admission, a price or a shown price. Run receipts now carry
+  `reader_version`, `query_template` and `by_number` (listings, kept, rejected).
+
+Replayed on the 81 real kept titles, reader v2 keeps 21, each with an explicit "#"/padded/line marker
+under the number it was searched for; 60 are refused (40 no box number, 16 multi-figure, 4 other line).
+
+**Still unmeasured.** `api.ebay.com` is not reachable from the build container, so it is not known
+whether eBay's search keeps the "#" in "Funko Pop #7" (if it drops it, results equal the old query and
+only the reader change helps), nor the new kept/rejected split on live data, nor how many sellers
+fill the Box/Item Number specific. Read `by_number` in the first run receipts after restart.
