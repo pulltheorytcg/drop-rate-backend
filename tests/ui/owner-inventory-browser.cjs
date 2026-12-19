@@ -168,7 +168,7 @@ const item={id:'d715b0e9-b3c4-451b-a909-5fa233f8a0e5',catalogue_id:'verified-op1
    assert.match(await page.locator('.owner-card-prices').innerText(),/£8\.66/);
    assert.equal(await page.locator('.owner-card-historical-label').count(),1);
    await page.locator('.owner-card-open-overlay').click();
-   assert.match(await page.locator('.owner-item-values').innerText(),/Last known £8\.66 · 08\/10\/2026/);
+   {const values=await page.locator('.owner-item-values').innerText();assert.match(values,/£8\.66/);assert.doesNotMatch(values,/Last known|08\/10\/2026/);} // 19 Dec 2026: figure only, no date
    await page.getByRole('button',{name:'Close item details',exact:true}).click();
    await page.evaluate(original=>{window.fixtureItem=original;renderInventoryCards([original]);},item);
    await page.evaluate(existing=>{window.fixtureItem={...existing,status:'APPROVED',
