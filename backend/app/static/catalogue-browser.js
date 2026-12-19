@@ -43,11 +43,9 @@ window.DropRateCatalogue = (() => {
       return ref.estimateText(shared, money);
     if (EU_GUIDE_SOURCES.includes(row.market_value_source) && Number.isSafeInteger(row.market_value_minor) && row.market_value_minor > 0) {
       const high = row.market_value_high_minor;
-      // The R2-first daily guide (Magic, Yu-Gi-Oh!, Lorcana) keeps the date it showed before.
-      const dated = row.market_value_source === "CARDMARKET_BULK_SINGLES" && Number.isFinite(Date.parse(row.pricing_updated_at))
-        ? " · " + new Date(row.pricing_updated_at).toLocaleDateString("en-GB") : "";
+      // Owner decision 19 Dec 2026: the figure only, no date beside it (Magic, Yu-Gi-Oh!, Lorcana too).
       return money(row.market_value_minor) +
-        (Number.isSafeInteger(high) && high > row.market_value_minor ? "–" + money(high) : "") + dated;
+        (Number.isSafeInteger(high) && high > row.market_value_minor ? "–" + money(high) : "");
     }
     return null;
   };
@@ -96,8 +94,8 @@ window.DropRateCatalogue = (() => {
         sale.price_gbp_minor > 0 && quote.variant_id && quote.product_id && age >= 0 && age <= 7*86400000;
     });
   };
-  const regionalLabel = q => (q.variant_label || q.finish) + " · " +
-    new Date(q.observed_at).toLocaleDateString("en-GB");
+  // The finish only: no date beside a price (owner decision 19 Dec 2026).
+  const regionalLabel = q => q.variant_label || q.finish ? " · " + (q.variant_label || q.finish) : "";
   const marketPrice = row => {
     // First: the UK asking average, already checked against Cardmarket.
     const average = askingAverage(row);
@@ -108,8 +106,7 @@ window.DropRateCatalogue = (() => {
     // 2. UK asking median from three or more independent sellers.
     const asking = askingEstimate(row);
     if (asking) return money(asking.estimate_minor) +
-      (asking.estimate_high_minor > asking.estimate_minor ? "–" + money(asking.estimate_high_minor) : "") +
-      " · " + new Date(asking.observed_at).toLocaleDateString("en-GB");
+      (asking.estimate_high_minor > asking.estimate_minor ? "–" + money(asking.estimate_high_minor) : "");
     // 3. Cardmarket EU: 7-day sales context, otherwise the labelled guide.
     const sales = regionalSales(row);
     const approvedBulk = sales.filter(q => q.source === "CARDMARKET_PUBLIC_BULK");
@@ -117,7 +114,7 @@ window.DropRateCatalogue = (() => {
     // Sales context that is not the approved daily file stays marked as context, as before:
     // it can be a US figure, which is never shown as the UK value (rule 3).
     const contextLabel = approvedBulk.length ? "" : "Regional context: ";
-    if (selectedSales.length === 1) return contextLabel+money(selectedSales[0].regional_sale.price_gbp_minor)+" · "+regionalLabel(selectedSales[0]);
+    if (selectedSales.length === 1) return contextLabel+money(selectedSales[0].regional_sale.price_gbp_minor)+regionalLabel(selectedSales[0]);
     if (selectedSales.length) {
       const amounts=selectedSales.map(quote=>quote.regional_sale.price_gbp_minor);
       const low=Math.min(...amounts), high=Math.max(...amounts);
@@ -572,7 +569,7 @@ window.DropRateCatalogue = (() => {
       const sales = regionalSales(row);
       if (sales.length) {
         for (const quote of sales) content.append(node("p","dr-browse-reference-note",
-          money(quote.regional_sale.price_gbp_minor)+" · "+regionalLabel(quote)));
+          money(quote.regional_sale.price_gbp_minor)+regionalLabel(quote)));
         content.append(node("small","","Catalogue prices across conditions. Individual copies require matching condition or grade."));
         return;
       }
@@ -599,24 +596,18 @@ window.DropRateCatalogue = (() => {
         }
       }
       const history=historicalPrice(row);
-      if(history){
-        const checked=new Date(history.checked_at);
-        content.append(node("small","dr-browse-historical-label",Number.isNaN(checked.getTime())?"Historical value":"Historical value · Last known "+checked.toLocaleDateString("en-GB")));
-      }
+      if(history)content.append(node("small","dr-browse-historical-label","Historical value"));
       const evidence=node("details","dr-browse-extra dr-browse-price-details");evidence.append(node("summary","","About this value"));content.append(evidence);
-      // Owner decision 19 Dec 2026: no note here says where a value came from or
-      // that it is an estimate. The date, the copy basis and each finish's figure stay.
-      const checkedNote=row.shared_price?window.DropRateReferenceValue.description({reference_value:row.shared_price}):"";
-      if(checkedNote)evidence.append(node("p","dr-browse-reference-note",checkedNote));
+      // Owner decisions 19 Dec 2026: no note here says where a value came from, that it is an
+      // estimate, or when it was checked. The copy basis and each finish's figure stay.
       if(!/\d/.test(marketPrice(row)))evidence.append(node("p","dr-browse-reference-note","No value is available for this exact product yet. This does not mean the card is worth £0."));
       const basis=unsupportedMarketSource(row)?"":plainBasis(row.basis_condition);
-      if(basis)evidence.append(node("small","","Price basis: "+basis+" · "+(row.pricing_updated_at?new Date(row.pricing_updated_at).toLocaleDateString("en-GB"):"stored snapshot")));
+      if(basis)evidence.append(node("small","","Price basis: "+basis));
       for(const quote of row.market_quotes||[]){
         if(["DROP_RATE_COMPUTED_MARKET_V1","CARDTRADER_EXPANSION_ASKING",
             "TCGCSV_TCGPLAYER_CATALOGUE"].includes(quote.source))continue;
         const label=quote.source==="TCGDEX_TCGPLAYER"?"US context · "+new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(quote.original_minor/100):money(quote.price_gbp_minor);
-        const quoteDate=quote.observed_at?new Date(quote.observed_at).toLocaleDateString("en-GB"):"";
-        evidence.append(node("p","dr-browse-reference-note",(plainBasis(quote.variant_label||quote.finish)||"Price")+": "+label+(quoteDate?" · "+quoteDate:"")));
+        evidence.append(node("p","dr-browse-reference-note",(plainBasis(quote.variant_label||quote.finish)||"Price")+": "+label));
       }
     }
     renderGames() {

@@ -2,8 +2,9 @@
 
 Owner decision of 19 Dec 2026 (docs/PRICING_RULES.md): "if a card's worth 24.99, it should only
 say 24.99. It shouldn't say Cardmarket EU guide. It shouldn't say eBay or anything like that", for
-every product on the system. The source stays recorded in the API payload, the database and the
-founder screens; these tests pin both halves.
+every product on the system. Later the same day: "whenever we've got the price, you're attaching a
+date to it as well. It doesn't need a date. You just need the price." The source and the date stay
+recorded in the API payload, the database and the founder screens; these tests pin both halves.
 """
 from __future__ import annotations
 
@@ -168,13 +169,15 @@ def _page_card(price: dict | None) -> dict:
     {"market_value_minor": 2499, "source": "CARDMARKET", "label": "Cardmarket · eBay asking held: it disagrees",
      "seller_count": None, "checked_at": None},
 ])
-def test_public_card_page_shows_the_price_and_its_date_only(price: dict) -> None:
+def test_public_card_page_text_shows_the_price_only(price: dict) -> None:
     now = datetime(2026, 12, 19, tzinfo=timezone.utc)
     fields = cp.card_fields(_page_card(price), set_gid=None, related=[], now=now)
     text = " | ".join(str(value) for value in fields.values())
-    assert fields["price_gbp"] == "24.99" and fields["price_checked"]
+    assert fields["price_gbp"] == "24.99" and fields["price_checked"]  # the structured date stays
     assert fields["price_basis"] == "" and fields["price_sellers"] == ""
-    assert f"UK price: £24.99 (checked {fields['price_checked']})." in text
+    assert "UK price: £24.99." in fields["intro"]
+    for shown in (fields["intro"], fields["seo_description"], fields["seo_title"]):
+        assert not PRICE_DATE.search(shown), shown
     assert not NO_SOURCE.search(text) and "asking" not in text and "sellers" not in text
 
 
@@ -240,3 +243,76 @@ def test_drop_rate_estimate_is_a_bare_figure_for_collectors_and_labelled_for_fou
     shown = dre.payload({"estimate_minor": 42, "low_minor": 30, "high_minor": 55, "method": "COHORT_MEDIAN",
                          "evidence_class": "SET_RARITY_PEERS", "confidence": "MEDIUM"})
     assert shown["is_estimate"] is True and shown["use"] == "DISPLAY_ONLY_NOT_A_MARKET_PRICE"
+
+
+# Owner decision of 19 Dec 2026 (later the same day): no date beside a price. A date, "Checked",
+# "Updated", "as of", "Last known" or a relative time.
+PRICE_DATE = re.compile(
+    r"\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d\d-\d\d|\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b"
+    r"|\b(?:Checked|Updated|[Aa]s of|Last known|[Pp]riced on)\b|\(checked\b|\bchecked (?:on )?\d"
+    r"|\b(?:days?|weeks?|hours?) ago\b")
+# Dates that are not a price's date, shown on collector and seller screens: an import's age.
+NOT_A_PRICE_DATE = {("owner-imports.js", '"1 day ago"'), ("owner-imports.js", "`${days} days ago`"),
+                    ("owner-imports.js", "`${Math.floor(days / 7)} weeks ago`")}
+DATE_CALL = re.compile(r"toLocale(?:Date)?String\(|shortDate\(|formatDate\(|ownerMoverDate\(")
+MONEY_CALL = re.compile(r"\b(?:money|formatMoney|price|gbp|pounds)\(")
+
+
+def test_the_date_check_catches_the_old_wording() -> None:
+    for old in ("£9.00 · 02/12/2026", "£4.20 · 3 Dec 2026", "Checked 18 Dec", "Last known £3.00",
+                "UK price: £24.99 (checked 2026-12-18).", "Updated 01/12/2026", "£1.00 · 2 days ago",
+                "Historical value · Last known 08/10/2026", "as of 18 Dec"):
+        assert PRICE_DATE.search(old), old
+    for kept in ("£24.99", "£9.00–£12.00", "Historical value", "Out of date: £3.00 across 2 cards (last known)",
+                 "Nothing is taken off sale automatically."):
+        assert not PRICE_DATE.search(kept), kept
+
+
+@pytest.mark.parametrize("name", COLLECTOR_SELLER_FILES)
+def test_collector_and_seller_files_put_no_date_beside_a_price(name: str) -> None:
+    path = STATIC / name
+    offences = [f"{name}:{number}: {shown[:140]}" for number, shown in _shown_text(path)
+                if PRICE_DATE.search(shown) and (name, shown) not in NOT_A_PRICE_DATE]
+    if path.suffix == ".js":
+        # A line that formats a price and a date together is a dated price.
+        offences += [f"{name}:{number}: {line.strip()[:140]}"
+                     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+                     if MONEY_CALL.search(line) and DATE_CALL.search(line)]
+    assert not offences, "\n".join(offences)
+
+
+def test_shared_value_text_has_no_date_and_founder_text_keeps_it() -> None:
+    display = (STATIC / "reference-value-display.js").read_text(encoding="utf-8")
+    body = display[display.index("  lastKnownText(ref, money) {"):]
+    assert "return money(amount);" in body[:body.index("  text(item, money) {")]
+    assert "description() {" in display and 'return "";' in display[display.index("description() {"):]
+    assert "toLocaleDateString" not in display
+    founder = (STATIC / "reference-value-source.js").read_text(encoding="utf-8")
+    assert '"Last known " + money(ref.last_known_minor) + date' in founder
+    assert '"Evidence checked " + time.toLocaleDateString("en-GB")' in founder
+    assert '"computed " + time.toLocaleDateString("en-GB")' in founder
+
+
+@pytest.mark.parametrize("system_code", ["POKEMON_TCG", "ONE_PIECE_CARD_GAME", "DRAGON_BALL_SUPER_FUSION_WORLD"])
+def test_public_card_page_estimate_and_observed_price_carry_no_date(system_code: str, monkeypatch) -> None:
+    now = datetime(2026, 12, 19, tzinfo=timezone.utc)
+    observed = {**_page_card({"market_value_minor": 2499, "source": "EBAY_ASKING", "label": "x", "seller_count": 5,
+                              "checked_at": datetime(2026, 12, 12, tzinfo=timezone.utc)}), "system_code": system_code}
+    fields = cp.card_fields(observed, set_gid=None, related=[], now=now)
+    assert "UK price: £24.99." in fields["intro"] and not PRICE_DATE.search(fields["intro"])
+    assert fields["price_checked"] == "2026-12-12"
+    # A Drop Rate estimate shown on a public page (its own switch) is the bare figure too.
+    monkeypatch.setattr(cp, "page_amount", lambda card: 42)
+    estimated = {**_page_card(None), "system_code": system_code,
+                 "drop_rate_estimate": {"estimate_minor": 42, "computed_at": "2026-12-18T07:00:00+00:00"}}
+    fields = cp.card_fields(estimated, set_gid=None, related=[], now=now)
+    assert "UK price: £0.42." in fields["intro"] and not PRICE_DATE.search(fields["intro"])
+    assert fields["price_checked"] == "" and fields["price_gbp"] == ""
+
+
+def test_pricing_rules_record_the_no_date_decision() -> None:
+    rules = (ROOT / "docs" / "PRICING_RULES.md").read_text(encoding="utf-8")
+    heading = "## Owner decision of 19 Dec 2026 (later the same day): no date beside a price"
+    assert heading in rules and rules.index(heading) < rules.index("## Owner decision of 28 Nov 2026")
+    assert "It doesn't need a date. You just need the price." in rules
+    assert "The date stays where it was shown before" not in rules

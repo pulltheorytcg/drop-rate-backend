@@ -51,9 +51,9 @@ FACETS = {
     "GOLD": r"\bgold\b",
     "SILVER": r"\bsilver\b",
     "BRONZE": r"\bbronze\b",
-    "BLACK_AND_WHITE": r"\b(?:black\s+(?:and|n)\s+white|b\s?w)\b",
+    "BLACK_AND_WHITE": r"\b(?:black\s+(?:and\s+|n\s+)?white|b\s?w)\b",  # "Black & White" reads "black white"
     "ART_SERIES": r"\bart\s+series\b",
-    "SIZE_6IN": r"\b(?:6\s?(?:inch|in)\b|super\s+sized\b)",
+    "SIZE_6IN": r"\b(?:6\s?(?:inch|in)\b|super\s+sized?\b)",
     "SIZE_10IN": r"\b(?:10\s?(?:inch|in)\b|jumbo\b)",
     "SIZE_18IN": r"\b(?:18\s?(?:inch|in)\b|mega\b)",
 }
@@ -97,21 +97,48 @@ OTHER_FORMAT = re.compile(
     r"tees?|t\s+shirts?|shirt|hoodie|rides?|deluxe|moments?|town|albums?|covers?|comic\s+cover|"
     r"\d\s+pack|two\s+pack|twin\s+pack|packs?|advent|calendar|mug|bag|backpack|loungefly|wallet|"
     r"vinyl\s+soda|plushies|pen\s+topper|pencil|lanyard|puzzle|game\s+board|blind\s+box|vynl|dorbz|"
-    r"rock\s+candy|protectors?\s+only|protector\s+case\s+only)\b")
+    r"rock\s+candy|protectors?\s+only|protector\s+case\s+only|"
+    # Funko lines that are not a standard Pop! and number their own boxes (added 19 Dec, reader v2).
+    r"(?:five|5)\s+star|movie\s+posters?|posters?|pop\s+tees?)\b")
 NOT_ONE_NEW_BOXED = re.compile(
     r"\b(?:signed|autograph(?:ed)?|signature|jsa|custom(?:ised|ized)?|repaint(?:ed)?|fake|replica|"
     r"loose|oob|out\s+of\s+box|unboxed|no\s+box|without\s+box|box\s+only|empty\s+box|"
     r"damaged?(?:\s+box)?|box\s+damage|dmg|creased|crushed|torn|sun\s?faded|faded|opened|"
     r"spares?|repairs?|broken|incomplete|prototype|proto|error)\b")
 _PROTECTOR_ONLY = re.compile(r"\bprotectors?\b")
-_EXPLICIT_NUMBER = re.compile(r"(?:#\s*|\bno\.?\s*|\bnumber\s+)0*([1-9]\d{0,3})(?![\w/])", re.I)
-_BARE_NUMBER = re.compile(r"(?<![\w#/.\-])0*([1-9]\d{0,3})(?![\w/.\-\"”″'])")
-_SIZE_WORDS = re.compile(r"\b(?:6|10|18)\s?(?:inch|in)\b", re.I)
-_NEVER_OPENED = re.compile(r"\b(?:never|not)\s+(?:been\s+)?opened\b|\bunopened\b")
+# --- box number evidence (reader v2, 19 Dec 2026) -----------------------------------------------------
+# The first real run read any number in a title as the box number: counts ("8 Pops"), sizes ("9 cm"),
+# age ratings ("3+"), film titles ("Child's Play 2"), edition sizes ("LE 5,000"). A box number is now
+# read only from strong evidence: the box/item number item specific, or an explicit marker in the title.
+READER_VERSION = "FUNKO_POP_READER_V2"
+# Recognised generic Pop! lines whose name the box number may follow directly ("Pop! Heroes 07").
+# Franchise-like lines (Marvel, Disney, Star Wars) are left out: "Disney 100", "Star Wars 9".
+POP_LINES = ("heroes", "movies", "television", "tv", "animation", "games", "rocks", "sports legends",
+             "sports", "icons", "ad icons", "anime", "books", "comics", "retro toys", "wwe", "wrestling",
+             "nba", "nfl", "mlb", "nhl", "football", "basketball", "racing", "pets", "myths", "holidays",
+             "royals", "marvel heroes")
+_POP = r"\bpop\b!?"
+_HASH_NUMBER = re.compile(r"#\s*0*([1-9]\d{0,3})(?![\w,.]\d|[\w])")
+_POP_MARKER = re.compile(_POP + r"\s*(?:no\b\.?|number\b|nr\b\.?)\s*#?\s*0*([1-9]\d{0,3})(?![\w-])", re.I)
+_POP_PADDED = re.compile(_POP + r"[\s:\-]*0+([1-9]\d{0,2})(?![\w,.\-\"”″'+]|\s*(?:cm|mm|in|inch|inches)\b)", re.I)
+_POP_LINE_NUMBER = re.compile(
+    _POP + r"\s+(?:vinyl\s+)?(?:" + "|".join(sorted((re.escape(n).replace(r"\ ", r"\s+") for n in POP_LINES),
+                                                   key=len, reverse=True))
+    + r")\s*:?\s*0*([1-9]\d{0,3})(?![\w,.\-\"”″'+]|\s*(?:cm|mm|in|inch|inches|pops?|figs?|figures?)\b)", re.I)
 _YEAR = re.compile(r"(?:19|20)\d{2}")
+# Several figures in one listing, however the count is written.
+_COUNT = re.compile(
+    r"\b(?:[2-9]|[1-9]\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+"
+    r"(?:(?:vinyl|marvel|dc|disney|boxed|different)\s+)?"
+    r"(?:pops|figs|figures|figurines|pieces?|pcs|boxes|boxed|different|differnt|characters)\b"
+    r"|\b(?:figures?|pops)\s+of\s+\d+|\bcomplete\s+(?:set|collection|\d+)|\bset\s+(?:number|no|nr)\b"
+    r"|\bsets?\s+of\b|\b(?:bubdle|bundel|bundle|job\s+lot|joblot|mixed|assorted|wave\s+\d+\s+set)\b", re.I)
+_NEVER_OPENED = re.compile(r"\b(?:never|not)\s+(?:been\s+)?opened\b|\bunopened\b")
 _STOP = frozenset({"the", "a", "an", "of", "and", "with", "in", "on", "to", "funko", "pop", "pops", "vinyl",
                    "figure", "figures", "new", "boxed", "mint", "rare", "vaulted", "brand", "uk", "official"})
 _NEW_CONDITION_IDS = frozenset({"1000"})
+# Item specifics that state the box number. A bare "Number" specific that is not a number is ignored.
+ASPECT_NUMBER_NAMES = ("box number", "item number", "pop number", "number")
 
 
 def _clean(value: object) -> str:
@@ -150,24 +177,46 @@ def exclusive_in(text: str) -> tuple[str | None, str | None]:
 
 
 def box_numbers(raw: str) -> set[str]:
-    """Box numbers written explicitly in a raw title: "#1963", "No. 1963"."""
-    return set(_EXPLICIT_NUMBER.findall(raw or ""))
+    """Box numbers a raw title states by an explicit marker, and nothing else.
+
+    Read: "#7" / "# 07", "Pop! No. 7" / "Pop Number 7" (the marker tied to Pop), the zero-padded
+    "POP 07" / "Pop! 07", and a number directly after a recognised Pop! line ("Pop! Heroes 07",
+    "Pop! Animation 2250:"; a year-shaped number there is a film or series title, not read).
+    Never read: a bare number anywhere else (counts, sizes, ages, editions, film titles).
+    """
+    raw = raw or ""
+    found = set(_HASH_NUMBER.findall(raw)) | set(_POP_MARKER.findall(raw)) | set(_POP_PADDED.findall(raw))
+    found |= {value for value in _POP_LINE_NUMBER.findall(raw) if not _YEAR.fullmatch(value)}
+    return found
+
+
+def aspect_box_number(aspects: Mapping[str, str]) -> tuple[str, str | None]:
+    """``(number, None)`` from the box/item number item specific ("" when absent), or ``("", refusal)``."""
+    stated = set()
+    for name in ASPECT_NUMBER_NAMES:
+        value = aspects.get(name, "")
+        if not value:
+            continue
+        if not re.fullmatch(r"0*[1-9]\d{0,3}", value):
+            continue  # "Does not apply", "N/A", free text: states no number
+        stated.add(value.lstrip("0"))
+    if len(stated) > 1:
+        return "", "BOX_NUMBER_CONFLICT"
+    return (stated.pop() if stated else ""), None
 
 
 def number_proof(raw: str, aspect_number: str, wanted: str) -> bool:
     """Is ``wanted`` the box number this listing states?
 
-    An explicit "#N" or a number item specific decides. Otherwise a bare number counts only when
-    it is the single candidate left after years, sizes and pack counts are set aside.
+    Strong evidence only: the box/item number item specific, or an explicit title marker
+    (``box_numbers``). When both are present they must agree. No evidence is no proof.
     """
     explicit = box_numbers(raw)
+    if explicit and aspect_number and explicit != {aspect_number}:
+        return False
     if explicit:
         return explicit == {wanted}
-    if aspect_number:
-        return aspect_number.lstrip("0") == wanted
-    unsized = _SIZE_WORDS.sub(" ", _RAW_SIZE.sub(" ", raw or ""))
-    bare = {value for value in _BARE_NUMBER.findall(unsized) if not _YEAR.fullmatch(value)}
-    return bare == {wanted}
+    return bool(aspect_number) and aspect_number == wanted
 
 
 def variant_label(facets, exclusive: str | None) -> str:
@@ -220,7 +269,7 @@ def listing_facts(row: Mapping[str, Any], *, wanted_number: str | None = None) -
         return None, "NOT_A_POP"
     if graded_trigger(row):
         return None, "GRADED_OR_SLAB"
-    if _MULTI_RE.search(_RAW_SIZE.sub(" ", re.sub(r"\bjumbo\b", " ", title))):
+    if _MULTI_RE.search(_RAW_SIZE.sub(" ", re.sub(r"\bjumbo\b", " ", title))) or _COUNT.search(raw):
         return None, "MULTI_ITEM_OR_NOT_THE_FIGURE"
     if OTHER_FORMAT.search(title):
         return None, "OTHER_PRODUCT_FORMAT"
@@ -229,13 +278,11 @@ def listing_facts(row: Mapping[str, Any], *, wanted_number: str | None = None) -
     numbers = box_numbers(raw)
     if len(numbers) > 1:
         return None, "SEVERAL_BOX_NUMBERS"
-    aspect_number = ""
-    for name in ("item number", "box number", "number", "pop number"):
-        candidate = aspects.get(name, "")
-        if re.fullmatch(r"0*[1-9]\d{0,3}", candidate):
-            aspect_number = candidate.lstrip("0")
-            break
+    aspect_number, reason = aspect_box_number(aspects)
+    if reason:
+        return None, reason
     if numbers and aspect_number and numbers != {aspect_number}:
+        # Title and item specific disagree: held under either number.
         return None, "BOX_NUMBER_CONFLICT"
     if wanted_number is not None:
         if not number_proof(raw, aspect_number, wanted_number):
@@ -317,5 +364,13 @@ def same_franchise(left: str, right: str) -> bool:
     return bool(a and b) and (a <= b or b <= a)
 
 
+# The Browse search for one box number. A bare small number ("Funko Pop 7") returned mostly bundles,
+# sizes, ages and film titles on the first real run (19 Dec: 1,318 of 1,800 listings refused for the
+# number or the format). The "#" marker form asks for the way sellers write a box number. NOT MEASURED:
+# api.ebay.com is not reachable from the build container, and eBay may treat "#" as punctuation, in
+# which case this reads the same as the old query. One constant, so it is easy to change after a run.
+SEARCH_QUERY_TEMPLATE = "Funko Pop #{number}"
+
+
 def search_query(box_number: str) -> str:
-    return f"Funko Pop {box_number}"
+    return SEARCH_QUERY_TEMPLATE.format(number=box_number)

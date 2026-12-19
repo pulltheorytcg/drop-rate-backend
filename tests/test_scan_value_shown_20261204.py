@@ -62,9 +62,9 @@ def test_only_a_guide_older_than_the_window_for_the_same_printing_is_read():
 def test_the_scan_tile_shows_a_suggestions_value_and_labels_all_language_guides():
     js = (ROOT / "backend/app/static/scanner-flow.js").read_text(encoding="utf8")
     assert ': checkMatchText(item))' in js
-    # Owner decision 19 Dec 2026: the figure and its date only; the source is never worded.
+    # Owner decisions 19 Dec 2026: the figure only; the source is never worded and no date is shown.
     assert "valueSourceWords" not in js and "Cardmarket guide" not in js
-    assert 'return [money(amount), graded(item) ? "" : shortDate(picked.pricing_updated_at)]' in js
+    assert "    return money(amount);\n  };" in js and "shortDate(" not in js
     assert 'selected(item)?.value_note || "No value yet for this exact card"' in js
 
 
