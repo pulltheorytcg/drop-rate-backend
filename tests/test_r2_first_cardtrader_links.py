@@ -273,7 +273,8 @@ def test_an_empty_or_oversized_export_is_refused(monkeypatch):
 OLD = range(50, 60)
 OLD_KEYS = {key(n) for n in OLD}
 
-def job(monkeypatch, *, blueprints, accepted=True, flag=None, source=None):
+def job(monkeypatch, *, blueprints, accepted=True, flag=None, source=None, editions=None, shared=None,
+        shared_accepted=True, extra=None):
     import app.access_control as access
     import app.db as db
 
@@ -282,6 +283,8 @@ def job(monkeypatch, *, blueprints, accepted=True, flag=None, source=None):
     class Conn:
         async def fetchval(self, query, *args):
             statements.append(("fetchval", query))
+            if "SHARED_PRINTS" in query:
+                return shared_accepted
             return accepted if "pg_constraint" in query else NOW
 
         async def execute(self, query, *args):
@@ -298,6 +301,9 @@ def job(monkeypatch, *, blueprints, accepted=True, flag=None, source=None):
         return None
 
     rows, prints, products = ygo_set()
+    prints = x.Export(prints)
+    if extra:
+        extra(rows, prints, products)
     # A second set the old name-only rule links (unique names) and CardTrader does not list.
     for n in OLD:
         rows.append(ygo(n, f"Old Card {n}", f"OLD-EN{n:03d}", "Common"))
@@ -326,10 +332,13 @@ def job(monkeypatch, *, blueprints, accepted=True, flag=None, source=None):
     monkeypatch.setattr(cm, "download", download)
     monkeypatch.setattr(x, "configured", lambda: (None, None))
     monkeypatch.setattr(x, "blueprints_for", blueprints_for)
-    if flag is None:
-        monkeypatch.delenv("TCG_R2_CARDTRADER_LINKS_ENABLED", raising=False)
-    else:
-        monkeypatch.setenv("TCG_R2_CARDTRADER_LINKS_ENABLED", flag)
+    for name, value in (("TCG_R2_CARDTRADER_LINKS_ENABLED", flag),
+                        ("TCG_R2_CARDTRADER_EDITION_LINKS_ENABLED", editions),
+                        ("TCG_R2_CARDTRADER_SHARED_PRINT_LINKS_ENABLED", shared)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
     snapshot = SimpleNamespace(manifest_digest="d" * 64, record_count=len(rows), iter_rows=lambda: iter(rows))
     report = asyncio.run(cm.refresh_r2_first_guides(
         None, "actor", FX(), snapshots={"YUGIOH": snapshot}, http_client=object(), now=NOW,
@@ -394,3 +403,360 @@ def test_migration_adds_one_value_and_touches_nothing_else():
         assert forbidden not in body
     assert x.BASIS == "CARDTRADER_CARDMARKET_ID"
     assert "r2_first_cardmarket_guides_match_basis_check" in x.BASIS_ACCEPTED_SQL
+
+
+# ------------------------------------------------------------------ editions and regional prints
+ALPHA = {10: ("abc", "Alpha"), 11: ("abc25", "Alpha (25th Anniversary Edition)")}
+
+
+def export(prints, expansions):
+    out = x.Export(prints)
+    out.expansions = expansions
+    return out
+
+
+def old_and_new(size=6):
+    """Set ABC: North American "ABC-001" and later "ABC-EN001" rows; CardTrader lists the original
+    (10) and a 25th anniversary reprint (11) with the same numbers and its own products."""
+    rows, prints, products = [], [], {}
+    for i in range(1, size + 1):
+        rows.append({**ygo(i, f"Card {i}", f"ABC-{i:03d}", "Common"), "set_name": "Alpha"})
+        rows.append({**ygo(100 + i, f"Card {i}", f"ABC-EN{i:03d}", "Common"), "set_name": "Alpha"})
+        prints.append(printing(10, f"Card {i}", f"{i:03d}", "Common", [1000 + i]))
+        prints.append(printing(11, f"Card {i}", f"{i:03d}", "Common", [6000 + i]))
+        products[str(1000 + i)] = product(1000 + i, f"Card {i}")
+        products[str(6000 + i)] = {**product(6000 + i, f"Card {i}"), "idExpansion": 2}
+    return rows, prints, products
+
+
+def editions(rows, prints, products, expansions=ALPHA, **kwargs):
+    return x.edition_links(rows, prints, products, expansions, **kwargs)
+
+
+def test_print_class_reads_the_region_letters_of_a_set_code():
+    assert [x.print_class(c) for c in ("LOB-001", "LOB-E001", "LOB-EN001", "LDK2-ENK01", "OP16-PT001",
+                                       "IOC-SE1", "", None, "no code")] == \
+        ["NA", "EU", "EN", "EN", "PT", "SE", None, None, None]
+
+
+def test_a_reprint_under_the_same_code_never_shares_a_price_with_the_original():
+    rows, prints, products = old_and_new()
+    # One row is named as the reprint by its own set name.
+    rows.append({**ygo(200, "Card 1", "ABC-EN001", "Rare"), "set_name": "Alpha (25th Anniversary Edition)"})
+    prints.append(printing(11, "Card 1", "001r", "Rare", [6100]))
+    products["6100"] = {**product(6100, "Card 1"), "idExpansion": 2}
+    links, report, shared = editions(rows, prints, products, shared_prints=True)
+    # "ABC-EN001" under the original's name could be either printing: never priced.
+    assert not any(key(100 + i) in links for i in range(1, 7))
+    assert report["not_linked"]["reprint_shares_set_code"] == 6 and report["sets_with_same_code_reprint"] == 1
+    # The row named as the reprint takes the reprint's product and nothing else does.
+    assert links[key(200)] == (6100, "trend") and key(200) not in shared
+    assert {pid for pid, _ in links.values()} & set(range(6001, 6007)) == set()
+    # The old regional code was never reprinted: it is the original, but it shares the original's
+    # product with the ambiguous "-EN" row, so it is a shared-print link.
+    assert all(links[key(i)] == (1000 + i, "trend") and shared[key(i)] == 1000 + i for i in range(1, 7))
+    # Without the shared-print switch those stay unpriced too; the named reprint row is still exact.
+    links, report, shared = editions(rows, prints, products)
+    assert set(links) == {key(200)} and shared == {}
+
+
+def test_an_old_regional_code_alone_on_its_printing_is_an_exact_link():
+    rows, prints, products = old_and_new()
+    rows = [row for row in rows if "-EN" not in row["card_number"]]
+    links, report, shared = editions(rows, prints, products)
+    assert links == {key(i): (1000 + i, "trend") for i in range(1, 7)} and shared == {}
+    assert report["sets_tied_by_code"] == 1
+
+
+def test_a_reprint_cardmarket_does_not_list_separately_does_not_block_the_set():
+    rows, prints, products = old_and_new()
+    rows = [row for row in rows if "-EN" in row["card_number"]]
+    for row in prints:
+        if row[0] == 11:
+            row[4] = []                       # CardTrader names no Cardmarket product for the reprint
+    links, report, _ = editions(rows, prints, products)
+    assert links == {key(100 + i): (1000 + i, "trend") for i in range(1, 7)}
+    assert report["sets_with_same_code_reprint"] == 0
+
+
+def test_a_later_pack_with_another_code_and_the_same_numbers_ties_each_set_by_its_code():
+    rows, prints, products = old_and_new()
+    rows = [row for row in rows if "-EN" in row["card_number"]]
+    twin = [{**row, "key": key(300 + i), "set_id": "XYZ", "card_number": row["card_number"].replace("ABC", "XYZ")}
+            for i, row in enumerate(rows)]
+    names = {10: ("abc", "Alpha"), 11: ("xyz", "Alpha Reinforcements")}
+    links, report, _ = editions(rows + twin, prints, products, names)
+    assert all(links[key(100 + i)] == (1000 + i, "trend") for i in range(1, 7))
+    assert all(links[key(300 + i)] == (6001 + i, "trend") for i in range(6))
+    assert report["sets_tied_by_code"] == 2
+    # The first rule ties neither: both expansions score the same for both sets.
+    assert x.cardtrader_links("YUGIOH", rows + twin, prints, products)[0] == {}
+
+
+def test_the_japanese_release_is_not_a_reprint_and_a_set_without_its_own_expansion_stays_untied():
+    rows, prints, products = old_and_new()
+    rows = [row for row in rows if "-EN" in row["card_number"]]
+    links, report, _ = editions(rows, prints, products, {10: ("abc", "Alpha"), 11: ("abc-jp", "Alpha OCG")})
+    assert len(links) == 6 and report["sets_with_same_code_reprint"] == 0
+    # CardTrader lists only the reprint: the score would tie the set to it; the code forbids that.
+    only_reprint = [row for row in prints if row[0] == 11]
+    links, report, _ = editions(rows, only_reprint, products, {10: ("abc", "Alpha"), 11: ("abc-2024", "Alpha (2024 Reprint)")})
+    assert links == {} and report["not_linked"] == {"set_not_tied": 6}
+    # A set another set's code names is not taken by score.
+    other = [{**row, "key": key(400 + i), "set_id": "QQQ"} for i, row in enumerate(rows)]
+    links, _, _ = editions(rows + other, [row for row in prints if row[0] == 10], products, {10: ("abc", "Alpha")})
+    assert set(links) == {key(100 + i) for i in range(1, 7)}
+
+
+def test_short_print_is_common_and_never_displaces_the_common_row():
+    rows, prints, products = old_and_new()
+    rows = [row for row in rows if "-EN" in row["card_number"]]
+    prints = [row for row in prints if row[0] == 10]
+    rows[0]["rarity"] = "Short Print"
+    rows[1]["rarity"] = "Super Short Print"
+    rows.append({**ygo(500, "Card 3", "ABC-EN003", "Short Print"), "set_name": "Alpha"})   # listed twice
+    links, report, _ = editions(rows, prints, products, {10: ("abc", "Alpha")})
+    assert links[key(101)] == (1001, "trend") and links[key(102)] == (1002, "trend")
+    assert links[key(103)] == (1003, "trend") and key(500) not in links
+    assert report["not_linked"] == {"several_printings_share_key": 1}
+    # Two rows equally exact for one printing: neither.
+    rows.append({**ygo(501, "Card 4", "ABC-EN004", "Common"), "set_name": "Alpha"})
+    links, _, _ = editions(rows, prints, products, {10: ("abc", "Alpha")}, shared_prints=True)
+    assert key(104) not in links and key(501) not in links
+
+
+def test_duel_terminal_wording_matches_only_the_parallel_printing():
+    names = {20: ("dt01", "Duel Terminal 1"), 21: ("hac1", "Hidden Arsenal")}
+    rows, prints, products = [], [], {}
+    for i in range(1, 5):
+        rows.append(ygo(i, f"Card {i}", f"DT01-EN{i:03d}", "Duel Terminal Normal Parallel Rare"))
+        prints.append(printing(20, f"Card {i}", f"{i:03d}", "Common", [2000 + i]))
+        rows.append(ygo(10 + i, f"Card {i}", f"HAC1-EN{i:03d}", "Duel Terminal Normal Parallel Rare"))
+        rows.append(ygo(20 + i, f"Card {i}", f"HAC1-EN{i:03d}", "Common"))
+        prints.append(printing(21, f"Card {i}", f"{i:03d}", "Common", [3000 + i]))
+        if i > 1:
+            prints.append(printing(21, f"Card {i}", f"{i:03d}", "Parallel Rare", [4000 + i]))
+    products = {str(row[4][0]): product(row[4][0], row[1]) for row in prints}
+    links, _, _ = x.edition_links(rows, prints, products, names)
+    assert all(links[key(i)] == (2000 + i, "trend") for i in range(1, 5))          # Duel Terminal set
+    assert all(links[key(10 + i)] == (4000 + i, "trend") for i in range(2, 5))     # the parallel
+    assert all(links[key(20 + i)] == (3000 + i, "trend") for i in range(1, 5))     # the common
+    assert key(11) not in links          # CardTrader has no parallel of Card 1: never the common's price
+
+
+def test_a_cardmarket_version_cardtrader_does_not_list_prices_nothing():
+    rows, prints, products = old_and_new()
+    rows = [row for row in rows if "-EN" not in row["card_number"]]
+    prints = [row for row in prints if row[0] == 10]
+    # Cardmarket split Card 1 into print versions; CardTrader names only one of them.
+    products["9001"] = product(9001, "Card 1")
+    links, report, _ = editions(rows, prints, products, {10: ("abc", "Alpha")})
+    assert key(1) not in links and len(links) == 5
+    assert report["not_linked"] == {"cardmarket_version_not_in_cardtrader": 1}
+    # A same-named product in another Cardmarket expansion, or one CardTrader lists, is no version.
+    products["9001"]["idExpansion"] = 77
+    assert len(editions(rows, prints, products, {10: ("abc", "Alpha")})[0]) == 6
+
+
+def english_and_portuguese(size=6):
+    rows, prints, products = [], [], {}
+    for i in range(1, size + 1):
+        rows.append(ygo(i, f"Card {i}", f"OP16-EN{i:03d}", "Common"))
+        rows.append(ygo(100 + i, f"Card {i}", f"OP16-PT{i:03d}", "Common"))
+        prints.append(printing(30, f"Card {i}", f"{i:03d}", "Common", [1000 + i]))
+        products[str(1000 + i)] = product(1000 + i, f"Card {i}")
+    return rows, prints, products, {30: ("op16", "OTS Tournament Pack 16")}
+
+
+def test_prints_sharing_one_cardmarket_product_are_linked_only_with_their_own_switch():
+    rows, prints, products, names = english_and_portuguese()
+    links, report, shared = x.edition_links(rows, prints, products, names)
+    assert links == {} and report["not_linked"] == {"several_printings_share_key": 12}
+    links, report, shared = x.edition_links(rows, prints, products, names, shared_prints=True)
+    assert len(links) == 12 and report["linked_shared_prints"] == 12
+    assert links[key(1)] == links[key(101)] == (1001, "trend") and shared[key(1)] == shared[key(101)] == 1001
+    # merge keeps both printings on the product and marks them; without the mark they are a conflict.
+    merged, bases, conflicts = x.merge({key(1): (1001, "trend")}, links, shared)
+    assert len(merged) == 12 and conflicts == 0 and set(bases.values()) == {x.SHARED_BASIS}
+    assert x.merge({}, links)[0] == {}
+    # A third card reaching the product through the name rule voids all three.
+    merged, _, conflicts = x.merge({key(900): (1001, "trend")}, links, shared)
+    assert key(1) not in merged and key(101) not in merged and key(900) not in merged and conflicts == 3
+
+
+def test_shared_prints_fail_closed_on_unknown_letters_repeats_and_split_products():
+    rows, prints, products, names = english_and_portuguese()
+    rows[1]["card_number"] = "OP16-SE001"                     # letters this rule does not know
+    rows.append(ygo(700, "Card 2", "OP16-PT002", "Common"))   # the Portuguese print listed twice
+    products["9003"] = product(9003, "Card 3")                # Cardmarket has a further version of Card 3
+    links, report, shared = x.edition_links(rows, prints, products, names, shared_prints=True)
+    assert not {key(1), key(101), key(2), key(102), key(700), key(3), key(103)} & set(links)
+    assert len(links) == 6 and len(shared) == 6
+    assert report["not_linked"] == {"cardmarket_version_not_in_cardtrader": 2, "several_printings_share_key": 5}
+
+
+def test_an_artwork_suffix_is_not_read_as_another_cards_number():
+    assert x.printing_number("YUGIOH", "001-v2") == "1v2" and x.printing_number("YUGIOH", "K01") == "1"
+    assert x.printing_number("YUGIOH", "000sec") == "sec" and x.printing_number("DISNEY_LORCANA", "007") == "7"
+    rows, prints, products = old_and_new()
+    rows = [row for row in rows if "-EN" in row["card_number"]]
+    prints = [row for row in prints if row[0] == 10]
+    prints[1][2] = "002-v1"                                   # Card 2 exists in two artworks
+    prints.append(printing(10, "Card 2", "002-v2", "Common", [1900]))
+    products["1900"] = product(1900, "Card 2")
+    links, report, _ = editions(rows, prints, products, {10: ("abc", "Alpha")})
+    assert key(102) not in links and len(links) == 5
+    assert report["not_linked"] == {"several_printings_share_key": 1}
+
+
+def test_cardmarket_names_without_the_star_are_the_same_name():
+    assert x._same_name("Cupsy☆Yummy", "CupsyYummy") and x._same_name("Live Twin Lil-la", "LiveTwin Lil-la")
+    assert not x._same_name("Luster Dragon", "Luster Dragon #2") and not x._same_name("", "")
+    rows, prints, products = old_and_new()
+    rows = [{**row, "name": row["name"].replace("Card ", "Card☆")} for row in rows if "-EN" in row["card_number"]]
+    prints = [[e, name.replace("Card ", "Card☆"), n, r, ids] for e, name, n, r, ids in prints if e == 10]
+    products = {pid: {**value, "name": value["name"].replace("Card ", "Card")} for pid, value in products.items()}
+    assert len(editions(rows, prints, products, {10: ("abc", "Alpha")})[0]) == 6
+
+
+def test_linked_uses_the_edition_rule_only_with_its_switch_and_an_export_that_has_codes():
+    rows, prints, products = old_and_new()
+    first = x.cardtrader_links("YUGIOH", rows, prints, products)
+    assert x.linked("YUGIOH", rows, export(prints, ALPHA), products) == (*first, {})
+    links, report, _ = x.linked("YUGIOH", rows, prints, products, editions=True)      # a plain list
+    assert links == first[0] and report["editions"] == "EXPORT_HAS_NO_EXPANSION_CODES"
+    links, report, shared = x.linked("YUGIOH", rows, export(prints, ALPHA), products, editions=True,
+                                     shared_prints=True)
+    assert len(shared) == 6 and "sets_tied_by_code" in report
+    # Lorcana keeps the first rule whatever the switches say.
+    lorcana_rows = [lorcana(i, f"Hero {i}", "1", str(i)) for i in range(1, 6)]
+    lorcana_prints = [printing(7, f"Hero {i}", f"{i:03d}", "Common", [500 + i]) for i in range(1, 6)]
+    lorcana_products = {str(500 + i): product(500 + i, f"Hero {i}", "Lorcana Single") for i in range(1, 6)}
+    assert x.linked("DISNEY_LORCANA", lorcana_rows, export(lorcana_prints, {7: ("tfc", "First")}),
+                    lorcana_products, editions=True, shared_prints=True) == \
+        (*x.cardtrader_links("DISNEY_LORCANA", lorcana_rows, lorcana_prints, lorcana_products), {})
+
+
+def test_the_switches_build_on_each_other(monkeypatch):
+    for name in ("TCG_R2_CARDTRADER_LINKS_ENABLED", "TCG_R2_CARDTRADER_EDITION_LINKS_ENABLED",
+                 "TCG_R2_CARDTRADER_SHARED_PRINT_LINKS_ENABLED"):
+        monkeypatch.delenv(name, raising=False)
+    assert not x.enabled() and not x.editions_enabled() and not x.shared_prints_enabled()
+    monkeypatch.setenv("TCG_R2_CARDTRADER_SHARED_PRINT_LINKS_ENABLED", "true")
+    monkeypatch.setenv("TCG_R2_CARDTRADER_EDITION_LINKS_ENABLED", "true")
+    assert not x.editions_enabled() and not x.shared_prints_enabled()        # the first switch is off
+    monkeypatch.setenv("TCG_R2_CARDTRADER_LINKS_ENABLED", "true")
+    assert x.editions_enabled() and x.shared_prints_enabled()
+    monkeypatch.setenv("TCG_R2_CARDTRADER_EDITION_LINKS_ENABLED", "false")
+    assert not x.shared_prints_enabled()
+
+
+# ------------------------------------------------------------------ stored export with codes
+class CodedClient(Client):
+    async def list_expansions(self):
+        self.calls.append("expansions")
+        if self.fail:
+            raise RuntimeError("down")
+        return [{"id": 5, "game_id": 4, "code": "abc", "name": "Alpha"},
+                {"id": 6, "game_id": 4, "code": "abc25", "name": "Alpha (25th Anniversary Edition)"}]
+
+
+def test_the_export_is_stored_with_expansion_codes_and_read_back():
+    storage = Storage()
+    rows, status = run(storage, CodedClient())
+    assert status == "FETCHED" and rows.expansions == {5: ["abc", "Alpha"], 6: ["abc25", "Alpha (25th Anniversary Edition)"]}
+    again, status = run(storage, CodedClient(fail=True))
+    assert status == "STORED" and again == rows
+    assert again.expansions == {5: ("abc", "Alpha"), 6: ("abc25", "Alpha (25th Anniversary Edition)")}
+
+
+def test_a_list_stored_without_codes_is_read_again_once_the_edition_switch_is_on(monkeypatch):
+    old = stored(timedelta(days=1))
+    assert run(Storage(old), CodedClient())[1] == "STORED"                 # switch off: as before
+    monkeypatch.setenv("TCG_R2_CARDTRADER_LINKS_ENABLED", "true")
+    monkeypatch.setenv("TCG_R2_CARDTRADER_EDITION_LINKS_ENABLED", "true")
+    storage = Storage(old)
+    rows, status = run(storage, CodedClient())
+    assert status == "FETCHED" and rows.expansions and len(storage.writes) == 1
+    assert run(storage, CodedClient(fail=True))[1] == "STORED"             # and not again
+    # CardTrader down: the stored list still serves the first rule; the edition rule has no codes.
+    rows, status = run(Storage(old), CodedClient(fail=True))
+    assert status == "STORED_STALE" and rows.expansions is None
+    assert x.linked("YUGIOH", [], rows, {}, editions=True)[1]["editions"] == "EXPORT_HAS_NO_EXPANSION_CODES"
+
+
+@pytest.mark.parametrize("value", [None, {}, [], {"x": ["a", "b"]}, {"5": "abc"}, {"5": ["abc"]}, {"5": ["abc", 3]}])
+def test_damaged_expansion_codes_are_not_used(value):
+    assert x._expansions(value) is None
+
+
+# ------------------------------------------------------------------ the two further switches in the job
+def portuguese(rows, prints, products):
+    """Adds set OP16 (English and Portuguese prints of six cards) and names the expansions."""
+    more_rows, more_prints, more_products, names = english_and_portuguese()
+    for i, row in enumerate(more_rows):
+        row["key"] = key(600 + i)
+        row["name"] = "Promo " + row["name"]
+    for row in more_prints:
+        row[1] = "Promo " + row[1]
+        row[4] = [row[4][0] + 4000]
+    rows.extend(more_rows)
+    prints.extend(more_prints)
+    products.update({str(pid + 4000): {**product(pid + 4000, "Promo " + value["name"]), "idExpansion": 3}
+                     for pid, value in ((int(k), v) for k, v in more_products.items())})
+    prints.expansions = {10: ("abc", "Alpha"), **names}
+
+
+def test_job_writes_shared_prints_under_their_own_basis_and_says_so_in_the_quote(monkeypatch):
+    entry, written, _ = job(monkeypatch, blueprints=None, flag="true", editions="true", shared="true",
+                            extra=portuguese)
+    assert entry["status"] == "COMPLETE" and entry["cardtrader"]["linked_shared_prints"] == 12
+    english, other = written[key(600)], written[key(601)]
+    assert english["match_basis"] == other["match_basis"] == x.SHARED_BASIS
+    assert english["cardmarket_product_id"] == other["cardmarket_product_id"] == 5001
+    assert english["quotes"][0]["print_scope"] == "ALL_REGIONAL_PRINTS"
+    assert english["quotes"][0]["physical_valuation_eligible"] is False
+    # Exact links keep their basis and carry no scope.
+    assert written[key(1)]["match_basis"] == x.BASIS and "print_scope" not in written[key(1)]["quotes"][0]
+    assert len(written) == 22 + 12
+
+
+def test_job_keeps_shared_prints_off_without_their_switch_or_their_migration(monkeypatch):
+    for arguments in ({"shared": None}, {"shared": "true", "shared_accepted": False}):
+        entry, written, _ = job(monkeypatch, blueprints=None, flag="true", editions="true", extra=portuguese,
+                                **arguments)
+        assert entry["status"] == "COMPLETE" and entry["cardtrader"]["linked_shared_prints"] == 0
+        assert len(written) == 22 and x.SHARED_BASIS not in {row["match_basis"] for row in written.values()}
+    # The edition switch off: the first rule, exactly as before, though the export carries codes.
+    entry, written, _ = job(monkeypatch, blueprints=None, flag="true", shared="true", extra=portuguese)
+    assert "sets_tied_by_code" not in entry["cardtrader"] and len(written) == 22
+
+
+def test_the_page_label_names_the_shared_prints(monkeypatch):
+    class Conn:
+        async def fetch(self, query, keys):
+            return [{"reference_key": key(1), "source_manifest_sha256": "d" * 64, "match_basis": x.SHARED_BASIS,
+                     "market_value_minor": 100, "quotes": "[]", "observed_at": NOW},
+                    {"reference_key": key(2), "source_manifest_sha256": "d" * 64, "match_basis": x.BASIS,
+                     "market_value_minor": 100, "quotes": "[]", "observed_at": NOW}]
+
+    async def ready(connection):
+        return True
+
+    monkeypatch.setattr(cm, "_ready", ready)
+    items = [{"key": key(1), "source_manifest_sha256": "d" * 64}, {"key": key(2), "source_manifest_sha256": "d" * 64}]
+    asyncio.run(cm.attach_guides(Conn(), items))
+    assert items[0]["basis_condition"] == "Raw · Cardmarket EU guide, all languages and regional prints"
+    assert items[1]["basis_condition"] == "Raw · Cardmarket EU guide, all languages"
+
+
+def test_second_migration_adds_one_value_and_touches_nothing_else():
+    sql = (ROOT / "database/migrations/20261219130000_r2_guides_shared_prints_basis.sql").read_text()
+    body = "\n".join(line for line in sql.splitlines() if not line.strip().startswith("--")).lower()
+    assert ("'mtgjson_mcm_id', 'unique_name_in_anchored_expansion', 'cardtrader_cardmarket_id',\n"
+            "                         'cardtrader_cardmarket_id_shared_prints'") in body
+    assert body.count("alter table tcg.r2_first_cardmarket_guides") == 2
+    assert body.strip().startswith("begin;") and body.strip().endswith("commit;")
+    for forbidden in ("drop table", "truncate", "delete ", "update ", "disable row level", "grant ", "policy"):
+        assert forbidden not in body
+    assert x.SHARED_BASIS in x.SHARED_BASIS_ACCEPTED_SQL and x.SHARED_BASIS not in x.BASIS_ACCEPTED_SQL
