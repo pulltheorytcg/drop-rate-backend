@@ -270,6 +270,19 @@ def lorcast_image(record):
     return f"https://cards.lorcast.io/card/digital/normal/{match.group(1)}.avif"
 
 
+def picture_rule(system_code, provider):
+    """(feed, stored JSON path, test) for a catalogue whose pictures are links built
+    from a stored ID, or None. The same rules as scryfall_image / lorcast_image,
+    for counting without building each record."""
+    if (system_code, provider) == ("MAGIC_THE_GATHERING", "mtgjson"):
+        return "SCRYFALL", "$.details.scryfall_id", lambda value: bool(
+            isinstance(value, str) and _SCRYFALL_ID.fullmatch(value))
+    if (system_code, provider) == ("DISNEY_LORCANA", "lorcast"):
+        return "LORCAST", "$.provider_id", lambda value: bool(
+            isinstance(value, str) and _LORCAST_ID.fullmatch(value))
+    return None
+
+
 def _view(record, digest):
     from .catalogue_browse_groups import group_for
     details = record.get("details", {})
