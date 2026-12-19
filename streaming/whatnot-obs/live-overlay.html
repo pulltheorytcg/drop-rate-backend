@@ -12,12 +12,16 @@
     ?tag=GRADED        change the small label above the card name
     ?site=example.com  change the website shown in the scrolling banner
     ?ig=  ?tt=  ?yt=   your Instagram, TikTok and YouTube handles (without the @)
+    ?stream=pokemon  or  ?stream=onepiece   show "Pokémon Stream" / "One Piece Stream" in the bar
+    ?plate=0           hide the card-name plate (if you don't want to type card names)
+    ?char=assets/characters/name.png   a mascot that pops up beside the logo now and then
 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>Drop Rate live overlay</title>
 <link rel="stylesheet" href="brand.css">
+<script src="theme.js"></script>
 <style>
   body{background:transparent}
   @property --a{syntax:"<angle>";inherits:false;initial-value:0deg}
@@ -48,7 +52,7 @@
 
   /* Brand bar between the two cameras: colours drift slowly */
   .bar{position:absolute;left:0;right:0;top:642px;height:162px;overflow:hidden;
-    background:linear-gradient(110deg,var(--navy),#0d3a7a,var(--navy-2),#3a1a5c,var(--navy),#0d3a7a);
+    background:linear-gradient(110deg,var(--navy),var(--navy-2),var(--navy),var(--navy-2),var(--navy),var(--navy-2));
     background-size:300% 100%;animation:drift 12s ease-in-out infinite alternate}
   @keyframes drift{to{background-position:100% 0}}
   .bar::before{content:"";position:absolute;inset:0;
@@ -57,15 +61,13 @@
   @keyframes sheen{from{background-position:150% 0}to{background-position:-150% 0}}
 
   /* Logo sits on the bar and breaks out of it, up into the face cam */
-  .logo,.logo-shine{position:absolute;left:340px;top:532px;width:400px;z-index:3;animation:bob 5s ease-in-out infinite}
+  .logo{position:absolute;left:340px;top:532px;width:400px;z-index:3;animation:bob 5s ease-in-out infinite}
   .logo{filter:drop-shadow(0 8px 18px rgba(0,0,0,.6)) drop-shadow(0 0 14px rgba(34,223,242,.5))}
   @keyframes bob{50%{transform:translateY(-7px) rotate(-1.5deg)}}
-  .logo-shine{aspect-ratio:1409/955;z-index:4;pointer-events:none;
-    -webkit-mask:url(assets/logo.png) center/contain no-repeat;mask:url(assets/logo.png) center/contain no-repeat}
-  .logo-shine::after{content:"";position:absolute;inset:0;
-    background:linear-gradient(105deg,transparent 35%,rgba(255,255,255,.85) 50%,transparent 65%);
-    transform:translateX(-120%);animation:sweep 5s ease-in-out infinite}
-  @keyframes sweep{0%,55%{transform:translateX(-120%)}100%{transform:translateX(120%)}}
+  /* Gentle glow pulse on the logo (works when OBS opens the file from your folder) */
+  .logo{animation:bob 5s ease-in-out infinite,glowlogo 5s ease-in-out infinite}
+  @keyframes glowlogo{0%,100%{filter:drop-shadow(0 8px 18px rgba(0,0,0,.6)) drop-shadow(0 0 10px rgba(34,223,242,.35)) brightness(1)}
+    50%{filter:drop-shadow(0 8px 18px rgba(0,0,0,.6)) drop-shadow(0 0 26px rgba(255,200,61,.75)) brightness(1.12)}}
 
   /* "On the block" tag, right wing of the bar */
   .tag{position:absolute;right:118px;top:697px;z-index:3;color:var(--navy);
@@ -73,9 +75,12 @@
     animation:slide 3s linear infinite;border:4px solid var(--navy);
     font:400 32px/1 var(--display);letter-spacing:.08em;padding:12px 16px 8px;border-radius:12px}
 
+  .tag.stack{top:680px;text-align:center;padding:10px 18px 8px}
+  .tag small{display:block;margin-top:4px;font:800 18px/1 var(--body);letter-spacing:.38em;text-transform:uppercase}
+
   /* Card-name plate under the banner: put an OBS Text source on it (x 130 to 850, y 900) */
   .plate{position:absolute;left:130px;right:230px;top:880px;height:80px;border-radius:18px;z-index:2;
-    background:rgba(7,27,63,.82);box-shadow:0 8px 22px rgba(0,0,0,.45)}
+    background:var(--navy);opacity:.92;box-shadow:0 8px 22px rgba(0,0,0,.45)}
   .plate::before{content:"";position:absolute;inset:-4px;border-radius:22px;padding:4px;
     background:linear-gradient(90deg,var(--gold),var(--orange),var(--cyan),var(--gold));background-size:300% 100%;
     animation:slide 4s linear infinite;
@@ -84,7 +89,7 @@
 
   /* Scrolling plug banner: website, app, socials. Navy and gold, with a slow light sweep */
   .ticker{position:absolute;left:0;right:0;top:804px;height:62px;overflow:hidden;
-    background:linear-gradient(180deg,#0c2a5c,var(--navy));
+    background:linear-gradient(180deg,var(--navy-2),var(--navy));
     border-top:2px solid var(--gold);border-bottom:2px solid var(--gold)}
   .ticker::after{content:"";position:absolute;inset:0;pointer-events:none;
     background:linear-gradient(105deg,transparent 42%,rgba(255,200,61,.22) 50%,transparent 58%);
@@ -94,10 +99,17 @@
     animation:run 40s linear infinite}
   .ticker .item{display:flex;align-items:center;gap:12px;padding:0 30px}
   .ticker .item em{font-style:normal;color:var(--gold)}
+  .ticker .item svg,.ticker .star{color:var(--gold)}
   .ticker .item svg{width:34px;height:34px;flex:none}
   .ticker .star{width:22px;height:22px;flex:none;animation:spin 6s linear infinite}
   @keyframes run{to{transform:translateX(-50%)}}
   @keyframes spin{to{transform:rotate(360deg)}}
+
+  /* Mascot slot: slides up from behind the bar on the right, waves, drops back down */
+  .char{position:absolute;right:150px;top:420px;height:240px;z-index:2;display:none;
+    filter:drop-shadow(0 8px 16px rgba(0,0,0,.5));transform:translateY(240px);animation:peek 40s ease-in-out infinite}
+  .char.on{display:block}
+  @keyframes peek{0%,80%{transform:translateY(240px)}84%,96%{transform:translateY(0)}88%{transform:translateY(0) rotate(-4deg)}92%{transform:translateY(0) rotate(4deg)}100%{transform:translateY(240px)}}
 
   /* Sparkles that drift up along the bar */
   .spark{position:absolute;width:22px;height:22px;z-index:5;
@@ -118,12 +130,12 @@
   <div class="seam"></div>
   <span class="live"><i></i>LIVE</span>
   <img class="logo" src="assets/logo.png" alt="Drop Rate">
-  <div class="logo-shine"></div>
   <span class="tag" id="tag">ON THE BLOCK</span>
 
-  <div class="ticker"><div class="run"><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="#ffc83d" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>Shop 24/7 <em class="url">droprate.co.uk</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="#ffc83d" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="3"/><circle cx="12" cy="18" r="1" fill="#ffc83d"/></svg>Get the <em>Drop Rate app</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="#ffc83d" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="#ffc83d" stroke="none"/></svg><em class="h-ig">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="#ffc83d"><path d="M14 3h3c.3 2 1.6 3.4 4 3.6v3.1c-1.6 0-3-.5-4-1.2V15a6 6 0 1 1-6-6v3.2a2.8 2.8 0 1 0 3 2.8z"/></svg><em class="h-tt">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="4" fill="#ffc83d"/><polygon points="10,9 16,12 10,15" fill="#071b3f"/></svg><em class="h-yt">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item">Graded slabs &amp; raw hits, every card shown <em>front &amp; back</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="#ffc83d" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>Shop 24/7 <em class="url">droprate.co.uk</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="#ffc83d" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="3"/><circle cx="12" cy="18" r="1" fill="#ffc83d"/></svg>Get the <em>Drop Rate app</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="#ffc83d" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="#ffc83d" stroke="none"/></svg><em class="h-ig">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="#ffc83d"><path d="M14 3h3c.3 2 1.6 3.4 4 3.6v3.1c-1.6 0-3-.5-4-1.2V15a6 6 0 1 1-6-6v3.2a2.8 2.8 0 1 0 3 2.8z"/></svg><em class="h-tt">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="4" fill="#ffc83d"/><polygon points="10,9 16,12 10,15" fill="#071b3f"/></svg><em class="h-yt">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item">Graded slabs &amp; raw hits, every card shown <em>front &amp; back</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg></div></div>
+  <div class="ticker"><div class="run"><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>Shop 24/7 <em class="url">droprate.co.uk</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="3"/><circle cx="12" cy="18" r="1" fill="currentColor"/></svg>Get the <em>Drop Rate app</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><em class="h-ig">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M14 3h3c.3 2 1.6 3.4 4 3.6v3.1c-1.6 0-3-.5-4-1.2V15a6 6 0 1 1-6-6v3.2a2.8 2.8 0 1 0 3 2.8z"/></svg><em class="h-tt">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="4" fill="currentColor"/><polygon points="10,9 16,12 10,15" fill="var(--navy)"/></svg><em class="h-yt">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><span class="theme-line"></span>, every card shown <em>front &amp; back</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>Shop 24/7 <em class="url">droprate.co.uk</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="3"/><circle cx="12" cy="18" r="1" fill="currentColor"/></svg>Get the <em>Drop Rate app</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><em class="h-ig">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M14 3h3c.3 2 1.6 3.4 4 3.6v3.1c-1.6 0-3-.5-4-1.2V15a6 6 0 1 1-6-6v3.2a2.8 2.8 0 1 0 3 2.8z"/></svg><em class="h-tt">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><svg viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="4" fill="currentColor"/><polygon points="10,9 16,12 10,15" fill="var(--navy)"/></svg><em class="h-yt">@droprate</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg><span class="item"><span class="theme-line"></span>, every card shown <em>front &amp; back</em></span><svg class="star" viewBox="0 0 100 100"><polygon fill="currentColor" points="50,0 60,40 100,50 60,60 50,100 40,60 0,50 40,40"/></svg></div></div>
 
-  <div class="plate"></div>
+  <div class="plate" id="plate"></div>
+  <img class="char" id="char" alt="">
 
   
   <!-- Measured from Whatnot phone screenshots, December 2026. On tall phones Whatnot fills the height
@@ -142,9 +154,20 @@
   if (q.get('site')) document.querySelectorAll('.url').forEach(e => e.textContent = q.get('site'));
   // social handles: ?ig=name&tt=name&yt=name (without @)
   for (const k of ['ig','tt','yt']) if (q.get(k)) document.querySelectorAll('.h-'+k).forEach(e => e.textContent = '@' + q.get(k).replace(/[^A-Za-z0-9_.]/g,''));
-  if (q.get('tag')) document.getElementById('tag').textContent = q.get('tag');
+  const tag = document.getElementById('tag');
+  if (q.get('tag')) tag.textContent = q.get('tag');
+  else if (DR_THEME.label) {
+    tag.classList.add('stack');
+    tag.textContent = DR_THEME.label.replace(/ Stream$/, '');
+    const sm = document.createElement('small'); sm.textContent = 'Stream'; tag.appendChild(sm);
+  }
+  document.querySelectorAll('.theme-line').forEach(e => e.textContent = DR_THEME.line);
+  if (q.get('plate') === '0') document.getElementById('plate').style.display = 'none';
+  // mascot: peeks in beside the logo every 40 seconds
+  const ch = document.getElementById('char');
+  if (q.get('char')) { ch.src = q.get('char').replace(/[^A-Za-z0-9_./-]/g, ''); ch.classList.add('on'); }
   // scatter sparkles along the bar
-  const colours = ['#22dff2','#ffc83d','#ff8a2b','#ffffff'];
+  const colours = DR_THEME.spark;
   for (let i = 0; i < 14; i++) {
     const s = document.createElement('i');
     s.className = 'spark';

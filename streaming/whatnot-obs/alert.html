@@ -4,16 +4,16 @@
   Pick the pop-up with ?type=
     hit      BIG HIT            (a big pull)
     grail    GRAIL PULLED       (a top card)
-    winner   WINNER             (someone won something big; add &who=username)
     sold     SOLD
     follow   FOLLOW US          (social plug)
-  Optional: &who=username   &card=Card%20name   &line=Your%20words
+  Optional: &card=Card%20name   &line=Your%20words   &stream=pokemon or &stream=onepiece
 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>Drop Rate pop-up</title>
 <link rel="stylesheet" href="brand.css">
+<script src="theme.js"></script>
 <style>
   body{background:transparent}
   :root{--t:5.2s}
@@ -22,7 +22,7 @@
   .stage{position:absolute;left:110px;right:110px;top:250px;height:360px;display:grid;place-items:center}
 
   .panel{position:relative;width:100%;padding:40px 44px 36px 190px;border-radius:26px;overflow:hidden;
-    background:linear-gradient(135deg,rgba(11,40,86,.96),rgba(7,27,63,.97));
+    background:linear-gradient(135deg,var(--navy-2),var(--navy));
     box-shadow:0 24px 60px rgba(0,0,0,.55);
     animation:panel var(--t) cubic-bezier(.2,.9,.2,1) forwards}
   @keyframes panel{0%{clip-path:inset(0 100% 0 0 round 26px)}
@@ -42,7 +42,7 @@
 
   /* Compass emblem, from the logo */
   .emblem{position:absolute;left:34px;top:50%;width:128px;height:128px;margin-top:-64px;border-radius:50%;
-    background:radial-gradient(circle,#123a73,var(--navy) 70%);box-shadow:0 0 0 3px var(--gold),0 0 30px rgba(255,200,61,.45)}
+    background:radial-gradient(circle,var(--navy-2),var(--navy) 70%);box-shadow:0 0 0 3px var(--gold),0 0 30px rgba(255,200,61,.45)}
   .emblem .ring{position:absolute;inset:8px;border-radius:50%;border:2px dashed rgba(255,200,61,.6);animation:turn 9s linear infinite}
   .emblem svg{position:absolute;inset:14px;animation:spinIn 1.2s .25s cubic-bezier(.2,1.4,.3,1) both}
   @keyframes turn{to{transform:rotate(360deg)}}
@@ -69,9 +69,9 @@
   <div class="stage">
     <div class="panel" id="panel">
       <div class="emblem"><span class="ring"></span>
-        <svg viewBox="0 0 100 100"><polygon fill="#ffc83d" points="50,0 58,42 100,50 58,58 50,100 42,58 0,50 42,42"/>
-          <polygon fill="#22dff2" points="50,24 54,46 76,50 54,54 50,76 46,54 24,50 46,46"/>
-          <circle cx="50" cy="50" r="5" fill="#071b3f"/></svg>
+        <svg viewBox="0 0 100 100"><polygon fill="var(--gold)" points="50,0 58,42 100,50 58,58 50,100 42,58 0,50 42,42"/>
+          <polygon fill="var(--cyan)" points="50,24 54,46 76,50 54,54 50,76 46,54 24,50 46,46"/>
+          <circle cx="50" cy="50" r="5" fill="var(--navy)"/></svg>
       </div>
       <div class="kicker" id="k"></div>
       <h1 id="h"></h1>
@@ -84,7 +84,7 @@
   const clean = v => (v || '').replace(/[<>&"]/g, '').slice(0, 60);
   const who = clean(q.get('who')), card = clean(q.get('card'));
   const types = {
-    hit:    {k:'Live on Drop Rate', h:'Big hit', l: card ? `<b>${card}</b>` : 'Pulled live, right here.'},
+    hit:    {k: DR_THEME.label || 'Live on Drop Rate', h:'Big hit', l: card ? `<b>${card}</b>` : 'Pulled live, right here.'},
     grail:  {k:'Drop Rate', h:'Grail pulled', l: card ? `<b>${card}</b>` : 'One for the collection.'},
     winner: {k:'Congratulations', h:'Winner', l: who ? `<b>@${who}</b>${card ? ' takes ' + card : ''}` : 'Packed and posted with care.'},
     sold:   {k:'Drop Rate', h:'Sold', l: who ? `To <b>@${who}</b>` : 'Next card coming up.'},

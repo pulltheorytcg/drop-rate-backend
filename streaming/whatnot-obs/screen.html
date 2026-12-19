@@ -7,16 +7,18 @@
     ?mode=ending             "Thanks for watching"
   Optional: &line=Your%20text  replaces the small line under the headline.
   Tip: tick "Refresh browser when scene becomes active" so the countdown restarts each time.
+  Optional: &stream=pokemon or &stream=onepiece  (shows "Pokémon Stream" / "One Piece Stream")
 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>Drop Rate screen</title>
 <link rel="stylesheet" href="brand.css">
+<script src="theme.js"></script>
 <style>
   body{background:
-      radial-gradient(900px 700px at 85% 8%,rgba(34,223,242,.35),transparent 60%),
-      radial-gradient(800px 700px at 10% 92%,rgba(255,138,43,.30),transparent 60%),
+      radial-gradient(900px 700px at 85% 8%,var(--glow1),transparent 60%),
+      radial-gradient(800px 700px at 10% 92%,var(--glow2),transparent 60%),
       linear-gradient(170deg,var(--navy-2),var(--navy) 60%);
     display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
   .rays{position:absolute;inset:-400px;opacity:.05;
@@ -35,12 +37,15 @@
   .line{margin-top:46px;font:800 40px/1.35 var(--body);color:var(--cream);max-width:900px}
   .line b{color:var(--cyan)}
   .ribbon{position:absolute;left:0;right:0;bottom:0;height:84px;
-    background:linear-gradient(180deg,#0c2a5c,var(--navy));border-top:2px solid var(--gold);
+    background:linear-gradient(180deg,var(--navy-2),var(--navy));border-top:2px solid var(--gold);
     display:flex;align-items:center;justify-content:center;gap:0;
     font:700 28px/1 var(--body);letter-spacing:.1em;color:var(--cream);text-transform:uppercase;white-space:nowrap}
   .ribbon em{font-style:normal;color:var(--gold)}
   .ribbon b{color:var(--gold);margin:0 22px}
   .hidden{display:none}
+  .kicker{margin-top:34px;font:700 34px/1 var(--body);letter-spacing:.32em;color:var(--cyan);text-transform:uppercase}
+  .kicker:empty{display:none}
+  .kicker+h1{margin-top:14px}
   @property --a{syntax:"<angle>";inherits:false;initial-value:0deg}
   .frame{position:absolute;inset:0;padding:14px;z-index:2;pointer-events:none;
     background:conic-gradient(from var(--a),var(--cyan),var(--blue),var(--gold),var(--orange),var(--red),var(--gold),var(--cyan));
@@ -55,6 +60,7 @@
   <div class="frame"></div>
   <div class="wrap">
     <img class="logo" src="assets/logo.png" alt="Drop Rate">
+    <div class="kicker" id="kick"></div>
     <h1 id="h"></h1>
     <div class="count hidden" id="count">05:00</div>
     <p class="line" id="line"></p>
@@ -71,6 +77,7 @@
   document.getElementById('h').innerHTML = copy.h;
   document.getElementById('line').innerHTML = q.get('line') ? q.get('line').replace(/[<>&]/g,'') : copy.line;
 
+  document.getElementById('kick').textContent = DR_THEME.label;
   if (q.get('handle')) document.querySelector('.ribbon .h').textContent = '@' + q.get('handle').replace(/[^A-Za-z0-9_.]/g,'');
   if (mode === 'starting') {
     const el = document.getElementById('count');
