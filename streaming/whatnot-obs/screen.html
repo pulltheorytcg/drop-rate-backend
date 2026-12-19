@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<!--
+  Drop Rate full-screen cards for Whatnot (OBS Browser Source, 1080 x 1920).
+  Pick the screen with ?mode=
+    ?mode=starting&mins=5    "Starting soon" with a countdown (mins = minutes)
+    ?mode=brb                "Be right back"
+    ?mode=ending             "Thanks for watching"
+  Optional: &line=Your%20text  replaces the small line under the headline.
+  Tip: tick "Refresh browser when scene becomes active" so the countdown restarts each time.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Drop Rate screen</title>
+<link rel="stylesheet" href="brand.css">
+<style>
+  body{background:
+      radial-gradient(900px 700px at 85% 8%,rgba(34,223,242,.35),transparent 60%),
+      radial-gradient(800px 700px at 10% 92%,rgba(255,138,43,.30),transparent 60%),
+      linear-gradient(170deg,var(--navy-2),var(--navy) 60%);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+  .rays{position:absolute;inset:-400px;opacity:.10;
+    background:repeating-conic-gradient(from 0deg at 50% 50%,var(--cyan) 0 6deg,transparent 6deg 18deg);
+    animation:spin 90s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .wrap{position:relative;display:flex;flex-direction:column;align-items:center;padding:0 70px}
+  .logo{width:820px;filter:drop-shadow(0 18px 40px rgba(0,0,0,.55));animation:float 5s ease-in-out infinite}
+  @keyframes float{50%{transform:translateY(-14px)}}
+  h1{margin-top:40px;font:400 150px/.92 var(--display);letter-spacing:.02em;color:var(--gold);
+    -webkit-text-stroke:6px var(--navy);paint-order:stroke fill;
+    text-shadow:0 8px 0 var(--navy),0 18px 30px rgba(0,0,0,.5);text-transform:uppercase}
+  .count{margin-top:46px;font:400 170px/1 var(--display);color:#fff;letter-spacing:.04em;
+    background:rgba(7,27,63,.75);border:6px solid var(--cyan);border-radius:34px;padding:22px 56px 18px;
+    box-shadow:0 0 50px rgba(34,223,242,.35)}
+  .line{margin-top:46px;font:800 40px/1.35 var(--body);color:var(--cream);max-width:900px}
+  .line b{color:var(--cyan)}
+  .ribbon{position:absolute;left:0;right:0;bottom:0;height:70px;
+    background:linear-gradient(90deg,var(--orange),var(--red));display:flex;align-items:center;justify-content:center;
+    font:400 38px/1 var(--display);letter-spacing:.12em;color:#fff;white-space:nowrap}
+  .ribbon b{color:var(--gold);margin:0 22px}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+  <div class="rays"></div>
+  <div class="wrap">
+    <img class="logo" src="assets/logo.png" alt="Drop Rate">
+    <h1 id="h"></h1>
+    <div class="count hidden" id="count">05:00</div>
+    <p class="line" id="line"></p>
+  </div>
+  <div class="ribbon">DROP RATE <b>★</b> SHOP 24/7 AT DROPRATE.CO.UK <b>★</b> TCG</div>
+<script>
+  const q = new URLSearchParams(location.search);
+  const mode = q.get('mode') || 'starting';
+  const copy = {
+    starting:{h:'Starting<br>soon', line:'Grab a seat. <b>Graded slabs, raw hits and singles</b> are coming up.'},
+    brb:{h:'Be right<br>back', line:'Pulling the next cards. <b>Stay in the stream.</b>'},
+    ending:{h:'Thanks for<br>watching', line:'Every card is <b>packed and posted with care</b>. See you at the next drop.'},
+  }[mode] || {h:'Drop Rate', line:''};
+  document.getElementById('h').innerHTML = copy.h;
+  document.getElementById('line').innerHTML = q.get('line') ? q.get('line').replace(/[<>&]/g,'') : copy.line;
+
+  if (mode === 'starting') {
+    const el = document.getElementById('count');
+    el.classList.remove('hidden');
+    let left = Math.max(0, Math.round(parseFloat(q.get('mins') || '5') * 60));
+    const draw = () => {
+      el.textContent = left > 0
+        ? String(Math.floor(left/60)).padStart(2,'0') + ':' + String(left%60).padStart(2,'0')
+        : 'ANY SECOND';
+    };
+    draw();
+    setInterval(() => { if (left > 0) left--; draw(); }, 1000);
+  }
+</script>
+</body>
+</html>

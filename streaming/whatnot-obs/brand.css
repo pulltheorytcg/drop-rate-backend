@@ -1,0 +1,17 @@
+@font-face{font-family:"Bangers";src:url(assets/bangers.woff2) format("woff2");font-display:block}
+/* Drop Rate stream brand: same palette as the Drop Rate app (backend/app/static/styles.css). */
+:root{
+  --navy:#071b3f;
+  --navy-2:#0b2856;
+  --cyan:#22dff2;
+  --blue:#1682ff;
+  --gold:#ffc83d;
+  --orange:#ff8a2b;
+  --red:#ef4a35;
+  --cream:#f8f4e8;
+  --display:"Bangers",Impact,Haettenschweiler,"Arial Narrow Bold","Anton",sans-serif;
+  --body:Inter,"Segoe UI",system-ui,-apple-system,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1080px;height:1920px;overflow:hidden}
+body{font-family:var(--body);color:var(--cream)}

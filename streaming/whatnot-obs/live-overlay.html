@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<!--
+  Drop Rate live overlay for Whatnot (OBS Browser Source, 1080 x 1920, transparent).
+  Sits on top of both cameras. The holes are see-through:
+    - face-cam window (top right)
+    - everything else: the display-stand camera
+  Options (add to the end of the file path in OBS):
+    ?guides=1       show where Whatnot's own buttons and chat roughly sit (for lining up only)
+    ?tag=GRADED     change the small label above the card-name strip
+    ?site=example.com  change the website shown in the scrolling banner
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Drop Rate live overlay</title>
+<link rel="stylesheet" href="brand.css">
+<style>
+  body{background:transparent}
+
+  /* Thin branded frame around the whole picture */
+  .frame{position:absolute;inset:0;border:10px solid var(--navy);
+    box-shadow:inset 0 0 0 4px var(--cyan)}
+  .frame::after{content:"";position:absolute;inset:14px;border:2px solid rgba(255,200,61,.55)}
+
+  /* Logo, top left, below where Whatnot shows your name and viewer count */
+  .logo{position:absolute;left:34px;top:212px;width:300px;
+    filter:drop-shadow(0 6px 14px rgba(0,0,0,.55))}
+
+  /* Face-cam window, top right. Put the face camera exactly behind it in OBS:
+     position 712,212  size 334 x 334 */
+  .facecam{position:absolute;left:700px;top:200px;width:358px;height:358px;
+    border-radius:34px;border:12px solid var(--navy);
+    box-shadow:0 0 0 5px var(--cyan),0 0 0 9px var(--navy),0 10px 30px rgba(0,0,0,.5)}
+  .facecam .live{position:absolute;left:50%;bottom:-30px;transform:translateX(-50%);
+    background:var(--red);color:#fff;font:400 26px/1 var(--display);letter-spacing:.12em;
+    padding:10px 22px 9px;border-radius:999px;border:4px solid var(--navy);white-space:nowrap;
+    display:flex;align-items:center;gap:10px}
+  .facecam .live i{width:14px;height:14px;border-radius:50%;background:#fff;animation:blink 1.4s infinite}
+  @keyframes blink{50%{opacity:.2}}
+
+  /* "On the block" strip. Put an OBS Text source on top of it for the card name. */
+  .block{position:absolute;left:34px;top:452px;width:640px;height:128px;
+    background:linear-gradient(100deg,var(--navy) 0%,var(--navy-2) 100%);
+    border:4px solid var(--cyan);border-radius:22px;
+    box-shadow:0 10px 26px rgba(0,0,0,.45)}
+  .block .tag{position:absolute;left:22px;top:-22px;background:var(--gold);color:var(--navy);
+    font:400 24px/1 var(--display);letter-spacing:.14em;padding:8px 16px 7px;border-radius:10px;
+    border:3px solid var(--navy)}
+
+  /* Scrolling website banner along the bottom edge */
+  .ticker{position:absolute;left:10px;right:10px;bottom:10px;height:58px;overflow:hidden;
+    background:linear-gradient(90deg,var(--orange),var(--red));border-top:4px solid var(--navy)}
+  .ticker .run{position:absolute;top:0;left:0;height:100%;display:flex;align-items:center;white-space:nowrap;
+    font:400 30px/1 var(--display);letter-spacing:.14em;color:#fff;text-shadow:0 2px 0 rgba(0,0,0,.25);
+    animation:run 26s linear infinite}
+  .ticker .run span{padding:0 28px}
+  .ticker .run b{color:var(--gold)}
+  .ticker .run .url{color:var(--navy);background:var(--gold);padding:6px 16px 5px;border-radius:8px;margin:0 6px}
+  @keyframes run{to{transform:translateX(-50%)}}
+
+  /* Light sweep across the logo every few seconds */
+  .logo-wrap{position:absolute;left:34px;top:212px;width:300px;
+    -webkit-mask:url(assets/logo.png) center/contain no-repeat;mask:url(assets/logo.png) center/contain no-repeat;
+    aspect-ratio:742/506;pointer-events:none}
+  .logo-wrap::after{content:"";position:absolute;inset:0;
+    background:linear-gradient(105deg,transparent 35%,rgba(255,255,255,.75) 50%,transparent 65%);
+    transform:translateX(-120%);animation:sweep 6s ease-in-out infinite}
+  @keyframes sweep{0%,60%{transform:translateX(-120%)}100%{transform:translateX(120%)}}
+
+  /* Frame glow breathes slowly */
+  .frame{animation:glow 4s ease-in-out infinite}
+  @keyframes glow{50%{box-shadow:inset 0 0 0 4px var(--cyan),inset 0 0 40px rgba(34,223,242,.45)}}
+
+  /* Lining-up guides (approximate: check against a real test stream) */
+  .guide{position:absolute;display:none;background:rgba(255,0,80,.28);
+    border:3px dashed #ff2d6f;color:#fff;font:700 28px/1.2 var(--body);padding:16px}
+  body.guides .guide{display:block}
+</style>
+</head>
+<body>
+  <div class="frame"></div>
+  <img class="logo" src="assets/logo.png" alt="Drop Rate">
+  <div class="facecam"><span class="live"><i></i>LIVE</span></div>
+  <div class="block"><span class="tag" id="tag">ON THE BLOCK</span></div>
+  <div class="logo-wrap"></div>
+  <div class="ticker"><div class="run" id="run"><span>DROP RATE</span><b>★</b><span>SHOP 24/7 AT <span class="url">DROPRATE.CO.UK</span></span><b>★</b><span>GRADED SLABS &amp; RAW HITS</span><b>★</b><span>EVERY CARD SHOWN FRONT &amp; BACK</span><b>★</b><span>DROP RATE</span><b>★</b><span>SHOP 24/7 AT <span class="url">DROPRATE.CO.UK</span></span><b>★</b><span>GRADED SLABS &amp; RAW HITS</span><b>★</b><span>EVERY CARD SHOWN FRONT &amp; BACK</span><b>★</b></div></div>
+
+  <div class="guide" style="left:0;right:0;top:0;height:190px">Whatnot: your name, viewers, close button</div>
+  <div class="guide" style="right:0;top:820px;width:150px;height:560px">Whatnot side buttons</div>
+  <div class="guide" style="left:0;right:0;bottom:0;height:540px">Whatnot: chat, current item, bid button</div>
+
+<script>
+  const q = new URLSearchParams(location.search);
+  if (q.get('guides') === '1') document.body.classList.add('guides');
+  if (q.get('site')) document.querySelectorAll('.url').forEach(e => e.textContent = q.get('site').toUpperCase());
+  if (q.get('tag')) document.getElementById('tag').textContent = q.get('tag');
+</script>
+</body>
+</html>
