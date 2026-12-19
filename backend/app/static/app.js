@@ -738,7 +738,7 @@ function inventoryVisualCard(item) {
   const valueRow = document.createElement("div");
   valueRow.className = "inventory-card-values";
   const values = [
-    [item.grouped_quantity > 1 ? "Market · each" : "Market", window.DropRateReferenceValue.text(item, value => money(value, item.currency))],
+    [item.grouped_quantity > 1 ? "Market · each" : "Market", window.DropRateReferenceSource.text(item, value => money(value, item.currency))],
     ["Store", window.DropRateInventoryGroups.moneyRange(item, "store_price_minor", value => money(value, item.currency))],
     ["Cost", window.DropRateInventoryGroups.moneyRange(item, "acquisition_cost_minor", value => money(value, item.currency))],
   ];

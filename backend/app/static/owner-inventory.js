@@ -821,7 +821,7 @@ window.DropRateInventory = (() => {
     }
     const sourceDescription = item.reference_value || item.catalogue_reference
       ? window.DropRateReferenceValue.description(item)
-      : item.pricing_method === "CARDMARKET_GUIDE_V1" ? "Source: Cardmarket market-price guide." : "";
+      : "";
     if (sourceDescription) {
       const source = el("details", "owner-market-source");
       source.append(el("summary", "", "About this value"), el("p", "", sourceDescription));

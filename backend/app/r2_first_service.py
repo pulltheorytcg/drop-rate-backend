@@ -37,7 +37,7 @@ SOURCE_ATTRIBUTION = {
     "lorcast": {"label": "Lorcast", "url": "https://lorcast.com/docs/api",
         "coverage": "English printing metadata and card pictures from Lorcast (lorcast.com); physical foil finish is not established."},
     "mtgjson": {"label": "MTGJSON · MIT", "url": "https://mtgjson.com/license/",
-        "coverage": "English paper printing and finish references. Card images from Scryfall (scryfall.com); prices from Cardmarket where linked exactly."},
+        "coverage": "English paper printing and finish references. Card images from Scryfall (scryfall.com)."},
     "cardcollectorcapital": {"label": "Card Collector Capital · CC BY 4.0",
         "url": "https://cardcollectorcapital.com/data",
         "coverage": "Selected Bowman checklists only, reviewed 27 October 2026. Not all sports cards; physical parallel and language need confirmation."},

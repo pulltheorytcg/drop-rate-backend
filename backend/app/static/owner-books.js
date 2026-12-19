@@ -585,8 +585,9 @@
       const result = await apiRequest("/api/v1/owner/books/market-value", {method:"POST", body}, false);
       if (!dialog.open || actor !== actorId || actor !== state.session?.user?.id || revision !== priceRevision) return;
       node("market-result").textContent = result.market_value_minor == null
-        ? result.reason || "No matching market value is available yet."
-        : new Intl.NumberFormat("en-GB", {style:"currency",currency:"GBP"}).format(result.market_value_minor/100) + " · " + result.basis + " · UK sold reference";
+        // A reason that names a price source is not shown (owner decision 19 Dec 2026).
+        ? (result.reason && !/cardmarket|ebay/i.test(result.reason) ? result.reason : "No matching market value is available yet.")
+        : new Intl.NumberFormat("en-GB", {style:"currency",currency:"GBP"}).format(result.market_value_minor/100);
     } catch (error) {
       if (dialog.open && actor === actorId && actor === state.session?.user?.id && revision === priceRevision) node("market-result").textContent = error.message || "Market value could not be checked.";
     }

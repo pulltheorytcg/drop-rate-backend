@@ -43,7 +43,6 @@
     const why = (card.reasons || [])[0];
     if (why) text.append(node("span", "owner-wanted-why", why));
     const price = node("span", "owner-wanted-price", card.price_minor ? gbp(card.price_minor) : "");
-    if (card.price_label) price.title = card.price_label;
     item.append(text, price);
     return item;
   }

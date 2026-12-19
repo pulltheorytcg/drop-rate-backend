@@ -25,7 +25,8 @@ def test_an_out_of_date_guide_is_named_by_date_never_shown_as_value():
     note = _value_note({"market_value_minor": None, "source_kind": "PROVIDER",
                         "reference_selection": {"provider": "Punk Records"},
                         "last_price_at": datetime(2026, 10, 29, 4, 0, tzinfo=timezone.utc)})
-    assert note == ("No current price: the last Cardmarket guide for this printing is from "
+    # Owner decision 19 Dec 2026: the date, never the source.
+    assert note == ("No current price: the last price for this printing is from "
                     "29 Oct 2026, more than 7 days ago.")
 
 
@@ -61,7 +62,9 @@ def test_only_a_guide_older_than_the_window_for_the_same_printing_is_read():
 def test_the_scan_tile_shows_a_suggestions_value_and_labels_all_language_guides():
     js = (ROOT / "backend/app/static/scanner-flow.js").read_text(encoding="utf8")
     assert ': checkMatchText(item))' in js
-    assert 'return "Cardmarket guide, all languages";' in js
+    # Owner decision 19 Dec 2026: the figure and its date only; the source is never worded.
+    assert "valueSourceWords" not in js and "Cardmarket guide" not in js
+    assert 'return [money(amount), graded(item) ? "" : shortDate(picked.pricing_updated_at)]' in js
     assert 'selected(item)?.value_note || "No value yet for this exact card"' in js
 
 
@@ -70,7 +73,7 @@ def test_an_out_of_date_catalogue_price_is_named_by_its_source_and_date():
     note = _value_note({"market_value_minor": None, "source_kind": "CATALOGUE",
                         "last_catalogue_price_at": datetime(2026, 11, 1, 9, 0, tzinfo=timezone.utc),
                         "last_catalogue_price_method": "CATALOGUE_EBAY_V4"})
-    assert note == ("No current price: the last eBay sold price for this printing is from "
+    assert note == ("No current price: the last price for this printing is from "
                     "1 Nov 2026, more than 7 days ago.")
     source = Path(recognition.__file__).read_text(encoding="utf8")
     block = source[source.index("left join lateral (\n            select s.evidence_checked_at"):]

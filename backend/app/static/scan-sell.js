@@ -216,7 +216,7 @@
         if (version.catalogue_id === likely) text.append(el("span", "dr-scan-sell-version-likely", "We think it's this one"));
         text.append(el("span", "dr-scan-sell-version-label", version.label || [version.set_name, version.language, version.variant].filter(Boolean).join(" · ")));
         tile.append(text, el("span", "dr-scan-sell-version-price", Number.isInteger(version.price_minor) ? pounds(version.price_minor)
-          : underGuide(version.guide_minor) ? `Guide ${pounds(version.guide_minor)} (under £1)` : "No price yet"));
+          : underGuide(version.guide_minor) ? `${pounds(version.guide_minor)} (under £1)` : "No price yet"));
         tile.disabled = busy;
         list.append(tile);
       }
@@ -251,7 +251,7 @@
       }
       if (missing("price") && !missing("finish")) {
         box.append(el("p", "dr-scan-sell-hint dr-scan-review-note", underGuide(current.guide_minor)
-          ? `Guide ${pounds(current.guide_minor)} (under £1 minimum): set your price.` : "No price yet: enter one."));
+          ? `${pounds(current.guide_minor)} (under £1 minimum): set your price.` : "No price yet: enter one."));
         const label = el("label", "dr-scan-sell-price", "Your price: ");
         const input = el("input");
         input.type = "text"; input.inputMode = "decimal"; input.placeholder = "£";

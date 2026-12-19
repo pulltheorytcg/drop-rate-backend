@@ -202,7 +202,8 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
     title = card_title(card)
     set_name = set_title(card["set_name_en"])
     rarity = rarity_words(card.get("rarity"))
-    basis = price.get("label") or ""
+    # Owner decision 19 Dec 2026: a public card page shows the price and its date, never where the
+    # price came from. The source stays in the price decision (label, source, match_basis) and the audit.
     checked = price.get("checked_at")
     checked_date = checked.date().isoformat() if isinstance(checked, datetime) else (
         str(checked)[:10] if checked else now.date().isoformat())
@@ -218,7 +219,7 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
             and _text(card.get("name")) != card["name_en"]:
         lines.append(f"This is the Japanese-language card; its Japanese name is {_text(card['name'])}.")
     if has_value:
-        lines.append(f"UK price: {money(minor)} ({basis}, checked {checked_date}).")
+        lines.append(f"UK price: {money(minor)} (checked {checked_date}).")
     elif pokemon:
         lines.append("No current UK price for this card.")
     else:
@@ -236,8 +237,8 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
         "printing": printing_label(card["provider_id"]),
         "set": set_gid or "",
         "price_gbp": f"{minor / 100:.2f}" if has_value else "",
-        "price_basis": basis if has_value else "",
-        "price_sellers": str(price["seller_count"]) if has_value and price.get("seller_count") else "",
+        "price_basis": "",
+        "price_sellers": "",
         "price_checked": checked_date if has_value else "",
         "in_stock": json.dumps(stock) if stock else "",
         "related": json.dumps(related) if related else "",

@@ -35,7 +35,7 @@ def test_owner_manual_search_requires_exact_reference_evidence_and_explicit_sour
     ui = (ROOT / "backend/app/static/scanner-flow.js").read_text()
     # A card has a single customer-facing GBP label, irrespective of source.
     # The API still retains its exact evidence and source classification.
-    assert ui.count('valueOf(item) == null ? "Value unavailable" : "Value: " + money(valueOf(item))') == 1
+    assert ui.count('valueOf(item) == null ? "Value unavailable" : money(valueOf(item))') == 1
 
 
 @pytest.mark.asyncio

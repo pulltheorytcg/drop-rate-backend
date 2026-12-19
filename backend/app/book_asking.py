@@ -7,7 +7,7 @@ checks each one (the ISBN on the listing, binding, language, no lots, no signed 
 it keeps nothing. This module runs that same look-up for catalogue editions, stock first, and keeps
 the result in tcg.book_asking_prices: the lowest, middle and highest of up to three exact listings.
 
-These are ASKING prices. They are labelled "eBay asking, not sold" wherever they are shown and are
+These are ASKING prices. They are labelled as asking, not sold, wherever they are shown (no marketplace named on collector or seller screens) and are
 never written to the sold snapshots.
 
 Budget (lead decision, 6 Dec 2026): the new price lines share at most 500 eBay calls a day

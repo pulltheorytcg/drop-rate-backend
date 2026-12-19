@@ -7,7 +7,7 @@ const grading=dom.window.DropRateGrading,money=minor=>(minor<0?'-£':'£')+(Math
 const grade=(key,asking,sellers,extra={})=>({key,asking_minor:asking,seller_count:sellers,thin:sellers<5,
  expected_sale_minor:asking==null?null:Math.round(asking*.85),net_minor:asking==null?null:30587,gain_minor:asking==null?null:30187,
  listings:asking==null?[]:[{item_id:'1',title:'Pikachu 58/102 PSA 10',url:'https://www.ebay.co.uk/itm/1',delivered_minor:asking}],...extra});
-const check={band:'WORTH_GRADING',label:'Worth grading',basis_label:'UK eBay asking prices for graded copies, not sold prices',
+const check={band:'WORTH_GRADING',label:'Worth grading',basis_label:'UK asking prices for graded copies, not sold prices',
  reason:'A PSA 10 clears the raw value, grading cost and fees with margin, and a PSA 9 does not lose money.',
  raw_value_minor:400,raw_value_source:'Estimate · Cardmarket EU guide',thin:false,stale:false,checked_at:'2026-11-29T10:00:00Z',
  assumptions:{grading_cost_minor:3800,selling_fee_bps:1300,asking_discount_bps:1500,min_profit_minor:4000},check_printing:null,
@@ -30,8 +30,10 @@ let checks=0;
  assert.equal(panel.dataset.band,'WORTH_GRADING');
  assert.match(text,/Worth grading\?/);assert.match(text,/PSA 10£465\.006 sellers£395\.25£305\.87£301\.87/);
  assert.match(text,/2 sellers · thin/);assert.match(text,/BGS 10No listings found/);
- assert.match(text,/Based on UK eBay asking prices for graded copies, not sold prices\./);
- assert.match(text,/Raw value £4\.00 \(Estimate · Cardmarket EU guide\)/);
+ assert.match(text,/Based on UK asking prices for graded copies, not sold prices\./);
+ // Owner decision 19 Dec 2026: the raw value is the figure only; no words name a price source.
+ assert.match(text,/Raw value £4\.00 · grading/);assert.match(text,/Listings used/);
+ assert.doesNotMatch(text.replace(/delivered · [^£]*/g,''),/Cardmarket|eBay|Estimate/);
  assert.match(text,/grading £38\.00 · selling fees 13% · asking prices reduced by 15%/);
  assert.match(text,/minimum profit £40\.00/);assert.match(text,/Nothing is taken off sale automatically\./);
  assert.ok(panel.querySelector('td.is-loss'),'a losing grade is marked');
@@ -45,7 +47,7 @@ let checks=0;
  assert.match(warned.querySelector('.owner-grading-printing').textContent,/^Check the printing: Look-alike versions/);
  const stale=grading.panel({...check,band:'OUT_OF_DATE',label:'Grading check out of date',stale:true},money);
  assert.match(stale.textContent,/out of date/);assert.ok(stale.querySelector('.owner-grading-band.is-neutral'));
- const empty=grading.panel({band:'NOT_CHECKED',label:'Grading not checked yet',reason:'eBay has not been asked yet.',grades:[],assumptions:check.assumptions},money);
+ const empty=grading.panel({band:'NOT_CHECKED',label:'Grading not checked yet',reason:'Graded copies of this card have not been checked yet.',grades:[],assumptions:check.assumptions},money);
  assert.equal(empty.querySelector('table'),null);assert.match(empty.textContent,/Grading not checked yet/);
  assert.equal(grading.panel(null,money),null);checks++;
 }

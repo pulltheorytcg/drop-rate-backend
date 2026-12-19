@@ -635,7 +635,7 @@
         price.value = Number.isSafeInteger(start) ? (start / 100).toFixed(2) : "";
       }
       value.textContent = today ? `Today's value: about ${pounds(today)} each.`
-        : "There is no guide value for this card yet. Enter your price.";
+        : "There is no value for this card yet. Enter your price.";
       condition.textContent = `Condition: ${conditionText(current)}`;
       // No shop picture for this printing yet (every copy of a group is the same printing): "Sell when ready".
       pictureNote.hidden = !noPicture || !free;
@@ -659,7 +659,7 @@
         price.value = Number.isSafeInteger(start) ? (start / 100).toFixed(2) : "";
       }
       value.textContent = today ? `Today's value: about ${pounds(today)}.`
-        : "There is no guide value for this card yet. Enter your price.";
+        : "There is no value for this card yet. Enter your price.";
       condition.textContent = `Condition: ${conditionText(current)}`;
       actions.replaceChildren(...(selling
         ? [action("Change price", changePrice, "is-primary"), action("Stop selling", stopSelling, "is-stop")]
