@@ -182,6 +182,7 @@ class EbayOfficialClient:
         category_id: str | None = None,
         item_location_country: str = "GB",
         fixed_price_only: bool = False,
+        offset: int = 0,
     ) -> dict[str, Any]:
         if query is not None and not isinstance(query, str):
             raise ValueError("eBay search query must be text")
@@ -192,7 +193,13 @@ class EbayOfficialClient:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 200:
             raise ValueError("eBay Browse limit must be between 1 and 200")
 
+        # eBay serves at most the first 10,000 results of one search.
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset + limit > 10_000:
+            raise ValueError("eBay Browse offset must keep the page inside the first 10,000 results")
+
         params: dict[str, str | int] = {"limit": limit}
+        if offset:
+            params["offset"] = offset
         if query and query.strip():
             params["q"] = query.strip()
         if gtin:

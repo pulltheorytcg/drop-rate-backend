@@ -309,6 +309,11 @@ class Settings:
     figure_market_enabled: bool = False
     figure_market_display_enabled: bool = False
     figure_market_pictures_enabled: bool = False
+    # 19 Dec 2026, default off: collect UK eBay football card listings a product line at a time
+    # (200 a call) into tcg.football_listing_observations for the own-price model
+    # (football_listing_sweep.py). Shares the asking ledger and its daily ceiling.
+    football_listing_sweep_enabled: bool = False
+    football_listing_sweep_daily_calls: int = 300
     # Plan 28 stage 0 (11 Dec 2026): a daily whole-catalogue coverage receipt for the founders
     # page (library_coverage.py). Read-only queries; off until the lead switches it on.
     library_coverage_enabled: bool = False
@@ -660,6 +665,9 @@ class Settings:
             figure_market_enabled=_failsafe_boolean("TCG_FIGURE_MARKET_ENABLED", False),
             figure_market_display_enabled=_failsafe_boolean("TCG_FIGURE_MARKET_DISPLAY_ENABLED", False),
             figure_market_pictures_enabled=_failsafe_boolean("TCG_FIGURE_MARKET_PICTURES_ENABLED", False),
+            football_listing_sweep_enabled=_failsafe_boolean("TCG_FOOTBALL_LISTING_SWEEP_ENABLED", False),
+            football_listing_sweep_daily_calls=_bounded_int(
+                "TCG_FOOTBALL_LISTING_SWEEP_DAILY_CALLS", 300, minimum=0, maximum=1500),
             library_coverage_enabled=_failsafe_boolean("TCG_LIBRARY_COVERAGE_ENABLED", False),
             grading_check_enabled=_boolean("TCG_GRADING_CHECK_ENABLED", False),
             grading_cost_minor=_bounded_int("TCG_GRADING_COST_MINOR", 3800, minimum=0, maximum=100000),
