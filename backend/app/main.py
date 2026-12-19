@@ -429,6 +429,11 @@ def create_app() -> FastAPI:
             from . import football_checklist
             maintenance_tasks.append(asyncio.create_task(football_checklist.run_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
+            # Football listings for the own-price model (football_listing_sweep.py). Quiet unless
+            # TCG_FOOTBALL_LISTING_SWEEP_ENABLED=true and its migration is applied.
+            from . import football_listing_sweep
+            maintenance_tasks.append(asyncio.create_task(football_listing_sweep.run_loop(
+                job_db, settings, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
         for enabled,shopify in ((settings.catalogue_daily_refresh_enabled,False),(settings.shopify_auto_sync_enabled,True)):
