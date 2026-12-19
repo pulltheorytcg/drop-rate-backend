@@ -301,6 +301,14 @@ class Settings:
     # NO_CARDMARKET slots and are priced from UK eBay asks into tcg.catalogue_asking_prices
     # (catalogue_asking.py).
     asking_sports_cards_enabled: bool = False
+    # 19 Dec 2026, all default off (figure_market.py). figure_market_enabled (with the feed above on):
+    # sweep UK eBay for Funko Pop! listings, admit exact variants 3 sellers agree on, store asking
+    # observations and prices. figure_market_display_enabled: publish the admitted products as a
+    # catalogue partition and show their asking price. figure_market_pictures_enabled: also show
+    # one priced eBay listing's picture, linked to that listing.
+    figure_market_enabled: bool = False
+    figure_market_display_enabled: bool = False
+    figure_market_pictures_enabled: bool = False
     # Plan 28 stage 0 (11 Dec 2026): a daily whole-catalogue coverage receipt for the founders
     # page (library_coverage.py). Read-only queries; off until the lead switches it on.
     library_coverage_enabled: bool = False
@@ -649,6 +657,9 @@ class Settings:
             asking_dead_end_backoff_enabled=_failsafe_boolean("TCG_ASKING_DEAD_END_BACKOFF_ENABLED", False),
             asking_no_cardmarket_feed_enabled=_failsafe_boolean("TCG_ASKING_NO_CARDMARKET_FEED_ENABLED", False),
             asking_sports_cards_enabled=_failsafe_boolean("TCG_ASKING_SPORTS_CARDS_ENABLED", False),
+            figure_market_enabled=_failsafe_boolean("TCG_FIGURE_MARKET_ENABLED", False),
+            figure_market_display_enabled=_failsafe_boolean("TCG_FIGURE_MARKET_DISPLAY_ENABLED", False),
+            figure_market_pictures_enabled=_failsafe_boolean("TCG_FIGURE_MARKET_PICTURES_ENABLED", False),
             library_coverage_enabled=_failsafe_boolean("TCG_LIBRARY_COVERAGE_ENABLED", False),
             grading_check_enabled=_boolean("TCG_GRADING_CHECK_ENABLED", False),
             grading_cost_minor=_bounded_int("TCG_GRADING_COST_MINOR", 3800, minimum=0, maximum=100000),

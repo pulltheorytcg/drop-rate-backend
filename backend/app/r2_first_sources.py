@@ -123,6 +123,15 @@ def source_descriptor(source: str, language: str = "English") -> SourceDescripto
         return SourceDescriptor(source, "FIGURES", url, "reviewed-figures-2026-11-04-metadata-v1",
             "https://github.com/pulltheorytcg/drop-rate-backend/blob/main/docs/R2_CATALOGUE_EXPANSION_20261104.md",
             "METADATA_ACCESS_DOCUMENTED", url, 131_072, catalogue_language="Not applicable")
+    if source == "ebay_observed_figures":
+        # Owner direction 19 Dec 2026: a Funko Pop! list built from UK eBay listings read through
+        # the official Browse API (figure_market.py). Published from our own admitted products;
+        # never downloaded here.
+        if language not in {"English", "Not applicable"}:
+            raise SourceError("Figure references do not establish a physical language")
+        return SourceDescriptor(source, "FIGURES", "https://www.ebay.co.uk/b/Funko-Pop-Vinyl/bn_7024741468",
+            "ebay-observed-figures-staged", "https://developer.ebay.com/join/api-license-agreement",
+            "METADATA_ACCESS_DOCUMENTED", None, catalogue_language="Not applicable")
     code, _ = _language(language)
     if source == "ygoprodeck":
         # Translated names in a localized API do not establish printing language.
