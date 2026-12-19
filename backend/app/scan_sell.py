@@ -170,9 +170,11 @@ from e
 
 
 def allowed_owner(settings: Any, owner_id: Any, founder: bool) -> bool:
+    from .pilot_access import founders_automatic  # noqa: PLC0415 - Plan 32 step 2: TCG_PILOTS_LIST_ONLY
+
     if not getattr(settings, "scan_sell_enabled", False):
         return False
-    if founder:
+    if founder and founders_automatic(settings):
         return True
     if getattr(settings, "scan_sell_all_sellers", False):
         return True                                     # every seller; the offer rules and /sell checks still apply

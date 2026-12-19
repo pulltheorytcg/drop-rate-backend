@@ -1,6 +1,6 @@
 # Plan 32 — Separate the internal admin area from the seller app
 
-**Status:** plan only, written 19 December 2026. Nothing has been built or changed. Awaiting owner approval.
+**Status:** written 19 December 2026. Owner approved Steps 1 and 2 on 19 December; both are built on branch `claude/tender-tesla-51ztlt` (not merged, Step 2's switch off). Steps 3 to 11 and the decisions in section 8 still await the owner.
 
 **Requested by the owner because:** work sometimes lands only on the founder account, so it is unclear whether sellers see it; and the founder account's layout is cluttered, so features are hard to find and test.
 
