@@ -112,6 +112,7 @@ It is never shown, never changes the answer, never raises, and stores no read te
 - A seller sees nothing and no answer changes. The shadow stores what it stored before: no photo and no read text.
 - The health card shows "Founder and test accounts" beside "Other seller accounts" once a seller scan is answered. The gate counts every account, so a careless seller confirmation can count as a wrong; the split shows where wrongs come from.
 - Reader load: one more whole-card read (about 1.7 s of reader CPU) per shadowed scan, in the one shadow slot, refused while a live read runs (`READER_BUSY`).
+- **A busy reader is tried again (20 Dec 2026).** An open scan camera sends the reader a pre-read frame about every 0.4 s, so a live read is running about half the time; with one try, 35 of the owner's 65 test shadows were `READER_BUSY`. Each reader call of the shadow now waits and tries again (0.3 s, 0.5 s, 0.8 s, 1.2 s, 2 s, 3 s, then every 5 s) for at most 60 s over the whole shadow. At most 6 shadows wait at once; past that, and past 60 s, the shadow is `READER_BUSY` as before. Only a busy reply is tried again. The record gains `busy` (`retries`, `waited_s`, and `gave_up`: `TIME` or `QUEUE_FULL`). The reader service is unchanged: live reads still go first. The answer was sent before the shadow runs, so no seller waits.
 
 **Steps** (each as `scan_bench` did them):
 1. **Today first.** The live free record, or the stored `free_reader_shadow`. When today answered, that is the answer and nothing else runs.

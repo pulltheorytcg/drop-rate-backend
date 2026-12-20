@@ -50,11 +50,12 @@ async function scanWith(w, observation, snapshot) {
   assert.match(sheet, /is not the number read from your card \(FP-046\)/); checks += 1;
   tien.destroy();
 
-  // Kaido P-040 read, ST04-003 offered: a different number is still a doubt.
+  // Kaido P-040 read, ST04-003 offered: a different number is still a doubt. 20 Dec 2026: the reader rated that
+  // read 0.4 (a guess), so the doubt asks the seller to check the number and no longer states the read as fact.
   const kaido = await scanWith(w, {name_english_guess: 'Kaido', card_number: 'P-040', card_number_confidence: 0.4},
     {name: 'Kaido', card_number: 'ST04-003', variant: 'Foil', set_name: 'Starter Deck'});
   kaido.showReview(); await settle(); kaido.openDetails(kaido.items[0]); await settle();
-  assert.match(kaido.details.textContent, /its number \(ST04-003\) is not the number read from your card \(P-040\)/); checks += 1;
+  assert.match(kaido.details.textContent, /Check this one: the number on your card was hard to read, so check it says ST04-003/); checks += 1;
   kaido.destroy();
 
   // A near miss whose name was NOT read the same (Mega Zygarde JP printing) still warns.

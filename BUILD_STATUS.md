@@ -1,3 +1,21 @@
+## 20 December 2026 — R7c shadow waits for a busy reader; a guessed number read is no longer stated as fact (branch `claude/cool-davinci-te9axd`; no migration, no switch)
+
+- **Owner's test (20 Dec, 19:13 to 19:23 UTC, test account, 65 One Piece scans, read only):** shadow answered 19 (17 by today's reader, 2 by R7c); 17 have a confirmation and all 17 agree (gate: 17 answered, 0 wrong, 188 needed). 35 were `READER_BUSY`, 10 `GAME_UNCERTAIN`, 1 has no record.
+- **Fault 1:** the reader log shows a `/v1/read` about every 0.4 s while the scan camera is open (live pre-read frames). The shadow asked once and gave up.
+- **Fix 1:** `r7c_shadow.reader_call` tries a busy reader again for at most 60 s per shadow, at most 6 shadows waiting (`docs/R7C_LIVE.md`). Reader service unchanged. Stored as `busy` on the shadow record.
+- **Fault 2 (owner, and the owner's screen recording of the test):** rightly chosen cards carried "its number (X) is not the number read from your card (Y)". That read is the paid reader's. The 11 Dec one-character rule only covers a number the engine settled from the listing; the recording's Trafalgar Law (OP12-106, read OP12-107 at 0.48) was a library card and still got the line. Others were reads rated 0.35 to 0.55 (OP06-023 for OP13-023, OP14-044 for OP10-058).
+- **Measured since 20 Nov (One Piece, confirmed scans):** a number read rated under 0.60 was not the confirmed card's number in 18 of 38; rated 0.80 or more, 2 of 79.
+- **Fix 2:** `scanner-flow.js`: when the reader rated its number read under 0.60 and it differs from the card's number, the sheet says "the number on your card was hard to read, so check it says X" (still a doubt; nothing is accepted that was not before) and the raw read moves under "Details". Rated 0.60 or more, or unrated: as before (the recording's true warning, read P-041 at 0.80 against a suggested OP05-119, is unchanged).
+- **Unchanged:** every scan answer, score, decision and auto-accept rule; what is stored apart from `busy`.
+- **Tests:** `tests/test_r7c_shadow.py` (busy then answer; picture step; one budget; waiting limit; only busy is retried; count given back on failure; shadow stays the last background task), `tests/ui/scan-read-misread.cjs` (guessed read, rated/unrated, unsettled, one-character rule kept). Full pytest and `tests/ui` pass locally.
+- **Also measured, not changed:** a scan takes about 20 s on the server (median 20.2 s today, 19 to 21 s every week since 23 Nov); about 16 s is the paid vision call. Our reader got no number on 147 of 245 confirmed scans since 5 Dec.
+- **Seen in the recording (24 min: 10 min scanning, 13 min checking 54 cards), not changed here:**
+  - Cards were in toploaders with price stickers, some signed across the art, with glare and movement.
+  - "It comes from our card library, not a checked catalogue card" was on many rightly suggested cards.
+  - "Which version is it?" offers two small pictures with cut-off labels; several were blank. The owner searched by number instead (P-104, OP17-063, ST15-002, P-041).
+  - A plain card was suggested as a stamped or event version (Kid P-003 as "Online Regional 2024 Vol. 2 [Participant]", Sabo OP09-027 as "3rd Anniversary Tournament"), and the plain version was often not among the choices.
+- **Not done:** not yet deployed or checked live. `GAME_UNCERTAIN` silences; version, stamp and language checks; the version row; the library-card line; the trained number reader (off).
+
 ## 20 December 2026 — Football pictures: a page of tiles waits its turn
 
 - **Live before this entry:** PR #1680 merged (`578272c8`), live 17:33 UTC. Owner's test account, 18:27 UTC: of 23 tile picture requests 5 answered 200, 3 answered 404 (no CardSight match) and 15 answered 502.

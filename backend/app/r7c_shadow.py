@@ -23,10 +23,19 @@ Steps (each as the bench did it; scan_bench.run, "vector_data"):
 
 Founder and listed test accounts only (live_pre_read.pre_read_allowed). TCG_R7C_SHADOW, off by default: off, nothing is
 read or stored. The reader's work runs in its "shadow" lane and its nearest lane, both refused at once while a live
-read runs: the shadow then records READER_BUSY and is silent.
+read runs.
+
+20 Dec 2026 (owner's test scans: 35 of 65 shadows were READER_BUSY): an open scan camera sends the reader a pre-read
+frame about every 0.4 s, so a live read is running about half the time and one try was not enough. A busy reader
+call now waits and tries again (reader_call): a few short waits, then every BUSY_DELAYS_S[-1] seconds, for at most
+BUSY_BUDGET_S across the whole shadow. At most MAX_WAITING shadows wait at once (each holds its photo in memory);
+past that, and past the budget, the shadow records READER_BUSY as before. Only a busy reply is tried again, never
+another failure. The answer was sent before any of this runs, so no seller waits for it. What happened is stored
+as ``busy`` (tries again, time waited, why it gave up).
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -51,6 +60,9 @@ UNION_PER_NAME = 40           # scan_bench.UNION_PER_NAME
 UNION_MAX = 80                # scan_bench.UNION_MAX
 VOTE_UNCERTAIN = max(r7c.VOTE_MARGINS)   # 0.05: the most cautious threshold the bench measured; silent below it
 NAME_CACHE_S = 6 * 3600
+BUSY_DELAYS_S = (0.3, 0.5, 0.8, 1.2, 2.0, 3.0, 5.0)   # the wait before each further try; the last one repeats
+BUSY_BUDGET_S = 60.0          # the longest one shadow waits on a busy reader, over all its calls
+MAX_WAITING = 6               # shadows waiting on a busy reader at once (each holds one photo)
 
 # scan_bench.PRINTINGS_SQL and NAME_SEARCH_SQL, unchanged.
 PRINTINGS_SQL = """
@@ -239,10 +251,48 @@ class Silent(Exception):
     """R7c could not look: the reason is stored and the shadow is silent."""
 
 
+def is_busy(status: int, body: Mapping[str, Any]) -> bool:
+    return status == 503 and str(body.get("error") or "").startswith("BUSY")
+
+
 def _busy(status: int, body: Mapping[str, Any], what: str) -> Silent:
-    if status == 503 and str(body.get("error") or "").startswith("BUSY"):
+    if is_busy(status, body):
         return Silent("READER_BUSY")
     return Silent(f"{what}_{body.get('error') or status}")
+
+
+_waiting = {"n": 0}
+
+
+async def _sleep(seconds: float) -> None:
+    await asyncio.sleep(seconds)
+
+
+async def reader_call(settings: Any, path: str, body: Mapping[str, Any], timeout: float,
+                      busy: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """reader_post, tried again while the reader is busy with a live read (module note, 20 Dec 2026). ``busy`` is
+    this shadow's own tally, shared by its calls: one budget for the whole shadow."""
+    status, reply = await reader_post(settings, path, body, timeout)
+    if not is_busy(status, reply):
+        return status, reply
+    if _waiting["n"] >= MAX_WAITING:
+        busy["gave_up"] = "QUEUE_FULL"
+        return status, reply
+    _waiting["n"] += 1
+    try:
+        while True:
+            delay = BUSY_DELAYS_S[min(int(busy.get("retries") or 0), len(BUSY_DELAYS_S) - 1)]
+            if float(busy.get("waited_s") or 0.0) + delay > BUSY_BUDGET_S:
+                busy["gave_up"] = "TIME"
+                return status, reply
+            await _sleep(delay)
+            busy["waited_s"] = round(float(busy.get("waited_s") or 0.0) + delay, 2)
+            busy["retries"] = int(busy.get("retries") or 0) + 1
+            status, reply = await reader_post(settings, path, body, timeout)
+            if not is_busy(status, reply):
+                return status, reply
+    finally:
+        _waiting["n"] -= 1
 
 
 async def shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run_id: Any, data: bytes,
@@ -256,6 +306,7 @@ async def shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run
     settings = settings or get_settings()
     began = time.perf_counter()
     ms: dict[str, float] = {}
+    busy: dict[str, Any] = {}
 
     def lap(name: str, since: float) -> float:
         now = time.perf_counter()
@@ -301,8 +352,8 @@ async def shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run
                     {"name": "lower", "fill": FILL}] + cuts
             if use_trained:
                 cuts[0]["trained"] = cuts[2]["trained"] = True
-        status, reply = await reader_post(settings, "/v1/read", {"image_b64": base64.b64encode(data).decode("ascii"),
-                                                                 "cuts": cuts, "lane": "shadow"}, READ_TIMEOUT_S)
+        status, reply = await reader_call(settings, "/v1/read", {"image_b64": base64.b64encode(data).decode("ascii"),
+                                                                 "cuts": cuts, "lane": "shadow"}, READ_TIMEOUT_S, busy)
         if status != 200:
             raise _busy(status, reply, "READ")
         whole = (reply.get("reads") or {}).get(f"card@{FILL}@det{WHOLE_DET}") or {}
@@ -348,8 +399,8 @@ async def shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run
         want_sims = [str(r.get("image_url")) for r in text_cands + all_union if r.get("image_url")]
         sims: dict[str, Any] = {}
         if not final:
-            status, many = await reader_post(settings, "/v1/features/nearest", {
-                "indexes": games, "k": K, "fill": FILL, "image_b64": b64}, NEAREST_TIMEOUT_S)
+            status, many = await reader_call(settings, "/v1/features/nearest", {
+                "indexes": games, "k": K, "fill": FILL, "image_b64": b64}, NEAREST_TIMEOUT_S, busy)
             if status != 200:
                 raise _busy(status, many, "NEAREST")
             per_game = {g: v.get("nearest") or [] for g, v in (many.get("by_index") or {}).items()
@@ -372,8 +423,8 @@ async def shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run
         union_rows = union_rows[:UNION_MAX]
         want_sims = list(dict.fromkeys(want_sims + [str(r.get("image_url")) for r in union_rows if r.get("image_url")]))
         # 5. The voted game's nearest k200 (the list the vote already has, or one call), and the candidates' sims.
-        status, near = await reader_post(settings, "/v1/features/nearest", {
-            "index": game, "k": K, "fill": FILL, "image_b64": b64, "sims_for": want_sims}, NEAREST_TIMEOUT_S)
+        status, near = await reader_call(settings, "/v1/features/nearest", {
+            "index": game, "k": K, "fill": FILL, "image_b64": b64, "sims_for": want_sims}, NEAREST_TIMEOUT_S, busy)
         if status != 200:
             raise _busy(status, near, "NEAREST")
         nearest = near.get("nearest") or []
@@ -396,6 +447,8 @@ async def shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run
                                                         "source", "vrank", "sim")})
     except Silent as why:
         out["reason"] = str(why)[:60]
+    if busy:
+        out["busy"] = busy
     out.update(ms=round((time.perf_counter() - began) * 1000, 1), ms_parts=ms)
     return out
 

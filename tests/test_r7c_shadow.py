@@ -51,6 +51,8 @@ class World:
         self.reads = {"card@0.86@det2000": {"lines": ["KYROS", "OP06-007", "ONE PIECE"]},
                       "strip@0.86": {"lines": ["OP06-007"]}, "name@0.86": {"lines": ["Kyros"]}, "lower@0.86": {"lines": []}}
         self.reader_status = {"read": 200, "nearest": 200}
+        self.busy_first = {"read": 0, "nearest": 0}     # this many busy replies before the real one
+        self.slept = []
 
     # database
     async def fetch(self, sql, *args):
@@ -81,6 +83,10 @@ class World:
     # reader
     async def post(self, settings, path, body, timeout):
         self.calls.append((path, body))
+        which = "read" if path == "/v1/read" else "nearest"
+        if self.busy_first[which] > 0:
+            self.busy_first[which] -= 1
+            return 503, {"error": "BUSY_LIVE", "lane": "shadow"}
         if path == "/v1/read":
             if self.reader_status["read"] != 200:
                 return self.reader_status["read"], {"error": "BUSY_LIVE" if self.reader_status["read"] == 503 else "X"}
@@ -103,6 +109,11 @@ def world(monkeypatch):
         yield w
     monkeypatch.setattr(r7c_shadow, "user_connection", connection)
     monkeypatch.setattr(r7c_shadow, "reader_post", w.post)
+
+    async def sleep(seconds):                       # no test waits for real
+        w.slept.append(seconds)
+    monkeypatch.setattr(r7c_shadow, "_sleep", sleep)
+    monkeypatch.setattr(r7c_shadow, "_waiting", {"n": 0})
 
     async def allowed(conn, settings=None):
         return w.admin
@@ -227,6 +238,87 @@ def test_a_busy_or_failed_reader_is_a_recorded_silence(world, which, status, rea
     world.reader_status[which] = status
     out, = go(world, SILENT_LIVE)
     assert out["by"] is None and out["reason"] == reason and out["error"] is None
+
+
+# --- 20 Dec 2026: a busy reader is tried again (35 of the owner's 65 test shadows were READER_BUSY) -------------------
+
+
+def test_a_busy_reader_is_tried_again_until_it_answers(world):
+    world.busy_first["read"] = 2
+    out, = go(world, SILENT_LIVE)
+    assert out["by"] == "r7c" and out["number"] == "OP06-007" and out["reason"] is None
+    assert out["busy"] == {"retries": 2, "waited_s": 0.8}
+    assert world.slept == list(r7c_shadow.BUSY_DELAYS_S[:2])
+    assert [path for path, _ in world.calls].count("/v1/read") == 3
+    assert r7c_shadow._waiting["n"] == 0
+
+
+def test_a_busy_picture_step_is_tried_again_without_reading_the_photo_again(world):
+    world.busy_first["nearest"] = 3
+    out, = go(world, SILENT_LIVE)
+    assert out["by"] == "r7c" and out["busy"]["retries"] == 3
+    paths = [path for path, _ in world.calls]
+    assert paths.count("/v1/read") == 1 and paths.count("/v1/features/nearest") == 4
+
+
+def test_the_wait_is_one_budget_for_the_whole_shadow_and_then_it_is_busy_as_before(world):
+    world.reader_status["read"] = 503
+    out, = go(world, SILENT_LIVE)
+    assert out["by"] is None and out["reason"] == "READER_BUSY" and out["error"] is None
+    assert out["busy"]["gave_up"] == "TIME"
+    assert 0 < sum(world.slept) <= r7c_shadow.BUSY_BUDGET_S and out["busy"]["waited_s"] == round(sum(world.slept), 2)
+    assert out["busy"]["retries"] == len(world.slept) < 30
+    assert r7c_shadow._waiting["n"] == 0
+
+
+def test_the_budget_is_shared_by_the_read_and_the_picture_step(world, monkeypatch):
+    monkeypatch.setattr(r7c_shadow, "BUSY_BUDGET_S", 1.0)       # room for 0.3 + 0.5 only
+    world.busy_first.update(read=2, nearest=5)
+    out, = go(world, SILENT_LIVE)
+    assert out["reason"] == "READER_BUSY" and out["busy"] == {"retries": 2, "waited_s": 0.8, "gave_up": "TIME"}
+
+
+def test_past_the_waiting_limit_a_shadow_does_not_wait(world, monkeypatch):
+    monkeypatch.setattr(r7c_shadow, "_waiting", {"n": r7c_shadow.MAX_WAITING})
+    world.busy_first["read"] = 1
+    out, = go(world, SILENT_LIVE)
+    assert out["reason"] == "READER_BUSY" and out["busy"] == {"gave_up": "QUEUE_FULL"}
+    assert world.slept == [] and len(world.calls) == 1
+    assert r7c_shadow._waiting["n"] == r7c_shadow.MAX_WAITING
+
+
+@pytest.mark.parametrize("status", [0, 500, 401])
+def test_only_a_busy_reply_is_tried_again(world, status):
+    world.reader_status["read"] = status
+    out, = go(world, SILENT_LIVE)
+    assert out["reason"] == "READ_X" and "busy" not in out and world.slept == [] and len(world.calls) == 1
+
+
+def test_a_shadow_that_never_met_a_busy_reader_stores_no_busy_note(world):
+    out, = go(world, SILENT_LIVE)
+    assert out["by"] == "r7c" and "busy" not in out and world.slept == []
+
+
+def test_the_waiting_count_is_given_back_when_a_try_fails_outright(world, monkeypatch):
+    world.busy_first["read"] = 1
+    real = world.post
+
+    async def post(settings, path, body, timeout):
+        if len(world.calls) >= 1:
+            raise RuntimeError("reader gone")
+        return await real(settings, path, body, timeout)
+    monkeypatch.setattr(r7c_shadow, "reader_post", post)
+    out, = go(world, SILENT_LIVE)
+    assert out["error"] == "RuntimeError" and r7c_shadow._waiting["n"] == 0
+
+
+def test_the_waiting_is_after_the_answer_and_last_in_line():
+    """The wait must never hold anything a scan needs: the shadow is the last background task of the scan."""
+    import inspect
+    from app import recognition
+    source = inspect.getsource(recognition)
+    tail = source[source.index("schedule_r7c_shadow(background_tasks"):]
+    assert tail.split("\n")[1].strip() == "return result"
 
 
 def test_it_never_raises(world, monkeypatch):
