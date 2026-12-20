@@ -681,3 +681,15 @@ def test_old_picture_route_fallback_is_a_404_for_a_key_that_is_not_our_card(monk
     with pytest.raises(Exception) as caught:
         ask("detail")
     assert getattr(caught.value, "status_code", None) == 404 and calls == []
+
+
+def test_a_page_of_tiles_waits_its_turn_instead_of_being_refused(monkeypatch):
+    # Production 20 Dec 2026: 15 of 23 tile pictures answered 502 because the wait limit was 1.5 s.
+    from app import football_cardsight_live as live_mod
+    for name in ("TCG_FOOTBALL_CARDSIGHT_REQUESTS_PER_SECOND", "TCG_FOOTBALL_CARDSIGHT_MAX_PACING_WAIT_SECONDS"):
+        monkeypatch.delenv(name, raising=False)
+    config = live_mod.LiveConfig.from_env()
+    # 24 tiles, about two calls each, all asked at once, must fit inside the wait.
+    assert 48 / config.requests_per_second <= config.max_pacing_wait_seconds
+    monkeypatch.setenv("TCG_FOOTBALL_CARDSIGHT_MAX_PACING_WAIT_SECONDS", "999")
+    assert live_mod.LiveConfig.from_env().max_pacing_wait_seconds <= 40.0

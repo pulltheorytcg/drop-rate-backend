@@ -1,3 +1,9 @@
+## 20 December 2026 — Football pictures: a page of tiles waits its turn
+
+- **Live before this entry:** PR #1680 merged (`578272c8`), live 17:33 UTC. Owner's test account, 18:27 UTC: of 23 tile picture requests 5 answered 200, 3 answered 404 (no CardSight match) and 15 answered 502.
+- **Fault:** the 15 were refused by our own pacing (2 requests a second, at most 1.5 s wait); the app does not ask again.
+- **Fix:** requests queue up to 25 s (`TCG_FOOTBALL_CARDSIGHT_MAX_PACING_WAIT_SECONDS`, at most 40) at 3 a second. Allowance caps unchanged.
+
 ## 20 December 2026 — Football pictures: the old picture route falls back to CardSight
 
 - **Live before this entry:** PR #1676 merged (`09c964d7`), migration `20261220130000` applied, hides recorded (20 lines, 12,049 rows) and parallel linking on; football republished 16:18 UTC as generation 3 with 71,912 records (was 130,378). CardSight US-based prices stay off (owner, 20 Dec).
