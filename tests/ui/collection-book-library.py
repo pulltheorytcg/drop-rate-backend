@@ -55,7 +55,9 @@ def main():
                 }''')
                 page.get_by_role('button',name='Choose cover',exact=True).click()
                 save=page.get_by_role('button',name='Use this cover',exact=True)
-                page.wait_for_function('document.querySelector(".owner-book-cover img")?.naturalWidth === 160')
+                # Shown, not only decoded: the picture's load handler shows it and enables the button together, and
+                # naturalWidth can be read as 160 a moment before that handler has run (CI, 20 Dec 2026).
+                page.wait_for_function('(() => { const i = document.querySelector(".owner-book-cover img"); return !!i && i.naturalWidth === 160 && !i.hidden; })()')
                 assert save.is_enabled()
                 assert not page.evaluate('calls.some(c=>c.method)')
                 assert page.locator('.owner-item-dialog').evaluate('e=>e.scrollWidth<=e.clientWidth+1')
