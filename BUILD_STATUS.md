@@ -1,3 +1,14 @@
+## 20 December 2026 — Pictures: missing Pokémon pictures matched, blurry CardTrader thumbnails replaced (two switches, off until released)
+
+- **Owner (20 Dec):** find the missing pictures; pictures look pixelated.
+- **Found:** all 1,475 CardTrader Pokémon pictures we store point at CardTrader's `preview_` thumbnail (180 px wide). The same blueprint's full upload is 313 to 870 px (150 sampled, all usable, median 570).
+- **Fix, new pictures (no switch):** both CardTrader fills take the full upload first, thumbnail only if it fails.
+- **Fix, stored thumbnails:** `TCG_CARDTRADER_PICTURE_FULL_SIZE_ENABLED` (default off). Daily pass swaps 300 rows a day, only where the stored thumbnail is still exactly there; old address and checksum kept in `evidence.image_reference`; unusable full file keeps the thumbnail; honours the bulk hold.
+- **Missing pictures:** `TCG_CARDTRADER_POKEMON_PICTURES_V2_ENABLED` (default off) adds four exact-match rules (same reviewed expansion, same language, exactly one candidate on both sides): verified numbering for uncheckable Japanese trainer names, five reviewed Japanese-only expansions (refused if any blueprint offers English), two sets whose printed totals our source gets wrong, EX trainer kit halves by printed total. Replay against production rows (read only): 116 matched (Japanese 96, English 20), every pair checked by eye.
+- **Still blank after this:** English 61 (holo pairs, stamped-only at source, no source expansion), Japanese 620 (PMCG1-6 277, neo1-4 323: no reachable source carries their numbers), Naruto Kayou sealed 4 (15 Oct decision: rights not established), figures 6 (no licensed picture route), baseball checklists 1,822 (no picture field). One data fault seen: an `exu` card number stored as `%3F/28`.
+- **Tests:** `tests/test_cardtrader_pokemon_pictures_v2.py` (switch off, exact match, wrong language, totals, shared expansion, invalid addresses, failed download, retry, partial failure, cursor, bulk hold) and updated fill tests. Full pytest passed.
+- **Not done at this entry:** switches off; no deployed run.
+
 ## 20 December 2026 — Browse: products with a picture come first in the default order (switch off until released)
 
 - **Owner (20 Dec):** products without a picture are not hidden; find their pictures, and lead the default order with what people want to see.
