@@ -8,6 +8,16 @@
 - **Tests:** `tests/ui/founder-reader-indexes.cjs` (hidden before access, loads only on request, double tap posts once, building/ready/switch off/reader down/refused build, signed out), one registration test in `tests/test_reader_indexes_persist.py`.
 - **Not done (owner):** merge and deploy; press Build; when every game is ready, restart the reader once and check the indexes come back as restored.
 
+## 20 December 2026 — Football pictures from CardSight for the card being viewed, behind switches
+
+- **Owner (20 Dec):** "We're not going to use eBay listings as photos... We're going to be using the official photos that CardSight provide us." The eBay-photo branch is shelved (not merged).
+- **What (`football_cardsight_live.py`, `football_cardsight_api.py`, migration `20261220120000_football_cardsight_cache.sql`, `docs/FOOTBALL_CARDSIGHT_LIVE_20261220.md`):** a checklist row is matched to exactly one CardSight card (season, line, subset, number and player all agree; two or zero fits = nothing); its picture is fetched through our server when a person views the card. Parallels never borrow the base picture.
+- **Cache, inside CardSight's terms 3(c):** viewed cards only, 7 days (pictures, matches) / 24 h (our computed figure only), never half or more of a subset, caps 5,000 pictures / 100 MB, purge every 30 minutes, founder purge-all (`DELETE_ALL_CARDSIGHT_CACHE`) for subscription end. No prefetch or bulk path (a test fails if one appears). Never recognition, training, coverage or export.
+- **Allowance:** football share 2,000 billed calls a month inside the plan's 5,000 (one per newly viewed card for the match, one per price); picture calls were not billed when measured.
+- **Switches (default off):** `TCG_FOOTBALL_CARDSIGHT_PICTURES_ENABLED`, `TCG_FOOTBALL_CARDSIGHT_GRID_PICTURES_ENABLED`, `TCG_FOOTBALL_CARDSIGHT_PRICES_ENABLED`. Boot log `FOOTBALL_CARDSIGHT_LIVE` shows the switches and whether the key is set.
+- **Measured live (87 calls):** 27 of 42 sampled rows matched (64%); 8 of 9 matched base cards had a picture.
+- **Not done / owner decisions open:** CardSight prices are documented as US dollars, so the price switch stays off until the owner rules on wording; written confirmation from CardSight on caching and on "no competing product" not requested yet; scan-result screen not checked.
+
 ## 20 December 2026 — Football prices from matched UK listings (three sellers), behind switches
 
 - **Owner (20 Dec):** "with football, lets get the prices. we need pictures for football too." Also decided the same day: eBay listing photos are not to be shown as football pictures; CardSight's pictures are the football picture source (separate work, in progress; bulk storage of CardSight pictures is outside its terms and is not built).
