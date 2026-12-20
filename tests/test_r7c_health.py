@@ -73,6 +73,20 @@ def test_the_report_splits_branches_game_votes_silences_and_names_every_wrong():
     assert out["gate"]["answered_needed_with_wrongs_so_far"] == 279 and out["gate"]["meets"] is False
 
 
+def test_founder_and_test_accounts_are_counted_beside_other_sellers():
+    """20 Dec 2026: every account shadowed. A shadow from before the split is a founder or test account's."""
+    rows = [row(i) for i in range(3)] + [row(10 + i) for i in range(4)]
+    for r in rows[3:]:
+        r["shadow"]["account"] = "seller"
+    rows[0]["shadow"]["account"] = "listed"
+    rows[3]["shadow"]["answer"] = {"number": "OP06-012", "name": "Nami"}
+    out = h.report(rows)
+    assert (out["by_account"]["listed"]["answered"], out["by_account"]["listed"]["wrong"]) == (3, 0)
+    assert (out["by_account"]["seller"]["answered"], out["by_account"]["seller"]["wrong"]) == (4, 1)
+    assert out["overall"]["answered"] == 7, "the gate counts every account"
+    assert h.report([row(1)])["by_account"]["seller"]["answered"] == 0
+
+
 def test_the_gate_is_met_with_188_answered_and_none_wrong():
     out = h.report([row(i) for i in range(188)])
     assert out["overall"]["meets_gate"] and out["gate"]["meets"]

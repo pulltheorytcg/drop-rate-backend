@@ -1,3 +1,13 @@
+## 20 December 2026 — R7c shadow for every account's scans, behind its own switch (branch `claude/cool-davinci-te9axd`; no migration)
+
+- **Owner (20 Dec):** "every seller account should be there, whatever information we're able to get to build our own scanner out and improve it helps".
+- **Why not the test list:** `TCG_LIVE_PRE_READ_OWNER_IDS` also gives an account free-first answers, the live pre-read, kept scan photos, the paid check and the stream probe. Listing every seller there would change what sellers see and keep their photos.
+- **Change:** `TCG_R7C_SHADOW_ALL_ACCOUNTS` (default off; needs `TCG_R7C_SHADOW`). On, `r7c_shadow.py` runs after every account's scan and records `account` (`listed` / `seller`). `r7c_health.py` adds `by_account`; the founders card shows the two groups once a seller scan is answered. Nothing else reads the switch (test).
+- **Unchanged:** every scan answer, what a seller sees, what is stored (no photo, no read text), the founder/test rule for every other feature.
+- **Live on 20 Dec (read only):** 4 seller accounts and 3 founder accounts; since 20 Nov only "Drop Rate - TEST ACCOUNT" and two founder accounts have scans with our reader's record.
+- **Tests:** `tests/test_r7c_shadow.py` (off: a seller gets nothing; on: recorded as `seller`; a founder stays `listed`; only two modules read the switch), `tests/test_r7c_health.py` (the split; the gate counts every account), `tests/ui/founder-r7c-health.cjs`.
+- **Not done:** merge and deploy; set the switch on `drop-rate-api-live`. Keeping every seller's scan photos is a separate decision (`docs/RECOGNITION_ENGINE_V1.md`, source-image retention) and is not part of this.
+
 ## 20 December 2026 — Football: duplicate parallel pages, line names, non-UK hide (all behind switches)
 
 - **Live before this entry:** PR #1674 merged (`96f7e247`), migration `20261220120000` applied through the gate, CardSight football pictures switched on 15:09 UTC (tiles and details); football prices displayed since 14:40 UTC (260 printings, at least three UK sellers each).

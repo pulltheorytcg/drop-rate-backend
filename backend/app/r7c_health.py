@@ -179,7 +179,8 @@ def report(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             silences[reason] = silences.get(reason, 0) + 1
             continue
         ok = same_card(answer, row.get("confirmed_number"), row.get("confirmed_name"))
-        scored.append(({"by": shadow["by"], "version": version, "game_by": shadow.get("game_by") or ("today" if shadow["by"] == "today" else None)}, ok))
+        scored.append(({"by": shadow["by"], "version": version,
+                        "account": "seller" if shadow.get("account") == "seller" else "listed", "game_by": shadow.get("game_by") or ("today" if shadow["by"] == "today" else None)}, ok))
         if not ok:
             wrongs.append({"run": str(row.get("run_id") or "")[:8],
                            "at": row["created_at"].isoformat() if hasattr(row.get("created_at"), "isoformat") else row.get("created_at"),
@@ -198,6 +199,9 @@ def report(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
                       "r7c": tally((m, ok) for m, ok in scored if m["by"] == "r7c")},
         "r7c_by_game_vote": {g: tally((m, ok) for m, ok in scored if m["by"] == "r7c" and m["game_by"] == g)
                              for g in by_game},
+        # 20 Dec 2026: founder and listed test accounts beside every other seller (TCG_R7C_SHADOW_ALL_ACCOUNTS). A
+        # shadow recorded before the split is a founder or test account's.
+        "by_account": {a: tally((m, ok) for m, ok in scored if m["account"] == a) for a in ("listed", "seller")},
         "by_version": {v: tally((m, ok) for m, ok in scored if m["version"] == v)
                        for v in sorted({m["version"] for m, _ in scored})},
         "trained_number_reads": trained_summary(reads),
