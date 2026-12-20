@@ -9,15 +9,17 @@
 - **Default change:** seasons held over budget stay held when space frees up unless `TCG_FOOTBALL_CHECKLIST_HELD_SEASONS_REENTRY_ENABLED` is on (owner decision pending).
 - **Not done:** migration not applied and no switch on at merge; dry run on the full staged data not yet read.
 
-## 20 December 2026 — R7c switched on in shadow; founders page button to build the scanner's picture indexes (branch `claude/cool-davinci-te9axd`; no migration)
+## 20 December 2026 — R7c switched on in shadow; picture indexes built and restored after a reader restart; founders page button (PR #1675, merged and deployed; no migration)
 
 - **Owner (20 Dec):** "turn on the R7c switches and build the picture indexes", then "Add index button".
 - **Switched on (production, `drop-rate-api-live`):** `TCG_R7C_READER_INDEXES=true` and `TCG_R7C_SHADOW=true`. Redeploy `a4f383bb` succeeded; `/health/live` and `/health/ready` 200; the founder routes answer 401 without a login.
 - **Left off:** `TCG_R7C_TRAINED_STRIP` (its offline replay has not run and the model is not on the reader's volume; `docs/R7C_LIVE.md` part 5).
-- **Indexes not built yet:** the build call needs a founder login. Library on 20 Dec: 6 games, 70,860 pictures (reader limits 6 and 160,000; a seventh game with pictures would be refused whole). Until the indexes are READY the shadow is silent (`NEAREST_NO_INDEX`).
+- **Indexes built (20 Dec, owner, from the founders page):** all six games READY. Pictures in the index / library: Dragon Ball Fusion World 8,084 / 8,135 (51 not fetched), Dragon Ball Masters 9,255, Naruto Bandai 4,352, Naruto Kayou 2,678, One Piece 10,115, Pokémon 33,747 / 36,325 (2,578 not fetched). 68,231 of 70,860 in all. Reader limits are 6 games and 160,000 rows; a seventh game with pictures would be refused whole.
+- **Restart check:** `ocr-reader` restarted once; it queued all six games from its saved lists (`NEAREST_INDEXES_RESTORE status=202`) and the card then showed every game READY and "restored after a restart".
 - **Change:** `backend/app/static/founder-reader-indexes.js`, a founders page card "Scanner picture indexes" over the existing routes (`reader_indexes.py`, unchanged): Check (GET) lists each game's state; Build picture indexes (POST) is offered only after a check that shows the switch on, the reader answering, nothing queued or building, and a game not READY. Text only.
 - **Tests:** `tests/ui/founder-reader-indexes.cjs` (hidden before access, loads only on request, double tap posts once, building/ready/switch off/reader down/refused build, signed out), one registration test in `tests/test_reader_indexes_persist.py`.
-- **Not done (owner):** merge and deploy; press Build; when every game is ready, restart the reader once and check the indexes come back as restored.
+- **Released:** PR #1675 merged as `2a6c7e3`; Railway deployment `7e59f3bd` succeeded; `/health/live` and `/health/ready` 200; the card seen on the live founders page.
+- **Not done:** the shadow has no answered scans yet (the 98% gate needs 188 with none wrong); the unfetched pictures (2,578 Pokémon, 51 Fusion World) have no cause confirmed; no index or verified scans for Magic, Yu-Gi-Oh! or Lorcana; `TCG_R7C_TRAINED_STRIP` off. Build again after the library changes (the card shows a game as out of date).
 
 ## 20 December 2026 — Football pictures from CardSight for the card being viewed, behind switches
 
