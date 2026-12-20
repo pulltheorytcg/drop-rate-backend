@@ -70,7 +70,7 @@ def world():
 
 
 def matched(matches):
-    return {(r["provider_id"], b["id"]) for _, r, b in matches}
+    return {(m[1]["provider_id"], m[2]["id"]) for m in matches}
 
 
 def test_happy_path_same_number_name_and_language():
@@ -87,7 +87,7 @@ def test_happy_path_same_number_name_and_language():
 def test_a_row_that_already_has_a_picture_is_never_a_match():
     refs, expansions, exports = world()
     matches, _ = art.plan(refs, expansions, exports, entries=ENTRIES)
-    assert "SV11B-003" not in {r["provider_id"] for _, r, _ in matches}
+    assert "SV11B-003" not in {m[1]["provider_id"] for m in matches}
 
 
 def test_japanese_print_never_takes_a_picture_from_an_english_expansion():

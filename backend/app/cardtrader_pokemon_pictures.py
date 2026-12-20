@@ -42,6 +42,32 @@ No price, offer or marketplace listing is read.
 write and every CardTrader request of the daily pass; the dry run writes
 nothing. One pass per 24 hours by its own receipt, at most one expansion list
 plus one export per mapped set that still has a blank (about 25 requests).
+
+Picture size (20 Dec 2026, plain fix): CardTrader's export gives each
+blueprint a 180-pixel ``preview_`` thumbnail as ``image_url`` and the full
+upload (600 to 870 pixels for modern cards) under ``image.url``, in the same
+blueprint folder. A new picture is the full upload when it downloads and
+passes the display check, otherwise the thumbnail as before.
+``upgrade_preview_pictures`` swaps thumbnails already stored for the full
+upload of the same blueprint (``TCG_CARDTRADER_PICTURE_FULL_SIZE_ENABLED``,
+default off; bounded, resumable, dry run by default).
+
+Second pass rules (20 Dec 2026), only with
+``TCG_CARDTRADER_POKEMON_PICTURES_V2_ENABLED`` (default off):
+
+* verified numbering: a Japanese trainer whose name cannot be checked by
+  machine is accepted on its exact, unique number when the expansion's
+  numbering is proven by the cards we can check (at least
+  ``NUMBERING_MIN_COMPARED`` compared, at most 5% disagreeing);
+* reviewed Japanese-only expansions (``V2_OPTIONS``): CardTrader states no
+  print language for some vintage Japanese-only sets; there a blueprint with
+  no stated language counts as Japanese, but only while no blueprint in the
+  expansion offers English;
+* reviewed sets whose total our source states wrongly (SM7a prints /060, our
+  source says /50) compare the number without the total;
+* two of our sets may share one CardTrader expansion when each is held to its
+  own printed total (the EX trainer kit halves filed inside the XY kit
+  expansions: x/10 and x/30).
 """
 from __future__ import annotations
 
@@ -53,7 +79,7 @@ import os
 import re
 import unicodedata
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -69,6 +95,13 @@ JOB = "cardtrader_pokemon_pictures"
 VERIFICATION = "CARDTRADER_REVIEWED_EXPANSION_EXACT_REFERENCE_IMAGE_V1"
 SCOPE = "REFERENCE_ONLY_NOT_APPROVED_MEDIA"
 ENABLED_FLAG = "TCG_CARDTRADER_POKEMON_PICTURES_ENABLED"
+V2_FLAG = "TCG_CARDTRADER_POKEMON_PICTURES_V2_ENABLED"
+FULL_SIZE_FLAG = "TCG_CARDTRADER_PICTURE_FULL_SIZE_ENABLED"
+FULL_SIZE_JOB = "cardtrader_picture_full_size"
+FULL_SIZE_DAILY_LIMIT = 300
+FULL_SIZE_TIMEOUT_SECONDS = 900
+NUMBERING_MIN_COMPARED = 8
+NUMBERING_MAX_DISAGREE_SHARE = 0.05
 TERMS_URL = "https://static.cardtrader.com/en/pages/terms-of-service"
 GAME_ID = 5            # CardTrader "Pokémon"
 SINGLES_CATEGORY = 73  # CardTrader "Pokémon Singles"
@@ -84,8 +117,20 @@ class SourceError(ValueError):
     pass
 
 
+def _flag(name) -> bool:
+    return os.getenv(name, "false").strip().lower() in {"1", "true", "yes"}
+
+
 def enabled() -> bool:
-    return os.getenv(ENABLED_FLAG, "false").strip().lower() in {"1", "true", "yes"}
+    return _flag(ENABLED_FLAG)
+
+
+def v2_enabled() -> bool:
+    return _flag(V2_FLAG)
+
+
+def full_size_enabled() -> bool:
+    return _flag(FULL_SIZE_FLAG)
 
 
 @dataclass(frozen=True)
@@ -98,6 +143,11 @@ class SetExpansion:
     expansion_code: str
     expansion_name: str
     note: str = ""
+    # Second pass rules (V2_FLAG only; see the module text).
+    total: str = ""              # only printings and blueprints with this printed total
+    compare_total: bool = True   # False: our source's total is known wrong for this set
+    japanese_only: bool = False  # reviewed: the expansion was only ever printed in Japanese
+    verified_numbering: bool = False
 
 
 def _jp(*values, **extra):
@@ -170,6 +220,43 @@ UNMAPPED_REASONS = {
     "mfb": "CardTrader's My First Battle numbers differ from ours",
 }
 
+# Second pass (V2_FLAG). Reviewed 20 Dec 2026 against the live exports.
+_JAPANESE_ONLY = ("printed only in Japanese; CardTrader states no print language here and no "
+                  "blueprint in the expansion offers English (five sample pictures viewed: Japanese text)")
+V2_OPTIONS: dict[tuple[str, str], dict] = {
+    ("Japanese", "VS1"): dict(japanese_only=True, note=_JAPANESE_ONLY),
+    ("Japanese", "E1"): dict(japanese_only=True, note=_JAPANESE_ONLY),
+    ("Japanese", "PCG3"): dict(japanese_only=True, note=_JAPANESE_ONLY),
+    ("Japanese", "PCG9"): dict(japanese_only=True, note=_JAPANESE_ONLY),
+    ("Japanese", "SM4S"): dict(japanese_only=True, note=_JAPANESE_ONLY),
+    ("Japanese", "SM7a"): dict(compare_total=False,
+                               note="our source states /50 for every card; the cards and CardTrader print /060"),
+    ("Japanese", "M6a"): dict(compare_total=False,
+                              note="the RGB Mew cards print B, G, R over 'RGB'; our source writes /103"),
+    # Shared with the EX kit halves below; each side keeps to its own printed total.
+    ("English", "tk-xy-latia"): dict(total="30"),
+    ("English", "tk-xy-latio"): dict(total="30"),
+}
+V2_SET_EXPANSIONS: tuple[SetExpansion, ...] = (
+    _en("tk-ex-latia", "EX trainer Kit (Latias)", "2004-07-01", 1933, "xytkas", "XY Trainer Kit: Latias",
+        total="10", note="CardTrader files the 2004 EX kit half (x/10) inside the XY kit expansion"),
+    _en("tk-ex-latio", "EX trainer Kit (Latios)", "2004-07-01", 1934, "xytkos", "XY Trainer Kit: Latios",
+        total="10", note="CardTrader files the 2004 EX kit half (x/10) inside the XY kit expansion"),
+)
+
+
+def active_entries(v2=None):
+    """The reviewed table; with the second pass on, its options and extra sets."""
+    if not (v2_enabled() if v2 is None else v2):
+        return SET_EXPANSIONS
+    out = []
+    for entry in SET_EXPANSIONS:
+        options = dict(V2_OPTIONS.get((entry.language, entry.set_id), {}))
+        if options.get("note") and entry.note:
+            options["note"] = entry.note + "; " + options["note"]
+        out.append(replace(entry, verified_numbering=entry.language == "Japanese", **options))
+    return tuple(out) + V2_SET_EXPANSIONS
+
 BASIC_ENERGY = {"草": "Grass", "炎": "Fire", "水": "Water", "雷": "Lightning", "超": "Psychic",
                 "闘": "Fighting", "悪": "Darkness", "鋼": "Metal", "フェアリー": "Fairy"}
 
@@ -206,14 +293,23 @@ SKIP_RECEIPT_SQL = """insert into tcg.reference_sync_runs(source,status,finished
  values($1,$2,now(),$3::jsonb) returning id"""
 
 
-def _validate_mapping():
-    expansions = [e.expansion_id for e in SET_EXPANSIONS]
-    sets = [(e.language, e.set_id) for e in SET_EXPANSIONS]
-    if len(expansions) != len(set(expansions)) or len(sets) != len(set(sets)):
+def validate_mapping(entries):
+    """One set to one expansion; an expansion shared by two sets only when every
+    set on it is held to its own, different printed total."""
+    sets = [(e.language, e.set_id) for e in entries]
+    if len(sets) != len(set(sets)):
         raise RuntimeError("CardTrader Pokémon mapping must be one set to one expansion")
+    by_expansion = defaultdict(list)
+    for entry in entries:
+        by_expansion[entry.expansion_id].append(entry)
+    for shared in by_expansion.values():
+        totals = [e.total for e in shared]
+        if len(shared) > 1 and (not all(totals) or len(set(totals)) != len(totals)):
+            raise RuntimeError("CardTrader Pokémon mapping must be one set to one expansion")
 
 
-_validate_mapping()
+validate_mapping(SET_EXPANSIONS)
+validate_mapping(active_entries(v2=True))
 
 
 def picture_url(blueprint):
@@ -227,6 +323,39 @@ def picture_url(blueprint):
     found = re.fullmatch(r"https://cardtrader[.]com/uploads/blueprints/image/([1-9][0-9]{0,11})/"
                          r"[A-Za-z0-9_.()-]{1,200}[.](?:png|webp|jpg|jpeg)", value)
     return value if found and int(found[1]) == blueprint_id else None
+
+
+_PICTURE_PATH = re.compile(r"/uploads/blueprints/image/([1-9][0-9]{0,11})/([A-Za-z0-9_.()-]{1,200}[.](?:png|webp|jpg|jpeg))")
+
+
+def full_picture_url(blueprint):
+    """The full upload of the same blueprint picture, or None.
+
+    Only when the export's ``image.url`` is the very file whose ``preview_``
+    thumbnail is ``image_url``, in the same blueprint folder.
+    """
+    preview = picture_url(blueprint)
+    image = blueprint.get("image")
+    path = image.get("url") if isinstance(image, dict) else None
+    if not preview or not isinstance(path, str):
+        return None
+    found = _PICTURE_PATH.fullmatch(path)
+    if not found or int(found[1]) != blueprint["id"] or found[2].startswith("preview_"):
+        return None
+    if preview.rsplit("/", 1)[1] != "preview_" + found[2]:
+        return None
+    return "https://cardtrader.com" + path
+
+
+def full_size_from_preview(url):
+    """A stored ``preview_`` thumbnail address and its full upload in the same folder, or None."""
+    if not isinstance(url, str):
+        return None
+    found = re.fullmatch(r"https://(?:www[.])?cardtrader[.]com" + _PICTURE_PATH.pattern, url)
+    if not found or not found[2].startswith("preview_") or len(found[2]) <= len("preview_") + 4:
+        return None
+    full = f"https://cardtrader.com/uploads/blueprints/image/{found[1]}/{found[2][len('preview_'):]}"
+    return full if _PICTURE_PATH.fullmatch(full.removeprefix("https://cardtrader.com")) else None
 
 
 def blueprint_languages(blueprint):
@@ -283,7 +412,8 @@ def numbers_collide(ours, theirs) -> bool:
 
 
 def _comparable(name):
-    key = name_key(name)
+    # "Clair's TM 02" is how CardTrader writes "Clair's Technical Machine 02".
+    key = name_key(name).replace("technicalmachine", "tm")
     # "Basic Grass Energy" and "Grass Energy" are the same printed card name.
     return key[5:] if key.startswith("basic") and key.endswith("energy") else key
 
@@ -337,8 +467,45 @@ def check_blueprints(blueprints, entry):
         ids.add(blueprint["id"])
 
 
+def _number_parts(key, entry):
+    """The parts of a number key this entry compares (the number alone when its total is unreliable)."""
+    return key[:1] if key and not entry.compare_total else key
+
+
+def _offers_english(blueprint):
+    stated = blueprint_languages(blueprint)
+    return bool(stated) and (stated[0] == "en" or "en" in stated[1])
+
+
+def numbering_check(entry, refs, numbered):
+    """How far the expansion's numbering is proven by the names we can check.
+
+    Every printing of the set takes part, pictured or not: one with a
+    checkable name and exactly one blueprint on its number is compared.
+    """
+    compared = disagree = 0
+    for ref in refs:
+        key = _number_parts(number_key(ref.get("card_number")), entry)
+        ours = reference_name(ref)
+        if not key or ours is None:
+            continue
+        found = [b for number, b in numbered if numbers_collide(key, number)]
+        if len(found) != 1 or not numbers_agree(key, _number_parts(blueprint_number(found[0]), entry)):
+            continue
+        compared += 1
+        disagree += ours != blueprint_name(found[0])
+    verified = compared >= NUMBERING_MIN_COMPARED and disagree <= compared * NUMBERING_MAX_DISAGREE_SHARE
+    return {"compared": compared, "disagree": disagree, "verified": verified}
+
+
 def match_set(entry, refs, blueprints):
-    """Return ``(matches, stats)``; each match is ``(ref, blueprint)``."""
+    """Return ``(matches, stats)``; each match is ``(ref, blueprint, basis)``."""
+    if entry.total:
+        # A shared expansion: this set's printings and blueprints are those with its own printed total.
+        def own_total(key):
+            return bool(key) and len(key) == 2 and key[1] == number_key(entry.total)[0]
+        refs = [r for r in refs if own_total(number_key(r.get("card_number")))]
+        blueprints = [b for b in blueprints if own_total(blueprint_number(b))]
     blanks = [r for r in refs if not str(r.get("image_url") or "").strip()]
     stats = defaultdict(int, blanks=len(blanks))
     singles = [b for b in blueprints if b.get("category_id") == SINGLES_CATEGORY]
@@ -346,11 +513,14 @@ def match_set(entry, refs, blueprints):
             (blueprint_languages(b) or ("",))[0] == "en" for b in singles):
         stats["unmatched"] = len(blanks)
         return [], {**stats, "reason": "EXPANSION_NOT_JAPANESE"}
-    numbered = [(blueprint_number(b), b) for b in singles]
-    ref_numbers = [number_key(r.get("card_number")) for r in refs]
+    numbered = [(_number_parts(blueprint_number(b), entry), b) for b in singles]
+    ref_numbers = [_number_parts(number_key(r.get("card_number")), entry) for r in refs]
+    numbering = numbering_check(entry, refs, numbered) if entry.verified_numbering else None
+    japanese_only = (entry.japanese_only and entry.language == "Japanese"
+                     and not any(_offers_english(b) for b in singles))
     matches, used = [], set()
     for ref in blanks:
-        key = number_key(ref.get("card_number"))
+        key = _number_parts(number_key(ref.get("card_number")), entry)
         if not key:
             stats["unmatched"] += 1
             stats["no_number"] += 1
@@ -363,7 +533,7 @@ def match_set(entry, refs, blueprints):
             stats["ambiguous"] += 1
             continue
         blueprint = candidates[0]
-        theirs = blueprint_number(blueprint)
+        theirs = _number_parts(blueprint_number(blueprint), entry)
         if (sum(1 for number in ref_numbers if numbers_collide(number, theirs)) != 1
                 or blueprint["id"] in used):
             stats["ambiguous"] += 1
@@ -371,30 +541,44 @@ def match_set(entry, refs, blueprints):
         if not numbers_agree(key, theirs):
             stats["unmatched"] += 1
             continue
+        basis = {"name": "CHECKED", "language": "STATED"}
         ours = reference_name(ref)
         if ours is None:
-            stats["name_not_checkable"] += 1
-            continue
-        if ours != blueprint_name(blueprint) or ("◇" in ref["name"]) != ("◇" in blueprint["name"]):
+            if not (numbering and numbering["verified"]):
+                stats["name_not_checkable"] += 1
+                continue
+            basis["name"] = "NOT_CHECKABLE_NUMBERING_VERIFIED"
+            basis["numbering_check"] = {k: numbering[k] for k in ("compared", "disagree")}
+        elif ours != blueprint_name(blueprint) or ("◇" in ref["name"]) != ("◇" in blueprint["name"]):
             stats["name_conflict"] += 1
             continue
         if not language_agrees(entry.language, blueprint):
-            stats["language_not_stated"] += 1
-            continue
+            if not (japanese_only and blueprint_languages(blueprint) is None):
+                stats["language_not_stated"] += 1
+                continue
+            basis["language"] = "REVIEWED_JAPANESE_ONLY_EXPANSION"
         if not blueprint.get("image_url"):
             stats["no_source_picture"] += 1
             continue
         if not picture_url(blueprint):
             stats["picture_url_invalid"] += 1
             continue
+        if not entry.compare_total:
+            basis["total"] = "NOT_COMPARED_REVIEWED"
         used.add(blueprint["id"])
-        matches.append((ref, blueprint))
+        stats["matched_" + basis["name"].lower()] += 1
+        matches.append((ref, blueprint, basis))
     stats["matched"] = len(matches)
+    if numbering is not None:
+        stats["numbering_check"] = numbering
     return matches, dict(stats)
 
 
-def plan(refs, expansions, blueprints_by_expansion, *, entries=SET_EXPANSIONS):
+def plan(refs, expansions, blueprints_by_expansion, *, entries=None):
     """Pure matching over already-fetched data; returns (matches, per-set report).
+
+    Each match is ``(entry, ref, blueprint, basis)``. ``entries`` defaults to
+    ``active_entries()`` (the second pass only with its switch on).
 
     Invalid data for one set skips that set only.
     """
@@ -402,6 +586,8 @@ def plan(refs, expansions, blueprints_by_expansion, *, entries=SET_EXPANSIONS):
     for ref in refs:
         by_set[(ref["language"], ref["set_id"])].append(ref)
     all_matches, report = [], {}
+    entries = active_entries() if entries is None else entries
+    validate_mapping(entries)
     for entry in entries:
         refs_here = by_set.get((entry.language, entry.set_id), [])
         blanks = sum(1 for r in refs_here if not str(r.get("image_url") or "").strip())
@@ -433,7 +619,13 @@ def plan(refs, expansions, blueprints_by_expansion, *, entries=SET_EXPANSIONS):
     return all_matches, report
 
 
-def evidence_for(entry, ref, blueprint, *, url, fetched_at, sha256):
+def evidence_for(entry, ref, blueprint, *, url, fetched_at, sha256, basis=None):
+    basis = basis or {"name": "CHECKED", "language": "STATED"}
+    match_basis = "REVIEWED_EXPANSION_EXACT_NUMBER_NAME_LANGUAGE_UNIQUE_BLUEPRINT"
+    if basis.get("name") != "CHECKED" or basis.get("language") != "STATED" or basis.get("total"):
+        match_basis = "REVIEWED_EXPANSION_EXACT_NUMBER_LANGUAGE_UNIQUE_BLUEPRINT_V2"
+    extra = {"match_rules": basis, "second_pass_flag": V2_FLAG} if match_basis.endswith("_V2") else {}
+    full = full_picture_url(blueprint)
     return {
         "verification": VERIFICATION, "scope": SCOPE, "source": SOURCE, "provider": "CardTrader",
         "image_url": url, "terms_url": TERMS_URL,
@@ -443,7 +635,9 @@ def evidence_for(entry, ref, blueprint, *, url, fetched_at, sha256):
         "source_blueprint_name": blueprint.get("name"), "source_version": blueprint.get("version"),
         "source_number": (blueprint.get("fixed_properties") or {}).get("collector_number"),
         "source_languages": list(blueprint_languages(blueprint) or ()),
-        "match_basis": "REVIEWED_EXPANSION_EXACT_NUMBER_NAME_LANGUAGE_UNIQUE_BLUEPRINT",
+        "match_basis": match_basis, **extra,
+        "picture_size": "FULL" if url == full else "PREVIEW",
+        **({"preview_image_url": picture_url(blueprint)} if url == full else {}),
         "reference_source_url": ref["source_url"],
         "reference_identity": {k: ref.get(k) for k in ("provider_id", "name", "set_id", "set_name",
                                                         "card_number", "rarity", "language")},
@@ -461,8 +655,9 @@ async def fetch_exports(client, entries, refs, *, sleep=asyncio.sleep):
     expansions = await client.list_expansions()
     requests, exports, failures = 1, {}, {}
     for entry in entries:
-        if (entry.language, entry.set_id) not in blank_sets or check_expansion(entry, expansions):
-            continue
+        if ((entry.language, entry.set_id) not in blank_sets or check_expansion(entry, expansions)
+                or entry.expansion_id in exports):
+            continue  # a shared expansion is asked for once
         await sleep(REQUEST_PAUSE_SECONDS)
         requests += 1
         try:
@@ -476,7 +671,7 @@ async def fetch_exports(client, entries, refs, *, sleep=asyncio.sleep):
     return expansions, exports, failures, requests
 
 
-async def run(pool, actor, client, *, apply=False, limit=MAX_VERIFICATIONS, entries=SET_EXPANSIONS,
+async def run(pool, actor, client, *, apply=False, limit=MAX_VERIFICATIONS, entries=None,
               sleep=asyncio.sleep):
     """Dry run by default (reads only). ``apply`` needs the enabled flag.
 
@@ -487,8 +682,10 @@ async def run(pool, actor, client, *, apply=False, limit=MAX_VERIFICATIONS, entr
         raise RuntimeError(f"{ENABLED_FLAG} is not enabled")
     if type(limit) is not int or not 0 <= limit <= MAX_VERIFICATIONS:
         raise ValueError("invalid verification limit")
+    entries = active_entries() if entries is None else entries
     now = datetime.now(timezone.utc)
-    report = {"source": SOURCE, "dry_run": not apply, "requests": 0, "matched": 0, "verified": 0,
+    report = {"source": SOURCE, "dry_run": not apply, "second_pass": any(e.verified_numbering or e.total
+                                                                          for e in entries), "requests": 0, "matched": 0, "verified": 0,
               "written": 0, "provider_failures": 0, "by_set": {}, "terms_url": TERMS_URL}
     run_id = None
     async with user_connection(pool, actor, str(uuid4())) as connection:
@@ -524,14 +721,19 @@ async def run(pool, actor, client, *, apply=False, limit=MAX_VERIFICATIONS, entr
         fetched_at = datetime.now(timezone.utc).isoformat()
 
         async def verify(match):
-            entry, ref, blueprint = match
-            url = picture_url(blueprint)
-            async with semaphore:
-                payload = await reference_image_bytes(url, max_bytes=MAX_IMAGE_BYTES, timeout_seconds=12)
+            entry, ref, blueprint, basis = match
+            payload = None
+            # The full upload first; the 180-pixel thumbnail when the full file
+            # does not download or fails the display check.
+            for url in dict.fromkeys(u for u in (full_picture_url(blueprint), picture_url(blueprint)) if u):
+                async with semaphore:
+                    payload = await reference_image_bytes(url, max_bytes=MAX_IMAGE_BYTES, timeout_seconds=12)
+                if payload is not None:
+                    break
             if payload is None:
                 return None
             evidence = evidence_for(entry, ref, blueprint, url=url, fetched_at=fetched_at,
-                                    sha256=hashlib.sha256(payload.data).hexdigest())
+                                    sha256=hashlib.sha256(payload.data).hexdigest(), basis=basis)
             return (ref["language"], ref["provider_id"], ref["set_id"], ref["name"], ref.get("card_number"),
                     ref["source_url"], url, json.dumps(evidence, ensure_ascii=False))
 
@@ -595,3 +797,133 @@ async def daily_fill(pool, actor, settings):
         except Exception as receipt_exc:
             log.error("CARDTRADER_POKEMON_PICTURES_RECEIPT_FAILED %s", type(receipt_exc).__name__)
         return {"reason": reason, "written": 0}
+
+
+# ------------------------------------------------------- full-size pictures for stored thumbnails
+#
+# 1,475 Pokémon printings (20 Dec 2026) show CardTrader's 180-pixel ``preview_``
+# thumbnail. The full upload of the same blueprint sits in the same folder
+# without the prefix. Same blueprint, same picture file: the identity is not
+# looked at again and nothing else on the row changes. A full file that does
+# not download, is not an image, or is under the 200-pixel display minimum
+# (some vintage scans are 180 pixels at the source) leaves the row as it is.
+
+FULL_SIZE_PATTERN = (r"^https://(www[.])?cardtrader[.]com/uploads/blueprints/image/[1-9][0-9]{0,11}/"
+                     r"preview_[A-Za-z0-9_.()-]+[.](png|webp|jpg|jpeg)$")
+
+FULL_SIZE_READ_SQL = f"""select r.language,r.provider_id,r.image_url,r.evidence->'image_reference' as image_reference
+ from tcg.reference_cards r
+ where r.provider='TCGdex' and r.system_code='POKEMON_TCG' and r.language in ('English','Japanese')
+ and r.image_url ~ '{FULL_SIZE_PATTERN}'
+ and (r.language,r.provider_id) > ($1::text,$2::text)
+ order by r.language,r.provider_id limit $3"""
+
+FULL_SIZE_COUNT_SQL = f"""select count(*) from tcg.reference_cards r
+ where r.provider='TCGdex' and r.system_code='POKEMON_TCG' and r.image_url ~ '{FULL_SIZE_PATTERN}'"""
+
+# Guarded on the exact thumbnail still being there: a row changed meanwhile is left alone.
+FULL_SIZE_WRITE_SQL = """
+update tcg.reference_cards r set image_url=$4,
+ evidence=coalesce(r.evidence,'{}'::jsonb) || jsonb_build_object('image_reference',
+   coalesce(r.evidence->'image_reference','{}'::jsonb) || $5::jsonb)
+where (r.provider,r.system_code,r.language,r.provider_id)=('TCGdex','POKEMON_TCG',$1,$2)
+ and r.image_url=$3
+returning r.provider_id
+"""
+
+
+async def upgrade_preview_pictures(pool, actor, *, apply=False, limit=FULL_SIZE_DAILY_LIMIT,
+                                   cursor=None):
+    """Swap stored thumbnails for the full upload of the same blueprint.
+
+    Dry run by default (downloads to check, writes nothing). ``apply`` needs
+    ``TCG_CARDTRADER_PICTURE_FULL_SIZE_ENABLED``. Bounded by ``limit`` rows a
+    pass; resumable through ``cursor`` (the last language and printing id
+    looked at); idempotent (a row already upgraded no longer matches).
+    """
+    if apply and not full_size_enabled():
+        raise RuntimeError(f"{FULL_SIZE_FLAG} is not enabled")
+    if type(limit) is not int or not 0 < limit <= 1000:
+        raise ValueError("invalid full-size limit")
+    start = tuple(cursor) if cursor else ("", "")
+    report = {"dry_run": not apply, "looked_at": 0, "full_size_found": 0, "written": 0,
+              "kept_thumbnail": defaultdict(int), "cursor": list(start), "terms_url": TERMS_URL}
+    async with user_connection(pool, actor, str(uuid4())) as connection:
+        await require_platform_admin(connection)
+        rows = [dict(r) for r in await connection.fetch(FULL_SIZE_READ_SQL, start[0], start[1], limit)]
+        report["thumbnails_before"] = await connection.fetchval(FULL_SIZE_COUNT_SQL)
+    report["looked_at"] = len(rows)
+    report["cursor"] = [rows[-1]["language"], rows[-1]["provider_id"]] if len(rows) == limit else ["", ""]
+    semaphore = asyncio.Semaphore(4)
+    checked_at = datetime.now(timezone.utc).isoformat()
+
+    async def check(row):
+        full = full_size_from_preview(row["image_url"])
+        if not full:
+            report["kept_thumbnail"]["ADDRESS_NOT_UNDERSTOOD"] += 1
+            return None
+        async with semaphore:
+            payload = await reference_image_bytes(full, max_bytes=MAX_IMAGE_BYTES, timeout_seconds=12)
+        if payload is None:
+            report["kept_thumbnail"]["FULL_FILE_NOT_USABLE"] += 1
+            return None
+        image_reference = row.get("image_reference")
+        if isinstance(image_reference, str):
+            image_reference = json.loads(image_reference)
+        upgrade = {"image_url": full, "content_sha256": hashlib.sha256(payload.data).hexdigest(),
+                   "picture_size": "FULL", "preview_image_url": row["image_url"],
+                   "preview_content_sha256": (image_reference or {}).get("content_sha256"),
+                   "full_size_upgraded_at": checked_at, "full_size_rule": "SAME_BLUEPRINT_FOLDER_FULL_UPLOAD"}
+        return row["language"], row["provider_id"], row["image_url"], full, json.dumps(upgrade)
+
+    upgrades = [u for u in await asyncio.gather(*(check(r) for r in rows)) if u]
+    report["full_size_found"] = len(upgrades)
+    if apply and upgrades:
+        async with user_connection(pool, actor, str(uuid4())) as connection:
+            await require_platform_admin(connection)
+            for upgrade in upgrades:
+                report["written"] += bool(await connection.fetchval(FULL_SIZE_WRITE_SQL, *upgrade))
+    report["kept_thumbnail"] = dict(report["kept_thumbnail"])
+    return report
+
+
+async def full_size_daily(pool, actor):
+    """Daily catalogue-pass hook for ``upgrade_preview_pictures``: off with the
+    switch off; once per 24 hours by its receipt; continues from the last
+    receipt's cursor; never raises (except cancellation)."""
+    if not full_size_enabled():
+        return None
+    try:
+        if operator_bulk_hold_requested():
+            return {"reason": "OPERATOR_BULK_HOLD", "written": 0}
+        async with user_connection(pool, actor, str(uuid4())) as connection:
+            await require_platform_admin(connection)
+            previous = await connection.fetchrow(PREVIOUS_SQL, FULL_SIZE_JOB)
+        if previous and previous["started_at"] > datetime.now(timezone.utc) - timedelta(hours=24):
+            return {"reason": "DAILY_LIMIT", "written": 0}
+        last = previous["report"] if previous else None
+        if isinstance(last, str):
+            last = json.loads(last)
+        cursor = (last or {}).get("cursor")
+        cursor = cursor if isinstance(cursor, list) and len(cursor) == 2 and all(
+            isinstance(v, str) for v in cursor) else None
+        report = await asyncio.wait_for(upgrade_preview_pictures(pool, actor, apply=True, cursor=cursor),
+                                        timeout=FULL_SIZE_TIMEOUT_SECONDS)
+        status = "COMPLETE"
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        report = {"reason": "TIMEOUT" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__,
+                  "written": 0}
+        status = "FAILED"
+        log.error("CARDTRADER_PICTURE_FULL_SIZE_FAILED reason=%s", report["reason"])
+    try:
+        async with user_connection(pool, actor, str(uuid4())) as connection:
+            await connection.fetchval(SKIP_RECEIPT_SQL, FULL_SIZE_JOB, status, json.dumps(report))
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.error("CARDTRADER_PICTURE_FULL_SIZE_RECEIPT_FAILED %s", type(exc).__name__)
+    log.warning("CARDTRADER_PICTURE_FULL_SIZE %s", json.dumps(
+        {k: report.get(k) for k in ("reason", "looked_at", "full_size_found", "written")}, sort_keys=True))
+    return report

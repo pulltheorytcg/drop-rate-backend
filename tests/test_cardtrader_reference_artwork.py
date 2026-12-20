@@ -65,8 +65,12 @@ async def test_recovery_is_bounded_resumes_failures_and_only_writes_verified_exa
     monkeypatch.setattr(art, 'require_platform_admin', AsyncMock())
     result = await art.recover_reference_artwork(None, None, refs, blueprints, matches, dry_run=False)
     assert (result['probed'], result['verified'], result['written'], result['cursor']) == (100, 99, 99, 'svp-100')
-    assert peak <= 4 and len(downloads) == 100 and len(writes) == 99
+    # Each picture is tried full size first; blueprint 1 fails both, so it is asked twice.
+    assert peak <= 4 and len(downloads) == 101 and len(writes) == 99
+    assert downloads.count('https://cardtrader.com/uploads/blueprints/image/1/card.jpg') == 1
+    assert writes[0][-3] == 'https://cardtrader.com/uploads/blueprints/image/2/card.jpg'
     evidence = json.loads(writes[0][-2])
+    assert evidence['image_url'] == writes[0][-3]
     assert writes[0][-1] == 'English'
     assert evidence['scope'] == 'REFERENCE_ONLY_NOT_APPROVED_MEDIA'
     assert evidence['blueprint_id'] == 2 and len(evidence['content_sha256']) == 64
@@ -75,6 +79,29 @@ async def test_recovery_is_bounded_resumes_failures_and_only_writes_verified_exa
         limit=2, dry_run=True, previous_cursor=result['cursor'])
     assert result['cursor'] == 'svp-102' and result['verified'] == 2 and not writes
     assert '/image/101/' in downloads[0]
+
+
+@pytest.mark.asyncio
+async def test_recovery_keeps_the_thumbnail_when_the_full_upload_is_unusable(monkeypatch):
+    refs, blueprints = [reference(1)], [blueprint(1)]
+    downloads, writes = [], []
+    async def download(url, **limits):
+        downloads.append(url)
+        return SimpleNamespace(data=b'small') if '/preview_' in url else None
+    async def save(sql, *args):
+        writes.append(args); return args[0]
+    @asynccontextmanager
+    async def connection(*args):
+        yield SimpleNamespace(fetchval=save)
+    monkeypatch.setattr(art, 'reference_image_bytes', download)
+    monkeypatch.setattr(art, 'user_connection', connection)
+    monkeypatch.setattr(art, 'require_platform_admin', AsyncMock())
+    result = await art.recover_reference_artwork(None, None, refs, blueprints, {refs[0]['provider_id']: 1},
+                                                 dry_run=False)
+    assert result['written'] == 1 and downloads == [
+        'https://cardtrader.com/uploads/blueprints/image/1/card.jpg',
+        'https://cardtrader.com/uploads/blueprints/image/1/preview_card.jpg']
+    assert writes[0][-3].endswith('/preview_card.jpg')
 
 
 def test_database_rechecks_identity_and_does_not_overwrite_existing_art(tmp_path):
