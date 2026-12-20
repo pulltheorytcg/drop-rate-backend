@@ -156,6 +156,10 @@ async def run_cache_purge_loop(pool, actor, *, interval: float = PURGE_LOOP_SECO
     """Every 30 minutes: expired stored rows deleted, expired memory entries dropped."""
     from uuid import UUID
     warned = False
+    config = live.LiveConfig.from_env()
+    # One line at boot so the switches and the key's presence (never its value) show in the logs.
+    log.info("FOOTBALL_CARDSIGHT_LIVE pictures=%s grid=%s prices=%s key_set=%s", config.pictures,
+             config.grid_pictures, config.prices, bool(config.api_key))
     while True:
         try:
             live.purge_memory()
