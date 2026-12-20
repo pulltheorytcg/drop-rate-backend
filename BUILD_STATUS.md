@@ -1,5 +1,6 @@
 ## 20 December 2026 — Scan versions: every version of the suggested number is offered, with bigger pictures (branch `claude/cool-davinci-te9axd`; no migration, no switch)
 
+- **Live before this entry:** PR #1682 merged (`0f338929`), deployed 21:12 UTC; `/health/live` and `/health/ready` answer 200 and the served `scanner-flow.js` carries the guessed-read rule. No scan has run on it yet, so the busy retry is not yet seen working live.
 - **Owner's test again, by his own Right/Wrong taps (65 One Piece scans, read only):** 42 Right, 22 Wrong, 1 not tapped. This replaces the earlier "36 exact, 10 other row" count, which only looked at catalogue rows.
 - **The 22 Wrong:** 19 had the suggested number on more than one candidate. 11 ended on a card with the suggested number (another version); 2 were another card (Luffy OP05-119 for P-041, a Japanese Garp); 9 have no confirmed card.
 - **Fault:** versions of the suggested number were only offered when their score was within 0.06 of the first (unless the engine raised its tie flag). In 8 of the 22 that left a version out: Kaido OP17-063 Alternate Art was 13th at 0.69 and he searched for it; the P-104 and OP07-119 parallels likewise. The scores do not separate versions of one number (seven Teach OP09-093 printings all at 0.95).
@@ -29,7 +30,7 @@
   - "It comes from our card library, not a checked catalogue card" was on many rightly suggested cards.
   - "Which version is it?" offers two small pictures with cut-off labels; several were blank. The owner searched by number instead (P-104, OP17-063, ST15-002, P-041).
   - A plain card was suggested as a stamped or event version (Kid P-003 as "Online Regional 2024 Vol. 2 [Participant]", Sabo OP09-027 as "3rd Anniversary Tournament"), and the plain version was often not among the choices.
-- **Not done:** not yet deployed or checked live. `GAME_UNCERTAIN` silences; version, stamp and language checks; the version row; the library-card line; the trained number reader (off).
+- **Not done (deployed since, see the entry above):** `GAME_UNCERTAIN` silences; version, stamp and language checks; the version row; the library-card line; the trained number reader (off).
 
 ## 20 December 2026 — Football pictures: a page of tiles waits its turn
 
