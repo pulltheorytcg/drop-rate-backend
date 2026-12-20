@@ -1250,6 +1250,9 @@ async def owner_inventory(
         # Display only: a Drop Rate estimate where the row's reference value shows nothing
         # (TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED). Never in totals, valuation or sell prefill.
         await add_to_inventory_items(connection, items)
+        # Football copies: their printing's figure, display only (TCG_FOOTBALL_PRICES_DISPLAY_ENABLED).
+        from .football_prices import add_to_held_items
+        await add_to_held_items(connection, items)
         # "Worth grading" marker for raw cards: a small summary per row; the
         # item page carries the full evidence. Read-only, off unless enabled.
         await add_grading_checks(connection, items, getattr(request.app.state, "settings", None))

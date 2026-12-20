@@ -4,6 +4,8 @@
 // brand label, no "Estimate", for every product type. The collection, inventory, seller home and
 // scan result all print values through reference-value-display.js, checked here with hostile
 // payloads; the worth-grading panel and the comic listing panel are checked as rendered.
+// Later the same day: "It doesn't need a date. You just need the price." No date, "Checked",
+// "Updated", "as of", "Last known" or relative time beside a price either; founder screens keep it.
 // The catalogue browser's own per-product check is in catalogue-browser.cjs.
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
@@ -11,6 +13,9 @@ const {JSDOM} = require("jsdom");
 const read = name => fs.readFileSync(path.join(__dirname, "../../backend/app/static", name), "utf8");
 const SOURCE = /Cardmarket|eBay|TCGplayer|CardTrader|EU guide|all languages|UK sold|UK asking|[Ee]stimate|guide|sellers|Drop Rate/;
 const money = amount => "£" + (amount / 100).toFixed(2);
+const DATED = /\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d\d-\d\d|\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b|\b(?:[Cc]hecked|[Uu]pdated|as of|Last known|ago)\b/;
+assert.match("£9.00 · 02/12/2026", DATED); assert.match("£4.20 · 3 Dec 2026", DATED); assert.match("Checked 18 Dec", DATED);
+assert.match("Last known £3.00", DATED); assert.match("£1.00 · 2 days ago", DATED); assert.doesNotMatch("£24.99", DATED);
 let checks = 0;
 
 {
@@ -30,7 +35,7 @@ let checks = 0;
     ["guide", {status: "REFERENCE_ESTIMATE", method: "CATALOGUE_CARDMARKET_V1", market_value_minor: 2499}, "£24.99"],
     ["asking average", {status: "REFERENCE_ESTIMATE", method: "UK_ASKING_AVERAGE_V1", market_value_minor: 2499, seller_count: 6}, "£24.99"],
     ["catalogue guide range", {status: "CATALOGUE_GUIDE", method: "CARDMARKET_CATALOGUE_GUIDE", market_value_minor: 900, market_value_high_minor: 1200}, "£9.00–£12.00"],
-    ["expired", {status: "STALE", market_value_minor: null, last_known_minor: 2499}, "Last known £24.99 · " + date],
+    ["expired", {status: "STALE", market_value_minor: null, last_known_minor: 2499}, "£24.99"],
     ["needs details", {status: "NEEDS_DETAILS", market_value_minor: null}, "Confirm details for value"],
     ["no value", {status: "UNAVAILABLE", market_value_minor: null}, "Value unavailable"],
   ];
@@ -41,8 +46,12 @@ let checks = 0;
       const text = shown.text(item, money), about = shown.description(item);
       assert.equal(text, expected, where);
       assert.doesNotMatch(text + " " + about + " " + shown.compactText(item, money) + " " + shown.label(item), SOURCE, where);
-      // The date is kept wherever there is a value; nothing else is said about it.
-      if (/^£/.test(text)) assert.equal(about, "Checked " + date, where);
+      // Nothing is said beside a value: no source and no date.
+      assert.equal(about, "", where);
+      assert.doesNotMatch(text + " " + shown.compactText(item, money), DATED, where + ": a date beside a price");
+      // Founder screens still show the date.
+      if (/^£/.test(text) && reference.status !== "STALE") assert.ok(founder.description(item).includes(date), where + ": founder date");
+      if (reference.status === "STALE") assert.equal(founder.text(item, money), "Last known £24.99 · " + date, where);
       assert.equal(JSON.stringify(item), original, where + ": the payload keeps its source fields");
       // Founder screens still say where it came from.
       if (reference.method === "CATALOGUE_CARDMARKET_V1") {
@@ -73,7 +82,7 @@ let checks = 0;
     ["no value + estimate", {reference_value: {status: "UNAVAILABLE", market_value_minor: null}, drop_rate_estimate: figure}, "£0.42"],
     ["observed wins", {reference_value: {status: "AVAILABLE", method: "CATALOGUE_EBAY_V4", market_value_minor: 2499, checked_at: when}, drop_rate_estimate: figure}, "£24.99"],
     ["guide wins", {reference_value: {status: "REFERENCE_ESTIMATE", method: "CATALOGUE_CARDMARKET_V1", market_value_minor: 2499, checked_at: when}, drop_rate_estimate: figure}, "£24.99"],
-    ["last known wins", {reference_value: {status: "STALE", market_value_minor: null, last_known_minor: 300, checked_at: when}, drop_rate_estimate: figure}, "Last known £3.00 · " + date],
+    ["last known wins", {reference_value: {status: "STALE", market_value_minor: null, last_known_minor: 300, checked_at: when}, drop_rate_estimate: figure}, "£3.00"],
     ["details first", {reference_value: {status: "NEEDS_DETAILS", market_value_minor: null}, drop_rate_estimate: figure}, "Confirm details for value"],
     ["neither", {reference_value: {status: "UNAVAILABLE", market_value_minor: null}}, "Value unavailable"],
     ["not display-only", {drop_rate_estimate: {...figure, use: "MARKET_VALUE"}}, "Value unavailable"],
@@ -86,9 +95,11 @@ let checks = 0;
     const text = shown.text(item, money), about = shown.description(item), compact = shown.compactText(item, money);
     assert.equal(text, expected, name);
     assert.doesNotMatch(text + " " + about + " " + compact + " " + shown.label(item), SOURCE, name);
+    assert.doesNotMatch(text + " " + about + " " + compact, DATED, name + ": a date beside a price");
+    assert.equal(about, "", name);
     if (expected === "£0.42") {
       assert.equal(compact, "£0.42", name);
-      assert.equal(about, "Checked " + date, name);
+      assert.ok(founder.description(item).includes("computed " + date), name + ": founder date");
       assert.match(founder.text(item, money), /^Drop Rate estimate: £0\.42 \(£0\.30–£0\.55\) · set and rarity median · medium confidence$/, name);
       assert.match(founder.description(item), /^Drop Rate estimate · from cards of the same set and rarity · method COHORT_MEDIAN/, name);
       assert.match(founder.description(item), /not counted in totals, never a sell or listing price/, name);
@@ -98,6 +109,50 @@ let checks = 0;
     assert.equal(shown.marketMinor(item), expected === "£24.99" ? 2499 : null, name + ": never a total");
     assert.equal(shown.recommendedMinor(item), null, name + ": never a prefill");
     assert.equal(JSON.stringify(item), original, name + ": the payload keeps the estimate apart");
+    checks++;
+  }
+}
+
+{
+  // Football (20 Dec 2026, football_prices.py): a raw football copy's own printing figure from UK
+  // listings, three or more sellers, is the bare figure on collector and seller screens, never a
+  // total or a prefill; founders see basis, sellers and date.
+  const context = {window: {}};
+  vm.runInNewContext(read("reference-value-display.js"), context);
+  vm.runInNewContext(read("reference-value-source.js"), context);
+  const shown = context.window.DropRateReferenceValue, founder = context.window.DropRateReferenceSource;
+  const when = "2026-12-20T12:00:00Z", date = new Date(when).toLocaleDateString("en-GB");
+  const later = new Date(Date.now() + 86400000).toISOString();
+  const figure = {price_kind: "FOOTBALL_LISTING_PRICE", use: "DISPLAY_ONLY_NOT_A_MARKET_PRICE", is_estimate: false,
+    currency: "GBP", estimate_minor: 6499, seller_count: 4, observed_low_minor: 5500, observed_high_minor: 7000,
+    basis: "RAW_UK_EBAY_ASKING_DELIVERED", method: "FOOTBALL_EBAY_UK_ASK_V1", computed_at: when,
+    evidence_at: when, expires_at: later};
+  const cases = [
+    ["football only", {football_price: figure}, "£64.99"],
+    ["no value + football", {reference_value: {status: "UNAVAILABLE", market_value_minor: null}, football_price: figure}, "£64.99"],
+    ["observed wins", {reference_value: {status: "AVAILABLE", method: "CATALOGUE_EBAY_V4", market_value_minor: 2499, checked_at: when}, football_price: figure}, "£24.99"],
+    ["details first", {reference_value: {status: "NEEDS_DETAILS", market_value_minor: null}, football_price: figure}, "Confirm details for value"],
+    ["expired", {football_price: {...figure, expires_at: "2020-01-01T00:00:00Z"}}, "Value unavailable"],
+    ["two sellers", {football_price: {...figure, seller_count: 2}}, "Value unavailable"],
+    ["not display-only", {football_price: {...figure, use: "MARKET_VALUE"}}, "Value unavailable"],
+    ["text amount", {football_price: {...figure, estimate_minor: "6499"}}, "Value unavailable"],
+  ];
+  for (const [name, fields, expected] of cases) {
+    const item = {product_type: "CARD", game: "Sports Cards", ...fields}, original = JSON.stringify(item);
+    const text = shown.text(item, money), about = shown.description(item), compact = shown.compactText(item, money);
+    assert.equal(text, expected, "football " + name);
+    assert.doesNotMatch(text + " " + about + " " + compact + " " + shown.label(item), SOURCE, "football " + name);
+    assert.doesNotMatch(text + " " + about + " " + compact, DATED, "football " + name + ": a date beside a price");
+    assert.equal(about, "", "football " + name);
+    if (expected === "£64.99") {
+      assert.equal(compact, "£64.99", name);
+      assert.equal(founder.text(item, money), "UK asking (football, 3+ sellers): £64.99 · 4 sellers", name);
+      assert.ok(founder.description(item).includes("computed " + date), name + ": founder date");
+      assert.match(founder.description(item), /not counted in totals, never a sell or listing price/, name);
+    }
+    assert.equal(shown.marketMinor(item), expected === "£24.99" ? 2499 : null, "football " + name + ": never a total");
+    assert.equal(shown.recommendedMinor(item), null, "football " + name + ": never a prefill");
+    assert.equal(JSON.stringify(item), original, "football " + name + ": the payload is unchanged");
     checks++;
   }
 }
@@ -118,6 +173,9 @@ let checks = 0;
   assert.match(panel.textContent, /Based on asking prices\./);
   assert.match(panel.textContent, /Listings used/);
   assert.doesNotMatch(panel.textContent + " " + pill.textContent + " " + pill.title, /Cardmarket|eBay|Estimate|EU guide/);
+  assert.doesNotMatch(panel.textContent + " " + pill.textContent + " " + pill.title, DATED, "grading panel date");
+  assert.match(panel.textContent, /Nothing is taken off sale automatically\./);
+  assert.match(grading.panel({...check, stale: true}, money).textContent, /Out of date · Nothing is taken off sale/);
   dom.window.close(); checks++;
 }
 
@@ -145,6 +203,7 @@ let checks = 0;
     books.render(target, row, data, {detail});
     assert.match(target.textContent, /Asking prices£6\.50–£10\.99/);
     assert.doesNotMatch(target.textContent, /eBay|Cardmarket|Estimate/, detail ? "detail" : "grid");
+    assert.doesNotMatch(target.textContent, DATED, (detail ? "detail" : "grid") + ": a date beside the asking price");
     assert.ok([...target.querySelectorAll("a")].every(link => /^https:\/\/www\.ebay\.co\.uk\/itm\/\d+$/.test(link.href)), "listing links kept");
   }
   for (const [options, words] of [[{loading: true}, "Checking asking prices…"], [{expired: true}, "Asking prices have expired."],

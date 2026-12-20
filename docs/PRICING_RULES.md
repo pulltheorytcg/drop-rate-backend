@@ -11,8 +11,8 @@ This replaces every earlier wording rule that named a source on a collector or s
 It applies to every product: all card games (the SQL card library and the file-stored catalogues: Magic, Yu-Gi-Oh!, Lorcana), sealed products, graded cards, sports cards, comics and manga, figures and Funko. And to every screen a collector or seller sees: catalogue browse and card details, the scan result, collection, inventory, seller home, quick sell, books, the worth-grading panel, the wanted list, and the public card pages, set guides, price index and store posts.
 
 - **A price is the figure only**, for example "£24.99", or a range "£9.00–£12.00" where a range was shown before. No source, no "Drop Rate" brand label, no "Estimate" word, and no note saying that it is an estimate or where it came from.
-- **The date stays where it was shown before** ("£9.00 · 02/12/2026").
-- **No price is still said plainly**: "Value unavailable", "Value pending", "No value yet for this exact card", and "Last known £X · date" for an expired value (rule 4).
+- **No date beside a price** (owner decision later on 19 Dec 2026, below): "£9.00", not "£9.00 · 02/12/2026".
+- **No price is still said plainly**: "Value unavailable", "Value pending", "No value yet for this exact card". An expired value that a screen already shows is the bare figure "£X" with its "Historical value" tag (rule 4); a screen that hides an expired value still hides it.
 - **Context that is not the value keeps a plain word saying so, with no source**: "Regional context:" for US and other regional sales (a US figure is never shown as the UK value, rule 3), "Asking price" for the comic and manga listing range (not a value until the "not yet" row below is live), and "asking, not sold" on the worth-grading panel.
 - **eBay as a place to sell is untouched**: listing to eBay, eBay orders, fees and labels still say eBay.
 
@@ -23,6 +23,21 @@ What does not change:
 - **Credits for other people's data and pictures stay**: the licence texts and picture credits in `backend/app/static/catalogue-source-notices.txt` (its sentences about where prices come from were removed), the "Metadata source" line on file-stored catalogue cards, the Scryfall picture credit, and the link and "listing photo" credit on a third party's listing shown beside a comic.
 
 Enforced by `tests/test_price_source_not_shown.py` (the collector and seller files and the public page texts carry no price-source wording) and `tests/ui/price-source-not-shown.cjs` (the rendered screens, per product type).
+
+## Owner decision of 19 Dec 2026 (later the same day): no date beside a price
+
+The owner's words: "whenever we've got the price, you're attaching a date to it as well. It doesn't need a date. You just need the price. That's literally it."
+
+This replaces "the date stays where it was shown before" above. On every collector and seller screen, and in the public page text, a price is the bare figure, for example "£24.99": no date, no "Checked 18 Dec", no "as of", no "Updated", no "Last known £X · date", no relative time. It applies to observed prices and to Drop Rate estimates, for every product type: catalogue browse tiles and the card details sheet (including the regional sales lines, the price basis line and each finish's figure), the scan result, collection and inventory (the "Checked" note and the "Updated" line are gone), the worth-grading panel, the comic and manga asking-price panel, and the public card page text ("UK price: £24.99.").
+
+What does not change:
+
+- **Display only.** Which price is chosen, expiry and staleness rules and `quote_usable` logic are unchanged. A screen that hid a price because it was too old still hides it; an expired value a screen already showed is now "£X" with its "Historical value" tag instead of "Last known £X · date".
+- **The dates stay recorded**: API fields (`checked_at`, `computed_at`, `observed_at`, `pricing_updated_at`), the public card page's structured `price_checked` field, database rows, logs and audit records.
+- **Founder and admin screens keep the source, method and date**, including "Last known £X · date" (`backend/app/static/reference-value-source.js`).
+- **Dates that are not a price's date stay**: sale, order, listing, scan and release dates, price-history charts, the weekly movers' comparison period ("1 Dec → 8 Dec · 7 days"), the public price index's and movers posts' comparison periods, and the set guide's own updated date.
+
+Enforced by the same two tests, which fail if a date or relative time is shown beside a price on a collector or seller surface, per product type and for an estimate, and check that founder screens still show it.
 
 Further down this document, "labelled", "Label:" and "shown labelled" describe the labels before 19 Dec 2026; read them as the internal classification, not as text on a collector or seller screen.
 
@@ -66,7 +81,7 @@ Until a row above says live, the rules of 27 Nov below are what the code does.
 | 1 | **Stock Market Value** (inventory, owner portal, founder portfolio) | See [Rule 1](#rule-1-stock-market-value). |
 | 2 | **Catalogue browse value** (all cards) | See [Rule 2](#rule-2-catalogue-browse-value). |
 | 3 | **US prices** (TCGplayer, including via TCGCSV) | Never part of any UK value, including as Drop Rate daily-model peers. They may be stored and shown as labelled context. |
-| 4 | **Expired values** (sold over 90 days, guides over 7 days) | No current value and never totalled. Shown as **"Last known £X · date"**. Stored inventory values past the window are cleared on the next live refresh; snapshots and history are kept. Owner decision 30 Nov 2026: the home page shows them on a separate line, **"Out of date: £X across N cards (last known)"**, never inside the total. |
+| 4 | **Expired values** (sold over 90 days, guides over 7 days) | No current value and never totalled. Shown as **"Last known £X · date"** (collector and seller screens since 19 Dec 2026: the bare figure "£X" with a "Historical value" tag; founder screens keep the date). Stored inventory values past the window are cleared on the next live refresh; snapshots and history are kept. Owner decision 30 Nov 2026: the home page shows them on a separate line, **"Out of date: £X across N cards (last known)"**, never inside the total. |
 | — | **Store Price** (Shopify) | Always set by the owner. Never automatic, and never changed by any rule above. |
 
 Rules 3 and 4 are unchanged by the 28 Nov decision.
@@ -90,7 +105,7 @@ The internal Drop Rate model never supplies a Market Value. Owner decision of 19
 
 ## Owner decisions of 19 Dec 2026: Drop Rate estimates, and exact-product parallels
 
-**1. A Drop Rate estimate is shown where a card has no Market Value.** The estimate engine (`backend/app/drop_rate_estimates.py`, `docs/DROP_RATE_ESTIMATE_ENGINE_V1_20261219.md`) never supplies a Market Value. Where a card has no Market Value, collectors and sellers see its Drop Rate estimate as a plain figure, for example "£0.42", exactly like any other price: no word "Estimate", no source, no brand label, no tilde; the date only where that screen already shows a date for prices. Rules:
+**1. A Drop Rate estimate is shown where a card has no Market Value.** The estimate engine (`backend/app/drop_rate_estimates.py`, `docs/DROP_RATE_ESTIMATE_ENGINE_V1_20261219.md`) never supplies a Market Value. Where a card has no Market Value, collectors and sellers see its Drop Rate estimate as a plain figure, for example "£0.42", exactly like any other price: no word "Estimate", no source, no brand label, no tilde, and no date. Rules:
 
 - Only under £50, only from the methods in the engine document (the card's own Cardmarket evidence that the one-price rule does not accept, or the set-and-rarity median under £1), only while the estimate is current (two-day expiry), never for graded, sealed or other products.
 - An observed price always wins: a row with any Market Value, a current guide, or a dated last-known value never shows the estimate.

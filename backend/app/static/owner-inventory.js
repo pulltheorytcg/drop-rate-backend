@@ -812,22 +812,10 @@ window.DropRateInventory = (() => {
       : item.market_value_minor == null ? "Value unavailable" : price(item.market_value_minor);
     values.append(el("div", "", window.DropRateReferenceValue?.label(item) || "Market value"),
       el("strong", "", displayedValue.replace(/^(?:Value|Drop Rate UK\/EU estimate):\s*/, "")));
-    if (window.DropRateReferenceValue?.isHistorical(item)) {
-      const reference = window.DropRateReferenceValue.displayReference(item);
-      const checked = new Date(reference.checked_at);
-      const history = Number.isNaN(checked.getTime()) ? "Historical value"
-        : `Historical value · Last known ${checked.toLocaleDateString("en-GB")}`;
-      values.append(el("small", "owner-item-historical-label", history));
-    }
-    const sourceDescription = item.reference_value || item.catalogue_reference
-      ? window.DropRateReferenceValue.description(item)
-      : "";
-    if (sourceDescription) {
-      const source = el("details", "owner-market-source");
-      source.append(el("summary", "", "About this value"), el("p", "", sourceDescription));
-      values.append(source);
-    }
-    if (item.pricing_updated_at) values.append(el("small", "", `Updated ${new Date(item.pricing_updated_at).toLocaleDateString("en-GB")}`));
+    // Owner decisions 19 Dec 2026: the figure only. No source, no "checked" or "updated" date
+    // beside it; an expired value keeps its "Historical value" tag. Dates stay in the payload.
+    if (window.DropRateReferenceValue?.isHistorical(item))
+      values.append(el("small", "owner-item-historical-label", "Historical value"));
     content.append(values);
     const gradingPanel = window.DropRateGrading?.panel(item.grading_check, formatMoney);
     if (gradingPanel) content.append(gradingPanel);

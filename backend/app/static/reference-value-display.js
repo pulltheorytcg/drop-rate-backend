@@ -4,8 +4,9 @@
 //    NM/unknown-condition cards only; the backend enforces eligibility).
 //    Internal models and US prices never.
 // Display (owner decision, 19 Dec 2026): the figure only, with no source named.
-// 4. Expired values are never current and never totalled, but show as
-//    "Last known £X · date".
+// 4. Expired values are never current and never totalled; where shown they
+//    are the bare figure "£X" with a "Historical value" tag. No date is shown
+//    beside any price (owner decision, 19 Dec 2026).
 window.DropRateReferenceValue = Object.freeze({
   // Estimate methods that may display as a labelled, totalled value: the UK
   // eBay asking average checked against Cardmarket (owner rule, 28 Nov 2026)
@@ -34,13 +35,27 @@ window.DropRateReferenceValue = Object.freeze({
   // recommendedMinor never read it. Founder screens label it (reference-value-source.js).
   dropRateFigure(source) {
     const figure = source?.drop_rate_estimate;
-    if (!figure || figure.is_estimate !== true || figure.price_kind !== "DROP_RATE_ESTIMATE"
+    // A football copy's own printing figure (football_prices.py, 20 Dec 2026): the same bare figure.
+    if (!figure) return this.footballFigure(source);
+    if (figure.is_estimate !== true || figure.price_kind !== "DROP_RATE_ESTIMATE"
       || figure.use !== "DISPLAY_ONLY_NOT_A_MARKET_PRICE" || figure.currency !== "GBP") return null;
     const amount = figure.estimate_minor;
     if (!Number.isSafeInteger(amount) || amount <= 0 || amount >= 5000
       || !Number.isSafeInteger(figure.low_minor) || figure.low_minor > amount
       || !Number.isSafeInteger(figure.high_minor) || figure.high_minor < amount) return null;
     return figure;
+  },
+  // Football (20 Dec 2026): the football_price object the API sends beside a raw football copy or
+  // scan suggestion with no value: its exact printing's figure from UK listings, three or more
+  // sellers. Display only, like the estimate: marketMinor and recommendedMinor never read it.
+  footballFigure(source) {
+    const figure = source?.football_price;
+    if (!figure || figure.price_kind !== "FOOTBALL_LISTING_PRICE" || figure.use !== "DISPLAY_ONLY_NOT_A_MARKET_PRICE"
+      || figure.currency !== "GBP" || !Number.isSafeInteger(figure.estimate_minor) || figure.estimate_minor <= 0
+      || !Number.isSafeInteger(figure.seller_count) || figure.seller_count < 3) return null;
+    const expires = Date.parse(figure.expires_at);
+    if (!Number.isFinite(expires) || expires <= Date.now()) return null;
+    return { ...figure, low_minor: figure.estimate_minor, high_minor: figure.estimate_minor };
   },
   // The figure an item shows when its own value shows nothing at all ("Value unavailable").
   dropRateShown(item) {
@@ -82,10 +97,12 @@ window.DropRateReferenceValue = Object.freeze({
     return Number.isSafeInteger(high) && high > low ? money(low) + "–" + money(high) : money(low);
   },
   lastKnownText(ref, money) {
-    const amount = ref.last_known_minor, time = ref.checked_at ? new Date(ref.checked_at) : null;
+    // Owner decision, 19 Dec 2026 (later the same day): a price is the figure only, with no date
+    // beside it. An expired value that the screen already shows is shown as the bare figure; the
+    // "Historical value" tag stays and it is still never current or totalled.
+    const amount = ref.last_known_minor;
     if (!Number.isSafeInteger(amount) || amount <= 0) return null;
-    const date = time && !Number.isNaN(time.getTime()) ? " · " + time.toLocaleDateString("en-GB") : "";
-    return "Last known " + money(amount) + date;
+    return money(amount);
   },
   text(item, money) {
     const ref = this.displayReference(item);
@@ -118,7 +135,7 @@ window.DropRateReferenceValue = Object.freeze({
   },
   compactText(item, money) {
     // Small tiles and list cells show only the last-known amount; callers add
-    // a "Historical value" tag, and the date stays in the item details.
+    // a "Historical value" tag.
     const ref = this.displayReference(item);
     if (ref.status === "STALE" && Number.isSafeInteger(ref.last_known_minor) && ref.last_known_minor > 0)
       return money(ref.last_known_minor);
@@ -131,20 +148,11 @@ window.DropRateReferenceValue = Object.freeze({
   recommendationText() {
     return "Recommendation unavailable";
   },
-  description(item) {
-    // Collector and seller screens: the date the value was checked, and
-    // nothing about where it came from.
-    const ref = this.displayReference(item);
-    if (!ref) return "";
-    const time = ref.checked_at ? new Date(ref.checked_at) : null;
-    const checked = time && !Number.isNaN(time.getTime()) ? "Checked " + time.toLocaleDateString("en-GB") : null;
-    if (this.isEuGuide(ref) && Number.isSafeInteger(ref.market_value_minor)) return checked || "";
-    const figure = this.dropRateShown(item), figureTime = figure ? new Date(figure.computed_at) : null;
-    if (figure) return figureTime && !Number.isNaN(figureTime.getTime()) ? "Checked " + figureTime.toLocaleDateString("en-GB") : "";
-    if (ref.status === "STALE" && Number.isSafeInteger(ref.last_known_minor))
-      return ["No current value", checked].filter(Boolean).join(" · ");
-    if (ref.status !== "AVAILABLE") return "";
-    if (this.ukEuEstimate(ref)) return "Checked " + new Date(ref.observed_at).toLocaleDateString("en-GB");
-    return checked || "";
+  description() {
+    // Owner decision, 19 Dec 2026: "whenever we've got the price, you're attaching a date to it as
+    // well. It doesn't need a date. You just need the price." Collector and seller screens say
+    // nothing beside a value: no source and no date. The dates stay in the payload (checked_at,
+    // computed_at, observed_at) and on founder screens (reference-value-source.js).
+    return "";
   }
 });

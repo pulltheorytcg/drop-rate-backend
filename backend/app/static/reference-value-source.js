@@ -8,11 +8,22 @@ window.DropRateReferenceSource = Object.freeze({
   // founders see that it is a Drop Rate estimate, how it was made and how sure it is.
   methodWords: Object.freeze({COHORT_MEDIAN: "set and rarity median", OWN_GUIDE: "own Cardmarket evidence"}),
   dropRateText(figure, money) {
+    if (figure.price_kind === "FOOTBALL_LISTING_PRICE") return this.footballText(figure, money);
     const range = figure.high_minor > figure.low_minor ? " (" + money(figure.low_minor) + "–" + money(figure.high_minor) + ")" : "";
     return "Drop Rate estimate: " + money(figure.estimate_minor) + range + " · "
       + (this.methodWords[figure.method] || figure.method) + " · " + String(figure.confidence || "").toLowerCase() + " confidence";
   },
+  // Football (20 Dec 2026): founders see the basis, sellers and date behind the bare figure.
+  footballText(figure, money) {
+    return "UK asking (football, 3+ sellers): " + money(figure.estimate_minor) + " · " + figure.seller_count + " sellers";
+  },
   dropRateDescription(figure) {
+    if (figure.price_kind === "FOOTBALL_LISTING_PRICE") {
+      const time = new Date(figure.computed_at);
+      return ["Raw, UK eBay asking prices, delivered; not sold prices", figure.seller_count + " sellers",
+        "method " + figure.method, Number.isNaN(time.getTime()) ? null : "computed " + time.toLocaleDateString("en-GB"),
+        "not counted in totals, never a sell or listing price"].filter(Boolean).join(" · ");
+    }
     const time = new Date(figure.computed_at);
     return [figure.label, "method " + figure.method + (figure.evidence_class ? " / " + figure.evidence_class : ""),
       "confidence " + figure.confidence, Number.isSafeInteger(figure.sample_size) ? "sample " + figure.sample_size : null,
@@ -35,6 +46,13 @@ window.DropRateReferenceSource = Object.freeze({
     if (display.isEuGuide(ref) && Number.isSafeInteger(amount) && amount > 0) return this.estimateText(ref, money);
     const figure = display.dropRateShown(item);
     if (figure) return this.dropRateText(figure, money);
+    // Collectors see an expired value as the bare figure (owner decision, 19 Dec 2026); founders
+    // keep that it is the last known amount and its date, so they can audit it.
+    if (ref.status === "STALE" && Number.isSafeInteger(ref.last_known_minor) && ref.last_known_minor > 0) {
+      const time = ref.checked_at ? new Date(ref.checked_at) : null;
+      const date = time && !Number.isNaN(time.getTime()) ? " · " + time.toLocaleDateString("en-GB") : "";
+      return "Last known " + money(ref.last_known_minor) + date;
+    }
     return display.text(item, money);
   },
   description(item) {

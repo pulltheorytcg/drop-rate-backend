@@ -32,6 +32,21 @@ Budget: every call is reserved on the shared asking ledger (``tcg.reference_aski
 it is made, so the database's daily ceiling covers it; its own share is
 TCG_FOOTBALL_LISTING_SWEEP_DAILY_CALLS (default 300). It holds the asking collector's advisory
 lock while it runs. An eBay error stops the pass with a receipt; pages already saved stay.
+
+eBay's own day (20 Dec 2026). eBay's Browse allowance is 5,000 calls in a window that resets at
+08:00 UTC (midnight Pacific), not at UTC midnight where the ledger's day starts. On 20 Dec the
+ledger's new day let this job and the book job spend at 00:00-02:30 UTC while eBay's window still
+held the previous 16 hours, eBay answered 429 and the card asking runs stopped on their headroom.
+So each pass now reads eBay's real allowance first (the analytics rate-limit answer, not a Browse
+call) and plans by eBay's window (``plan_budget``):
+  * cards first: the pass may not take eBay's remaining calls below what every other consumer
+    would get at a level pace to the reset (``limit - share`` times the share of the window left),
+    nor below the card collector's own 500-call headroom;
+  * its share is counted inside eBay's window and spread across it (about one loop's worth a pass);
+  * after a 429 nothing is asked until eBay's Retry-After has passed, or, without one, until
+    eBay's reset (``resume_after`` in the receipt). A pass in that time answers COOLING_DOWN;
+  * a line whose listings almost never name one card (under 1 in 200 after 1,000 listings) is
+    rested as swept, so calls go to lines that yield. The matching rule itself is unchanged.
 """
 from __future__ import annotations
 
@@ -47,6 +62,7 @@ from uuid import UUID, uuid4
 from .catalogue_asking import (
     HASH_NUMBER, NOT_THE_CARD, PARALLEL_WORDS, StopPass, Store, _print_runs, _season_in_text, _season_years,
 )
+from . import ebay_window
 from .ebay_official_client import EbayApiError
 from .reference_asking_estimator import (
     _MULTI_RE, _number_parts, _text, _title_number, graded_trigger, listing_terms,
@@ -67,6 +83,14 @@ RESWEEP_AFTER = timedelta(days=7)
 LOOP_FIRST_DELAY_SECONDS = 900
 LOOP_SECONDS = 1200
 TITLE_LIMIT = 160
+# eBay's window (20 Dec 2026): the rule lives in ebay_window, shared with the book asking job.
+FALLBACK_RESET_HOUR_UTC = ebay_window.FALLBACK_RESET_HOUR_UTC
+FALLBACK_WINDOW_SECONDS = ebay_window.FALLBACK_WINDOW_SECONDS
+CARDS_FLOOR = ebay_window.CARDS_FLOOR
+MIN_COOL_DOWN = ebay_window.MIN_COOL_DOWN
+# A line read this far with under 1 matched listing in LOW_YIELD_ONE_IN is rested as swept.
+LOW_YIELD_MIN_SEEN = 1_000
+LOW_YIELD_ONE_IN = 200
 
 AUTO_WORDS = frozenset({"auto", "autograph", "autographed", "signed", "signature", "ink"})
 MEMORABILIA_WORDS = frozenset({"patch", "relic", "memorabilia", "jersey", "swatch", "material", "kit", "worn"})
@@ -363,23 +387,73 @@ def _season_rank(season: str) -> tuple[int, int]:
     return (int(match.group(1)), 1 if match.group(2) else 0) if match else (0, 0)
 
 
+# 20 Dec 2026 (football_prices.py): a football price lives three days (the card asking life), but a
+# line rested seven days after a full sweep, so a priced card showed its figure at most 3 days in 7.
+# With TCG_FOOTBALL_SWEEP_KEEP_PRICED_FRESH on (default off), a line that has proved productive
+# (FRESH_MIN_SEEN+ listings read, at least 1 match in FRESH_ONE_IN) is due again after FRESH_RESWEEP,
+# ahead of never-swept lines and most productive first, so its prices stay current. Same calls, same
+# share, same cards-first floor; matching unchanged.
+FRESH_SETTING = "TCG_FOOTBALL_SWEEP_KEEP_PRICED_FRESH"
+FRESH_RESWEEP = timedelta(hours=60)
+FRESH_MIN_SEEN = 1_000
+FRESH_ONE_IN = 20
+
+
+def keep_fresh_enabled() -> bool:
+    import os
+    return os.getenv(FRESH_SETTING, "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def productive(known: Mapping[str, Any]) -> bool:
+    seen, matched = int(known.get("listings_seen") or 0), int(known.get("listings_matched") or 0)
+    return seen >= FRESH_MIN_SEEN and matched * FRESH_ONE_IN >= seen
+
+
 def plan_lines(line_keys: Iterable[tuple[str, str]], state: Mapping[tuple[str, str], Mapping[str, Any]],
-               now: datetime, *, demand: Iterable[tuple[str, str]] = ()) -> list[tuple[str, str]]:
+               now: datetime, *, demand: Iterable[tuple[str, str]] = (), keep_fresh: bool = False) -> list[tuple[str, str]]:
     """Lines due a sweep, in order: lines with held or wanted cards (``demand``), a sweep already
     part-way through, lines never swept, then the longest since its last full sweep. Newest season
-    first inside each group. A line swept in full in the last seven days is not due."""
+    first inside each group. A line swept in full in the last seven days is not due.
+
+    ``keep_fresh``: a productive line (``productive``) is due after ``FRESH_RESWEEP`` and comes
+    after part-way sweeps and before never-swept lines, the highest share of matches first."""
     wanted = set(demand)
     due = []
     for key in set(line_keys):
         known = state.get(key) or {}
         offset, completed = int(known.get("next_offset") or 0), known.get("last_completed_at")
-        if not offset and completed is not None and now - completed < RESWEEP_AFTER:
+        fresh = keep_fresh and completed is not None and productive(known)
+        rest = FRESH_RESWEEP if fresh else RESWEEP_AFTER
+        if not offset and completed is not None and now - completed < rest:
             continue
-        group = 0 if key in wanted else 1 if offset else 2 if completed is None else 3
         age = -(now - completed).total_seconds() if completed is not None else 0
+        if fresh and not offset and key not in wanted:
+            group = 1.5
+            # Most matches per listing read first (an exact fraction, so the order is stable).
+            age = -int(known.get("listings_matched") or 0) * 1_000_000 // max(1, int(known.get("listings_seen") or 1))
+        else:
+            group = 0 if key in wanted else 1 if offset else 2 if completed is None else 3
         year, split = _season_rank(key[0])
         due.append(((group, age, -year, -split, key[1]), key))
     return [key for _, key in sorted(due)]
+
+
+# --- eBay's allowance (shared with the book asking job: ebay_window) ---------------------------------
+
+next_fallback_reset = ebay_window.next_fallback_reset
+browse_window = ebay_window.browse_window
+
+
+def plan_budget(window: Mapping[str, Any], used_in_window: int, share: int, now: datetime) -> tuple[int, dict]:
+    """Calls this pass may make, and why: cards first, own share paced across eBay's window
+    (``ebay_window.plan_budget`` with this job's pass size and loop)."""
+    return ebay_window.plan_budget(window, used_in_window, share, now,
+                                   pass_max_calls=PASS_MAX_CALLS, pace_seconds=LOOP_SECONDS)
+
+
+def resume_after(exc: EbayApiError, now: datetime, reset: datetime | None) -> datetime:
+    """When to ask eBay again after a 429: its Retry-After if given, else its reset."""
+    return ebay_window.resume_after(getattr(exc, "retry_after_seconds", None), now, reset)
 
 
 # --- one pass -----------------------------------------------------------------------------------------
@@ -393,6 +467,8 @@ async def sweep_line(session, client, index: LineIndex, known: Mapping[str, Any]
     last saved page ended. Saving a listing already stored today changes nothing.
     """
     offset = int((known or {}).get("next_offset") or 0)
+    seen = int((known or {}).get("listings_seen") or 0)
+    matched = int((known or {}).get("listings_matched") or 0)
     calls = 0
     line_report = report["lines"].setdefault(f"{index.season}/{index.line_slug}", {
         "pages": 0, "listings": 0, "matched": 0, "stored": 0})
@@ -411,6 +487,11 @@ async def sweep_line(session, client, index: LineIndex, known: Mapping[str, Any]
         reachable = min(total, MAX_RESULTS)
         next_offset = offset + PAGE_SIZE
         finished = not summaries or next_offset >= reachable or next_offset + PAGE_SIZE > MAX_RESULTS
+        seen, matched = seen + len(summaries), matched + len(observations)
+        # A line whose listings almost never name one card is rested as swept (seven days):
+        # the calls go to lines that yield. Nothing about what counts as a match changes.
+        low_yield = not finished and seen >= LOW_YIELD_MIN_SEEN and matched * LOW_YIELD_ONE_IN < seen
+        finished = finished or low_yield
         stored = await session.save_page(
             index, observations, observed,
             {"next_offset": 0 if finished else next_offset, "completed": finished, "total": total,
@@ -427,13 +508,19 @@ async def sweep_line(session, client, index: LineIndex, known: Mapping[str, Any]
             report["rejections"][code] = report["rejections"].get(code, 0) + count
         if finished:
             line_report["completed"] = True
+            if low_yield:
+                line_report["low_yield"] = True
             break
         offset = next_offset
     return calls
 
 
-async def sweep_pass(session, client, indexes: Iterable[LineIndex], state, max_calls: int, *, clock) -> dict:
-    """Sweep ``indexes`` in order within ``max_calls``. Always returns a report."""
+async def sweep_pass(session, client, indexes: Iterable[LineIndex], state, max_calls: int, *, clock,
+                     reset: datetime | None = None) -> dict:
+    """Sweep ``indexes`` in order within ``max_calls``. Always returns a report.
+
+    On a 429 the report carries ``resume_after`` (eBay's Retry-After, else ``reset``, else the
+    next 08:00 UTC); ``run_once`` asks nothing before then."""
     report = {"version": 1, "job": JOB, "status": "COMPLETE", "requests": 0, "listings": 0, "matched": 0,
               "stored": 0, "lines": {}, "rejections": {}}
     try:
@@ -450,6 +537,10 @@ async def sweep_pass(session, client, indexes: Iterable[LineIndex], state, max_c
                 report["requests"] += session.reserved - before
     except EbayApiError as exc:
         report.update(status="STOPPED", stop_reason="EBAY_PROVIDER_ERROR", provider_status=exc.status_code)
+        if exc.retry_after_seconds is not None:
+            report["retry_after_seconds"] = exc.retry_after_seconds
+        if exc.status_code == 429:
+            report["resume_after"] = resume_after(exc, clock(), reset).isoformat()
     except StopPass as exc:
         report.update(status="STOPPED", stop_reason=exc.code)
     except Exception as exc:  # noqa: BLE001 - the receipt must still be written
@@ -461,9 +552,14 @@ async def sweep_pass(session, client, indexes: Iterable[LineIndex], state, max_c
 
 READY_SQL = ("select to_regprocedure('tcg.record_football_listing_page(uuid,timestamp with time zone,jsonb,text,"
              "text,integer,boolean,integer,boolean,integer,integer)') is not null")
+# This job's calls inside eBay's current window ($1 = the window's start), not the UTC day.
 USED_SQL = """select coalesce(sum(requests),0)::int from tcg.reference_asking_runs
- where started_at>=date_trunc('day',$1::timestamptz at time zone 'UTC') at time zone 'UTC' and report->>'job'=$2"""
-STATE_SQL = """select season,line_slug,next_offset,last_completed_at,last_total from tcg.football_listing_sweep_state"""
+ where started_at>=$1::timestamptz and report->>'job'=$2"""
+# The newest receipt of this job that set a cool-down (a 429). Only receipts that asked count.
+COOL_DOWN_SQL = """select max((report->>'resume_after')::timestamptz) from tcg.reference_asking_runs
+ where report->>'job'=$1 and report ? 'resume_after' and started_at>=$2::timestamptz"""
+STATE_SQL = """select season,line_slug,next_offset,last_completed_at,last_total,listings_seen,listings_matched
+ from tcg.football_listing_sweep_state"""
 COLUMNS = ("provider_card_id", "checklist_id", "scc_set_id", "manufacturer", "product_line", "subset", "player",
            "card_number", "parallel", "parallel_set_id", "print_run", "is_rookie", "is_autograph",
            "is_memorabilia", "grade_company", "grade", "item_id", "seller_hash", "title", "condition",
@@ -500,8 +596,10 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-async def run_once(pool, actor, settings, *, client=None, stage=None, clock=_now, lock_name=None) -> dict:
-    """One pass. Does nothing while the switch is off, the migration is missing or a hold is on."""
+async def run_once(pool, actor, settings, *, client=None, stage=None, clock=_now, lock_name=None,
+                   quota_reader=None) -> dict:
+    """One pass. Does nothing while the switch is off, the migration is missing, a hold is on,
+    a 429 cool-down is running, or eBay's window has no room once the cards are served."""
     from .database_capacity import operator_bulk_hold_requested
     from .db import user_connection
     from .reference_asking_backfill import LOCK_NAME
@@ -511,21 +609,41 @@ async def run_once(pool, actor, settings, *, client=None, stage=None, clock=_now
         return {"status": "BULK_HOLD"}
     actor = UUID(str(actor))
     now = clock()
+    share = daily_calls(settings)
+    if share < 1:
+        return {"status": "DAILY_CALLS_USED", "share": share}
     async with user_connection(pool, actor, "football-listing-sweep-" + str(uuid4())) as connection:
         if not await connection.fetchval(READY_SQL):
             return {"status": "MIGRATION_MISSING"}
-        used = int(await connection.fetchval(USED_SQL, now, JOB) or 0)
+        cooling = await connection.fetchval(COOL_DOWN_SQL, JOB, now - timedelta(days=2))
+        if cooling is not None and cooling > now:
+            # eBay said 429: nothing is asked (not even the allowance) until it has reset.
+            return {"status": "COOLING_DOWN", "resume_after": cooling.isoformat()}
         state = {(row["season"], row["line_slug"]): dict(row) for row in await connection.fetch(STATE_SQL)}
-    budget = min(PASS_MAX_CALLS, daily_calls(settings) - used)
+    if client is None:
+        from .reference_asking_schedule import browse_client
+        client = browse_client(settings)
+    if quota_reader is None:
+        from .reference_asking_backfill import read_browse_quota as quota_reader
+    try:
+        window = browse_window(await quota_reader(client), now)
+    except StopPass as exc:
+        return {"status": "SKIPPED", "stop_reason": exc.code}
+    except Exception as exc:  # noqa: BLE001 - an unreadable allowance means no Browse call (fail closed)
+        return {"status": "SKIPPED", "stop_reason": "BROWSE_QUOTA_UNREADABLE", "error_class": type(exc).__name__}
+    window_start = window["reset"] - timedelta(seconds=window["seconds"])
+    async with user_connection(pool, actor, "football-listing-sweep-" + str(uuid4())) as connection:
+        used = int(await connection.fetchval(USED_SQL, window_start, JOB) or 0)
+    budget, plan = plan_budget(window, used, share, now)
     if budget < 1:
-        return {"status": "DAILY_CALLS_USED", "used_today": used}
+        return {"status": plan.get("reason") or "NO_ROOM", **plan}
     if stage is None:
         from .football_checklist import PgStageStore
         stage = PgStageStore(pool, actor)
     seasons = {season: known for season, known in (await stage.seasons_state()).items()
                if known.get("status") == "PUBLISHED"}
     keys = [(season, slug) for season, known in seasons.items() for slug in known.get("line_slugs") or []]
-    order = plan_lines(keys, state, now)
+    order = plan_lines(keys, state, now, keep_fresh=keep_fresh_enabled())
     if not order:
         return {"status": "NOTHING_DUE"}
     # One season's staged lines per pass (a season is at most a few dozen lines).
@@ -538,9 +656,6 @@ async def run_once(pool, actor, settings, *, client=None, stage=None, clock=_now
                if key_season == season and slug in by_slug]
     if not indexes:
         return {"status": "NOTHING_DUE", "season": season}
-    if client is None:
-        from .reference_asking_schedule import browse_client
-        client = browse_client(settings)
     lock_name = lock_name or LOCK_NAME
     async with pool.acquire() as connection:
         if not await connection.fetchval("select pg_try_advisory_lock(hashtextextended($1,0))", lock_name):
@@ -549,13 +664,13 @@ async def run_once(pool, actor, settings, *, client=None, stage=None, clock=_now
             run_id = uuid4()
             session = PgSession(connection, actor, run_id)
             opening = {"version": 1, "job": JOB, "status": "RUNNING", "season": season,
-                       "lines": [index.line_slug for index in indexes]}
+                       "lines": [index.line_slug for index in indexes], "plan": plan}
             try:
                 await session.store.open_run(run_id, opening)
             except StopPass as exc:
                 return {"status": "STOPPED", "stop_reason": exc.code}
-            report = await sweep_pass(session, client, indexes, state, budget, clock=clock)
-            report.update(run_id=str(run_id), season=season)
+            report = await sweep_pass(session, client, indexes, state, budget, clock=clock, reset=window["reset"])
+            report.update(run_id=str(run_id), season=season, plan=plan)
             try:
                 await session.store.finish(run_id, report["status"], report)
             except Exception as exc:  # noqa: BLE001

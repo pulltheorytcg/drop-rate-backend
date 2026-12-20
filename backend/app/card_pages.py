@@ -14,7 +14,8 @@ filled from our own data, no paid calls per run:
 * **One page per printing:** One Piece printings come from two sources (Punk Records and
   Bandai Official) with the same ids; Punk Records is kept, Bandai Official only fills gaps.
 * **Price:** the existing rule (``market_price``): eBay UK asking from 3+ distinct sellers,
-  else Cardmarket, else no price. "Based on N UK sellers, checked <date>".
+  else Cardmarket, else no price. The page text shows the figure only ("UK price: £X."), with no
+  source and no date (owner decisions of 19 Dec 2026).
 * **Google's rule on mass-made pages:** a card page is shown to search only when it carries a
   real UK price or our stock; otherwise it is kept but marked ``noindex`` (never deleted).
 * **Pictures:** none (rights notes of 7 Dec; Bandai pictures carry a SAMPLE mark).
@@ -203,8 +204,9 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
     title = card_title(card)
     set_name = set_title(card["set_name_en"])
     rarity = rarity_words(card.get("rarity"))
-    # Owner decision 19 Dec 2026: a public card page shows the price and its date, never where the
-    # price came from. The source stays in the price decision (label, source, match_basis) and the audit.
+    # Owner decisions 19 Dec 2026: a public card page's text shows the price as the figure only, with
+    # no date and no source. The source stays in the price decision (label, source, match_basis) and
+    # the audit; the date stays in the structured price_checked field for an observed price.
     checked = price.get("checked_at")
     checked_date = checked.date().isoformat() if isinstance(checked, datetime) else (
         str(checked)[:10] if checked else now.date().isoformat())
@@ -224,11 +226,8 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
     # The structured price fields (price_gbp, price_checked), search visibility (noindex) and the SEO
     # title still follow the observed price only.
     shown_minor = minor if has_value else page_amount(card)
-    if not has_value and shown_minor:
-        estimate = card.get("drop_rate_estimate") or {}
-        checked_date = str(estimate.get("computed_at") or now.date().isoformat())[:10]
     if shown_minor:
-        lines.append(f"UK price: {money(shown_minor)} (checked {checked_date}).")
+        lines.append(f"UK price: {money(shown_minor)}.")
     elif pokemon:
         lines.append("No current UK price for this card.")
     else:

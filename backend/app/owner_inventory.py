@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .access_control import is_founder, require_owner_portal_request
 from .auth import AuthenticatedUser, require_user
-from .catalogue_artwork import reference_thumbnail
+from .catalogue_artwork import browse_reference_image, reference_thumbnail
 from .language import clean_language
 from .recognition_games import SYSTEM_BY_GAME
 from .channel_sync_wakeup import request_shopify_sync
@@ -405,6 +405,9 @@ async def details(inventory_id: UUID, request: Request,
         await add_shared_reference_values(connection, [item])
         # Display only (TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED): never a sell or listing prefill.
         await add_to_inventory_items(connection, [item])
+        # Football copies: their printing's figure, display only (TCG_FOOTBALL_PRICES_DISPLAY_ENABLED).
+        from .football_prices import add_to_held_items
+        await add_to_held_items(connection, [item])
         await add_grading_checks(connection, [item], getattr(request.app.state, "settings", None))
         copies = await connection.fetch(COPIES_SQL, inventory_id, access["owner_id"])
     item["seller_approval_available"] = sealed_seller_candidate(item)
@@ -453,9 +456,14 @@ async def reference_image(inventory_id: UUID, request: Request,
             "X-Drop-Rate-Image": "REFERENCE_ONLY", "X-Content-Type-Options": "nosniff"})
     if not item.get("reference_image_url") and not stand_in_url:
         raise HTTPException(404, "No exact reference image is available")
-    payload = await reference_thumbnail(item.get("reference_image_url") or stand_in_url)
+    payload, failure = await browse_reference_image(item.get("reference_image_url") or stand_in_url, size="grid",
+                                                    thumbnail_fetch=reference_thumbnail)
     if payload is None:
-        raise HTTPException(502, "Reference image is temporarily unavailable")
+        # The provider has no usable picture: the same answer as no reference at all (20 Dec 2026).
+        if failure is not None and failure.missing:
+            raise HTTPException(404, "No exact reference image is available")
+        raise HTTPException(502, "Reference image is temporarily unavailable",
+                            headers={"Retry-After": str(failure.retry_after if failure else 2)})
     headers = {"Cache-Control": "private, max-age=300", "Vary": "Authorization", "X-Drop-Rate-Image": "REFERENCE_ONLY"}
     if stand_in_url and not item.get("reference_image_url"):
         headers["X-Picture-Language"] = "Japanese"      # the collection labels it "Japanese version shown"

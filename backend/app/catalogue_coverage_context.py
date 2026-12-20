@@ -117,11 +117,37 @@ async def _picture_counts(publications):
     return counts
 
 
-def _measured(publication, released, guides, unpriced_finishes):
+# Football checklist rows with a current figure for their own printing (football_prices.py, 20 Dec
+# 2026): one indexed count; counted only while TCG_FOOTBALL_PRICES_ENABLED or ..._DISPLAY_ENABLED is on.
+FOOTBALL_COUNT_SQL = """select count(*)::int as priced, count(*) filter(where price_gbp_minor>=100)::int as at_100
+ from tcg.football_listing_prices where parallel_key='' and grade_key='RAW'
+ and expires_at>now() and seller_count>=3"""
+FOOTBALL_FEED = 'FOOTBALL_UK_ASKING_3_SELLERS'
+
+
+def _football(publication, released, football):
+    """Exact-printing figures on the football checklist; None when not counted (switches off)."""
+    if football is None or publication['provider'] != 'sportscardchecklist' \
+            or publication['system_code'] != 'SPORTS_CARDS':
+        return None
+    count, at_100 = football.get('priced'), football.get('at_100')
+    if type(count) is not int or type(at_100) is not int or not 0 <= at_100 <= count:
+        raise ValueError('Invalid football price count')
+    count = min(count, released)
+    return {'market_value_coverage': 'EXACT_PRINTING_UK_ASKING' if count else 'NONE', 'cardmarket_guides': 0,
+            'exact_prices': count, 'guides_at_100_minor_or_more': 0, 'exact_at_100_minor_or_more': min(at_100, count),
+            'without_value': released - count,
+            'none_by_reason': {'NO_CARDMARKET_LINK': 0, 'FINISH_NOT_PRICED': 0, 'NO_SOURCE': released - count}}
+
+
+def _measured(publication, released, guides, unpriced_finishes, football=None):
     """Guide and no-value counts for one storage-file source (owner decision A1)."""
     system = publication['system_code']
     magic = system == 'MAGIC_THE_GATHERING'
     reasons = {'NO_CARDMARKET_LINK': 0, 'FINISH_NOT_PRICED': 0, 'NO_SOURCE': 0}
+    counted = _football(publication, released, football)
+    if counted is not None:
+        return counted
     if system not in r2_first_cardmarket.GAMES:
         reasons['NO_SOURCE'] = released
         return {'market_value_coverage': 'NONE', 'cardmarket_guides': 0,
@@ -150,7 +176,7 @@ def _measured(publication, released, guides, unpriced_finishes):
             'without_value': without, 'none_by_reason': reasons}
 
 
-def catalogue_context(rows, publications, *, r2_enabled, guides=None, unpriced_finishes=None):
+def catalogue_context(rows, publications, *, r2_enabled, guides=None, unpriced_finishes=None, football=None):
     legacy = [dict(row) for row in rows if row['kind'] == 'CARD'
               and row['status'] != 'NOT_APPLICABLE_DIGITAL']
     legacy_total = sum(row['products'] for row in legacy)
@@ -180,13 +206,15 @@ def catalogue_context(rows, publications, *, r2_enabled, guides=None, unpriced_f
             'category': 'TCG' if system in r2_first_service.TCG_GAMES else 'OTHER',
             'released_references': released,
             'pricing_feed': ('CARDMARKET_DAILY_GUIDE_ALL_LANGUAGES'
-                             if system in r2_first_cardmarket.GAMES else 'NONE'),
+                             if system in r2_first_cardmarket.GAMES else
+                             FOOTBALL_FEED if football is not None and system == 'SPORTS_CARDS'
+                             and publication['provider'] == 'sportscardchecklist' else 'NONE'),
             # The same rules as r2_first_service.scryfall_image / lorcast_image.
             'artwork_feed': ('SCRYFALL' if system == 'MAGIC_THE_GATHERING'
                              and publication['provider'] == 'mtgjson' else
                              'LORCAST' if system == 'DISNEY_LORCANA'
                              and publication['provider'] == 'lorcast' else 'NONE'),
-            **_measured(publication, released, guides, unpriced_finishes),
+            **_measured(publication, released, guides, unpriced_finishes, football),
         })
     tcg_total = sum(row['stored_references'] for row in imported if row['category'] == 'TCG')
     artwork_known = all('artwork_urls' in row for row in legacy)
@@ -254,8 +282,19 @@ async def read_catalogue_context(connection, rows):
     except Exception as exc:  # the split is optional; the receipt is not
         log.warning('CATALOGUE_COVERAGE_FINISH_SPLIT_UNAVAILABLE type=%s', type(exc).__name__)
         finishes = {}
+    football = None
+    from . import football_prices
+    if (football_prices.compute_enabled() or football_prices.display_enabled()) and any(
+            row['provider'] == 'sportscardchecklist' for row in publications):
+        try:
+            if await football_prices._ready(connection):
+                async with connection.transaction():
+                    football = dict(await connection.fetchrow(FOOTBALL_COUNT_SQL))
+        except Exception as exc:  # optional block: the football line stays as before
+            log.warning('CATALOGUE_COVERAGE_FOOTBALL_COUNT_UNAVAILABLE type=%s', type(exc).__name__)
+            football = None
     catalogue = catalogue_context(rows, publications, r2_enabled=r2_first_service.enabled(),
-                                  guides=guides, unpriced_finishes=finishes)
+                                  guides=guides, unpriced_finishes=finishes, football=football)
     if pictures_enabled() and r2_first_service.enabled():
         # Additive: picture coverage of the storage-file catalogues (19 Dec 2026).
         try:

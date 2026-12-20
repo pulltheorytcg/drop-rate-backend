@@ -408,8 +408,8 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   const tile=f.w.document.querySelector('.owner-inventory-card');
   const prices=tile.querySelector('.owner-card-prices');
   // Pricing rule 4 (27 Nov 2026): tiles and list cells show the last-known
-  // amount with a "Historical value" tag and no date; the dated
-  // "Last known £X · date" line lives in the item sheet.
+  // amount with a "Historical value" tag and no date. Owner decision 19 Dec
+  // 2026: the item sheet too; no "Last known", no "Checked", no "Updated".
   assert.match(prices.textContent,/£8\.66Historical value/);
   assert.ok(!prices.textContent.includes("Last known")&&!prices.textContent.includes("08/10/2026"));
   assert.equal(prices.querySelector('.owner-card-historical-label').textContent,'Historical value');
@@ -420,8 +420,10 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
   assert.ok(tableMarket.querySelector('.owner-list-value').classList.contains('is-unavailable'),'A historical amount is not styled as a current value');
   assert.equal(tile.querySelector('.owner-inventory-details'),null);
   tile.querySelector('.owner-card-open-overlay').click();await tick();
-  assert.match(f.w.document.querySelector('.owner-item-dialog .owner-item-values').textContent,/Last known £8\.66 · 08\/10\/2026/);
-  assert.match(f.w.document.querySelector('.owner-market-source').textContent,/^About this valueNo current value · Checked 08\/10\/2026$/);
+  const sheetValues=f.w.document.querySelector('.owner-item-dialog .owner-item-values').textContent;
+  assert.match(sheetValues,/£8\.66Historical value$/);
+  assert.doesNotMatch(sheetValues,/Last known|Checked|Updated|08\/10\/2026/);
+  assert.equal(f.w.document.querySelector('.owner-market-source'),null);
   f.finish();checks++;
  }
  // A stale near-mint comparison for an unfinished copy keeps its history badge.
@@ -1030,6 +1032,34 @@ async function click(w,text){const b=btn(w,text);assert.ok(b,`Missing ${text}`);
     for(const [name,text] of [['owner.html',html],['owner-portal.js',portal],['owner-quick-sell.js',quick],['owner-inventory.js',detail]])
       assert.ok(!text.includes(old),name+' still says "'+old+'"');
   f.finish();checks++;
+ }
+ // Owner decision 19 Dec 2026: "It doesn't need a date. You just need the price." The item sheet,
+ // tile and list cell show the bare figure for every product type and value kind, with no
+ // "Checked", "Updated", "Last known" or date, while the payload keeps every date.
+ {
+  const when='2026-12-18T07:00:00Z';
+  const DATED=/\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d\d-\d\d|\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b|\b(?:[Cc]hecked|[Uu]pdated|as of|Last known|ago)\b/;
+  const figure={is_estimate:true,price_kind:'DROP_RATE_ESTIMATE',use:'DISPLAY_ONLY_NOT_A_MARKET_PRICE',currency:'GBP',
+   label:'Drop Rate estimate',estimate_minor:42,low_minor:30,high_minor:55,method:'COHORT_MEDIAN',confidence:'MEDIUM',computed_at:when};
+  const kinds=[
+   ['sold',{reference_value:{status:'AVAILABLE',method:'CATALOGUE_EBAY_V4',market_value_minor:2499,checked_at:when}},'£24.99'],
+   ['guide',{reference_value:{status:'REFERENCE_ESTIMATE',method:'CATALOGUE_CARDMARKET_V1',market_value_minor:2499,checked_at:when}},'£24.99'],
+   ['expired',{reference_value:{status:'STALE',market_value_minor:null,last_known_minor:2499,checked_at:when}},'£24.99'],
+   ['estimate',{market_value_minor:null,reference_value:{status:'UNAVAILABLE',market_value_minor:null},drop_rate_estimate:figure},'£0.42'],
+  ];
+  for(const product_type of ['CARD','SEALED','COMIC','FIGURE'])for(const [name,patch,shown] of kinds){
+   const row={...item,product_type,pricing_updated_at:when,...patch},where=product_type+' · '+name;
+   const f=fixture(row);f.run(`renderInventoryCards([${JSON.stringify(row)}]);renderInventoryRows([${JSON.stringify(row)}]);`);
+   const tile=f.w.document.querySelector('.owner-card-prices'),cell=f.w.document.querySelector('#owner-inventory-body tr td:nth-child(3)');
+   assert.ok(tile.textContent.includes(shown),where+' tile');assert.doesNotMatch(tile.textContent+' '+cell.textContent,DATED,where+' tile/list');
+   f.open();await tick();
+   const values=f.w.document.querySelector('.owner-item-dialog .owner-item-values');
+   assert.ok(values.querySelector('strong').textContent===shown,where+' sheet figure');
+   assert.doesNotMatch(values.textContent,DATED,where+' sheet');
+   assert.equal(row.pricing_updated_at,when,where+': the payload keeps its date');
+   f.finish();
+  }
+  checks++;
  }
  console.log(`Seller inventory: ${checks} detail, image, approval, sync, copy, guided selling, filter and isolation scenarios passed.`);
 })().catch(e=>{console.error(e);process.exitCode=1;});

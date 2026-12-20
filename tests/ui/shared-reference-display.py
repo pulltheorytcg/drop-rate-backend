@@ -6,6 +6,10 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[2];OUT=Path(os.environ.get('REFERENCE_LAYOUT_DIR','/tmp/reference-layout'))
 ID='00000000-0000-4000-8000-000000000001'
+def figure(founder):
+ # The founder column names an expired value "Last known £X · date"; seller screens show "£X" (19 Dec 2026).
+ text=founder.removeprefix('Value: ')
+ return text.removeprefix('Last known ').split(' · ')[0] if text.startswith('Last known ') else text
 def main():
  OUT.mkdir(parents=True,exist_ok=True);results=[]
  with sync_playwright() as p:
@@ -56,14 +60,14 @@ def main():
         navigate:()=>{},scan:()=>{}});
        sharedBrowse.filters.q='OP11-101';await sharedBrowse.load();
       }''')
-      assert page.locator('[data-price-key]').inner_text().strip().removeprefix('Market value: ')==founder.removeprefix('Value: ')
+      assert page.locator('[data-price-key]').inner_text().strip().removeprefix('Market value: ')==figure(founder)
       if status=='HISTORICAL_GUIDE':
        assert '£' not in founder and founder in {'Confirm details for value','Value unavailable','Stale evidence — value unavailable'}
        assert page.evaluate('sharedBrowse.rows[0].market_value_minor') is None
        if width in (390,1440):page.screenshot(path=str(OUT/f'{engine}-historical-search-{width}.png'),full_page=True)
       page.evaluate('''async()=>{sharedBrowse.filters.q='';sharedBrowse.filters.system_code='ONE_PIECE_CARD_GAME';
        sharedBrowse.set={system_code:'ONE_PIECE_CARD_GAME',set_id:'OP11',provider:'Punk Records'};await sharedBrowse.load()}''')
-      assert page.locator('[data-price-key]').inner_text().strip().removeprefix('Market value: ')==founder.removeprefix('Value: ')
+      assert page.locator('[data-price-key]').inner_text().strip().removeprefix('Market value: ')==figure(founder)
       browse_calls=page.evaluate('browseCalls')
       refreshes=[call for call in browse_calls if call['path'].endswith('/market-values')]
       assert all(call['method']=='GET' for call in browse_calls),'Browsing should only read stored catalogue data'
@@ -72,10 +76,10 @@ def main():
       if width==390 and status=='CONDITION_REFERENCE':page.screenshot(path=str(OUT/f'{engine}-search-set-immediate-390.png'),full_page=True)
       page.evaluate('sharedBrowse.destroy()')
      page.evaluate('DropRateInventory.open(item)');page.wait_for_selector('.owner-item-values strong')
-     seller=page.locator('.owner-item-values strong').inner_text().strip();assert founder.removeprefix('Value: ')==seller,(status,founder,seller)
+     seller=page.locator('.owner-item-values strong').inner_text().strip();assert figure(founder)==seller,(status,founder,seller)
      if status=='AVAILABLE':assert '£99.00' == seller
-     # Pricing rule 4: expired evidence is a dated "Last known" amount only.
-     elif status=='STALE':assert seller.startswith('Last known £99.00 · '),(status,seller)
+     # Owner decision 19 Dec 2026: sellers see the figure only; the founder column keeps "Last known" and the date.
+     elif status=='STALE':assert seller=='£99.00' and founder.removeprefix('Value: ').startswith('Last known £99.00 · '),(status,seller,founder)
      else:assert '£' not in seller,(status,seller)
      assert all(call['method']=='GET' for call in page.evaluate('calls'))
      assert not errors,errors

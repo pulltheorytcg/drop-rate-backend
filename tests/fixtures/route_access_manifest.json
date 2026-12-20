@@ -82,6 +82,7 @@
   "POST /api/v1/founder/catalogue/yugioh-pictures/copy",
   "GET /api/v1/founder/catalogue/yugioh-pictures/status",
   "GET /api/v1/founder/exports/{key:path}",
+  "GET /api/v1/founder/football-prices/status",
   "GET /api/v1/founder/growth",
   "GET /api/v1/founder/korean-scan-rows",
   "GET /api/v1/founder/language-check/report",

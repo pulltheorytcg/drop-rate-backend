@@ -67,6 +67,7 @@ from .catalogue_browser import router as catalogue_browser_router
 from .catalogue_saved import router as catalogue_saved_router
 from .owner_collectibles import router as owner_collectibles_router
 from .football_checklist_api import router as football_checklist_router
+from .football_prices import router as football_prices_router
 from .book_ebay_context import router as book_ebay_context_router
 from .inventory_intelligence import router as inventory_intelligence_router
 from .inventory_market_values import router as inventory_market_values_router
@@ -203,7 +204,7 @@ def _dashboard_html() -> str:
         '<script src="/assets/scanner-instant.js?v=1" defer></script>',
         '<script src="/assets/slab-barcode-fallback.js?v=1" defer></script>',
         '<template id="dr-slab-barcode-reader"><script src="/assets/vendor/zxing-library-0.23.0.min.js"></script></template>',
-        '<script src="/assets/scanner-flow.js?v=drop-rate-figure-20261219" defer></script>',
+        '<script src="/assets/scanner-flow.js?v=price-no-date-20261219" defer></script>',
         '<script src="/assets/recognition-scanner.js?v=scan-speed-20261202" defer></script>',
         '<script src="/assets/reference-library.js?v=2" defer></script>',
         '<script src="/assets/shopify-settings.js?v=comic-photo-20261101" defer></script>',
@@ -212,13 +213,13 @@ def _dashboard_html() -> str:
         '<script src="/assets/pricing-health-widget.js?v=monitor-20261112" defer></script>',
         '<script src="/assets/ebay-research-panel.js?v=review-only-20261112" defer></script>',
         '<script src="/assets/market-mapping-workbench.js" defer></script>',
-        '<script src="/assets/reference-value-display.js?v=drop-rate-figure-20261219" defer></script>',
-        '<script src="/assets/reference-value-source.js?v=drop-rate-figure-20261219" defer></script>',
+        '<script src="/assets/reference-value-display.js?v=football-prices-20261220" defer></script>',
+        '<script src="/assets/reference-value-source.js?v=football-prices-20261220" defer></script>',
         '<script src="/assets/market-value-column.js?v=grouped-reference-v5" defer></script>',
         '<script src="/assets/founder-workspace.js" defer></script>',
         '<script src="/assets/founder-accounts.js?v=unified-founders-20261104" defer></script>',
         '<script src="/assets/catalogue-title-art.js?v=3" defer></script>',
-        '<script src="/assets/catalogue-browser.js?v=drop-rate-figure-20261219" defer></script>',
+        '<script src="/assets/catalogue-browser.js?v=price-no-date-20261219" defer></script>',
         '<script src="/assets/catalogue-browser-entry.js?v=ux-20261103" defer></script>',
         '<script src="/assets/workspace-shell.js?v=ux-20261103" defer></script>',
         '<script src="/assets/collector-worlds.js?v=premium-navy-20261103" defer></script>',
@@ -438,6 +439,11 @@ def create_app() -> FastAPI:
             from . import football_listing_sweep
             maintenance_tasks.append(asyncio.create_task(football_listing_sweep.run_loop(
                 job_db, settings, settings.catalogue_maintenance_actor_user_id)))
+            # Football prices from those listings (football_prices.py). Quiet unless
+            # TCG_FOOTBALL_PRICES_ENABLED=true and migration 20261220100000 is applied.
+            from . import football_prices
+            maintenance_tasks.append(asyncio.create_task(football_prices.run_loop(
+                job_db, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
         for enabled,shopify in ((settings.catalogue_daily_refresh_enabled,False),(settings.shopify_auto_sync_enabled,True)):
@@ -831,6 +837,7 @@ def create_app() -> FastAPI:
     app.include_router(catalogue_saved_router)
     app.include_router(owner_collectibles_router)
     app.include_router(football_checklist_router)
+    app.include_router(football_prices_router)
     app.include_router(book_ebay_context_router)
     app.include_router(condition_review_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(competitive_intelligence_router, dependencies=[Depends(require_platform_admin_request)])
