@@ -233,10 +233,16 @@ async def reference_picture_response(request: Request, user: AuthenticatedUser, 
         "Vary": "Authorization", "X-Content-Type-Options": "nosniff"})
 
 
-def parallels_for_card(parallels: list[dict], card_number: str) -> list[dict]:
+def parallels_for_card(parallels: list[dict], card_number: str, *, linking: bool | None = None) -> list[dict]:
+    """The parallels a seller may pick for one card. Entries recorded by parallel linking
+    (football_parallel_links.LINK_VIA) are offered only while that switch is on; duplicate-page
+    aliases are never a parallel."""
+    from .football_parallel_links import KIND_ALIAS, LINK_VIA
+    linking = fc.parallel_linking_enabled() if linking is None else linking
     return [{"name": p["name"], "print_run": p.get("print_run"), "source_url": p["source_url"]}
             for p in parallels
-            if p.get("numbers") is None or card_number in p["numbers"]]
+            if p.get("kind") != KIND_ALIAS and (linking or p.get("via") != LINK_VIA)
+            and (p.get("numbers") is None or card_number in p["numbers"])]
 
 
 @router.get("/api/v1/catalogue-browser/football-parallels")
@@ -274,3 +280,122 @@ async def after_seller_add(pool, user_id, request_id: str, *, catalogue_id, refe
     except Exception as exc:  # noqa: BLE001
         log.warning("FOOTBALL_REFERENCE_LINK_FAILED type=%s", type(exc).__name__)
         return False
+
+
+# --------------------------------------------------------------------------- founder (20 Dec 2026)
+
+def _admin_reader(connection):
+    """A stage reader on one read-only connection (SELECT through the security-definer reads)."""
+    class Reader:
+        async def seasons_state(self):
+            value = await connection.fetchval("select tcg_private.football_checklist_seasons_get()")
+            value = json.loads(value) if isinstance(value, str) else (value or [])
+            return {item["season"]: item for item in value}
+
+        async def staged_lines(self, seasons):
+            lines = []
+            for season in seasons:
+                after = ""
+                while True:
+                    rows = await connection.fetch(
+                        "select line_slug, line from tcg_private.football_checklist_staged_lines($1,$2,50)",
+                        season, after)
+                    if not rows:
+                        break
+                    lines.extend(json.loads(r["line"]) if isinstance(r["line"], str) else r["line"] for r in rows)
+                    after = rows[-1]["line_slug"]
+            return lines
+    return Reader()
+
+
+async def _hides_or_none(connection):
+    from . import football_line_hides as hides
+    try:
+        async with connection.transaction():
+            return await hides.active(connection)
+    except hides.MigrationMissing:
+        return None
+
+
+@router.get("/api/v1/founder/football-checklist/parallel-linking/dry-run")
+async def parallel_linking_dry_run(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
+                                   include_hides: bool = True):
+    """Founders: what publishing with parallel linking would change, per line, and which held
+    seasons would re-enter if allowed. Read-only snapshot: writes nothing, publishes nothing."""
+    from .access_control import require_platform_admin
+    from . import football_line_hides as hides
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        other_bytes = int(await connection.fetchval("""
+            select coalesce(sum(raw_bytes),0) from tcg_private.r2_first_catalogue_publications
+            where active and (provider,system_code,language)<>($1,$2,$3)
+            """, fc.PROVIDER, fc.SYSTEM_CODE, fc.LANGUAGE) or 0)
+        hidden = (await _hides_or_none(connection) or {}) if include_hides and hides.enabled() else {}
+        report = await fc.dry_run_report(_admin_reader(connection), other_bytes=other_bytes,
+                                         hidden=hidden, linking=True)
+    return jsonable_encoder({**report, "switch": fc.PARALLEL_LINKING_FLAG,
+                             "switch_enabled": fc.parallel_linking_enabled(),
+                             "hides_switch_enabled": hides.enabled()})
+
+
+@router.get("/api/v1/founder/football-checklist/line-hides/dry-run")
+async def line_hides_dry_run(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)]):
+    """Founders: every staged line matching an approved non-UK category, with row counts.
+    Read-only snapshot: writes nothing."""
+    from .access_control import require_platform_admin
+    from . import football_line_hides as hides
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
+                               readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        reader = _admin_reader(connection)
+        state = await reader.seasons_state()
+        lines = await reader.staged_lines(sorted(state))
+        current = await _hides_or_none(connection)
+    plan = hides.dry_run(lines, state, (current or {}).keys())
+    return jsonable_encoder({**plan, "writes": "NONE", "migration_applied": current is not None,
+                             "confirm_word": hides.CONFIRM_WORD, "switch": hides.FLAG,
+                             "switch_enabled": hides.enabled()})
+
+
+@router.post("/api/v1/founder/football-checklist/line-hides/apply")
+async def line_hides_apply(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
+                           confirm: Annotated[str, Query(max_length=64)] = ""):
+    """Founders: write a hide row for every line the dry run includes (published seasons only).
+    Needs the confirm word. Idempotent; a line a seller holds a card of is refused. Showing or
+    hiding still waits for TCG_FOOTBALL_CHECKLIST_LINE_HIDES_ENABLED and the next publication."""
+    from .access_control import require_platform_admin
+    from . import football_line_hides as hides
+    if confirm != hides.CONFIRM_WORD:
+        raise HTTPException(400, "Confirm word required: " + hides.CONFIRM_WORD)
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        await require_platform_admin(connection)
+        reader = _admin_reader(connection)
+        state = await reader.seasons_state()
+        lines = await reader.staged_lines(sorted(state))
+        try:
+            current = await hides.active(connection)
+        except hides.MigrationMissing:
+            raise HTTPException(409, "Migration 20261220130000 is not applied") from None
+        plan = hides.dry_run(lines, state, current.keys())
+        async with connection.transaction():
+            result = await hides.apply(connection, plan, confirm=confirm)
+    return jsonable_encoder({**result, "planned_lines": plan["lines"], "planned_rows": plan["rows"]})
+
+
+@router.post("/api/v1/founder/football-checklist/line-hides/restore")
+async def line_hides_restore(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
+                             season: Annotated[str, Query(max_length=10)],
+                             line_slug: Annotated[str, Query(max_length=160)],
+                             note: Annotated[str, Query(max_length=200)] = ""):
+    """Founders: show one hidden line again (the hide row is kept, marked restored)."""
+    from .access_control import require_platform_admin
+    from . import football_line_hides as hides
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        await require_platform_admin(connection)
+        try:
+            await hides.active(connection)
+        except hides.MigrationMissing:
+            raise HTTPException(409, "Migration 20261220130000 is not applied") from None
+        restored = await hides.restore(connection, season, line_slug, note or "restored by founder")
+    return {"restored": restored, "season": season, "line_slug": line_slug}
