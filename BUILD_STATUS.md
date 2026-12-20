@@ -1,4 +1,4 @@
-## 20 December 2026 — R7c shadow for every account's scans, behind its own switch (branch `claude/cool-davinci-te9axd`; no migration)
+## 20 December 2026 — R7c shadow for every account's scans, behind its own switch, now ON (PR #1678, merged and deployed; no migration)
 
 - **Owner (20 Dec):** "every seller account should be there, whatever information we're able to get to build our own scanner out and improve it helps".
 - **Why not the test list:** `TCG_LIVE_PRE_READ_OWNER_IDS` also gives an account free-first answers, the live pre-read, kept scan photos, the paid check and the stream probe. Listing every seller there would change what sellers see and keep their photos.
@@ -9,7 +9,8 @@
 - **Found by CI on this branch, fixed here:**
   - Founders page: founder access could be announced before `founder-dashboard.js` had built the card area, and every separate founder card (scan bench, R7c health, picture indexes and the rest) then never appeared until a reload. The dashboard now says the access once more when its area exists (`tests/ui/founder-cards-late-dashboard.cjs`).
   - `tests/ui/collection-book-library.py` checked "Use this cover" when the picture had decoded, a moment before the page's load handler enables it; it now waits for the picture to be shown. The assertion is unchanged.
-- **Not done:** merge and deploy; set the switch on `drop-rate-api-live`. Keeping every seller's scan photos is a separate decision (`docs/RECOGNITION_ENGINE_V1.md`, source-image retention) and is not part of this.
+- **Released and switched on (20 Dec):** PR #1678 merged as `e30be89`; `TCG_R7C_SHADOW_ALL_ACCOUNTS=true` set on `drop-rate-api-live` (owner: "Merge and switch on"); Railway deployment `d415aa04` succeeded; `/health/live` and `/health/ready` 200; the new founders page scripts are served.
+- **Not done:** no seller has scanned since the switch-on, so no shadow with `account: seller` has been seen yet. Keeping every seller's scan photos is a separate decision (`docs/RECOGNITION_ENGINE_V1.md`, source-image retention) and is not part of this.
 
 ## 20 December 2026 — Football: duplicate parallel pages, line names, non-UK hide (all behind switches)
 
