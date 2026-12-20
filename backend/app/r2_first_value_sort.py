@@ -20,6 +20,7 @@ reads the guide stored against the row's own key.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 
 from fastapi import HTTPException
@@ -27,19 +28,23 @@ from fastapi import HTTPException
 from . import r2_first_catalogue as codec
 from .r2_first_cardmarket import SHOWN_GUIDE_RULE, _ready
 
+log = logging.getLogger(__name__)
 KEY_LIMIT = codec.MAX_OWNED_KEYS
 CHUNK_MIN, CHUNK_MAX = 250, 5_000
 # The guides of every game in scope, twice over. A walk never reads more.
 WALK_LIMIT = 400_000
 NARROW = "Choose a set or narrow the search before browsing further"
+# Pictured-first reads at most this many guides looking for pictured rows; past it the page keeps
+# today's value order (a catalogue with few pictured priced rows would otherwise be read whole).
+PICTURE_WALK_LIMIT = 20_000
 
 KEYED_SQL = """-- R2_FIRST_VALUE_ORDER_KEYED: one page of the given keys, by shown guide value
 select k.key,{value} as market_value_minor
-from unnest($1::text[]) with ordinality as k(key,ord)
+from {keys}
 left join tcg.r2_first_cardmarket_guides g
   on g.reference_key=k.key and g.source_manifest_sha256=any($2::text[])
  and g.""" + SHOWN_GUIDE_RULE.replace(" and ", " and g.") + """{football}
-order by ({value} is null),{value} {direction},k.ord
+order by {pictures}({value} is null),{value} {direction},k.ord
 limit $3 offset $4"""
 
 WALK_SQL = """-- R2_FIRST_VALUE_ORDER_WALK: the next guides in value order, per game through the value index
@@ -63,10 +68,16 @@ def _football() -> bool:
     return football_prices.display_enabled() and football_prices._READY.get("prices") is True
 
 
-def keyed_sql(descending: bool) -> str:
+KEYS = "unnest($1::text[]) with ordinality as k(key,ord)"
+# Pictured products first (browse_pictures.py): each key's picture state rides with it.
+PICTURE_KEYS = "unnest($1::text[],$5::smallint[]) with ordinality as k(key,picture_rank,ord)"
+
+
+def keyed_sql(descending: bool, *, pictures: bool = False) -> str:
     from . import football_prices
     football = _football()
     return KEYED_SQL.format(direction="desc" if descending else "asc",
+                            keys=PICTURE_KEYS if pictures else KEYS, pictures="k.picture_rank," if pictures else "",
                             value="coalesce(g.market_value_minor,f.price_gbp_minor)" if football else "g.market_value_minor",
                             football=football_prices.keyed_join() if football else "")
 
@@ -80,12 +91,23 @@ def walk_sql(descending: bool, *, resume: bool) -> str:
     return WALK_SQL.format(direction=direction, after=after, football=football)
 
 
-async def page(connection, snapshots, *, filters, descending, limit, offset, view, name_page):
+async def page(connection, snapshots, *, filters, descending, limit, offset, view, name_page,
+               picture_first=False):
     """One value-ordered page. ``filters`` are the listing's ``Snapshot`` filters.
 
     ``view(row, digest)`` shapes a stored record; ``name_page(exclude_keys,
     limit, offset)`` is the existing name-ordered page, used for the unpriced tail.
+
+    ``picture_first`` (browse_pictures.py, the default order only): rows with a picture first,
+    then rows whose picture is not known, then rows with none, each group in value order. A
+    listing of up to KEY_LIMIT keys is ordered that way throughout. A larger listing orders its
+    priced rows that way; its unpriced tail stays in name order after them.
     """
+    from .browse_pictures import file_ranks
+
+    async def ranks_of(keys, owner_of):
+        records = await asyncio.to_thread(lambda: {key: owner_of(key).get(key) for key in keys})
+        return await file_ranks(connection, records)
     counts = await asyncio.to_thread(lambda: [s.match_count(**filters) for s in snapshots])
     total = sum(counts)
     result = {"items": [], "total_count": total, "offset": offset, "has_more": offset + limit < total,
@@ -108,7 +130,15 @@ async def page(connection, snapshots, *, filters, descending, limit, offset, vie
         pairs = await asyncio.to_thread(collect)
         owner = {key: index for _, key, index in pairs}
         ordered = [key for _, key, _ in pairs]
-        if ready:
+        if picture_first:
+            ranks = await ranks_of(ordered, lambda key: snapshots[owner[key]])
+            if ready:
+                chosen = [row["key"] for row in await connection.fetch(
+                    keyed_sql(descending, pictures=True), ordered, manifests, limit, offset,
+                    [ranks[key] for key in ordered])]
+            else:
+                chosen = sorted(ordered, key=ranks.__getitem__)[offset:offset + limit]
+        elif ready:
             chosen = [row["key"] for row in await connection.fetch(
                 keyed_sql(descending), ordered, manifests, limit, offset)]
         else:
@@ -133,7 +163,8 @@ async def page(connection, snapshots, *, filters, descending, limit, offset, vie
     systems, owner = sorted(by_system), {}
     exhausted, walked, cursor = not ready, 0, None
     chunk = min(CHUNK_MAX, max(CHUNK_MIN, need + need // 4))
-    while not exhausted and len(found) < need:
+    groups = {0: [], 1: [], 2: []}      # picture_first: priced keys by picture state, in value order
+    while not exhausted and len(groups[0] if picture_first else found) < need:
         rows = await connection.fetch(walk_sql(descending, resume=cursor is not None), systems, manifests,
                                       chunk, *(cursor or ()))
         walked += len(rows)
@@ -149,15 +180,29 @@ async def page(connection, snapshots, *, filters, descending, limit, offset, vie
                         kept[key] = snapshot
             return kept
         kept = await asyncio.to_thread(check) if rows else {}
+        fresh = []
         for row in rows:
             if row["reference_key"] in kept and row["reference_key"] not in owner:
                 owner[row["reference_key"]] = kept[row["reference_key"]]
                 found.append(row["reference_key"])
+                fresh.append(row["reference_key"])
+        if picture_first and fresh:
+            ranks = await ranks_of(fresh, owner.__getitem__)
+            for key in fresh:
+                groups[ranks[key]].append(key)
+        if picture_first and walked > PICTURE_WALK_LIMIT and len(groups[0]) < need:
+            # Fail open: today's value order for this page (``found`` holds every row read, in it).
+            log.warning("BROWSE_PICTURE_FIRST_WALK_LIMIT walked=%s pictured=%s", walked, len(groups[0]))
+            picture_first = False
         if len(rows) < chunk:
             exhausted = True
         else:
             cursor = (rows[-1]["market_value_minor"], rows[-1]["reference_key"])
             chunk = min(CHUNK_MAX, chunk * 2)
+    if picture_first:
+        # Every priced pictured row the page needs was found; the others follow only once every
+        # priced row has been read (otherwise a later pictured row could still come before them).
+        found = groups[0] + (groups[1] + groups[2] if exhausted else [])
     chosen = found[offset:offset + limit]
 
     def read():
@@ -176,7 +221,7 @@ async def page(connection, snapshots, *, filters, descending, limit, offset, vie
 
 
 async def browse_page(connection, snapshots, *, q, set_id, product_type, keys, exclude_keys,
-                      browse_group, descending, limit, offset):
+                      browse_group, descending, limit, offset, picture_first=False):
     """The value-ordered page for ``r2_first_service.browse`` (same filters as its name page)."""
     from . import r2_first_service as service
     group = {"browse_group": browse_group} if browse_group else {}
@@ -187,4 +232,4 @@ async def browse_page(connection, snapshots, *, q, set_id, product_type, keys, e
                                    limit=tail_limit, offset=tail_offset)
     return await page(connection, snapshots, filters={**shared, "exclude_keys": exclude_keys},
                       descending=descending, limit=limit, offset=offset, view=service._view,
-                      name_page=name_page)
+                      name_page=name_page, **({"picture_first": True} if picture_first else {}))

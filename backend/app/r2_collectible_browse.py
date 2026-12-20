@@ -83,7 +83,7 @@ async def _paged(connection, browser, canonical, *, reference_options, sort, q, 
 async def browse_collectibles(connection, *, owner_id, q="", system_code="", language="",
                              category="", set_id="", provider=None, product_type="",
                              owned="all", sort="name", limit=40, offset=0,
-                             slab_number="", slab_name="", slab_set="", browse_group=""):
+                             slab_number="", slab_name="", slab_set="", browse_group="", picture_first=False):
     from . import catalogue_browser as browser
     from .catalogue_collectibles import with_collectible_details
     from .catalogue_browse_groups import validate_browse_group
@@ -119,7 +119,8 @@ async def browse_collectibles(connection, *, owner_id, q="", system_code="", lan
                              slab=dict(card_name=slab_name, card_number=slab_number, set_name=slab_set))
         reference_options = dict(owner_id=owner_id, q=q, system_code=system_code, language=language,
                                  category=expected_category, set_id=set_id, provider=provider,
-                                 product_type=product_type, owned=owned, **group_options)
+                                 product_type=product_type, owned=owned, **group_options,
+                                 **({"picture_first": True} if picture_first else {}))
         try:
             page = await _paged(connection, browser, canonical,
                                 reference_options={**reference_options, "sort": reference_sort}, **paged_options)
@@ -154,6 +155,12 @@ async def browse_collectibles(connection, *, owner_id, q="", system_code="", lan
     if len(canonical) + len(reference_rows) > MAX_MERGED_ROWS:
         raise HTTPException(422, "Choose a set or narrow the collectible search")
     merged = browser._sort_explicit_reference_rows([*canonical, *reference_rows], sort=requested_sort, q=q)
+    if picture_first:
+        # Pictured rows first in the default value order (browse_pictures.py, switch default off);
+        # each group keeps the order above. Football: only a held copy counts as a picture.
+        from . import browse_pictures
+        await browse_pictures.mark_football_copies(connection, reference_rows)
+        merged = browse_pictures.stable_rank_sort(merged)
     page = merged[offset:offset + limit]
     # Only enrich the visible canonical page. The legacy enrichment intentionally
     # removes unchecked embedded details, so don't feed the R2 partial forms to it.

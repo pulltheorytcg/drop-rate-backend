@@ -48,7 +48,7 @@ from .book_catalogue import with_book_details
 from .catalogue_collectibles import with_collectible_details
 from .catalogue_browse_groups import group_predicate, validate_browse_group
 from .r2_media import with_signed_mirror
-from . import browse_order, catalogue_r2_live, catalogue_shown_prices, r2_first_service
+from . import browse_order, browse_pictures, catalogue_r2_live, catalogue_shown_prices, r2_first_service
 from .catalogue_r2_cache import (
     delivery_enabled, price_joins_with_snapshot, read_reference_snapshot, reference_scope,
     source_cte_with_snapshot,
@@ -1194,6 +1194,10 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
         mixed_reference_keys = bool(r2_keys) and len(r2_keys) < len(key_list)
         if r2_keys or (key_list is None and _r2_first_system(publications, system_code)):
             sort = browse_order.default_sort(requested_sort, file_stored=True, **order_options)
+        # Pictured products first in the default value order only (browse_pictures.py, switch
+        # default off). Saved keys and searches keep their order. Off: every call below is as before.
+        picture_first = ({"picture_first": True} if key_list is None and owned == "all" and browse_pictures.applies(
+            requested_sort=requested_sort, sort=sort, q=q) else {})
         if (system_code in {"SPORTS_CARDS", "FIGURES"} and key_list is None
                 and _r2_first_system(publications, system_code)):
             # Partial new checklists must not replace the existing verified
@@ -1203,7 +1207,8 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
                 owner_id=access["owner_id"], q=q, system_code=system_code,
                 language=language, category=category, set_id=set_id, provider=provider,
                 product_type=product_type, owned=owned, sort=sort, limit=limit, offset=offset,
-                slab_number=slab_number, slab_name=slab_name, slab_set=slab_set, **group_options), "sort": sort})
+                slab_number=slab_number, slab_name=slab_name, slab_set=slab_set, **group_options,
+                **picture_first), "sort": sort})
         if (r2_keys or (key_list is None and _r2_first_system(publications, system_code))) and not mixed_reference_keys:
             # This service merges provider snapshots, applies exact ownership
             # overlays and filters/sorts before pagination. Do not pass these
@@ -1211,7 +1216,8 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
             page = await r2_first_service.browse(connection, owner_id=access["owner_id"],
                 q=q, system_code=system_code, language=language, category=category,
                 set_id=set_id, provider=provider, product_type=product_type,
-                owned=owned, sort=sort, keys=key_list, limit=limit, offset=offset, **group_options)
+                owned=owned, sort=sort, keys=key_list, limit=limit, offset=offset, **group_options,
+                **picture_first)
             slab_search = bool(slab_number or slab_name or slab_set)
             selected_rows = page["items"]
             if slab_search:
@@ -1237,6 +1243,7 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
         shown_page = await catalogue_shown_prices.page(connection, owner_id=access["owner_id"],
             system_code=system_code, language=language, set_id=set_id, provider=provider, category=category,
             product_type=product_type, descending=sort == "value_desc", limit=limit, offset=offset,
+            **picture_first,
         ) if catalogue_shown_prices.applies(sort=sql_sort, q=q, keys=key_list, owned=owned, browse_group=browse_group,
                                             category=category, system_code=system_code, product_type=product_type) else None
         if shown_page is not None:
