@@ -310,18 +310,22 @@ window.DropRateScanner = (() => {
     return Boolean(signal && signal.source === "provider_override" && Number(signal.match) >= 1 && own
       && numberKey(signal.recovered || signal.candidate) === numberKey(own) && oneCharApart(own, read));
   };
-  /* Owner's test scans 20 Dec 2026: the right card was chosen, yet the sheet said "its number (OP13-023) is not the
-     number read from your card (OP06-023)". The reader had rated that number read 0.55: a guess. Since 20 Nov, when
-     the engine settled the number from the card's listing against a read rated under 0.60, the listing's number was
-     the confirmed card's in 11 of 12 scans. Such a read is no longer stated as what the card says: the seller is
-     asked to check the card's number instead (still a doubt, so nothing is waved through), and the raw read sits
-     under the "Details" fold. A read rated 0.60 or more, or with no rating, or no such override, is as before. */
+  /* Owner's test scans 20 Dec 2026 (and the recording of them): the sheet said "its number (OP12-106) is not the
+     number read from your card (OP12-107)" and "(OP13-023) ... (OP06-023)" on rightly chosen cards. The reader had
+     rated those number reads 0.48 and 0.55: guesses. Since 20 Nov a number read rated under 0.60 was not the
+     confirmed card's number in 18 of 38 One Piece scans (rated 0.80 or more: 2 of 79). Such a read is no longer
+     stated as what the card says: the seller is asked to check the card's number instead (still a doubt, so nothing
+     is waved through), and the raw read sits under the "Details" fold. A read rated 0.60 or more, or with no
+     rating, is as before. */
   const GUESSED_READ_BELOW = 0.60;
+  const listingSettled = (candidate, own) => {
+    const signal = candidate?.signals?.card_number;
+    return Boolean(signal && signal.source === "provider_override" && Number(signal.match) >= 1 && own
+      && numberKey(signal.recovered || signal.candidate) === numberKey(own));
+  };
   const readWasAGuess = (item, candidate, read) => {
-    const signal = candidate?.signals?.card_number, own = cardNumber(snapshot(candidate || {}));
-    const rated = item?.run?.ai_observation?.card_number_confidence;
-    return Boolean(signal && signal.source === "provider_override" && Number(signal.match) >= 1 && own && read
-      && numberKey(signal.recovered || signal.candidate) === numberKey(own) && numberKey(own) !== numberKey(read)
+    const own = cardNumber(snapshot(candidate || {})), rated = item?.run?.ai_observation?.card_number_confidence;
+    return Boolean(own && read && numberKey(own) !== numberKey(read)
       && typeof rated === "number" && Number.isFinite(rated) && rated < GUESSED_READ_BELOW);
   };
   const readNumberNote = item => {
@@ -341,7 +345,8 @@ window.DropRateScanner = (() => {
     const fold = node("details", "dr-scan-read-details");
     fold.append(node("summary", "", "Details"),
       node("p", "dr-scan-result-read", (guess ? "Unclear read from your card: " : "Read from your card: ") + read
-        + " · matched to " + cardNumber(snapshot(chosen)) + " by its listing"));
+        + (!guess || listingSettled(chosen, cardNumber(snapshot(chosen)))
+          ? " · matched to " + cardNumber(snapshot(chosen)) + " by its listing" : "")));
     return fold;
   };
   const meta = item => {

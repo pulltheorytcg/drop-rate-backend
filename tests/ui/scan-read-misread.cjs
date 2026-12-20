@@ -109,11 +109,14 @@ async function look(result) {
     assert.doesNotMatch(got.sheet, /hard to read/);
     checks++;
   }
-  // A guess the listing did not settle, or settled to another number than the card's: as before.
-  for (const signals of [{}, override('OP06-015', 'OP10-047')]) {
-    const got = await look(scan('OP06-015', signals, 0.3));
-    assert.deepEqual(got.plainNote, ['Read from your card: OP06-015']);
-    assert.match(got.sheet, /is not the number read/);
+  // The recording's case (Trafalgar Law OP12-106, read "OP12-107" at 0.48, a library card the listing did not
+  // settle): the same check prompt, and the fold does not claim the listing matched it.
+  for (const signals of [{}, {card_number: {match: 0, source: 'provider', candidate: 'OP10-046'}}, override('OP06-015', 'OP10-047')]) {
+    const got = await look(scan('OP10-047', signals, 0.48));
+    assert.deepEqual(got.plainNote, []);
+    assert.match(got.fold, /Unclear read from your card: OP10-047$/);
+    assert.match(got.sheet, /the number on your card was hard to read, so check it says OP10-046/);
+    assert.doesNotMatch(got.sheet, /is not the number read/);
     checks++;
   }
   // A guessed read one character off stays the 11 Dec rule (no doubt at all), not the new wording.
