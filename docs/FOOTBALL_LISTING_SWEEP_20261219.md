@@ -57,3 +57,32 @@ where grade_company is null group by 1,2 having count(distinct seller_hash)>=3) 
 Deploy with the switch off (nothing happens). Apply the migration. Turn the switch on. Switch on
 before the migration: the job answers `MIGRATION_MISSING` and asks nothing. Rollback: switch off;
 the migration's rollback block drops only its two tables.
+
+## 20 Dec 2026: eBay's own day, cards first, cool-down after 429
+
+What happened: eBay's Browse allowance is 5,000 calls per window that resets at 08:00 UTC
+(midnight Pacific; the card collector's analytics read shows `reset 2026-12-20T08:00:00Z`). The
+ledger's day starts at 00:00 UTC. From 19 Dec 08:00 to 20 Dec 02:37 the ledger holds 5,126 calls
+(cards 3,644, book asking 1,000 = 500 at 18:54 and 500 again at 00:06, football 411, book context
+46, figures 24, graded 1). After UTC midnight the book job and this sweep spent 711 calls that
+eBay's window no longer had: eBay answered 429 at 02:17 and 02:37, and the card collector stopped
+on its 500-call headroom from 00:15 onwards. The sweep then retried every 20 minutes.
+
+Now (code in `football_listing_sweep.py`, no migration, no new setting):
+* Each pass first reads eBay's real allowance (analytics rate-limit answer; not a Browse call),
+  validated by the card collector's own reader. Unreadable: `SKIPPED BROWSE_QUOTA_UNREADABLE`, no call.
+* `plan_budget`: the share is counted inside eBay's window (`USED_SQL` from the window start), spread
+  across it (about one loop's worth a pass, at most 30), and the pass may never take eBay's
+  remaining calls below `max(500, (limit - share) x share of the window left)`: what every other
+  consumer gets at a level pace. Otherwise `CARDS_FIRST`, `PACED` or `DAILY_CALLS_USED`, no call,
+  no receipt. Allowance the others leave unused near the reset is picked up then.
+* 429: the receipt carries `resume_after` = now + Retry-After (at least 60 s) if eBay sent one, else
+  eBay's reset, else the next 08:00 UTC. Until then a pass answers `COOLING_DOWN` and asks nothing.
+  Pages saved before the 429 stay; the next pass continues from the saved offset.
+* A line read to 1,000+ listings with under 1 match in 200 is rested as swept (seven days). Seen on
+  19-20 Dec: Panini FIFA Prizm World Cup 2026 and World Cup Stickers 2026 (0 of 10,000 each, 50
+  calls each). The matching rule is unchanged.
+
+Checklist crawl (`football_checklist.py`): a block now rests the crawl 1, 2, 4, 8, 16, then 30 days
+(doubling per block in a row) instead of only the rest of the UTC day; staged seasons still publish
+meanwhile. A run that stops on our own request budget is no longer recorded as a block.

@@ -587,9 +587,14 @@ def test_publish_needs_the_flag(monkeypatch):
 # --------------------------------------------------------------------------- background job
 
 class JobConn:
-    def __init__(self, *, migration=True, used=0, blocked=False, lock=True):
+    def __init__(self, *, migration=True, used=0, blocked=False, lock=True, history=()):
         self.migration, self.used, self.blocked, self.lock = migration, used, blocked, lock
+        self.history = list(history)  # what BLOCK_HISTORY_SQL reads: newest crawl receipts first
         self.unlocked = False
+
+    async def fetch(self, sql, *args):
+        assert "reference_sync_runs" in sql and args == (fc.PROVIDER,)
+        return self.history
 
     async def fetchval(self, sql, *args):
         if "to_regprocedure" in sql:
@@ -672,7 +677,7 @@ def test_job_block_stops_for_the_day(job):
     assert store.runs[-1]["report"]["blocked"] is True and published == []
     conn.blocked = True  # what TODAY_SQL reads back from that receipt
     result, _, seen = run()
-    assert result["status"] == "STOPPED_FOR_TODAY" and seen == []
+    assert result["status"] == "BLOCKED_BACKOFF" and seen == []
 
 
 def test_job_never_runs_twice_at_once(job):
