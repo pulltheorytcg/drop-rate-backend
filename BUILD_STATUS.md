@@ -1,3 +1,13 @@
+## 20 December 2026 — R7c switched on in shadow; founders page button to build the scanner's picture indexes (branch `claude/cool-davinci-te9axd`; no migration)
+
+- **Owner (20 Dec):** "turn on the R7c switches and build the picture indexes", then "Add index button".
+- **Switched on (production, `drop-rate-api-live`):** `TCG_R7C_READER_INDEXES=true` and `TCG_R7C_SHADOW=true`. Redeploy `a4f383bb` succeeded; `/health/live` and `/health/ready` 200; the founder routes answer 401 without a login.
+- **Left off:** `TCG_R7C_TRAINED_STRIP` (its offline replay has not run and the model is not on the reader's volume; `docs/R7C_LIVE.md` part 5).
+- **Indexes not built yet:** the build call needs a founder login. Library on 20 Dec: 6 games, 70,860 pictures (reader limits 6 and 160,000; a seventh game with pictures would be refused whole). Until the indexes are READY the shadow is silent (`NEAREST_NO_INDEX`).
+- **Change:** `backend/app/static/founder-reader-indexes.js`, a founders page card "Scanner picture indexes" over the existing routes (`reader_indexes.py`, unchanged): Check (GET) lists each game's state; Build picture indexes (POST) is offered only after a check that shows the switch on, the reader answering, nothing queued or building, and a game not READY. Text only.
+- **Tests:** `tests/ui/founder-reader-indexes.cjs` (hidden before access, loads only on request, double tap posts once, building/ready/switch off/reader down/refused build, signed out), one registration test in `tests/test_reader_indexes_persist.py`.
+- **Not done (owner):** merge and deploy; press Build; when every game is ready, restart the reader once and check the indexes come back as restored.
+
 ## 20 December 2026 — Football pictures from CardSight for the card being viewed, behind switches
 
 - **Owner (20 Dec):** "We're not going to use eBay listings as photos... We're going to be using the official photos that CardSight provide us." The eBay-photo branch is shelved (not merged).

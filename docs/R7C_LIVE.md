@@ -56,9 +56,9 @@ The recipe's first stage is the reader's nearest library pictures over one game'
 **Tests:** `tests/test_reader_indexes_persist.py`.
 
 **To switch on (the lead):**
-1. Set `TCG_R7C_READER_INDEXES=true` on the API.
-2. `POST` the route once.
-3. Watch the GET until `all_ready`.
+1. Set `TCG_R7C_READER_INDEXES=true` on the API (set on `drop-rate-api-live` on 20 Dec 2026, with `TCG_R7C_SHADOW`).
+2. `POST` the route once: the founders page card "Scanner picture indexes" → Check → Build picture indexes (`founder-reader-indexes.js`, 20 Dec; Build is offered only when the switch is on, the reader answers, nothing is queued or building and a game is not READY).
+3. Watch the GET (Check) until `all_ready`.
 4. Restart the reader once and check that it reports `restored: true` and READY again.
 
 ## Part 2: the recipe in the backend (`backend/app/r7c.py`)
