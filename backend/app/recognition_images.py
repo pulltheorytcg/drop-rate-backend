@@ -47,6 +47,16 @@ _REFERENCE_IMAGE_BYTES_CACHE: OrderedDict[str, tuple[float, "ReferenceImagePaylo
 _REFERENCE_BYTES_INFLIGHT: dict[tuple, asyncio.Task] = {}
 _REFERENCE_FETCHES = asyncio.Semaphore(6)
 _REFERENCE_HTTP_CLIENT: httpx.AsyncClient | None = None
+# 20 Dec 2026: why the last fetch of a URL failed, so the browse picture route can tell
+# "the provider has no such picture" (answer 404, placeholder) from a passing upstream fault
+# (answer 502, retry later). A passive record only: it never short-circuits a fetch, so batch
+# and mirror jobs behave exactly as before. Kinds: MISSING (404/410), REFUSED (401/403/451),
+# RATE_LIMITED (429), UPSTREAM_ERROR (5xx or other status), TIMEOUT, TRANSPORT, INVALID
+# (redirect off the allowlist, wrong type, oversize, undecodable or too small).
+REFERENCE_FAILURE_MAX_ENTRIES = 512
+_REFERENCE_FAILURES: OrderedDict[str, "ReferenceFetchFailure"] = OrderedDict()
+_FAILURE_SINK: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "reference_fetch_failure_sink", default=None)
 
 
 async def close_reference_http_client() -> None:
@@ -75,6 +85,36 @@ def _clear_reference_image_hash_cache() -> None:
     _REFERENCE_HASH_CACHE.clear()
     _REFERENCE_HASH_INFLIGHT.clear()
     _REFERENCE_IMAGE_BYTES_CACHE.clear()
+    _REFERENCE_FAILURES.clear()
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceFetchFailure:
+    kind: str
+    status: int | None = None
+    retry_after: str | None = None
+
+
+def note_reference_fetch_failure(url: str, failure: ReferenceFetchFailure) -> None:
+    _REFERENCE_FAILURES[url] = failure
+    _REFERENCE_FAILURES.move_to_end(url)
+    while len(_REFERENCE_FAILURES) > REFERENCE_FAILURE_MAX_ENTRIES:
+        _REFERENCE_FAILURES.popitem(last=False)
+
+
+def reference_fetch_failure(url: str) -> ReferenceFetchFailure | None:
+    """Why the latest fetch of this URL failed (peek: every waiter on a shared fetch reads it)."""
+    return _REFERENCE_FAILURES.get(url)
+
+
+def _status_failure(status: int, retry_after: str | None) -> ReferenceFetchFailure:
+    if status in {404, 410}:
+        return ReferenceFetchFailure("MISSING", status)
+    if status in {401, 403, 451}:
+        return ReferenceFetchFailure("REFUSED", status)
+    if status == 429:
+        return ReferenceFetchFailure("RATE_LIMITED", status, retry_after)
+    return ReferenceFetchFailure("UPSTREAM_ERROR", status)
 
 
 class RecognitionImageError(ValueError):
@@ -279,6 +319,14 @@ async def _fetch_reference_image_uncached(
     on_status: Callable[[int, str | None], None] | None = None,
 ) -> ReferenceImagePayload | None:
     from .book_artwork import publisher_cover_url
+    failures = _FAILURE_SINK.get()
+
+    def fail(kind: str, status: int | None = None, retry_after: str | None = None,
+             failure: ReferenceFetchFailure | None = None) -> None:
+        if failures is not None:
+            failures.append(failure or ReferenceFetchFailure(kind, status, retry_after))
+        return None
+
     current = url
     data = b""
     content_type = ""
@@ -286,7 +334,7 @@ async def _fetch_reference_image_uncached(
         client = _reference_http_client()
         for redirect_count in range(REFERENCE_IMAGE_MAX_REDIRECTS + 1):
             if not _trusted_reference_url(current):
-                return None
+                return fail("INVALID")
             async with client.stream(
                 "GET",
                 current,
@@ -295,13 +343,13 @@ async def _fetch_reference_image_uncached(
             ) as response:
                 if response.status_code in {301, 302, 303, 307, 308}:
                     if redirect_count >= REFERENCE_IMAGE_MAX_REDIRECTS:
-                        return None
+                        return fail("INVALID", response.status_code)
                     target = _trusted_reference_redirect(
                         current,
                         response.headers.get("location", ""),
                     )
                     if target is None:
-                        return None
+                        return fail("INVALID", response.status_code)
                     current = target
                     continue
 
@@ -309,7 +357,9 @@ async def _fetch_reference_image_uncached(
                     # Optional, for the picture index's pacing (Retry-After);
                     # scans pass nothing and behave exactly as before.
                     on_status(response.status_code, response.headers.get("retry-after"))
-                response.raise_for_status()
+                if not 200 <= response.status_code < 300:
+                    return fail("", failure=_status_failure(
+                        response.status_code, response.headers.get("retry-after")))
                 content_type = response.headers.get("content-type", "").split(";", 1)[0].casefold()
                 if content_type not in {
                     "image/jpeg",
@@ -317,40 +367,42 @@ async def _fetch_reference_image_uncached(
                     "image/webp",
                     "image/avif",
                 } and not (not content_type and publisher_cover_url(current)):
-                    return None
+                    return fail("INVALID", response.status_code)
                 content_length = response.headers.get("content-length")
                 if content_length:
                     try:
                         if int(content_length) > max_bytes:
-                            return None
+                            return fail("INVALID", response.status_code)
                     except ValueError:
-                        return None
+                        return fail("INVALID", response.status_code)
                 chunks: list[bytes] = []
                 size = 0
                 async for chunk in response.aiter_bytes():
                     size += len(chunk)
                     if size > max_bytes:
-                        return None
+                        return fail("INVALID", response.status_code)
                     chunks.append(chunk)
                 data = b"".join(chunks)
                 break
         else:
-            return None
+            return fail("INVALID")
+    except httpx.TimeoutException:
+        return fail("TIMEOUT")
     except httpx.HTTPError:
-        return None
+        return fail("TRANSPORT")
 
     try:
         image, _, _ = _open_image(data, min_dimension=max(
             reference_display_min_dimension(url), reference_display_min_dimension(current)))
     except RecognitionImageError:
-        return None
+        return fail("INVALID", 200)
     # Some VIZ publisher JPEGs omit Content-Type. Only those exact publisher
     # paths may use a decoded raster format; HTML/SVG and declared bad MIME fail.
     if not content_type:
         content_type = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp",
                         "AVIF": "image/avif"}.get(image.format)
         if not content_type:
-            return None
+            return fail("INVALID", 200)
     return ReferenceImagePayload(content_type=content_type, data=data)
 
 
@@ -378,11 +430,16 @@ async def reference_image_bytes(
     key = (url, max_bytes, timeout_seconds)
     async def fetch():
         try:
+            failures: list[ReferenceFetchFailure] = []
+            _FAILURE_SINK.set(failures)  # this task's own context; callers are unaffected
             async with _REFERENCE_FETCHES:
                 payload = await _fetch_reference_image_uncached(
                     url, max_bytes=max_bytes, timeout_seconds=timeout_seconds)
             if payload is not None:
                 _cache_reference_image_bytes(url, payload)
+                _REFERENCE_FAILURES.pop(url, None)
+            else:
+                note_reference_fetch_failure(url, failures[-1] if failures else ReferenceFetchFailure("INVALID"))
             return payload
         finally:
             _REFERENCE_BYTES_INFLIGHT.pop(key, None)

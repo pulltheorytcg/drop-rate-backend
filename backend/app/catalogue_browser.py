@@ -33,7 +33,7 @@ from .reference_market import read_cached_reference_prices
 from .regional_catalogue_prices import attach_cached_regional_prices, attach_persisted_cardmarket_prices, regional_prices_for_reference
 from .recognition_images import reference_image_bytes
 from .recognition_picks import store_slab_candidates_safely
-from .catalogue_artwork import reference_thumbnail, reference_version
+from .catalogue_artwork import browse_reference_image, reference_host, reference_thumbnail, reference_version
 from .book_artwork import book_cover_reference
 from .catalogue_set_artwork import resolve_set_artwork, artwork_coverage
 from .cardtrader_recognition import _cardtrader_image_url
@@ -1368,6 +1368,20 @@ BOOK_REFERENCE_IMAGE_SQL = '''select b.*,pr.identity_status as profile_status,
          (pr.release_date is null and b.release_year<extract(year from current_date)))'''
 
 
+def reference_image_unavailable(failure, url, *, provider, system_code, provider_id, size) -> HTTPException:
+    """404 when the provider has no usable picture (the tile keeps its placeholder), else a
+    502 with Retry-After. Logged once per provider fetch: host and printing, never the URL."""
+    kind = failure.kind if failure else 'BUSY'
+    if failure is not None and failure.fresh:
+        logger.warning('CATALOGUE_REFERENCE_IMAGE_UNAVAILABLE kind=%s status=%s host=%s provider=%s '
+                       'system=%s provider_id=%s size=%s retry_after=%s', kind, failure.status,
+                       reference_host(url), provider, system_code, provider_id[:80], size, failure.retry_after)
+    if failure is not None and failure.missing:
+        return HTTPException(404, 'Reference artwork not available')
+    return HTTPException(502, 'Reference artwork could not load',
+                         headers={'Retry-After': str(failure.retry_after if failure else 2)})
+
+
 @router.get('/reference-image')
 async def reference_image(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
                           access: Annotated[dict, Depends(browser_access)],
@@ -1397,9 +1411,11 @@ async def reference_image(request: Request, user: Annotated[AuthenticatedUser, D
         if not cover or (v and v != reference_version(cover['image_url'])):
             raise HTTPException(404, 'Reference artwork not available')
         # Publisher reference thumbnails are sufficient in both browse sizes.
-        payload = await reference_thumbnail(cover['image_url'])
+        payload, failure = await browse_reference_image(cover['image_url'], size='grid',
+                                                        thumbnail_fetch=reference_thumbnail)
         if payload is None:
-            raise HTTPException(502, 'Reference artwork could not load')
+            raise reference_image_unavailable(failure, cover['image_url'], provider=provider,
+                                              system_code=system_code, provider_id=provider_id, size='grid')
         return Response(payload.data,media_type=payload.content_type,headers={
             'Content-Disposition': 'inline', 'Cache-Control': 'private, max-age=604800' if v else 'private, max-age=1800',
             'Vary': 'Authorization', 'X-Content-Type-Options': 'nosniff'})
@@ -1413,9 +1429,11 @@ async def reference_image(request: Request, user: Annotated[AuthenticatedUser, D
             (_cardtrader_image_url(url) if reference_kind=='sealed' else
              provider_reference_artwork_url(url,provider,system_code))):
         raise HTTPException(404,'Reference artwork not available')
-    payload = await (reference_thumbnail(url) if size == 'grid' else reference_image_bytes(url))
+    payload, failure = await browse_reference_image(url, size=size, thumbnail_fetch=reference_thumbnail,
+                                                    original_fetch=reference_image_bytes)
     if payload is None:
-        raise HTTPException(502,'Reference artwork could not load')
+        raise reference_image_unavailable(failure, url, provider=provider, system_code=system_code,
+                                          provider_id=provider_id, size=size)
     return Response(payload.data,media_type=payload.content_type,headers={
         'Content-Disposition':'inline',
         'Cache-Control':'private, max-age=604800' if v else 'private, max-age=1800',
