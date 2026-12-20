@@ -49,7 +49,7 @@ Sources: the code at `main` commit `fea08cd`, plus read-only checks of the live 
 | Database rules that say "founder may" | 104 of 361 row rules, and 42 database functions |
 | Phone app (`mobile/src`) | Nothing founder-only. It shows the web app in a frame and is not released. Old admin screens exist only in `mobile/prototype-routes`, which is not wired in |
 
-`reference-value-source.js`, named in the request, does not exist. The nearest file is `reference-value-display.js`; it has no founder check and already behaves the same for everyone.
+`reference-value-source.js`, named in the request, was added on 19 December (#1666), after the first count above. It is marked "founder screens only": it shows a value's source, method and confidence on the founder panels. The Seller Hub page loads it for every seller, so it is a 14th founder script on that page and moves with the other founder panels in Step 11. Seller screens use `reference-value-display.js`, which shows the figure only and behaves the same for everyone.
 
 ### Three findings that explain the complaints
 
