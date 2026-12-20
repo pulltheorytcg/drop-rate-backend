@@ -334,6 +334,41 @@ def page_sql(descending: bool, filters: str) -> str:
     return PAGE_SQL.format(direction="desc" if descending else "asc", columns=_PAGE_COLUMNS, filters=filters)
 
 
+# Pictured products first (browse_pictures.py, TCG_BROWSE_PICTURE_FIRST_ENABLED, default off; migration
+# 20261220200000): the same two halves once per picture group (0 shows a picture, 1 not measured,
+# 2 none), each one index range read; inside a group the order is exactly PAGE_SQL's.
+PICTURE_PAGE_SQL = """-- CATALOGUE_SHOWN_VALUE_ORDER_PICTURES: one page of keys, pictured rows first, then as PAGE_SQL
+select page.* from (
+ select priced.*,priced.picture_rank*2 as part,row_number() over(partition by priced.picture_rank
+        order by priced.shown_value_minor {direction},priced.key {direction}) as n
+ from (select g.* from unnest(array[0,1,2]::smallint[]) as r(rank) cross join unnest($1::text[]) as s(code)
+   cross join lateral (
+   select {columns},picture_rank from tcg.catalogue_shown_prices
+   where system_code=s.code and picture_rank=r.rank and shown_value_minor is not null and expires_at>$2{filters}
+   order by shown_value_minor {direction},key {direction} limit $3) g) priced
+ union all
+ select unpriced.*,unpriced.picture_rank*2+1,row_number() over(partition by unpriced.picture_rank
+        order by unpriced.sort_name,unpriced.key)
+ from (select g.* from unnest(array[0,1,2]::smallint[]) as r(rank) cross join unnest($1::text[]) as s(code)
+   cross join lateral (
+   select {columns},picture_rank from tcg.catalogue_shown_prices
+   where system_code=s.code and picture_rank=r.rank and shown_value_minor is null and expires_at>$2{filters}
+   order by sort_name,key limit $3) g) unpriced
+) page order by page.part,page.n limit $4 offset $5"""
+PICTURE_COLUMN_SQL = """select exists(select 1 from information_schema.columns where table_schema='tcg'
+ and table_name='catalogue_shown_prices' and column_name='picture_rank')"""
+
+
+def picture_page_sql(descending: bool, filters: str) -> str:
+    return PICTURE_PAGE_SQL.format(direction="desc" if descending else "asc", columns=_PAGE_COLUMNS,
+                                   filters=filters)
+
+
+def _picture_first() -> bool:
+    from .browse_pictures import enabled
+    return enabled()
+
+
 def applies(*, sort, q, keys, owned, browse_group, category, system_code, product_type) -> bool:
     """Whether this listing can take the stored order (anything else keeps the previous order)."""
     from .catalogue_browser import browse_systems
@@ -371,8 +406,12 @@ async def _ready(connection, now) -> dict | None:
 
 
 async def page(connection, *, owner_id, system_code, language, set_id, provider, category, product_type,
-               descending, limit, offset, now=None):
+               descending, limit, offset, now=None, picture_first=False):
     """The value page's rows, read like a name-ordered page, or None to keep the previous order.
+
+    ``picture_first`` (browse_pictures.py, the default order only): rows that show a picture come
+    first, then rows not yet measured, then rows with none; each group in the order below. Used only
+    once a complete sweep has stored every row's picture state; until then the order is as before.
 
     Returns ``(rows, stored)``: up to ``limit + 1`` SQL rows in value order (the extra row tells
     the caller there is a next page) and the stored figure of each key.
@@ -395,9 +434,11 @@ async def page(connection, *, owner_id, system_code, language, set_id, provider,
                           ("provider", provider)):
         if value is not None and value != "":
             filters.append(f" and {column}={bind(value)}")
+    pictures = picture_first and ready.get("picture_rank") is True
+    sql = (picture_page_sql if pictures else page_sql)(descending, "".join(filters))
     try:
         async with connection.transaction():
-            chosen = [dict(row) for row in await connection.fetch(page_sql(descending, "".join(filters)), *args)]
+            chosen = [dict(row) for row in await connection.fetch(sql, *args)]
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -484,6 +525,12 @@ on conflict(key) do update set system_code=excluded.system_code,language=exclude
   sort_name=excluded.sort_name,shown_value_minor=excluded.shown_value_minor,
   shown_source=excluded.shown_source,sweep_id=excluded.sweep_id,computed_at=excluded.computed_at,
   expires_at=excluded.expires_at"""
+# The same upsert with each row's picture state (browse_pictures.py; migration 20261220200000).
+UPSERT_PICTURES_SQL = (UPSERT_SQL
+    .replace("shown_source,sweep_id,computed_at,expires_at)", "shown_source,sweep_id,computed_at,expires_at,picture_rank)")
+    .replace("x.shown_source,$2::uuid,$3,$4", "x.shown_source,$2::uuid,$3,$4,coalesce(x.picture_rank,1)")
+    .replace("shown_value_minor bigint,\n  shown_source text)", "shown_value_minor bigint,\n  shown_source text,picture_rank smallint)")
+    .replace("expires_at=excluded.expires_at", "expires_at=excluded.expires_at,picture_rank=excluded.picture_rank"))
 CLEAR_SQL = "delete from tcg.catalogue_shown_prices where sweep_id<>$1::uuid"
 RUN_SQL = """insert into tcg.catalogue_shown_price_runs(id,sweep_id,actor_user_id,started_at,status,report)
  values($1::uuid,$2::uuid,$3,$4,$5,$6::jsonb)"""
@@ -555,6 +602,9 @@ def plan(latest, now, prices_at=None) -> dict | None:
         return _new(now)
     if "estimates_display" in report and report["estimates_display"] is not _estimates_display():
         return _new(now)
+    if _picture_first() and "picture_rank" not in report:
+        # The switch was turned on after this sweep: store every row's picture state once.
+        return _new(now)
     return None
 
 
@@ -575,15 +625,20 @@ def stale(latest_complete_finished, now) -> bool:
     return latest_complete_finished is None or latest_complete_finished <= now - LIFE + timedelta(hours=1)
 
 
-def _shown_row(identity, row, now) -> dict:
+def _shown_row(identity, row, now, *, pictures=False) -> dict:
     value, code = shown_figure(row, now=now) if row is not None else (None, None)
-    return {**{k: identity[k] for k in ("key", "system_code", "language", "set_id", "product_type",
-                                        "provider", "provider_id", "source_kind", "sort_name")},
-            "catalogue_id": str(identity["catalogue_id"]) if identity.get("catalogue_id") else None,
-            "shown_value_minor": value, "shown_source": code}
+    shown_row = {**{k: identity[k] for k in ("key", "system_code", "language", "set_id", "product_type",
+                                             "provider", "provider_id", "source_kind", "sort_name")},
+                 "catalogue_id": str(identity["catalogue_id"]) if identity.get("catalogue_id") else None,
+                 "shown_value_minor": value, "shown_source": code}
+    if pictures:
+        # Whether the row the browser shows has a picture (browse_pictures.row_rank); unread: unknown.
+        from .browse_pictures import UNKNOWN, row_rank
+        shown_row["picture_rank"] = row_rank(row) if row is not None else UNKNOWN
+    return shown_row
 
 
-async def compute_batch(connection, identities, *, now) -> list[dict]:
+async def compute_batch(connection, identities, *, now, pictures=False) -> list[dict]:
     """Read and decorate one batch exactly as a browse page does, and keep each row's shown figure."""
     from .catalogue_browser import decorate_rows, product_query
     from .regional_catalogue_prices import attach_cached_regional_prices
@@ -595,7 +650,7 @@ async def compute_batch(connection, identities, *, now) -> list[dict]:
     rows = attach_cached_regional_prices([dict(row) for row in rows])
     by_key = {row["key"]: row for row in rows}
     # A row the browser no longer lists is stored as unpriced; the next sweep removes it.
-    return [_shown_row(identity, by_key.get(identity["key"]), now) for identity in identities]
+    return [_shown_row(identity, by_key.get(identity["key"]), now, pictures=pictures) for identity in identities]
 
 
 async def _prices_at(connection):
@@ -622,11 +677,13 @@ async def _state(pool, actor, request):
     async with user_connection(pool, actor, request, readonly_snapshot=True) as connection:
         await require_platform_admin(connection)
         if not await connection.fetchval(TABLE_SQL):
-            return False, None, None, None
+            return False, None, None, None, False
         latest = await connection.fetchrow(LATEST_SQL)
         complete = await connection.fetchrow(READY_SQL)
         prices_at = await _prices_at(connection)
-    return True, latest, prices_at, (complete["finished_at"] if complete else None)
+        # Picture state is stored only with the switch on and migration 20261220200000 applied.
+        pictures = _picture_first() and bool(await connection.fetchval(PICTURE_COLUMN_SQL))
+    return True, latest, prices_at, (complete["finished_at"] if complete else None), pictures
 
 
 async def _population(pool, actor, request):
@@ -692,7 +749,7 @@ async def _sweep(pool, actor: UUID, *, now, batch, pass_rows, force) -> dict | N
     run_id, started = uuid4(), datetime.now(timezone.utc)
     pass_rows = pass_rows or int(os.getenv("TCG_SQL_VALUE_SORT_PASS_ROWS", PASS_ROWS))
     try:
-        migrated, latest, prices_at, complete_at = await _state(pool, actor, f"catalogue-shown-prices-due:{run_id}")
+        migrated, latest, prices_at, complete_at, pictures = await _state(pool, actor, f"catalogue-shown-prices-due:{run_id}")
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -731,8 +788,9 @@ async def _sweep(pool, actor: UUID, *, now, batch, pass_rows, force) -> dict | N
         try:
             async with user_connection(pool, actor, f"catalogue-shown-prices:{run_id}:{start}") as connection:
                 await require_platform_admin(connection)
-                shown = await compute_batch(connection, chunk, now=now)
-                await connection.execute(UPSERT_SQL, json.dumps(shown), str(step["sweep_id"]), now, now + LIFE)
+                shown = await compute_batch(connection, chunk, now=now, **({"pictures": True} if pictures else {}))
+                await connection.execute(UPSERT_PICTURES_SQL if pictures else UPSERT_SQL, json.dumps(shown),
+                                         str(step["sweep_id"]), now, now + LIFE)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -765,6 +823,7 @@ async def _sweep(pool, actor: UUID, *, now, batch, pass_rows, force) -> dict | N
     report = {"sweep_complete": finished, "cursor": cursor, "rows": len(population),
               "rows_done": step["done"] + written, "written": written, "priced": priced,
               "by_source": sources, "failure": failure, "estimates_display": _estimates_display(),
+              **({"picture_rank": pictures} if _picture_first() else {}),
               "systems": sorted({row["system_code"] for row in population}),
               "sweep_started_at": sweep_started.isoformat() if isinstance(sweep_started, datetime) else sweep_started,
               "seconds": round((datetime.now(timezone.utc) - started).total_seconds(), 2)}

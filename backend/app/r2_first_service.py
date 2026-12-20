@@ -680,7 +680,7 @@ def _merge_page(snapshots, *, q, set_id, product_type, keys, exclude_keys, sort,
 
 async def browse(connection, *, owner_id, q="", system_code="", language="", category="",
                  set_id="", provider=None, product_type="", owned="all", sort="name", keys=None,
-                 limit=40, offset=0, browse_group=""):
+                 limit=40, offset=0, browse_group="", picture_first=False):
     from .catalogue_browse_groups import validate_browse_group
     try:
         validate_browse_group(browse_group, category=category or "", system_code=system_code)
@@ -710,7 +710,9 @@ async def browse(connection, *, owner_id, q="", system_code="", language="", cat
                 # Ordered by the guide each row shows; unpriced rows follow in name order.
                 page = await r2_first_value_sort.browse_page(connection, snapshots, q=q, set_id=set_id,
                     product_type=product_type, keys=selected_keys, exclude_keys=excluded,
-                    browse_group=browse_group, descending=sort == "value_desc", limit=limit, offset=offset)
+                    browse_group=browse_group, descending=sort == "value_desc", limit=limit, offset=offset,
+                    # Pictured rows first in the default order (browse_pictures.py, switch default off).
+                    **({"picture_first": True} if picture_first else {}))
             else:
                 page = await asyncio.to_thread(_merge_page, snapshots, q=q, set_id=set_id,
                     product_type=product_type, keys=selected_keys, exclude_keys=excluded,

@@ -105,6 +105,42 @@ at production counts (Pokemon 37,281 cards + 2,954 sealed): key page for a whole
 (Pokemon, One Piece, Naruto, all games, one set, one language); offset 2,000 18 ms; offset 31,000
 (the unpriced tail) 106 ms.
 
+## Pictured products first (20 December 2026; `browse_pictures.py`)
+
+Owner: products we hold no picture for are not hidden ("They still are on there"); the default order
+should lead with what people can see. Switch `TCG_BROWSE_PICTURE_FIRST_ENABLED` (default off).
+
+- **When:** only when nobody chose an order and the default order is a value order
+  (`TCG_BROWSE_DEFAULT_VALUE_ORDER`), with no search text, not "in my collection", not saved keys.
+  A chosen order, a search, set lists (the set tiles), counts, direct links, add-to-collection and
+  scan results are unchanged. Nothing is removed from any list or count.
+- **Order:** picture shown, then not known, then none; inside each group exactly the order above
+  (priced by value, then unpriced by name).
+- **Database library:** the shown-price sweep stores each row's picture state beside its figure
+  (`tcg.catalogue_shown_prices.picture_rank`: 0 shown, 1 not measured, 2 none; migration
+  `20261220200000_catalogue_shown_picture_rank.sql`, not applied). It is read from the decorated row
+  the browser shows (`coalesce(image_url, approved picture)`), so no picture rule lives in SQL and no
+  outbound call is made. A page reads one index range per group (`catalogue_shown_prices_picture_value`,
+  `..._picture_unpriced`); today's page is 2.2 ms on production (EXPLAIN ANALYZE, Pokemon page one).
+  The first sweep after the switch is turned on records the state (`report.picture_rank`); until a
+  complete sweep has it, and whenever the stored order is not used, the order is today's.
+- **File catalogues:** Magic and Lorcana by their stored Scryfall / Lorcast id, Yu-Gi-Oh! by our stored
+  copy list (unreadable: not known), football by a verified stored copy of the card's checklist picture
+  (otherwise not known), other files (figures, baseball) none. A set or other list of up to 10,000
+  keys is ordered this way throughout. A whole game orders its priced rows this way and keeps its
+  unpriced tail in name order after them; if 20,000 guides are read without filling the page with
+  pictured rows the page keeps today's order (`BROWSE_PICTURE_FIRST_WALK_LIMIT` is logged).
+- **Football and CardSight:** the CardSight display cache is not read for this. Its own table note says
+  it is never used as evidence or coverage; using its match and miss rows for ordering needs that
+  reading of the terms confirmed first.
+- **Sports and figures merged with database rows:** ordered in memory after the merge (at most 5,000
+  rows), the same groups.
+- **Release order:** apply the migration, turn the switch on for the API and the scheduler, wait for a
+  complete sweep receipt with `report->>'picture_rank'='true'`.
+- **Tests:** `tests/test_browse_pictures.py` (the stored page SQL and index use on PostgreSQL with
+  `CATALOGUE_SHOWN_PRICES_TEST_DSN`; the file catalogue order on real catalogue files, and on
+  PostgreSQL with `R2_VALUE_SORT_TEST_DSN`).
+
 ## Not done
 
 - Without `TCG_SQL_VALUE_SORT_ENABLED` (or before its first complete sweep) the database library
